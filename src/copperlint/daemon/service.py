@@ -1,0 +1,338 @@
+"""The service layer behind the HTTP API and the MCP tools.
+
+``BoardSessionService`` is the contract a board session implements (the real one lives in ``board.py``, a
+stub for tests in ``stub.py``). ``Daemon`` owns the registry of board sessions, the event bus, shutdown
+and idle accounting. Everything returned to callers is plain JSON data (dicts, lists, strings, numbers).
+Every method raises ``ServiceError`` for expected failures.
+
+``actor`` is one of ``human:ui``, ``human:plugin``, ``cli``, ``agent:<mcp-session-id>``.
+A result dict with ``"queued": True`` and ``"command": n`` means the command was queued behind a busy
+KiCad; the HTTP layer answers 202 for it.
+"""
+
+from __future__ import annotations
+
+import importlib
+import importlib.util
+import os
+import threading
+import time
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Protocol, runtime_checkable
+
+from copperlint import __version__
+from copperlint.daemon.errors import ServiceError
+from copperlint.daemon.events import EventBus
+from copperlint.daemon.runtime import Config, Paths
+
+__all__ = [
+    "BoardSessionService",
+    "Daemon",
+    "ServiceError",
+    "SessionContext",
+    "SessionFactory",
+    "SessionSpec",
+]
+
+JsonDict = dict[str, Any]
+
+
+@dataclass(frozen=True)
+class SessionSpec:
+    """What ``POST /api/v1/sessions`` asks for. Paths are already validated (absolute, resolved)."""
+
+    mode: str
+    """``live``, ``offline`` or ``report``."""
+    kicad_socket: str | None = None
+    kicad_token: str | None = field(default=None, repr=False)
+    board_path: Path | None = None
+    intent_path: Path | None = None
+    fab: str | None = None
+    report_path: Path | None = None
+
+    def key(self) -> tuple[str, str]:
+        """Identity for de-duplication: the same key returns the existing session."""
+        if self.mode == "live":
+            return ("live", self.kicad_socket or "")
+        if self.mode == "offline":
+            return ("offline", os.path.normcase(str(self.board_path)))
+        return ("report", os.path.normcase(str(self.report_path)))
+
+
+@dataclass
+class SessionContext:
+    """What the daemon hands to a board session at creation."""
+
+    sid: str
+    bus: EventBus
+    paths: Paths
+    config: Config
+    clock: Callable[[], float] = time.monotonic
+
+    def emit(self, type: str, **data: Any) -> int:  # noqa: A002
+        """Publish an event for this session on the bus (SSE ``event:`` types of the spec)."""
+        return self.bus.publish(type, data, session=self.sid)
+
+
+@runtime_checkable
+class BoardSessionService(Protocol):
+    """One open board. Thread safe: mutating calls marshal to the session's worker thread."""
+
+    sid: str
+
+    # -- reads (served from the latest snapshot, never wait for KiCad)
+    def info(self) -> JsonDict:
+        """SessionInfo: session, mode, board, connection, agents, state_hash, placement_hash, score, txn,
+        checkpoints, overlays, drc, base_file_changed, queued_commands."""
+        ...
+
+    def report(self, *, drc: bool = False, state_hash: str | None = None) -> Mapping[str, Any]:
+        """The full report (envelope + body with every violation)."""
+        ...
+
+    def components(self) -> list[JsonDict]: ...
+    def facts(self) -> Mapping[str, Any]: ...
+    def board_svg(self, side: str, focus: str | None, width: int) -> str:
+        """SVG text; unknown ``focus`` raises ``unknown_violation``."""
+        ...
+
+    def board_meta(self, side: str) -> JsonDict: ...
+    def history(self) -> list[JsonDict]: ...
+    def log(self, after_seq: int, limit: int) -> list[JsonDict]: ...
+    def job(self, job: str) -> JsonDict: ...
+    def selection(self) -> list[str]: ...
+
+    # -- actions (spec section 7; resolved moves in KiCad board coordinates)
+    def preview(
+        self, actions: Sequence[Mapping[str, Any]], expected_state_hash: str | None, auto_legalise: bool
+    ) -> JsonDict: ...
+    def apply(
+        self,
+        actions: Sequence[Mapping[str, Any]],
+        message: str | None,
+        expected_state_hash: str | None,
+        auto_legalise: bool,
+        actor: str,
+    ) -> JsonDict: ...
+
+    # -- transactions
+    def begin(self, label: str | None, actor: str) -> JsonDict: ...
+    def commit(self, actor: str) -> JsonDict: ...
+    def rollback(self, actor: str) -> JsonDict: ...
+    def revert_to(self, checkpoint: int, actor: str) -> JsonDict: ...
+
+    # -- overlays, selection, lint, jobs
+    def render_overlays(self, spec: Mapping[str, Any], actor: str) -> JsonDict: ...
+    def clear_overlays(self, actor: str) -> JsonDict: ...
+    def set_overlay_layer(self, layer: str) -> JsonDict:
+        """Human only."""
+        ...
+
+    def select(
+        self, ids: Sequence[str], refs: Sequence[str], violation_id: str | None, zoom: bool
+    ) -> JsonDict: ...
+    def lock(self, ids: Sequence[str], actor: str) -> JsonDict: ...
+    def lint_now(self) -> JsonDict: ...
+    def run_drc(self) -> str:
+        """Start a DRC job, return its id (``job-<n>``)."""
+        ...
+
+    def export_copy(self, dest: Path | None) -> JsonDict:
+        """Offline only. ``dest`` was validated by the HTTP layer (``validate_export_dest``)."""
+        ...
+
+    def reload(self, discard: bool) -> JsonDict: ...
+
+    # -- human-only operations
+    def pause_agents(self) -> JsonDict: ...
+    def resume_agents(self) -> JsonDict: ...
+    def release_hold(self, ids: Sequence[str]) -> JsonDict:
+        """Session holds only; never a KiCad unlock."""
+        ...
+
+    def decide_checkpoint(self, job: str, decision: str, note: str | None) -> JsonDict: ...
+    def request_checkpoint(self, kind: str, message: str, actor: str) -> str: ...
+    def cancel_command(self, n: int) -> JsonDict: ...
+    def set_ui_visible(self, visible: bool) -> None: ...
+
+    # -- lifecycle
+    def is_idle(self) -> bool:
+        """True when no transaction is open and no job is running (idle-exit check)."""
+        ...
+
+    def close(self) -> None:
+        """Stop the watcher, wait for the current command, cancel queued ones, commit an open transaction
+        with the HARD gate (roll back when HARD rose), log it."""
+        ...
+
+
+SessionFactory = Callable[[SessionSpec, SessionContext], BoardSessionService]
+
+
+def _default_factory() -> SessionFactory:
+    """The real board session when ``copperlint.daemon.board`` provides ``create_session``, else the stub."""
+    if importlib.util.find_spec("copperlint.daemon.board") is not None:
+        mod = importlib.import_module("copperlint.daemon.board")
+        factory = getattr(mod, "create_session", None)
+        if callable(factory):
+            return factory  # type: ignore[no-any-return]  # pyright: ignore[reportReturnType]
+    from copperlint.daemon.stub import create_stub_session
+
+    return create_stub_session
+
+
+class McpSessionRegistry:
+    """Accounting of MCP sessions for ``GET /api/v1/mcp-sessions``; the MCP layer fills it."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._items: dict[str, JsonDict] = {}
+
+    def update(self, mcp_session_id: str, info: JsonDict) -> None:
+        with self._lock:
+            self._items[mcp_session_id] = info
+
+    def remove(self, mcp_session_id: str) -> None:
+        with self._lock:
+            self._items.pop(mcp_session_id, None)
+
+    def snapshot(self) -> list[JsonDict]:
+        with self._lock:
+            return [dict(v, mcp_session=k) for k, v in sorted(self._items.items())]
+
+
+class Daemon:
+    """Registry of board sessions plus daemon-wide state. One per daemon process."""
+
+    def __init__(
+        self,
+        paths: Paths,
+        config: Config,
+        *,
+        instance_id: str,
+        session_factory: SessionFactory | None = None,
+        bus: EventBus | None = None,
+        clock: Callable[[], float] = time.monotonic,
+        version: str = __version__,
+    ) -> None:
+        self.paths = paths
+        self.config = config
+        self.instance_id = instance_id
+        self.version = version
+        self.bus = bus or EventBus()
+        self.clock = clock
+        self.mcp_sessions = McpSessionRegistry()
+        self._factory = session_factory
+        self._lock = threading.RLock()
+        self._sessions: dict[str, BoardSessionService] = {}
+        self._keys: dict[tuple[str, str], str] = {}
+        self._next = 1
+        self._last_activity = clock()
+        self.shutting_down = False
+        self.on_shutdown: Callable[[], None] | None = None
+        """Set by the server: stops the serve loop. Called once from ``request_shutdown``."""
+        self._shutdown_started = False
+
+    # ---- sessions
+    @property
+    def factory(self) -> SessionFactory:
+        if self._factory is None:
+            self._factory = _default_factory()
+        return self._factory
+
+    def open_session(self, spec: SessionSpec) -> JsonDict:
+        """A new board session, or the existing one for the same key."""
+        with self._lock:
+            sid = self._keys.get(spec.key())
+            if sid is not None and sid in self._sessions:
+                return self._sessions[sid].info()
+            sid = f"s{self._next}"
+            self._next += 1
+            ctx = SessionContext(sid, self.bus, self.paths, self.config, self.clock)
+            session = self.factory(spec, ctx)
+            self._sessions[sid] = session
+            self._keys[spec.key()] = sid
+            self.bus.publish("sessions", {"sessions": sorted(self._sessions), "opened": sid})
+            return session.info()
+
+    def get_session(self, sid: str) -> BoardSessionService:
+        with self._lock:
+            s = self._sessions.get(sid)
+        if s is None:
+            raise ServiceError("unknown_session", f"no session {sid!r}")
+        return s
+
+    def resolve_session(self, sid: str | None) -> BoardSessionService:
+        """For tools with an optional ``session`` argument."""
+        if sid is not None:
+            return self.get_session(sid)
+        with self._lock:
+            if not self._sessions:
+                raise ServiceError("no_session", "no board session is open")
+            if len(self._sessions) > 1:
+                raise ServiceError(
+                    "session_required",
+                    "several sessions are open",
+                    details={"sessions": sorted(self._sessions)},
+                )
+            return next(iter(self._sessions.values()))
+
+    def close_session(self, sid: str) -> None:
+        s = self.get_session(sid)
+        s.close()
+        with self._lock:
+            self._sessions.pop(sid, None)
+            for k, v in list(self._keys.items()):
+                if v == sid:
+                    del self._keys[k]
+        self.bus.publish("sessions", {"sessions": sorted(self._sessions), "closed": sid})
+
+    def session_ids(self) -> list[str]:
+        with self._lock:
+            return sorted(self._sessions, key=lambda s: int(s[1:]))
+
+    def session_infos(self) -> list[JsonDict]:
+        with self._lock:
+            items = [self._sessions[s] for s in sorted(self._sessions, key=lambda s: int(s[1:]))]
+        return [s.info() for s in items]
+
+    def kicad_instances(self) -> JsonDict:
+        """KiCad discovery is the session layer's job; the base daemon knows none."""
+        return {"instances": [], "probing": False}
+
+    # ---- activity and shutdown
+    def touch(self) -> None:
+        self._last_activity = self.clock()
+
+    def idle_seconds(self) -> float:
+        """Seconds since the last activity, or 0 while something keeps the daemon busy."""
+        if self.bus.subscriber_count() > 0:
+            return 0.0
+        with self._lock:
+            sessions = list(self._sessions.values())
+        if any(not s.is_idle() for s in sessions):
+            return 0.0
+        return max(0.0, self.clock() - self._last_activity)
+
+    def request_shutdown(self) -> None:
+        """Start the shutdown sequence on its own thread (the caller may be an HTTP handler)."""
+        with self._lock:
+            if self._shutdown_started:
+                return
+            self._shutdown_started = True
+            self.shutting_down = True
+        threading.Thread(target=self._shutdown_sequence, name="copperlint-shutdown", daemon=True).start()
+
+    def _shutdown_sequence(self) -> None:
+        self.bus.close()
+        with self._lock:
+            sessions = list(self._sessions.items())
+        for _sid, s in sessions:
+            try:
+                s.close()
+            except Exception:  # noqa: BLE001 - keep closing the others
+                pass
+        if self.on_shutdown is not None:
+            self.on_shutdown()

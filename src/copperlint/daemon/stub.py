@@ -1,0 +1,280 @@
+"""A stand-in board session: serves a static report for a board file or a saved report.
+
+It lets the server, event bus and security be tested end to end before the real session exists. Reads
+work; every write raises ``not_implemented``. The real session replaces it through ``create_session`` in
+``board.py``.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import threading
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import Any, NoReturn
+
+from copperlint.daemon.errors import ServiceError
+from copperlint.daemon.service import BoardSessionService, SessionContext, SessionSpec
+
+JsonDict = dict[str, Any]
+
+
+def _nope(what: str) -> NoReturn:
+    raise ServiceError("not_implemented", f"{what} is not available in the stub session")
+
+
+class StubSession:
+    def __init__(self, spec: SessionSpec, ctx: SessionContext) -> None:
+        self.sid = ctx.sid
+        self._ctx = ctx
+        self._spec = spec
+        self._lock = threading.Lock()
+        self._svg_cache: dict[tuple[str, str, str | None, int], str] = {}
+        self._static: Any = None
+        self._placement: Any = None
+        self._routing: Any = None
+        self._report: JsonDict = {}
+        self._name = ""
+        self._footprints = 0
+        if spec.mode == "live":
+            raise ServiceError("unavailable", "live sessions need the board session (KiCad bridge)")
+        if spec.mode == "report":
+            assert spec.report_path is not None
+            self._name = spec.report_path.name
+            self._load_report_file(spec.report_path)
+        else:
+            assert spec.board_path is not None
+            self._name = spec.board_path.name
+            self._lint()
+
+    def _load_report_file(self, path: Path) -> None:
+        try:
+            doc = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise ServiceError("bad_path", f"cannot read report: {exc}") from exc
+        if not isinstance(doc, dict) or not str(doc.get("schema", "")).startswith("copperlint/report@"):  # pyright: ignore[reportUnknownMemberType]
+            raise ServiceError("bad_path", "not a copperlint report (schema copperlint/report@N expected)")
+        self._report = doc  # pyright: ignore[reportUnknownVariableType]
+
+    def _lint(self) -> None:
+        from copperlint.io.kicad_file.reader import load_board
+        from copperlint.pipeline import PipelineError, lint_board
+
+        assert self._spec.board_path is not None
+        try:
+            res = lint_board(self._spec.board_path, fab=self._spec.fab, intent=self._spec.intent_path)
+            read = load_board(self._spec.board_path)
+        except PipelineError as exc:
+            raise ServiceError("bad_path", str(exc)) from exc
+        report = copy.deepcopy(dict(res.report))
+        report["envelope"]["session"] = self.sid
+        with self._lock:
+            self._report = report
+            self._static, self._placement, self._routing = read.static, read.placement, read.routing
+            self._footprints = len(read.static.footprints)
+            self._svg_cache.clear()
+
+    # ---- reads
+    def _summary(self) -> JsonDict:
+        return self._report["body"]["summary"]
+
+    def info(self) -> JsonDict:
+        s = self._summary()
+        body = self._report["body"]
+        return {
+            "session": self.sid,
+            "mode": self._spec.mode,
+            "board": {
+                "name": self._name,
+                "path": str(self._spec.board_path or self._spec.report_path),
+                "footprints": self._footprints,
+                "nets": 0,
+                "locked": 0,
+                "held": 0,
+            },
+            "connection": "offline" if self._spec.mode == "offline" else "report",
+            "agents": {"paused": False, "escalated": False},
+            "state_hash": body.get("state_hash"),
+            "placement_hash": body.get("placement_hash"),
+            "score": {
+                "hard": s["hard"],
+                "hard_magnitude_mm": s["hard_magnitude"],
+                "soft_cost": s["soft_cost"],
+            },
+            "txn": None,
+            "checkpoints": [],
+            "overlays": {"layer": None, "count": 0, "stale": False},
+            "drc": {"state": "none"},
+            "base_file_changed": False,
+            "queued_commands": 0,
+        }
+
+    def report(self, *, drc: bool = False, state_hash: str | None = None) -> Mapping[str, Any]:
+        return self._report
+
+    def components(self) -> list[JsonDict]:
+        _nope("components")
+
+    def facts(self) -> Mapping[str, Any]:
+        _nope("facts")
+
+    def board_svg(self, side: str, focus: str | None, width: int) -> str:
+        if self._static is None:
+            raise ServiceError("unavailable", "no board geometry in a report-only session")
+        state = str(self._report["body"].get("state_hash"))
+        key = (state, side, focus, width)
+        with self._lock:
+            hit = self._svg_cache.get(key)
+        if hit is not None:
+            return hit
+        from copperlint.render.report import marks_from_report
+        from copperlint.render.svg import RenderOptions, render_svg
+
+        marks = marks_from_report(self._report)
+        try:
+            svg = render_svg(
+                self._static,
+                self._placement,
+                self._routing,
+                marks,
+                RenderOptions(side=side, focus=focus, width_px=width),
+            )
+        except ValueError as exc:
+            raise ServiceError("unknown_violation", str(exc)) from exc
+        with self._lock:
+            self._svg_cache[key] = svg
+        return svg
+
+    def board_meta(self, side: str) -> JsonDict:
+        _nope("board-meta")
+
+    def history(self) -> list[JsonDict]:
+        s = self.info()
+        return [
+            {
+                "seq": 1,
+                "state_hash": s["state_hash"],
+                "hard": s["score"]["hard"],
+                "hard_magnitude_mm": s["score"]["hard_magnitude_mm"],
+                "soft_cost": s["score"]["soft_cost"],
+                "source": "initial",
+                "t": self._report["envelope"].get("generated_at"),
+            }
+        ]
+
+    def log(self, after_seq: int, limit: int) -> list[JsonDict]:
+        return []
+
+    def job(self, job: str) -> JsonDict:
+        raise ServiceError("not_implemented", "jobs are not available in the stub session", http_status=404)
+
+    def selection(self) -> list[str]:
+        return []
+
+    # ---- writes
+    def preview(
+        self, actions: Sequence[Mapping[str, Any]], expected_state_hash: str | None, auto_legalise: bool
+    ) -> JsonDict:
+        _nope("preview")
+
+    def apply(
+        self,
+        actions: Sequence[Mapping[str, Any]],
+        message: str | None,
+        expected_state_hash: str | None,
+        auto_legalise: bool,
+        actor: str,
+    ) -> JsonDict:
+        if self._spec.mode == "report":
+            raise ServiceError("read_only", "report sessions are read only")
+        _nope("apply")
+
+    def begin(self, label: str | None, actor: str) -> JsonDict:
+        _nope("begin")
+
+    def commit(self, actor: str) -> JsonDict:
+        _nope("commit")
+
+    def rollback(self, actor: str) -> JsonDict:
+        _nope("rollback")
+
+    def revert_to(self, checkpoint: int, actor: str) -> JsonDict:
+        _nope("revert")
+
+    def render_overlays(self, spec: Mapping[str, Any], actor: str) -> JsonDict:
+        _nope("overlays")
+
+    def clear_overlays(self, actor: str) -> JsonDict:
+        _nope("overlays")
+
+    def set_overlay_layer(self, layer: str) -> JsonDict:
+        _nope("overlay layer")
+
+    def select(
+        self, ids: Sequence[str], refs: Sequence[str], violation_id: str | None, zoom: bool
+    ) -> JsonDict:
+        raise ServiceError("unavailable", "selection needs a live KiCad session")
+
+    def lock(self, ids: Sequence[str], actor: str) -> JsonDict:
+        _nope("lock")
+
+    def lint_now(self) -> JsonDict:
+        if self._spec.mode == "report":
+            raise ServiceError("read_only", "report sessions are read only")
+        self._lint()
+        s = self._summary()
+        self._ctx.emit(
+            "report",
+            state_hash=self._report["body"].get("state_hash"),
+            body_hash=self._report["envelope"].get("body_hash"),
+            drc=False,
+        )
+        self._ctx.emit(
+            "state",
+            state_hash=self._report["body"].get("state_hash"),
+            score={"hard": s["hard"], "hard_magnitude_mm": s["hard_magnitude"], "soft_cost": s["soft_cost"]},
+            source="user",
+            exact=True,
+        )
+        return self.info()
+
+    def run_drc(self) -> str:
+        _nope("DRC")
+
+    def export_copy(self, dest: Path | None) -> JsonDict:
+        _nope("export")
+
+    def reload(self, discard: bool) -> JsonDict:
+        _nope("reload")
+
+    def pause_agents(self) -> JsonDict:
+        _nope("pause")
+
+    def resume_agents(self) -> JsonDict:
+        _nope("resume")
+
+    def release_hold(self, ids: Sequence[str]) -> JsonDict:
+        _nope("holds")
+
+    def decide_checkpoint(self, job: str, decision: str, note: str | None) -> JsonDict:
+        _nope("checkpoints")
+
+    def request_checkpoint(self, kind: str, message: str, actor: str) -> str:
+        _nope("checkpoints")
+
+    def cancel_command(self, n: int) -> JsonDict:
+        raise ServiceError("not_implemented", "no queued commands", http_status=404)
+
+    def set_ui_visible(self, visible: bool) -> None:
+        return None
+
+    def is_idle(self) -> bool:
+        return True
+
+    def close(self) -> None:
+        return None
+
+
+def create_stub_session(spec: SessionSpec, ctx: SessionContext) -> BoardSessionService:
+    return StubSession(spec, ctx)

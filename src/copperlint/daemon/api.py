@@ -1,0 +1,386 @@
+"""UI JSON endpoints under ``/api/v1``. Handlers translate HTTP to the service layer and back."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
+
+from copperlint.daemon.errors import ServiceError
+from copperlint.daemon.security import MAX_BODY, validate_client_path, validate_export_dest
+from copperlint.daemon.service import SessionSpec
+from copperlint.daemon.wire import Request, Response
+
+if TYPE_CHECKING:
+    from copperlint.daemon.server import DaemonServer
+
+ACTOR = "human:ui"
+PAGE_LIMIT_MAX = 500
+PAGE_LIMIT_DEFAULT = 100
+SVG_CSP = "default-src 'none'; style-src 'unsafe-inline'"
+
+Handler = Callable[["DaemonServer", Request, "re.Match[str]"], Response]
+
+
+@dataclass(frozen=True)
+class Route:
+    method: str
+    pattern: re.Pattern[str]
+    handler: Handler
+    auth: str
+    """``api`` (cookie or bearer) or ``bearer`` (bearer only)."""
+
+
+def _int_param(req: Request, name: str, default: int, lo: int, hi: int) -> int:
+    raw = req.q1(name)
+    if raw is None:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        raise ServiceError("invalid_arguments", f"{name} must be an integer") from None
+    if not lo <= value <= hi:
+        raise ServiceError("invalid_arguments", f"{name} must be between {lo} and {hi}")
+    return value
+
+
+def _str_list(doc: dict[str, Any], key: str) -> list[str]:
+    raw = doc.get(key, [])
+    if not isinstance(raw, list) or not all(isinstance(x, str) for x in raw):  # pyright: ignore[reportUnknownVariableType]
+        raise ServiceError("invalid_arguments", f"{key} must be a list of strings")
+    return list(raw)  # pyright: ignore[reportUnknownArgumentType]
+
+
+def _result(doc: dict[str, Any]) -> Response:
+    return Response.json(doc, 202 if doc.get("queued") else 200)
+
+
+# ---- daemon level ------------------------------------------------------------------------------------
+
+
+def _health(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    d = s.daemon
+    return Response.json(
+        {"instance_id": d.instance_id, "version": d.version, "sessions": len(d.session_ids())}
+    )
+
+
+def _bootstrap(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    d = s.daemon
+    ids = d.session_ids()
+    return Response.json(
+        {
+            "csrf": req.csrf,
+            "version": d.version,
+            "sessions": d.session_infos(),
+            "active": ids[-1] if ids else None,
+            "limits": {"max_body": MAX_BODY, "page_limit_max": PAGE_LIMIT_MAX},
+        }
+    )
+
+
+def _launch_code(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    doc = req.json_object()
+    sid = doc.get("session")
+    if sid is not None:
+        if not isinstance(sid, str):
+            raise ServiceError("invalid_arguments", "session must be a string")
+        s.daemon.get_session(sid)
+    code = s.auth.new_launch_code(sid)
+    return Response.json({"code": code, "url": f"http://127.0.0.1:{s.port}/launch?code={code}"})
+
+
+def _shutdown(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    s.daemon.request_shutdown()
+    return Response.json({"ok": True})
+
+
+def _instances(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    return Response.json(s.daemon.kicad_instances())
+
+
+def _mcp_sessions(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    return Response.json({"mcp_sessions": s.daemon.mcp_sessions.snapshot()})
+
+
+# ---- sessions ----------------------------------------------------------------------------------------
+
+
+def _list_sessions(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    return Response.json({"sessions": s.daemon.session_infos()})
+
+
+def _create_session(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    doc = req.json_object()
+    mode = doc.get("mode")
+    spec: SessionSpec
+    if mode == "live":
+        sock = doc.get("kicad_socket")
+        token = doc.get("kicad_token")
+        for name, val in (("kicad_socket", sock), ("kicad_token", token)):
+            if val is not None and (not isinstance(val, str) or len(val) > 1024 or "\x00" in val):
+                raise ServiceError("invalid_arguments", f"{name} must be a string of at most 1024 characters")
+        spec = SessionSpec("live", kicad_socket=sock, kicad_token=token)
+    elif mode == "offline":
+        board = validate_client_path(doc.get("board_path"), (".kicad_pcb",), "board_path")
+        intent = (
+            validate_client_path(doc["intent_path"], (".yaml", ".yml"), "intent_path")
+            if doc.get("intent_path") is not None
+            else None
+        )
+        fab = doc.get("fab")
+        if fab is not None and (not isinstance(fab, str) or len(fab) > 256):
+            raise ServiceError("invalid_arguments", "fab must be a string of at most 256 characters")
+        spec = SessionSpec("offline", board_path=board, intent_path=intent, fab=fab)
+    elif mode == "report":
+        spec = SessionSpec(
+            "report", report_path=validate_client_path(doc.get("report_path"), (".json",), "report_path")
+        )
+    else:
+        raise ServiceError("invalid_arguments", "mode must be live, offline or report")
+    return Response.json(s.daemon.open_session(spec))
+
+
+def _delete_session(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    s.daemon.close_session(m["sid"])
+    return Response.json({"ok": True})
+
+
+def _sess(s: DaemonServer, m: re.Match[str]):  # noqa: ANN202
+    return s.daemon.get_session(m["sid"])
+
+
+def _state(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    return Response.json(_sess(s, m).info())
+
+
+def _drc_flag(req: Request) -> bool:
+    return req.q1("drc", "0") in ("1", "true")
+
+
+def _report_page(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    from copperlint.rules.report import page
+
+    offset = _int_param(req, "offset", 0, 0, 10**9)
+    limit = _int_param(req, "limit", PAGE_LIMIT_DEFAULT, 0, PAGE_LIMIT_MAX)
+    full = _sess(s, m).report(drc=_drc_flag(req))
+    tiers, rules, prios, refs = (req.query.get(k) for k in ("tier", "rule", "prio", "ref"))
+    if any((tiers, rules, prios, refs)):
+        keep = [
+            v
+            for v in full["body"]["violations"]
+            if (not tiers or v.get("tier") in tiers)
+            and (not rules or v.get("rule") in rules)
+            and (not prios or v.get("priority") in prios)
+            and (not refs or any(r in refs for r in v.get("refs", ())))
+        ]
+        body = dict(full["body"])
+        body["violations"] = keep
+        body["page"] = dict(body["page"], total=len(keep))
+        full = {**full, "body": body}
+    return Response.json(page(full, offset, limit))
+
+
+def _report_json(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    return Response.json(_sess(s, m).report(drc=_drc_flag(req)))
+
+
+def _board_svg(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    side = req.q1("side", "both")
+    if side not in ("top", "bottom", "both"):
+        raise ServiceError("invalid_arguments", "side must be top, bottom or both")
+    width = _int_param(req, "width", 1200, 200, 4000)
+    svg = _sess(s, m).board_svg(side or "both", req.q1("focus"), width)
+    return Response(200, svg.encode("utf-8"), "image/svg+xml; charset=utf-8", csp=SVG_CSP)
+
+
+def _board_meta(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    side = req.q1("side", "both")
+    if side not in ("top", "bottom", "both"):
+        raise ServiceError("invalid_arguments", "side must be top, bottom or both")
+    return Response.json(_sess(s, m).board_meta(side or "both"))
+
+
+def _history(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    return Response.json({"points": _sess(s, m).history()[-500:]})
+
+
+def _log(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    after = _int_param(req, "after_seq", 0, 0, 10**9)
+    limit = _int_param(req, "limit", 200, 1, 200)
+    return Response.json({"events": _sess(s, m).log(after, limit)})
+
+
+def _job(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    return Response.json(_sess(s, m).job(m["job"]))
+
+
+# ---- commands ----------------------------------------------------------------------------------------
+
+
+def _lint(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    return _result(_sess(s, m).lint_now())
+
+
+def _select(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    doc = req.json_object()
+    vid = doc.get("violation_id")
+    if vid is not None and not isinstance(vid, str):
+        raise ServiceError("invalid_arguments", "violation_id must be a string")
+    zoom = doc.get("zoom", False)
+    if not isinstance(zoom, bool):
+        raise ServiceError("invalid_arguments", "zoom must be a boolean")
+    return _result(_sess(s, m).select(_str_list(doc, "ids"), _str_list(doc, "refs"), vid, zoom))
+
+
+def _pause(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    return _result(_sess(s, m).pause_agents())
+
+
+def _resume(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    return _result(_sess(s, m).resume_agents())
+
+
+def _txn_commit(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    return _result(_sess(s, m).commit(ACTOR))
+
+
+def _txn_rollback(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    return _result(_sess(s, m).rollback(ACTOR))
+
+
+def _revert(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    cp = req.json_object().get("checkpoint")
+    if not isinstance(cp, int) or isinstance(cp, bool) or cp < 0:
+        raise ServiceError("invalid_arguments", "checkpoint must be a non-negative integer")
+    return _result(_sess(s, m).revert_to(cp, ACTOR))
+
+
+def _lock(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    ids = _str_list(req.json_object(), "ids")
+    if not ids:
+        raise ServiceError("invalid_arguments", "ids must not be empty")
+    return _result(_sess(s, m).lock(ids, ACTOR))
+
+
+def _holds_release(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    return _result(_sess(s, m).release_hold(_str_list(req.json_object(), "ids")))
+
+
+def _overlay_layer(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    layer = req.json_object().get("layer")
+    if not isinstance(layer, str) or not layer or len(layer) > 64:
+        raise ServiceError("invalid_arguments", "layer must be a layer name")
+    return _result(_sess(s, m).set_overlay_layer(layer))
+
+
+def _overlay_refresh(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    return _result(_sess(s, m).render_overlays(req.json_object(), ACTOR))
+
+
+def _overlay_clear(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    return _result(_sess(s, m).clear_overlays(ACTOR))
+
+
+def _drc(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    return Response.json({"job": _sess(s, m).run_drc()})
+
+
+def _checkpoint(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    doc = req.json_object()
+    decision = doc.get("decision")
+    note = doc.get("note")
+    if decision not in ("approve", "reject"):
+        raise ServiceError("invalid_arguments", "decision must be approve or reject")
+    if note is not None and (not isinstance(note, str) or len(note) > 2000):
+        raise ServiceError("invalid_arguments", "note must be a string of at most 2000 characters")
+    return _result(_sess(s, m).decide_checkpoint(m["job"], decision, note))
+
+
+def _export(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    sess = _sess(s, m)
+    doc = req.json_object()
+    dest = None
+    if doc.get("dest_dir") is not None:
+        info = sess.info()
+        if info.get("mode") != "offline":
+            raise ServiceError("unavailable", "export is for offline sessions; use KiCad's own save")
+        dest = validate_export_dest(
+            doc["dest_dir"], validate_client_path(info["board"]["path"], (".kicad_pcb",))
+        )
+    return _result(sess.export_copy(dest))
+
+
+def _reload(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    discard = req.json_object().get("discard", False)
+    if not isinstance(discard, bool):
+        raise ServiceError("invalid_arguments", "discard must be a boolean")
+    return _result(_sess(s, m).reload(discard))
+
+
+def _cancel_command(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    return _result(_sess(s, m).cancel_command(int(m["n"])))
+
+
+def _visibility(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    doc = req.json_object()
+    visible = doc.get("visible")
+    if not isinstance(visible, bool):
+        raise ServiceError("invalid_arguments", "visible must be a boolean")
+    sid = doc.get("session")
+    if sid is not None and not isinstance(sid, str):
+        raise ServiceError("invalid_arguments", "session must be a string")
+    targets = (
+        [s.daemon.get_session(sid)] if sid else [s.daemon.get_session(x) for x in s.daemon.session_ids()]
+    )
+    for t in targets:
+        t.set_ui_visible(visible)
+    return Response.json({"ok": True})
+
+
+def _r(method: str, path: str, handler: Handler, auth: str = "api") -> Route:
+    pattern = re.sub(r"\{(\w+)\}", lambda mm: _PARAMS[mm.group(1)], path)
+    return Route(method, re.compile(pattern + r"\Z"), handler, auth)
+
+
+_PARAMS = {"sid": r"(?P<sid>s[1-9][0-9]*)", "job": r"(?P<job>[A-Za-z0-9_-]{1,64})", "n": r"(?P<n>[0-9]{1,9})"}
+S = "/api/v1/sessions/{sid}"
+
+ROUTES: tuple[Route, ...] = (
+    _r("GET", "/api/v1/health", _health),
+    _r("GET", "/api/v1/bootstrap", _bootstrap),
+    _r("POST", "/api/v1/launch-code", _launch_code, "bearer"),
+    _r("POST", "/api/v1/shutdown", _shutdown),
+    _r("GET", "/api/v1/kicad/instances", _instances),
+    _r("GET", "/api/v1/sessions", _list_sessions),
+    _r("POST", "/api/v1/sessions", _create_session),
+    _r("DELETE", S, _delete_session),
+    _r("GET", S + "/state", _state),
+    _r("GET", S + "/report", _report_page),
+    _r("GET", S + "/report.json", _report_json),
+    _r("GET", S + "/board.svg", _board_svg),
+    _r("GET", S + "/board-meta", _board_meta),
+    _r("GET", S + "/history", _history),
+    _r("GET", S + "/log", _log),
+    _r("GET", S + "/jobs/{job}", _job),
+    _r("GET", "/api/v1/mcp-sessions", _mcp_sessions),
+    _r("POST", S + "/lint", _lint),
+    _r("POST", S + "/select", _select),
+    _r("POST", S + "/agents/pause", _pause),
+    _r("POST", S + "/agents/resume", _resume),
+    _r("POST", S + "/txn/commit", _txn_commit),
+    _r("POST", S + "/txn/rollback", _txn_rollback),
+    _r("POST", S + "/revert", _revert),
+    _r("POST", S + "/lock", _lock),
+    _r("POST", S + "/holds/release", _holds_release),
+    _r("POST", S + "/overlays/layer", _overlay_layer),
+    _r("POST", S + "/overlays/refresh", _overlay_refresh),
+    _r("POST", S + "/overlays/clear", _overlay_clear),
+    _r("POST", S + "/drc", _drc),
+    _r("POST", S + "/checkpoints/{job}", _checkpoint),
+    _r("POST", S + "/export", _export),
+    _r("POST", S + "/reload", _reload),
+    _r("DELETE", S + "/commands/{n}", _cancel_command),
+    _r("POST", "/api/v1/ui/visibility", _visibility),
+)

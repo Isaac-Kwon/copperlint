@@ -114,7 +114,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     parser = _Parser(prog="copperlint")
     sub = parser.add_subparsers(dest="command", required=True)
-    v = sub.add_parser("view", help="open a lint report in the local viewer")
+    v = sub.add_parser("view", help="open a lint report in the copperlint window (through the daemon)")
     v.add_argument("report", type=Path)
     v.add_argument("--no-browser", action="store_true", help="only print the URL")
     lt = sub.add_parser("lint", help="lint a .kicad_pcb file")
@@ -129,6 +129,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     from copperlint.render.cli import add_parser as add_render_parser
 
     add_render_parser(sub)
+    from copperlint.daemon.cli import add_parsers as add_daemon_parsers
+
+    add_daemon_parsers(sub)
     try:
         ns = parser.parse_args(args)
     except SystemExit as exc:
@@ -145,6 +148,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         from copperlint.render.cli import run as run_render
 
         return run_render(ns)
+    if ns.command in ("serve", "stop", "status", "app", "mcp-config"):
+        from copperlint.daemon.cli import run as run_daemon
+
+        return run_daemon(ns)
     return EXIT_CLEAN
 
 

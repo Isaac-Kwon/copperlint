@@ -72,7 +72,7 @@ async function loadUrl(rel) {
     return;
   }
   try {
-    const r = await fetch(u, { credentials: "omit", cache: "no-store" });
+    const r = await fetch(u, { credentials: "same-origin", cache: "no-store" });
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     loadText(await r.text(), rel);
   } catch (err) {
