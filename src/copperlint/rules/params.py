@@ -138,6 +138,8 @@ def resolve_params(
     }
     issues: list[Unknown] = []
     from_intent = _intent_params(intent, rule.id)
+    prov = _mapping(_mapping(_mapping(intent.get(INTENT_KEY)).get(rule.id)).get("provenance")).get("source")
+    via = f" ({prov})" if isinstance(prov, str) and prov else ""
     for name in sorted(from_intent):
         param = rule.params.get(name)
         if param is None:
@@ -148,7 +150,7 @@ def resolve_params(
         except ParamError as exc:
             issues.append(Unknown("param", f"intent override ignored: {exc}"))
             continue
-        resolved[name] = ResolvedParam(value, f"intent rules.{rule.id}.params.{name}", "intent")
+        resolved[name] = ResolvedParam(value, f"intent rules.{rule.id}.params.{name}{via}", "intent")
     for name, raw in sorted(overrides.get(rule.id, {}).items()):
         param = rule.params.get(name)
         if param is None:

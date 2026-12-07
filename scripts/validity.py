@@ -36,6 +36,9 @@ def main() -> int:
     ap.add_argument("--out", type=Path, default=ROOT / "bench" / "results" / "local" / "validity")
     ap.add_argument("--only", nargs="*", default=None)
     ap.add_argument("--svg", action="store_true", help="write SVG instead of PNG")
+    ap.add_argument(
+        "--no-project-exclusions", action="store_true", help="ignore DRC exclusions in the .kicad_pro files"
+    )
     ap.add_argument("--samples", type=int, default=V.SAMPLE_SIZE)
     ns = ap.parse_args()
 
@@ -55,7 +58,7 @@ def main() -> int:
             failed[name] = "board file not found"
             continue
         try:
-            res = lint_board(pcb)
+            res = lint_board(pcb, project_exclusions=not ns.no_project_exclusions)
         except (PipelineError, Exception) as exc:  # noqa: BLE001 - keep going, record the failure
             failed[name] = f"{type(exc).__name__}: {exc}"
             continue
@@ -68,7 +71,8 @@ def main() -> int:
         (out / "reports" / f"{name}.json").write_text(
             json.dumps(res.report, sort_keys=True, indent=1, ensure_ascii=False) + "\n", encoding="utf-8"
         )
-        print(f"linted {name}: {len(vs)} violations")
+        n_ex = len(res.exclusions.pairs)
+        print(f"linted {name}: {len(vs)} violations" + (f" ({n_ex} overlap pairs exempt)" if n_ex else ""))
 
     stats = V.aggregate(per_board)
     samples: dict[str, list[dict]] = {}

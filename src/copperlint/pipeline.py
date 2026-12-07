@@ -21,6 +21,12 @@ from copperlint.intent.facts import extract_facts
 from copperlint.io.component_loader import ComponentKnowledge
 from copperlint.io.facts_inputs import component_infos
 from copperlint.io.kicad_file.drc_import import FootprintRef, ImportOptions, import_drc
+from copperlint.io.kicad_file.project_exclusions import (
+    ExclusionOutcome,
+    apply_to_intent,
+    load_exclusions,
+    resolve_exclusions,
+)
 from copperlint.io.kicad_file.reader import ReadError, ReadResult, ReadWarning, load_board
 from copperlint.rules.engine import lint
 from copperlint.rules.registry import REGISTRY, RuleSet, load_catalog
@@ -144,6 +150,9 @@ class LintResult:
     warnings: list[str] = field(default_factory=lambda: [])
     drc_dropped: dict[str, int] = field(default_factory=lambda: {})
     drc_kicad_version: str = ""
+    notes: list[str] = field(default_factory=lambda: [])
+    """Judgments made on the author's behalf, e.g. pairs exempted by the KiCad project's DRC exclusions."""
+    exclusions: ExclusionOutcome = field(default_factory=ExclusionOutcome)
 
 
 def _read_warnings(items: tuple[ReadWarning, ...]) -> list[str]:
@@ -228,17 +237,24 @@ def lint_board(
     ruleset: RuleSet | None = None,
     generated_at: str | None = None,
     kicad_cli: Path | None = None,
+    project_exclusions: bool = True,
 ) -> LintResult:
     """Lint one board file. The file is only read; DRC runs on a temporary copy.
 
     Facts come from the extractor with ``knowledge`` (default: the local 3D-model library) unless
-    ``facts_provider`` is given.
+    ``facts_provider`` is given. With ``project_exclusions`` (default) the courtyard overlaps the board's
+    author excluded in the ``.kicad_pro`` beside the board are approved as exempt pairs of HARD-OVERLAP
+    (source ``kicad_drc_exclusion``) and listed in ``notes``.
     """
     text, read = _load_text_and_board(board)
     fab_doc = load_fab(fab)
     intent_doc = load_intent(intent)
     rs = ruleset if ruleset is not None else default_ruleset()
     result = LintResult(report={}, warnings=_read_warnings(read.warnings))
+    if project_exclusions:
+        result.exclusions = resolve_exclusions(read.static, load_exclusions(board))
+        intent_doc = apply_to_intent(intent_doc, result.exclusions)
+        result.notes = result.exclusions.notes()
     external: list[dict[str, Any]] = []
     if drc:
         external, result.drc_dropped, result.drc_kicad_version = run_drc(

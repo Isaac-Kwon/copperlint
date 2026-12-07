@@ -27,6 +27,12 @@ import yaml
 
 from copperlint.core.geometry import courtyards_on_board, outside_distance, point_in
 from copperlint.core.model import Footprint, Outline, Polygon
+from copperlint.io.kicad_file.project_exclusions import (
+    OVERLAP_RULE,
+    approval_entry,
+    parse_exclusions,
+    resolve_exclusions,
+)
 from copperlint.io.kicad_file.reader import ReadResult, parse_board
 from copperlint.io.kicad_file.sexpr import SExprError, arg, find, head, lists, parse
 
@@ -1121,6 +1127,19 @@ def mine_board(
             notes.append({"text": t, "at_mm": [x, y], "layer": layer})
     notes = notes[:MAX_NOTES]
 
+    # ---- DRC exclusions the board author recorded in the project -------------------------------
+    rules_doc: dict[str, Any] = {}
+    excl = resolve_exclusions(static, parse_exclusions(pro_text or ""))
+    if excl.pairs:
+        entry = approval_entry(excl.pairs, status="proposed")
+        tokens = [tuple(alias(fps[static.index[k]]) for k in p.keys) for p in excl.pairs]
+        entry["params"] = {"exempt_pairs": ",".join(f"{a}|{b}" for a, b in tokens)}
+        rules_doc[OVERLAP_RULE] = entry
+    for kind, n in excl.unmapped_types.items():
+        unmapped.append(f"KiCad DRC exclusion of type {kind} has no native rule of the same meaning (x{n})")
+    if excl.unresolved:
+        unmapped.append(f"KiCad DRC exclusions naming no pair of parts on this board (x{excl.unresolved})")
+
     # ---- assemble -----------------------------------------------------------------------------
     copper = len(static.stackup.copper_layers)
     doc: dict[str, Any] = {
@@ -1129,6 +1148,8 @@ def mine_board(
     }
     if comp_table:
         doc["components"] = dict(sorted(comp_table.items()))
+    if rules_doc:
+        doc["rules"] = rules_doc
     if groups:
         doc["groups"] = groups
     if anchors:
@@ -1186,6 +1207,11 @@ def mine_board(
         "footprints": len(fps),
         "nets": len(net_names),
         "sheets": len(hier.sheets),
+        "drc_exclusions": {
+            "total": excl.total,
+            "overlap_pairs": len(excl.pairs),
+            "unmapped": dict(excl.unmapped_types),
+        },
         "has_kicad_pro": bool(pro_text),
         "has_kicad_dru": bool(dru_text),
         "reader_warnings": len(rr.warnings),

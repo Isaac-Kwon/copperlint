@@ -18,7 +18,7 @@ EXIT_ERROR = 2
 SUMMARY_ROWS = 10
 
 
-def summary_text(report: dict[str, Any], warnings: Sequence[str] = ()) -> str:
+def summary_text(report: dict[str, Any], warnings: Sequence[str] = (), notes: Sequence[str] = ()) -> str:
     """Summary-first text: score line, per-rule counts, top findings, gaps."""
     body = report["body"]
     s = body["summary"]
@@ -55,6 +55,8 @@ def summary_text(report: dict[str, Any], warnings: Sequence[str] = ()) -> str:
             f"Manual items: {m['unattested']} unattested, {m['attested']} attested, "
             f"{m['stale']} stale, {m['failed']} failed"
         )
+    for n in notes:
+        lines.append(f"note: {n}")
     for w in warnings:
         lines.append(f"warning: {w}")
     return "\n".join(lines) + "\n"
@@ -64,7 +66,13 @@ def _cmd_lint(ns: argparse.Namespace) -> int:
     from copperlint.pipeline import PipelineError, lint_board
 
     try:
-        res = lint_board(ns.board, fab=ns.fab, intent=ns.intent, drc=ns.drc)
+        res = lint_board(
+            ns.board,
+            fab=ns.fab,
+            intent=ns.intent,
+            drc=ns.drc,
+            project_exclusions=not ns.no_project_exclusions,
+        )
     except PipelineError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_ERROR
@@ -78,10 +86,12 @@ def _cmd_lint(ns: argparse.Namespace) -> int:
             print(f"error: cannot write {ns.output}: {exc}", file=sys.stderr)
             return EXIT_ERROR
     if ns.summary or ns.output is not None:
-        sys.stdout.write(summary_text(report, res.warnings))
+        sys.stdout.write(summary_text(report, res.warnings, res.notes))
     else:
         json.dump(report, sys.stdout, sort_keys=True, indent=2, ensure_ascii=False)
         sys.stdout.write("\n")
+        for n in res.notes:
+            print(f"note: {n}", file=sys.stderr)
         for w in res.warnings:
             print(f"warning: {w}", file=sys.stderr)
     return EXIT_HARD if report["body"]["summary"]["hard"] else EXIT_CLEAN
@@ -122,6 +132,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     lt.add_argument("--fab", help="fab profile name (from fab_profiles/) or path to a profile file")
     lt.add_argument("--intent", type=Path, help="design intent YAML")
     lt.add_argument("--drc", action="store_true", help="also run kicad-cli DRC and merge its findings")
+    lt.add_argument(
+        "--no-project-exclusions",
+        action="store_true",
+        help="ignore the DRC exclusions in the .kicad_pro beside the board",
+    )
     lt.add_argument("-o", "--output", type=Path, help="write the full JSON report here")
     lt.add_argument("--summary", action="store_true", help="print the text summary instead of JSON")
     f = sub.add_parser("facts", help="print the derived board facts as JSON")
