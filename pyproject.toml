@@ -1,0 +1,55 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "copperlint"
+version = "0.0.0"
+description = "Lint and AI harness for PCB floorplanning in KiCad."
+requires-python = ">=3.11"
+dependencies = [
+    "numpy",
+    "pyyaml",
+    "jsonschema",
+]
+
+[project.scripts]
+copperlint = "copperlint.cli:main"
+
+[dependency-groups]
+dev = [
+    "ruff",
+    "pyright",
+    "pytest",
+    "pytest-xdist",
+    "hypothesis",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/copperlint"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py311"
+extend-exclude = [".venv", "build", "dist"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+
+[tool.pyright]
+include = ["src", "tests"]
+pythonVersion = "3.11"
+typeCheckingMode = "basic"
+strict = [
+    "src/copperlint/rules",
+    "src/copperlint/intent",
+    "src/copperlint/solver",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "kicad: needs kicad-cli on PATH",
+    "bench: performance benchmarks",
+    "live: needs a running KiCad with IPC enabled",
+]

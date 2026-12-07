@@ -1,0 +1,26 @@
+#!/bin/sh
+# Refuses commits that stage private material or KiCad boards outside fixtures/.
+# Install with: powershell -File scripts/install-hooks.ps1
+
+bad=$(git diff --cached --name-only --diff-filter=ACMR | while IFS= read -r path; do
+  case "$path" in
+    docs/private/*|private/*)
+      echo "$path"
+      ;;
+    *.kicad_pcb)
+      case "$path" in
+        fixtures/*) ;;
+        *) echo "$path" ;;
+      esac
+      ;;
+  esac
+done)
+
+if [ -n "$bad" ]; then
+  echo "pre-commit: refusing to commit these staged paths:" >&2
+  echo "$bad" | sed 's/^/  /' >&2
+  echo "Private folders are never committed; KiCad boards belong in fixtures/ only." >&2
+  exit 1
+fi
+
+exit 0
