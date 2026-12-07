@@ -48,8 +48,10 @@ MCP_PATH = "/mcp"
 McpHandler = Callable[[Request], Response]
 
 
-def _mcp_missing(req: Request) -> Response:
-    return Response.error(ServiceError("not_implemented", "the MCP endpoint is not installed in this build"))
+def _default_mcp_handler(daemon: Daemon) -> McpHandler:
+    from copperlint.mcp.protocol import McpEndpoint
+
+    return McpEndpoint(daemon)
 
 
 def build_static_manifest(static_dir: Path) -> dict[str, tuple[bytes, str]]:
@@ -83,7 +85,7 @@ class DaemonServer(ThreadingHTTPServer):
         self.daemon = daemon
         self.port: int = self.server_address[1]
         self.auth = AuthState(token, self.port, clock)
-        self.mcp_handler: McpHandler = mcp_handler or _mcp_missing
+        self.mcp_handler: McpHandler = mcp_handler or _default_mcp_handler(daemon)
         if static_dir is None:
             from copperlint.dashboard.viewer import STATIC_DIR
 

@@ -57,4 +57,5 @@ markers = [
     "kicad: needs kicad-cli on PATH",
     "bench: performance benchmarks",
     "live: needs a running KiCad with IPC enabled",
+    "interop: needs the official MCP Python SDK installed (dev only, not a dependency)",
 ]

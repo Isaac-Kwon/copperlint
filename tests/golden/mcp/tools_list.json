@@ -1,0 +1,5352 @@
+[
+  {
+    "annotations": {
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "List the open board sessions (id, mode, board, connection, score, open transaction).",
+    "inputSchema": {
+      "$defs": {
+        "session": {
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "$ref": "#/$defs/session"
+        }
+      },
+      "type": "object"
+    },
+    "name": "list_sessions",
+    "outputSchema": {
+      "$defs": {
+        "error": {
+          "additionalProperties": false,
+          "properties": {
+            "error": {
+              "additionalProperties": false,
+              "properties": {
+                "code": {
+                  "type": "string"
+                },
+                "details": {
+                  "type": "object"
+                },
+                "hint": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                },
+                "retryable": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "code",
+                "message",
+                "retryable"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "error"
+          ],
+          "type": "object"
+        },
+        "hash": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "score": {
+          "additionalProperties": false,
+          "properties": {
+            "hard": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "hard_magnitude_mm": {
+              "minimum": 0,
+              "type": "number"
+            },
+            "soft_cost": {
+              "minimum": 0,
+              "type": "number"
+            }
+          },
+          "required": [
+            "hard",
+            "hard_magnitude_mm",
+            "soft_cost"
+          ],
+          "type": "object"
+        },
+        "session": {
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
+        }
+      },
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "sessions": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "board_name": {
+                    "type": "string"
+                  },
+                  "connection": {
+                    "type": "string"
+                  },
+                  "mode": {
+                    "type": "string"
+                  },
+                  "score": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/score"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "session": {
+                    "$ref": "#/$defs/session"
+                  },
+                  "state_hash": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/hash"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "txn_open": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "session",
+                  "mode",
+                  "board_name",
+                  "connection",
+                  "state_hash",
+                  "score",
+                  "txn_open"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "sessions"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/error"
+        }
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Open a board session: live (KiCad socket) or offline (.kicad_pcb path). Returns the board summary.",
+    "inputSchema": {
+      "$defs": {
+        "session": {
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "mode": {
+                "const": "offline"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "board_path"
+            ]
+          }
+        }
+      ],
+      "properties": {
+        "board_path": {
+          "maxLength": 4096,
+          "type": "string"
+        },
+        "fab": {
+          "maxLength": 256,
+          "type": "string"
+        },
+        "intent_path": {
+          "maxLength": 4096,
+          "type": "string"
+        },
+        "kicad_socket": {
+          "maxLength": 1024,
+          "type": "string"
+        },
+        "mode": {
+          "enum": [
+            "live",
+            "offline"
+          ]
+        },
+        "session": {
+          "$ref": "#/$defs/session"
+        }
+      },
+      "required": [
+        "mode"
+      ],
+      "type": "object"
+    },
+    "name": "open_session",
+    "outputSchema": {
+      "$defs": {
+        "error": {
+          "additionalProperties": false,
+          "properties": {
+            "error": {
+              "additionalProperties": false,
+              "properties": {
+                "code": {
+                  "type": "string"
+                },
+                "details": {
+                  "type": "object"
+                },
+                "hint": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                },
+                "retryable": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "code",
+                "message",
+                "retryable"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "error"
+          ],
+          "type": "object"
+        },
+        "hash": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "score": {
+          "additionalProperties": false,
+          "properties": {
+            "hard": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "hard_magnitude_mm": {
+              "minimum": 0,
+              "type": "number"
+            },
+            "soft_cost": {
+              "minimum": 0,
+              "type": "number"
+            }
+          },
+          "required": [
+            "hard",
+            "hard_magnitude_mm",
+            "soft_cost"
+          ],
+          "type": "object"
+        },
+        "session": {
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
+        },
+        "txn": {
+          "additionalProperties": false,
+          "properties": {
+            "auto": {
+              "type": "boolean"
+            },
+            "hard_after": {
+              "type": "integer"
+            },
+            "hard_before": {
+              "type": "integer"
+            },
+            "id": {
+              "type": "integer"
+            },
+            "state": {
+              "enum": [
+                "open",
+                "committed",
+                "rolled_back",
+                "reverted",
+                "interrupted"
+              ]
+            },
+            "steps": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "id",
+            "state",
+            "steps",
+            "auto"
+          ],
+          "type": "object"
+        }
+      },
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "agent": {
+              "additionalProperties": false,
+              "properties": {
+                "escalated": {
+                  "type": "boolean"
+                },
+                "paused": {
+                  "type": "boolean"
+                },
+                "steps_left_session": {
+                  "type": "integer"
+                },
+                "steps_left_txn": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "paused",
+                "escalated",
+                "steps_left_txn",
+                "steps_left_session"
+              ],
+              "type": "object"
+            },
+            "board": {
+              "additionalProperties": false,
+              "properties": {
+                "footprints": {
+                  "type": "integer"
+                },
+                "held": {
+                  "type": "integer"
+                },
+                "locked": {
+                  "type": "integer"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "nets": {
+                  "type": "integer"
+                },
+                "outline_bbox_mm": {
+                  "anyOf": [
+                    {
+                      "items": {
+                        "type": "number"
+                      },
+                      "maxItems": 4,
+                      "minItems": 4,
+                      "type": "array"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "overlay_layer": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "name",
+                "footprints",
+                "nets",
+                "locked",
+                "held",
+                "outline_bbox_mm",
+                "overlay_layer"
+              ],
+              "type": "object"
+            },
+            "checkpoints": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "hard": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "id": {
+                    "type": "integer"
+                  },
+                  "label": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id",
+                  "label",
+                  "hard"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "connection": {
+              "type": "string"
+            },
+            "drc": {
+              "additionalProperties": false,
+              "properties": {
+                "state": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "state"
+              ],
+              "type": "object"
+            },
+            "mode": {
+              "enum": [
+                "live",
+                "offline",
+                "report"
+              ]
+            },
+            "overlays": {
+              "additionalProperties": false,
+              "properties": {
+                "count": {
+                  "type": "integer"
+                },
+                "stale": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "count",
+                "stale"
+              ],
+              "type": "object"
+            },
+            "placement_hash": {
+              "$ref": "#/$defs/hash"
+            },
+            "score": {
+              "$ref": "#/$defs/score"
+            },
+            "session": {
+              "$ref": "#/$defs/session"
+            },
+            "state_hash": {
+              "$ref": "#/$defs/hash"
+            },
+            "txn": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/txn"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "session",
+            "mode",
+            "connection",
+            "board",
+            "state_hash",
+            "placement_hash",
+            "score",
+            "txn",
+            "checkpoints",
+            "agent",
+            "overlays",
+            "drc"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/error"
+        }
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "annotations": {
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Board counts, connection, score, open transaction, checkpoints and the step budgets left.",
+    "inputSchema": {
+      "$defs": {
+        "session": {
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "$ref": "#/$defs/session"
+        }
+      },
+      "type": "object"
+    },
+    "name": "get_board_summary",
+    "outputSchema": {
+      "$defs": {
+        "error": {
+          "additionalProperties": false,
+          "properties": {
+            "error": {
+              "additionalProperties": false,
+              "properties": {
+                "code": {
+                  "type": "string"
+                },
+                "details": {
+                  "type": "object"
+                },
+                "hint": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                },
+                "retryable": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "code",
+                "message",
+                "retryable"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "error"
+          ],
+          "type": "object"
+        },
+        "hash": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "score": {
+          "additionalProperties": false,
+          "properties": {
+            "hard": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "hard_magnitude_mm": {
+              "minimum": 0,
+              "type": "number"
+            },
+            "soft_cost": {
+              "minimum": 0,
+              "type": "number"
+            }
+          },
+          "required": [
+            "hard",
+            "hard_magnitude_mm",
+            "soft_cost"
+          ],
+          "type": "object"
+        },
+        "session": {
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
+        },
+        "txn": {
+          "additionalProperties": false,
+          "properties": {
+            "auto": {
+              "type": "boolean"
+            },
+            "hard_after": {
+              "type": "integer"
+            },
+            "hard_before": {
+              "type": "integer"
+            },
+            "id": {
+              "type": "integer"
+            },
+            "state": {
+              "enum": [
+                "open",
+                "committed",
+                "rolled_back",
+                "reverted",
+                "interrupted"
+              ]
+            },
+            "steps": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "id",
+            "state",
+            "steps",
+            "auto"
+          ],
+          "type": "object"
+        }
+      },
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "agent": {
+              "additionalProperties": false,
+              "properties": {
+                "escalated": {
+                  "type": "boolean"
+                },
+                "paused": {
+                  "type": "boolean"
+                },
+                "steps_left_session": {
+                  "type": "integer"
+                },
+                "steps_left_txn": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "paused",
+                "escalated",
+                "steps_left_txn",
+                "steps_left_session"
+              ],
+              "type": "object"
+            },
+            "board": {
+              "additionalProperties": false,
+              "properties": {
+                "footprints": {
+                  "type": "integer"
+                },
+                "held": {
+                  "type": "integer"
+                },
+                "locked": {
+                  "type": "integer"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "nets": {
+                  "type": "integer"
+                },
+                "outline_bbox_mm": {
+                  "anyOf": [
+                    {
+                      "items": {
+                        "type": "number"
+                      },
+                      "maxItems": 4,
+                      "minItems": 4,
+                      "type": "array"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "overlay_layer": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "name",
+                "footprints",
+                "nets",
+                "locked",
+                "held",
+                "outline_bbox_mm",
+                "overlay_layer"
+              ],
+              "type": "object"
+            },
+            "checkpoints": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "hard": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "id": {
+                    "type": "integer"
+                  },
+                  "label": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id",
+                  "label",
+                  "hard"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "connection": {
+              "type": "string"
+            },
+            "drc": {
+              "additionalProperties": false,
+              "properties": {
+                "state": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "state"
+              ],
+              "type": "object"
+            },
+            "mode": {
+              "enum": [
+                "live",
+                "offline",
+                "report"
+              ]
+            },
+            "overlays": {
+              "additionalProperties": false,
+              "properties": {
+                "count": {
+                  "type": "integer"
+                },
+                "stale": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "count",
+                "stale"
+              ],
+              "type": "object"
+            },
+            "placement_hash": {
+              "$ref": "#/$defs/hash"
+            },
+            "score": {
+              "$ref": "#/$defs/score"
+            },
+            "session": {
+              "$ref": "#/$defs/session"
+            },
+            "state_hash": {
+              "$ref": "#/$defs/hash"
+            },
+            "txn": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/txn"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": [
+            "session",
+            "mode",
+            "connection",
+            "board",
+            "state_hash",
+            "placement_hash",
+            "score",
+            "txn",
+            "checkpoints",
+            "agent",
+            "overlays",
+            "drc"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/error"
+        }
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "annotations": {
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Lint report, summary first, violations in report order, at most 6000 characters per page; follow page.next_cursor. since_hash lists new/resolved/changed violations against an earlier state.",
+    "inputSchema": {
+      "$defs": {
+        "cursor": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "hash": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "ref": {
+          "maxLength": 64,
+          "minLength": 1,
+          "type": "string"
+        },
+        "session": {
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "$ref": "#/$defs/cursor"
+        },
+        "include_drc": {
+          "default": false,
+          "type": "boolean"
+        },
+        "include_ids": {
+          "default": false,
+          "type": "boolean"
+        },
+        "priority": {
+          "enum": [
+            "P1",
+            "P2",
+            "P3"
+          ]
+        },
+        "refs": {
+          "items": {
+            "$ref": "#/$defs/ref"
+          },
+          "maxItems": 20,
+          "type": "array"
+        },
+        "rule": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 20,
+          "type": "array"
+        },
+        "session": {
+          "$ref": "#/$defs/session"
+        },
+        "since_hash": {
+          "$ref": "#/$defs/hash"
+        },
+        "tier": {
+          "enum": [
+            "HARD",
+            "SOFT"
+          ]
+        },
+        "top": {
+          "default": 10,
+          "maximum": 50,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "name": "get_lint_report",
+    "outputSchema": {
+      "$defs": {
+        "cviolation": {
+          "additionalProperties": false,
+          "properties": {
+            "at_mm": {
+              "items": {
+                "type": "number"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            },
+            "cost": {
+              "type": "number"
+            },
+            "fix": {
+              "items": {
+                "properties": {
+                  "args": {
+                    "type": "object"
+                  },
+                  "tool": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "tool",
+                  "args"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "hint": {
+              "type": "string"
+            },
+            "id": {
+              "$ref": "#/$defs/violationId"
+            },
+            "ids": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "limit": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "magnitude_mm": {
+              "type": "number"
+            },
+            "measured": {
+              "type": "number"
+            },
+            "pins": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "prio": {
+              "enum": [
+                "P1",
+                "P2",
+                "P3"
+              ]
+            },
+            "refs": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "rule": {
+              "type": "string"
+            },
+            "side": {
+              "enum": [
+                "top",
+                "bottom",
+                "both"
+              ]
+            },
+            "tier": {
+              "enum": [
+                "HARD",
+                "SOFT"
+              ]
+            },
+            "truncated": {
+              "type": "boolean"
+            },
+            "unit": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "rule",
+            "tier",
+            "refs",
+            "measured",
+            "limit",
+            "unit",
+            "hint",
+            "fix"
+          ],
+          "type": "object"
+        },
+        "error": {
+          "additionalProperties": false,
+          "properties": {
+            "error": {
+              "additionalProperties": false,
+              "properties": {
+                "code": {
+                  "type": "string"
+                },
+                "details": {
+                  "type": "object"
+                },
+                "hint": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                },
+                "retryable": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "code",
+                "message",
+                "retryable"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "error"
+          ],
+          "type": "object"
+        },
+        "hash": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "page": {
+          "additionalProperties": false,
+          "properties": {
+            "next_cursor": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "returned": {
+              "type": "integer"
+            },
+            "total": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "total",
+            "returned",
+            "next_cursor"
+          ],
+          "type": "object"
+        },
+        "session": {
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
+        },
+        "violationId": {
+          "pattern": "^[A-Z][A-Za-z0-9_-]*:[0-9a-f]{12}$",
+          "type": "string"
+        }
+      },
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "ignored_args": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "page": {
+              "$ref": "#/$defs/page"
+            },
+            "session": {
+              "$ref": "#/$defs/session"
+            },
+            "since": {
+              "additionalProperties": false,
+              "properties": {
+                "available": {
+                  "type": "boolean"
+                },
+                "base": {
+                  "$ref": "#/$defs/hash"
+                },
+                "changed": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "after": {
+                        "type": "number"
+                      },
+                      "before": {
+                        "type": "number"
+                      },
+                      "id": {
+                        "$ref": "#/$defs/violationId"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "before",
+                      "after"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "counts": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "changed": {
+                      "type": "integer"
+                    },
+                    "new": {
+                      "type": "integer"
+                    },
+                    "resolved": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "new",
+                    "resolved",
+                    "changed"
+                  ],
+                  "type": "object"
+                },
+                "new": {
+                  "items": {
+                    "$ref": "#/$defs/violationId"
+                  },
+                  "type": "array"
+                },
+                "resolved": {
+                  "items": {
+                    "$ref": "#/$defs/violationId"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "base",
+                "available"
+              ],
+              "type": "object"
+            },
+            "state_hash": {
+              "$ref": "#/$defs/hash"
+            },
+            "summary": {
+              "additionalProperties": false,
+              "properties": {
+                "by_rule": {
+                  "additionalProperties": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "cost": {
+                        "type": "number"
+                      },
+                      "count": {
+                        "type": "integer"
+                      },
+                      "magnitude_mm": {
+                        "type": "number"
+                      }
+                    },
+                    "required": [
+                      "count"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "object"
+                },
+                "coverage": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "catalog_rows": {
+                      "type": "integer"
+                    },
+                    "checked": {
+                      "type": "integer"
+                    },
+                    "manual": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "checked",
+                    "catalog_rows",
+                    "manual"
+                  ],
+                  "type": "object"
+                },
+                "drc": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "hard": {
+                      "type": "integer"
+                    },
+                    "state": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "state"
+                  ],
+                  "type": "object"
+                },
+                "excluded_nets": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "maxItems": 20,
+                  "type": "array"
+                },
+                "excluded_nets_total": {
+                  "type": "integer"
+                },
+                "hard": {
+                  "type": "integer"
+                },
+                "hard_magnitude_mm": {
+                  "type": "number"
+                },
+                "manual": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "attested": {
+                      "type": "integer"
+                    },
+                    "failed": {
+                      "type": "integer"
+                    },
+                    "stale": {
+                      "type": "integer"
+                    },
+                    "unattested": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "unattested",
+                    "attested",
+                    "stale",
+                    "failed"
+                  ],
+                  "type": "object"
+                },
+                "soft_cost": {
+                  "type": "number"
+                },
+                "unknowns": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "hard",
+                "hard_magnitude_mm",
+                "soft_cost",
+                "by_rule",
+                "unknowns",
+                "manual",
+                "coverage",
+                "excluded_nets",
+                "excluded_nets_total",
+                "drc"
+              ],
+              "type": "object"
+            },
+            "violations": {
+              "items": {
+                "$ref": "#/$defs/cviolation"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "session",
+            "state_hash",
+            "violations",
+            "page"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/error"
+        }
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "annotations": {
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "One violation in full (ids, nets, pins) with its fix list; fix index is the one apply_fix takes.",
+    "inputSchema": {
+      "$defs": {
+        "hash": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "session": {
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
+        },
+        "violationId": {
+          "pattern": "^[A-Z][A-Za-z0-9_-]*:[0-9a-f]{12}$",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/violationId"
+        },
+        "session": {
+          "$ref": "#/$defs/session"
+        },
+        "state_hash": {
+          "$ref": "#/$defs/hash"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "name": "get_violation",
+    "outputSchema": {
+      "$defs": {
+        "error": {
+          "additionalProperties": false,
+          "properties": {
+            "error": {
+              "additionalProperties": false,
+              "properties": {
+                "code": {
+                  "type": "string"
+                },
+                "details": {
+                  "type": "object"
+                },
+                "hint": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                },
+                "retryable": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "code",
+                "message",
+                "retryable"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "error"
+          ],
+          "type": "object"
+        },
+        "hash": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "session": {
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
+        },
+        "violationId": {
+          "pattern": "^[A-Z][A-Za-z0-9_-]*:[0-9a-f]{12}$",
+          "type": "string"
+        }
+      },
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "fixes": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "args": {
+                    "type": "object"
+                  },
+                  "executable": {
+                    "type": "boolean"
+                  },
+                  "index": {
+                    "type": "integer"
+                  },
+                  "reason": {
+                    "type": "string"
+                  },
+                  "tool": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "index",
+                  "tool",
+                  "args",
+                  "executable"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "session": {
+              "$ref": "#/$defs/session"
+            },
+            "state_hash": {
+              "$ref": "#/$defs/hash"
+            },
+            "violation": {
+              "additionalProperties": false,
+              "properties": {
+                "at_mm": {
+                  "items": {
+                    "type": "number"
+                  },
+                  "maxItems": 2,
+                  "minItems": 2,
+                  "type": "array"
+                },
+                "cost": {
+                  "type": "number"
+                },
+                "fix": {
+                  "items": {
+                    "properties": {
+                      "args": {
+                        "type": "object"
+                      },
+                      "tool": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "tool",
+                      "args"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "hint": {
+                  "type": "string"
+                },
+                "id": {
+                  "$ref": "#/$defs/violationId"
+                },
+                "ids": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "limit": {
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "magnitude_mm": {
+                  "type": "number"
+                },
+                "measured": {
+                  "type": "number"
+                },
+                "nets": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "pins": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "prio": {
+                  "enum": [
+                    "P1",
+                    "P2",
+                    "P3"
+                  ]
+                },
+                "refs": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "rule": {
+                  "type": "string"
+                },
+                "side": {
+                  "enum": [
+                    "top",
+                    "bottom",
+                    "both"
+                  ]
+                },
+                "tier": {
+                  "enum": [
+                    "HARD",
+                    "SOFT"
+                  ]
+                },
+                "truncated": {
+                  "type": "boolean"
+                },
+                "unit": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "rule",
+                "tier",
+                "refs",
+                "measured",
+                "limit",
+                "unit",
+                "hint",
+                "fix"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "session",
+            "state_hash",
+            "violation",
+            "fixes"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/error"
+        }
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "annotations": {
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Component poses (KiCad board mm, degrees), locks, holds, boxes; by refs or near a point; paged.",
+    "inputSchema": {
+      "$defs": {
+        "cursor": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "mm": {
+          "maximum": 2000,
+          "minimum": -2000,
+          "type": "number"
+        },
+        "ref": {
+          "maxLength": 64,
+          "minLength": 1,
+          "type": "string"
+        },
+        "session": {
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "$ref": "#/$defs/cursor"
+        },
+        "include_ids": {
+          "default": true,
+          "type": "boolean"
+        },
+        "near": {
+          "additionalProperties": false,
+          "properties": {
+            "radius_mm": {
+              "exclusiveMinimum": 0,
+              "maximum": 200,
+              "type": "number"
+            },
+            "x_mm": {
+              "$ref": "#/$defs/mm"
+            },
+            "y_mm": {
+              "$ref": "#/$defs/mm"
+            }
+          },
+          "required": [
+            "x_mm",
+            "y_mm",
+            "radius_mm"
+          ],
+          "type": "object"
+        },
+        "refs": {
+          "items": {
+            "$ref": "#/$defs/ref"
+          },
+          "maxItems": 50,
+          "type": "array"
+        },
+        "session": {
+          "$ref": "#/$defs/session"
+        }
+      },
+      "type": "object"
+    },
+    "name": "get_components",
+    "outputSchema": {
+      "$defs": {
+        "error": {
+          "additionalProperties": false,
+          "properties": {
+            "error": {
+              "additionalProperties": false,
+              "properties": {
+                "code": {
+                  "type": "string"
+                },
+                "details": {
+                  "type": "object"
+                },
+                "hint": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                },
+                "retryable": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "code",
+                "message",
+                "retryable"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "error"
+          ],
+          "type": "object"
+        },
+        "hash": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "page": {
+          "additionalProperties": false,
+          "properties": {
+            "next_cursor": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "returned": {
+              "type": "integer"
+            },
+            "total": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "total",
+            "returned",
+            "next_cursor"
+          ],
+          "type": "object"
+        },
+        "session": {
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
+        }
+      },
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "components": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "bbox_mm": {
+                    "items": {
+                      "type": "number"
+                    },
+                    "maxItems": 4,
+                    "minItems": 4,
+                    "type": "array"
+                  },
+                  "held": {
+                    "type": "boolean"
+                  },
+                  "id": {
+                    "type": "string"
+                  },
+                  "locked": {
+                    "type": "boolean"
+                  },
+                  "pkg": {
+                    "type": "string"
+                  },
+                  "ref": {
+                    "type": "string"
+                  },
+                  "rot_deg": {
+                    "type": "number"
+                  },
+                  "side": {
+                    "enum": [
+                      "top",
+                      "bottom"
+                    ]
+                  },
+                  "value": {
+                    "type": "string"
+                  },
+                  "x_mm": {
+                    "type": "number"
+                  },
+                  "y_mm": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "ref",
+                  "x_mm",
+                  "y_mm",
+                  "rot_deg",
+                  "side",
+                  "locked",
+                  "held",
+                  "bbox_mm",
+                  "pkg"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "page": {
+              "$ref": "#/$defs/page"
+            },
+            "session": {
+              "$ref": "#/$defs/session"
+            },
+            "state_hash": {
+              "$ref": "#/$defs/hash"
+            }
+          },
+          "required": [
+            "session",
+            "state_hash",
+            "components",
+            "page"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/error"
+        }
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "annotations": {
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Derived board facts (nets, groups, anchors, ...), paged item by item.",
+    "inputSchema": {
+      "$defs": {
+        "cursor": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "session": {
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "$ref": "#/$defs/cursor"
+        },
+        "kinds": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 20,
+          "type": "array"
+        },
+        "session": {
+          "$ref": "#/$defs/session"
+        }
+      },
+      "type": "object"
+    },
+    "name": "get_facts",
+    "outputSchema": {
+      "$defs": {
+        "error": {
+          "additionalProperties": false,
+          "properties": {
+            "error": {
+              "additionalProperties": false,
+              "properties": {
+                "code": {
+                  "type": "string"
+                },
+                "details": {
+                  "type": "object"
+                },
+                "hint": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                },
+                "retryable": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "code",
+                "message",
+                "retryable"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "error"
+          ],
+          "type": "object"
+        },
+        "hash": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "page": {
+          "additionalProperties": false,
+          "properties": {
+            "next_cursor": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "returned": {
+              "type": "integer"
+            },
+            "total": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "total",
+            "returned",
+            "next_cursor"
+          ],
+          "type": "object"
+        },
+        "session": {
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
+        }
+      },
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "items": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "data": {
+                    "type": "object"
+                  },
+                  "kind": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "data"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "kinds_available": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "page": {
+              "$ref": "#/$defs/page"
+            },
+            "session": {
+              "$ref": "#/$defs/session"
+            },
+            "state_hash": {
+              "$ref": "#/$defs/hash"
+            }
+          },
+          "required": [
+            "session",
+            "state_hash",
+            "kinds_available",
+            "items",
+            "page"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/error"
+        }
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "annotations": {
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Dry run of a list of actions (same shape as report fix entries): resolved moves, score delta and violation diff. Nothing is changed.",
+    "inputSchema": {
+      "$defs": {
+        "action": {
+          "additionalProperties": false,
+          "description": "Same shape as a report fix entry. args per tool: move_to {x_mm,y_mm,rot_deg?}; nudge|move_inward|move_out {dx_mm,dy_mm}; rotate {rot_deg}; place_adjacent {target_ref|target_id,target_pin?,side?}; swap {target_ref|target_id}; snap_to_edge {side}; legalise {max_radius_mm?}; lock {}. Every action names the part with ref or id.",
+          "properties": {
+            "args": {
+              "type": "object"
+            },
+            "tool": {
+              "enum": [
+                "move_to",
+                "nudge",
+                "move_inward",
+                "move_out",
+                "rotate",
+                "place_adjacent",
+                "swap",
+                "snap_to_edge",
+                "legalise",
+                "lock",
+                "flip",
+                "pack_and_lock_group",
+                "resize_outline",
+                "adjust_region",
+                "run_placer"
+              ]
+            }
+          },
+          "required": [
+            "tool",
+            "args"
+          ],
+          "type": "object"
+        },
+        "hash": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "session": {
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "properties": {
+        "actions": {
+          "items": {
+            "$ref": "#/$defs/action"
+          },
+          "maxItems": 20,
+          "minItems": 1,
+          "type": "array"
+        },
+        "auto_legalise": {
+          "default": true,
+          "type": "boolean"
+        },
+        "expected_state_hash": {
+          "$ref": "#/$defs/hash"
+        },
+        "session": {
+          "$ref": "#/$defs/session"
+        }
+      },
+      "required": [
+        "actions"
+      ],
+      "type": "object"
+    },
+    "name": "preview_actions",
+    "outputSchema": {
+      "$defs": {
+        "cviolation": {
+          "additionalProperties": false,
+          "properties": {
+            "at_mm": {
+              "items": {
+                "type": "number"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            },
+            "cost": {
+              "type": "number"
+            },
+            "fix": {
+              "items": {
+                "properties": {
+                  "args": {
+                    "type": "object"
+                  },
+                  "tool": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "tool",
+                  "args"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "hint": {
+              "type": "string"
+            },
+            "id": {
+              "$ref": "#/$defs/violationId"
+            },
+            "ids": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "limit": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "magnitude_mm": {
+              "type": "number"
+            },
+            "measured": {
+              "type": "number"
+            },
+            "pins": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "prio": {
+              "enum": [
+                "P1",
+                "P2",
+                "P3"
+              ]
+            },
+            "refs": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "rule": {
+              "type": "string"
+            },
+            "side": {
+              "enum": [
+                "top",
+                "bottom",
+                "both"
+              ]
+            },
+            "tier": {
+              "enum": [
+                "HARD",
+                "SOFT"
+              ]
+            },
+            "truncated": {
+              "type": "boolean"
+            },
+            "unit": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "rule",
+            "tier",
+            "refs",
+            "measured",
+            "limit",
+            "unit",
+            "hint",
+            "fix"
+          ],
+          "type": "object"
+        },
+        "delta": {
+          "additionalProperties": false,
+          "properties": {
+            "hard": {
+              "type": "integer"
+            },
+            "hard_magnitude_mm": {
+              "type": "number"
+            },
+            "soft_cost": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "hard",
+            "hard_magnitude_mm",
+            "soft_cost"
+          ],
+          "type": "object"
+        },
+        "error": {
+          "additionalProperties": false,
+          "properties": {
+            "error": {
+              "additionalProperties": false,
+              "properties": {
+                "code": {
+                  "type": "string"
+                },
+                "details": {
+                  "type": "object"
+                },
+                "hint": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                },
+                "retryable": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "code",
+                "message",
+                "retryable"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "error"
+          ],
+          "type": "object"
+        },
+        "hash": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "pose": {
+          "additionalProperties": false,
+          "properties": {
+            "rot_deg": {
+              "type": "number"
+            },
+            "x_mm": {
+              "type": "number"
+            },
+            "y_mm": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "x_mm",
+            "y_mm",
+            "rot_deg"
+          ],
+          "type": "object"
+        },
+        "score": {
+          "additionalProperties": false,
+          "properties": {
+            "hard": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "hard_magnitude_mm": {
+              "minimum": 0,
+              "type": "number"
+            },
+            "soft_cost": {
+              "minimum": 0,
+              "type": "number"
+            }
+          },
+          "required": [
+            "hard",
+            "hard_magnitude_mm",
+            "soft_cost"
+          ],
+          "type": "object"
+        },
+        "session": {
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
+        },
+        "violationId": {
+          "pattern": "^[A-Z][A-Za-z0-9_-]*:[0-9a-f]{12}$",
+          "type": "string"
+        }
+      },
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "delta": {
+              "$ref": "#/$defs/delta"
+            },
+            "improves": {
+              "type": "boolean"
+            },
+            "refused": {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "code": {
+                      "type": "string"
+                    },
+                    "refs": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "refs"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "resolved": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "error": {
+                    "anyOf": [
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "code": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "code",
+                          "message"
+                        ],
+                        "type": "object"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "index": {
+                    "type": "integer"
+                  },
+                  "legalise_failed": {
+                    "type": "boolean"
+                  },
+                  "legalised": {
+                    "type": "boolean"
+                  },
+                  "moves": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "from": {
+                          "$ref": "#/$defs/pose"
+                        },
+                        "ref": {
+                          "type": "string"
+                        },
+                        "to": {
+                          "$ref": "#/$defs/pose"
+                        }
+                      },
+                      "required": [
+                        "ref",
+                        "from",
+                        "to"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "tool": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "index",
+                  "tool",
+                  "moves",
+                  "legalised",
+                  "legalise_failed",
+                  "error"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "score_after": {
+              "$ref": "#/$defs/score"
+            },
+            "score_before": {
+              "$ref": "#/$defs/score"
+            },
+            "session": {
+              "$ref": "#/$defs/session"
+            },
+            "state_hash_after": {
+              "$ref": "#/$defs/hash"
+            },
+            "state_hash_before": {
+              "$ref": "#/$defs/hash"
+            },
+            "truncated": {
+              "type": "boolean"
+            },
+            "violations": {
+              "additionalProperties": false,
+              "properties": {
+                "changed": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "after": {
+                        "type": "number"
+                      },
+                      "before": {
+                        "type": "number"
+                      },
+                      "id": {
+                        "$ref": "#/$defs/violationId"
+                      },
+                      "rule": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "rule",
+                      "before",
+                      "after"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "counts": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "changed": {
+                      "type": "integer"
+                    },
+                    "new": {
+                      "type": "integer"
+                    },
+                    "resolved": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "new",
+                    "resolved",
+                    "changed"
+                  ],
+                  "type": "object"
+                },
+                "new": {
+                  "items": {
+                    "$ref": "#/$defs/cviolation"
+                  },
+                  "type": "array"
+                },
+                "resolved": {
+                  "items": {
+                    "$ref": "#/$defs/violationId"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "counts",
+                "new",
+                "resolved",
+                "changed"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "session",
+            "state_hash_before",
+            "state_hash_after",
+            "resolved",
+            "refused",
+            "score_before",
+            "score_after",
+            "delta",
+            "improves",
+            "violations"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/error"
+        }
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Apply a list of actions as ONE step (one undo entry in KiCad). Without begin it runs in its own transaction and commits through the HARD gate. Pass expected_state_hash from your last read.",
+    "inputSchema": {
+      "$defs": {
+        "action": {
+          "additionalProperties": false,
+          "description": "Same shape as a report fix entry. args per tool: move_to {x_mm,y_mm,rot_deg?}; nudge|move_inward|move_out {dx_mm,dy_mm}; rotate {rot_deg}; place_adjacent {target_ref|target_id,target_pin?,side?}; swap {target_ref|target_id}; snap_to_edge {side}; legalise {max_radius_mm?}; lock {}. Every action names the part with ref or id.",
+          "properties": {
+            "args": {
+              "type": "object"
+            },
+            "tool": {
+              "enum": [
+                "move_to",
+                "nudge",
+                "move_inward",
+                "move_out",
+                "rotate",
+                "place_adjacent",
+                "swap",
+                "snap_to_edge",
+                "legalise",
+                "lock",
+                "flip",
+                "pack_and_lock_group",
+                "resize_outline",
+                "adjust_region",
+                "run_placer"
+              ]
+            }
+          },
+          "required": [
+            "tool",
+            "args"
+          ],
+          "type": "object"
+        },
+        "hash": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "session": {
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "properties": {
+        "actions": {
+          "items": {
+            "$ref": "#/$defs/action"
+          },
+          "maxItems": 20,
+          "minItems": 1,
+          "type": "array"
+        },
+        "auto_legalise": {
+          "default": true,
+          "type": "boolean"
+        },
+        "expected_state_hash": {
+          "$ref": "#/$defs/hash"
+        },
+        "message": {
+          "maxLength": 80,
+          "type": "string"
+        },
+        "session": {
+          "$ref": "#/$defs/session"
+        }
+      },
+      "required": [
+        "actions"
+      ],
+      "type": "object"
+    },
+    "name": "apply_actions",
+    "outputSchema": {
+      "$defs": {
+        "cviolation": {
+          "additionalProperties": false,
+          "properties": {
+            "at_mm": {
+              "items": {
+                "type": "number"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            },
+            "cost": {
+              "type": "number"
+            },
+            "fix": {
+              "items": {
+                "properties": {
+                  "args": {
+                    "type": "object"
+                  },
+                  "tool": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "tool",
+                  "args"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "hint": {
+              "type": "string"
+            },
+            "id": {
+              "$ref": "#/$defs/violationId"
+            },
+            "ids": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "limit": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "magnitude_mm": {
+              "type": "number"
+            },
+            "measured": {
+              "type": "number"
+            },
+            "pins": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "prio": {
+              "enum": [
+                "P1",
+                "P2",
+                "P3"
+              ]
+            },
+            "refs": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "rule": {
+              "type": "string"
+            },
+            "side": {
+              "enum": [
+                "top",
+                "bottom",
+                "both"
+              ]
+            },
+            "tier": {
+              "enum": [
+                "HARD",
+                "SOFT"
+              ]
+            },
+            "truncated": {
+              "type": "boolean"
+            },
+            "unit": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "rule",
+            "tier",
+            "refs",
+            "measured",
+            "limit",
+            "unit",
+            "hint",
+            "fix"
+          ],
+          "type": "object"
+        },
+        "delta": {
+          "additionalProperties": false,
+          "properties": {
+            "hard": {
+              "type": "integer"
+            },
+            "hard_magnitude_mm": {
+              "type": "number"
+            },
+            "soft_cost": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "hard",
+            "hard_magnitude_mm",
+            "soft_cost"
+          ],
+          "type": "object"
+        },
+        "error": {
+          "additionalProperties": false,
+          "properties": {
+            "error": {
+              "additionalProperties": false,
+              "properties": {
+                "code": {
+                  "type": "string"
+                },
+                "details": {
+                  "type": "object"
+                },
+                "hint": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                },
+                "retryable": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "code",
+                "message",
+                "retryable"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "error"
+          ],
+          "type": "object"
+        },
+        "hash": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "pose": {
+          "additionalProperties": false,
+          "properties": {
+            "rot_deg": {
+              "type": "number"
+            },
+            "x_mm": {
+              "type": "number"
+            },
+            "y_mm": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "x_mm",
+            "y_mm",
+            "rot_deg"
+          ],
+          "type": "object"
+        },
+        "score": {
+          "additionalProperties": false,
+          "properties": {
+            "hard": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "hard_magnitude_mm": {
+              "minimum": 0,
+              "type": "number"
+            },
+            "soft_cost": {
+              "minimum": 0,
+              "type": "number"
+            }
+          },
+          "required": [
+            "hard",
+            "hard_magnitude_mm",
+            "soft_cost"
+          ],
+          "type": "object"
+        },
+        "session": {
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
+        },
+        "txn": {
+          "additionalProperties": false,
+          "properties": {
+            "auto": {
+              "type": "boolean"
+            },
+            "hard_after": {
+              "type": "integer"
+            },
+            "hard_before": {
+              "type": "integer"
+            },
+            "id": {
+              "type": "integer"
+            },
+            "state": {
+              "enum": [
+                "open",
+                "committed",
+                "rolled_back",
+                "reverted",
+                "interrupted"
+              ]
+            },
+            "steps": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "id",
+            "state",
+            "steps",
+            "auto"
+          ],
+          "type": "object"
+        },
+        "violationId": {
+          "pattern": "^[A-Z][A-Za-z0-9_-]*:[0-9a-f]{12}$",
+          "type": "string"
+        }
+      },
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "checkpoint": {
+              "type": "integer"
+            },
+            "committed": {
+              "type": "boolean"
+            },
+            "delta": {
+              "$ref": "#/$defs/delta"
+            },
+            "improves": {
+              "type": "boolean"
+            },
+            "overlays": {
+              "additionalProperties": false,
+              "properties": {
+                "count": {
+                  "type": "integer"
+                },
+                "refreshed": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "refreshed",
+                "count"
+              ],
+              "type": "object"
+            },
+            "prediction_matched": {
+              "type": "boolean"
+            },
+            "refused": {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "code": {
+                      "type": "string"
+                    },
+                    "refs": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "refs"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "resolved": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "error": {
+                    "anyOf": [
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "code": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "code",
+                          "message"
+                        ],
+                        "type": "object"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "index": {
+                    "type": "integer"
+                  },
+                  "legalise_failed": {
+                    "type": "boolean"
+                  },
+                  "legalised": {
+                    "type": "boolean"
+                  },
+                  "moves": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "from": {
+                          "$ref": "#/$defs/pose"
+                        },
+                        "ref": {
+                          "type": "string"
+                        },
+                        "to": {
+                          "$ref": "#/$defs/pose"
+                        }
+                      },
+                      "required": [
+                        "ref",
+                        "from",
+                        "to"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "tool": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "index",
+                  "tool",
+                  "moves",
+                  "legalised",
+                  "legalise_failed",
+                  "error"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "score_after": {
+              "$ref": "#/$defs/score"
+            },
+            "score_before": {
+              "$ref": "#/$defs/score"
+            },
+            "session": {
+              "$ref": "#/$defs/session"
+            },
+            "state_hash_after": {
+              "$ref": "#/$defs/hash"
+            },
+            "state_hash_before": {
+              "$ref": "#/$defs/hash"
+            },
+            "step": {
+              "additionalProperties": false,
+              "properties": {
+                "moved_refs": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "unchanged_refs": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "moved_refs",
+                "unchanged_refs"
+              ],
+              "type": "object"
+            },
+            "truncated": {
+              "type": "boolean"
+            },
+            "txn": {
+              "$ref": "#/$defs/txn"
+            },
+            "violations": {
+              "additionalProperties": false,
+              "properties": {
+                "changed": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "after": {
+                        "type": "number"
+                      },
+                      "before": {
+                        "type": "number"
+                      },
+                      "id": {
+                        "$ref": "#/$defs/violationId"
+                      },
+                      "rule": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "rule",
+                      "before",
+                      "after"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "counts": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "changed": {
+                      "type": "integer"
+                    },
+                    "new": {
+                      "type": "integer"
+                    },
+                    "resolved": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "new",
+                    "resolved",
+                    "changed"
+                  ],
+                  "type": "object"
+                },
+                "new": {
+                  "items": {
+                    "$ref": "#/$defs/cviolation"
+                  },
+                  "type": "array"
+                },
+                "resolved": {
+                  "items": {
+                    "$ref": "#/$defs/violationId"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "counts",
+                "new",
+                "resolved",
+                "changed"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "session",
+            "state_hash_before",
+            "state_hash_after",
+            "resolved",
+            "refused",
+            "score_before",
+            "score_after",
+            "delta",
+            "improves",
+            "violations",
+            "committed",
+            "step",
+            "txn",
+            "checkpoint",
+            "prediction_matched",
+            "overlays"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/error"
+        }
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Apply (or preview with dry_run) fix[index] of a violation through the same path as apply_actions.",
+    "inputSchema": {
+      "$defs": {
+        "hash": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "session": {
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
+        },
+        "violationId": {
+          "pattern": "^[A-Z][A-Za-z0-9_-]*:[0-9a-f]{12}$",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "properties": {
+        "auto_legalise": {
+          "default": true,
+          "type": "boolean"
+        },
+        "dry_run": {
+          "default": false,
+          "type": "boolean"
+        },
+        "expected_state_hash": {
+          "$ref": "#/$defs/hash"
+        },
+        "index": {
+          "default": 0,
+          "maximum": 9,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "session": {
+          "$ref": "#/$defs/session"
+        },
+        "violation_id": {
+          "$ref": "#/$defs/violationId"
+        }
+      },
+      "required": [
+        "violation_id"
+      ],
+      "type": "object"
+    },
+    "name": "apply_fix",
+    "outputSchema": {
+      "$defs": {
+        "cviolation": {
+          "additionalProperties": false,
+          "properties": {
+            "at_mm": {
+              "items": {
+                "type": "number"
+              },
+              "maxItems": 2,
+              "minItems": 2,
+              "type": "array"
+            },
+            "cost": {
+              "type": "number"
+            },
+            "fix": {
+              "items": {
+                "properties": {
+                  "args": {
+                    "type": "object"
+                  },
+                  "tool": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "tool",
+                  "args"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "hint": {
+              "type": "string"
+            },
+            "id": {
+              "$ref": "#/$defs/violationId"
+            },
+            "ids": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "limit": {
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "magnitude_mm": {
+              "type": "number"
+            },
+            "measured": {
+              "type": "number"
+            },
+            "pins": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "prio": {
+              "enum": [
+                "P1",
+                "P2",
+                "P3"
+              ]
+            },
+            "refs": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "rule": {
+              "type": "string"
+            },
+            "side": {
+              "enum": [
+                "top",
+                "bottom",
+                "both"
+              ]
+            },
+            "tier": {
+              "enum": [
+                "HARD",
+                "SOFT"
+              ]
+            },
+            "truncated": {
+              "type": "boolean"
+            },
+            "unit": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id",
+            "rule",
+            "tier",
+            "refs",
+            "measured",
+            "limit",
+            "unit",
+            "hint",
+            "fix"
+          ],
+          "type": "object"
+        },
+        "delta": {
+          "additionalProperties": false,
+          "properties": {
+            "hard": {
+              "type": "integer"
+            },
+            "hard_magnitude_mm": {
+              "type": "number"
+            },
+            "soft_cost": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "hard",
+            "hard_magnitude_mm",
+            "soft_cost"
+          ],
+          "type": "object"
+        },
+        "error": {
+          "additionalProperties": false,
+          "properties": {
+            "error": {
+              "additionalProperties": false,
+              "properties": {
+                "code": {
+                  "type": "string"
+                },
+                "details": {
+                  "type": "object"
+                },
+                "hint": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                },
+                "retryable": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "code",
+                "message",
+                "retryable"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "error"
+          ],
+          "type": "object"
+        },
+        "hash": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "pose": {
+          "additionalProperties": false,
+          "properties": {
+            "rot_deg": {
+              "type": "number"
+            },
+            "x_mm": {
+              "type": "number"
+            },
+            "y_mm": {
+              "type": "number"
+            }
+          },
+          "required": [
+            "x_mm",
+            "y_mm",
+            "rot_deg"
+          ],
+          "type": "object"
+        },
+        "score": {
+          "additionalProperties": false,
+          "properties": {
+            "hard": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "hard_magnitude_mm": {
+              "minimum": 0,
+              "type": "number"
+            },
+            "soft_cost": {
+              "minimum": 0,
+              "type": "number"
+            }
+          },
+          "required": [
+            "hard",
+            "hard_magnitude_mm",
+            "soft_cost"
+          ],
+          "type": "object"
+        },
+        "session": {
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
+        },
+        "txn": {
+          "additionalProperties": false,
+          "properties": {
+            "auto": {
+              "type": "boolean"
+            },
+            "hard_after": {
+              "type": "integer"
+            },
+            "hard_before": {
+              "type": "integer"
+            },
+            "id": {
+              "type": "integer"
+            },
+            "state": {
+              "enum": [
+                "open",
+                "committed",
+                "rolled_back",
+                "reverted",
+                "interrupted"
+              ]
+            },
+            "steps": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "id",
+            "state",
+            "steps",
+            "auto"
+          ],
+          "type": "object"
+        },
+        "violationId": {
+          "pattern": "^[A-Z][A-Za-z0-9_-]*:[0-9a-f]{12}$",
+          "type": "string"
+        }
+      },
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "checkpoint": {
+              "type": "integer"
+            },
+            "committed": {
+              "type": "boolean"
+            },
+            "delta": {
+              "$ref": "#/$defs/delta"
+            },
+            "fix": {
+              "additionalProperties": false,
+              "properties": {
+                "args": {
+                  "type": "object"
+                },
+                "tool": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "tool",
+                "args"
+              ],
+              "type": "object"
+            },
+            "improves": {
+              "type": "boolean"
+            },
+            "overlays": {
+              "additionalProperties": false,
+              "properties": {
+                "count": {
+                  "type": "integer"
+                },
+                "refreshed": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "refreshed",
+                "count"
+              ],
+              "type": "object"
+            },
+            "prediction_matched": {
+              "type": "boolean"
+            },
+            "refused": {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "properties": {
+                    "code": {
+                      "type": "string"
+                    },
+                    "refs": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "refs"
+                  ],
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "resolved": {
+              "items": {
+                "additionalProperties": false,
+                "properties": {
+                  "error": {
+                    "anyOf": [
+                      {
+                        "additionalProperties": false,
+                        "properties": {
+                          "code": {
+                            "type": "string"
+                          },
+                          "message": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "code",
+                          "message"
+                        ],
+                        "type": "object"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "index": {
+                    "type": "integer"
+                  },
+                  "legalise_failed": {
+                    "type": "boolean"
+                  },
+                  "legalised": {
+                    "type": "boolean"
+                  },
+                  "moves": {
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "from": {
+                          "$ref": "#/$defs/pose"
+                        },
+                        "ref": {
+                          "type": "string"
+                        },
+                        "to": {
+                          "$ref": "#/$defs/pose"
+                        }
+                      },
+                      "required": [
+                        "ref",
+                        "from",
+                        "to"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  },
+                  "tool": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "index",
+                  "tool",
+                  "moves",
+                  "legalised",
+                  "legalise_failed",
+                  "error"
+                ],
+                "type": "object"
+              },
+              "type": "array"
+            },
+            "score_after": {
+              "$ref": "#/$defs/score"
+            },
+            "score_before": {
+              "$ref": "#/$defs/score"
+            },
+            "session": {
+              "$ref": "#/$defs/session"
+            },
+            "state_hash_after": {
+              "$ref": "#/$defs/hash"
+            },
+            "state_hash_before": {
+              "$ref": "#/$defs/hash"
+            },
+            "step": {
+              "additionalProperties": false,
+              "properties": {
+                "moved_refs": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "unchanged_refs": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "moved_refs",
+                "unchanged_refs"
+              ],
+              "type": "object"
+            },
+            "truncated": {
+              "type": "boolean"
+            },
+            "txn": {
+              "$ref": "#/$defs/txn"
+            },
+            "violations": {
+              "additionalProperties": false,
+              "properties": {
+                "changed": {
+                  "items": {
+                    "additionalProperties": false,
+                    "properties": {
+                      "after": {
+                        "type": "number"
+                      },
+                      "before": {
+                        "type": "number"
+                      },
+                      "id": {
+                        "$ref": "#/$defs/violationId"
+                      },
+                      "rule": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "rule",
+                      "before",
+                      "after"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "counts": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "changed": {
+                      "type": "integer"
+                    },
+                    "new": {
+                      "type": "integer"
+                    },
+                    "resolved": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "new",
+                    "resolved",
+                    "changed"
+                  ],
+                  "type": "object"
+                },
+                "new": {
+                  "items": {
+                    "$ref": "#/$defs/cviolation"
+                  },
+                  "type": "array"
+                },
+                "resolved": {
+                  "items": {
+                    "$ref": "#/$defs/violationId"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "counts",
+                "new",
+                "resolved",
+                "changed"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "session",
+            "state_hash_before",
+            "state_hash_after",
+            "resolved",
+            "refused",
+            "score_before",
+            "score_after",
+            "delta",
+            "improves",
+            "violations",
+            "fix"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/error"
+        }
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Open a transaction: a checkpoint to commit or roll back several steps together.",
+    "inputSchema": {
+      "$defs": {
+        "session": {
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "maxLength": 80,
+          "type": "string"
+        },
+        "session": {
+          "$ref": "#/$defs/session"
+        }
+      },
+      "type": "object"
+    },
+    "name": "begin",
+    "outputSchema": {
+      "$defs": {
+        "error": {
+          "additionalProperties": false,
+          "properties": {
+            "error": {
+              "additionalProperties": false,
+              "properties": {
+                "code": {
+                  "type": "string"
+                },
+                "details": {
+                  "type": "object"
+                },
+                "hint": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                },
+                "retryable": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "code",
+                "message",
+                "retryable"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "error"
+          ],
+          "type": "object"
+        },
+        "hash": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "score": {
+          "additionalProperties": false,
+          "properties": {
+            "hard": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "hard_magnitude_mm": {
+              "minimum": 0,
+              "type": "number"
+            },
+            "soft_cost": {
+              "minimum": 0,
+              "type": "number"
+            }
+          },
+          "required": [
+            "hard",
+            "hard_magnitude_mm",
+            "soft_cost"
+          ],
+          "type": "object"
+        },
+        "session": {
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
+        },
+        "txn": {
+          "additionalProperties": false,
+          "properties": {
+            "auto": {
+              "type": "boolean"
+            },
+            "hard_after": {
+              "type": "integer"
+            },
+            "hard_before": {
+              "type": "integer"
+            },
+            "id": {
+              "type": "integer"
+            },
+            "state": {
+              "enum": [
+                "open",
+                "committed",
+                "rolled_back",
+                "reverted",
+                "interrupted"
+              ]
+            },
+            "steps": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "id",
+            "state",
+            "steps",
+            "auto"
+          ],
+          "type": "object"
+        }
+      },
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "checkpoint": {
+              "type": "integer"
+            },
+            "score": {
+              "$ref": "#/$defs/score"
+            },
+            "session": {
+              "$ref": "#/$defs/session"
+            },
+            "state_hash": {
+              "$ref": "#/$defs/hash"
+            },
+            "txn": {
+              "$ref": "#/$defs/txn"
+            }
+          },
+          "required": [
+            "session",
+            "txn",
+            "checkpoint",
+            "state_hash",
+            "score"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/error"
+        }
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Commit the open transaction through the HARD gate: when the HARD count rose it is rolled back.",
+    "inputSchema": {
+      "$defs": {
+        "session": {
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "$ref": "#/$defs/session"
+        }
+      },
+      "type": "object"
+    },
+    "name": "commit",
+    "outputSchema": {
+      "$defs": {
+        "error": {
+          "additionalProperties": false,
+          "properties": {
+            "error": {
+              "additionalProperties": false,
+              "properties": {
+                "code": {
+                  "type": "string"
+                },
+                "details": {
+                  "type": "object"
+                },
+                "hint": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                },
+                "retryable": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "code",
+                "message",
+                "retryable"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "error"
+          ],
+          "type": "object"
+        },
+        "hash": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "rollback": {
+          "additionalProperties": false,
+          "properties": {
+            "conflict_refs": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "exact": {
+              "type": "boolean"
+            },
+            "recreated": {
+              "type": "integer"
+            },
+            "removed": {
+              "type": "integer"
+            },
+            "restored_refs": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "restored_refs",
+            "conflict_refs",
+            "removed",
+            "recreated",
+            "exact"
+          ],
+          "type": "object"
+        },
+        "score": {
+          "additionalProperties": false,
+          "properties": {
+            "hard": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "hard_magnitude_mm": {
+              "minimum": 0,
+              "type": "number"
+            },
+            "soft_cost": {
+              "minimum": 0,
+              "type": "number"
+            }
+          },
+          "required": [
+            "hard",
+            "hard_magnitude_mm",
+            "soft_cost"
+          ],
+          "type": "object"
+        },
+        "session": {
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
+        },
+        "txn": {
+          "additionalProperties": false,
+          "properties": {
+            "auto": {
+              "type": "boolean"
+            },
+            "hard_after": {
+              "type": "integer"
+            },
+            "hard_before": {
+              "type": "integer"
+            },
+            "id": {
+              "type": "integer"
+            },
+            "state": {
+              "enum": [
+                "open",
+                "committed",
+                "rolled_back",
+                "reverted",
+                "interrupted"
+              ]
+            },
+            "steps": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "id",
+            "state",
+            "steps",
+            "auto"
+          ],
+          "type": "object"
+        }
+      },
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "committed": {
+              "type": "boolean"
+            },
+            "hard_after": {
+              "type": "integer"
+            },
+            "hard_before": {
+              "type": "integer"
+            },
+            "rollback": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/rollback"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "score": {
+              "$ref": "#/$defs/score"
+            },
+            "session": {
+              "$ref": "#/$defs/session"
+            },
+            "state_hash": {
+              "$ref": "#/$defs/hash"
+            },
+            "txn": {
+              "$ref": "#/$defs/txn"
+            }
+          },
+          "required": [
+            "session",
+            "txn",
+            "committed",
+            "hard_before",
+            "hard_after",
+            "rollback",
+            "state_hash",
+            "score"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/error"
+        }
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Roll back the open transaction with one compensating commit.",
+    "inputSchema": {
+      "$defs": {
+        "session": {
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "$ref": "#/$defs/session"
+        }
+      },
+      "type": "object"
+    },
+    "name": "rollback",
+    "outputSchema": {
+      "$defs": {
+        "error": {
+          "additionalProperties": false,
+          "properties": {
+            "error": {
+              "additionalProperties": false,
+              "properties": {
+                "code": {
+                  "type": "string"
+                },
+                "details": {
+                  "type": "object"
+                },
+                "hint": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                },
+                "retryable": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "code",
+                "message",
+                "retryable"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "error"
+          ],
+          "type": "object"
+        },
+        "hash": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "rollback": {
+          "additionalProperties": false,
+          "properties": {
+            "conflict_refs": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "exact": {
+              "type": "boolean"
+            },
+            "recreated": {
+              "type": "integer"
+            },
+            "removed": {
+              "type": "integer"
+            },
+            "restored_refs": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "restored_refs",
+            "conflict_refs",
+            "removed",
+            "recreated",
+            "exact"
+          ],
+          "type": "object"
+        },
+        "score": {
+          "additionalProperties": false,
+          "properties": {
+            "hard": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "hard_magnitude_mm": {
+              "minimum": 0,
+              "type": "number"
+            },
+            "soft_cost": {
+              "minimum": 0,
+              "type": "number"
+            }
+          },
+          "required": [
+            "hard",
+            "hard_magnitude_mm",
+            "soft_cost"
+          ],
+          "type": "object"
+        },
+        "session": {
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
+        },
+        "txn": {
+          "additionalProperties": false,
+          "properties": {
+            "auto": {
+              "type": "boolean"
+            },
+            "hard_after": {
+              "type": "integer"
+            },
+            "hard_before": {
+              "type": "integer"
+            },
+            "id": {
+              "type": "integer"
+            },
+            "state": {
+              "enum": [
+                "open",
+                "committed",
+                "rolled_back",
+                "reverted",
+                "interrupted"
+              ]
+            },
+            "steps": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "id",
+            "state",
+            "steps",
+            "auto"
+          ],
+          "type": "object"
+        }
+      },
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "rollback": {
+              "$ref": "#/$defs/rollback"
+            },
+            "score": {
+              "$ref": "#/$defs/score"
+            },
+            "session": {
+              "$ref": "#/$defs/session"
+            },
+            "state_hash": {
+              "$ref": "#/$defs/hash"
+            },
+            "txn": {
+              "$ref": "#/$defs/txn"
+            }
+          },
+          "required": [
+            "session",
+            "txn",
+            "rollback",
+            "state_hash",
+            "score"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/error"
+        }
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Go back to a checkpoint with a compensating transaction (HARD gated). Parts the user touched since are reported as conflict_refs.",
+    "inputSchema": {
+      "$defs": {
+        "session": {
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "properties": {
+        "checkpoint": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "session": {
+          "$ref": "#/$defs/session"
+        }
+      },
+      "required": [
+        "checkpoint"
+      ],
+      "type": "object"
+    },
+    "name": "revert_to",
+    "outputSchema": {
+      "$defs": {
+        "error": {
+          "additionalProperties": false,
+          "properties": {
+            "error": {
+              "additionalProperties": false,
+              "properties": {
+                "code": {
+                  "type": "string"
+                },
+                "details": {
+                  "type": "object"
+                },
+                "hint": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                },
+                "retryable": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "code",
+                "message",
+                "retryable"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "error"
+          ],
+          "type": "object"
+        },
+        "hash": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "rollback": {
+          "additionalProperties": false,
+          "properties": {
+            "conflict_refs": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "exact": {
+              "type": "boolean"
+            },
+            "recreated": {
+              "type": "integer"
+            },
+            "removed": {
+              "type": "integer"
+            },
+            "restored_refs": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "restored_refs",
+            "conflict_refs",
+            "removed",
+            "recreated",
+            "exact"
+          ],
+          "type": "object"
+        },
+        "score": {
+          "additionalProperties": false,
+          "properties": {
+            "hard": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "hard_magnitude_mm": {
+              "minimum": 0,
+              "type": "number"
+            },
+            "soft_cost": {
+              "minimum": 0,
+              "type": "number"
+            }
+          },
+          "required": [
+            "hard",
+            "hard_magnitude_mm",
+            "soft_cost"
+          ],
+          "type": "object"
+        },
+        "session": {
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
+        },
+        "txn": {
+          "additionalProperties": false,
+          "properties": {
+            "auto": {
+              "type": "boolean"
+            },
+            "hard_after": {
+              "type": "integer"
+            },
+            "hard_before": {
+              "type": "integer"
+            },
+            "id": {
+              "type": "integer"
+            },
+            "state": {
+              "enum": [
+                "open",
+                "committed",
+                "rolled_back",
+                "reverted",
+                "interrupted"
+              ]
+            },
+            "steps": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "id",
+            "state",
+            "steps",
+            "auto"
+          ],
+          "type": "object"
+        }
+      },
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "committed": {
+              "type": "boolean"
+            },
+            "hard_after": {
+              "type": "integer"
+            },
+            "hard_before": {
+              "type": "integer"
+            },
+            "rollback": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/rollback"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "score": {
+              "$ref": "#/$defs/score"
+            },
+            "session": {
+              "$ref": "#/$defs/session"
+            },
+            "state_hash": {
+              "$ref": "#/$defs/hash"
+            },
+            "txn": {
+              "$ref": "#/$defs/txn"
+            }
+          },
+          "required": [
+            "session",
+            "txn",
+            "committed",
+            "hard_before",
+            "hard_after",
+            "rollback",
+            "state_hash",
+            "score"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/error"
+        }
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Draw violation markers on the overlay layer the human chose (one commit).",
+    "inputSchema": {
+      "$defs": {
+        "session": {
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "properties": {
+        "rules": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 20,
+          "type": "array"
+        },
+        "session": {
+          "$ref": "#/$defs/session"
+        },
+        "tiers": {
+          "items": {
+            "enum": [
+              "HARD",
+              "SOFT"
+            ]
+          },
+          "type": "array"
+        },
+        "top": {
+          "default": 50,
+          "maximum": 200,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "name": "render_overlays",
+    "outputSchema": {
+      "$defs": {
+        "error": {
+          "additionalProperties": false,
+          "properties": {
+            "error": {
+              "additionalProperties": false,
+              "properties": {
+                "code": {
+                  "type": "string"
+                },
+                "details": {
+                  "type": "object"
+                },
+                "hint": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                },
+                "retryable": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "code",
+                "message",
+                "retryable"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "error"
+          ],
+          "type": "object"
+        },
+        "hash": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "session": {
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
+        }
+      },
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "created": {
+              "type": "integer"
+            },
+            "deleted": {
+              "type": "integer"
+            },
+            "layer": {
+              "type": "string"
+            },
+            "session": {
+              "$ref": "#/$defs/session"
+            },
+            "state_hash": {
+              "$ref": "#/$defs/hash"
+            }
+          },
+          "required": [
+            "session",
+            "layer",
+            "created",
+            "deleted",
+            "state_hash"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/error"
+        }
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Remove every copperlint overlay marker (one commit); other items are untouched.",
+    "inputSchema": {
+      "$defs": {
+        "session": {
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "$ref": "#/$defs/session"
+        }
+      },
+      "type": "object"
+    },
+    "name": "clear_overlays",
+    "outputSchema": {
+      "$defs": {
+        "error": {
+          "additionalProperties": false,
+          "properties": {
+            "error": {
+              "additionalProperties": false,
+              "properties": {
+                "code": {
+                  "type": "string"
+                },
+                "details": {
+                  "type": "object"
+                },
+                "hint": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                },
+                "retryable": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "code",
+                "message",
+                "retryable"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "error"
+          ],
+          "type": "object"
+        },
+        "session": {
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
+        }
+      },
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "deleted": {
+              "type": "integer"
+            },
+            "missing": {
+              "type": "integer"
+            },
+            "session": {
+              "$ref": "#/$defs/session"
+            }
+          },
+          "required": [
+            "session",
+            "deleted",
+            "missing"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/error"
+        }
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Select (and zoom to) parts in KiCad so the human sees what you mean. Live sessions only.",
+    "inputSchema": {
+      "$defs": {
+        "cid": {
+          "description": "component id: symbol path or fp:<uuid>",
+          "maxLength": 512,
+          "minLength": 1,
+          "type": "string"
+        },
+        "ref": {
+          "maxLength": 64,
+          "minLength": 1,
+          "type": "string"
+        },
+        "session": {
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
+        },
+        "violationId": {
+          "pattern": "^[A-Z][A-Za-z0-9_-]*:[0-9a-f]{12}$",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "required": [
+            "refs"
+          ]
+        },
+        {
+          "required": [
+            "ids"
+          ]
+        },
+        {
+          "required": [
+            "violation_id"
+          ]
+        }
+      ],
+      "properties": {
+        "ids": {
+          "items": {
+            "$ref": "#/$defs/cid"
+          },
+          "maxItems": 50,
+          "type": "array"
+        },
+        "refs": {
+          "items": {
+            "$ref": "#/$defs/ref"
+          },
+          "maxItems": 50,
+          "type": "array"
+        },
+        "session": {
+          "$ref": "#/$defs/session"
+        },
+        "violation_id": {
+          "$ref": "#/$defs/violationId"
+        },
+        "zoom": {
+          "default": true,
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "name": "select_in_kicad",
+    "outputSchema": {
+      "$defs": {
+        "error": {
+          "additionalProperties": false,
+          "properties": {
+            "error": {
+              "additionalProperties": false,
+              "properties": {
+                "code": {
+                  "type": "string"
+                },
+                "details": {
+                  "type": "object"
+                },
+                "hint": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                },
+                "retryable": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "code",
+                "message",
+                "retryable"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "error"
+          ],
+          "type": "object"
+        },
+        "session": {
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
+        }
+      },
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "selected_refs": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "session": {
+              "$ref": "#/$defs/session"
+            },
+            "zoomed": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "session",
+            "selected_refs",
+            "zoomed"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/error"
+        }
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Start a kicad-cli DRC job on a temporary copy; poll get_job.",
+    "inputSchema": {
+      "$defs": {
+        "session": {
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "$ref": "#/$defs/session"
+        }
+      },
+      "type": "object"
+    },
+    "name": "run_drc",
+    "outputSchema": {
+      "$defs": {
+        "error": {
+          "additionalProperties": false,
+          "properties": {
+            "error": {
+              "additionalProperties": false,
+              "properties": {
+                "code": {
+                  "type": "string"
+                },
+                "details": {
+                  "type": "object"
+                },
+                "hint": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                },
+                "retryable": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "code",
+                "message",
+                "retryable"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "error"
+          ],
+          "type": "object"
+        },
+        "session": {
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
+        }
+      },
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "job": {
+              "pattern": "^job-[1-9][0-9]*$",
+              "type": "string"
+            },
+            "session": {
+              "$ref": "#/$defs/session"
+            }
+          },
+          "required": [
+            "session",
+            "job"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/error"
+        }
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "annotations": {
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Status and result of a job (DRC or human checkpoint).",
+    "inputSchema": {
+      "$defs": {
+        "session": {
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "properties": {
+        "job": {
+          "pattern": "^job-[1-9][0-9]*$",
+          "type": "string"
+        },
+        "session": {
+          "$ref": "#/$defs/session"
+        }
+      },
+      "required": [
+        "job"
+      ],
+      "type": "object"
+    },
+    "name": "get_job",
+    "outputSchema": {
+      "$defs": {
+        "error": {
+          "additionalProperties": false,
+          "properties": {
+            "error": {
+              "additionalProperties": false,
+              "properties": {
+                "code": {
+                  "type": "string"
+                },
+                "details": {
+                  "type": "object"
+                },
+                "hint": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                },
+                "retryable": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "code",
+                "message",
+                "retryable"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "error"
+          ],
+          "type": "object"
+        },
+        "session": {
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
+        }
+      },
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "error": {
+              "additionalProperties": false,
+              "properties": {
+                "code": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "code",
+                "message"
+              ],
+              "type": "object"
+            },
+            "job": {
+              "type": "string"
+            },
+            "kind": {
+              "enum": [
+                "drc",
+                "checkpoint"
+              ]
+            },
+            "result": {
+              "type": "object"
+            },
+            "session": {
+              "$ref": "#/$defs/session"
+            },
+            "status": {
+              "enum": [
+                "queued",
+                "running",
+                "done",
+                "failed",
+                "cancelled"
+              ]
+            }
+          },
+          "required": [
+            "session",
+            "job",
+            "kind",
+            "status"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/error"
+        }
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Ask the human to look and decide (CP2, CP3 or review) in the copperlint window; poll get_job.",
+    "inputSchema": {
+      "$defs": {
+        "session": {
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "enum": [
+            "CP2",
+            "CP3",
+            "review"
+          ]
+        },
+        "message": {
+          "maxLength": 500,
+          "minLength": 1,
+          "type": "string"
+        },
+        "session": {
+          "$ref": "#/$defs/session"
+        }
+      },
+      "required": [
+        "kind",
+        "message"
+      ],
+      "type": "object"
+    },
+    "name": "request_human_checkpoint",
+    "outputSchema": {
+      "$defs": {
+        "error": {
+          "additionalProperties": false,
+          "properties": {
+            "error": {
+              "additionalProperties": false,
+              "properties": {
+                "code": {
+                  "type": "string"
+                },
+                "details": {
+                  "type": "object"
+                },
+                "hint": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                },
+                "retryable": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "code",
+                "message",
+                "retryable"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "error"
+          ],
+          "type": "object"
+        },
+        "session": {
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
+        }
+      },
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "job": {
+              "type": "string"
+            },
+            "session": {
+              "$ref": "#/$defs/session"
+            }
+          },
+          "required": [
+            "session",
+            "job"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/error"
+        }
+      ],
+      "type": "object"
+    }
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Offline sessions: write the session's board to a new folder (never over the source).",
+    "inputSchema": {
+      "$defs": {
+        "session": {
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "properties": {
+        "dest_dir": {
+          "maxLength": 4096,
+          "type": "string"
+        },
+        "session": {
+          "$ref": "#/$defs/session"
+        }
+      },
+      "type": "object"
+    },
+    "name": "export_copy",
+    "outputSchema": {
+      "$defs": {
+        "error": {
+          "additionalProperties": false,
+          "properties": {
+            "error": {
+              "additionalProperties": false,
+              "properties": {
+                "code": {
+                  "type": "string"
+                },
+                "details": {
+                  "type": "object"
+                },
+                "hint": {
+                  "type": "string"
+                },
+                "message": {
+                  "type": "string"
+                },
+                "retryable": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "code",
+                "message",
+                "retryable"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "error"
+          ],
+          "type": "object"
+        },
+        "session": {
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
+        }
+      },
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "moved_refs": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "path": {
+              "type": "string"
+            },
+            "session": {
+              "$ref": "#/$defs/session"
+            }
+          },
+          "required": [
+            "session",
+            "path",
+            "moved_refs"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/error"
+        }
+      ],
+      "type": "object"
+    }
+  }
+]

@@ -152,8 +152,10 @@ def test_error_envelope_shape(running: Running) -> None:
     assert dumps(r.json()) == r.body  # sorted, compact
 
 
-def test_mcp_route_exists_but_is_not_installed(running: Running) -> None:
-    assert running.request("POST", "/mcp", body={}).status == 501
+def test_mcp_route_speaks_json_rpc(running: Running) -> None:
+    r = running.request("POST", "/mcp", body={})
+    assert r.status == 400
+    assert r.json()["error"]["code"] == -32600
     assert running.request("PUT", "/mcp", body={}).status == 405
 
 

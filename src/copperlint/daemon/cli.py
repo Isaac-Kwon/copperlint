@@ -45,6 +45,8 @@ def add_parsers(sub: Any) -> None:
     a.add_argument("file", nargs="?", type=Path, help=".kicad_pcb to open offline, or a report .json")
     a.add_argument("--print-url", action="store_true", help="print a fresh one-time launch URL, do not open")
     a.add_argument("--no-browser", action="store_true", help="same as --print-url")
+    ms = sub.add_parser("mcp-stdio", help="MCP over stdio for coding agents (proxies to the daemon)")
+    ms.add_argument("--no-start", action="store_true", help="fail instead of starting the daemon")
     m = sub.add_parser("mcp-config", help="print the MCP client configuration")
     m.add_argument(
         "--http", action="store_true", help="direct HTTP config with the current token (changes on restart)"
@@ -64,6 +66,10 @@ def run(ns: argparse.Namespace) -> int:
             open_browser=not (ns.print_url or ns.no_browser),
             print_only=ns.print_url or ns.no_browser,
         )
+    if ns.command == "mcp-stdio":
+        from copperlint.mcp.stdio import main as stdio_main
+
+        return stdio_main(start=not ns.no_start)
     if ns.command == "mcp-config":
         return cmd_mcp_config(ns.http)
     return EXIT_ERROR

@@ -1,0 +1,1223 @@
+"""The 21 MCP tools: argument validation, calls into the board session service, result shaping.
+
+Every handler takes ``(env, ms, args)`` and returns the output object of its schema, or raises
+``ServiceError``. Nothing here touches KiCad, the network or files except path validation; all board work
+goes through ``BoardSessionService``. Results are deterministic: no clock values, no random ids.
+"""
+
+from __future__ import annotations
+
+import functools
+import logging
+import re
+import threading
+import time
+from collections import deque
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Any
+
+from jsonschema import Draft202012Validator
+from jsonschema.exceptions import ValidationError
+
+from copperlint.daemon.errors import ServiceError
+from copperlint.daemon.security import validate_client_path, validate_export_dest
+from copperlint.daemon.service import BoardSessionService, Daemon, SessionSpec
+from copperlint.mcp import schemas
+from copperlint.mcp.paging import (
+    BUDGET,
+    LruMap,
+    decode_cursor,
+    encode_cursor,
+    filter_hash,
+    fit_rows,
+    size,
+    state_prefix,
+)
+
+JsonDict = dict[str, Any]
+Handler = Callable[["ToolEnv", "McpSession", JsonDict], JsonDict]
+
+HINT_LIMIT = 200
+MAX_ACTIONS = 20
+
+
+# ---- MCP session state and shared environment -------------------------------------------------------
+
+
+@dataclass
+class McpSession:
+    """One MCP client session: negotiation result, rate window, step budgets and accounting."""
+
+    id: str
+    protocol_version: str
+    created: float
+    last_used: float
+    initialized: bool = False
+    calls: deque[float] = field(default_factory=lambda: deque())
+    session_steps: int = 0
+    txn_steps: int = 0
+    explicit_txn: bool = False
+    touched: set[str] = field(default_factory=lambda: set())
+    tool_calls: dict[str, int] = field(default_factory=lambda: {})
+    chars_in: dict[str, int] = field(default_factory=lambda: {})
+    chars_out: dict[str, int] = field(default_factory=lambda: {})
+    commits: int = 0
+    rollbacks: int = 0
+    busy_s: float = 0.0
+    lock: threading.Lock = field(default_factory=threading.Lock)
+
+    @property
+    def actor(self) -> str:
+        return f"agent:{self.id}"
+
+    def accounting(self, now: float) -> JsonDict:
+        with self.lock:
+            return {
+                "board_sessions": sorted(self.touched),
+                "calls": sum(self.tool_calls.values()),
+                "calls_by_tool": dict(sorted(self.tool_calls.items())),
+                "chars_in": dict(sorted(self.chars_in.items())),
+                "chars_out": dict(sorted(self.chars_out.items())),
+                "steps": self.session_steps,
+                "commits": self.commits,
+                "rollbacks": self.rollbacks,
+                "wall_time_s": round(now - self.created, 3),
+                "busy_s": round(self.busy_s, 3),
+                "protocol_version": self.protocol_version,
+            }
+
+
+class ToolEnv:
+    """What the tools share across MCP sessions: the daemon, cursor filter store, seen state hashes."""
+
+    def __init__(self, daemon: Daemon) -> None:
+        self.daemon = daemon
+        self.config = daemon.config
+        self.filters: LruMap[JsonDict] = LruMap(64)
+        self._states: dict[str, LruMap[str]] = {}
+        self._lock = threading.Lock()
+        self.logger = logging.getLogger(f"copperlint.daemon.{daemon.instance_id}")
+
+    def note_state(self, sid: str, state_hash: str | None) -> None:
+        if not state_hash:
+            return
+        with self._lock:
+            lru = self._states.setdefault(sid, LruMap(32))
+        lru.put(state_prefix(state_hash), state_hash)
+
+    def full_state(self, sid: str, prefix: str) -> str | None:
+        with self._lock:
+            lru = self._states.get(sid)
+        return lru.get(prefix) if lru else None
+
+
+# ---- argument validation ---------------------------------------------------------------------------
+
+
+@functools.cache
+def _validator(name: str) -> Draft202012Validator:
+    return Draft202012Validator(schemas.input_schema(name))
+
+
+def _fmt_path(parts: Sequence[Any]) -> str:
+    out = ""
+    for p in parts:
+        if isinstance(p, int):
+            out += f"[{p}]"
+        else:
+            out += f".{p}" if out else str(p)
+    return out
+
+
+def _error_text(err: ValidationError) -> str:
+    path = list(err.absolute_path)
+    inst: Any = err.instance
+    rule: Any = err.validator_value
+    schema: Any = err.schema
+    if err.validator == "required" and isinstance(inst, dict):
+        missing = [k for k in rule if k not in inst]
+        return f"{_fmt_path([*path, missing[0]])}: is a required property"
+    if err.validator == "additionalProperties" and isinstance(inst, dict):
+        known = schema.get("properties", {})
+        extra = sorted(k for k in inst if k not in known)
+        if extra:
+            return f"{_fmt_path([*path, extra[0]])}: unknown argument"
+    where = _fmt_path(path) or "arguments"
+    if err.validator in ("oneOf", "anyOf") and not path:
+        return f"{where}: {_one_of_text(err)}"
+    return f"{where}: {err.message}"
+
+
+def _one_of_text(err: ValidationError) -> str:
+    names: list[str] = []
+    branches: Any = err.validator_value
+    for sub in branches:
+        names.extend(sub.get("required", []))
+    return f"exactly one of {', '.join(names)} is required" if names else err.message
+
+
+def _first_error(errors: Sequence[ValidationError]) -> ValidationError:
+    return min(errors, key=lambda e: (_fmt_path(list(e.absolute_path)), e.message))
+
+
+def _bad_args(message: str) -> ServiceError:
+    return ServiceError("invalid_arguments", message)
+
+
+def validate_args(name: str, arguments: JsonDict) -> JsonDict:
+    errors = list(_validator(name).iter_errors(arguments))
+    if errors:
+        raise _bad_args(_error_text(_first_error(errors)))
+    if name in ("preview_actions", "apply_actions"):
+        check_actions(arguments["actions"])
+    return arguments
+
+
+@functools.cache
+def _action_validator(tool: str) -> Draft202012Validator:
+    schema = dict(schemas.ACTION_ARGS[tool])
+    schema["$defs"] = schemas.DEFS
+    return Draft202012Validator(schema)
+
+
+def check_actions(actions: Sequence[Mapping[str, Any]]) -> None:
+    """Per-tool argument checks of every action; the first problem is reported with its JSON path."""
+    for i, action in enumerate(actions):
+        tool = action["tool"]
+        args = action["args"]
+        base = f"actions[{i}].args"
+        if tool not in schemas.ACTION_ARGS:
+            continue  # not_implemented tools take any object
+        errors = list(_action_validator(tool).iter_errors(args))
+        if errors:
+            err = _first_error(errors)
+            text = _error_text(err)
+            if text.startswith("arguments"):
+                text = base + text[len("arguments") :]
+            else:
+                text = f"{base}.{text}"
+            raise _bad_args(text)
+        if sum(k in args for k in ("ref", "id")) != 1:
+            raise _bad_args(f"{base}: exactly one of ref or id is required")
+        pair = schemas.XOR_TARGET.get(tool)
+        if pair and sum(k in args for k in pair) != 1:
+            raise _bad_args(f"{base}: exactly one of {' or '.join(pair)} is required")
+
+
+def refuse_unsupported(actions: Sequence[Mapping[str, Any]]) -> None:
+    """``flip`` and the placer actions are refused before anything reaches the session."""
+    per: list[JsonDict] = []
+    for i, a in enumerate(actions):
+        t = a["tool"]
+        if t in schemas.NOT_IMPLEMENTED_ACTIONS:
+            per.append({"index": i, "tool": t, "code": "not_implemented"})
+        elif t in schemas.UNSUPPORTED_ACTIONS:
+            per.append({"index": i, "tool": t, "code": "flip_unsupported"})
+    if per:
+        code = str(per[0]["code"])
+        msg = (
+            "side changes are not available"
+            if code == "flip_unsupported"
+            else "this action is not available yet"
+        )
+        raise ServiceError(
+            code, f"{msg}: actions[{per[0]['index']}] {per[0]['tool']}", details={"per_action": per}
+        )
+
+
+# ---- shaping helpers -------------------------------------------------------------------------------
+
+
+def _txn(t: Mapping[str, Any]) -> JsonDict:
+    out: JsonDict = {
+        "id": int(t.get("id", 0)),
+        "state": t.get("state", "open"),
+        "steps": int(t.get("steps", 0)),
+        "auto": bool(t.get("auto", False)),
+    }
+    for k in ("hard_before", "hard_after"):
+        if t.get(k) is not None:
+            out[k] = int(t[k])
+    return out
+
+
+def compact_violation(
+    v: Mapping[str, Any],
+    *,
+    include_ids: bool = False,
+    full: bool = False,
+    hint_limit: int = HINT_LIMIT,
+    fix_limit: int | None = None,
+) -> JsonDict:
+    """Report violation to ``cviolation``; ``full`` adds ``ids`` and ``nets``."""
+    out: JsonDict = {
+        "id": v["id"],
+        "rule": v["rule"],
+        "tier": v["tier"],
+        "refs": list(v.get("refs", [])),
+        "measured": v.get("measured", 0),
+        "limit": v.get("limit"),
+        "unit": v.get("unit", ""),
+    }
+    prio = v.get("prio", v.get("priority"))
+    if prio:
+        out["prio"] = prio
+    for k in ("at_mm", "magnitude_mm", "cost", "side", "pins"):
+        if v.get(k) is not None:
+            out[k] = v[k]
+    if include_ids or full:
+        out["ids"] = list(v.get("ids", []))
+    if full:
+        out["nets"] = list(v.get("nets", []))
+    truncated = bool(v.get("truncated", False))
+    hint = str(v.get("hint", ""))
+    if len(hint) > hint_limit:
+        hint = hint[: hint_limit - 1] + "…"
+        truncated = True
+    out["hint"] = hint
+    fixes = [{"tool": f["tool"], "args": f["args"]} for f in v.get("fix", [])]
+    if fix_limit is not None and len(fixes) > fix_limit:
+        fixes = fixes[:fix_limit]
+        truncated = True
+    out["fix"] = fixes
+    if truncated:
+        out["truncated"] = True
+    return out
+
+
+def _shape(tool: str, sid: str, raw: Mapping[str, Any], **override: Any) -> JsonDict:
+    """Keep only the keys the output schema declares; set ``session``."""
+    props = schemas.BY_NAME[tool].output["properties"]
+    out = {k: raw[k] for k in props if k in raw}
+    out["session"] = sid
+    out.update(override)
+    return out
+
+
+def _natural(s: str) -> list[tuple[int, Any]]:
+    return [(0, int(p)) if p.isdigit() else (1, p) for p in re.split(r"(\d+)", s) if p]
+
+
+def _body(report: Mapping[str, Any]) -> Mapping[str, Any]:
+    return report["body"]
+
+
+def _viol_value(v: Mapping[str, Any]) -> float:
+    for k in ("cost", "magnitude_mm", "measured"):
+        if v.get(k) is not None:
+            return float(v[k])
+    return 0.0
+
+
+# ---- session access and write gates ----------------------------------------------------------------
+
+READ_ONLY_WRITES = (
+    "apply_actions",
+    "apply_fix",
+    "preview_actions",
+    "begin",
+    "commit",
+    "rollback",
+    "revert_to",
+    "render_overlays",
+    "clear_overlays",
+)
+
+
+def _session(env: ToolEnv, ms: McpSession, args: JsonDict) -> BoardSessionService:
+    if env.daemon.shutting_down:
+        raise ServiceError("shutting_down", "the copperlint daemon is shutting down")
+    s = env.daemon.resolve_session(args.get("session"))
+    ms.touched.add(s.sid)
+    return s
+
+
+def _steps_in_txn(ms: McpSession, info: Mapping[str, Any]) -> int:
+    txn = info.get("txn")
+    n = int(txn.get("steps", 0)) if isinstance(txn, dict) else 0  # pyright: ignore[reportUnknownMemberType]
+    return max(n, ms.txn_steps if ms.explicit_txn else 0)
+
+
+def _not_report(info: Mapping[str, Any]) -> None:
+    if info.get("mode") == "report":
+        raise ServiceError("read_only", "report sessions are read only")
+
+
+def _write_gate(env: ToolEnv, ms: McpSession, info: Mapping[str, Any], *, step: bool = False) -> None:
+    _not_report(info)
+    agents = info.get("agents") or {}
+    if agents.get("escalated"):
+        raise ServiceError(
+            "escalated",
+            "agent writes are stopped after repeated bad steps",
+            hint="ask the human to resume the agent",
+        )
+    if agents.get("paused"):
+        raise ServiceError(
+            "paused", "the human paused agent writes", hint="ask the human to resume the agent"
+        )
+    if step:
+        cfg = env.config
+        if ms.session_steps >= cfg.mcp_max_steps_per_session:
+            raise ServiceError(
+                "budget_exhausted",
+                f"this MCP session used its {cfg.mcp_max_steps_per_session} steps",
+                details={"limit": cfg.mcp_max_steps_per_session},
+                hint="ask the human to raise the limit",
+            )
+        n = _steps_in_txn(ms, info)
+        if info.get("txn") and n >= cfg.mcp_max_steps_per_txn:
+            raise ServiceError(
+                "budget_exhausted",
+                f"the transaction used its {cfg.mcp_max_steps_per_txn} steps",
+                details={"limit": cfg.mcp_max_steps_per_txn, "steps": n},
+                hint="commit, then begin again",
+            )
+
+
+def _note_info(env: ToolEnv, sid: str, info: Mapping[str, Any]) -> None:
+    env.note_state(sid, info.get("state_hash"))
+
+
+def _reset_txn(ms: McpSession) -> None:
+    ms.explicit_txn = False
+    ms.txn_steps = 0
+
+
+# ---- tools: sessions and summary -------------------------------------------------------------------
+
+
+def _summary(env: ToolEnv, ms: McpSession, s: BoardSessionService, info: Mapping[str, Any]) -> JsonDict:
+    b = info.get("board", {})
+    ov = info.get("overlays", {})
+    agents = info.get("agents", {})
+    cfg = env.config
+    txn = info.get("txn")
+    left_txn = max(0, cfg.mcp_max_steps_per_txn - _steps_in_txn(ms, info))
+    _note_info(env, s.sid, info)
+    return {
+        "session": s.sid,
+        "mode": info["mode"],
+        "connection": info.get("connection", ""),
+        "board": {
+            "name": b.get("name", ""),
+            "footprints": int(b.get("footprints", 0)),
+            "nets": int(b.get("nets", 0)),
+            "locked": int(b.get("locked", 0)),
+            "held": int(b.get("held", 0)),
+            "outline_bbox_mm": b.get("outline_bbox_mm"),
+            "overlay_layer": ov.get("layer"),
+        },
+        "state_hash": info.get("state_hash"),
+        "placement_hash": info.get("placement_hash"),
+        "score": info.get("score"),
+        "txn": _txn(txn) if txn else None,
+        "checkpoints": [
+            {"id": int(c["id"]), "label": str(c.get("label", "")), "hard": c.get("hard")}
+            for c in info.get("checkpoints", [])[-5:]
+        ],
+        "agent": {
+            "paused": bool(agents.get("paused", False)),
+            "escalated": bool(agents.get("escalated", False)),
+            "steps_left_txn": left_txn,
+            "steps_left_session": max(0, cfg.mcp_max_steps_per_session - ms.session_steps),
+        },
+        "overlays": {"count": int(ov.get("count", 0)), "stale": bool(ov.get("stale", False))},
+        "drc": {"state": (info.get("drc") or {}).get("state", "none")},
+    }
+
+
+def t_list_sessions(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
+    rows: list[JsonDict] = []
+    for info in env.daemon.session_infos():
+        rows.append(
+            {
+                "session": info["session"],
+                "mode": info["mode"],
+                "board_name": info.get("board", {}).get("name", ""),
+                "connection": info.get("connection", ""),
+                "state_hash": info.get("state_hash"),
+                "score": info.get("score"),
+                "txn_open": bool(info.get("txn")),
+            }
+        )
+    return {"sessions": rows}
+
+
+def t_open_session(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
+    if env.daemon.shutting_down:
+        raise ServiceError("shutting_down", "the copperlint daemon is shutting down")
+    mode = args["mode"]
+    if mode == "live":
+        spec = SessionSpec(mode="live", kicad_socket=args.get("kicad_socket"), fab=args.get("fab"))
+    else:
+        board = validate_client_path(args["board_path"], (".kicad_pcb",), "board_path")
+        intent = (
+            validate_client_path(args["intent_path"], (".yaml", ".yml"), "intent_path")
+            if "intent_path" in args
+            else None
+        )
+        spec = SessionSpec(mode="offline", board_path=board, intent_path=intent, fab=args.get("fab"))
+    info = env.daemon.open_session(spec)
+    s = env.daemon.get_session(info["session"])
+    ms.touched.add(s.sid)
+    return _summary(env, ms, s, info)
+
+
+def t_get_board_summary(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
+    s = _session(env, ms, args)
+    return _summary(env, ms, s, s.info())
+
+
+# ---- tools: lint report ---------------------------------------------------------------------------
+
+
+def _lint_summary(body: Mapping[str, Any], info: Mapping[str, Any]) -> JsonDict:
+    sm = body["summary"]
+    by_rule: JsonDict = {}
+    for rule, e in sm.get("by_rule", {}).items():
+        row: JsonDict = {"count": int(e.get("count", 0))}
+        if "cost" in e:
+            row["cost"] = e["cost"]
+        if "magnitude" in e:
+            row["magnitude_mm"] = e["magnitude"]
+        by_rule[rule] = row
+    unknowns = sm.get("unknowns", [])
+    manual = sm.get("manual", {})
+    cov = sm.get("coverage", {})
+    nets = list(sm.get("excluded_nets", []))
+    drc: JsonDict = {"state": (info.get("drc") or {}).get("state", "none")}
+    if (info.get("drc") or {}).get("hard") is not None:
+        drc["hard"] = int(info["drc"]["hard"])
+    return {
+        "hard": int(sm["hard"]),
+        "hard_magnitude_mm": sm["hard_magnitude"],
+        "soft_cost": sm["soft_cost"],
+        "by_rule": by_rule,
+        "unknowns": len(unknowns) if isinstance(unknowns, list) else int(unknowns),  # pyright: ignore[reportUnknownArgumentType]
+        "manual": {k: int(manual.get(k, 0)) for k in ("unattested", "attested", "stale", "failed")},
+        "coverage": {k: int(cov.get(k, 0)) for k in ("checked", "catalog_rows", "manual")},
+        "excluded_nets": nets[:20],
+        "excluded_nets_total": len(nets),
+        "drc": drc,
+    }
+
+
+def _matches(v: Mapping[str, Any], f: Mapping[str, Any]) -> bool:
+    if f.get("rule") and v["rule"] not in f["rule"]:
+        return False
+    if f.get("tier") and v["tier"] != f["tier"]:
+        return False
+    if f.get("priority") and (v.get("priority") or v.get("prio")) != f["priority"]:
+        return False
+    return not (f.get("refs") and not set(f["refs"]) & set(v.get("refs", [])))
+
+
+def _since(base_hash: str, cur: Mapping[str, Any], base: Mapping[str, Any] | None) -> JsonDict:
+    if base is None or _body(base).get("state_hash") != base_hash:
+        return {"base": base_hash, "available": False}
+    old = {v["id"]: v for v in _body(base)["violations"]}
+    new = {v["id"]: v for v in _body(cur)["violations"]}
+    added = [i for i in new if i not in old]
+    gone = [i for i in old if i not in new]
+    changed = [
+        {"id": i, "before": _viol_value(old[i]), "after": _viol_value(new[i])}
+        for i in new
+        if i in old and _viol_value(old[i]) != _viol_value(new[i])
+    ]
+    return {
+        "base": base_hash,
+        "available": True,
+        "counts": {"new": len(added), "resolved": len(gone), "changed": len(changed)},
+        "new": added,
+        "resolved": gone,
+        "changed": changed,
+    }
+
+
+def _open_cursor(
+    env: ToolEnv, tool: str, sid: str, cursor: str, args: JsonDict
+) -> tuple[JsonDict, JsonDict, list[str]]:
+    d = decode_cursor(cursor, tool, sid)
+    filters = env.filters.get(d["f"])
+    if filters is None:
+        raise ServiceError("cursor_expired", "cursor expired; fetch the first page again")
+    ignored = sorted(k for k in args if k not in ("cursor", "session"))
+    return d, filters, ignored
+
+
+def _fetch_report(s: BoardSessionService, state_hash: str | None, drc: bool) -> Mapping[str, Any]:
+    if state_hash is None:
+        return s.report(drc=drc)
+    try:
+        rep = s.report(drc=drc, state_hash=state_hash)
+    except ServiceError as exc:
+        if exc.code in ("shutting_down", "internal"):
+            raise
+        raise ServiceError("cursor_expired", "the state of this cursor is no longer cached") from None
+    if _body(rep).get("state_hash") != state_hash:
+        raise ServiceError("cursor_expired", "the state of this cursor is no longer cached")
+    return rep
+
+
+def t_get_lint_report(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
+    s = _session(env, ms, args)
+    sid = s.sid
+    cursor = args.get("cursor")
+    ignored: list[str] = []
+    offset = 0
+    if cursor:
+        d, filters, ignored = _open_cursor(env, "get_lint_report", sid, cursor, args)
+        full = env.full_state(sid, d["s"])
+        if full is None:
+            raise ServiceError("cursor_expired", "cursor expired; fetch the first page again")
+        offset = d["o"]
+        report = _fetch_report(s, full, bool(filters.get("include_drc")))
+    else:
+        filters = {
+            "rule": list(args.get("rule", [])),
+            "tier": args.get("tier"),
+            "priority": args.get("priority"),
+            "refs": list(args.get("refs", [])),
+            "top": args.get("top", 10),
+            "include_ids": bool(args.get("include_ids", False)),
+            "include_drc": bool(args.get("include_drc", False)),
+        }
+        report = s.report(drc=filters["include_drc"])
+    body = _body(report)
+    state_hash: str = body["state_hash"]
+    env.note_state(sid, state_hash)
+    fh = filter_hash({"_k": "get_lint_report", **filters})
+    env.filters.put(fh, filters)
+    rows = [v for v in body["violations"] if _matches(v, filters)]
+    total = len(rows)
+    rows = rows[offset:]
+    first = not cursor
+
+    summary: JsonDict | None = None
+    since: JsonDict | None = None
+    if first:
+        summary = _lint_summary(body, s.info())
+        if args.get("since_hash"):
+            base: Mapping[str, Any] | None
+            try:
+                base = s.report(state_hash=args["since_hash"])
+            except ServiceError:
+                base = None
+            since = _since(args["since_hash"], report, base)
+
+    ctx: JsonDict = {"hint": HINT_LIMIT, "fixes": None, "summary": summary, "since": since}
+
+    def build(chunk: Sequence[Mapping[str, Any]]) -> JsonDict:
+        end = offset + len(chunk)
+        out: JsonDict = {
+            "session": sid,
+            "state_hash": state_hash,
+            "violations": [
+                compact_violation(
+                    v,
+                    include_ids=filters["include_ids"],
+                    hint_limit=ctx["hint"],
+                    fix_limit=ctx["fixes"],
+                )
+                for v in chunk
+            ],
+            "page": {
+                "total": total,
+                "returned": len(chunk),
+                "next_cursor": encode_cursor("get_lint_report", state_hash, fh, end, sid)
+                if end < total
+                else None,
+            },
+        }
+        if ctx["summary"] is not None:
+            out["summary"] = ctx["summary"]
+        if ctx["since"] is not None:
+            out["since"] = ctx["since"]
+        if ignored:
+            out["ignored_args"] = ignored
+        return out
+
+    def drop_since_lists() -> None:
+        sn = ctx["since"]
+        if sn and sn.get("available"):
+            ctx["since"] = {k: sn[k] for k in ("base", "available", "counts")}
+
+    def drop_nets() -> None:
+        if ctx["summary"]:
+            ctx["summary"] = {**ctx["summary"], "excluded_nets": []}
+
+    def short_hint() -> None:
+        ctx["hint"] = 80
+
+    def one_fix() -> None:
+        ctx["fixes"] = 1
+
+    def nonzero_rules() -> None:
+        if ctx["summary"]:
+            br = {k: v for k, v in ctx["summary"]["by_rule"].items() if v["count"]}
+            ctx["summary"] = {**ctx["summary"], "by_rule": br}
+
+    stages: list[Callable[[], None]] = [
+        lambda: None,
+        drop_since_lists,
+        drop_nets,
+        short_hint,
+        one_fix,
+        nonzero_rules,
+    ]
+    limit = int(filters["top"])
+    out: JsonDict = {}
+    for stage in stages:
+        stage()
+        n, out, fits = fit_rows(build, rows, limit)
+        if fits:
+            break
+    return out
+
+
+# ---- tools: violation, components, facts ----------------------------------------------------------
+
+
+def _find_violation(report: Mapping[str, Any], vid: str) -> Mapping[str, Any] | None:
+    return next((v for v in _body(report)["violations"] if v["id"] == vid), None)
+
+
+def _fix_rows(v: Mapping[str, Any]) -> list[JsonDict]:
+    rows: list[JsonDict] = []
+    for i, f in enumerate(v.get("fix", [])):
+        tool = f["tool"]
+        row: JsonDict = {"index": i, "tool": tool, "args": f["args"], "executable": False}
+        if tool in schemas.EXECUTABLE_ACTIONS:
+            row["executable"] = True
+        elif tool in schemas.UNSUPPORTED_ACTIONS:
+            row["reason"] = "side changes are not available"
+        else:
+            row["reason"] = "not available yet"
+        rows.append(row)
+    return rows
+
+
+def t_get_violation(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
+    s = _session(env, ms, args)
+    report = s.report()
+    env.note_state(s.sid, _body(report).get("state_hash"))
+    v = _find_violation(report, args["id"])
+    if v is None:
+        existed = False
+        if args.get("state_hash"):
+            try:
+                existed = _find_violation(s.report(state_hash=args["state_hash"]), args["id"]) is not None
+            except ServiceError:
+                existed = False
+        raise ServiceError(
+            "unknown_violation",
+            f"no violation {args['id']} in the current report",
+            details={"existed_in_state_hash": existed, "state_hash": _body(report).get("state_hash")},
+            hint="read the lint report again; the violation may be resolved",
+        )
+    return {
+        "session": s.sid,
+        "state_hash": _body(report)["state_hash"],
+        "violation": compact_violation(v, full=True, hint_limit=1000),
+        "fixes": _fix_rows(v),
+    }
+
+
+def _component_row(c: Mapping[str, Any], include_ids: bool) -> JsonDict:
+    keys = ("ref", "x_mm", "y_mm", "rot_deg", "side", "locked", "held", "bbox_mm", "pkg", "value")
+    out = {k: c[k] for k in keys if c.get(k) is not None}
+    out.setdefault("pkg", "")
+    if include_ids and c.get("id") is not None:
+        out["id"] = c["id"]
+    return out
+
+
+def _near(c: Mapping[str, Any], near: Mapping[str, Any]) -> bool:
+    x0, y0, x1, y1 = c["bbox_mm"] if c.get("bbox_mm") else (c["x_mm"], c["y_mm"], c["x_mm"], c["y_mm"])
+    dx = max(x0 - near["x_mm"], 0.0, near["x_mm"] - x1)
+    dy = max(y0 - near["y_mm"], 0.0, near["y_mm"] - y1)
+    return bool(dx * dx + dy * dy <= near["radius_mm"] ** 2)
+
+
+def _paged_current(
+    env: ToolEnv,
+    tool: str,
+    s: BoardSessionService,
+    args: JsonDict,
+    make_filters: Callable[[], JsonDict],
+) -> tuple[JsonDict, str, int, str, list[str]]:
+    """Cursor handling for paged tools whose data is only served for the current state."""
+    info = s.info()
+    state_hash: str = info["state_hash"]
+    env.note_state(s.sid, state_hash)
+    ignored: list[str] = []
+    offset = 0
+    if args.get("cursor"):
+        d, filters, ignored = _open_cursor(env, tool, s.sid, args["cursor"], args)
+        if d["s"] != state_prefix(state_hash):
+            raise ServiceError("cursor_expired", "the board changed; fetch the first page again")
+        offset = d["o"]
+    else:
+        filters = make_filters()
+    fh = filter_hash({"_k": tool, **filters})
+    env.filters.put(fh, filters)
+    return filters, state_hash, offset, fh, ignored
+
+
+def t_get_components(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
+    s = _session(env, ms, args)
+
+    def mk() -> JsonDict:
+        return {
+            "refs": list(args.get("refs", [])),
+            "near": args.get("near"),
+            "include_ids": bool(args.get("include_ids", True)),
+        }
+
+    filters, state_hash, offset, fh, ignored = _paged_current(env, "get_components", s, args, mk)
+    comps = list(s.components())
+    if filters["refs"]:
+        wanted = set(filters["refs"])
+        comps = [c for c in comps if c["ref"] in wanted]
+    if filters["near"]:
+        comps = [c for c in comps if _near(c, filters["near"])]
+    comps.sort(key=lambda c: (_natural(c["ref"]), str(c.get("id", ""))))
+    total = len(comps)
+    rows = comps[offset:]
+
+    def build(chunk: Sequence[Mapping[str, Any]]) -> JsonDict:
+        end = offset + len(chunk)
+        out: JsonDict = {
+            "session": s.sid,
+            "state_hash": state_hash,
+            "components": [_component_row(c, filters["include_ids"]) for c in chunk],
+            "page": {
+                "total": total,
+                "returned": len(chunk),
+                "next_cursor": encode_cursor("get_components", state_hash, fh, end, s.sid)
+                if end < total
+                else None,
+            },
+        }
+        if ignored:
+            out["ignored_args"] = ignored
+        return out
+
+    _, out, _ = fit_rows(build, rows, 500)
+    return out
+
+
+def _json_safe(x: Any) -> Any:
+    import json
+
+    return json.loads(json.dumps(x, default=str, sort_keys=True))
+
+
+def _fact_items(facts: Mapping[str, Any], kinds: Sequence[str] | None) -> list[JsonDict]:
+    items: list[JsonDict] = []
+    for kind in sorted(facts):
+        if kinds and kind not in kinds:
+            continue
+        val = _json_safe(facts[kind])
+        if isinstance(val, list):
+            for el in val:  # pyright: ignore[reportUnknownVariableType]
+                items.append({"kind": kind, "data": el if isinstance(el, dict) else {"value": el}})
+        elif isinstance(val, dict):
+            for k in sorted(val):  # pyright: ignore[reportUnknownVariableType]
+                items.append({"kind": kind, "data": {"key": k, "value": val[k]}})
+        else:
+            items.append({"kind": kind, "data": {"value": val}})
+    return items
+
+
+def t_get_facts(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
+    s = _session(env, ms, args)
+
+    def mk() -> JsonDict:
+        return {"kinds": list(args.get("kinds", []))}
+
+    filters, state_hash, offset, fh, ignored = _paged_current(env, "get_facts", s, args, mk)
+    facts = s.facts()
+    available = sorted(facts)
+    unknown = [k for k in filters["kinds"] if k not in facts]
+    if unknown:
+        raise _bad_args(f"kinds: unknown fact kind {unknown[0]!r}; available: {', '.join(available[:30])}")
+    items = _fact_items(facts, filters["kinds"])
+    total = len(items)
+    rows = items[offset:]
+
+    def build(chunk: Sequence[JsonDict]) -> JsonDict:
+        end = offset + len(chunk)
+        out: JsonDict = {
+            "session": s.sid,
+            "state_hash": state_hash,
+            "kinds_available": available,
+            "items": list(chunk),
+            "page": {
+                "total": total,
+                "returned": len(chunk),
+                "next_cursor": encode_cursor("get_facts", state_hash, fh, end, s.sid)
+                if end < total
+                else None,
+            },
+        }
+        if ignored:
+            out["ignored_args"] = ignored
+        return out
+
+    n, out, fits = fit_rows(build, rows, 500)
+    if not fits and n == 1:  # one item alone is too large: say so instead of overflowing
+        it = rows[0]
+        marker = {"kind": it["kind"], "data": {"truncated": True, "chars": size(it)}}
+        out = build([marker])
+    return out
+
+
+# ---- tools: actions -------------------------------------------------------------------------------
+
+
+def _preview_shape(sid: str, raw: Mapping[str, Any], tool: str) -> JsonDict:
+    out = _shape(tool, sid, raw)
+    v = raw.get("violations") or {}
+    new = [compact_violation(x) for x in v.get("new", [])]
+    resolved = list(v.get("resolved", []))
+    changed = [
+        {"id": c["id"], "rule": c.get("rule", ""), "before": c["before"], "after": c["after"]}
+        for c in v.get("changed", [])
+    ]
+    counts = v.get("counts") or {"new": len(new), "resolved": len(resolved), "changed": len(changed)}
+    out["violations"] = {
+        "counts": {k: int(counts.get(k, 0)) for k in ("new", "resolved", "changed")},
+        "new": new[:5],
+        "resolved": resolved[:10],
+        "changed": changed[:10],
+    }
+    if out.get("refused") is not None:
+        out["refused"] = {
+            "code": out["refused"].get("code", ""),
+            "refs": list(out["refused"].get("refs", [])),
+        }
+    if "txn" in out and isinstance(out["txn"], dict):
+        out["txn"] = _txn(out["txn"])
+    return out
+
+
+def _shrink_preview(out: JsonDict) -> bool:
+    """One shrinking step on a preview / apply result; False when nothing is left to cut."""
+    v = out["violations"]
+    steps: list[Callable[[], bool]] = []
+
+    def cut_new() -> bool:
+        if v["new"]:
+            v["new"] = []
+            return True
+        return False
+
+    def cut_lists() -> bool:
+        if len(v["resolved"]) > 3 or len(v["changed"]) > 3:
+            v["resolved"], v["changed"] = v["resolved"][:3], v["changed"][:3]
+            return True
+        return False
+
+    def cut_moves() -> bool:
+        did = False
+        for r in out.get("resolved", []):
+            if len(r["moves"]) > 2:
+                r["moves"] = r["moves"][:2]
+                did = True
+        return did
+
+    def cut_resolved() -> bool:
+        if len(out.get("resolved", [])) > 5:
+            out["resolved"] = out["resolved"][:5]
+            return True
+        return False
+
+    def cut_all() -> bool:
+        if v["resolved"] or v["changed"]:
+            v["resolved"], v["changed"] = [], []
+            return True
+        return False
+
+    steps = [cut_new, cut_lists, cut_moves, cut_resolved, cut_all]
+    for st in steps:
+        if st():
+            out["truncated"] = True
+            return True
+    return False
+
+
+def _action_args(args: JsonDict) -> tuple[list[JsonDict], str | None, bool]:
+    actions = [{"tool": a["tool"], "args": dict(a["args"])} for a in args["actions"]]
+    return actions, args.get("expected_state_hash"), bool(args.get("auto_legalise", True))
+
+
+def t_preview_actions(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
+    s = _session(env, ms, args)
+    info = s.info()
+    _not_report(info)
+    actions, expected, auto = _action_args(args)
+    refuse_unsupported(actions)
+    raw = s.preview(actions, expected, auto)
+    return _preview_shape(s.sid, raw, "preview_actions")
+
+
+def _apply(
+    env: ToolEnv,
+    ms: McpSession,
+    s: BoardSessionService,
+    actions: list[JsonDict],
+    message: str | None,
+    expected: str | None,
+    auto: bool,
+    tool: str,
+) -> JsonDict:
+    info = s.info()
+    _write_gate(env, ms, info, step=True)
+    refuse_unsupported(actions)
+    raw = s.apply(actions, message, expected, auto, ms.actor)
+    ms.session_steps += 1
+    if ms.explicit_txn:
+        ms.txn_steps += 1
+    out = _preview_shape(s.sid, raw, tool)
+    if out.get("state_hash_after"):
+        env.note_state(s.sid, out["state_hash_after"])
+    return out
+
+
+def t_apply_actions(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
+    s = _session(env, ms, args)
+    actions, expected, auto = _action_args(args)
+    return _apply(env, ms, s, actions, args.get("message"), expected, auto, "apply_actions")
+
+
+def t_apply_fix(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
+    s = _session(env, ms, args)
+    report = s.report()
+    v = _find_violation(report, args["violation_id"])
+    if v is None:
+        raise ServiceError(
+            "unknown_violation",
+            f"no violation {args['violation_id']} in the current report",
+            hint="read the lint report again",
+        )
+    index = int(args.get("index", 0))
+    fixes = v.get("fix", [])
+    if index >= len(fixes):
+        raise _bad_args(f"index: violation has {len(fixes)} fix entries")
+    fix = {"tool": fixes[index]["tool"], "args": dict(fixes[index]["args"])}
+    check_actions([fix])
+    expected = args.get("expected_state_hash")
+    auto = bool(args.get("auto_legalise", True))
+    if args.get("dry_run"):
+        info = s.info()
+        _not_report(info)
+        refuse_unsupported([fix])
+        out = _preview_shape(s.sid, s.preview([fix], expected, auto), "apply_fix")
+    else:
+        out = _apply(env, ms, s, [fix], None, expected, auto, "apply_fix")
+    out["fix"] = fix
+    return out
+
+
+# ---- tools: transactions --------------------------------------------------------------------------
+
+
+def _txn_out(tool: str, s: BoardSessionService, raw: Mapping[str, Any]) -> JsonDict:
+    out = _shape(tool, s.sid, raw)
+    if isinstance(out.get("txn"), dict):
+        out["txn"] = _txn(out["txn"])
+    return out
+
+
+def t_begin(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
+    s = _session(env, ms, args)
+    info = s.info()
+    _not_report(info)
+    if info.get("txn"):
+        owner = info["txn"].get("owner")
+        raise ServiceError(
+            "transaction_open",
+            "a transaction is already open",
+            details={"owner": owner} if owner else None,
+            hint="commit or roll back first",
+        )
+    raw = s.begin(args.get("label"), ms.actor)
+    ms.explicit_txn = True
+    ms.txn_steps = 0
+    return _txn_out("begin", s, raw)
+
+
+def _finish_txn(ms: McpSession, tool: str, out: JsonDict) -> None:
+    _reset_txn(ms)
+    rolled = out.get("rollback") is not None or out.get("committed") is False
+    if tool == "commit" and not rolled:
+        ms.commits += 1
+    else:
+        ms.rollbacks += 1
+
+
+def t_commit(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
+    s = _session(env, ms, args)
+    _not_report(s.info())
+    out = _txn_out("commit", s, s.commit(ms.actor))
+    _finish_txn(ms, "commit", out)
+    env.note_state(s.sid, out.get("state_hash"))
+    return out
+
+
+def t_rollback(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
+    s = _session(env, ms, args)
+    _not_report(s.info())
+    out = _txn_out("rollback", s, s.rollback(ms.actor))
+    _finish_txn(ms, "rollback", out)
+    env.note_state(s.sid, out.get("state_hash"))
+    return out
+
+
+def t_revert_to(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
+    s = _session(env, ms, args)
+    _write_gate(env, ms, s.info())
+    out = _txn_out("revert_to", s, s.revert_to(int(args["checkpoint"]), ms.actor))
+    _finish_txn(ms, "revert_to", out)
+    env.note_state(s.sid, out.get("state_hash"))
+    return out
+
+
+# ---- tools: overlays, selection, jobs, export -----------------------------------------------------
+
+
+def t_render_overlays(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
+    s = _session(env, ms, args)
+    _write_gate(env, ms, s.info())
+    spec: JsonDict = {k: args[k] for k in ("tiers", "rules") if k in args}
+    spec["top"] = args.get("top", env.config.overlays_top)
+    out = _shape("render_overlays", s.sid, s.render_overlays(spec, ms.actor))
+    env.note_state(s.sid, out.get("state_hash"))
+    return out
+
+
+def t_clear_overlays(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
+    s = _session(env, ms, args)
+    _write_gate(env, ms, s.info())
+    return _shape("clear_overlays", s.sid, s.clear_overlays(ms.actor))
+
+
+def t_select_in_kicad(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
+    s = _session(env, ms, args)
+    if s.info().get("mode") != "live":
+        raise ServiceError("unavailable", "select_in_kicad needs a live KiCad session")
+    res = s.select(
+        list(args.get("ids", [])),
+        list(args.get("refs", [])),
+        args.get("violation_id"),
+        bool(args.get("zoom", True)),
+    )
+    refs = res.get("selected_refs")
+    if refs is None:
+        ids = set(res.get("selected", []))
+        refs = sorted((c["ref"] for c in s.components() if c.get("id") in ids), key=_natural)
+    return {"session": s.sid, "selected_refs": list(refs), "zoomed": bool(res.get("zoomed", False))}
+
+
+def t_run_drc(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
+    s = _session(env, ms, args)
+    if s.info().get("mode") == "report":
+        raise ServiceError("unavailable", "a report-only session has no board to check")
+    return {"session": s.sid, "job": s.run_drc()}
+
+
+def t_get_job(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
+    s = _session(env, ms, args)
+    raw = s.job(args["job"])
+    out = _shape("get_job", s.sid, raw)
+    out.setdefault("job", args["job"])
+    return out
+
+
+def t_request_human_checkpoint(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
+    s = _session(env, ms, args)
+    _not_report(s.info())
+    return {"session": s.sid, "job": s.request_checkpoint(args["kind"], args["message"], ms.actor)}
+
+
+def t_export_copy(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
+    s = _session(env, ms, args)
+    info = s.info()
+    if info.get("mode") != "offline":
+        raise ServiceError("unavailable", "export_copy is for offline sessions; use KiCad's own save")
+    dest = None
+    if args.get("dest_dir") is not None:
+        dest = validate_export_dest(
+            args["dest_dir"], validate_client_path(info["board"]["path"], (".kicad_pcb",), "board path")
+        )
+    raw = s.export_copy(dest)
+    return {"session": s.sid, "path": str(raw["path"]), "moved_refs": list(raw.get("moved_refs", []))}
+
+
+HANDLERS: dict[str, Handler] = {
+    "list_sessions": t_list_sessions,
+    "open_session": t_open_session,
+    "get_board_summary": t_get_board_summary,
+    "get_lint_report": t_get_lint_report,
+    "get_violation": t_get_violation,
+    "get_components": t_get_components,
+    "get_facts": t_get_facts,
+    "preview_actions": t_preview_actions,
+    "apply_actions": t_apply_actions,
+    "apply_fix": t_apply_fix,
+    "begin": t_begin,
+    "commit": t_commit,
+    "rollback": t_rollback,
+    "revert_to": t_revert_to,
+    "render_overlays": t_render_overlays,
+    "clear_overlays": t_clear_overlays,
+    "select_in_kicad": t_select_in_kicad,
+    "run_drc": t_run_drc,
+    "get_job": t_get_job,
+    "request_human_checkpoint": t_request_human_checkpoint,
+    "export_copy": t_export_copy,
+}
+
+
+# ---- entry point ----------------------------------------------------------------------------------
+
+
+def _finalize(name: str, out: JsonDict) -> JsonDict:
+    """Bring an over-long result under the size budget or fail loudly."""
+    if size(out) <= BUDGET:
+        return out
+    if name in ("preview_actions", "apply_actions", "apply_fix"):
+        while size(out) > BUDGET and _shrink_preview(out):
+            pass
+    elif name == "get_violation":
+        v = out["violation"]
+        v.pop("ids", None)
+        v["hint"] = v["hint"][:300]
+        v["fix"] = v["fix"][:3]
+        out["fixes"] = out["fixes"][:3]
+    if size(out) > BUDGET:
+        raise ServiceError("internal", f"the result of {name} is too large", http_status=500)
+    return out
+
+
+def call_tool(env: ToolEnv, ms: McpSession, name: str, arguments: JsonDict) -> tuple[JsonDict, bool]:
+    """Run a tool: ``(output object, is_error)``. Never raises."""
+    t0 = time.monotonic()
+    try:
+        validate_args(name, arguments)
+        out = _finalize(name, HANDLERS[name](env, ms, arguments))
+        return out, False
+    except ServiceError as exc:
+        err = exc.to_dict()
+        if size(err) > BUDGET:
+            err["error"].pop("details", None)
+        return err, True
+    except Exception:  # noqa: BLE001 - a tool must never take the daemon down
+        env.logger.error("mcp tool %s failed", name, exc_info=True)
+        return ServiceError("internal", "internal error; see the daemon log").to_dict(), True
+    finally:
+        with ms.lock:
+            ms.busy_s += time.monotonic() - t0
