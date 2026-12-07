@@ -1,0 +1,92 @@
+# Package class and part role tables for the component knowledge builder.
+# Rules are tried in order; the first match wins. Patterns are case-insensitive regular expressions
+# applied with re.search. Footprint rules look at the footprint name (the part after "Library:") unless
+# "target: lib" says to use the library nickname.
+schema: copperlint/package_classes@1
+
+package_classes:
+  # Mechanical items first: they carry no package.
+  - {class: mechanical, pattern: '(^(mountinghole|fiducial|testpoint)|logo|oshw)'}
+  - {class: mechanical, target: lib, pattern: '^(mountinghole|symbol|fiducial|testpoint|.*logo)'}
+  # Ready-made modules (they often mention a connector or header in their name).
+  - {class: module, pattern: '(acdc|converter|wemos|module|dc-?dc|wroom|bluepill|breakout)'}
+  # Fine-pitch and leadless packages before the generic small-outline ones.
+  - {class: bga, pattern: '(?<![a-z])(bga|lfbga|tfbga|ufbga|csp|wlcsp|fbga)(?![a-z])'}
+  - {class: qfn_dfn, pattern: '(?<![a-z])[a-z]{0,2}(qfn|dfn|son|lga|mlf)(?![a-z])'}
+  - {class: qfp, pattern: '(?<![a-z])[a-z]{0,2}qfp(?![a-z])'}
+  - {class: ssop_tssop, pattern: '(?<![a-z])[a-z]{0,2}(ssop|tssop|msop|qsop)(?![a-z])'}
+  - {class: soic, pattern: '(?<![a-z])(soic|sop|soj|so)(?![a-z])-?\d*'}
+  - {class: dpak, pattern: '(?<![a-z])(to-?(252|263|268|220sm)|d2?pak|dpak)'}
+  - {class: diode_power, pattern: '(?<![a-z])(d_)?(sma|smb|smc|do-?214|powerdi)'}
+  - {class: sot, pattern: '(?<![a-z])(sot|sod|sc-?7\d|sc-?59|tsot|sotfl)(?![a-z])'}
+  # Through-hole families that would otherwise be caught by the library nickname.
+  - {class: crystal, pattern: '(^|[_-])(crystal|resonator|oscillator|xtal)([_-]|$)'}
+  - {class: electrolytic, pattern: '^(cp_|c_elec|cp1_|panasonic_.*(fk|fm|fc)|elec)'}
+  - {class: inductor_power, pattern: '^l_(bourns|taiyo|coilcraft|wurth|wuerth|sunlord|tdk|murata|vishay|abracon|pulse|eaton|cyntec|laird)'}
+  - {class: inductor_power, pattern: '^l_(\w+_)?(srr|srp|xal|xfl|ihlp|cdrh|nr\d|lqh|mss|spm|slf|vlf)'}
+  - {class: connector, pattern: '(usb[-_]?(c|a|b|micro|mini)|rj45|rj11|pinheader|pinsocket|pin_header|pin_socket|jst|molex|terminalblock|barrel|conn|header|socket|phoenix|picoblade|microfit|sma_edge|dsub|d-sub)'}
+  - {class: connector, target: lib, pattern: '^(connector|terminalblock|connectors_|pin_headers|socket)'}
+  # Chip passives (resistor, capacitor, inductor, led, ferrite, fuse, diode) by imperial code.
+  - {class: chip_0201, pattern: '(^|[_-])(r|c|l|led|fb|d|f)_?0201(?!\d)'}
+  - {class: chip_0402, pattern: '(^|[_-])(r|c|l|led|fb|d|f)_?0402(?!\d)'}
+  - {class: chip_0603, pattern: '(^|[_-])(r|c|l|led|fb|d|f)_?0603(?!\d)'}
+  - {class: chip_0805, pattern: '(^|[_-])(r|c|l|led|fb|d|f)_?0805(?!\d)'}
+  - {class: chip_1206plus, pattern: '(^|[_-])(r|c|l|led|fb|d|f)_?(1206|1210|1218|1806|1812|2010|2220|2512|2816|3920)(?!\d)'}
+  # Through-hole.
+  - {class: tht_generic, pattern: '(axial|radial|disc|_dip|^dip|to-?(92|220|247|126|39|18)|_tht|vertical|horizontal|drill|c_rect|r_array)'}
+  - {class: tht_generic, target: lib, pattern: '(_tht|_dip|tht)$'}
+
+part_roles:
+  # Library nickname rules (symbol library ids as KiCad writes them, e.g. "Regulator_Linear:AMS1117-3.3").
+  - {role: crystal, symbol: '^device:(crystal|resonator)'}
+  - {role: oscillator, symbol: '^oscillator:'}
+  - {role: connector, symbol: '^connector'}
+  - {role: esd_tvs, symbol: '^(power_protection|diode:(esd|pesd|tpd|prtr|usblc)|device:d_tvs|device:d_zener_tvs)'}
+  - {role: ldo, symbol: '^regulator_linear:'}
+  - {role: buck, symbol: '^regulator_switching:'}
+  - {role: regulator, symbol: '^regulator'}
+  - {role: mcu, symbol: '^(mcu_|microcontroller|rf_module:esp|module:.*(esp|pico|bluepill))'}
+  - {role: opamp, symbol: '^(amplifier_operational|amplifier_difference|amplifier_instrumentation)'}
+  - {role: adc, symbol: '^analog_adc'}
+  - {role: dac, symbol: '^analog_dac'}
+  - {role: led, symbol: '^device:led'}
+  - {role: mosfet, symbol: '^(device:q_(n|p)mos|transistor_fet)'}
+  - {role: ferrite, symbol: '^device:(ferrite|fb)'}
+  - {role: resistor, symbol: '^device:(r|r_small|r_us|r_pack|r_network|r_potentiometer)(_|$)'}
+  - {role: capacitor, symbol: '^device:(c|c_small|c_polarized|cp|cp_small|c_polarized_small|c_variable)(_|$)'}
+  - {role: inductor, symbol: '^device:(l|l_small|l_core)(_|$)'}
+  - {role: diode, symbol: '^(device:d(_|$)|diode:)'}
+  # Value and part-number rules.
+  - {role: esd_tvs, value: '(tvs|esd|pesd|tpd\d|prtr|usblc|smbj|smaj|smcj|pgb\d|rclamp|sm712|sp\d{4})'}
+  - {role: mcu, value: '(stm32|stm8|atmega|attiny|atxmega|esp32|esp8266|esp-?wroom|rp2040|rp2350|nrf5\d|nrf9\d|samd\d|samc\d|msp430|pic1\d|pic3\d|ch32|gd32|lpc\d|efm32|kinetis|mcu|microcontroller)'}
+  - {role: ldo, value: '(ldo|ams1117|lm1117|lm317|lm2940|lp298\d|lp5907|ap2112|ap7\d{3}|mcp1700|mcp1702|xc6206|xc6220|tlv7\d{2}|tps7[0-9]\d{3}|lt3\d{3}|ncp1117|78l\d\d|l78\d\d|lm78\d\d|ap1117|rt90\d\d|ap2127)'}
+  - {role: buck, value: '(buck|lm2596|lm2576|lm2675|mp1584|mp2307|mp2315|tps5[4-6]\d{3}|tps6\d{4}|ap63\d{3}|lmr\d{4}|tlv62\d{3}|xl\d{4}|mt3608|dc-?dc)'}
+  - {role: regulator, value: '(regulator|vreg|reg\d|\bpmic\b)'}
+  - {role: opamp, value: '(lm358|lm324|lm2904|tl07\d|tl08\d|opa\d{3}|mcp60\d\d|ne5532|lmv\d{3}|ad8\d{3}|op\d{2,3}|op-?amp|ina\d{3}|ths\d{4})'}
+  - {role: adc, value: '(adc|ads1\d{3}|mcp3\d{3}|ad7\d{3}|ltc2\d{3}|max11\d{3})'}
+  - {role: dac, value: '(dac|mcp4\d{3}|ad5\d{3}|dac\d{4})'}
+  - {role: oscillator, value: '(oscillator|tcxo|vcxo|ocxo|\bxo\b|sg-?\d{3}|asdmb|dsc\d{4})'}
+  - {role: crystal, value: '(crystal|xtal|resonator|\d+(\.\d+)?\s?[mk]hz)'}
+  - {role: mosfet, value: '(mosfet|nmos|pmos|2n7002|bss\d{2,3}|irl\w+|irf\w+|ao\d{4}|si\d{4}|dmn\d+|dmp\d+|fdn\d+|bsz\d+)'}
+  - {role: led, value: '(^led|\bled\b|ws2812|sk6812|apa102|neopixel)'}
+  - {role: ferrite, value: '(ferrite|bead|blm\d\d|\bfb\b|mpz\d{4}|bk\d{4}|74279\d)'}
+  - {role: diode, value: '(^1n\d{3,4}|bat\d\d|ss\d\d|b\d{3}|mbr\w+|schottky|zener|^d_|bav\d\d|rb\d{3})'}
+  # Footprint rules for symbols without a useful library id.
+  - {role: crystal, footprint: '(crystal|resonator)'}
+  - {role: led, footprint: '(^|[:_])led_'}
+  - {role: connector, footprint: '(^|:)(connector|conn_|usb|rj45|pinheader|pin_header|terminalblock|jst|molex|barrel|header)'}
+  - {role: ferrite, footprint: '(^|[:_])fb_'}
+  - {role: inductor, footprint: '(^|[:_])(l_|inductor)'}
+  - {role: capacitor, footprint: '(^|[:_])(c_|cp_|cap)'}
+  - {role: resistor, footprint: '(^|[:_])(r_|res)'}
+  # Pin type hints, weakest evidence: a part with a power output and a power input pin.
+  - {role: regulator, pintypes: [power_in, power_out]}
+  # Reference prefix, last resort. "other" if nothing matches.
+  - {role: connector, ref: '^(j|p|x|conn)\d'}
+  - {role: crystal, ref: '^(y|xtal)\d'}
+  - {role: resistor, ref: '^(r|rn|rv)\d'}
+  - {role: capacitor, ref: '^c\d'}
+  - {role: inductor, ref: '^l\d'}
+  - {role: ferrite, ref: '^fb\d'}
+  - {role: mosfet, ref: '^q\d'}
+  - {role: diode, ref: '^d\d'}
