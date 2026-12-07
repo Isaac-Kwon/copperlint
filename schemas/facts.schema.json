@@ -70,6 +70,7 @@
         "value": {"type": "string"},
         "package_class": {"description": "From the package class table; unknown if not listed.", "type": "string"},
         "height_mm": {"type": ["number", "null"]},
+        "height_nm": {"type": ["integer", "null"]},
         "height_source": {"enum": ["field", "model", "table", "none"]},
         "role": {"enum": ["ic", "passive", "connector", "crystal", "diode", "transistor", "inductor", "mechanical", "test_point", "other", "unknown"]}
       }

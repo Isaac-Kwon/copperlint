@@ -34,10 +34,8 @@ def facts_of(
 
 
 def schema_errors(facts: dict[str, Any]) -> list[str]:
-    stripped = json.loads(json.dumps(facts))
-    for c in stripped["components"]:
-        c.pop("height_nm")
-    return [e.message for e in Draft202012Validator(SCHEMA).iter_errors(stripped)]
+    doc = json.loads(json.dumps(facts))
+    return [e.message for e in Draft202012Validator(SCHEMA).iter_errors(doc)]
 
 
 # --------------------------------------------------------------------------- values
