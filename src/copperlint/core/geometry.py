@@ -1,0 +1,731 @@
+"""Integer geometry kernel: transforms, polygon overlap / penetration / gap, outline distance.
+
+Everything reported is an exact integer in nm / nm2 / mdeg. Rational intermediates use ``Fraction`` and
+are rounded once, half to even, at the end. No ``sin`` / ``cos`` / ``atan2`` / ``hypot`` from libm is used:
+rotations go through ``sincos_q30`` (Decimal series, 30 fractional bits) and roots through ``math.isqrt``.
+
+Polygons are simple rings in either winding. Non-convex rings are split into triangles by ear clipping;
+self-intersecting rings are not supported (``ValueError`` when no ear can be found).
+Fractured zone fills (bridged rings) are not handled by the overlap / penetration functions.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Sequence
+from decimal import Decimal, localcontext
+from fractions import Fraction
+from functools import lru_cache
+from typing import TypeAlias
+
+import numpy as np
+from numpy.typing import NDArray
+
+from copperlint.core.model import BoardStatic, Outline, Pad, Placement, Point, Polygon, Side
+from copperlint.core.units import (
+    FULL_TURN_MDEG,
+    QUARTER_TURN_MDEG,
+    MilliDeg,
+    Nm,
+    Nm2,
+    check_coords,
+    check_kernel_extent,
+    div_round,
+)
+
+Q30: int = 1 << 30
+"""Fixed-point scale of ``sincos_q30``."""
+
+_Num: TypeAlias = int | Fraction
+_Pt: TypeAlias = tuple[int, int]
+_FPt: TypeAlias = tuple[_Num, _Num]
+
+# --------------------------------------------------------------------------- angles
+
+_PI = Decimal(
+    "3.14159265358979323846264338327950288419716939937510582097494459230781640628620899862803482534211706"
+)
+_PREC = 50
+
+
+def _series(t_mdeg: int) -> tuple[Decimal, Decimal]:
+    """(sin, cos) of ``t_mdeg`` millidegrees, 0 <= t <= 45000, by Taylor series at 50 digits."""
+    with localcontext() as ctx:
+        ctx.prec = _PREC
+        x = _PI * t_mdeg / Decimal(180_000)
+        x2 = x * x
+        eps = Decimal(10) ** -(_PREC - 2)
+        s = term = x
+        n = 1
+        while abs(term) > eps:
+            term = -term * x2 / ((n + 1) * (n + 2))
+            s += term
+            n += 2
+        c = term = Decimal(1)
+        n = 0
+        while abs(term) > eps:
+            term = -term * x2 / ((n + 1) * (n + 2))
+            c += term
+            n += 2
+        return s, c
+
+
+def _round_q30(d: Decimal) -> int:
+    with localcontext() as ctx:
+        ctx.prec = _PREC
+        return int((d * Q30).to_integral_value(rounding="ROUND_HALF_EVEN"))
+
+
+@lru_cache(maxsize=8192)
+def _sincos_q30(a: int) -> tuple[int, int]:
+    a %= FULL_TURN_MDEG
+    quadrant, r = divmod(a, QUARTER_TURN_MDEG)
+    if r == 0:
+        s, c = 0, Q30
+    elif r <= 45_000:
+        ds, dc = _series(r)
+        s, c = _round_q30(ds), _round_q30(dc)
+    else:
+        ds, dc = _series(QUARTER_TURN_MDEG - r)
+        s, c = _round_q30(dc), _round_q30(ds)
+    for _ in range(quadrant):  # rotate by 90 degrees exactly: (s, c) -> (c, -s)
+        s, c = c, -s
+    return s, c
+
+
+def sincos_q30(a: MilliDeg) -> tuple[int, int]:
+    """``(round_half_even(sin a * 2**30), round_half_even(cos a * 2**30))`` for ``a`` in millidegrees.
+
+    Exact at multiples of 90 000. Symmetric by construction: the series is evaluated on [0, 45 deg] only.
+    """
+    if isinstance(a, bool) or not isinstance(a, (int, np.integer)):
+        raise TypeError("angle must be an int")
+    return _sincos_q30(int(a))
+
+
+def rotate(p: Point, a: MilliDeg) -> Point:
+    """``R(a) . p`` with ``R(a)(u, v) = (u cos a + v sin a, -u sin a + v cos a)``, rounded half to even."""
+    s, c = sincos_q30(a)
+    u, v = p
+    return (div_round(u * c + v * s, Q30), div_round(-u * s + v * c, Q30))
+
+
+def _div_round_q30(num: NDArray[np.int64]) -> NDArray[np.int64]:
+    q = num >> 30
+    r = num & (Q30 - 1)
+    up = (r > (Q30 >> 1)) | ((r == (Q30 >> 1)) & ((q & 1) == 1))
+    return q + up.astype(np.int64)
+
+
+def to_board(pts: NDArray[np.int64], x: Nm, y: Nm, rot: MilliDeg, side: int) -> NDArray[np.int64]:
+    """Footprint frame to board-local frame: mirror (bottom), rotate, translate. Returns ``(n, 2)`` int64.
+
+    Inputs obey the coordinate bound (|v| < 2**31), so every int64 intermediate stays below 2**62.
+    """
+    p = check_coords(pts)
+    if p.ndim != 2 or p.shape[1] != 2:
+        raise ValueError("pts must have shape (n, 2)")
+    s, c = sincos_q30(rot)
+    u = p[:, 0]
+    v = -p[:, 1] if int(side) == int(Side.BOTTOM) else p[:, 1]
+    nu = _div_round_q30(u * c + v * s)
+    nv = _div_round_q30(-u * s + v * c)
+    return np.stack([nu + int(x), nv + int(y)], axis=1)
+
+
+def pad_abs_angle(pad_angle: MilliDeg, rot: MilliDeg, side: int) -> MilliDeg:
+    """Absolute pad angle: ``rot + a`` on top, ``rot - a`` on the bottom, normalised."""
+    if int(side) == int(Side.BOTTOM):
+        return (rot - pad_angle) % FULL_TURN_MDEG
+    return (rot + pad_angle) % FULL_TURN_MDEG
+
+
+def point_to_board(p: Point, x: Nm, y: Nm, rot: MilliDeg, side: int) -> Point:
+    """Scalar form of ``to_board`` (identical rounding)."""
+    u, v = p
+    if int(side) == int(Side.BOTTOM):
+        v = -v
+    ru, rv = rotate((u, v), rot)
+    return (ru + int(x), rv + int(y))
+
+
+def pad_center_on_board(pad: Pad, x: Nm, y: Nm, rot: MilliDeg, side: int) -> Point:
+    return point_to_board(pad.at, x, y, rot, side)
+
+
+def pad_box_on_board(pad: Pad, x: Nm, y: Nm, rot: MilliDeg, side: int) -> Polygon:
+    """Bounding rectangle of a pad (its ``size`` rotated by the absolute pad angle) on the board.
+
+    This is the rectangle for every shape; for circles, ovals and rounded pads it is conservative
+    (it overstates the copper). Corner offsets are rounded half to even once.
+    """
+    cx, cy = point_to_board(pad.at, x, y, rot, side)
+    s, c = sincos_q30(pad_abs_angle(pad.angle, rot, side))
+    w, h = pad.size
+    out: list[tuple[int, int]] = []
+    for su, sv in ((-1, -1), (1, -1), (1, 1), (-1, 1)):
+        u, v = su * w, sv * h  # doubled half-sizes
+        out.append(
+            (cx + div_round(u * c + v * s, 2 * Q30), cy + div_round(-u * s + v * c, 2 * Q30)),
+        )
+    return Polygon(np.array(out, dtype=np.int64))
+
+
+def courtyards_on_board(
+    static: BoardStatic, placement: Placement, i: int
+) -> tuple[tuple[Polygon, ...], tuple[Polygon, ...]]:
+    """``(top, bottom)`` courtyards of footprint row ``i`` on the board. The mount-side courtyard lies on
+    the part's own side, the opposite one on the other side."""
+    fp = static.footprints[i]
+    x, y = int(placement.x[i]), int(placement.y[i])
+    rot, side = int(placement.rot[i]), int(placement.side[i])
+
+    def conv(polys: tuple[Polygon, ...]) -> tuple[Polygon, ...]:
+        return tuple(Polygon(to_board(p.pts, x, y, rot, side)) for p in polys)
+
+    mount, opposite = conv(fp.courtyard_mount), conv(fp.courtyard_opposite)
+    return (opposite, mount) if side == int(Side.BOTTOM) else (mount, opposite)
+
+
+# --------------------------------------------------------------------------- primitives
+
+
+def _ring(poly: Polygon) -> list[_Pt]:
+    return [(int(a), int(b)) for a, b in poly.pts.tolist()]
+
+
+def _orient(a: _FPt, b: _FPt, c: _FPt) -> _Num:
+    return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+
+
+def _area2_ring(r: Sequence[_Pt]) -> int:
+    t = 0
+    px, py = r[-1]
+    for x, y in r:
+        t += px * y - x * py
+        px, py = x, y
+    return t
+
+
+def area2(poly: Polygon) -> int:
+    """Doubled signed area in nm2, exact. Sign follows the winding (positive when ``orient`` > 0)."""
+    return _area2_ring(_ring(poly))
+
+
+def segments_cross(a0: Point, a1: Point, b0: Point, b1: Point) -> bool:
+    """Proper crossing: the segments meet in one point interior to both. Touching and overlap are False."""
+    o1, o2 = _orient(a0, a1, b0), _orient(a0, a1, b1)
+    o3, o4 = _orient(b0, b1, a0), _orient(b0, b1, a1)
+    return ((o1 > 0 and o2 < 0) or (o1 < 0 and o2 > 0)) and ((o3 > 0 and o4 < 0) or (o3 < 0 and o4 > 0))
+
+
+def _point_in_ring(p: _FPt, r: Sequence[_Pt]) -> int:
+    inside = False
+    ax, ay = r[-1]
+    for bx, by in r:
+        o = _orient((ax, ay), (bx, by), p)
+        if o == 0 and min(ax, bx) <= p[0] <= max(ax, bx) and min(ay, by) <= p[1] <= max(ay, by):
+            return 0
+        if (ay > p[1]) != (by > p[1]) and (o > 0) == (by > ay):
+            inside = not inside
+        ax, ay = bx, by
+    return 1 if inside else -1
+
+
+def point_in(p: Point, poly: Polygon) -> int:
+    """-1 outside, 0 on the boundary, 1 inside (exact)."""
+    return _point_in_ring(p, _ring(poly))
+
+
+def _round_sqrt(x: Fraction) -> int:
+    """``sqrt(x)`` rounded half to even, exact (x >= 0)."""
+    if x < 0:
+        raise ValueError("negative radicand")
+    n, d = x.numerator, x.denominator
+    k = math.isqrt(n // d)
+    lhs, rhs = 4 * n, (2 * k + 1) ** 2 * d
+    if lhs > rhs or (lhs == rhs and k & 1):
+        k += 1
+    return k
+
+
+def dist(p: Point, q: Point) -> Nm:
+    """Euclidean distance rounded half to even, exact."""
+    dx, dy = p[0] - q[0], p[1] - q[1]
+    return _round_sqrt(Fraction(dx * dx + dy * dy))
+
+
+def through_board(p: Point, side_p: int, q: Point, side_q: int, thickness: Nm) -> Nm:
+    """Planar distance on the same side, else ``sqrt(d2 + t2)`` (path through the board)."""
+    dx, dy = p[0] - q[0], p[1] - q[1]
+    d2 = dx * dx + dy * dy
+    if int(side_p) != int(side_q):
+        d2 += thickness * thickness
+    return _round_sqrt(Fraction(d2))
+
+
+def _pt_seg_d2(p: _FPt, a: _FPt, b: _FPt) -> tuple[_Num, _Num]:
+    """Squared distance point to segment as an exact ``(num, den)`` with den > 0."""
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    dd = dx * dx + dy * dy
+    wx, wy = p[0] - a[0], p[1] - a[1]
+    t = wx * dx + wy * dy
+    if dd == 0 or t <= 0:
+        return wx * wx + wy * wy, 1
+    if t >= dd:
+        ex, ey = p[0] - b[0], p[1] - b[1]
+        return ex * ex + ey * ey, 1
+    cr = wx * dy - wy * dx
+    return cr * cr, dd
+
+
+def _less(a: tuple[_Num, _Num], b: tuple[_Num, _Num]) -> bool:
+    return a[0] * b[1] < b[0] * a[1]
+
+
+def _min_d2_to_ring(p: _FPt, r: Sequence[_Pt]) -> tuple[_Num, _Num]:
+    best: tuple[_Num, _Num] | None = None
+    ax, ay = r[-1]
+    for bx, by in r:
+        cand = _pt_seg_d2(p, (ax, ay), (bx, by))
+        if best is None or _less(cand, best):
+            best = cand
+        ax, ay = bx, by
+    assert best is not None
+    return best
+
+
+def _frac(t: tuple[_Num, _Num]) -> Fraction:
+    return Fraction(t[0]) / Fraction(t[1])
+
+
+def _bbox(r: Sequence[_Pt]) -> tuple[int, int, int, int]:
+    xs = [p[0] for p in r]
+    ys = [p[1] for p in r]
+    return min(xs), min(ys), max(xs), max(ys)
+
+
+# --------------------------------------------------------------------------- convex pieces
+
+
+def _ccw(r: list[_Pt]) -> list[_Pt]:
+    return r[::-1] if _area2_ring(r) < 0 else r
+
+
+def _strip_collinear(r: list[_Pt]) -> list[_Pt]:
+    """Drop duplicate and collinear vertices (CCW ring in, CCW ring out)."""
+    out = list(r)
+    changed = True
+    while changed and len(out) >= 3:
+        changed = False
+        for i in range(len(out)):
+            a, b, c = out[i - 1], out[i], out[(i + 1) % len(out)]
+            if b == a or _orient(a, b, c) == 0:
+                del out[i]
+                changed = True
+                break
+    return out
+
+
+def _is_convex(r: Sequence[_Pt]) -> bool:
+    n = len(r)
+    for i in range(n):
+        if _orient(r[i], r[(i + 1) % n], r[(i + 2) % n]) < 0:
+            return False
+    return True
+
+
+def _triangulate(r: list[_Pt]) -> list[list[_Pt]]:
+    """Ear clipping of a simple CCW ring without collinear vertices; returns CCW triangles."""
+    idx = list(range(len(r)))
+    tris: list[list[_Pt]] = []
+    guard = 0
+    while len(idx) > 3:
+        n = len(idx)
+        best: tuple[_Num, int] | None = None  # (twice the area, position): smallest ear first
+        for k in range(n):
+            i0, i1, i2 = idx[k - 1], idx[k], idx[(k + 1) % n]
+            a, b, c = r[i0], r[i1], r[i2]
+            o = _orient(a, b, c)
+            if o <= 0 or (best is not None and (o, k) >= best):
+                continue
+            ear = True
+            for j in idx:
+                if j in (i0, i1, i2):
+                    continue
+                q = r[j]
+                if q in (a, b, c):
+                    continue
+                if _orient(a, b, q) >= 0 and _orient(b, c, q) >= 0 and _orient(c, a, q) >= 0:
+                    ear = False
+                    break
+            if ear:
+                best = (o, k)
+        if best is not None:
+            k = best[1]
+            tris.append([r[idx[k - 1]], r[idx[k]], r[idx[(k + 1) % n]]])
+            del idx[k]
+        else:
+            # no ear: drop a degenerate (collinear) vertex if any, else the ring is not simple
+            for k in range(n):
+                if _orient(r[idx[k - 1]], r[idx[k]], r[idx[(k + 1) % n]]) == 0:
+                    del idx[k]
+                    break
+            else:
+                raise ValueError("polygon is not simple; cannot triangulate")
+        guard += 1
+        if guard > 4 * len(r) + 8:
+            raise ValueError("polygon is not simple; cannot triangulate")
+    if len(idx) == 3 and _orient(r[idx[0]], r[idx[1]], r[idx[2]]) > 0:
+        tris.append([r[idx[0]], r[idx[1]], r[idx[2]]])
+    return tris
+
+
+def _pieces(poly: Polygon) -> list[list[_Pt]]:
+    """Convex CCW pieces covering the polygon (empty when its area is 0)."""
+    r = _ring(poly)
+    if _area2_ring(r) == 0:
+        return []
+    r = _strip_collinear(_ccw(r))
+    if len(r) < 3:
+        return []
+    if _is_convex(r):
+        return [r]
+    return _triangulate(r)
+
+
+def _rect_bounds(r: Sequence[_Pt]) -> tuple[int, int, int, int] | None:
+    if len(r) != 4:
+        return None
+    x0, y0, x1, y1 = _bbox(r)
+    if x0 == x1 or y0 == y1:
+        return None
+    corners = {(x0, y0), (x1, y0), (x1, y1), (x0, y1)}
+    return (x0, y0, x1, y1) if set(r) == corners else None
+
+
+# --------------------------------------------------------------------------- overlap area
+
+
+def _clip(subject: list[_FPt], clip: Sequence[_Pt]) -> list[_FPt]:
+    """Sutherland-Hodgman of ``subject`` against the convex CCW ring ``clip``, exact."""
+    out = subject
+    n = len(clip)
+    for i in range(n):
+        c0, c1 = clip[i], clip[(i + 1) % n]
+        if not out:
+            break
+        inp, out = out, []
+        prev = inp[-1]
+        prev_o = _orient(c0, c1, prev)
+        for cur in inp:
+            cur_o = _orient(c0, c1, cur)
+            if cur_o >= 0:
+                if prev_o < 0:
+                    out.append(_cut(prev, cur, prev_o, cur_o))
+                out.append(cur)
+            elif prev_o >= 0 and prev_o != 0:
+                out.append(_cut(prev, cur, prev_o, cur_o))
+            prev, prev_o = cur, cur_o
+    return out
+
+
+def _cut(p: _FPt, q: _FPt, op: _Num, oq: _Num) -> _FPt:
+    t = Fraction(op) / (Fraction(op) - Fraction(oq))
+    return (p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1]))
+
+
+def _area2_frac(r: Sequence[_FPt]) -> Fraction:
+    t = Fraction(0)
+    px, py = r[-1]
+    for x, y in r:
+        t += px * y - x * py
+        px, py = x, y
+    return t
+
+
+def _convex_overlap2(a: list[_Pt], b: list[_Pt]) -> Fraction:
+    ba, bb = _bbox(a), _bbox(b)
+    if ba[0] >= bb[2] or bb[0] >= ba[2] or ba[1] >= bb[3] or bb[1] >= ba[3]:
+        return Fraction(0)
+    res = _clip([(x, y) for x, y in a], b)
+    if len(res) < 3:
+        return Fraction(0)
+    return abs(_area2_frac(res))
+
+
+def overlap_area(a: Polygon, b: Polygon) -> Nm2:
+    """Exact intersection area in nm2 (one final rounding, half to even). Contact gives 0."""
+    ra, rb = _ring(a), _ring(b)
+    ba, bb = _bbox(ra), _bbox(rb)
+    if ba[0] >= bb[2] or bb[0] >= ba[2] or ba[1] >= bb[3] or bb[1] >= ba[3]:
+        return 0
+    qa, qb = _rect_bounds(ra), _rect_bounds(rb)
+    if qa is not None and qb is not None:
+        w = min(qa[2], qb[2]) - max(qa[0], qb[0])
+        h = min(qa[3], qb[3]) - max(qa[1], qb[1])
+        return w * h if w > 0 and h > 0 else 0
+    total = Fraction(0)
+    pb = _pieces(b)
+    for pa in _pieces(a):
+        for q in pb:
+            total += _convex_overlap2(pa, q)
+    half = total / 2
+    return div_round(half.numerator, half.denominator)
+
+
+# --------------------------------------------------------------------------- penetration
+
+
+def _pen2_pair(a: list[_Pt], b: list[_Pt]) -> Fraction | None:
+    """Squared SAT depth of two convex CCW pieces, or None when their interiors do not meet."""
+    best: Fraction | None = None
+    for ring in (a, b):
+        n = len(ring)
+        for i in range(n):
+            p, q = ring[i], ring[(i + 1) % n]
+            nx, ny = q[1] - p[1], p[0] - q[0]
+            n2 = nx * nx + ny * ny
+            if n2 == 0:
+                continue
+            da = [nx * x + ny * y for x, y in a]
+            db = [nx * x + ny * y for x, y in b]
+            o = min(max(da), max(db)) - max(min(da), min(db))
+            if o <= 0:
+                return None
+            cand = Fraction(o * o, n2)
+            if best is None or cand < best:
+                best = cand
+    return best
+
+
+def penetration(a: Polygon, b: Polygon) -> Nm:
+    """Minimum translation distance that separates the overlapping polygons, 0 when ``overlap_area`` is 0.
+
+    Convex pairs use the separating-axis test over edge normals. For non-convex polygons the depth is the
+    maximum over overlapping convex pieces (triangles) of the pair depth.
+    """
+    ra, rb = _ring(a), _ring(b)
+    ba, bb = _bbox(ra), _bbox(rb)
+    if ba[0] >= bb[2] or bb[0] >= ba[2] or ba[1] >= bb[3] or bb[1] >= ba[3]:
+        return 0
+    worst: Fraction | None = None
+    pb = _pieces(b)
+    for pa in _pieces(a):
+        for q in pb:
+            d = _pen2_pair(pa, q)
+            if d is not None and (worst is None or d > worst):
+                worst = d
+    return 0 if worst is None else _round_sqrt(worst)
+
+
+# --------------------------------------------------------------------------- gap
+
+
+def _rings_cross(ra: Sequence[_Pt], rb: Sequence[_Pt]) -> bool:
+    ax, ay = ra[-1]
+    for cx, cy in ra:
+        bx, by = rb[-1]
+        for dx, dy in rb:
+            if segments_cross((ax, ay), (cx, cy), (bx, by), (dx, dy)):
+                return True
+            bx, by = dx, dy
+        ax, ay = cx, cy
+    return False
+
+
+def _ring_gap2(ra: Sequence[_Pt], rb: Sequence[_Pt]) -> tuple[_Num, _Num]:
+    best: tuple[_Num, _Num] | None = None
+    for src, dst in ((ra, rb), (rb, ra)):
+        for p in src:
+            cand = _min_d2_to_ring(p, dst)
+            if best is None or _less(cand, best):
+                best = cand
+                if best[0] == 0:
+                    return best
+    assert best is not None
+    return best
+
+
+def gap(a: Polygon, b: Polygon) -> Nm:
+    """Minimum distance between the two regions, 0 when they touch, overlap or one contains the other."""
+    ra, rb = _ring(a), _ring(b)
+    best = _ring_gap2(ra, rb)
+    if best[0] == 0:
+        return 0
+    ba, bb = _bbox(ra), _bbox(rb)
+    if not (ba[0] > bb[2] or bb[0] > ba[2] or ba[1] > bb[3] or bb[1] > ba[3]):
+        if _rings_cross(ra, rb) or _point_in_ring(ra[0], rb) > 0 or _point_in_ring(rb[0], ra) > 0:
+            return 0
+    return _round_sqrt(_frac(best))
+
+
+# --------------------------------------------------------------------------- outline
+
+
+def _boundary_d2(p: _FPt, rings: Sequence[Sequence[_Pt]]) -> Fraction:
+    best: tuple[_Num, _Num] | None = None
+    for r in rings:
+        cand = _min_d2_to_ring(p, r)
+        if best is None or _less(cand, best):
+            best = cand
+    assert best is not None
+    return _frac(best)
+
+
+def _in_region(p: _FPt, outer: Sequence[_Pt], holes: Sequence[Sequence[_Pt]]) -> bool:
+    """Inside the outline region: in (or on) the outer ring and not in the interior of a hole."""
+    if _point_in_ring(p, outer) < 0:
+        return False
+    return all(_point_in_ring(p, h) <= 0 for h in holes)
+
+
+def outside_distance(poly: Polygon, outline: Outline) -> Nm:
+    """Largest distance by which the polygon lies outside the outline region (0 when inside).
+
+    The region is the outer ring minus the interiors of the holes; boundaries count as inside. The value is
+    the maximum, over polygon vertices outside the region, of the distance to the outline rings. When no
+    vertex is outside but an edge leaves the region (or a hole lies wholly inside the polygon), a
+    witness point (edge sub-interval midpoint / hole vertex mean) is measured instead, so the result is
+    positive exactly when part of the polygon is outside, and a lower bound of the true maximum there.
+    """
+    r = _ring(poly)
+    outer = _ring(outline.outer)
+    holes = [_ring(h) for h in outline.holes]
+    rings = [outer, *holes]
+    worst = Fraction(0)
+    flagged = False
+    for v in r:
+        if not _in_region(v, outer, holes):
+            worst = max(worst, _boundary_d2(v, rings))
+            flagged = True
+    if flagged:
+        return _round_sqrt(worst)
+    n = len(r)
+    for i in range(n):
+        p, q = r[i], r[(i + 1) % n]
+        ts = {Fraction(0), Fraction(1)}
+        for br in rings:
+            bx, by = br[-1]
+            for cx, cy in br:
+                for t in _edge_hits(p, q, (bx, by), (cx, cy)):
+                    ts.add(t)
+                bx, by = cx, cy
+        order = sorted(ts)
+        for t0, t1 in zip(order, order[1:], strict=False):
+            tm = (t0 + t1) / 2
+            m: _FPt = (p[0] + tm * (q[0] - p[0]), p[1] + tm * (q[1] - p[1]))
+            if not _in_region(m, outer, holes):
+                worst = max(worst, _boundary_d2(m, rings))
+                flagged = True
+    if flagged:
+        return max(1, _round_sqrt(worst))
+    for h in holes:  # a hole wholly inside the polygon
+        if _point_in_ring(h[0], r) >= 0 and all(_point_in_ring(v, r) >= 0 for v in h):
+            sx = sum((Fraction(v[0]) for v in h), Fraction(0)) / len(h)
+            sy = sum((Fraction(v[1]) for v in h), Fraction(0)) / len(h)
+            c: _FPt = (sx, sy)
+            if _point_in_ring(c, h) > 0:
+                worst = max(worst, _boundary_d2(c, [h]))
+                flagged = True
+    return max(1, _round_sqrt(worst)) if flagged else 0
+
+
+def _edge_hits(p: _Pt, q: _Pt, b0: _Pt, b1: _Pt) -> list[Fraction]:
+    """Parameters t in (0, 1) where segment p->q meets segment b0-b1 (proper crossing only)."""
+    if not segments_cross(p, q, b0, b1):
+        return []
+    dx, dy = q[0] - p[0], q[1] - p[1]
+    ex, ey = b1[0] - b0[0], b1[1] - b0[1]
+    den = dx * ey - dy * ex
+    num = (b0[0] - p[0]) * ey - (b0[1] - p[1]) * ex
+    return [Fraction(num, den)]
+
+
+# --------------------------------------------------------------------------- broad phase and batches
+
+
+def polygon_boxes(polys: Sequence[Polygon]) -> NDArray[np.int64]:
+    """``(n, 4)`` int64 boxes ``(xmin, ymin, xmax, ymax)``."""
+    out = np.empty((len(polys), 4), dtype=np.int64)
+    for i, p in enumerate(polys):
+        out[i, 0:2] = p.pts.min(axis=0)
+        out[i, 2:4] = p.pts.max(axis=0)
+    return out
+
+
+def aabb_pairs(boxes: NDArray[np.int64], margin: Nm = 0) -> NDArray[np.int64]:
+    """Index pairs ``(i, j)``, ``i < j``, whose boxes lie within ``margin`` of each other (touching counts),
+    sorted lexicographically. ``boxes`` is ``(n, 4)`` ``(xmin, ymin, xmax, ymax)``."""
+    b = check_coords(boxes)
+    if b.ndim != 2 or b.shape[1] != 4:
+        raise ValueError("boxes must have shape (n, 4)")
+    if margin < 0:
+        raise ValueError("margin must be >= 0")
+    n = b.shape[0]
+    if n < 2:
+        return np.empty((0, 2), dtype=np.int64)
+    x0, y0, x1, y1 = b[:, 0], b[:, 1], b[:, 2] + margin, b[:, 3] + margin
+    ov = (x0[:, None] <= x1[None, :]) & (x0[None, :] <= x1[:, None])
+    ov &= (y0[:, None] <= y1[None, :]) & (y0[None, :] <= y1[:, None])
+    ov = np.triu(ov, 1)
+    return np.argwhere(ov).astype(np.int64, copy=False)
+
+
+def box_gap_sq(boxes: NDArray[np.int64], pairs: NDArray[np.int64]) -> NDArray[np.int64]:
+    """Squared distance between the boxes of each pair (a lower bound of the polygon gap squared), int64.
+
+    Needs coordinates inside the kernel extent (checked) so the squares and their sum cannot overflow.
+    """
+    b = check_kernel_extent(boxes)
+    if pairs.size == 0:
+        return np.empty(0, dtype=np.int64)
+    p, q = b[pairs[:, 0]], b[pairs[:, 1]]
+    dx = np.maximum(0, np.maximum(p[:, 0] - q[:, 2], q[:, 0] - p[:, 2]))
+    dy = np.maximum(0, np.maximum(p[:, 1] - q[:, 3], q[:, 1] - p[:, 3]))
+    return dx * dx + dy * dy
+
+
+def gap_pairs(polys: Sequence[Polygon], limit: Nm) -> list[tuple[int, int, Nm]]:
+    """Exact ``gap`` for every pair of polygons that may be closer than or equal to ``limit``.
+
+    Broad phase by boxes, then box distance, then the exact gap. Returns ``(i, j, gap)`` for the pairs with
+    ``gap <= limit``, sorted by ``(i, j)``.
+    """
+    boxes = polygon_boxes(polys)
+    pairs = aabb_pairs(boxes, limit)
+    if pairs.shape[0] == 0:
+        return []
+    keep = box_gap_sq(boxes, pairs) <= limit * limit
+    out: list[tuple[int, int, Nm]] = []
+    for i, j in pairs[keep].tolist():
+        g = gap(polys[i], polys[j])
+        if g <= limit:
+            out.append((i, j, g))
+    return out
+
+
+__all__ = [
+    "Q30",
+    "aabb_pairs",
+    "area2",
+    "box_gap_sq",
+    "courtyards_on_board",
+    "dist",
+    "gap",
+    "gap_pairs",
+    "outside_distance",
+    "overlap_area",
+    "pad_abs_angle",
+    "pad_box_on_board",
+    "pad_center_on_board",
+    "penetration",
+    "point_in",
+    "point_to_board",
+    "polygon_boxes",
+    "rotate",
+    "segments_cross",
+    "sincos_q30",
+    "through_board",
+    "to_board",
+]
