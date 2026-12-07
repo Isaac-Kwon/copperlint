@@ -89,7 +89,9 @@ def make_static() -> m.BoardStatic:
         footprints=tuple(sorted((c10, h1), key=lambda f: f.key)),
         nets=(m.Net("+3V3", plane_net=True), m.Net("GND", plane_net=True), m.Net("SIG")),
         stackup=stack,
-        rule_areas=(m.RuleArea("copperlint:keepout", ("F.Cu",), rect(0, 0, 1_000_000, 1_000_000), ("footprints",)),),
+        rule_areas=(
+            m.RuleArea("copperlint:keepout", ("F.Cu",), rect(0, 0, 1_000_000, 1_000_000), ("footprints",)),
+        ),
         origin=(100_000_000, 80_000_000),
     )
 
@@ -220,13 +222,22 @@ def _static_variants() -> list[Callable[[], m.BoardStatic]]:
         lambda: _replace_fp(s(), 0, fields=(("Reference", "C10"), ("Value", "1u"))),
         lambda: _replace_fp(s(), 0, courtyard_mount=(rect(-910_000, -460_000, 910_001, 460_000),)),
         lambda: _replace_fp(
-            s(), 0, pads=(dataclasses.replace(s().footprints[0].pads[0], net="GND"), s().footprints[0].pads[1])
+            s(),
+            0,
+            pads=(dataclasses.replace(s().footprints[0].pads[0], net="GND"), s().footprints[0].pads[1]),
         ),
         lambda: _replace_fp(
-            s(), 0, pads=(dataclasses.replace(s().footprints[0].pads[0], pinfunction="VDD"), s().footprints[0].pads[1])
+            s(),
+            0,
+            pads=(
+                dataclasses.replace(s().footprints[0].pads[0], pinfunction="VDD"),
+                s().footprints[0].pads[1],
+            ),
         ),
         lambda: _replace_fp(
-            s(), 0, pads=(dataclasses.replace(s().footprints[0].pads[0], angle=90_000), s().footprints[0].pads[1])
+            s(),
+            0,
+            pads=(dataclasses.replace(s().footprints[0].pads[0], angle=90_000), s().footprints[0].pads[1]),
         ),
         lambda: dataclasses.replace(s(), nets=(m.Net("+3V3"), m.Net("GND", plane_net=True), m.Net("SIG"))),
         lambda: dataclasses.replace(s(), stackup=m.StackUp(s().stackup.layers, 1_000_000)),
@@ -249,7 +260,12 @@ def test_hash_changes_with_static(variant: int) -> None:
         lambda p: p.with_pose(0, side=m.Side.BOTTOM),
         lambda p: m.Placement(p.x, p.y, p.rot, p.side, np.array([True, True]), p.outline),
         lambda p: m.Placement(
-            p.x, p.y, p.rot, p.side, p.locked, m.Outline(rect(-25_000_000, -20_000_000, 25_000_000, 20_000_001))
+            p.x,
+            p.y,
+            p.rot,
+            p.side,
+            p.locked,
+            m.Outline(rect(-25_000_000, -20_000_000, 25_000_000, 20_000_001)),
         ),
         lambda p: m.Placement(
             p.x, p.y, p.rot, p.side, p.locked, m.Outline(p.outline.outer, (rect(0, 0, 1_000_000, 1_000_000),))
@@ -262,7 +278,10 @@ def test_hash_changes_with_placement(change: Callable[[m.Placement], m.Placement
 
 def test_hash_changes_with_documents_ruleset_routing() -> None:
     base = full_hash()
-    intent2 = {**INTENT, "proximity_rules": [{**INTENT["proximity_rules"][0], "params": {"max_distance_mm": 2.5}}]}
+    intent2 = {
+        **INTENT,
+        "proximity_rules": [{**INTENT["proximity_rules"][0], "params": {"max_distance_mm": 2.5}}],
+    }
     fab2 = {**FAB, "values": {"min_clearance": {"unit": "mm", "hard_min": 0.1, "preferred": 0.15}}}
     assert full_hash(intent=intent2) != base
     assert full_hash(fab=fab2) != base
@@ -274,7 +293,12 @@ def test_hash_changes_with_documents_ruleset_routing() -> None:
 def test_placement_is_immutable_copy() -> None:
     x = np.array([1, 2])
     p = m.Placement(
-        x, x, np.array([0, 0]), np.array([0, 1], dtype=np.int8), np.array([False, False]), make_placement().outline
+        x,
+        x,
+        np.array([0, 0]),
+        np.array([0, 1], dtype=np.int8),
+        np.array([False, False]),
+        make_placement().outline,
     )
     x[0] = 99
     assert p.x[0] == 1
@@ -329,7 +353,9 @@ def test_bound_violations_raise(build: Callable[[], object]) -> None:
         lambda: m.Footprint("R1", "u", "lib:x", (), symbol_path="no-slash"),
         lambda: dataclasses.replace(make_static(), footprints=tuple(reversed(make_static().footprints))),
         lambda: dataclasses.replace(make_static(), nets=(m.Net("GND"),)),
-        lambda: m.state_hash("sha256:bad", make_placement(), "sha256:" + "0" * 64, "sha256:" + "0" * 64, "0.1.0"),
+        lambda: m.state_hash(
+            "sha256:bad", make_placement(), "sha256:" + "0" * 64, "sha256:" + "0" * 64, "0.1.0"
+        ),
     ],
 )
 def test_invalid_values_raise(build: Callable[[], object]) -> None:

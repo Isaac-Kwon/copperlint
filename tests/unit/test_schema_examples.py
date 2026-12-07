@@ -47,7 +47,9 @@ def test_example_validates(kind: str) -> None:
 
 def test_report_body_hash_matches_canonical_body() -> None:
     report = load_example("report")
-    body = json.dumps(report["body"], sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+    body = json.dumps(
+        report["body"], sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
+    )
     assert report["envelope"]["body_hash"] == "sha256:" + hashlib.sha256(body.encode("utf-8")).hexdigest()
 
 

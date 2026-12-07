@@ -66,7 +66,15 @@ def test_nm2_to_mm2() -> None:
 
 @pytest.mark.parametrize(
     ("deg", "mdeg"),
-    [(0, 0), (90, 90_000), ("-90", 270_000), (360, 0), (720.5, 500), ("12.3455", 12_346), ("12.3445", 12_344)],
+    [
+        (0, 0),
+        (90, 90_000),
+        ("-90", 270_000),
+        (360, 0),
+        (720.5, 500),
+        ("12.3455", 12_346),
+        ("12.3445", 12_344),
+    ],
 )
 def test_deg_to_mdeg(deg: object, mdeg: int) -> None:
     assert u.deg_to_mdeg(deg) == mdeg  # type: ignore[arg-type]
@@ -90,7 +98,7 @@ def test_coord_bounds() -> None:
     lim = 2**31
     assert u.coord(lim - 1) == lim - 1
     assert u.coord(-(lim - 1)) == -(lim - 1)
-    assert u.coord(np.int64(5)) == 5
+    assert u.coord(np.int64(5)) == 5  # type: ignore[arg-type]
     for bad in (lim, -lim, 2**40):
         with pytest.raises(u.CoordinateBoundError):
             u.coord(bad)

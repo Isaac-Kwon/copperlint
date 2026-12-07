@@ -8,6 +8,7 @@ level up and upgraded to the installed KiCad file format with
 
 usage: fetch_corpus.py [--only NAME ...] [--kicad-cli PATH] [--no-upgrade]
 """
+
 import argparse
 import hashlib
 import os
@@ -50,7 +51,9 @@ def find_cli(arg: str | None) -> str | None:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--only", nargs="+", metavar="NAME", help="fetch only these boards")
-    ap.add_argument("--kicad-cli", help="path to kicad-cli (default: PATH, then the standard KiCad 10 install)")
+    ap.add_argument(
+        "--kicad-cli", help="path to kicad-cli (default: PATH, then the standard KiCad 10 install)"
+    )
     ap.add_argument("--no-upgrade", action="store_true", help="skip 'pcb upgrade'")
     args = ap.parse_args()
 
@@ -99,7 +102,10 @@ def main() -> int:
                 if f["role"] == "pcb" and cli:
                     r = subprocess.run([cli, "pcb", "upgrade", str(out)], capture_output=True, text=True)
                     if r.returncode != 0:
-                        print(f"WARN  {name}/{fname}: pcb upgrade failed: {r.stderr.strip() or r.stdout.strip()}")
+                        print(
+                            f"WARN  {name}/{fname}: pcb upgrade failed: "
+                            f"{r.stderr.strip() or r.stdout.strip()}"
+                        )
                         out.unlink()
                         ok = False
         failures += 0 if ok else 1
