@@ -1,0 +1,68 @@
+# Rule catalogue: every rule id and every manual check item, with tier, stage, milestone and status.
+# Rule ids are never reused for another meaning. A rule registered in code must appear here with
+# status "implemented". MANUAL items have no rule yet; every report lists them with attestation state.
+rules:
+  - {id: HARD-OVERLAP, tier: HARD, stage: placement, milestone: M1, status: planned}
+  - {id: HARD-OUTLINE, tier: HARD, stage: placement, milestone: M1, status: planned}
+  - {id: HARD-ANCHOR, tier: HARD, stage: placement, milestone: M1, status: planned}
+  - {id: HARD-KEEPOUT, tier: HARD, stage: placement, milestone: M1, status: planned}
+  - {id: DRC-courtyards_overlap, tier: HARD, stage: placement, milestone: M1, status: planned}
+  - {id: DRC-pth_inside_courtyard, tier: HARD, stage: placement, milestone: M1, status: planned}
+  - {id: DRC-npth_inside_courtyard, tier: HARD, stage: placement, milestone: M1, status: planned}
+  - {id: PROX-DECAP, tier: SOFT, stage: placement, milestone: M1, status: planned}
+  - {id: PROX-CRIT, tier: SOFT, stage: placement, milestone: M1, status: planned}
+  - {id: DFA-SPACE, tier: SOFT, stage: placement, milestone: M1, status: planned}
+  - {id: HPWL, tier: SOFT, stage: placement, milestone: M1, status: planned}
+  - {id: CROSS, tier: SOFT, stage: placement, milestone: M1, status: planned}
+  - {id: SIDE, tier: SOFT, stage: placement, milestone: M1, status: planned}
+  - {id: PROX-GROUP, tier: SOFT, stage: placement, milestone: M2, status: planned}
+  - {id: PART-AD, tier: SOFT, stage: placement, milestone: M2, status: planned}
+  - {id: LOOP-AREA, tier: SOFT, stage: placement, milestone: M2, status: planned}
+  - {id: TIMING-PROXY, tier: SOFT, stage: placement, milestone: M2, status: planned}
+  - {id: VIA-IN-PAD, tier: HARD, stage: both, milestone: M2, status: planned}
+  - {id: THERM-SEP, tier: SOFT, stage: placement, milestone: M2, status: planned}
+  - {id: AREA, tier: SOFT, stage: placement, milestone: M2, status: planned}
+  - {id: ORIENT, tier: SOFT, stage: placement, milestone: M2, status: planned}
+  - {id: TIMING-LEN, tier: HARD, stage: routing, milestone: M2, status: planned}
+  - {id: PROX-DECAP-TOPO, tier: SOFT, stage: both, milestone: M5, status: planned}
+  - {id: CONGEST, tier: SOFT, stage: placement, milestone: M4, status: planned}
+  - {id: LAYER-ROUTE, tier: SOFT, stage: routing, milestone: M6, status: planned}
+  - {id: RET-PATH, tier: SOFT, stage: routing, milestone: M6, status: planned}
+  - {id: NOISE-IR, tier: SOFT, stage: routing, milestone: M6, status: planned}
+  - {id: NOISE-3W, tier: SOFT, stage: routing, milestone: M6, status: planned}
+  - {id: THERM-EST, tier: SOFT, stage: routing, milestone: M6, status: planned}
+  - id: MANUAL-TIDY
+    tier: MANUAL
+    stage: placement
+    milestone: M1
+    status: planned
+    title: Parts are aligned in rows and columns where the design allows
+    how_to_check: Look for ragged rows of similar parts and unneeded mixed orientations.
+  - id: MANUAL-SILK
+    tier: MANUAL
+    stage: placement
+    milestone: M1
+    status: planned
+    title: Reference text and polarity marks stay readable after assembly
+    how_to_check: Inspect the silkscreen layers for text hidden under parts or placed over pads.
+  - id: MANUAL-ENCLOSURE
+    tier: MANUAL
+    stage: placement
+    milestone: M1
+    status: planned
+    title: The board fits its enclosure, connectors and mounting points
+    how_to_check: Compare the outline, connector positions and holes against the enclosure drawing.
+  - id: MANUAL-TESTPOINT
+    tier: MANUAL
+    stage: both
+    milestone: M1
+    status: planned
+    title: Test points are reachable for the intended test method
+    how_to_check: Check access to the points for probes or fixtures and their spacing.
+  - id: MANUAL-SOLDER
+    tier: MANUAL
+    stage: placement
+    milestone: M1
+    status: planned
+    title: Part orientation and spacing suit the chosen soldering process
+    how_to_check: Check the parts against the assembly house guidance for the process in use.

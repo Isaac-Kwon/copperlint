@@ -1,0 +1,149 @@
+"""Rule registry, rule catalogue and the rule set a lint run uses."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from types import MappingProxyType
+from typing import Any, Final
+
+import yaml
+
+from copperlint.rules.base import Rule
+from copperlint.rules.weights import PRIORITY_WEIGHTS, UnitScale
+
+RULE_ID_RE: Final = re.compile(r"^[A-Z][A-Z0-9]*(-[A-Za-z0-9_]+)*$")
+MANUAL_ID_RE: Final = re.compile(r"^MANUAL-[A-Z0-9]+(-[A-Z0-9]+)*$")
+CATALOG_PATH: Final = Path(__file__).with_name("catalog.yaml")
+TIERS: Final = ("HARD", "SOFT", "MANUAL")
+STAGES: Final = ("placement", "routing", "both")
+STATUSES: Final = ("planned", "implemented")
+
+
+class RegistryError(ValueError):
+    pass
+
+
+class Registry:
+    """Rules keyed by id. Ids are unique; iteration order is by id."""
+
+    def __init__(self) -> None:
+        self._rules: dict[str, Rule] = {}
+
+    def register(self, rule: Rule) -> Rule:
+        if not RULE_ID_RE.match(rule.id) or rule.id.startswith("MANUAL-"):
+            raise RegistryError(f"bad rule id {rule.id!r}")
+        if rule.id in self._rules:
+            raise RegistryError(f"rule id {rule.id!r} already registered")
+        if rule.tier not in ("HARD", "SOFT"):
+            raise RegistryError(f"{rule.id}: tier must be HARD or SOFT")
+        if rule.tier == "SOFT" and rule.default_priority is None:
+            raise RegistryError(f"{rule.id}: SOFT rule needs a default priority")
+        if rule.tier == "HARD" and rule.default_priority is not None:
+            raise RegistryError(f"{rule.id}: HARD rule has no priority")
+        self._rules[rule.id] = rule
+        return rule
+
+    def get(self, rule_id: str) -> Rule:
+        return self._rules[rule_id]
+
+    def __contains__(self, rule_id: object) -> bool:
+        return rule_id in self._rules
+
+    def __len__(self) -> int:
+        return len(self._rules)
+
+    def rules(self) -> tuple[Rule, ...]:
+        return tuple(self._rules[k] for k in sorted(self._rules))
+
+    def ids(self) -> tuple[str, ...]:
+        return tuple(sorted(self._rules))
+
+
+REGISTRY: Final = Registry()
+"""The default registry. Rule modules register themselves here."""
+
+
+@dataclass(frozen=True, slots=True)
+class CatalogEntry:
+    id: str
+    tier: str
+    stage: str
+    milestone: str
+    status: str
+    title: str = ""
+    how_to_check: str = ""
+
+
+def parse_catalog(doc: Mapping[str, Any]) -> tuple[CatalogEntry, ...]:
+    """Validate a catalogue document and return its entries sorted by id."""
+    raw = doc.get("rules")
+    if not isinstance(raw, list):
+        raise RegistryError("catalogue needs a 'rules' list")
+    entries: list[CatalogEntry] = []
+    for row in raw:  # pyright: ignore[reportUnknownVariableType]
+        if not isinstance(row, Mapping):
+            raise RegistryError("catalogue rows must be mappings")
+        e = CatalogEntry(**{k: str(v) for k, v in row.items()})  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType, reportUnknownMemberType]
+        pattern = MANUAL_ID_RE if e.tier == "MANUAL" else RULE_ID_RE
+        if not pattern.match(e.id) or e.id.startswith("MANUAL-") != (e.tier == "MANUAL"):
+            raise RegistryError(f"bad catalogue id {e.id!r} for tier {e.tier!r}")
+        if e.tier not in TIERS or e.stage not in STAGES or e.status not in STATUSES:
+            raise RegistryError(f"{e.id}: bad tier, stage or status")
+        if e.tier == "MANUAL" and not e.title:
+            raise RegistryError(f"{e.id}: MANUAL items need a title")
+        entries.append(e)
+    ids = [e.id for e in entries]
+    if len(set(ids)) != len(ids):
+        raise RegistryError("duplicate catalogue ids")
+    return tuple(sorted(entries, key=lambda e: e.id))
+
+
+def load_catalog(path: Path = CATALOG_PATH) -> tuple[CatalogEntry, ...]:
+    doc: Any = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if not isinstance(doc, Mapping):
+        raise RegistryError("catalogue must be a mapping")
+    return parse_catalog(doc)  # pyright: ignore[reportUnknownArgumentType]
+
+
+def coverage(catalog: Sequence[CatalogEntry]) -> dict[str, int | float]:
+    """Catalogue coverage: rows checked by an implemented rule vs rows listed as MANUAL."""
+    rows = len(catalog)
+    checked = sum(1 for e in catalog if e.tier != "MANUAL" and e.status == "implemented")
+    manual = sum(1 for e in catalog if e.tier == "MANUAL")
+    ratio = round(checked / rows, 6) if rows else 0.0
+    return {"catalog_rows": rows, "checked": checked, "manual": manual, "ratio": ratio}
+
+
+@dataclass(frozen=True)
+class RuleSet:
+    """Everything that defines how a run scores: rules, catalogue, priority weights and unit scales.
+
+    ``version`` is part of the state hash: change it whenever rules, weights or scales change.
+    """
+
+    version: str
+    rules: tuple[Rule, ...]
+    catalog: tuple[CatalogEntry, ...]
+    profile: str = "default"
+    priority_weights: Mapping[str, float] = field(default_factory=lambda: PRIORITY_WEIGHTS)
+    unit_scale: Mapping[str, UnitScale] = field(default_factory=lambda: MappingProxyType({}))
+
+    def __post_init__(self) -> None:
+        ids = [r.id for r in self.rules]
+        if ids != sorted(set(ids)):
+            raise RegistryError("rules must be sorted by id and unique")
+        if not re.match(r"^\d+\.\d+\.\d+$", self.version):
+            raise RegistryError("ruleset version must look like 1.2.3")
+
+    @classmethod
+    def from_registry(
+        cls,
+        registry: Registry,
+        catalog: tuple[CatalogEntry, ...],
+        version: str,
+        unit_scale: Mapping[str, UnitScale] | None = None,
+    ) -> RuleSet:
+        return cls(version, registry.rules(), catalog, unit_scale=unit_scale or MappingProxyType({}))
