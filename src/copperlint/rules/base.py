@@ -317,6 +317,13 @@ class ShapingRule(Protocol):
         ...
 
 
+def holds_routing(rule: object) -> bool:
+    """Optional marker ``holds_routing = True``: the rule's ``delta_cost`` holds copper-dependent findings
+    at their start value (copper does not move with a part), so on a routed board a full evaluation of a
+    moved placement may differ from the running sum of deltas. Rules without it keep the two equal."""
+    return bool(getattr(rule, "holds_routing", False))
+
+
 @runtime_checkable
 class DeferredRule(Protocol):
     """Optional: a rule whose cost is expensive. The caller may call ``apply`` for every move but ask

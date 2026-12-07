@@ -11,7 +11,8 @@ from __future__ import annotations
 import os
 import threading
 import time
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Iterator, Sequence
+from contextlib import contextmanager
 from typing import TypeVar
 
 from copperlint.bridge.kicad_ipc.port import (
@@ -134,6 +135,21 @@ class Bridge:
         self._created: dict[str, CreatedItem] = {}
 
     # ------------------------------------------------------------------ retry queue
+
+    @property
+    def retry_policy(self) -> RetryPolicy:
+        return self._retry_policy
+
+    @contextmanager
+    def using_retry(self, policy: RetryPolicy) -> Iterator[None]:
+        """Use ``policy`` for the calls made inside the block (same thread; the bridge is not
+        thread-safe for writes anyway). E.g. no retries for a poll, a long wait for an agent write."""
+        old = self._retry_policy
+        self._retry_policy = policy
+        try:
+            yield
+        finally:
+            self._retry_policy = old
 
     def _notify(self, event: BusyEvent) -> None:
         if self._on_busy is not None:
@@ -406,6 +422,10 @@ class Bridge:
 
     def zoom_fit(self) -> bool:
         return self.run_action("common.Control.zoomFitObjects")
+
+    def board_path(self) -> str:
+        """Absolute path of the open board file ("" for an unsaved board)."""
+        return self._call("board_path", self._backend.board_path, modal_safe=True)
 
     def save_copy(self, path: str) -> None:
         if not path.endswith(".kicad_pcb") or not os.path.isabs(path):

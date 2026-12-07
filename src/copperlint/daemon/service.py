@@ -299,8 +299,11 @@ class Daemon:
         return [s.info() for s in items]
 
     def kicad_instances(self) -> JsonDict:
-        """KiCad discovery is the session layer's job; the base daemon knows none."""
-        return {"instances": [], "probing": False}
+        """Running KiCad instances that answer on their IPC endpoint (``kicad_discovery``); none when
+        kicad-python is not installed."""
+        from copperlint.daemon.kicad_discovery import discover
+
+        return {"instances": discover(), "probing": False}
 
     # ---- activity and shutdown
     def touch(self) -> None:

@@ -7,10 +7,11 @@ RUN apt-get update \
       xvfb xdotool imagemagick x11-utils python3-venv procps \
  && rm -rf /var/lib/apt/lists/*
 
-# kipy lives in its own venv so it cannot disturb KiCad's own Python.
+# kipy lives in its own venv so it cannot disturb KiCad's own Python; numpy and pyyaml let the
+# copperlint package (daemon board sessions, lint) run next to it for the live tests.
 ARG KIPY_VERSION=0.9.3
 RUN python3 -m venv /opt/kipy \
- && /opt/kipy/bin/pip install --no-cache-dir "kicad-python==${KIPY_VERSION}"
+ && /opt/kipy/bin/pip install --no-cache-dir "kicad-python==${KIPY_VERSION}" numpy pyyaml
 
 COPY docker/kicad-gui/entrypoint.sh /usr/local/bin/entrypoint.sh
 COPY bench/spikes/ipc/box_probe.py /opt/box_probe.py

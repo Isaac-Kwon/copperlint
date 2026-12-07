@@ -21,6 +21,8 @@ class RoutingOnly:
     ``delta_cost`` is always zero: the placer holds the rule at its starting value.
     """
 
+    holds_routing = True
+
     def prepare(
         self,
         static: BoardStatic,

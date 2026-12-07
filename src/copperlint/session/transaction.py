@@ -187,6 +187,8 @@ class TxState(Enum):
     COMMITTED = "committed"
     ROLLED_BACK = "rolled_back"
     REVERTED = "reverted"
+    EMPTY = "empty"
+    """Closed without any applied step (nothing to gate)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -210,6 +212,14 @@ class CommitOutcome:
     hard_before: int
     hard_after: int
     rollback: RollbackOutcome | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class RevertOutcome:
+    commit: CommitOutcome
+    txn: int
+    restored: tuple[str, ...]
+    conflicts: tuple[str, ...]
 
 
 class Session:
@@ -237,6 +247,27 @@ class Session:
 
     def live(self) -> LiveState:
         return LiveState.of(self.bridge.placements())
+
+    @property
+    def known(self) -> LiveState | None:
+        """The live state copperlint last saw (after its own steps or a sync)."""
+        return self._known
+
+    def reset_known(self, live: LiveState | None = None) -> LiveState:
+        """Take the live board as the known state without creating holds (after a re-attach: KiCad may
+        have reloaded an older file, which is not a user edit)."""
+        state = live if live is not None else self.live()
+        self._known = state
+        self.log.append("known_reset", hash=state.hash)
+        return state
+
+    def mark_reverted(self, checkpoint: Checkpoint) -> Transaction | None:
+        """After a sync found a revert: the open transaction (if any) ends as reverted."""
+        tx = self.open_transaction
+        if tx is not None:
+            tx.state = TxState.REVERTED
+            self.log.append("txn_reverted", txn=tx.id, checkpoint=checkpoint.id)
+        return tx
 
     def held(self) -> frozenset[str]:
         extra = frozenset(self._extra_held()) if self._extra_held is not None else frozenset()
@@ -284,12 +315,73 @@ class Session:
         self.log.append("begin", txn=cp.id, label=label, hash=state.hash, hard=hard)
         return tx
 
+    @property
+    def open_transaction(self) -> Transaction | None:
+        tx = self._open
+        return tx if tx is not None and tx.state is TxState.OPEN else None
+
     def clear_overlays(self) -> StepResult:
-        """Remove every overlay / rule area the bridge knows copperlint created (one commit)."""
+        """Remove every overlay / rule area the bridge knows copperlint created, as one commit.
+
+        Runs as a step of the open transaction, else in its own transaction (begin, step, commit with the
+        HARD gate), so every board change has a checkpoint."""
         ids = tuple(i.uuid for i in self.bridge.created_items())
-        result = self.bridge.apply_step(Step(delete=ids, message="copperlint: clear overlays"))
+        step = Step(delete=ids, message="copperlint: clear overlays")
+        tx = self.open_transaction
+        if tx is not None:
+            result = tx.step(step)
+        else:
+            tx = self.begin("clear overlays")
+            try:
+                result = tx.step(step)
+            except BaseException:
+                if tx.steps == 0 and tx.state is TxState.OPEN:
+                    tx.abandon("step_failed")
+                raise
+            tx.commit()
         self.log.append("clear_overlays", deleted=list(result.deleted), missing=list(result.missing))
         return result
+
+    def checkpoint(self, checkpoint_id: int) -> Checkpoint:
+        if not 0 <= checkpoint_id < len(self.checkpoints):
+            raise TransactionError(f"no checkpoint {checkpoint_id}")
+        return self.checkpoints[checkpoint_id]
+
+    def revert_to(self, checkpoint_id: int, label: str = "") -> RevertOutcome:
+        """Move footprints back to their poses at a checkpoint, as one gated transaction.
+
+        Footprints the user changed or locked since (held or locked now), and side differences, are
+        conflicts and stay where they are; nothing is ever unlocked. Overlays are not touched."""
+        cp = self.checkpoint(checkpoint_id)
+        tx = self.begin(label or f"revert to {cp.id}")
+        now = self.live().by_uuid()
+        held = self.held()
+        transforms: list[FootprintTransform] = []
+        conflicts: list[str] = []
+        for uuid, t in sorted(cp.state.by_uuid().items()):
+            cur = now.get(uuid)
+            if cur is None:
+                conflicts.append(uuid)
+            elif (cur.x, cur.y, cur.rot, cur.side) == (t.x, t.y, t.rot, t.side):
+                continue
+            elif cur.locked or uuid in held or cur.side != t.side:
+                conflicts.append(uuid)
+            else:
+                transforms.append(FootprintTransform(uuid, x=t.x, y=t.y, rot=t.rot))
+        restored: tuple[str, ...] = ()
+        try:
+            if transforms:
+                step = Step(transforms=tuple(transforms), message=f"copperlint: revert to checkpoint {cp.id}")
+                restored = tx.step(step).moved
+        except BaseException:
+            if tx.steps == 0 and tx.state is TxState.OPEN:
+                tx.abandon("step_failed")
+            raise
+        outcome = tx.commit()
+        self.log.append(
+            "revert_to", checkpoint=cp.id, txn=tx.id, restored=list(restored), conflicts=conflicts
+        )
+        return RevertOutcome(outcome, tx.id, restored, tuple(conflicts))
 
 
 @dataclass
@@ -318,12 +410,23 @@ class Transaction:
             self.session.log.append("txn_reverted", txn=self.id, checkpoint=report.revert_to.id)
             raise RevertDetected(report.revert_to)
 
-    def step(self, step: Step) -> StepResult:
+    def abandon(self, reason: str = "") -> None:
+        """Close a transaction that applied nothing (e.g. its first step was refused or KiCad stayed
+        busy). Touches nothing in KiCad; refused once a step was applied (commit or roll back instead)."""
+        self._require_open()
+        if self.steps or self._created or self._deleted or self._after:
+            raise TransactionError(f"transaction {self.id} applied steps; commit or roll it back")
+        self.state = TxState.EMPTY
+        self.session.log.append("txn_empty", txn=self.id, reason=reason)
+
+    def step(self, step: Step, *, release: Collection[str] = ()) -> StepResult:
+        """Apply one step (one KiCad commit). ``release``: held footprints this step may still change
+        (a human locking a part the session holds); KiCad locks are never released."""
         self._require_open()
         self._sync_or_revert()
         s = self.session
         known_before = {i.uuid: i for i in s.bridge.created_items()}
-        result = s.bridge.apply_step(step, held=s.held())
+        result = s.bridge.apply_step(step, held=s.held() - frozenset(release))
         if not result.committed:
             s.log.append("step_noop", txn=self.id, message=step.message, unchanged=list(result.unchanged),
                          missing=list(result.missing))  # fmt: skip

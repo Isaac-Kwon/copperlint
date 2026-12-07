@@ -72,6 +72,13 @@ def _board_provider(text: str, read: ReadResult, knowledge: ComponentKnowledge |
     return provider
 
 
+def board_facts_provider(
+    text: str, read: ReadResult, knowledge: ComponentKnowledge | None = None
+) -> FactsProvider:
+    """The facts provider ``lint_board`` uses for a board's text (component infos with 3D-model heights)."""
+    return _board_provider(text, read, knowledge)
+
+
 def _load_text_and_board(board: Path) -> tuple[str, ReadResult]:
     try:
         text = Path(board).read_text(encoding="utf-8")
@@ -157,6 +164,11 @@ class LintResult:
 
 def _read_warnings(items: tuple[ReadWarning, ...]) -> list[str]:
     return [f"reader: {w.kind}: {w.detail}" for w in items]
+
+
+def overlap_enabled(ruleset: RuleSet, intent: Mapping[str, Any]) -> bool:
+    """True when HARD-OVERLAP runs, so DRC courtyard items are dropped from an import."""
+    return _overlap_enabled(ruleset, intent)
 
 
 def _overlap_enabled(ruleset: RuleSet, intent: Mapping[str, Any]) -> bool:

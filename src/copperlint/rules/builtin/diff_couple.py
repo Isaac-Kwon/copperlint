@@ -419,6 +419,7 @@ def _violations(
 
 class DiffCouple:
     id = RULE_ID
+    holds_routing = True  # delta_cost holds copper-dependent findings at their start value
     tier: Tier = "SOFT"
     version = 1
     default_priority: Priority | None = Priority.P1

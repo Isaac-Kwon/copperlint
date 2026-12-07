@@ -1,0 +1,355 @@
+"""Text patcher for ``.kicad_pcb`` files: new footprint poses into a copy of the original text.
+
+Pure: text in, text out, no file access. Only footprints whose pose differs from the text are touched;
+every other byte stays as it was, so ``apply_poses(text, unchanged) == text``. For a changed footprint:
+
+* its own ``(at x y [angle])`` gets the new position and rotation (angle written only when not 0, as
+  KiCad writes it);
+* the ``(at x y a)`` of its direct ``pad``, ``property``, ``fp_text`` and ``text`` children get the rotation
+  change added to their angle (these angles are absolute in the file; positions are footprint-local and stay);
+  an angle that was written stays written, a missing angle is added only when it is not 0;
+* points of zones inside the footprint (stored in board coordinates) are rotated about the old origin and
+  moved with it.
+
+Side and lock are never written (side changes are not supported; locks of an offline session are session
+holds). Coordinates are KiCad board coordinates in nm (not the board-local model frame), angles int
+millidegrees. Numbers are written as exact decimals in mm / degrees with trailing zeros stripped.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+
+from copperlint.core.geometry import rotate
+from copperlint.core.model import BoardStatic, Placement
+from copperlint.core.units import FULL_TURN_MDEG, deg_to_mdeg, mm_to_nm
+
+__all__ = [
+    "FilePose",
+    "WriterError",
+    "apply_poses",
+    "board_layers",
+    "file_poses",
+    "format_deg",
+    "format_mm",
+    "patch_board",
+]
+
+_TOKEN = re.compile(r'\(|\)|"(?:[^"\\]|\\.)*"|[^\s()"]+', re.DOTALL)
+_NUMBER = re.compile(r"^[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?$")
+_ANGLED_CHILDREN = frozenset({"pad", "property", "fp_text", "text"})
+_POINT_HEADS = frozenset({"xy", "start", "mid", "end"})
+
+
+class WriterError(ValueError):
+    """The text cannot be patched as asked (unknown footprint, ambiguous uuid, malformed ``at``)."""
+
+
+@dataclass(frozen=True, slots=True)
+class FilePose:
+    """Footprint pose as written in the file: KiCad board coordinates (nm), rotation (mdeg, [0, 360000))."""
+
+    x: int
+    y: int
+    rot: int
+
+
+# --------------------------------------------------------------------------- number formatting
+
+
+def format_mm(nm: int) -> str:
+    """``nm`` as an exact decimal in mm: no exponent, trailing zeros stripped, never ``-0``."""
+    if isinstance(nm, bool) or not isinstance(nm, int):
+        raise TypeError(f"expected int nm, got {nm!r}")
+    sign = "-" if nm < 0 else ""
+    whole, frac = divmod(abs(nm), 1_000_000)
+    if frac == 0:
+        return f"{sign}{whole}" if whole else "0"
+    return f"{sign}{whole}.{frac:06d}".rstrip("0")
+
+
+def format_deg(mdeg: int) -> str:
+    """``mdeg`` as an exact decimal in degrees (3 decimals at most, zeros stripped)."""
+    if isinstance(mdeg, bool) or not isinstance(mdeg, int):
+        raise TypeError(f"expected int millidegrees, got {mdeg!r}")
+    sign = "-" if mdeg < 0 else ""
+    whole, frac = divmod(abs(mdeg), 1_000)
+    if frac == 0:
+        return f"{sign}{whole}" if whole else "0"
+    return f"{sign}{whole}.{frac:03d}".rstrip("0")
+
+
+# --------------------------------------------------------------------------- span-aware scanner
+
+
+@dataclass(slots=True)
+class _Atom:
+    start: int
+    end: int
+    text: str
+
+    @property
+    def value(self) -> str:
+        t = self.text
+        return t[1:-1] if t.startswith('"') else t
+
+
+@dataclass(slots=True)
+class _List:
+    start: int
+    end: int = -1
+    items: list[_Atom | _List] = field(default_factory=lambda: [])
+
+    @property
+    def head(self) -> str:
+        if self.items and isinstance(self.items[0], _Atom):
+            return self.items[0].text
+        return ""
+
+    def lists(self, name: str | None = None) -> list[_List]:
+        return [c for c in self.items if isinstance(c, _List) and (name is None or c.head == name)]
+
+    def find(self, name: str) -> _List | None:
+        for c in self.items:
+            if isinstance(c, _List) and c.head == name:
+                return c
+        return None
+
+    def atoms(self) -> list[_Atom]:
+        return [c for c in self.items[1:] if isinstance(c, _Atom)]
+
+
+def _top_level(text: str, heads: frozenset[str] = frozenset({"footprint"})) -> list[_List]:
+    """Every list directly under the root whose head is in ``heads``, with source spans for all nested
+    items. Other top-level items are skipped without building nodes (they may be most of a large board)."""
+    out: list[_List] = []
+    stack: list[_List] = []
+    depth = 0
+    skip_to: int | None = None  # skipping a non-footprint top-level item until depth falls back to this
+    for m in _TOKEN.finditer(text):
+        tok = m.group(0)
+        if tok == "(":
+            depth += 1
+            if skip_to is not None:
+                continue
+            if depth == 2:
+                stack = [_List(m.start())]
+            elif depth > 2:
+                node = _List(m.start())
+                stack[-1].items.append(node)
+                stack.append(node)
+        elif tok == ")":
+            depth -= 1
+            if depth < 0:
+                raise WriterError(f"unbalanced ')' at offset {m.start()}")
+            if skip_to is not None:
+                if depth <= skip_to:
+                    skip_to = None
+                continue
+            if depth >= 1 and stack:
+                done = stack.pop()
+                done.end = m.end()
+                if depth == 1 and done.head in heads:
+                    out.append(done)
+        else:
+            if skip_to is not None or depth < 2:
+                continue
+            node_atom = _Atom(m.start(), m.end(), tok)
+            top = stack[-1]
+            if depth == 2 and not top.items and tok not in heads:
+                stack = []
+                skip_to = 1
+                continue
+            top.items.append(node_atom)
+    if depth != 0:
+        raise WriterError("unbalanced '(' in board text")
+    return out
+
+
+def _uuid(fp: _List) -> str | None:
+    for name in ("uuid", "tstamp"):
+        node = fp.find(name)
+        if node is not None:
+            a = node.atoms()
+            if a:
+                return a[0].value
+    return None
+
+
+def _numbers(at: _List) -> list[_Atom]:
+    """The leading numeric atoms of an ``(at ...)`` list (x, y and an optional angle)."""
+    out: list[_Atom] = []
+    for a in at.atoms():
+        if not _NUMBER.match(a.text) or len(out) == 3:
+            break
+        out.append(a)
+    return out
+
+
+def _pose_of(fp: _List) -> tuple[_List, list[_Atom], FilePose]:
+    at = fp.find("at")
+    nums = _numbers(at) if at is not None else []
+    if at is None or len(nums) < 2:
+        raise WriterError(f"footprint at offset {fp.start} has no (at x y)")
+    rot = deg_to_mdeg(nums[2].text) if len(nums) > 2 else 0
+    return at, nums, FilePose(mm_to_nm(nums[0].text), mm_to_nm(nums[1].text), rot)
+
+
+def file_poses(text: str) -> dict[str, FilePose]:
+    """Footprint uuid -> pose as written in ``text``. Raises ``WriterError`` on duplicate uuids."""
+    out: dict[str, FilePose] = {}
+    for fp in _top_level(text):
+        uuid = _uuid(fp)
+        if uuid is None:
+            continue
+        if uuid in out:
+            raise WriterError(f"footprint uuid {uuid} appears twice")
+        out[uuid] = _pose_of(fp)[2]
+    return out
+
+
+def board_layers(text: str) -> list[str]:
+    """Names of the layers the board enables (its top-level ``(layers ...)`` table), in file order."""
+    out: list[str] = []
+    for table in _top_level(text, frozenset({"layers"})):
+        for entry in table.lists():
+            a = entry.atoms()
+            if len(entry.items) >= 2 and isinstance(entry.items[0], _Atom) and len(a) >= 1:
+                out.append(a[0].value)
+    return out
+
+
+# --------------------------------------------------------------------------- patching
+
+_Edit = tuple[int, int, str]
+
+
+def _half_turn(mdeg: int) -> int:
+    """``mdeg`` in [0, 360000) as KiCad writes footprint and text angles: (-180, 180] degrees."""
+    return mdeg - FULL_TURN_MDEG if mdeg > FULL_TURN_MDEG // 2 else mdeg
+
+
+def _child_angle(head: str, angle: int) -> int:
+    """A rotated child's angle as KiCad 10 writes it: properties in (-180, 180], pads in [0, 360), other
+    texts not normalised beyond (-360, 360)."""
+    if head == "property":
+        return _half_turn(angle % FULL_TURN_MDEG)
+    if head == "pad":
+        return angle % FULL_TURN_MDEG
+    while angle >= FULL_TURN_MDEG:
+        angle -= FULL_TURN_MDEG
+    while angle <= -FULL_TURN_MDEG:
+        angle += FULL_TURN_MDEG
+    return angle
+
+
+def _angle_edit(at: _List, delta: int, head: str) -> _Edit | None:
+    """Edit adding ``delta`` to the angle of ``at`` (inserting it when missing)."""
+    nums = _numbers(at)
+    if len(nums) < 2:
+        raise WriterError(f"(at) without x y at offset {at.start}")
+    old = deg_to_mdeg(nums[2].text) if len(nums) > 2 else 0
+    new = _child_angle(head, old + delta)
+    keep_zero = head != "pad"
+    if len(nums) > 2:
+        if new == 0 and not keep_zero:
+            return (nums[1].end, nums[2].end, "")
+        return (nums[2].start, nums[2].end, format_deg(new))
+    if new == 0:
+        return None
+    return (nums[1].end, nums[1].end, f" {format_deg(new)}")
+
+
+def _point_edits(node: _List, old: FilePose, new: FilePose, delta: int, out: list[_Edit]) -> None:
+    """Rotate about ``old`` by ``delta`` and move to ``new`` every point list below ``node``."""
+    for child in node.lists():
+        if child.head in _POINT_HEADS:
+            nums = _numbers(child)
+            if len(nums) >= 2:
+                u = mm_to_nm(nums[0].text) - old.x
+                v = mm_to_nm(nums[1].text) - old.y
+                ru, rv = rotate((u, v), delta) if delta else (u, v)
+                out.append((nums[0].start, nums[1].end, f"{format_mm(ru + new.x)} {format_mm(rv + new.y)}"))
+        else:
+            _point_edits(child, old, new, delta, out)
+
+
+def _footprint_edits(fp: _List, nums: list[_Atom], old: FilePose, new: FilePose) -> list[_Edit]:
+    edits: list[_Edit] = []
+    text = f"{format_mm(new.x)} {format_mm(new.y)}"
+    if new.rot:
+        text += f" {format_deg(_half_turn(new.rot))}"
+    edits.append((nums[0].start, nums[-1].end, text))
+    delta = _half_turn((new.rot - old.rot) % FULL_TURN_MDEG)  # KiCad rotates children by (-180, 180]
+    for child in fp.lists():
+        if child.head in _ANGLED_CHILDREN and delta:
+            cat = child.find("at")
+            if cat is not None:
+                e = _angle_edit(cat, delta, child.head)
+                if e is not None:
+                    edits.append(e)
+        elif child.head == "zone":
+            _point_edits(child, old, new, delta, edits)
+    return edits
+
+
+def apply_poses(text: str, poses: Mapping[str, tuple[int, int, int] | FilePose]) -> str:
+    """``text`` with the footprints named in ``poses`` (uuid -> (x, y, rot), KiCad board frame, nm and
+    mdeg) moved there. Footprints whose pose already matches are left byte-identical."""
+    wanted: dict[str, FilePose] = {}
+    for uuid, p in poses.items():
+        fp_pose = p if isinstance(p, FilePose) else FilePose(int(p[0]), int(p[1]), int(p[2]))
+        wanted[uuid] = FilePose(fp_pose.x, fp_pose.y, fp_pose.rot % FULL_TURN_MDEG)
+    if not wanted:
+        return text
+    edits: list[_Edit] = []
+    seen: set[str] = set()
+    for fp in _top_level(text):
+        uuid = _uuid(fp)
+        if uuid is None or uuid not in wanted:
+            continue
+        if uuid in seen:
+            raise WriterError(f"footprint uuid {uuid} appears twice")
+        seen.add(uuid)
+        _at, nums, old = _pose_of(fp)
+        new = wanted[uuid]
+        if new != old:
+            edits.extend(_footprint_edits(fp, nums, old, new))
+    missing = sorted(set(wanted) - seen)
+    if missing:
+        raise WriterError(f"footprints not in the board text: {', '.join(missing[:5])}")
+    return _apply_edits(text, edits)
+
+
+def _apply_edits(text: str, edits: Sequence[_Edit]) -> str:
+    if not edits:
+        return text
+    parts: list[str] = []
+    pos = 0
+    for start, end, repl in sorted(edits):
+        if start < pos:
+            raise WriterError("overlapping edits")  # a bug, not a user error
+        parts.append(text[pos:start])
+        parts.append(repl)
+        pos = end
+    parts.append(text[pos:])
+    return "".join(parts)
+
+
+def patch_board(text: str, static: BoardStatic, start: Placement, result: Placement) -> str:
+    """Placer form: write every row whose ``(x, y, rot)`` differs between ``start`` and ``result``.
+
+    Placements are board-local (model frame); ``static.origin`` is added. A side change raises
+    ``WriterError`` (side changes are proposals, never written)."""
+    ox, oy = static.origin
+    poses: dict[str, tuple[int, int, int]] = {}
+    for i, fp in enumerate(static.footprints):
+        if int(start.side[i]) != int(result.side[i]):
+            raise WriterError(f"{fp.ref}: side changes are not written")
+        before = (int(start.x[i]), int(start.y[i]), int(start.rot[i]))
+        after = (int(result.x[i]), int(result.y[i]), int(result.rot[i]))
+        if before != after:
+            poses[fp.fp_uuid] = (after[0] + ox, after[1] + oy, after[2])
+    return apply_poses(text, poses)
