@@ -1,0 +1,349 @@
+# Public board corpus. Fetch with scripts/fetch_corpus.py; see fixtures/LICENSES.md for committed boards.
+# holdout = never used to set rule defaults. commit_allowed = licence permits committing a copy.
+
+[[board]]
+name = "glasgow-revc3"
+repo = "https://github.com/GlasgowEmbedded/glasgow"
+commit = "f18dfa285658c4acc26cb5654ca1e2015a45a857"
+pcb = "hardware/boards/glasgow/revC3/glasgow.kicad_pcb"
+sch = "hardware/boards/glasgow/revC3/glasgow.kicad_sch"
+license = "0BSD"
+commit_allowed = true
+committed = false
+layers = 4
+footprints = 272
+features = ["4-layer", "fpga-io", "dac-adc", "switching-regulator", "usb", "dense"]
+holdout = true
+notes = "Glasgow Interface Explorer rev C3. Repo is 0BSD OR Apache-2.0 (design files included)."
+files = [
+  { role = "pcb", path = "hardware/boards/glasgow/revC3/glasgow.kicad_pcb", url = "https://raw.githubusercontent.com/GlasgowEmbedded/glasgow/f18dfa285658c4acc26cb5654ca1e2015a45a857/hardware/boards/glasgow/revC3/glasgow.kicad_pcb", sha256 = "74ef350bc764a48f750a17e71df6bba7364e0d7fbb48d5555e94afa0b0d97c4d" },
+  { role = "sch", path = "hardware/boards/glasgow/revC3/glasgow.kicad_sch", url = "https://raw.githubusercontent.com/GlasgowEmbedded/glasgow/f18dfa285658c4acc26cb5654ca1e2015a45a857/hardware/boards/glasgow/revC3/glasgow.kicad_sch", sha256 = "c1012888c6128e1c48ce0aca270c4774bc4f3f64a04e92e7aa976f4ec624f73e" },
+]
+
+[[board]]
+name = "hackrf-one"
+repo = "https://github.com/greatscottgadgets/hackrf"
+commit = "6166455ade2685559d2472e8ec8e178f5279bd14"
+pcb = "hardware/hackrf-one/hackrf-one.kicad_pcb"
+sch = "hardware/hackrf-one/hackrf-one.kicad_sch"
+license = "CERN-OHL-P-2.0"
+commit_allowed = true
+committed = false
+layers = 4
+footprints = 437
+features = ["4-layer", "rf", "analog-baseband", "switching-regulator", "usb", "mcu"]
+holdout = false
+notes = "Hardware licence from hardware/hackrf-one/LICENSE; the repo root is GPL-2.0 for software."
+files = [
+  { role = "pcb", path = "hardware/hackrf-one/hackrf-one.kicad_pcb", url = "https://raw.githubusercontent.com/greatscottgadgets/hackrf/6166455ade2685559d2472e8ec8e178f5279bd14/hardware/hackrf-one/hackrf-one.kicad_pcb", sha256 = "558d73553c7c2b2ae77dad541c87e671f3b2e982306f25e6fabed8d1e879e438" },
+  { role = "sch", path = "hardware/hackrf-one/hackrf-one.kicad_sch", url = "https://raw.githubusercontent.com/greatscottgadgets/hackrf/6166455ade2685559d2472e8ec8e178f5279bd14/hardware/hackrf-one/hackrf-one.kicad_sch", sha256 = "c9ee4e2b92119338a3f8029674482e6b920f3343a4577c56b34d45b85f281b08" },
+]
+
+[[board]]
+name = "buspirate5-rev10a"
+repo = "https://github.com/DangerousPrototypes/BusPirate5-hardware"
+commit = "acb9cd667ce608e7eb560a663938787343b424c4"
+pcb = "bus_pirate_pcb/5-REV10A/REV10a.kicad_pcb"
+sch = "bus_pirate_pcb/5-REV10A/REV10a.kicad_sch"
+license = "MIT"
+commit_allowed = true
+committed = false
+layers = 4
+footprints = 220
+features = ["4-layer", "rp2040", "usb", "opamp-analog", "power-supply"]
+holdout = false
+notes = "Bus Pirate 5 rev 10a."
+files = [
+  { role = "pcb", path = "bus_pirate_pcb/5-REV10A/REV10a.kicad_pcb", url = "https://raw.githubusercontent.com/DangerousPrototypes/BusPirate5-hardware/acb9cd667ce608e7eb560a663938787343b424c4/bus_pirate_pcb/5-REV10A/REV10a.kicad_pcb", sha256 = "9b6ad556916bf5974da27bc6af76dca1cb4543e78071ba1d8403c60579a50030" },
+  { role = "sch", path = "bus_pirate_pcb/5-REV10A/REV10a.kicad_sch", url = "https://raw.githubusercontent.com/DangerousPrototypes/BusPirate5-hardware/acb9cd667ce608e7eb560a663938787343b424c4/bus_pirate_pcb/5-REV10A/REV10a.kicad_sch", sha256 = "5c6511fb4d3d728e46ececabe7c36d562840b0158e1fcf6172f6a6c9fa601a62" },
+]
+
+[[board]]
+name = "n0183to2k"
+repo = "https://github.com/mbouyer/n0183to2k"
+commit = "202b2255e50f68268511c678f06a1f300ccc7cd8"
+pcb = "hardware/n0183to2k.kicad_pcb"
+license = "BSD-2-Clause"
+commit_allowed = true
+committed = true
+layers = 2
+footprints = 41
+features = ["mcu", "can", "serial-io", "small", "legacy-kicad5"]
+holdout = false
+notes = "NMEA0183 to NMEA2000 gateway. Original is KiCad 5 format."
+files = [
+  { role = "pcb", path = "hardware/n0183to2k.kicad_pcb", url = "https://raw.githubusercontent.com/mbouyer/n0183to2k/202b2255e50f68268511c678f06a1f300ccc7cd8/hardware/n0183to2k.kicad_pcb", sha256 = "1fdb23926a29ac324844032bad342eb178a0c5034265b981cafaf722a9c0e93e" },
+]
+
+[[board]]
+name = "battery-can-monitor"
+repo = "https://github.com/mbouyer/battery_monitor"
+commit = "eef08659c746b0711ae01ca8f4f4cfea82fa5c25"
+pcb = "hardware/battery_can_monitor/battery_can_monitor.kicad_pcb"
+license = "BSD-2-Clause"
+commit_allowed = true
+committed = false
+layers = 2
+footprints = 71
+features = ["mcu", "can", "analog-sensing", "legacy-kicad5"]
+holdout = false
+notes = "Battery CAN monitor. Original is KiCad 5 format."
+files = [
+  { role = "pcb", path = "hardware/battery_can_monitor/battery_can_monitor.kicad_pcb", url = "https://raw.githubusercontent.com/mbouyer/battery_monitor/eef08659c746b0711ae01ca8f4f4cfea82fa5c25/hardware/battery_can_monitor/battery_can_monitor.kicad_pcb", sha256 = "cbf5cef890aa3dad025ad25df4420c2963746f30f0517e644aed0a651bb0bdba" },
+]
+
+[[board]]
+name = "i2c-moisture-sensor"
+repo = "https://github.com/Miceuz/i2c-moisture-sensor"
+commit = "c687328d2fdbe45b1b6c9d6b92627460e9f3167d"
+pcb = "i2c-moist-sensor.kicad_pcb"
+license = "Apache-2.0"
+commit_allowed = true
+committed = true
+layers = 4
+footprints = 24
+features = ["capacitive-sensing", "analog", "mcu", "small", "4-layer"]
+holdout = false
+notes = "I2C soil moisture sensor (single board, not the panel)."
+files = [
+  { role = "pcb", path = "i2c-moist-sensor.kicad_pcb", url = "https://raw.githubusercontent.com/Miceuz/i2c-moisture-sensor/c687328d2fdbe45b1b6c9d6b92627460e9f3167d/i2c-moist-sensor.kicad_pcb", sha256 = "b84f91976a43019161226e80e25ade8dbbb30ba1ee52e9b5e8281913646b0ad4" },
+]
+
+[[board]]
+name = "hasp-switchplate"
+repo = "https://github.com/aderusha/HASwitchPlate"
+commit = "8d086bcc3545c85f6193ab016deee03608b11a94"
+pcb = "PCB/HASwitchPlate.kicad_pcb"
+license = "MIT"
+commit_allowed = true
+committed = true
+layers = 2
+footprints = 16
+features = ["wifi-mcu", "small", "legacy-kicad5"]
+holdout = false
+notes = "Home Assistant switch plate controller PCB. Original is KiCad 5 format."
+files = [
+  { role = "pcb", path = "PCB/HASwitchPlate.kicad_pcb", url = "https://raw.githubusercontent.com/aderusha/HASwitchPlate/8d086bcc3545c85f6193ab016deee03608b11a94/PCB/HASwitchPlate.kicad_pcb", sha256 = "b1dddc81075c299c6f1204568b4418b2a4fadc91316c384046c2eb2c5a7a447d" },
+]
+
+[[board]]
+name = "usb-lidar-vl53l9"
+repo = "https://github.com/RemiFM/USB-LiDAR-VL53L9"
+commit = "ba859fc2532783c2bff23a17267c933cf14fe245"
+pcb = "pcb/USB-LiDAR-VL53L9.kicad_pcb"
+sch = "pcb/USB-LiDAR-VL53L9.kicad_sch"
+license = "MIT"
+commit_allowed = true
+committed = false
+layers = 6
+footprints = 72
+features = ["6-layer", "usb", "mcu", "buck-regulator", "imu", "tof-sensor"]
+holdout = false
+notes = "KiCad 10 format original."
+files = [
+  { role = "pcb", path = "pcb/USB-LiDAR-VL53L9.kicad_pcb", url = "https://raw.githubusercontent.com/RemiFM/USB-LiDAR-VL53L9/ba859fc2532783c2bff23a17267c933cf14fe245/pcb/USB-LiDAR-VL53L9.kicad_pcb", sha256 = "3854ddaafbef8475afb9c3ee49d0beeeea9eef1f7301a01eea5ebf4d62b89d24" },
+  { role = "sch", path = "pcb/USB-LiDAR-VL53L9.kicad_sch", url = "https://raw.githubusercontent.com/RemiFM/USB-LiDAR-VL53L9/ba859fc2532783c2bff23a17267c933cf14fe245/pcb/USB-LiDAR-VL53L9.kicad_sch", sha256 = "77e0106f414e1f407d87c1bb2790c4ef44accc3cfed1df8154909673a9a93d19" },
+]
+
+[[board]]
+name = "ottercast-audio-v2"
+repo = "https://github.com/Ottercast/OtterCastAudioV2"
+commit = "199395d7249aaf12432e42bff828dd665546d6a4"
+pcb = "OtterCastAudioV2.kicad_pcb"
+sch = "OtterCastAudioV2.kicad_sch"
+license = "MIT"
+commit_allowed = true
+committed = false
+layers = 4
+footprints = 224
+features = ["4-layer", "wifi-bt", "audio", "buck-regulator", "mipi"]
+holdout = false
+notes = "Embedded Linux audio streamer."
+files = [
+  { role = "pcb", path = "OtterCastAudioV2.kicad_pcb", url = "https://raw.githubusercontent.com/Ottercast/OtterCastAudioV2/199395d7249aaf12432e42bff828dd665546d6a4/OtterCastAudioV2.kicad_pcb", sha256 = "87e560e544e85b03fed5e515beb72b43d72301628f9501c7ef80726eb36c8639" },
+  { role = "sch", path = "OtterCastAudioV2.kicad_sch", url = "https://raw.githubusercontent.com/Ottercast/OtterCastAudioV2/199395d7249aaf12432e42bff828dd665546d6a4/OtterCastAudioV2.kicad_sch", sha256 = "dfe4fcdff7a9e57c32909d01d31b5904e1a46c90ebc3a992af3a76808d9c8370" },
+]
+
+[[board]]
+name = "funbox-v3"
+repo = "https://github.com/GuitarML/FunBox"
+commit = "c0409dde8e381027688f3cc212951c605247a18f"
+pcb = "hardware/funbox_v3_midi_exp/funbox_v3.kicad_pcb"
+sch = "hardware/funbox_v3_midi_exp/funbox_v3.kicad_sch"
+license = "MIT"
+commit_allowed = true
+committed = false
+layers = 2
+footprints = 70
+features = ["audio-analog", "opamp", "midi", "daisy-seed"]
+holdout = false
+notes = "Guitar pedal on a Daisy Seed module."
+files = [
+  { role = "pcb", path = "hardware/funbox_v3_midi_exp/funbox_v3.kicad_pcb", url = "https://raw.githubusercontent.com/GuitarML/FunBox/c0409dde8e381027688f3cc212951c605247a18f/hardware/funbox_v3_midi_exp/funbox_v3.kicad_pcb", sha256 = "9217131ebf5825c313e56dbe0c9f1cfaf65992124f59f6b5a638e85d9b02ede5" },
+  { role = "sch", path = "hardware/funbox_v3_midi_exp/funbox_v3.kicad_sch", url = "https://raw.githubusercontent.com/GuitarML/FunBox/c0409dde8e381027688f3cc212951c605247a18f/hardware/funbox_v3_midi_exp/funbox_v3.kicad_sch", sha256 = "8e1376ff2ccd3643090a41e4643a968807e872df80b35f5fa6f73b6ff9ee9c92" },
+]
+
+[[board]]
+name = "dmxsun-ioboard-4p-isolated"
+repo = "https://github.com/OpenLightingProject/rp2040-dmxsun"
+commit = "f3b1749c982da85770dc9a11eada035404edc25d"
+pcb = "hardware/ioboard_4ports_isolated/ioboard_4ports_isolated.kicad_pcb"
+sch = "hardware/ioboard_4ports_isolated/ioboard_4ports_isolated.kicad_sch"
+license = "Apache-2.0"
+commit_allowed = true
+committed = false
+layers = 2
+footprints = 60
+features = ["rs485", "isolation", "connectors"]
+holdout = false
+notes = "4-port isolated DMX/RDM IO board."
+files = [
+  { role = "pcb", path = "hardware/ioboard_4ports_isolated/ioboard_4ports_isolated.kicad_pcb", url = "https://raw.githubusercontent.com/OpenLightingProject/rp2040-dmxsun/f3b1749c982da85770dc9a11eada035404edc25d/hardware/ioboard_4ports_isolated/ioboard_4ports_isolated.kicad_pcb", sha256 = "b03f66e4ca012712cbd66abf7f4e7f31da95760db262c832e4d9cc7d5a2a5c8f" },
+  { role = "sch", path = "hardware/ioboard_4ports_isolated/ioboard_4ports_isolated.kicad_sch", url = "https://raw.githubusercontent.com/OpenLightingProject/rp2040-dmxsun/f3b1749c982da85770dc9a11eada035404edc25d/hardware/ioboard_4ports_isolated/ioboard_4ports_isolated.kicad_sch", sha256 = "3cdc3e1f59b4173f69ad2560a55d3a85af663a64f23907a32b45f26113986d30" },
+]
+
+[[board]]
+name = "smartknob-view-base"
+repo = "https://github.com/scottbez1/smartknob"
+commit = "4eb988399c3fda6ffd3006772856093dfe9adb86"
+pcb = "electronics/view_base/view_base.kicad_pcb"
+sch = "electronics/view_base/view_base.kicad_sch"
+license = "Apache-2.0"
+commit_allowed = true
+committed = false
+layers = 2
+footprints = 107
+features = ["mcu", "bldc-motor-driver", "ldo", "usb", "sensors"]
+holdout = true
+notes = "SmartKnob View base board."
+files = [
+  { role = "pcb", path = "electronics/view_base/view_base.kicad_pcb", url = "https://raw.githubusercontent.com/scottbez1/smartknob/4eb988399c3fda6ffd3006772856093dfe9adb86/electronics/view_base/view_base.kicad_pcb", sha256 = "f3125f625109bdac5bfed122c082d2d29afbf12565b88aee99bd2f5a79091fd3" },
+  { role = "sch", path = "electronics/view_base/view_base.kicad_sch", url = "https://raw.githubusercontent.com/scottbez1/smartknob/4eb988399c3fda6ffd3006772856093dfe9adb86/electronics/view_base/view_base.kicad_sch", sha256 = "afce29201842e7f1e447d02f924c2ac705bcac3b00cca260bebbb51d49a46177" },
+]
+
+[[board]]
+name = "micro-pico-main"
+repo = "https://github.com/JordanAceto/micro-pico"
+commit = "db0dd1ef577c030f92178ce4661d8089da9d8e99"
+pcb = "main_pcb/kicad_6/micro_pico.kicad_pcb"
+sch = "main_pcb/kicad_6/micro_pico.kicad_sch"
+license = "CC-BY-4.0"
+commit_allowed = true
+committed = false
+layers = 4
+footprints = 333
+features = ["4-layer", "analog-synth", "opamp", "boost-regulator", "mcu"]
+holdout = true
+notes = "Analog monosynth main board (KiCad 6)."
+files = [
+  { role = "pcb", path = "main_pcb/kicad_6/micro_pico.kicad_pcb", url = "https://raw.githubusercontent.com/JordanAceto/micro-pico/db0dd1ef577c030f92178ce4661d8089da9d8e99/main_pcb/kicad_6/micro_pico.kicad_pcb", sha256 = "f42ae15ba8ff4c7a7bf28af7350c9f193f108aa9a6489a605968ad1ca657ca3e" },
+  { role = "sch", path = "main_pcb/kicad_6/micro_pico.kicad_sch", url = "https://raw.githubusercontent.com/JordanAceto/micro-pico/db0dd1ef577c030f92178ce4661d8089da9d8e99/main_pcb/kicad_6/micro_pico.kicad_sch", sha256 = "fc3c5a451e85127cbe8b9ab8959736bfce30ca3bca7adb93aa5536d4733caf99" },
+]
+
+[[board]]
+name = "mountaineer"
+repo = "https://github.com/k0swe/mountaineer"
+commit = "0555552a2d3ea741fc4acc02a837dffa03b8e9bb"
+pcb = "mountaineer.kicad_pcb"
+sch = "mountaineer.kicad_sch"
+license = "CC-BY-4.0"
+commit_allowed = true
+committed = false
+layers = 2
+footprints = 71
+features = ["usb-audio", "mcu", "ldo", "radio-interface"]
+holdout = false
+notes = "Amateur radio interface device."
+files = [
+  { role = "pcb", path = "mountaineer.kicad_pcb", url = "https://raw.githubusercontent.com/k0swe/mountaineer/0555552a2d3ea741fc4acc02a837dffa03b8e9bb/mountaineer.kicad_pcb", sha256 = "3f814a4296377d23399886756346a430dffb42bb5001089f9e1ba6543ff6ee97" },
+  { role = "sch", path = "mountaineer.kicad_sch", url = "https://raw.githubusercontent.com/k0swe/mountaineer/0555552a2d3ea741fc4acc02a837dffa03b8e9bb/mountaineer.kicad_sch", sha256 = "a936722f78686d2307307ef96243ba87b0a84ed5803d60acf4750edc6914b7e6" },
+]
+
+[[board]]
+name = "sisu-sse9"
+repo = "https://github.com/briskspirit/Sisu_SSE-9"
+commit = "ca6867498d6f45a20581c37e4d33b79bcfcff7cb"
+pcb = "Sisu_SSE-9.kicad_pcb"
+sch = "Sisu_SSE-9.kicad_sch"
+license = "Unlicense"
+commit_allowed = true
+committed = false
+layers = 6
+footprints = 296
+features = ["6-layer", "rf", "lte", "switching-regulator", "audio", "rp2354", "dense"]
+holdout = false
+notes = "Phone mainboard; KiCad 10 format original. Largest and densest board in the set."
+files = [
+  { role = "pcb", path = "Sisu_SSE-9.kicad_pcb", url = "https://raw.githubusercontent.com/briskspirit/Sisu_SSE-9/ca6867498d6f45a20581c37e4d33b79bcfcff7cb/Sisu_SSE-9.kicad_pcb", sha256 = "5da2bf0d3ac47c3e606c9b7ba8e729dc4a98e2b76b463214df05267a887d508c" },
+  { role = "sch", path = "Sisu_SSE-9.kicad_sch", url = "https://raw.githubusercontent.com/briskspirit/Sisu_SSE-9/ca6867498d6f45a20581c37e4d33b79bcfcff7cb/Sisu_SSE-9.kicad_sch", sha256 = "4910fd6b150967eb9e512b798eed55f775a2338f0cc52bc2ecda2167b109e350" },
+]
+
+[[board]]
+name = "libresolar-mppt-2420-hc"
+repo = "https://github.com/LibreSolar/mppt-2420-hc"
+commit = "b1c11fee826d40b0465eae3dd58a15a336be2d7c"
+pcb = "kicad/mppt-2420-hc.kicad_pcb"
+license = "CERN-OHL-W-2.0"
+commit_allowed = false
+committed = false
+layers = 4
+footprints = 172
+features = ["4-layer", "switching-regulator", "mppt", "gate-driver", "analog-sensing", "mcu"]
+holdout = false
+notes = "Share-alike: manifest only, never committed."
+files = [
+  { role = "pcb", path = "kicad/mppt-2420-hc.kicad_pcb", url = "https://raw.githubusercontent.com/LibreSolar/mppt-2420-hc/b1c11fee826d40b0465eae3dd58a15a336be2d7c/kicad/mppt-2420-hc.kicad_pcb", sha256 = "9cc787c4bf72e3a620f9054a10706196fd90bd5cfd4e7b544694c52b9341b28b" },
+]
+
+[[board]]
+name = "tigard"
+repo = "https://github.com/tigard-tools/tigard"
+commit = "0dd58e710374880a3ae988f2ddfeb46f5ec8061d"
+pcb = "tigard.kicad_pcb"
+license = "CC-BY-SA-4.0"
+commit_allowed = false
+committed = false
+layers = 2
+footprints = 92
+features = ["usb", "ftdi", "level-shifter", "ldo"]
+holdout = false
+notes = "Share-alike: manifest only, never committed."
+files = [
+  { role = "pcb", path = "tigard.kicad_pcb", url = "https://raw.githubusercontent.com/tigard-tools/tigard/0dd58e710374880a3ae988f2ddfeb46f5ec8061d/tigard.kicad_pcb", sha256 = "ceaf559532c4e06a864af8e6400fe939ddb87d96647d6a6b79c26d87a785265c" },
+]
+
+[[board]]
+name = "openeew-sensor"
+repo = "https://github.com/openeew/openeew-sensor"
+commit = "b1fae4e89ca090c37aefb8ce166741464834da3f"
+pcb = "pcb/pcb.kicad_pcb"
+license = "Apache-2.0"
+commit_allowed = true
+committed = false
+layers = 2
+footprints = 104
+features = ["mcu", "sensor", "legacy-kicad5"]
+holdout = false
+notes = "Earthquake sensor board. Original is KiCad 5 format."
+files = [
+  { role = "pcb", path = "pcb/pcb.kicad_pcb", url = "https://raw.githubusercontent.com/openeew/openeew-sensor/b1fae4e89ca090c37aefb8ce166741464834da3f/pcb/pcb.kicad_pcb", sha256 = "2ea26cd218aafbec73a96b9f8c7a2993803612f7001d3a19e7f2cbba7dc7c967" },
+]
+
+[[board]]
+name = "cn105-heatpump"
+repo = "https://github.com/Qeteshpony/CN105"
+commit = "2eefe48db27c6ea3b33acda81e4beac8c2f5110d"
+pcb = "pcb/CN105.kicad_pcb"
+sch = "pcb/CN105.kicad_sch"
+license = "BSD-2-Clause"
+commit_allowed = true
+committed = false
+layers = 2
+footprints = 33
+features = ["esp-mcu", "small"]
+holdout = false
+notes = "Heat pump interface board; KiCad 10 format original."
+files = [
+  { role = "pcb", path = "pcb/CN105.kicad_pcb", url = "https://raw.githubusercontent.com/Qeteshpony/CN105/2eefe48db27c6ea3b33acda81e4beac8c2f5110d/pcb/CN105.kicad_pcb", sha256 = "efe5f66f8b0ea589d7642d7393e3baa760bf4b3936f22125b167b9f0f490ddb4" },
+  { role = "sch", path = "pcb/CN105.kicad_sch", url = "https://raw.githubusercontent.com/Qeteshpony/CN105/2eefe48db27c6ea3b33acda81e4beac8c2f5110d/pcb/CN105.kicad_sch", sha256 = "b18afd19cc0da97ce61f00e1b88cad2db6b6cb32ab3a2f66dadadfee48f34dc5" },
+]

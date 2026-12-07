@@ -30,3 +30,6 @@ bench/results/local/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Fetched board corpus (downloaded by scripts/fetch_corpus.py, never committed)
+fixtures/fetched/
