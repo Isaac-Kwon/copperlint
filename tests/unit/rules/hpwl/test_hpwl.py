@@ -123,12 +123,35 @@ def test_translation_and_outline_invariance_and_scale() -> None:
     assert scaled.cost == pytest.approx(base.cost, rel=2e-6)  # L0 is an integer isqrt (error ~ 1 nm of L0)
 
 
-def test_courtyard_missing_is_unknown_not_division() -> None:
+def test_courtyard_missing_falls_back_to_the_pad_boxes() -> None:
     parts = [Part("R1", [("1", 0, 0, "A")], half=None), Part("R2", [("1", 0, 0, "A")], at=(MM, 0), half=None)]
     static, pl, _ = build(parts)
     vs, ctx = run(RULE, static, pl)
-    assert vs == [] and [u.kind for u in ctx.unknowns] == ["courtyard_missing"]
-    assert RULE.delta_cost(prepared(RULE, static, pl), move_of(pl, 0, x=5)).soft == 0.0
+    assert len(vs) == 1 and ctx.unknowns == []
+    area = 2 * 300_000 * 300_000  # one 0.3 mm pad per part
+    assert vs[0].cost == pytest.approx(MM / (math.isqrt(area) / 2 * math.sqrt(2)), rel=1e-12)
+    assert RULE.delta_cost(prepared(RULE, static, pl), move_of(pl, 0, x=5)).soft != 0.0
+    # a part without a courtyard counts its pad box next to the courtyards of the others
+    mixed = [Part("R1", [("1", 0, 0, "A")]), Part("R2", [("1", 0, 0, "A")], at=(MM, 0), half=None)]
+    s2, p2, _ = build(mixed)
+    l0 = math.isqrt(MM * MM + 300_000 * 300_000)
+    assert run(RULE, s2, p2)[0][0].cost == pytest.approx(MM / (l0 / 2 * math.sqrt(2)), rel=1e-9)
+
+
+def test_l0_falls_back_to_the_outline_when_nothing_has_an_area() -> None:
+    from copperlint.rules.builtin._soft_common import courtyard_l0
+
+    static, pl, _ = build([Part("R1", [], half=None)])
+    assert courtyard_l0(static) == 0
+    assert courtyard_l0(static, pl.outline) == 200 * MM  # a 200 mm square outline
+
+
+def test_the_l0_fallback_does_not_depend_on_the_pose() -> None:
+    parts = [Part("R1", [("1", 0, 0, "A")], half=None), Part("R2", [("1", 0, 0, "A")], at=(MM, 0), half=None)]
+    static, pl, _ = build(parts)
+    a = prepared(RULE, static, pl)
+    b = prepared(RULE, static, pl.with_pose(0, x=7 * MM, y=3 * MM, rot=90_000))
+    assert a.norm == b.norm > 0  # type: ignore[attr-defined]
 
 
 def test_missing_facts_listed_as_unknown() -> None:

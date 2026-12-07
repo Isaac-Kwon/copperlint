@@ -6,7 +6,8 @@ import dataclasses
 from pathlib import Path
 
 import pytest
-from hard_boards import MM, Part, build, move_of, pose_after, rect, row, run, totals
+from hard_boards import MM, build, move_of, pose_after, rect, row, run, smd_pad, totals
+from hard_boards import Part as _Part
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
@@ -21,7 +22,16 @@ ROOT = Path(__file__).resolve().parents[4]
 BOARD = Outline(rect(0, 0, 10 * MM, 10 * MM))
 
 
-def one(right_edge: int, **kw: object) -> Part:
+def Part(  # noqa: N802  (stands in for the shared Part: one pad as large as the courtyard)
+    ref: str, w: int = MM, h: int | None = None, x: int = 0, y: int = 0, **kw: object
+) -> _Part:
+    """A part whose single copper pad fills its courtyard box, so copper and courtyard edges coincide."""
+    if "pads" not in kw and not kw.get("no_courtyard"):
+        kw["pads"] = (smd_pad("1", 0, 0, w, w if h is None else h),)
+    return _Part(ref, w, h, x, y, **kw)  # type: ignore[arg-type]
+
+
+def one(right_edge: int, **kw: object) -> _Part:
     """A 1 x 1 mm courtyard whose right edge is at ``right_edge`` nm, mid-height."""
     return Part("A", MM, MM, right_edge - MM // 2, 5 * MM, **kw)  # type: ignore[arg-type]
 
@@ -106,20 +116,46 @@ def test_courtyard_crossing_a_slot_fires_and_beside_it_does_not() -> None:
     assert run(HardOutline(), static, placement)[0] == []
 
 
-def test_opposite_courtyard_is_checked() -> None:
-    p = Part("A", MM, MM, 5 * MM, 5 * MM, opposite=(rect(4 * MM, 4 * MM, 11 * MM, 6 * MM),))
+def test_courtyard_only_overhang_is_not_hard() -> None:
+    # copper (a 0.4 mm pad) is inside; both courtyards hang far over the edge
+    p = _Part(
+        "A",
+        3 * MM,
+        3 * MM,
+        9_500_000,
+        5 * MM,
+        opposite=(rect(8 * MM, 4 * MM, 14 * MM, 6 * MM),),
+        pads=(smd_pad("1", 0, 0),),
+    )
     static, placement, _ = build([p], BOARD)
-    (v,), _ = run(HardOutline(), static, placement)
-    assert v.side == "both" and v.measured >= 1
+    assert run(HardOutline(), static, placement)[0] == []
 
 
-def test_missing_courtyard_is_unknown_not_checked_by_pads() -> None:
-    from hard_boards import smd_pad
+def test_a_pad_outside_fires_even_when_the_courtyard_is_small() -> None:
+    p = _Part("A", 200_000, 200_000, 9_700_000, 5 * MM, pads=(smd_pad("1", 500_000, 0, 400_000, 400_000),))
+    static, placement, _ = build([p], BOARD)
+    (v,) = run(HardOutline(), static, placement)[0]
+    assert v.magnitude == 9_700_000 + 500_000 + 200_000 - 10 * MM  # pad right edge past x = 10 mm
+    assert v.side == "top"
 
-    p = Part("A", x=20 * MM, y=5 * MM, no_courtyard=True, pads=(smd_pad("1", 0, 0),))
+
+def test_through_hole_pad_outside_reports_both_sides_and_npth_is_ignored() -> None:
+    from copperlint.core.model import Pad, PadKind, PadShape
+
+    tht = Pad("1", PadKind.THT, PadShape.CIRCLE, (0, 0), 0, (MM, MM), ("*.Cu",), drill=(500_000, 500_000))
+    npth = Pad("", PadKind.NPTH, PadShape.CIRCLE, (0, 0), 0, (MM, MM), ("*.Cu",), drill=(MM, MM))
+    static, placement, _ = build([_Part("A", MM, MM, 10 * MM, 5 * MM, pads=(tht,))], BOARD)
+    (v,) = run(HardOutline(), static, placement)[0]
+    assert v.side == "both" and v.magnitude == MM // 2
+    static, placement, _ = build([_Part("H", MM, MM, 10 * MM, 5 * MM, pads=(npth,))], BOARD)
+    assert run(HardOutline(), static, placement)[0] == []
+
+
+def test_missing_courtyard_is_checked_by_its_pads() -> None:
+    p = _Part("A", x=20 * MM, y=5 * MM, no_courtyard=True, pads=(smd_pad("1", 0, 0),))
     static, placement, _ = build([p], BOARD)
     vs, ctx = run(HardOutline(), static, placement)
-    assert vs == [] and [(u.kind, u.refs) for u in ctx.unknowns] == [("courtyard_missing", ("A",))]
+    assert len(vs) == 1 and ctx.unknowns == []
 
 
 def test_rotated_outline_touching_edge_does_not_fire() -> None:
@@ -169,7 +205,7 @@ def test_fix_points_inward_and_locked_has_none() -> None:
 # ----------------------------------------------------------------------------- properties
 
 
-def _scene() -> list[Part]:
+def _scene() -> list[_Part]:
     parts = [
         Part(f"R{k}", 2 * MM, MM, 1_500_000 + (k % 4) * 2_300_000, 1_500_000 + (k // 4) * 2_700_000)
         for k in range(12)

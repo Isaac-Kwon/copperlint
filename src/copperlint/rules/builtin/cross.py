@@ -1,7 +1,10 @@
 """CROSS: crossings between the ratsnests of non-plane nets (single-layer proxy).
 
 Each net is reduced to its minimum spanning tree over pad centres (exact integer squared distances, fixed
-tie order). One violation per pair of nets whose trees cross. The cost is the raw crossing count.
+tie order). The lint reports one aggregate violation for the whole board, like HPWL: ``measured`` is the
+number of crossing edge pairs, the cost that count divided by the number of routable nets. A ratsnest on
+one layer is no defect on a board routed on several, so no net pair is reported on its own; the worst pairs
+(and the moves that would untangle them) are in the violation's ``extra`` for the placer and the viewer.
 
 ``delta_cost`` is always exact, so the sum of deltas equals the full evaluation. The expensive-rule
 schedule (the ``every_n`` parameter, ``every_n_of(state)``) is a hint for the caller: it may call ``apply``
@@ -37,6 +40,7 @@ from copperlint.rules.registry import REGISTRY
 
 PRIM_ABOVE = 64
 MAX_FIX_CANDIDATES = 8
+TOP_PAIRS = 10
 
 PARAMS: Mapping[str, Param] = {
     "every_n": Param(50, "none", "provisional default; moves between cost queries when the rule is costly"),
@@ -221,6 +225,8 @@ class CrossState(RuleState):
     refs: tuple[str, ...]
     locked: tuple[bool, ...]
     classes: tuple[str, ...]
+    norm: int
+    """Routable nets (at least 1): the divisor of the crossing count."""
     total: list[int] = field(default_factory=lambda: [])
     """One-slot cache of the full crossing count of this state."""
 
@@ -252,6 +258,7 @@ def build_state(static: BoardStatic, placement: Placement, ctx: RuleContext) -> 
         tuple(fp.ref for fp in static.footprints),
         tuple(bool(v) for v in placement.locked.tolist()),
         classes,
+        max(1, len(nets)),
     )
 
 
@@ -299,7 +306,7 @@ class Cross:
     def total_cost(self, state: RuleState) -> float:
         """Weighted cost of a state by full evaluation (cached), for callers that ask every n moves."""
         assert isinstance(state, CrossState)
-        return state.weight * full_count(state)
+        return state.weight * full_count(state) / state.norm
 
     def violations(
         self,
@@ -310,33 +317,45 @@ class Cross:
         ctx: RuleContext,
     ) -> list[Violation]:
         s = build_state(static, placement, ctx)
-        out: list[Violation] = []
         pairs = _all_crossings(s.store)
-        s.total.append(sum(len(v) for v in pairs.values()))
-        for a, b in sorted(pairs, key=lambda k: (s.net_names[k[0]], s.net_names[k[1]])):
+        total = sum(len(v) for v in pairs.values())
+        s.total.append(total)
+        if total == 0:
+            return []
+        ranked = sorted(pairs, key=lambda k: (-len(pairs[k]), s.net_names[k[0]], s.net_names[k[1]]))
+        detail: list[dict[str, Any]] = []
+        for a, b in ranked[:TOP_PAIRS]:
             hits = pairs[(a, b)]
-            na, nb = s.net_names[a], s.net_names[b]
             rows = sorted({r for i, j in hits for e in (s.store.edges[i], s.store.edges[j]) for r in e[4:6]})
             keys = sorted({s.keys[r] for r in rows})
-            first = hits[0]
-            at = _intersection(s.store.edges[first[0]], s.store.edges[first[1]])
-            rows_of = tuple(s.keys.index(k) for k in keys)
-            out.append(
-                Violation(
-                    self.id,
-                    tuple(keys),
-                    tuple(s.refs[s.keys.index(k)] for k in keys),
-                    f"{na}|{nb}",
-                    len(hits),
-                    0,
-                    "count",
-                    at,
-                    cost=float(len(hits)),
-                    nets=(na, nb),
-                    extra={"fix": self._fixes(s, rows_of)},
-                )
+            at = _intersection(s.store.edges[hits[0][0]], s.store.edges[hits[0][1]])
+            detail.append(
+                {
+                    "nets": [s.net_names[a], s.net_names[b]],
+                    "count": len(hits),
+                    "refs": [s.refs[s.keys.index(k)] for k in keys],
+                    "at": [at[0], at[1]],
+                    "fix": self._fixes(s, tuple(s.keys.index(k) for k in keys)),
+                }
             )
-        return out
+        first = detail[0]
+        names = sorted({n for a, b in pairs for n in (s.net_names[a], s.net_names[b])})
+        top_nets = tuple(dict.fromkeys(n for d in detail for n in d["nets"]))
+        return [
+            Violation(
+                self.id,
+                (),
+                (),
+                "total",
+                total,
+                None,
+                "count",
+                (int(first["at"][0]), int(first["at"][1])),
+                cost=total / s.norm,
+                nets=top_nets[:TOP_PAIRS],
+                extra={"pairs": detail, "pair_count": len(pairs), "nets_involved": len(names)},
+            )
+        ]
 
     def instance_counts(
         self,
@@ -347,9 +366,10 @@ class Cross:
         ctx: RuleContext,
         violations: Sequence[Violation],
     ) -> tuple[int, int]:
-        """Instances are the nets with a ratsnest; one fires when it crosses another net."""
+        """Instances are the nets with a ratsnest; the rule reports one total, so the fired count is the
+        number of nets that cross another net."""
         nets, _ = routable_nets(static, ctx)
-        return len(nets), len({n for v in violations for n in v.nets})
+        return len(nets), sum(int(v.extra.get("nets_involved", 0)) for v in violations)
 
     def prepare(
         self,
@@ -364,7 +384,7 @@ class Cross:
     def delta_cost(self, state: RuleState, move: Move) -> Delta:
         assert isinstance(state, CrossState)
         _, new_edges = _changed(state, move)
-        return Delta(0, 0, state.weight * _delta_count(state, new_edges))
+        return Delta(0, 0, state.weight * _delta_count(state, new_edges) / state.norm)
 
     def apply(self, state: RuleState, move: Move) -> RuleState:
         assert isinstance(state, CrossState)
@@ -391,22 +411,30 @@ class Cross:
             state.refs,
             state.locked,
             state.classes,
+            state.norm,
         )
         if state.total:
             nxt.total.append(state.total[0] + _delta_count(state, new_edges))
         return nxt
 
     def hint(self, v: Violation) -> str:
-        a, b = v.nets
-        return (
-            f"Ratsnest of {a} crosses {b} {v.measured}x; rotating or swapping "
-            f"{', '.join(v.refs[:4])} may untangle it."
+        pairs = v.extra.get("pairs", ())
+        text = (
+            f"{v.measured} ratsnest crossings between {v.extra.get('pair_count', 0)} net pairs "
+            f"(cost {v.cost or 0.0:.4f}); a single-layer proxy, not a routing defect."
         )
+        if pairs:
+            worst = pairs[0]
+            text += f" Worst: {worst['nets'][0]} x {worst['nets'][1]} ({worst['count']}x)."
+        return text
 
     def fix_actions(self, v: Violation) -> list[FixAction]:
-        return [FixAction(str(f["tool"]), dict(f["args"])) for f in v.extra.get("fix", ())] or [
-            FixAction("run_placer", {"seed": 1})
-        ]
+        out: list[FixAction] = []
+        for pair in v.extra.get("pairs", ()):
+            out.extend(FixAction(str(f["tool"]), dict(f["args"])) for f in pair["fix"])
+            if len(out) >= 2:
+                return out[:2]
+        return out or [FixAction("run_placer", {"seed": 1})]
 
     def _fixes(self, s: CrossState, rows: Sequence[int]) -> list[dict[str, Any]]:
         """Fix candidates of one violation, evaluated against the state the violations come from."""

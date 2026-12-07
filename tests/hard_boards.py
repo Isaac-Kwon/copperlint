@@ -27,6 +27,9 @@ from copperlint.rules.base import Move, Rule, RuleContext, Violation
 
 MM = 1_000_000
 
+FIRST_DEFAULTS: dict[str, dict[str, Any]] = {"HARD-OVERLAP": {"min_penetration_mm": 0.0}}
+"""Hand-checkable limit tests count any positive overlap; the tuned corpus default has its own tests."""
+
 
 def rect(x0: int, y0: int, x1: int, y1: int) -> Polygon:
     return Polygon(np.array([[x0, y0], [x1, y0], [x1, y1], [x0, y1]], dtype=np.int64))
@@ -121,7 +124,9 @@ def run(
     facts: Mapping[str, Any] | None = None,
     params: Mapping[str, Any] | None = None,
 ) -> tuple[list[Violation], RuleContext]:
-    ctx = RuleContext(rule.id, 0.0, {}, facts=facts or {}, params=params or {})
+    ctx = RuleContext(
+        rule.id, 0.0, {}, facts=facts or {}, params={**FIRST_DEFAULTS.get(rule.id, {}), **(params or {})}
+    )
     vs = rule.violations(static, placement, Routing(), intent or {}, ctx)
     return vs, ctx
 

@@ -8,8 +8,9 @@ from soft_board_builder import MM, Part, build, check_deltas, move_of, prepared,
 
 import copperlint.rules.builtin  # noqa: F401
 from copperlint.core.geometry import segments_cross
-from copperlint.core.model import Placement
+from copperlint.core.model import Placement, Routing
 from copperlint.io.kicad_file.reader import load_board
+from copperlint.rules.base import RuleContext
 from copperlint.rules.builtin.cross import Cross, mst_pairs
 from copperlint.rules.registry import REGISTRY
 
@@ -40,8 +41,12 @@ def test_x_crosses_once() -> None:
     vs, _ = run(RULE, static, pl)
     assert len(vs) == 1
     v = vs[0]
-    assert (v.measured, v.limit, v.cost, v.nets, v.discriminator) == (1, 0, 1.0, ("A", "B"), "A|B")
-    assert v.at == (MM, MM) and len(v.ids) == 4
+    # one aggregate: the count of crossing edge pairs over the two routable nets
+    assert (v.measured, v.limit, v.cost, v.nets, v.discriminator) == (1, None, 0.5, ("A", "B"), "total")
+    assert v.at == (MM, MM) and v.ids == () and v.refs == ()
+    (pair,) = v.extra["pairs"]
+    assert (pair["nets"], pair["count"], pair["at"]) == (("A", "B"), 1, (MM, MM))
+    assert pair["refs"] == ("A1", "A2", "B1", "B2")
 
 
 @pytest.mark.parametrize(("dx", "expected"), [(-1, 0), (0, 0), (1, 1)])
@@ -135,13 +140,13 @@ def test_rotate_one_part_of_clean_pair_changes_by_hand_count() -> None:
     mv = move_of(
         pl, 3, x=MM, y=-MM
     )  # B2 above... crosses nothing; A edge y=0 vs B (0,1mm)-(1mm,-1mm): crossing
-    assert RULE.delta_cost(state, mv).soft == 3.0
+    assert RULE.delta_cost(state, mv).soft == 1.5  # weight 3 x one crossing / two nets
 
 
 def test_every_n_total_cost_matches_deltas() -> None:
     static, pl, _ = build(seg_parts(X_A, ((0, 2 * MM), (2 * MM, 0))))
     s0 = prepared(RULE, static, pl, weight=2.0)
-    assert RULE.total_cost(s0) == 2.0 and RULE.every_n == 50 and RULE.every_n_of(s0) == 50
+    assert RULE.total_cost(s0) == 1.0 and RULE.every_n == 50 and RULE.every_n_of(s0) == 50
     mv = move_of(pl, 3, x=2 * MM, y=3 * MM)
     d = RULE.delta_cost(s0, mv).soft
     assert RULE.total_cost(RULE.apply(s0, mv)) == RULE.total_cost(s0) + d == 0.0
@@ -193,3 +198,54 @@ def test_smoke_committed_boards(name: str) -> None:
     b, _ = run(RULE, res.static, res.placement, res.routing, facts=facts)
     assert a == b
     assert all(v.measured >= 1 and v.nets[0] < v.nets[1] for v in a)
+
+
+def _comb(n: int) -> list[Part]:
+    """``n`` horizontal nets H0..H(n-1) crossed by ``n`` vertical nets V0..V(n-1): n * n crossing pairs."""
+    out: list[Part] = []
+    for k in range(n):
+        y = (k + 1) * MM
+        out += [
+            Part(f"H{k}a", [("1", 0, 0, f"H{k}")], at=(0, y)),
+            Part(f"H{k}b", [("1", 0, 0, f"H{k}")], at=((n + 1) * MM, y)),
+        ]
+        x = (k + 1) * MM
+        out += [
+            Part(f"V{k}a", [("1", 0, 0, f"V{k}")], at=(x, 0)),
+            Part(f"V{k}b", [("1", 0, 0, f"V{k}")], at=(x, (n + 1) * MM)),
+        ]
+    return out
+
+
+def test_many_crossings_stay_one_violation_with_the_worst_pairs_in_extra() -> None:
+    static, pl, _ = build(_comb(5))
+    vs, _ = run(RULE, static, pl)
+    (v,) = vs
+    assert v.measured == 25 and v.extra["pair_count"] == 25 and v.extra["nets_involved"] == 10
+    assert v.cost == pytest.approx(25 / 10)
+    assert len(v.extra["pairs"]) == 10  # top ten only
+    assert [p["nets"] for p in v.extra["pairs"][:2]] == [("H0", "V0"), ("H0", "V1")]  # equal counts: by name
+    assert RULE.instance_counts(
+        static, pl, Routing(), {}, RuleContext(RULE.id, 1.0, {}, facts=simple_facts(static)), vs
+    ) == (10, 10)
+    assert "25 ratsnest crossings between 25 net pairs" in RULE.hint(v)
+    assert RULE.fix_actions(v)  # at least the placer
+
+
+def test_the_full_cost_is_still_the_sum_of_deltas_for_the_aggregate() -> None:
+    static, pl, _ = build(_comb(3))
+    state = prepared(RULE, static, pl, weight=3.0)
+    full = 3.0 * run(RULE, static, pl)[0][0].cost  # type: ignore[operator]
+    assert RULE.total_cost(state) == pytest.approx(full)
+    mv = move_of(pl, 0, x=5 * MM, y=9 * MM)
+    after = RULE.apply(state, mv)
+    pl2 = pl.with_pose(0, x=5 * MM, y=9 * MM)
+    vs = run(RULE, static, pl2)[0]
+    expect = 3.0 * (vs[0].cost if vs else 0.0)  # type: ignore[operator]
+    assert RULE.total_cost(state) + RULE.delta_cost(state, mv).soft == pytest.approx(expect)
+    assert RULE.total_cost(after) == pytest.approx(expect)
+
+
+def test_no_crossing_no_violation() -> None:
+    static, pl, _ = build(seg_parts(((0, 0), (2 * MM, 0)), ((0, MM), (2 * MM, MM))))
+    assert run(RULE, static, pl)[0] == []

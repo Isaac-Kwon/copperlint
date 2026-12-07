@@ -17,12 +17,16 @@ RULE = DfaSpace()
 ROOT = Path(__file__).resolve().parents[4]
 HALF = (MM // 2, MM // 2)
 DEFAULT_K = dfa_space.PARAMS["k"]
+ORIGINAL = dict(dfa_space.PARAMS)
 
 
 @pytest.fixture(autouse=True)
 def unit_k(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Hand-checkable numbers: k = 1 (the shipped default is a corpus percentile, tested separately)."""
+    """Hand-checkable numbers: height term on, k = 1, 1 mm minimum difference (the shipped defaults are
+    corpus values, tested separately)."""
     monkeypatch.setitem(dfa_space.PARAMS, "k", Param(1.0, "none", "test"))  # type: ignore[index]
+    monkeypatch.setitem(dfa_space.PARAMS, "height_term", Param(True, "none", "test"))  # type: ignore[index]
+    monkeypatch.setitem(dfa_space.PARAMS, "min_dh_mm", Param(1.0, "mm", "test"))  # type: ignore[index]
 
 
 def pair(
@@ -217,12 +221,25 @@ def test_pad_basis_checks_pad_copper_gap(monkeypatch: pytest.MonkeyPatch, d: int
     check_deltas(RULE, static, pl, moves, fab=fab(0.5))
 
 
-def test_default_k_and_height_nm_key(monkeypatch: pytest.MonkeyPatch) -> None:
-    assert DEFAULT_K.default == 0.15 and "corpus" in DEFAULT_K.source
+def test_default_height_term_is_off_and_k_is_the_corpus_percentile(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert DEFAULT_K.default == 0.03 and "535" in DEFAULT_K.source
+    monkeypatch.setitem(dfa_space.PARAMS, "height_term", ORIGINAL["height_term"])  # type: ignore[index]
+    monkeypatch.setitem(dfa_space.PARAMS, "min_dh_mm", ORIGINAL["min_dh_mm"])  # type: ignore[index]
+    assert ORIGINAL["height_term"].default is False and ORIGINAL["min_dh_mm"].default == 2.0
     monkeypatch.setitem(dfa_space.PARAMS, "k", DEFAULT_K)  # type: ignore[index]
+    static, pl, _ = build([Part("A1", at=(0, 0), half=HALF), Part("B1", at=(MM + 10_000, 0), half=HALF)])
+    comps = {fp.key: {"height_nm": h} for fp, h in zip(static.footprints, (11 * MM, MM), strict=True)}
+    facts = simple_facts(static, comps)
+    assert run(RULE, static, pl, facts=facts)[0] == []  # off: a tall part beside a small one is fine
+    vs, _ = run(RULE, static, pl, facts=facts, params={"height_term": True})
+    assert [(v.measured, v.limit) for v in vs] == [(10_000, 300_000)]  # 10 mm x 0.03
+
+
+def test_height_nm_key_is_used(monkeypatch: pytest.MonkeyPatch) -> None:
     static, pl, _ = build(
         [Part("A1", at=(0, 0), half=HALF), Part("B1", at=(MM + 1_500_000 - 1, 0), half=HALF)]
     )
     comps = {fp.key: {"height_nm": h} for fp, h in zip(static.footprints, (11 * MM, MM), strict=True)}
+    monkeypatch.setitem(dfa_space.PARAMS, "k", Param(0.15, "none", "test"))  # type: ignore[index]
     vs, _ = run(RULE, static, pl, facts=simple_facts(static, comps))
     assert [(v.measured, v.limit) for v in vs] == [(1_500_000 - 1, 1_500_000)]

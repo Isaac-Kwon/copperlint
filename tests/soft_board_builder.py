@@ -25,6 +25,10 @@ from copperlint.core.model import (
 )
 from copperlint.rules.base import Move, Rule, RuleContext, Violation
 
+FIRST_DEFAULTS: dict[str, dict[str, Any]] = {"SIDE": {"double_sided_share": 2.0}}
+"""Small synthetic boards hold few parts, so the double-sided test is switched off for them (a share above
+1 is never reached); it has its own tests."""
+
 MM = 1_000_000
 
 
@@ -131,8 +135,15 @@ def run(
     facts: Mapping[str, Any] | None = None,
     fab: Mapping[str, Any] | None = None,
     weight: float = 1.0,
+    params: Mapping[str, Any] | None = None,
 ) -> tuple[list[Violation], RuleContext]:
-    ctx = RuleContext(rule.id, weight, fab or {}, facts=facts if facts is not None else simple_facts(static))
+    ctx = RuleContext(
+        rule.id,
+        weight,
+        fab or {},
+        facts=facts if facts is not None else simple_facts(static),
+        params={**FIRST_DEFAULTS.get(rule.id, {}), **(params or {})},
+    )
     vs = rule.violations(static, placement, routing or Routing(), intent or {}, ctx)
     return vs, ctx
 
@@ -147,7 +158,13 @@ def prepared(
     fab: Mapping[str, Any] | None = None,
     weight: float = 1.0,
 ) -> Any:
-    ctx = RuleContext(rule.id, weight, fab or {}, facts=facts if facts is not None else simple_facts(static))
+    ctx = RuleContext(
+        rule.id,
+        weight,
+        fab or {},
+        facts=facts if facts is not None else simple_facts(static),
+        params=FIRST_DEFAULTS.get(rule.id, {}),
+    )
     return rule.prepare(static, placement, Routing(), intent or {}, ctx)
 
 

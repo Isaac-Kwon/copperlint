@@ -304,3 +304,75 @@ def test_committed_boards_smoke_and_determinism(name: str) -> None:
     body2 = lint_body(res.static, res.placement, res.routing, {}, {}, ruleset)
     assert body1 == body2
     assert "HARD-OVERLAP" in body1["summary"]["by_rule"]
+
+
+# ------------------------------------------------------------------ tuned defaults: penetration, markers
+def _netted(number: str = "1") -> tuple:
+    from copperlint.core.model import Pad, PadKind, PadShape
+
+    return (Pad(number, PadKind.SMD, PadShape.RECT, (0, 0), 0, (200_000, 200_000), ("F.Cu",), net="N"),)
+
+
+def _ctx(**params: float | str | bool) -> RuleContext:
+    return RuleContext(RULE.id, 0.0, {}, params=params)
+
+
+@pytest.mark.parametrize(("pen", "fires"), [(49_999, False), (50_000, True), (50_001, True)])
+def test_default_minimum_penetration_is_exact(pen: int, fires: bool) -> None:
+    a, b = Part("A", MM, MM, 0, 0, pads=_netted()), Part("B", MM, MM, MM - pen, 0, pads=_netted())
+    static, placement, _ = build([a, b])
+    vs = RULE.violations(static, placement, Routing(), {}, _ctx())
+    assert bool(vs) is fires
+    assert RULE.params["min_penetration_mm"].default == 0.05
+    assert "84" in RULE.params["min_penetration_mm"].source
+
+
+def _marker_board(marker: Part) -> tuple:
+    return build([Part("A", MM, MM, 0, 0, pads=_netted()), marker])
+
+
+@pytest.mark.parametrize(
+    "marker",
+    [
+        Part("REF**", MM, MM, MM // 2, 0, pads=_netted()),  # unnamed placeholder
+        Part("H1", MM, MM, MM // 2, 0),  # no pad on a net
+    ],
+)
+def test_markers_are_exempt_by_default_and_switchable(marker: Part) -> None:
+    static, placement, _ = _marker_board(marker)
+    assert RULE.violations(static, placement, Routing(), {}, _ctx()) == []
+    assert len(RULE.violations(static, placement, Routing(), {}, _ctx(exempt_markers=False))) == 1
+
+
+def test_mechanical_role_from_the_facts_is_exempt() -> None:
+    static, placement, _ = _marker_board(Part("H1", MM, MM, MM // 2, 0, pads=_netted()))
+    assert len(RULE.violations(static, placement, Routing(), {}, _ctx())) == 1
+    key = static.footprints[row(static, "H1")].key
+    facts = {"components": [{"id": key, "ref": "H1", "role": "mechanical"}]}
+    ctx = RuleContext(RULE.id, 0.0, {}, facts=facts)
+    assert RULE.violations(static, placement, Routing(), {}, ctx) == []
+
+
+def test_no_net_exemption_needs_a_board_with_nets() -> None:
+    static, placement, _ = build(list(two(MM // 2)))  # no pad has a net: nothing is judged a marker
+    assert len(RULE.violations(static, placement, Routing(), {}, _ctx())) == 1
+
+
+def test_an_approved_stacked_pair_is_exempt_through_the_intent() -> None:
+    static, placement, _ = build(
+        [Part("A", MM, MM, 0, 0, pads=_netted()), Part("B", MM, MM, MM // 2, 0, pads=_netted())]
+    )
+    assert len(RULE.violations(static, placement, Routing(), {}, _ctx())) == 1
+    intent = {"rules": {"HARD-OVERLAP": {"status": "approved", "params": {"exempt_pairs": "A|B"}}}}
+    body = lint_body(
+        static, placement, Routing(), intent, {}, RuleSet.from_registry(REGISTRY, load_catalog(), "0.1.0")
+    )
+    assert [v for v in body["violations"] if v["rule"] == "HARD-OVERLAP"] == []
+
+
+def test_marker_moves_change_nothing_in_the_deltas() -> None:
+    static, placement, _ = _marker_board(Part("REF**", MM, MM, 5 * MM, 0, pads=_netted()))
+    state = RULE.prepare(static, placement, Routing(), {}, _ctx())
+    m = row(static, "REF**")
+    d = RULE.delta_cost(state, Move((m,), (MM // 2,), (0,), (0,), (0,)))
+    assert (d.hard_count, d.hard_magnitude) == (0, 0)

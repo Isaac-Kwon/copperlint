@@ -3,10 +3,16 @@
 Counts every bottom-side footprint unless it is exempt: not assembled (DNP, board-only, mechanical or test
 point role), anchored on the bottom by an approved anchor, or (when allowed) a decoupling capacitor whose
 courtyard lies under the courtyard of a top-side IC it serves.
+
+A board that is double-sided by design is not judged part by part: when the bottom side holds at least
+``double_sided_share`` of the assembled parts (or the intent says assembly is not single-sided) the rule
+is not applicable and costs nothing. The share is measured on the placement being evaluated, so the cost
+steps to zero when a search pushes the board over it.
 """
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -44,6 +50,13 @@ PARAMS: Mapping[str, Param] = {
         False, "none", "provisional default; set by the intent when it allows bottom decoupling capacitors"
     ),
     "exempt_roles": Param("mechanical,test_point", "none", "provisional default"),
+    "double_sided_share": Param(
+        0.25,
+        "ratio",
+        "share of assembled parts on the bottom from which a board counts as double-sided by design: 4 of "
+        "15 public boards are above 25 % (39 to 46 % bottom), the other 11 hold 7 % or fewer",
+        minimum=0.0,
+    ),
 }
 
 
@@ -54,6 +67,14 @@ class SideState(RuleState):
     """Rows exempt whatever their position (not assembled, or anchored on the bottom)."""
     allow: bool
     active: bool
+    share_ppm: int
+    """Bottom share (parts per million of the assembled parts) from which the board is double-sided."""
+    assembled: int
+    """Parts that are not exempt (the denominator of the share)."""
+    bottom: int
+    """Non-exempt parts on the bottom side now."""
+    counted: int
+    """Parts that currently count as a finding, before the double-sided test."""
     cap_ics: Mapping[int, tuple[int, ...]]
     ic_caps: Mapping[int, tuple[int, ...]]
     fps: tuple[Footprint, ...]
@@ -101,6 +122,27 @@ def _counts(state: SideState, row: int, pose_of: Mapping[int, Pose]) -> int:
     return 1
 
 
+def _tally(
+    state: SideState, rows: set[int], new_pose: Mapping[int, Pose], moved: Sequence[int]
+) -> tuple[int, int]:
+    """Counted findings and bottom parts after ``new_pose``, from the running totals of ``state``."""
+    counted = state.counted + sum(_counts(state, r, new_pose) - _counts(state, r, {}) for r in sorted(rows))
+    bottom = state.bottom
+    for r in moved:
+        if not state.exempt[r]:
+            bottom += (new_pose[r][3] == BOTTOM) - (state.pose[r][3] == BOTTOM)
+    return counted, bottom
+
+
+def double_sided(state: SideState, bottom: int) -> bool:
+    return state.assembled > 0 and bottom * 1_000_000 >= state.share_ppm * state.assembled
+
+
+def cost_rows(state: SideState, bottom: int, counted: int) -> int:
+    """Number of findings the rule reports for these tallies."""
+    return 0 if double_sided(state, bottom) else counted
+
+
 def build_state(
     static: BoardStatic,
     placement: Placement,
@@ -141,16 +183,23 @@ def build_state(
                 cap_ics[cap] = tuple(ics)
                 for u in ics:
                     ic_caps.setdefault(u, []).append(cap)
-    return SideState(
+    state = SideState(
         poses(placement),
         tuple(exempt),
         allow,
         bool(single),  # pyright: ignore[reportUnknownArgumentType]
+        round(float(ctx.param("double_sided_share", PARAMS)) * 1_000_000),
+        sum(1 for e in exempt if not e),
+        0,
+        0,
         cap_ics,
         {u: tuple(sorted(c)) for u, c in ic_caps.items()},
         static.footprints,
         ctx.weight,
     )
+    bottom = sum(1 for r, e in enumerate(exempt) if not e and state.pose[r][3] == BOTTOM)
+    counted = sum(_counts(state, r, {}) for r in range(len(exempt)))
+    return dataclasses.replace(state, bottom=bottom, counted=counted)
 
 
 class Side:
@@ -171,6 +220,12 @@ class Side:
     ) -> list[Violation]:
         s = build_state(static, placement, intent, ctx)
         if not s.active:
+            return []
+        if double_sided(s, s.bottom):
+            ctx.not_applicable(
+                f"board is double-sided by design: {s.bottom} of {s.assembled} assembled parts are on the "
+                f"bottom (limit {float(ctx.param('double_sided_share', PARAMS)):.0%})"
+            )
             return []
         out: list[Violation] = []
         for row, fp in enumerate(static.footprints):
@@ -213,7 +268,7 @@ class Side:
         """Instances are the parts the rule looks at: every non-exempt part (none when assembly is not
         single-sided)."""
         s = build_state(static, placement, intent, ctx)
-        if not s.active:
+        if not s.active or double_sided(s, s.bottom):
             return 0, 0
         return sum(1 for e in s.exempt if not e), len(violations)
 
@@ -236,24 +291,26 @@ class Side:
         if state.allow:
             for r in move.rows:
                 rows.update(state.ic_caps.get(r, ()))
-        d = sum(_counts(state, r, new_pose) - _counts(state, r, {}) for r in sorted(rows))
-        return Delta(0, 0, state.weight * d)
+        counted, bottom = _tally(state, rows, new_pose, move.rows)
+        return Delta(
+            0,
+            0,
+            state.weight
+            * (cost_rows(state, bottom, counted) - cost_rows(state, state.bottom, state.counted)),
+        )
 
     def apply(self, state: RuleState, move: Move) -> RuleState:
         assert isinstance(state, SideState)
         pose = list(state.pose)
         for k, r in enumerate(move.rows):
             pose[r] = (move.x[k], move.y[k], move.rot[k], move.side[k])
-        return SideState(
-            tuple(pose),
-            state.exempt,
-            state.allow,
-            state.active,
-            state.cap_ics,
-            state.ic_caps,
-            state.fps,
-            state.weight,
-        )
+        rows = set(move.rows)
+        if state.allow:
+            for r in move.rows:
+                rows.update(state.ic_caps.get(r, ()))
+        new_pose = {r: (move.x[k], move.y[k], move.rot[k], move.side[k]) for k, r in enumerate(move.rows)}
+        counted, bottom = _tally(state, rows, new_pose, move.rows)
+        return dataclasses.replace(state, pose=tuple(pose), counted=counted, bottom=bottom)
 
     def hint(self, v: Violation) -> str:
         return f"{v.refs[0]} is on the bottom side; single-sided assembly prefers top."

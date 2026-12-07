@@ -1,8 +1,9 @@
-"""HARD-OUTLINE: a footprint's courtyard crosses the board edge or comes closer than the allowed inset.
+"""HARD-OUTLINE: pad copper of a footprint crosses the board edge or comes closer than the allowed inset.
 
-Both courtyards (mount and opposite side) are checked against the outline region, cut-outs counting as
-outside. A footprint without a courtyard is listed as unknown and never checked through its pads. An
-approved anchor with an overhang allowance lets its part extend that far beyond the edge.
+Every copper pad (pad bounding boxes; non-plated holes carry no copper) is checked against the outline
+region, cut-outs counting as outside. A courtyard that only overhangs the edge is not a hard finding: the
+soft rule EDGE-COURTYARD reports it. An approved anchor with an overhang allowance lets its part's pads
+extend that far beyond the edge.
 """
 
 from __future__ import annotations
@@ -13,7 +14,7 @@ from fractions import Fraction
 from typing import Any
 
 from copperlint.core.geometry import outside_distance, penetration, point_in
-from copperlint.core.model import BoardStatic, Placement, Routing
+from copperlint.core.model import BoardStatic, PadKind, Placement, Routing
 from copperlint.core.units import div_round, mm_to_nm, nm_to_mm
 from copperlint.rules.base import (
     Delta,
@@ -27,7 +28,7 @@ from copperlint.rules.base import (
     Tier,
     Violation,
 )
-from copperlint.rules.builtin._courtyard import Piece, Placed, ShapeCache, courtyard_missing, group_box
+from copperlint.rules.builtin._courtyard import Piece, ShapeCache, group_box
 from copperlint.rules.builtin._intent import approved, resolve_token
 from copperlint.rules.builtin._outline import (
     OutlineIndex,
@@ -36,6 +37,7 @@ from copperlint.rules.builtin._outline import (
     ring_boundary_gap,
     round_sqrt,
 )
+from copperlint.rules.builtin._parts import copper_pieces
 from copperlint.rules.registry import REGISTRY
 
 FIX_MARGIN_NM = 1_000
@@ -65,21 +67,14 @@ def anchor_overhangs(static: BoardStatic, intent: Mapping[str, Any]) -> dict[int
     return out
 
 
-def evaluate(idx: OutlineIndex, placed: Placed, e: int, a: int) -> _Eval | None:
-    """Shortfall of one footprint, or ``None`` when it is legal (or has no courtyard)."""
-    pieces = placed.both
+def evaluate(idx: OutlineIndex, pieces: Sequence[Piece], e: int, a: int) -> _Eval | None:
+    """Shortfall of one footprint's copper ``pieces``, or ``None`` when it is legal (or has none)."""
     box = group_box(pieces)
     if box is None:
         return None
     if idx.clear_of_edges(box, (pieces[0].x0, pieces[0].y0), e):
         return None
-    o = 0
-    for pc in pieces:
-        poly = pc.poly()
-        o = max(o, outside_distance(poly, idx.outline))
-        for hole in idx.outline.holes:
-            if any(point_in((int(x), int(y)), poly) == 1 for x, y in hole.pts.tolist()):
-                o = max(o, penetration(poly, hole))
+    o = outside_extent(idx, pieces)
     if o > 0:
         m = max(0, o - a) if a > 0 else o + e
         return _Eval(m, o, a if a > 0 else e, True) if m > 0 else None
@@ -90,6 +85,22 @@ def evaluate(idx: OutlineIndex, placed: Placed, e: int, a: int) -> _Eval | None:
         return None
     c = min(gaps)
     return _Eval(e - c, c, e, False)
+
+
+def outside_extent(idx: OutlineIndex, pieces: Sequence[Piece], *, enclosed_holes: bool = True) -> int:
+    """Deepest distance (nm) any of ``pieces`` reaches outside the outline region; 0 when all are inside.
+
+    A piece that swallows a whole cut-out also counts (``enclosed_holes``): copper cannot cover a slot, but
+    a courtyard may (a buzzer or a microphone over its sound hole).
+    """
+    o = 0
+    for pc in pieces:
+        poly = pc.poly()
+        o = max(o, outside_distance(poly, idx.outline))
+        for hole in idx.outline.holes if enclosed_holes else ():
+            if any(point_in((int(x), int(y)), poly) == 1 for x, y in hole.pts.tolist()):
+                o = max(o, penetration(poly, hole))
+    return o
 
 
 def _ring(pc: Piece) -> list[Pt]:
@@ -112,10 +123,14 @@ class _State(RuleState):
     terms: tuple[int, ...]
 
 
-def _side_name(placed: Placed) -> Side:
-    if placed.top and placed.bottom:
+def _side_name(cache: ShapeCache, row: int, side: int) -> Side:
+    """Board sides the copper of ``row`` reaches (through-hole pads reach both)."""
+    sides: set[int] = set()
+    for pad_sides, _ in cache.pads(row, 0, 0, 0, side):
+        sides.update(pad_sides)
+    if len(sides) == 2:
         return "both"
-    return "top" if placed.top else "bottom"
+    return "bottom" if sides == {1} else "top"
 
 
 class HardOutline:
@@ -127,7 +142,8 @@ class HardOutline:
         "edge_inset_mm": Param(
             0,
             "mm",
-            "provisional default: the courtyard already holds the assembly margin (library convention F5.3)",
+            "provisional default: copper to the edge distance is the fab's (kicad-cli DRC); this rule only "
+            "asks that no pad leaves the board",
             minimum=0.0,
         ),
     }
@@ -155,7 +171,7 @@ class HardOutline:
         rots, sides = placement.rot.tolist(), placement.side.tolist()
         terms: list[int] = []
         for i in range(n):
-            ev = evaluate(idx, cache.place(i, xs[i], ys[i], rots[i], sides[i]), inset, overhang[i])
+            ev = evaluate(idx, copper_pieces(cache, i, xs[i], ys[i], rots[i], sides[i]), inset, overhang[i])
             terms.append(ev.m if ev else 0)
         return _State(cache, idx, inset, overhang, tuple(terms))
 
@@ -167,13 +183,6 @@ class HardOutline:
         intent: Mapping[str, Any],
         ctx: RuleContext,
     ) -> list[Violation]:
-        for fp in courtyard_missing(static):
-            ctx.unknown(
-                "courtyard_missing",
-                f"{self.id}: no courtyard, footprint not checked",
-                refs=(fp.ref,),
-                ids=(fp.key,),
-            )
         st = self.prepare(static, placement, routing, intent, ctx)
         assert isinstance(st, _State)
         out: list[Violation] = []
@@ -182,10 +191,10 @@ class HardOutline:
         for i, fp in enumerate(static.footprints):
             if st.terms[i] <= 0:
                 continue
-            placed = st.cache.place(i, xs[i], ys[i], rots[i], sides[i])
-            ev = evaluate(st.idx, placed, st.e, st.overhang[i])
+            pieces = copper_pieces(st.cache, i, xs[i], ys[i], rots[i], sides[i])
+            ev = evaluate(st.idx, pieces, st.e, st.overhang[i])
             assert ev is not None
-            at, fix = self._locate(st.idx, placed, ev, fp.ref, st.overhang[i] > 0, bool(placement.locked[i]))
+            at, fix = self._locate(st.idx, pieces, ev, fp.ref, st.overhang[i] > 0, bool(placement.locked[i]))
             out.append(
                 Violation(
                     self.id,
@@ -197,17 +206,17 @@ class HardOutline:
                     "mm",
                     at,
                     magnitude=ev.m,
-                    side=_side_name(placed),
+                    side=_side_name(st.cache, i, sides[i]),
                     extra=fix,
                 )
             )
         return out
 
     def _locate(
-        self, idx: OutlineIndex, placed: Placed, ev: _Eval, ref: str, anchored: bool, locked: bool
+        self, idx: OutlineIndex, pieces: Sequence[Piece], ev: _Eval, ref: str, anchored: bool, locked: bool
     ) -> tuple[Pt, dict[str, Any]]:
         """The vertex that realises the measure, and the inward fix vector from it."""
-        verts = [(int(x) + pc.ox, int(y) + pc.oy) for pc in placed.both for x, y in pc.rel.pts.tolist()]
+        verts = [(int(x) + pc.ox, int(y) + pc.oy) for pc in pieces for x, y in pc.rel.pts.tolist()]
         best: tuple[Fraction, Pt, tuple[Fraction, Fraction]] | None = None
         for v in verts:
             if ev.outside == _in_region(idx, v):
@@ -219,7 +228,7 @@ class HardOutline:
             if better:
                 best = (d2, v, q)
         if best is None:
-            box = group_box(placed.both)
+            box = group_box(pieces)
             assert box is not None
             centre = (div_round(box[0] + box[2], 2), div_round(box[1] + box[3], 2))
             near = nearest_on_rings(centre, idx.rings)
@@ -243,7 +252,7 @@ class HardOutline:
     def _new_terms(self, st: _State, move: Move) -> list[int]:
         out: list[int] = []
         for r, x, y, rot, sd in zip(move.rows, move.x, move.y, move.rot, move.side, strict=True):
-            ev = evaluate(st.idx, st.cache.place(r, x, y, rot, sd), st.e, st.overhang[r])
+            ev = evaluate(st.idx, copper_pieces(st.cache, r, x, y, rot, sd), st.e, st.overhang[r])
             out.append(ev.m if ev else 0)
         return out
 
@@ -272,8 +281,9 @@ class HardOutline:
         ctx: RuleContext,
         violations: Sequence[Violation],
     ) -> tuple[int, int]:
-        """Instances are the parts with a courtyard; each is one check against the outline."""
-        return len(static.footprints) - len(courtyard_missing(static)), len(violations)
+        """Instances are the parts with a copper pad; each is one check against the outline."""
+        checked = sum(1 for fp in static.footprints if any(p.kind is not PadKind.NPTH for p in fp.pads))
+        return checked, len(violations)
 
     # ------------------------------------------------------------------ report text
 
@@ -283,9 +293,9 @@ class HardOutline:
         measured = f"{nm_to_mm(v.measured):g}"
         limit = f"{nm_to_mm(v.limit or 0):g}"
         if fix and not fix["outside"]:
-            text = f"{ref} courtyard is {measured} mm from the edge; needs {limit} mm."
+            text = f"{ref} pad copper is {measured} mm from the edge; needs {limit} mm."
         else:
-            text = f"{ref} extends {measured} mm beyond the board edge"
+            text = f"{ref} pad copper extends {measured} mm beyond the board edge"
             if fix and fix["anchored"]:
                 text += f" (allowed overhang {limit} mm)"
             text += "."

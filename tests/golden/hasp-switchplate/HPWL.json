@@ -1,6 +1,6 @@
 {
   "by_rule": {
-    "cost": 2.590407,
+    "cost": 2.466234,
     "count": 1,
     "instances_checked": 13,
     "instances_fired": 1
@@ -33,7 +33,7 @@
         129.6775,
         119.3225
       ],
-      "cost": 2.590407,
+      "cost": 2.466234,
       "fix": [
         {
           "args": {
@@ -42,7 +42,7 @@
           "tool": "run_placer"
         }
       ],
-      "hint": "Total weighted HPWL 393.928 mm (cost 0.8635); longest nets: /LCD_TX, Net-(R1-Pad1), /D8_DBG.",
+      "hint": "Total weighted HPWL 393.928 mm (cost 0.8221); longest nets: /LCD_TX, Net-(R1-Pad1), /D8_DBG.",
       "id": "HPWL:75478938bd1a",
       "ids": [],
       "limit": null,

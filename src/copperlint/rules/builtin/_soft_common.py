@@ -12,8 +12,8 @@ from typing import Any
 
 import numpy as np
 
-from copperlint.core.geometry import area2, point_to_board, to_board
-from copperlint.core.model import BoardStatic, Footprint, Placement, Point, Polygon
+from copperlint.core.geometry import area2, pad_box_on_board, point_to_board, to_board
+from copperlint.core.model import BoardStatic, Footprint, Outline, Placement, Point, Polygon
 from copperlint.rules.base import RuleContext
 
 Pose = tuple[int, int, int, int]
@@ -52,12 +52,32 @@ def polygon_box(polys: Sequence[Polygon]) -> tuple[int, int, int, int]:
     return (int(lo[0]), int(lo[1]), int(hi[0]), int(hi[1]))
 
 
-def courtyard_l0(static: BoardStatic) -> int:
-    """``isqrt(sum of mount courtyard areas)`` in nm: a size constant of the board's parts."""
+def _pad_hull_area(fp: Footprint) -> int:
+    """Area of the bounding box of a footprint's pad boxes (pose-independent: upright, top side)."""
+    boxes = [pad_box_on_board(p, 0, 0, 0, 0).pts for p in fp.pads]
+    if not boxes:
+        return 0
+    lo = np.min([b.min(axis=0) for b in boxes], axis=0)
+    hi = np.max([b.max(axis=0) for b in boxes], axis=0)
+    return int(hi[0] - lo[0]) * int(hi[1] - lo[1])
+
+
+def courtyard_l0(static: BoardStatic, outline: Outline | None = None) -> int:
+    """``isqrt(sum of part areas)`` in nm: a size constant of the board's parts.
+
+    A part's area is its mount courtyard area. A part without a courtyard (some libraries draw none; one
+    corpus board has a single courtyard in 437 parts) counts the box around its pads instead, and when no
+    part has any area the board outline area stands in, so the normaliser stays finite, and the same for
+    every placement.
+    """
     total = 0
     for fp in static.footprints:
-        for poly in fp.courtyard_mount:
-            total += abs(area2(poly)) // 2
+        if fp.courtyard_mount:
+            total += sum(abs(area2(poly)) // 2 for poly in fp.courtyard_mount)
+        else:
+            total += _pad_hull_area(fp)
+    if total == 0 and outline is not None:
+        total = abs(area2(outline.outer)) // 2
     return math.isqrt(total)
 
 

@@ -1,8 +1,9 @@
 """DFA-SPACE: assembly spacing between neighbouring parts on the same side.
 
-The required courtyard gap of a pair is the largest of a base gap, a height shadow (``k`` times the height
-difference, when both heights are known and differ by at least ``min_dh``) and the fab profile's component
-spacing. A pair with less gap than that is one violation; the cost is the relative shortfall.
+The required courtyard gap of a pair is the largest of a base gap, a height shadow (off unless ``height_term``
+is set: ``k`` times the height difference, when both heights are known and differ by at least ``min_dh``)
+and the fab profile's component spacing. A pair with less gap than that is one violation; the cost is
+the relative shortfall.
 """
 
 from __future__ import annotations
@@ -40,8 +41,26 @@ from copperlint.rules.registry import REGISTRY
 
 PARAMS: Mapping[str, Param] = {
     "gap_mm": Param(0.0, "mm", "provisional default; courtyards already include an assembly margin"),
-    "k": Param(0.15, "none", "corpus p15 of gap/height-difference over 15 public boards (provisional)"),
-    "min_dh_mm": Param(1.0, "mm", "provisional default; below this height difference no shadow term applies"),
+    "height_term": Param(
+        False,
+        "none",
+        "off by default: on 15 public boards the gap between neighbours is below 0.15 x the height "
+        "difference for 15 % of pairs, so any useful k fires on ordinary human spacing; turn it on "
+        "to ask for height shadows",
+    ),
+    "k": Param(
+        0.03,
+        "none",
+        "5th percentile of gap / height difference over 535 neighbouring pairs on 13 public boards "
+        "(0.025, rounded up); used only when height_term is on",
+        minimum=0.0,
+    ),
+    "min_dh_mm": Param(
+        2.0,
+        "mm",
+        "below this height difference no shadow term applies; raised from 1 mm after tall through-hole "
+        "parts beside small chips produced most firings on 15 public boards (validity run)",
+    ),
     "fab_spacing_basis": Param("courtyard", "none", "provisional default; 'pad' compares pad copper instead"),
     "shadow_reach_mm": Param(10.0, "mm", "provisional default; broad-phase limit for the height term"),
 }
@@ -109,7 +128,7 @@ def build_state(static: BoardStatic, placement: Placement, ctx: RuleContext) -> 
         else:
             heights.append(None)
     base = mm_to_nm(float(ctx.param("gap_mm", PARAMS)))
-    k_ppm = round(float(ctx.param("k", PARAMS)) * 1_000_000)
+    k_ppm = round(float(ctx.param("k", PARAMS)) * 1_000_000) if ctx.param("height_term", PARAMS) else 0
     min_dh = mm_to_nm(float(ctx.param("min_dh_mm", PARAMS)))
     reach = mm_to_nm(float(ctx.param("shadow_reach_mm", PARAMS)))
     values = ctx.fab.get("values", {})

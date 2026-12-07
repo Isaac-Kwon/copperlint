@@ -24,6 +24,7 @@ M1_RULES: Final[tuple[str, ...]] = (
     "HARD-KEEPOUT",
     "PROX-DECAP",
     "PROX-CRIT",
+    "EDGE-COURTYARD",
     "DFA-SPACE",
     "HPWL",
     "CROSS",

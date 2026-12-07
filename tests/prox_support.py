@@ -143,14 +143,28 @@ def decap(
     }
 
 
+FIRST_DEFAULTS: dict[str, dict[str, Any]] = {
+    "PROX-DECAP": {"max_distance_mm": 3.5, "reach_mm": 1000.0},
+    "PROX-CRIT": {"load_cap_max_distance_mm": 2.0, "max_distance_mm": 6.0},
+}
+"""The first provisional limits. The exact-limit tests of the proximity rules are written against them (round
+numbers that make the arithmetic readable); the tuned corpus defaults have their own tests."""
+
+
 def ctx(
     rule: Rule,
     fact_doc: Mapping[str, Any] | None = None,
     fab: Mapping[str, Any] | None = None,
     params: Mapping[str, Any] | None = None,
+    tuned: bool = False,
 ) -> RuleContext:
+    base = {} if tuned else FIRST_DEFAULTS.get(rule.id, {})
     return RuleContext(
-        rule.id, 9.0, fab if fab is not None else {}, facts=dict(fact_doc or {}), params=params or {}
+        rule.id,
+        9.0,
+        fab if fab is not None else {},
+        facts=dict(fact_doc or {}),
+        params={**base, **(params or {})},
     )
 
 

@@ -14,11 +14,14 @@ from typing import Any, Final, cast
 from copperlint.core.geometry import dist, point_to_board, through_board
 from copperlint.core.model import BoardStatic, Footprint, Placement, Point
 from copperlint.core.units import Nm, div_round, mm_to_nm, nm_to_mm
+from copperlint.intent.facts import DECAP_REACH_MM as _FACTS_REACH_MM
 from copperlint.rules.base import FixAction, Side, Violation
 from copperlint.rules.tokens import resolve_token
 
 EPSILON: Final = 0.05
 """Default slope of the below-limit gradient (a parameter of the rules that shape; the solver's only)."""
+DECAP_REACH_MM: Final = _FACTS_REACH_MM
+"""Pad-centre distance within which a capacitor counts as the decoupling capacitor of a supply pin."""
 COST_SCALE: Final = 10**9
 TIE_SCALE: Final = 1 << 48
 """Distances (nm) stay far below this, so the distance only ever breaks ties between equal excess."""

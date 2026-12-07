@@ -1,15 +1,15 @@
 {
   "by_rule": {
-    "count": 2,
-    "instances_checked": 41,
-    "instances_fired": 2,
-    "magnitude": 1.58
+    "count": 0,
+    "instances_checked": 37,
+    "instances_fired": 0,
+    "magnitude": 0.0
   },
   "rule": "HARD-OUTLINE",
   "ruleset_entry": {
     "params": {
       "edge_inset_mm": {
-        "source": "provisional default: the courtyard already holds the assembly margin (library convention F5.3)",
+        "source": "provisional default: copper to the edge distance is the fab's (kicad-cli DRC); this rule only asks that no pad leaves the board",
         "value": 0
       }
     },
@@ -17,68 +17,5 @@
     "tier": "HARD",
     "version": 1
   },
-  "violations": [
-    {
-      "at_mm": [
-        147.635,
-        59.21
-      ],
-      "fix": [
-        {
-          "args": {
-            "dx_mm": 0.0,
-            "dy_mm": 0.791,
-            "ref": "J5"
-          },
-          "tool": "move_inward"
-        }
-      ],
-      "hint": "J5 extends 0.79 mm beyond the board edge.",
-      "id": "HARD-OUTLINE:5580459b5083",
-      "ids": [
-        "/00000000-0000-0000-0000-00006229a3b5"
-      ],
-      "limit": 0.0,
-      "magnitude_mm": 0.79,
-      "measured": 0.79,
-      "refs": [
-        "J5"
-      ],
-      "rule": "HARD-OUTLINE",
-      "side": "top",
-      "tier": "HARD",
-      "unit": "mm"
-    },
-    {
-      "at_mm": [
-        129.955,
-        59.21
-      ],
-      "fix": [
-        {
-          "args": {
-            "dx_mm": 0.0,
-            "dy_mm": 0.791,
-            "ref": "J4"
-          },
-          "tool": "move_inward"
-        }
-      ],
-      "hint": "J4 extends 0.79 mm beyond the board edge.",
-      "id": "HARD-OUTLINE:6d6ff2f40cde",
-      "ids": [
-        "/00000000-0000-0000-0000-00006229a3ae"
-      ],
-      "limit": 0.0,
-      "magnitude_mm": 0.79,
-      "measured": 0.79,
-      "refs": [
-        "J4"
-      ],
-      "rule": "HARD-OUTLINE",
-      "side": "top",
-      "tier": "HARD",
-      "unit": "mm"
-    }
-  ]
+  "violations": []
 }

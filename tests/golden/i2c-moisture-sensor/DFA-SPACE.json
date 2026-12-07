@@ -16,13 +16,17 @@
         "source": "provisional default; courtyards already include an assembly margin",
         "value": 0.0
       },
+      "height_term": {
+        "source": "off by default: on 15 public boards the gap between neighbours is below 0.15 x the height difference for 15 % of pairs, so any useful k fires on ordinary human spacing; turn it on to ask for height shadows",
+        "value": false
+      },
       "k": {
-        "source": "corpus p15 of gap/height-difference over 15 public boards (provisional)",
-        "value": 0.15
+        "source": "5th percentile of gap / height difference over 535 neighbouring pairs on 13 public boards (0.025, rounded up); used only when height_term is on",
+        "value": 0.03
       },
       "min_dh_mm": {
-        "source": "provisional default; below this height difference no shadow term applies",
-        "value": 1.0
+        "source": "below this height difference no shadow term applies; raised from 1 mm after tall through-hole parts beside small chips produced most firings on 15 public boards (validity run)",
+        "value": 2.0
       },
       "shadow_reach_mm": {
         "source": "provisional default; broad-phase limit for the height term",

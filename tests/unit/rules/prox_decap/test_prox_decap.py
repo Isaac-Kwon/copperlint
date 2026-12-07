@@ -23,6 +23,7 @@ from prox_support import (
 )
 
 from copperlint.core.geometry import rotate
+from copperlint.intent.facts import DECAP_REACH_MM
 from copperlint.rules.base import Move
 from copperlint.rules.builtin._prox import assign_cost, hungarian, hypot_round
 from copperlint.rules.builtin.prox_decap import ProxDecap
@@ -411,4 +412,79 @@ def test_rule_metadata() -> None:
     assert RULE.id == "PROX-DECAP" and RULE.tier == "SOFT" and RULE.needs == frozenset()
     sources = " ".join(p.source for p in RULE.params.values())
     assert "6 mm" in sources and "Microchip" in sources
-    assert {p.default for k, p in RULE.params.items() if k.startswith("max")} == {3.5, 1.5, 3.0}
+    assert {p.default for k, p in RULE.params.items() if k.startswith("max")} == {4.5, 1.5, 3.0}
+    assert RULE.params["reach_mm"].default == DECAP_REACH_MM == 6.0
+    assert (
+        "n = 120" in RULE.params["max_distance_mm"].source and "95th" in RULE.params["max_distance_mm"].source
+    )
+
+
+# ------------------------------------------------------------------ reach
+def test_tuned_defaults_limit_and_reach_are_exact() -> None:
+    for dx, fires, unknown in (
+        (4_500_000, False, False),
+        (4_500_001, True, False),
+        (6_000_000, True, False),
+        (6_000_001, False, True),
+    ):
+        b, f = single(dx)
+        c = ctx(RULE, f, tuned=True)
+        vs = RULE.violations(b.static, b.placement, b.routing, {}, c)
+        assert bool(vs) is fires, dx
+        kinds = [u.kind for u in c.unknowns]
+        assert ("decap_out_of_reach" in kinds) is unknown, dx
+
+
+def test_a_cap_with_two_pins_keeps_the_pin_in_reach() -> None:
+    ic1 = part(1, "U1", [pad("1", S, pintype="power_in")])
+    ic2 = part(3, "U2", [pad("1", S, pintype="power_in")])
+    cap = part(2, "C1", [pad("1", S), pad("2", "GND")])
+    b = build([(ic1, (0, 0, 0, 0)), (ic2, (20 * MM, 0, 0, 0)), (cap, (19 * MM, 0, 0, 0))])
+    f = facts(decaps=[decap(b, "C1", S, [("U1", "1"), ("U2", "1")])])
+    c = ctx(RULE, f, tuned=True)
+    vs = RULE.violations(b.static, b.placement, b.routing, {}, c)
+    assert vs == [] and c.unknowns == []  # U2 is 1 mm away: no violation, no unknown
+
+
+def test_out_of_reach_cap_costs_nothing_in_the_lint_but_stays_in_the_solver_term() -> None:
+    b, f = single(8 * MM)
+    c = ctx(RULE, f, tuned=True)
+    state = RULE.prepare(b.static, b.placement, b.routing, {}, c)
+    assert RULE.violations(b.static, b.placement, b.routing, {}, c) == []
+    assert RULE.shaping_total(state) > 0  # type: ignore[attr-defined]
+    away = RULE.delta_cost(state, b.move("C1", 20 * MM, 0))
+    assert away.soft == 0.0
+    assert RULE.shaping(state, b.move("C1", 20 * MM, 0)) > 0  # farther is worse for the solver
+
+
+@given(
+    st.lists(
+        st.tuples(
+            st.integers(0, 1),
+            st.integers(-12, 12),
+            st.integers(-12, 12),
+        ),
+        min_size=1,
+        max_size=8,
+    )
+)
+@settings(max_examples=50, deadline=None, suppress_health_check=[HealthCheck.too_slow])
+def test_sum_of_deltas_across_the_reach_boundary(moves: list[Any]) -> None:
+    b, f = multi()
+    c = ctx(RULE, f, tuned=True)
+    state = RULE.prepare(b.static, b.placement, b.routing, {}, c)
+    full0 = 9 * math.fsum(v.cost or 0 for v in RULE.violations(b.static, b.placement, b.routing, {}, c))
+    total = 0.0
+    cur = b
+    for row, x, y in moves:
+        mv = Move((row,), (x * MM,), (y * MM,), (0,), (0,))
+        total += RULE.delta_cost(state, mv).soft
+        state = RULE.apply(state, mv)
+        p = cur.placement
+        xs, ys, rs, ss = (list(map(int, a)) for a in (p.x, p.y, p.rot, p.side))
+        xs[row], ys[row], rs[row], ss[row] = x * MM, y * MM, 0, 0
+        cur = with_placement(cur, xs, ys, rs, ss)
+    full1 = 9 * math.fsum(v.cost or 0 for v in RULE.violations(cur.static, cur.placement, cur.routing, {}, c))
+    assert full1 - full0 == pytest.approx(total, abs=1e-9)
+    fresh = RULE.prepare(cur.static, cur.placement, cur.routing, {}, c)
+    assert fresh.results == state.results  # type: ignore[attr-defined]

@@ -1,0 +1,27 @@
+{
+  "by_rule": {
+    "cost": 0.0,
+    "count": 0,
+    "instances_checked": 27,
+    "instances_fired": 0
+  },
+  "rule": "EDGE-COURTYARD",
+  "ruleset_entry": {
+    "params": {
+      "check_roles": {
+        "source": "part roles the rule looks at (a part the facts do not list is looked at too); every one of the 41 courtyard-only overhangs on 15 public boards was deliberate: plugs, switches, antenna modules, buzzers and mounting holes, so only small discrete parts are checked",
+        "value": "passive,inductor,diode,transistor,crystal"
+      },
+      "min_overhang_mm": {
+        "source": "courtyard overhangs of 0.003 to 0.105 mm on 15 public boards were library rounding with every pad inside (41 parts, none a defect); 0.15 mm is just above the largest",
+        "value": 0.15
+      }
+    },
+    "priority": "P3",
+    "status": "ran",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 1.0
+  },
+  "violations": []
+}

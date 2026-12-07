@@ -9,6 +9,7 @@ rules:
   - {id: DRC-courtyards_overlap, tier: HARD, stage: placement, milestone: M1, status: planned}
   - {id: DRC-pth_inside_courtyard, tier: HARD, stage: placement, milestone: M1, status: planned}
   - {id: DRC-npth_inside_courtyard, tier: HARD, stage: placement, milestone: M1, status: planned}
+  - {id: EDGE-COURTYARD, tier: SOFT, stage: placement, milestone: M1, status: implemented}
   - {id: DFA-SPACE, tier: SOFT, stage: placement, milestone: M1, status: implemented}
   - {id: HPWL, tier: SOFT, stage: placement, milestone: M1, status: implemented}
   - {id: CROSS, tier: SOFT, stage: placement, milestone: M1, status: implemented}

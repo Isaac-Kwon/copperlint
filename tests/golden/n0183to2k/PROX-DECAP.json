@@ -1,9 +1,9 @@
 {
   "by_rule": {
-    "cost": 0.426857,
-    "count": 1,
+    "cost": 0.0,
+    "count": 0,
     "instances_checked": 5,
-    "instances_fired": 1
+    "instances_fired": 0
   },
   "rule": "PROX-DECAP",
   "ruleset_entry": {
@@ -17,12 +17,16 @@
         "value": 1.5
       },
       "max_distance_mm": {
-        "source": "85th percentile of same-side decoupling capacitor to supply pin distances (up to 100 nF, within 6 mm) on 12 public boards, 3.52 mm, n = 120; the cited ceiling is 6 mm (Microchip PIC16(L)F18425/45 data sheet, section 2.2.1)",
-        "value": 3.5
+        "source": "95th percentile of same-side decoupling capacitor to supply pin distances (up to 100 nF, within 6 mm) on 12 public boards, 4.54 mm, n = 120 (the 85th percentile, 3.52 mm, fires on 15 % of human placements by construction); the cited ceiling is 6 mm (Microchip PIC16(L)F18425/45 data sheet, section 2.2.1)",
+        "value": 4.5
       },
       "max_distance_through_mm": {
         "source": "provisional default for a capacitor on the opposite side, measured through the board; must stay at or below 6 mm, the bound cited for other-layer capacitors reached through a via (Microchip PIC16(L)F18425/45 data sheet, section 2.2.1)",
         "value": 3.0
+      },
+      "reach_mm": {
+        "source": "a capacitor is a decoupling capacitor of a pin only within this pad-centre distance; the largest same-side distance of the corpus sample is 5.76 mm, n = 120 (the sample cut itself is 6 mm), and farther capacitors are bulk, input or output capacitors; a capacitor with no pin in reach is listed as unknown, not as a violation",
+        "value": 6.0
       }
     },
     "priority": "P1",
@@ -31,47 +35,5 @@
     "version": 1,
     "weight": 9.0
   },
-  "violations": [
-    {
-      "at_mm": [
-        121.7875,
-        93.25
-      ],
-      "cost": 0.426857,
-      "fix": [
-        {
-          "args": {
-            "ref": "C3",
-            "target_pin": "20",
-            "target_ref": "U1"
-          },
-          "tool": "place_adjacent"
-        }
-      ],
-      "hint": "Move C3 next to U1 pin 20: 3.666 mm, limit 3.500 mm.",
-      "id": "PROX-DECAP:296a46fa155a",
-      "ids": [
-        "/00000000-0000-0000-0000-00006044a0e3",
-        "/00000000-0000-0000-0000-0000604422a9"
-      ],
-      "limit": 3.5,
-      "measured": 3.666,
-      "nets": [
-        "+3V3"
-      ],
-      "pins": [
-        "C3.2",
-        "U1.20"
-      ],
-      "priority": "P1",
-      "refs": [
-        "C3",
-        "U1"
-      ],
-      "rule": "PROX-DECAP",
-      "side": "bottom",
-      "tier": "SOFT",
-      "unit": "mm"
-    }
-  ]
+  "violations": []
 }

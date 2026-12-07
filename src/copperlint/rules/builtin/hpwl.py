@@ -113,7 +113,7 @@ def build_state(
             row_nets.setdefault(row, []).append(ni)
     hp = tuple(_bbox_hpwl([centres[r][p] for r, p in pads]) for pads in net_pads)
     numerator = sum(w * h for w, h in zip(weights, hp, strict=True))
-    l0 = courtyard_l0(static)
+    l0 = courtyard_l0(static, placement.outline)
     norm = 0.0
     if l0 > 0:
         norm = math.fsum(math.sqrt(len(p)) for p in net_pads) * l0 / 2
@@ -170,7 +170,9 @@ class Hpwl:
         if not s.net_names:
             return []
         if s.norm <= 0:
-            ctx.unknown("courtyard_missing", "no courtyard area on the board; HPWL is not normalised")
+            ctx.unknown(
+                "courtyard_missing", "no courtyard, pad or outline area on the board; HPWL is not normalised"
+            )
             return []
         if s.numerator == 0:
             return []

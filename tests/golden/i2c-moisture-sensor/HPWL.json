@@ -1,6 +1,6 @@
 {
   "by_rule": {
-    "cost": 3.187083,
+    "cost": 2.944364,
     "count": 1,
     "instances_checked": 15,
     "instances_fired": 1
@@ -33,7 +33,7 @@
         96.02,
         35.055
       ],
-      "cost": 3.187083,
+      "cost": 2.944364,
       "fix": [
         {
           "args": {
@@ -42,7 +42,7 @@
           "tool": "run_placer"
         }
       ],
-      "hint": "Total weighted HPWL 195.134 mm (cost 1.0624); longest nets: /MOSI/SDA, /SCK/SCL, VCC.",
+      "hint": "Total weighted HPWL 195.134 mm (cost 0.9815); longest nets: /MOSI/SDA, /SCK/SCL, VCC.",
       "id": "HPWL:75478938bd1a",
       "ids": [],
       "limit": null,

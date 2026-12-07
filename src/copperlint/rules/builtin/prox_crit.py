@@ -40,15 +40,17 @@ PARAMS: Mapping[str, Param] = {
         minimum=0.0,
     ),
     "load_cap_max_distance_mm": Param(
-        2.0,
+        5.0,
         "mm",
-        "provisional default for a load capacitor to its crystal pad; owner-set, to be replaced by a "
-        "corpus percentile",
+        "85th percentile of load capacitor to crystal pad distances on public boards, 4.99 mm, n = 28; "
+        "through-hole crystals have a pad pitch of 4.9 mm, so the capacitors sit beside the pads at "
+        "4.6 to 5.0 mm",
     ),
     "max_distance_mm": Param(
-        6.0,
+        7.5,
         "mm",
-        "85th percentile of crystal pad to clock pin distances on 8 public boards, 5.92 mm, n = 24; "
+        "95th percentile of crystal pad to clock pin distances on 8 public boards, 7.34 mm, n = 24, "
+        "rounded up (the 85th percentile, 5.92 mm, fired on a 32 kHz RTC crystal at 6.8 mm); "
         "the cited ceiling is 12 mm, no more than 0.5 inch between the circuit components and the pins "
         "(Microchip PIC16(L)F18425/45 data sheet, section 2.5, External Oscillator Pins)",
     ),

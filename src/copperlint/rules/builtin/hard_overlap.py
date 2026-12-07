@@ -1,8 +1,10 @@
 """HARD-OVERLAP: courtyards of two footprints intersect on the same board side.
 
-Every footprint with a courtyard takes part, mechanical and do-not-populate parts included. A footprint
-without a courtyard is listed as unknown and never stands in with its pads. ``measured`` is the summed
-overlap area (nm2) on one side, ``magnitude`` the largest penetration depth (nm).
+Every footprint with a courtyard takes part, do-not-populate parts included, except markers (mechanical
+parts, fiducials, unnamed ``REF**`` placeholders, parts with no pad on a net) unless ``exempt_markers`` is
+off. A pair whose deepest penetration is below ``min_penetration_mm`` is courtyard-grid noise and is not
+reported. A footprint without a courtyard is listed as unknown and never stands in with its pads.
+``measured`` is the summed overlap area (nm2) on one side, ``magnitude`` the largest penetration depth (nm).
 """
 
 from __future__ import annotations
@@ -15,7 +17,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from copperlint.core.model import BoardStatic, Placement, Routing
-from copperlint.core.units import div_round, nm2_to_mm2, nm_to_mm
+from copperlint.core.units import div_round, mm_to_nm, nm2_to_mm2, nm_to_mm
 from copperlint.rules.base import (
     Delta,
     FixAction,
@@ -39,6 +41,7 @@ from copperlint.rules.builtin._courtyard import (
     overlapping_rows,
     set_row_boxes,
 )
+from copperlint.rules.builtin._parts import fact_roles, has_nets, is_marker
 from copperlint.rules.registry import REGISTRY
 from copperlint.rules.tokens import resolve_token
 
@@ -60,9 +63,12 @@ class _State(RuleState):
     adj: Adjacency
     exempt: frozenset[tuple[int, int]]
     min_area: int
+    min_pen: int
+    skip: tuple[bool, ...]
+    """Rows that never take part (markers)."""
 
 
-def _pair_term(min_area: int, a: Placed, b: Placed) -> Term:
+def _pair_term(min_area: int, min_pen: int, a: Placed, b: Placed) -> Term:
     count = 0
     mag = 0
     for s in (0, 1):
@@ -70,7 +76,7 @@ def _pair_term(min_area: int, a: Placed, b: Placed) -> Term:
         if not ga or not gb:
             continue
         o = groups_overlap(ga, gb)
-        if o.area > min_area:
+        if o.area > min_area and o.pen >= min_pen:
             count += 1
             mag += o.pen
     return count, mag
@@ -82,11 +88,15 @@ def _terms_for(
     lookup: tuple[Placed, ...],
     exempt: frozenset[tuple[int, int]],
     min_area: int,
+    min_pen: int,
+    skip: tuple[bool, ...],
 ) -> dict[tuple[int, int], Term]:
     """Non-zero pair terms of the rows in ``moved`` against every other row (pairs between two moved rows
     once). ``boxes`` already holds the new boxes of the moved rows."""
     out: dict[tuple[int, int], Term] = {}
     for r, p in moved.items():
+        if skip[r]:
+            continue
         cand: set[int] = set()
         for s in (0, 1):
             gb = group_box(p.side(s))
@@ -94,12 +104,12 @@ def _terms_for(
                 cand.update(overlapping_rows(boxes, s, gb).tolist())
         cand.discard(r)
         for j in cand:
-            if j in moved and j < r:
+            if skip[j] or (j in moved and j < r):
                 continue
             pair = (r, j) if r < j else (j, r)
             if pair in exempt:
                 continue
-            t = _pair_term(min_area, p, moved.get(j) or lookup[j])
+            t = _pair_term(min_area, min_pen, p, moved.get(j) or lookup[j])
             if t[0]:
                 out[pair] = t
     return out
@@ -117,6 +127,19 @@ PARAMS: Mapping[str, Param] = {
     # exempt_pairs is written ``A|B,C|D``: a footprint key, intent alias or reference on each side.
     "exempt_pairs": Param("", "pairs", "provisional default: none; shield cans and alternative footprints"),
     "min_area_nm2": Param(0, "nm2", "provisional default: any positive overlap counts", minimum=0),
+    "min_penetration_mm": Param(
+        0.05,
+        "mm",
+        "courtyards are drawn on a 0.01 mm grid; of 84 overlaps on 15 public boards 16 were 0.05 mm or "
+        "less deep (largest 0.049 mm), all of them rounding and library noise",
+        minimum=0.0,
+    ),
+    "exempt_markers": Param(
+        True,
+        "none",
+        "mechanical parts, fiducials, unnamed REF** placeholders and parts with no netted pad carry no "
+        "electrical placement; about 14 of 84 overlaps on 15 public boards involved one",
+    ),
 }
 
 
@@ -164,7 +187,9 @@ class HardOverlap:
             set_row_boxes(boxes, i, p)
         exempt = self._exempt(static, intent, ctx)
         min_area = int(ctx.param("min_area_nm2", PARAMS))
-        terms = _terms_for(boxes, dict(enumerate(placed)), placed, exempt, min_area)
+        min_pen = mm_to_nm(float(ctx.param("min_penetration_mm", PARAMS)))
+        skip = self._markers(static, ctx)
+        terms = _terms_for(boxes, dict(enumerate(placed)), placed, exempt, min_area, min_pen, skip)
         return _State(
             cache,
             tuple(fp.key for fp in static.footprints),
@@ -175,7 +200,17 @@ class HardOverlap:
             _adjacency(terms),
             exempt,
             min_area,
+            min_pen,
+            skip,
         )
+
+    @staticmethod
+    def _markers(static: BoardStatic, ctx: RuleContext) -> tuple[bool, ...]:
+        if not ctx.param("exempt_markers", PARAMS):
+            return (False,) * len(static.footprints)
+        roles = fact_roles(ctx.facts)
+        nets = has_nets(static)
+        return tuple(is_marker(fp, roles.get(fp.key), nets) for fp in static.footprints)
 
     # ------------------------------------------------------------------ full evaluation
 
@@ -205,7 +240,7 @@ class HardOverlap:
                     if not ga or not gb:
                         continue
                     o = groups_overlap(ga, gb)
-                    if o.area <= st.min_area:
+                    if o.area <= st.min_area or o.pen < st.min_pen:
                         continue
                     ids = (st.keys[i], st.keys[j])
                     disc = _SIDE_NAME[s]
@@ -249,7 +284,7 @@ class HardOverlap:
                     continue
                 old_c += c
                 old_m += m
-        new = _terms_for(boxes, moved, state.placed, state.exempt, state.min_area)
+        new = _terms_for(boxes, moved, state.placed, state.exempt, state.min_area, state.min_pen, state.skip)
         new_c = sum(t[0] for t in new.values())
         new_m = sum(t[1] for t in new.values())
         return Delta(new_c - old_c, new_m - old_m, 0.0)
@@ -257,7 +292,7 @@ class HardOverlap:
     def apply(self, state: RuleState, move: Move) -> RuleState:
         assert isinstance(state, _State)
         moved, boxes = self._moved(state, move)
-        new = _terms_for(boxes, moved, state.placed, state.exempt, state.min_area)
+        new = _terms_for(boxes, moved, state.placed, state.exempt, state.min_area, state.min_pen, state.skip)
         adj: dict[int, Mapping[int, Term]] = dict(state.adj)
         for r in move.rows:
             for j in list(adj.get(r, {})):
@@ -287,6 +322,8 @@ class HardOverlap:
             adj,
             state.exempt,
             state.min_area,
+            state.min_pen,
+            state.skip,
         )
 
     @staticmethod
@@ -308,8 +345,12 @@ class HardOverlap:
         ctx: RuleContext,
         violations: Sequence[Violation],
     ) -> tuple[int, int]:
-        """Instances are the parts with a courtyard; one fires when it is in any overlapping pair."""
-        checked = len(static.footprints) - len(courtyard_missing(static))
+        """Instances are the non-marker parts with a courtyard; one fires when in an overlapping pair."""
+        skip = self._markers(static, ctx)
+        missing = {fp.key for fp in courtyard_missing(static)}
+        checked = sum(
+            1 for fp, sk in zip(static.footprints, skip, strict=True) if not sk and fp.key not in missing
+        )
         return checked, len({i for v in violations for i in v.ids})
 
     # ------------------------------------------------------------------ report text

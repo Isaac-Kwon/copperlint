@@ -10,7 +10,8 @@ from typing import Any
 
 import pytest
 import yaml
-from hard_boards import MM, Part, build, rect
+from hard_boards import MM, build, rect, smd_pad
+from hard_boards import Part as _Part
 from hypothesis import given, settings
 from hypothesis import strategies as st
 from jsonschema import Draft202012Validator, FormatChecker
@@ -39,6 +40,14 @@ from copperlint.rules.engine import active_rules, lint, lint_body, rule_context
 from copperlint.rules.params import ParamError, parse_param_overrides, resolve_params
 from copperlint.rules.registry import REGISTRY, CatalogEntry, Registry, RuleSet
 from copperlint.rules.tokens import resolve, resolve_token
+
+
+def Part(  # noqa: N802
+    ref: str, w: int = MM, h: int | None = None, x: int = 0, y: int = 0, **kw: Any
+) -> _Part:
+    """A part with one pad as large as its courtyard (copper and courtyard edges coincide)."""
+    return _Part(ref, w, h, x, y, pads=(smd_pad("1", 0, 0, w, w if h is None else h),), **kw)
+
 
 ROOT = Path(__file__).resolve().parents[3]
 BOARD_DIR = ROOT / "fixtures" / "boards"
@@ -193,7 +202,7 @@ def _count(body: Mapping[str, Any], rule_id: str) -> int:
 def test_default_value_and_source_are_printed() -> None:
     body = _outline_body(INTENT)
     p = _entry(body, "HARD-OUTLINE")["params"]["edge_inset_mm"]
-    assert p["value"] == 0 and "origin" not in p and "courtyard" in p["source"]
+    assert p["value"] == 0 and "origin" not in p and "copper" in p["source"]
     assert _count(body, "HARD-OUTLINE") == 0
 
 
@@ -457,7 +466,8 @@ def test_side_rule_uses_the_shared_resolver() -> None:
     rule = Side()
 
     def count(intent: Mapping[str, Any]) -> int:
-        return len(rule.violations(static, placement, routing, intent, RuleContext(rule.id, 1.0, {})))
+        ctx = RuleContext(rule.id, 1.0, {}, params={"double_sided_share": 2.0})
+        return len(rule.violations(static, placement, routing, intent, ctx))
 
     anchor = {"id": "A1", "component": "X", "side": "bottom", "status": "approved"}
     stale = {"X": {"sym_path": STALE, "fp_uuid": "9b0f3e11-0000-4000-8000-000000000002"}}
@@ -493,6 +503,8 @@ def test_active_rules_agree_with_lint_body_with_and_without_an_off_rule() -> Non
             )
             for a in act:
                 e = body["ruleset"]["rules"][a.rule.id]
+                if e["status"] == "not_applicable" and e.get("reason"):
+                    continue  # the rule itself found it cannot judge this board (SIDE on a double-sided one)
                 assert a.status == e["status"], (name, a.rule.id)
                 assert a.weight == e.get("weight", 0.0)
                 assert (a.priority.value if a.priority else None) == e.get("priority")
@@ -624,6 +636,9 @@ def test_instance_counts_are_reported_for_every_rule(name: str) -> None:
     fct = DEFAULT_FACTS_PROVIDER(static, placement, routing, INTENT)
     body = lint_body(static, placement, routing, INTENT, {}, RULES, facts=fct)
     for rule in ALL_RULES:
+        if body["ruleset"]["rules"][rule.id]["status"] == "not_applicable":
+            assert rule.id not in body["summary"]["by_rule"]
+            continue
         row = body["summary"]["by_rule"][rule.id]
         assert 0 <= row["instances_fired"] <= row["instances_checked"], rule.id
         if row["count"]:
@@ -691,8 +706,9 @@ def test_a_page_always_holds_one_violation_and_the_cap_is_optional() -> None:
 def test_default_page_stays_under_the_cap_on_a_big_report() -> None:
     static, placement, routing = BOARDS["n0183to2k"]
     fct = DEFAULT_FACTS_PROVIDER(static, placement, routing, INTENT)
+    noisy = RULES.with_param_overrides(["DFA-SPACE.gap_mm=3.0"])  # the tuned defaults give a small report
     report = lint(
-        static, placement, routing, INTENT, {}, RULES, facts=fct, generated_at="2026-01-01T00:00:00Z"
+        static, placement, routing, INTENT, {}, noisy, facts=fct, generated_at="2026-01-01T00:00:00Z"
     )
     p = rep.page(report, 0, 1000)
     rows = p["body"]["violations"]

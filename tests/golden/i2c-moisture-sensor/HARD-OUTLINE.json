@@ -1,7 +1,7 @@
 {
   "by_rule": {
     "count": 0,
-    "instances_checked": 19,
+    "instances_checked": 22,
     "instances_fired": 0,
     "magnitude": 0.0
   },
@@ -9,7 +9,7 @@
   "ruleset_entry": {
     "params": {
       "edge_inset_mm": {
-        "source": "provisional default: the courtyard already holds the assembly margin (library convention F5.3)",
+        "source": "provisional default: copper to the edge distance is the fab's (kicad-cli DRC); this rule only asks that no pad leaves the board",
         "value": 0
       }
     },

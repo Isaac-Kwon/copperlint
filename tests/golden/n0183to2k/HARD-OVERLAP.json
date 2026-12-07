@@ -1,13 +1,17 @@
 {
   "by_rule": {
     "count": 0,
-    "instances_checked": 41,
+    "instances_checked": 37,
     "instances_fired": 0,
     "magnitude": 0.0
   },
   "rule": "HARD-OVERLAP",
   "ruleset_entry": {
     "params": {
+      "exempt_markers": {
+        "source": "mechanical parts, fiducials, unnamed REF** placeholders and parts with no netted pad carry no electrical placement; about 14 of 84 overlaps on 15 public boards involved one",
+        "value": true
+      },
       "exempt_pairs": {
         "source": "provisional default: none; shield cans and alternative footprints",
         "value": ""
@@ -15,6 +19,10 @@
       "min_area_nm2": {
         "source": "provisional default: any positive overlap counts",
         "value": 0
+      },
+      "min_penetration_mm": {
+        "source": "courtyards are drawn on a 0.01 mm grid; of 84 overlaps on 15 public boards 16 were 0.05 mm or less deep (largest 0.049 mm), all of them rounding and library noise",
+        "value": 0.05
       }
     },
     "status": "ran",

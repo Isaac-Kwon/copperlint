@@ -47,11 +47,21 @@ PARAMS: Mapping[str, Param] = {
         "corpus percentile",
     ),
     "max_distance_mm": Param(
-        3.5,
+        4.5,
         "mm",
-        "85th percentile of same-side decoupling capacitor to supply pin distances (up to 100 nF, "
-        "within 6 mm) on 12 public boards, 3.52 mm, n = 120; the cited ceiling is 6 mm (Microchip "
+        "95th percentile of same-side decoupling capacitor to supply pin distances (up to 100 nF, "
+        "within 6 mm) on 12 public boards, 4.54 mm, n = 120 (the 85th percentile, 3.52 mm, fires on "
+        "15 % of human placements by construction); the cited ceiling is 6 mm (Microchip "
         "PIC16(L)F18425/45 data sheet, section 2.2.1)",
+    ),
+    "reach_mm": Param(
+        px.DECAP_REACH_MM,
+        "mm",
+        "a capacitor is a decoupling capacitor of a pin only within this pad-centre distance; the "
+        "largest same-side distance of the corpus sample is 5.76 mm, n = 120 (the sample cut itself "
+        "is 6 mm), and farther capacitors are bulk, input or output capacitors; a capacitor with no "
+        "pin in reach is listed as unknown, not as a violation",
+        minimum=0.0,
     ),
     "max_distance_through_mm": Param(
         3.0,
@@ -110,11 +120,14 @@ class _Result:
     pairs: tuple[_Pair, ...]
     cost: float
     shaping: float
+    out_of_reach: tuple[_Cap, ...] = ()
+    """Capacitors with no eligible pin within reach: not scored by the lint, kept in the solver term."""
 
 
 @dataclass(frozen=True)
 class _Model:
     epsilon: float
+    reach: int
     fps: tuple[Footprint, ...]
     thickness: int
     via_forbidden: bool
@@ -300,6 +313,7 @@ def _build(static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext) -> 
             row_nets.setdefault(pin.row, set()).add(ni)
     return _Model(
         float(ctx.param("epsilon", PARAMS)),
+        mm_to_nm(float(ctx.param("reach_mm", PARAMS))),
         fps,
         static.stackup.board_thickness,
         forbidden,
@@ -339,27 +353,39 @@ def _solve(model: _Model, net: _Net, pose: px.PoseGetter) -> _Result:
     pairs: list[_Pair] = []
     for cap, pin in net.fixed:
         pairs.append(_Pair(cap, pin, _distance(model, cap, pin, pose), _limit(model, cap, pin, pose)))
-    caps = net.caps
+    # integer cost of every eligible pair; a capacitor with no pin within reach is not a decoupling
+    # capacitor of this board state: the lint skips it, the solver term keeps pulling it toward its
+    # nearest pin so that moving a capacitor away is never a way to lower the objective
+    k: list[dict[int, tuple[int, int, int]]] = []
+    best: list[int] = []
+    active: list[_Cap] = []
+    away: list[_Cap] = []
+    away_excess = 0.0
+    for cap in net.caps:
+        row: dict[int, tuple[int, int, int]] = {}
+        for j in cap.eligible:
+            d = _distance(model, cap, net.pins[j], pose)
+            lim = _limit(model, cap, net.pins[j], pose)
+            row[j] = (px.assign_cost(d, lim), d, lim)
+        near = {j: v for j, v in row.items() if v[1] <= model.reach}
+        if not near:
+            away.append(cap)
+            first = min(row, key=lambda j: (row[j][0], j))
+            away_excess += px.excess_cost(row[first][1], row[first][2])
+            continue
+        active.append(cap)
+        k.append(near)
+        first = min(near)
+        for j in sorted(near):
+            if near[j][0] < near[first][0]:
+                first = j
+        best.append(first)
+    caps = tuple(active)
     n = len(caps)
     if n:
         reach = net.reachable
         col_of = {pin_index: c for c, pin_index in enumerate(reach)}
         n_cols = max(len(reach), n)
-        # integer cost of every eligible pair, and each capacitor's best (cheapest, lowest pin) pin
-        k: list[dict[int, tuple[int, int, int]]] = []
-        best: list[int] = []
-        for cap in caps:
-            row: dict[int, tuple[int, int, int]] = {}
-            for j in cap.eligible:
-                d = _distance(model, cap, net.pins[j], pose)
-                lim = _limit(model, cap, net.pins[j], pose)
-                row[j] = (px.assign_cost(d, lim), d, lim)
-            k.append(row)
-            first = min(row)
-            for j in sorted(row):
-                if row[j][0] < row[first][0]:
-                    first = j
-            best.append(first)
         big = sum(max(c for c, _, _ in r.values()) for r in k) + 1
         matrix: list[list[int]] = []
         for i in range(n):
@@ -377,8 +403,8 @@ def _solve(model: _Model, net: _Net, pose: px.PoseGetter) -> _Result:
             _, d, lim = k[i][pin_index]
             pairs.append(_Pair(caps[i], net.pins[pin_index], d, lim))
     cost = math.fsum(px.excess_cost(p.d, p.limit) for p in pairs)
-    shaping = math.fsum(px.shaping_term(p.d, p.limit, model.epsilon) for p in pairs)
-    return _Result(tuple(pairs), cost, shaping)
+    shaping = math.fsum(px.shaping_term(p.d, p.limit, model.epsilon) for p in pairs) + away_excess
+    return _Result(tuple(pairs), cost, shaping, tuple(away))
 
 
 def _evaluate(model: _Model, poses: px.Poses) -> tuple[_Result, ...]:
@@ -408,6 +434,15 @@ class ProxDecap:
         poses = px.Poses.of(placement)
         out: list[Violation] = []
         for net, result in zip(model.nets, _evaluate(model, poses), strict=True):
+            for cap in result.out_of_reach:
+                cap_fp = model.fps[cap.row]
+                ctx.unknown(
+                    "decap_out_of_reach",
+                    f"{RULE_ID}: {cap_fp.ref} on {net.name} has no supply pin within "
+                    f"{px.fmt_mm(model.reach)} mm; not treated as a decoupling capacitor",
+                    refs=(cap_fp.ref,),
+                    ids=(cap_fp.key,),
+                )
             for pair in result.pairs:
                 if pair.d <= pair.limit:
                     continue
