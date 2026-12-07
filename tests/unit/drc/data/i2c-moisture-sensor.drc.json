@@ -1,0 +1,4268 @@
+{
+ "$schema": "https://schemas.kicad.org/drc.v1.json",
+ "coordinate_units": "mm",
+ "date": "2026-12-07T22:16:05",
+ "ignored_checks": [],
+ "included_severities": [
+  "error",
+  "warning",
+  "exclusion"
+ ],
+ "kicad_version": "10.0.4",
+ "schematic_parity": [],
+ "source": "i2c-moist-sensor.kicad_pcb",
+ "unconnected_items": [],
+ "violations": [
+  {
+   "description": "Via is not connected or connected on only one layer",
+   "items": [
+    {
+     "description": "Via [VCC] on F.Cu - B.Cu",
+     "pos": {
+      "x": 93.7,
+      "y": 37.3
+     },
+     "uuid": "614fa483-859e-48f0-b0fb-a76f0499e8d0"
+    }
+   ],
+   "severity": "error",
+   "type": "via_dangling"
+  },
+  {
+   "description": "Track has unconnected end",
+   "items": [
+    {
+     "description": "Track [/SENSOR_TRACK] on In1.Cu, length 36.3180 mm",
+     "pos": {
+      "x": 96.204,
+      "y": 56.642
+     },
+     "uuid": "5b2ef5f4-aaca-43e5-bb49-0b621848b8a8"
+    }
+   ],
+   "severity": "error",
+   "type": "track_dangling"
+  },
+  {
+   "description": "Track has unconnected end",
+   "items": [
+    {
+     "description": "Track [/SENSOR_TRACK] on In1.Cu, length 48.0000 mm",
+     "pos": {
+      "x": 95.0,
+      "y": 98.0
+     },
+     "uuid": "ad7ba459-8c78-4aeb-b176-2f7dbfd810bb"
+    }
+   ],
+   "severity": "error",
+   "type": "track_dangling"
+  },
+  {
+   "description": "Track has unconnected end",
+   "items": [
+    {
+     "description": "Track [/SENSOR_TRACK] on In1.Cu, length 0.1817 mm",
+     "pos": {
+      "x": 94.128468,
+      "y": 97.871532
+     },
+     "uuid": "bbc566ea-f0cf-4568-b8c4-66a77ab6e518"
+    }
+   ],
+   "severity": "error",
+   "type": "track_dangling"
+  },
+  {
+   "description": "Clearance violation ( clearance 0.2000 mm; actual 0.0150 mm)",
+   "items": [
+    {
+     "description": "Via [GND] on F.Cu - B.Cu",
+     "pos": {
+      "x": 99.5,
+      "y": 39.0
+     },
+     "uuid": "52fe5417-f3fd-4eb2-9c9c-c47bf90d5292"
+    },
+    {
+     "description": "Track [VCC] on B.Cu, length 3.5000 mm",
+     "pos": {
+      "x": 98.5,
+      "y": 35.5
+     },
+     "uuid": "ca11ae19-3622-4c52-9ab2-06411971ca62"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Track [VCC] on B.Cu, length 2.2910 mm",
+     "pos": {
+      "x": 99.12,
+      "y": 25.02
+     },
+     "uuid": "d3997e15-179d-4bbb-9a0b-65b8b7a219ae"
+    },
+    {
+     "description": "Zone [GND] on B.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d701"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Track [VCC] on F.Cu, length 0.0707 mm",
+     "pos": {
+      "x": 93.65,
+      "y": 37.35
+     },
+     "uuid": "fddaa6d0-2672-47fd-82bd-9f817e6179a0"
+    },
+    {
+     "description": "Zone [GND] on F.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d704"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Track [VCC] on B.Cu, length 3.5000 mm",
+     "pos": {
+      "x": 98.5,
+      "y": 35.5
+     },
+     "uuid": "ca11ae19-3622-4c52-9ab2-06411971ca62"
+    },
+    {
+     "description": "Zone [GND] on B.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d701"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Track [VCC] on F.Cu, length 1.0000 mm",
+     "pos": {
+      "x": 93.7,
+      "y": 36.3
+     },
+     "uuid": "c0e1f0c5-a46d-4c9a-b625-acdf93c491ee"
+    },
+    {
+     "description": "Zone [GND] on F.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d704"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Track [/SCK/SCL] on B.Cu, length 12.4200 mm",
+     "pos": {
+      "x": 96.5,
+      "y": 22.58
+     },
+     "uuid": "4198762a-ae03-475f-ad77-bdc72437866d"
+    },
+    {
+     "description": "Zone [GND] on B.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d701"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Track [Net-(IC1-Pad11)] on In2.Cu, length 0.5657 mm",
+     "pos": {
+      "x": 99.1,
+      "y": 50.5
+     },
+     "uuid": "3798d70c-0414-4fe1-a0ef-e322cc90364c"
+    },
+    {
+     "description": "Zone [GND] on In2.Cu, priority 0",
+     "pos": {
+      "x": 102.5,
+      "y": 149.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d70a"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Track [/MISO/SENSE_HIGH] on F.Cu, length 2.0308 mm",
+     "pos": {
+      "x": 94.754,
+      "y": 49.046
+     },
+     "uuid": "90ce205f-b0b6-4ad6-950b-20a05ddd24d9"
+    },
+    {
+     "description": "Zone [GND] on F.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d704"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Track [Net-(IC1-Pad11)] on In2.Cu, length 2.7050 mm",
+     "pos": {
+      "x": 98.7,
+      "y": 50.1
+     },
+     "uuid": "fab6c56d-92d7-4d7c-a18f-e2d5ac323305"
+    },
+    {
+     "description": "Zone [GND] on In2.Cu, priority 0",
+     "pos": {
+      "x": 102.5,
+      "y": 149.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d70a"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation ( clearance 0.2000 mm; actual 0.1918 mm)",
+   "items": [
+    {
+     "description": "Track [Net-(IC1-Pad11)] on F.Cu, length 2.2191 mm",
+     "pos": {
+      "x": 99.730894,
+      "y": 43.8
+     },
+     "uuid": "5db02dd8-53c1-4082-9410-474ec6be65de"
+    },
+    {
+     "description": "Pad 10 [/THERMISTOR] of IC1 on F.Cu",
+     "pos": {
+      "x": 99.5,
+      "y": 45.07
+     },
+     "uuid": "627f5060-dd35-4703-beca-eb4627cbf4b7"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Via [Net-(IC1-Pad11)] on F.Cu - B.Cu",
+     "pos": {
+      "x": 99.1,
+      "y": 50.5
+     },
+     "uuid": "05c0082a-c0dd-4932-9dbc-8f1b2c47997e"
+    },
+    {
+     "description": "Zone [GND] on B.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d701"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Track [Net-(IC1-Pad11)] on In2.Cu, length 2.7280 mm",
+     "pos": {
+      "x": 92.71,
+      "y": 50.038
+     },
+     "uuid": "5cfec736-6f9b-4b9d-9eb5-fbb877917b6d"
+    },
+    {
+     "description": "Zone [GND] on In2.Cu, priority 0",
+     "pos": {
+      "x": 102.5,
+      "y": 149.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d70a"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Via [Net-(IC1-Pad11)] on F.Cu - B.Cu",
+     "pos": {
+      "x": 99.1,
+      "y": 50.5
+     },
+     "uuid": "05c0082a-c0dd-4932-9dbc-8f1b2c47997e"
+    },
+    {
+     "description": "Zone [GND] on In1.Cu, priority 0",
+     "pos": {
+      "x": 102.5,
+      "y": 149.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d707"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Track [Net-(IC1-Pad11)] on F.Cu, length 2.4113 mm",
+     "pos": {
+      "x": 101.3,
+      "y": 48.794974
+     },
+     "uuid": "60589154-8fba-4589-8e97-cd0829c4fbe1"
+    },
+    {
+     "description": "Zone [GND] on F.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d704"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Via [Net-(IC1-Pad11)] on F.Cu - B.Cu",
+     "pos": {
+      "x": 95.5,
+      "y": 50.1
+     },
+     "uuid": "c4e12a55-316f-4f30-a093-2dc25065eae3"
+    },
+    {
+     "description": "Zone [GND] on F.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d704"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Track [Net-(IC1-Pad11)] on F.Cu, length 3.4259 mm",
+     "pos": {
+      "x": 101.3,
+      "y": 45.369106
+     },
+     "uuid": "73dadc48-5fb1-4edd-b109-fab2dcf94656"
+    },
+    {
+     "description": "Zone [GND] on F.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d704"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Track [/MISO/SENSE_HIGH] on In2.Cu, length 3.0050 mm",
+     "pos": {
+      "x": 100.9,
+      "y": 47.3
+     },
+     "uuid": "dc35a108-8c92-4004-8e92-c6eb7d20f779"
+    },
+    {
+     "description": "Zone [GND] on In2.Cu, priority 0",
+     "pos": {
+      "x": 102.5,
+      "y": 149.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d70a"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Via [Net-(IC1-Pad11)] on F.Cu - B.Cu",
+     "pos": {
+      "x": 99.1,
+      "y": 50.5
+     },
+     "uuid": "05c0082a-c0dd-4932-9dbc-8f1b2c47997e"
+    },
+    {
+     "description": "Zone [GND] on In2.Cu, priority 0",
+     "pos": {
+      "x": 102.5,
+      "y": 149.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d70a"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Track [/MISO/SENSE_HIGH] on In2.Cu, length 1.2728 mm",
+     "pos": {
+      "x": 100.0,
+      "y": 48.2
+     },
+     "uuid": "ae464859-a2a1-4309-a9f9-2d25ebcf2e8e"
+    },
+    {
+     "description": "Zone [GND] on In2.Cu, priority 0",
+     "pos": {
+      "x": 102.5,
+      "y": 149.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d70a"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Via [Net-(IC1-Pad11)] on F.Cu - B.Cu",
+     "pos": {
+      "x": 95.5,
+      "y": 50.1
+     },
+     "uuid": "c4e12a55-316f-4f30-a093-2dc25065eae3"
+    },
+    {
+     "description": "Zone [GND] on B.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d701"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Track [Net-(IC1-Pad11)] on F.Cu, length 1.0607 mm",
+     "pos": {
+      "x": 92.71,
+      "y": 50.038
+     },
+     "uuid": "bc36c866-9e55-4d67-8dcf-b62e844219a6"
+    },
+    {
+     "description": "Zone [GND] on F.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d704"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Track [/MISO/SENSE_HIGH] on F.Cu, length 2.3060 mm",
+     "pos": {
+      "x": 96.19,
+      "y": 47.61
+     },
+     "uuid": "d949e8c2-2f8c-4c9d-97e2-19555a33a3a7"
+    },
+    {
+     "description": "Zone [GND] on F.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d704"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Via [/MISO/SENSE_HIGH] on F.Cu - B.Cu",
+     "pos": {
+      "x": 100.9,
+      "y": 43.8
+     },
+     "uuid": "2110c67b-709b-438a-bc3d-e2036fc62792"
+    },
+    {
+     "description": "Zone [GND] on F.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d704"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Via [Net-(IC1-Pad11)] on F.Cu - B.Cu",
+     "pos": {
+      "x": 92.71,
+      "y": 50.038
+     },
+     "uuid": "3856d8d6-def8-4ce9-8b50-90087cc19862"
+    },
+    {
+     "description": "Zone [GND] on F.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d704"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Track [Net-(IC1-Pad11)] on F.Cu, length 0.7740 mm",
+     "pos": {
+      "x": 91.96,
+      "y": 50.788
+     },
+     "uuid": "00000000-0000-0000-0000-000054e2665b"
+    },
+    {
+     "description": "Zone [GND] on F.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d704"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Track [/MOSI/SDA] on B.Cu, length 2.7719 mm",
+     "pos": {
+      "x": 94.04,
+      "y": 22.5
+     },
+     "uuid": "f53230ad-35da-40fa-aecf-c8a8b1318278"
+    },
+    {
+     "description": "Zone [GND] on B.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d701"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Via [Net-(IC1-Pad11)] on F.Cu - B.Cu",
+     "pos": {
+      "x": 92.71,
+      "y": 50.038
+     },
+     "uuid": "3856d8d6-def8-4ce9-8b50-90087cc19862"
+    },
+    {
+     "description": "Zone [GND] on B.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d701"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Track [/MOSI/SDA] on B.Cu, length 1.4142 mm",
+     "pos": {
+      "x": 96.0,
+      "y": 35.5
+     },
+     "uuid": "820f64d0-1327-455b-8324-c4d9fa939274"
+    },
+    {
+     "description": "Zone [GND] on B.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d701"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Track [/MOSI/SDA] on B.Cu, length 1.4142 mm",
+     "pos": {
+      "x": 97.0,
+      "y": 40.5
+     },
+     "uuid": "eaa5a207-8c4f-46d4-9443-1e84d994f192"
+    },
+    {
+     "description": "Zone [GND] on B.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d701"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Via [/MISO/SENSE_HIGH] on F.Cu - B.Cu",
+     "pos": {
+      "x": 100.9,
+      "y": 43.8
+     },
+     "uuid": "2110c67b-709b-438a-bc3d-e2036fc62792"
+    },
+    {
+     "description": "Zone [GND] on In1.Cu, priority 0",
+     "pos": {
+      "x": 102.5,
+      "y": 149.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d707"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Track [/MISO/SENSE_HIGH] on F.Cu, length 2.5160 mm",
+     "pos": {
+      "x": 94.754,
+      "y": 51.562
+     },
+     "uuid": "fbddb5f6-b011-4750-b62f-b0301d0da931"
+    },
+    {
+     "description": "Zone [GND] on F.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d704"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation ( clearance 0.2000 mm; actual 0.1918 mm)",
+   "items": [
+    {
+     "description": "Track [VCC] on B.Cu, length 0.6900 mm",
+     "pos": {
+      "x": 98.5,
+      "y": 39.0
+     },
+     "uuid": "897564f1-6796-44d2-b029-517b60151749"
+    },
+    {
+     "description": "Track [/SCK/SCL] on B.Cu, length 2.6468 mm",
+     "pos": {
+      "x": 97.5,
+      "y": 39.5
+     },
+     "uuid": "be663132-108f-41cc-92f0-cb9bbce45e6e"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation ( clearance 0.2000 mm; actual 0.1918 mm)",
+   "items": [
+    {
+     "description": "Track [VCC] on B.Cu, length 2.8850 mm",
+     "pos": {
+      "x": 98.5,
+      "y": 39.69
+     },
+     "uuid": "2fe45952-b715-4a44-aac2-7bd1c54db730"
+    },
+    {
+     "description": "Track [/SCK/SCL] on B.Cu, length 1.5268 mm",
+     "pos": {
+      "x": 99.371599,
+      "y": 41.371599
+     },
+     "uuid": "ca55cde4-aeeb-489f-b0c3-39a555ec0bf2"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Track [/MOSI/SDA] on B.Cu, length 4.0000 mm",
+     "pos": {
+      "x": 97.0,
+      "y": 36.5
+     },
+     "uuid": "810a97cf-2c85-4ba1-be96-3cf96ba45d71"
+    },
+    {
+     "description": "Zone [GND] on B.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d701"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Via [Net-(IC1-Pad11)] on F.Cu - B.Cu",
+     "pos": {
+      "x": 95.5,
+      "y": 50.1
+     },
+     "uuid": "c4e12a55-316f-4f30-a093-2dc25065eae3"
+    },
+    {
+     "description": "Zone [GND] on In1.Cu, priority 0",
+     "pos": {
+      "x": 102.5,
+      "y": 149.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d707"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Via [/MOSI/SDA] on F.Cu - B.Cu",
+     "pos": {
+      "x": 97.3,
+      "y": 42.4
+     },
+     "uuid": "fffb3f82-b8b5-4861-a8df-2e4a2dc5e1a8"
+    },
+    {
+     "description": "Zone [GND] on B.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d701"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Track [/SCK/SCL] on B.Cu, length 1.5268 mm",
+     "pos": {
+      "x": 99.371599,
+      "y": 41.371599
+     },
+     "uuid": "ca55cde4-aeeb-489f-b0c3-39a555ec0bf2"
+    },
+    {
+     "description": "Zone [GND] on B.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d701"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Via [/MISO/SENSE_HIGH] on F.Cu - B.Cu",
+     "pos": {
+      "x": 100.9,
+      "y": 43.8
+     },
+     "uuid": "2110c67b-709b-438a-bc3d-e2036fc62792"
+    },
+    {
+     "description": "Zone [GND] on In2.Cu, priority 0",
+     "pos": {
+      "x": 102.5,
+      "y": 149.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d70a"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Track [/SCK/SCL] on B.Cu, length 1.2213 mm",
+     "pos": {
+      "x": 98.863599,
+      "y": 43.406401
+     },
+     "uuid": "5f4c9bff-d93a-4f78-b042-deb78ef446b9"
+    },
+    {
+     "description": "Zone [GND] on B.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d701"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Via [/SCK/SCL] on F.Cu - B.Cu",
+     "pos": {
+      "x": 98.0,
+      "y": 45.2
+     },
+     "uuid": "f799f5b0-c3c4-4553-b7cd-2cdfdde2c6d5"
+    },
+    {
+     "description": "Zone [GND] on B.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d701"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Via [/MOSI/SDA] on F.Cu - B.Cu",
+     "pos": {
+      "x": 97.3,
+      "y": 42.4
+     },
+     "uuid": "fffb3f82-b8b5-4861-a8df-2e4a2dc5e1a8"
+    },
+    {
+     "description": "Zone [GND] on In1.Cu, priority 0",
+     "pos": {
+      "x": 102.5,
+      "y": 149.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d707"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Via [Net-(IC1-Pad11)] on F.Cu - B.Cu",
+     "pos": {
+      "x": 95.5,
+      "y": 50.1
+     },
+     "uuid": "c4e12a55-316f-4f30-a093-2dc25065eae3"
+    },
+    {
+     "description": "Zone [GND] on In2.Cu, priority 0",
+     "pos": {
+      "x": 102.5,
+      "y": 149.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d70a"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Via [/SCK/SCL] on F.Cu - B.Cu",
+     "pos": {
+      "x": 98.0,
+      "y": 45.2
+     },
+     "uuid": "f799f5b0-c3c4-4553-b7cd-2cdfdde2c6d5"
+    },
+    {
+     "description": "Zone [GND] on In1.Cu, priority 0",
+     "pos": {
+      "x": 102.5,
+      "y": 149.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d707"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Track [Net-(D3-Pad2)] on F.Cu, length 1.6375 mm",
+     "pos": {
+      "x": 98.55,
+      "y": 38.2
+     },
+     "uuid": "fa1c88cd-8c97-4e1b-9980-2b50385e5df0"
+    },
+    {
+     "description": "Zone [GND] on F.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d704"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Track [/EXCITATION] on In2.Cu, length 0.6364 mm",
+     "pos": {
+      "x": 91.05,
+      "y": 54.949996
+     },
+     "uuid": "0ca8460d-851b-4835-86d9-a03ced145b5b"
+    },
+    {
+     "description": "Zone [GND] on In2.Cu, priority 0",
+     "pos": {
+      "x": 102.5,
+      "y": 149.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d70a"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Track [/EXCITATION] on In2.Cu, length 6.2000 mm",
+     "pos": {
+      "x": 91.05,
+      "y": 48.750002
+     },
+     "uuid": "0ad5a977-eb16-4e55-a109-79b76b942d99"
+    },
+    {
+     "description": "Zone [GND] on In2.Cu, priority 0",
+     "pos": {
+      "x": 102.5,
+      "y": 149.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d70a"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Track [/EXCITATION] on In2.Cu, length 0.4950 mm",
+     "pos": {
+      "x": 90.599999,
+      "y": 55.399997
+     },
+     "uuid": "af26346f-d5a8-4102-b98a-7c3527133de0"
+    },
+    {
+     "description": "Zone [GND] on In2.Cu, priority 0",
+     "pos": {
+      "x": 102.5,
+      "y": 149.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d70a"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Via [/SCK/SCL] on F.Cu - B.Cu",
+     "pos": {
+      "x": 98.0,
+      "y": 45.2
+     },
+     "uuid": "f799f5b0-c3c4-4553-b7cd-2cdfdde2c6d5"
+    },
+    {
+     "description": "Zone [GND] on In2.Cu, priority 0",
+     "pos": {
+      "x": 102.5,
+      "y": 149.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d70a"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Track [/SCK/SCL] on B.Cu, length 0.7184 mm",
+     "pos": {
+      "x": 99.371599,
+      "y": 42.898401
+     },
+     "uuid": "357da413-7a5e-4709-a4ab-82ca29777b52"
+    },
+    {
+     "description": "Zone [GND] on B.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d701"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Via [/EXCITATION] on F.Cu - B.Cu",
+     "pos": {
+      "x": 91.05,
+      "y": 48.750002
+     },
+     "uuid": "8852a5ec-3034-4e60-8990-636646b7439b"
+    },
+    {
+     "description": "Zone [GND] on F.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d704"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Via [/EXCITATION] on F.Cu - B.Cu",
+     "pos": {
+      "x": 90.25,
+      "y": 55.749996
+     },
+     "uuid": "acc9180f-fa9e-4369-8073-2516bca5d48a"
+    },
+    {
+     "description": "Zone [GND] on F.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d704"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Via [/MOSI/SDA] on F.Cu - B.Cu",
+     "pos": {
+      "x": 97.3,
+      "y": 42.4
+     },
+     "uuid": "fffb3f82-b8b5-4861-a8df-2e4a2dc5e1a8"
+    },
+    {
+     "description": "Zone [GND] on In2.Cu, priority 0",
+     "pos": {
+      "x": 102.5,
+      "y": 149.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d70a"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Track [Net-(D3-Pad1)] on F.Cu, length 2.6225 mm",
+     "pos": {
+      "x": 97.8,
+      "y": 40.01
+     },
+     "uuid": "4f3aea34-5cc3-43b9-875a-7d8a59431419"
+    },
+    {
+     "description": "Zone [GND] on F.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d704"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Track [/MOSI/SDA] on B.Cu, length 11.0400 mm",
+     "pos": {
+      "x": 96.0,
+      "y": 24.46
+     },
+     "uuid": "0dd78ec7-49e6-45f6-80b4-6d4cd534fb42"
+    },
+    {
+     "description": "Zone [GND] on B.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d701"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Track [/EXCITATION] on F.Cu, length 0.6923 mm",
+     "pos": {
+      "x": 91.05,
+      "y": 47.562758
+     },
+     "uuid": "cafbc25d-dfd2-4a4b-9c13-1a4e2fd034b6"
+    },
+    {
+     "description": "Zone [GND] on F.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d704"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation ( clearance 0.2000 mm; actual 0.1496 mm)",
+   "items": [
+    {
+     "description": "Track [/RESET] on F.Cu, length 5.5040 mm",
+     "pos": {
+      "x": 96.2,
+      "y": 42.3
+     },
+     "uuid": "8dd41b9d-fe38-47a5-a85f-35ce349e03c9"
+    },
+    {
+     "description": "Pad 1 [Net-(D3-Pad1)] of D3 on F.Cu",
+     "pos": {
+      "x": 96.9125,
+      "y": 36.5
+     },
+     "uuid": "c74485a6-bf74-49e1-9a40-cfc263d96e98"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Via [/RESET] on F.Cu - B.Cu",
+     "pos": {
+      "x": 95.46,
+      "y": 44.27
+     },
+     "uuid": "16a7bc39-adee-4f5b-bc72-b85b2f0508c0"
+    },
+    {
+     "description": "Zone [GND] on In1.Cu, priority 0",
+     "pos": {
+      "x": 102.5,
+      "y": 149.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d707"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Via [/EXCITATION] on F.Cu - B.Cu",
+     "pos": {
+      "x": 91.05,
+      "y": 48.750002
+     },
+     "uuid": "8852a5ec-3034-4e60-8990-636646b7439b"
+    },
+    {
+     "description": "Zone [GND] on B.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d701"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Track [/EXCITATION] on F.Cu, length 3.5253 mm",
+     "pos": {
+      "x": 93.542758,
+      "y": 45.07
+     },
+     "uuid": "69e153d2-fc37-4a3e-ae9e-3cec9e7c65a1"
+    },
+    {
+     "description": "Zone [GND] on F.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d704"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation ( clearance 0.2000 mm; actual 0.1921 mm)",
+   "items": [
+    {
+     "description": "Track [Net-(IC1-Pad11)] on F.Cu, length 2.2191 mm",
+     "pos": {
+      "x": 99.730894,
+      "y": 43.8
+     },
+     "uuid": "5db02dd8-53c1-4082-9410-474ec6be65de"
+    },
+    {
+     "description": "Track [/THERMISTOR] on F.Cu, length 2.9000 mm",
+     "pos": {
+      "x": 100.8,
+      "y": 48.4
+     },
+     "uuid": "f3157c65-b233-4935-ade7-aa03ec51103b"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Via [/RESET] on F.Cu - B.Cu",
+     "pos": {
+      "x": 95.46,
+      "y": 44.27
+     },
+     "uuid": "16a7bc39-adee-4f5b-bc72-b85b2f0508c0"
+    },
+    {
+     "description": "Zone [GND] on In2.Cu, priority 0",
+     "pos": {
+      "x": 102.5,
+      "y": 149.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d70a"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Track [/EXCITATION] on F.Cu, length 0.4950 mm",
+     "pos": {
+      "x": 91.05,
+      "y": 48.255028
+     },
+     "uuid": "92b5fe59-9c73-4d23-a107-932f0ef2f0bc"
+    },
+    {
+     "description": "Zone [GND] on F.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d704"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Track [Net-(IC1-Pad11)] on F.Cu, length 2.2191 mm",
+     "pos": {
+      "x": 99.730894,
+      "y": 43.8
+     },
+     "uuid": "5db02dd8-53c1-4082-9410-474ec6be65de"
+    },
+    {
+     "description": "Zone [GND] on F.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d704"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Via [/EXCITATION] on F.Cu - B.Cu",
+     "pos": {
+      "x": 90.25,
+      "y": 55.749996
+     },
+     "uuid": "acc9180f-fa9e-4369-8073-2516bca5d48a"
+    },
+    {
+     "description": "Zone [GND] on B.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d701"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation ( clearance 0.2000 mm; actual 0.1921 mm)",
+   "items": [
+    {
+     "description": "Track [Net-(IC1-Pad11)] on F.Cu, length 2.2191 mm",
+     "pos": {
+      "x": 99.730894,
+      "y": 43.8
+     },
+     "uuid": "5db02dd8-53c1-4082-9410-474ec6be65de"
+    },
+    {
+     "description": "Track [/THERMISTOR] on F.Cu, length 0.8700 mm",
+     "pos": {
+      "x": 100.37,
+      "y": 45.07
+     },
+     "uuid": "cbcc3389-eeee-4790-8a2b-8632fdbdd4a9"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Track [/RESET] on F.Cu, length 5.5040 mm",
+     "pos": {
+      "x": 96.2,
+      "y": 42.3
+     },
+     "uuid": "8dd41b9d-fe38-47a5-a85f-35ce349e03c9"
+    },
+    {
+     "description": "Zone [GND] on F.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d704"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Via [/MISO/SENSE_HIGH] on F.Cu - B.Cu",
+     "pos": {
+      "x": 100.0,
+      "y": 48.2
+     },
+     "uuid": "fe7d132e-e398-4ef9-bc4d-9307e5b875ad"
+    },
+    {
+     "description": "Zone [GND] on F.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d704"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Track [/RESET] on F.Cu, length 0.5040 mm",
+     "pos": {
+      "x": 95.704,
+      "y": 36.3
+     },
+     "uuid": "273fb772-acf3-4f4b-b928-39d607bdeae7"
+    },
+    {
+     "description": "Zone [GND] on F.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d704"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Track [/RESET] on F.Cu, length 2.1213 mm",
+     "pos": {
+      "x": 94.7,
+      "y": 43.8
+     },
+     "uuid": "75648eed-b0dd-4d4d-82e6-2720b4539e0f"
+    },
+    {
+     "description": "Zone [GND] on F.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d704"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation ( clearance 0.2000 mm; actual 0.1921 mm)",
+   "items": [
+    {
+     "description": "Track [Net-(IC1-Pad11)] on F.Cu, length 2.2191 mm",
+     "pos": {
+      "x": 99.730894,
+      "y": 43.8
+     },
+     "uuid": "5db02dd8-53c1-4082-9410-474ec6be65de"
+    },
+    {
+     "description": "Track [/THERMISTOR] on F.Cu, length 0.6081 mm",
+     "pos": {
+      "x": 100.8,
+      "y": 45.5
+     },
+     "uuid": "9bcce630-3b3f-4899-bece-c28883a67f2b"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Via [/EXCITATION] on F.Cu - B.Cu",
+     "pos": {
+      "x": 91.05,
+      "y": 48.750002
+     },
+     "uuid": "8852a5ec-3034-4e60-8990-636646b7439b"
+    },
+    {
+     "description": "Zone [GND] on In1.Cu, priority 0",
+     "pos": {
+      "x": 102.5,
+      "y": 149.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d707"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Track [/RESET] on F.Cu, length 1.5500 mm",
+     "pos": {
+      "x": 95.2,
+      "y": 36.3
+     },
+     "uuid": "26697958-eadd-4baa-a4d3-027b74b9d607"
+    },
+    {
+     "description": "Zone [GND] on F.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d704"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation ( clearance 0.2000 mm; actual 0.1778 mm)",
+   "items": [
+    {
+     "description": "Via [GND] on F.Cu - B.Cu",
+     "pos": {
+      "x": 95.294552,
+      "y": 41.9
+     },
+     "uuid": "39818f7d-e4d0-4823-80e7-3c52d1bfbad0"
+    },
+    {
+     "description": "Track [VCC] on In1.Cu, length 4.6900 mm",
+     "pos": {
+      "x": 94.847199,
+      "y": 40.737199
+     },
+     "uuid": "f6f62ac4-e7e9-4bed-a74f-71c8f91acf73"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Via [/EXCITATION] on F.Cu - B.Cu",
+     "pos": {
+      "x": 90.25,
+      "y": 55.749996
+     },
+     "uuid": "acc9180f-fa9e-4369-8073-2516bca5d48a"
+    },
+    {
+     "description": "Zone [GND] on In1.Cu, priority 0",
+     "pos": {
+      "x": 102.5,
+      "y": 149.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d707"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Track [/THERMISTOR] on F.Cu, length 1.6380 mm",
+     "pos": {
+      "x": 97.778,
+      "y": 49.784
+     },
+     "uuid": "b46bd2ad-a4a9-47b3-a384-b15458289477"
+    },
+    {
+     "description": "Zone [GND] on F.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d704"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Track [/THERMISTOR] on F.Cu, length 1.6880 mm",
+     "pos": {
+      "x": 97.778,
+      "y": 49.784
+     },
+     "uuid": "b34fc1e0-1431-4c64-ae78-f9d6ddd4d993"
+    },
+    {
+     "description": "Zone [GND] on F.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d704"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Track [/THERMISTOR] on F.Cu, length 1.9573 mm",
+     "pos": {
+      "x": 99.416,
+      "y": 49.784
+     },
+     "uuid": "a7560a2d-63b7-4211-9090-d98cc3e816f9"
+    },
+    {
+     "description": "Zone [GND] on F.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d704"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Via [/EXCITATION] on F.Cu - B.Cu",
+     "pos": {
+      "x": 91.05,
+      "y": 48.750002
+     },
+     "uuid": "8852a5ec-3034-4e60-8990-636646b7439b"
+    },
+    {
+     "description": "Zone [GND] on In2.Cu, priority 0",
+     "pos": {
+      "x": 102.5,
+      "y": 149.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d70a"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Track [VCC] on In1.Cu, length 1.2909 mm",
+     "pos": {
+      "x": 99.537199,
+      "y": 40.737199
+     },
+     "uuid": "a27b8407-17d0-476d-81de-24979d3e7414"
+    },
+    {
+     "description": "Zone [GND] on In1.Cu, priority 0",
+     "pos": {
+      "x": 102.5,
+      "y": 149.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d707"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Via [/MISO/SENSE_HIGH] on F.Cu - B.Cu",
+     "pos": {
+      "x": 100.0,
+      "y": 48.2
+     },
+     "uuid": "fe7d132e-e398-4ef9-bc4d-9307e5b875ad"
+    },
+    {
+     "description": "Zone [GND] on B.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d701"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Track [VCC] on In1.Cu, length 1.6931 mm",
+     "pos": {
+      "x": 93.65,
+      "y": 39.54
+     },
+     "uuid": "65d5a631-11b3-4d97-99b0-2c309012af99"
+    },
+    {
+     "description": "Zone [GND] on In1.Cu, priority 0",
+     "pos": {
+      "x": 102.5,
+      "y": 149.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d707"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Track [VCC] on B.Cu, length 7.8600 mm",
+     "pos": {
+      "x": 97.5,
+      "y": 26.64
+     },
+     "uuid": "2630c757-657f-415d-9c08-26735f99dbd4"
+    },
+    {
+     "description": "Zone [GND] on B.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d701"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Track [VCC] on In1.Cu, length 4.6900 mm",
+     "pos": {
+      "x": 94.847199,
+      "y": 40.737199
+     },
+     "uuid": "f6f62ac4-e7e9-4bed-a74f-71c8f91acf73"
+    },
+    {
+     "description": "Zone [GND] on In1.Cu, priority 0",
+     "pos": {
+      "x": 102.5,
+      "y": 149.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d707"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Via [/EXCITATION] on F.Cu - B.Cu",
+     "pos": {
+      "x": 90.25,
+      "y": 55.749996
+     },
+     "uuid": "acc9180f-fa9e-4369-8073-2516bca5d48a"
+    },
+    {
+     "description": "Zone [GND] on In2.Cu, priority 0",
+     "pos": {
+      "x": 102.5,
+      "y": 149.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d70a"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Track [VCC] on In1.Cu, length 0.4950 mm",
+     "pos": {
+      "x": 100.450001,
+      "y": 41.650001
+     },
+     "uuid": "d4e13dbe-5b46-4ae0-8e66-22d0ad5ca80a"
+    },
+    {
+     "description": "Zone [GND] on In1.Cu, priority 0",
+     "pos": {
+      "x": 102.5,
+      "y": 149.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d707"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Track [VCC] on B.Cu, length 2.5200 mm",
+     "pos": {
+      "x": 99.12,
+      "y": 22.5
+     },
+     "uuid": "ba56f5e4-9403-44a0-ad4a-7d892c77369b"
+    },
+    {
+     "description": "Zone [GND] on B.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d701"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Track [VCC] on B.Cu, length 1.4142 mm",
+     "pos": {
+      "x": 97.5,
+      "y": 34.5
+     },
+     "uuid": "a75b08b4-536a-40dc-acde-532f267134d8"
+    },
+    {
+     "description": "Zone [GND] on B.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d701"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation ( clearance 0.2000 mm; actual 0.1778 mm)",
+   "items": [
+    {
+     "description": "Pad 2 [GND] of X1 on F.Cu",
+     "pos": {
+      "x": 91.8,
+      "y": 40.7
+     },
+     "uuid": "3ab829ed-d584-4751-96c2-cd4c2f073338"
+    },
+    {
+     "description": "Track [Net-(C2-Pad1)] on F.Cu, length 1.6464 mm",
+     "pos": {
+      "x": 91.004801,
+      "y": 41.704801
+     },
+     "uuid": "ab876805-9089-49be-88df-9ae0c850a54f"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Track [/SENSE_LOW] on F.Cu, length 2.2593 mm",
+     "pos": {
+      "x": 92.945199,
+      "y": 49.304093
+     },
+     "uuid": "42eb44f2-b8ef-4740-81ee-90623c4cf58e"
+    },
+    {
+     "description": "Zone [GND] on F.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d704"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Via [VCC] on F.Cu - B.Cu",
+     "pos": {
+      "x": 93.7,
+      "y": 37.3
+     },
+     "uuid": "614fa483-859e-48f0-b0fb-a76f0499e8d0"
+    },
+    {
+     "description": "Zone [GND] on B.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d701"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Track [VCC] on B.Cu, length 2.8850 mm",
+     "pos": {
+      "x": 98.5,
+      "y": 39.69
+     },
+     "uuid": "2fe45952-b715-4a44-aac2-7bd1c54db730"
+    },
+    {
+     "description": "Zone [GND] on B.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d701"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Via [VCC] on F.Cu - B.Cu",
+     "pos": {
+      "x": 93.65,
+      "y": 39.54
+     },
+     "uuid": "3eef22ba-38ec-4d26-90e4-faed7d403df5"
+    },
+    {
+     "description": "Zone [GND] on B.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d701"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Via [/MISO/SENSE_HIGH] on F.Cu - B.Cu",
+     "pos": {
+      "x": 100.0,
+      "y": 48.2
+     },
+     "uuid": "fe7d132e-e398-4ef9-bc4d-9307e5b875ad"
+    },
+    {
+     "description": "Zone [GND] on In1.Cu, priority 0",
+     "pos": {
+      "x": 102.5,
+      "y": 149.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d707"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Via [VCC] on F.Cu - B.Cu",
+     "pos": {
+      "x": 100.8,
+      "y": 42.0
+     },
+     "uuid": "ce56084f-5e0d-4e82-a29d-d02f9958a2d4"
+    },
+    {
+     "description": "Zone [GND] on F.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d704"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Track [Net-(IC1-Pad11)] on F.Cu, length 1.0833 mm",
+     "pos": {
+      "x": 96.266,
+      "y": 51.562
+     },
+     "uuid": "14a6579a-60af-4c95-b956-b75e1de4bfc1"
+    },
+    {
+     "description": "Zone [GND] on F.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d704"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Via [Net-(IC1-Pad11)] on F.Cu - B.Cu",
+     "pos": {
+      "x": 92.71,
+      "y": 50.038
+     },
+     "uuid": "3856d8d6-def8-4ce9-8b50-90087cc19862"
+    },
+    {
+     "description": "Zone [GND] on In1.Cu, priority 0",
+     "pos": {
+      "x": 102.5,
+      "y": 149.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d707"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Via [VCC] on F.Cu - B.Cu",
+     "pos": {
+      "x": 93.7,
+      "y": 37.3
+     },
+     "uuid": "614fa483-859e-48f0-b0fb-a76f0499e8d0"
+    },
+    {
+     "description": "Zone [GND] on In1.Cu, priority 0",
+     "pos": {
+      "x": 102.5,
+      "y": 149.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d707"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation ( clearance 0.2000 mm; actual 0.1496 mm)",
+   "items": [
+    {
+     "description": "Track [/RESET] on F.Cu, length 0.7014 mm",
+     "pos": {
+      "x": 96.2,
+      "y": 36.796
+     },
+     "uuid": "7984bff7-d523-48e1-99d9-8e9c53ebe02c"
+    },
+    {
+     "description": "Pad 1 [Net-(D3-Pad1)] of D3 on F.Cu",
+     "pos": {
+      "x": 96.9125,
+      "y": 36.5
+     },
+     "uuid": "c74485a6-bf74-49e1-9a40-cfc263d96e98"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Track [VCC] on F.Cu, length 0.6364 mm",
+     "pos": {
+      "x": 94.1,
+      "y": 39.99
+     },
+     "uuid": "c6ce6bf5-a440-4091-9287-c3e362cfa11a"
+    },
+    {
+     "description": "Zone [GND] on F.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d704"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Via [/MISO/SENSE_HIGH] on F.Cu - B.Cu",
+     "pos": {
+      "x": 100.0,
+      "y": 48.2
+     },
+     "uuid": "fe7d132e-e398-4ef9-bc4d-9307e5b875ad"
+    },
+    {
+     "description": "Zone [GND] on In2.Cu, priority 0",
+     "pos": {
+      "x": 102.5,
+      "y": 149.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d70a"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Track [Net-(C2-Pad1)] on F.Cu, length 1.0040 mm",
+     "pos": {
+      "x": 93.096,
+      "y": 41.26
+     },
+     "uuid": "ea3d6f4e-5755-4e87-ab13-b122a4a8d444"
+    },
+    {
+     "description": "Zone [GND] on F.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d704"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Track [VCC] on F.Cu, length 0.8500 mm",
+     "pos": {
+      "x": 93.65,
+      "y": 38.2
+     },
+     "uuid": "3fb43a2c-7187-40fb-8d7b-fec22de381ac"
+    },
+    {
+     "description": "Zone [GND] on F.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d704"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Via [VCC] on F.Cu - B.Cu",
+     "pos": {
+      "x": 93.65,
+      "y": 39.54
+     },
+     "uuid": "3eef22ba-38ec-4d26-90e4-faed7d403df5"
+    },
+    {
+     "description": "Zone [GND] on In2.Cu, priority 0",
+     "pos": {
+      "x": 102.5,
+      "y": 149.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d70a"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Track [Net-(C2-Pad1)] on F.Cu, length 0.6290 mm",
+     "pos": {
+      "x": 92.651199,
+      "y": 41.704801
+     },
+     "uuid": "b2c86243-debc-412f-bc31-f4cb2f6bcee2"
+    },
+    {
+     "description": "Zone [GND] on F.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d704"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Via [VCC] on F.Cu - B.Cu",
+     "pos": {
+      "x": 93.7,
+      "y": 37.3
+     },
+     "uuid": "614fa483-859e-48f0-b0fb-a76f0499e8d0"
+    },
+    {
+     "description": "Zone [GND] on In2.Cu, priority 0",
+     "pos": {
+      "x": 102.5,
+      "y": 149.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d70a"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Track [VCC] on F.Cu, length 1.3400 mm",
+     "pos": {
+      "x": 93.65,
+      "y": 39.54
+     },
+     "uuid": "8c1924a2-fcee-468b-9557-fa1e79a98947"
+    },
+    {
+     "description": "Zone [GND] on F.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d704"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Via [Net-(IC1-Pad11)] on F.Cu - B.Cu",
+     "pos": {
+      "x": 92.71,
+      "y": 50.038
+     },
+     "uuid": "3856d8d6-def8-4ce9-8b50-90087cc19862"
+    },
+    {
+     "description": "Zone [GND] on In2.Cu, priority 0",
+     "pos": {
+      "x": 102.5,
+      "y": 149.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d70a"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Track [Net-(C2-Pad1)] on F.Cu, length 1.6000 mm",
+     "pos": {
+      "x": 89.95,
+      "y": 38.95
+     },
+     "uuid": "62077f6c-0739-4188-90ef-d3145f28c4f7"
+    },
+    {
+     "description": "Zone [GND] on F.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d704"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Via [VCC] on F.Cu - B.Cu",
+     "pos": {
+      "x": 100.8,
+      "y": 42.0
+     },
+     "uuid": "ce56084f-5e0d-4e82-a29d-d02f9958a2d4"
+    },
+    {
+     "description": "Zone [GND] on In2.Cu, priority 0",
+     "pos": {
+      "x": 102.5,
+      "y": 149.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d70a"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Track [/RESET] on F.Cu, length 0.7014 mm",
+     "pos": {
+      "x": 96.2,
+      "y": 36.796
+     },
+     "uuid": "7984bff7-d523-48e1-99d9-8e9c53ebe02c"
+    },
+    {
+     "description": "Zone [GND] on F.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d704"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2463 mm)",
+   "items": [
+    {
+     "description": "Pad 2 [/MOSI/SDA] of P2 on B.Cu",
+     "pos": {
+      "x": 94.04,
+      "y": 22.5
+     },
+     "uuid": "c886c17c-8ef0-4808-a908-813e57226d1e"
+    },
+    {
+     "description": "Zone [GND] on B.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d701"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2463 mm)",
+   "items": [
+    {
+     "description": "Pad 3 [/SCK/SCL] of P2 on B.Cu",
+     "pos": {
+      "x": 96.58,
+      "y": 22.5
+     },
+     "uuid": "7c00002a-9224-4913-accd-277a6086ea90"
+    },
+    {
+     "description": "Zone [GND] on B.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d701"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2463 mm)",
+   "items": [
+    {
+     "description": "Pad 4 [VCC] of P2 on B.Cu",
+     "pos": {
+      "x": 99.12,
+      "y": 22.5
+     },
+     "uuid": "d8385ba2-a9ff-4547-924c-e2ef7436c3a1"
+    },
+    {
+     "description": "Zone [GND] on B.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d701"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Pad 2 [Net-(IC1-Pad11)] of R5 on F.Cu",
+     "pos": {
+      "x": 91.96,
+      "y": 51.562
+     },
+     "uuid": "62407980-2ff5-4269-94dc-74030175081c"
+    },
+    {
+     "description": "Zone [GND] on F.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d704"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Pad 1 [Net-(D3-Pad2)] of R9 on F.Cu",
+     "pos": {
+      "x": 98.55,
+      "y": 38.2
+     },
+     "uuid": "8e6d1191-da9b-48df-aa19-dda14e17801e"
+    },
+    {
+     "description": "Zone [GND] on F.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d704"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Pad 1 [/RESET] of R1 on F.Cu",
+     "pos": {
+      "x": 95.2,
+      "y": 36.3
+     },
+     "uuid": "3fde7dab-22d6-46df-8891-a4c0bb411a29"
+    },
+    {
+     "description": "Zone [GND] on F.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d704"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Pad 1 [Net-(C2-Pad1)] of C2 on F.Cu",
+     "pos": {
+      "x": 90.0,
+      "y": 38.9
+     },
+     "uuid": "cf8b8934-04ee-47f5-9b74-1f0182207c8a"
+    },
+    {
+     "description": "Zone [GND] on F.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d704"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Pad 2 [Net-(IC1-Pad11)] of R6 on F.Cu",
+     "pos": {
+      "x": 96.254,
+      "y": 51.562
+     },
+     "uuid": "08032338-b04c-4e35-8dd7-302ba12fb754"
+    },
+    {
+     "description": "Zone [GND] on F.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d704"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Pad 1 [/MISO/SENSE_HIGH] of P1 on B.Cu",
+     "pos": {
+      "x": 100.54,
+      "y": 44.27
+     },
+     "uuid": "748a682b-8a57-403d-b7a3-985ebe69da5c"
+    },
+    {
+     "description": "Zone [GND] on B.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d701"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2527 mm)",
+   "items": [
+    {
+     "description": "Pad 2 [VCC] of P1 on B.Cu",
+     "pos": {
+      "x": 100.54,
+      "y": 41.73
+     },
+     "uuid": "697c152f-ccfb-4050-937c-4a3ead5503be"
+    },
+    {
+     "description": "Zone [GND] on B.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d701"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Pad 1 [/RESET] of C6 on F.Cu",
+     "pos": {
+      "x": 95.25,
+      "y": 34.7
+     },
+     "uuid": "3c3a79b9-14fc-4fe3-99ef-ce39f5cc36db"
+    },
+    {
+     "description": "Zone [GND] on F.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d704"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Pad 1 [VCC] of IC1 on F.Cu",
+     "pos": {
+      "x": 94.1,
+      "y": 39.99
+     },
+     "uuid": "17b49f9d-e2be-4448-a959-a8906cb09b13"
+    },
+    {
+     "description": "Zone [GND] on F.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d704"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Pad 1 [/THERMISTOR] of TH1 on F.Cu",
+     "pos": {
+      "x": 97.75,
+      "y": 51.5
+     },
+     "uuid": "5cce2f1c-380d-41e4-81d4-86153ede1b4c"
+    },
+    {
+     "description": "Zone [GND] on F.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d704"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Pad 1 [Net-(C1-Pad1)] of C1 on F.Cu",
+     "pos": {
+      "x": 91.7,
+      "y": 44.7
+     },
+     "uuid": "49ba528f-a6cd-4e30-b1f5-8677f5c54ccb"
+    },
+    {
+     "description": "Zone [GND] on F.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d704"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2527 mm)",
+   "items": [
+    {
+     "description": "Pad 3 [/SCK/SCL] of P1 on B.Cu",
+     "pos": {
+      "x": 98.0,
+      "y": 44.27
+     },
+     "uuid": "984f1209-d4e5-4380-ad7b-863e8560e48e"
+    },
+    {
+     "description": "Zone [GND] on B.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d701"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Pad 4 [/MOSI/SDA] of P1 on B.Cu",
+     "pos": {
+      "x": 98.0,
+      "y": 41.73
+     },
+     "uuid": "3e6e2273-ac22-451c-9401-ae77ee993d27"
+    },
+    {
+     "description": "Zone [GND] on B.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d701"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2527 mm)",
+   "items": [
+    {
+     "description": "Pad 5 [/RESET] of P1 on B.Cu",
+     "pos": {
+      "x": 95.46,
+      "y": 44.27
+     },
+     "uuid": "53ac73f9-362a-4f6f-9e7c-eae60826eef0"
+    },
+    {
+     "description": "Zone [GND] on B.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d701"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Pad 1 [Net-(IC1-Pad11)] of R2 on F.Cu",
+     "pos": {
+      "x": 96.278,
+      "y": 49.784
+     },
+     "uuid": "dcadc41a-ee24-4cc3-b8dd-05d654510859"
+    },
+    {
+     "description": "Zone [GND] on F.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d704"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Pad 3 [Net-(C2-Pad1)] of X1 on F.Cu",
+     "pos": {
+      "x": 90.1,
+      "y": 40.7
+     },
+     "uuid": "3be0e8f1-aacd-41ce-993d-1e79fba666da"
+    },
+    {
+     "description": "Zone [GND] on F.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d704"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Pad 2 [/EXCITATION] of R4 on F.Cu",
+     "pos": {
+      "x": 90.45,
+      "y": 56.75
+     },
+     "uuid": "afac65ec-cd5b-49b7-891d-c7d23b21e5c0"
+    },
+    {
+     "description": "Zone [GND] on F.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d704"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Pad 2 [Net-(C2-Pad1)] of IC1 on F.Cu",
+     "pos": {
+      "x": 94.1,
+      "y": 41.26
+     },
+     "uuid": "d4dae469-addb-44f5-a968-226d48166467"
+    },
+    {
+     "description": "Zone [GND] on F.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d704"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2398 mm)",
+   "items": [
+    {
+     "description": "Pad 1 [Net-(D3-Pad1)] of D3 on F.Cu",
+     "pos": {
+      "x": 96.9125,
+      "y": 36.5
+     },
+     "uuid": "c74485a6-bf74-49e1-9a40-cfc263d96e98"
+    },
+    {
+     "description": "Zone [GND] on F.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d704"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Pad 2 [/THERMISTOR] of R2 on F.Cu",
+     "pos": {
+      "x": 97.778,
+      "y": 49.784
+     },
+     "uuid": "0f4ceff4-b453-4703-aaf0-6fdc30a899b3"
+    },
+    {
+     "description": "Zone [GND] on F.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d704"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Pad 3 [Net-(C1-Pad1)] of IC1 on F.Cu",
+     "pos": {
+      "x": 94.1,
+      "y": 42.53
+     },
+     "uuid": "f853b258-ac0c-48e2-980c-f0f367f2c65a"
+    },
+    {
+     "description": "Zone [GND] on F.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d704"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2398 mm)",
+   "items": [
+    {
+     "description": "Pad 2 [Net-(D3-Pad2)] of D3 on F.Cu",
+     "pos": {
+      "x": 98.4875,
+      "y": 36.5
+     },
+     "uuid": "02162bfa-bf62-4e59-93d4-3e2896ceb105"
+    },
+    {
+     "description": "Zone [GND] on F.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d704"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Pad 8 [/MISO/SENSE_HIGH] of IC1 on F.Cu",
+     "pos": {
+      "x": 99.5,
+      "y": 47.61
+     },
+     "uuid": "83005f34-7267-48ce-9628-4a44aef1f2f4"
+    },
+    {
+     "description": "Zone [GND] on F.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d704"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Pad 11 [Net-(IC1-Pad11)] of IC1 on F.Cu",
+     "pos": {
+      "x": 99.5,
+      "y": 43.8
+     },
+     "uuid": "d6dd547a-f7eb-486e-a30e-fbe370864141"
+    },
+    {
+     "description": "Zone [GND] on F.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d704"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Pad 12 [Net-(IC1-Pad12)] of IC1 on F.Cu",
+     "pos": {
+      "x": 99.5,
+      "y": 42.53
+     },
+     "uuid": "984798d8-0fc0-4a52-86d9-092792f9424c"
+    },
+    {
+     "description": "Zone [GND] on F.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d704"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Clearance violation (zone clearance 0.2540 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Pad 13 [Net-(D3-Pad1)] of IC1 on F.Cu",
+     "pos": {
+      "x": 99.5,
+      "y": 41.26
+     },
+     "uuid": "8def79f9-e231-4136-be5b-4e21eed4a6b9"
+    },
+    {
+     "description": "Zone [GND] on F.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d704"
+    }
+   ],
+   "severity": "error",
+   "type": "clearance"
+  },
+  {
+   "description": "Footprint has no courtyard defined",
+   "items": [
+    {
+     "description": "Footprint D2",
+     "pos": {
+      "x": 95.504,
+      "y": 56.642
+     },
+     "uuid": "00000000-0000-0000-0000-000054e211a5"
+    }
+   ],
+   "severity": "error",
+   "type": "missing_courtyard"
+  },
+  {
+   "description": "Footprint has no courtyard defined",
+   "items": [
+    {
+     "description": "Footprint D1",
+     "pos": {
+      "x": 92.71,
+      "y": 56.642
+     },
+     "uuid": "00000000-0000-0000-0000-000054e2166c"
+    }
+   ],
+   "severity": "error",
+   "type": "missing_courtyard"
+  },
+  {
+   "description": "Footprint has no courtyard defined",
+   "items": [
+    {
+     "description": "Footprint G***",
+     "pos": {
+      "x": 94.9,
+      "y": 100.8
+     },
+     "uuid": "00000000-0000-0000-0000-0000553fcb2c"
+    }
+   ],
+   "severity": "error",
+   "type": "missing_courtyard"
+  },
+  {
+   "description": "Footprint has no courtyard defined",
+   "items": [
+    {
+     "description": "Footprint G***",
+     "pos": {
+      "x": 95.65,
+      "y": 126.4
+     },
+     "uuid": "00000000-0000-0000-0000-00005608dfbe"
+    }
+   ],
+   "severity": "error",
+   "type": "missing_courtyard"
+  },
+  {
+   "description": "Footprint has no courtyard defined",
+   "items": [
+    {
+     "description": "Footprint P1",
+     "pos": {
+      "x": 98.0,
+      "y": 43.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005b3f6bdc"
+    }
+   ],
+   "severity": "error",
+   "type": "missing_courtyard"
+  },
+  {
+   "description": "Silkscreen clipped by board edge",
+   "items": [
+    {
+     "description": "Segment on Edge.Cuts",
+     "pos": {
+      "x": 103.0,
+      "y": 82.0
+     },
+     "uuid": "2ae314a4-a854-4f85-a31b-2bf3cc0fe9eb"
+    },
+    {
+     "description": "Segment on F.Silkscreen",
+     "pos": {
+      "x": 116.5,
+      "y": 47.1
+     },
+     "uuid": "dafe87ef-b554-4ac4-9976-e0e1c36b7206"
+    }
+   ],
+   "severity": "error",
+   "type": "silk_edge_clearance"
+  },
+  {
+   "description": "Board edge clearance violation (board setup constraints edge clearance 0.5000 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Segment on Edge.Cuts",
+     "pos": {
+      "x": 88.0,
+      "y": 20.5
+     },
+     "uuid": "2f795828-6b80-4df5-83c9-97665b60d332"
+    },
+    {
+     "description": "Zone [GND] on F.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d704"
+    }
+   ],
+   "severity": "error",
+   "type": "copper_edge_clearance"
+  },
+  {
+   "description": "Board edge clearance violation (board setup constraints edge clearance 0.5000 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Segment on Edge.Cuts",
+     "pos": {
+      "x": 88.0,
+      "y": 20.5
+     },
+     "uuid": "2f795828-6b80-4df5-83c9-97665b60d332"
+    },
+    {
+     "description": "Zone [GND] on B.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d701"
+    }
+   ],
+   "severity": "error",
+   "type": "copper_edge_clearance"
+  },
+  {
+   "description": "Board edge clearance violation (board setup constraints edge clearance 0.5000 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Segment on Edge.Cuts",
+     "pos": {
+      "x": 88.0,
+      "y": 20.5
+     },
+     "uuid": "2f795828-6b80-4df5-83c9-97665b60d332"
+    },
+    {
+     "description": "Zone [GND] on In1.Cu, priority 0",
+     "pos": {
+      "x": 102.5,
+      "y": 149.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d707"
+    }
+   ],
+   "severity": "error",
+   "type": "copper_edge_clearance"
+  },
+  {
+   "description": "Board edge clearance violation (board setup constraints edge clearance 0.5000 mm; actual 0.2530 mm)",
+   "items": [
+    {
+     "description": "Segment on Edge.Cuts",
+     "pos": {
+      "x": 88.0,
+      "y": 20.5
+     },
+     "uuid": "2f795828-6b80-4df5-83c9-97665b60d332"
+    },
+    {
+     "description": "Zone [GND] on In2.Cu, priority 0",
+     "pos": {
+      "x": 102.5,
+      "y": 149.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d70a"
+    }
+   ],
+   "severity": "error",
+   "type": "copper_edge_clearance"
+  },
+  {
+   "description": "Footprint component type doesn't match footprint pads (expected 'SMD'; actual 'Through hole')",
+   "items": [
+    {
+     "description": "Footprint D2",
+     "pos": {
+      "x": 95.504,
+      "y": 56.642
+     },
+     "uuid": "00000000-0000-0000-0000-000054e211a5"
+    }
+   ],
+   "severity": "error",
+   "type": "footprint_type_mismatch"
+  },
+  {
+   "description": "Footprint component type doesn't match footprint pads (expected 'SMD'; actual 'Through hole')",
+   "items": [
+    {
+     "description": "Footprint D1",
+     "pos": {
+      "x": 92.71,
+      "y": 56.642
+     },
+     "uuid": "00000000-0000-0000-0000-000054e2166c"
+    }
+   ],
+   "severity": "error",
+   "type": "footprint_type_mismatch"
+  },
+  {
+   "description": "Footprint component type doesn't match footprint pads (expected 'SMD'; actual 'Through hole')",
+   "items": [
+    {
+     "description": "Footprint P2",
+     "pos": {
+      "x": 91.5,
+      "y": 22.5
+     },
+     "uuid": "00000000-0000-0000-0000-000058971503"
+    }
+   ],
+   "severity": "error",
+   "type": "footprint_type_mismatch"
+  },
+  {
+   "description": "Footprint component type doesn't match footprint pads (expected 'SMD'; actual 'Through hole')",
+   "items": [
+    {
+     "description": "Footprint P1",
+     "pos": {
+      "x": 98.0,
+      "y": 43.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005b3f6bdc"
+    }
+   ],
+   "severity": "error",
+   "type": "footprint_type_mismatch"
+  },
+  {
+   "description": "The current configuration does not include the footprint library 'Crystals'",
+   "items": [
+    {
+     "description": "Footprint X1",
+     "pos": {
+      "x": 90.95,
+      "y": 41.8
+     },
+     "uuid": "00000000-0000-0000-0000-000054e0abe2"
+    }
+   ],
+   "severity": "error",
+   "type": "lib_footprint_issues"
+  },
+  {
+   "description": "Footprint 'LED_0603_1608Metric' does not match copy in library 'LED_SMD'",
+   "items": [
+    {
+     "description": "Footprint D3",
+     "pos": {
+      "x": 97.7,
+      "y": 36.5
+     },
+     "uuid": "00000000-0000-0000-0000-000054e0c815"
+    }
+   ],
+   "severity": "error",
+   "type": "lib_footprint_mismatch"
+  },
+  {
+   "description": "The current configuration does not include the footprint library 'SMD_Packages'",
+   "items": [
+    {
+     "description": "Footprint D2",
+     "pos": {
+      "x": 95.504,
+      "y": 56.642
+     },
+     "uuid": "00000000-0000-0000-0000-000054e211a5"
+    }
+   ],
+   "severity": "error",
+   "type": "lib_footprint_issues"
+  },
+  {
+   "description": "The current configuration does not include the footprint library 'SMD_Packages'",
+   "items": [
+    {
+     "description": "Footprint D1",
+     "pos": {
+      "x": 92.71,
+      "y": 56.642
+     },
+     "uuid": "00000000-0000-0000-0000-000054e2166c"
+    }
+   ],
+   "severity": "error",
+   "type": "lib_footprint_issues"
+  },
+  {
+   "description": "The current configuration does not include the footprint library 'Capacitors_SMD'",
+   "items": [
+    {
+     "description": "Footprint C1",
+     "pos": {
+      "x": 90.95,
+      "y": 44.7
+     },
+     "uuid": "00000000-0000-0000-0000-000054e23d66"
+    }
+   ],
+   "severity": "error",
+   "type": "lib_footprint_issues"
+  },
+  {
+   "description": "The current configuration does not include the footprint library 'Capacitors_SMD'",
+   "items": [
+    {
+     "description": "Footprint C2",
+     "pos": {
+      "x": 90.75,
+      "y": 38.9
+     },
+     "uuid": "00000000-0000-0000-0000-000054e23d6b"
+    }
+   ],
+   "severity": "error",
+   "type": "lib_footprint_issues"
+  },
+  {
+   "description": "The current configuration does not include the footprint library 'Capacitors_SMD'",
+   "items": [
+    {
+     "description": "Footprint C3",
+     "pos": {
+      "x": 94.4,
+      "y": 38.2
+     },
+     "uuid": "00000000-0000-0000-0000-000054e263fc"
+    }
+   ],
+   "severity": "error",
+   "type": "lib_footprint_issues"
+  },
+  {
+   "description": "The current configuration does not include the footprint library 'Capacitors_SMD'",
+   "items": [
+    {
+     "description": "Footprint C5",
+     "pos": {
+      "x": 95.55,
+      "y": 55.15
+     },
+     "uuid": "00000000-0000-0000-0000-000054e26406"
+    }
+   ],
+   "severity": "error",
+   "type": "lib_footprint_issues"
+  },
+  {
+   "description": "The current configuration does not include the footprint library 'Capacitors_SMD'",
+   "items": [
+    {
+     "description": "Footprint C6",
+     "pos": {
+      "x": 94.5,
+      "y": 34.7
+     },
+     "uuid": "00000000-0000-0000-0000-000054e2640b"
+    }
+   ],
+   "severity": "error",
+   "type": "lib_footprint_issues"
+  },
+  {
+   "description": "The current configuration does not include the footprint library 'Resistors_SMD'",
+   "items": [
+    {
+     "description": "Footprint R1",
+     "pos": {
+      "x": 94.45,
+      "y": 36.3
+     },
+     "uuid": "00000000-0000-0000-0000-000054e26415"
+    }
+   ],
+   "severity": "error",
+   "type": "lib_footprint_issues"
+  },
+  {
+   "description": "The current configuration does not include the footprint library 'Resistors_SMD'",
+   "items": [
+    {
+     "description": "Footprint R2",
+     "pos": {
+      "x": 97.028,
+      "y": 49.784
+     },
+     "uuid": "00000000-0000-0000-0000-000054e2641a"
+    }
+   ],
+   "severity": "error",
+   "type": "lib_footprint_issues"
+  },
+  {
+   "description": "The current configuration does not include the footprint library 'Resistors_SMD'",
+   "items": [
+    {
+     "description": "Footprint R4",
+     "pos": {
+      "x": 89.7,
+      "y": 56.75
+     },
+     "uuid": "00000000-0000-0000-0000-000054e2641f"
+    }
+   ],
+   "severity": "error",
+   "type": "lib_footprint_issues"
+  },
+  {
+   "description": "The current configuration does not include the footprint library 'Resistors_SMD'",
+   "items": [
+    {
+     "description": "Footprint R5",
+     "pos": {
+      "x": 92.71,
+      "y": 51.562
+     },
+     "uuid": "00000000-0000-0000-0000-000054e26424"
+    }
+   ],
+   "severity": "error",
+   "type": "lib_footprint_issues"
+  },
+  {
+   "description": "The current configuration does not include the footprint library 'Resistors_SMD'",
+   "items": [
+    {
+     "description": "Footprint R7",
+     "pos": {
+      "x": 92.71,
+      "y": 53.34
+     },
+     "uuid": "00000000-0000-0000-0000-000054e2642e"
+    }
+   ],
+   "severity": "error",
+   "type": "lib_footprint_issues"
+  },
+  {
+   "description": "The current configuration does not include the footprint library 'Resistors_SMD'",
+   "items": [
+    {
+     "description": "Footprint R8",
+     "pos": {
+      "x": 95.504,
+      "y": 53.34
+     },
+     "uuid": "00000000-0000-0000-0000-000054e26433"
+    }
+   ],
+   "severity": "error",
+   "type": "lib_footprint_issues"
+  },
+  {
+   "description": "The current configuration does not include the footprint library 'w_logo'",
+   "items": [
+    {
+     "description": "Footprint G***",
+     "pos": {
+      "x": 94.9,
+      "y": 100.8
+     },
+     "uuid": "00000000-0000-0000-0000-0000553fcb2c"
+    }
+   ],
+   "severity": "error",
+   "type": "lib_footprint_issues"
+  },
+  {
+   "description": "The current configuration does not include the footprint library 'Housings_SOIC'",
+   "items": [
+    {
+     "description": "Footprint IC1",
+     "pos": {
+      "x": 96.8,
+      "y": 43.8
+     },
+     "uuid": "00000000-0000-0000-0000-0000556e1316"
+    }
+   ],
+   "severity": "error",
+   "type": "lib_footprint_issues"
+  },
+  {
+   "description": "The current configuration does not include the footprint library 'Capacitors_SMD'",
+   "items": [
+    {
+     "description": "Footprint C4",
+     "pos": {
+      "x": 92.65,
+      "y": 55.15
+     },
+     "uuid": "00000000-0000-0000-0000-00005b57778d"
+    }
+   ],
+   "severity": "error",
+   "type": "lib_footprint_issues"
+  },
+  {
+   "description": "The current configuration does not include the footprint library 'Resistors_SMD'",
+   "items": [
+    {
+     "description": "Footprint R9",
+     "pos": {
+      "x": 97.8,
+      "y": 38.2
+     },
+     "uuid": "00000000-0000-0000-0000-00005bf5308e"
+    }
+   ],
+   "severity": "error",
+   "type": "lib_footprint_issues"
+  },
+  {
+   "description": "The current configuration does not include the footprint library 'Resistors_SMD'",
+   "items": [
+    {
+     "description": "Footprint R6",
+     "pos": {
+      "x": 95.504,
+      "y": 51.562
+     },
+     "uuid": "00000000-0000-0000-0000-00005bf533cf"
+    }
+   ],
+   "severity": "error",
+   "type": "lib_footprint_issues"
+  },
+  {
+   "description": "The current configuration does not include the footprint library 'Resistors_SMD'",
+   "items": [
+    {
+     "description": "Footprint TH1",
+     "pos": {
+      "x": 98.5,
+      "y": 51.5
+     },
+     "uuid": "00000000-0000-0000-0000-00005bf53407"
+    }
+   ],
+   "severity": "error",
+   "type": "lib_footprint_issues"
+  },
+  {
+   "description": "The current configuration does not include the footprint library 'chirp_logo'",
+   "items": [
+    {
+     "description": "Footprint G***",
+     "pos": {
+      "x": 95.65,
+      "y": 126.4
+     },
+     "uuid": "00000000-0000-0000-0000-00005608dfbe"
+    }
+   ],
+   "severity": "error",
+   "type": "lib_footprint_issues"
+  },
+  {
+   "description": "The current configuration does not include the footprint library 'Pin_Headers'",
+   "items": [
+    {
+     "description": "Footprint P2",
+     "pos": {
+      "x": 91.5,
+      "y": 22.5
+     },
+     "uuid": "00000000-0000-0000-0000-000058971503"
+    }
+   ],
+   "severity": "error",
+   "type": "lib_footprint_issues"
+  },
+  {
+   "description": "The current configuration does not include the footprint library 'programming_header'",
+   "items": [
+    {
+     "description": "Footprint P1",
+     "pos": {
+      "x": 98.0,
+      "y": 43.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005b3f6bdc"
+    }
+   ],
+   "severity": "error",
+   "type": "lib_footprint_issues"
+  },
+  {
+   "description": "Text height out of range (board setup constraints silk text height min height 0.8000 mm; actual 0.7000 mm)",
+   "items": [
+    {
+     "description": "PCB text 'GND\n\nSDA\n\nSCL\n\nVCC' on B.Silkscreen",
+     "pos": {
+      "x": 95.5,
+      "y": 25.5
+     },
+     "uuid": "87f783d8-05f6-49d7-ab62-67355ed38528"
+    }
+   ],
+   "severity": "error",
+   "type": "text_height"
+  },
+  {
+   "description": "Text height out of range (board setup constraints silk text height min height 0.8000 mm; actual 0.7000 mm)",
+   "items": [
+    {
+     "description": "Reference field of X1",
+     "pos": {
+      "x": 88.5,
+      "y": 41.8
+     },
+     "uuid": "4249bb3b-44a3-4294-9235-c5d4102b5f6e"
+    }
+   ],
+   "severity": "error",
+   "type": "text_height"
+  },
+  {
+   "description": "Text height out of range (board setup constraints silk text height min height 0.8000 mm; actual 0.7000 mm)",
+   "items": [
+    {
+     "description": "Reference field of D3",
+     "pos": {
+      "x": 99.8,
+      "y": 36.5
+     },
+     "uuid": "c8e3d345-d2fe-4123-801f-bf1c0e63e202"
+    }
+   ],
+   "severity": "error",
+   "type": "text_height"
+  },
+  {
+   "description": "Text height out of range (board setup constraints silk text height min height 0.8000 mm; actual 0.7000 mm)",
+   "items": [
+    {
+     "description": "Reference field of D2",
+     "pos": {
+      "x": 99.0,
+      "y": 56.5
+     },
+     "uuid": "797770b3-0280-42a8-ba35-0c93fd0137f1"
+    }
+   ],
+   "severity": "error",
+   "type": "text_height"
+  },
+  {
+   "description": "Text height out of range (board setup constraints silk text height min height 0.8000 mm; actual 0.7000 mm)",
+   "items": [
+    {
+     "description": "Reference field of D1",
+     "pos": {
+      "x": 97.7,
+      "y": 56.5
+     },
+     "uuid": "4075034e-5b3c-471e-9ea7-a4de784222e5"
+    }
+   ],
+   "severity": "error",
+   "type": "text_height"
+  },
+  {
+   "description": "Text height out of range (board setup constraints silk text height min height 0.8000 mm; actual 0.7000 mm)",
+   "items": [
+    {
+     "description": "Reference field of C1",
+     "pos": {
+      "x": 88.55,
+      "y": 44.7
+     },
+     "uuid": "f9a03e13-ea4c-4a38-abc8-d97ba208a5d8"
+    }
+   ],
+   "severity": "error",
+   "type": "text_height"
+  },
+  {
+   "description": "Text height out of range (board setup constraints silk text height min height 0.8000 mm; actual 0.7000 mm)",
+   "items": [
+    {
+     "description": "Reference field of C2",
+     "pos": {
+      "x": 88.55,
+      "y": 38.9
+     },
+     "uuid": "8e41a548-ed14-4135-927c-2c19be639901"
+    }
+   ],
+   "severity": "error",
+   "type": "text_height"
+  },
+  {
+   "description": "Text height out of range (board setup constraints silk text height min height 0.8000 mm; actual 0.7000 mm)",
+   "items": [
+    {
+     "description": "Reference field of C3",
+     "pos": {
+      "x": 92.25,
+      "y": 38.326
+     },
+     "uuid": "409d33f3-3993-403e-86af-06c683523569"
+    }
+   ],
+   "severity": "error",
+   "type": "text_height"
+  },
+  {
+   "description": "Text height out of range (board setup constraints silk text height min height 0.8000 mm; actual 0.7000 mm)",
+   "items": [
+    {
+     "description": "Reference field of C5",
+     "pos": {
+      "x": 90.7,
+      "y": 55.2
+     },
+     "uuid": "bc94780e-3ac1-413f-9d28-1dffda0f24e3"
+    }
+   ],
+   "severity": "error",
+   "type": "text_height"
+  },
+  {
+   "description": "Text height out of range (board setup constraints silk text height min height 0.8000 mm; actual 0.7000 mm)",
+   "items": [
+    {
+     "description": "Reference field of C6",
+     "pos": {
+      "x": 92.45,
+      "y": 34.632
+     },
+     "uuid": "bce28883-67f1-463a-94fd-57920aa84856"
+    }
+   ],
+   "severity": "error",
+   "type": "text_height"
+  },
+  {
+   "description": "Text height out of range (board setup constraints silk text height min height 0.8000 mm; actual 0.7000 mm)",
+   "items": [
+    {
+     "description": "Reference field of R1",
+     "pos": {
+      "x": 92.4,
+      "y": 36.4
+     },
+     "uuid": "61d1aad8-f0d3-43d2-8541-4bd5ed202203"
+    }
+   ],
+   "severity": "error",
+   "type": "text_height"
+  },
+  {
+   "description": "Text height out of range (board setup constraints silk text height min height 0.8000 mm; actual 0.7000 mm)",
+   "items": [
+    {
+     "description": "Reference field of R2",
+     "pos": {
+      "x": 99.0,
+      "y": 49.75
+     },
+     "uuid": "5a76a3c2-5e53-425b-af6c-510a17664f3f"
+    }
+   ],
+   "severity": "error",
+   "type": "text_height"
+  },
+  {
+   "description": "Text height out of range (board setup constraints silk text height min height 0.8000 mm; actual 0.7000 mm)",
+   "items": [
+    {
+     "description": "Reference field of R4",
+     "pos": {
+      "x": 89.7,
+      "y": 58.2
+     },
+     "uuid": "03e5eba0-0e24-46c0-af93-a85ce31b7872"
+    }
+   ],
+   "severity": "error",
+   "type": "text_height"
+  },
+  {
+   "description": "Text height out of range (board setup constraints silk text height min height 0.8000 mm; actual 0.7000 mm)",
+   "items": [
+    {
+     "description": "Reference field of R5",
+     "pos": {
+      "x": 89.1,
+      "y": 51.6
+     },
+     "uuid": "ac6370f4-ba3f-4373-adc4-2f2c676549c5"
+    }
+   ],
+   "severity": "error",
+   "type": "text_height"
+  },
+  {
+   "description": "Text height out of range (board setup constraints silk text height min height 0.8000 mm; actual 0.7000 mm)",
+   "items": [
+    {
+     "description": "Reference field of R7",
+     "pos": {
+      "x": 89.1,
+      "y": 53.4
+     },
+     "uuid": "ec15c474-371b-442d-bf9c-3fcb123723d2"
+    }
+   ],
+   "severity": "error",
+   "type": "text_height"
+  },
+  {
+   "description": "Text height out of range (board setup constraints silk text height min height 0.8000 mm; actual 0.7000 mm)",
+   "items": [
+    {
+     "description": "Reference field of R8",
+     "pos": {
+      "x": 90.7,
+      "y": 53.4
+     },
+     "uuid": "9bf55e90-c465-4141-96e5-735ff2786002"
+    }
+   ],
+   "severity": "error",
+   "type": "text_height"
+  },
+  {
+   "description": "Text height out of range (board setup constraints silk text height min height 0.8000 mm; actual 0.7000 mm)",
+   "items": [
+    {
+     "description": "Reference field of IC1",
+     "pos": {
+      "x": 92.0,
+      "y": 47.9
+     },
+     "uuid": "7dbb1033-382b-417d-aaa4-7a3c418704d3"
+    }
+   ],
+   "severity": "error",
+   "type": "text_height"
+  },
+  {
+   "description": "Text height out of range (board setup constraints silk text height min height 0.8000 mm; actual 0.7000 mm)",
+   "items": [
+    {
+     "description": "Reference field of C4",
+     "pos": {
+      "x": 89.1,
+      "y": 55.2
+     },
+     "uuid": "197235ca-14d7-4f9e-b16b-a5b1ba3a5257"
+    }
+   ],
+   "severity": "error",
+   "type": "text_height"
+  },
+  {
+   "description": "Text height out of range (board setup constraints silk text height min height 0.8000 mm; actual 0.7000 mm)",
+   "items": [
+    {
+     "description": "Reference field of R9",
+     "pos": {
+      "x": 99.85,
+      "y": 38.25
+     },
+     "uuid": "418e24cc-f613-434d-8a9d-f5bd58a926b6"
+    }
+   ],
+   "severity": "error",
+   "type": "text_height"
+  },
+  {
+   "description": "Text height out of range (board setup constraints silk text height min height 0.8000 mm; actual 0.7000 mm)",
+   "items": [
+    {
+     "description": "Reference field of R6",
+     "pos": {
+      "x": 90.7,
+      "y": 51.6
+     },
+     "uuid": "c7be105a-fc9d-448c-ac76-31205bd643d0"
+    }
+   ],
+   "severity": "error",
+   "type": "text_height"
+  },
+  {
+   "description": "Text height out of range (board setup constraints silk text height min height 0.8000 mm; actual 0.7000 mm)",
+   "items": [
+    {
+     "description": "Reference field of TH1",
+     "pos": {
+      "x": 101.1,
+      "y": 51.5
+     },
+     "uuid": "5d3741d2-697b-445b-b1ca-d87d96547d3d"
+    }
+   ],
+   "severity": "error",
+   "type": "text_height"
+  },
+  {
+   "description": "Thermal relief connection to zone incomplete (layer F.Cu; zone min spoke count 2; actual 1)",
+   "items": [
+    {
+     "description": "Zone [GND] on F.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d704"
+    },
+    {
+     "description": "Pad 2 [GND] of X1 on F.Cu",
+     "pos": {
+      "x": 91.8,
+      "y": 40.7
+     },
+     "uuid": "3ab829ed-d584-4751-96c2-cd4c2f073338"
+    }
+   ],
+   "severity": "error",
+   "type": "starved_thermal"
+  },
+  {
+   "description": "Thermal relief connection to zone incomplete (layer F.Cu; zone min spoke count 2; actual 1)",
+   "items": [
+    {
+     "description": "Zone [GND] on F.Cu, priority 0",
+     "pos": {
+      "x": 87.5,
+      "y": 13.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c07d704"
+    },
+    {
+     "description": "Pad 4 [GND] of X1 on F.Cu",
+     "pos": {
+      "x": 90.1,
+      "y": 42.9
+     },
+     "uuid": "4baccfe9-2e0e-4ecc-9db2-46a81f92160f"
+    }
+   ],
+   "severity": "error",
+   "type": "starved_thermal"
+  },
+  {
+   "description": "Silkscreen clipped by solder mask",
+   "items": [
+    {
+     "description": "Reference field of C3",
+     "pos": {
+      "x": 92.25,
+      "y": 38.326
+     },
+     "uuid": "409d33f3-3993-403e-86af-06c683523569"
+    },
+    {
+     "description": "Pad 2 [GND] of C2 on F.Cu",
+     "pos": {
+      "x": 91.5,
+      "y": 38.9
+     },
+     "uuid": "12924efc-bc14-4409-9499-51ecf46c5302"
+    }
+   ],
+   "severity": "error",
+   "type": "silk_over_copper"
+  }
+ ]
+}

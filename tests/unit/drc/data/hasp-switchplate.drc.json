@@ -1,0 +1,1719 @@
+{
+ "$schema": "https://schemas.kicad.org/drc.v1.json",
+ "coordinate_units": "mm",
+ "date": "2026-12-07T22:15:59",
+ "ignored_checks": [],
+ "included_severities": [
+  "error",
+  "warning",
+  "exclusion"
+ ],
+ "kicad_version": "10.0.4",
+ "schematic_parity": [],
+ "source": "HASwitchPlate.kicad_pcb",
+ "unconnected_items": [],
+ "violations": [
+  {
+   "description": "Items not allowed (keepout area)",
+   "items": [
+    {
+     "description": "Zone [/GND] on F.Cu, priority 0",
+     "pos": {
+      "x": 100.0,
+      "y": 100.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c4704b9"
+    },
+    {
+     "description": "Zone [/AC_N] on F.Cu, priority 0",
+     "pos": {
+      "x": 143.18,
+      "y": 131.877
+     },
+     "uuid": "00000000-0000-0000-0000-000000000000"
+    }
+   ],
+   "severity": "error",
+   "type": "items_not_allowed"
+  },
+  {
+   "description": "Footprint has no courtyard defined",
+   "items": [
+    {
+     "description": "Footprint U3",
+     "pos": {
+      "x": 147.0,
+      "y": 135.65
+     },
+     "uuid": "00000000-0000-0000-0000-00005c300444"
+    },
+    {
+     "description": "Zone [/AC_N] on F.Cu, priority 0",
+     "pos": {
+      "x": 143.18,
+      "y": 131.877
+     },
+     "uuid": "00000000-0000-0000-0000-000000000000"
+    }
+   ],
+   "severity": "error",
+   "type": "missing_courtyard"
+  },
+  {
+   "description": "Footprint has no courtyard defined",
+   "items": [
+    {
+     "description": "Footprint G***",
+     "pos": {
+      "x": 110.795,
+      "y": 121.59
+     },
+     "uuid": "00000000-0000-0000-0000-00005c3008c7"
+    },
+    {
+     "description": "Zone [/AC_N] on F.Cu, priority 0",
+     "pos": {
+      "x": 143.18,
+      "y": 131.877
+     },
+     "uuid": "00000000-0000-0000-0000-000000000000"
+    }
+   ],
+   "severity": "error",
+   "type": "missing_courtyard"
+  },
+  {
+   "description": "Footprint has no courtyard defined",
+   "items": [
+    {
+     "description": "Footprint G***",
+     "pos": {
+      "x": 137.2745,
+      "y": 112.192
+     },
+     "uuid": "00000000-0000-0000-0000-00005c300ae2"
+    },
+    {
+     "description": "Zone [/AC_N] on F.Cu, priority 0",
+     "pos": {
+      "x": 143.18,
+      "y": 131.877
+     },
+     "uuid": "00000000-0000-0000-0000-000000000000"
+    }
+   ],
+   "severity": "error",
+   "type": "missing_courtyard"
+  },
+  {
+   "description": "Footprint has no courtyard defined",
+   "items": [
+    {
+     "description": "Footprint REF**",
+     "pos": {
+      "x": 135.306,
+      "y": 130.48
+     },
+     "uuid": "00000000-0000-0000-0000-00005c3d5ad6"
+    },
+    {
+     "description": "Zone [/AC_N] on F.Cu, priority 0",
+     "pos": {
+      "x": 143.18,
+      "y": 131.877
+     },
+     "uuid": "00000000-0000-0000-0000-000000000000"
+    }
+   ],
+   "severity": "error",
+   "type": "missing_courtyard"
+  },
+  {
+   "description": "Footprint has no courtyard defined",
+   "items": [
+    {
+     "description": "Footprint REF**",
+     "pos": {
+      "x": 134.036,
+      "y": 125.654
+     },
+     "uuid": "00000000-0000-0000-0000-00005c46c87e"
+    },
+    {
+     "description": "Zone [/AC_N] on F.Cu, priority 0",
+     "pos": {
+      "x": 143.18,
+      "y": 131.877
+     },
+     "uuid": "00000000-0000-0000-0000-000000000000"
+    }
+   ],
+   "severity": "error",
+   "type": "missing_courtyard"
+  },
+  {
+   "description": "Footprint has no courtyard defined",
+   "items": [
+    {
+     "description": "Footprint REF**",
+     "pos": {
+      "x": 134.544,
+      "y": 106.604
+     },
+     "uuid": "00000000-0000-0000-0000-00005c46d24c"
+    },
+    {
+     "description": "Zone [/AC_N] on F.Cu, priority 0",
+     "pos": {
+      "x": 143.18,
+      "y": 131.877
+     },
+     "uuid": "00000000-0000-0000-0000-000000000000"
+    }
+   ],
+   "severity": "error",
+   "type": "missing_courtyard"
+  },
+  {
+   "description": "Courtyards overlap",
+   "items": [
+    {
+     "description": "Footprint U1",
+     "pos": {
+      "x": 147.0,
+      "y": 135.65
+     },
+     "uuid": "00000000-0000-0000-0000-00005ab1179b"
+    },
+    {
+     "description": "Footprint U2",
+     "pos": {
+      "x": 113.0,
+      "y": 121.5
+     },
+     "uuid": "00000000-0000-0000-0000-00005c2fb7af"
+    }
+   ],
+   "severity": "error",
+   "type": "courtyards_overlap"
+  },
+  {
+   "description": "PTH inside courtyard",
+   "items": [
+    {
+     "description": "PTH pad 1 [/AC_N] of U3",
+     "pos": {
+      "x": 147.0,
+      "y": 125.49
+     },
+     "uuid": "6b62865d-a6a0-4716-91e1-de8b267bde93"
+    },
+    {
+     "description": "Footprint U1",
+     "pos": {
+      "x": 147.0,
+      "y": 135.65
+     },
+     "uuid": "00000000-0000-0000-0000-00005ab1179b"
+    }
+   ],
+   "severity": "error",
+   "type": "pth_inside_courtyard"
+  },
+  {
+   "description": "PTH inside courtyard",
+   "items": [
+    {
+     "description": "PTH pad 7 [<no net>] of U3",
+     "pos": {
+      "x": 131.76,
+      "y": 125.49
+     },
+     "uuid": "1058cc98-f35b-4610-be35-ed05db33e1f7"
+    },
+    {
+     "description": "Footprint U1",
+     "pos": {
+      "x": 147.0,
+      "y": 135.65
+     },
+     "uuid": "00000000-0000-0000-0000-00005ab1179b"
+    }
+   ],
+   "severity": "error",
+   "type": "pth_inside_courtyard"
+  },
+  {
+   "description": "PTH inside courtyard",
+   "items": [
+    {
+     "description": "PTH pad 8 [<no net>] of U3",
+     "pos": {
+      "x": 129.22,
+      "y": 125.49
+     },
+     "uuid": "5e914ebf-eb3a-4231-bdbb-73a10b75b24a"
+    },
+    {
+     "description": "Footprint U1",
+     "pos": {
+      "x": 147.0,
+      "y": 135.65
+     },
+     "uuid": "00000000-0000-0000-0000-00005ab1179b"
+    }
+   ],
+   "severity": "error",
+   "type": "pth_inside_courtyard"
+  },
+  {
+   "description": "PTH inside courtyard",
+   "items": [
+    {
+     "description": "PTH pad 9 [/+5V] of U3",
+     "pos": {
+      "x": 129.22,
+      "y": 135.65
+     },
+     "uuid": "065825cb-1fd9-4ed8-8d3c-e490867c233a"
+    },
+    {
+     "description": "Footprint U1",
+     "pos": {
+      "x": 147.0,
+      "y": 135.65
+     },
+     "uuid": "00000000-0000-0000-0000-00005ab1179b"
+    }
+   ],
+   "severity": "error",
+   "type": "pth_inside_courtyard"
+  },
+  {
+   "description": "PTH inside courtyard",
+   "items": [
+    {
+     "description": "PTH pad 10 [/GND] of U3",
+     "pos": {
+      "x": 131.76,
+      "y": 135.65
+     },
+     "uuid": "02e8cefd-2b68-4db9-8b75-399c99cd6cb9"
+    },
+    {
+     "description": "Footprint U1",
+     "pos": {
+      "x": 147.0,
+      "y": 135.65
+     },
+     "uuid": "00000000-0000-0000-0000-00005ab1179b"
+    }
+   ],
+   "severity": "error",
+   "type": "pth_inside_courtyard"
+  },
+  {
+   "description": "PTH inside courtyard",
+   "items": [
+    {
+     "description": "PTH pad 16 [/AC_L] of U3",
+     "pos": {
+      "x": 147.0,
+      "y": 135.65
+     },
+     "uuid": "77f236b4-acd5-4587-80e9-0f333db88a1d"
+    },
+    {
+     "description": "Footprint U1",
+     "pos": {
+      "x": 147.0,
+      "y": 135.65
+     },
+     "uuid": "00000000-0000-0000-0000-00005ab1179b"
+    }
+   ],
+   "severity": "error",
+   "type": "pth_inside_courtyard"
+  },
+  {
+   "description": "Courtyards overlap",
+   "items": [
+    {
+     "description": "Footprint U1",
+     "pos": {
+      "x": 147.0,
+      "y": 135.65
+     },
+     "uuid": "00000000-0000-0000-0000-00005ab1179b"
+    },
+    {
+     "description": "Footprint Q1",
+     "pos": {
+      "x": 152.07,
+      "y": 104.826
+     },
+     "uuid": "00000000-0000-0000-0000-00005c3cb6a5"
+    }
+   ],
+   "severity": "error",
+   "type": "courtyards_overlap"
+  },
+  {
+   "description": "Courtyards overlap",
+   "items": [
+    {
+     "description": "Footprint U1",
+     "pos": {
+      "x": 147.0,
+      "y": 135.65
+     },
+     "uuid": "00000000-0000-0000-0000-00005ab1179b"
+    },
+    {
+     "description": "Footprint R1",
+     "pos": {
+      "x": 151.943,
+      "y": 118.669
+     },
+     "uuid": "00000000-0000-0000-0000-00005c3cb6bc"
+    }
+   ],
+   "severity": "error",
+   "type": "courtyards_overlap"
+  },
+  {
+   "description": "NPTH inside courtyard",
+   "items": [
+    {
+     "description": "NPTH pad of REF**",
+     "pos": {
+      "x": 102.0,
+      "y": 138.0
+     },
+     "uuid": "c76e3c55-887b-46d0-936f-e61769ad258c"
+    },
+    {
+     "description": "Footprint U2",
+     "pos": {
+      "x": 113.0,
+      "y": 121.5
+     },
+     "uuid": "00000000-0000-0000-0000-00005c2fb7af"
+    }
+   ],
+   "severity": "error",
+   "type": "npth_inside_courtyard"
+  },
+  {
+   "description": "Courtyards overlap",
+   "items": [
+    {
+     "description": "Footprint REF**",
+     "pos": {
+      "x": 101.778,
+      "y": 101.651
+     },
+     "uuid": "00000000-0000-0000-0000-00005c3cc3ec"
+    },
+    {
+     "description": "Footprint REF**",
+     "pos": {
+      "x": 101.778,
+      "y": 101.651
+     },
+     "uuid": "00000000-0000-0000-0000-00005c3cc637"
+    }
+   ],
+   "severity": "error",
+   "type": "courtyards_overlap"
+  },
+  {
+   "description": "Courtyards overlap",
+   "items": [
+    {
+     "description": "Footprint REF**",
+     "pos": {
+      "x": 101.778,
+      "y": 101.651
+     },
+     "uuid": "00000000-0000-0000-0000-00005c3cc3ec"
+    },
+    {
+     "description": "Footprint REF**",
+     "pos": {
+      "x": 101.778,
+      "y": 101.556
+     },
+     "uuid": "00000000-0000-0000-0000-00005c3cc7e3"
+    }
+   ],
+   "severity": "error",
+   "type": "courtyards_overlap"
+  },
+  {
+   "description": "NPTH inside courtyard",
+   "items": [
+    {
+     "description": "NPTH pad of REF**",
+     "pos": {
+      "x": 102.0,
+      "y": 101.905
+     },
+     "uuid": "1ef43776-372a-435f-9be9-3fc244a02ab0"
+    },
+    {
+     "description": "Footprint REF**",
+     "pos": {
+      "x": 101.778,
+      "y": 101.651
+     },
+     "uuid": "00000000-0000-0000-0000-00005c3cc3ec"
+    }
+   ],
+   "severity": "error",
+   "type": "npth_inside_courtyard"
+  },
+  {
+   "description": "Courtyards overlap",
+   "items": [
+    {
+     "description": "Footprint REF**",
+     "pos": {
+      "x": 101.778,
+      "y": 101.651
+     },
+     "uuid": "00000000-0000-0000-0000-00005c3cc3ec"
+    },
+    {
+     "description": "Footprint J3",
+     "pos": {
+      "x": 105.5,
+      "y": 102.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c3d074e"
+    }
+   ],
+   "severity": "error",
+   "type": "courtyards_overlap"
+  },
+  {
+   "description": "Courtyards overlap",
+   "items": [
+    {
+     "description": "Footprint REF**",
+     "pos": {
+      "x": 101.778,
+      "y": 101.651
+     },
+     "uuid": "00000000-0000-0000-0000-00005c3cc637"
+    },
+    {
+     "description": "Footprint REF**",
+     "pos": {
+      "x": 101.778,
+      "y": 101.556
+     },
+     "uuid": "00000000-0000-0000-0000-00005c3cc7e3"
+    }
+   ],
+   "severity": "error",
+   "type": "courtyards_overlap"
+  },
+  {
+   "description": "NPTH inside courtyard",
+   "items": [
+    {
+     "description": "NPTH pad of REF**",
+     "pos": {
+      "x": 102.0,
+      "y": 101.905
+     },
+     "uuid": "1ef43776-372a-435f-9be9-3fc244a02ab0"
+    },
+    {
+     "description": "Footprint REF**",
+     "pos": {
+      "x": 101.778,
+      "y": 101.651
+     },
+     "uuid": "00000000-0000-0000-0000-00005c3cc637"
+    }
+   ],
+   "severity": "error",
+   "type": "npth_inside_courtyard"
+  },
+  {
+   "description": "Courtyards overlap",
+   "items": [
+    {
+     "description": "Footprint REF**",
+     "pos": {
+      "x": 101.778,
+      "y": 101.651
+     },
+     "uuid": "00000000-0000-0000-0000-00005c3cc637"
+    },
+    {
+     "description": "Footprint J3",
+     "pos": {
+      "x": 105.5,
+      "y": 102.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c3d074e"
+    }
+   ],
+   "severity": "error",
+   "type": "courtyards_overlap"
+  },
+  {
+   "description": "Courtyards overlap",
+   "items": [
+    {
+     "description": "Footprint REF**",
+     "pos": {
+      "x": 101.778,
+      "y": 101.556
+     },
+     "uuid": "00000000-0000-0000-0000-00005c3cc7e3"
+    },
+    {
+     "description": "Footprint J3",
+     "pos": {
+      "x": 105.5,
+      "y": 102.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c3d074e"
+    }
+   ],
+   "severity": "error",
+   "type": "courtyards_overlap"
+  },
+  {
+   "description": "Board edge clearance violation (board setup constraints edge clearance 0.5000 mm; actual 0.2950 mm)",
+   "items": [
+    {
+     "description": "Segment on Edge.Cuts",
+     "pos": {
+      "x": 160.0,
+      "y": 134.1
+     },
+     "uuid": "789b003b-227e-455f-8320-5980246d9bcf"
+    },
+    {
+     "description": "Zone [/AC_N] on F.Cu, priority 0",
+     "pos": {
+      "x": 143.18,
+      "y": 131.877
+     },
+     "uuid": "00000000-0000-0000-0000-000000000000"
+    }
+   ],
+   "severity": "error",
+   "type": "copper_edge_clearance"
+  },
+  {
+   "description": "Board edge clearance violation (board setup constraints edge clearance 0.5000 mm; actual 0.2950 mm)",
+   "items": [
+    {
+     "description": "Segment on Edge.Cuts",
+     "pos": {
+      "x": 142.5,
+      "y": 124.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c2fa7fa"
+    },
+    {
+     "description": "Zone [/AC_N] on F.Cu, priority 0",
+     "pos": {
+      "x": 143.18,
+      "y": 131.877
+     },
+     "uuid": "00000000-0000-0000-0000-000000000000"
+    }
+   ],
+   "severity": "error",
+   "type": "copper_edge_clearance"
+  },
+  {
+   "description": "Board edge clearance violation (board setup constraints edge clearance 0.5000 mm; actual 0.2950 mm)",
+   "items": [
+    {
+     "description": "Segment on Edge.Cuts",
+     "pos": {
+      "x": 101.0,
+      "y": 100.0
+     },
+     "uuid": "675bf073-d31e-4e3b-aa65-97978015f5d7"
+    },
+    {
+     "description": "Zone [/GND] on F.Cu, priority 0",
+     "pos": {
+      "x": 100.0,
+      "y": 100.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c4704b9"
+    }
+   ],
+   "severity": "error",
+   "type": "copper_edge_clearance"
+  },
+  {
+   "description": "Board edge clearance violation (board setup constraints edge clearance 0.5000 mm; actual 0.2950 mm)",
+   "items": [
+    {
+     "description": "Segment on Edge.Cuts",
+     "pos": {
+      "x": 100.0,
+      "y": 101.0
+     },
+     "uuid": "fc908ae6-0437-4599-a021-6303eeab3d6e"
+    },
+    {
+     "description": "Zone [/+5V] on B.Cu, priority 0",
+     "pos": {
+      "x": 100.0,
+      "y": 100.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c4704b6"
+    }
+   ],
+   "severity": "error",
+   "type": "copper_edge_clearance"
+  },
+  {
+   "description": "Board edge clearance violation (board setup constraints edge clearance 0.5000 mm; actual 0.2950 mm)",
+   "items": [
+    {
+     "description": "Segment on Edge.Cuts",
+     "pos": {
+      "x": 160.0,
+      "y": 134.1
+     },
+     "uuid": "789b003b-227e-455f-8320-5980246d9bcf"
+    },
+    {
+     "description": "Zone [/AC_L] on B.Cu, priority 0",
+     "pos": {
+      "x": 143.18,
+      "y": 134.29
+     },
+     "uuid": "00000000-0000-0000-0000-00005c4b8dde"
+    }
+   ],
+   "severity": "error",
+   "type": "copper_edge_clearance"
+  },
+  {
+   "description": "Board edge clearance violation (board setup constraints edge clearance 0.5000 mm; actual 0.2950 mm)",
+   "items": [
+    {
+     "description": "Segment on Edge.Cuts",
+     "pos": {
+      "x": 142.5,
+      "y": 124.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c2fa7fa"
+    },
+    {
+     "description": "Zone [/AC_N] on B.Cu, priority 0",
+     "pos": {
+      "x": 143.18,
+      "y": 131.877
+     },
+     "uuid": "00000000-0000-0000-0000-00005c4b8dec"
+    }
+   ],
+   "severity": "error",
+   "type": "copper_edge_clearance"
+  },
+  {
+   "description": "Board edge clearance violation (board setup constraints edge clearance 0.5000 mm; actual 0.4050 mm)",
+   "items": [
+    {
+     "description": "Segment on Edge.Cuts",
+     "pos": {
+      "x": 142.5,
+      "y": 134.1
+     },
+     "uuid": "4c8be010-732a-4393-bc20-4bbb76069d79"
+    },
+    {
+     "description": "PTH pad 1 [/AC_L] of U1",
+     "pos": {
+      "x": 147.0,
+      "y": 135.65
+     },
+     "uuid": "c0993783-0606-4c44-aa81-62109b6a0eeb"
+    }
+   ],
+   "severity": "error",
+   "type": "copper_edge_clearance"
+  },
+  {
+   "description": "Board edge clearance violation (board setup constraints edge clearance 0.5000 mm; actual 0.3850 mm)",
+   "items": [
+    {
+     "description": "Segment on Edge.Cuts",
+     "pos": {
+      "x": 142.5,
+      "y": 132.1
+     },
+     "uuid": "bdabefdd-83b1-4d3c-98d3-1df7ff5a83c2"
+    },
+    {
+     "description": "PTH pad 2 [/AC_N] of U1",
+     "pos": {
+      "x": 147.0,
+      "y": 130.57
+     },
+     "uuid": "6c5219a9-4c47-4c8f-9b4c-c4a7ca66d113"
+    }
+   ],
+   "severity": "error",
+   "type": "copper_edge_clearance"
+  },
+  {
+   "description": "Board edge clearance violation (board setup constraints edge clearance 0.5000 mm; actual 0.0500 mm)",
+   "items": [
+    {
+     "description": "Segment on Edge.Cuts",
+     "pos": {
+      "x": 142.5,
+      "y": 134.1
+     },
+     "uuid": "4c8be010-732a-4393-bc20-4bbb76069d79"
+    },
+    {
+     "description": "PTH pad 1 [/AC_L] of J1",
+     "pos": {
+      "x": 155.5,
+      "y": 135.65
+     },
+     "uuid": "2d945db5-5e59-4f16-8141-be2bdbbfb45e"
+    }
+   ],
+   "severity": "error",
+   "type": "copper_edge_clearance"
+  },
+  {
+   "description": "Board edge clearance violation (board setup constraints edge clearance 0.5000 mm; actual 0.0300 mm)",
+   "items": [
+    {
+     "description": "Segment on Edge.Cuts",
+     "pos": {
+      "x": 142.5,
+      "y": 132.1
+     },
+     "uuid": "bdabefdd-83b1-4d3c-98d3-1df7ff5a83c2"
+    },
+    {
+     "description": "PTH pad 2 [/AC_N] of J1",
+     "pos": {
+      "x": 155.5,
+      "y": 130.57
+     },
+     "uuid": "17491010-bff1-4b34-91a3-0d9f3fe15a33"
+    }
+   ],
+   "severity": "error",
+   "type": "copper_edge_clearance"
+  },
+  {
+   "description": "Silkscreen clipped by board edge",
+   "items": [
+    {
+     "description": "Segment on Edge.Cuts",
+     "pos": {
+      "x": 142.5,
+      "y": 132.1
+     },
+     "uuid": "bdabefdd-83b1-4d3c-98d3-1df7ff5a83c2"
+    },
+    {
+     "description": "Segment of J1 on F.Silkscreen",
+     "pos": {
+      "x": 151.69,
+      "y": 128.03
+     },
+     "uuid": "0d04d98d-bfbf-4bfd-8079-594161978952"
+    }
+   ],
+   "severity": "error",
+   "type": "silk_edge_clearance"
+  },
+  {
+   "description": "Silkscreen clipped by board edge",
+   "items": [
+    {
+     "description": "Segment on Edge.Cuts",
+     "pos": {
+      "x": 142.5,
+      "y": 132.1
+     },
+     "uuid": "bdabefdd-83b1-4d3c-98d3-1df7ff5a83c2"
+    },
+    {
+     "description": "Segment of J1 on F.Silkscreen",
+     "pos": {
+      "x": 158.04,
+      "y": 128.03
+     },
+     "uuid": "3b026edd-e970-451d-a800-28b5731a1d76"
+    }
+   ],
+   "severity": "error",
+   "type": "silk_edge_clearance"
+  },
+  {
+   "description": "Silkscreen clipped by board edge",
+   "items": [
+    {
+     "description": "Segment on Edge.Cuts",
+     "pos": {
+      "x": 142.5,
+      "y": 132.1
+     },
+     "uuid": "bdabefdd-83b1-4d3c-98d3-1df7ff5a83c2"
+    },
+    {
+     "description": "Segment of J1 on F.Silkscreen",
+     "pos": {
+      "x": 159.31,
+      "y": 138.19
+     },
+     "uuid": "eb9325e5-04ae-49b3-a3a8-ec5006866e82"
+    }
+   ],
+   "severity": "error",
+   "type": "silk_edge_clearance"
+  },
+  {
+   "description": "Board edge clearance violation (board setup constraints edge clearance 0.5000 mm; actual 0.4050 mm)",
+   "items": [
+    {
+     "description": "Segment on Edge.Cuts",
+     "pos": {
+      "x": 142.5,
+      "y": 134.1
+     },
+     "uuid": "4c8be010-732a-4393-bc20-4bbb76069d79"
+    },
+    {
+     "description": "PTH pad 16 [/AC_L] of U3",
+     "pos": {
+      "x": 147.0,
+      "y": 135.65
+     },
+     "uuid": "77f236b4-acd5-4587-80e9-0f333db88a1d"
+    }
+   ],
+   "severity": "error",
+   "type": "copper_edge_clearance"
+  },
+  {
+   "description": "Silkscreen clipped by board edge",
+   "items": [
+    {
+     "description": "Arc on Edge.Cuts",
+     "pos": {
+      "x": 142.5,
+      "y": 123.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c2fa89b"
+    },
+    {
+     "description": "Segment of U3 on F.Silkscreen",
+     "pos": {
+      "x": 149.16,
+      "y": 123.72
+     },
+     "uuid": "4224f87f-8db0-4f7f-88f2-c999c420f57f"
+    }
+   ],
+   "severity": "error",
+   "type": "silk_edge_clearance"
+  },
+  {
+   "description": "Silkscreen clipped by board edge",
+   "items": [
+    {
+     "description": "Segment on Edge.Cuts",
+     "pos": {
+      "x": 142.5,
+      "y": 124.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c2fa7fa"
+    },
+    {
+     "description": "Segment of U3 on F.Silkscreen",
+     "pos": {
+      "x": 149.16,
+      "y": 137.52
+     },
+     "uuid": "db3b331c-f7ba-466c-8811-05f1680606a2"
+    }
+   ],
+   "severity": "error",
+   "type": "silk_edge_clearance"
+  },
+  {
+   "description": "Drilled holes co-located",
+   "items": [
+    {
+     "description": "PTH pad 16 [/AC_L] of U3",
+     "pos": {
+      "x": 147.0,
+      "y": 135.65
+     },
+     "uuid": "77f236b4-acd5-4587-80e9-0f333db88a1d"
+    },
+    {
+     "description": "PTH pad 1 [/AC_L] of U1",
+     "pos": {
+      "x": 147.0,
+      "y": 135.65
+     },
+     "uuid": "c0993783-0606-4c44-aa81-62109b6a0eeb"
+    }
+   ],
+   "severity": "error",
+   "type": "holes_co_located"
+  },
+  {
+   "description": "The current configuration does not include the footprint library 'HASwitchPlate'",
+   "items": [
+    {
+     "description": "Footprint J2",
+     "pos": {
+      "x": 157.785,
+      "y": 110.795
+     },
+     "uuid": "00000000-0000-0000-0000-000059e3689f"
+    },
+    {
+     "description": "Zone [/AC_N] on F.Cu, priority 0",
+     "pos": {
+      "x": 143.18,
+      "y": 131.877
+     },
+     "uuid": "00000000-0000-0000-0000-000000000000"
+    }
+   ],
+   "severity": "error",
+   "type": "lib_footprint_issues"
+  },
+  {
+   "description": "The current configuration does not include the footprint library 'HASwitchPlate'",
+   "items": [
+    {
+     "description": "Footprint U1",
+     "pos": {
+      "x": 147.0,
+      "y": 135.65
+     },
+     "uuid": "00000000-0000-0000-0000-00005ab1179b"
+    },
+    {
+     "description": "Zone [/AC_N] on F.Cu, priority 0",
+     "pos": {
+      "x": 143.18,
+      "y": 131.877
+     },
+     "uuid": "00000000-0000-0000-0000-000000000000"
+    }
+   ],
+   "severity": "error",
+   "type": "lib_footprint_issues"
+  },
+  {
+   "description": "The current configuration does not include the footprint library 'Connectors_Terminal_Blocks'",
+   "items": [
+    {
+     "description": "Footprint J1",
+     "pos": {
+      "x": 155.5,
+      "y": 135.65
+     },
+     "uuid": "00000000-0000-0000-0000-00005acd3daa"
+    },
+    {
+     "description": "Zone [/AC_N] on F.Cu, priority 0",
+     "pos": {
+      "x": 143.18,
+      "y": 131.877
+     },
+     "uuid": "00000000-0000-0000-0000-000000000000"
+    }
+   ],
+   "severity": "error",
+   "type": "lib_footprint_issues"
+  },
+  {
+   "description": "The current configuration does not include the footprint library 'HASwitchPlate'",
+   "items": [
+    {
+     "description": "Footprint U2",
+     "pos": {
+      "x": 113.0,
+      "y": 121.5
+     },
+     "uuid": "00000000-0000-0000-0000-00005c2fb7af"
+    },
+    {
+     "description": "Zone [/AC_N] on F.Cu, priority 0",
+     "pos": {
+      "x": 143.18,
+      "y": 131.877
+     },
+     "uuid": "00000000-0000-0000-0000-000000000000"
+    }
+   ],
+   "severity": "error",
+   "type": "lib_footprint_issues"
+  },
+  {
+   "description": "The current configuration does not include the footprint library 'HASwitchPlate'",
+   "items": [
+    {
+     "description": "Footprint U3",
+     "pos": {
+      "x": 147.0,
+      "y": 135.65
+     },
+     "uuid": "00000000-0000-0000-0000-00005c300444"
+    },
+    {
+     "description": "Zone [/AC_N] on F.Cu, priority 0",
+     "pos": {
+      "x": 143.18,
+      "y": 131.877
+     },
+     "uuid": "00000000-0000-0000-0000-000000000000"
+    }
+   ],
+   "severity": "error",
+   "type": "lib_footprint_issues"
+  },
+  {
+   "description": "The current configuration does not include the footprint library 'HASwitchPlate'",
+   "items": [
+    {
+     "description": "Footprint G***",
+     "pos": {
+      "x": 110.795,
+      "y": 121.59
+     },
+     "uuid": "00000000-0000-0000-0000-00005c3008c7"
+    },
+    {
+     "description": "Zone [/AC_N] on F.Cu, priority 0",
+     "pos": {
+      "x": 143.18,
+      "y": 131.877
+     },
+     "uuid": "00000000-0000-0000-0000-000000000000"
+    }
+   ],
+   "severity": "error",
+   "type": "lib_footprint_issues"
+  },
+  {
+   "description": "The current configuration does not include the footprint library 'HASwitchPlate'",
+   "items": [
+    {
+     "description": "Footprint G***",
+     "pos": {
+      "x": 137.2745,
+      "y": 112.192
+     },
+     "uuid": "00000000-0000-0000-0000-00005c300ae2"
+    },
+    {
+     "description": "Zone [/AC_N] on F.Cu, priority 0",
+     "pos": {
+      "x": 143.18,
+      "y": 131.877
+     },
+     "uuid": "00000000-0000-0000-0000-000000000000"
+    }
+   ],
+   "severity": "error",
+   "type": "lib_footprint_issues"
+  },
+  {
+   "description": "Footprint 'R_Axial_DIN0207_L6.3mm_D2.5mm_P10.16mm_Horizontal' does not match copy in library 'Resistor_THT'",
+   "items": [
+    {
+     "description": "Footprint R1",
+     "pos": {
+      "x": 151.943,
+      "y": 118.669
+     },
+     "uuid": "00000000-0000-0000-0000-00005c3cb6bc"
+    },
+    {
+     "description": "Zone [/AC_N] on F.Cu, priority 0",
+     "pos": {
+      "x": 143.18,
+      "y": 131.877
+     },
+     "uuid": "00000000-0000-0000-0000-000000000000"
+    }
+   ],
+   "severity": "error",
+   "type": "lib_footprint_mismatch"
+  },
+  {
+   "description": "The current configuration does not include the footprint library 'HASwitchPlate'",
+   "items": [
+    {
+     "description": "Footprint REF**",
+     "pos": {
+      "x": 101.778,
+      "y": 101.651
+     },
+     "uuid": "00000000-0000-0000-0000-00005c3cc3ec"
+    },
+    {
+     "description": "Zone [/AC_N] on F.Cu, priority 0",
+     "pos": {
+      "x": 143.18,
+      "y": 131.877
+     },
+     "uuid": "00000000-0000-0000-0000-000000000000"
+    }
+   ],
+   "severity": "error",
+   "type": "lib_footprint_issues"
+  },
+  {
+   "description": "The current configuration does not include the footprint library 'HASwitchPlate'",
+   "items": [
+    {
+     "description": "Footprint REF**",
+     "pos": {
+      "x": 101.778,
+      "y": 101.651
+     },
+     "uuid": "00000000-0000-0000-0000-00005c3cc637"
+    },
+    {
+     "description": "Zone [/AC_N] on F.Cu, priority 0",
+     "pos": {
+      "x": 143.18,
+      "y": 131.877
+     },
+     "uuid": "00000000-0000-0000-0000-000000000000"
+    }
+   ],
+   "severity": "error",
+   "type": "lib_footprint_issues"
+  },
+  {
+   "description": "The current configuration does not include the footprint library 'HASwitchPlate'",
+   "items": [
+    {
+     "description": "Footprint REF**",
+     "pos": {
+      "x": 101.778,
+      "y": 101.556
+     },
+     "uuid": "00000000-0000-0000-0000-00005c3cc7e3"
+    },
+    {
+     "description": "Zone [/AC_N] on F.Cu, priority 0",
+     "pos": {
+      "x": 143.18,
+      "y": 131.877
+     },
+     "uuid": "00000000-0000-0000-0000-000000000000"
+    }
+   ],
+   "severity": "error",
+   "type": "lib_footprint_issues"
+  },
+  {
+   "description": "The current configuration does not include the footprint library 'Pin_Headers'",
+   "items": [
+    {
+     "description": "Footprint J3",
+     "pos": {
+      "x": 105.5,
+      "y": 102.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c3d074e"
+    },
+    {
+     "description": "Zone [/AC_N] on F.Cu, priority 0",
+     "pos": {
+      "x": 143.18,
+      "y": 131.877
+     },
+     "uuid": "00000000-0000-0000-0000-000000000000"
+    }
+   ],
+   "severity": "error",
+   "type": "lib_footprint_issues"
+  },
+  {
+   "description": "Footprint 'KiCad-Logo2_12mm_SilkScreen' does not match copy in library 'Symbol'",
+   "items": [
+    {
+     "description": "Footprint REF**",
+     "pos": {
+      "x": 134.036,
+      "y": 125.654
+     },
+     "uuid": "00000000-0000-0000-0000-00005c46c87e"
+    },
+    {
+     "description": "Zone [/AC_N] on F.Cu, priority 0",
+     "pos": {
+      "x": 143.18,
+      "y": 131.877
+     },
+     "uuid": "00000000-0000-0000-0000-000000000000"
+    }
+   ],
+   "severity": "error",
+   "type": "lib_footprint_mismatch"
+  },
+  {
+   "description": "Thermal relief connection to zone incomplete (layer B.Cu; zone min spoke count 2; actual 1)",
+   "items": [
+    {
+     "description": "Zone [/+5V] on B.Cu, priority 0",
+     "pos": {
+      "x": 100.0,
+      "y": 100.0
+     },
+     "uuid": "00000000-0000-0000-0000-00005c4704b6"
+    },
+    {
+     "description": "PTH pad 2 [/+5V] of J3",
+     "pos": {
+      "x": 108.04,
+      "y": 102.0
+     },
+     "uuid": "b45fd4e0-ad2d-4782-b8f9-3710a9fa73e4"
+    }
+   ],
+   "severity": "error",
+   "type": "starved_thermal"
+  },
+  {
+   "description": "Silkscreen clipped by solder mask",
+   "items": [
+    {
+     "description": "Segment on F.Silkscreen",
+     "pos": {
+      "x": 100.635,
+      "y": 132.385
+     },
+     "uuid": "bde2c5ba-5f1c-4e45-8757-d882a08d066f"
+    },
+    {
+     "description": "Zone [/AC_N] on F.Cu, priority 0",
+     "pos": {
+      "x": 143.18,
+      "y": 131.877
+     },
+     "uuid": "00000000-0000-0000-0000-000000000000"
+    }
+   ],
+   "severity": "error",
+   "type": "silk_over_copper"
+  },
+  {
+   "description": "Silkscreen clipped by solder mask",
+   "items": [
+    {
+     "description": "Segment on F.Silkscreen",
+     "pos": {
+      "x": 103.175,
+      "y": 138.735
+     },
+     "uuid": "317100ce-770f-453c-9368-675871e69129"
+    },
+    {
+     "description": "Zone [/AC_N] on F.Cu, priority 0",
+     "pos": {
+      "x": 143.18,
+      "y": 131.877
+     },
+     "uuid": "00000000-0000-0000-0000-000000000000"
+    }
+   ],
+   "severity": "error",
+   "type": "silk_over_copper"
+  },
+  {
+   "description": "Silkscreen clipped by solder mask",
+   "items": [
+    {
+     "description": "Segment on F.Silkscreen",
+     "pos": {
+      "x": 103.175,
+      "y": 138.735
+     },
+     "uuid": "8257e0c5-d7dc-4d73-906d-6c5b60a4525f"
+    },
+    {
+     "description": "Zone [/AC_N] on F.Cu, priority 0",
+     "pos": {
+      "x": 143.18,
+      "y": 131.877
+     },
+     "uuid": "00000000-0000-0000-0000-000000000000"
+    }
+   ],
+   "severity": "error",
+   "type": "silk_over_copper"
+  },
+  {
+   "description": "Silkscreen clipped by solder mask",
+   "items": [
+    {
+     "description": "PCB text 'NPN' on F.Silkscreen",
+     "pos": {
+      "x": 153.1495,
+      "y": 101.397
+     },
+     "uuid": "00000000-0000-0000-0000-00005c3d27d5"
+    },
+    {
+     "description": "Zone [/AC_N] on F.Cu, priority 0",
+     "pos": {
+      "x": 143.18,
+      "y": 131.877
+     },
+     "uuid": "00000000-0000-0000-0000-000000000000"
+    }
+   ],
+   "severity": "error",
+   "type": "silk_over_copper"
+  },
+  {
+   "description": "Silkscreen clipped by solder mask",
+   "items": [
+    {
+     "description": "PCB text 'GND' on B.Silkscreen",
+     "pos": {
+      "x": 154.864,
+      "y": 118.4912
+     },
+     "uuid": "d9d3d2b4-3253-485f-9b2b-ca1293ceaad8"
+    },
+    {
+     "description": "Zone [/AC_N] on F.Cu, priority 0",
+     "pos": {
+      "x": 143.18,
+      "y": 131.877
+     },
+     "uuid": "00000000-0000-0000-0000-000000000000"
+    }
+   ],
+   "severity": "error",
+   "type": "silk_over_copper"
+  },
+  {
+   "description": "Silkscreen clipped by solder mask",
+   "items": [
+    {
+     "description": "PCB text '+5V' on B.Silkscreen",
+     "pos": {
+      "x": 155.118,
+      "y": 110.922
+     },
+     "uuid": "9810d318-251b-4e3a-9d7a-7b9b08579daf"
+    },
+    {
+     "description": "Zone [/AC_N] on F.Cu, priority 0",
+     "pos": {
+      "x": 143.18,
+      "y": 131.877
+     },
+     "uuid": "00000000-0000-0000-0000-000000000000"
+    }
+   ],
+   "severity": "error",
+   "type": "silk_over_copper"
+  },
+  {
+   "description": "Silkscreen clipped by solder mask",
+   "items": [
+    {
+     "description": "Arc of Q1 on F.Silkscreen",
+     "pos": {
+      "x": 153.34,
+      "y": 104.826
+     },
+     "uuid": "852c5b42-af7c-4295-bad6-4f4ce7c09561"
+    },
+    {
+     "description": "Zone [/AC_N] on F.Cu, priority 0",
+     "pos": {
+      "x": 143.18,
+      "y": 131.877
+     },
+     "uuid": "00000000-0000-0000-0000-000000000000"
+    }
+   ],
+   "severity": "error",
+   "type": "silk_over_copper"
+  },
+  {
+   "description": "Silkscreen clipped by solder mask",
+   "items": [
+    {
+     "description": "Segment of R1 on F.Silkscreen",
+     "pos": {
+      "x": 151.943,
+      "y": 109.549
+     },
+     "uuid": "d2051ab9-a810-4b49-9e6a-b882631c92d3"
+    },
+    {
+     "description": "Zone [/AC_N] on F.Cu, priority 0",
+     "pos": {
+      "x": 143.18,
+      "y": 131.877
+     },
+     "uuid": "00000000-0000-0000-0000-000000000000"
+    }
+   ],
+   "severity": "error",
+   "type": "silk_over_copper"
+  },
+  {
+   "description": "Silkscreen clipped by solder mask",
+   "items": [
+    {
+     "description": "Segment of R1 on F.Silkscreen",
+     "pos": {
+      "x": 151.943,
+      "y": 117.629
+     },
+     "uuid": "ef2fb649-7211-4518-963c-ce9f84456cb1"
+    },
+    {
+     "description": "Zone [/AC_N] on F.Cu, priority 0",
+     "pos": {
+      "x": 143.18,
+      "y": 131.877
+     },
+     "uuid": "00000000-0000-0000-0000-000000000000"
+    }
+   ],
+   "severity": "error",
+   "type": "silk_over_copper"
+  },
+  {
+   "description": "Silkscreen clipped by solder mask",
+   "items": [
+    {
+     "description": "Polygon of REF** on B.Silkscreen",
+     "pos": {
+      "x": 129.91583,
+      "y": 126.313791
+     },
+     "uuid": "a4e19b78-99d8-4131-8fad-793b9d9593a8"
+    },
+    {
+     "description": "Zone [/AC_N] on F.Cu, priority 0",
+     "pos": {
+      "x": 143.18,
+      "y": 131.877
+     },
+     "uuid": "00000000-0000-0000-0000-000000000000"
+    }
+   ],
+   "severity": "error",
+   "type": "silk_over_copper"
+  },
+  {
+   "description": "Silkscreen clipped by solder mask",
+   "items": [
+    {
+     "description": "Polygon of REF** on B.Silkscreen",
+     "pos": {
+      "x": 132.975777,
+      "y": 138.082251
+     },
+     "uuid": "722b479c-2b2d-4d07-b1bc-9e705fdea501"
+    },
+    {
+     "description": "Zone [/AC_N] on F.Cu, priority 0",
+     "pos": {
+      "x": 143.18,
+      "y": 131.877
+     },
+     "uuid": "00000000-0000-0000-0000-000000000000"
+    }
+   ],
+   "severity": "error",
+   "type": "silk_over_copper"
+  },
+  {
+   "description": "Silkscreen clipped by solder mask",
+   "items": [
+    {
+     "description": "Polygon of REF** on B.Silkscreen",
+     "pos": {
+      "x": 129.177172,
+      "y": 107.350535
+     },
+     "uuid": "ff8393d5-28b4-4894-aac9-c64345b992de"
+    },
+    {
+     "description": "Zone [/AC_N] on F.Cu, priority 0",
+     "pos": {
+      "x": 143.18,
+      "y": 131.877
+     },
+     "uuid": "00000000-0000-0000-0000-000000000000"
+    }
+   ],
+   "severity": "error",
+   "type": "silk_over_copper"
+  },
+  {
+   "description": "Front solder mask aperture bridges items with different nets",
+   "items": [
+    {
+     "description": "PTH pad 1 [/GND] of Q1",
+     "pos": {
+      "x": 152.07,
+      "y": 104.826
+     },
+     "uuid": "de3b6ac2-99d5-4bac-8a52-a6e07fa4cce1"
+    },
+    {
+     "description": "PTH pad 2 [/LCD_CTL] of Q1",
+     "pos": {
+      "x": 153.34,
+      "y": 103.556
+     },
+     "uuid": "dc1a9667-76eb-4dd4-847c-5bdeb62b6f65"
+    }
+   ],
+   "severity": "error",
+   "type": "solder_mask_bridge"
+  },
+  {
+   "description": "Rear solder mask aperture bridges items with different nets",
+   "items": [
+    {
+     "description": "PTH pad 1 [/GND] of Q1",
+     "pos": {
+      "x": 152.07,
+      "y": 104.826
+     },
+     "uuid": "de3b6ac2-99d5-4bac-8a52-a6e07fa4cce1"
+    },
+    {
+     "description": "PTH pad 2 [/LCD_CTL] of Q1",
+     "pos": {
+      "x": 153.34,
+      "y": 103.556
+     },
+     "uuid": "dc1a9667-76eb-4dd4-847c-5bdeb62b6f65"
+    }
+   ],
+   "severity": "error",
+   "type": "solder_mask_bridge"
+  },
+  {
+   "description": "Front solder mask aperture bridges items with different nets",
+   "items": [
+    {
+     "description": "PTH pad 2 [/LCD_CTL] of Q1",
+     "pos": {
+      "x": 153.34,
+      "y": 103.556
+     },
+     "uuid": "dc1a9667-76eb-4dd4-847c-5bdeb62b6f65"
+    },
+    {
+     "description": "PTH pad 3 [/LCD_GND] of Q1",
+     "pos": {
+      "x": 154.61,
+      "y": 104.826
+     },
+     "uuid": "b254dc16-c03a-43ae-a3aa-adb19683f9c8"
+    }
+   ],
+   "severity": "error",
+   "type": "solder_mask_bridge"
+  },
+  {
+   "description": "Rear solder mask aperture bridges items with different nets",
+   "items": [
+    {
+     "description": "PTH pad 2 [/LCD_CTL] of Q1",
+     "pos": {
+      "x": 153.34,
+      "y": 103.556
+     },
+     "uuid": "dc1a9667-76eb-4dd4-847c-5bdeb62b6f65"
+    },
+    {
+     "description": "PTH pad 3 [/LCD_GND] of Q1",
+     "pos": {
+      "x": 154.61,
+      "y": 104.826
+     },
+     "uuid": "b254dc16-c03a-43ae-a3aa-adb19683f9c8"
+    }
+   ],
+   "severity": "error",
+   "type": "solder_mask_bridge"
+  },
+  {
+   "description": "Silkscreen clearance",
+   "items": [
+    {
+     "description": "PCB text 'AC/L' on F.Silkscreen",
+     "pos": {
+      "x": 150.8,
+      "y": 136.576
+     },
+     "uuid": "00000000-0000-0000-0000-00005c3d15f9"
+    },
+    {
+     "description": "Segment of J1 on F.Silkscreen",
+     "pos": {
+      "x": 151.69,
+      "y": 128.03
+     },
+     "uuid": "0d04d98d-bfbf-4bfd-8079-594161978952"
+    }
+   ],
+   "severity": "error",
+   "type": "silk_overlap"
+  },
+  {
+   "description": "Silkscreen clearance",
+   "items": [
+    {
+     "description": "PCB text 'AC/N' on F.Silkscreen",
+     "pos": {
+      "x": 150.8,
+      "y": 129.464
+     },
+     "uuid": "00000000-0000-0000-0000-00005c3d1a1b"
+    },
+    {
+     "description": "Segment of J1 on F.Silkscreen",
+     "pos": {
+      "x": 151.69,
+      "y": 128.03
+     },
+     "uuid": "0d04d98d-bfbf-4bfd-8079-594161978952"
+    }
+   ],
+   "severity": "error",
+   "type": "silk_overlap"
+  }
+ ]
+}
