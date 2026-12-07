@@ -172,5 +172,23 @@ def test_duplicate_references_pick_nearest_instance() -> None:
             }
         ]
     }
-    res = import_drc(report, fps, {})
+    res = import_drc(report, fps, {}, ImportOptions(drop_courtyards_overlap=False))
     assert res.violations[0]["ids"] == ["fp:b"]
+
+
+def test_courtyards_overlap_dropped_by_default_and_kept_on_request() -> None:
+    fps = [FootprintRef("R1", "fp:a", 0.0, 0.0)]
+    report = {
+        "violations": [
+            {
+                "type": "courtyards_overlap",
+                "severity": "error",
+                "description": "Courtyards overlap",
+                "items": [{"description": "Footprint R1", "pos": {"x": 0.0, "y": 0.0}, "uuid": "z"}],
+            }
+        ]
+    }
+    default = import_drc(report, fps, {})
+    assert default.violations == [] and default.dropped == {"courtyards_overlap": 1}
+    kept = import_drc(report, fps, {}, ImportOptions(drop_courtyards_overlap=False))
+    assert [v["rule"] for v in kept.violations] == ["DRC-courtyards_overlap"] and kept.dropped == {}

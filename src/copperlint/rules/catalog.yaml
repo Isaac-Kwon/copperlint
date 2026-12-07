@@ -2,10 +2,10 @@
 # Rule ids are never reused for another meaning. A rule registered in code must appear here with
 # status "implemented". MANUAL items have no rule yet; every report lists them with attestation state.
 rules:
-  - {id: HARD-OVERLAP, tier: HARD, stage: placement, milestone: M1, status: planned}
-  - {id: HARD-OUTLINE, tier: HARD, stage: placement, milestone: M1, status: planned}
-  - {id: HARD-ANCHOR, tier: HARD, stage: placement, milestone: M1, status: planned}
-  - {id: HARD-KEEPOUT, tier: HARD, stage: placement, milestone: M1, status: planned}
+  - {id: HARD-OVERLAP, tier: HARD, stage: placement, milestone: M1, status: implemented}
+  - {id: HARD-OUTLINE, tier: HARD, stage: placement, milestone: M1, status: implemented}
+  - {id: HARD-ANCHOR, tier: HARD, stage: placement, milestone: M1, status: implemented}
+  - {id: HARD-KEEPOUT, tier: HARD, stage: placement, milestone: M1, status: implemented}
   - {id: DRC-courtyards_overlap, tier: HARD, stage: placement, milestone: M1, status: planned}
   - {id: DRC-pth_inside_courtyard, tier: HARD, stage: placement, milestone: M1, status: planned}
   - {id: DRC-npth_inside_courtyard, tier: HARD, stage: placement, milestone: M1, status: planned}

@@ -1,0 +1,305 @@
+"""HARD-OVERLAP: exact synthetic cases, perturbation properties, delta == full, smoke on committed boards."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+import pytest
+from hard_boards import MM, Part, build, centred, move_of, pose_after, rect, row, run, totals
+from hypothesis import HealthCheck, given, settings
+from hypothesis import strategies as st
+
+import copperlint.rules.builtin  # noqa: F401  (registers the rules)
+from copperlint.core.model import Polygon, Routing
+from copperlint.rules.base import Move, RuleContext
+from copperlint.rules.builtin.hard_overlap import HardOverlap
+from copperlint.rules.engine import lint_body
+from copperlint.rules.registry import REGISTRY, RuleSet, load_catalog
+
+RULE = HardOverlap()
+ROOT = Path(__file__).resolve().parents[4]
+
+
+def two(dx: int, dy: int = 0, **kw: object) -> tuple[Part, Part]:
+    return Part("A", MM, MM, 0, 0), Part("B", MM, MM, dx, dy, **kw)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    ("dx", "fires", "area", "mag"),
+    [(MM + 1, False, 0, 0), (MM, False, 0, 0), (MM - 1, True, MM, 1), (MM // 2, True, 500_000 * MM, MM // 2)],
+)
+def test_axis_aligned_limit(dx: int, fires: bool, area: int, mag: int) -> None:
+    static, placement, _ = build(list(two(dx)))
+    vs, _ = run(RULE, static, placement)
+    assert bool(vs) is fires
+    if fires:
+        (v,) = vs
+        assert (v.measured, v.limit, v.magnitude, v.unit, v.side, v.discriminator) == (
+            area,
+            0,
+            mag,
+            "mm2",
+            "top",
+            "top",
+        )
+
+
+def test_diagonal_offset_uses_smaller_penetration() -> None:
+    static, placement, _ = build(list(two(MM // 2, MM // 4)))
+    (v,), _ = run(RULE, static, placement)
+    assert v.measured == (MM // 2) * (3 * MM // 4)
+    assert v.magnitude == MM // 2
+    assert v.at == (MM // 4, MM // 8)
+
+
+def test_intersection_centre_is_box_centre() -> None:
+    static, placement, _ = build(list(two(MM // 2, 0)))
+    (v,), _ = run(RULE, static, placement)
+    # A spans -0.5..0.5, B spans 0..1: intersection x 0..0.5 -> centre 0.25 mm; y -0.5..0.5 -> 0
+    assert v.at == (MM // 4, 0)
+
+
+def test_bottom_vs_top_no_violation_and_opposite_courtyard_fires() -> None:
+    a, b = two(MM // 2, side=1)
+    static, placement, _ = build([a, b])
+    assert run(RULE, static, placement)[0] == []
+    a2 = Part("A", MM, MM, 0, 0, opposite=(centred(MM),))
+    static, placement, _ = build([a2, b])
+    (v,), _ = run(RULE, static, placement)
+    assert v.side == "bottom" and v.discriminator == "bottom"
+
+
+def test_l_shape_aabb_overlap_without_polygon_overlap() -> None:
+    ell = Polygon(
+        np.array(
+            [[0, 0], [4 * MM, 0], [4 * MM, MM], [MM, MM], [MM, 4 * MM], [0, 4 * MM]],
+            dtype=np.int64,
+        )
+    )
+    sq = Part("B", mount=(rect(2 * MM, 2 * MM, 3 * MM, 3 * MM),))
+    static, placement, _ = build([Part("A", mount=(ell,)), sq])
+    assert run(RULE, static, placement)[0] == []
+    sq2 = Part("B", mount=(rect(2 * MM, MM // 2, 3 * MM, 3 * MM // 2),))
+    static, placement, _ = build([Part("A", mount=(ell,)), sq2])
+    (v,), _ = run(RULE, static, placement)
+    assert v.measured == MM * MM // 2
+
+
+def test_rotated_square_touching_at_vertex() -> None:
+    # A square rotated 45 degrees has its vertex at distance 0.5 * sqrt(2) mm from the centre.
+    a = Part("A", 2 * MM, 2 * MM, 0, 0, rot=45_000)
+    reach = 1_414_214  # sqrt(2) mm, rounded; vertex of A at (sqrt2, 0) rotated, so B starts right of it
+    b = Part("B", MM, MM, reach + MM // 2 + 1, 0)
+    static, placement, _ = build([a, b])
+    assert run(RULE, static, placement)[0] == []
+    b2 = Part("B", MM, MM, reach + MM // 2 - 1000, 0)
+    static, placement, _ = build([a, b2])
+    (v,), _ = run(RULE, static, placement)
+    assert v.measured > 0 and v.magnitude is not None and v.magnitude > 0
+
+
+def test_missing_courtyard_is_unknown_not_checked() -> None:
+    a, b = two(0)
+    b.no_courtyard = True
+    static, placement, _ = build([a, b])
+    vs, ctx = run(RULE, static, placement)
+    assert vs == []
+    assert [(u.kind, u.refs) for u in ctx.unknowns] == [("courtyard_missing", ("B",))]
+
+
+def test_exempt_pair() -> None:
+    static, placement, _ = build(list(two(0)))
+    assert run(RULE, static, placement)[0] != []
+    rule = HardOverlap(exempt_pairs=[("A", "B")])
+    assert run(rule, static, placement)[0] == []
+    state = rule.prepare(static, placement, Routing(), {}, RuleContext(rule.id, 0.0, {}))
+    mv = move_of(placement, 0, 0, 0)
+    assert rule.delta_cost(state, mv).hard_count == 0
+
+
+def test_min_area_threshold() -> None:
+    static, placement, _ = build(list(two(MM - 1)))
+    assert run(HardOverlap(min_area_nm2=MM), static, placement)[0] == []
+    assert len(run(HardOverlap(min_area_nm2=MM - 1), static, placement)[0]) == 1
+
+
+def test_violation_id_independent_of_depth() -> None:
+    from copperlint.rules.report import violation_id
+
+    ids = []
+    for dx in (MM // 2, MM // 4):
+        static, placement, _ = build(list(two(dx)))
+        (v,), _ = run(RULE, static, placement)
+        ids.append(violation_id(v.rule, v.ids, v.discriminator))
+    assert ids[0] == ids[1]
+
+
+def test_fix_moves_unlocked_part_away_and_both_locked_has_none() -> None:
+    a, b = two(MM // 2)
+    static, placement, _ = build([a, b])
+    (v,), _ = run(RULE, static, placement)
+    fixes = RULE.fix_actions(v)
+    assert [f.tool for f in fixes] == ["nudge", "legalise"]
+    assert fixes[0].args["ref"] == "B" and fixes[0].args["dx_mm"] == 0.501 and fixes[0].args["dy_mm"] == 0
+    a.locked = b.locked = True
+    static, placement, _ = build([a, b])
+    (v,), _ = run(RULE, static, placement)
+    assert RULE.fix_actions(v) == [] and "locked" in RULE.hint(v)
+    a.locked = True
+    b.locked = False
+    static, placement, _ = build([a, b])
+    (v,), _ = run(RULE, static, placement)
+    assert RULE.fix_actions(v)[0].args["ref"] == "B"
+    a.locked, b.locked = False, True
+    static, placement, _ = build([a, b])
+    (v,), _ = run(RULE, static, placement)
+    assert RULE.fix_actions(v)[0].args["ref"] == "A" and RULE.fix_actions(v)[0].args["dx_mm"] == -0.501
+
+
+# ----------------------------------------------------------------------------- properties
+
+
+def _scene() -> list[Part]:
+    parts = []
+    for k in range(12):
+        parts.append(Part(f"R{k}", 2 * MM, MM, (k % 4) * 1_500_000, (k // 4) * 1_200_000))
+    parts.append(Part("U1", 3 * MM, 3 * MM, 9 * MM, 0, opposite=(centred(3 * MM),)))
+    return parts
+
+
+def _translated(parts: list[Part], dx: int, dy: int) -> list[Part]:
+    import dataclasses
+
+    return [dataclasses.replace(p, x=p.x + dx, y=p.y + dy) for p in parts]
+
+
+def _summary(vs: list) -> list[tuple]:
+    return [(v.ids, v.discriminator, v.measured, v.magnitude, v.at) for v in vs]
+
+
+def test_translation_invariance_and_ref_rename() -> None:
+    parts = _scene()
+    static, placement, _ = build(parts)
+    base, _ = run(RULE, static, placement)
+    assert base
+    static2, placement2, _ = build(_translated(parts, 1_234_567, -7_654_321))
+    moved, _ = run(RULE, static2, placement2)
+    assert [(v.ids, v.measured, v.magnitude) for v in base] == [
+        (v.ids, v.measured, v.magnitude) for v in moved
+    ]
+
+
+def test_moving_an_uninvolved_part_changes_nothing() -> None:
+    parts = _scene()
+    static, placement, _ = build(parts)
+    base = _summary(run(RULE, static, placement)[0])
+    far = row(static, "R11")
+    # R11 may be in conflict already; compare against the same board minus its effect: move it far away twice
+    p2 = placement.with_pose(far, x=40 * MM, y=40 * MM)
+    p3 = p2.with_pose(far, x=41 * MM, y=-40 * MM)
+    a = _summary(run(RULE, static, p2)[0])
+    b = _summary(run(RULE, static, p3)[0])
+    assert a == b
+    assert len(a) <= len(base)
+
+
+def test_rotating_board_by_90_degrees_keeps_result() -> None:
+    parts = _scene()
+    rot = []
+    import dataclasses
+
+    for p in parts:
+        rot.append(dataclasses.replace(p, x=-p.y, y=p.x, rot=(p.rot + 90_000) % 360_000))
+    s1, p1, _ = build(parts)
+    s2, p2, _ = build(rot)
+    a, b = run(RULE, s1, p1)[0], run(RULE, s2, p2)[0]
+    assert [(v.ids, v.measured, v.magnitude) for v in a] == [(v.ids, v.measured, v.magnitude) for v in b]
+
+
+def test_perturbation_adds_exactly_one_violation() -> None:
+    parts = [Part(f"R{k}", MM, MM // 2, k * 3 * MM, 0) for k in range(5)]
+    static, placement, _ = build(parts)
+    assert run(RULE, static, placement)[0] == []
+    i = row(static, "R2")
+    p = placement.with_pose(i, x=int(placement.x[i]) - 3 * MM + MM - 100_000)
+    assert len(run(RULE, static, p)[0]) == 1
+
+
+moves_strategy = st.lists(
+    st.tuples(
+        st.integers(0, 12),
+        st.integers(0, 12),
+        st.integers(-4 * MM, 14 * MM),
+        st.integers(-4 * MM, 6 * MM),
+        st.sampled_from([0, 90_000, 45_000, 30_500, 270_000]),
+        st.sampled_from([0, 0, 1]),
+        st.booleans(),
+    ),
+    min_size=1,
+    max_size=12,
+)
+
+
+@settings(max_examples=40, deadline=None, suppress_health_check=[HealthCheck.too_slow])
+@given(moves_strategy)
+def test_full_evaluation_equals_sum_of_deltas(moves: list[tuple]) -> None:
+    static, placement, routing = build(_scene())
+    ctx = RuleContext(RULE.id, 0.0, {})
+    state = RULE.prepare(static, placement, routing, {}, ctx)
+    cur = totals(RULE.violations(static, placement, routing, {}, ctx))
+    for a, b, x, y, rot, side, swap in moves:
+        if swap and a != b:
+            mv = Move(
+                (a, b),
+                (int(placement.x[b]), int(placement.x[a])),
+                (int(placement.y[b]), int(placement.y[a])),
+                (int(placement.rot[a]), int(placement.rot[b])),
+                (int(placement.side[a]), int(placement.side[b])),
+            )
+        else:
+            mv = move_of(placement, a, x, y, rot, side)
+        d = RULE.delta_cost(state, mv)
+        state = RULE.apply(state, mv)
+        placement = pose_after(placement, mv)
+        new = totals(RULE.violations(static, placement, routing, {}, ctx))
+        assert (new[0] - cur[0], new[1] - cur[1]) == (d.hard_count, d.hard_magnitude)
+        cur = new
+        fresh = RULE.prepare(static, placement, routing, {}, ctx)
+        assert RULE.delta_cost(fresh, mv) == RULE.delta_cost(state, mv)
+
+
+def test_swap_of_two_overlapping_parts_counts_pair_once() -> None:
+    static, placement, routing = build([Part("A", MM, MM, 0, 0), Part("B", 2 * MM, MM, MM // 2, 0)])
+    ctx = RuleContext(RULE.id, 0.0, {})
+    state = RULE.prepare(static, placement, routing, {}, ctx)
+    mv = Move((0, 1), (10 * MM, 20 * MM), (0, 0), (0, 0), (0, 0))
+    d = RULE.delta_cost(state, mv)
+    before = totals(RULE.violations(static, placement, routing, {}, ctx))
+    after = totals(RULE.violations(static, pose_after(placement, mv), routing, {}, ctx))
+    assert before[0] == 1 and after == (0, 0)
+    assert (d.hard_count, d.hard_magnitude) == (-before[0], -before[1])
+
+
+# ----------------------------------------------------------------------------- committed boards
+
+BOARDS = {
+    "hasp-switchplate": "HASwitchPlate",
+    "i2c-moisture-sensor": "i2c-moist-sensor",
+    "n0183to2k": "n0183to2k",
+}
+
+
+@pytest.mark.parametrize("name", sorted(BOARDS))
+def test_committed_boards_smoke_and_determinism(name: str) -> None:
+    from copperlint.io.kicad_file.reader import load_board
+
+    res = load_board(ROOT / "fixtures" / "boards" / name / f"{BOARDS[name]}.kicad_pcb")
+    a, _ = run(RULE, res.static, res.placement)
+    b, _ = run(RULE, res.static, res.placement)
+    assert a == b
+    ruleset = RuleSet.from_registry(REGISTRY, load_catalog(), "0.1.0")
+    body1 = lint_body(res.static, res.placement, res.routing, {}, {}, ruleset)
+    body2 = lint_body(res.static, res.placement, res.routing, {}, {}, ruleset)
+    assert body1 == body2
+    assert "HARD-OVERLAP" in body1["summary"]["by_rule"]

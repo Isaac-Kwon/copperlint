@@ -103,6 +103,9 @@ class FootprintRef:
 class ImportOptions:
     include_unconnected: bool = False
     include_noise: bool = False
+    drop_courtyards_overlap: bool = True
+    """Drop DRC ``courtyards_overlap`` items: the HARD-OVERLAP rule reports the same defect with exact
+    areas. Turn off to keep KiCad's own items (for example for a differential check)."""
     nearest_cap_mm: float = NEAREST_CAP_MM
 
 
@@ -226,6 +229,9 @@ def import_drc(
             continue
         if vtype == "unconnected_items" and not opts.include_unconnected:
             dropped["unconnected_items"] += 1
+            continue
+        if vtype == "courtyards_overlap" and opts.drop_courtyards_overlap:
+            dropped[vtype] += 1
             continue
         if vtype in NOISE_TYPES and not opts.include_noise:
             dropped[vtype] += 1

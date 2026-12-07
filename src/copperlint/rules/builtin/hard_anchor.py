@@ -1,0 +1,390 @@
+"""HARD-ANCHOR: an anchored part is off its edge, position, rotation or side.
+
+Each approved anchor entry gives up to four independent checks (``pos``, ``edge``, ``rot``, ``side``), each
+its own violation with the discriminator ``<entry id>/<check>``. Positions in an entry are KiCad board
+coordinates in mm (file frame, y down); they are converted with the board origin. The ``edge`` check uses the
+mount-side courtyard, so a part without one is listed as unknown for that check.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+from fractions import Fraction
+from typing import Any
+
+from copperlint.core.geometry import Q30, dist, sincos_q30
+from copperlint.core.model import BoardStatic, Placement, Routing
+from copperlint.core.units import (
+    FULL_TURN_MDEG,
+    deg_to_mdeg,
+    div_round,
+    mdeg_to_deg,
+    mm_to_nm,
+    nm_to_mm,
+)
+from copperlint.rules.base import (
+    Delta,
+    FixAction,
+    Move,
+    Param,
+    Priority,
+    RuleContext,
+    RuleState,
+    Side,
+    Tier,
+    Unit,
+    Violation,
+)
+from copperlint.rules.builtin._courtyard import Piece, ShapeCache, group_box
+from copperlint.rules.builtin._intent import approved, resolve_token
+from copperlint.rules.builtin._outline import round_sqrt
+from copperlint.rules.registry import REGISTRY
+
+Pose = tuple[int, int, int, int]
+_EDGES = ("N", "E", "S", "W")
+
+
+@dataclass(frozen=True, slots=True)
+class Anchor:
+    entry: str
+    token: str
+    row: int | None
+    at: tuple[int, int] | None  # board-local nm
+    edge: str | None
+    overhang: int
+    rot: int | None  # mdeg
+    side: int | None
+    tol: int | None  # nm; None = rule default
+    rot_deg: float | None
+    side_name: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class _Result:
+    check: str
+    measured: int
+    limit: int
+    unit: Unit
+    at: tuple[int, int]
+    magnitude: int
+
+
+def _number(x: Any) -> float | int | None:
+    return x if isinstance(x, (int, float)) and not isinstance(x, bool) else None
+
+
+def parse_anchors(static: BoardStatic, intent: Mapping[str, Any]) -> list[Anchor]:
+    """Approved anchor entries in file order; ``row`` is ``None`` when the component does not resolve."""
+    ox, oy = static.origin
+    out: list[Anchor] = []
+    for e in approved(intent, "anchors"):
+        token = e.get("component")
+        if not isinstance(token, str):
+            continue
+        at_raw: Any = e.get("at_mm")
+        at: tuple[int, int] | None = None
+        if isinstance(at_raw, (list, tuple)) and len(at_raw) == 2:  # pyright: ignore[reportUnknownArgumentType]
+            x, y = _number(at_raw[0]), _number(at_raw[1])  # pyright: ignore[reportUnknownArgumentType]
+            if x is not None and y is not None:
+                at = (mm_to_nm(x) - ox, mm_to_nm(y) - oy)
+        edge = e.get("edge") if e.get("edge") in _EDGES else None
+        ov = _number(e.get("overhang_mm"))
+        rot = _number(e.get("rot_deg"))
+        tol = _number(e.get("tolerance_mm"))
+        side_name = e.get("side") if e.get("side") in ("top", "bottom") else None
+        out.append(
+            Anchor(
+                entry=str(e.get("id", "")),
+                token=token,
+                row=resolve_token(static, intent, token),
+                at=at,
+                edge=edge,
+                overhang=mm_to_nm(ov) if ov is not None else 0,
+                rot=deg_to_mdeg(rot) if rot is not None else None,
+                side=None if side_name is None else (0 if side_name == "top" else 1),
+                tol=mm_to_nm(tol) if tol is not None else None,
+                rot_deg=float(rot) if rot is not None else None,
+                side_name=side_name,
+            )
+        )
+    return out
+
+
+def _radius(cache: ShapeCache, i: int, pose: Pose) -> int:
+    """Half the diagonal of the part's courtyard box, else of its pad boxes; 0 when it has neither."""
+    x, y, rot, side = pose
+    placed = cache.place(i, x, y, rot, side)
+    box = group_box(placed.both)
+    if box is None:
+        pads: list[Piece] = [p for _, p in cache.pads(i, x, y, rot, side)]
+        box = group_box(pads)
+    if box is None:
+        return 0
+    return div_round(dist((box[0], box[1]), (box[2], box[3])), 2)
+
+
+def _chord(radius: int, phi: int) -> int:
+    """``2 R sin(phi / 2)`` for ``phi`` in millidegrees, exact up to one rounding."""
+    if radius == 0 or phi <= 0:
+        return 0
+    c = sincos_q30(phi)[1]
+    return round_sqrt(Fraction(2 * radius * radius * (Q30 - c), Q30))
+
+
+def check_anchor(
+    a: Anchor,
+    cache: ShapeCache,
+    pose: Pose,
+    outline_box: tuple[int, int, int, int],
+    tol_default: int,
+    rot_tol: int,
+) -> list[_Result]:
+    assert a.row is not None
+    i = a.row
+    x, y, rot, side = pose
+    tol = a.tol if a.tol is not None else tol_default
+    out: list[_Result] = []
+    if a.at is not None:
+        dx, dy = x - a.at[0], y - a.at[1]
+        if dx * dx + dy * dy > tol * tol:
+            d = dist((x, y), a.at)
+            if d > tol:
+                out.append(_Result("pos", d, tol, "mm", a.at, d - tol))
+    if a.edge is not None:
+        box = group_box(cache.place(i, x, y, rot, side).side(side))
+        if box is not None:
+            ex0, ey0, ex1, ey1 = outline_box
+            ov = a.overhang
+            if a.edge == "N":
+                target, actual, at = ey0 - ov, box[1], (div_round(box[0] + box[2], 2), ey0)
+            elif a.edge == "S":
+                target, actual, at = ey1 + ov, box[3], (div_round(box[0] + box[2], 2), ey1)
+            elif a.edge == "W":
+                target, actual, at = ex0 - ov, box[0], (ex0, div_round(box[1] + box[3], 2))
+            else:
+                target, actual, at = ex1 + ov, box[2], (ex1, div_round(box[1] + box[3], 2))
+            d = abs(actual - target)
+            if d > tol:
+                out.append(_Result("edge", d, tol, "mm", at, d - tol))
+    if a.rot is not None:
+        delta = (rot - a.rot) % FULL_TURN_MDEG
+        theta = min(delta, FULL_TURN_MDEG - delta)
+        if theta > rot_tol:
+            out.append(
+                _Result(
+                    "rot", theta, rot_tol, "deg", (x, y), _chord(_radius(cache, i, pose), theta - rot_tol)
+                )
+            )
+    if a.side is not None and side != a.side:
+        out.append(_Result("side", 1, 0, "count", (x, y), 2 * _radius(cache, i, pose)))
+    return out
+
+
+@dataclass(frozen=True)
+class _State(RuleState):
+    cache: ShapeCache
+    by_row: Mapping[int, tuple[Anchor, ...]]
+    outline_box: tuple[int, int, int, int]
+    tol: int
+    rot_tol: int
+    terms: Mapping[int, tuple[int, int]]
+
+
+@dataclass(frozen=True, slots=True)
+class _Fix:
+    ref: str
+    check: str
+    locked: bool
+    anchor: Anchor
+    origin: tuple[int, int]
+    rot_now: int
+
+
+def _side_of(placement: Placement, i: int) -> Side:
+    return "bottom" if int(placement.side[i]) else "top"
+
+
+class HardAnchor:
+    id = "HARD-ANCHOR"
+    tier: Tier = "HARD"
+    version = 1
+    default_priority: Priority | None = None
+    params: Mapping[str, Param] = {
+        "rot_tol_mdeg": Param(0, "mdeg", "provisional default: rotations are discrete, so exact"),
+        "tolerance_mm": Param(
+            0.05, "mm", "provisional default: about half of a typical 0.1 mm connector tolerance"
+        ),
+    }
+    needs: frozenset[str] = frozenset()
+
+    def __init__(self, tolerance_nm: int = 50_000, rot_tol_mdeg: int = 0) -> None:
+        self._tol = int(tolerance_nm)
+        self._rot_tol = int(rot_tol_mdeg)
+        self._fix: dict[tuple[tuple[str, ...], str], _Fix] = {}
+
+    def prepare(
+        self,
+        static: BoardStatic,
+        placement: Placement,
+        routing: Routing,
+        intent: Mapping[str, Any],
+        ctx: RuleContext,
+    ) -> RuleState:
+        by_row: dict[int, list[Anchor]] = {}
+        for a in parse_anchors(static, intent):
+            if a.row is not None:
+                by_row.setdefault(a.row, []).append(a)
+        o = placement.outline.outer.pts
+        outline_box = (int(o[:, 0].min()), int(o[:, 1].min()), int(o[:, 0].max()), int(o[:, 1].max()))
+        cache = ShapeCache(static)
+        frozen = {r: tuple(v) for r, v in by_row.items()}
+        terms: dict[int, tuple[int, int]] = {}
+        for r, anchors in frozen.items():
+            pose = _pose(placement, r)
+            res = [
+                x
+                for a in anchors
+                for x in check_anchor(a, cache, pose, outline_box, self._tol, self._rot_tol)
+            ]
+            terms[r] = (len(res), sum(x.magnitude for x in res))
+        return _State(cache, frozen, outline_box, self._tol, self._rot_tol, terms)
+
+    def violations(
+        self,
+        static: BoardStatic,
+        placement: Placement,
+        routing: Routing,
+        intent: Mapping[str, Any],
+        ctx: RuleContext,
+    ) -> list[Violation]:
+        st = self.prepare(static, placement, routing, intent, ctx)
+        assert isinstance(st, _State)
+        self._fix = {}
+        out: list[Violation] = []
+        for a in parse_anchors(static, intent):
+            if a.row is None:
+                ctx.unknown(
+                    "other", f"{self.id}: component {a.token!r} of anchor {a.entry!r} not found", ids=()
+                )
+                continue
+            i = a.row
+            fp = static.footprints[i]
+            pose = _pose(placement, i)
+            if a.edge is not None and not st.cache.place(i, *pose).side(pose[3]):
+                ctx.unknown(
+                    "courtyard_missing",
+                    f"{self.id}: no courtyard, edge check of anchor {a.entry!r} skipped",
+                    refs=(fp.ref,),
+                    ids=(fp.key,),
+                )
+            for r in check_anchor(a, st.cache, pose, st.outline_box, st.tol, st.rot_tol):
+                disc = f"{a.entry}/{r.check}"
+                self._fix[((fp.key,), disc)] = _Fix(
+                    fp.ref, r.check, bool(placement.locked[i]), a, static.origin, pose[2]
+                )
+                out.append(
+                    Violation(
+                        self.id,
+                        (fp.key,),
+                        (fp.ref,),
+                        disc,
+                        r.measured,
+                        r.limit,
+                        r.unit,
+                        r.at,
+                        magnitude=r.magnitude,
+                        side=_side_of(placement, i),
+                    )
+                )
+        return out
+
+    # ------------------------------------------------------------------ search face
+
+    def _new(self, st: _State, move: Move) -> dict[int, tuple[int, int]]:
+        out: dict[int, tuple[int, int]] = {}
+        for r, x, y, rot, sd in zip(move.rows, move.x, move.y, move.rot, move.side, strict=True):
+            anchors = st.by_row.get(r)
+            if anchors is None:
+                continue
+            res = [
+                q
+                for a in anchors
+                for q in check_anchor(a, st.cache, (x, y, rot, sd), st.outline_box, st.tol, st.rot_tol)
+            ]
+            out[r] = (len(res), sum(q.magnitude for q in res))
+        return out
+
+    def delta_cost(self, state: RuleState, move: Move) -> Delta:
+        assert isinstance(state, _State)
+        count = mag = 0
+        for r, (c, m) in self._new(state, move).items():
+            oc, om = state.terms[r]
+            count += c - oc
+            mag += m - om
+        return Delta(count, mag, 0.0)
+
+    def apply(self, state: RuleState, move: Move) -> RuleState:
+        assert isinstance(state, _State)
+        new = self._new(state, move)
+        if not new:
+            return state
+        terms = dict(state.terms)
+        terms.update(new)
+        return _State(state.cache, state.by_row, state.outline_box, state.tol, state.rot_tol, terms)
+
+    # ------------------------------------------------------------------ report text
+
+    def hint(self, v: Violation) -> str:
+        f = self._fix.get((v.ids, v.discriminator))
+        ref = v.refs[0]
+        if f is None:
+            return f"{ref} does not match its anchor ({v.discriminator})."
+        a = f.anchor
+        measured = f"{nm_to_mm(v.measured):g}"
+        if f.check == "pos" and a.at is not None:
+            text = (
+                f"{ref} is {measured} mm from its anchor position "
+                f"({nm_to_mm(a.at[0] + f.origin[0]):g}, {nm_to_mm(a.at[1] + f.origin[1]):g}) mm."
+            )
+        elif f.check == "edge":
+            text = (
+                f"{ref} should sit on the {a.edge} edge (overhang {nm_to_mm(a.overhang):g} mm); "
+                f"off by {measured} mm."
+            )
+        elif f.check == "rot":
+            text = f"{ref} rotation {mdeg_to_deg(f.rot_now):g} deg, anchor wants {a.rot_deg:g} deg."
+        else:
+            text = f"{ref} must be on the {a.side_name} side."
+        return text + (" (locked)" if f.locked else "")
+
+    def fix_actions(self, v: Violation) -> list[FixAction]:
+        f = self._fix.get((v.ids, v.discriminator))
+        if f is None or f.locked:
+            return []
+        a = f.anchor
+        if f.check == "pos" and a.at is not None:
+            return [
+                FixAction(
+                    "move_to",
+                    {
+                        "ref": f.ref,
+                        "x_mm": nm_to_mm(a.at[0] + f.origin[0]),
+                        "y_mm": nm_to_mm(a.at[1] + f.origin[1]),
+                    },
+                )
+            ]
+        if f.check == "edge" and a.edge is not None:
+            return [FixAction("snap_to_edge", {"ref": f.ref, "side": a.edge})]
+        if f.check == "rot" and a.rot_deg is not None:
+            return [FixAction("rotate", {"ref": f.ref, "rot_deg": a.rot_deg})]
+        if f.check == "side" and a.side_name is not None:
+            return [FixAction("flip", {"ref": f.ref, "side": a.side_name})]
+        return []
+
+
+def _pose(placement: Placement, i: int) -> Pose:
+    return (int(placement.x[i]), int(placement.y[i]), int(placement.rot[i]), int(placement.side[i]))
+
+
+REGISTRY.register(HardAnchor())
