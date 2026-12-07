@@ -281,6 +281,8 @@ class Ring:
         bx0, by0, bx1, by1 = self.bbox
         if px < bx0 * den or px > bx1 * den or py < by0 * den or py > by1 * den:
             return -1
+        if den.bit_length() + max(abs(bx0), abs(bx1)).bit_length() >= 62:
+            return _contains_edges(self.edge_list(), px, py, den)  # the scaled compare would overflow int64
         ylo, yhi = py // den, -((-py) // den)
         m = (np.minimum(self.y0, self.y1) <= yhi) & (np.maximum(self.y0, self.y1) >= ylo)
         m &= np.maximum(self.x0, self.x1) * den >= px

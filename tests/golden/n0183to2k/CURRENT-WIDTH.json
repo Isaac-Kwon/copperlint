@@ -1,0 +1,42 @@
+{
+  "by_rule": null,
+  "rule": "CURRENT-WIDTH",
+  "ruleset_entry": {
+    "needs": [
+      "tracks"
+    ],
+    "params": {
+      "copper_um_default": {
+        "source": "provisional default: 1 oz, used when the stack-up has no thickness",
+        "value": 35.0
+      },
+      "delta_t_c": {
+        "source": "provisional default: a common design target",
+        "value": 10.0
+      },
+      "internal_as_external": {
+        "source": "IPC-2152: internal and external layers heat alike; always on for the ipc2152_table model",
+        "value": false
+      },
+      "k_external": {
+        "source": "IPC-2221B section 6.2",
+        "value": 0.048
+      },
+      "k_internal": {
+        "source": "IPC-2221B section 6.2",
+        "value": 0.024
+      },
+      "model": {
+        "source": "IPC-2221B section 6.2; ipc2152_table reads curves the owner supplies (none by default)",
+        "value": "ipc2221"
+      }
+    },
+    "priority": "P1",
+    "reason": "no current given: no approved current_paths, net class max_current_a or loads",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 9.0
+  },
+  "violations": []
+}

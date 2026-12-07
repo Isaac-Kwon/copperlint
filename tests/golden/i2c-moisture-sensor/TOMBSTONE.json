@@ -1,0 +1,31 @@
+{
+  "by_rule": null,
+  "rule": "TOMBSTONE",
+  "ruleset_entry": {
+    "params": {
+      "c_floor_mm": {
+        "source": "provisional default",
+        "value": 0.1
+      },
+      "delta_um": {
+        "source": "provisional default",
+        "value": 50.0
+      },
+      "max_ratio": {
+        "source": "corpus 85th percentile of 420 small chip parts on 5 public boards (5.7, rounded up); the assembler guides ask for equal trace widths and thermal relief with no number, and a limit of 2 would flag half of the human-routed parts",
+        "value": 6.0
+      },
+      "tombstone_classes": {
+        "source": "provisional default: 0402 and smaller; 0603 optional",
+        "value": "chip_0201,chip_0402"
+      }
+    },
+    "priority": "P2",
+    "reason": "no 2-pad chip part of the configured small package classes",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": []
+}

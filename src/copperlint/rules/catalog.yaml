@@ -21,7 +21,9 @@ rules:
   - {id: LOOP-AREA, tier: SOFT, stage: both, milestone: M2, status: implemented}
   - {id: ESD-FIRST, tier: SOFT, stage: both, milestone: M2, status: implemented}
   - {id: TIMING-PROXY, tier: SOFT, stage: placement, milestone: M2, status: planned}
-  - {id: VIA-IN-PAD, tier: HARD, stage: both, milestone: M2, status: planned}
+  - {id: VIA-IN-PAD, tier: HARD, stage: both, milestone: M2, status: implemented}
+  - {id: TOMBSTONE, tier: SOFT, stage: routing, milestone: M2, status: implemented}
+  - {id: CURRENT-WIDTH, tier: SOFT, stage: routing, milestone: M2, status: implemented}
   - {id: THERM-SEP, tier: SOFT, stage: placement, milestone: M2, status: planned}
   - {id: AREA, tier: SOFT, stage: placement, milestone: M2, status: planned}
   - {id: ORIENT, tier: SOFT, stage: placement, milestone: M2, status: planned}

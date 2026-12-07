@@ -1,0 +1,36 @@
+{
+  "by_rule": {
+    "count": 0,
+    "instances_checked": 8,
+    "instances_fired": 0,
+    "magnitude": 0.0
+  },
+  "rule": "VIA-IN-PAD",
+  "ruleset_entry": {
+    "needs": [
+      "vias"
+    ],
+    "params": {
+      "allow_microvia": {
+        "source": "IPC-2226: a microvia in the pad is the design intent of HDI Type III and above",
+        "value": true
+      },
+      "ep_area_factor": {
+        "source": "provisional default",
+        "value": 4.0
+      },
+      "exempt_thermal_pads": {
+        "source": "provisional default: common fab practice for thermal vias under an exposed pad",
+        "value": true
+      },
+      "policy": {
+        "source": "fab profile via_in_pad.policy; 'forbidden' when the profile has none",
+        "value": "fab"
+      }
+    },
+    "status": "ran",
+    "tier": "HARD",
+    "version": 1
+  },
+  "violations": []
+}

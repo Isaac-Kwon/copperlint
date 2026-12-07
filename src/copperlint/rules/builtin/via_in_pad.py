@@ -1,0 +1,496 @@
+"""VIA-IN-PAD: a via hole inside an SMD pad, against the fab's via-in-pad policy.
+
+For every via and every SMD pad on a copper layer the via spans, the drill disc (centre ``at``, radius
+``drill / 2``) is tested against the pad outline; positive overlap area means the via is in the pad
+(tangent contact is not). Magnitude is how far the via must move so its hole clears the pad edge:
+``drill / 2`` plus the signed distance of the via centre into the pad.
+
+Exempt: the whole rule when the policy allows via-in-pad; filled and capped vias under the policy
+``filled_capped_only``; microvias (parameter); exposed / thermal pads (parameter); pairs on different nets
+(a short, which the DRC reports; listed as unknown here).
+
+Vias are copper and do not move with a placement move, but the pads do: ``delta_cost`` recomputes the
+pads of the moved footprints against the fixed vias, so a move that slides a pad over a via, or off it,
+changes the count and the magnitude exactly as a full evaluation would.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, replace
+from decimal import Decimal, localcontext
+from fractions import Fraction
+from statistics import median_low
+from typing import Any
+
+import numpy as np
+
+from copperlint.copper.kernels import point_segment_dist2
+from copperlint.core.geometry import pad_polygon_on_board, point_in
+from copperlint.core.model import (
+    BoardStatic,
+    Footprint,
+    Pad,
+    PadKind,
+    Placement,
+    Polygon,
+    Routing,
+    Via,
+    ViaKind,
+)
+from copperlint.core.units import Nm, div_round, nm_to_mm
+from copperlint.rules.base import (
+    Delta,
+    FixAction,
+    Move,
+    Param,
+    Priority,
+    RuleContext,
+    RuleState,
+    Tier,
+    Violation,
+)
+from copperlint.rules.registry import REGISTRY
+
+POLICIES = ("fab", "forbidden", "allowed", "filled_capped_only")
+
+PARAMS: Mapping[str, Param] = {
+    "policy": Param(
+        "fab",
+        "none",
+        "fab profile via_in_pad.policy; 'forbidden' when the profile has none",
+        choices=POLICIES,
+    ),
+    "allow_microvia": Param(
+        True, "none", "IPC-2226: a microvia in the pad is the design intent of HDI Type III and above"
+    ),
+    "exempt_thermal_pads": Param(
+        True, "none", "provisional default: common fab practice for thermal vias under an exposed pad"
+    ),
+    "ep_area_factor": Param(4.0, "ratio", "provisional default", minimum=1.0),
+}
+
+_EP_FUNCTION = re.compile(r"^(EP|PAD|THERMAL|GND|VSS)", re.IGNORECASE)
+_FALLBACK_LAYERS = ("F.Cu", "B.Cu")
+_SWAP = {"F.Cu": "B.Cu", "B.Cu": "F.Cu"}
+
+
+# --------------------------------------------------------------------------- exact geometry
+
+
+def _round_sqrt(x: Fraction) -> int:
+    """``sqrt(x)`` rounded half to even (``x >= 0``)."""
+    n, d = x.numerator, x.denominator
+    k = math.isqrt(n // d)
+    lhs, rhs = 4 * n, (2 * k + 1) ** 2 * d
+    if lhs > rhs or (lhs == rhs and k & 1):
+        k += 1
+    return k
+
+
+def _nearest_on_ring(
+    p: tuple[int, int], pts: Sequence[tuple[int, int]]
+) -> tuple[Fraction, Fraction, Fraction]:
+    """Squared distance from ``p`` to the ring and the nearest boundary point (first edge wins a tie)."""
+    best: Fraction | None = None
+    bq = (Fraction(0), Fraction(0))
+    n = len(pts)
+    for k in range(n):
+        a, b = pts[k], pts[(k + 1) % n]
+        d2 = point_segment_dist2(p, a, b)
+        if best is None or d2 < best:
+            best = d2
+            abx, aby = b[0] - a[0], b[1] - a[1]
+            den = abx * abx + aby * aby
+            t = Fraction(0) if den == 0 else Fraction((p[0] - a[0]) * abx + (p[1] - a[1]) * aby, den)
+            t = min(max(t, Fraction(0)), Fraction(1))
+            bq = (a[0] + t * abx, a[1] + t * aby)
+    assert best is not None
+    return best, bq[0], bq[1]
+
+
+@dataclass(frozen=True, slots=True)
+class Hit:
+    """One via hole overlapping one pad."""
+
+    via: int
+    pad: int
+    magnitude: Nm
+    to: tuple[int, int]
+    """A point where the via hole would clear the pad outline (on the line from the nearest edge point)."""
+
+
+def _hole_overlap(via: Via, poly: Polygon) -> tuple[Nm, tuple[int, int]] | None:
+    """``(magnitude, clear point)`` when the drill disc overlaps the outline (positive area), else None."""
+    pts = [(int(a), int(b)) for a, b in poly.pts.tolist()]
+    r = Fraction(via.drill, 2)
+    cx, cy = via.at
+    xs = [p[0] for p in pts]
+    ys = [p[1] for p in pts]
+    if cx + r <= min(xs) or cx - r >= max(xs) or cy + r <= min(ys) or cy - r >= max(ys):
+        return None
+    where = point_in(via.at, poly)
+    d2, qx, qy = _nearest_on_ring(via.at, pts)
+    if where < 0 and d2 >= r * r:
+        return None
+    d = _round_sqrt(d2)
+    inside = where >= 0
+    mag = max(1, div_round(via.drill + 2 * d if inside else via.drill - 2 * d, 2))
+    # clear point: from the nearest edge point, a hole radius further out, away from the pad
+    vx, vy = (qx - cx, qy - cy) if inside else (cx - qx, cy - qy)
+    if vx == 0 and vy == 0:  # centre on the edge: leave through the side the pad centre is not on
+        mx = Fraction(sum(xs), len(xs))
+        my = Fraction(sum(ys), len(ys))
+        vx, vy = qx - mx, qy - my
+        if vx == 0 and vy == 0:
+            return mag, (cx, cy)
+    with localcontext() as c:
+        c.prec = 40
+        norm = (Decimal(vx.numerator) / Decimal(vx.denominator)) ** 2
+        norm += (Decimal(vy.numerator) / Decimal(vy.denominator)) ** 2
+        norm = norm.sqrt()
+        scale = Decimal(r.numerator) / Decimal(r.denominator) / norm
+        tx = (
+            Decimal(qx.numerator) / Decimal(qx.denominator)
+            + Decimal(vx.numerator) / Decimal(vx.denominator) * scale
+        )
+        ty = (
+            Decimal(qy.numerator) / Decimal(qy.denominator)
+            + Decimal(vy.numerator) / Decimal(vy.denominator) * scale
+        )
+        to = (int(tx.to_integral_value("ROUND_HALF_EVEN")), int(ty.to_integral_value("ROUND_HALF_EVEN")))
+    return mag, to
+
+
+# --------------------------------------------------------------------------- pad classification
+
+
+def _courtyard_diagonal(fp: Footprint) -> int:
+    polys = fp.courtyard_mount
+    if polys:
+        lo = np.min([p.pts.min(axis=0) for p in polys], axis=0)
+        hi = np.max([p.pts.max(axis=0) for p in polys], axis=0)
+    else:
+        corners = [
+            (pad.at[0] + s * pad.size[0] // 2, pad.at[1] + t * pad.size[1] // 2)
+            for pad in fp.pads
+            for s in (-1, 1)
+            for t in (-1, 1)
+        ]
+        if not corners:
+            return 0
+        lo = np.array([min(c[0] for c in corners), min(c[1] for c in corners)])
+        hi = np.array([max(c[0] for c in corners), max(c[1] for c in corners)])
+    return _round_sqrt(Fraction(int(hi[0] - lo[0]) ** 2 + int(hi[1] - lo[1]) ** 2))
+
+
+def exposed_pads(fp: Footprint, area_factor: float) -> frozenset[int]:
+    """Indices of the exposed / thermal pads: by area and position, or by number and pin function."""
+    smd = [i for i, p in enumerate(fp.pads) if p.kind in (PadKind.SMD, PadKind.CONNECT)]
+    if not smd:
+        return frozenset()
+    areas = [fp.pads[i].size[0] * fp.pads[i].size[1] for i in smd]
+    med = median_low(areas)
+    diag = _courtyard_diagonal(fp)
+    out: set[int] = set()
+    numbers = {p.number for p in fp.pads if p.number.isdigit()}
+    nums = sorted(int(n) for n in numbers)
+    ep_number = str(nums[-1]) if len(nums) >= 2 and nums == list(range(1, len(nums) + 1)) else None
+    for i in smd:
+        pad = fp.pads[i]
+        by_size = (
+            areas[smd.index(i)] >= area_factor * med
+            and diag > 0
+            and 10 * _round_sqrt(Fraction(pad.at[0] ** 2 + pad.at[1] ** 2)) <= diag
+        )
+        by_name = pad.number in ("", "EP") or (
+            ep_number is not None and pad.number == ep_number and _EP_FUNCTION.match(pad.pinfunction or "")
+        )
+        if by_size or by_name:
+            out.add(i)
+    return frozenset(out)
+
+
+def pad_layers(pad: Pad, side: int, copper: Sequence[str]) -> frozenset[str]:
+    out: set[str] = set()
+    for name in pad.layers:
+        if name == "*.Cu":
+            out.update(copper)
+        elif name.endswith(".Cu"):
+            out.add(_SWAP.get(name, name) if side == 1 else name)
+    return frozenset(out & set(copper))
+
+
+def via_layers(via: Via, copper: Sequence[str]) -> frozenset[str]:
+    try:
+        a, b = copper.index(via.layers[0]), copper.index(via.layers[1])
+    except ValueError:
+        return frozenset()
+    lo, hi = min(a, b), max(a, b)
+    return frozenset(copper[lo : hi + 1])
+
+
+# --------------------------------------------------------------------------- state
+
+
+@dataclass(frozen=True, eq=False)
+class ViaPadState(RuleState):
+    fps: tuple[Footprint, ...]
+    pose: tuple[tuple[int, int, int, int], ...]
+    vias: tuple[Via, ...]
+    """Vias that count at all (policy, protection and microvia exemptions applied)."""
+    via_index: tuple[int, ...]
+    """Position of each counted via in ``Routing.vias``."""
+    via_span: tuple[frozenset[str], ...]
+    via_xy: np.ndarray  # type: ignore[type-arg]
+    via_r: np.ndarray  # type: ignore[type-arg]
+    copper: tuple[str, ...]
+    exposed: tuple[frozenset[int], ...]
+    exempt_thermal: bool
+    per_row: tuple[tuple[int, int], ...]
+    """Cached ``(count, magnitude)`` of each row at its current pose."""
+
+
+def _policy(ctx: RuleContext) -> str:
+    chosen = str(ctx.param("policy", PARAMS))
+    if chosen != "fab":
+        return chosen
+    raw = ctx.fab.get("via_in_pad")
+    found = raw.get("policy") if isinstance(raw, Mapping) else None  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+    return found if found in POLICIES[1:] else "forbidden"
+
+
+def _copper_layers(static: BoardStatic) -> tuple[str, ...]:
+    return static.stackup.copper_layers or _FALLBACK_LAYERS
+
+
+def _build(static: BoardStatic, placement: Placement, routing: Routing, ctx: RuleContext) -> ViaPadState:
+    policy = _policy(ctx)
+    allow_micro = bool(ctx.param("allow_microvia", PARAMS))
+    copper = _copper_layers(static)
+    counted: list[Via] = []
+    index: list[int] = []
+    unknown_protection = False
+    if policy != "allowed":
+        for k, v in enumerate(routing.vias):
+            if allow_micro and v.kind is ViaKind.MICRO:
+                continue
+            if policy == "filled_capped_only":
+                if v.filling is None or v.capping is None:
+                    unknown_protection = True
+                elif v.filling and v.capping:
+                    continue
+            counted.append(v)
+            index.append(k)
+    if unknown_protection:
+        ctx.unknown(
+            "VIA-IN-PAD:via_protection_unknown", "via fill / cap not in the file; treated as not filled"
+        )
+    factor = float(ctx.param("ep_area_factor", PARAMS))
+    exposed = tuple(exposed_pads(fp, factor) for fp in static.footprints)
+    pose = tuple(
+        (int(x), int(y), int(r), int(s))
+        for x, y, r, s in zip(
+            placement.x.tolist(),
+            placement.y.tolist(),
+            placement.rot.tolist(),
+            placement.side.tolist(),
+            strict=True,
+        )
+    )
+    state = ViaPadState(
+        static.footprints,
+        pose,
+        tuple(counted),
+        tuple(index),
+        tuple(via_layers(v, copper) for v in counted),
+        np.array([v.at for v in counted], dtype=np.int64).reshape(-1, 2),
+        np.array([v.drill for v in counted], dtype=np.int64),
+        copper,
+        exposed,
+        bool(ctx.param("exempt_thermal_pads", PARAMS)),
+        (),
+    )
+    rows = tuple(_row_total(state, r, pose[r]) for r in range(len(pose)))
+    return replace(state, per_row=rows)
+
+
+def _row_hits(state: ViaPadState, row: int, pose: tuple[int, int, int, int]) -> list[tuple[Hit, bool]]:
+    """Hits of footprint ``row`` at ``pose``: ``(hit, net_mismatch)`` sorted by (via, pad)."""
+    fp = state.fps[row]
+    out: list[tuple[Hit, bool]] = []
+    if not state.vias:
+        return out
+    for pi, pad in enumerate(fp.pads):
+        if pad.kind not in (PadKind.SMD, PadKind.CONNECT):
+            continue
+        if state.exempt_thermal and pi in state.exposed[row]:
+            continue
+        layers = pad_layers(pad, pose[3], state.copper)
+        if not layers:
+            continue
+        poly = pad_polygon_on_board(pad, *pose)
+        lo = poly.pts.min(axis=0)
+        hi = poly.pts.max(axis=0)
+        r = state.via_r // 2 + 1
+        near = np.nonzero(
+            (state.via_xy[:, 0] + r > lo[0])
+            & (state.via_xy[:, 0] - r < hi[0])
+            & (state.via_xy[:, 1] + r > lo[1])
+            & (state.via_xy[:, 1] - r < hi[1])
+        )[0]
+        for k in near.tolist():
+            if not (state.via_span[k] & layers):
+                continue
+            found = _hole_overlap(state.vias[k], poly)
+            if found is None:
+                continue
+            mismatch = state.vias[k].net != pad.net
+            out.append((Hit(state.via_index[k], pi, found[0], found[1]), mismatch))
+    out.sort(key=lambda t: (t[0].via, t[0].pad))
+    return out
+
+
+def _row_total(state: ViaPadState, row: int, pose: tuple[int, int, int, int]) -> tuple[int, int]:
+    live = [h for h, mismatch in _row_hits(state, row, pose) if not mismatch]
+    return len(live), sum(h.magnitude for h in live)
+
+
+# --------------------------------------------------------------------------- rule
+
+
+class ViaInPad:
+    id = "VIA-IN-PAD"
+    tier: Tier = "HARD"
+    version = 1
+    default_priority: Priority | None = None
+    params: Mapping[str, Param] = PARAMS
+    needs: frozenset[str] = frozenset({"vias"})
+
+    def violations(
+        self,
+        static: BoardStatic,
+        placement: Placement,
+        routing: Routing,
+        intent: Mapping[str, Any],
+        ctx: RuleContext,
+    ) -> list[Violation]:
+        state = _build(static, placement, routing, ctx)
+        out: list[Violation] = []
+        for row, fp in enumerate(static.footprints):
+            pose = state.pose[row]
+            for hit, mismatch in _row_hits(state, row, pose):
+                via = routing.vias[hit.via]
+                pad = fp.pads[hit.pad]
+                if mismatch:
+                    ctx.unknown(
+                        "VIA-IN-PAD:net_mismatch",
+                        f"via on {via.net!r} overlaps pad {fp.ref}.{pad.number} on {pad.net!r}",
+                        (fp.ref,),
+                        (fp.key,),
+                    )
+                    continue
+                vid = via.uuid or f"via#{hit.via}"
+                dup = sum(1 for p in fp.pads if p.number == pad.number) > 1
+                pad_id = f"{fp.key}:{pad.number}" + (f"#{hit.pad}" if dup else "")
+                on_bottom = ("B.Cu" in pad_layers(pad, pose[3], state.copper)) and (
+                    "F.Cu" not in pad_layers(pad, pose[3], state.copper)
+                )
+                out.append(
+                    Violation(
+                        self.id,
+                        (fp.key,),
+                        (fp.ref,),
+                        f"via:{vid}|pad:{pad_id}",
+                        hit.magnitude,
+                        0,
+                        "mm",
+                        via.at,
+                        magnitude=hit.magnitude,
+                        side="bottom" if on_bottom else "top",
+                        nets=(via.net,) if via.net else (),
+                        pins=(f"{fp.ref}.{pad.number}",),
+                        extra={
+                            "via": vid,
+                            "drill": via.drill,
+                            "to_x": hit.to[0],
+                            "to_y": hit.to[1],
+                            "pad_number": pad.number,
+                            "policy": _policy(ctx),
+                        },
+                    )
+                )
+        out.sort(key=lambda v: (v.discriminator, v.ids))
+        return out
+
+    def instance_counts(
+        self,
+        static: BoardStatic,
+        placement: Placement,
+        routing: Routing,
+        intent: Mapping[str, Any],
+        ctx: RuleContext,
+        violations: Sequence[Violation],
+    ) -> tuple[int, int]:
+        """Instances are the counted vias (not exempt by policy, protection or microvia type)."""
+        state = _build(static, placement, routing, ctx)
+        return len(state.vias), len({v.extra["via"] for v in violations})
+
+    def prepare(
+        self,
+        static: BoardStatic,
+        placement: Placement,
+        routing: Routing,
+        intent: Mapping[str, Any],
+        ctx: RuleContext,
+    ) -> RuleState:
+        return _build(static, placement, routing, ctx)
+
+    def delta_cost(self, state: RuleState, move: Move) -> Delta:
+        assert isinstance(state, ViaPadState)
+        count = mag = 0
+        for k, row in enumerate(move.rows):
+            new = _row_total(state, row, (move.x[k], move.y[k], move.rot[k], move.side[k]))
+            old = state.per_row[row]
+            count += new[0] - old[0]
+            mag += new[1] - old[1]
+        return Delta(count, mag, 0.0)
+
+    def apply(self, state: RuleState, move: Move) -> RuleState:
+        assert isinstance(state, ViaPadState)
+        pose = list(state.pose)
+        rows = list(state.per_row)
+        for k, row in enumerate(move.rows):
+            pose[row] = (move.x[k], move.y[k], move.rot[k], move.side[k])
+        for row in move.rows:
+            rows[row] = _row_total(state, row, pose[row])
+        return replace(state, pose=tuple(pose), per_row=tuple(rows))
+
+    def hint(self, v: Violation) -> str:
+        x, y = v.at
+        drill = nm_to_mm(int(v.extra["drill"]))
+        inside = nm_to_mm(int(v.measured))
+        base = (
+            f"Via ({nm_to_mm(x):.2f}, {nm_to_mm(y):.2f}) drill {drill:.2f} mm overlaps {v.refs[0]} pad "
+            f"{v.extra['pad_number']} by {inside:.3f} mm; "
+        )
+        if v.extra["policy"] == "filled_capped_only":
+            return base + "the fab policy allows via-in-pad only for filled and capped vias."
+        return base + "the fab policy forbids via-in-pad."
+
+    def fix_actions(self, v: Violation) -> list[FixAction]:
+        return [
+            FixAction(
+                "move_via",
+                {
+                    "uuid": str(v.extra["via"]),
+                    "x_mm": nm_to_mm(int(v.extra["to_x"])),
+                    "y_mm": nm_to_mm(int(v.extra["to_y"])),
+                },
+            )
+        ]
+
+
+REGISTRY.register(ViaInPad())

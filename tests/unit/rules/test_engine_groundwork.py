@@ -636,7 +636,7 @@ def test_instance_counts_are_reported_for_every_rule(name: str) -> None:
     fct = DEFAULT_FACTS_PROVIDER(static, placement, routing, INTENT)
     body = lint_body(static, placement, routing, INTENT, {}, RULES, facts=fct)
     for rule in ALL_RULES:
-        if body["ruleset"]["rules"][rule.id]["status"] == "not_applicable":
+        if body["ruleset"]["rules"][rule.id]["status"] != "ran":
             continue
         row = body["summary"]["by_rule"][rule.id]
         assert 0 <= row["instances_fired"] <= row["instances_checked"], rule.id

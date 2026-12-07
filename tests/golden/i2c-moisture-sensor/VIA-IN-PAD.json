@@ -1,0 +1,333 @@
+{
+  "by_rule": {
+    "count": 8,
+    "instances_checked": 40,
+    "instances_fired": 8,
+    "magnitude": 4.397213
+  },
+  "rule": "VIA-IN-PAD",
+  "ruleset_entry": {
+    "needs": [
+      "vias"
+    ],
+    "params": {
+      "allow_microvia": {
+        "source": "IPC-2226: a microvia in the pad is the design intent of HDI Type III and above",
+        "value": true
+      },
+      "ep_area_factor": {
+        "source": "provisional default",
+        "value": 4.0
+      },
+      "exempt_thermal_pads": {
+        "source": "provisional default: common fab practice for thermal vias under an exposed pad",
+        "value": true
+      },
+      "policy": {
+        "source": "fab profile via_in_pad.policy; 'forbidden' when the profile has none",
+        "value": "fab"
+      }
+    },
+    "status": "ran",
+    "tier": "HARD",
+    "version": 1
+  },
+  "violations": [
+    {
+      "at_mm": [
+        95.46,
+        44.27
+      ],
+      "fix": [
+        {
+          "args": {
+            "uuid": "16a7bc39-adee-4f5b-bc72-b85b2f0508c0",
+            "x_mm": -0.468375,
+            "y_mm": -44.247111
+          },
+          "tool": "move_via"
+        }
+      ],
+      "hint": "Via (0.46, -43.73) drill 0.40 mm overlaps P1 pad 5 by 1.063 mm; the fab policy forbids via-in-pad.",
+      "id": "VIA-IN-PAD:9c4e9b9b33ee",
+      "ids": [
+        "fp:00000000-0000-0000-0000-00005b3f6bdc"
+      ],
+      "limit": 0.0,
+      "magnitude_mm": 1.062678,
+      "measured": 1.062678,
+      "nets": [
+        "/RESET"
+      ],
+      "pins": [
+        "P1.5"
+      ],
+      "refs": [
+        "P1"
+      ],
+      "rule": "VIA-IN-PAD",
+      "side": "bottom",
+      "tier": "HARD",
+      "unit": "mm"
+    },
+    {
+      "at_mm": [
+        91.5,
+        22.5
+      ],
+      "fix": [
+        {
+          "args": {
+            "uuid": "91565440-3e32-4355-b054-c3606c42ca89",
+            "x_mm": -2.55,
+            "y_mm": -65.5
+          },
+          "tool": "move_via"
+        }
+      ],
+      "hint": "Via (-3.50, -65.50) drill 0.40 mm overlaps P2 pad 1 by 0.950 mm; the fab policy forbids via-in-pad.",
+      "id": "VIA-IN-PAD:d28b07d5ad62",
+      "ids": [
+        "/00000000-0000-0000-0000-000054e1fe0e"
+      ],
+      "limit": 0.0,
+      "magnitude_mm": 0.95,
+      "measured": 0.95,
+      "nets": [
+        "GND"
+      ],
+      "pins": [
+        "P2.1"
+      ],
+      "refs": [
+        "P2"
+      ],
+      "rule": "VIA-IN-PAD",
+      "side": "bottom",
+      "tier": "HARD",
+      "unit": "mm"
+    },
+    {
+      "at_mm": [
+        95.294552,
+        41.9
+      ],
+      "fix": [
+        {
+          "args": {
+            "uuid": "39818f7d-e4d0-4823-80e7-3c52d1bfbad0",
+            "x_mm": -0.289151,
+            "y_mm": -45.516297
+          },
+          "tool": "move_via"
+        }
+      ],
+      "hint": "Via (0.29, -46.10) drill 0.40 mm overlaps P1 pad 6 by 0.825 mm; the fab policy forbids via-in-pad.",
+      "id": "VIA-IN-PAD:0e3387789544",
+      "ids": [
+        "fp:00000000-0000-0000-0000-00005b3f6bdc"
+      ],
+      "limit": 0.0,
+      "magnitude_mm": 0.825481,
+      "measured": 0.825481,
+      "nets": [
+        "GND"
+      ],
+      "pins": [
+        "P1.6"
+      ],
+      "refs": [
+        "P1"
+      ],
+      "rule": "VIA-IN-PAD",
+      "side": "bottom",
+      "tier": "HARD",
+      "unit": "mm"
+    },
+    {
+      "at_mm": [
+        100.8,
+        42.0
+      ],
+      "fix": [
+        {
+          "args": {
+            "uuid": "ce56084f-5e0d-4e82-a29d-d02f9958a2d4",
+            "x_mm": 6.286427,
+            "y_mm": -45.513573
+          },
+          "tool": "move_via"
+        }
+      ],
+      "hint": "Via (5.80, -46.00) drill 0.40 mm overlaps P1 pad 2 by 0.688 mm; the fab policy forbids via-in-pad.",
+      "id": "VIA-IN-PAD:5680a3020e5d",
+      "ids": [
+        "fp:00000000-0000-0000-0000-00005b3f6bdc"
+      ],
+      "limit": 0.0,
+      "magnitude_mm": 0.687912,
+      "measured": 0.687912,
+      "nets": [
+        "VCC"
+      ],
+      "pins": [
+        "P1.2"
+      ],
+      "refs": [
+        "P1"
+      ],
+      "rule": "VIA-IN-PAD",
+      "side": "bottom",
+      "tier": "HARD",
+      "unit": "mm"
+    },
+    {
+      "at_mm": [
+        100.9,
+        43.8
+      ],
+      "fix": [
+        {
+          "args": {
+            "uuid": "2110c67b-709b-438a-bc3d-e2036fc62792",
+            "x_mm": 5.9,
+            "y_mm": -44.7936
+          },
+          "tool": "move_via"
+        }
+      ],
+      "hint": "Via (5.90, -44.20) drill 0.40 mm overlaps P1 pad 1 by 0.594 mm; the fab policy forbids via-in-pad.",
+      "id": "VIA-IN-PAD:578f47f4955c",
+      "ids": [
+        "fp:00000000-0000-0000-0000-00005b3f6bdc"
+      ],
+      "limit": 0.0,
+      "magnitude_mm": 0.5936,
+      "measured": 0.5936,
+      "nets": [
+        "/MISO/SENSE_HIGH"
+      ],
+      "pins": [
+        "P1.1"
+      ],
+      "refs": [
+        "P1"
+      ],
+      "rule": "VIA-IN-PAD",
+      "side": "bottom",
+      "tier": "HARD",
+      "unit": "mm"
+    },
+    {
+      "at_mm": [
+        98.0,
+        45.2
+      ],
+      "fix": [
+        {
+          "args": {
+            "uuid": "f799f5b0-c3c4-4553-b7cd-2cdfdde2c6d5",
+            "x_mm": 3.0,
+            "y_mm": -42.6664
+          },
+          "tool": "move_via"
+        }
+      ],
+      "hint": "Via (3.00, -42.80) drill 0.40 mm overlaps P1 pad 3 by 0.134 mm; the fab policy forbids via-in-pad.",
+      "id": "VIA-IN-PAD:b3b30d280afe",
+      "ids": [
+        "fp:00000000-0000-0000-0000-00005b3f6bdc"
+      ],
+      "limit": 0.0,
+      "magnitude_mm": 0.1336,
+      "measured": 0.1336,
+      "nets": [
+        "/SCK/SCL"
+      ],
+      "pins": [
+        "P1.3"
+      ],
+      "refs": [
+        "P1"
+      ],
+      "rule": "VIA-IN-PAD",
+      "side": "bottom",
+      "tier": "HARD",
+      "unit": "mm"
+    },
+    {
+      "at_mm": [
+        97.3,
+        42.4
+      ],
+      "fix": [
+        {
+          "args": {
+            "uuid": "fffb3f82-b8b5-4861-a8df-2e4a2dc5e1a8",
+            "x_mm": 2.233573,
+            "y_mm": -45.533573
+          },
+          "tool": "move_via"
+        }
+      ],
+      "hint": "Via (2.30, -45.60) drill 0.40 mm overlaps P1 pad 4 by 0.094 mm; the fab policy forbids via-in-pad.",
+      "id": "VIA-IN-PAD:ebb3c4004891",
+      "ids": [
+        "fp:00000000-0000-0000-0000-00005b3f6bdc"
+      ],
+      "limit": 0.0,
+      "magnitude_mm": 0.093942,
+      "measured": 0.093942,
+      "nets": [
+        "/MOSI/SDA"
+      ],
+      "pins": [
+        "P1.4"
+      ],
+      "refs": [
+        "P1"
+      ],
+      "rule": "VIA-IN-PAD",
+      "side": "bottom",
+      "tier": "HARD",
+      "unit": "mm"
+    },
+    {
+      "at_mm": [
+        93.65,
+        39.54
+      ],
+      "fix": [
+        {
+          "args": {
+            "uuid": "3eef22ba-38ec-4d26-90e4-faed7d403df5",
+            "x_mm": -1.35,
+            "y_mm": -48.51
+          },
+          "tool": "move_via"
+        }
+      ],
+      "hint": "Via (-1.35, -48.46) drill 0.40 mm overlaps IC1 pad 1 by 0.050 mm; the fab policy forbids via-in-pad.",
+      "id": "VIA-IN-PAD:9c9f2c831615",
+      "ids": [
+        "/00000000-0000-0000-0000-0000556e13d2"
+      ],
+      "limit": 0.0,
+      "magnitude_mm": 0.05,
+      "measured": 0.05,
+      "nets": [
+        "VCC"
+      ],
+      "pins": [
+        "IC1.1"
+      ],
+      "refs": [
+        "IC1"
+      ],
+      "rule": "VIA-IN-PAD",
+      "side": "top",
+      "tier": "HARD",
+      "unit": "mm"
+    }
+  ]
+}
