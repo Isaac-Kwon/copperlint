@@ -34,8 +34,6 @@ MINER_VERSION = 1
 MM = 1_000_000
 
 EXTENSION_KEYS = {
-    "x-diff_pairs": "differential pairs (p, n, gap, skew, uncoupled length)",
-    "x-connector_external": "connectors on the outline that face the outside",
     "x-notes": "free-text notes found on the board that name a design constraint",
     "x-label-miner": "miner version, inputs, coordinate frame",
 }
@@ -939,7 +937,6 @@ def mine_board(
 
     # ---- anchors, connectors ------------------------------------------------------------------
     anchors: list[dict[str, Any]] = []
-    external: list[dict[str, Any]] = []
     for i, fp in enumerate(fps):
         is_conn = fp.lib_id.lower().startswith("connector") or re.match(r"^(?:J|CN|P|X|CON)\d", fp.ref)
         is_hole = fp.lib_id.startswith("MountingHole") or "board_only" in fp.attributes and not fp.pads
@@ -967,15 +964,7 @@ def mine_board(
             if overhang > 0:
                 a["overhang_mm"] = overhang
             src.append(f"connector {fp.ref} within {EDGE_BAND_NM / MM:g} mm of the outline")
-            external.append(
-                {
-                    "component": alias(fp),
-                    "edge": edge,
-                    "external": True,
-                    "provenance": _prov("board outline", f"{fp.ref} courtyard on the {edge} edge"),
-                    "status": "proposed",
-                }
-            )
+            a["external"] = True
         if locked or is_hole or not edge:
             a["at_mm"] = [_mm(int(placement.x[i]) + ox), _mm(int(placement.y[i]) + oy)]
             a["rot_deg"] = round(int(placement.rot[i]) / 1000, 3)
@@ -1151,11 +1140,7 @@ def mine_board(
     if matched:
         doc["matched_groups"] = matched
     if diff_pairs:
-        doc["x-diff_pairs"] = diff_pairs
-        used_ext.add("x-diff_pairs")
-    if external:
-        doc["x-connector_external"] = external
-        used_ext.add("x-connector_external")
+        doc["diff_pairs"] = diff_pairs
     if notes:
         doc["x-notes"] = notes
         used_ext.add("x-notes")
@@ -1180,7 +1165,7 @@ def mine_board(
         "net_classes": len(net_classes),
         "matched_groups": len(matched),
         "diff_pairs": len(diff_pairs),
-        "connector_external": len(external),
+        "connector_external": sum(1 for a in anchors if a.get("external")),
         "notes": len(notes),
     }
     if hier.missing_files:

@@ -82,7 +82,7 @@ def check(res: MiningResult) -> dict[str, Any]:
         for e in res.doc.get(key, []):
             assert e["status"] == "proposed"
             assert e["provenance"]["source"]
-    for key in ("x-diff_pairs", "x-connector_external"):
+    for key in ("diff_pairs",):
         for e in res.doc.get(key, []):
             assert e["status"] == "proposed"
             assert e["provenance"]["source"]
@@ -168,19 +168,19 @@ def test_diff_pairs_from_names_pro_and_rules() -> None:
 """
     res = mine_board("t", board(body), pro_text=PRO, dru_text=dru)
     doc = check(res)
-    pairs = {(p["p"], p["n"]): p for p in doc["x-diff_pairs"]}
+    pairs = {(p["p"], p["n"]): p for p in doc["diff_pairs"]}
     assert set(pairs) == {("/USB/D+", "/USB/D-"), ("ETH_P", "ETH_N"), ("CLK_DP", "CLK_DM")}
     usb = pairs[("/USB/D+", "/USB/D-")]
     assert usb["gap_mm"] == 0.13 and usb["max_skew_mm"] == 0.05
     assert "net names" in usb["provenance"]["source"] and "usb_gap" in usb["provenance"]["source"]
     assert "gap_mm" not in pairs[("ETH_P", "ETH_N")]
-    assert "x-diff_pairs" in res.summary["extension_keys_used"]
+    assert "x-diff_pairs" not in res.summary["extension_keys_used"]
 
 
 def test_pro_class_gap_used_when_it_differs_from_default() -> None:
     body = fp("U1", 10, 10, ("/USB/D+", "/USB/D-"))
     res = mine_board("t", board(body), pro_text=PRO)
-    assert res.doc["x-diff_pairs"][0]["gap_mm"] == 0.12
+    assert res.doc["diff_pairs"][0]["gap_mm"] == 0.12
 
 
 def test_matched_groups_from_rules_and_class_names() -> None:
@@ -321,8 +321,8 @@ def test_anchors_locked_connector_and_hole() -> None:
         anchors["U1"]["at_mm"] == [10.0, 10.0] and anchors["U1"]["provenance"]["source"] == "locked footprint"
     )
     assert anchors["H1"]["at_mm"] == [35.0, 25.0]
-    assert [e["component"] for e in doc["x-connector_external"]] == ["J1"]
-    assert doc["x-connector_external"][0]["external"] is True
+    assert [a["component"] for a in doc["anchors"] if a.get("external")] == ["J1"]
+    assert "x-connector_external" not in doc and "current_paths" not in doc
     assert doc["components"]["J1"]["ref"] == "J1"
 
 

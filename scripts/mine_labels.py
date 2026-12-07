@@ -86,7 +86,7 @@ def main() -> int:
     lines = ["# Label miner: draft intent per corpus board", "", render_summary_table(rows)]
     ext = sorted({k for r in rows for k in r["extension_keys_used"]})
     lines += ["", f"Net classes with a current hint: {sum(r['current_hints'] for r in rows)}"]
-    lines += ["", "Extension keys written (not in the intent schema on main): " + ", ".join(ext), ""]
+    lines += ["", "Extension keys written (informational only): " + ", ".join(ext), ""]
     for r in rows:
         if r["conflicts"] or r["unmapped"]:
             lines += [f"## {r['board']}", ""]
