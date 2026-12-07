@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<title>copperlint report</title>
+<link rel="stylesheet" href="style.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<header id="topbar">
+  <strong class="brand">copperlint</strong>
+  <span id="source" class="muted">no report loaded</span>
+  <span class="spacer"></span>
+  <label class="btn" for="file-input">Open report...</label>
+  <input id="file-input" type="file" accept=".json,application/json" hidden>
+  <button id="theme-btn" type="button" title="Toggle dark / light">Theme</button>
+  <button id="kicad-btn" type="button" disabled title="needs live session">Select in KiCad</button>
+</header>
+
+<main id="drop" aria-live="polite">
+  <section id="empty">
+    <h1>Open a lint report</h1>
+    <p>Drop a <code>report.json</code> here, use "Open report...", or start with <code>?report=&lt;relative url&gt;</code>.</p>
+    <p class="muted">Everything stays on this machine. Nothing is uploaded.</p>
+  </section>
+  <p id="error" role="alert" hidden></p>
+
+  <section id="report" hidden>
+    <section id="summary" aria-label="Summary"></section>
+    <div id="work">
+      <section id="list-pane" aria-label="Violations">
+        <div id="filters">
+          <label>Tier <select id="f-tier"><option value="">all</option><option>HARD</option><option>SOFT</option></select></label>
+          <label>Rule <select id="f-rule"><option value="">all</option></select></label>
+          <label>Priority <select id="f-prio"><option value="">all</option><option>P1</option><option>P2</option><option>P3</option></select></label>
+          <label>Ref <input id="f-ref" type="search" placeholder="C10, U1..." autocomplete="off"></label>
+          <span id="count" class="muted"></span>
+        </div>
+        <div id="table-wrap">
+          <table id="vtable">
+            <thead><tr id="vhead"></tr></thead>
+            <tbody id="vbody" tabindex="0" aria-label="Violations table. Arrow keys move, Home and End jump, PageUp and PageDown change page."></tbody>
+          </table>
+        </div>
+        <div id="pager">
+          <button id="prev" type="button">Prev</button>
+          <span id="pageinfo" class="muted"></span>
+          <button id="next" type="button">Next</button>
+        </div>
+      </section>
+      <aside id="detail" aria-label="Violation detail"><p class="muted">Select a violation.</p></aside>
+    </div>
+    <section id="manual" aria-label="Manual checks"></section>
+    <footer id="meta" class="muted"></footer>
+  </section>
+</main>
+</body>
+</html>
