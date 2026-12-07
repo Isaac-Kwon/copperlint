@@ -274,6 +274,119 @@ def test_unknown_role_goes_to_unknowns() -> None:
     assert any(u["kind"] == "other" and u["detail"] == "role not classified" for u in facts["unknowns"])
 
 
+# --------------------------------------------------------------------------- regression tables
+
+NET_REGRESSION: list[tuple[str, str]] = [
+    # ground names with "+" joins; an isolated converter's power_out pin must not override them
+    ("/GND_1+2", "ground"),
+    ("/GND_3+4", "ground"),
+    # voltage suffix on a signal stem is a signal
+    ("/LiDAR Sensor/SCL_1V8", "signal"),
+    ("/LiDAR Sensor/SDA_3V3", "signal"),
+    ("/LED_DATA_5V", "signal"),
+    ("/LiDAR Sensor/LIDAR_CLK_1V8", "signal"),
+    ("/LiDAR Sensor/LIDAR_INTR_1V8", "signal"),
+    ("/LiDAR Sensor/LIDAR_SHDN_1V8", "signal"),
+    ("/IO_Banks/VIO_EN", "signal"),
+    ("/mcu/usb/power/EN1V8", "signal"),
+    ("/VBUS_DETECT", "signal"),
+    ("/mcu/usb/power/VBUSCTRL", "signal"),
+    ("VBUS_DET", "signal"),
+    ("VIN_CHRG_DET", "signal"),
+    ("VINT", "signal"),
+    ("/12V_ON", "signal"),
+    # supplies the old patterns missed
+    ("/AVDD1", "power"),
+    ("/AVDD2", "power"),
+    ("/DVDD", "power"),
+    ("/xVBUS", "power"),
+    ("EXT_VBUS", "power"),
+    ("/VCO_A/LOCAL_2V5_REF", "power"),
+    ("/LAN_VDDCR", "power"),
+    # unchanged
+    ("VBUS", "power"),
+    ("VIN", "power"),
+    ("/VBUS_1+2", "power"),
+    ("+5V_USBOTG", "power"),
+    ("I2C_3V3", "power"),
+    ("LED_5V", "power"),
+]
+
+
+@pytest.mark.parametrize(("name", "kind"), NET_REGRESSION)
+def test_net_kind_regression(name: str, kind: str) -> None:
+    assert classify_net(name, [])[0] == kind
+
+
+def test_ground_name_beats_power_out_pin() -> None:
+    f = fp("U1", "Package_SO:SOIC-8", [pad("1", "/GND_1+2", "power_out")])
+    assert classify_net("/GND_1+2", [(f, f.pads[0])])[0] == "ground"
+
+
+def test_reference_rail_is_power_with_voltage() -> None:
+    f = facts_of(
+        fp("U1", "Package_SO:SOIC-8", [pad("1", "/A/LOCAL_2V5_REF")]),
+        res("R1", "1k", "/A/LOCAL_2V5_REF", "X"),
+    )
+    row = by_id(f["nets"], "name", "/A/LOCAL_2V5_REF")
+    assert (row["kind"], row.get("voltage_v")) == ("power", 2.5)
+
+
+def _auto_net(*extra: Any, with_cap: bool, other_out: str | None = None) -> tuple[str, str]:
+    n = "Net-(U1-SW)"
+    pads = [pad("1", n, "power_out")]
+    if other_out:
+        pads.append(pad("2", n, other_out))
+    u1 = fp("U1", "Package_SO:SOIC-8", pads)
+    parts = [u1, res("R1", "10k", n, "FB"), *extra]
+    if with_cap:
+        parts.append(cap("C1", "10u", n, "GND"))
+    f = board(*parts)
+    facts = extract_facts(f, None, None, {})
+    row = by_id(facts["nets"], "name", n)
+    return row["kind"], row["evidence"]
+
+
+def test_auto_named_net_needs_cap_to_ground_for_power_out() -> None:
+    assert _auto_net(with_cap=False)[0] == "signal"  # switch node / feedback divider
+    kind, evidence = _auto_net(with_cap=True)
+    assert kind == "power" and "cap to ground" in evidence
+    assert _auto_net(with_cap=True, other_out="bidirectional")[0] == "signal"
+
+
+def test_named_net_with_power_out_pin_stays_power() -> None:
+    f = fp("U1", "Package_SO:SOIC-8", [pad("1", "RAIL", "power_out")])
+    assert classify_net("RAIL", [(f, f.pads[0])])[0] == "power"
+
+
+ROLE_REGRESSION: list[tuple[str, str, int, str]] = [
+    ("POT1", "Potentiometer_THT:Pot_RightAngle_LongPin_16mm", 3, "passive"),
+    ("RV203", "Potentiometer_THT:Potentiometer_Bourns_3296W_Vertical", 3, "passive"),
+    ("AE1", "RF_Antenna:KH-5220-A56", 2, "other"),
+    ("F1", "Fuse:Fuse_0603_1608Metric", 2, "passive"),
+    ("F2", "Fuse:Fuse_1206_3216Metric", 2, "passive"),
+    ("XF1", "Fuse:Keystone-Fuse-3557-2", 2, "passive"),
+    ("T1", "RF:GSG-B0310J50100AHF", 4, "inductor"),
+    ("T3", "RF:GSG-2500BL14M100", 6, "inductor"),
+    ("T5", "Package_TO_SOT_SMD:SOT-23", 3, "transistor"),
+    ("R4", "Resistor_SMD:R-Shunt_2512_6332Metric_Pad1.4", 4, "passive"),
+    ("R50", "Resistor_SMD:WSK1206R0100FEA18", 4, "passive"),
+    ("CN1", "Connector_PinHeader_2.54mm:PinHeader_1x04", 4, "connector"),
+    ("CN2", "Capacitor_SMD:C_Array_0508", 4, "passive"),
+    ("RN1", "Resistor_SMD:R_Array_Convex_4x0603", 8, "passive"),
+]
+
+
+@pytest.mark.parametrize(
+    ("ref", "lib_id", "npads", "role"),
+    ROLE_REGRESSION,
+    ids=[c[0] + "_" + c[1].split(":")[1] for c in ROLE_REGRESSION],
+)
+def test_role_regression(ref: str, lib_id: str, npads: int, role: str) -> None:
+    f = fp(ref, lib_id, [pad(str(i + 1), f"N{i}") for i in range(npads)])
+    assert classify_role(f) == role
+
+
 # --------------------------------------------------------------------------- decap
 
 

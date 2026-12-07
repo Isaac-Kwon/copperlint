@@ -21,7 +21,7 @@ from copperlint.core.model import BoardStatic, Footprint, Pad, PadKind, Routing,
 from copperlint.core.units import Nm, mm_to_nm, nm_to_mm
 from copperlint.intent.components import split_lib_id
 
-EXTRACTOR_VERSION: Final = "0.1.0"
+EXTRACTOR_VERSION: Final = "0.2.0"
 PACKAGE_TABLE_VERSION: Final = "copperlint/package_classes@1"
 
 PLANE_MIN_PINS: Final = 8
@@ -31,10 +31,27 @@ DECAP_MAX_F: Final = Decimal("1E-6")
 BULK_MIN_PACKAGES: Final = frozenset({"chip_1206plus", "electrolytic"})
 
 _I = re.IGNORECASE
-_GROUND_RE: Final = re.compile(r"^(A|D|P|S|C|E|SIG|PWR)?GND\w*$|^VSS\w*$|^0V$|^(EARTH|CHASSIS|PE)$|GND$", _I)
-_POWER_RE: Final = re.compile(
-    r"^\+|^-?\d+V\d*|^V(CC|DD|EE|BAT|BUS|IN|SYS|IO|REF|USB)\w*|^VDD\w*|V\d+$|^\w*_\d+V\d*$", _I
+# ``+`` joins ground names of paired channels (``GND_1+2``).
+_GROUND_RE: Final = re.compile(
+    r"^(A|D|P|S|C|E|SIG|PWR)?GND[\w+]*$|^VSS[\w+]*$|^0V$|^(EARTH|CHASSIS|PE)$|GND$", _I
 )
+_POWER_RE: Final = re.compile(
+    r"^\+|^-?\d+V\d*"
+    r"|^[ADP]?V(CC|DD|EE|BAT|BUS|IN(?!T)|SYS|IO|REF|USB)\w*"  # AVDD1, DVDD, VBUS_x; not VINT
+    r"|VBUS$|_V(DD|CC)\w*$"  # EXT_VBUS, /xVBUS, LAN_VDDCR
+    # 3V3_A, 2V5_REF (a reference rail is power: the schema has no reference kind)
+    r"|V\d+$|^\w*_\d+V\d*(_REF)?$",
+    _I,
+)
+# A control / data stem makes a name a signal even with a voltage suffix
+# (SCL_1V8, LED_DATA_5V, VIO_EN, /12V_ON).
+# Bare bus names (I2C, SPI, UART) and LED are not stems: ``I2C_3V3`` / ``LED_5V`` are usually supplies.
+_SIGNAL_TOKENS: Final = frozenset(
+    "SCL SDA SCK SCLK MOSI MISO CS SS TX RX DATA CLK CLOCK EN ENABLE DET DETECT CTRL CTL ON OFF INTR IRQ "
+    "SHDN RST RESET PG PGOOD SEL STAT STATUS FLT FAULT ALERT SYNC DIR OE".split()
+)
+_SIGNAL_GLUED_RE: Final = re.compile(r"[A-Z0-9](CTRL|DETECT|DET)$|^EN\d", _I)  # VBUSCTRL, VBUSDET, EN1V8
+_AUTO_NET_RE: Final = re.compile(r"^Net-\(", _I)
 _VOLT_A_RE: Final = re.compile(r"(?<![\d.])(\d+)V(\d+)", _I)
 _VOLT_B_RE: Final = re.compile(r"(?<![\d.])(\d+(?:\.\d+)?)V(?![A-Za-z0-9])", _I)
 
@@ -48,6 +65,7 @@ _UNIT_EXP: Final = {"": 0, "p": -12, "n": -9, "u": -6, "µ": -6, "μ": -6, "m": 
 _POLARISED_RE: Final = re.compile(r"CP_|Tantalum|Elec|Polymer", _I)
 _CRYSTAL_NAME_RE: Final = re.compile(r"Crystal|XTAL|Resonator", _I)
 _CONNECTOR_NAME_RE: Final = re.compile(r"USB|RJ45|BarrelJack|PinHeader|PinSocket|JST|Molex|TerminalBlock", _I)
+_SHUNT_NAME_RE: Final = re.compile(r"Shunt|Kelvin|^WSK", _I)
 _MECH_NAME_RE: Final = re.compile(r"^(MountingHole|Fiducial)", _I)
 _KNOWN_PREFIXES: Final = frozenset(
     "F SW S K RLY BT B BZ LS MK H MH FID JP SJ RV VR TH RT NT MOD POT XF AE M FUSE A PS SP SG TR FL OK OC "
@@ -145,6 +163,23 @@ def _approved_net_kinds(intent_doc: Mapping[str, Any] | None) -> dict[str, tuple
     return out
 
 
+def _is_signal_name(base: str) -> bool:
+    if _SIGNAL_GLUED_RE.search(base):
+        return True
+    return any(tok.upper() in _SIGNAL_TOKENS for tok in re.split(r"[_\-\s+]+", base) if tok)
+
+
+def _has_cap_to_ground(net: str, pads: Sequence[tuple[Footprint, Pad]]) -> bool:
+    for fp, _ in pads:
+        lib, _name = split_lib_id(fp.lib_id)
+        if not (lib.lower().startswith("capacitor") or ref_prefix(fp.ref) == "C"):
+            continue
+        others = {p.net for p in _netted(fp)} - {net}
+        if len(_netted(fp)) == 2 and any(o is not None and _GROUND_RE.search(strip_path(o)) for o in others):
+            return True
+    return False
+
+
 def classify_net(name: str, pads: Sequence[tuple[Footprint, Pad]]) -> tuple[str, str]:
     """``(kind, evidence)`` of a net from its name and its ``(footprint, pad)`` list. First rule wins."""
     if pads and (
@@ -157,9 +192,19 @@ def classify_net(name: str, pads: Sequence[tuple[Footprint, Pad]]) -> tuple[str,
     base = strip_path(name)
     if _GROUND_RE.search(base):
         return "ground", "name"
+    if _is_signal_name(base):
+        return "signal", "name"
     outs = sorted((f.ref, p.number) for f, p in pads if p.pintype == "power_out")
     if outs:
-        return "power", f"power_out pin {outs[0][0]}.{outs[0][1]}"
+        if not _AUTO_NET_RE.match(base):
+            return "power", f"power_out pin {outs[0][0]}.{outs[0][1]}"
+        # An auto-named net (switch node, feedback divider, shield) needs more than a power_out pin: a
+        # capacitor to a ground-named net (regulator output / VCAP / VREG rails have one) and no output or
+        # bidirectional pad on the net.
+        if _has_cap_to_ground(name, pads) and not any(
+            p.pintype in ("output", "bidirectional") for _, p in pads
+        ):
+            return "power", f"power_out pin {outs[0][0]}.{outs[0][1]}; cap to ground"
     if _POWER_RE.search(base):
         return "power", "name"
     ins = [p for _, p in pads if p.pintype == "power_in"]
@@ -197,6 +242,10 @@ def classify_role(fp: Footprint) -> str | None:
     ) and 2 <= len(fp.pads) <= 4:
         return "ic" if "power_in" in types else "crystal"
     passive_lib = re.match(r"(Capacitor|Resistor)_", lib, _I) is not None
+    if prefix in ("POT", "F", "XF", "FUSE") or re.match(r"Pot(entiometer)?_", name, _I):
+        return "passive"  # potentiometers and fuses: two or three terminals, no placement role of their own
+    if prefix == "R" and _SHUNT_NAME_RE.search(name):
+        return "passive"  # four-pad Kelvin shunt
     if (
         lib_l.startswith("connector")
         or _CONNECTOR_NAME_RE.search(name)
@@ -211,6 +260,8 @@ def classify_role(fp: Footprint) -> str | None:
         return "inductor"
     if re.match(r"(Diode|LED)_", lib, _I) or prefix in ("D", "LED", "ZD", "TVS"):
         return "diode"
+    if prefix == "T" and not re.search(r"(^|[^A-Za-z])(SOT|TO)-?\d", name, _I):
+        return "inductor"  # transformer or balun (the schema has no transformer role)
     if prefix in ("Q", "T") and (
         lib_l.startswith("package_to_sot") or re.search(r"(^|[^A-Za-z])(SOT|TO)-?\d", name, _I)
     ):
