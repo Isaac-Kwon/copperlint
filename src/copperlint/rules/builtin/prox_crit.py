@@ -1,0 +1,406 @@
+"""PROX-CRIT: critical parts close to the pins they depend on.
+
+Three kinds of terms, each one (part pad, target pad) distance with its own limit:
+crystal to the clock pins it drives, load capacitor to the crystal, and pairs the design intent names.
+Only terms above their limit are reported. The below-limit gradient is exposed as ``shaping`` for the
+solver and never appears in the report.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any
+
+from copperlint.core.geometry import through_board
+from copperlint.core.model import BoardStatic, Footprint, Placement, Point, Routing
+from copperlint.core.units import mm_to_nm
+from copperlint.rules.base import (
+    Delta,
+    FixAction,
+    Move,
+    Param,
+    Priority,
+    RuleContext,
+    RuleState,
+    Tier,
+    Violation,
+)
+from copperlint.rules.builtin import _prox as px
+from copperlint.rules.registry import REGISTRY
+
+RULE_ID = "PROX-CRIT"
+
+PARAMS: Mapping[str, Param] = {
+    "epsilon": Param(
+        px.EPSILON,
+        "ratio",
+        "slope of the below-limit gradient, solver shaping only; provisional default",
+    ),
+    "intent_default_mm": Param(
+        4.0, "mm", "provisional default for pairs named in the design intent without their own limit"
+    ),
+    "load_cap_max_distance_mm": Param(
+        2.0,
+        "mm",
+        "provisional default for a load capacitor to its crystal pad; owner-set, to be replaced by a "
+        "corpus percentile",
+    ),
+    "max_distance_mm": Param(
+        4.0,
+        "mm",
+        "provisional default for crystal pad to clock pin; the cited ceiling is 12 mm, no more than 0.5 inch "
+        "between the circuit components and the pins (Microchip PIC16(L)F18425/45 data sheet, section 2.5, "
+        "External Oscillator Pins); to be replaced by a corpus percentile",
+    ),
+    "opposite_side_penalty_mm": Param(
+        2.0,
+        "mm",
+        "provisional default added to a load capacitor distance when it sits on the other side of the board; "
+        "load capacitors belong next to the oscillator on the same side "
+        "(Microchip PIC16(L)F18425/45 data sheet, section 2.5)",
+    ),
+}
+
+CRYSTAL = "xtal"
+LOAD = "load"
+INTENT = "intent"
+
+
+@dataclass(frozen=True, slots=True)
+class _Term:
+    kind: str
+    disc: str
+    part: int
+    target: int
+    pairs: tuple[tuple[int | None, int | None], ...]
+    """Candidate (part pad, target pad) pairs; ``(None, None)`` means footprint origins."""
+    limit: int
+    penalty: int
+
+
+@dataclass(frozen=True, slots=True)
+class _Value:
+    d: int
+    pair: int
+    cost: float
+    shaping: float
+
+
+@dataclass(frozen=True)
+class _Model:
+    fps: tuple[Footprint, ...]
+    thickness: int
+    terms: tuple[_Term, ...]
+    row_terms: Mapping[int, tuple[int, ...]]
+
+
+@dataclass(frozen=True)
+class _State(RuleState):
+    model: _Model
+    poses: px.Poses
+    values: tuple[_Value, ...]
+    weight: float
+
+
+# --------------------------------------------------------------------------- model
+
+
+def _build(static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext) -> _Model:
+    fps = static.footprints
+    facts = ctx.facts
+    resolver = px.Resolver(static, intent)
+    kinds = px.facts_nets(facts)
+    roles = {str(c["id"]): str(c.get("role", "")) for c in px.as_list(facts.get("components"))}
+    limit_xtal = mm_to_nm(PARAMS["max_distance_mm"].default)
+    limit_load = mm_to_nm(PARAMS["load_cap_max_distance_mm"].default)
+    limit_intent = mm_to_nm(PARAMS["intent_default_mm"].default)
+    penalty = mm_to_nm(PARAMS["opposite_side_penalty_mm"].default)
+
+    net_pads: dict[str, list[tuple[int, int]]] = {}
+    for row, fp in enumerate(fps):
+        for pi, pad in enumerate(fp.pads):
+            if pad.net is not None:
+                net_pads.setdefault(pad.net, []).append((row, pi))
+
+    terms: list[_Term] = []
+
+    for cr in px.as_list(facts.get("crystals")):
+        x_row = resolver.row_of_id(str(cr["component"]["id"]))
+        if x_row is None:
+            ctx.unknown("other", f"crystal {cr['component']['ref']} not on the board")
+            continue
+        x_fp = fps[x_row]
+        x_nets = sorted(
+            {
+                p.net
+                for p in x_fp.pads
+                if p.net is not None and kinds.get(p.net) != "ground" and len(net_pads[p.net]) >= 2
+            }
+        )
+        if not x_nets:
+            ctx.unknown("other", f"crystal {x_fp.ref} has no signal nets", (x_fp.ref,))
+            continue
+
+        for pin in px.as_list(cr.get("clock_pins")):
+            ic_row = resolver.row_of_id(str(pin["id"]))
+            ic_pad = px.pad_by_number(fps[ic_row], str(pin["pad"])) if ic_row is not None else None
+            net = fps[ic_row].pads[ic_pad].net if ic_row is not None and ic_pad is not None else None
+            if ic_row is None or ic_pad is None or net is None:
+                ctx.unknown("other", f"clock pin {pin.get('ref')}.{pin.get('pad')} not usable", (x_fp.ref,))
+                continue
+            cand = px.pads_on_net(x_fp, net)
+            if not cand:  # one hop through a series resistor
+                cand = _through_resistor(fps, net_pads, roles, x_row, x_nets, net)
+            if not cand:
+                ctx.unknown("other", f"no crystal pad reaches {pin.get('ref')}.{pin.get('pad')}", (x_fp.ref,))
+                continue
+            terms.append(
+                _Term(
+                    CRYSTAL,
+                    f"{CRYSTAL}/{fps[ic_row].key}#{fps[ic_row].pads[ic_pad].number}",
+                    x_row,
+                    ic_row,
+                    tuple((c, ic_pad) for c in cand),
+                    limit_xtal,
+                    0,
+                )
+            )
+
+        for lc in px.as_list(cr.get("load_caps")):
+            c_row = resolver.row_of_id(str(lc["id"]))
+            if c_row is None:
+                ctx.unknown("other", f"load capacitor {lc.get('ref')} not on the board", (x_fp.ref,))
+                continue
+            chosen = next((n for n in x_nets if px.pads_on_net(fps[c_row], n)), None)
+            if chosen is None:
+                ctx.unknown("other", f"load capacitor {fps[c_row].ref} not on a crystal net", (x_fp.ref,))
+                continue
+            c_pad = px.pads_on_net(fps[c_row], chosen)[0]
+            terms.append(
+                _Term(
+                    LOAD,
+                    f"{LOAD}/{chosen}",
+                    c_row,
+                    x_row,
+                    tuple((c_pad, xp) for xp in px.pads_on_net(x_fp, chosen)),
+                    limit_load,
+                    penalty,
+                )
+            )
+
+    for entry in px.approved_entries(intent, RULE_ID):
+        eid = str(entry.get("id", ""))
+        part = resolver.row_of_token(str(entry.get("component", "")))
+        target = entry.get("target")
+        t_row = (
+            resolver.row_of_token(str(target.get("ref", ""))) if isinstance(target, Mapping) else None  # pyright: ignore[reportUnknownMemberType, reportUnknownArgumentType]
+        )
+        if part is None or t_row is None or not isinstance(target, Mapping):
+            ctx.unknown("other", f"intent entry {eid}: component or target not found")
+            continue
+        limit = px.entry_mm(entry, "max_distance_mm") or limit_intent
+        pairs: tuple[tuple[int | None, int | None], ...]
+        token = target.get("pin")  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+        if token is not None:
+            t_pad = px.pad_by_token(fps[t_row], str(token))  # pyright: ignore[reportUnknownArgumentType]
+            if t_pad is None:
+                ctx.unknown("other", f"intent entry {eid}: target pin {token} not found")
+                continue
+            net = fps[t_row].pads[t_pad].net
+            own = px.pads_on_net(fps[part], net) if net is not None else ()
+            own = own or tuple(range(len(fps[part].pads)))
+            pairs = tuple((p, t_pad) for p in own)
+        else:
+            shared = [
+                (p, q)
+                for p, pa in enumerate(fps[part].pads)
+                if pa.net is not None and kinds.get(pa.net) != "ground"
+                for q, pb in enumerate(fps[t_row].pads)
+                if pb.net == pa.net
+            ]
+            pairs = tuple(shared)
+        terms.append(_Term(INTENT, f"{INTENT}/{eid}", part, t_row, pairs or ((None, None),), limit, 0))
+
+    row_terms: dict[int, set[int]] = {}
+    for i, t in enumerate(terms):
+        row_terms.setdefault(t.part, set()).add(i)
+        row_terms.setdefault(t.target, set()).add(i)
+    return _Model(
+        fps, static.stackup.board_thickness, tuple(terms), {r: tuple(sorted(s)) for r, s in row_terms.items()}
+    )
+
+
+def _through_resistor(
+    fps: tuple[Footprint, ...],
+    net_pads: Mapping[str, Sequence[tuple[int, int]]],
+    roles: Mapping[str, str],
+    x_row: int,
+    x_nets: Sequence[str],
+    net: str,
+) -> tuple[int, ...]:
+    """Crystal pads on the crystal-side net of a two-pad part that links the crystal to ``net``."""
+    for x in x_nets:
+        for r, _pi in net_pads.get(x, ()):
+            fp = fps[r]
+            if r == x_row or roles.get(fp.key, "passive") != "passive":
+                continue
+            netted = [p.net for p in fp.pads if p.net is not None]
+            if len(netted) == 2 and x != net and set(netted) == {x, net}:
+                return px.pads_on_net(fps[x_row], x)
+    return ()
+
+
+# --------------------------------------------------------------------------- evaluation
+
+
+def _point(fp: Footprint, pad: int | None, pose: px.Pose) -> Point:
+    return (pose[0], pose[1]) if pad is None else px.pad_centre(fp, pad, pose)
+
+
+def _value(model: _Model, term: _Term, pose: px.PoseGetter) -> _Value:
+    pp, tp = pose(term.part), pose(term.target)
+    best_d = -1
+    best_i = 0
+    for i, (a, b) in enumerate(term.pairs):
+        d = through_board(
+            _point(model.fps[term.part], a, pp),
+            pp[3],
+            _point(model.fps[term.target], b, tp),
+            tp[3],
+            model.thickness,
+        )
+        if pp[3] != tp[3]:
+            d += term.penalty
+        if best_d < 0 or d < best_d:
+            best_d, best_i = d, i
+    return _Value(best_d, best_i, px.excess_cost(best_d, term.limit), px.shaping_term(best_d, term.limit))
+
+
+def _evaluate(model: _Model, pose: px.PoseGetter) -> tuple[_Value, ...]:
+    return tuple(_value(model, t, pose) for t in model.terms)
+
+
+# --------------------------------------------------------------------------- rule
+
+
+class ProxCrit:
+    id = RULE_ID
+    tier: Tier = "SOFT"
+    version = 1
+    default_priority: Priority | None = Priority.P1
+    params: Mapping[str, Param] = PARAMS
+    needs: frozenset[str] = frozenset()
+
+    def violations(
+        self,
+        static: BoardStatic,
+        placement: Placement,
+        routing: Routing,
+        intent: Mapping[str, Any],
+        ctx: RuleContext,
+    ) -> list[Violation]:
+        model = _build(static, intent, ctx)
+        poses = px.Poses.of(placement)
+        out: list[Violation] = []
+        for term, val in zip(model.terms, _evaluate(model, poses.at), strict=True):
+            if val.d <= term.limit:
+                continue
+            part_fp, target_fp = model.fps[term.part], model.fps[term.target]
+            a, b = term.pairs[val.pair]
+            pins: tuple[str, ...] = ()
+            nets: tuple[str, ...] = ()
+            if a is not None and b is not None:
+                pins = (px.pin_token(part_fp, a), px.pin_token(target_fp, b))
+                net = part_fp.pads[a].net
+                if net is not None and net == target_fp.pads[b].net:
+                    nets = (net,)
+                elif term.kind == CRYSTAL and target_fp.pads[b].net is not None:
+                    nets = (str(target_fp.pads[b].net),)
+            out.append(
+                Violation(
+                    RULE_ID,
+                    (part_fp.key, target_fp.key),
+                    (part_fp.ref, target_fp.ref),
+                    term.disc,
+                    val.d,
+                    term.limit,
+                    "mm",
+                    _point(part_fp, a, poses.at(term.part)),
+                    cost=val.cost,
+                    side=px.pair_side(poses.side[term.part], poses.side[term.target]),
+                    nets=nets,
+                    pins=pins,
+                )
+            )
+        return out
+
+    def prepare(
+        self,
+        static: BoardStatic,
+        placement: Placement,
+        routing: Routing,
+        intent: Mapping[str, Any],
+        ctx: RuleContext,
+    ) -> RuleState:
+        model = _build(static, intent, ctx)
+        poses = px.Poses.of(placement)
+        return _State(model, poses, _evaluate(model, poses.at), ctx.weight)
+
+    def _after(self, state: _State, move: Move) -> dict[int, _Value]:
+        new = {
+            r: (x, y, rot, side)
+            for r, x, y, rot, side in zip(move.rows, move.x, move.y, move.rot, move.side, strict=True)
+        }
+        pose = px.overlay(state.poses, new)
+        found: set[int] = set()
+        for r in move.rows:
+            found.update(state.model.row_terms.get(r, ()))
+        return {i: _value(state.model, state.model.terms[i], pose) for i in sorted(found)}
+
+    def delta_cost(self, state: RuleState, move: Move) -> Delta:
+        """Change of the weighted lint cost; only the terms that involve a moved part are recomputed."""
+        assert isinstance(state, _State)
+        after = self._after(state, move)
+        return Delta(0, 0, state.weight * math.fsum(v.cost - state.values[i].cost for i, v in after.items()))
+
+    def shaping(self, state: RuleState, move: Move) -> float:
+        """Change of the weighted below-limit gradient, for the solver objective only (never reported)."""
+        assert isinstance(state, _State)
+        after = self._after(state, move)
+        return state.weight * math.fsum(v.shaping - state.values[i].shaping for i, v in after.items())
+
+    def apply(self, state: RuleState, move: Move) -> RuleState:
+        assert isinstance(state, _State)
+        after = self._after(state, move)
+        new = {
+            r: (x, y, rot, side)
+            for r, x, y, rot, side in zip(move.rows, move.x, move.y, move.rot, move.side, strict=True)
+        }
+        values = tuple(after.get(i, v) for i, v in enumerate(state.values))
+        return _State(state.model, state.poses.moved(new), values, state.weight)
+
+    def hint(self, v: Violation) -> str:
+        part, target = v.refs
+        d, limit = px.fmt_mm(v.measured), px.fmt_mm(v.limit or 0)
+        pad = px.split_pin(px.violation_pin(v, 1))[1]
+        if v.discriminator.startswith(CRYSTAL + "/"):
+            return f"Move {part} next to {target} (pin {pad}): {d} mm, limit {limit} mm."
+        if v.discriminator.startswith(LOAD + "/"):
+            same = "" if v.side == "both" else " on the same side"
+            return f"Put load cap {part} beside {target}{same}: {d} mm, limit {limit} mm."
+        entry = v.discriminator.partition("/")[2]
+        where = f"{target}.{pad}" if pad else target
+        return f"{part} should be within {limit} mm of {where} (intent {entry}): {d} mm."
+
+    def fix_actions(self, v: Violation) -> list[FixAction]:
+        part, target = v.refs
+        pad = px.split_pin(px.violation_pin(v, 1))[1]
+        actions = [px.place_adjacent(part, target, pad)]
+        if v.discriminator.startswith(LOAD + "/") and v.side == "both":
+            actions.append(FixAction("flip", {"ref": part}))
+        return actions
+
+
+REGISTRY.register(ProxCrit())
