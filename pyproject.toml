@@ -24,6 +24,10 @@ dev = [
     "pytest-xdist",
     "hypothesis",
 ]
+live = ["kicad-python==0.9.3"]
+
+[tool.uv]
+default-groups = ["dev", "live"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/copperlint"]
@@ -31,13 +35,14 @@ packages = ["src/copperlint"]
 [tool.ruff]
 line-length = 110
 target-version = "py311"
-extend-exclude = [".venv", "build", "dist"]
+extend-exclude = [".venv", "build", "dist", "bench/spikes"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP"]
 
 [tool.pyright]
 include = ["src", "tests"]
+exclude = ["bench/spikes", "**/.venv"]
 pythonVersion = "3.11"
 typeCheckingMode = "basic"
 strict = [

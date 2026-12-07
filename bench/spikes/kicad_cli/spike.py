@@ -12,8 +12,9 @@ Checks reproduced:
   5  upgrade (in place, on the copy), svg export, 3D render, export subcommands
   7  wall time of each command
 """
-import csv
+
 import collections
+import csv
 import json
 import os
 import re
@@ -39,9 +40,13 @@ def parse_footprints(text):
         layer = re.search(r'\(layer "([^"]*)"\)', chunk)
         attr = re.search(r"\(attr ([^)]*)\)", chunk)
         if ref and at and layer:
-            out[ref.group(1)] = (float(at.group(1)), float(at.group(2)),
-                                 float(at.group(3) or 0), layer.group(1),
-                                 attr.group(1) if attr else "")
+            out[ref.group(1)] = (
+                float(at.group(1)),
+                float(at.group(2)),
+                float(at.group(3) or 0),
+                layer.group(1),
+                attr.group(1) if attr else "",
+            )
     return out
 
 
@@ -73,27 +78,61 @@ def main():
     if os.path.exists(drc):
         d = json.load(open(drc, encoding="utf-8"))
         items = d["violations"] + d["unconnected_items"]
-        S["drc"].update({
-            "top_level_keys": sorted(d),
-            "schema": d.get("$schema"),
-            "units": d.get("coordinate_units"),
-            "included_severities": d.get("included_severities"),
-            "ignored_checks": [c["key"] for c in d.get("ignored_checks", [])],
-            "violations": len(d["violations"]),
-            "unconnected": len(d["unconnected_items"]),
-            "types": dict(collections.Counter(v["type"] for v in items)),
-            "severities": dict(collections.Counter(v["severity"] for v in items)),
-            "violation_keys": sorted({k for v in items for k in v}),
-            "item_keys": sorted({k for v in items for i in v["items"] for k in i}),
-        })
-    rc, secs, out = run([cli, "pcb", "drc", "--format", "json", "--exit-code-violations",
-                         "-o", os.path.join(work, "drc2.json"), pcb])
+        S["drc"].update(
+            {
+                "top_level_keys": sorted(d),
+                "schema": d.get("$schema"),
+                "units": d.get("coordinate_units"),
+                "included_severities": d.get("included_severities"),
+                "ignored_checks": [c["key"] for c in d.get("ignored_checks", [])],
+                "violations": len(d["violations"]),
+                "unconnected": len(d["unconnected_items"]),
+                "types": dict(collections.Counter(v["type"] for v in items)),
+                "severities": dict(collections.Counter(v["severity"] for v in items)),
+                "violation_keys": sorted({k for v in items for k in v}),
+                "item_keys": sorted({k for v in items for i in v["items"] for k in i}),
+            }
+        )
+    rc, secs, out = run(
+        [
+            cli,
+            "pcb",
+            "drc",
+            "--format",
+            "json",
+            "--exit-code-violations",
+            "-o",
+            os.path.join(work, "drc2.json"),
+            pcb,
+        ]
+    )
     S["drc"]["exit_with_exit_code_violations"] = rc
-    rc, _, out = run([cli, "pcb", "drc", "--format", "json", "--schematic-parity",
-                      "-o", os.path.join(work, "drc3.json"), pcb])
+    rc, _, out = run(
+        [
+            cli,
+            "pcb",
+            "drc",
+            "--format",
+            "json",
+            "--schematic-parity",
+            "-o",
+            os.path.join(work, "drc3.json"),
+            pcb,
+        ]
+    )
     S["drc"]["schematic_parity_without_schematic"] = {"exit": rc, "stdout_head": out.strip().splitlines()[:2]}
-    rc, _, out = run([cli, "pcb", "drc", "--format", "json", "-o", os.path.join(work, "x.json"),
-                      os.path.join(work, "does-not-exist.kicad_pcb")])
+    rc, _, out = run(
+        [
+            cli,
+            "pcb",
+            "drc",
+            "--format",
+            "json",
+            "-o",
+            os.path.join(work, "x.json"),
+            os.path.join(work, "does-not-exist.kicad_pcb"),
+        ]
+    )
     S["drc"]["exit_missing_file"] = rc
 
     # 2: position export
@@ -107,29 +146,49 @@ def main():
         by_ref = {r["Ref"]: r for r in rows}
         flip = sum(1 for r, f in fps.items() if r in by_ref and abs(float(by_ref[r]["PosY"]) + f[1]) < 1e-4)
         same = sum(1 for r, f in fps.items() if r in by_ref and abs(float(by_ref[r]["PosY"]) - f[1]) < 1e-4)
-        rot_ok = sum(1 for r, f in fps.items() if r in by_ref and abs(float(by_ref[r]["Rot"]) - f[2] % 360) < 1e-3)
-        S["pos"].update({
-            "header": raw[0] if raw else None,
-            "first_row": raw[1] if len(raw) > 1 else None,
-            "rows": len(rows),
-            "footprints_in_board": len(fps),
-            "y_negated": flip, "y_same": same, "rotation_equals_file_angle_mod_360": rot_ok,
-            "sides": dict(collections.Counter(r["Side"] for r in rows)),
-            "excluded": sorted(((r, fps[r][4]) for r in fps if r not in by_ref))[:20],
-        })
+        rot_ok = sum(
+            1 for r, f in fps.items() if r in by_ref and abs(float(by_ref[r]["Rot"]) - f[2] % 360) < 1e-3
+        )
+        S["pos"].update(
+            {
+                "header": raw[0] if raw else None,
+                "first_row": raw[1] if len(raw) > 1 else None,
+                "rows": len(rows),
+                "footprints_in_board": len(fps),
+                "y_negated": flip,
+                "y_same": same,
+                "rotation_equals_file_angle_mod_360": rot_ok,
+                "sides": dict(collections.Counter(r["Side"] for r in rows)),
+                "excluded": sorted((r, fps[r][4]) for r in fps if r not in by_ref)[:20],
+            }
+        )
 
     # 5: upgrade (in place on the copy), svg, render
     rc, secs, out = run([cli, "pcb", "upgrade", pcb])
     head = open(pcb, encoding="utf-8").read(200)
     v = re.search(r"\(version (\d+)\)", head)
-    S["upgrade"] = {"exit": rc, "seconds": round(secs, 2), "message": out.strip(),
-                    "file_version_after": v.group(1) if v else None}
+    S["upgrade"] = {
+        "exit": rc,
+        "seconds": round(secs, 2),
+        "message": out.strip(),
+        "file_version_after": v.group(1) if v else None,
+    }
     svg = os.path.join(work, "o.svg")
-    rc, secs, out = run([cli, "pcb", "export", "svg", "--mode-single", "-l", "F.Cu,Edge.Cuts", "-o", svg, pcb])
-    S["svg"] = {"exit": rc, "seconds": round(secs, 2), "bytes": os.path.getsize(svg) if os.path.exists(svg) else 0}
+    rc, secs, out = run(
+        [cli, "pcb", "export", "svg", "--mode-single", "-l", "F.Cu,Edge.Cuts", "-o", svg, pcb]
+    )
+    S["svg"] = {
+        "exit": rc,
+        "seconds": round(secs, 2),
+        "bytes": os.path.getsize(svg) if os.path.exists(svg) else 0,
+    }
     png = os.path.join(work, "r.png")
     rc, secs, out = run([cli, "pcb", "render", "-o", png, pcb])
-    S["render"] = {"exit": rc, "seconds": round(secs, 2), "bytes": os.path.getsize(png) if os.path.exists(png) else 0}
+    S["render"] = {
+        "exit": rc,
+        "seconds": round(secs, 2),
+        "bytes": os.path.getsize(png) if os.path.exists(png) else 0,
+    }
 
     shutil.rmtree(work, ignore_errors=True)
     print(json.dumps(S, indent=2))

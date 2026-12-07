@@ -13,8 +13,8 @@ RUN python3 -m venv /opt/kipy \
  && /opt/kipy/bin/pip install --no-cache-dir "kicad-python==${KIPY_VERSION}"
 
 COPY docker/kicad-gui/entrypoint.sh /usr/local/bin/entrypoint.sh
-COPY tests/live/box_probe.py /opt/box_probe.py
-COPY tests/live/ipc_spike_probe.py /opt/ipc_spike_probe.py
+COPY bench/spikes/ipc/box_probe.py /opt/box_probe.py
+COPY bench/spikes/ipc/ipc_spike_probe.py /opt/ipc_spike_probe.py
 RUN chmod +x /usr/local/bin/entrypoint.sh
 
 USER kicad

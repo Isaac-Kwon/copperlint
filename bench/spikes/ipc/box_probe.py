@@ -4,6 +4,7 @@
 
 Prints one JSON object with results and timings (ms) and exits non-zero when a check fails.
 """
+
 import argparse
 import json
 import os
@@ -12,7 +13,7 @@ import sys
 import time
 
 from kipy import KiCad
-from kipy.board_types import BoardLayer, BoardSegment, FootprintInstance
+from kipy.board_types import BoardLayer, BoardSegment
 from kipy.geometry import Vector2
 from kipy.util.units import from_mm, to_mm
 
@@ -25,7 +26,9 @@ def timed(out, key, fn):
 
 
 def connect(socket_path=None, timeout_ms=10000):
-    return KiCad(socket_path=socket_path, timeout_ms=timeout_ms) if socket_path else KiCad(timeout_ms=timeout_ms)
+    return (
+        KiCad(socket_path=socket_path, timeout_ms=timeout_ms) if socket_path else KiCad(timeout_ms=timeout_ms)
+    )
 
 
 def probe(shot=None):
@@ -88,7 +91,9 @@ def probe(shot=None):
     checks["board_string_ok"] = text.lstrip().startswith("(kicad_pcb")
 
     if shot:
-        subprocess.run(["import", "-display", os.environ.get("DISPLAY", ":99"), "-window", "root", shot], check=True)
+        subprocess.run(
+            ["import", "-display", os.environ.get("DISPLAY", ":99"), "-window", "root", shot], check=True
+        )
         checks["screenshot"] = os.path.getsize(shot) > 1000
 
     out["checks"] = checks

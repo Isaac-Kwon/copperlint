@@ -3,6 +3,7 @@
 The API socket is a Unix socket inside the container, so tests run Python *in* the container
 through ``box.python(...)`` (kipy lives in /opt/kipy). Tests are marked ``live``.
 """
+
 import os
 import shutil
 import subprocess
@@ -21,8 +22,14 @@ def pytest_configure(config):
 
 
 def _docker(*args, check=True, timeout=600):
-    return subprocess.run(["docker", *args], capture_output=True, text=True, check=check, timeout=timeout,
-                          env={**os.environ, "MSYS_NO_PATHCONV": "1"})
+    return subprocess.run(
+        ["docker", *args],
+        capture_output=True,
+        text=True,
+        check=check,
+        timeout=timeout,
+        env={**os.environ, "MSYS_NO_PATHCONV": "1"},
+    )
 
 
 @dataclass
