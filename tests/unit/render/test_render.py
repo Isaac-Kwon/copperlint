@@ -72,7 +72,7 @@ REPORT = {
                 "tier": "HARD",
                 "refs": ["A1", "B1"],
                 "ids": ["fp:u1", "fp:u2"],
-                "at_mm": [20.0, 15.0],
+                "at_mm": [120.0, 65.0],
                 "hint": "move <apart> & more",
             },
             {
@@ -142,7 +142,7 @@ def test_marks_legend_and_frames() -> None:
     svg = render_svg(static, pl, marks=marks_from_report(REPORT))
     assert svg.count("data-violation=") == 2
     assert "HARD-OVERLAP:aaaaaaaaaaaa" in svg and "PROX-DECAP:bbbbbbbbbbbb" in svg
-    drc = {
+    other = {
         "body": {
             "violations": [
                 dict(
@@ -154,8 +154,8 @@ def test_marks_legend_and_frames() -> None:
             ]
         }
     }
-    svg2 = render_svg(static, pl, marks=marks_from_report(drc), options=RenderOptions(margin_nm=0))
-    # KiCad frame (110, 60) minus origin (100, 50) is (10, 10) board-local
+    svg2 = render_svg(static, pl, marks=marks_from_report(other), options=RenderOptions(margin_nm=0))
+    # every at_mm is in KiCad coordinates: (110, 60) minus origin (100, 50) is (10, 10) board-local
     assert re.search(r'<circle cx="10" cy="10" r="[\d.]+" fill="#fff"', svg2)
 
 

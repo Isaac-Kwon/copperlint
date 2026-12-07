@@ -19,7 +19,7 @@ from copperlint.core.model import (
     state_hash,
     static_hash,
 )
-from copperlint.core.units import nm_to_mm, round_cost
+from copperlint.core.units import mm_to_nm, nm_to_mm, round_cost
 from copperlint.rules.base import Priority, Rule, RuleContext, Unknown, Violation
 from copperlint.rules.registry import CatalogEntry, RuleSet, coverage
 from copperlint.rules.report import (
@@ -117,10 +117,15 @@ def lint_body(
     ruleset: RuleSet,
     *,
     facts: Mapping[str, Any] | None = None,
+    external: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
     """The deterministic part of the report: same inputs, same bytes.
 
     ``facts`` must be derived deterministically from the other inputs (no hash of its own).
+    ``external`` holds imported violations (report-shaped dicts with their own ids, e.g. from a DRC run);
+    they are sorted, id-checked, counted in ``by_rule`` and scored like native ones. Their ``cost`` is
+    taken as already weighted. They are not part of the state hash: the caller derives them from the
+    same board file.
     """
     inputs = {
         "static_hash": static_hash(static),
@@ -178,13 +183,41 @@ def lint_body(
         vs = found.get(rule.id)
         if vs is None:
             continue
-        rows = [_violation_dict(rule, v, priorities[rule.id], weights.get(rule.id, 0.0)) for v in vs]
+        rows = [
+            _violation_dict(rule, v, priorities[rule.id], weights.get(rule.id, 0.0), static.origin)
+            for v in vs
+        ]
         items.extend(rows)
         if rule.tier == "HARD":
             by_rule[rule.id] = {"count": len(vs), "magnitude": nm_to_mm(sum(v.magnitude or 0 for v in vs))}
         else:
             terms = [weights[rule.id] * (v.cost or 0.0) for v in vs]
             by_rule[rule.id] = {"count": len(vs), "cost": round_cost(math.fsum(terms))}
+    ext_rows = [dict(v) for v in external]
+    ext_count = 0
+    ext_magnitude = 0
+    ext_terms: list[float] = []
+    ext_by_rule: dict[str, dict[str, Any]] = {}
+    for row in ext_rows:
+        slot = ext_by_rule.setdefault(str(row["rule"]), {"count": 0, "mag": 0, "terms": []})
+        slot["count"] += 1
+        if row["tier"] == "HARD":
+            nm = mm_to_nm(row["magnitude_mm"])
+            slot["mag"] += nm
+            ext_count += 1
+            ext_magnitude += nm
+        else:
+            slot["terms"].append(float(row["cost"]))
+            ext_terms.append(float(row["cost"]))
+    for rule_id in sorted(ext_by_rule):
+        if rule_id in by_rule:
+            raise ValueError(f"external violations use the id of a native rule: {rule_id}")
+        slot = ext_by_rule[rule_id]
+        if slot["terms"]:
+            by_rule[rule_id] = {"count": slot["count"], "cost": round_cost(math.fsum(slot["terms"]))}
+        else:
+            by_rule[rule_id] = {"count": slot["count"], "magnitude": nm_to_mm(slot["mag"])}
+    items.extend(ext_rows)
     items.sort(key=sort_key)
     seen: set[str] = set()
     for row in items:
@@ -192,7 +225,12 @@ def lint_body(
             raise DuplicateViolationId(f"duplicate violation id {row['id']}; fix the rule's discriminator")
         seen.add(row["id"])
 
-    score = score_violations(found, weights)
+    native = score_violations(found, weights)
+    score = Score(
+        native.hard_count + ext_count,
+        native.hard_magnitude + ext_magnitude,
+        math.fsum([native.soft, *ext_terms]),
+    )
     manual, manual_counts = _manual_items(ruleset.catalog, intent_doc, state)
     summary: dict[str, Any] = {
         "hard": score.hard_count,
@@ -234,9 +272,10 @@ def lint(
     iteration: int | None = None,
     session: str | None = None,
     facts: Mapping[str, Any] | None = None,
+    external: Sequence[Mapping[str, Any]] = (),
 ) -> Report:
     """Full report: ``{schema, envelope, body}``. Only the envelope depends on time or the caller."""
-    body = lint_body(static, placement, routing, intent_doc, fab_doc, ruleset, facts=facts)
+    body = lint_body(static, placement, routing, intent_doc, fab_doc, ruleset, facts=facts, external=external)
     return {
         "schema": "copperlint/report@0",
         "envelope": make_envelope(body, generated_at=generated_at, iteration=iteration, session=session),
@@ -253,7 +292,9 @@ def _checked(rule: Rule, vs: list[Violation]) -> list[Violation]:
     return vs
 
 
-def _violation_dict(rule: Rule, v: Violation, priority: Priority | None, weight: float) -> dict[str, Any]:
+def _violation_dict(
+    rule: Rule, v: Violation, priority: Priority | None, weight: float, origin: tuple[int, int]
+) -> dict[str, Any]:
     row: dict[str, Any] = {
         "id": violation_id(v.rule, v.ids, v.discriminator),
         "rule": rule.id,
@@ -263,7 +304,7 @@ def _violation_dict(rule: Rule, v: Violation, priority: Priority | None, weight:
         "measured": convert_measure(v.measured, v.unit),
         "limit": None if v.limit is None else convert_measure(v.limit, v.unit),
         "unit": v.unit,
-        "at_mm": [nm_to_mm(v.at[0]), nm_to_mm(v.at[1])],
+        "at_mm": [nm_to_mm(v.at[0] + origin[0]), nm_to_mm(v.at[1] + origin[1])],  # KiCad board coordinates
         "hint": rule.hint(v),
         "fix": [{"tool": a.tool, "args": dict(a.args)} for a in rule.fix_actions(v)],
     }

@@ -26,11 +26,6 @@ class Mark:
     limit: float | None
     unit: str
 
-    @property
-    def kicad_frame(self) -> bool:
-        """DRC imports carry KiCad file coordinates; rule output is board-local."""
-        return self.rule.startswith("DRC-")
-
 
 def marks_from_report(report: Mapping[str, Any]) -> list[Mark]:
     """Marks of a full report (``{"body": {...}}``) or of a bare body."""

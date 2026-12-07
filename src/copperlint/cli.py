@@ -1,11 +1,110 @@
-"""Command-line entry point."""
+"""Command-line entry point.
+
+Exit codes: 0 clean, 1 HARD violations found, 2 usage or input error.
+"""
 
 import argparse
+import json
 import sys
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 from copperlint import __version__
+
+EXIT_CLEAN = 0
+EXIT_HARD = 1
+EXIT_ERROR = 2
+SUMMARY_ROWS = 10
+
+
+def summary_text(report: dict[str, Any], warnings: Sequence[str] = ()) -> str:
+    """Summary-first text: score line, per-rule counts, top findings, gaps."""
+    body = report["body"]
+    s = body["summary"]
+    lines = [
+        f"HARD {s['hard']}  (magnitude {s['hard_magnitude']} mm)   SOFT cost {s['soft_cost']}",
+        f"state {body['state_hash']}",
+    ]
+    by_rule = s["by_rule"]
+    if by_rule:
+        lines.append("")
+        lines.append("By rule:")
+        for rule_id in sorted(by_rule):
+            r = by_rule[rule_id]
+            extra = f"magnitude {r['magnitude']} mm" if "magnitude" in r else f"cost {r['cost']}"
+            lines.append(f"  {rule_id:<28} {r['count']:>5}  {extra}")
+    top = body["violations"][:SUMMARY_ROWS]
+    if top:
+        lines.append("")
+        lines.append(f"Top {len(top)} of {body['page']['total']}:")
+        for v in top:
+            refs = ",".join(v["refs"])
+            lines.append(f"  {v['id']}  {v['tier']:<4} {refs}  {v['hint']}")
+    cov = s["coverage"]
+    lines.append("")
+    lines.append(
+        f"Coverage: {cov['checked']}/{cov['catalog_rows']} catalogue rows checked, {cov['manual']} manual"
+    )
+    unknowns = s["unknowns"]
+    if unknowns:
+        lines.append(f"Unknowns: {len(unknowns)}")
+    m = s["manual"]
+    if any(m.values()):
+        lines.append(
+            f"Manual items: {m['unattested']} unattested, {m['attested']} attested, "
+            f"{m['stale']} stale, {m['failed']} failed"
+        )
+    for w in warnings:
+        lines.append(f"warning: {w}")
+    return "\n".join(lines) + "\n"
+
+
+def _cmd_lint(ns: argparse.Namespace) -> int:
+    from copperlint.pipeline import PipelineError, lint_board
+
+    try:
+        res = lint_board(ns.board, fab=ns.fab, intent=ns.intent, drc=ns.drc)
+    except PipelineError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    report = res.report
+    if ns.output is not None:
+        try:
+            ns.output.write_text(
+                json.dumps(report, sort_keys=True, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+            )
+        except OSError as exc:
+            print(f"error: cannot write {ns.output}: {exc}", file=sys.stderr)
+            return EXIT_ERROR
+    if ns.summary or ns.output is not None:
+        sys.stdout.write(summary_text(report, res.warnings))
+    else:
+        json.dump(report, sys.stdout, sort_keys=True, indent=2, ensure_ascii=False)
+        sys.stdout.write("\n")
+        for w in res.warnings:
+            print(f"warning: {w}", file=sys.stderr)
+    return EXIT_HARD if report["body"]["summary"]["hard"] else EXIT_CLEAN
+
+
+def _cmd_facts(ns: argparse.Namespace) -> int:
+    from copperlint.pipeline import PipelineError, board_facts
+
+    try:
+        facts = board_facts(ns.board)
+    except PipelineError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    json.dump(facts, sys.stdout, sort_keys=True, indent=2, ensure_ascii=False)
+    sys.stdout.write("\n")
+    return EXIT_CLEAN
+
+
+class _Parser(argparse.ArgumentParser):
+    def error(self, message: str) -> Any:  # argparse exits 2 by default; keep that, say it plainly
+        self.print_usage(sys.stderr)
+        print(f"error: {message}", file=sys.stderr)
+        raise SystemExit(EXIT_ERROR)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -13,24 +112,40 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not args:
         print(f"copperlint {__version__}")
         return 0
-    parser = argparse.ArgumentParser(prog="copperlint")
+    parser = _Parser(prog="copperlint")
     sub = parser.add_subparsers(dest="command", required=True)
     v = sub.add_parser("view", help="open a lint report in the local viewer")
     v.add_argument("report", type=Path)
     v.add_argument("--no-browser", action="store_true", help="only print the URL")
+    lt = sub.add_parser("lint", help="lint a .kicad_pcb file")
+    lt.add_argument("board", type=Path)
+    lt.add_argument("--fab", help="fab profile name (from fab_profiles/) or path to a profile file")
+    lt.add_argument("--intent", type=Path, help="design intent YAML")
+    lt.add_argument("--drc", action="store_true", help="also run kicad-cli DRC and merge its findings")
+    lt.add_argument("-o", "--output", type=Path, help="write the full JSON report here")
+    lt.add_argument("--summary", action="store_true", help="print the text summary instead of JSON")
+    f = sub.add_parser("facts", help="print the derived board facts as JSON")
+    f.add_argument("board", type=Path)
     from copperlint.render.cli import add_parser as add_render_parser
 
     add_render_parser(sub)
-    ns = parser.parse_args(args)
+    try:
+        ns = parser.parse_args(args)
+    except SystemExit as exc:
+        return int(exc.code) if isinstance(exc.code, int) else EXIT_ERROR
     if ns.command == "view":
         from copperlint.dashboard.viewer import view
 
         return view(ns.report, open_browser=not ns.no_browser)
+    if ns.command == "lint":
+        return _cmd_lint(ns)
+    if ns.command == "facts":
+        return _cmd_facts(ns)
     if ns.command == "render":
         from copperlint.render.cli import run as run_render
 
         return run_render(ns)
-    return 0
+    return EXIT_CLEAN
 
 
 if __name__ == "__main__":

@@ -17,8 +17,8 @@ from the picture.
 
 Violation frames
 ----------------
-Rule output carries board-local ``at_mm``; imported DRC violations (rule ids starting ``DRC-``) carry
-KiCad file coordinates. ``Mark.kicad_frame`` tells them apart and the origin is subtracted for the latter.
+Every violation ``at_mm`` is in KiCad board coordinates (the report schema says so); the origin is
+subtracted to get the board-local frame.
 """
 
 from __future__ import annotations
@@ -178,10 +178,7 @@ def _mark_point(
 ) -> tuple[int, int] | None:
     """Board-local nm position of a violation marker."""
     if mark.at_mm is not None:
-        x, y = mm_to_nm(mark.at_mm[0]), mm_to_nm(mark.at_mm[1])
-        if mark.kicad_frame:
-            x, y = x - static.origin[0], y - static.origin[1]
-        return (x, y)
+        return (mm_to_nm(mark.at_mm[0]) - static.origin[0], mm_to_nm(mark.at_mm[1]) - static.origin[1])
     pts = [centres[i] for i in _ref_rows(static, mark) if i in centres]
     if not pts:
         return None
