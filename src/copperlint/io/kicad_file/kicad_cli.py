@@ -236,14 +236,31 @@ class KicadCli:
             raise KicadCliError(f"pcb upgrade failed (exit {res.returncode})")
         return copy
 
-    def export_svg(self, board: Path, out: Path, layers: Iterable[str] = ("F.Cu", "Edge.Cuts")) -> Path:
-        """Single-file SVG of the given layers, written to ``out``."""
+    def export_svg(
+        self,
+        board: Path,
+        out: Path,
+        layers: Iterable[str] = ("F.Cu", "Edge.Cuts"),
+        extra_args: Sequence[str] = (),
+    ) -> Path:
+        """Single-file SVG of the given layers, written to ``out``. ``extra_args`` go before the input."""
         with tempfile.TemporaryDirectory(prefix="copperlint-svg-") as tmp:
             work = Path(tmp)
             copy = self._stage(board, work, with_project=False)
             tmp_out = work / "out.svg"
             res = self._run(
-                ["pcb", "export", "svg", "--mode-single", "-l", ",".join(layers), "-o", tmp_out, copy]
+                [
+                    "pcb",
+                    "export",
+                    "svg",
+                    "--mode-single",
+                    "-l",
+                    ",".join(layers),
+                    *extra_args,
+                    "-o",
+                    tmp_out,
+                    copy,
+                ]
             )
             if res.returncode != 0 or not tmp_out.is_file():
                 raise KicadCliError(f"svg export failed (exit {res.returncode})")
