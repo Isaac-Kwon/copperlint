@@ -1,0 +1,239 @@
+# Generated from the fab page quoted in each value's source.note; verify with scripts/check_fab_profiles.py
+schema: copperlint/fab@0
+name: pcbway_2l_std@2026-12
+description: PCBWay 2-layer standard process. Advanced-table values are the normal-process column; the page also lists a medium-difficulty
+  column that is not used here.
+source:
+  title: PCB Capabilities
+  url: https://www.pcbway.com/capabilities.html
+  retrieved: '2026-12-07'
+layers:
+- 2
+board_thickness_mm:
+- 0.2
+- 0.4
+- 0.6
+- 0.8
+- 1.0
+- 1.2
+- 1.6
+- 2.0
+- 2.4
+- 2.6
+- 2.8
+- 3.0
+- 3.2
+values:
+  min_track_width:
+    unit: mm
+    hard_min: 0.1
+    applies_to: Standard PCB table; copper weight not stated
+    source:
+      title: PCB Capabilities - Standard PCB
+      url: https://www.pcbway.com/capabilities.html
+      retrieved: '2026-12-07'
+      note: Min Trace 0.1mm/4mil Min manufacturable trace is 4mil(0.1mm)
+  min_clearance:
+    unit: mm
+    hard_min: 0.1
+    applies_to: Standard PCB table; copper weight not stated
+    source:
+      title: PCB Capabilities - Standard PCB
+      url: https://www.pcbway.com/capabilities.html
+      retrieved: '2026-12-07'
+      note: Min Spacing Min manufacturable spacing is 4mil(0.1mm)
+  min_track_width_1oz:
+    unit: mm
+    hard_min: 0.127
+    applies_to: outer layer, 35 um (1 oz) copper, normal process (medium-difficulty column is less)
+    source:
+      title: PCB Capabilities - Advanced PCB, min width/spacing of outer layer
+      url: https://www.pcbway.com/capabilities.html
+      retrieved: '2026-12-07'
+      note: copper thickness 35um ≥5/6 mil ≥5/5 mil
+  min_clearance_1oz:
+    unit: mm
+    hard_min: 0.1524
+    applies_to: outer layer, 35 um (1 oz) copper, normal process (medium-difficulty column is less)
+    source:
+      title: PCB Capabilities - Advanced PCB, min width/spacing of outer layer
+      url: https://www.pcbway.com/capabilities.html
+      retrieved: '2026-12-07'
+      note: copper thickness 35um ≥5/6 mil ≥5/5 mil
+  min_track_width_2oz:
+    unit: mm
+    hard_min: 0.1778
+    applies_to: outer layer, 70 um (2 oz) copper, normal process (medium-difficulty column is less)
+    source:
+      title: PCB Capabilities - Advanced PCB, min width/spacing of outer layer
+      url: https://www.pcbway.com/capabilities.html
+      retrieved: '2026-12-07'
+      note: copper thickness 70um ≥7/8mil ≥6/7mil
+  min_clearance_2oz:
+    unit: mm
+    hard_min: 0.2032
+    applies_to: outer layer, 70 um (2 oz) copper, normal process (medium-difficulty column is less)
+    source:
+      title: PCB Capabilities - Advanced PCB, min width/spacing of outer layer
+      url: https://www.pcbway.com/capabilities.html
+      retrieved: '2026-12-07'
+      note: copper thickness 70um ≥7/8mil ≥6/7mil
+  min_track_width_3oz:
+    unit: mm
+    hard_min: 0.254
+    applies_to: outer layer, 105 um (3 oz) copper, normal process (medium-difficulty column is less)
+    source:
+      title: PCB Capabilities - Advanced PCB, min width/spacing of outer layer
+      url: https://www.pcbway.com/capabilities.html
+      retrieved: '2026-12-07'
+      note: copper thickness 105um ≥10/12 mil ≥8/10 mil
+  min_clearance_3oz:
+    unit: mm
+    hard_min: 0.3048
+    applies_to: outer layer, 105 um (3 oz) copper, normal process (medium-difficulty column is less)
+    source:
+      title: PCB Capabilities - Advanced PCB, min width/spacing of outer layer
+      url: https://www.pcbway.com/capabilities.html
+      retrieved: '2026-12-07'
+      note: copper thickness 105um ≥10/12 mil ≥8/10 mil
+  min_drill_diameter:
+    unit: mm
+    hard_min: 0.15
+    preferred: 0.2
+    source:
+      title: PCB Capabilities - Standard PCB
+      url: https://www.pcbway.com/capabilities.html
+      retrieved: '2026-12-07'
+      note: Drill Sizes (CNC) 0.15-6.0mm Min drill size is 0.15mm, max drill is 6.0mm. Any holes greater than 6mm or smaller
+        than 0.2mm will be subject to extra charges.
+  min_annular_ring:
+    unit: mm
+    hard_min: 0.15
+    applies_to: pads with vias in the middle
+    source:
+      title: PCB Capabilities - Standard PCB
+      url: https://www.pcbway.com/capabilities.html
+      retrieved: '2026-12-07'
+      note: Min Width of Annular Ring 0.15mm(6mil) For pads with vias in the middle, Min width for Annular Ring is 0.15mm(6mil).
+  min_annular_ring_via_1oz:
+    unit: mm
+    hard_min: 0.127
+    applies_to: outer layer, 35 um copper, via hole, normal process
+    source:
+      title: PCB Capabilities - Advanced PCB, minimum weld ring (outer layer)
+      url: https://www.pcbway.com/capabilities.html
+      retrieved: '2026-12-07'
+      note: copper thickness 35um via hole ≥5mil ≥4mil component hole ≥10mil ≥8mil
+  min_annular_ring_component_1oz:
+    unit: mm
+    hard_min: 0.254
+    applies_to: outer layer, 35 um copper, component hole, normal process
+    source:
+      title: PCB Capabilities - Advanced PCB, minimum weld ring (outer layer)
+      url: https://www.pcbway.com/capabilities.html
+      retrieved: '2026-12-07'
+      note: copper thickness 35um via hole ≥5mil ≥4mil component hole ≥10mil ≥8mil
+  min_annular_ring_via_2oz:
+    unit: mm
+    hard_min: 0.1778
+    applies_to: outer layer, 70 um copper, via hole, normal process
+    source:
+      title: PCB Capabilities - Advanced PCB, minimum weld ring (outer layer)
+      url: https://www.pcbway.com/capabilities.html
+      retrieved: '2026-12-07'
+      note: copper thickness 70um via hole ≥7mil ≥6mil component hole ≥12mil ≥10mil
+  min_annular_ring_component_2oz:
+    unit: mm
+    hard_min: 0.3048
+    applies_to: outer layer, 70 um copper, component hole, normal process
+    source:
+      title: PCB Capabilities - Advanced PCB, minimum weld ring (outer layer)
+      url: https://www.pcbway.com/capabilities.html
+      retrieved: '2026-12-07'
+      note: copper thickness 70um via hole ≥7mil ≥6mil component hole ≥12mil ≥10mil
+  min_hole_to_hole_component:
+    unit: mm
+    hard_min: 0.4064
+    applies_to: component hole, normal process
+    source:
+      title: PCB Capabilities - Advanced PCB, hole to hole spacing
+      url: https://www.pcbway.com/capabilities.html
+      retrieved: '2026-12-07'
+      note: Hole to hole spacing component hole ≥16MIL
+  min_hole_to_hole_via:
+    unit: mm
+    hard_min: 0.2794
+    applies_to: via up to 0.45 mm, normal process
+    source:
+      title: PCB Capabilities - Advanced PCB, hole to hole spacing
+      url: https://www.pcbway.com/capabilities.html
+      retrieved: '2026-12-07'
+      note: via（≤0.45mm） ≥11MIL
+  edge_clearance:
+    unit: mm
+    hard_min: 0.25
+    applies_to: CNC milled edge, normal process (medium difficulty 0.20 mm)
+    source:
+      title: PCB Capabilities - Advanced PCB, line to board edge distance
+      url: https://www.pcbway.com/capabilities.html
+      retrieved: '2026-12-07'
+      note: Line to board edge distance CNC milling 0.25mm 0.20mm
+  min_mask_bridge_green:
+    unit: mm
+    hard_min: 0.1016
+    applies_to: copper under 2 oz, green mask, normal process
+    source:
+      title: PCB Capabilities - Advanced PCB, solder mask bridge
+      url: https://www.pcbway.com/capabilities.html
+      retrieved: '2026-12-07'
+      note: 4（spacing between ICs is 8 mil, green oil），variegated or black oil≥4.5mil
+  min_mask_bridge_other_colors:
+    unit: mm
+    hard_min: 0.1143
+    applies_to: copper under 2 oz, non-green mask, normal process
+    source:
+      title: PCB Capabilities - Advanced PCB, solder mask bridge
+      url: https://www.pcbway.com/capabilities.html
+      retrieved: '2026-12-07'
+      note: 4（spacing between ICs is 8 mil, green oil），variegated or black oil≥4.5mil
+  min_mask_bridge_2oz:
+    unit: mm
+    hard_min: 0.127
+    applies_to: 2 oz and thicker, normal process
+    source:
+      title: PCB Capabilities - Advanced PCB, solder mask bridge
+      url: https://www.pcbway.com/capabilities.html
+      retrieved: '2026-12-07'
+      note: copper thicknesss≥2OZ 5 4
+  min_silk_line_width:
+    unit: mm
+    hard_min: 0.15
+    source:
+      title: PCB Capabilities - Standard PCB
+      url: https://www.pcbway.com/capabilities.html
+      retrieved: '2026-12-07'
+      note: Minimum Character Width(Legend) 0.15mm Characters of less than 0.15mm wide will be too narrow to be identifiable.
+  min_silk_text_height:
+    unit: mm
+    hard_min: 0.8
+    source:
+      title: PCB Capabilities - Standard PCB
+      url: https://www.pcbway.com/capabilities.html
+      retrieved: '2026-12-07'
+      note: Minimum Character Height (Legend) - 0.8mm Characters of less than 0.8mm high will be too small to be recognizable.
+x-copper_weights:
+  outer_oz:
+  - 1
+  - 2
+  - 3
+  - 4
+  - 5
+  - 6
+  - 7
+  - 8
+  inner_oz: []
+  source:
+    title: PCB Capabilities - Standard PCB
+    url: https://www.pcbway.com/capabilities.html
+    retrieved: '2026-12-07'
+    note: Outer Layer Copper Thickness 1oz/2oz/3oz/4oz/5oz/6oz/7oz/8oz

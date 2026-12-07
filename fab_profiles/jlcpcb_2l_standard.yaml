@@ -1,0 +1,344 @@
+# Generated from the fab page quoted in each value's source.note; verify with scripts/check_fab_profiles.py
+schema: copperlint/fab@0
+name: jlcpcb_2l_std@2026-12
+description: JLCPCB rigid FR-4 2-layer standard process.
+source:
+  title: Rigid PCB Capabilities
+  url: https://jlcpcb.com/capabilities/Capabilities
+  retrieved: '2026-12-07'
+layers:
+- 2
+board_thickness_mm:
+- 0.4
+- 0.6
+- 0.8
+- 1.0
+- 1.2
+- 1.6
+- 2.0
+values:
+  min_track_width_1oz:
+    unit: mm
+    hard_min: 0.1
+    applies_to: 1 oz copper, 2-layer
+    source:
+      title: Rigid PCB Capabilities - Traces
+      url: https://jlcpcb.com/capabilities/Capabilities
+      retrieved: '2026-12-07'
+      note: 'Min. track width and spacing (1 oz) 0.10 / 0.10 mm (4 / 4 mil) 1- and 2-layer: 0.10 / 0.10 mm (4 / 4 mil)'
+  min_clearance_1oz:
+    unit: mm
+    hard_min: 0.1
+    applies_to: 1 oz copper, 2-layer
+    source:
+      title: Rigid PCB Capabilities - Traces
+      url: https://jlcpcb.com/capabilities/Capabilities
+      retrieved: '2026-12-07'
+      note: 'Min. track width and spacing (1 oz) 0.10 / 0.10 mm (4 / 4 mil) 1- and 2-layer: 0.10 / 0.10 mm (4 / 4 mil)'
+  min_track_width_2oz:
+    unit: mm
+    hard_min: 0.16
+    applies_to: 2 oz copper, 2-layer
+    source:
+      title: Rigid PCB Capabilities - Traces
+      url: https://jlcpcb.com/capabilities/Capabilities
+      retrieved: '2026-12-07'
+      note: 'Min. track width and spacing (2 oz) 0.16 / 0.16 mm (6.5 / 6.5 mil) 2-layer: 0.16 / 0.16 mm (6.5 / 6.5 mil)'
+  min_clearance_2oz:
+    unit: mm
+    hard_min: 0.16
+    applies_to: 2 oz copper, 2-layer
+    source:
+      title: Rigid PCB Capabilities - Traces
+      url: https://jlcpcb.com/capabilities/Capabilities
+      retrieved: '2026-12-07'
+      note: 'Min. track width and spacing (2 oz) 0.16 / 0.16 mm (6.5 / 6.5 mil) 2-layer: 0.16 / 0.16 mm (6.5 / 6.5 mil)'
+  min_track_width_2_5oz:
+    unit: mm
+    hard_min: 0.2
+    applies_to: 2.5 oz copper, 2-layer
+    source:
+      title: Rigid PCB Capabilities - Traces
+      url: https://jlcpcb.com/capabilities/Capabilities
+      retrieved: '2026-12-07'
+      note: '2 layer: 0.2/0.2mm(8mil/8mil)'
+  min_clearance_2_5oz:
+    unit: mm
+    hard_min: 0.2
+    applies_to: 2.5 oz copper, 2-layer
+    source:
+      title: Rigid PCB Capabilities - Traces
+      url: https://jlcpcb.com/capabilities/Capabilities
+      retrieved: '2026-12-07'
+      note: '2 layer: 0.2/0.2mm(8mil/8mil)'
+  min_track_width_3_5oz:
+    unit: mm
+    hard_min: 0.25
+    applies_to: 3.5 oz copper, 2-layer
+    source:
+      title: Rigid PCB Capabilities - Traces
+      url: https://jlcpcb.com/capabilities/Capabilities
+      retrieved: '2026-12-07'
+      note: '2 layer: 0.25/0.25mm(10mil/10mil)'
+  min_clearance_3_5oz:
+    unit: mm
+    hard_min: 0.25
+    applies_to: 3.5 oz copper, 2-layer
+    source:
+      title: Rigid PCB Capabilities - Traces
+      url: https://jlcpcb.com/capabilities/Capabilities
+      retrieved: '2026-12-07'
+      note: '2 layer: 0.25/0.25mm(10mil/10mil)'
+  min_track_width_4_5oz:
+    unit: mm
+    hard_min: 0.3
+    applies_to: 4.5 oz copper, 2-layer
+    source:
+      title: Rigid PCB Capabilities - Traces
+      url: https://jlcpcb.com/capabilities/Capabilities
+      retrieved: '2026-12-07'
+      note: '2 layer: 0.3/0.3mm(12mil/12mil)'
+  min_clearance_4_5oz:
+    unit: mm
+    hard_min: 0.3
+    applies_to: 4.5 oz copper, 2-layer
+    source:
+      title: Rigid PCB Capabilities - Traces
+      url: https://jlcpcb.com/capabilities/Capabilities
+      retrieved: '2026-12-07'
+      note: '2 layer: 0.3/0.3mm(12mil/12mil)'
+  min_pad_to_track_clearance:
+    unit: mm
+    hard_min: 0.1
+    applies_to: 1 oz
+    source:
+      title: Rigid PCB Capabilities - Traces
+      url: https://jlcpcb.com/capabilities/Capabilities
+      retrieved: '2026-12-07'
+      note: Pad to track clearance (1oz) 0.1mm Min. 0.1 mm (stay well above if possible).
+  min_smd_pad_clearance:
+    unit: mm
+    hard_min: 0.15
+    source:
+      title: Rigid PCB Capabilities - Traces
+      url: https://jlcpcb.com/capabilities/Capabilities
+      retrieved: '2026-12-07'
+      note: SMD pad to pad clearance (different nets) 0.15mm
+  min_via_hole_to_track:
+    unit: mm
+    hard_min: 0.2
+    source:
+      title: Rigid PCB Capabilities - Traces
+      url: https://jlcpcb.com/capabilities/Capabilities
+      retrieved: '2026-12-07'
+      note: Via hole to Track 0.2mm
+  min_pth_to_track:
+    unit: mm
+    hard_min: 0.28
+    preferred: 0.35
+    source:
+      title: Rigid PCB Capabilities - Traces
+      url: https://jlcpcb.com/capabilities/Capabilities
+      retrieved: '2026-12-07'
+      note: PTH to Track 0.28mm 0.35mm is recommended, minimum 0.28mm
+  min_npth_to_track:
+    unit: mm
+    hard_min: 0.2
+    source:
+      title: Rigid PCB Capabilities - Traces
+      url: https://jlcpcb.com/capabilities/Capabilities
+      retrieved: '2026-12-07'
+      note: NPTH to Track 0.2mm
+  min_via_drill:
+    unit: mm
+    hard_min: 0.15
+    preferred: 0.2
+    source:
+      title: Rigid PCB Capabilities - Drilling
+      url: https://jlcpcb.com/capabilities/Capabilities
+      retrieved: '2026-12-07'
+      note: '2-layer: 0.15mm hole size / 0.25mm via diameter || Preferred Min. Via hole size: 0.2mm || 0.1mm or 0.15mm hole
+        size with any size via diameter, and 0.2mm or 0.25mm hole size with via diameter less than 0.45mm, will cost more'
+  min_via_diameter:
+    unit: mm
+    hard_min: 0.25
+    source:
+      title: Rigid PCB Capabilities - Drilling
+      url: https://jlcpcb.com/capabilities/Capabilities
+      retrieved: '2026-12-07'
+      note: '2-layer: 0.15mm hole size / 0.25mm via diameter || Via diameter should be 0.1mm(0.15mm preferred) larger than
+        Via hole size.'
+  min_drill_diameter:
+    unit: mm
+    hard_min: 0.15
+    source:
+      title: Rigid PCB Capabilities - Drilling
+      url: https://jlcpcb.com/capabilities/Capabilities
+      retrieved: '2026-12-07'
+      note: '2-layer: 0.15 – 6.3 mm || Min. drill diameter for 2- or more-layer PCBs is 0.1 mm (more costly!)'
+  min_npth_hole:
+    unit: mm
+    hard_min: 0.5
+    source:
+      title: Rigid PCB Capabilities - Drilling
+      url: https://jlcpcb.com/capabilities/Capabilities
+      retrieved: '2026-12-07'
+      note: Min. Non-plated holes 0.50mm
+  min_via_hole_to_hole:
+    unit: mm
+    hard_min: 0.2
+    source:
+      title: Rigid PCB Capabilities - Drilling
+      url: https://jlcpcb.com/capabilities/Capabilities
+      retrieved: '2026-12-07'
+      note: Via Hole-to-Hole Spacing 0.2mm
+  min_pad_hole_to_hole:
+    unit: mm
+    hard_min: 0.45
+    source:
+      title: Rigid PCB Capabilities - Drilling
+      url: https://jlcpcb.com/capabilities/Capabilities
+      retrieved: '2026-12-07'
+      note: Pad Hole-to-Hole Spacing 0.45mm
+  min_annular_ring_1oz:
+    unit: mm
+    hard_min: 0.18
+    preferred: 0.25
+    applies_to: 1 oz copper, 2-layer
+    source:
+      title: Rigid PCB Capabilities - Traces (PTH annular ring)
+      url: https://jlcpcb.com/capabilities/Capabilities
+      retrieved: '2026-12-07'
+      note: '2-layer: 1 oz: Recommended 0.25 mm or above; absolute minimum 0.18 mm 2 oz: 0.254 mm or above'
+  min_annular_ring_2oz:
+    unit: mm
+    preferred: 0.254
+    applies_to: 2 oz copper
+    source:
+      title: Rigid PCB Capabilities - Traces (PTH annular ring)
+      url: https://jlcpcb.com/capabilities/Capabilities
+      retrieved: '2026-12-07'
+      note: '2-layer: 1 oz: Recommended 0.25 mm or above; absolute minimum 0.18 mm 2 oz: 0.254 mm or above'
+  min_annular_ring_npth_pad:
+    unit: mm
+    hard_min: 0.45
+    source:
+      title: Rigid PCB Capabilities - Traces (PTH annular ring)
+      url: https://jlcpcb.com/capabilities/Capabilities
+      retrieved: '2026-12-07'
+      note: NPTH pad annular ring ≧0.45mm Recommended 0.45 mm or more.
+  edge_clearance:
+    unit: mm
+    hard_min: 0.2
+    applies_to: routed edge
+    source:
+      title: Rigid PCB Capabilities - Outline
+      url: https://jlcpcb.com/capabilities/Capabilities
+      retrieved: '2026-12-07'
+      note: 'Copper clearance from routed board edges: ≧0.2 mm'
+  edge_clearance_vcut:
+    unit: mm
+    hard_min: 0.4
+    applies_to: V-cut edge
+    source:
+      title: Rigid PCB Capabilities - Outline
+      url: https://jlcpcb.com/capabilities/Capabilities
+      retrieved: '2026-12-07'
+      note: 'Copper clearance from V-cut board edges: ≧0.4 mm'
+  solder_mask_expansion:
+    unit: mm
+    preferred: 0.0
+    applies_to: 1:1 means opening equal to pad size
+    source:
+      title: Rigid PCB Capabilities - Soldermask
+      url: https://jlcpcb.com/capabilities/Capabilities
+      retrieved: '2026-12-07'
+      note: Soldermask Expansion 1:1 LDI equipment upgraded in June 2025. Pad size:soldermask opening can be 1:1
+  min_mask_opening_to_trace:
+    unit: mm
+    hard_min: 0.09
+    source:
+      title: Rigid PCB Capabilities - Soldermask
+      url: https://jlcpcb.com/capabilities/Capabilities
+      retrieved: '2026-12-07'
+      note: Keep at least 0.09 mm clearance between soldermask openings and neighboring traces.
+  min_mask_bridge_1oz:
+    unit: mm
+    hard_min: 0.1
+    applies_to: 1 oz, green/red/yellow/blue/purple mask
+    source:
+      title: Rigid PCB Capabilities - Soldermask
+      url: https://jlcpcb.com/capabilities/Capabilities
+      retrieved: '2026-12-07'
+      note: '1oz: Min. pad spacing: 0.10 mm (green, red, yellow, blue, purple)'
+  min_mask_bridge_1oz_black_white:
+    unit: mm
+    hard_min: 0.13
+    applies_to: 1 oz, black/white mask
+    source:
+      title: Rigid PCB Capabilities - Soldermask
+      url: https://jlcpcb.com/capabilities/Capabilities
+      retrieved: '2026-12-07'
+      note: 'Min. pad spacing: 0.13 mm (black, white)'
+  min_mask_bridge_2oz:
+    unit: mm
+    hard_min: 0.2
+    applies_to: 2 oz, any colour
+    source:
+      title: Rigid PCB Capabilities - Soldermask
+      url: https://jlcpcb.com/capabilities/Capabilities
+      retrieved: '2026-12-07'
+      note: '2oz: Min. pad spacing: 0.20 mm (any color)'
+  min_silk_line_width:
+    unit: mm
+    hard_min: 0.15
+    source:
+      title: Rigid PCB Capabilities - Legend
+      url: https://jlcpcb.com/capabilities/Capabilities
+      retrieved: '2026-12-07'
+      note: Minimum Line Width ≥0.15mm
+  min_silk_text_height:
+    unit: mm
+    hard_min: 1.0
+    source:
+      title: Rigid PCB Capabilities - Legend
+      url: https://jlcpcb.com/capabilities/Capabilities
+      retrieved: '2026-12-07'
+      note: Minimum text height 40 mil (1.0mm)
+  min_silk_to_pad:
+    unit: mm
+    hard_min: 0.15
+    source:
+      title: Rigid PCB Capabilities - Legend
+      url: https://jlcpcb.com/capabilities/Capabilities
+      retrieved: '2026-12-07'
+      note: Pad To Silkscreen 0.15mm The Minimum Distance Between Pad and Silkscreen is 0.15mm.
+via_in_pad:
+  policy: filled_capped_only
+  source:
+    title: Rigid PCB Capabilities - Soldermask (JLCPCB Via-in-Pad Process)
+    url: https://jlcpcb.com/capabilities/Capabilities
+    retrieved: '2026-12-07'
+    note: 'JLCPCB Via-in-Pad Process Epoxy Filled & Capped Copper paste Filled&Capped || This process is the default for 6-layer
+      and above multilayer boards. || Compatible with via diameters from 0.15 to 0.55 mm. || Note: cost for 2- and 4-layer
+      boards is not stated on the page'
+x-copper_weights:
+  outer_oz:
+  - 1
+  - 2
+  - 2.5
+  - 3.5
+  - 4.5
+  inner_oz: []
+  source:
+    title: Rigid PCB Capabilities - PCB Specifications
+    url: https://jlcpcb.com/capabilities/Capabilities
+    retrieved: '2026-12-07'
+    note: 'Finished Outer Layer Copper 2-layer: 1 oz / 2 oz / 2.5 oz / 3.5 oz / 4.5oz'
+x-impedance_control:
+  available: false
+  source:
+    title: Rigid PCB Capabilities - PCB Specifications
+    url: https://jlcpcb.com/capabilities/Capabilities
+    retrieved: '2026-12-07'
+    note: 'Controlled Impedance 4/6/8/10/12/14/16/18/20/.../32 layers || Note: 2-layer is not in the list'
