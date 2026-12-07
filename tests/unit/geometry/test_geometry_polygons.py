@@ -85,8 +85,26 @@ def test_penetration_axis_aligned_min_width() -> None:
 def test_penetration_containment_exact() -> None:
     outer = rect(0, 0, 10, 10)
     inner = rect(2, 3, 4, 5)
-    # SAT depth: min over axes of the projection overlap = the inner's own smaller side
-    assert g.penetration(outer, inner) == 2
+    # way out of the container: min over axes of min(b1 - a0, a1 - b0); x: min(4 - 0, 10 - 2) = 4
+    assert g.penetration(outer, inner) == 4
+    assert g.penetration(inner, outer) == 4
+
+
+def test_penetration_containment_convex_triangles() -> None:
+    big = poly((0, 0), (100, 0), (0, 100))
+    small = poly((10, 10), (30, 10), (10, 30))
+    # axes: x and y give 30, big's hypotenuse 60 / sqrt 2 = 42.4, small's hypotenuse 40 / sqrt 2 = 28.28
+    assert g.penetration(big, small) == 28
+    assert g.penetration(small, big) == 28
+
+
+def test_penetration_non_convex_containment_is_lower_bound_of_the_way_out() -> None:
+    # a square inside the corner of the L: the true way out is MM / 2 (move the L up or right); the
+    # piece-wise depth never exceeds it and is positive
+    inner = rect(MM // 4, MM // 4, MM // 2, MM // 2)
+    pen = g.penetration(L_SHAPE, inner)
+    assert 0 < pen <= MM // 2
+    assert pen == g.penetration(inner, L_SHAPE)
 
 
 def test_penetration_diagonal_rounding() -> None:

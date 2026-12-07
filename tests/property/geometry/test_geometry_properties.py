@@ -123,10 +123,40 @@ def test_convex_penetration_invariant_under_rigid_moves(
 
 
 @SET
-@given(a=shapes, b=shapes, d=st.tuples(st.integers(-(10**8), 10**8), st.integers(-(10**8), 10**8)))
-def test_penetration_invariant_under_translation(a: Polygon, b: Polygon, d: tuple[int, int]) -> None:
-    # non-convex depth depends on the triangulation, so only translation (which keeps it) is exact
-    assert g.penetration(_move(a, 0, False, *d), _move(b, 0, False, *d)) == g.penetration(a, b)
+@given(a=shapes, b=shapes, m=moves)
+def test_penetration_invariant_under_rigid_moves_non_convex(
+    a: Polygon, b: Polygon, m: tuple[int, bool, int, int]
+) -> None:
+    """Canonical decomposition: rotation by multiples of 90 degrees, mirror and translation of the scene."""
+    k, mirror, dx, dy = m
+    assert g.penetration(_move(a, k, mirror, dx, dy), _move(b, k, mirror, dx, dy)) == g.penetration(a, b)
+
+
+@SET
+@given(a=shapes, b=shapes, sa=st.integers(0, 8), ra=st.booleans())
+def test_penetration_independent_of_start_vertex_and_winding(
+    a: Polygon, b: Polygon, sa: int, ra: bool
+) -> None:
+    pts = a.pts.tolist()
+    sa %= len(pts)
+    pts = pts[sa:] + pts[:sa]
+    if ra:
+        pts = pts[::-1]
+    assert g.penetration(_poly([(x, y) for x, y in pts]), b) == g.penetration(a, b)
+
+
+@SET
+@given(a=stars(), b=stars())
+def test_penetration_is_a_lower_bound_of_exit_along_axes(a: Polygon, b: Polygon) -> None:
+    # moving a by the depth along some direction cannot be shorter than the depth: check the four
+    # axis-aligned exits (each is a valid separating translation, so the depth must not exceed them)
+    pen = g.penetration(a, b)
+    if pen == 0:
+        return
+    ax0, ay0, ax1, ay1 = (int(v) for v in g.polygon_boxes([a])[0])
+    bx0, by0, bx1, by1 = (int(v) for v in g.polygon_boxes([b])[0])
+    exits = (bx1 - ax0, ax1 - bx0, by1 - ay0, ay1 - by0)  # box-clearing shifts always separate
+    assert pen <= min(exits)
 
 
 @SET
@@ -241,12 +271,23 @@ def test_sincos_identities(a: int) -> None:
 
 @SET
 @given(
-    p=st.tuples(st.integers(-(2**28), 2**28), st.integers(-(2**28), 2**28)),
+    p=st.tuples(
+        st.integers(-g.ROUND_TRIP_LIMIT_NM, g.ROUND_TRIP_LIMIT_NM),
+        st.integers(-g.ROUND_TRIP_LIMIT_NM, g.ROUND_TRIP_LIMIT_NM),
+    ),
     a=st.integers(0, 359_999),
 )
 def test_rotate_round_trip_within_one_nm(p: tuple[int, int], a: int) -> None:
     q = g.rotate(g.rotate(p, a), -a)
     assert abs(q[0] - p[0]) <= 1 and abs(q[1] - p[1]) <= 1
+
+
+def test_rotate_round_trip_bound_is_not_vacuous() -> None:
+    """Outside the documented extent the round trip can drift by 2 nm (found by search, fixed here)."""
+    p, a = (1_788_189_730, 1_578_224_798), 95_460
+    assert max(abs(p[0]), abs(p[1])) > g.ROUND_TRIP_LIMIT_NM
+    q = g.rotate(g.rotate(p, a), -a)
+    assert max(abs(q[0] - p[0]), abs(q[1] - p[1])) == 2
 
 
 @SET

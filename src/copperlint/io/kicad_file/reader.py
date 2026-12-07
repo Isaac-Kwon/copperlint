@@ -12,7 +12,6 @@ negated relative to the footprint).
 
 from __future__ import annotations
 
-import math
 import re
 from collections import Counter
 from dataclasses import dataclass
@@ -22,6 +21,7 @@ from pathlib import Path
 
 import numpy as np
 
+from copperlint.core.geometry import DEC_PI, DEC_TWO_PI, arc_segments, dec_sincos
 from copperlint.core.model import (
     Arc,
     BoardStatic,
@@ -134,35 +134,10 @@ class ReadResult:
 # --------------------------------------------------------------------------- numbers and trig (no libm)
 
 _nm = lru_cache(maxsize=1 << 16)(mm_to_nm)
-_PI = Decimal("3.14159265358979323846264338327950288419716939937510")
-_TWO_PI = 2 * _PI
+_PI = DEC_PI
+_TWO_PI = DEC_TWO_PI
+_dec_sincos = dec_sincos
 _PREC = 50
-
-
-def _dec_sincos(a: Decimal) -> tuple[Decimal, Decimal]:
-    """sin and cos of ``a`` radians at 50 digits (Taylor series after range reduction)."""
-    with localcontext() as ctx:
-        ctx.prec = _PREC
-        x = a % _TWO_PI
-        if x > _PI:
-            x -= _TWO_PI
-        eps = Decimal(10) ** -(_PREC - 2)
-        term = x
-        s = x
-        k = 1
-        x2 = x * x
-        while abs(term) > eps:
-            term = -term * x2 / ((2 * k) * (2 * k + 1))
-            s += term
-            k += 1
-        term = Decimal(1)
-        c = Decimal(1)
-        k = 1
-        while abs(term) > eps:
-            term = -term * x2 / ((2 * k - 1) * (2 * k))
-            c += term
-            k += 1
-        return s, c
 
 
 def _dec_atan(x: Decimal) -> Decimal:
@@ -200,8 +175,7 @@ def _round_nm(d: Decimal) -> int:
 
 
 def _segments_per_turn(radius_nm: int) -> int:
-    q = math.isqrt(radius_nm * 1_000_000 // (2 * _ARC_SAG_NM))
-    return max(8, -(-(355 * q) // 113_000))
+    return arc_segments(radius_nm, _ARC_SAG_NM, cap=None)
 
 
 IPt = tuple[int, int]

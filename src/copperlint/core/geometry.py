@@ -1,4 +1,4 @@
-"""Integer geometry kernel: transforms, polygon overlap / penetration / gap, outline distance.
+"""Integer geometry kernel: transforms, polygon overlap / penetration / gap, outline distance, pad shapes.
 
 Everything reported is an exact integer in nm / nm2 / mdeg. Rational intermediates use ``Fraction`` and
 are rounded once, half to even, at the end. No ``sin`` / ``cos`` / ``atan2`` / ``hypot`` from libm is used:
@@ -7,6 +7,24 @@ rotations go through ``sincos_q30`` (Decimal series, 30 fractional bits) and roo
 Polygons are simple rings in either winding. Non-convex rings are split into triangles by ear clipping;
 self-intersecting rings are not supported (``ValueError`` when no ear can be found).
 Fractured zone fills (bridged rings) are not handled by the overlap / penetration functions.
+
+Rotation round trip. ``rotate`` rounds half to even to whole nm after a Q30 fixed-point product, so
+``rotate(rotate(p, a), -a)`` is not always ``p``. Every coordinate returns within 1 nm only while
+``|u|, |v| <= 2**28`` nm (about 268 mm): the two roundings, the rotated first error and the Q30 table error
+(about ``|p| * 2**-30`` per pass) then stay below 1.5 nm. Beyond that the drift can reach 2 nm and more
+(``ROUND_TRIP_LIMIT_NM``, shown by the tests). Board-local coordinates of real boards are far inside it;
+code that rotates there and back at larger extents must not rely on the round trip.
+
+Penetration. ``penetration(a, b)`` is the length of the shortest translation of ``a`` that makes the two
+interiors disjoint. For a convex pair it is exact: the minimum over the edge normals of both polygons of
+``min(b1 - a0, a1 - b0)`` (projection intervals ``[a0, a1]`` and ``[b0, b1]``), so a polygon inside another
+reports the way out, not its own width. For non-convex polygons the value is the maximum of that depth over
+pairs of convex pieces (a lower bound of the true translation distance). The pieces come from a canonical
+decomposition (see ``_canonical_pieces``) that does not depend on the start vertex, the winding, a rotation
+by a multiple of 90 degrees, a mirror or a translation, so the value is invariant under those moves.
+
+Pad shapes. ``pad_polygon_on_board`` turns circle, oval, roundrect and chamfered pads into rings with
+``arc_segments`` (maximum chord error 1 um by default, the same rule the file reader uses for arcs).
 """
 
 from __future__ import annotations
@@ -35,6 +53,15 @@ from copperlint.core.units import (
 
 Q30: int = 1 << 30
 """Fixed-point scale of ``sincos_q30``."""
+
+ROUND_TRIP_LIMIT_NM: int = 1 << 28
+"""``rotate(rotate(p, a), -a)`` is within 1 nm of ``p`` per coordinate while ``|u|, |v|`` stay within this."""
+
+ARC_MAX_CHORD_ERROR_NM: int = 1_000
+"""Default maximum distance between an arc and its polyline (1 um)."""
+
+ARC_MAX_SEGMENTS: int = 1_024
+"""Default cap on the segments of one full turn."""
 
 _Num: TypeAlias = int | Fraction
 _Pt: TypeAlias = tuple[int, int]
@@ -104,10 +131,76 @@ def sincos_q30(a: MilliDeg) -> tuple[int, int]:
 
 
 def rotate(p: Point, a: MilliDeg) -> Point:
-    """``R(a) . p`` with ``R(a)(u, v) = (u cos a + v sin a, -u sin a + v cos a)``, rounded half to even."""
+    """``R(a) . p`` with ``R(a)(u, v) = (u cos a + v sin a, -u sin a + v cos a)``, rounded half to even.
+
+    Exact at multiples of 90 degrees. The round trip ``rotate(rotate(p, a), -a)`` is within 1 nm of ``p``
+    per coordinate only for ``|u|, |v| <= ROUND_TRIP_LIMIT_NM`` (see the module docstring)."""
     s, c = sincos_q30(a)
     u, v = p
     return (div_round(u * c + v * s, Q30), div_round(-u * s + v * c, Q30))
+
+
+# --------------------------------------------------------------------------- arc tessellation
+
+DEC_PI = Decimal("3.14159265358979323846264338327950288419716939937510")
+"""pi to 50 digits (the constant the file reader's arc points are defined with)."""
+DEC_TWO_PI = 2 * DEC_PI
+"""``2 * DEC_PI`` rounded to the default 28-digit context, exactly as the reader has always had it; kept so
+that arc points stay byte-identical (the error, about 1e-28 rad, is far below one nm of arc)."""
+
+
+def dec_sincos(a: Decimal) -> tuple[Decimal, Decimal]:
+    """``(sin a, cos a)`` for ``a`` in radians, series at 50 digits (Taylor series after range reduction to
+    ``[-pi, pi]`` by ``DEC_TWO_PI``, so absolute accuracy is about 1e-27 for arguments of a few turns). For
+    arc tessellation, where the result is rounded to nm by the caller; use
+    ``sincos_q30`` for rotations."""
+    with localcontext() as ctx:
+        ctx.prec = _PREC
+        x = a % DEC_TWO_PI
+        if x > DEC_PI:
+            x -= DEC_TWO_PI
+        eps = Decimal(10) ** -(_PREC - 2)
+        term = x
+        s = x
+        k = 1
+        x2 = x * x
+        while abs(term) > eps:
+            term = -term * x2 / ((2 * k) * (2 * k + 1))
+            s += term
+            k += 1
+        term = Decimal(1)
+        c = Decimal(1)
+        k = 1
+        while abs(term) > eps:
+            term = -term * x2 / ((2 * k - 1) * (2 * k))
+            c += term
+            k += 1
+        return s, c
+
+
+def arc_segments(
+    radius: Nm,
+    max_err: Nm = ARC_MAX_CHORD_ERROR_NM,
+    *,
+    min_segments: int = 8,
+    multiple: int = 1,
+    cap: int | None = ARC_MAX_SEGMENTS,
+) -> int:
+    """Segments of one full turn so that the chord error ``r (1 - cos(pi / n))`` stays near ``max_err``.
+
+    ``n = ceil(pi * sqrt(r / (2 * max_err)))`` evaluated in integers (``isqrt`` and 355 / 113), at least
+    ``min_segments``, rounded up to a multiple of ``multiple`` (4 keeps quarter turns on vertices), at most
+    ``cap`` (``None`` = no cap; the cap wins over ``multiple``). The file reader uses ``max_err = 5000``
+    and ``cap = None`` for courtyard arcs; pad shapes use the defaults.
+    """
+    if radius < 0 or max_err <= 0 or multiple < 1:
+        raise ValueError("radius >= 0, max_err > 0 and multiple >= 1 required")
+    q = math.isqrt(radius * 1_000_000 // (2 * max_err))
+    n = max(min_segments, -(-(355 * q) // 113_000))
+    n = -(-n // multiple) * multiple
+    if cap is not None:
+        n = min(n, cap)
+    return n
 
 
 def _div_round_q30(num: NDArray[np.int64]) -> NDArray[np.int64]:
@@ -169,6 +262,61 @@ def pad_box_on_board(pad: Pad, x: Nm, y: Nm, rot: MilliDeg, side: int) -> Polygo
             (cx + div_round(u * c + v * s, 2 * Q30), cy + div_round(-u * s + v * c, 2 * Q30)),
         )
     return Polygon(np.array(out, dtype=np.int64))
+
+
+def _rounded_ring2(hw: int, hh: int, r2: int, quarter: int) -> list[_Pt]:
+    """Doubled-unit CCW ring of a ``hw`` x ``hh`` rectangle (``hw``, ``hh`` are the full sizes, i.e. the
+    doubled half sizes) with each corner replaced by a quarter circle of radius ``r2`` split into
+    ``quarter`` segments (``quarter = 1`` is a chamfer). Consecutive duplicates (a radius equal to a half
+    side) are dropped. Axes: x right, y up, angles counter-clockwise."""
+    out: list[_Pt] = []
+    for sx, sy, a0 in ((1, 1, 0), (-1, 1, 90_000), (-1, -1, 180_000), (1, -1, 270_000)):
+        cx, cy = sx * (hw - r2), sy * (hh - r2)
+        for j in range(quarter + 1):
+            sn, cs = sincos_q30(a0 + div_round(90_000 * j, quarter))
+            out.append((cx + div_round(r2 * cs, Q30), cy + div_round(r2 * sn, Q30)))
+    ring: list[_Pt] = []
+    for p in out:
+        if not ring or ring[-1] != p:
+            ring.append(p)
+    if len(ring) > 1 and ring[0] == ring[-1]:
+        ring.pop()
+    return ring
+
+
+def pad_polygon_on_board(pad: Pad, x: Nm, y: Nm, rot: MilliDeg, side: int) -> Polygon:
+    """The pad's copper outline on the board as a polygon (CCW).
+
+    Circle, oval, roundrect and chamfered_rect pads get their true outline (all four corners rounded /
+    chamfered; the model keeps one ratio), arcs with ``arc_segments`` for a chord error of at most about
+    1 um, vertices on the ideal outline. Rect pads give the exact rectangle. Trapezoid and custom pads fall
+    back to ``pad_box_on_board``. Vertices are computed in doubled units, rotated by the absolute pad angle
+    with ``sincos_q30`` and rounded half to even once, like ``pad_box_on_board`` (identical for rects).
+    """
+    w, h = pad.size
+    shape = pad.shape.value
+    if shape == "circle":
+        w = h = min(w, h)
+        ratio = 500_000
+    elif shape == "oval":
+        ratio = 500_000
+    elif shape in ("roundrect", "chamfered_rect"):
+        ratio = pad.roundrect_ratio_ppm
+    elif shape == "rect":
+        ratio = 0
+    else:
+        return pad_box_on_board(pad, x, y, rot, side)
+    r2 = div_round(2 * ratio * min(w, h), 1_000_000)  # radius / chamfer in doubled units
+    if r2 == 0:
+        return pad_box_on_board(pad, x, y, rot, side)
+    quarter = 1 if shape == "chamfered_rect" else arc_segments((r2 + 1) // 2, multiple=4) // 4
+    ring2 = _rounded_ring2(w, h, r2, quarter)
+    cx, cy = point_to_board(pad.at, x, y, rot, side)
+    s, c = sincos_q30(pad_abs_angle(pad.angle, rot, side))
+    pts = [
+        (cx + div_round(u * c + v * s, 2 * Q30), cy + div_round(-u * s + v * c, 2 * Q30)) for u, v in ring2
+    ]
+    return Polygon(np.array(pts, dtype=np.int64))
 
 
 def courtyards_on_board(
@@ -478,7 +626,12 @@ def overlap_area(a: Polygon, b: Polygon) -> Nm2:
 
 
 def _pen2_pair(a: list[_Pt], b: list[_Pt]) -> Fraction | None:
-    """Squared SAT depth of two convex CCW pieces, or None when their interiors do not meet."""
+    """Squared translation depth of two convex CCW pieces, or None when their interiors do not meet.
+
+    Along an edge normal ``n`` the projections are ``[a0, a1]`` and ``[b0, b1]``; clearing ``b`` takes a
+    shift of ``min(b1 - a0, a1 - b0)`` (along ``n``, in units of ``|n|``), which is the whole way out also
+    when one piece contains the other.
+    """
     best: Fraction | None = None
     for ring in (a, b):
         n = len(ring)
@@ -490,7 +643,7 @@ def _pen2_pair(a: list[_Pt], b: list[_Pt]) -> Fraction | None:
                 continue
             da = [nx * x + ny * y for x, y in a]
             db = [nx * x + ny * y for x, y in b]
-            o = min(max(da), max(db)) - max(min(da), min(db))
+            o = min(max(db) - min(da), max(da) - min(db))
             if o <= 0:
                 return None
             cand = Fraction(o * o, n2)
@@ -499,19 +652,132 @@ def _pen2_pair(a: list[_Pt], b: list[_Pt]) -> Fraction | None:
     return best
 
 
+def _signature(t: Sequence[_Pt], s: int) -> list[tuple[int, int, int]]:
+    """Per-vertex invariants of a traversal: squared length of the outgoing edge, dot and signed cross of
+    the incoming and outgoing edges (``s`` = +1 / -1 is the traversal's winding, so convex corners have a
+    positive cross in both directions). All three survive rotations, mirrors and translations."""
+    n = len(t)
+    out: list[tuple[int, int, int]] = []
+    for i in range(n):
+        px, py = t[i - 1]
+        x, y = t[i]
+        nx, ny = t[(i + 1) % n]
+        ix, iy, ox, oy = x - px, y - py, nx - x, ny - y
+        out.append((ox * ox + oy * oy, ix * ox + iy * oy, s * (ix * oy - iy * ox)))
+    return out
+
+
+def _canonical_traversals(r: list[_Pt]) -> list[tuple[list[_Pt], int]]:
+    """Orderings ``(ring, winding)`` of a CCW ring with no collinear vertices that minimise the invariant
+    signature sequence over both directions and all start vertices. Normally one; a ring with a symmetry
+    has several (all equivalent up to that symmetry)."""
+    n = len(r)
+    cands: list[tuple[list[_Pt], int, list[tuple[int, int, int]]]] = []
+    for t, s in ((r, 1), (r[::-1], -1)):
+        sig = _signature(t, s)
+        first = min(sig)
+        for i in range(n):
+            if sig[i] == first:
+                cands.append((t[i:] + t[:i], s, sig[i:] + sig[:i]))
+    best = min(c[2] for c in cands)
+    return [(c[0], c[1]) for c in cands if c[2] == best]
+
+
+def _ear_clip_ordered(r: list[_Pt], s: int) -> list[list[_Pt]]:
+    """Ear clipping of a simple ring ``r`` of winding ``s`` without collinear vertices, smallest ear first,
+    ties by position in ``r``. Returns CCW triangles. Depends only on the order of ``r``."""
+    idx = list(range(len(r)))
+    tris: list[list[_Pt]] = []
+    guard = 0
+    while len(idx) > 3:
+        n = len(idx)
+        best: tuple[_Num, int] | None = None
+        for k in range(n):
+            i0, i1, i2 = idx[k - 1], idx[k], idx[(k + 1) % n]
+            a, b, c = r[i0], r[i1], r[i2]
+            o = s * _orient(a, b, c)
+            if o <= 0 or (best is not None and (o, k) >= best):
+                continue
+            ear = True
+            for j in idx:
+                if j in (i0, i1, i2):
+                    continue
+                q = r[j]
+                if q in (a, b, c):
+                    continue
+                if s * _orient(a, b, q) >= 0 and s * _orient(b, c, q) >= 0 and s * _orient(c, a, q) >= 0:
+                    ear = False
+                    break
+            if ear:
+                best = (o, k)
+        if best is not None:
+            k = best[1]
+            tris.append([r[idx[k - 1]], r[idx[k]], r[idx[(k + 1) % n]]])
+            del idx[k]
+        else:
+            for k in range(n):
+                if _orient(r[idx[k - 1]], r[idx[k]], r[idx[(k + 1) % n]]) == 0:
+                    del idx[k]
+                    break
+            else:
+                raise ValueError("polygon is not simple; cannot triangulate")
+        guard += 1
+        if guard > 4 * len(r) + 8:
+            raise ValueError("polygon is not simple; cannot triangulate")
+    if len(idx) == 3 and s * _orient(r[idx[0]], r[idx[1]], r[idx[2]]) > 0:
+        tris.append([r[idx[0]], r[idx[1]], r[idx[2]]])
+    return [t if _orient(*t) > 0 else t[::-1] for t in tris]
+
+
+def _canonical_pieces(poly: Polygon) -> list[list[_Pt]]:
+    """Convex CCW pieces covering the polygon, the same set under any start vertex, winding, mirror,
+    rotation by a multiple of 90 degrees and translation (empty when the area is 0).
+
+    Convex rings are their own single piece. A non-convex ring is put into the order that minimises its
+    congruence-invariant signature (edge length, turn dot / cross per vertex, over both directions and
+    every start) and ear clipped there, smallest ear first. If the ring has a symmetry several orders tie;
+    the pieces of all of them are united (each piece lies inside the polygon, so the depth stays a lower
+    bound and the set stays invariant).
+    """
+    r = _ring(poly)
+    if _area2_ring(r) == 0:
+        return []
+    r = _strip_collinear(_ccw(r))
+    if len(r) < 3:
+        return []
+    if _is_convex(r):
+        return [r]
+    seen: set[frozenset[_Pt]] = set()
+    out: list[list[_Pt]] = []
+    for t, s in _canonical_traversals(r):
+        for tri in _ear_clip_ordered(t, s):
+            key = frozenset(tri)
+            if key not in seen:
+                seen.add(key)
+                out.append(tri)
+    return out
+
+
 def penetration(a: Polygon, b: Polygon) -> Nm:
     """Minimum translation distance that separates the overlapping polygons, 0 when ``overlap_area`` is 0.
 
-    Convex pairs use the separating-axis test over edge normals. For non-convex polygons the depth is the
-    maximum over overlapping convex pieces (triangles) of the pair depth.
+    Convex pairs use the separating-axis test over edge normals and are exact (a polygon wholly inside the
+    other reports the way out, not its own width). For non-convex polygons the depth is the maximum, over
+    overlapping convex pieces of the canonical decomposition, of the pair depth. Rigid-motion invariant for
+    translations, mirrors and rotations by multiples of 90 degrees.
     """
     ra, rb = _ring(a), _ring(b)
     ba, bb = _bbox(ra), _bbox(rb)
     if ba[0] >= bb[2] or bb[0] >= ba[2] or ba[1] >= bb[3] or bb[1] >= ba[3]:
         return 0
+    qa, qb = _rect_bounds(ra), _rect_bounds(rb)
+    if qa is not None and qb is not None:
+        px = min(qb[2] - qa[0], qa[2] - qb[0])
+        py = min(qb[3] - qa[1], qa[3] - qb[1])
+        return min(px, py)
     worst: Fraction | None = None
-    pb = _pieces(b)
-    for pa in _pieces(a):
+    pb = _canonical_pieces(b)
+    for pa in _canonical_pieces(a):
         for q in pb:
             d = _pen2_pair(pa, q)
             if d is not None and (worst is None or d > worst):
@@ -706,11 +972,18 @@ def gap_pairs(polys: Sequence[Polygon], limit: Nm) -> list[tuple[int, int, Nm]]:
 
 
 __all__ = [
+    "ARC_MAX_CHORD_ERROR_NM",
+    "ARC_MAX_SEGMENTS",
+    "DEC_PI",
+    "DEC_TWO_PI",
     "Q30",
+    "ROUND_TRIP_LIMIT_NM",
     "aabb_pairs",
+    "arc_segments",
     "area2",
     "box_gap_sq",
     "courtyards_on_board",
+    "dec_sincos",
     "dist",
     "gap",
     "gap_pairs",
@@ -719,6 +992,7 @@ __all__ = [
     "pad_abs_angle",
     "pad_box_on_board",
     "pad_center_on_board",
+    "pad_polygon_on_board",
     "penetration",
     "point_in",
     "point_to_board",

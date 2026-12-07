@@ -78,32 +78,32 @@ def piece_of(poly: Polygon) -> Piece:
 def pair_overlap(a: Piece, b: Piece) -> tuple[int, int, bool, int]:
     """``(area nm2, penetration nm, axis_x, sign)`` of two pieces; zeros when the interiors do not meet.
 
-    Penetration is the shortest translation of ``a`` that clears ``b``. For two axis-aligned rectangles it
-    is exact, also when one contains the other. Otherwise it is the geometry kernel's separating-axis
-    depth, which under-reports containment. ``axis_x`` tells whether the shortest way out is along x, and
-    ``sign`` (+1 / -1) in which direction ``a`` has to move.
+    Area and penetration come from the geometry kernel (penetration is the shortest translation of ``a``
+    that clears ``b``, also when one contains the other). ``axis_x`` tells whether the shortest way out is
+    along x, and ``sign`` (+1 / -1) in which direction ``a`` has to move: exact for two axis-aligned
+    rectangles, a box-based hint otherwise.
     """
     w = min(a.x1, b.x1) - max(a.x0, b.x0)
     h = min(a.y1, b.y1) - max(a.y0, b.y0)
     if w <= 0 or h <= 0:
         return 0, 0, True, 1
-    if a.rel.rect and b.rel.rect:
-        right, left = b.x1 - a.x0, a.x1 - b.x0
-        up, down = b.y1 - a.y0, a.y1 - b.y0
-        px, py = min(right, left), min(up, down)
-        if px <= py:
-            return w * h, px, True, 1 if right <= left else -1
-        return w * h, py, False, 1 if up <= down else -1
     pa, pb = a.poly(), b.poly()
     area = overlap_area(pa, pb)
     if area <= 0:
         return 0, 0, True, 1
+    pen = penetration(pa, pb)
+    if a.rel.rect and b.rel.rect:
+        right, left = b.x1 - a.x0, a.x1 - b.x0
+        up, down = b.y1 - a.y0, a.y1 - b.y0
+        if min(right, left) <= min(up, down):
+            return area, pen, True, 1 if right <= left else -1
+        return area, pen, False, 1 if up <= down else -1
     axis_x = w <= h
     if axis_x:
         sign = 1 if a.x0 + a.x1 >= b.x0 + b.x1 else -1
     else:
         sign = 1 if a.y0 + a.y1 >= b.y0 + b.y1 else -1
-    return area, penetration(pa, pb), axis_x, sign
+    return area, pen, axis_x, sign
 
 
 @dataclass(frozen=True, slots=True)
