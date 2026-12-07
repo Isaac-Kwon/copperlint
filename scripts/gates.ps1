@@ -18,7 +18,7 @@ $gates = @(
     @{ Name = 'ruff check';        Args = @('run', 'ruff', 'check', '.') },
     @{ Name = 'ruff format check'; Args = @('run', 'ruff', 'format', '--check', '.') },
     @{ Name = 'pyright';           Args = @('run', 'pyright') },
-    @{ Name = 'pytest';            Args = @('run', 'pytest', '-m', 'not kicad and not bench and not live', '-q') }
+    @{ Name = 'pytest';            Args = @('run', 'pytest', '-m', 'not kicad and not bench and not live', '-q', '-n', 'auto') }
 )
 
 foreach ($gate in $gates) {

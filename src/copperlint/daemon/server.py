@@ -6,6 +6,7 @@ import hmac
 import logging
 import logging.handlers
 import re
+import socket
 import threading
 import time
 import traceback
@@ -31,6 +32,7 @@ from copperlint.daemon.service import Daemon
 from copperlint.daemon.wire import Request, Response
 
 LOOPBACK = "127.0.0.1"
+_LINGER_MAX = 8 * 1024 * 1024  # most unread request body drained before closing
 STATIC_TYPES = {
     ".html": "text/html; charset=utf-8",
     ".js": "text/javascript; charset=utf-8",
@@ -196,6 +198,30 @@ class _Handler(BaseHTTPRequestHandler):
         if (method or self.command) != "HEAD":
             self.wfile.write(body)
 
+    def _linger(self) -> None:
+        """Lingering close: the answer went out before the request body was read.
+
+        Closing a socket that still has unread input makes Windows (and Linux) reset the
+        connection, and the client can lose the response with ConnectionAbortedError. Send FIN,
+        then drain a bounded amount of the body so the close is graceful.
+        """
+        try:
+            length = int(self.headers.get("Content-Length", "0") or "0")
+        except ValueError:
+            length = 0
+        try:
+            self.wfile.flush()
+            self.connection.shutdown(socket.SHUT_WR)
+            self.connection.settimeout(1.0)
+            left = min(max(length, 0), _LINGER_MAX)
+            while left > 0:
+                chunk = self.connection.recv(min(65536, left))
+                if not chunk:
+                    break
+                left -= len(chunk)
+        except OSError:
+            pass
+
     # ---- request handling
     def _handle(self, method: str) -> None:
         t0 = time.perf_counter()
@@ -214,6 +240,9 @@ class _Handler(BaseHTTPRequestHandler):
                 self._write(resp)
             except OSError:
                 self.close_connection = True
+            else:
+                if self._unread:
+                    self._linger()
         ms = (time.perf_counter() - t0) * 1000
         self.server.logger.info("%s %s %s %.0fms", method, path, self._status, ms)
 

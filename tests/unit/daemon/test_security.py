@@ -359,8 +359,11 @@ def test_s11_body_limits(running: Running) -> None:
 
 
 def test_s11_body_over_limit_on_unauthenticated_request_is_401_first(running: Running) -> None:
-    r = running.request("POST", "/api/v1/launch-code", body=b" " * (2 * 1024 * 1024), bearer=None)
-    assert r.status == 401
+    # The server answers before it reads the body; without a graceful close the client can lose
+    # the answer to a connection reset (ConnectionAbortedError on Windows), so repeat it.
+    for _ in range(25):
+        r = running.request("POST", "/api/v1/launch-code", body=b" " * (2 * 1024 * 1024), bearer=None)
+        assert r.status == 401
 
 
 def test_s12_human_only_endpoints_are_ui_only(running: Running) -> None:

@@ -21,7 +21,7 @@ your brief gives. Never quote, copy or link its content in committed files or co
 - Commit messages describe changes in plain words; no internal planning IDs.
 
 ## Commands (once the package exists)
-- Gates: `uv run ruff check . && uv run ruff format --check . && uv run pyright && uv run pytest -m "not kicad and not bench and not live" -q`
+- Gates: `uv run ruff check . && uv run ruff format --check . && uv run pyright && uv run pytest -m "not kicad and not bench and not live" -q -n auto`
 - KiCad-dependent tests: `uv run pytest -m kicad` (needs `kicad-cli` on PATH)
 - Golden reports changed? State the reason per rule in the commit body.
 
