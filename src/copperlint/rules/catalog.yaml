@@ -9,12 +9,12 @@ rules:
   - {id: DRC-courtyards_overlap, tier: HARD, stage: placement, milestone: M1, status: planned}
   - {id: DRC-pth_inside_courtyard, tier: HARD, stage: placement, milestone: M1, status: planned}
   - {id: DRC-npth_inside_courtyard, tier: HARD, stage: placement, milestone: M1, status: planned}
+  - {id: DFA-SPACE, tier: SOFT, stage: placement, milestone: M1, status: implemented}
+  - {id: HPWL, tier: SOFT, stage: placement, milestone: M1, status: implemented}
+  - {id: CROSS, tier: SOFT, stage: placement, milestone: M1, status: implemented}
+  - {id: SIDE, tier: SOFT, stage: placement, milestone: M1, status: implemented}
   - {id: PROX-DECAP, tier: SOFT, stage: placement, milestone: M1, status: implemented}
   - {id: PROX-CRIT, tier: SOFT, stage: placement, milestone: M1, status: implemented}
-  - {id: DFA-SPACE, tier: SOFT, stage: placement, milestone: M1, status: planned}
-  - {id: HPWL, tier: SOFT, stage: placement, milestone: M1, status: planned}
-  - {id: CROSS, tier: SOFT, stage: placement, milestone: M1, status: planned}
-  - {id: SIDE, tier: SOFT, stage: placement, milestone: M1, status: planned}
   - {id: PROX-GROUP, tier: SOFT, stage: placement, milestone: M2, status: planned}
   - {id: PART-AD, tier: SOFT, stage: placement, milestone: M2, status: planned}
   - {id: LOOP-AREA, tier: SOFT, stage: placement, milestone: M2, status: planned}
