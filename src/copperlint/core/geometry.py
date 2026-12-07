@@ -826,6 +826,19 @@ def gap(a: Polygon, b: Polygon) -> Nm:
     return _round_sqrt(_frac(best))
 
 
+def boundary_distance(a: Polygon, b: Polygon) -> Nm:
+    """Distance between the outlines (boundary rings) of two polygons, 0 when the outlines cross or touch.
+
+    Unlike ``gap`` a polygon wholly inside the other is not at distance 0: the result is how far its
+    outline is from the other's, so it measures how deep a part lies inside a region.
+    """
+    ra, rb = _ring(a), _ring(b)
+    best = _ring_gap2(ra, rb)
+    if best[0] == 0 or _rings_cross(ra, rb):
+        return 0
+    return _round_sqrt(_frac(best))
+
+
 # --------------------------------------------------------------------------- outline
 
 
@@ -981,6 +994,7 @@ __all__ = [
     "aabb_pairs",
     "arc_segments",
     "area2",
+    "boundary_distance",
     "box_gap_sq",
     "courtyards_on_board",
     "dec_sincos",

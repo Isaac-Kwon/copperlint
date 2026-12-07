@@ -1,0 +1,954 @@
+"""PART-AD: analog and digital parts kept apart (placement; routed nets are measured as they are).
+
+Input: the intent's approved ``partitions`` of kind ``analog`` or ``digital``. A partition's *region* is its
+``region_mm`` polygon (KiCad board coordinates, converted with the board origin) or, when that is absent,
+the convex hulls of the clusters of its members' courtyards (courtyards of both sides projected onto the
+board; clusters by single linkage with courtyard gap <= ``link_gap_mm``). Boundary parts are members of no
+hull.
+
+Three kinds of finding, each with a cost term of the 08 form:
+
+* intruder: a part that is not a member and not a boundary part, and whose courtyard penetrates the region,
+  when it is a member of a partition of the other kind or (complement mode: an analog partition and no
+  digital partition at all) when it shares no non-plane net with any member and belongs to no analog
+  partition. Depth = penetration depth, the maximum over the region's hulls. Cost ``1 + depth / L0``.
+* net: a non-plane net with no pin on a member or a boundary part and, when a partition of the other kind
+  exists, at least one pin on that kind's members (every other pin on unassigned parts), whose connection
+  runs inside the region for more than ``min_net_inside_mm``. The connection is the net's tracks and arcs
+  when the net is fully routed (frozen: placement moves do not move copper) and else the MST of its pads,
+  the same tree as CROSS. Cost ``1 + length / L0``.
+* boundary: for a boundary part, ``d = max(distance from its courtyard to the region outline, gap to the
+  regions of the other kind)``; ``d`` is 0 for a part that straddles the outline and touches the other
+  side. Fires when ``d > boundary_tol_mm``; cost ``(d - tol) / tol``. The below-tolerance gradient is
+  solver shaping only (``shaping``), never reported.
+
+``L0`` is the size constant of the board's parts (``isqrt`` of the sum of mount courtyard areas).
+``delta_cost`` is exact: a move recomputes the hulls only of the partitions the moved part is a member of,
+and for every other partition only the moved parts and the nets that touch them. The sum of deltas equals
+the full evaluation. A part without a courtyard is represented by the convex hull of its pad boxes (listed
+as an unknown). Not implemented: same-side-only regions (everything is projected), which the specification
+lists as optional.
+
+Intent entries with ``status: proposed`` are ignored unless the parameter ``validity_include_proposed`` is
+set; that switch exists for validity runs on drafts mined from a corpus and is off by default.
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from fractions import Fraction
+from typing import Any, cast
+
+import numpy as np
+
+from copperlint.copper.arcs import flatten_arc
+from copperlint.copper.kernels import Ring, polyline_covered_length
+from copperlint.core.geometry import (
+    boundary_distance,
+    gap,
+    gap_pairs,
+    pad_box_on_board,
+    penetration,
+    to_board,
+)
+from copperlint.core.model import BoardStatic, Footprint, Placement, Point, Polygon, Routing
+from copperlint.core.units import div_round, mm_to_nm, nm_to_mm
+from copperlint.rules.base import (
+    Delta,
+    FixAction,
+    Move,
+    Param,
+    Priority,
+    RuleContext,
+    RuleState,
+    Tier,
+    Violation,
+)
+from copperlint.rules.builtin._soft_common import (
+    Pose,
+    approved,
+    convex_hull,
+    courtyard_l0,
+    fact_components,
+    pad_centres,
+    poses,
+    routable_nets,
+)
+from copperlint.rules.builtin.cross import mst_pairs
+from copperlint.rules.registry import REGISTRY
+from copperlint.rules.tokens import resolve_token
+
+KINDS = ("analog", "digital")
+EPSILON = 0.05
+"""Weight of the below-tolerance boundary gradient used by the solver only."""
+
+PARAMS: Mapping[str, Param] = {
+    "link_gap_mm": Param(
+        3.0, "mm", "provisional default; courtyards closer than this form one cluster", minimum=0.0
+    ),
+    "boundary_tol_mm": Param(
+        1.0, "mm", "provisional default; distance a boundary part may sit off the boundary", minimum=0.001
+    ),
+    "min_net_inside_mm": Param(
+        0.5, "mm", "provisional default; shorter stretches of a net inside a region are ignored", minimum=0.0
+    ),
+    "exempt_roles": Param(
+        "mechanical,test_point",
+        "none",
+        "provisional default; parts of these roles (and DNP parts) never intrude",
+    ),
+    "validity_include_proposed": Param(
+        False,
+        "none",
+        "validity runs only: treat proposed partitions as approved so mined drafts can be measured; "
+        "never enable for a real lint",
+    ),
+}
+
+Seg = tuple[int, int, int, int, int, int]
+"""``(x0, y0, x1, y1, row_a, row_b)``; the rows are -1 for copper."""
+
+
+@dataclass(frozen=True, slots=True)
+class Region:
+    hulls: tuple[Polygon, ...]
+    boxes: tuple[tuple[int, int, int, int], ...]
+    rings: tuple[Ring, ...]
+
+
+def make_region(hulls: Sequence[Polygon]) -> Region | None:
+    if not hulls:
+        return None
+    return Region(
+        tuple(hulls),
+        tuple(_box(h) for h in hulls),
+        tuple(Ring(h) for h in hulls),
+    )
+
+
+def _box(p: Polygon) -> tuple[int, int, int, int]:
+    lo, hi = p.pts.min(axis=0), p.pts.max(axis=0)
+    return (int(lo[0]), int(lo[1]), int(hi[0]), int(hi[1]))
+
+
+def _hit(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -> bool:
+    return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
+
+
+def cy_polys(fp: Footprint, pose: Pose) -> tuple[Polygon, ...]:
+    """Courtyards of both sides of ``fp``, projected onto the board.
+
+    A footprint without any courtyard stands for the convex hull of its pad boxes (many hand-drawn
+    libraries have no courtyard layer); no pads either gives nothing.
+    """
+    x, y, rot, side = pose
+    found = tuple(
+        Polygon(to_board(p.pts, x, y, rot, side)) for p in (*fp.courtyard_mount, *fp.courtyard_opposite)
+    )
+    if found or not fp.pads:
+        return found
+    pts = {
+        (int(a), int(b)) for pad in fp.pads for a, b in pad_box_on_board(pad, x, y, rot, side).pts.tolist()
+    }
+    hull = convex_hull(sorted(pts))
+    return (Polygon(np.array(hull, dtype=np.int64)),) if len(hull) >= 3 else ()
+
+
+def derive_region(members: Sequence[int], polys: Sequence[Sequence[Polygon]], link_gap: int) -> Region | None:
+    """Convex hulls of the clusters (single linkage, gap <= ``link_gap``) of the members' courtyards."""
+    flat: list[Polygon] = []
+    owner: list[int] = []
+    for r in members:
+        for p in polys[r]:
+            flat.append(p)
+            owner.append(r)
+    if not flat:
+        return None
+    parent = list(range(len(flat)))
+
+    def find(a: int) -> int:
+        while parent[a] != a:
+            parent[a] = parent[parent[a]]
+            a = parent[a]
+        return a
+
+    first: dict[int, int] = {}
+    for i, r in enumerate(owner):
+        if r in first:
+            parent[find(i)] = find(first[r])
+        else:
+            first[r] = i
+    for i, j, _ in gap_pairs(flat, link_gap):
+        ri, rj = find(i), find(j)
+        if ri != rj:
+            parent[max(ri, rj)] = min(ri, rj)
+    groups: dict[int, list[int]] = {}
+    for i in range(len(flat)):
+        groups.setdefault(find(i), []).append(i)
+    hulls: list[Polygon] = []
+    for root in sorted(groups):
+        pts = {(int(a), int(b)) for i in groups[root] for a, b in flat[i].pts.tolist()}
+        hull = convex_hull(sorted(pts))
+        if len(hull) >= 3:
+            hulls.append(Polygon(np.array(hull, dtype=np.int64)))
+    return make_region(hulls)
+
+
+def depth_in(polys: Sequence[Polygon], region: Region) -> int:
+    """Largest penetration of any courtyard polygon into any hull of the region (nm)."""
+    best = 0
+    for poly in polys:
+        pb = _box(poly)
+        for hull, hb in zip(region.hulls, region.boxes, strict=True):
+            if _hit(pb, hb):
+                d = penetration(poly, hull)
+                if d > best:
+                    best = d
+    return best
+
+
+def _inside_exact(px: Fraction, py: Fraction, pts: Sequence[tuple[int, int]]) -> bool:
+    """Point inside or on the boundary of the ring (exact, even-odd)."""
+    inside = False
+    n = len(pts)
+    for k in range(n):
+        ax, ay = pts[k]
+        bx, by = pts[(k + 1) % n]
+        cross = (bx - ax) * (py - ay) - (by - ay) * (px - ax)
+        if cross == 0 and min(ax, bx) <= px <= max(ax, bx) and min(ay, by) <= py <= max(ay, by):
+            return True
+        if (ay > py) != (by > py) and px < ax + (py - ay) * Fraction(bx - ax, by - ay):
+            inside = not inside
+    return inside
+
+
+def _covered_exact(a: Point, b: Point, rings: Sequence[Ring]) -> int:
+    """Length of segment ``ab`` inside the union of the rings, with Python integers only.
+
+    The copper kernel multiplies int64 arrays by the denominators of the crossing parameters, which can
+    overflow for very long segments; this slower exact version takes over then.
+    """
+    rx, ry = b[0] - a[0], b[1] - a[1]
+    dd = rx * rx + ry * ry
+    spans: list[tuple[Fraction, Fraction]] = []
+    for ring in rings:
+        pts = ring.pts
+        ts = {Fraction(0), Fraction(1)}
+        for k, (cx, cy) in enumerate(pts):
+            dx, dy = pts[(k + 1) % len(pts)]
+            sx, sy = dx - cx, dy - cy
+            den = rx * sy - ry * sx
+            qx, qy = cx - a[0], cy - a[1]
+            if den != 0:
+                t = Fraction(qx * sy - qy * sx, den)
+                u = Fraction(qx * ry - qy * rx, den)
+                if 0 < t < 1 and 0 <= u <= 1:
+                    ts.add(t)
+            elif qx * ry - qy * rx == 0:
+                for ex, ey in ((cx, cy), (dx, dy)):
+                    t = Fraction((ex - a[0]) * rx + (ey - a[1]) * ry, dd)
+                    if 0 < t < 1:
+                        ts.add(t)
+        order = sorted(ts)
+        for t0, t1 in zip(order, order[1:], strict=False):
+            mid = (t0 + t1) / 2
+            if _inside_exact(a[0] + mid * rx, a[1] + mid * ry, pts):
+                spans.append((t0, t1))
+    spans.sort()
+    total = Fraction(0)
+    end = Fraction(-1)
+    for t0, t1 in spans:
+        lo = max(t0, end)
+        if t1 > lo:
+            total += t1 - lo
+        end = max(end, t1)
+    scaled = int(total * total * dd * 1_000_000)
+    return div_round(math.isqrt(scaled), 1000)
+
+
+def _seg_inside(s: Seg, region: Region) -> int:
+    sb = (min(s[0], s[2]), min(s[1], s[3]), max(s[0], s[2]), max(s[1], s[3]))
+    if not any(
+        sb[0] <= hb[2] and hb[0] <= sb[2] and sb[1] <= hb[3] and hb[1] <= sb[3] for hb in region.boxes
+    ):
+        return 0
+    try:
+        return polyline_covered_length([(s[0], s[1]), (s[2], s[3])], region.rings)
+    except OverflowError:
+        return _covered_exact((s[0], s[1]), (s[2], s[3]), region.rings)
+
+
+def length_in(segs: Sequence[Seg], region: Region) -> int:
+    return sum(_seg_inside(s, region) for s in segs)
+
+
+def boundary_gap(polys: Sequence[Polygon], own: Region, others: Sequence[Region]) -> int:
+    """``max(distance to own outline, gap to the other regions)`` of a boundary part (nm)."""
+    d_own = min(boundary_distance(p, h) for p in polys for h in own.hulls)
+    d_other = 0
+    if others:
+        d_other = min(gap(p, h) for p in polys for o in others for h in o.hulls)
+    return max(d_own, d_other)
+
+
+def nearest_on_outline(p: Point, region: Region) -> Point:
+    """Point of the region's hull outlines nearest to ``p``, rounded half to even."""
+    best: tuple[Fraction, Point] | None = None
+    for hull in region.hulls:
+        pts = [(int(a), int(b)) for a, b in hull.pts.tolist()]
+        for k, a in enumerate(pts):
+            b = pts[(k + 1) % len(pts)]
+            dx, dy = b[0] - a[0], b[1] - a[1]
+            dd = dx * dx + dy * dy
+            if dd == 0:
+                continue
+            t = max(Fraction(0), min(Fraction(1), Fraction((p[0] - a[0]) * dx + (p[1] - a[1]) * dy, dd)))
+            fx, fy = a[0] + t * dx, a[1] + t * dy
+            d2 = (p[0] - fx) ** 2 + (p[1] - fy) ** 2
+            q = (div_round(fx.numerator, fx.denominator), div_round(fy.numerator, fy.denominator))
+            if best is None or d2 < best[0]:
+                best = (d2, q)
+    return best[1] if best else p
+
+
+# --------------------------------------------------------------------------- state
+
+
+@dataclass(frozen=True, slots=True)
+class Spec:
+    """One partition as the rule sees it (static for the run)."""
+
+    pid: str
+    kind: str
+    members: tuple[int, ...]
+    boundary: tuple[int, ...]
+    fixed: Region | None
+    eligible: tuple[int, ...]
+    foreign: tuple[str, ...]
+    opposite: tuple[int, ...]
+    """Indices (into the spec tuple) of the partitions of the other kind."""
+    complement: bool
+    member_set: frozenset[int]
+    eligible_set: frozenset[int]
+    foreign_set: frozenset[str]
+
+
+@dataclass(frozen=True)
+class PartState(RuleState):
+    active: bool
+    specs: tuple[Spec, ...]
+    pose: tuple[Pose, ...]
+    polys: tuple[tuple[Polygon, ...], ...]
+    regions: tuple[Region | None, ...]
+    segs: Mapping[str, tuple[Seg, ...]]
+    dynamic: frozenset[str]
+    """Foreign nets whose connection is an MST of the pads (the others are frozen copper)."""
+    net_pads: Mapping[str, tuple[tuple[int, int], ...]]
+    row_nets: Mapping[int, tuple[str, ...]]
+    intr: tuple[Mapping[int, int], ...]
+    netin: tuple[Mapping[str, int], ...]
+    bdist: Mapping[tuple[int, int], int]
+    fps: tuple[Footprint, ...]
+    keys: tuple[str, ...]
+    refs: tuple[str, ...]
+    locked: tuple[bool, ...]
+    origin: Point
+    weight: float
+    l0: int
+    tol: int
+    min_net: int
+    link_gap: int
+
+    @property
+    def totals(self) -> tuple[int, int, int, int]:
+        """``(count, depth sum, excess sum, shaping sum)`` of the terms, all integers."""
+        count = sum(len(d) for d in self.intr) + sum(len(d) for d in self.netin)
+        depth = sum(sum(d.values()) for d in self.intr) + sum(sum(d.values()) for d in self.netin)
+        excess = sum(max(0, d - self.tol) for d in self.bdist.values())
+        shape = sum(min(d, self.tol) for d in self.bdist.values())
+        return count, depth, excess, shape
+
+
+def _entries(intent: Mapping[str, Any], include_proposed: bool) -> list[Mapping[str, Any]]:
+    raw: Any = intent.get("partitions") or []
+    out: list[Mapping[str, Any]] = approved(raw)
+    if include_proposed and isinstance(raw, list):
+        out = [
+            cast("Mapping[str, Any]", e)
+            for e in cast("list[object]", raw)
+            if isinstance(e, Mapping) and e.get("status") in ("approved", "proposed")  # pyright: ignore[reportUnknownMemberType]
+        ]
+    return sorted((e for e in out if e.get("kind") in KINDS), key=lambda e: str(e.get("id")))
+
+
+def _strings(e: Mapping[str, Any], key: str) -> list[str]:
+    raw: Any = e.get(key)
+    return [str(t) for t in cast("list[object]", raw)] if isinstance(raw, list) else []
+
+
+def _region_points(e: Mapping[str, Any]) -> list[tuple[float, float]]:
+    raw: Any = e.get("region_mm")
+    if not isinstance(raw, list) or len(cast("list[object]", raw)) < 3:
+        return []
+    return [(float(x), float(y)) for x, y in cast("list[tuple[Any, Any]]", raw)]
+
+
+def _seg_list(a: Sequence[Point], rows: Sequence[int]) -> tuple[Seg, ...]:
+    out: list[Seg] = []
+    for i, j in mst_pairs(a):
+        p, q = a[i], a[j]
+        if p != q:
+            out.append((p[0], p[1], q[0], q[1], rows[i], rows[j]))
+    return tuple(out)
+
+
+def _net_segs(
+    name: str,
+    pads: Sequence[tuple[int, int]],
+    fps: Sequence[Footprint],
+    pose: Sequence[Pose],
+    cache: Mapping[int, tuple[Point, ...]],
+) -> tuple[Seg, ...]:
+    pts: list[Point] = []
+    rows: list[int] = []
+    for r, pi in pads:
+        c = cache[r] if r in cache else pad_centres(fps[r], pose[r])
+        pts.append(c[pi])
+        rows.append(r)
+    return _seg_list(pts, rows)
+
+
+def _frozen_copper(routing: Routing) -> dict[str, list[Seg]]:
+    out: dict[str, list[Seg]] = {}
+    for t in routing.tracks:
+        if t.net is not None and t.start != t.end:
+            out.setdefault(t.net, []).append((t.start[0], t.start[1], t.end[0], t.end[1], -1, -1))
+    for a in routing.arcs:
+        if a.net is None:
+            continue
+        line = flatten_arc(a.start, a.mid, a.end)
+        for p, q in zip(line, line[1:], strict=False):
+            if p != q:
+                out.setdefault(a.net, []).append((p[0], p[1], q[0], q[1], -1, -1))
+    return out
+
+
+def build_state(
+    static: BoardStatic,
+    placement: Placement,
+    routing: Routing,
+    intent: Mapping[str, Any],
+    ctx: RuleContext,
+) -> PartState:
+    pose = poses(placement)
+    fps = static.footprints
+    polys = tuple(cy_polys(fp, pose[i]) for i, fp in enumerate(fps))
+    entries = _entries(intent, bool(ctx.param("validity_include_proposed", PARAMS)))
+    link_gap = mm_to_nm(float(ctx.param("link_gap_mm", PARAMS)))
+    tol = mm_to_nm(float(ctx.param("boundary_tol_mm", PARAMS)))
+    min_net = mm_to_nm(float(ctx.param("min_net_inside_mm", PARAMS)))
+    exempt_roles = set(str(ctx.param("exempt_roles", PARAMS)).split(","))
+    comps = fact_components(ctx.facts)
+    ox, oy = static.origin
+
+    raw: list[tuple[str, str, list[int], list[int], Region | None]] = []
+    claimed: dict[int, str] = {}
+    boundary_of: dict[str, list[int]] = {}
+    boundary_all: set[int] = set()
+    for e in entries:
+        pid = str(e.get("id"))
+        bound: list[int] = []
+        for tok in _strings(e, "boundary_components"):
+            row = resolve_token(static, intent, tok)
+            if row is None:
+                ctx.unknown("other", f"partition {pid}: boundary component {tok!r} does not resolve")
+            elif row not in bound:
+                bound.append(row)
+        boundary_of[pid] = bound
+        boundary_all.update(bound)
+    for e in entries:
+        pid = str(e.get("id"))
+        mem: list[int] = []
+        for tok in _strings(e, "components"):
+            row = resolve_token(static, intent, tok)
+            if row is None:
+                ctx.unknown("other", f"partition {pid}: component {tok!r} does not resolve")
+            elif row in boundary_all or row in mem:
+                continue
+            elif row in claimed:
+                ctx.unknown(
+                    "PART-AD:overlapping_partitions",
+                    f"{fps[row].ref} is in partitions {claimed[row]} and {pid}; kept in the first",
+                    (fps[row].ref,),
+                    (fps[row].key,),
+                )
+            else:
+                mem.append(row)
+                claimed[row] = pid
+        fixed: Region | None = None
+        region_pts = _region_points(e)
+        if region_pts:
+            pts = [(mm_to_nm(x) - ox, mm_to_nm(y) - oy) for x, y in region_pts]
+            fixed = make_region([Polygon(np.array(pts, dtype=np.int64))])
+        raw.append((pid, str(e["kind"]), sorted(mem), sorted(boundary_of[pid]), fixed))
+
+    kinds_present = {k for _, k, _, _, _ in raw}
+    active = "analog" in kinds_present
+    nets, _ = routable_nets(static, ctx)
+    net_pads: dict[str, tuple[tuple[int, int], ...]] = {n: tuple(p) for n, p in nets}
+    net_rows = {n: sorted({r for r, _ in p}) for n, p in net_pads.items()}
+    row_nets_l: dict[int, list[str]] = {}
+    for n in sorted(net_rows):
+        for r in net_rows[n]:
+            row_nets_l.setdefault(r, []).append(n)
+    members_of_kind: dict[str, set[int]] = {k: set() for k in KINDS}
+    for _, k, mem, _, _ in raw:
+        members_of_kind[k].update(mem)
+    assigned: set[int] = set(boundary_all)
+    for rows_k in members_of_kind.values():
+        assigned |= rows_k
+    exempt_row = [
+        bool({"board_only", "dnp"} & set(fp.attributes))
+        or str(comps.get(fp.key, {}).get("role")) in exempt_roles
+        for fp in fps
+    ]
+    for r in sorted(assigned):
+        if not (fps[r].courtyard_mount or fps[r].courtyard_opposite) and polys[r]:
+            ctx.unknown(
+                "courtyard_missing",
+                f"{fps[r].ref} has no courtyard; the hull of its pad boxes stands in for it",
+                (fps[r].ref,),
+                (fps[r].key,),
+            )
+        elif not polys[r]:
+            ctx.unknown(
+                "courtyard_missing",
+                f"{fps[r].ref} has no courtyard and no pads; it is skipped by PART-AD",
+                (fps[r].ref,),
+                (fps[r].key,),
+            )
+
+    specs: list[Spec] = []
+    complement_mode = "digital" not in kinds_present
+    for pid, kind, mem, bound, fixed in raw:
+        opposite = tuple(j for j, rec in enumerate(raw) if rec[1] != kind)
+        complement = complement_mode and kind == "analog"
+        other_kind = "digital" if kind == "analog" else "analog"
+        mem_set = set(mem)
+        if complement:
+            mem_nets = {n for r in mem for n in row_nets_l.get(r, ())}
+            eligible = [
+                r
+                for r in range(len(fps))
+                if r not in assigned and not exempt_row[r] and not (set(row_nets_l.get(r, ())) & mem_nets)
+            ]
+        else:
+            eligible = sorted(r for r in members_of_kind[other_kind] if not exempt_row[r])
+        eligible = [r for r in eligible if polys[r]]
+        foreign: list[str] = []
+        for n in sorted(net_rows):
+            rows = net_rows[n]
+            if any(r in mem_set or r in boundary_all for r in rows):
+                continue
+            if complement:
+                if any(r in members_of_kind[kind] for r in rows):
+                    continue
+            else:
+                if not any(r in members_of_kind[other_kind] for r in rows):
+                    continue
+                if any(r in members_of_kind[kind] for r in rows):
+                    continue
+            foreign.append(n)
+        specs.append(
+            Spec(
+                pid,
+                kind,
+                tuple(mem),
+                tuple(bound),
+                fixed,
+                tuple(eligible),
+                tuple(foreign),
+                opposite,
+                complement,
+                frozenset(mem),
+                frozenset(eligible),
+                frozenset(foreign),
+            )
+        )
+
+    regions: list[Region | None] = []
+    for sp in specs:
+        if sp.fixed is not None:
+            regions.append(sp.fixed)
+            continue
+        placed = [r for r in sp.members if polys[r]]
+        if len(placed) < 2:
+            ctx.unknown(
+                "PART-AD:tiny_partition",
+                f"partition {sp.pid} has {len(placed)} placed member(s); no region derived",
+            )
+            regions.append(None)
+            continue
+        regions.append(derive_region(placed, polys, link_gap))
+
+    frozen = _frozen_copper(routing)
+    used_nets = sorted({n for sp in specs for n in sp.foreign})
+    dynamic: set[str] = set(used_nets)
+    segs: dict[str, tuple[Seg, ...]] = {}
+    for n in used_nets:
+        if ctx.copper is not None and n in frozen and ctx.copper.net(n).routing_state() == "fully_connected":
+            segs[n] = tuple(frozen[n])
+            dynamic.discard(n)
+        else:
+            segs[n] = _net_segs(n, net_pads[n], fps, pose, {})
+
+    intr: list[dict[int, int]] = []
+    netin: list[dict[str, int]] = []
+    for sp, reg in zip(specs, regions, strict=True):
+        di: dict[int, int] = {}
+        dn: dict[str, int] = {}
+        if reg is not None:
+            for r in sp.eligible:
+                d = depth_in(polys[r], reg)
+                if d > 0:
+                    di[r] = d
+            for n in sp.foreign:
+                ln = length_in(segs[n], reg)
+                if ln > min_net:
+                    dn[n] = ln
+        intr.append(di)
+        netin.append(dn)
+    state = PartState(
+        active,
+        tuple(specs),
+        pose,
+        polys,
+        tuple(regions),
+        segs,
+        frozenset(dynamic),
+        net_pads,
+        {r: tuple(v) for r, v in row_nets_l.items()},
+        tuple(intr),
+        tuple(netin),
+        {},
+        fps,
+        tuple(fp.key for fp in fps),
+        tuple(fp.ref for fp in fps),
+        tuple(bool(v) for v in placement.locked.tolist()),
+        static.origin,
+        ctx.weight,
+        courtyard_l0(static),
+        tol,
+        min_net,
+        link_gap,
+    )
+    bd = _boundary(state, state.regions, state.polys, None, None)
+    return _replace(state, bdist=bd)
+
+
+def _replace(s: PartState, **kw: Any) -> PartState:
+    vals = {f: getattr(s, f) for f in s.__dataclass_fields__}
+    vals.update(kw)
+    return PartState(**vals)
+
+
+def _boundary(
+    s: PartState,
+    regions: Sequence[Region | None],
+    polys: Sequence[Sequence[Polygon]],
+    only_rows: set[int] | None,
+    old: Mapping[tuple[int, int], int] | None,
+) -> dict[tuple[int, int], int]:
+    """Boundary distances of every boundary part (``only_rows`` None) or of those rows, others kept."""
+    out: dict[tuple[int, int], int] = {} if old is None or only_rows is None else dict(old)
+    for i, sp in enumerate(s.specs):
+        own = regions[i]
+        others = [regions[j] for j in sp.opposite if regions[j] is not None]
+        for r in sp.boundary:
+            if only_rows is not None and r not in only_rows:
+                continue
+            out.pop((i, r), None)
+            if own is None or not polys[r]:
+                continue
+            out[(i, r)] = boundary_gap(polys[r], own, [o for o in others if o is not None])
+    return out
+
+
+def _evaluate(s: PartState, move: Move) -> PartState:
+    """The state after ``move``: hulls only of the partitions the moved parts belong to."""
+    pose = list(s.pose)
+    polys = list(s.polys)
+    centres: dict[int, tuple[Point, ...]] = {}
+    for k, r in enumerate(move.rows):
+        pose[r] = (move.x[k], move.y[k], move.rot[k], move.side[k])
+        polys[r] = cy_polys(s.fps[r], pose[r])
+        centres[r] = pad_centres(s.fps[r], pose[r])
+    moved = set(move.rows)
+    regions = list(s.regions)
+    changed: set[int] = set()
+    for i, sp in enumerate(s.specs):
+        if sp.fixed is None and moved & sp.member_set:
+            placed = [r for r in sp.members if polys[r]]
+            regions[i] = derive_region(placed, polys, s.link_gap) if len(placed) >= 2 else None
+            changed.add(i)
+    moved_nets = {n for r in moved for n in s.row_nets.get(r, ()) if n in s.dynamic}
+    segs = dict(s.segs)
+    for n in moved_nets:
+        segs[n] = _net_segs(n, s.net_pads[n], s.fps, pose, centres)
+    intr = list(s.intr)
+    netin = list(s.netin)
+    for i, sp in enumerate(s.specs):
+        reg = regions[i]
+        if i in changed:
+            rows: Sequence[int] = sp.eligible
+            nets: Sequence[str] = sp.foreign
+            di: dict[int, int] = {}
+            dn: dict[str, int] = {}
+        else:
+            rows = [r for r in move.rows if r in sp.eligible_set]
+            nets = sorted(n for n in moved_nets if n in sp.foreign_set)
+            if not rows and not nets:
+                continue
+            di, dn = dict(s.intr[i]), dict(s.netin[i])
+            for r in rows:
+                di.pop(r, None)
+            for n in nets:
+                dn.pop(n, None)
+        if reg is not None:
+            for r in rows:
+                d = depth_in(polys[r], reg)
+                if d > 0:
+                    di[r] = d
+            for n in nets:
+                ln = length_in(segs[n], reg)
+                if ln > s.min_net:
+                    dn[n] = ln
+        intr[i], netin[i] = di, dn
+    if changed or any(r in sp.boundary for sp in s.specs for r in moved):
+        only = None if changed else moved
+        bd = _boundary(s, regions, polys, only, s.bdist)
+    else:
+        bd = s.bdist
+    return _replace(
+        s,
+        pose=tuple(pose),
+        polys=tuple(polys),
+        regions=tuple(regions),
+        segs=segs,
+        intr=tuple(intr),
+        netin=tuple(netin),
+        bdist=bd,
+    )
+
+
+def _soft(s: PartState, t: tuple[int, int, int, int]) -> float:
+    count, depth, excess, _ = t
+    return count + (depth / s.l0 if s.l0 > 0 else 0.0) + excess / s.tol
+
+
+class PartAd:
+    id = "PART-AD"
+    tier: Tier = "SOFT"
+    version = 1
+    default_priority: Priority | None = Priority.P1
+    params: Mapping[str, Param] = PARAMS
+    needs: frozenset[str] = frozenset()
+
+    def violations(
+        self,
+        static: BoardStatic,
+        placement: Placement,
+        routing: Routing,
+        intent: Mapping[str, Any],
+        ctx: RuleContext,
+    ) -> list[Violation]:
+        s = build_state(static, placement, routing, intent, ctx)
+        if not s.active:
+            ctx.not_applicable("no analog partition in the approved intent")
+            return []
+        ox, oy = s.origin
+        out: list[Violation] = []
+        for i, sp in enumerate(s.specs):
+            reg = s.regions[i]
+            if reg is None:
+                continue
+            for r in sorted(s.intr[i], key=lambda q: s.keys[q]):
+                d = s.intr[i][r]
+                part_kind = next((o.kind for o in s.specs if r in o.member_set), "unassigned")
+                out.append(
+                    Violation(
+                        self.id,
+                        (s.keys[r],),
+                        (s.refs[r],),
+                        f"intruder:{sp.pid}",
+                        d,
+                        0,
+                        "mm",
+                        (s.pose[r][0], s.pose[r][1]),
+                        cost=1.0 + (d / s.l0 if s.l0 > 0 else 0.0),
+                        side="bottom" if s.pose[r][3] else "top",
+                        extra={
+                            "kind": "intruder",
+                            "partition": sp.pid,
+                            "region_kind": sp.kind,
+                            "part_kind": part_kind,
+                            "locked": s.locked[r],
+                        },
+                    )
+                )
+            for n in sorted(s.netin[i]):
+                length = s.netin[i][n]
+                inside = [(sg, _seg_inside(sg, reg)) for sg in s.segs[n]]
+                inside = [(sg, v) for sg, v in inside if v > 0]
+                rows = sorted(
+                    {r for sg, _ in inside for r in sg[4:6] if r >= 0} or set(_pin_rows(s, n)),
+                    key=lambda q: s.keys[q],
+                )
+                first = max(inside, key=lambda it: it[1])[0] if inside else s.segs[n][0]
+                out.append(
+                    Violation(
+                        self.id,
+                        tuple(s.keys[r] for r in rows),
+                        tuple(s.refs[r] for r in rows),
+                        f"net:{n}:{sp.pid}",
+                        length,
+                        0,
+                        "mm",
+                        ((first[0] + first[2]) // 2, (first[1] + first[3]) // 2),
+                        cost=1.0 + (length / s.l0 if s.l0 > 0 else 0.0),
+                        nets=(n,),
+                        extra={
+                            "kind": "net",
+                            "partition": sp.pid,
+                            "region_kind": sp.kind,
+                            "routed": n not in s.dynamic,
+                        },
+                    )
+                )
+            for r in sp.boundary:
+                d = s.bdist.get((i, r))
+                if d is None or d <= s.tol:
+                    continue
+                tx, ty = nearest_on_outline((s.pose[r][0], s.pose[r][1]), reg)
+                out.append(
+                    Violation(
+                        self.id,
+                        (s.keys[r],),
+                        (s.refs[r],),
+                        f"boundary:{sp.pid}",
+                        d,
+                        s.tol,
+                        "mm",
+                        (s.pose[r][0], s.pose[r][1]),
+                        cost=(d - s.tol) / s.tol,
+                        side="bottom" if s.pose[r][3] else "top",
+                        extra={
+                            "kind": "boundary",
+                            "partition": sp.pid,
+                            "region_kind": sp.kind,
+                            "target": [tx + ox, ty + oy],
+                            "locked": s.locked[r],
+                        },
+                    )
+                )
+        return out
+
+    def instance_counts(
+        self,
+        static: BoardStatic,
+        placement: Placement,
+        routing: Routing,
+        intent: Mapping[str, Any],
+        ctx: RuleContext,
+        violations: Sequence[Violation],
+    ) -> tuple[int, int]:
+        """Instances are the parts that could intrude, the nets that could cross and the boundary parts."""
+        s = build_state(static, placement, routing, intent, ctx)
+        if not s.active:
+            return 0, 0
+        checked = sum(
+            len(sp.eligible) + len(sp.foreign) + len(sp.boundary)
+            for sp, reg in zip(s.specs, s.regions, strict=True)
+            if reg is not None
+        )
+        return checked, len(violations)
+
+    def prepare(
+        self,
+        static: BoardStatic,
+        placement: Placement,
+        routing: Routing,
+        intent: Mapping[str, Any],
+        ctx: RuleContext,
+    ) -> RuleState:
+        return build_state(static, placement, routing, intent, ctx)
+
+    def delta_cost(self, state: RuleState, move: Move) -> Delta:
+        assert isinstance(state, PartState)
+        if not state.active:
+            return Delta()
+        nxt = _evaluate(state, move)
+        before, after = state.totals, nxt.totals
+        delta = _soft(state, (after[0] - before[0], after[1] - before[1], after[2] - before[2], 0))
+        return Delta(0, 0, state.weight * delta)
+
+    def apply(self, state: RuleState, move: Move) -> RuleState:
+        assert isinstance(state, PartState)
+        return _evaluate(state, move) if state.active else state
+
+    def shaping(self, state: RuleState, move: Move) -> float:
+        """Change of the weighted below-tolerance gradient of the boundary parts (solver only)."""
+        assert isinstance(state, PartState)
+        if not state.active:
+            return 0.0
+        nxt = _evaluate(state, move)
+        return state.weight * EPSILON * (nxt.totals[3] - state.totals[3]) / state.tol
+
+    def shaping_total(self, state: RuleState) -> float:
+        assert isinstance(state, PartState)
+        return state.weight * EPSILON * state.totals[3] / state.tol if state.active else 0.0
+
+    def hint(self, v: Violation) -> str:
+        x = v.extra
+        region = str(x.get("region_kind", "")).upper()
+        ref = v.refs[0] if v.refs else ""
+        mm = nm_to_mm(v.measured)
+        if x.get("kind") == "intruder":
+            return (
+                f"{ref} ({x.get('part_kind')}) sits {mm:.1f} mm inside the {region} region "
+                f"{x.get('partition')}; move it out or add it to {region}."
+            )
+        if x.get("kind") == "net":
+            how = "its copper runs" if x.get("routed") else "its ratsnest runs"
+            return (
+                f"Net {v.nets[0]} crosses the {region} region {x.get('partition')} "
+                f"for {mm:.1f} mm ({how} there)."
+            )
+        return (
+            f"{ref} is {mm:.1f} mm from the {region} boundary of {x.get('partition')}; "
+            f"it belongs on the boundary."
+        )
+
+    def fix_actions(self, v: Violation) -> list[FixAction]:
+        x = v.extra
+        pid = str(x.get("partition", ""))
+        if x.get("kind") == "intruder":
+            out = [] if x.get("locked") else [FixAction("move_out", {"ref": v.refs[0], "region": pid})]
+            return [*out, FixAction("adjust_region", {"region": pid, "ref": v.refs[0]})]
+        if x.get("kind") == "net":
+            if x.get("routed"):
+                return [FixAction("reroute_hint", {"net": v.nets[0]})]
+            return [FixAction("run_placer", {"seed": 1})]
+        if x.get("locked") or not x.get("target"):
+            return []
+        tx, ty = x["target"]
+        return [FixAction("move_to", {"ref": v.refs[0], "x_mm": nm_to_mm(tx), "y_mm": nm_to_mm(ty)})]
+
+
+def _pin_rows(s: PartState, net: str) -> tuple[int, ...]:
+    return tuple(sorted({r for r, _ in s.net_pads[net]}))
+
+
+REGISTRY.register(PartAd())

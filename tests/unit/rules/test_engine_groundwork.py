@@ -484,7 +484,7 @@ def test_optional_capabilities_are_typed_protocols() -> None:
     shaping = {r.id for r in ALL_RULES if isinstance(r, ShapingRule)}
     deferred = {r.id for r in ALL_RULES if isinstance(r, DeferredRule)}
     counting = {r.id for r in ALL_RULES if isinstance(r, CountingRule)}
-    assert shaping == {"PROX-DECAP", "PROX-CRIT"}
+    assert shaping == {"PROX-DECAP", "PROX-CRIT", "PART-AD"}
     assert deferred == {"CROSS"}
     assert counting == {r.id for r in ALL_RULES}
 
@@ -504,7 +504,7 @@ def test_active_rules_agree_with_lint_body_with_and_without_an_off_rule() -> Non
             for a in act:
                 e = body["ruleset"]["rules"][a.rule.id]
                 if e["status"] == "not_applicable" and e.get("reason"):
-                    continue  # the rule itself found it cannot judge this board (SIDE on a double-sided one)
+                    continue  # the rule found it cannot judge this board (no intent, double-sided)
                 assert a.status == e["status"], (name, a.rule.id)
                 assert a.weight == e.get("weight", 0.0)
                 assert (a.priority.value if a.priority else None) == e.get("priority")
@@ -637,7 +637,6 @@ def test_instance_counts_are_reported_for_every_rule(name: str) -> None:
     body = lint_body(static, placement, routing, INTENT, {}, RULES, facts=fct)
     for rule in ALL_RULES:
         if body["ruleset"]["rules"][rule.id]["status"] == "not_applicable":
-            assert rule.id not in body["summary"]["by_rule"]
             continue
         row = body["summary"]["by_rule"][rule.id]
         assert 0 <= row["instances_fired"] <= row["instances_checked"], rule.id

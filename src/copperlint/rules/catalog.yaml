@@ -17,7 +17,7 @@ rules:
   - {id: PROX-DECAP, tier: SOFT, stage: placement, milestone: M1, status: implemented}
   - {id: PROX-CRIT, tier: SOFT, stage: placement, milestone: M1, status: implemented}
   - {id: PROX-GROUP, tier: SOFT, stage: placement, milestone: M2, status: planned}
-  - {id: PART-AD, tier: SOFT, stage: placement, milestone: M2, status: planned}
+  - {id: PART-AD, tier: SOFT, stage: placement, milestone: M2, status: implemented}
   - {id: LOOP-AREA, tier: SOFT, stage: placement, milestone: M2, status: planned}
   - {id: TIMING-PROXY, tier: SOFT, stage: placement, milestone: M2, status: planned}
   - {id: VIA-IN-PAD, tier: HARD, stage: both, milestone: M2, status: planned}

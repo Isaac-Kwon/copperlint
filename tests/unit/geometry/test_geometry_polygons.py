@@ -237,3 +237,17 @@ def test_box_gap_sq_and_gap_pairs() -> None:
     assert g.gap_pairs(polys, 1000) == [(0, 1, 100)]
     assert g.gap_pairs(polys, 0) == []
     assert g.gap_pairs(polys, 20 * MM) == [(0, 1, 100), (0, 2, 9 * MM), (1, 2, 8 * MM)]
+
+
+def test_boundary_distance_nested_crossing_and_apart() -> None:
+    from copperlint.core.geometry import boundary_distance
+
+    def sq(x0: int, y0: int, x1: int, y1: int) -> Polygon:
+        return Polygon(np.array([[x0, y0], [x1, y0], [x1, y1], [x0, y1]], dtype=np.int64))
+
+    outer = sq(0, 0, 10_000, 10_000)
+    assert boundary_distance(sq(2_000, 3_000, 4_000, 5_000), outer) == 2_000  # nested: depth of the outline
+    assert boundary_distance(sq(9_000, 3_000, 12_000, 5_000), outer) == 0  # outlines cross
+    assert boundary_distance(sq(10_000, 3_000, 12_000, 5_000), outer) == 0  # touching
+    assert boundary_distance(sq(10_001, 3_000, 12_000, 5_000), outer) == 1  # apart by 1 nm
+    assert boundary_distance(outer, sq(2_000, 3_000, 4_000, 5_000)) == 2_000  # symmetric

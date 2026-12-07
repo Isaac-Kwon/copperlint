@@ -1,0 +1,35 @@
+{
+  "by_rule": null,
+  "rule": "PART-AD",
+  "ruleset_entry": {
+    "params": {
+      "boundary_tol_mm": {
+        "source": "provisional default; distance a boundary part may sit off the boundary",
+        "value": 1.0
+      },
+      "exempt_roles": {
+        "source": "provisional default; parts of these roles (and DNP parts) never intrude",
+        "value": "mechanical,test_point"
+      },
+      "link_gap_mm": {
+        "source": "provisional default; courtyards closer than this form one cluster",
+        "value": 3.0
+      },
+      "min_net_inside_mm": {
+        "source": "provisional default; shorter stretches of a net inside a region are ignored",
+        "value": 0.5
+      },
+      "validity_include_proposed": {
+        "source": "validity runs only: treat proposed partitions as approved so mined drafts can be measured; never enable for a real lint",
+        "value": false
+      }
+    },
+    "priority": "P1",
+    "reason": "no analog partition in the approved intent",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 9.0
+  },
+  "violations": []
+}
