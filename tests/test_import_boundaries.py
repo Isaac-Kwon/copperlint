@@ -12,7 +12,7 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SRC_ROOT = REPO_ROOT / "src" / "copperlint"
-PURE_DIRS = ("core", "rules", "intent", "solver")
+PURE_DIRS = ("core", "rules", "intent", "solver", "copper")
 
 BANNED_PREFIXES = (
     "kipy",
