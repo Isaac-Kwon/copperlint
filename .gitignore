@@ -1,0 +1,32 @@
+# Private material: never committed (owner docs, agent-shared docs, proprietary boards)
+/docs/private/
+/private/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.hypothesis/
+dist/
+build/
+*.egg-info/
+
+# KiCad backups / locks / local state
+*-backups/
+*.kicad_prl
+~*.lck
+fp-info-cache
+_autosave-*
+
+# copperlint outputs and session data
+*.copperlint.kicad_pcb
+.copperlint/
+bench/results/local/
+
+# Editors / OS
+.idea/
+.DS_Store
+Thumbs.db
