@@ -32,6 +32,9 @@ default-groups = ["dev", "live"]
 [tool.hatch.build.targets.wheel]
 packages = ["src/copperlint"]
 
+[tool.hatch.build.targets.wheel.force-include]
+"plugin" = "copperlint/plugin_files"
+
 [tool.ruff]
 line-length = 110
 target-version = "py311"

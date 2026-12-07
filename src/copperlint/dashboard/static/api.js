@@ -1,0 +1,131 @@
+// Client of the daemon's UI API and event stream. Same origin only; the cookie rides along automatically.
+import { EVENT_TYPES } from "./pure.js";
+
+export class ApiError extends Error {
+  constructor(status, body) {
+    const e = body && typeof body.error === "object" && body.error ? body.error : {};
+    super(e.message || `HTTP ${status}`);
+    this.status = status;
+    this.code = e.code || "http_error";
+    this.retryable = !!e.retryable;
+    this.details = e.details || {};
+  }
+}
+
+/** `fetchImpl` and `getCsrf` are injected so node tests need no browser. */
+export function createApi({ fetchImpl = (...a) => fetch(...a), getCsrf = () => null } = {}) {
+  async function call(method, path, body) {
+    const headers = {};
+    const init = { method, credentials: "same-origin", cache: "no-store", headers };
+    if (method !== "GET") {
+      headers["Content-Type"] = "application/json";
+      headers["X-Copperlint-CSRF"] = getCsrf() || "";
+      if (method === "POST") init.body = JSON.stringify(body ?? {});
+    }
+    const r = await fetchImpl(path, init);
+    let doc = {};
+    try {
+      doc = await r.json();
+    } catch {
+      doc = {};
+    }
+    if (!r.ok) throw new ApiError(r.status, doc);
+    if (r.status === 202 && doc && typeof doc === "object") doc.queued = true;
+    return doc;
+  }
+  const S = (sid) => `/api/v1/sessions/${sid}`;
+  const q = (params) => {
+    const u = new URLSearchParams();
+    for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null && v !== "") u.set(k, String(v));
+    const s = u.toString();
+    return s ? `?${s}` : "";
+  };
+  return {
+    call,
+    bootstrap: () => call("GET", "/api/v1/bootstrap"),
+    health: () => call("GET", "/api/v1/health"),
+    sessions: () => call("GET", "/api/v1/sessions"),
+    instances: () => call("GET", "/api/v1/kicad/instances"),
+    openSession: (spec) => call("POST", "/api/v1/sessions", spec),
+    closeSession: (sid) => call("DELETE", S(sid)),
+    state: (sid) => call("GET", `${S(sid)}/state`),
+    reportPage: (sid, offset, limit, drc) => call("GET", `${S(sid)}/report${q({ offset, limit, drc: drc ? 1 : "" })}`),
+    boardMeta: (sid, side) => call("GET", `${S(sid)}/board-meta${q({ side })}`),
+    history: (sid) => call("GET", `${S(sid)}/history`),
+    log: (sid, afterSeq) => call("GET", `${S(sid)}/log${q({ after_seq: afterSeq, limit: 200 })}`),
+    mcpSessions: () => call("GET", "/api/v1/mcp-sessions"),
+    boardSvgUrl: (sid, { side = "both", focus, width, v } = {}) => `${S(sid)}/board.svg${q({ side, focus, width, v })}`,
+    lint: (sid) => call("POST", `${S(sid)}/lint`),
+    select: (sid, body) => call("POST", `${S(sid)}/select`, body),
+    pause: (sid) => call("POST", `${S(sid)}/agents/pause`),
+    resume: (sid) => call("POST", `${S(sid)}/agents/resume`),
+    commit: (sid) => call("POST", `${S(sid)}/txn/commit`),
+    rollback: (sid) => call("POST", `${S(sid)}/txn/rollback`),
+    revert: (sid, checkpoint) => call("POST", `${S(sid)}/revert`, { checkpoint }),
+    lock: (sid, ids) => call("POST", `${S(sid)}/lock`, { ids }),
+    release: (sid, ids) => call("POST", `${S(sid)}/holds/release`, { ids }),
+    overlayLayer: (sid, layer) => call("POST", `${S(sid)}/overlays/layer`, { layer }),
+    overlayRefresh: (sid) => call("POST", `${S(sid)}/overlays/refresh`),
+    overlayClear: (sid) => call("POST", `${S(sid)}/overlays/clear`),
+    drc: (sid) => call("POST", `${S(sid)}/drc`),
+    job: (sid, job) => call("GET", `${S(sid)}/jobs/${encodeURIComponent(job)}`),
+    checkpoint: (sid, job, decision, note) =>
+      call("POST", `${S(sid)}/checkpoints/${encodeURIComponent(job)}`, note ? { decision, note } : { decision }),
+    exportCopy: (sid, destDir) => call("POST", `${S(sid)}/export`, destDir ? { dest_dir: destDir } : {}),
+    reload: (sid, discard) => call("POST", `${S(sid)}/reload`, { discard: !!discard }),
+    cancelCommand: (sid, n) => call("DELETE", `${S(sid)}/commands/${n}`),
+    visibility: (visible, sid) => call("POST", "/api/v1/ui/visibility", sid ? { visible, session: sid } : { visible }),
+  };
+}
+
+/**
+ * The event stream. The browser reconnects by itself (and sends Last-Event-ID); when it gives up, this
+ * reopens with a growing delay and tells the caller to refetch everything (`onResync`).
+ */
+export function openEvents({ url = "/events", EventSourceImpl = globalThis.EventSource, setTimer = setTimeout, onEvent, onState, onResync }) {
+  let es = null;
+  let stopped = false;
+  let delay = 1000;
+  let reopened = false;
+  const open = () => {
+    if (stopped) return;
+    onState("connecting");
+    es = new EventSourceImpl(url);
+    es.onopen = () => {
+      delay = 1000;
+      onState("open");
+      if (reopened) {
+        reopened = false;
+        onResync();
+      }
+    };
+    es.onerror = () => {
+      onState("lost");
+      if (es.readyState === 2 && !stopped) {
+        es.close();
+        reopened = true;
+        const wait = delay;
+        delay = Math.min(delay * 2, 15000);
+        setTimer(open, wait);
+      }
+    };
+    for (const type of EVENT_TYPES) {
+      es.addEventListener(type, (ev) => {
+        let data = {};
+        try {
+          data = JSON.parse(ev.data);
+        } catch {
+          return;
+        }
+        onEvent(type, data, ev.lastEventId);
+      });
+    }
+  };
+  open();
+  return {
+    close() {
+      stopped = true;
+      es?.close();
+    },
+  };
+}

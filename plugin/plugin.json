@@ -1,0 +1,46 @@
+{
+  "$schema": "https://go.kicad.org/api/schemas/v1",
+  "identifier": "copperlint",
+  "name": "copperlint",
+  "description": "Placement lint and AI harness for PCB floorplanning. Starts or finds the copperlint daemon and opens its window.",
+  "runtime": {
+    "type": "python",
+    "min_version": "3.11"
+  },
+  "actions": [
+    {
+      "identifier": "start",
+      "name": "copperlint: start session",
+      "description": "Attach copperlint to this KiCad and open its window.",
+      "show-button": true,
+      "scopes": ["pcb"],
+      "entrypoint": "start.py",
+      "icons-light": ["icon-24.png", "icon-48.png"],
+      "icons-dark": ["icon-24.png", "icon-48.png"]
+    },
+    {
+      "identifier": "lint",
+      "name": "copperlint: lint now",
+      "description": "Re-read the board and run every placement rule.",
+      "show-button": false,
+      "scopes": ["pcb"],
+      "entrypoint": "lint.py"
+    },
+    {
+      "identifier": "show",
+      "name": "copperlint: show window",
+      "description": "Open the copperlint window for the running session.",
+      "show-button": false,
+      "scopes": ["pcb"],
+      "entrypoint": "show.py"
+    },
+    {
+      "identifier": "clear",
+      "name": "copperlint: clear overlays",
+      "description": "Remove copperlint's marker shapes from the board.",
+      "show-button": false,
+      "scopes": ["pcb"],
+      "entrypoint": "clear.py"
+    }
+  ]
+}

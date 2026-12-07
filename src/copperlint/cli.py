@@ -166,7 +166,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         from copperlint.render.cli import run as run_render
 
         return run_render(ns)
-    if ns.command in ("serve", "stop", "status", "app", "mcp-config", "mcp-stdio"):
+    if ns.command in (
+        "serve",
+        "stop",
+        "status",
+        "app",
+        "mcp-config",
+        "mcp-stdio",
+        "plugin-action",
+        "install-plugin",
+    ):
         from copperlint.daemon.cli import run as run_daemon
 
         return run_daemon(ns)

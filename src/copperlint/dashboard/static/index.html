@@ -2,11 +2,13 @@
 <html lang="en" data-theme="dark">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark light">
 <title>copperlint report</title>
+<link rel="icon" href="data:,">
 <link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="live.css">
 <script type="module" src="app.js"></script>
 </head>
 <body>
@@ -20,11 +22,119 @@
   <button id="kicad-btn" type="button" disabled title="needs live session">Select in KiCad</button>
 </header>
 
+<div id="live" hidden>
+  <header id="livebar">
+    <strong class="brand">copperlint</strong>
+    <label class="lbl">Session
+      <select id="session-pick" aria-label="Board session"></select>
+    </label>
+    <button id="new-session" type="button">Open...</button>
+    <span id="conn" class="badge idle" role="status" aria-live="polite"><span class="dot" aria-hidden="true"></span><span id="conn-text">Connecting</span></span>
+    <span id="score" class="score" aria-label="Score">
+      <span class="skey">HARD <b id="s-hard" class="ok">-</b></span>
+      <span class="skey muted"><span id="s-mag">-</span> mm</span>
+      <span class="skey">Soft <b id="s-soft">-</b></span>
+      <span id="s-exact" class="tag" hidden>provisional</span>
+      <span id="s-trend" class="trend same" aria-label="Trend: unchanged"></span>
+    </span>
+    <canvas id="trend" width="160" height="28" role="img" aria-label="No history yet"></canvas>
+    <span class="spacer"></span>
+    <button id="b-pause" type="button">Pause agents</button>
+    <button id="b-resume" type="button">Resume agents</button>
+    <button id="theme-btn2" type="button" title="Toggle dark / light">Theme</button>
+    <button id="help-btn" type="button" aria-haspopup="dialog">Keys</button>
+  </header>
+  <div id="alerts"></div>
+  <div id="livemain">
+    <section id="vlist" aria-label="Violations">
+      <div id="lfilters">
+        <label>Tier <select id="l-tier"><option value="">all</option><option>HARD</option><option>SOFT</option></select></label>
+        <label>Rule <select id="l-rule"><option value="">all</option></select></label>
+        <label>Prio <select id="l-prio"><option value="">all</option><option>P1</option><option>P2</option><option>P3</option></select></label>
+        <label>Ref <input id="l-ref" type="search" placeholder="C10, U1..." autocomplete="off"></label>
+        <label class="chk"><input id="l-only" type="checkbox"> Only parts selected in KiCad</label>
+        <label class="chk"><input id="l-auto" type="checkbox"> Follow row in KiCad</label>
+        <span id="l-count" class="muted"></span>
+      </div>
+      <div id="ltable-wrap">
+        <table id="ltable">
+          <thead><tr id="lhead"></tr></thead>
+          <tbody id="lbody" tabindex="0" aria-label="Violations. Arrow keys move, Enter selects in KiCad, Home and End jump, PageUp and PageDown change page."></tbody>
+        </table>
+        <p id="l-empty" class="muted pad" hidden></p>
+      </div>
+      <div id="lpager">
+        <button id="l-prev" type="button">Prev</button>
+        <span id="l-page" class="muted"></span>
+        <button id="l-next" type="button">Next</button>
+      </div>
+    </section>
+    <section id="boardpane" aria-label="Board">
+      <div class="bar">
+        <label>View <select id="b-side"><option>both</option><option>top</option><option>bottom</option></select></label>
+        <button id="b-select" type="button">Select in KiCad</button>
+        <button id="b-overlay" type="button" aria-pressed="false">Overlays: off</button>
+        <span id="b-status" class="muted"></span>
+      </div>
+      <div id="pic" class="pic">
+        <img id="board-img" alt="Board view with violation markers">
+        <div id="pic-hits" aria-hidden="true"></div>
+        <p id="pic-note" class="muted pad" hidden></p>
+      </div>
+    </section>
+    <aside id="sidepane">
+      <div id="tabs" role="tablist" aria-label="Details">
+        <button role="tab" id="tab-detail" aria-controls="p-detail" aria-selected="true" type="button">Detail</button>
+        <button role="tab" id="tab-log" aria-controls="p-log" aria-selected="false" tabindex="-1" type="button">Action log</button>
+        <button role="tab" id="tab-history" aria-controls="p-history" aria-selected="false" tabindex="-1" type="button">History</button>
+        <button role="tab" id="tab-controls" aria-controls="p-controls" aria-selected="false" tabindex="-1" type="button">Controls</button>
+        <button role="tab" id="tab-agents" aria-controls="p-agents" aria-selected="false" tabindex="-1" type="button">Agents</button>
+      </div>
+      <div id="p-detail" role="tabpanel" aria-labelledby="tab-detail" tabindex="0"></div>
+      <div id="p-log" role="tabpanel" aria-labelledby="tab-log" tabindex="0" hidden></div>
+      <div id="p-history" role="tabpanel" aria-labelledby="tab-history" tabindex="0" hidden></div>
+      <div id="p-controls" role="tabpanel" aria-labelledby="tab-controls" tabindex="0" hidden></div>
+      <div id="p-agents" role="tabpanel" aria-labelledby="tab-agents" tabindex="0" hidden></div>
+    </aside>
+  </div>
+  <div id="toasts" role="status" aria-live="polite"></div>
+  <dialog id="new-dlg" aria-labelledby="new-title">
+    <h2 id="new-title">Open a board</h2>
+    <h3>Running KiCad windows</h3>
+    <ul id="inst-list" class="plain"></ul>
+    <p id="inst-note" class="muted"></p>
+    <div id="new-form">
+      <h3>Offline copy of a board file</h3>
+      <label class="col">Path to a .kicad_pcb <input id="n-board" type="text" autocomplete="off" spellcheck="false" placeholder="C:\path\board.kicad_pcb"></label>
+      <button id="n-open-board" type="button">Open offline</button>
+      <h3>Saved report</h3>
+      <label class="col">Path to a report .json <input id="n-report" type="text" autocomplete="off" spellcheck="false" placeholder="C:\path\report.json"></label>
+      <button id="n-open-report" type="button">Open report</button>
+      <p class="end"><button id="n-close" type="button">Close</button></p>
+    </div>
+  </dialog>
+  <dialog id="ask-dlg" aria-labelledby="ask-title">
+    <h2 id="ask-title">Agent work is open</h2>
+    <p id="ask-text"></p>
+    <p class="end">
+      <button id="ask-commit" type="button">Commit agent work</button>
+      <button id="ask-rollback" type="button">Roll back agent work</button>
+      <button id="ask-cancel" type="button">Cancel</button>
+    </p>
+  </dialog>
+  <dialog id="help-dlg" aria-labelledby="help-title">
+    <h2 id="help-title">Keyboard</h2>
+    <dl id="help-list" class="keys"></dl>
+    <p class="end"><button id="help-close" type="button">Close</button></p>
+  </dialog>
+</div>
+
 <main id="drop" aria-live="polite">
   <section id="empty">
     <h1>Open a lint report</h1>
     <p>Drop a <code>report.json</code> here, use "Open report...", or start with <code>?report=&lt;relative url&gt;</code>.</p>
     <p class="muted">Everything stays on this machine. Nothing is uploaded.</p>
+    <p id="no-live" class="muted" hidden>No live session: start from KiCad (the copperlint toolbar button) or run <code>copperlint app</code>.</p>
   </section>
   <p id="error" role="alert" hidden></p>
 

@@ -66,11 +66,11 @@ def test_p4_app_print_url_gives_a_once_only_launch_url(cli: Cli) -> None:
     url = out.stdout.strip()
     assert re.fullmatch(r"http://127\.0\.0\.1:\d+/launch\?code=[A-Za-z0-9_-]+", url)
     status, headers, _ = cli.get(url)
-    assert status == 303 and headers["Location"].startswith("/?report=/api/v1/sessions/s1/report.json")
+    assert status == 303 and headers["Location"] == "/?session=s1"
     cookie = headers["Set-Cookie"].split(";")[0]
     assert cli.get(url)[0] == 403
     base = url.split("/launch")[0]
-    st, _, body = cli.get(base + headers["Location"].split("=", 1)[1], cookie)
+    st, _, body = cli.get(base + "/api/v1/sessions/s1/report.json", cookie)
     assert st == 200 and json.loads(body) == json.loads(EXAMPLE_REPORT.read_text(encoding="utf-8"))
     out2 = cli.run("app", str(EXAMPLE_REPORT), "--print-url")  # same daemon, same session
     assert "report=" not in out2.stdout and out2.returncode == 0

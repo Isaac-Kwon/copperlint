@@ -397,7 +397,7 @@ class _Handler(BaseHTTPRequestHandler):
         login, session = hit
         location = "/"
         if session and _SID_RE.match(session):
-            location = f"/?report=/api/v1/sessions/{session}/report.json"
+            location = f"/?session={session}"
         return Response(
             303,
             b"",

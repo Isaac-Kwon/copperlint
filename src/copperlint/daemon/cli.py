@@ -47,6 +47,14 @@ def add_parsers(sub: Any) -> None:
     a.add_argument("--no-browser", action="store_true", help="same as --print-url")
     ms = sub.add_parser("mcp-stdio", help="MCP over stdio for coding agents (proxies to the daemon)")
     ms.add_argument("--no-start", action="store_true", help="fail instead of starting the daemon")
+    pa = sub.add_parser("plugin-action", help="run one KiCad toolbar action (called by the plugin scripts)")
+    pa.add_argument("action", choices=("start", "lint", "show", "clear"))
+    ip = sub.add_parser("install-plugin", help="install the copperlint plugin into KiCad's plugin folder")
+    ip.add_argument(
+        "--dest", type=Path, default=None, help="plugins folder (default: KiCad's per-user folder)"
+    )
+    ip.add_argument("--kicad-version", default="10.0", help="KiCad version folder (default: 10.0)")
+    ip.add_argument("--print-dir", action="store_true", help="print the plugins folder and exit")
     m = sub.add_parser("mcp-config", help="print the MCP client configuration")
     m.add_argument(
         "--http", action="store_true", help="direct HTTP config with the current token (changes on restart)"
@@ -72,6 +80,17 @@ def run(ns: argparse.Namespace) -> int:
         return stdio_main(start=not ns.no_start)
     if ns.command == "mcp-config":
         return cmd_mcp_config(ns.http)
+    if ns.command == "plugin-action":
+        from copperlint.daemon.plugin import run_action
+
+        return run_action(ns.action)
+    if ns.command == "install-plugin":
+        from copperlint.daemon.plugin import install_plugin, kicad_plugins_dir
+
+        if ns.print_dir:
+            print(ns.dest or kicad_plugins_dir(ns.kicad_version))
+            return EXIT_OK
+        return install_plugin(ns.dest, version=ns.kicad_version)
     return EXIT_ERROR
 
 

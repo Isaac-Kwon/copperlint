@@ -317,6 +317,22 @@ function init() {
   });
   const rel = new URLSearchParams(location.search).get("report");
   if (rel) loadUrl(rel);
+  probeLive();
+}
+
+// Live mode: a login cookie from /launch makes /api/v1/bootstrap answer 200. Without it this stays the
+// file viewer.
+async function probeLive() {
+  try {
+    const r = await fetch("/api/v1/bootstrap", { credentials: "same-origin", cache: "no-store" });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const boot = await r.json();
+    if (!boot || typeof boot.csrf !== "string") throw new Error("no login");
+    const live = await import("./live.js");
+    await live.start(boot);
+  } catch {
+    $("no-live").hidden = false;
+  }
 }
 
 if (typeof document !== "undefined") init();

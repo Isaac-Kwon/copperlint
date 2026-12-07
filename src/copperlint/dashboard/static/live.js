@@ -1,0 +1,989 @@
+// Live mode of the copperlint window: one daemon session, one event stream. DOM code only; the rules of
+// what is enabled, how events fold into state and how a picture maps to the board live in pure.js.
+import { ApiError, createApi, openEvents } from "./api.js";
+import { $, clear, dl, el } from "./dom.js";
+import {
+  COLUMNS, PAGE_SIZE, REPORT_PAGE, MAX_REPORT_PAGES, accountingRow, boxOnPicture, connectionView, controlsState,
+  distinctRules, errorText, filterViolations, fmt, hitTest, logEntryLine, newModel, overlayLayerOptions, pageOf,
+  reduce, resultText, scoreView, selectedRowIds, sessionFromSearch, sessionLabel, sortViolations, trendLabel,
+  trendSeries,
+} from "./pure.js";
+
+const S = {
+  csrf: null,
+  model: newModel(),
+  rows: [], // every violation of the active session's report
+  reportTotal: 0,
+  shown: [], // filtered + sorted
+  selected: -1, // index into shown
+  sortKey: "default",
+  sortDir: 1,
+  page: 0,
+  meta: null,
+  partSel: { ids: [], refs: [] },
+  history: [],
+  earlier: [], // session-log entries from before this page load
+  tab: "detail",
+  jobsSeen: {},
+  stream: "connecting",
+  pending: new Set(),
+  probe: null,
+  events: null,
+  accountingTimer: null,
+  health: 0,
+};
+
+let api = createApi({ getCsrf: () => S.csrf });
+const sid = () => S.model.active;
+const info = () => (S.model.active ? S.model.infos[S.model.active] : undefined);
+const FOLLOW_KEY = "copperlint-follow";
+
+// ---- feedback ------------------------------------------------------------------------------------------
+
+function toast(text, bad = false) {
+  const t = el("div", { class: `toast${bad ? " bad" : ""}`, role: bad ? "alert" : "status", text });
+  $("toasts").append(t);
+  setTimeout(() => t.remove(), bad ? 9000 : 5000);
+}
+
+function armed(btn, label, run) {
+  const original = btn.textContent;
+  let timer = null;
+  const reset = () => {
+    timer = null;
+    btn.textContent = original;
+  };
+  btn.addEventListener("click", () => {
+    if (timer === null) {
+      btn.textContent = `Confirm: ${label}`;
+      timer = setTimeout(reset, 4000);
+      return;
+    }
+    clearTimeout(timer);
+    reset();
+    run();
+  });
+}
+
+/** Run one UI command. A 409 transaction_open offers to commit or roll back the agent's work and retries once. */
+async function act(kind, fn, { retry = true } = {}) {
+  try {
+    const res = await fn();
+    if (res?.queued) S.model.queued[res.command] = kind;
+    toast(resultText(kind, res));
+    schedule("state");
+    renderAll();
+    return res;
+  } catch (e) {
+    if (e instanceof ApiError && e.code === "transaction_open" && retry) {
+      const decision = await askAboutTransaction(e.details?.owner);
+      if (decision) return act(kind, fn, { retry: false });
+      return null;
+    }
+    toast(errorText(e), true);
+    return null;
+  }
+}
+
+function askAboutTransaction(owner) {
+  const dlg = $("ask-dlg");
+  $("ask-text").textContent = `${owner || "An agent"} has a transaction open on this board. Commit or roll back its work, then your action is retried.`;
+  return new Promise((resolve) => {
+    const done = (v) => {
+      for (const [id, h] of handlers) $(id).removeEventListener("click", h);
+      dlg.close();
+      resolve(v);
+    };
+    const run = (fn) => async () => {
+      try {
+        toast(resultText("commit", await fn()));
+        done(true);
+      } catch (e) {
+        toast(errorText(e), true);
+        done(false);
+      }
+    };
+    const handlers = [
+      ["ask-commit", run(() => api.commit(sid()))],
+      ["ask-rollback", run(() => api.rollback(sid()))],
+      ["ask-cancel", () => done(false)],
+    ];
+    for (const [id, h] of handlers) $(id).addEventListener("click", h);
+    dlg.addEventListener("close", () => resolve(false), { once: true });
+    dlg.showModal();
+  });
+}
+
+// ---- effects scheduled by events ----------------------------------------------------------------------
+
+let flushTimer = null;
+function schedule(...effects) {
+  for (const e of effects) S.pending.add(e);
+  if (flushTimer === null) flushTimer = setTimeout(flush, 150);
+}
+
+async function flush() {
+  flushTimer = null;
+  const todo = [...S.pending];
+  S.pending.clear();
+  if (todo.includes("all")) return refreshAll();
+  const tasks = [];
+  if (todo.includes("state")) tasks.push(loadState());
+  if (todo.includes("report")) tasks.push(loadReport());
+  if (todo.includes("history")) tasks.push(loadHistory());
+  await Promise.all(tasks);
+  if (todo.includes("board")) updatePictures();
+  renderAll();
+}
+
+async function guarded(promise) {
+  try {
+    return await promise;
+  } catch (e) {
+    if (e instanceof ApiError && (e.status === 401 || e.status === 403)) setStream("expired");
+    return null;
+  }
+}
+
+async function loadState() {
+  const id = sid();
+  if (!id) return;
+  const doc = await guarded(api.state(id));
+  if (doc && id === sid()) {
+    const old = S.model.infos[id];
+    if (old && old.state_hash !== doc.state_hash) S.model.prevScore = old.score;
+    S.model.infos[id] = doc;
+  }
+}
+
+async function loadReport() {
+  const id = sid();
+  if (!id) return;
+  const rows = [];
+  let offset = 0;
+  let total = 0;
+  for (let n = 0; n < MAX_REPORT_PAGES; n++) {
+    const p = await guarded(api.reportPage(id, offset, REPORT_PAGE, false));
+    if (!p) return;
+    rows.push(...p.body.violations);
+    total = p.body.page?.total ?? rows.length;
+    if (p.body.page?.next_offset == null) break;
+    offset = p.body.page.next_offset;
+  }
+  if (id !== sid()) return;
+  const keep = S.shown[S.selected]?.id;
+  S.rows = rows;
+  S.reportTotal = total;
+  fillRuleFilter();
+  applyFilters(keep);
+}
+
+async function loadHistory() {
+  const id = sid();
+  if (!id) return;
+  const doc = await guarded(api.history(id));
+  if (doc && id === sid()) S.history = doc.points || [];
+}
+
+async function loadLog() {
+  const id = sid();
+  if (!id) return;
+  const doc = await guarded(api.log(id, 0));
+  if (doc && id === sid()) S.earlier = doc.events || [];
+}
+
+async function refreshAll() {
+  const id = sid();
+  S.rows = [];
+  S.shown = [];
+  S.selected = -1;
+  S.meta = null;
+  S.partSel = { ids: [], refs: [] };
+  S.model.log = [];
+  S.model.checkpoints = [];
+  S.model.selection = { ids: [], refs: [], origin: null };
+  if (id) await Promise.all([loadState(), loadReport(), loadHistory(), loadLog()]);
+  const list = await guarded(api.sessions());
+  if (list) for (const s of list.sessions) S.model.infos[s.session] = id === s.session && S.model.infos[id] ? S.model.infos[id] : s;
+  for (const k of Object.keys(S.model.infos)) if (list && !list.sessions.some((s) => s.session === k)) delete S.model.infos[k];
+  if (!S.model.infos[S.model.active]) S.model.active = Object.keys(S.model.infos).sort().at(-1) ?? null;
+  updatePictures();
+  renderAll();
+  if (!S.model.active) openNewDialog();
+}
+
+// ---- rendering: header ---------------------------------------------------------------------------------
+
+function renderAll() {
+  renderSessions();
+  renderHeader();
+  renderTable();
+  renderDetail();
+  renderAlerts();
+  renderControls();
+  renderLog();
+  renderHistory();
+  renderHits();
+  renderBoardBar();
+}
+
+function renderSessions() {
+  const pick = $("session-pick");
+  const ids = Object.keys(S.model.infos).sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)));
+  const sig = ids.map((k) => `${k}|${sessionLabel(S.model.infos[k])}`).join("\n") + `\n${sid()}`;
+  if (pick.dataset.sig === sig) return;
+  pick.dataset.sig = sig;
+  clear(pick);
+  if (!ids.length) pick.append(el("option", { value: "", text: "No session" }));
+  for (const k of ids) pick.append(el("option", { value: k, text: sessionLabel(S.model.infos[k]), selected: k === sid() }));
+  pick.value = sid() ?? "";
+}
+
+function renderHeader() {
+  const i = info();
+  const c = connectionView(i, S.stream);
+  const badge = $("conn");
+  badge.className = `badge ${c.level}`;
+  $("conn-text").textContent = c.detail ? `${c.label} - ${c.detail}` : c.label;
+  const exact = S.model.exact;
+  const sc = scoreView(i?.score, exact, S.model.prevScore);
+  const hard = $("s-hard");
+  hard.textContent = sc.hard;
+  hard.className = sc.hardClass;
+  $("s-mag").textContent = sc.magnitude;
+  $("s-soft").textContent = sc.soft;
+  $("s-exact").hidden = sc.exact;
+  const tr = $("s-trend");
+  tr.className = `trend ${sc.trend}`;
+  tr.setAttribute("aria-label", `Trend: ${sc.trend === "same" ? "unchanged" : sc.trend}`);
+  drawTrend();
+  const st = controlsState(i, { selection: selectionCount() });
+  for (const [id, key] of [["b-pause", "pause"], ["b-resume", "resume"]]) {
+    $(id).disabled = !st[key].enabled;
+    $(id).title = st[key].reason;
+  }
+  document.title = i ? `copperlint: ${i.board?.name ?? ""} HARD ${i.score?.hard ?? "-"}` : "copperlint";
+}
+
+function drawTrend() {
+  const c = $("trend");
+  const ctx = c.getContext("2d");
+  const cs = getComputedStyle(document.documentElement);
+  ctx.clearRect(0, 0, c.width, c.height);
+  const series = trendSeries(S.history);
+  c.setAttribute("aria-label", trendLabel(S.history));
+  const line = (pts, colour) => {
+    if (!pts.length) return;
+    ctx.strokeStyle = colour;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    pts.forEach(([x, y], k) => {
+      const px = 4 + x * (c.width - 8), py = c.height - 4 - y * (c.height - 8);
+      if (k) ctx.lineTo(px, py);
+      else ctx.moveTo(px, py);
+    });
+    ctx.stroke();
+    const [x, y] = pts[pts.length - 1];
+    ctx.fillStyle = colour;
+    ctx.fillRect(4 + x * (c.width - 8) - 2, c.height - 4 - y * (c.height - 8) - 2, 4, 4);
+  };
+  line(series.soft, cs.getPropertyValue("--soft").trim() || "#e8b04a");
+  line(series.hard, cs.getPropertyValue("--hard").trim() || "#ff6b6b");
+}
+
+// ---- rendering: violation table --------------------------------------------------------------------------
+
+function filters() {
+  return {
+    tier: $("l-tier").value, rule: $("l-rule").value, prio: $("l-prio").value, ref: $("l-ref").value,
+    onlySelected: $("l-only").checked, selectedRefs: S.model.selection.refs,
+  };
+}
+
+function fillRuleFilter() {
+  const sel = $("l-rule");
+  const cur = sel.value;
+  const rules = distinctRules(S.rows);
+  sel.replaceChildren(el("option", { value: "", text: "all" }), ...rules.map((r) => el("option", { value: r, text: r })));
+  sel.value = rules.includes(cur) ? cur : "";
+}
+
+function applyFilters(keepId) {
+  S.shown = sortViolations(filterViolations(S.rows, filters()), S.sortKey, S.sortDir);
+  const at = keepId ? S.shown.findIndex((v) => v.id === keepId) : -1;
+  S.selected = at >= 0 ? at : S.shown.length ? 0 : -1;
+  S.page = pageOf(Math.max(0, S.selected));
+  renderTable();
+  renderDetail();
+}
+
+function renderHead() {
+  const tr = $("lhead");
+  clear(tr);
+  for (const col of COLUMNS) {
+    const th = el("th", { scope: "col", tabindex: 0, text: col.label });
+    if (S.sortKey === col.key) th.setAttribute("aria-sort", S.sortDir > 0 ? "ascending" : "descending");
+    const act2 = () => {
+      if (S.sortKey === col.key && S.sortDir > 0) S.sortDir = -1;
+      else if (S.sortKey === col.key) S.sortKey = "default";
+      else {
+        S.sortKey = col.key;
+        S.sortDir = 1;
+      }
+      renderHead();
+      applyFilters(S.shown[S.selected]?.id);
+    };
+    th.addEventListener("click", act2);
+    th.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        act2();
+      }
+    });
+    tr.append(th);
+  }
+}
+
+function renderTable() {
+  const pages = Math.max(1, Math.ceil(S.shown.length / PAGE_SIZE));
+  S.page = Math.min(S.page, pages - 1);
+  const start = S.page * PAGE_SIZE;
+  const body = $("lbody");
+  clear(body);
+  const inKicad = selectedRowIds(S.shown, S.model.selection.refs);
+  S.shown.slice(start, start + PAGE_SIZE).forEach((v, k) => {
+    const i = start + k;
+    const tr = el("tr", { class: `row${inKicad.has(v.id) ? " kicad" : ""}`, id: `lrow-${i}`, role: "row", "aria-selected": i === S.selected });
+    tr.append(
+      el("td", {}, el("span", { class: `tier ${v.tier}`, text: v.tier })),
+      el("td", { class: "mono", text: v.rule }), el("td", { text: v.priority || "-" }),
+      el("td", { text: (v.refs || []).join(", ") }),
+      el("td", { class: "num", text: typeof v.measured === "number" ? `${fmt(v.measured)} / ${fmt(v.limit)} ${v.unit || ""}` : "-" }),
+      el("td", { class: "num", text: fmt(v.tier === "HARD" ? v.magnitude_mm : v.cost, 2) + (v.tier === "HARD" ? " mm" : "") }),
+    );
+    tr.addEventListener("click", () => {
+      selectRow(i);
+      body.focus();
+    });
+    tr.addEventListener("dblclick", () => sendSelect({ violation_id: v.id }));
+    body.append(tr);
+  });
+  if (S.selected >= 0) body.setAttribute("aria-activedescendant", `lrow-${S.selected}`);
+  else body.removeAttribute("aria-activedescendant");
+  const note = S.reportTotal > S.rows.length ? ` (report holds ${S.reportTotal})` : "";
+  $("l-count").textContent = `${S.shown.length} of ${S.rows.length} shown${note}`;
+  $("l-page").textContent = `page ${S.page + 1} / ${pages}`;
+  $("l-prev").disabled = S.page === 0;
+  $("l-next").disabled = S.page >= pages - 1;
+  const empty = $("l-empty");
+  empty.hidden = S.shown.length > 0;
+  empty.textContent = S.rows.length ? "No violation matches the filters." : info() ? "No violations in this report." : "No session open.";
+}
+
+function selectRow(i, { follow = true } = {}) {
+  if (!S.shown.length) return;
+  const was = S.shown[S.selected]?.id;
+  S.selected = Math.max(0, Math.min(S.shown.length - 1, i));
+  S.page = pageOf(S.selected);
+  S.partSel = { ids: [], refs: [] };
+  renderTable();
+  renderDetail();
+  renderHits();
+  $(`lrow-${S.selected}`)?.scrollIntoView({ block: "nearest" });
+  const v = S.shown[S.selected];
+  if (follow && $("l-auto").checked && v.id !== was && controlsState(info()).select.enabled) sendSelect({ violation_id: v.id }, false);
+}
+
+function onTableKey(e) {
+  const keys = { ArrowDown: 1, ArrowUp: -1, PageDown: PAGE_SIZE, PageUp: -PAGE_SIZE };
+  if (e.key in keys) selectRow(S.selected + keys[e.key]);
+  else if (e.key === "Home") selectRow(0);
+  else if (e.key === "End") selectRow(S.shown.length - 1);
+  else if (e.key === "Enter") currentToKicad();
+  else return;
+  e.preventDefault();
+}
+
+// ---- select in KiCad -------------------------------------------------------------------------------------
+
+function currentToKicad() {
+  const v = S.shown[S.selected];
+  if (S.partSel.ids.length) return sendSelect({ ids: S.partSel.ids });
+  if (v) return sendSelect({ violation_id: v.id });
+  return toast("Nothing to select");
+}
+
+function sendSelect(target, zoom = true) {
+  const st = controlsState(info());
+  if (!st.select.enabled) return toast(st.select.reason, true);
+  return act("select", () => api.select(sid(), { ...target, zoom }));
+}
+
+function selectionCount() {
+  const k = S.model.selection;
+  return S.partSel.ids.length || k.ids.length || k.refs.length;
+}
+
+// ---- rendering: detail --------------------------------------------------------------------------------------
+
+function renderDetail() {
+  const root = $("p-detail");
+  const v = S.shown[S.selected];
+  clear(root);
+  if (!v) {
+    root.append(el("p", { class: "muted", text: "Select a violation." }));
+    return;
+  }
+  root.append(el("h2", { text: `${v.tier} ${v.rule}` }), el("p", { text: v.hint || "(no hint)" }));
+  const measured = typeof v.measured === "number" ? `${fmt(v.measured)} ${v.unit || ""}` : null;
+  const limit = typeof v.limit === "number" ? `${fmt(v.limit)} ${v.unit || ""}` : null;
+  root.append(dl([
+    ["Measured", measured], ["Limit", limit], ["Priority", v.priority],
+    ["Cost", typeof v.cost === "number" ? fmt(v.cost, 2) : null],
+    ["Magnitude", typeof v.magnitude_mm === "number" ? `${fmt(v.magnitude_mm)} mm` : null],
+    ["Refs", (v.refs || []).join(", ")], ["Nets", (v.nets || []).join(", ")], ["Pins", (v.pins || []).join(", ")],
+    ["Location", v.at_mm ? `x ${fmt(v.at_mm[0])}, y ${fmt(v.at_mm[1])} mm${v.side ? ` (${v.side})` : ""}` : null],
+    ["Intent entry", v.intent_entry], ["Id", v.id],
+  ]));
+  const st = controlsState(info());
+  const btn = el("button", { type: "button", text: "Select in KiCad", title: st.select.reason, disabled: !st.select.enabled });
+  btn.addEventListener("click", () => sendSelect({ violation_id: v.id }));
+  root.append(el("div", { class: "row-actions" }, btn));
+  if (info()?.mode !== "report" || S.meta) {
+    const img = el("img", {
+      class: "focus-img", alt: `Close-up of ${v.rule} on ${(v.refs || []).join(", ") || "the board"}`,
+      src: api.boardSvgUrl(sid(), { side: "both", focus: v.id, width: 640, v: (info()?.state_hash || "").slice(0, 12) }),
+    });
+    img.addEventListener("error", () => img.replaceWith(el("p", { class: "muted", text: "No close-up for this violation." })));
+    root.append(img);
+  }
+  root.append(el("h2", { text: "Fix actions" }));
+  if (!v.fix?.length) root.append(el("p", { class: "muted", text: "No enumerated fix." }));
+  for (const f of v.fix || []) root.append(el("pre", { text: `${f.tool}(${JSON.stringify(f.args)})` }));
+}
+
+// ---- rendering: pictures -----------------------------------------------------------------------------------
+
+async function updatePictures() {
+  const id = sid();
+  const img = $("board-img");
+  const note = $("pic-note");
+  if (!id) {
+    img.removeAttribute("src");
+    note.hidden = false;
+    note.textContent = "No board open.";
+    return;
+  }
+  const h = (info()?.state_hash || "").slice(0, 12);
+  img.onerror = () => {
+    note.hidden = false;
+    note.textContent = "The board picture is not available for this session.";
+  };
+  img.onload = () => {
+    note.hidden = true;
+    renderHits();
+  };
+  img.src = api.boardSvgUrl(id, { side: $("b-side").value, width: 1400, v: h });
+  S.meta = null;
+  const meta = await guarded(api.boardMeta(id, $("b-side").value));
+  if (meta && id === sid()) {
+    S.meta = meta;
+    renderHits();
+  }
+}
+
+function highlightRefs() {
+  const v = S.shown[S.selected];
+  return {
+    focus: new Set(S.partSel.refs.length ? [] : v?.refs || []),
+    parts: new Set(S.partSel.refs),
+    kicad: new Set(S.model.selection.refs),
+  };
+}
+
+function renderHits() {
+  const layer = $("pic-hits");
+  const img = $("board-img");
+  clear(layer);
+  const pic = $("pic");
+  pic.classList.toggle("pickable", !!S.meta);
+  if (!S.meta || !img.clientWidth) return;
+  layer.style.width = `${img.clientWidth}px`;
+  layer.style.height = `${img.clientHeight}px`;
+  const h = highlightRefs();
+  for (const f of S.meta.footprints) {
+    const kind = h.parts.has(f.ref) ? "" : h.kicad.has(f.ref) ? "kicad" : h.focus.has(f.ref) ? "focus" : null;
+    if (kind === null) continue;
+    const b = boxOnPicture(S.meta, f.bbox_mm, img.clientWidth);
+    const d = el("div", { class: `hit ${kind}`, title: f.ref });
+    Object.assign(d.style, { left: `${b.left}px`, top: `${b.top}px`, width: `${b.width}px`, height: `${b.height}px` });
+    layer.append(d);
+  }
+}
+
+function onPictureClick(e) {
+  if (!S.meta) return;
+  const img = $("board-img");
+  const r = img.getBoundingClientRect();
+  const hits = hitTest(S.meta, e.clientX - r.left, e.clientY - r.top, r.width);
+  if (!hits.length) {
+    S.partSel = { ids: [], refs: [] };
+    renderAll();
+    return;
+  }
+  const add = e.ctrlKey || e.shiftKey || e.metaKey;
+  const known = new Set(S.partSel.refs);
+  const pick = add && known.has(hits[0].ref) ? hits[1] || hits[0] : hits[0];
+  S.partSel = add
+    ? { ids: [...new Set([...S.partSel.ids, pick.id])], refs: [...new Set([...S.partSel.refs, pick.ref])] }
+    : { ids: [pick.id], refs: [pick.ref] };
+  const idx = S.shown.findIndex((v) => (v.refs || []).includes(pick.ref));
+  if (idx >= 0 && !add) {
+    S.selected = idx;
+    S.page = pageOf(idx);
+  }
+  renderAll();
+  if (controlsState(info()).select.enabled) sendSelect({ ids: S.partSel.ids });
+}
+
+function renderBoardBar() {
+  const st = controlsState(info(), { selection: selectionCount() });
+  const sel = $("b-select");
+  sel.disabled = !st.select.enabled;
+  sel.title = st.select.reason;
+  const ov = $("b-overlay");
+  const on = (info()?.overlays?.count ?? 0) > 0;
+  ov.textContent = `Overlays: ${on ? `on (${info().overlays.count})` : "off"}`;
+  ov.setAttribute("aria-pressed", String(on));
+  ov.disabled = !st.overlayToggle.enabled;
+  ov.title = st.overlayToggle.reason;
+  const bits = [];
+  if (S.model.busy) bits.push(`busy: ${S.model.busy}`);
+  if (S.model.selection.refs.length) bits.push(`KiCad selection: ${S.model.selection.refs.join(", ")}`);
+  $("b-status").textContent = bits.join(" | ");
+}
+
+// ---- rendering: alerts -------------------------------------------------------------------------------------
+
+function renderAlerts() {
+  const root = $("alerts");
+  const i = info();
+  clear(root);
+  if (S.stream === "lost") root.append(alertBox("warn", "The event stream was lost; reconnecting. Values may be out of date."));
+  if (S.stream === "expired") root.append(alertBox("bad", "This window is no longer logged in to the daemon. Start again from KiCad or run copperlint app."));
+  if (S.stream === "gone") root.append(alertBox("bad", "The copperlint daemon stopped. Session state is kept on disk; start it again to continue."));
+  if (!i) return;
+  if (i.base_file_changed) root.append(alertBox("warn", "The board file changed on disk since this session read it."));
+  if (i.agents?.escalated) root.append(alertBox("warn", "An agent was stopped after repeated non-improving steps or rollbacks. Resume agents to clear."));
+  if (i.txn && i.txn.state === "open") {
+    const c = el("button", { type: "button", text: "Commit" });
+    const r = el("button", { type: "button", text: "Roll back" });
+    c.addEventListener("click", () => act("commit", () => api.commit(sid())));
+    armed(r, "roll back", () => act("rollback", () => api.rollback(sid())));
+    root.append(alertBox("info", `Transaction ${i.txn.id} open (${i.txn.owner}, ${i.txn.steps} step${i.txn.steps === 1 ? "" : "s"}). Writes by you wait until it ends.`, c, r));
+  }
+  for (const [n, label] of Object.entries(S.model.queued)) {
+    const b = el("button", { type: "button", text: "Cancel" });
+    b.addEventListener("click", () => act("cancel", () => api.cancelCommand(sid(), n)).then(() => delete S.model.queued[n]));
+    root.append(alertBox("info", `Queued behind a busy KiCad: ${label} (command ${n}).`, b));
+  }
+  S.model.checkpoints.forEach((cp) => {
+    const note = el("input", { type: "text", "aria-label": "Note (optional)", placeholder: "Note (optional)", maxlength: 500 });
+    const ok = el("button", { type: "button", text: "Approve" });
+    const no = el("button", { type: "button", text: "Reject" });
+    const decide = (decision) => async () => {
+      const done = await act("checkpoint", () => api.checkpoint(sid(), cp.job, decision, note.value.trim() || undefined));
+      if (done) {
+        S.model.checkpoints.splice(S.model.checkpoints.indexOf(cp), 1);
+        renderAlerts();
+      }
+    };
+    ok.addEventListener("click", decide("approve"));
+    no.addEventListener("click", decide("reject"));
+    root.append(alertBox("info", `${cp.actor || "An agent"} needs your decision (${cp.kind}): ${cp.message}`, note, ok, no));
+  });
+}
+
+function alertBox(level, text, ...controls) {
+  return el("div", { class: `alert ${level}`, role: level === "bad" ? "alert" : "group" }, el("span", { class: "grow", text }), ...controls);
+}
+
+// ---- rendering: controls -----------------------------------------------------------------------------------
+
+const C = {}; // control elements created once
+
+function buildControls() {
+  const root = $("p-controls");
+  const group = (title, ...rows) => el("div", { class: "group" }, el("h3", { text: title }), ...rows);
+  const row = (...kids) => el("div", { class: "row-actions" }, ...kids);
+  const btn = (key, text, run, confirmLabel) => {
+    const b = el("button", { type: "button", text });
+    if (confirmLabel) armed(b, confirmLabel, run);
+    else b.addEventListener("click", run);
+    C[key] = b;
+    return b;
+  };
+  C.layer = el("input", { id: "c-layer", type: "text", list: "c-layers", "aria-label": "Overlay layer", autocomplete: "off", spellcheck: "false" });
+  C.layers = el("datalist", { id: "c-layers" });
+  C.dest = el("input", { id: "c-dest", type: "text", "aria-label": "Export folder (optional)", placeholder: "Export folder (optional, empty = default)", autocomplete: "off", spellcheck: "false" });
+  C.why = el("p", { class: "muted", id: "ctl-why" });
+  C.revertSel = el("select", { "aria-label": "Checkpoint" });
+  root.append(
+    group("Agents", row(
+      btn("pause", "Pause agents", () => act("pause", () => api.pause(sid()))),
+      btn("resume", "Resume agents", () => act("resume", () => api.resume(sid()))),
+    ), row(
+      btn("commit", "Commit agent work", () => act("commit", () => api.commit(sid()))),
+      btn("rollback", "Roll back agent work", () => act("rollback", () => api.rollback(sid())), "roll back"),
+    )),
+    group("Board", row(
+      btn("lint", "Lint now", () => act("lint", () => api.lint(sid())).then(() => schedule("report", "history", "board"))),
+      btn("drc", "Run DRC", () => act("drc", () => api.drc(sid()))),
+    ), row(
+      btn("lock", "Lock selected", () => act("lock", () => api.lock(sid(), selectionIds()))),
+      btn("release", "Release holds", () => act("release", () => api.release(sid(), selectionIds())), "release holds"),
+    ), row(C.revertSel, btn("revert", "Revert to checkpoint", () => act("revert", () => api.revert(sid(), Number(C.revertSel.value))), "revert"))),
+    group("Overlays", row(el("label", { class: "lbl" }, "Layer ", C.layer), C.layers, btn("overlayLayer", "Set layer", () => act("layer", () => api.overlayLayer(sid(), C.layer.value.trim())))),
+      row(btn("overlayRefresh", "Refresh overlays", () => act("overlays", () => api.overlayRefresh(sid()))), btn("overlayClear", "Clear overlays", () => act("overlays", () => api.overlayClear(sid()))))),
+    group("Offline copy", el("div", { class: "col" }, C.dest), row(
+      btn("export", "Export copy", async () => {
+        const r = await act("export", () => api.exportCopy(sid(), C.dest.value.trim() || undefined));
+        if (r?.path) toast(`Exported to ${r.path}`);
+      }),
+      btn("reload", "Reload from disk", () => act("reload", () => api.reload(sid(), false))),
+      btn("reloadDiscard", "Reload, discard my moves", () => act("reload", () => api.reload(sid(), true)), "discard session moves"),
+    )),
+    group("Session", row(btn("close", "Close session", () => closeSession(), "close session")), C.why),
+  );
+}
+
+function selectionIds() {
+  const k = S.model.selection;
+  return S.partSel.ids.length ? S.partSel.ids : k.ids;
+}
+
+function renderControls() {
+  const i = info();
+  const st = controlsState(i, { selection: selectionCount() });
+  const why = [];
+  const label = { select: "Select in KiCad", lock: "Lock", revert: "Revert", overlayToggle: "Overlays", export: "Export", reload: "Reload", commit: "Commit", release: "Release holds", drc: "DRC" };
+  for (const key of Object.keys(C)) {
+    const s = st[key];
+    if (s && C[key] instanceof HTMLButtonElement) {
+      C[key].disabled = !s.enabled;
+      C[key].title = s.reason;
+    }
+  }
+  if (C.reloadDiscard) {
+    C.reloadDiscard.disabled = !st.reload.enabled;
+    C.reloadDiscard.title = st.reload.reason;
+  }
+  C.layer.disabled = !st.overlayLayer.enabled;
+  C.dest.disabled = !st.export.enabled;
+  C.close.disabled = !i;
+  if (document.activeElement !== C.layer) C.layer.value = i?.overlays?.layer ?? "";
+  const opts = overlayLayerOptions(i);
+  const sig = opts.join(",");
+  if (C.layers.dataset.sig !== sig) {
+    C.layers.dataset.sig = sig;
+    C.layers.replaceChildren(...opts.map((o) => el("option", { value: o })));
+  }
+  const cps = i?.checkpoints || [];
+  const csig = JSON.stringify(cps);
+  if (C.revertSel.dataset.sig !== csig) {
+    C.revertSel.dataset.sig = csig;
+    C.revertSel.replaceChildren(...cps.map((c) => el("option", { value: c.id, text: `#${c.id} ${c.label || ""} (HARD ${c.hard})` })));
+    if (cps.length) C.revertSel.value = String(cps[cps.length - 1].id);
+  }
+  for (const [k, text] of Object.entries(label)) if (!st[k].enabled) why.push(`${text}: ${st[k].reason}`);
+  C.why.textContent = why.length ? `Unavailable now. ${why.join(". ")}.` : "";
+}
+
+async function closeSession() {
+  const id = sid();
+  const ok = await act("close", () => api.closeSession(id));
+  if (ok) {
+    delete S.model.infos[id];
+    S.model.active = Object.keys(S.model.infos).sort().at(-1) ?? null;
+    history.replaceState(null, "", S.model.active ? `?session=${S.model.active}` : location.pathname);
+    refreshAll();
+  }
+}
+
+// ---- rendering: log, history, agents -------------------------------------------------------------------------
+
+function renderLog() {
+  const root = $("p-log");
+  if (S.tab !== "log") return;
+  const stick = root.scrollTop + root.clientHeight >= root.scrollHeight - 30;
+  clear(root);
+  root.setAttribute("role", "tabpanel");
+  const line = (t, text, cls = "") => el("div", { class: `logline ${cls}` }, el("time", { text: (t || "").slice(11, 19) }), el("span", { text }));
+  if (!S.earlier.length && !S.model.log.length) root.append(el("p", { class: "muted", text: "Nothing logged yet." }));
+  for (const e of S.earlier) root.append(line(e.t, logEntryLine(e), "earlier"));
+  if (S.earlier.length && S.model.log.length) root.append(el("p", { class: "muted", text: "Since this window opened:" }));
+  for (const e of S.model.log) root.append(line(e.t, e.text));
+  if (stick) root.scrollTop = root.scrollHeight;
+}
+
+function renderHistory() {
+  const root = $("p-history");
+  if (S.tab !== "history") return;
+  clear(root);
+  if (!S.history.length) {
+    root.append(el("p", { class: "muted", text: "No history yet." }));
+    return;
+  }
+  const head = el("tr", {}, ...["#", "Source", "HARD", "mm", "Soft", "Time"].map((t) => el("th", { text: t })));
+  const body = el("tbody");
+  for (const p of S.history.slice().reverse()) {
+    body.append(el("tr", {}, el("td", { class: "num", text: String(p.seq) }), el("td", { text: p.source }),
+      el("td", { class: "num", text: String(p.hard) }), el("td", { class: "num", text: fmt(p.hard_magnitude_mm, 2) }),
+      el("td", { class: "num", text: fmt(p.soft_cost, 2) }), el("td", { class: "mono", text: (p.t || "").slice(11, 19) })));
+  }
+  root.append(el("table", { class: "mini" }, el("thead", {}, head), body));
+}
+
+async function renderAgents() {
+  const root = $("p-agents");
+  const doc = await guarded(api.mcpSessions());
+  clear(root);
+  const i = info();
+  root.append(el("p", { text: i?.agents?.paused ? "Agents are paused." : i?.agents?.escalated ? "An agent is escalated; resume to clear." : "Agents may act." }));
+  const list = doc?.mcp_sessions ?? [];
+  if (!list.length) {
+    root.append(el("p", { class: "muted", text: "No agent has connected." }));
+    return;
+  }
+  const head = el("tr", {}, ...["Session", "Calls", "Chars in", "Chars out", "Steps", "Commits/rollbacks", "Wall"].map((t) => el("th", { text: t })));
+  const body = el("tbody");
+  for (const a of list) body.append(el("tr", {}, ...accountingRow(a).map((t, k) => el("td", { class: k ? "num" : "mono", text: t }))));
+  root.append(el("table", { class: "mini" }, el("thead", {}, head), body));
+}
+
+// ---- tabs ----------------------------------------------------------------------------------------------------
+
+const TABS = ["detail", "log", "history", "controls", "agents"];
+
+function setTab(name, focus = false) {
+  S.tab = name;
+  for (const t of TABS) {
+    const btn = $(`tab-${t}`);
+    btn.setAttribute("aria-selected", String(t === name));
+    btn.tabIndex = t === name ? 0 : -1;
+    $(`p-${t}`).hidden = t !== name;
+  }
+  if (focus) $(`tab-${name}`).focus();
+  clearInterval(S.accountingTimer);
+  if (name === "agents") {
+    renderAgents();
+    S.accountingTimer = setInterval(renderAgents, 10000);
+  }
+  renderLog();
+  renderHistory();
+}
+
+// ---- sessions dialog -----------------------------------------------------------------------------------------
+
+let instTimer = null;
+
+async function refreshInstances() {
+  const doc = await guarded(api.instances());
+  const list = $("inst-list");
+  clear(list);
+  if (!doc) return;
+  for (const inst of doc.instances) {
+    const b = el("button", { type: "button", text: inst.session ? "Switch" : "Attach" });
+    b.addEventListener("click", async () => {
+      const r = await guarded(api.openSession({ mode: "live", kicad_socket: inst.socket }).catch((e) => {
+        toast(errorText(e), true);
+        return null;
+      }));
+      if (r) adopt(r);
+    });
+    list.append(el("li", {}, el("span", { class: "grow", text: `${inst.board_name || "(no board)"}${inst.kicad_version ? `, KiCad ${inst.kicad_version}` : ""}${inst.board_path ? ` - ${inst.board_path}` : ""}` }), b));
+  }
+  $("inst-note").textContent = doc.instances.length ? (doc.probing ? "Looking for more..." : "") : doc.probing ? "Looking for KiCad windows..." : "No running KiCad with the API enabled was found. Enable it in KiCad: Preferences, Plugins.";
+  if (doc.probing && $("new-dlg").open) instTimer = setTimeout(refreshInstances, 1500);
+}
+
+function openNewDialog() {
+  const d = $("new-dlg");
+  if (d.open) return;
+  d.showModal();
+  clearTimeout(instTimer);
+  refreshInstances();
+}
+
+function adopt(info2) {
+  S.model.infos[info2.session] = info2;
+  S.model.active = info2.session;
+  history.replaceState(null, "", `?session=${info2.session}`);
+  if ($("new-dlg").open) $("new-dlg").close();
+  refreshAll();
+}
+
+async function openByPath(mode, field) {
+  const v = $(field).value.trim();
+  if (!v) return toast("Enter an absolute path first.", true);
+  const body = mode === "offline" ? { mode, board_path: v } : { mode, report_path: v };
+  try {
+    adopt(await api.openSession(body));
+  } catch (e) {
+    toast(errorText(e), true);
+  }
+}
+
+// ---- event stream ----------------------------------------------------------------------------------------------
+
+function setStream(state) {
+  if (S.stream === state) return;
+  S.stream = state === "open" ? "open" : state;
+  if (state === "lost" || state === "connecting") startProbe();
+  else if (state === "open") stopProbe();
+  renderHeader();
+  renderAlerts();
+}
+
+function startProbe() {
+  if (S.probe) return;
+  S.health = 0;
+  S.probe = setInterval(async () => {
+    try {
+      await api.health();
+      S.health = 0;
+    } catch (e) {
+      if (e instanceof ApiError && (e.status === 401 || e.status === 403)) setStream("expired");
+      else if (!(e instanceof ApiError) && ++S.health >= 2) setStream("gone");
+    }
+  }, 3000);
+}
+
+function stopProbe() {
+  clearInterval(S.probe);
+  S.probe = null;
+}
+
+function onEvent(type, data) {
+  const effects = reduce(S.model, type, data, new Date().toISOString());
+  if (type === "selection" && data.session === sid()) {
+    applyFilters(S.shown[S.selected]?.id);
+  }
+  for (const e of effects) {
+    if (e.startsWith("toast:")) toast(e.slice(6));
+    else if (e === "close") setStream("gone");
+    else schedule(e);
+  }
+  if (type === "job" && data.session === sid() && !S.jobsSeen[data.job + data.status]) {
+    S.jobsSeen[data.job + data.status] = true;
+    toast(`${data.kind} ${data.status}`);
+  }
+  if (type === "hello") {
+    for (const k of data.sessions || []) if (!S.model.infos[k]) schedule("all");
+  }
+  renderAll();
+}
+
+// ---- wiring --------------------------------------------------------------------------------------------------------
+
+function wire() {
+  $("session-pick").addEventListener("change", (e) => {
+    S.model.active = e.target.value || null;
+    history.replaceState(null, "", S.model.active ? `?session=${S.model.active}` : location.pathname);
+    refreshAll();
+  });
+  $("new-session").addEventListener("click", openNewDialog);
+  $("n-close").addEventListener("click", () => $("new-dlg").close());
+  $("new-dlg").addEventListener("close", () => clearTimeout(instTimer));
+  $("n-open-board").addEventListener("click", () => openByPath("offline", "n-board"));
+  $("n-open-report").addEventListener("click", () => openByPath("report", "n-report"));
+  $("b-pause").addEventListener("click", () => act("pause", () => api.pause(sid())));
+  $("b-resume").addEventListener("click", () => act("resume", () => api.resume(sid())));
+  $("b-select").addEventListener("click", currentToKicad);
+  $("b-overlay").addEventListener("click", () => {
+    const i = info();
+    if (!i) return;
+    if ((i.overlays?.count ?? 0) > 0) return act("overlays", () => api.overlayClear(sid()));
+    if (!i.overlays?.layer) {
+      setTab("controls", true);
+      return toast("Choose an overlay layer first.", true);
+    }
+    return act("overlays", () => api.overlayRefresh(sid()));
+  });
+  $("b-side").addEventListener("change", updatePictures);
+  $("board-img").addEventListener("click", onPictureClick);
+  new ResizeObserver(() => renderHits()).observe($("pic"));
+  for (const id of ["l-tier", "l-rule", "l-prio", "l-only"]) $(id).addEventListener("change", () => applyFilters(S.shown[S.selected]?.id));
+  $("l-ref").addEventListener("input", () => applyFilters(S.shown[S.selected]?.id));
+  $("l-auto").addEventListener("change", (e) => {
+    try {
+      localStorage.setItem(FOLLOW_KEY, e.target.checked ? "1" : "0");
+    } catch { /* storage may be disabled */ }
+  });
+  $("lbody").addEventListener("keydown", onTableKey);
+  $("l-prev").addEventListener("click", () => selectRow((S.page - 1) * PAGE_SIZE));
+  $("l-next").addEventListener("click", () => selectRow((S.page + 1) * PAGE_SIZE));
+  $("theme-btn2").addEventListener("click", () => $("theme-btn").click());
+  const keys = [["/", "Focus the ref filter"], ["j / k", "Next / previous violation"], ["Enter or s", "Select the violation in KiCad and zoom"], ["l", "Lint now"], ["p", "Pause or resume agents"], ["1 - 5", "Detail, Action log, History, Controls, Agents"], ["?", "This list"], ["Esc", "Close a dialog"]];
+  $("help-list").append(...keys.flatMap(([k, d]) => [el("dt", { text: k }), el("dd", { text: d })]));
+  $("help-btn").addEventListener("click", () => $("help-dlg").showModal());
+  $("help-close").addEventListener("click", () => $("help-dlg").close());
+  const tabs = $("tabs");
+  tabs.addEventListener("click", (e) => {
+    const t = e.target.closest("[role=tab]");
+    if (t) setTab(t.id.slice(4));
+  });
+  tabs.addEventListener("keydown", (e) => {
+    const at = TABS.indexOf(S.tab);
+    const next = { ArrowRight: at + 1, ArrowLeft: at - 1, Home: 0, End: TABS.length - 1 }[e.key];
+    if (next === undefined) return;
+    e.preventDefault();
+    setTab(TABS[(next + TABS.length) % TABS.length], true);
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.ctrlKey || e.metaKey || e.altKey || document.querySelector("dialog[open]")) return;
+    if (/INPUT|SELECT|TEXTAREA/.test(document.activeElement?.tagName || "")) return;
+    const k = e.key;
+    if (k === "/") $("l-ref").focus();
+    else if (k === "j") selectRow(S.selected + 1);
+    else if (k === "k") selectRow(S.selected - 1);
+    else if (k === "s") currentToKicad();
+    else if (k === "l") C.lint.click();
+    else if (k === "p") (info()?.agents?.paused ? $("b-resume") : $("b-pause")).click();
+    else if (k === "?") $("help-dlg").showModal();
+    else if (/^[1-5]$/.test(k)) setTab(TABS[Number(k) - 1]);
+    else return;
+    e.preventDefault();
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (sid()) api.visibility(!document.hidden, sid()).catch(() => {});
+  });
+}
+
+/** Called by app.js with the bootstrap document when the daemon accepted the login. */
+export async function start(boot, { fetchImpl } = {}) {
+  S.csrf = boot.csrf;
+  if (fetchImpl) api = createApi({ fetchImpl, getCsrf: () => S.csrf });
+  for (const s of boot.sessions) S.model.infos[s.session] = s;
+  S.model.active = sessionFromSearch(location.search) ?? boot.active ?? Object.keys(S.model.infos).sort().at(-1) ?? null;
+  if (!S.model.infos[S.model.active]) S.model.active = boot.active ?? null;
+  try {
+    $("l-auto").checked = localStorage.getItem(FOLLOW_KEY) === "1";
+  } catch { /* ignore */ }
+  document.documentElement.dataset.live = "1";
+  $("topbar").hidden = true;
+  $("drop").hidden = true;
+  $("live").hidden = false;
+  buildControls();
+  renderHead();
+  wire();
+  const fromHash = location.hash.slice(1);
+  setTab(TABS.includes(fromHash) ? fromHash : "detail");
+  S.events = openEvents({
+    onEvent,
+    onState: (s) => setStream(s),
+    onResync: () => schedule("all"),
+  });
+  await refreshAll();
+  if (sid()) api.visibility(!document.hidden, sid()).catch(() => {});
+}

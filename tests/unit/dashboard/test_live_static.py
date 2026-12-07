@@ -1,0 +1,102 @@
+"""Static checks of the live UI files and the node tests of its pure modules."""
+
+from __future__ import annotations
+
+import re
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from copperlint.daemon.security import HTML_CSP
+from copperlint.dashboard.viewer import STATIC_DIR
+
+ROOT = Path(__file__).resolve().parents[3]
+JS_FILES = sorted(STATIC_DIR.glob("*.js"))
+
+
+def _directives(csp: str) -> dict[str, str]:
+    out: dict[str, str] = {}
+    for part in csp.split(";"):
+        name, _, value = part.strip().partition(" ")
+        if name:
+            out[name] = value.strip()
+    return out
+
+
+def test_meta_csp_is_no_looser_than_the_header_and_allows_blob_images() -> None:
+    html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    m = re.search(r'http-equiv="Content-Security-Policy" content="([^"]+)"', html)
+    assert m
+    meta, header = _directives(m.group(1)), _directives(HTML_CSP)
+    assert "blob:" in meta["img-src"]
+    for name, value in meta.items():  # frame-ancestors cannot be set by a meta tag, so only the header has it
+        assert header.get(name) == value, name
+
+
+@pytest.mark.parametrize("path", JS_FILES, ids=lambda p: p.name)
+def test_no_html_string_or_eval_paths(path: Path) -> None:
+    text = path.read_text(encoding="utf-8")
+    for bad in (
+        "innerHTML",
+        "outerHTML",
+        "insertAdjacentHTML",
+        "document.write",
+        "eval(",
+        "new Function",
+        'setAttribute("style"',
+        "srcdoc",
+    ):
+        assert bad not in text, (path.name, bad)
+    assert "token" not in text.lower(), path.name
+    assert "XMLHttpRequest" not in text and "WebSocket" not in text
+
+
+def test_live_files_only_import_each_other() -> None:
+    names = {p.name for p in STATIC_DIR.iterdir()}
+    for path in JS_FILES:
+        for ref in re.findall(r'(?:from|import)\s*\(?\s*"(\./[^"]+)"', path.read_text(encoding="utf-8")):
+            assert ref[2:] in names, (path.name, ref)
+    html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    for ref in re.findall(r'(?:src|href)="([^"#]+)"', html):
+        assert ref in names or ref == "data:,", ref
+
+
+def test_every_live_button_and_field_has_an_accessible_name_in_the_page() -> None:
+    html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    ids = set(re.findall(r'id="([^"]+)"', html))
+    js = (STATIC_DIR / "live.js").read_text(encoding="utf-8")
+    for used in re.findall(r'\$\("([a-z0-9-]+)"\)', js):
+        assert used in ids, f"live.js uses #{used} but index.html has none"
+    # bare inputs/selects must sit in a label or carry aria-label
+    for tag in re.findall(r"<(?:input|select)\b[^>]*>", html):
+        if 'type="hidden"' in tag:
+            continue
+        ident = re.search(r'id="([^"]+)"', tag)
+        assert ident, tag
+        before = html[: html.index(tag)]
+        in_label = before.rfind("<label") > before.rfind("</label>")
+        assert in_label or "aria-label" in tag or 'for="' + ident.group(1) in html, tag
+
+
+NODE = shutil.which("node")
+
+
+def _node_major() -> int:
+    assert NODE
+    out = subprocess.run([NODE, "--version"], capture_output=True, text=True, check=True).stdout.strip()
+    return int(out.lstrip("v").split(".")[0])
+
+
+@pytest.mark.skipif(NODE is None, reason="node is not installed")
+def test_pure_modules_pass_node_tests() -> None:
+    if _node_major() < 22:
+        pytest.skip("node 22.7 or newer is needed to load the modules without a package.json")
+    assert NODE
+    tests = sorted((ROOT / "tests" / "js").glob("*.test.mjs"))
+    assert tests
+    res = subprocess.run(
+        [NODE, "--test", *map(str, tests)], capture_output=True, text=True, cwd=ROOT, timeout=120
+    )
+    assert res.returncode == 0, res.stdout[-3000:] + res.stderr[-1000:]

@@ -1,0 +1,192 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  boxOnPicture, connectionView, controlsState, filterViolations, hitTest, logEntryLine, newModel, pictureToBoard,
+  reduce, resultText, scoreView, selectedRowIds, sessionFromSearch, sortViolations, trendSeries,
+} from "../../src/copperlint/dashboard/static/pure.js";
+
+const live = (over = {}) => ({
+  session: "s1", mode: "live", connection: "connected", agents: { paused: false, escalated: false }, txn: null,
+  checkpoints: [{ id: 1, label: "start", hard: 3 }], board: { held: 0 }, drc: { state: "none" },
+  overlays: { layer: null, count: 0 }, score: { hard: 3, hard_magnitude_mm: 1.5, soft_cost: 10 }, ...over,
+});
+
+test("connection badge covers every state and the stream", () => {
+  assert.equal(connectionView(live(), "open").level, "ok");
+  assert.equal(connectionView(live({ connection: "busy" }), "open").level, "warn");
+  assert.equal(connectionView(live({ connection: "disconnected" }), "open").level, "bad");
+  assert.equal(connectionView(live({ connection: "offline", mode: "offline" }), "open").level, "idle");
+  const lost = connectionView(live(), "lost");
+  assert.equal(lost.level, "warn");
+  assert.match(lost.detail, /reconnecting/);
+  assert.equal(connectionView(live(), "expired").level, "bad");
+  assert.equal(connectionView(null, "open").label, "No session");
+  const d = connectionView(live({ agents: { paused: true, escalated: true }, queued_commands: 2, base_file_changed: true }), "open").detail;
+  assert.match(d, /paused/); assert.match(d, /escalated/); assert.match(d, /2 queued/); assert.match(d, /changed on disk/);
+});
+
+test("score: trend direction and provisional flag", () => {
+  const a = { hard: 3, hard_magnitude_mm: 1, soft_cost: 10 };
+  assert.equal(scoreView({ ...a, hard: 2 }, true, a).trend, "better");
+  assert.equal(scoreView({ ...a, soft_cost: 11 }, true, a).trend, "worse");
+  assert.equal(scoreView(a, true, a).trend, "same");
+  assert.equal(scoreView({ ...a, hard: 4, soft_cost: 0 }, true, a).trend, "worse");
+  assert.equal(scoreView(a, false).exact, false);
+  assert.equal(scoreView(null).hard, "-");
+  assert.equal(scoreView({ ...a, hard: 0 }).hardClass, "ok");
+});
+
+test("trend series normalises each line and handles one point and none", () => {
+  assert.equal(trendSeries([]).n, 0);
+  assert.deepEqual(trendSeries([{ hard: 5, soft_cost: 1 }]).hard, [[0.5, 0.5]]);
+  const t = trendSeries([{ hard: 4, soft_cost: 1 }, { hard: 2, soft_cost: 3 }, { hard: 0, soft_cost: 2 }]);
+  assert.deepEqual(t.hard.map((p) => p[1]), [1, 0.5, 0]);
+  assert.deepEqual(t.soft.map((p) => p[0]), [0, 0.5, 1]);
+});
+
+const V = [
+  { id: "a", tier: "HARD", rule: "HARD-X", priority: "P1", refs: ["C1"], magnitude_mm: 2 },
+  { id: "b", tier: "SOFT", rule: "PROX-Y", priority: "P2", refs: ["U1", "C2"], cost: 5, measured: 3, limit: 2 },
+  { id: "c", tier: "SOFT", rule: "PROX-Y", priority: "P3", refs: ["R10"], cost: 1 },
+];
+
+test("filters and sorting", () => {
+  assert.deepEqual(filterViolations(V, { tier: "SOFT" }).map((v) => v.id), ["b", "c"]);
+  assert.deepEqual(filterViolations(V, { rule: "PROX-Y", prio: "P3" }).map((v) => v.id), ["c"]);
+  assert.deepEqual(filterViolations(V, { ref: "c" }).map((v) => v.id), ["a", "b"]);
+  assert.deepEqual(filterViolations(V, { onlySelected: true, selectedRefs: ["U1"] }).map((v) => v.id), ["b"]);
+  assert.deepEqual(filterViolations(V, { onlySelected: true, selectedRefs: [] }), []);
+  assert.deepEqual(sortViolations(V, "cost", -1).map((v) => v.id), ["b", "a", "c"].sort((x, y) => 0) && ["b", "a", "c"]);
+  assert.deepEqual(sortViolations(V, "default", 1).map((v) => v.id), ["a", "b", "c"]);
+  assert.deepEqual(sortViolations(V, "refs", 1).map((v) => v.id), ["a", "c", "b"]);
+  assert.equal(V[0].id, "a", "input is not mutated");
+});
+
+test("reverse sync marks the rows that touch the KiCad selection", () => {
+  assert.deepEqual([...selectedRowIds(V, ["C2", "R10"])].sort(), ["b", "c"]);
+  assert.equal(selectedRowIds(V, []).size, 0);
+});
+
+test("controls are enabled by mode, connection, transaction and selection", () => {
+  const ok = controlsState(live(), { selection: 1 });
+  assert.equal(ok.select.enabled, true);
+  assert.equal(ok.commit.enabled, false);
+  assert.equal(ok.pause.enabled, true);
+  assert.equal(ok.resume.enabled, false);
+  assert.equal(ok.revert.enabled, true);
+  assert.equal(ok.export.enabled, false);
+  assert.equal(controlsState(live({ connection: "disconnected" })).select.enabled, false);
+  assert.match(controlsState(live({ connection: "disconnected" })).select.reason, /disconnected/);
+  assert.equal(controlsState(live({ txn: { id: 2, state: "open", owner: "agent:x" } })).rollback.enabled, true);
+  assert.equal(controlsState(live({ agents: { paused: true } })).resume.enabled, true);
+  assert.equal(controlsState(live({ agents: { paused: true } })).pause.enabled, false);
+  assert.equal(controlsState(live(), { selection: 0 }).lock.enabled, false);
+  assert.equal(controlsState(live({ board: { held: 2 } }), { selection: 1 }).release.enabled, true);
+  const off = controlsState(live({ mode: "offline", connection: "offline" }));
+  assert.equal(off.select.enabled, false);
+  assert.equal(off.export.enabled, true);
+  assert.equal(off.reload.enabled, true);
+  assert.equal(off.overlayRefresh.enabled, false);
+  const rep = controlsState(live({ mode: "report", connection: "report" }), { selection: 1 });
+  for (const k of ["pause", "lock", "lint", "drc", "export", "select"]) assert.equal(rep[k].enabled, false, k);
+  assert.equal(controlsState(null).select.reason, "No session open");
+  assert.equal(controlsState(live({ drc: { state: "running" } })).drc.enabled, false);
+});
+
+function model() {
+  const m = newModel();
+  m.infos.s1 = live();
+  m.active = "s1";
+  return m;
+}
+
+test("events fold into the model and name the refetches", () => {
+  const m = model();
+  assert.deepEqual(reduce(m, "hello", { instance_id: "i1", sessions: ["s1"] }), []);
+  assert.deepEqual(reduce(m, "hello", { instance_id: "i2", sessions: ["s1"] }), ["all"]);
+  const fx = reduce(m, "state", { session: "s1", state_hash: "h2", score: { hard: 2, hard_magnitude_mm: 1, soft_cost: 9 }, exact: false });
+  assert.ok(fx.includes("state") && fx.includes("history") && fx.includes("board"));
+  assert.equal(m.exact, false);
+  assert.equal(m.infos.s1.score.hard, 2);
+  assert.equal(m.prevScore.hard, 3);
+  reduce(m, "selection", { session: "s1", ids: ["x"], refs: ["C1"], origin: "kicad" });
+  assert.deepEqual(m.selection.refs, ["C1"]);
+  reduce(m, "selection", { session: "s2", ids: [], refs: ["Z9"], origin: "kicad" });
+  assert.deepEqual(m.selection.refs, ["C1"], "another session does not change the selection");
+  assert.deepEqual(reduce(m, "report", { session: "s1" }), ["report", "board"]);
+  assert.deepEqual(reduce(m, "report", { session: "s2" }), []);
+  reduce(m, "agents", { session: "s1", paused: true, escalated: false });
+  assert.equal(m.infos.s1.agents.paused, true);
+  reduce(m, "txn", { session: "s1", id: 5, owner: "agent:m", state: "open" });
+  assert.equal(m.infos.s1.txn.owner, "agent:m");
+  reduce(m, "step", { session: "s1", actor: "agent:m", message: "nudge C1", moved_refs: ["C1"] });
+  assert.equal(m.infos.s1.txn.steps, 1);
+  const rb = reduce(m, "txn", { session: "s1", id: 5, owner: "agent:m", state: "rolled_back" });
+  assert.equal(m.infos.s1.txn, null);
+  assert.ok(rb.some((e) => e.startsWith("toast:")));
+  reduce(m, "overlays", { session: "s1", layer: "User.1", count: 4, stale: false });
+  assert.equal(m.infos.s1.overlays.count, 4);
+  reduce(m, "file_changed", { session: "s1", path_kind: "board" });
+  assert.equal(m.infos.s1.base_file_changed, true);
+  reduce(m, "connection", { session: "s1", state: "disconnected" });
+  assert.equal(m.infos.s1.connection, "disconnected");
+  assert.deepEqual(reduce(m, "resync", {}), ["all"]);
+  assert.deepEqual(reduce(m, "bye", {}), ["close"]);
+  assert.ok(m.log.some((l) => /nudge C1/.test(l.text)));
+});
+
+test("queued commands report back and checkpoint requests are kept", () => {
+  const m = model();
+  m.queued[3] = "lock";
+  const fx = reduce(m, "command", { session: "s1", n: 3, status: "done" });
+  assert.deepEqual(m.queued, {});
+  assert.ok(fx.includes("toast:lock done"));
+  reduce(m, "checkpoint_request", { session: "s1", job: "job-2", kind: "approval", message: "Move J1?", actor: "agent:m" });
+  assert.equal(m.checkpoints[0].job, "job-2");
+  reduce(m, "job", { session: "s1", job: "job-1", kind: "drc", status: "done" });
+  assert.equal(m.jobs["job-1"].status, "done");
+});
+
+test("the log keeps a bounded tail", () => {
+  const m = model();
+  for (let i = 0; i < 450; i++) reduce(m, "step", { session: "s1", message: `m${i}` });
+  assert.equal(m.log.length, 400);
+  assert.match(m.log.at(-1).text, /m449/);
+});
+
+test("session log entries print scalar fields only", () => {
+  assert.equal(logEntryLine({ seq: 2, t: "x", event: "commit", steps: 3, created: [{ a: 1 }], hard_after: 1 }), "commit steps=3 hard_after=1");
+});
+
+const meta = (mirror = false) => ({
+  frame: { origin_mm: [0, 0], mirror, view_box: [10, 20, 100, 50] },
+  footprints: [
+    { ref: "U1", id: "u1", bbox_mm: [20, 30, 40, 40] },
+    { ref: "C1", id: "c1", bbox_mm: [25, 32, 30, 36] },
+  ],
+});
+
+test("picture to board mapping and hit test (smallest part first, mirrored bottom view)", () => {
+  // picture 1000 px wide: 10 px per mm
+  assert.deepEqual(pictureToBoard(meta(), 0, 0, 1000), [10, 20]);
+  assert.deepEqual(pictureToBoard(meta(), 1000, 500, 1000), [110, 70]);
+  assert.deepEqual(pictureToBoard(meta(true), 0, 0, 1000), [110, 20]);
+  assert.deepEqual(hitTest(meta(), 175, 140, 1000).map((f) => f.ref), ["C1", "U1"]);
+  assert.deepEqual(hitTest(meta(), 250, 150, 1000).map((f) => f.ref), ["U1"]);
+  assert.deepEqual(hitTest(meta(), 900, 400, 1000), []);
+  assert.deepEqual(hitTest(meta(true), 1000 - 175, 140, 1000).map((f) => f.ref), ["C1", "U1"]);
+  const b = boxOnPicture(meta(), [20, 30, 40, 40], 1000);
+  assert.deepEqual([b.left, b.top, b.width, b.height], [100, 100, 200, 100]);
+  const mb = boxOnPicture(meta(true), [20, 30, 40, 40], 1000);
+  assert.deepEqual([mb.left, mb.top, mb.width, mb.height], [700, 100, 200, 100]);
+});
+
+test("result texts and session id from the address", () => {
+  assert.match(resultText("lock", { queued: true, command: 4 }), /command 4/);
+  assert.match(resultText("commit", { committed: true, hard_before: 3, hard_after: 2, rollback: null }), /Committed.*3 to 2/);
+  assert.match(resultText("commit", { rollback: {}, hard_before: 2, hard_after: 3 }), /rolled back/);
+  assert.match(resultText("select", { selected: ["a"], zoomed: true }), /zoomed/);
+  assert.equal(sessionFromSearch("?session=s12"), "s12");
+  assert.equal(sessionFromSearch("?report=x"), null);
+  assert.equal(sessionFromSearch("?session=s0"), null);
+});

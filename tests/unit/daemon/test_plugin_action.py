@@ -1,0 +1,101 @@
+"""``plugin-action`` against an in-process daemon and a fake KiCad session."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from copperlint.daemon import client, plugin
+from copperlint.daemon.runtime import DaemonInfo, Paths
+
+from .conftest import MakeServer, Running
+from .ui_fake import LiveFakeSession, create_live_fake
+
+ENV = {"KICAD_API_SOCKET": "ipc://kicad-a", "KICAD_API_TOKEN": "KICAD-SECRET"}
+
+
+class Harness:
+    def __init__(self, run: Running) -> None:
+        self.run = run
+        self.messages: list[str] = []
+        self.urls: list[str] = []
+
+    def ensure(self, paths: Paths) -> DaemonInfo:
+        info = DaemonInfo.new(self.run.port, self.run.token)
+        info.instance_id = self.run.daemon.instance_id
+        return info
+
+    def act(self, action: str, env: dict[str, str] | None = None) -> int:
+        return plugin.run_action(
+            action,
+            ENV if env is None else env,
+            Paths(Path("."), Path("."), Path(".")),
+            notify=self.messages.append,
+            opener=self.urls.append,
+            ensure=self.ensure,
+        )
+
+    def sessions(self) -> list[LiveFakeSession]:
+        return [
+            s
+            for s in (self.run.daemon.get_session(i) for i in self.run.daemon.session_ids())
+            if isinstance(s, LiveFakeSession)
+        ]
+
+
+@pytest.fixture
+def harness(make_server: MakeServer) -> Harness:
+    return Harness(make_server(factory=create_live_fake))
+
+
+def test_p2_start_twice_gives_one_session_and_two_launch_urls(harness: Harness) -> None:
+    assert harness.act("start") == 0 and harness.act("start") == 0
+    assert len(harness.sessions()) == 1
+    assert len(harness.urls) == 2 and all("/launch?code=" in u for u in harness.urls)
+    assert harness.urls[0] != harness.urls[1]
+    info = client.call(harness.ensure(Paths(Path("."), Path("."), Path("."))), "GET", "/api/v1/sessions")
+    assert [s["session"] for s in info["sessions"]] == ["s1"]
+    assert harness.messages == []
+
+
+def test_the_launch_url_logs_in_and_lands_on_the_session(harness: Harness) -> None:
+    harness.act("start")
+    r = harness.run.request("GET", harness.urls[0].split(str(harness.run.port), 1)[1], bearer=None)
+    assert r.status == 303 and r.headers["Location"] == "/?session=s1"
+
+
+def test_lint_and_clear_reach_the_session(harness: Harness) -> None:
+    assert harness.act("lint") == 0
+    sess = harness.sessions()[0]
+    assert ("lint", None) in sess.calls
+    sess.overlay_layer = "User.1"
+    sess.overlay_count = 3
+    assert harness.act("clear") == 0
+    assert sess.overlay_count == 0
+    assert harness.urls == []
+
+
+def test_show_opens_the_window_without_a_session_when_kicad_gave_no_socket(harness: Harness) -> None:
+    assert harness.act("show", {}) == 0
+    assert len(harness.urls) == 1 and harness.sessions() == []
+
+
+def test_errors_are_shown_and_never_contain_the_kicad_token(harness: Harness) -> None:
+    assert harness.act("start", {}) == 2 and "KICAD_API_SOCKET" in harness.messages[-1]
+    assert harness.act("nope") == 2
+
+    def fail(paths: Paths) -> DaemonInfo:
+        raise RuntimeError("daemon did not start within 10 s")
+
+    harness.ensure = fail  # type: ignore[method-assign]
+    assert harness.act("start") == 2 and "did not start" in harness.messages[-1]
+    assert not any("KICAD-SECRET" in m for m in harness.messages)
+
+
+def test_a_daemon_error_is_shown(make_server: MakeServer) -> None:
+    run = make_server()  # the report stub refuses live sessions
+    h = Harness(run)
+    assert h.act("start") == 2
+    assert "unavailable" in h.messages[-1] and "KICAD-SECRET" not in h.messages[-1]
+    assert h.urls == []

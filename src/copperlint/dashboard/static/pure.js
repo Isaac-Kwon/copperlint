@@ -1,0 +1,439 @@
+// Pure logic of the live UI: no DOM, no network, no clock. Tested with node (tests/js).
+
+export const fmt = (n, d = 3) => (typeof n === "number" && Number.isFinite(n) ? String(Number(n.toFixed(d))) : "-");
+
+export const PAGE_SIZE = 25;
+export const REPORT_PAGE = 500;
+export const MAX_REPORT_PAGES = 20;
+export const LOG_KEEP = 400;
+
+// ---- connection ----------------------------------------------------------------------------------------
+
+const CONNECTION = {
+  connected: ["Connected to KiCad", "ok"],
+  busy: ["KiCad busy", "warn"],
+  no_board: ["No board open in KiCad", "warn"],
+  disconnected: ["KiCad disconnected", "bad"],
+  reconnecting: ["Reconnecting to KiCad", "warn"],
+  offline: ["Offline copy (no KiCad)", "idle"],
+  report: ["Saved report (read only)", "idle"],
+  unavailable: ["KiCad unavailable", "bad"],
+};
+
+/** What the always-visible connection badge shows. `stream` is the state of the event stream. */
+export function connectionView(info, stream) {
+  if (stream === "expired") return { label: "Login expired", level: "bad", detail: "Start again from KiCad or run copperlint app." };
+  if (stream === "gone") return { label: "Daemon stopped", level: "bad", detail: "The copperlint daemon is not running." };
+  const lost = stream === "lost" || stream === "connecting";
+  if (!info) return { label: lost ? "Connecting to copperlint" : "No session", level: lost ? "warn" : "idle", detail: "" };
+  const [label, level] = CONNECTION[info.connection] ?? [String(info.connection ?? "unknown"), "warn"];
+  const parts = [];
+  if (lost) parts.push("event stream lost, reconnecting");
+  if (info.agents?.paused) parts.push("agents paused");
+  if (info.agents?.escalated) parts.push("agent escalated");
+  if (info.queued_commands) parts.push(`${info.queued_commands} queued`);
+  if (info.base_file_changed) parts.push("board file changed on disk");
+  return { label, level: lost && level === "ok" ? "warn" : level, detail: parts.join(", ") };
+}
+
+// ---- score ---------------------------------------------------------------------------------------------
+
+/** `exact` is false for a provisional (delta) score from a `state` event. */
+export function scoreView(score, exact = true, previous = null) {
+  if (!score) return { hard: "-", magnitude: "-", soft: "-", exact, hardClass: "idle", trend: "same" };
+  let trend = "same";
+  if (previous) {
+    const dh = score.hard - previous.hard;
+    const ds = score.soft_cost - previous.soft_cost;
+    trend = dh < 0 || (dh === 0 && ds < -1e-9) ? "better" : dh > 0 || ds > 1e-9 ? "worse" : "same";
+  }
+  return {
+    hard: String(score.hard),
+    magnitude: fmt(score.hard_magnitude_mm, 2),
+    soft: fmt(score.soft_cost, 2),
+    exact: exact !== false,
+    hardClass: score.hard ? "hard" : "ok",
+    trend,
+  };
+}
+
+/** Points for the trend canvas: both series scaled to 0..1 of their own range, x evenly spaced. */
+export function trendSeries(points) {
+  const n = points.length;
+  const norm = (key) => {
+    const vals = points.map((p) => Number(p[key]) || 0);
+    const lo = Math.min(...vals), hi = Math.max(...vals);
+    return vals.map((v) => (hi === lo ? 0.5 : (v - lo) / (hi - lo)));
+  };
+  if (!n) return { hard: [], soft: [], n: 0 };
+  const hard = norm("hard"), soft = norm("soft_cost");
+  const xs = (i) => (n === 1 ? 0.5 : i / (n - 1));
+  return {
+    n,
+    hard: hard.map((y, i) => [xs(i), y]),
+    soft: soft.map((y, i) => [xs(i), y]),
+  };
+}
+
+export function trendLabel(points) {
+  if (!points.length) return "No history yet";
+  const a = points[0], b = points[points.length - 1];
+  return `${points.length} points. HARD ${a.hard} to ${b.hard}, soft cost ${fmt(a.soft_cost, 2)} to ${fmt(b.soft_cost, 2)}`;
+}
+
+// ---- violations ----------------------------------------------------------------------------------------
+
+export function filterViolations(rows, f) {
+  const q = (f.ref || "").trim().toLowerCase();
+  const sel = f.selectedRefs && f.selectedRefs.length ? new Set(f.selectedRefs) : null;
+  return rows.filter(
+    (v) =>
+      (!f.tier || v.tier === f.tier) &&
+      (!f.rule || v.rule === f.rule) &&
+      (!f.prio || v.priority === f.prio) &&
+      (!q || (v.refs || []).some((r) => r.toLowerCase().includes(q))) &&
+      (!f.onlySelected || (sel !== null && (v.refs || []).some((r) => sel.has(r)))),
+  );
+}
+
+export const excess = (v) => (typeof v.measured === "number" && typeof v.limit === "number" ? v.measured - v.limit : 0);
+export const costOf = (v) => (v.tier === "HARD" ? v.magnitude_mm : v.cost) ?? 0;
+
+export const COLUMNS = [
+  { key: "tier", label: "Tier", get: (v) => v.tier },
+  { key: "rule", label: "Rule", get: (v) => v.rule },
+  { key: "priority", label: "Prio", get: (v) => v.priority || "" },
+  { key: "refs", label: "Refs", get: (v) => (v.refs || []).join(", ") },
+  { key: "excess", label: "Measured / limit", get: excess, num: true },
+  { key: "cost", label: "Cost", get: costOf, num: true },
+];
+
+/** Stable sort; `key` "default" keeps report order. dir: 1 ascending, -1 descending. */
+export function sortViolations(rows, key, dir) {
+  if (key === "default") return rows.slice();
+  const col = COLUMNS.find((c) => c.key === key);
+  if (!col) return rows.slice();
+  return rows
+    .map((v, i) => [v, i])
+    .sort(([a, i], [b, j]) => {
+      const x = col.get(a), y = col.get(b);
+      const c = col.num ? x - y : String(x).localeCompare(String(y), "en", { numeric: true });
+      return c * dir || i - j;
+    })
+    .map(([v]) => v);
+}
+
+export function pageOf(index, size = PAGE_SIZE) {
+  return Math.max(0, Math.floor(index / size));
+}
+
+export function distinctRules(rows) {
+  return [...new Set(rows.map((v) => v.rule))].sort();
+}
+
+/** Rows whose refs touch the KiCad selection (reverse sync highlight). */
+export function selectedRowIds(rows, refs) {
+  const sel = new Set(refs || []);
+  const out = new Set();
+  if (!sel.size) return out;
+  for (const v of rows) if ((v.refs || []).some((r) => sel.has(r))) out.add(v.id);
+  return out;
+}
+
+// ---- controls ------------------------------------------------------------------------------------------
+
+const yes = { enabled: true, reason: "" };
+const no = (reason) => ({ enabled: false, reason });
+
+/** Which controls are usable, with the reason a disabled one shows. `ctx.selection`: number of selected ids/refs. */
+export function controlsState(info, ctx = {}) {
+  const none = no("No session open");
+  const keys = [
+    "select", "pause", "resume", "commit", "rollback", "revert", "lock", "release", "lint", "drc",
+    "overlayToggle", "overlayRefresh", "overlayClear", "overlayLayer", "export", "reload",
+  ];
+  if (!info) return Object.fromEntries(keys.map((k) => [k, none]));
+  const mode = info.mode;
+  const conn = info.connection;
+  const live = mode === "live";
+  const reachable = live && (conn === "connected" || conn === "busy");
+  const readOnly = mode === "report";
+  const why = (s) => (live ? `KiCad is ${conn === "no_board" ? "showing no board" : conn}` : s);
+  const txn = info.txn && info.txn.state === "open" ? info.txn : null;
+  const hasSel = (ctx.selection ?? 0) > 0;
+  return {
+    select: reachable ? yes : no(live ? why("") : "Needs a live KiCad session"),
+    pause: readOnly ? no("Read-only report") : info.agents?.paused ? no("Already paused") : yes,
+    resume: readOnly ? no("Read-only report") : info.agents?.paused || info.agents?.escalated ? yes : no("Agents are not paused"),
+    commit: txn ? yes : no("No open transaction"),
+    rollback: txn ? yes : no("No open transaction"),
+    revert: !live ? no("Needs a live KiCad session") : !(info.checkpoints || []).length ? no("No checkpoints yet") : yes,
+    lock: readOnly ? no("Read-only report") : !hasSel ? no("Select parts first") : yes,
+    release: readOnly ? no("Read-only report") : !(info.board?.held > 0) ? no("No held parts") : !hasSel ? no("Select the held parts first") : yes,
+    lint: readOnly ? no("Read-only report") : yes,
+    drc: readOnly ? no("Read-only report") : info.drc?.state === "running" ? no("DRC is running") : yes,
+    overlayToggle: reachable ? yes : no(live ? why("") : "Needs a live KiCad session"),
+    overlayRefresh: reachable ? yes : no(live ? why("") : "Needs a live KiCad session"),
+    overlayClear: reachable ? yes : no(live ? why("") : "Needs a live KiCad session"),
+    overlayLayer: live ? yes : no("Needs a live KiCad session"),
+    export: mode === "offline" ? yes : no("Offline sessions only"),
+    reload: mode === "offline" ? yes : no("Offline sessions only"),
+  };
+}
+
+// ---- events --------------------------------------------------------------------------------------------
+
+export const EVENT_TYPES = [
+  "hello", "connection", "state", "report", "selection", "user_changes", "revert_detected", "txn", "step",
+  "busy", "agents", "overlays", "job", "command", "checkpoint_request", "file_changed", "resync", "bye",
+];
+
+export function newModel() {
+  return {
+    instanceId: null,
+    infos: {}, // sid -> SessionInfo
+    active: null,
+    exact: true,
+    prevScore: null,
+    selection: { ids: [], refs: [], origin: null },
+    queued: {}, // command n -> label
+    jobs: {},
+    checkpoints: [], // pending checkpoint requests
+    log: [],
+    busy: null,
+    stream: "connecting",
+  };
+}
+
+const clip = (s, n = 160) => (typeof s === "string" && s.length > n ? `${s.slice(0, n - 1)}...` : s);
+
+/** One line of the action log from an SSE event (null when it needs none) or a /log entry. */
+export function logLine(type, d) {
+  const who = d.actor ? `${d.actor} ` : "";
+  switch (type) {
+    case "step":
+      return `${who}step: ${clip(d.message) || "(no message)"}${d.moved_refs?.length ? ` [${d.moved_refs.join(", ")}]` : ""}`;
+    case "txn":
+      return `transaction ${d.id ?? ""} ${d.state}${d.owner ? ` (${d.owner})` : ""}${d.hard_before != null ? `, HARD ${d.hard_before} to ${d.hard_after ?? "?"}` : ""}`;
+    case "user_changes":
+      return `you moved ${(d.moved_refs || []).join(", ") || "parts"}${d.newly_held_refs?.length ? `; now held: ${d.newly_held_refs.join(", ")}` : ""}`;
+    case "revert_detected":
+      return `undo detected: board equals checkpoint ${d.checkpoint}${d.label ? ` (${clip(d.label, 60)})` : ""}`;
+    case "command":
+      return `queued command ${d.n} ${d.status}${d.error ? `: ${clip(d.error)}` : ""}`;
+    case "agents":
+      return d.paused ? "agents paused" : d.escalated ? `agent escalated${d.reason ? `: ${clip(d.reason)}` : ""}` : "agents resumed";
+    case "job":
+      return `job ${d.job} (${d.kind}) ${d.status}`;
+    case "checkpoint_request":
+      return `${d.actor || "agent"} asks for a decision: ${clip(d.message)}`;
+    case "file_changed":
+      return `${d.path_kind} file changed on disk`;
+    case "overlays":
+      return `overlays on ${d.layer ?? "no layer"}: ${d.count}${d.stale ? " (stale)" : ""}`;
+    case "connection":
+      return `KiCad ${d.state}${d.detail ? `: ${clip(d.detail)}` : ""}`;
+    case "resync":
+      return "event history was too old; reloaded";
+    default:
+      return null;
+  }
+}
+
+/** A /log entry (session log JSONL record) as a line. */
+export function logEntryLine(e) {
+  const rest = Object.entries(e)
+    .filter(([k, v]) => !["seq", "t", "event"].includes(k) && (typeof v === "string" || typeof v === "number" || typeof v === "boolean"))
+    .map(([k, v]) => `${k}=${clip(String(v), 60)}`);
+  return `${e.event}${rest.length ? ` ${rest.join(" ")}` : ""}`;
+}
+
+/**
+ * Fold one SSE event into the model. Returns the effects the caller must run:
+ * "state" (refetch SessionInfo), "report" (refetch violations), "history", "board" (reload the pictures),
+ * "all" (refetch everything), "close" (daemon says bye), "toast:<text>".
+ */
+export function reduce(model, type, d, now = "") {
+  const effects = [];
+  const sid = d.session;
+  const info = sid ? model.infos[sid] : undefined;
+  const mine = sid === model.active;
+  const line = logLine(type, d);
+  if (line && (mine || !sid)) {
+    model.log.push({ t: d.t || now, text: line, type });
+    if (model.log.length > LOG_KEEP) model.log.splice(0, model.log.length - LOG_KEEP);
+  }
+  switch (type) {
+    case "hello":
+      if (model.instanceId && model.instanceId !== d.instance_id) effects.push("all");
+      model.instanceId = d.instance_id;
+      break;
+    case "connection":
+      if (info) info.connection = d.state;
+      break;
+    case "state":
+      if (info) {
+        model.prevScore = info.score;
+        info.score = d.score;
+        info.state_hash = d.state_hash;
+        info.placement_hash = d.placement_hash ?? info.placement_hash;
+      }
+      if (mine) {
+        model.exact = d.exact !== false;
+        effects.push("history", "board");
+      }
+      effects.push("state");
+      break;
+    case "report":
+      if (mine) effects.push("report", "board");
+      break;
+    case "selection":
+      if (mine) model.selection = { ids: d.ids || [], refs: d.refs || [], origin: d.origin ?? null };
+      break;
+    case "user_changes":
+      if (mine) effects.push("state", "report", "history");
+      break;
+    case "revert_detected":
+      if (mine) effects.push("state", "toast:KiCad undo detected: the board matches an earlier checkpoint.");
+      break;
+    case "txn":
+      if (info) {
+        info.txn = d.state === "open" ? { id: d.id, owner: d.owner, steps: info.txn?.steps ?? 0, state: "open" } : null;
+      }
+      effects.push("state");
+      if (d.state === "rolled_back") effects.push("toast:Transaction rolled back (HARD count rose).");
+      break;
+    case "step":
+      if (info?.txn) info.txn.steps = (info.txn.steps ?? 0) + 1;
+      if (mine) effects.push("state");
+      break;
+    case "busy":
+      if (mine) model.busy = d.busy ? d.operation || "busy" : null;
+      break;
+    case "agents":
+      if (info) info.agents = { ...info.agents, paused: !!d.paused, escalated: !!d.escalated };
+      break;
+    case "overlays":
+      if (info) info.overlays = { layer: d.layer, count: d.count, stale: !!d.stale };
+      break;
+    case "job":
+      model.jobs[d.job] = { kind: d.kind, status: d.status };
+      if (d.kind === "drc" && d.status === "done" && mine) effects.push("state", "report");
+      break;
+    case "command": {
+      const label = model.queued[d.n];
+      delete model.queued[d.n];
+      effects.push(`toast:${label || `Command ${d.n}`} ${d.status}${d.error ? `: ${clip(d.error)}` : ""}`, "state");
+      break;
+    }
+    case "checkpoint_request":
+      if (mine || !sid) model.checkpoints.push({ job: d.job, kind: d.kind, message: d.message, actor: d.actor });
+      break;
+    case "file_changed":
+      if (info) info.base_file_changed = true;
+      break;
+    case "resync":
+      effects.push("all");
+      break;
+    case "bye":
+      effects.push("close");
+      break;
+    default:
+      break;
+  }
+  return effects;
+}
+
+// ---- board picture -------------------------------------------------------------------------------------
+
+/**
+ * Board millimetres of a point on the picture. `px, py` are pixels from the picture's top-left, `width` its
+ * displayed width: the board fills the picture's top part scaled to the full width, x mirrored for the
+ * bottom view (render.svg).
+ */
+export function pictureToBoard(meta, px, py, width) {
+  const [vx, vy, vw] = meta.frame.view_box;
+  const k = vw / width;
+  let x = vx + px * k;
+  if (meta.frame.mirror) x = 2 * vx + vw - x;
+  return [x, vy + py * k];
+}
+
+/** Footprints under a picture point, smallest box first (a part sitting inside a bigger one wins). */
+export function hitTest(meta, px, py, width) {
+  const [x, y] = pictureToBoard(meta, px, py, width);
+  return meta.footprints
+    .filter((f) => x >= f.bbox_mm[0] && x <= f.bbox_mm[2] && y >= f.bbox_mm[1] && y <= f.bbox_mm[3])
+    .sort((a, b) => area(a.bbox_mm) - area(b.bbox_mm) || a.ref.localeCompare(b.ref));
+}
+
+const area = (b) => (b[2] - b[0]) * (b[3] - b[1]);
+
+/** Pixel box {left, top, width, height} of a footprint box on the picture. */
+export function boxOnPicture(meta, bbox, width) {
+  const [vx, vy, vw] = meta.frame.view_box;
+  const k = width / vw;
+  const x0 = meta.frame.mirror ? 2 * vx + vw - bbox[2] : bbox[0];
+  const x1 = meta.frame.mirror ? 2 * vx + vw - bbox[0] : bbox[2];
+  return { left: (x0 - vx) * k, top: (bbox[1] - vy) * k, width: (x1 - x0) * k, height: (bbox[3] - bbox[1]) * k };
+}
+
+// ---- misc ----------------------------------------------------------------------------------------------
+
+export function errorText(err) {
+  if (!err) return "Request failed";
+  const base = err.message || err.code || "Request failed";
+  return err.code && !base.includes(err.code) ? `${base} (${err.code})` : base;
+}
+
+export function resultText(kind, res) {
+  if (res?.queued) return `Queued behind a busy KiCad (command ${res.command})`;
+  switch (kind) {
+    case "commit":
+    case "rollback":
+    case "revert": {
+      if (res?.rollback) return `HARD count rose (${res.hard_before} to ${res.hard_after}): rolled back`;
+      if (res?.committed === false) return "Nothing to commit";
+      const delta = res?.hard_before != null ? ` (HARD ${res.hard_before} to ${res.hard_after})` : "";
+      return `${kind === "commit" ? "Committed" : kind === "rollback" ? "Rolled back" : "Reverted"}${delta}`;
+    }
+    case "select":
+      return res?.selected?.length ? `Selected ${res.selected.length} in KiCad${res.zoomed ? " and zoomed" : ""}` : "Nothing matched in KiCad";
+    case "lock":
+      return "Locked";
+    case "release":
+      return `Released ${res?.released?.length ?? res?.released ?? 0} hold(s)`;
+    default:
+      return "Done";
+  }
+}
+
+export function sessionFromSearch(search) {
+  const m = /[?&]session=(s[1-9][0-9]*)(?:&|$)/.exec(search || "");
+  return m ? m[1] : null;
+}
+
+export function sessionLabel(info) {
+  const b = info.board || {};
+  return `${info.session} ${b.name || "board"} (${info.mode})`;
+}
+
+/** Fields of an MCP accounting record for the table: [label, value]. */
+export function accountingRow(a) {
+  const sum = (o) => Object.values(o || {}).reduce((x, y) => x + y, 0);
+  return [
+    a.mcp_session,
+    String(a.calls ?? 0),
+    String(sum(a.chars_in)),
+    String(sum(a.chars_out)),
+    String(a.steps ?? 0),
+    `${a.commits ?? 0}/${a.rollbacks ?? 0}`,
+    `${fmt(a.wall_time_s, 0)} s`,
+  ];
+}
+
+export function overlayLayerOptions(info) {
+  const given = info?.overlays?.layers;
+  if (Array.isArray(given) && given.length) return given;
+  return Array.from({ length: 9 }, (_, i) => `User.${i + 1}`);
+}

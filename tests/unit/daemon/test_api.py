@@ -64,7 +64,7 @@ def test_launch_redirect_opens_the_report_session(running: Running) -> None:
     sid = running.open_report_session()
     code = running.request("POST", "/api/v1/launch-code", body={"session": sid}).json()["code"]
     r = running.request("GET", f"/launch?code={code}", bearer=None)
-    assert r.headers["Location"] == f"/?report=/api/v1/sessions/{sid}/report.json"
+    assert r.headers["Location"] == f"/?session={sid}"
     assert running.request("POST", "/api/v1/launch-code", body={"session": "s99"}).status == 404
 
 
