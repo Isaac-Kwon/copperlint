@@ -203,6 +203,9 @@ class RuleContext:
     params: Mapping[str, ParamValue] = field(default_factory=lambda: {})
     """Resolved parameter values of this rule (default, intent or ruleset override). A name that is
     missing reads as the rule's declared default."""
+    copper: Any = None
+    """Shared copper connectivity model of the run (``copperlint.copper.CopperModel``), built lazily per
+    net; None when the caller gave none. Routing-stage rules read it instead of building their own."""
     not_applicable_reason: str | None = None
     """Set through ``not_applicable``; the engine then reports the rule as not applicable."""
 

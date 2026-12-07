@@ -8,6 +8,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any, Literal
 
+from copperlint.copper import CopperModel
 from copperlint.core.model import (
     BoardStatic,
     Placement,
@@ -252,6 +253,7 @@ def lint_body(
     weights: dict[str, float] = {}
     priorities: dict[str, Priority | None] = {}
 
+    copper = CopperModel(static, placement, routing)
     for act in active_rules(ruleset, intent_doc, routing):
         rule = act.rule
         entry: dict[str, Any] = {"version": rule.version, "tier": rule.tier}
@@ -273,6 +275,7 @@ def lint_body(
             entry["reason"] = act.reason
             continue
         ctx = rule_context(act, fab_doc, facts, fab_applied=fab_applied, unknowns=unknowns)
+        ctx.copper = copper
         vs = _checked(rule, rule.violations(static, placement, routing, intent_doc, ctx))
         if ctx.not_applicable_reason is not None:
             entry["status"] = "not_applicable"
