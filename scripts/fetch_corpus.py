@@ -4,7 +4,9 @@
 Every file is fetched from its pinned raw URL, checked against its sha256 and
 stored under fixtures/fetched/<name>/orig/. The .kicad_pcb is then copied one
 level up and upgraded to the installed KiCad file format with
-`kicad-cli pcb upgrade` (when kicad-cli is found). Safe to run repeatedly.
+`kicad-cli pcb upgrade` (when kicad-cli is found). The board's .kicad_pro, .kicad_dru and every
+sub-sheet schematic referenced from the root schematic are fetched too (same repo and commit, not
+hash-pinned, untrusted). Safe to run repeatedly.
 
 usage: fetch_corpus.py [--only NAME ...] [--kicad-cli PATH] [--no-upgrade]
 """
@@ -12,6 +14,7 @@ usage: fetch_corpus.py [--only NAME ...] [--kicad-cli PATH] [--no-upgrade]
 import argparse
 import hashlib
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -46,6 +49,59 @@ def find_cli(arg: str | None) -> str | None:
         if cand and Path(cand).exists():
             return cand
     return None
+
+
+SHEET_FILE_RE = re.compile(r'\(property\s+"Sheet ?file"\s+"([^"]+)"')
+
+
+def raw_base(board: dict) -> str:
+    """Raw-content URL prefix of the board's repo at its pinned commit."""
+    owner_repo = board["repo"].rstrip("/").removeprefix("https://github.com/")
+    return f"https://raw.githubusercontent.com/{owner_repo}/{board['commit']}/"
+
+
+def fetch_extras(board: dict, board_dir: Path) -> list[str]:
+    """Also fetch the project file, custom rules and every sub-sheet of the root schematic.
+
+    Same repo and commit as the board. The files are untrusted data (parsed, never run) and are not
+    hash-pinned; names that would leave the board's directory are refused. Missing files are normal.
+    """
+    base = raw_base(board)
+    repo_dir = str(Path(board["pcb"]).parent).replace("\\", "/")
+    repo_dir = "" if repo_dir == "." else repo_dir + "/"
+    notes: list[str] = []
+
+    def get(rel: str) -> Path | None:
+        rel = rel.replace("\\", "/")
+        if rel.startswith("/") or ".." in rel.split("/") or ":" in rel:
+            notes.append(f"refused {rel}")
+            return None
+        target = board_dir / Path(rel).name
+        if target.exists():
+            return target
+        try:
+            download(base + repo_dir + rel, target)
+        except Exception:
+            return None
+        notes.append(f"fetched {rel}")
+        return target
+
+    stem = Path(board["pcb"]).stem
+    for ext in (".kicad_pro", ".kicad_dru"):
+        get(stem + ext)
+    queue = [Path(board["sch"]).name] if board.get("sch") else []
+    seen: set[str] = set()
+    while queue and len(seen) < 100:
+        name = queue.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        path = get(name)
+        if path is None:
+            continue
+        for ref in SHEET_FILE_RE.findall(path.read_text(encoding="utf-8", errors="replace")):
+            queue.append(ref)
+    return notes
 
 
 def main() -> int:
@@ -108,6 +164,9 @@ def main() -> int:
                         )
                         out.unlink()
                         ok = False
+        if ok:
+            for note in fetch_extras(b, DEST / name):
+                print(f"extra {name}: {note}")
         failures += 0 if ok else 1
     print(f"{len(boards) - failures}/{len(boards)} boards ready in {DEST}")
     return 1 if failures else 0
