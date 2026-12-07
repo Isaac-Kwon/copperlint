@@ -1,0 +1,35 @@
+{
+  "by_rule": null,
+  "rule": "RET-PATH",
+  "ruleset_entry": {
+    "needs": [
+      "tracks",
+      "zones"
+    ],
+    "params": {
+      "escape_mm": {
+        "source": "provisional default: clearance added to a pad half-size or via radius; a void inside it is a fan-out gap and is not counted",
+        "value": 0.5
+      },
+      "min_ref_coverage": {
+        "source": "provisional default: a layer is a reference only if its plane pours cover at least this share of the board outline area",
+        "value": 0.5
+      },
+      "min_void_run_mm": {
+        "source": "85th percentile of 112 void runs under scope nets on 15 public boards, 1.57 mm (the first provisional default was 1.0 mm, which fired on 31 of them)",
+        "value": 1.5
+      },
+      "scope": {
+        "source": "provisional default: classified = nets of kind high-speed, clock or sensitive, differential pair candidates and crystal nets; all_signals adds every signal net",
+        "value": "classified"
+      }
+    },
+    "priority": "P2",
+    "reason": "no high-speed, clock or sensitive nets to judge",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": []
+}

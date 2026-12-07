@@ -19,7 +19,7 @@ from copperlint.core.model import BoardStatic, Placement, Point, Routing
 from copperlint.core.units import MilliDeg, Nm
 
 Tier = Literal["HARD", "SOFT"]
-Unit = Literal["mm", "mm2", "deg", "count", "ratio", "none"]
+Unit = Literal["mm", "mm2", "deg", "count", "ratio", "mV", "none"]
 Side = Literal["top", "bottom", "both"]
 FabLevel = Literal["hard_min", "preferred", "hard_max", "rule_default"]
 

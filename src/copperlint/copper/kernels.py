@@ -185,6 +185,10 @@ def _pt_d2(pq: tuple[Pt, Pt]) -> int:
 # --------------------------------------------------------------------------- rings
 
 
+_MAX_INT64_DEN = 1 << 32
+"""Largest denominator for which ``coordinate * den`` stays inside int64 (coordinates are below 2^30)."""
+
+
 class Ring:
     """A polygon ring with cached integer arrays for exact inside and distance tests."""
 
@@ -281,9 +285,16 @@ class Ring:
         bx0, by0, bx1, by1 = self.bbox
         if px < bx0 * den or px > bx1 * den or py < by0 * den or py > by1 * den:
             return -1
-        if den.bit_length() + max(abs(bx0), abs(bx1)).bit_length() >= 62:
-            return _contains_edges(self.edge_list(), px, py, den)  # the scaled compare would overflow int64
         ylo, yhi = py // den, -((-py) // den)
+        reach = max(abs(bx0), abs(bx1), abs(by0), abs(by1))
+        if den >= _MAX_INT64_DEN or den.bit_length() + reach.bit_length() >= 62:
+            # coordinate * den would overflow int64: float prefilter, then the exact integer test
+            xf, yf = px / den, py / den  # correctly rounded; the 1 nm margin dwarfs the error
+            keep = (np.minimum(self.y0, self.y1) <= yf + 1) & (np.maximum(self.y0, self.y1) >= yf - 1)
+            keep &= np.maximum(self.x0, self.x1) >= xf - 1
+            sel = np.nonzero(keep)[0].tolist()
+            edges = self.edge_list()
+            return _contains_edges([edges[i] for i in sel], px, py, den)
         m = (np.minimum(self.y0, self.y1) <= yhi) & (np.maximum(self.y0, self.y1) >= ylo)
         m &= np.maximum(self.x0, self.x1) * den >= px
         idx = np.nonzero(m)[0]

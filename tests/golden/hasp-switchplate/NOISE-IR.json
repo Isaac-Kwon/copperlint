@@ -1,0 +1,42 @@
+{
+  "by_rule": null,
+  "rule": "NOISE-IR",
+  "ruleset_entry": {
+    "needs": [
+      "tracks"
+    ],
+    "params": {
+      "alpha": {
+        "source": "IEC 60028, temperature coefficient of copper resistance",
+        "value": 0.00393
+      },
+      "copper_um_default": {
+        "source": "provisional default: 1 oz copper, used only when the file has no stack-up thickness",
+        "value": 35.0
+      },
+      "include_return": {
+        "source": "provisional default: add the drop on the ground net between the source and load parts",
+        "value": true
+      },
+      "rho_20": {
+        "source": "IEC 60028, annealed copper, 100 % IACS, at 20 degC",
+        "value": 1.7241e-08
+      },
+      "temp_c": {
+        "source": "reference temperature of the cited resistivity; the owner may raise it for a hot board",
+        "value": 20.0
+      },
+      "via_plating_um": {
+        "source": "IPC-6012 Class 2 minimum average hole-wall copper (Class 3: 25)",
+        "value": 20.0
+      }
+    },
+    "priority": "P2",
+    "reason": "no net class sets max_ir_drop_mv",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": []
+}

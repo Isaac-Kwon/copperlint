@@ -31,8 +31,8 @@ rules:
   - {id: PROX-DECAP-TOPO, tier: SOFT, stage: both, milestone: M5, status: implemented}
   - {id: CONGEST, tier: SOFT, stage: placement, milestone: M4, status: planned}
   - {id: LAYER-ROUTE, tier: SOFT, stage: routing, milestone: M6, status: planned}
-  - {id: RET-PATH, tier: SOFT, stage: routing, milestone: M6, status: planned}
-  - {id: NOISE-IR, tier: SOFT, stage: routing, milestone: M6, status: planned}
+  - {id: RET-PATH, tier: SOFT, stage: routing, milestone: M2, status: implemented}
+  - {id: NOISE-IR, tier: SOFT, stage: routing, milestone: M2, status: implemented}
   - {id: NOISE-3W, tier: SOFT, stage: routing, milestone: M6, status: planned}
   - {id: THERM-EST, tier: SOFT, stage: routing, milestone: M6, status: planned}
   - id: MANUAL-TIDY
