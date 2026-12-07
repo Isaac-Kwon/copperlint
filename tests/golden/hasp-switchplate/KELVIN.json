@@ -1,0 +1,30 @@
+{
+  "by_rule": {
+    "cost": 0.0,
+    "count": 0,
+    "instances_checked": 0,
+    "instances_fired": 0
+  },
+  "rule": "KELVIN",
+  "ruleset_entry": {
+    "needs": [
+      "tracks"
+    ],
+    "params": {
+      "max_shared_mm": {
+        "source": "provisional default: how far the sense copper may share the current path, counted from the pad edge",
+        "value": 0.2
+      },
+      "max_shunt_ohm": {
+        "source": "provisional default: resistors up to this value are shunts",
+        "value": 0.1
+      }
+    },
+    "priority": "P2",
+    "status": "ran",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": []
+}

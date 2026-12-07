@@ -20,7 +20,8 @@ rules:
   - {id: PART-AD, tier: SOFT, stage: placement, milestone: M2, status: implemented}
   - {id: LOOP-AREA, tier: SOFT, stage: both, milestone: M2, status: implemented}
   - {id: ESD-FIRST, tier: SOFT, stage: both, milestone: M2, status: implemented}
-  - {id: TIMING-PROXY, tier: SOFT, stage: placement, milestone: M2, status: planned}
+  - {id: TIMING-PROXY, tier: SOFT, stage: placement, milestone: M2, status: implemented}
+  - {id: TIMING-PROXY-MAX, tier: HARD, stage: placement, milestone: M2, status: implemented}
   - {id: VIA-IN-PAD, tier: HARD, stage: both, milestone: M2, status: implemented}
   - {id: TOMBSTONE, tier: SOFT, stage: routing, milestone: M2, status: implemented}
   - {id: CURRENT-WIDTH, tier: SOFT, stage: routing, milestone: M2, status: implemented}
@@ -29,6 +30,9 @@ rules:
   - {id: ORIENT, tier: SOFT, stage: placement, milestone: M2, status: planned}
   - {id: TIMING-LEN, tier: HARD, stage: routing, milestone: M2, status: planned}
   - {id: PROX-DECAP-TOPO, tier: SOFT, stage: both, milestone: M5, status: implemented}
+  - {id: DIFF-COUPLE, tier: SOFT, stage: routing, milestone: M2, status: implemented}
+  - {id: STUB, tier: SOFT, stage: routing, milestone: M2, status: implemented}
+  - {id: KELVIN, tier: SOFT, stage: routing, milestone: M2, status: implemented}
   - {id: CONGEST, tier: SOFT, stage: placement, milestone: M4, status: planned}
   - {id: LAYER-ROUTE, tier: SOFT, stage: routing, milestone: M6, status: planned}
   - {id: RET-PATH, tier: SOFT, stage: routing, milestone: M2, status: implemented}

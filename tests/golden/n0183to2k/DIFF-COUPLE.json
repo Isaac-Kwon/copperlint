@@ -1,0 +1,42 @@
+{
+  "by_rule": null,
+  "rule": "DIFF-COUPLE",
+  "ruleset_entry": {
+    "needs": [
+      "tracks"
+    ],
+    "params": {
+      "angle_tol_deg": {
+        "source": "provisional default: pieces closer to parallel than this are parallel",
+        "value": 1.0
+      },
+      "escape_mm": {
+        "source": "provisional default: fan-out at either end pad is not judged",
+        "value": 1.5
+      },
+      "gap_search_mm": {
+        "source": "provisional default: parallel pieces further apart than this do not enter the pair's median gap",
+        "value": 1.0
+      },
+      "gap_tol": {
+        "source": "provisional default: edge gap up to (1 + tol) times the pair's own gap still counts as coupled",
+        "value": 0.5
+      },
+      "max_skew_mm": {
+        "source": "provisional default from the public corpus (9 measured pairs: median 1.2, 85th percentile 3.3, max 3.5 mm); tight interface limits belong in the intent pair (max_skew_mm), a hand-routed 0.15 mm would flag every corpus pair",
+        "value": 3.5
+      },
+      "max_uncoupled_mm": {
+        "source": "provisional default from the public corpus (7 measured pairs: median 3.1, 85th percentile 3.5, max 4.8 mm); the intent pair can set its own (max_uncoupled_mm)",
+        "value": 4.0
+      }
+    },
+    "priority": "P1",
+    "reason": "no differential pairs in the intent or the facts",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 9.0
+  },
+  "violations": []
+}

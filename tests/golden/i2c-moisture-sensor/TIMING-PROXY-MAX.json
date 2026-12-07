@@ -1,0 +1,12 @@
+{
+  "by_rule": null,
+  "rule": "TIMING-PROXY-MAX",
+  "ruleset_entry": {
+    "params": {},
+    "reason": "no matched group with a maximum length in the intent",
+    "status": "not_applicable",
+    "tier": "HARD",
+    "version": 1
+  },
+  "violations": []
+}
