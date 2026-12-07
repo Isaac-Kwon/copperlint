@@ -33,6 +33,7 @@ from copperlint.core.geometry import (
     courtyards_on_board,
     gap,
     outside_distance,
+    pad_box_on_board,
     penetration,
     point_to_board,
     sincos_q30,
@@ -42,6 +43,7 @@ from copperlint.core.model import (
     BoardStatic,
     Footprint,
     Outline,
+    PadKind,
     Placement,
     Point,
     Polygon,
@@ -590,6 +592,16 @@ def gen_decap_far(ctx: BoardCtx, variant: int) -> list[Result]:
     pool = [c for c in cands if ctx.static.footprints[c[0]].ref not in base] or cands
     row = _pick(ctx.rng(kind, 0), [c[0] for c in pool], variant)
     sweep = _sweep_mm(ctx.limits, "PROX-DECAP", ("max_distance_mm",), (3.5,), control=True)
+    reach = ctx.limits.mm("PROX-DECAP", "reach_mm")
+    base_limit = ctx.limits.mm("PROX-DECAP", "max_distance_mm") or 0
+    if reach and base_limit and reach > round(base_limit * 1.1):
+        # beyond reach_mm the rule stops treating the part as a decoupling capacitor: stay inside it
+        lo, hi = round(base_limit * 1.1), round(reach * 0.97)
+        sweep = [s for s in sweep if s[2] is not None and s[2] <= 1.0] + [
+            ("1.1x", lo, 1.1),
+            ("mid", (lo + hi) // 2, ((lo + hi) // 2) / base_limit),
+            ("reach", hi, hi / base_limit),
+        ]
     if row is None:
         return [
             Skip(kind, variant, m, "no same-side decoupling capacitor with a power pin") for m, _, _ in sweep
@@ -599,6 +611,10 @@ def gen_decap_far(ctx: BoardCtx, variant: int) -> list[Result]:
     out: list[Result] = []
     limit = ctx.limits.mm("PROX-DECAP", "max_distance_mm") or 0
     for label, d, factor in sweep:
+        reach = ctx.limits.mm("PROX-DECAP", "reach_mm")
+        if reach and d > reach:
+            out.append(Skip(kind, variant, label, "beyond reach_mm: the rule no longer treats it as a decap"))
+            continue
         if ctx.base_max("PROX-DECAP", fp.ref) >= nm_to_mm(d):
             out.append(Skip(kind, variant, label, "baseline already violates at or above this distance"))
             continue
@@ -890,7 +906,10 @@ def _nearest_boundary_point(outline: Outline, p: Point) -> Point:
 
 
 def _outside(fp: Footprint, pose: Pose, outline: Outline) -> int:
-    return max((outside_distance(p, outline) for p in _polys_at(fp, pose)), default=0)
+    """How far pad copper lies outside the outline (HARD-OUTLINE looks at pads; a courtyard overhang is
+    the soft EDGE-COURTYARD finding)."""
+    boxes = (pad_box_on_board(p, *pose) for p in fp.pads if p.kind != PadKind.NPTH)
+    return max((outside_distance(b, outline) for b in boxes), default=0)
 
 
 def gen_outline_out(ctx: BoardCtx, variant: int) -> list[Result]:
@@ -1142,7 +1161,8 @@ def _required_gap(ctx: BoardCtx, hi: int, hj: int) -> int:
     k_ppm = round(float(ctx.limits.get("DFA-SPACE", "k", 0.0)) * 1_000_000)
     min_dh = ctx.limits.mm("DFA-SPACE", "min_dh_mm") or 0
     dh = abs(hi - hj)
-    shadow = div_round(dh * k_ppm, 1_000_000) if dh >= min_dh else 0
+    on = ctx.limits.get("DFA-SPACE", "height_term", True) is not False
+    shadow = div_round(dh * k_ppm, 1_000_000) if dh >= min_dh and on else 0
     return max(base, shadow)
 
 
@@ -1151,6 +1171,9 @@ def gen_tall_short(ctx: BoardCtx, variant: int) -> list[Result]:
     kind = "tall_short"
     min_dh = ctx.limits.mm("DFA-SPACE", "min_dh_mm") or 0
     base = ctx.base_refs("DFA-SPACE")
+    if ctx.limits.get("DFA-SPACE", "height_term", True) is False and not ctx.limits.mm("DFA-SPACE", "gap_mm"):
+        why = "height term off, no base gap: nothing to violate (use --param DFA-SPACE.height_term=true)"
+        return [Skip(kind, variant, f"{f:g}gap", why) for f in SHORTFALL_FRACTIONS]
     labels = [f"{f:g}gap" for f in SHORTFALL_FRACTIONS]
     heights = {i: ctx.height_nm(i) for i in range(ctx.placement.n)}
     tall = sorted(

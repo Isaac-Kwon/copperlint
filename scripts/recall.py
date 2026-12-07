@@ -42,11 +42,11 @@ def mm(nm: int | None) -> float | None:
 
 
 def run_board(job: tuple[str, str, list[str] | None, int, str, int, str | None]) -> dict:
-    name, pcb, kinds, variants, seed, render_n, out_dir = job
+    name, pcb, kinds, variants, seed, render_n, out_dir, params = job
     try:
         read = load_board(Path(pcb))
         facts = board_facts(Path(pcb))
-        rs = D.default_run_ruleset(default_ruleset())
+        rs = D.default_run_ruleset(default_ruleset()).with_param_overrides(params)
         intent = load_intent(None)
         base = D.lint_state(read.static, read.placement, read.routing, intent, facts, rs)
         ctx = D.BoardCtx(
@@ -93,19 +93,17 @@ def run_board(job: tuple[str, str, list[str] | None, int, str, int, str | None])
         )  # fmt: skip
         if not out.detected and render_n and rendered < render_n and out_dir:
             rendered += 1
-            rec["image"] = _render_miss(ctx, r, out_dir)
+            rec["image"] = _render_miss(ctx, r, out_dir, rs)
         records.append(rec)
     return {"board": name, "error": None, "records": records}
 
 
-def _render_miss(ctx: D.BoardCtx, d: D.Defect, out_dir: str) -> str | None:
+def _render_miss(ctx: D.BoardCtx, d: D.Defect, out_dir: str, rs) -> str | None:
     from copperlint.render.report import marks_from_report
     from copperlint.render.svg import RenderOptions, render_svg
 
     try:
-        body = D.lint_state(
-            d.static, d.placement, d.routing, d.intent, ctx.facts, D.default_run_ruleset(default_ruleset())
-        )
+        body = D.lint_state(d.static, d.placement, d.routing, d.intent, ctx.facts, rs)
         rows = [i for i, fp in enumerate(d.static.footprints) if fp.ref in d.involved or fp.ref in d.refs]
         pts = [(int(d.placement.x[i]), int(d.placement.y[i])) for i in rows]
         m = 6_000_000
@@ -238,6 +236,9 @@ def main() -> int:
     ap.add_argument(
         "--render-misses", type=int, default=0, metavar="N", help="render up to N misses per board"
     )
+    ap.add_argument(
+        "--param", action="append", default=[], metavar="RULE.name=value", help="rule parameter override"
+    )
     ns = ap.parse_args()
 
     manifest = tomllib.loads((ROOT / "fixtures" / "manifest.toml").read_text(encoding="utf-8"))
@@ -248,7 +249,9 @@ def main() -> int:
             continue  # hold-out boards are never opened
         pcb = board_path(name, entry)
         if pcb is not None:
-            jobs.append((name, str(pcb), ns.kinds, ns.variants, ns.seed, ns.render_misses, str(ns.out)))
+            jobs.append(
+                (name, str(pcb), ns.kinds, ns.variants, ns.seed, ns.render_misses, str(ns.out), ns.param)
+            )
     ns.out.mkdir(parents=True, exist_ok=True)
     records: list[dict] = []
     with ProcessPoolExecutor(max_workers=ns.jobs) as pool:

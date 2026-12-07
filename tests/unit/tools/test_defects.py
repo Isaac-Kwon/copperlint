@@ -91,7 +91,7 @@ def synthetic() -> tuple[BoardStatic, Placement, Routing]:
     return static, placement, Routing()
 
 
-_RS = D.default_run_ruleset(default_ruleset())
+_RS = D.default_run_ruleset(default_ruleset()).with_param_overrides(["DFA-SPACE.height_term=true"])
 _INTENT: dict[str, Any] = {"schema": "copperlint/intent@0", "attestations": []}
 
 
@@ -197,15 +197,15 @@ def test_magnitudes_follow_the_rule_parameters(ctx: D.BoardCtx) -> None:
     by = {r.magnitude: r for r in res}
     assert by["1.1x"].limit_nm == 5 * MM
     assert abs((by["1.1x"].intended_nm or 0) - 5_500_000) <= 15_000
-    assert abs((by["5x"].intended_nm or 0) - 25 * MM) <= 60_000
+    assert abs((by["reach"].intended_nm or 0) - 0.97 * 6 * MM) <= 60_000  # stays inside reach_mm
     out = D.lint_state(by["1.1x"].static, by["1.1x"].placement, ctx.routing, _INTENT, ctx.facts, rs)
     assert any(v["rule"] == "PROX-DECAP" for v in out["violations"])
 
 
 def test_decap_far_label_and_distance(ctx: D.BoardCtx) -> None:
-    r = next(r for r in _results(ctx, "decap_far") if isinstance(r, D.Defect) and r.magnitude == "2x")
+    r = next(r for r in _results(ctx, "decap_far") if isinstance(r, D.Defect) and r.magnitude == "mid")
     assert r.rule == "PROX-DECAP" and r.tier == "SOFT" and r.refs == ("C1",)
-    assert abs((r.intended_nm or 0) - 2 * (r.limit_nm or 0)) <= 15_000
+    assert abs((r.intended_nm or 0) - round((r.limit_nm or 0) * (r.factor or 0))) <= 15_000
     out = _run(ctx, r)
     assert out.measured is not None and abs(out.measured - nm_mm(r.intended_nm or 0)) < 0.02
 
@@ -215,13 +215,12 @@ def nm_mm(nm: int) -> float:
 
 
 def test_overlap_depth_is_close_to_the_label(ctx: D.BoardCtx) -> None:
+    min_pen = ctx.limits.mm("HARD-OVERLAP", "min_penetration_mm") or 0
     for r in _results(ctx, "overlap"):
         assert isinstance(r, D.Defect)
         assert r.tier == "HARD" and len(r.refs) == 2
-        assert (
-            abs((r.intended_nm or 0) - float(r.magnitude.removesuffix("mm")) * MM)
-            <= 0.06 * float(r.magnitude.removesuffix("mm")) * MM + 5_000
-        )
+        want = round(min_pen * r.factor) if r.factor else round(float(r.magnitude.removesuffix("mm")) * MM)
+        assert abs((r.intended_nm or 0) - want) <= 0.06 * want + 5_000
 
 
 def test_keepout_adds_an_area_and_keeps_the_part(ctx: D.BoardCtx) -> None:
