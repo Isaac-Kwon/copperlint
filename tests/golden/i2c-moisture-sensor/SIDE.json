@@ -1,0 +1,100 @@
+{
+  "by_rule": {
+    "cost": 6.0,
+    "count": 2
+  },
+  "rule": "SIDE",
+  "ruleset_entry": {
+    "params": {
+      "allow_bottom_decaps_under_ic": {
+        "source": "provisional default; set by the intent when it allows bottom decoupling capacitors",
+        "value": false
+      },
+      "exempt_roles": {
+        "source": "provisional default",
+        "value": "mechanical,test_point"
+      }
+    },
+    "priority": "P2",
+    "status": "ran",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": [
+    {
+      "at_mm": [
+        91.5,
+        22.5
+      ],
+      "cost": 3.0,
+      "fix": [
+        {
+          "args": {
+            "ref": "P2",
+            "side": "top"
+          },
+          "tool": "flip"
+        },
+        {
+          "args": {
+            "ref": "P2"
+          },
+          "tool": "legalise"
+        }
+      ],
+      "hint": "P2 is on the bottom side; single-sided assembly prefers top.",
+      "id": "SIDE:6e04943c3a4e",
+      "ids": [
+        "/00000000-0000-0000-0000-000054e1fe0e"
+      ],
+      "limit": 0,
+      "measured": 1,
+      "priority": "P2",
+      "refs": [
+        "P2"
+      ],
+      "rule": "SIDE",
+      "side": "bottom",
+      "tier": "SOFT",
+      "unit": "count"
+    },
+    {
+      "at_mm": [
+        98.0,
+        43.0
+      ],
+      "cost": 3.0,
+      "fix": [
+        {
+          "args": {
+            "ref": "P1",
+            "side": "top"
+          },
+          "tool": "flip"
+        },
+        {
+          "args": {
+            "ref": "P1"
+          },
+          "tool": "legalise"
+        }
+      ],
+      "hint": "P1 is on the bottom side; single-sided assembly prefers top.",
+      "id": "SIDE:c6d5b71665c0",
+      "ids": [
+        "fp:00000000-0000-0000-0000-00005b3f6bdc"
+      ],
+      "limit": 0,
+      "measured": 1,
+      "priority": "P2",
+      "refs": [
+        "P1"
+      ],
+      "rule": "SIDE",
+      "side": "bottom",
+      "tier": "SOFT",
+      "unit": "count"
+    }
+  ]
+}

@@ -1,0 +1,23 @@
+{
+  "by_rule": {
+    "count": 0,
+    "magnitude": 0.0
+  },
+  "rule": "HARD-ANCHOR",
+  "ruleset_entry": {
+    "params": {
+      "rot_tol_mdeg": {
+        "source": "provisional default: rotations are discrete, so exact",
+        "value": 0
+      },
+      "tolerance_mm": {
+        "source": "provisional default: about half of a typical 0.1 mm connector tolerance",
+        "value": 0.05
+      }
+    },
+    "status": "ran",
+    "tier": "HARD",
+    "version": 1
+  },
+  "violations": []
+}

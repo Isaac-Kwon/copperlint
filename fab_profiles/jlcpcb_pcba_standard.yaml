@@ -1,4 +1,4 @@
-# Generated from the fab page quoted in each value's source.note; verify with scripts/check_fab_profiles.py
+# Generated from the fab page quoted in each value's source.quote; verify with scripts/check_fab_profiles.py
 schema: copperlint/fab@0
 name: jlcpcb_pcba_std@2026-12
 description: JLCPCB assembly (Standard PCBA). The page publishes no component-to-component spacing or board-edge keep-out,
@@ -17,8 +17,9 @@ values:
       title: PCB Assembly Capabilities - PCB Assembly Technical Capabilities
       url: https://jlcpcb.com/capabilities/pcb-assembly-capabilities
       retrieved: '2026-12-07'
-      note: 'Minimum IC Pin Spacing 0.4mm 0.35mm || Minimum supported lead pitch: - Standard PCBA service: 0.35 mm - Economy
-        PCBA service: 0.40 mm'
+      quote:
+      - Minimum IC Pin Spacing 0.4mm 0.35mm
+      - 'Minimum supported lead pitch: - Standard PCBA service: 0.35 mm - Economy PCBA service: 0.40 mm'
   min_bga_pitch:
     unit: mm
     hard_min: 0.3
@@ -27,7 +28,8 @@ values:
       title: PCB Assembly Capabilities - PCB Assembly Technical Capabilities
       url: https://jlcpcb.com/capabilities/pcb-assembly-capabilities
       retrieved: '2026-12-07'
-      note: Minimum BGA Spacing 0.5mm(center to center) 0.3mm(center to center)
+      quote:
+      - Minimum BGA Spacing 0.5mm(center to center) 0.3mm(center to center)
   min_single_board_width:
     unit: mm
     hard_min: 70
@@ -36,4 +38,5 @@ values:
       title: PCB Assembly Capabilities - FAQs
       url: https://jlcpcb.com/capabilities/pcb-assembly-capabilities
       retrieved: '2026-12-07'
-      note: 'Standard PCBA: 70 × 70 mm to 460 × 500 mm'
+      quote:
+      - 'Standard PCBA: 70 × 70 mm to 460 × 500 mm'

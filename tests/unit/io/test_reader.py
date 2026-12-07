@@ -407,3 +407,90 @@ def test_committed_boards_parse(path: Path) -> None:
     assert all(fp.courtyard_mount or "courtyard_missing" in kinds(r) for fp in r.static.footprints)
     # coordinates are board-local and centred
     assert abs(int(r.placement.x.mean())) < 200 * MM
+
+
+def test_via_protection_tokens() -> None:
+    body = (
+        '(via (at 110 110) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (capping yes)'
+        " (covering (front yes) (back no)) (plugging (front no) (back yes)) (filling yes)"
+        ' (net "A") (uuid "v1"))'
+        '(via (at 111 110) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net "A") (uuid "v2"))'
+    )
+    v1, v2 = parse_board(board(body)).routing.vias
+    assert (v1.filling, v1.capping, v1.plugging, v1.covering) == (True, True, (False, True), (True, False))
+    assert (v2.filling, v2.capping, v2.plugging, v2.covering) == (None, None, None, None)
+
+
+_ZONE = (
+    '(zone (net 0) (net_name "GND") (layer "F.Cu") (uuid "{u}") {extra}'
+    " (polygon (pts (xy 100 100) (xy 120 100) (xy 120 120) (xy 100 120))) {tail})"
+)
+
+
+@pytest.mark.parametrize(
+    ("extra", "tail", "expect"),
+    [
+        (
+            "(connect_pads (clearance 0.2)) (min_thickness 0.25) (fill yes (thermal_gap 0.3) "
+            "(thermal_bridge_width 0.4))",
+            "",
+            (True, False, "thermal", 300_000, 400_000, 250_000, False),
+        ),
+        (
+            "(connect_pads yes (clearance 0.2)) (fill yes (mode hatch) (hatch_thickness 1))",
+            "",
+            (True, True, "solid", None, None, None, False),
+        ),
+        (
+            "(connect_pads thru_hole_only (clearance 0.2)) (fill (thermal_gap 0.5))",
+            "",
+            (False, False, "tht_only", 500_000, None, None, False),
+        ),
+        ("(connect_pads no (clearance 0.2))", "", (False, False, "none", None, None, None, False)),
+        ("(attr (teardrop (type padvia)))", "", (False, False, "thermal", None, None, None, True)),
+    ],
+)
+def test_zone_attributes(extra: str, tail: str, expect: tuple[object, ...]) -> None:
+    z = parse_board(board(_ZONE.format(u="z1", extra=extra, tail=tail))).routing.zones[0]
+    got = (
+        z.is_filled,
+        z.hatched,
+        z.connect_pads,
+        z.thermal_gap,
+        z.thermal_bridge_width,
+        z.min_thickness,
+        z.teardrop,
+    )
+    assert got == expect
+
+
+def test_pad_zone_overrides_and_die_length() -> None:
+    fp = (
+        '(footprint "Lib:Part" (layer "F.Cu") (uuid "u1") (at 105 105)'
+        '(property "Reference" "U1" (at 0 0 0) (layer "F.SilkS"))'
+        ' (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu") (zone_connect 2) (thermal_bridge_width 0.3)'
+        " (thermal_gap 0.25) (die_length 1.5))"
+        ' (pad "2" smd rect (at 2 0) (size 1 1) (layers "F.Cu") (zone_connect 0))'
+        ' (pad "3" smd rect (at 4 0) (size 1 1) (layers "F.Cu")))'
+    )
+    p1, p2, p3 = parse_board(board(fp)).static.footprints[0].pads
+    assert (p1.zone_connect, p1.thermal_bridge_width, p1.thermal_gap, p1.die_length) == (
+        "solid",
+        300_000,
+        250_000,
+        1_500_000,
+    )
+    assert (p2.zone_connect, p2.die_length) == ("none", None)
+    assert (p3.zone_connect, p3.thermal_gap) == ("inherit", None)
+
+
+def test_stackup_usage_and_from_file() -> None:
+    su = parse_board(board(general="")).static.stackup
+    assert su.from_file is False
+    assert [layer.usage for layer in su.layers] == ["signal", "signal", "signal"]
+    setup = (
+        '(stackup (layer "F.Cu" (type "copper") (thickness 0.035))'
+        ' (layer "B.Cu" (type "copper") (thickness 0.035)))'
+    )
+    su = parse_board(board(setup=setup)).static.stackup
+    assert su.from_file is True and [layer.usage for layer in su.layers] == ["signal", "signal"]

@@ -33,7 +33,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, fields, is_dataclass
 from enum import Enum, IntEnum, StrEnum
 from functools import cached_property
-from typing import Any, Final, TypeAlias
+from typing import Any, Final, Literal, TypeAlias
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -41,6 +41,11 @@ from numpy.typing import ArrayLike, NDArray
 from copperlint.core.units import FULL_TURN_MDEG, MilliDeg, Nm, check_coords, coord
 
 Point: TypeAlias = tuple[Nm, Nm]
+
+ZoneConnect: TypeAlias = Literal["thermal", "solid", "tht_only", "none"]
+"""How a zone joins pads of its net: thermal spokes, solid, through-hole pads only, or not at all."""
+PadZoneConnect: TypeAlias = Literal["inherit", "none", "thermal", "solid", "tht_only"]
+"""Per-pad override of the zone's connection mode; ``inherit`` follows the zone."""
 
 HASH_PREFIX: Final = "sha256:"
 _HASH_RE: Final = re.compile(r"^sha256:[0-9a-f]{64}$")
@@ -182,10 +187,28 @@ class Pad:
     primitives: tuple[Polygon, ...] = ()
     """Custom pad shape, pad-local frame."""
     uuid: str | None = None
+    zone_connect: PadZoneConnect = "inherit"
+    """Pad override of the zone connection mode (file: 0 none, 1 thermal, 2 solid, 3 THT only)."""
+    thermal_bridge_width: Nm | None = None
+    """Pad override of the thermal spoke width; None = inherit from the zone."""
+    thermal_gap: Nm | None = None
+    """Pad override of the thermal gap; None = inherit from the zone."""
+    die_length: Nm | None = None
+    """Length inside the package from die to pad (``(die_length)``); None = not given."""
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "at", _point(self.at))
         _angle(self.angle)
+        if self.zone_connect not in ("inherit", "none", "thermal", "solid", "tht_only"):
+            raise ValueError(f"bad pad zone_connect {self.zone_connect!r}")
+        for name in ("thermal_bridge_width", "thermal_gap"):
+            v = getattr(self, name)
+            if v is not None and (isinstance(v, bool) or not isinstance(v, int) or v < 0):
+                raise ValueError(f"pad {name} must be a non-negative int or None, got {v!r}")
+        if self.die_length is not None and (
+            isinstance(self.die_length, bool) or not isinstance(self.die_length, int) or self.die_length < 0
+        ):
+            raise ValueError(f"die_length must be a non-negative int or None, got {self.die_length!r}")
         object.__setattr__(self, "size", _size(self.size, "pad size"))
         if self.drill is not None:
             object.__setattr__(self, "drill", _size(self.drill, "drill"))
@@ -275,6 +298,8 @@ class StackLayer:
     material: str | None = None
     epsilon_r_milli: int | None = None
     """Relative permittivity x 1000."""
+    usage: str | None = None
+    """Copper layers only: ``signal``, ``power``, ``mixed`` or ``jumper``; None = unknown."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -282,6 +307,8 @@ class StackUp:
     layers: tuple[StackLayer, ...]
     """Top to bottom."""
     board_thickness: Nm
+    from_file: bool = False
+    """True when the file has a ``(stackup)`` section; False when the reader synthesised the layer list."""
 
     def __post_init__(self) -> None:
         _positive(self.board_thickness, "board thickness")
@@ -432,10 +459,24 @@ class Via:
     kind: ViaKind = ViaKind.THROUGH
     net: str | None = None
     uuid: str | None = None
+    filling: bool | None = None
+    """Hole filled with resin or paste (IPC-4761 type VII); None = token absent (older file)."""
+    capping: bool | None = None
+    """Filled hole capped with copper; None = token absent."""
+    plugging: tuple[bool, bool] | None = None
+    """Hole plugged on (front, back); None = token absent."""
+    covering: tuple[bool, bool] | None = None
+    """Via covered with solder mask on (front, back); None = token absent."""
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "at", _point(self.at))
         _positive(self.size, "via size")
+        for name in ("plugging", "covering"):
+            v = getattr(self, name)
+            if v is not None:
+                if len(v) != 2:
+                    raise ValueError(f"via {name} needs (front, back)")
+                object.__setattr__(self, name, (bool(v[0]), bool(v[1])))
         _positive(self.drill, "via drill")
         if self.drill >= self.size:
             raise ValueError("via drill must be smaller than its size")
@@ -458,6 +499,26 @@ class Zone:
     name: str = ""
     priority: int = 0
     uuid: str | None = None
+    is_filled: bool = False
+    """The file says the zone is filled (``(fill yes ...)``); ``filled`` may still be empty."""
+    hatched: bool = False
+    """Fill pattern is hatch (``(mode hatch)``), so ``filled`` is a grid and not a plane."""
+    connect_pads: ZoneConnect = "thermal"
+    """Pad connection mode: keyword absent = thermal, ``yes`` = solid, ``thru_hole_only``, ``no``."""
+    thermal_gap: Nm | None = None
+    thermal_bridge_width: Nm | None = None
+    """Thermal spoke width."""
+    min_thickness: Nm | None = None
+    teardrop: bool = False
+    """The zone is a teardrop zone (``(attr (teardrop ...))``)."""
+
+    def __post_init__(self) -> None:
+        if self.connect_pads not in ("thermal", "solid", "tht_only", "none"):
+            raise ValueError(f"bad zone connect_pads {self.connect_pads!r}")
+        for name in ("thermal_gap", "thermal_bridge_width", "min_thickness"):
+            v = getattr(self, name)
+            if v is not None and (isinstance(v, bool) or not isinstance(v, int) or v < 0):
+                raise ValueError(f"zone {name} must be a non-negative int or None, got {v!r}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -612,9 +673,11 @@ __all__ = [
     "StackLayer",
     "StackUp",
     "Track",
+    "PadZoneConnect",
     "Via",
     "ViaKind",
     "Zone",
+    "ZoneConnect",
     "attestations_hash",
     "canonical_json",
     "document_hash",

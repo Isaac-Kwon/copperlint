@@ -103,13 +103,15 @@ class ComponentKnowledge:
         locations: ModelLocations | None = None,
         cache: BoxCache | None = None,
         tables: tuple[PackageTable, RoleTable] | None = None,
+        read_heights: bool = True,
     ):
+        self.read_heights = read_heights
         self.locations = locations or ModelLocations.from_environment()
         self.cache = cache if cache is not None else BoxCache()
         self.packages, self.roles = tables if tables is not None else load_tables()
 
     def height_nm(self, model_path: str | None, transform: ModelTransform = IDENTITY) -> int | None:
-        if not model_path:
+        if not model_path or not self.read_heights:
             return None
         file = resolve_model_file(model_path, self.locations)
         if file is None:

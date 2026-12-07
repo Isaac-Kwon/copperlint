@@ -1,0 +1,375 @@
+{
+  "by_rule": {
+    "count": 9,
+    "magnitude": 17.87199
+  },
+  "rule": "HARD-OVERLAP",
+  "ruleset_entry": {
+    "params": {
+      "exempt_pairs": {
+        "source": "provisional default: none; shield cans and alternative footprints",
+        "value": ""
+      },
+      "min_area_nm2": {
+        "source": "provisional default: any positive overlap counts",
+        "value": 0
+      }
+    },
+    "status": "ran",
+    "tier": "HARD",
+    "version": 1
+  },
+  "violations": [
+    {
+      "at_mm": [
+        101.778,
+        101.651
+      ],
+      "fix": [
+        {
+          "args": {
+            "dx_mm": 0.0,
+            "dy_mm": -4.89133,
+            "ref": "REF**"
+          },
+          "tool": "nudge"
+        },
+        {
+          "args": {
+            "ref": "REF**"
+          },
+          "tool": "legalise"
+        }
+      ],
+      "hint": "REF** and REF** courtyards overlap on top by 18.8078 mm² (needs 4.89033 mm separation).",
+      "id": "HARD-OVERLAP:056b8bf3ce20",
+      "ids": [
+        "fp:00000000-0000-0000-0000-00005c3cc3ec",
+        "fp:00000000-0000-0000-0000-00005c3cc637"
+      ],
+      "limit": 0.0,
+      "magnitude_mm": 4.89033,
+      "measured": 18.807816,
+      "refs": [
+        "REF**",
+        "REF**"
+      ],
+      "rule": "HARD-OVERLAP",
+      "side": "top",
+      "tier": "HARD",
+      "unit": "mm2"
+    },
+    {
+      "at_mm": [
+        101.778,
+        101.6035
+      ],
+      "fix": [
+        {
+          "args": {
+            "dx_mm": 0.0,
+            "dy_mm": -4.79633,
+            "ref": "REF**"
+          },
+          "tool": "nudge"
+        },
+        {
+          "args": {
+            "ref": "REF**"
+          },
+          "tool": "legalise"
+        }
+      ],
+      "hint": "REF** and REF** courtyards overlap on top by 18.3426 mm² (needs 4.79533 mm separation).",
+      "id": "HARD-OVERLAP:77db7c88339a",
+      "ids": [
+        "fp:00000000-0000-0000-0000-00005c3cc637",
+        "fp:00000000-0000-0000-0000-00005c3cc7e3"
+      ],
+      "limit": 0.0,
+      "magnitude_mm": 4.79533,
+      "measured": 18.3426,
+      "refs": [
+        "REF**",
+        "REF**"
+      ],
+      "rule": "HARD-OVERLAP",
+      "side": "top",
+      "tier": "HARD",
+      "unit": "mm2"
+    },
+    {
+      "at_mm": [
+        101.778,
+        101.6035
+      ],
+      "fix": [
+        {
+          "args": {
+            "dx_mm": 0.0,
+            "dy_mm": -4.79633,
+            "ref": "REF**"
+          },
+          "tool": "nudge"
+        },
+        {
+          "args": {
+            "ref": "REF**"
+          },
+          "tool": "legalise"
+        }
+      ],
+      "hint": "REF** and REF** courtyards overlap on top by 18.3426 mm² (needs 4.79533 mm separation).",
+      "id": "HARD-OVERLAP:a0aaaf080b4f",
+      "ids": [
+        "fp:00000000-0000-0000-0000-00005c3cc3ec",
+        "fp:00000000-0000-0000-0000-00005c3cc7e3"
+      ],
+      "limit": 0.0,
+      "magnitude_mm": 4.79533,
+      "measured": 18.3426,
+      "refs": [
+        "REF**",
+        "REF**"
+      ],
+      "rule": "HARD-OVERLAP",
+      "side": "top",
+      "tier": "HARD",
+      "unit": "mm2"
+    },
+    {
+      "at_mm": [
+        125.93,
+        122.108988
+      ],
+      "fix": [
+        {
+          "args": {
+            "dx_mm": 1.141,
+            "dy_mm": 0.0,
+            "ref": "U1"
+          },
+          "tool": "nudge"
+        },
+        {
+          "args": {
+            "ref": "U1"
+          },
+          "tool": "legalise"
+        }
+      ],
+      "hint": "U2 and U1 courtyards overlap on top by 39.2037 mm² (needs 1.14 mm separation).",
+      "id": "HARD-OVERLAP:4a5ae138a6a3",
+      "ids": [
+        "/00000000-0000-0000-0000-000059e27669",
+        "/00000000-0000-0000-0000-000059e37a8b"
+      ],
+      "limit": 0.0,
+      "magnitude_mm": 1.14,
+      "measured": 39.203714,
+      "refs": [
+        "U2",
+        "U1"
+      ],
+      "rule": "HARD-OVERLAP",
+      "side": "top",
+      "tier": "HARD",
+      "unit": "mm2"
+    },
+    {
+      "at_mm": [
+        103.964,
+        102.0
+      ],
+      "fix": [
+        {
+          "args": {
+            "dx_mm": -0.529,
+            "dy_mm": 0.0,
+            "ref": "REF**"
+          },
+          "tool": "nudge"
+        },
+        {
+          "args": {
+            "ref": "REF**"
+          },
+          "tool": "legalise"
+        }
+      ],
+      "hint": "J3 and REF** courtyards overlap on top by 1.08307 mm² (needs 0.528 mm separation).",
+      "id": "HARD-OVERLAP:07d6e5d4283e",
+      "ids": [
+        "/00000000-0000-0000-0000-00005ab13587",
+        "fp:00000000-0000-0000-0000-00005c3cc637"
+      ],
+      "limit": 0.0,
+      "magnitude_mm": 0.528,
+      "measured": 1.083068,
+      "refs": [
+        "J3",
+        "REF**"
+      ],
+      "rule": "HARD-OVERLAP",
+      "side": "top",
+      "tier": "HARD",
+      "unit": "mm2"
+    },
+    {
+      "at_mm": [
+        103.964,
+        102.0
+      ],
+      "fix": [
+        {
+          "args": {
+            "dx_mm": -0.529,
+            "dy_mm": 0.0,
+            "ref": "REF**"
+          },
+          "tool": "nudge"
+        },
+        {
+          "args": {
+            "ref": "REF**"
+          },
+          "tool": "legalise"
+        }
+      ],
+      "hint": "J3 and REF** courtyards overlap on top by 1.08307 mm² (needs 0.528 mm separation).",
+      "id": "HARD-OVERLAP:32335d0740d8",
+      "ids": [
+        "/00000000-0000-0000-0000-00005ab13587",
+        "fp:00000000-0000-0000-0000-00005c3cc3ec"
+      ],
+      "limit": 0.0,
+      "magnitude_mm": 0.528,
+      "measured": 1.083068,
+      "refs": [
+        "J3",
+        "REF**"
+      ],
+      "rule": "HARD-OVERLAP",
+      "side": "top",
+      "tier": "HARD",
+      "unit": "mm2"
+    },
+    {
+      "at_mm": [
+        103.964,
+        102.0
+      ],
+      "fix": [
+        {
+          "args": {
+            "dx_mm": -0.529,
+            "dy_mm": 0.0,
+            "ref": "REF**"
+          },
+          "tool": "nudge"
+        },
+        {
+          "args": {
+            "ref": "REF**"
+          },
+          "tool": "legalise"
+        }
+      ],
+      "hint": "J3 and REF** courtyards overlap on top by 1.07516 mm² (needs 0.528 mm separation).",
+      "id": "HARD-OVERLAP:6559a32db580",
+      "ids": [
+        "/00000000-0000-0000-0000-00005ab13587",
+        "fp:00000000-0000-0000-0000-00005c3cc7e3"
+      ],
+      "limit": 0.0,
+      "magnitude_mm": 0.528,
+      "measured": 1.075165,
+      "refs": [
+        "J3",
+        "REF**"
+      ],
+      "rule": "HARD-OVERLAP",
+      "side": "top",
+      "tier": "HARD",
+      "unit": "mm2"
+    },
+    {
+      "at_mm": [
+        150.6515,
+        113.589
+      ],
+      "fix": [
+        {
+          "args": {
+            "dx_mm": 0.418,
+            "dy_mm": 0.0,
+            "ref": "R1"
+          },
+          "tool": "nudge"
+        },
+        {
+          "args": {
+            "ref": "R1"
+          },
+          "tool": "legalise"
+        }
+      ],
+      "hint": "U1 and R1 courtyards overlap on top by 5.11242 mm² (needs 0.417 mm separation).",
+      "id": "HARD-OVERLAP:901905fcfff9",
+      "ids": [
+        "/00000000-0000-0000-0000-000059e37a8b",
+        "/00000000-0000-0000-0000-00005c306df8"
+      ],
+      "limit": 0.0,
+      "magnitude_mm": 0.417,
+      "measured": 5.11242,
+      "refs": [
+        "U1",
+        "R1"
+      ],
+      "rule": "HARD-OVERLAP",
+      "side": "top",
+      "tier": "HARD",
+      "unit": "mm2"
+    },
+    {
+      "at_mm": [
+        150.735,
+        104.306
+      ],
+      "fix": [
+        {
+          "args": {
+            "dx_mm": 0.251,
+            "dy_mm": 0.0,
+            "ref": "Q1"
+          },
+          "tool": "nudge"
+        },
+        {
+          "args": {
+            "ref": "Q1"
+          },
+          "tool": "legalise"
+        }
+      ],
+      "hint": "U1 and Q1 courtyards overlap on top by 1.265 mm² (needs 0.25 mm separation).",
+      "id": "HARD-OVERLAP:075adeccf8fe",
+      "ids": [
+        "/00000000-0000-0000-0000-000059e37a8b",
+        "/00000000-0000-0000-0000-00005c306d5d"
+      ],
+      "limit": 0.0,
+      "magnitude_mm": 0.25,
+      "measured": 1.265,
+      "refs": [
+        "U1",
+        "Q1"
+      ],
+      "rule": "HARD-OVERLAP",
+      "side": "top",
+      "tier": "HARD",
+      "unit": "mm2"
+    }
+  ]
+}

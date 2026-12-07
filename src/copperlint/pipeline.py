@@ -1,8 +1,8 @@
 """End-to-end lint pipeline: board file, fab profile, intent, facts, rules, optional kicad-cli DRC.
 
 This is the I/O side of linting. It reads files, never writes the board, and hands plain values to the
-pure engine. Facts come from an injectable provider so the extractor can be wired in without touching
-this module.
+pure engine. Facts come from the facts extractor by default (``lint_board`` and ``board_facts`` also feed it
+the board text for 3D-model heights); an injectable provider replaces it, e.g. in tests.
 """
 
 from __future__ import annotations
@@ -17,14 +17,18 @@ import yaml
 from jsonschema import Draft202012Validator
 
 from copperlint.core.model import BoardStatic, Placement, Routing
-from copperlint.io.kicad_file.drc_import import FootprintRef, import_drc
-from copperlint.io.kicad_file.reader import ReadError, ReadWarning, load_board
+from copperlint.intent.facts import extract_facts
+from copperlint.io.component_loader import ComponentKnowledge
+from copperlint.io.facts_inputs import component_infos
+from copperlint.io.kicad_file.drc_import import FootprintRef, ImportOptions, import_drc
+from copperlint.io.kicad_file.reader import ReadError, ReadResult, ReadWarning, load_board
 from copperlint.rules.engine import lint
 from copperlint.rules.registry import REGISTRY, RuleSet, load_catalog
 from copperlint.rules.report import Report
 from copperlint.rules.weights import OFF, resolve_priority
 
-FactsProvider = Callable[[BoardStatic, Placement, Routing], Mapping[str, Any]]
+FactsProvider = Callable[[BoardStatic, Placement, Routing, Mapping[str, Any]], Mapping[str, Any]]
+"""``(static, placement, routing, intent_doc) -> facts``."""
 
 ROOT: Final = Path(__file__).resolve().parents[2]
 FAB_DIR: Final = ROOT / "fab_profiles"
@@ -33,20 +37,41 @@ RULESET_VERSION: Final = "0.1.0"
 """Part of the state hash. Change it whenever rules, weights or scales change."""
 NO_FAB: Final[Mapping[str, Any]] = {"schema": "copperlint/fab@0", "name": "none", "values": {}}
 OVERLAP_RULE: Final = "HARD-OVERLAP"
-DRC_OVERLAP_RULE: Final = "DRC-courtyards_overlap"
 
 
 class PipelineError(Exception):
     """Bad input (board, fab profile, intent) or a failed tool run. The CLI turns this into exit code 2."""
 
 
-def no_facts(static: BoardStatic, placement: Placement, routing: Routing) -> Mapping[str, Any]:
-    """Default facts provider: no facts. The facts extractor replaces it."""
-    return {}
+def facts_from_fields(
+    static: BoardStatic, placement: Placement, routing: Routing, intent_doc: Mapping[str, Any]
+) -> Mapping[str, Any]:
+    """Facts of an in-memory board: the extractor with no component knowledge (heights and package
+    classes come from the footprints' own fields)."""
+    return extract_facts(static, routing, intent_doc, {})
 
 
-DEFAULT_FACTS_PROVIDER: FactsProvider = no_facts
-"""Used when the caller passes no provider. The facts extractor is wired in here."""
+DEFAULT_FACTS_PROVIDER: FactsProvider = facts_from_fields
+"""Used by ``lint_model`` when the caller passes no provider (no file, so no 3D-model heights)."""
+
+
+def _board_provider(text: str, read: ReadResult, knowledge: ComponentKnowledge | None) -> FactsProvider:
+    """Provider for a board file: the extractor with component infos (package class, role, STEP height)."""
+
+    def provider(
+        static: BoardStatic, placement: Placement, routing: Routing, intent_doc: Mapping[str, Any]
+    ) -> Mapping[str, Any]:
+        return extract_facts(static, routing, intent_doc, component_infos(text, read, knowledge))
+
+    return provider
+
+
+def _load_text_and_board(board: Path) -> tuple[str, ReadResult]:
+    try:
+        text = Path(board).read_text(encoding="utf-8")
+        return text, load_board(Path(board))
+    except (OSError, UnicodeDecodeError, ReadError) as exc:
+        raise PipelineError(f"cannot read board {board}: {exc}") from exc
 
 
 class _PlainLoader(yaml.SafeLoader):
@@ -159,15 +184,8 @@ def run_drc(
         for i, fp in enumerate(static.footprints)
     ]
     pads = {pad.uuid: fp.ref for fp in static.footprints for pad in fp.pads if pad.uuid}
-    imported = import_drc(run.report, refs, pads)
-    rows = imported.violations
-    dropped = dict(imported.dropped)
-    if drop_overlap:
-        kept = [v for v in rows if v["rule"] != DRC_OVERLAP_RULE]
-        if len(kept) != len(rows):
-            dropped["courtyards_overlap (replaced by native rule)"] = len(rows) - len(kept)
-        rows = kept
-    return rows, dropped, imported.kicad_version
+    imported = import_drc(run.report, refs, pads, ImportOptions(drop_courtyards_overlap=drop_overlap))
+    return imported.violations, dict(imported.dropped), imported.kicad_version
 
 
 def lint_model(
@@ -184,12 +202,13 @@ def lint_model(
 ) -> Report:
     """Lint an in-memory board: facts from the provider, then the engine. No file access."""
     rs = ruleset if ruleset is not None else default_ruleset()
-    facts = (facts_provider or DEFAULT_FACTS_PROVIDER)(static, placement, routing)
+    intent = intent_doc if intent_doc is not None else load_intent(None)
+    facts = (facts_provider or DEFAULT_FACTS_PROVIDER)(static, placement, routing, intent)
     return lint(
         static,
         placement,
         routing,
-        intent_doc if intent_doc is not None else load_intent(None),
+        intent,
         fab_doc if fab_doc is not None else NO_FAB,
         rs,
         generated_at=generated_at,
@@ -205,15 +224,17 @@ def lint_board(
     intent: Path | None = None,
     drc: bool = False,
     facts_provider: FactsProvider | None = None,
+    knowledge: ComponentKnowledge | None = None,
     ruleset: RuleSet | None = None,
     generated_at: str | None = None,
     kicad_cli: Path | None = None,
 ) -> LintResult:
-    """Lint one board file. The file is only read; DRC runs on a temporary copy."""
-    try:
-        read = load_board(board)
-    except (OSError, UnicodeDecodeError, ReadError) as exc:
-        raise PipelineError(f"cannot read board {board}: {exc}") from exc
+    """Lint one board file. The file is only read; DRC runs on a temporary copy.
+
+    Facts come from the extractor with ``knowledge`` (default: the local 3D-model library) unless
+    ``facts_provider`` is given.
+    """
+    text, read = _load_text_and_board(board)
     fab_doc = load_fab(fab)
     intent_doc = load_intent(intent)
     rs = ruleset if ruleset is not None else default_ruleset()
@@ -233,7 +254,7 @@ def lint_board(
         read.routing,
         fab_doc=fab_doc,
         intent_doc=intent_doc,
-        facts_provider=facts_provider,
+        facts_provider=facts_provider or _board_provider(text, read, knowledge),
         ruleset=rs,
         generated_at=generated_at,
         external=external,
@@ -241,9 +262,13 @@ def lint_board(
     return result
 
 
-def board_facts(board: Path, facts_provider: FactsProvider | None = None) -> Mapping[str, Any]:
-    try:
-        read = load_board(board)
-    except (OSError, UnicodeDecodeError, ReadError) as exc:
-        raise PipelineError(f"cannot read board {board}: {exc}") from exc
-    return (facts_provider or DEFAULT_FACTS_PROVIDER)(read.static, read.placement, read.routing)
+def board_facts(
+    board: Path,
+    *,
+    intent: Path | None = None,
+    facts_provider: FactsProvider | None = None,
+    knowledge: ComponentKnowledge | None = None,
+) -> Mapping[str, Any]:
+    text, read = _load_text_and_board(board)
+    provider = facts_provider or _board_provider(text, read, knowledge)
+    return provider(read.static, read.placement, read.routing, load_intent(intent))

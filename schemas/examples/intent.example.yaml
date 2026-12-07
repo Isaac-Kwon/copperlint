@@ -36,6 +36,7 @@ anchors:
     component: J_USB
     edge: W
     overhang_mm: 0.8
+    external: true
     provenance: {by: human}
     status: approved
   - id: HOLE_NE
@@ -74,6 +75,16 @@ net_classes:
     kind: clock
     provenance: {by: auto}
     status: approved
+  - id: NC_3V3
+    nets: ["+3V3"]
+    kind: power
+    max_current_a: 0.8
+    source: U_BUCK.VOUT
+    loads:
+      - {pin: U_MCU.14, current_a: 0.15}
+      - {pin: U_ADC.1, current_a: 0.02}
+    provenance: {by: ai, evidence: "datasheet supply currents", source: planner}
+    status: proposed
 
 matched_groups:
   - id: MG_USB
@@ -81,6 +92,41 @@ matched_groups:
     max_skew_mm: 0.15
     provenance: {by: auto, evidence: "diff pair candidate USB_D+/USB_D-"}
     status: approved
+  - id: MG_QSPI_CLK
+    nets: ["QSPI_CLK+QSPI_CLK_T", QSPI_D0]   # A+B: series-terminated chain, lengths add up
+    max_skew_mm: 2.0
+    provenance: {by: human}
+    status: approved
+
+diff_pairs:
+  - id: DP_USB
+    p: USB_D+
+    n: USB_D-
+    gap_mm: 0.15
+    max_skew_mm: 0.15
+    max_uncoupled_mm: 5
+    provenance: {by: auto, evidence: "USB data pair"}
+    status: approved
+
+current_paths:
+  - id: CP_MOTOR
+    from: J_USB.1
+    to: U_BUCK.VIN
+    current_a: 2.5
+    provenance: {by: human, evidence: "motor supply budget"}
+    status: approved
+
+kelvin:
+  - id: KV_SHUNT
+    sense_pins: [U_ADC.2, U_ADC.3]
+    at_pins: [R_SHUNT.1, R_SHUNT.2]
+    provenance: {by: human, evidence: "shunt measurement"}
+    status: approved
+
+decap:
+  allow_bottom_under_ic: true
+  provenance: {by: human}
+  status: approved
 
 thermal_pairs:
   - id: TP_BUCK_ADC

@@ -1,0 +1,67 @@
+{
+  "by_rule": {
+    "cost": 2.590407,
+    "count": 1
+  },
+  "rule": "HPWL",
+  "ruleset_entry": {
+    "params": {
+      "class_weight_clock": {
+        "source": "provisional default (off)",
+        "value": 1
+      },
+      "class_weight_high_speed": {
+        "source": "provisional default (off)",
+        "value": 1
+      },
+      "critical_weight": {
+        "source": "provisional default; an int keeps the numerator exact",
+        "value": 2
+      }
+    },
+    "priority": "P2",
+    "status": "ran",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": [
+    {
+      "at_mm": [
+        129.6775,
+        119.3225
+      ],
+      "cost": 2.590407,
+      "fix": [
+        {
+          "args": {
+            "seed": 1
+          },
+          "tool": "run_placer"
+        }
+      ],
+      "hint": "Total weighted HPWL 393.928 mm (cost 0.8635); longest nets: /LCD_TX, Net-(R1-Pad1), /D8_DBG.",
+      "id": "HPWL:75478938bd1a",
+      "ids": [],
+      "limit": null,
+      "measured": 393.928,
+      "nets": [
+        "/+3.3V",
+        "/A0",
+        "/D0",
+        "/D1",
+        "/D2",
+        "/D8_DBG",
+        "/LCD_GND",
+        "/LCD_RX",
+        "/LCD_TX",
+        "Net-(R1-Pad1)"
+      ],
+      "priority": "P2",
+      "refs": [],
+      "rule": "HPWL",
+      "tier": "SOFT",
+      "unit": "mm"
+    }
+  ]
+}

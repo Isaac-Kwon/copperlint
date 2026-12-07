@@ -51,14 +51,14 @@ def test_every_value_has_source_url_and_date(path: Path) -> None:
         assert source, name
         assert source.get("url"), name
         assert source.get("retrieved"), name
-        assert source.get("note"), f"{name}: quote missing"
+        assert source.get("quote"), f"{name}: quote missing"
 
 
 def test_checker_reports_changed_and_missing(tmp_path: Path) -> None:
     checker = _checker()
     profile = {
         "values": {
-            "a": {"source": {"url": "https://x.test/p", "note": "alpha 1 || beta 2 || Note: comment"}},
+            "a": {"source": {"url": "https://x.test/p", "quote": ["alpha 1", "beta 2"], "note": "comment"}},
         }
     }
     (tmp_path / "p.yaml").write_text(yaml.safe_dump(profile), encoding="utf-8")

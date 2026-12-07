@@ -1,0 +1,67 @@
+{
+  "by_rule": {
+    "cost": 3.187083,
+    "count": 1
+  },
+  "rule": "HPWL",
+  "ruleset_entry": {
+    "params": {
+      "class_weight_clock": {
+        "source": "provisional default (off)",
+        "value": 1
+      },
+      "class_weight_high_speed": {
+        "source": "provisional default (off)",
+        "value": 1
+      },
+      "critical_weight": {
+        "source": "provisional default; an int keeps the numerator exact",
+        "value": 2
+      }
+    },
+    "priority": "P2",
+    "status": "ran",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": [
+    {
+      "at_mm": [
+        96.02,
+        35.055
+      ],
+      "cost": 3.187083,
+      "fix": [
+        {
+          "args": {
+            "seed": 1
+          },
+          "tool": "run_placer"
+        }
+      ],
+      "hint": "Total weighted HPWL 195.134 mm (cost 1.0624); longest nets: /MOSI/SDA, /SCK/SCL, VCC.",
+      "id": "HPWL:75478938bd1a",
+      "ids": [],
+      "limit": null,
+      "measured": 195.134,
+      "nets": [
+        "/EXCITATION",
+        "/MISO/SENSE_HIGH",
+        "/MOSI/SDA",
+        "/RESET",
+        "/SCK/SCL",
+        "/SENSE_LOW",
+        "/SENSOR_TRACK",
+        "/THERMISTOR",
+        "Net-(IC1-Pad11)",
+        "VCC"
+      ],
+      "priority": "P2",
+      "refs": [],
+      "rule": "HPWL",
+      "tier": "SOFT",
+      "unit": "mm"
+    }
+  ]
+}

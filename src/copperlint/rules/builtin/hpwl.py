@@ -245,9 +245,8 @@ class Hpwl:
         )
 
     def fix_actions(self, v: Violation) -> list[FixAction]:
-        # The report schema has no run_placer action yet and no existing action fits a whole-board
-        # objective, so no fix is offered rather than a misleading one.
-        return []
+        # A whole-board objective: the placer is the fix, individual moves come from the PROX rules.
+        return [FixAction("run_placer", {"seed": 1})]
 
 
 REGISTRY.register(Hpwl())

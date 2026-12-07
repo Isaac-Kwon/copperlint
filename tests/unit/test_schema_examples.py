@@ -53,6 +53,17 @@ def test_report_body_hash_matches_canonical_body() -> None:
     assert report["envelope"]["body_hash"] == "sha256:" + hashlib.sha256(body.encode("utf-8")).hexdigest()
 
 
+@pytest.mark.parametrize("tool", ["run_placer", "move_via", "widen_track", "reroute_hint"])
+def test_routing_fix_actions_accepted(tool: str) -> None:
+    doc = _set(load_example("report"), ["body", "violations", 0, "fix", 0, "tool"], tool)
+    assert validator("report").is_valid(doc)
+
+
+def test_millivolt_unit_accepted() -> None:
+    doc = _set(load_example("report"), ["body", "violations", 0, "unit"], "mV")
+    assert validator("report").is_valid(doc)
+
+
 def test_report_rounding_rule_is_stated() -> None:
     assert "ROUNDING RULE" in load_schema("report")["description"]
 
@@ -94,6 +105,19 @@ INVALID = [
     ("fab", ["values", "min_clearance"], {"unit": "mm"}),
     ("fab", ["source", "retrieved"], _DELETE),
     ("fab", ["via_in_pad", "policy"], "sometimes"),
+    ("report", ["body", "violations", 0, "unit"], "kV"),
+    ("report", ["body", "summary", "by_rule", "HARD-OVERLAP", "instances_fired"], -1),
+    ("intent", ["diff_pairs", 0, "n"], _DELETE),
+    ("intent", ["diff_pairs", 0, "gap_mm"], 0),
+    ("intent", ["current_paths", 0, "current_a"], -1),
+    ("intent", ["current_paths", 0, "from"], "J_USB"),
+    ("intent", ["kelvin", 0, "sense_pins"], []),
+    ("intent", ["decap", "allow_bottom_under_ic"], "yes"),
+    ("intent", ["anchors", 0, "external"], "yes"),
+    ("intent", ["net_classes", 1, "loads", 0, "pin"], "U_MCU"),
+    ("fab", ["assembly", "spacing", 0, "pair"], ["qfp"]),
+    ("fab", ["assembly", "spacing", 0, "unit"], "deg"),
+    ("fab", ["source", "quote"], []),
     ("facts", ["components", 0, "id"], "U1"),
     ("facts", ["decap_candidates", 0, "class"], "maybe"),
     ("facts", ["unknowns"], _DELETE),

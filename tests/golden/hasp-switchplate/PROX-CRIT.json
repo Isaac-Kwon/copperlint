@@ -1,0 +1,37 @@
+{
+  "by_rule": {
+    "cost": 0.0,
+    "count": 0
+  },
+  "rule": "PROX-CRIT",
+  "ruleset_entry": {
+    "params": {
+      "epsilon": {
+        "source": "slope of the below-limit gradient, solver shaping only; provisional default",
+        "value": 0.05
+      },
+      "intent_default_mm": {
+        "source": "provisional default for pairs named in the design intent without their own limit",
+        "value": 4.0
+      },
+      "load_cap_max_distance_mm": {
+        "source": "provisional default for a load capacitor to its crystal pad; owner-set, to be replaced by a corpus percentile",
+        "value": 2.0
+      },
+      "max_distance_mm": {
+        "source": "85th percentile of crystal pad to clock pin distances on 8 public boards, 5.92 mm, n = 24; the cited ceiling is 12 mm, no more than 0.5 inch between the circuit components and the pins (Microchip PIC16(L)F18425/45 data sheet, section 2.5, External Oscillator Pins)",
+        "value": 6.0
+      },
+      "opposite_side_penalty_mm": {
+        "source": "provisional default added to a load capacitor distance when it sits on the other side of the board; load capacitors belong next to the oscillator on the same side (Microchip PIC16(L)F18425/45 data sheet, section 2.5)",
+        "value": 2.0
+      }
+    },
+    "priority": "P1",
+    "status": "ran",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 9.0
+  },
+  "violations": []
+}

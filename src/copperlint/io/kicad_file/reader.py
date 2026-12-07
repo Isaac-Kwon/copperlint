@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import ROUND_CEILING, ROUND_HALF_EVEN, Decimal, localcontext
 from functools import lru_cache
 from pathlib import Path
@@ -32,6 +32,7 @@ from copperlint.core.model import (
     Pad,
     PadKind,
     PadShape,
+    PadZoneConnect,
     Placement,
     Polygon,
     Routing,
@@ -43,6 +44,7 @@ from copperlint.core.model import (
     Via,
     ViaKind,
     Zone,
+    ZoneConnect,
 )
 from copperlint.core.units import (
     FULL_TURN_MDEG,
@@ -87,6 +89,8 @@ _PAD_KNOWN = frozenset(
     "zone_layer_connections thermal_bridge_angle thermal_bridge_angle front_post_machining "
     "back_post_machining padstack".split()
 )
+_PAD_ZONE_CONNECT: dict[str, PadZoneConnect] = {"0": "none", "1": "thermal", "2": "solid", "3": "tht_only"}
+_ZONE_CONNECT: dict[str, ZoneConnect] = {"yes": "solid", "thru_hole_only": "tht_only", "no": "none"}
 _ZONE_KNOWN = frozenset(
     "net net_name layer layers uuid tstamp name priority hatch connect_pads min_thickness "
     "filled_areas_thickness "
@@ -609,6 +613,8 @@ class _Reader:
                     p = self._fp_poly(pts)
                     if p is not None:
                         prims.append(p)
+        zc = arg(find(node, "zone_connect"))
+        tbw, tg, dl = (arg(find(node, n)) for n in ("thermal_bridge_width", "thermal_gap", "die_length"))
         return Pad(
             number=number,
             kind=kind,
@@ -624,6 +630,10 @@ class _Reader:
             roundrect_ratio_ppm=ratio,
             primitives=tuple(prims),
             uuid=_opt(arg(find(node, "uuid")) or arg(find(node, "tstamp"))),
+            zone_connect=_PAD_ZONE_CONNECT.get(str(zc), "inherit") if zc is not None else "inherit",
+            thermal_bridge_width=_nonneg_nm(tbw),
+            thermal_gap=_nonneg_nm(tg),
+            die_length=_nonneg_nm(dl),
         )
 
     def _drill(self, node: list[Node] | None) -> tuple[int, int] | None:
@@ -753,7 +763,21 @@ class _Reader:
                 else ViaKind.THROUGH
             )
             layers = (str(ls[0]), str(ls[1])) if len(ls) >= 2 else ("F.Cu", "B.Cu")
-            via_out.append(Via(at, size, drill, layers, kind, self.net_name(v), _opt(arg(find(v, "uuid")))))
+            via_out.append(
+                Via(
+                    at,
+                    size,
+                    drill,
+                    layers,
+                    kind,
+                    self.net_name(v),
+                    _opt(arg(find(v, "uuid"))),
+                    filling=_yes_no(find(v, "filling")),
+                    capping=_yes_no(find(v, "capping")),
+                    plugging=_front_back(find(v, "plugging")),
+                    covering=_front_back(find(v, "covering")),
+                )
+            )
         return tracks, arc_out, via_out
 
     def zones(self, nodes: list[list[Node]]) -> tuple[list[Zone], list[RuleArea]]:
@@ -791,12 +815,35 @@ class _Reader:
                     filled.append(FilledPolygon(lay, poly))
             prio = arg(find(z, "priority"))
             net = self.net_name(z)
-            zones.append(
-                Zone(tuple(layers), outline, tuple(filled), net, name, int(prio) if prio else 0, uuid)
+            fill = find(z, "fill")
+            cp = find(z, "connect_pads")
+            cp_mode: ZoneConnect = (
+                _ZONE_CONNECT.get(next((a for a in atoms(cp) if a in _ZONE_CONNECT), ""), "thermal")
+                if cp
+                else "thermal"
             )
+            attr = find(z, "attr")
+            base = Zone(
+                tuple(layers),
+                outline,
+                tuple(filled),
+                net,
+                name,
+                int(prio) if prio else 0,
+                uuid,
+                is_filled=fill is not None and "yes" in atoms(fill),
+                hatched=fill is not None and arg(find(fill, "mode")) == "hatch",
+                connect_pads=cp_mode,
+                thermal_gap=_nonneg_nm(arg(find(fill, "thermal_gap")) if fill else None),
+                thermal_bridge_width=_nonneg_nm(arg(find(fill, "thermal_bridge_width")) if fill else None),
+                min_thickness=_nonneg_nm(arg(find(z, "min_thickness"))),
+                teardrop=(attr is not None and find(attr, "teardrop") is not None)
+                or find(z, "teardrop") is not None,
+            )
+            zones.append(base)
             for extra in polys[1:]:
                 if extra is not None:
-                    zones.append(Zone(tuple(layers), extra, (), net, name, int(prio) if prio else 0, None))
+                    zones.append(replace(base, outline=extra, filled=(), uuid=None))
         return zones, areas
 
     # -- stack-up
@@ -807,6 +854,11 @@ class _Reader:
         setup = find(root, "setup")
         su = find(setup, "stackup") if setup else None
         layers: list[StackLayer] = []
+        usages: dict[str, str] = {}
+        for n in lists(find(root, "layers") or []):
+            a = [x for x in n if isinstance(x, str)]
+            if len(a) >= 3 and a[1].endswith(".Cu") and a[2] in ("signal", "power", "mixed", "jumper"):
+                usages[str(a[1])] = str(a[2])
         if su is not None:
             kinds = {
                 "top solder mask": "soldermask",
@@ -828,6 +880,7 @@ class _Reader:
                         _nm(t) if t else None,
                         _opt(arg(find(ln, "material"))),
                         _round_nm(Decimal(eps) * 1000) if eps else None,
+                        usages.get(name) if ty.lower() == "copper" else None,
                     )
                 )
         else:
@@ -843,7 +896,7 @@ class _Reader:
             def order(item: tuple[int, str]) -> tuple[int, int]:
                 return (-1, 0) if item[1] == "F.Cu" else (1 << 30, 0) if item[1] == "B.Cu" else (item[0], 0)
 
-            layers = [StackLayer(n, "copper") for _, n in sorted(names, key=order)]
+            layers = [StackLayer(n, "copper", usage=usages.get(n)) for _, n in sorted(names, key=order)]
         if thick:
             total = _nm(thick)
         else:
@@ -851,11 +904,35 @@ class _Reader:
         if total <= 0:
             self.warn("thickness_default", "board thickness not in the file; 1.6 mm assumed")
             total = _DEFAULT_THICKNESS_NM
-        return StackUp(tuple(layers), total)
+        return StackUp(tuple(layers), total, from_file=su is not None)
 
 
 def _opt(v: str | None) -> str | None:
     return str(v) if v else None
+
+
+def _nonneg_nm(v: object) -> int | None:
+    """Length token in mm to nm; None when absent, unparsable or negative."""
+    if not isinstance(v, str):
+        return None
+    try:
+        n = _nm(v)
+    except ValueError:
+        return None
+    return n if n >= 0 else None
+
+
+def _yes_no(node: list[Node] | None) -> bool | None:
+    """``(token yes)`` / ``(token no)`` to bool; None when the token is absent or odd."""
+    v = arg(node) if node is not None else None
+    return True if v == "yes" else False if v == "no" else None
+
+
+def _front_back(node: list[Node] | None) -> tuple[bool, bool] | None:
+    """``(token (front yes) (back no))`` to ``(front, back)``; None when the token is absent."""
+    if node is None:
+        return None
+    return (_yes_no(find(node, "front")) is True, _yes_no(find(node, "back")) is True)
 
 
 # --------------------------------------------------------------------------- entry points

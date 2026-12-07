@@ -18,7 +18,11 @@ values:
   min_component_spacing:
     unit: mm
     preferred: 0.3
-    source: {title: Assembly guidelines (example), retrieved: "2026-12-01"}
+    source: {title: Assembly guidelines (example), retrieved: "2026-12-01", quote: ["Keep components 0.3 mm apart"]}
+assembly:
+  spacing:
+    - {pair: [chip_0402, chip_0402], unit: mm, preferred: 0.2}
+    - {pair: [qfp, "*"], unit: mm, hard_min: 0.3, preferred: 0.5, source: {title: Assembly guidelines (example), retrieved: "2026-12-01"}}
 via_in_pad:
   policy: forbidden
   source: {title: Fab capabilities page (example), retrieved: "2026-12-01", note: "plugged vias cost extra"}

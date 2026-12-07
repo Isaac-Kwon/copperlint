@@ -46,10 +46,11 @@ PARAMS: Mapping[str, Param] = {
         "corpus percentile",
     ),
     "max_distance_mm": Param(
-        2.0,
+        3.5,
         "mm",
-        "provisional default; to be replaced by the 85th percentile of same-side assigned "
-        "distances on the corpus",
+        "85th percentile of same-side decoupling capacitor to supply pin distances (up to 100 nF, "
+        "within 6 mm) on 12 public boards, 3.52 mm, n = 120; the cited ceiling is 6 mm (Microchip "
+        "PIC16(L)F18425/45 data sheet, section 2.2.1)",
     ),
     "max_distance_through_mm": Param(
         3.0,

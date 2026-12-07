@@ -1,0 +1,410 @@
+{
+  "by_rule": {
+    "cost": 36.0,
+    "count": 10
+  },
+  "rule": "CROSS",
+  "ruleset_entry": {
+    "params": {
+      "every_n": {
+        "source": "provisional default; moves between cost queries when the rule is costly",
+        "value": 50
+      }
+    },
+    "priority": "P2",
+    "status": "ran",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": [
+    {
+      "at_mm": [
+        108.747661,
+        83.8
+      ],
+      "cost": 6.0,
+      "fix": [
+        {
+          "args": {
+            "ref": "R5",
+            "rot_deg": 180.0
+          },
+          "tool": "rotate"
+        }
+      ],
+      "hint": "Ratsnest of Net-(D4-Pad1) crosses Net-(Q3-Pad3) 2x; rotating or swapping U1, Q3, R5, J1 may untangle it.",
+      "id": "CROSS:b34dc678204c",
+      "ids": [
+        "/00000000-0000-0000-0000-0000604422a9",
+        "/00000000-0000-0000-0000-0000604ff1af",
+        "/00000000-0000-0000-0000-000060507f6c",
+        "/00000000-0000-0000-0000-00006052278e"
+      ],
+      "limit": 0,
+      "measured": 2,
+      "nets": [
+        "Net-(D4-Pad1)",
+        "Net-(Q3-Pad3)"
+      ],
+      "priority": "P2",
+      "refs": [
+        "U1",
+        "Q3",
+        "R5",
+        "J1"
+      ],
+      "rule": "CROSS",
+      "tier": "SOFT",
+      "unit": "count"
+    },
+    {
+      "at_mm": [
+        138.25,
+        106.188025
+      ],
+      "cost": 6.0,
+      "fix": [
+        {
+          "args": {
+            "seed": 1
+          },
+          "tool": "run_placer"
+        }
+      ],
+      "hint": "Ratsnest of /12V_ON crosses /MCLR 2x; rotating or swapping U1, R3, J3, C7 may untangle it.",
+      "id": "CROSS:c496492909c3",
+      "ids": [
+        "/00000000-0000-0000-0000-0000604422a9",
+        "/00000000-0000-0000-0000-00006048396a",
+        "/00000000-0000-0000-0000-000060487d29",
+        "/00000000-0000-0000-0000-00006049aefe",
+        "/00000000-0000-0000-0000-0000621ee51d"
+      ],
+      "limit": 0,
+      "measured": 2,
+      "nets": [
+        "/12V_ON",
+        "/MCLR"
+      ],
+      "priority": "P2",
+      "refs": [
+        "U1",
+        "R3",
+        "J3",
+        "C7",
+        "R1"
+      ],
+      "rule": "CROSS",
+      "tier": "SOFT",
+      "unit": "count"
+    },
+    {
+      "at_mm": [
+        143.355575,
+        89.578303
+      ],
+      "cost": 3.0,
+      "fix": [
+        {
+          "args": {
+            "seed": 1
+          },
+          "tool": "run_placer"
+        }
+      ],
+      "hint": "Ratsnest of +5V crosses /CANTX 1x; rotating or swapping U1, U2, C5 may untangle it.",
+      "id": "CROSS:0237767eac8a",
+      "ids": [
+        "/00000000-0000-0000-0000-0000604422a9",
+        "/00000000-0000-0000-0000-000060442d81",
+        "/00000000-0000-0000-0000-0000604d591c"
+      ],
+      "limit": 0,
+      "measured": 1,
+      "nets": [
+        "+5V",
+        "/CANTX"
+      ],
+      "priority": "P2",
+      "refs": [
+        "U1",
+        "U2",
+        "C5"
+      ],
+      "rule": "CROSS",
+      "tier": "SOFT",
+      "unit": "count"
+    },
+    {
+      "at_mm": [
+        125.081811,
+        76.22
+      ],
+      "cost": 3.0,
+      "fix": [
+        {
+          "args": {
+            "seed": 1
+          },
+          "tool": "run_placer"
+        }
+      ],
+      "hint": "Ratsnest of /CANH crosses /CANL 1x; rotating or swapping J4, J5, J6 may untangle it.",
+      "id": "CROSS:2ec693c26df1",
+      "ids": [
+        "/00000000-0000-0000-0000-00006229a3ae",
+        "/00000000-0000-0000-0000-00006229a3b5",
+        "/00000000-0000-0000-0000-00006229a3cd"
+      ],
+      "limit": 0,
+      "measured": 1,
+      "nets": [
+        "/CANH",
+        "/CANL"
+      ],
+      "priority": "P2",
+      "refs": [
+        "J4",
+        "J5",
+        "J6"
+      ],
+      "rule": "CROSS",
+      "tier": "SOFT",
+      "unit": "count"
+    },
+    {
+      "at_mm": [
+        134.987474,
+        114.712904
+      ],
+      "cost": 3.0,
+      "fix": [
+        {
+          "args": {
+            "ref": "D1",
+            "rot_deg": 90.0
+          },
+          "tool": "rotate"
+        }
+      ],
+      "hint": "Ratsnest of Net-(D1-Pad1) crosses Net-(D4-Pad1) 1x; rotating or swapping Q3, J1, D1 may untangle it.",
+      "id": "CROSS:3772bc0ab317",
+      "ids": [
+        "/00000000-0000-0000-0000-0000604ff1af",
+        "/00000000-0000-0000-0000-00006052278e",
+        "/00000000-0000-0000-0000-0000622ffb1c"
+      ],
+      "limit": 0,
+      "measured": 1,
+      "nets": [
+        "Net-(D1-Pad1)",
+        "Net-(D4-Pad1)"
+      ],
+      "priority": "P2",
+      "refs": [
+        "Q3",
+        "J1",
+        "D1"
+      ],
+      "rule": "CROSS",
+      "tier": "SOFT",
+      "unit": "count"
+    },
+    {
+      "at_mm": [
+        114.85924,
+        91.0
+      ],
+      "cost": 3.0,
+      "fix": [
+        {
+          "args": {
+            "seed": 1
+          },
+          "tool": "run_placer"
+        }
+      ],
+      "hint": "Ratsnest of Net-(D3-Pad2) crosses Net-(D4-Pad1) 1x; rotating or swapping Q3, J1, D3, R10 may untangle it.",
+      "id": "CROSS:6e2318f85f77",
+      "ids": [
+        "/00000000-0000-0000-0000-0000604ff1af",
+        "/00000000-0000-0000-0000-00006052278e",
+        "/00000000-0000-0000-0000-00006221a5b0",
+        "/00000000-0000-0000-0000-00006221bf2c"
+      ],
+      "limit": 0,
+      "measured": 1,
+      "nets": [
+        "Net-(D3-Pad2)",
+        "Net-(D4-Pad1)"
+      ],
+      "priority": "P2",
+      "refs": [
+        "Q3",
+        "J1",
+        "D3",
+        "R10"
+      ],
+      "rule": "CROSS",
+      "tier": "SOFT",
+      "unit": "count"
+    },
+    {
+      "at_mm": [
+        118.663345,
+        76.22
+      ],
+      "cost": 3.0,
+      "fix": [
+        {
+          "args": {
+            "seed": 1
+          },
+          "tool": "run_placer"
+        }
+      ],
+      "hint": "Ratsnest of Net-(J4-Pad7) crosses Net-(J4-Pad8) 1x; rotating or swapping J4, J5, J6 may untangle it.",
+      "id": "CROSS:ee9f83a70ada",
+      "ids": [
+        "/00000000-0000-0000-0000-00006229a3ae",
+        "/00000000-0000-0000-0000-00006229a3b5",
+        "/00000000-0000-0000-0000-00006229a3cd"
+      ],
+      "limit": 0,
+      "measured": 1,
+      "nets": [
+        "Net-(J4-Pad7)",
+        "Net-(J4-Pad8)"
+      ],
+      "priority": "P2",
+      "refs": [
+        "J4",
+        "J5",
+        "J6"
+      ],
+      "rule": "CROSS",
+      "tier": "SOFT",
+      "unit": "count"
+    },
+    {
+      "at_mm": [
+        115.356552,
+        91.0
+      ],
+      "cost": 3.0,
+      "fix": [
+        {
+          "args": {
+            "ref": "R5",
+            "rot_deg": 180.0
+          },
+          "tool": "rotate"
+        },
+        {
+          "args": {
+            "ref": "R5",
+            "target_ref": "D3"
+          },
+          "tool": "swap"
+        }
+      ],
+      "hint": "Ratsnest of Net-(D3-Pad2) crosses Net-(Q3-Pad3) 1x; rotating or swapping U1, R5, D3, R10 may untangle it.",
+      "id": "CROSS:f58a8ca757b3",
+      "ids": [
+        "/00000000-0000-0000-0000-0000604422a9",
+        "/00000000-0000-0000-0000-000060507f6c",
+        "/00000000-0000-0000-0000-00006221a5b0",
+        "/00000000-0000-0000-0000-00006221bf2c"
+      ],
+      "limit": 0,
+      "measured": 1,
+      "nets": [
+        "Net-(D3-Pad2)",
+        "Net-(Q3-Pad3)"
+      ],
+      "priority": "P2",
+      "refs": [
+        "U1",
+        "R5",
+        "D3",
+        "R10"
+      ],
+      "rule": "CROSS",
+      "tier": "SOFT",
+      "unit": "count"
+    },
+    {
+      "at_mm": [
+        130.2175,
+        94.75625
+      ],
+      "cost": 3.0,
+      "fix": [
+        {
+          "args": {
+            "seed": 1
+          },
+          "tool": "run_placer"
+        }
+      ],
+      "hint": "Ratsnest of /CANRX crosses /CANTX 1x; rotating or swapping U1, U2 may untangle it.",
+      "id": "CROSS:fcae6dd9984a",
+      "ids": [
+        "/00000000-0000-0000-0000-0000604422a9",
+        "/00000000-0000-0000-0000-000060442d81"
+      ],
+      "limit": 0,
+      "measured": 1,
+      "nets": [
+        "/CANRX",
+        "/CANTX"
+      ],
+      "priority": "P2",
+      "refs": [
+        "U1",
+        "U2"
+      ],
+      "rule": "CROSS",
+      "tier": "SOFT",
+      "unit": "count"
+    },
+    {
+      "at_mm": [
+        125.081811,
+        76.22
+      ],
+      "cost": 3.0,
+      "fix": [
+        {
+          "args": {
+            "seed": 1
+          },
+          "tool": "run_placer"
+        }
+      ],
+      "hint": "Ratsnest of /CANH crosses Net-(J4-Pad8) 1x; rotating or swapping J4, J5, J6 may untangle it.",
+      "id": "CROSS:fd2ae9234b7f",
+      "ids": [
+        "/00000000-0000-0000-0000-00006229a3ae",
+        "/00000000-0000-0000-0000-00006229a3b5",
+        "/00000000-0000-0000-0000-00006229a3cd"
+      ],
+      "limit": 0,
+      "measured": 1,
+      "nets": [
+        "/CANH",
+        "Net-(J4-Pad8)"
+      ],
+      "priority": "P2",
+      "refs": [
+        "J4",
+        "J5",
+        "J6"
+      ],
+      "rule": "CROSS",
+      "tier": "SOFT",
+      "unit": "count"
+    }
+  ]
+}

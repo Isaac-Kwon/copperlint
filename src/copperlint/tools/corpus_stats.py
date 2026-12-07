@@ -4,9 +4,9 @@ Every statistic is measured on a board read by ``io.kicad_file.reader`` and retu
 millimetre values (or one number per board). Pooled percentiles over many boards are the evidence
 for rule thresholds.
 
-The part roles and net kinds used here come from ``heuristic_roles``. It is deliberately simple,
-self-contained and the single place to replace once the real facts extractor is wired in: only its
-return value (``Roles``) is read by the measurements.
+The part roles and net kinds used here come from ``heuristic_roles``, the single switch point: it
+returns the facts extractor's view (``facts_roles``); ``name_based_roles`` is the earlier name-only
+guess, kept for comparison. Only the return value (``Roles``) is read by the measurements.
 """
 
 from __future__ import annotations
@@ -103,8 +103,55 @@ def net_kind_of(name: str, pads_pintypes: Iterable[str | None]) -> str:
 
 
 def heuristic_roles(static: BoardStatic) -> Roles:
-    """Roles from names and pad types. REPLACE THIS FUNCTION with the real facts extractor's output
-    (same ``Roles`` shape) when it is available; nothing else in this module guesses roles."""
+    """The roles the measurements use: the facts extractor's (switch here to change them)."""
+    return facts_roles(static)
+
+
+def facts_roles(static: BoardStatic) -> Roles:
+    """Roles from the facts extractor: net kinds, ic / crystal / mechanical parts, and which two-pad
+    parts are non-polarised or polarised capacitors (the facts only say ``passive``, so the capacitor
+    shape test of ``name_based_roles`` is kept, plus every part the extractor lists as a decap candidate).
+    Heights are not read here (no 3D models), so facts heights stay empty."""
+    from copperlint.intent.facts import extract_facts
+    from copperlint.io.component_loader import ComponentKnowledge
+
+    ck = ComponentKnowledge(read_heights=False)
+    facts = extract_facts(static, None, None, {fp.key: ck.describe(fp) for fp in static.footprints})
+    net_kind = {str(n["name"]): str(n["kind"]) for n in facts["nets"]}
+    for n in static.nets:
+        net_kind.setdefault(n.name, "signal")
+    fact_role = {str(c["id"]): str(c["role"]) for c in facts["components"]}
+    decap_ids = {str(d["component"]["id"]) for d in facts["decap_candidates"]}
+    part_role: dict[str, str] = {}
+    cap_f: dict[str, float] = {}
+    assembled: set[str] = set()
+    for fp in static.footprints:
+        shape = _part_role(fp)
+        fr = fact_role.get(fp.key, "other")
+        if fr == "mechanical" or fr == "test_point" or shape == "mechanical":
+            role = "mechanical"
+        elif fr == "crystal":
+            role = "crystal"
+        elif fr == "ic":
+            role = "ic"
+        elif shape in ("cap", "polarised_cap"):
+            role = shape
+        elif fp.key in decap_ids:
+            role = "cap"
+        else:
+            role = "other"
+        part_role[fp.key] = role
+        if role in ("cap", "polarised_cap"):
+            f = parse_capacitance(fp.field("Value") or "")
+            if f is not None:
+                cap_f[fp.key] = f
+        if role != "mechanical" and not ({"dnp", "board_only"} & set(fp.attributes)):
+            assembled.add(fp.key)
+    return Roles(part_role, cap_f, net_kind, frozenset(assembled))
+
+
+def name_based_roles(static: BoardStatic) -> Roles:
+    """Roles from names and pad types only (the first version of ``heuristic_roles``)."""
     pintypes: dict[str, list[str | None]] = {}
     for fp in static.footprints:
         for pad in fp.pads:

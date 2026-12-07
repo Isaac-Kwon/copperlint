@@ -1,0 +1,19 @@
+{
+  "by_rule": {
+    "count": 0,
+    "magnitude": 0.0
+  },
+  "rule": "HARD-OUTLINE",
+  "ruleset_entry": {
+    "params": {
+      "edge_inset_mm": {
+        "source": "provisional default: the courtyard already holds the assembly margin (library convention F5.3)",
+        "value": 0
+      }
+    },
+    "status": "ran",
+    "tier": "HARD",
+    "version": 1
+  },
+  "violations": []
+}

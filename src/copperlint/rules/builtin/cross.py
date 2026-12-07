@@ -392,7 +392,7 @@ class Cross:
         s = self._last
         rows = self._ids.get(v.discriminator)
         if s is None or rows is None:
-            return []
+            return [FixAction("run_placer", {"seed": 1})]
         cand = [r for r in rows if not s.locked[r]][:MAX_FIX_CANDIDATES]
         found: list[FixAction] = []
         for r in cand:
@@ -415,6 +415,8 @@ class Cross:
                     found.append(FixAction("swap", {"ref": s.refs[a], "target_ref": s.refs[b]}))
                     if len(found) == 2:
                         return found
+        if not found:
+            found.append(FixAction("run_placer", {"seed": 1}))
         return found
 
 

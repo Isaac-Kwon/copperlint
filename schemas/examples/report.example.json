@@ -7,7 +7,7 @@
       "name": "copperlint",
       "version": "0.1.0"
     },
-    "body_hash": "sha256:318803fa12adeb89c2539cc8482984021ed2bfde41d1440292266b9ff9ba5009",
+    "body_hash": "sha256:1c47476cb66b543a0eb620de322db57e6f721b377c36a95ba13335a6c81ad7cc",
     "session": null
   },
   "body": {
@@ -90,7 +90,9 @@
       "by_rule": {
         "HARD-OVERLAP": {
           "count": 1,
-          "magnitude": 0.085
+          "magnitude": 0.085,
+          "instances_checked": 34,
+          "instances_fired": 1
         },
         "HARD-OUTLINE": {
           "count": 0,
@@ -98,7 +100,9 @@
         },
         "PROX-DECAP": {
           "count": 1,
-          "cost": 17.55
+          "cost": 17.55,
+          "instances_checked": 6,
+          "instances_fired": 1
         },
         "HPWL": {
           "count": 0,
@@ -174,6 +178,12 @@
               "ref": "C11",
               "dx_mm": 0.1,
               "dy_mm": 0.0
+            }
+          },
+          {
+            "tool": "run_placer",
+            "args": {
+              "seed": 1
             }
           }
         ]

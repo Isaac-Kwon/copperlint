@@ -1,0 +1,37 @@
+{
+  "by_rule": {
+    "cost": 0.0,
+    "count": 0
+  },
+  "rule": "DFA-SPACE",
+  "ruleset_entry": {
+    "params": {
+      "fab_spacing_basis": {
+        "source": "provisional default; 'pad' compares pad copper instead",
+        "value": "courtyard"
+      },
+      "gap_mm": {
+        "source": "provisional default; courtyards already include an assembly margin",
+        "value": 0.0
+      },
+      "k": {
+        "source": "corpus p15 of gap/height-difference over 15 public boards (provisional)",
+        "value": 0.15
+      },
+      "min_dh_mm": {
+        "source": "provisional default; below this height difference no shadow term applies",
+        "value": 1.0
+      },
+      "shadow_reach_mm": {
+        "source": "provisional default; broad-phase limit for the height term",
+        "value": 10.0
+      }
+    },
+    "priority": "P2",
+    "status": "ran",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": []
+}

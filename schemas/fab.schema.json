@@ -20,6 +20,17 @@
       "propertyNames": {"pattern": "^[a-z][a-z0-9_]*$"},
       "additionalProperties": {"$ref": "#/$defs/value"}
     },
+    "assembly": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "spacing": {
+          "description": "Minimum gap between component bodies per package-class pair. The pair is unordered; `*` stands for any class. The most specific entry wins (both classes named, then one named, then `*`/`*`). Pairs not listed fall back to values.min_component_spacing.",
+          "type": "array",
+          "items": {"$ref": "#/$defs/spacingEntry"}
+        }
+      }
+    },
     "via_in_pad": {
       "type": "object",
       "required": ["policy"],
@@ -40,7 +51,32 @@
         "title": {"type": "string", "minLength": 1},
         "url": {"type": "string", "format": "uri"},
         "retrieved": {"type": "string", "format": "date"},
-        "note": {"type": "string"}
+        "quote": {
+          "description": "Verbatim text from the page that backs the value, one string per passage. scripts/check_fab_profiles.py re-fetches the page and checks each passage is still there (whitespace collapsed).",
+          "oneOf": [
+            {"type": "string", "minLength": 1},
+            {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}}
+          ]
+        },
+        "note": {"description": "Our own comment; never checked against the page.", "type": "string"}
+      }
+    },
+    "spacingEntry": {
+      "type": "object",
+      "required": ["pair", "unit"],
+      "additionalProperties": false,
+      "anyOf": [{"required": ["hard_min"]}, {"required": ["preferred"]}],
+      "properties": {
+        "pair": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": {"type": "string", "pattern": "^([*]|[a-z][a-z0-9_]*)$"}
+        },
+        "unit": {"const": "mm"},
+        "hard_min": {"type": "number", "minimum": 0},
+        "preferred": {"type": "number", "minimum": 0},
+        "source": {"$ref": "#/$defs/source"}
       }
     },
     "value": {

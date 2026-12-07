@@ -1,0 +1,33 @@
+{
+  "by_rule": {
+    "cost": 0.0,
+    "count": 0
+  },
+  "rule": "PROX-DECAP",
+  "ruleset_entry": {
+    "params": {
+      "epsilon": {
+        "source": "slope of the below-limit gradient, solver shaping only; provisional default",
+        "value": 0.05
+      },
+      "max_distance_hs_mm": {
+        "source": "provisional default for parts on high-speed or clock nets; owner-set, to be replaced by a corpus percentile",
+        "value": 1.5
+      },
+      "max_distance_mm": {
+        "source": "85th percentile of same-side decoupling capacitor to supply pin distances (up to 100 nF, within 6 mm) on 12 public boards, 3.52 mm, n = 120; the cited ceiling is 6 mm (Microchip PIC16(L)F18425/45 data sheet, section 2.2.1)",
+        "value": 3.5
+      },
+      "max_distance_through_mm": {
+        "source": "provisional default for a capacitor on the opposite side, measured through the board; must stay at or below 6 mm, the bound cited for other-layer capacitors reached through a via (Microchip PIC16(L)F18425/45 data sheet, section 2.2.1)",
+        "value": 3.0
+      }
+    },
+    "priority": "P1",
+    "status": "ran",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 9.0
+  },
+  "violations": []
+}

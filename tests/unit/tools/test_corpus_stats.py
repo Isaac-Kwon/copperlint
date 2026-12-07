@@ -416,3 +416,17 @@ def test_pool_counts_boards_and_report_separates_holdout() -> None:
     assert rep["pooled_holdout"]["x"]["max"] == 100.0  # type: ignore[index]
     md = cs.render_markdown(rep)
     assert "| x | 3 | 2 |" in md
+
+
+def test_facts_roles_on_a_committed_board() -> None:
+    from pathlib import Path
+
+    from copperlint.io.kicad_file.reader import load_board
+
+    board = Path(__file__).resolve().parents[3] / "fixtures" / "boards" / "n0183to2k" / "n0183to2k.kicad_pcb"
+    read = load_board(board)
+    roles = cs.heuristic_roles(read.static)
+    by_ref = {fp.ref: roles.part_role[fp.key] for fp in read.static.footprints}
+    assert by_ref["U1"] == "ic" and by_ref["Y1"] == "crystal" and by_ref["C3"] == "cap"
+    assert by_ref["H1"] == "mechanical"
+    assert roles.net_kind["+3V3"] == "power" and roles.net_kind["GND"] == "ground"

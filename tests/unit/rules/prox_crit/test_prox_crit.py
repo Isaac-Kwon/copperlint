@@ -39,17 +39,17 @@ def basic(dx: int, *, caps: tuple[tuple[int, int, int], ...] = ()) -> tuple[Boar
 
 
 # ------------------------------------------------------------------ A: crystal to clock pin
-@pytest.mark.parametrize(("dx", "fires"), [(4 * MM - 1, False), (4 * MM, False), (4 * MM + 1, True)])
+@pytest.mark.parametrize(("dx", "fires"), [(6 * MM - 1, False), (6 * MM, False), (6 * MM + 1, True)])
 def test_crystal_to_clock_pin_limit(dx: int, fires: bool) -> None:
     b, f = basic(dx)
     vs = run(RULE, b, f)
     assert bool(vs) is fires
     if fires:
         (v,) = vs
-        assert (v.measured, v.limit, v.nets) == (dx, 4 * MM, ("OSC_IN",))
+        assert (v.measured, v.limit, v.nets) == (dx, 6 * MM, ("OSC_IN",))
         assert v.ids == (b.fp("Y1").key, b.fp("U1").key)
         assert v.discriminator == f"xtal/{b.fp('U1').key}#1"
-        assert v.pins == ("Y1.1", "U1.1") and v.cost == pytest.approx(1 / (4 * MM))
+        assert v.pins == ("Y1.1", "U1.1") and v.cost == pytest.approx(1 / (6 * MM))
 
 
 def test_four_pad_crystal_ignores_ground_pads() -> None:
@@ -76,11 +76,11 @@ def test_series_resistor_measures_from_the_resistor_side_pad() -> None:
     nets = {**KINDS}
     # y.2 sits on XO and is the only crystal pad that reaches OSC_OUT through R1; the OSC_IN pad is not used
     y2 = part(1, "Y1", [pad("1", "OSC_IN", (-2 * MM, 0)), pad("2", "XO", (2 * MM, 0))])
-    b = build([(y2, (0, 0, 0, 0)), (r, (3 * MM, 0, 0, 0)), (u, (6 * MM + 1, 0, 0, 0))])
+    b = build([(y2, (0, 0, 0, 0)), (r, (3 * MM, 0, 0, 0)), (u, (8 * MM + 1, 0, 0, 0))])
     f = facts(nets=nets, crystals=[crystal_fact(b, "Y1", [("U1", "1")], [])])
     f["components"] = [{"id": b.fp("R1").key, "ref": "R1", "role": "passive"}]
     (v,) = run(RULE, b, f)
-    assert v.pins == ("Y1.2", "U1.1") and v.measured == 4 * MM + 1
+    assert v.pins == ("Y1.2", "U1.1") and v.measured == 6 * MM + 1
 
 
 def test_crystal_without_clock_pins_has_no_terms() -> None:
@@ -252,6 +252,6 @@ def test_rule_metadata() -> None:
     assert {k: p.default for k, p in RULE.params.items() if k != "epsilon"} == {
         "intent_default_mm": 4.0,
         "load_cap_max_distance_mm": 2.0,
-        "max_distance_mm": 4.0,
+        "max_distance_mm": 6.0,
         "opposite_side_penalty_mm": 2.0,
     }

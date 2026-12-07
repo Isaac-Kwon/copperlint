@@ -38,30 +38,33 @@ def single(dx: int, dy: int = 0, *, cap_side: int = 0, t: int = 1_600_000) -> tu
     return b, facts(decaps=[decap(b, "C1", S, [("U1", "1")])])
 
 
+LIM = 3_500_000  # small-decap limit, same side
+
+
 # ------------------------------------------------------------------ exact limits
-@pytest.mark.parametrize(("dx", "fires"), [(2 * MM - 1, False), (2 * MM, False), (2 * MM + 1, True)])
+@pytest.mark.parametrize(("dx", "fires"), [(LIM - 1, False), (LIM, False), (LIM + 1, True)])
 def test_same_side_limit_is_exclusive(dx: int, fires: bool) -> None:
     b, f = single(dx)
     vs = run(RULE, b, f)
     assert bool(vs) is fires
     if fires:
         (v,) = vs
-        assert (v.measured, v.limit, v.discriminator, v.nets) == (dx, 2 * MM, S, (S,))
-        assert v.cost == pytest.approx(1 / (2 * MM))
+        assert (v.measured, v.limit, v.discriminator, v.nets) == (dx, LIM, S, (S,))
+        assert v.cost == pytest.approx(1 / LIM)
         assert v.pins == ("C1.1", "U1.1") and v.side == "top"
 
 
 def test_cost_is_excess_over_limit() -> None:
     b, f = single(5 * MM)
     (v,) = run(RULE, b, f)
-    assert v.cost == 1.5
+    assert v.cost == pytest.approx(1.5 / 3.5)
 
 
 def test_shaping_is_the_epsilon_gradient_below_limit() -> None:
     b, f = single(1 * MM)
     state = RULE.prepare(b.static, b.placement, b.routing, {}, ctx(RULE, f))
-    # 1 mm -> 2 mm: shaping rises by 0.05 * (2 - 1) / 2 = 0.025, weight 9
-    assert RULE.shaping(state, b.move("C1", 2 * MM, 0)) == pytest.approx(9 * 0.025)
+    # 1 mm -> 2 mm: shaping rises by 0.05 * (2 - 1) / 3.5, weight 9
+    assert RULE.shaping(state, b.move("C1", 2 * MM, 0)) == pytest.approx(9 * 0.05 / 3.5)
     assert RULE.delta_cost(state, b.move("C1", 2 * MM, 0)).soft == 0
     # lint never reports below-limit terms
     assert run(RULE, b, f) == []
@@ -134,7 +137,7 @@ def test_optimal_assignment_beats_greedy() -> None:
     assert assigned(b, f) == {"C1": "U2", "C2": "U1"}
     state = RULE.prepare(b.static, b.placement, b.routing, {}, ctx(RULE, f))
     assert state.results[0].cost == 0.0  # type: ignore[attr-defined]
-    assert state.results[0].shaping == pytest.approx(0.05 * 1.0 + 0.05 * 0.5)  # type: ignore[attr-defined]
+    assert state.results[0].shaping == pytest.approx((0.05 * 1.0 + 0.05 * 0.5) * 2 / 3.5)  # type: ignore[attr-defined]
 
 
 def test_spare_cap_scores_against_nearest_pin_and_both_pins_covered() -> None:
@@ -347,7 +350,7 @@ def test_moving_a_cap_away_raises_the_cost() -> None:
     b, f = single(1 * MM)
     near = sum(v.cost or 0 for v in run(RULE, b, f))
     far = sum(v.cost or 0 for v in run(RULE, single(6 * MM)[0], f))
-    assert (near, far) == (0, 2.0)
+    assert near == 0 and far == pytest.approx(2.5 / 3.5)
 
 
 # ------------------------------------------------------------------ full == sum of deltas
@@ -406,4 +409,4 @@ def test_rule_metadata() -> None:
     assert RULE.id == "PROX-DECAP" and RULE.tier == "SOFT" and RULE.needs == frozenset()
     sources = " ".join(p.source for p in RULE.params.values())
     assert "6 mm" in sources and "Microchip" in sources
-    assert {p.default for k, p in RULE.params.items() if k.startswith("max")} == {2.0, 1.5, 3.0}
+    assert {p.default for k, p in RULE.params.items() if k.startswith("max")} == {3.5, 1.5, 3.0}

@@ -140,7 +140,7 @@ def test_missing_facts_listed_as_unknown() -> None:
 def test_fix_and_hint() -> None:
     static, pl, _ = build(two_pads(3 * MM, 4 * MM))
     v = run(RULE, static, pl)[0][0]
-    assert RULE.fix_actions(v) == [] and "HPWL" in RULE.hint(v)
+    assert [f.tool for f in RULE.fix_actions(v)] == ["run_placer"] and "HPWL" in RULE.hint(v)
 
 
 MOVE = st.tuples(

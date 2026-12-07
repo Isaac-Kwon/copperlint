@@ -48,11 +48,11 @@ PARAMS: Mapping[str, Param] = {
         "corpus percentile",
     ),
     "max_distance_mm": Param(
-        4.0,
+        6.0,
         "mm",
-        "provisional default for crystal pad to clock pin; the cited ceiling is 12 mm, no more than 0.5 inch "
-        "between the circuit components and the pins (Microchip PIC16(L)F18425/45 data sheet, section 2.5, "
-        "External Oscillator Pins); to be replaced by a corpus percentile",
+        "85th percentile of crystal pad to clock pin distances on 8 public boards, 5.92 mm, n = 24; "
+        "the cited ceiling is 12 mm, no more than 0.5 inch between the circuit components and the pins "
+        "(Microchip PIC16(L)F18425/45 data sheet, section 2.5, External Oscillator Pins)",
     ),
     "opposite_side_penalty_mm": Param(
         2.0,

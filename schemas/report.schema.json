@@ -26,7 +26,7 @@
     },
     "tier": {"description": "HARD and SOFT violations are scored; MANUAL items are listed in body.manual and never scored.", "enum": ["HARD", "SOFT", "MANUAL"]},
     "priority": {"enum": ["P1", "P2", "P3"]},
-    "unit": {"enum": ["mm", "mm2", "deg", "count", "ratio", "none"]},
+    "unit": {"enum": ["mm", "mm2", "deg", "count", "ratio", "mV", "none"]},
     "num": {"type": "number"},
     "envelope": {
       "type": "object",
@@ -145,7 +145,9 @@
             "properties": {
               "count": {"type": "integer", "minimum": 0},
               "cost": {"description": "SOFT: weighted contribution to soft_cost.", "type": "number", "minimum": 0},
-              "magnitude": {"description": "HARD: contribution to hard_magnitude, mm.", "type": "number", "minimum": 0}
+              "magnitude": {"description": "HARD: contribution to hard_magnitude, mm.", "type": "number", "minimum": 0},
+              "instances_checked": {"description": "Instances the rule evaluated (denominator of the false-positive rate). Optional.", "type": "integer", "minimum": 0},
+              "instances_fired": {"description": "Instances that produced a violation. Optional.", "type": "integer", "minimum": 0}
             }
           }
         },
@@ -246,7 +248,8 @@
         "tool": {
           "enum": [
             "place_adjacent", "nudge", "move_to", "move_inward", "move_out", "rotate", "flip", "swap",
-            "legalise", "snap_to_edge", "pack_and_lock_group", "resize_outline", "adjust_region"
+            "legalise", "snap_to_edge", "pack_and_lock_group", "resize_outline", "adjust_region",
+            "run_placer", "move_via", "widen_track", "reroute_hint"
           ]
         },
         "args": {
@@ -263,7 +266,11 @@
             "y_mm": {"type": "number"},
             "rot_deg": {"type": "number"},
             "group": {"type": "string"},
-            "region": {"type": "string"}
+            "region": {"type": "string"},
+            "uuid": {"description": "Via or track to act on (move_via, widen_track).", "type": "string"},
+            "net": {"type": "string"},
+            "width_mm": {"type": "number", "exclusiveMinimum": 0},
+            "seed": {"description": "run_placer: placer seed.", "type": "integer"}
           }
         }
       }

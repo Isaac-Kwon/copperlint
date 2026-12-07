@@ -155,7 +155,9 @@ def full_hash(
 
 
 # The canonical form is a contract: a change here must be deliberate (and documented).
-GOLDEN_STATE_HASH = "sha256:4ba530eb1ba8005d105ac89f77e5f49eb4638b5cf03733a00ce0dd8217d57287"
+# Changed when the via protection, zone fill / connection and pad zone override fields and the stack-up
+# usage and origin fields were added: every dataclass field is part of the canonical form.
+GOLDEN_STATE_HASH = "sha256:fcdb38633bf32038b12bfbe6cec89edd2528ae0bdc16cb099feed172db6fa18f"
 
 
 def test_hash_golden() -> None:
@@ -417,3 +419,60 @@ def test_core_imports_allowlist() -> None:
                 continue
             for name in names:
                 assert name.split(".")[0] in ALLOWED_CORE_IMPORTS, f"{path.name} imports {name}"
+
+
+def _zone(**kw: Any) -> m.Zone:
+    return m.Zone(("F.Cu",), rect(0, 0, 10, 10), net="GND", **kw)
+
+
+def test_routing_hash_covers_via_and_zone_fields() -> None:
+    def via(**kw: Any) -> m.Routing:
+        return m.Routing(vias=(m.Via((0, 0), 600_000, 300_000, ("F.Cu", "B.Cu"), **kw),))
+
+    base = m.routing_hash(via())
+    for kw in (
+        {"filling": True},
+        {"capping": False},
+        {"plugging": (True, False)},
+        {"covering": (False, True)},
+    ):
+        assert m.routing_hash(via(**kw)) != base
+    assert m.routing_hash(via(plugging=(True, False))) != m.routing_hash(via(plugging=(False, True)))
+    zbase = m.routing_hash(m.Routing(zones=(_zone(),)))
+    for kw in (
+        {"is_filled": True},
+        {"hatched": True},
+        {"connect_pads": "solid"},
+        {"thermal_gap": 1},
+        {"thermal_bridge_width": 1},
+        {"min_thickness": 1},
+        {"teardrop": True},
+    ):
+        assert m.routing_hash(m.Routing(zones=(_zone(**kw),))) != zbase
+
+
+def test_static_hash_covers_pad_and_stackup_fields() -> None:
+    static = make_static()
+    base = m.static_hash(static)
+    fp = static.footprints[0]
+    for kw in ({"zone_connect": "solid"}, {"thermal_gap": 1}, {"thermal_bridge_width": 1}, {"die_length": 1}):
+        pad = dataclasses.replace(fp.pads[0], **kw)
+        changed = dataclasses.replace(
+            static, footprints=(dataclasses.replace(fp, pads=(pad, *fp.pads[1:])), *static.footprints[1:])
+        )
+        assert m.static_hash(changed) != base
+    su = static.stackup
+    for new in (
+        dataclasses.replace(su, from_file=not su.from_file),
+        dataclasses.replace(su, layers=(dataclasses.replace(su.layers[0], usage="power"), *su.layers[1:])),
+    ):
+        assert m.static_hash(dataclasses.replace(static, stackup=new)) != base
+
+
+def test_new_model_fields_reject_bad_values() -> None:
+    with pytest.raises(ValueError):
+        _zone(connect_pads="bogus")  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        _zone(thermal_gap=-1)
+    with pytest.raises(ValueError):
+        m.Via((0, 0), 600_000, 300_000, ("F.Cu", "B.Cu"), plugging=(True,))  # type: ignore[arg-type]

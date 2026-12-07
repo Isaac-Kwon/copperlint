@@ -1,10 +1,9 @@
 """Re-fetch the source pages of every fab profile and check the quoted text is still there.
 
-Every `source` block in fab_profiles/*.yaml has a `url` and a `note`. The note holds one or more
-verbatim quotes from the page, separated by " || "; a part starting with "Note: " is a comment and is not
-checked. A quote that no longer appears on the page means the
-fab changed that text and the value needs a human look. No board data is involved; only the public
-capability pages are fetched.
+Every `source` block in fab_profiles/*.yaml has a `url` and a `quote`: one verbatim passage from the page
+(a string) or several (a list). `note` is our own comment and is not checked. A quote that no longer
+appears on the page means the fab changed that text and the value needs a human look. No board data is
+involved; only the public capability pages are fetched.
 
 Usage: python scripts/check_fab_profiles.py [profile_dir]
 Exit status: 0 all quotes found, 1 a quote is missing or a page could not be fetched.
@@ -22,8 +21,6 @@ from typing import Any
 
 import yaml
 
-QUOTE_SEPARATOR = " || "
-COMMENT_PREFIX = "Note: "  # a note part with this prefix is our comment, not a quote
 USER_AGENT = "Mozilla/5.0 (compatible; copperlint-fab-check)"
 DEFAULT_DIR = Path(__file__).resolve().parent.parent / "fab_profiles"
 
@@ -63,8 +60,10 @@ def check(profile_dir: Path, fetch: Callable[[str], str] = fetch_text) -> tuple[
     for profile in sorted(profile_dir.glob("*.yaml")):
         data = yaml.safe_load(profile.read_text(encoding="utf-8"))
         for where, source in iter_sources(data):
-            url, note = source.get("url"), source.get("note")
-            if not url or not note:
+            url, quotes = source.get("url"), source.get("quote")
+            if isinstance(quotes, str):
+                quotes = [quotes]
+            if not url or not quotes:
                 continue
             if url not in pages:
                 try:
@@ -75,9 +74,7 @@ def check(profile_dir: Path, fetch: Callable[[str], str] = fetch_text) -> tuple[
             if isinstance(page, Exception):
                 problems.append(f"{profile.name}{where}: cannot fetch {url}: {page}")
                 continue
-            for quote in note.split(QUOTE_SEPARATOR):
-                if quote.startswith(COMMENT_PREFIX):
-                    continue
+            for quote in quotes:
                 quote = normalize(quote)
                 checked += 1
                 if quote not in page:

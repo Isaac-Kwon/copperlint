@@ -5,7 +5,7 @@ Reads every board listed in fixtures/manifest.toml that exists under fixtures/fe
 committed boards under fixtures/boards/ when --include-committed is given), with the board reader
 only. Writes bench/results/local/corpus_stats.json and corpus_stats.md (git-ignored).
 
-usage: corpus_stats.py [--only NAME ...] [--no-heights] [--out DIR]
+usage: corpus_stats.py [--only NAME ...] [--no-heights] [--roles facts|name] [--out DIR]
 """
 
 import argparse
@@ -20,7 +20,13 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from copperlint.io.component_loader import ComponentKnowledge, ModelLocations, scan_board_models  # noqa: E402
 from copperlint.io.kicad_file.reader import load_board  # noqa: E402
-from copperlint.tools.corpus_stats import build_report, measure_board, render_markdown  # noqa: E402
+from copperlint.tools.corpus_stats import (  # noqa: E402
+    build_report,
+    heuristic_roles,
+    measure_board,
+    name_based_roles,
+    render_markdown,
+)  # noqa: E402
 
 
 def heights_mm(pcb: Path, static) -> dict[str, float]:  # type: ignore[no-untyped-def]
@@ -43,9 +49,13 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--only", nargs="*", default=None)
     ap.add_argument("--no-heights", action="store_true")
+    ap.add_argument(
+        "--roles", choices=("facts", "name"), default="facts", help="role source (name: the earlier guess)"
+    )
     ap.add_argument("--out", type=Path, default=ROOT / "bench" / "results" / "local")
     args = ap.parse_args()
 
+    roles_fn = heuristic_roles if args.roles == "facts" else name_based_roles
     manifest = tomllib.loads((ROOT / "fixtures" / "manifest.toml").read_text(encoding="utf-8"))
     measured = {}
     holdout: dict[str, bool] = {}
@@ -62,7 +72,7 @@ def main() -> int:
         try:
             res = load_board(pcb)
             h = {} if args.no_heights else heights_mm(pcb, res.static)
-            measured[name] = measure_board(res.static, res.placement, heights_mm=h)
+            measured[name] = measure_board(res.static, res.placement, roles_fn=roles_fn, heights_mm=h)
         except Exception as exc:  # noqa: BLE001 - one bad board must not stop the run
             skipped[name] = f"{type(exc).__name__}: {exc}"
             continue

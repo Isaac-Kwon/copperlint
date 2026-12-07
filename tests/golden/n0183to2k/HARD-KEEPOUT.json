@@ -1,0 +1,14 @@
+{
+  "by_rule": {
+    "count": 0,
+    "magnitude": 0.0
+  },
+  "rule": "HARD-KEEPOUT",
+  "ruleset_entry": {
+    "params": {},
+    "status": "ran",
+    "tier": "HARD",
+    "version": 1
+  },
+  "violations": []
+}

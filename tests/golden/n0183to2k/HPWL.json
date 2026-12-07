@@ -1,0 +1,67 @@
+{
+  "by_rule": {
+    "cost": 1.536275,
+    "count": 1
+  },
+  "rule": "HPWL",
+  "ruleset_entry": {
+    "params": {
+      "class_weight_clock": {
+        "source": "provisional default (off)",
+        "value": 1
+      },
+      "class_weight_high_speed": {
+        "source": "provisional default (off)",
+        "value": 1
+      },
+      "critical_weight": {
+        "source": "provisional default; an int keeps the numerator exact",
+        "value": 2
+      }
+    },
+    "priority": "P2",
+    "status": "ran",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": [
+    {
+      "at_mm": [
+        119.94,
+        95.25
+      ],
+      "cost": 1.536275,
+      "fix": [
+        {
+          "args": {
+            "seed": 1
+          },
+          "tool": "run_placer"
+        }
+      ],
+      "hint": "Total weighted HPWL 453.375 mm (cost 0.5121); longest nets: Net-(D4-Pad1), /CANH, Net-(D1-Pad1).",
+      "id": "HPWL:75478938bd1a",
+      "ids": [],
+      "limit": null,
+      "measured": 453.375,
+      "nets": [
+        "+5V",
+        "/CANH",
+        "/CANL",
+        "/CANRX",
+        "/CANTX",
+        "Net-(D1-Pad1)",
+        "Net-(D4-Pad1)",
+        "Net-(J4-Pad7)",
+        "Net-(J4-Pad8)",
+        "Net-(Q3-Pad3)"
+      ],
+      "priority": "P2",
+      "refs": [],
+      "rule": "HPWL",
+      "tier": "SOFT",
+      "unit": "mm"
+    }
+  ]
+}

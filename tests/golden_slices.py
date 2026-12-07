@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from copperlint.io.component_loader import ComponentKnowledge
 from copperlint.pipeline import lint_board
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -26,7 +27,9 @@ def committed_boards() -> dict[str, Path]:
 
 
 def lint_body_of(board: Path) -> dict[str, Any]:
-    return lint_board(board, generated_at=FIXED_TIME).report["body"]
+    # Heights come from the locally installed 3D library; goldens must not depend on it.
+    knowledge = ComponentKnowledge(read_heights=False)
+    return lint_board(board, generated_at=FIXED_TIME, knowledge=knowledge).report["body"]
 
 
 def rule_slice(body: dict[str, Any], rule_id: str) -> dict[str, Any]:

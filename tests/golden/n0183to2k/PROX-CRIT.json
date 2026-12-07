@@ -1,0 +1,120 @@
+{
+  "by_rule": {
+    "cost": 25.8795,
+    "count": 2
+  },
+  "rule": "PROX-CRIT",
+  "ruleset_entry": {
+    "params": {
+      "epsilon": {
+        "source": "slope of the below-limit gradient, solver shaping only; provisional default",
+        "value": 0.05
+      },
+      "intent_default_mm": {
+        "source": "provisional default for pairs named in the design intent without their own limit",
+        "value": 4.0
+      },
+      "load_cap_max_distance_mm": {
+        "source": "provisional default for a load capacitor to its crystal pad; owner-set, to be replaced by a corpus percentile",
+        "value": 2.0
+      },
+      "max_distance_mm": {
+        "source": "85th percentile of crystal pad to clock pin distances on 8 public boards, 5.92 mm, n = 24; the cited ceiling is 12 mm, no more than 0.5 inch between the circuit components and the pins (Microchip PIC16(L)F18425/45 data sheet, section 2.5, External Oscillator Pins)",
+        "value": 6.0
+      },
+      "opposite_side_penalty_mm": {
+        "source": "provisional default added to a load capacitor distance when it sits on the other side of the board; load capacitors belong next to the oscillator on the same side (Microchip PIC16(L)F18425/45 data sheet, section 2.5)",
+        "value": 2.0
+      }
+    },
+    "priority": "P1",
+    "status": "ran",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 9.0
+  },
+  "violations": [
+    {
+      "at_mm": [
+        117.5,
+        115.5
+      ],
+      "cost": 13.5045,
+      "fix": [
+        {
+          "args": {
+            "ref": "C2",
+            "target_pin": "2",
+            "target_ref": "Y1"
+          },
+          "tool": "place_adjacent"
+        }
+      ],
+      "hint": "Put load cap C2 beside Y1 on the same side: 5.001 mm, limit 2.000 mm.",
+      "id": "PROX-CRIT:a5ac88d85665",
+      "ids": [
+        "/00000000-0000-0000-0000-0000604455e3",
+        "/00000000-0000-0000-0000-000060444b4a"
+      ],
+      "limit": 2.0,
+      "measured": 5.001,
+      "nets": [
+        "Net-(C2-Pad1)"
+      ],
+      "pins": [
+        "C2.1",
+        "Y1.2"
+      ],
+      "priority": "P1",
+      "refs": [
+        "C2",
+        "Y1"
+      ],
+      "rule": "PROX-CRIT",
+      "side": "top",
+      "tier": "SOFT",
+      "unit": "mm"
+    },
+    {
+      "at_mm": [
+        122.5,
+        115.25
+      ],
+      "cost": 12.375,
+      "fix": [
+        {
+          "args": {
+            "ref": "C1",
+            "target_pin": "1",
+            "target_ref": "Y1"
+          },
+          "tool": "place_adjacent"
+        }
+      ],
+      "hint": "Put load cap C1 beside Y1 on the same side: 4.750 mm, limit 2.000 mm.",
+      "id": "PROX-CRIT:3dde3a801a59",
+      "ids": [
+        "/00000000-0000-0000-0000-0000604452d8",
+        "/00000000-0000-0000-0000-000060444b4a"
+      ],
+      "limit": 2.0,
+      "measured": 4.75,
+      "nets": [
+        "Net-(C1-Pad1)"
+      ],
+      "pins": [
+        "C1.1",
+        "Y1.1"
+      ],
+      "priority": "P1",
+      "refs": [
+        "C1",
+        "Y1"
+      ],
+      "rule": "PROX-CRIT",
+      "side": "top",
+      "tier": "SOFT",
+      "unit": "mm"
+    }
+  ]
+}

@@ -90,6 +90,19 @@
     "hot_loops": {"type": "array", "items": {"$ref": "#/$defs/hotLoop"}},
     "net_classes": {"type": "array", "items": {"$ref": "#/$defs/netClass"}},
     "matched_groups": {"type": "array", "items": {"$ref": "#/$defs/matchedGroup"}},
+    "diff_pairs": {"type": "array", "items": {"$ref": "#/$defs/diffPair"}},
+    "current_paths": {"type": "array", "items": {"$ref": "#/$defs/currentPath"}},
+    "kelvin": {"type": "array", "items": {"$ref": "#/$defs/kelvin"}},
+    "decap": {
+      "description": "Decoupling placement policy shared by the decap rules.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "allow_bottom_under_ic": {"description": "A decoupling capacitor on the opposite side directly under its IC counts as adjacent.", "type": "boolean", "default": true},
+        "provenance": {"$ref": "#/$defs/provenance"},
+        "status": {"$ref": "#/$defs/status"}
+      }
+    },
     "thermal_pairs": {"type": "array", "items": {"$ref": "#/$defs/thermalPair"}},
     "locks": {"description": "Components locked by intent (in addition to KiCad locks).", "type": "array", "items": {"$ref": "#/$defs/lock"}},
     "attestations": {"type": "array", "items": {"$ref": "#/$defs/attestation"}}
@@ -162,6 +175,7 @@
         "rot_deg": {"type": "number"},
         "side": {"enum": ["top", "bottom"]},
         "overhang_mm": {"description": "Allowed courtyard overhang beyond the outline at this anchor (connectors).", "type": "number", "minimum": 0, "default": 0},
+        "external": {"description": "The component is a connector to the outside world (cable, header, antenna feed); protection and return-path rules start from it.", "type": "boolean", "default": false},
         "tolerance_mm": {"type": "number", "minimum": 0}
       },
       "anyOf": [{"required": ["edge"]}, {"required": ["at_mm"]}]
@@ -216,7 +230,18 @@
         "kind": {"enum": ["power", "ground", "high_speed", "clock", "analog", "sensitive", "high_current", "other"]},
         "critical": {"type": "boolean"},
         "max_current_a": {"type": "number", "minimum": 0},
-        "max_ir_drop_mv": {"type": "number", "minimum": 0}
+        "max_ir_drop_mv": {"type": "number", "minimum": 0},
+        "source": {"description": "Pin that feeds the net (regulator output, connector supply pin).", "$ref": "#/$defs/pinToken"},
+        "loads": {
+          "description": "Pins that draw from the net with their currents.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["pin", "current_a"],
+            "additionalProperties": false,
+            "properties": {"pin": {"$ref": "#/$defs/pinToken"}, "current_a": {"type": "number", "minimum": 0}}
+          }
+        }
       }
     },
     "matchedGroup": {
@@ -225,9 +250,48 @@
       "required": ["nets"],
       "unevaluatedProperties": false,
       "properties": {
-        "nets": {"type": "array", "minItems": 2, "items": {"type": "string"}},
+        "nets": {
+          "description": "Net names. An item `A+B` is a series-terminated chain whose lengths add up; it is read as a chain only when A and B are both nets of the board and the whole text is not itself a net name.",
+          "type": "array",
+          "minItems": 2,
+          "items": {"type": "string", "minLength": 1}
+        },
         "max_length_mm": {"type": "number", "exclusiveMinimum": 0},
         "max_skew_mm": {"type": "number", "minimum": 0}
+      }
+    },
+    "diffPair": {
+      "allOf": [{"$ref": "#/$defs/entryBase"}],
+      "type": "object",
+      "required": ["p", "n"],
+      "unevaluatedProperties": false,
+      "properties": {
+        "p": {"description": "Positive net name.", "type": "string", "minLength": 1},
+        "n": {"description": "Negative net name.", "type": "string", "minLength": 1},
+        "gap_mm": {"description": "Intended edge-to-edge gap of the coupled pair.", "type": "number", "exclusiveMinimum": 0},
+        "max_skew_mm": {"type": "number", "minimum": 0},
+        "max_uncoupled_mm": {"description": "Longest stretch where the pair may run uncoupled.", "type": "number", "minimum": 0}
+      }
+    },
+    "currentPath": {
+      "allOf": [{"$ref": "#/$defs/entryBase"}],
+      "type": "object",
+      "required": ["from", "to", "current_a"],
+      "unevaluatedProperties": false,
+      "properties": {
+        "from": {"$ref": "#/$defs/pinToken"},
+        "to": {"$ref": "#/$defs/pinToken"},
+        "current_a": {"type": "number", "minimum": 0}
+      }
+    },
+    "kelvin": {
+      "allOf": [{"$ref": "#/$defs/entryBase"}],
+      "type": "object",
+      "required": ["sense_pins", "at_pins"],
+      "unevaluatedProperties": false,
+      "properties": {
+        "sense_pins": {"description": "Sense pins that must connect separately from the force path.", "type": "array", "minItems": 1, "items": {"$ref": "#/$defs/pinToken"}},
+        "at_pins": {"description": "Pins at which the sense connection must be taken.", "type": "array", "minItems": 1, "items": {"$ref": "#/$defs/pinToken"}}
       }
     },
     "thermalPair": {

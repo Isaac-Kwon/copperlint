@@ -11,9 +11,11 @@ from golden_slices import committed_boards
 
 SCRIPT = """
 import sys
+from copperlint.io.component_loader import ComponentKnowledge
 from copperlint.pipeline import lint_board
 from copperlint.rules.report import body_bytes
-report = lint_board(sys.argv[1], generated_at="2026-01-01T00:00:00Z").report
+knowledge = ComponentKnowledge(read_heights=False)
+report = lint_board(sys.argv[1], generated_at="2026-01-01T00:00:00Z", knowledge=knowledge).report
 sys.stdout.buffer.write(body_bytes(report["body"]))
 """
 

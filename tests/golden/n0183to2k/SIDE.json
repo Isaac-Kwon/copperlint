@@ -1,0 +1,729 @@
+{
+  "by_rule": {
+    "cost": 57.0,
+    "count": 19
+  },
+  "rule": "SIDE",
+  "ruleset_entry": {
+    "params": {
+      "allow_bottom_decaps_under_ic": {
+        "source": "provisional default; set by the intent when it allows bottom decoupling capacitors",
+        "value": false
+      },
+      "exempt_roles": {
+        "source": "provisional default",
+        "value": "mechanical,test_point"
+      }
+    },
+    "priority": "P2",
+    "status": "ran",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": [
+    {
+      "at_mm": [
+        144.5,
+        80.75
+      ],
+      "cost": 3.0,
+      "fix": [
+        {
+          "args": {
+            "ref": "C4",
+            "side": "top"
+          },
+          "tool": "flip"
+        },
+        {
+          "args": {
+            "ref": "C4"
+          },
+          "tool": "legalise"
+        }
+      ],
+      "hint": "C4 is on the bottom side; single-sided assembly prefers top.",
+      "id": "SIDE:057aab028329",
+      "ids": [
+        "/00000000-0000-0000-0000-000060450282"
+      ],
+      "limit": 0,
+      "measured": 1,
+      "priority": "P2",
+      "refs": [
+        "C4"
+      ],
+      "rule": "SIDE",
+      "side": "bottom",
+      "tier": "SOFT",
+      "unit": "count"
+    },
+    {
+      "at_mm": [
+        120.75,
+        93.25
+      ],
+      "cost": 3.0,
+      "fix": [
+        {
+          "args": {
+            "ref": "C3",
+            "side": "top"
+          },
+          "tool": "flip"
+        },
+        {
+          "args": {
+            "ref": "C3"
+          },
+          "tool": "legalise"
+        }
+      ],
+      "hint": "C3 is on the bottom side; single-sided assembly prefers top.",
+      "id": "SIDE:0b3709f2b2c3",
+      "ids": [
+        "/00000000-0000-0000-0000-00006044a0e3"
+      ],
+      "limit": 0,
+      "measured": 1,
+      "priority": "P2",
+      "refs": [
+        "C3"
+      ],
+      "rule": "SIDE",
+      "side": "bottom",
+      "tier": "SOFT",
+      "unit": "count"
+    },
+    {
+      "at_mm": [
+        127.5,
+        83.25
+      ],
+      "cost": 3.0,
+      "fix": [
+        {
+          "args": {
+            "ref": "R9",
+            "side": "top"
+          },
+          "tool": "flip"
+        },
+        {
+          "args": {
+            "ref": "R9"
+          },
+          "tool": "legalise"
+        }
+      ],
+      "hint": "R9 is on the bottom side; single-sided assembly prefers top.",
+      "id": "SIDE:14a48eb53843",
+      "ids": [
+        "/00000000-0000-0000-0000-00006229a3e1"
+      ],
+      "limit": 0,
+      "measured": 1,
+      "priority": "P2",
+      "refs": [
+        "R9"
+      ],
+      "rule": "SIDE",
+      "side": "bottom",
+      "tier": "SOFT",
+      "unit": "count"
+    },
+    {
+      "at_mm": [
+        151.5,
+        73.5
+      ],
+      "cost": 3.0,
+      "fix": [
+        {
+          "args": {
+            "ref": "U4",
+            "side": "top"
+          },
+          "tool": "flip"
+        },
+        {
+          "args": {
+            "ref": "U4"
+          },
+          "tool": "legalise"
+        }
+      ],
+      "hint": "U4 is on the bottom side; single-sided assembly prefers top.",
+      "id": "SIDE:1e13be6f7e80",
+      "ids": [
+        "/00000000-0000-0000-0000-0000604437c3"
+      ],
+      "limit": 0,
+      "measured": 1,
+      "priority": "P2",
+      "refs": [
+        "U4"
+      ],
+      "rule": "SIDE",
+      "side": "bottom",
+      "tier": "SOFT",
+      "unit": "count"
+    },
+    {
+      "at_mm": [
+        106.5,
+        74.5
+      ],
+      "cost": 3.0,
+      "fix": [
+        {
+          "args": {
+            "ref": "D4",
+            "side": "top"
+          },
+          "tool": "flip"
+        },
+        {
+          "args": {
+            "ref": "D4"
+          },
+          "tool": "legalise"
+        }
+      ],
+      "hint": "D4 is on the bottom side; single-sided assembly prefers top.",
+      "id": "SIDE:266ef65a1640",
+      "ids": [
+        "/00000000-0000-0000-0000-0000622c1983"
+      ],
+      "limit": 0,
+      "measured": 1,
+      "priority": "P2",
+      "refs": [
+        "D4"
+      ],
+      "rule": "SIDE",
+      "side": "bottom",
+      "tier": "SOFT",
+      "unit": "count"
+    },
+    {
+      "at_mm": [
+        148.6,
+        105.0
+      ],
+      "cost": 3.0,
+      "fix": [
+        {
+          "args": {
+            "ref": "Q1",
+            "side": "top"
+          },
+          "tool": "flip"
+        },
+        {
+          "args": {
+            "ref": "Q1"
+          },
+          "tool": "legalise"
+        }
+      ],
+      "hint": "Q1 is on the bottom side; single-sided assembly prefers top.",
+      "id": "SIDE:434453d8f98a",
+      "ids": [
+        "/00000000-0000-0000-0000-0000621ed54d"
+      ],
+      "limit": 0,
+      "measured": 1,
+      "priority": "P2",
+      "refs": [
+        "Q1"
+      ],
+      "rule": "SIDE",
+      "side": "bottom",
+      "tier": "SOFT",
+      "unit": "count"
+    },
+    {
+      "at_mm": [
+        151.5,
+        81.0
+      ],
+      "cost": 3.0,
+      "fix": [
+        {
+          "args": {
+            "ref": "C9",
+            "side": "top"
+          },
+          "tool": "flip"
+        },
+        {
+          "args": {
+            "ref": "C9"
+          },
+          "tool": "legalise"
+        }
+      ],
+      "hint": "C9 is on the bottom side; single-sided assembly prefers top.",
+      "id": "SIDE:53c66440497b",
+      "ids": [
+        "/00000000-0000-0000-0000-00006047790e"
+      ],
+      "limit": 0,
+      "measured": 1,
+      "priority": "P2",
+      "refs": [
+        "C9"
+      ],
+      "rule": "SIDE",
+      "side": "bottom",
+      "tier": "SOFT",
+      "unit": "count"
+    },
+    {
+      "at_mm": [
+        108.0,
+        82.8
+      ],
+      "cost": 3.0,
+      "fix": [
+        {
+          "args": {
+            "ref": "Q3",
+            "side": "top"
+          },
+          "tool": "flip"
+        },
+        {
+          "args": {
+            "ref": "Q3"
+          },
+          "tool": "legalise"
+        }
+      ],
+      "hint": "Q3 is on the bottom side; single-sided assembly prefers top.",
+      "id": "SIDE:5dd3314a194f",
+      "ids": [
+        "/00000000-0000-0000-0000-0000604ff1af"
+      ],
+      "limit": 0,
+      "measured": 1,
+      "priority": "P2",
+      "refs": [
+        "Q3"
+      ],
+      "rule": "SIDE",
+      "side": "bottom",
+      "tier": "SOFT",
+      "unit": "count"
+    },
+    {
+      "at_mm": [
+        151.0,
+        84.85
+      ],
+      "cost": 3.0,
+      "fix": [
+        {
+          "args": {
+            "ref": "C8",
+            "side": "top"
+          },
+          "tool": "flip"
+        },
+        {
+          "args": {
+            "ref": "C8"
+          },
+          "tool": "legalise"
+        }
+      ],
+      "hint": "C8 is on the bottom side; single-sided assembly prefers top.",
+      "id": "SIDE:6f8efffe533e",
+      "ids": [
+        "/00000000-0000-0000-0000-0000604783b2"
+      ],
+      "limit": 0,
+      "measured": 1,
+      "priority": "P2",
+      "refs": [
+        "C8"
+      ],
+      "rule": "SIDE",
+      "side": "bottom",
+      "tier": "SOFT",
+      "unit": "count"
+    },
+    {
+      "at_mm": [
+        123.0,
+        101.5
+      ],
+      "cost": 3.0,
+      "fix": [
+        {
+          "args": {
+            "ref": "U1",
+            "side": "top"
+          },
+          "tool": "flip"
+        },
+        {
+          "args": {
+            "ref": "U1"
+          },
+          "tool": "legalise"
+        }
+      ],
+      "hint": "U1 is on the bottom side; single-sided assembly prefers top.",
+      "id": "SIDE:734dc3a4f4a5",
+      "ids": [
+        "/00000000-0000-0000-0000-0000604422a9"
+      ],
+      "limit": 0,
+      "measured": 1,
+      "priority": "P2",
+      "refs": [
+        "U1"
+      ],
+      "rule": "SIDE",
+      "side": "bottom",
+      "tier": "SOFT",
+      "unit": "count"
+    },
+    {
+      "at_mm": [
+        138.25,
+        102.75
+      ],
+      "cost": 3.0,
+      "fix": [
+        {
+          "args": {
+            "ref": "C7",
+            "side": "top"
+          },
+          "tool": "flip"
+        },
+        {
+          "args": {
+            "ref": "C7"
+          },
+          "tool": "legalise"
+        }
+      ],
+      "hint": "C7 is on the bottom side; single-sided assembly prefers top.",
+      "id": "SIDE:7c0c9ecbd5c1",
+      "ids": [
+        "/00000000-0000-0000-0000-00006049aefe"
+      ],
+      "limit": 0,
+      "measured": 1,
+      "priority": "P2",
+      "refs": [
+        "C7"
+      ],
+      "rule": "SIDE",
+      "side": "bottom",
+      "tier": "SOFT",
+      "unit": "count"
+    },
+    {
+      "at_mm": [
+        140.5,
+        66.5
+      ],
+      "cost": 3.0,
+      "fix": [
+        {
+          "args": {
+            "ref": "D2",
+            "side": "top"
+          },
+          "tool": "flip"
+        },
+        {
+          "args": {
+            "ref": "D2"
+          },
+          "tool": "legalise"
+        }
+      ],
+      "hint": "D2 is on the bottom side; single-sided assembly prefers top.",
+      "id": "SIDE:a1e594458205",
+      "ids": [
+        "/00000000-0000-0000-0000-00006047203d"
+      ],
+      "limit": 0,
+      "measured": 1,
+      "priority": "P2",
+      "refs": [
+        "D2"
+      ],
+      "rule": "SIDE",
+      "side": "bottom",
+      "tier": "SOFT",
+      "unit": "count"
+    },
+    {
+      "at_mm": [
+        151.95,
+        89.1
+      ],
+      "cost": 3.0,
+      "fix": [
+        {
+          "args": {
+            "ref": "U3",
+            "side": "top"
+          },
+          "tool": "flip"
+        },
+        {
+          "args": {
+            "ref": "U3"
+          },
+          "tool": "legalise"
+        }
+      ],
+      "hint": "U3 is on the bottom side; single-sided assembly prefers top.",
+      "id": "SIDE:a46053f6173a",
+      "ids": [
+        "/00000000-0000-0000-0000-0000604b439a"
+      ],
+      "limit": 0,
+      "measured": 1,
+      "priority": "P2",
+      "refs": [
+        "U3"
+      ],
+      "rule": "SIDE",
+      "side": "bottom",
+      "tier": "SOFT",
+      "unit": "count"
+    },
+    {
+      "at_mm": [
+        153.2,
+        106.2
+      ],
+      "cost": 3.0,
+      "fix": [
+        {
+          "args": {
+            "ref": "Q2",
+            "side": "top"
+          },
+          "tool": "flip"
+        },
+        {
+          "args": {
+            "ref": "Q2"
+          },
+          "tool": "legalise"
+        }
+      ],
+      "hint": "Q2 is on the bottom side; single-sided assembly prefers top.",
+      "id": "SIDE:c703b5b24ed2",
+      "ids": [
+        "/00000000-0000-0000-0000-0000621f0bf6"
+      ],
+      "limit": 0,
+      "measured": 1,
+      "priority": "P2",
+      "refs": [
+        "Q2"
+      ],
+      "rule": "SIDE",
+      "side": "bottom",
+      "tier": "SOFT",
+      "unit": "count"
+    },
+    {
+      "at_mm": [
+        146.8,
+        113.6
+      ],
+      "cost": 3.0,
+      "fix": [
+        {
+          "args": {
+            "ref": "D1",
+            "side": "top"
+          },
+          "tool": "flip"
+        },
+        {
+          "args": {
+            "ref": "D1"
+          },
+          "tool": "legalise"
+        }
+      ],
+      "hint": "D1 is on the bottom side; single-sided assembly prefers top.",
+      "id": "SIDE:cd302d732b74",
+      "ids": [
+        "/00000000-0000-0000-0000-0000622ffb1c"
+      ],
+      "limit": 0,
+      "measured": 1,
+      "priority": "P2",
+      "refs": [
+        "D1"
+      ],
+      "rule": "SIDE",
+      "side": "bottom",
+      "tier": "SOFT",
+      "unit": "count"
+    },
+    {
+      "at_mm": [
+        152.0,
+        93.35
+      ],
+      "cost": 3.0,
+      "fix": [
+        {
+          "args": {
+            "ref": "C6",
+            "side": "top"
+          },
+          "tool": "flip"
+        },
+        {
+          "args": {
+            "ref": "C6"
+          },
+          "tool": "legalise"
+        }
+      ],
+      "hint": "C6 is on the bottom side; single-sided assembly prefers top.",
+      "id": "SIDE:d5310b1449bd",
+      "ids": [
+        "/00000000-0000-0000-0000-0000604b4500"
+      ],
+      "limit": 0,
+      "measured": 1,
+      "priority": "P2",
+      "refs": [
+        "C6"
+      ],
+      "rule": "SIDE",
+      "side": "bottom",
+      "tier": "SOFT",
+      "unit": "count"
+    },
+    {
+      "at_mm": [
+        110.6,
+        96.8
+      ],
+      "cost": 3.0,
+      "fix": [
+        {
+          "args": {
+            "ref": "R6",
+            "side": "top"
+          },
+          "tool": "flip"
+        },
+        {
+          "args": {
+            "ref": "R6"
+          },
+          "tool": "legalise"
+        }
+      ],
+      "hint": "R6 is on the bottom side; single-sided assembly prefers top.",
+      "id": "SIDE:f1b19cd5eb5e",
+      "ids": [
+        "/00000000-0000-0000-0000-0000605cf8db"
+      ],
+      "limit": 0,
+      "measured": 1,
+      "priority": "P2",
+      "refs": [
+        "R6"
+      ],
+      "rule": "SIDE",
+      "side": "bottom",
+      "tier": "SOFT",
+      "unit": "count"
+    },
+    {
+      "at_mm": [
+        144.25,
+        86.0
+      ],
+      "cost": 3.0,
+      "fix": [
+        {
+          "args": {
+            "ref": "U2",
+            "side": "top"
+          },
+          "tool": "flip"
+        },
+        {
+          "args": {
+            "ref": "U2"
+          },
+          "tool": "legalise"
+        }
+      ],
+      "hint": "U2 is on the bottom side; single-sided assembly prefers top.",
+      "id": "SIDE:fa49b9cb9ff0",
+      "ids": [
+        "/00000000-0000-0000-0000-000060442d81"
+      ],
+      "limit": 0,
+      "measured": 1,
+      "priority": "P2",
+      "refs": [
+        "U2"
+      ],
+      "rule": "SIDE",
+      "side": "bottom",
+      "tier": "SOFT",
+      "unit": "count"
+    },
+    {
+      "at_mm": [
+        144.0,
+        91.25
+      ],
+      "cost": 3.0,
+      "fix": [
+        {
+          "args": {
+            "ref": "C5",
+            "side": "top"
+          },
+          "tool": "flip"
+        },
+        {
+          "args": {
+            "ref": "C5"
+          },
+          "tool": "legalise"
+        }
+      ],
+      "hint": "C5 is on the bottom side; single-sided assembly prefers top.",
+      "id": "SIDE:fbe82c4a55b8",
+      "ids": [
+        "/00000000-0000-0000-0000-0000604d591c"
+      ],
+      "limit": 0,
+      "measured": 1,
+      "priority": "P2",
+      "refs": [
+        "C5"
+      ],
+      "rule": "SIDE",
+      "side": "bottom",
+      "tier": "SOFT",
+      "unit": "count"
+    }
+  ]
+}
