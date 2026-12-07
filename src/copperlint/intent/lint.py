@@ -1,0 +1,872 @@
+"""Intent linter: schema validation plus the semantic checks a schema cannot express.
+
+Pure: it reads the document (and, when given, the board model and the rule set) and returns findings in
+a fixed order; it never touches the board file and never writes. Findings are ``error`` (the intent cannot
+be trusted as it stands), ``warning`` (probably wrong or stale) or ``info``.
+
+Checks, by code:
+
+* ``schema``, ``bad-timestamp``, ``duplicate-id``
+* names: ``unknown-name``, ``unresolved-alias``, ``stale-symbol-path``, ``ref-only-identity``,
+  ``ambiguous-ref``, ``duplicate-ref``, ``duplicate-alias``, ``unknown-pin``, ``unknown-net``
+* conflicts: ``part-in-two-partitions``, ``anchor-conflict``, ``anchor-in-keepout``,
+  ``diffpair-class-mismatch``, ``diffpair-kicad-class-mismatch``, ``net-in-two-pairs``,
+  ``net-in-two-classes``, ``current-path-net-mismatch``, ``lead-not-member``, ``macro-overlap``
+* frame: ``position-outside-board``, ``position-off-outline``, ``region-outside-board``
+* parameters: ``unknown-rule``, ``rule-not-implemented``, ``unknown-param``, ``bad-param-value``
+* attestations: ``attestation-stale``, ``attestation-by-ai``, ``unknown-manual-item``
+* approval state: ``approved-without-approver``, ``priorities-missing``
+
+Names are resolved with the one resolver every rule uses (symbol path, footprint uuid, reference
+designator, in that order).
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime
+from fnmatch import fnmatchcase
+from pathlib import Path
+from typing import Any, Final, cast
+
+import yaml
+from jsonschema import Draft202012Validator
+
+from copperlint.core.geometry import point_in
+from copperlint.core.model import BoardStatic, Footprint, Placement, document_hash
+from copperlint.core.units import mm_to_nm
+from copperlint.intent.entries import (
+    EntryRef,
+    Finding,
+    as_list,
+    as_map,
+    entry_tokens,
+    iter_entries,
+    provenance_by,
+    sort_findings,
+    status_of,
+)
+from copperlint.rules.base import Rule
+from copperlint.rules.params import ParamError, check_value
+from copperlint.rules.tokens import resolve
+
+SCHEMA_PATH: Final = Path(__file__).resolve().parents[3] / "schemas" / "intent.schema.json"
+_MACHINE_NAMES: Final = re.compile(r"^(ai|claude|gpt|gemini|llm|bot|policy|auto|skill)([:_ -]|$)", re.I)
+
+
+# --------------------------------------------------------------------------- yaml in and out
+
+
+class _PlainLoader(yaml.SafeLoader):
+    """Keeps timestamps as strings, as the intent schema expects."""
+
+
+_PlainLoader.yaml_implicit_resolvers = {
+    k: [(tag, rx) for tag, rx in v if tag != "tag:yaml.org,2002:timestamp"]
+    for k, v in yaml.SafeLoader.yaml_implicit_resolvers.items()
+}
+
+
+def loads_intent(text: str) -> dict[str, Any]:
+    """Parse intent YAML; raises ``ValueError`` when it is not a mapping."""
+    try:
+        doc: Any = yaml.load(text, Loader=_PlainLoader)  # noqa: S506 - safe loader subclass
+    except yaml.YAMLError as exc:
+        raise ValueError(f"not valid YAML: {exc}") from exc
+    if not isinstance(doc, dict):
+        raise ValueError("an intent file must hold a mapping")
+    return cast("dict[str, Any]", doc)
+
+
+def dumps_intent(doc: Mapping[str, Any]) -> str:
+    """Intent YAML text: document order kept, so a merge changes only what it adds."""
+    return yaml.safe_dump(dict(doc), sort_keys=False, default_flow_style=False, allow_unicode=True, width=110)
+
+
+def load_schema() -> dict[str, Any]:
+    return cast("dict[str, Any]", json.loads(SCHEMA_PATH.read_text(encoding="utf-8")))
+
+
+def schema_findings(doc: Mapping[str, Any], schema: Mapping[str, Any] | None = None) -> list[Finding]:
+    validator = Draft202012Validator(dict(schema if schema is not None else load_schema()))
+    errors = sorted(
+        validator.iter_errors(dict(doc)),  # pyright: ignore[reportUnknownMemberType]
+        key=lambda e: ([str(p) for p in e.absolute_path], e.message),
+    )
+    return [Finding("error", "schema", _path(e.absolute_path), e.message) for e in errors]
+
+
+def _path(parts: Collection[object]) -> str:
+    out = ""
+    for p in parts:
+        out += f"[{p}]" if isinstance(p, int) else (f".{p}" if out else str(p))
+    return out or "(root)"
+
+
+# --------------------------------------------------------------------------- context
+
+
+@dataclass(frozen=True)
+class CheckContext:
+    """What the board adds to the checks. Every field is optional; a check needing a missing one is skipped.
+
+    ``rules`` are the implemented rules (their parameters are checked); ``catalog_ids`` lists every rule id
+    that exists, implemented or planned; ``manual_items`` the ids of the manual catalogue rows;
+    ``state_hash`` the board's current state hash (full-board attestations compare against it).
+    """
+
+    static: BoardStatic | None = None
+    placement: Placement | None = None
+    rules: Sequence[Rule] = ()
+    catalog_ids: Collection[str] = ()
+    manual_items: Collection[str] | None = None
+    state_hash: str | None = None
+    schema: Mapping[str, Any] | None = field(default=None, compare=False)
+
+
+# --------------------------------------------------------------------------- scoped attestations
+
+
+def scope_hash(
+    static: BoardStatic,
+    placement: Placement | None,
+    doc: Mapping[str, Any],
+    components: Collection[str],
+    nets: Collection[str],
+) -> str:
+    """Hash of everything a scoped attestation covers: the named components (static data and, when a
+    placement is given, pose) and the named nets (the net record and which pads belong to it).
+
+    Components are named by alias or reference designator and hashed by their stable identity, so renaming
+    an alias changes nothing; a name that no longer resolves hashes as missing, which changes the hash.
+    """
+    items: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for tok in sorted(set(components)):
+        row = resolve(static, doc, tok).row
+        if row is None:
+            items.append({"component": tok, "missing": True})
+            continue
+        fp = static.footprints[row]
+        if fp.key in seen:
+            continue
+        seen.add(fp.key)
+        item: dict[str, Any] = {"component": fp.key, "footprint": fp}
+        if placement is not None:
+            item["pose"] = [
+                int(placement.x[row]),
+                int(placement.y[row]),
+                int(placement.rot[row]),
+                int(placement.side[row]),
+                bool(placement.locked[row]),
+            ]
+        items.append(item)
+    items.sort(key=lambda d: str(d["component"]))
+    for name in sorted(set(nets)):
+        idx = static.net_index.get(name)
+        if idx is None:
+            items.append({"net": name, "missing": True})
+            continue
+        members = sorted((fp.key, p.number) for fp in static.footprints for p in fp.pads if p.net == name)
+        items.append({"net": name, "record": static.nets[idx], "pads": [list(m) for m in members]})
+    return document_hash({"kind": "copperlint/attestation-scope@0", "items": items})
+
+
+def make_scope(
+    static: BoardStatic,
+    placement: Placement | None,
+    doc: Mapping[str, Any],
+    components: Sequence[str],
+    nets: Sequence[str],
+) -> dict[str, Any]:
+    """The ``scope`` object to store with a new attestation."""
+    comps = sorted(set(components))
+    ns = sorted(set(nets))
+    return {"components": comps, "nets": ns, "hash": scope_hash(static, placement, doc, comps, ns)}
+
+
+def attestation_state(
+    att: Mapping[str, Any],
+    doc: Mapping[str, Any],
+    ctx: CheckContext,
+) -> tuple[str, str]:
+    """``(state, why)``: ``current``, ``stale`` or ``unknown`` (not decidable with this context).
+
+    A scoped attestation is current while its scope hash still matches; one without a scope is a
+    full-board attestation and is current only while the board's state hash equals the recorded one.
+    """
+    scope = as_map(att.get("scope"))
+    if scope:
+        if ctx.static is None:
+            return "unknown", "no board given"
+        now = scope_hash(
+            ctx.static,
+            ctx.placement,
+            doc,
+            [str(c) for c in as_list(scope.get("components"))],
+            [str(n) for n in as_list(scope.get("nets"))],
+        )
+        if now == scope.get("hash"):
+            return "current", "named components and nets unchanged"
+        return "stale", "a named component or net changed since the attestation"
+    if ctx.state_hash is None:
+        return "unknown", "no state hash given"
+    if att.get("state_hash") == ctx.state_hash:
+        return "current", "board state unchanged"
+    return "stale", "the board state changed since the attestation (no scope recorded)"
+
+
+# --------------------------------------------------------------------------- the checker
+
+
+class _Checker:
+    def __init__(self, doc: Mapping[str, Any], ctx: CheckContext) -> None:
+        self.doc = doc
+        self.ctx = ctx
+        self.static = ctx.static
+        self.out: list[Finding] = []
+        self.entries = list(iter_entries(doc))
+        self.aliases = as_map(doc.get("components"))
+        self._res: dict[str, Any] = {}
+
+    # ---- helpers
+    def add(self, sev: str, code: str, path: str, msg: str, entry: str | None = None) -> None:
+        self.out.append(Finding(cast("Any", sev), code, path, msg, entry))
+
+    def soft(self, e: EntryRef) -> str:
+        """``error`` for an approved entry, ``warning`` for a proposed one."""
+        return "error" if status_of(e.entry) == "approved" else "warning"
+
+    def res(self, token: str) -> Any:
+        if token not in self._res and self.static is not None:
+            self._res[token] = resolve(self.static, self.doc, token)
+        return self._res.get(token)
+
+    def row(self, token: str) -> int | None:
+        r = self.res(token)
+        return None if r is None else r.row
+
+    def footprint(self, token: str) -> Footprint | None:
+        row = self.row(token)
+        return None if row is None or self.static is None else self.static.footprints[row]
+
+    def identity(self, token: str) -> str:
+        fp = self.footprint(token)
+        if fp is not None:
+            return fp.key
+        a = as_map(self.aliases.get(token))
+        for k in ("sym_path", "fp_uuid", "ref"):
+            if isinstance(a.get(k), str):
+                return f"{k}:{a[k]}"
+        return f"ref:{token}"
+
+    def nets_matching(self, name: str) -> list[str]:
+        if self.static is None:
+            return []
+        names = [n.name for n in self.static.nets]
+        if any(c in name for c in "*?["):
+            return [n for n in names if fnmatchcase(n, name)]
+        return [name] if name in self.static.net_index else []
+
+    def pin_nets(self, token: str, pin: str) -> list[str | None] | None:
+        """Nets of the pads named by ``pin`` (number or function); ``None`` when no such pad."""
+        fp = self.footprint(token)
+        if fp is None:
+            return None
+        pads = [p for p in fp.pads if p.number == pin or p.pinfunction == pin]
+        return [p.net for p in pads] if pads else None
+
+    # ---- run
+    def run(self) -> list[Finding]:
+        self.timestamps()
+        self.duplicate_ids()
+        self.alias_table()
+        self.names()
+        self.nets()
+        self.conflicts()
+        self.frame()
+        self.params()
+        self.attestations()
+        self.approval_state()
+        return sort_findings(self.out)
+
+    # ---- timestamps and ids
+    def timestamps(self) -> None:
+        def check(v: object, path: str) -> None:
+            if v is None:
+                return
+            try:
+                datetime.fromisoformat(str(v))
+            except ValueError:
+                self.add("error", "bad-timestamp", path, f"{v!r} is not an ISO 8601 date-time")
+
+        for e in self.entries:
+            check(as_map(e.entry.get("provenance")).get("at"), f"{e.path}.provenance.at")
+            check(as_map(e.entry.get("provenance")).get("approved_at"), f"{e.path}.provenance.approved_at")
+        check(
+            as_map(as_map(self.doc.get("priorities")).get("provenance")).get("at"), "priorities.provenance.at"
+        )
+        for i, a in enumerate(as_list(self.doc.get("attestations"))):
+            check(as_map(a).get("at"), f"attestations[{i}].at")
+
+    def duplicate_ids(self) -> None:
+        seen: dict[str, str] = {}
+        for e in self.entries:
+            if e.ref in seen:
+                self.add("error", "duplicate-id", e.path, f"{e.ref} is already used at {seen[e.ref]}", e.ref)
+            else:
+                seen[e.ref] = e.path
+
+    # ---- names
+    def alias_table(self) -> None:
+        by_ref: dict[str, list[str]] = {}
+        by_sym: dict[str, list[str]] = {}
+        by_uuid: dict[str, list[str]] = {}
+        for name in sorted(self.aliases):
+            a = as_map(self.aliases[name])
+            if isinstance(a.get("ref"), str):
+                by_ref.setdefault(a["ref"], []).append(name)
+            if isinstance(a.get("sym_path"), str):
+                by_sym.setdefault(a["sym_path"], []).append(name)
+            if isinstance(a.get("fp_uuid"), str):
+                by_uuid.setdefault(a["fp_uuid"], []).append(name)
+        for ref, names in sorted(by_ref.items()):
+            ref_only = [n for n in names if not self._strong(n)]
+            if ref_only and len({self._alias_key(n) for n in names}) > 1:
+                self.add(
+                    "error",
+                    "duplicate-ref",
+                    f"components.{ref_only[0]}",
+                    f"alias {ref_only[0]} is known by reference {ref} only, shared with {', '.join(names)}",
+                )
+        for what, table in (("symbol path", by_sym), ("footprint uuid", by_uuid)):
+            for key, names in sorted(table.items()):
+                if len(names) > 1:
+                    self.add(
+                        "warning",
+                        "duplicate-alias",
+                        f"components.{names[0]}",
+                        f"aliases {', '.join(names)} share {what} {key}",
+                    )
+        if self.static is None:
+            return
+        used_by_approved: set[str] = set()
+        for e in self.entries:
+            if status_of(e.entry) == "approved":
+                used_by_approved.update(t for _, t, _ in entry_tokens(e.kind, e.entry))
+        for name in sorted(self.aliases):
+            r = self.res(name)
+            path = f"components.{name}"
+            if r.row is None:
+                sev = "error" if name in used_by_approved else "warning"
+                self.add(sev, "unresolved-alias", path, f"alias {name} names no part on the board: {r.note}")
+            elif r.via == "ref":
+                self.add(
+                    "warning",
+                    "ref-only-identity",
+                    path,
+                    f"alias {name} resolves by reference designator only; add a symbol path or uuid",
+                )
+            elif r.note:
+                self.add("warning", "stale-symbol-path", path, f"alias {name}: {r.note}")
+
+    def _strong(self, name: str) -> bool:
+        a = as_map(self.aliases.get(name))
+        return isinstance(a.get("sym_path"), str) or isinstance(a.get("fp_uuid"), str)
+
+    def _alias_key(self, name: str) -> str:
+        a = as_map(self.aliases.get(name))
+        return str(a.get("sym_path") or a.get("fp_uuid") or a.get("ref") or name)
+
+    def names(self) -> None:
+        if self.static is None:
+            return
+        for e in self.entries:
+            for loc, tok, pin in entry_tokens(e.kind, e.entry):
+                path = f"{e.path}.{loc}"
+                if tok in self.aliases:
+                    continue  # alias problems are reported once, on the alias
+                r = self.res(tok)
+                if r.row is None:
+                    ambiguous = r.note is not None and "shared by" in r.note
+                    code = "ambiguous-ref" if ambiguous else "unknown-name"
+                    self.add(self.soft(e), code, path, f"{tok}: {r.note}", e.ref)
+                    continue
+                if pin is not None:
+                    self._pin(e, path, tok, pin)
+            for loc, tok, pin in entry_tokens(e.kind, e.entry):
+                if tok in self.aliases and pin is not None and self.row(tok) is not None:
+                    self._pin(e, f"{e.path}.{loc}", tok, pin)
+
+    def _pin(self, e: EntryRef, path: str, tok: str, pin: str) -> None:
+        if self.pin_nets(tok, pin) is None:
+            fp = self.footprint(tok)
+            self.add(
+                self.soft(e), "unknown-pin", path, f"{tok} ({fp.ref if fp else '?'}) has no pin {pin}", e.ref
+            )
+
+    def nets(self) -> None:
+        if self.static is None:
+            return
+        for e in self.entries:
+            names: list[tuple[str, str]] = []
+            if e.kind == "net_classes":
+                names = [(f"nets[{i}]", str(n)) for i, n in enumerate(as_list(e.entry.get("nets")))]
+            elif e.kind == "matched_groups":
+                names = [(f"nets[{i}]", str(n)) for i, n in enumerate(as_list(e.entry.get("nets")))]
+            elif e.kind == "diff_pairs":
+                names = [("p", str(e.entry.get("p"))), ("n", str(e.entry.get("n")))]
+            for loc, n in names:
+                if self.nets_matching(n):
+                    continue
+                if e.kind == "matched_groups" and "+" in n:
+                    parts = n.split("+")
+                    if all(self.nets_matching(p) for p in parts):
+                        continue
+                self.add(
+                    self.soft(e), "unknown-net", f"{e.path}.{loc}", f"no net named {n} on the board", e.ref
+                )
+
+    # ---- conflicts
+    def conflicts(self) -> None:
+        self.partitions()
+        self.anchors()
+        self.groups()
+        self.diff_pairs()
+        self.net_classes()
+        self.current_paths()
+
+    def partitions(self) -> None:
+        owner: dict[str, list[tuple[str, str, str]]] = {}
+        for e in self.entries:
+            if e.kind != "partitions":
+                continue
+            for i, tok in enumerate(as_list(e.entry.get("components"))):
+                owner.setdefault(self.identity(str(tok)), []).append(
+                    (e.ref, f"{e.path}.components[{i}]", str(tok))
+                )
+        for _ident, where in sorted(owner.items()):
+            refs = sorted({r for r, _, _ in where})
+            if len(refs) > 1:
+                fp = self.footprint(where[0][2])
+                self.add(
+                    "error",
+                    "part-in-two-partitions",
+                    where[1][1],
+                    f"{fp.ref if fp else where[0][2]} is in partitions {', '.join(refs)}",
+                    refs[0],
+                )
+
+    def anchors(self) -> None:
+        by_part: dict[str, list[EntryRef]] = {}
+        for e in self.entries:
+            if e.kind == "anchors":
+                by_part.setdefault(self.identity(str(e.entry.get("component"))), []).append(e)
+        for ident, es in sorted(by_part.items()):
+            if len(es) > 1:
+                self.add(
+                    "error",
+                    "anchor-conflict",
+                    es[1].path,
+                    f"{', '.join(x.ref for x in es)} anchor the same part ({ident})",
+                    es[1].ref,
+                )
+        if self.static is None:
+            return
+        for e in self.entries:
+            if e.kind != "anchors" or "at_mm" not in e.entry:
+                continue
+            pt = self._local(e.entry["at_mm"])
+            if pt is None:
+                continue
+            side = "bottom" if e.entry.get("side") == "bottom" else "top"
+            prefix = "B." if side == "bottom" else "F."
+            fp = self.footprint(str(e.entry.get("component")))
+            for area in self.static.rule_areas:
+                if "footprints" not in area.forbids:
+                    continue
+                if area.layers and not any(
+                    layer.startswith(prefix) or layer.startswith("*") for layer in area.layers
+                ):
+                    continue
+                if fp is not None and area.name == fp.ref:
+                    continue  # a keepout named after the part is the part's own (mounting holes)
+                if point_in(pt, area.polygon) >= 0:
+                    self.add(
+                        "error",
+                        "anchor-in-keepout",
+                        f"{e.path}.at_mm",
+                        f"anchor position lies inside keepout {area.name or '(unnamed)'}",
+                        e.ref,
+                    )
+
+    def groups(self) -> None:
+        macro_of: dict[str, list[str]] = {}
+        for e in self.entries:
+            if e.kind != "groups":
+                continue
+            members = {self.identity(str(t)) for t in as_list(e.entry.get("components"))}
+            lead = e.entry.get("lead")
+            if isinstance(lead, str) and self.identity(lead) not in members:
+                self.add(
+                    "error",
+                    "lead-not-member",
+                    f"{e.path}.lead",
+                    f"lead {lead} is not a member of the group",
+                    e.ref,
+                )
+            if e.entry.get("macro") is True:
+                for m in members:
+                    macro_of.setdefault(m, []).append(e.ref)
+        for m, refs in sorted(macro_of.items()):
+            if len(refs) > 1:
+                self.add(
+                    "error",
+                    "macro-overlap",
+                    "groups",
+                    f"part {m} is in several rigid macros: {', '.join(refs)}",
+                )
+
+    def _classes_of(self) -> dict[str, list[str]]:
+        out: dict[str, list[str]] = {}
+        for e in self.entries:
+            if e.kind != "net_classes":
+                continue
+            for n in as_list(e.entry.get("nets")):
+                for real in self.nets_matching(str(n)) or [str(n)]:
+                    out.setdefault(real, []).append(e.ref)
+        return {k: sorted(set(v)) for k, v in out.items()}
+
+    def diff_pairs(self) -> None:
+        classes = self._classes_of()
+        used: dict[str, str] = {}
+        for e in self.entries:
+            if e.kind != "diff_pairs":
+                continue
+            p, n = str(e.entry.get("p")), str(e.entry.get("n"))
+            if p == n:
+                self.add("error", "diffpair-class-mismatch", e.path, "p and n are the same net", e.ref)
+                continue
+            for net in (p, n):
+                if net in used:
+                    self.add(
+                        "error", "net-in-two-pairs", e.path, f"{net} is in {used[net]} and {e.ref}", e.ref
+                    )
+                used.setdefault(net, e.ref)
+            if sorted(classes.get(p, [])) != sorted(classes.get(n, [])):
+                self.add(
+                    "error",
+                    "diffpair-class-mismatch",
+                    e.path,
+                    f"{p} is in {classes.get(p) or 'no class'} but {n} in {classes.get(n) or 'no class'}",
+                    e.ref,
+                )
+            if self.static is not None:
+                ip, in_ = self.static.net_index.get(p), self.static.net_index.get(n)
+                if ip is not None and in_ is not None:
+                    cp, cn = self.static.nets[ip].net_class, self.static.nets[in_].net_class
+                    if cp != cn:
+                        self.add(
+                            "warning",
+                            "diffpair-kicad-class-mismatch",
+                            e.path,
+                            f"board net classes differ: {p} is {cp}, {n} is {cn}",
+                            e.ref,
+                        )
+
+    def net_classes(self) -> None:
+        kinds: dict[str, set[str]] = {}
+        for e in self.entries:
+            if e.kind != "net_classes" or "kind" not in e.entry:
+                continue
+            for n in as_list(e.entry.get("nets")):
+                for real in self.nets_matching(str(n)) or [str(n)]:
+                    kinds.setdefault(real, set()).add(f"{e.entry['kind']} ({e.ref})")
+        for net, ks in sorted(kinds.items()):
+            if len({k.split(" ")[0] for k in ks}) > 1:
+                self.add(
+                    "warning",
+                    "net-in-two-classes",
+                    "net_classes",
+                    f"{net} has several kinds: {', '.join(sorted(ks))}",
+                )
+
+    def current_paths(self) -> None:
+        if self.static is None:
+            return
+        for e in self.entries:
+            if e.kind != "current_paths":
+                continue
+            ends: list[set[str]] = []
+            for key in ("from", "to"):
+                comp, _, pin = str(e.entry.get(key)).partition(".")
+                nets = self.pin_nets(comp, pin)
+                if nets is None:
+                    break  # unknown name or pin: reported by the name checks
+                real = {n for n in nets if n is not None}
+                if not real:
+                    self.add(
+                        "warning",
+                        "current-path-net-mismatch",
+                        f"{e.path}.{key}",
+                        f"{e.entry.get(key)} is on no net",
+                        e.ref,
+                    )
+                    break
+                ends.append(real)
+            if len(ends) == 2 and not (ends[0] & ends[1]):
+                self.add(
+                    "error",
+                    "current-path-net-mismatch",
+                    e.path,
+                    "endpoints are on different nets: "
+                    f"{', '.join(sorted(ends[0]))} and {', '.join(sorted(ends[1]))}",
+                    e.ref,
+                )
+
+    # ---- coordinate frame
+    def _local(self, at: object) -> tuple[int, int] | None:
+        if self.static is None or not isinstance(at, list):
+            return None
+        xy = cast("list[Any]", at)
+        if len(xy) != 2:
+            return None
+        try:
+            ox, oy = self.static.origin
+            return mm_to_nm(xy[0]) - ox, mm_to_nm(xy[1]) - oy
+        except (TypeError, ValueError, ArithmeticError):
+            return None
+
+    def frame(self) -> None:
+        if self.static is None or self.ctx.placement is None:
+            return
+        outer = self.ctx.placement.outline.outer
+        pts = outer.pts
+        if len(pts) < 3:
+            return
+        x0, y0 = int(pts[:, 0].min()), int(pts[:, 1].min())
+        x1, y1 = int(pts[:, 0].max()), int(pts[:, 1].max())
+        ox, oy = self.static.origin
+
+        def in_box(p: tuple[int, int], margin: int = 0) -> bool:
+            return x0 - margin <= p[0] <= x1 + margin and y0 - margin <= p[1] <= y1 + margin
+
+        for e in self.entries:
+            if e.kind == "anchors" and "at_mm" in e.entry:
+                pt = self._local(e.entry["at_mm"])
+                if pt is None:
+                    continue
+                margin = mm_to_nm(float(e.entry.get("overhang_mm", 0) or 0))
+                if not in_box(pt, margin):
+                    hint = ""
+                    raw = e.entry["at_mm"]
+                    if (ox, oy) != (0, 0) and in_box((mm_to_nm(raw[0]), mm_to_nm(raw[1]))):
+                        hint = "; it fits as board-local, but intent positions are KiCad board coordinates"
+                    self.add(
+                        "error",
+                        "position-outside-board",
+                        f"{e.path}.at_mm",
+                        f"anchor {raw} is outside the board{hint}",
+                        e.ref,
+                    )
+                elif point_in(pt, outer) < 0:
+                    self.add(
+                        "warning",
+                        "position-off-outline",
+                        f"{e.path}.at_mm",
+                        f"anchor {e.entry['at_mm']} is inside the bounding box but off the outline",
+                        e.ref,
+                    )
+            for key in ("region_mm", "polygon_mm"):
+                if e.kind == "partitions" and key == "region_mm" and key in e.entry:
+                    self._region(e, key, e.entry[key], in_box, (x0, y0, x1, y1))
+        for i, z in enumerate(as_list(as_map(self.doc.get("board")).get("height_zones"))):
+            zm = as_map(z)
+            if "polygon_mm" in zm:
+                fake = EntryRef(
+                    f"board/{zm.get('id')}",
+                    "board",
+                    f"board.height_zones[{i}]",
+                    as_map(self.doc.get("board")),
+                )
+                self._region(
+                    fake,
+                    "polygon_mm",
+                    zm["polygon_mm"],
+                    in_box,
+                    (x0, y0, x1, y1),
+                    path=f"board.height_zones[{i}].polygon_mm",
+                )
+
+    def _region(
+        self,
+        e: EntryRef,
+        key: str,
+        poly: object,
+        in_box: Any,
+        box: tuple[int, int, int, int],
+        path: str | None = None,
+    ) -> None:
+        pts = [self._local(p) for p in as_list(poly)]
+        good = [p for p in pts if p is not None]
+        if not good:
+            return
+        if not any(in_box(p) for p in good):
+            xs, ys = [p[0] for p in good], [p[1] for p in good]
+            disjoint = max(xs) < box[0] or min(xs) > box[2] or max(ys) < box[1] or min(ys) > box[3]
+            if disjoint:
+                self.add(
+                    "error",
+                    "region-outside-board",
+                    path or f"{e.path}.{key}",
+                    "region lies entirely outside the board",
+                    e.ref,
+                )
+
+    # ---- parameter overrides
+    def params(self) -> None:
+        implemented = {r.id: r for r in self.ctx.rules}
+        known = set(implemented) | set(self.ctx.catalog_ids)
+        have_rules = bool(known)
+
+        def rule_known(rid: str, path: str, entry: str | None) -> bool:
+            if have_rules and rid not in known:
+                self.add("error", "unknown-rule", path, f"no rule {rid}", entry)
+                return False
+            return True
+
+        def check_params(rid: str, params: Mapping[str, Any], path: str, entry: str | None) -> None:
+            rule = implemented.get(rid)
+            if rule is None:
+                if have_rules and rid in known:
+                    self.add(
+                        "warning",
+                        "rule-not-implemented",
+                        path,
+                        f"{rid} exists but is not implemented; its parameters are not checked",
+                        entry,
+                    )
+                return
+            for name in sorted(params):
+                p = rule.params.get(name)
+                if p is None:
+                    self.add(
+                        "error",
+                        "unknown-param",
+                        f"{path}.{name}",
+                        f"{rid} has no parameter {name!r}; it has {', '.join(sorted(rule.params)) or 'none'}",
+                        entry,
+                    )
+                    continue
+                try:
+                    check_value(rid, name, p, params[name])
+                except ParamError as exc:
+                    self.add("error", "bad-param-value", f"{path}.{name}", str(exc), entry)
+
+        for rid in sorted(as_map(self.doc.get("rules"))):
+            entry = f"rules/{rid}"
+            if rule_known(rid, f"rules.{rid}", entry):
+                check_params(
+                    rid, as_map(as_map(self.doc["rules"])[rid].get("params")), f"rules.{rid}.params", entry
+                )
+        for e in self.entries:
+            if e.kind == "proximity_rules":
+                rid = str(e.entry.get("rule"))
+                if rule_known(rid, f"{e.path}.rule", e.ref):
+                    check_params(rid, as_map(e.entry.get("params")), f"{e.path}.params", e.ref)
+        for rid in sorted(as_map(as_map(self.doc.get("priorities")).get("rules"))):
+            rule_known(rid, f"priorities.rules.{rid}", None)
+
+    # ---- attestations
+    def attestations(self) -> None:
+        for i, a in enumerate(as_list(self.doc.get("attestations"))):
+            am = as_map(a)
+            path = f"attestations[{i}]"
+            by = str(am.get("by", ""))
+            if _MACHINE_NAMES.match(by):
+                self.add(
+                    "error",
+                    "attestation-by-ai",
+                    f"{path}.by",
+                    f"{by!r} looks like a tool or AI; only a person attests",
+                )
+            if self.ctx.manual_items is not None and am.get("item") not in self.ctx.manual_items:
+                self.add(
+                    "error",
+                    "unknown-manual-item",
+                    f"{path}.item",
+                    f"{am.get('item')} is not a manual catalogue row",
+                )
+            state, why = attestation_state(am, self.doc, self.ctx)
+            if state == "stale":
+                self.add("warning", "attestation-stale", path, f"{am.get('item')}: {why}")
+
+    # ---- approval state
+    def approval_state(self) -> None:
+        for e in self.entries:
+            prov = as_map(e.entry.get("provenance"))
+            if status_of(e.entry) == "approved" and provenance_by(e.entry) in (
+                "ai",
+                "auto",
+                "skill",
+                "policy",
+            ):
+                if not prov.get("approved_by"):
+                    self.add(
+                        "warning",
+                        "approved-without-approver",
+                        f"{e.path}.status",
+                        f"{e.ref} is approved but records no approver",
+                        e.ref,
+                    )
+        if not self.doc.get("priorities"):
+            self.add(
+                "info", "priorities-missing", "priorities", "no priorities set; rule default priorities apply"
+            )
+
+
+def check(doc: Mapping[str, Any], ctx: CheckContext | None = None) -> list[Finding]:
+    """All findings for ``doc``, errors first, in a fixed order. Schema errors stop the semantic checks."""
+    ctx = ctx or CheckContext()
+    schema = schema_findings(doc, ctx.schema)
+    if schema:
+        return sort_findings(schema)
+    return _Checker(doc, ctx).run()
+
+
+def has_errors(findings: Sequence[Finding]) -> bool:
+    return any(f.severity == "error" for f in findings)
+
+
+def counts(findings: Sequence[Finding]) -> dict[str, int]:
+    out = {"error": 0, "warning": 0, "info": 0}
+    for f in findings:
+        out[f.severity] += 1
+    return out
+
+
+def entry_findings(findings: Sequence[Finding]) -> dict[str, list[Finding]]:
+    out: dict[str, list[Finding]] = {}
+    for f in findings:
+        if f.entry is not None:
+            out.setdefault(f.entry, []).append(f)
+    return out
+
+
+__all__ = [
+    "CheckContext",
+    "attestation_state",
+    "check",
+    "counts",
+    "dumps_intent",
+    "entry_findings",
+    "has_errors",
+    "load_schema",
+    "loads_intent",
+    "make_scope",
+    "schema_findings",
+    "scope_hash",
+]

@@ -147,6 +147,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     from copperlint.daemon.cli import add_parsers as add_daemon_parsers
 
     add_daemon_parsers(sub)
+    from copperlint.tools.intent_cli import add_parser as add_intent_parser
+
+    add_intent_parser(sub)
     try:
         ns = parser.parse_args(args)
     except SystemExit as exc:
@@ -167,6 +170,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         from copperlint.daemon.cli import run as run_daemon
 
         return run_daemon(ns)
+    if ns.command == "intent":
+        from copperlint.tools.intent_cli import run as run_intent
+
+        return run_intent(ns)
     return EXIT_CLEAN
 
 

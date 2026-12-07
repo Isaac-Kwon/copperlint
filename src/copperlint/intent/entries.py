@@ -1,0 +1,232 @@
+"""Shared shapes of the intent document: which sections hold entries, where component tokens sit in them,
+and the finding record the linter and the approval policy report.
+
+An *entry* is one object with ``provenance`` and ``status``: an item of a list section (``groups``,
+``anchors``, ...), the ``board`` or ``decap`` section, or one ``rules.<RULE-ID>`` parameter block.
+Its reference text is ``<kind>/<id>`` for list items, ``rules/<RULE-ID>`` for parameter blocks and the
+bare section name for ``board`` and ``decap``. Everything here is pure data handling.
+"""
+
+from __future__ import annotations
+
+import copy
+import hashlib
+from collections.abc import Callable, Iterator, Mapping
+from dataclasses import dataclass
+from typing import Any, Final, Literal, cast
+
+from copperlint.core.model import canonical_json
+
+LIST_KINDS: Final = (
+    "groups",
+    "anchors",
+    "partitions",
+    "proximity_rules",
+    "hot_loops",
+    "net_classes",
+    "matched_groups",
+    "diff_pairs",
+    "current_paths",
+    "kelvin",
+    "thermal_pairs",
+    "locks",
+)
+SINGLETON_KINDS: Final = ("board", "decap")
+RULES_KIND: Final = "rules"
+ENTRY_KINDS: Final = (*LIST_KINDS, *SINGLETON_KINDS, RULES_KIND)
+
+HUMAN_ONLY_SECTIONS: Final = ("project", "approval_policy", "priorities", "attestations")
+"""Sections an agent never writes: they carry no proposal state (or are a person's statement)."""
+
+Mode = Literal["tok", "pin"]
+_Spec = tuple[tuple[str, ...], Mode]
+
+TOKEN_SPECS: Final[dict[str, tuple[_Spec, ...]]] = {
+    "groups": ((("components", "*"), "tok"), (("lead",), "tok")),
+    "anchors": ((("component",), "tok"),),
+    "partitions": ((("components", "*"), "tok"), (("boundary_components", "*"), "tok")),
+    "proximity_rules": ((("component",), "tok"), (("target", "ref"), "tok")),
+    "hot_loops": ((("pins", "*"), "pin"),),
+    "net_classes": ((("source",), "pin"), (("loads", "*", "pin"), "pin")),
+    "kelvin": ((("sense_pins", "*"), "pin"), (("at_pins", "*"), "pin")),
+    "current_paths": ((("from",), "pin"), (("to",), "pin")),
+    "thermal_pairs": ((("source",), "tok"), (("sensitive",), "tok")),
+    "locks": ((("components", "*"), "tok"),),
+}
+
+SET_FIELDS: Final = frozenset(
+    {"components", "boundary_components", "nets", "sense_pins", "at_pins", "allowed_rot_deg"}
+)
+"""List fields whose order carries no meaning (compared sorted)."""
+
+
+@dataclass(frozen=True, slots=True)
+class Finding:
+    """One result of the linter or the approval log check."""
+
+    severity: Literal["error", "warning", "info"]
+    code: str
+    path: str
+    message: str
+    entry: str | None = None
+
+    def as_dict(self) -> dict[str, Any]:
+        d: dict[str, Any] = {
+            "severity": self.severity,
+            "code": self.code,
+            "path": self.path,
+            "message": self.message,
+        }
+        if self.entry is not None:
+            d["entry"] = self.entry
+        return d
+
+
+_SEVERITY_ORDER: Final = {"error": 0, "warning": 1, "info": 2}
+
+
+def sort_findings(findings: list[Finding]) -> list[Finding]:
+    return sorted(findings, key=lambda f: (_SEVERITY_ORDER[f.severity], f.path, f.code, f.message))
+
+
+@dataclass(frozen=True, slots=True)
+class EntryRef:
+    ref: str
+    kind: str
+    path: str
+    entry: Mapping[str, Any]
+
+
+def as_map(x: object) -> Mapping[str, Any]:
+    return cast("Mapping[str, Any]", x) if isinstance(x, Mapping) else {}
+
+
+def as_list(x: object) -> list[Any]:
+    return cast("list[Any]", x) if isinstance(x, list) else []
+
+
+def entry_ref(kind: str, entry: Mapping[str, Any], rule_id: str | None = None) -> str:
+    if kind == RULES_KIND:
+        return f"{RULES_KIND}/{rule_id}"
+    if kind in SINGLETON_KINDS:
+        return kind
+    return f"{kind}/{entry.get('id')}"
+
+
+def iter_entries(doc: Mapping[str, Any]) -> Iterator[EntryRef]:
+    """Every entry of ``doc`` in document order of the sections (fixed section order, list order)."""
+    for kind in LIST_KINDS:
+        for i, e in enumerate(as_list(doc.get(kind))):
+            m = as_map(e)
+            if m:
+                yield EntryRef(entry_ref(kind, m), kind, f"{kind}[{i}]", m)
+    for kind in SINGLETON_KINDS:
+        m = as_map(doc.get(kind))
+        if m:
+            yield EntryRef(kind, kind, kind, m)
+    rules = as_map(doc.get(RULES_KIND))
+    for rid in sorted(rules):
+        m = as_map(rules[rid])
+        if m:
+            yield EntryRef(entry_ref(RULES_KIND, m, rid), RULES_KIND, f"{RULES_KIND}.{rid}", m)
+
+
+def entries_by_ref(doc: Mapping[str, Any]) -> dict[str, EntryRef]:
+    out: dict[str, EntryRef] = {}
+    for e in iter_entries(doc):
+        out.setdefault(e.ref, e)
+    return out
+
+
+def status_of(entry: Mapping[str, Any]) -> str:
+    return str(entry.get("status", ""))
+
+
+def provenance_by(entry: Mapping[str, Any]) -> str:
+    return str(as_map(entry.get("provenance")).get("by", ""))
+
+
+# --------------------------------------------------------------------------- token fields
+
+
+def _leaves(node: Any, path: tuple[str, ...], where: str) -> Iterator[tuple[Any, Any, str]]:
+    """``(container, key, location)`` of every leaf the path reaches (``*`` walks list items)."""
+    if not path:
+        return
+    head, rest = path[0], path[1:]
+    if head == "*":
+        if isinstance(node, list):
+            for i, item in enumerate(cast("list[Any]", node)):
+                if rest:
+                    yield from _leaves(item, rest, f"{where}[{i}]")
+                else:
+                    yield node, i, f"{where}[{i}]"
+        return
+    if isinstance(node, dict) and head in node:
+        n = cast("dict[str, Any]", node)
+        if rest:
+            yield from _leaves(n[head], rest, f"{where}.{head}")
+        else:
+            yield n, head, f"{where}.{head}"
+
+
+def entry_tokens(kind: str, entry: Mapping[str, Any]) -> list[tuple[str, str, str | None]]:
+    """``(location, component token, pin or None)`` for every component token the entry holds."""
+    out: list[tuple[str, str, str | None]] = []
+    for path, mode in TOKEN_SPECS.get(kind, ()):
+        for container, key, loc in _leaves(entry, path, ""):
+            value = container[key]
+            if not isinstance(value, str):
+                continue
+            if mode == "pin":
+                comp, _, pin = value.partition(".")
+                out.append((loc.lstrip("."), comp, pin))
+            else:
+                out.append((loc.lstrip("."), value, None))
+    return out
+
+
+def rewrite_tokens(kind: str, entry: Mapping[str, Any], fn: Callable[[str], str]) -> dict[str, Any]:
+    """A deep copy of ``entry`` with every component token passed through ``fn`` (pins keep their pin)."""
+    out = copy.deepcopy(dict(entry))
+    for path, mode in TOKEN_SPECS.get(kind, ()):
+        for container, key, _ in _leaves(out, path, ""):
+            value = container[key]
+            if not isinstance(value, str):
+                continue
+            if mode == "pin":
+                comp, dot, pin = value.partition(".")
+                container[key] = f"{fn(comp)}{dot}{pin}"
+            else:
+                container[key] = fn(value)
+    return out
+
+
+# --------------------------------------------------------------------------- hashing
+
+
+def content_hash(obj: object) -> str:
+    return "sha256:" + hashlib.sha256(canonical_json(obj, allow_float=True)).hexdigest()
+
+
+APPROVAL_FIELDS: Final = ("approved_by", "approved_at")
+
+
+def approved_form(entry: Mapping[str, Any]) -> dict[str, Any]:
+    """The entry as it stands once approved, without the approval stamp: what the approval log hashes."""
+    e = copy.deepcopy(dict(entry))
+    e["status"] = "approved"
+    prov = e.get("provenance")
+    if isinstance(prov, dict):
+        p = cast("dict[str, Any]", prov)
+        for k in APPROVAL_FIELDS:
+            p.pop(k, None)
+    return e
+
+
+def approved_entry_hash(entry: Mapping[str, Any]) -> str:
+    return content_hash(approved_form(entry))
+
+
+def equal_docs(a: object, b: object) -> bool:
+    return canonical_json(a, allow_float=True) == canonical_json(b, allow_float=True)

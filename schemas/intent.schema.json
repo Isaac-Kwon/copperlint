@@ -164,7 +164,9 @@
         "by": {"enum": ["auto", "ai", "human", "skill", "policy"]},
         "evidence": {"description": "Why: facts, datasheet citation, skill name, reviewer note.", "type": "string"},
         "source": {"description": "Model id, skill id, policy ref or person.", "type": "string"},
-        "at": {"type": "string", "format": "date-time"}
+        "at": {"type": "string", "format": "date-time"},
+        "approved_by": {"description": "Who approved the entry: a person's name, or policy:<rule name> for an auto-approval the owner's policy allows. Written only by the approve command.", "type": "string", "minLength": 1},
+        "approved_at": {"type": "string", "format": "date-time"}
       }
     },
     "entryBase": {
@@ -350,6 +352,17 @@
         "at": {"type": "string", "format": "date-time"},
         "state_hash": {"$ref": "#/$defs/hash"},
         "verdict": {"enum": ["pass", "fail", "waived"]},
+        "scope": {
+          "description": "Optional. The components and nets the check covered, and a hash of their state. With a scope the attestation stays current while that hash is unchanged, whatever else on the board changes; without one it is a full-board attestation and is current only while state_hash equals the board's state hash.",
+          "type": "object",
+          "required": ["hash"],
+          "additionalProperties": false,
+          "properties": {
+            "components": {"type": "array", "items": {"$ref": "#/$defs/componentToken"}},
+            "nets": {"type": "array", "items": {"type": "string", "minLength": 1}},
+            "hash": {"$ref": "#/$defs/hash"}
+          }
+        },
         "note": {"type": "string"}
       }
     }
