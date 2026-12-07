@@ -405,7 +405,7 @@ move_strategy = st.tuples(
 
 
 @pytest.mark.parametrize("n", [6, 12])
-@settings(max_examples=120, deadline=None, suppress_health_check=[HealthCheck.too_slow])
+@settings(deadline=None, suppress_health_check=[HealthCheck.too_slow])
 @given(data=st.lists(move_strategy, min_size=1, max_size=8))
 def test_full_evaluation_equals_sum_of_deltas(
     n: int, data: list[tuple[int, int, int, int, int, int, bool]]

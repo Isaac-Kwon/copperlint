@@ -11,9 +11,7 @@ from copperlint.core import geometry as g
 from copperlint.core.model import Outline, Polygon
 from copperlint.core.units import KERNEL_LIMIT_NM
 
-SET = settings(
-    max_examples=150, deadline=None, suppress_health_check=[HealthCheck.too_slow, HealthCheck.filter_too_much]
-)
+SET = settings(deadline=None, suppress_health_check=[HealthCheck.too_slow, HealthCheck.filter_too_much])
 C = 2_000_000  # scene half-extent for polygon scenes (2 mm)
 
 

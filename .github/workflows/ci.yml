@@ -36,3 +36,10 @@ jobs:
 
       - name: Tests
         run: uv run pytest -m "not kicad and not bench and not live" -q
+
+      - name: Property tests (thorough)
+        if: matrix.os == 'ubuntu-latest'
+        continue-on-error: true
+        env:
+          HYPOTHESIS_PROFILE: thorough
+        run: uv run pytest tests/property tests/unit/test_units.py tests/unit/rules/test_engine.py -q
