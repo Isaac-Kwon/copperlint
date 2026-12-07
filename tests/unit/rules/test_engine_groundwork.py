@@ -325,7 +325,7 @@ def test_resolve_params_marks_origins() -> None:
     }
 
 
-# ------------------------------------------------------------------------------ epsilon never changes the lint
+# -------------------- epsilon never changes the lint
 
 
 def _decap_board(d1: int, d2: int = 2 * MM, d3: int = 5 * MM, d4: int = 1 * MM) -> tuple[Any, dict[str, Any]]:
@@ -467,7 +467,7 @@ def test_side_rule_uses_the_shared_resolver() -> None:
     assert count({"anchors": [{**anchor, "component": "R1"}]}) == 1
 
 
-# ------------------------------------------------------------------------------ optional capabilities, active rules
+# -------------------- optional capabilities, active rules
 
 
 def test_optional_capabilities_are_typed_protocols() -> None:
