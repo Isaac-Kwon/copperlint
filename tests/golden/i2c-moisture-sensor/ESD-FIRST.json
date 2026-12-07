@@ -1,0 +1,39 @@
+{
+  "by_rule": {
+    "cost": 0.0,
+    "count": 0,
+    "instances_checked": 0,
+    "instances_fired": 0
+  },
+  "rule": "ESD-FIRST",
+  "ruleset_entry": {
+    "params": {
+      "allowed_before_power": {
+        "source": "provisional default: a fuse or PTC, a ferrite bead or a common-mode choke may precede the protection part on a power net",
+        "value": "fuse,ferrite,cmc"
+      },
+      "check_unprotected": {
+        "source": "off by default: a line may be protected by a part on the far side of a series element, which this rule cannot see; applies to connectors the intent marks external",
+        "value": false
+      },
+      "max_dist_mm": {
+        "source": "provisional default; vendor application notes say to place the device as close to the connector as possible and give no number",
+        "value": 10.0
+      },
+      "mode": {
+        "source": "provisional default: copper distances when the net is fully routed, else straight distances",
+        "value": "auto"
+      },
+      "order_tol_mm": {
+        "source": "provisional default",
+        "value": 0.5
+      }
+    },
+    "priority": "P2",
+    "status": "ran",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": []
+}

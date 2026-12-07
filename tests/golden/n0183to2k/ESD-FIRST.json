@@ -1,0 +1,122 @@
+{
+  "by_rule": {
+    "cost": 16.670229,
+    "count": 2,
+    "instances_checked": 6,
+    "instances_fired": 2
+  },
+  "rule": "ESD-FIRST",
+  "ruleset_entry": {
+    "params": {
+      "allowed_before_power": {
+        "source": "provisional default: a fuse or PTC, a ferrite bead or a common-mode choke may precede the protection part on a power net",
+        "value": "fuse,ferrite,cmc"
+      },
+      "check_unprotected": {
+        "source": "off by default: a line may be protected by a part on the far side of a series element, which this rule cannot see; applies to connectors the intent marks external",
+        "value": false
+      },
+      "max_dist_mm": {
+        "source": "provisional default; vendor application notes say to place the device as close to the connector as possible and give no number",
+        "value": 10.0
+      },
+      "mode": {
+        "source": "provisional default: copper distances when the net is fully routed, else straight distances",
+        "value": "auto"
+      },
+      "order_tol_mm": {
+        "source": "provisional default",
+        "value": 0.5
+      }
+    },
+    "priority": "P2",
+    "status": "ran",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": [
+    {
+      "at_mm": [
+        122.435,
+        76.22
+      ],
+      "cost": 8.795022,
+      "fix": [
+        {
+          "args": {
+            "ref": "D2",
+            "target_pin": "4",
+            "target_ref": "J4"
+          },
+          "tool": "place_adjacent"
+        }
+      ],
+      "hint": "D2 is 39.3 mm of copper from J4 pin 4 (limit 10.0 mm).",
+      "id": "ESD-FIRST:e8fde8bcabfa",
+      "ids": [
+        "/00000000-0000-0000-0000-00006229a3ae",
+        "/00000000-0000-0000-0000-00006047203d"
+      ],
+      "limit": 10.0,
+      "measured": 39.31674,
+      "nets": [
+        "+12V"
+      ],
+      "pins": [
+        "D2.1",
+        "J4.4"
+      ],
+      "priority": "P2",
+      "refs": [
+        "J4",
+        "D2"
+      ],
+      "rule": "ESD-FIRST",
+      "side": "both",
+      "tier": "SOFT",
+      "unit": "mm"
+    },
+    {
+      "at_mm": [
+        123.705,
+        73.68
+      ],
+      "cost": 7.875207,
+      "fix": [
+        {
+          "args": {
+            "ref": "D2",
+            "target_pin": "3",
+            "target_ref": "J4"
+          },
+          "tool": "place_adjacent"
+        }
+      ],
+      "hint": "D2 is 36.3 mm of copper from J4 pin 3 (limit 10.0 mm).",
+      "id": "ESD-FIRST:95b2de958c4f",
+      "ids": [
+        "/00000000-0000-0000-0000-00006229a3ae",
+        "/00000000-0000-0000-0000-00006047203d"
+      ],
+      "limit": 10.0,
+      "measured": 36.250689,
+      "nets": [
+        "+12V"
+      ],
+      "pins": [
+        "D2.1",
+        "J4.3"
+      ],
+      "priority": "P2",
+      "refs": [
+        "J4",
+        "D2"
+      ],
+      "rule": "ESD-FIRST",
+      "side": "both",
+      "tier": "SOFT",
+      "unit": "mm"
+    }
+  ]
+}

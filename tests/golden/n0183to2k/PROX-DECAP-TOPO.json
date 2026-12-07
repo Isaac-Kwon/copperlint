@@ -1,0 +1,38 @@
+{
+  "by_rule": {
+    "cost": 0.0,
+    "count": 0,
+    "instances_checked": 5,
+    "instances_fired": 0
+  },
+  "rule": "PROX-DECAP-TOPO",
+  "ruleset_entry": {
+    "needs": [
+      "tracks"
+    ],
+    "params": {
+      "max_loop_mm": {
+        "source": "85th percentile of the supply path from pin to capacitor plus the ground path from capacitor to the part's nearest ground pad, over 173 decoupling pairs on 14 public boards, 13.04 mm; with the order check, 34 of 173 pairs fire",
+        "value": 13.0
+      },
+      "order_tol_mm": {
+        "source": "provisional default",
+        "value": 0.3
+      },
+      "plane_min_area_mm2": {
+        "source": "provisional default: a pour of the supply net at least this large counts as a plane",
+        "value": 25.0
+      },
+      "share_tol_mm": {
+        "source": "provisional default; accepts a via shared by the pin and a capacitor beneath it",
+        "value": 0.5
+      }
+    },
+    "priority": "P3",
+    "status": "ran",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 1.0
+  },
+  "violations": []
+}

@@ -1,0 +1,27 @@
+{
+  "by_rule": null,
+  "rule": "LOOP-AREA",
+  "ruleset_entry": {
+    "params": {
+      "include_vertical": {
+        "source": "provisional default: count the layer gap of a loop that climbs through vias or planes",
+        "value": true
+      },
+      "max_area_mm2": {
+        "source": "provisional default: 0 means no limit, the loop only adds cost; to be set from a corpus percentile once hot loops are measured",
+        "value": 0.0
+      },
+      "mode": {
+        "source": "provisional default: routed copper when every same-net hop has a path, else the placement estimate",
+        "value": "auto"
+      }
+    },
+    "priority": "P2",
+    "reason": "the intent names no hot loops",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": []
+}

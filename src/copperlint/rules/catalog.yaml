@@ -18,14 +18,15 @@ rules:
   - {id: PROX-CRIT, tier: SOFT, stage: placement, milestone: M1, status: implemented}
   - {id: PROX-GROUP, tier: SOFT, stage: placement, milestone: M2, status: planned}
   - {id: PART-AD, tier: SOFT, stage: placement, milestone: M2, status: implemented}
-  - {id: LOOP-AREA, tier: SOFT, stage: placement, milestone: M2, status: planned}
+  - {id: LOOP-AREA, tier: SOFT, stage: both, milestone: M2, status: implemented}
+  - {id: ESD-FIRST, tier: SOFT, stage: both, milestone: M2, status: implemented}
   - {id: TIMING-PROXY, tier: SOFT, stage: placement, milestone: M2, status: planned}
   - {id: VIA-IN-PAD, tier: HARD, stage: both, milestone: M2, status: planned}
   - {id: THERM-SEP, tier: SOFT, stage: placement, milestone: M2, status: planned}
   - {id: AREA, tier: SOFT, stage: placement, milestone: M2, status: planned}
   - {id: ORIENT, tier: SOFT, stage: placement, milestone: M2, status: planned}
   - {id: TIMING-LEN, tier: HARD, stage: routing, milestone: M2, status: planned}
-  - {id: PROX-DECAP-TOPO, tier: SOFT, stage: both, milestone: M5, status: planned}
+  - {id: PROX-DECAP-TOPO, tier: SOFT, stage: both, milestone: M5, status: implemented}
   - {id: CONGEST, tier: SOFT, stage: placement, milestone: M4, status: planned}
   - {id: LAYER-ROUTE, tier: SOFT, stage: routing, milestone: M6, status: planned}
   - {id: RET-PATH, tier: SOFT, stage: routing, milestone: M6, status: planned}
