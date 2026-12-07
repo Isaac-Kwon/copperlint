@@ -29,14 +29,25 @@ pcbnew "$BOARD" >/tmp/pcbnew.log 2>&1 &
 # API answers "not ready" while it is open. No config key found. There is no window manager,
 # so focus the window by name and use the keyboard: Escape = Cancel, Enter = Yes on the
 # "Confirmation" box. (xdotool key --window does not reach GTK; windowfocus + key does.)
+# Under CPU load the Confirmation box can take several seconds to appear, so wait for it, and only
+# record success once the wizard window is gone; otherwise the ready loop calls this again.
 dismiss_wizard() {
-  local w
+  local w c
   w=$(xdotool search --name "KiCad Setup" 2>/dev/null | head -1)
   [ -n "$w" ] || return 1
-  xdotool windowfocus "$w"; xdotool key Escape; sleep 1
-  w=$(xdotool search --name "Confirmation" 2>/dev/null | head -1)
-  [ -n "$w" ] && { xdotool windowfocus "$w"; xdotool key Return; }
-  echo "first-run wizard dismissed" >>/tmp/wizard.log
+  c=$(xdotool search --name "Confirmation" 2>/dev/null | head -1)
+  if [ -z "$c" ]; then
+    xdotool windowfocus "$w"; xdotool key Escape
+    for _ in $(seq 40); do
+      c=$(xdotool search --name "Confirmation" 2>/dev/null | head -1)
+      [ -n "$c" ] && break
+      sleep 0.25
+    done
+  fi
+  [ -n "$c" ] && { xdotool windowfocus --sync "$c"; xdotool key Return; sleep 0.5; }
+  if [ -z "$(xdotool search --name "KiCad Setup" 2>/dev/null)" ]; then
+    echo "first-run wizard dismissed" >>/tmp/wizard.log
+  fi
 }
 
 # API is ready when the socket exists and a ping answers.
