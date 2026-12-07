@@ -21,8 +21,15 @@ from copperlint.core.model import BoardStatic, Footprint, Pad, PadKind, Routing,
 from copperlint.core.units import Nm, mm_to_nm, nm_to_mm
 from copperlint.intent.components import split_lib_id
 
-EXTRACTOR_VERSION: Final = "0.2.0"
+EXTRACTOR_VERSION: Final = "0.3.0"
 PACKAGE_TABLE_VERSION: Final = "copperlint/package_classes@1"
+
+DECAP_REACH_MM: Final = 6.0
+"""Largest pad-centre distance at which a capacitor can serve a supply pin of its net. Corpus: the
+farthest of 120 decoupling caps sitting at their pin on public boards is 5.76 mm; pooling caps against
+farther pins gave a median violation of 7.3 mm and mostly false positives. It depends on the placement,
+so the facts document (static board only) cannot apply it: the decoupling rule reads this constant when
+it pools caps against pins."""
 
 PLANE_MIN_PINS: Final = 8
 """Heuristic: a ground / power net with at least this many pins counts as a plane without a zone."""
@@ -365,6 +372,17 @@ def extract_facts(
     for fp in static.footprints:  # sorted by key
         info = components.get(fp.key)
         role = classify_role(fp)
+        if role == "crystal" and any(kinds[p.net] == "power" for p in _netted(fp) if p.net is not None):
+            # a crystal has two signal terminals; a supply pad makes it an active oscillator. The facts
+            # schema has no oscillator role, so it is an ic and the reason goes to the unknowns.
+            role = "ic"
+            unknowns.append(
+                {
+                    "kind": "other",
+                    "component": cref(fp),
+                    "detail": "oscillator: crystal footprint with a pad on a power net, role ic",
+                }
+            )
         if role is None:
             role = "unknown"
             unknowns.append({"kind": "other", "component": cref(fp), "detail": "role not classified"})

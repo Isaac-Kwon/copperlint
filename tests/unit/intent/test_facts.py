@@ -14,6 +14,7 @@ from jsonschema import Draft202012Validator
 
 from copperlint.core.model import PadKind
 from copperlint.intent.facts import (
+    DECAP_REACH_MM,
     classify_net,
     classify_role,
     extract_facts,
@@ -503,6 +504,45 @@ def test_crystal_without_ic_and_with_three_nets() -> None:
     facts = facts_of(y2, cap("C1", "10p", "A", "GND"), cap("C2", "10p", "B", "GND"))
     assert facts["crystals"][0]["clock_pins"] == []
     assert len(facts["crystals"][0]["load_caps"]) == 2
+
+
+def _oscillator_board(power_net: str, pintype: str | None = None) -> dict[str, Any]:
+    ic = fp(
+        "U1",
+        "Package_QFP:LQFP-32",
+        [pad("1", "+3V3", "power_in", "VDD"), pad("2", "GND", "power_in", "VSS"), pad("5", "CLK", "input")],
+    )
+    x = fp(
+        "X1",
+        "Oscillator:Oscillator_SMD_3225-4Pin",
+        [pad("1", None), pad("2", "GND"), pad("3", "CLK"), pad("4", power_net, pintype)],
+    )
+    return facts_of(ic, x, cap("C1", "100n", "+3V3", "GND"), cap("C2", "10p", "CLK", "GND"))
+
+
+def test_crystal_with_a_supply_pad_is_an_oscillator_not_a_crystal() -> None:
+    facts = _oscillator_board("+3V3")
+    assert facts["crystals"] == []
+    role = {c["ref"]: c["role"] for c in facts["components"]}
+    assert role["X1"] == "ic"
+    assert any(u["component"]["ref"] == "X1" and "oscillator" in u["detail"] for u in facts["unknowns"])
+
+
+def test_crystal_with_a_power_in_pin_is_not_a_crystal() -> None:
+    facts = _oscillator_board("OSC_VDD", "power_in")
+    assert facts["crystals"] == []
+    assert {c["ref"]: c["role"] for c in facts["components"]}["X1"] == "ic"
+
+
+def test_crystal_with_signal_and_ground_pads_stays_a_crystal() -> None:
+    facts = _xtal_board(False)
+    assert [c["component"]["ref"] for c in facts["crystals"]] == ["Y1"]
+    assert not any("oscillator" in u["detail"] for u in facts["unknowns"])
+
+
+def test_extractor_version_and_decap_reach_are_pinned() -> None:
+    assert facts_of(cap("C1", "100n", "+3V3", "GND"))["extractor"]["version"] == "0.3.0"
+    assert DECAP_REACH_MM == 6.0
 
 
 # --------------------------------------------------------------------------- connectors, pairs, heights

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from decimal import ROUND_CEILING, ROUND_HALF_EVEN, Decimal, localcontext
 from functools import lru_cache
@@ -21,7 +22,7 @@ from pathlib import Path
 
 import numpy as np
 
-from copperlint.core.geometry import DEC_PI, DEC_TWO_PI, arc_segments, dec_sincos
+from copperlint.core.geometry import DEC_PI, DEC_TWO_PI, arc_segments, dec_sincos, point_in
 from copperlint.core.model import (
     Arc,
     BoardStatic,
@@ -34,6 +35,7 @@ from copperlint.core.model import (
     PadShape,
     PadZoneConnect,
     Placement,
+    Point,
     Polygon,
     Routing,
     RuleArea,
@@ -949,6 +951,66 @@ def _front_back(node: list[Node] | None) -> tuple[bool, bool] | None:
 # --------------------------------------------------------------------------- entry points
 
 
+def select_outline(polys: list[Polygon], anchors: list[Point], warn: Callable[[str, str], None]) -> Outline:
+    """Pick the board region from Edge.Cuts rings by nesting depth (even-odd, as KiCad fills them).
+
+    Depth 0 is material bounded by an outline, depth 1 a cut-out, depth 2 an island inside a cut-out.
+    The model holds one outer ring with holes, so exactly one region is kept: the one holding the most
+    footprint origins (ties: the shallower, then the larger). Its direct children are its holes. KiCad
+    itself would treat a ring that contains every footprint as a cut-out; such a board is read with that
+    ring as the outline and a warning, because lint against an outline that has no part on it says nothing.
+    """
+    if not polys:
+        raise ReadError("no usable Edge.Cuts ring")
+    order = sorted(range(len(polys)), key=lambda i: (-abs(_area2(polys[i].pts.tolist())), i))
+    rings = [polys[i] for i in order]
+    parent: list[int | None] = []
+    for i, r in enumerate(rings):
+        probe = (int(r.pts[0][0]), int(r.pts[0][1]))
+        par = None
+        for j in range(i - 1, -1, -1):  # smallest enclosing ring: larger rings come first
+            if point_in(probe, rings[j]) > 0:
+                par = j
+                break
+        parent.append(par)
+    depth = [0] * len(rings)
+    for i, par in enumerate(parent):
+        depth[i] = 0 if par is None else depth[par] + 1
+    children: list[list[int]] = [[] for _ in rings]
+    for i, par in enumerate(parent):
+        if par is not None:
+            children[par].append(i)
+
+    def held(i: int) -> int:
+        n = 0
+        for a in anchors:
+            if point_in(a, rings[i]) >= 0 and not any(point_in(a, rings[c]) > 0 for c in children[i]):
+                n += 1
+        return n
+
+    score = [held(i) for i in range(len(rings))]
+    best = min(range(len(rings)), key=lambda i: (-score[i], depth[i], i))
+    if score[best] == 0:
+        best = 0
+    kept = {best, *children[best]}
+    if depth[best] % 2 == 1:
+        warn(
+            "outline_nested",
+            f"{score[best]} footprints lie inside a ring KiCad treats as a cut-out; used as outline",
+        )
+    elif depth[best] > 0:
+        warn(
+            "outline_island",
+            "footprints sit on an island inside a cut-out; the island is used as the outline",
+        )
+    if len(kept) < len(rings):
+        warn(
+            "outline_rings_dropped",
+            f"{len(rings) - len(kept)} Edge.Cuts rings outside the chosen region ignored",
+        )
+    return Outline(rings[best], tuple(rings[c] for c in children[best]))
+
+
 def parse_board(text: str) -> ReadResult:
     try:
         root = parse(text)
@@ -1009,8 +1071,8 @@ def parse_board(text: str) -> ReadResult:
     try:
         if rings:
             polys = [rd.polygon_local(r) for r in rings]
-            polys_ok = sorted((p for p in polys if p is not None), key=lambda p: -abs(_area2(p.pts.tolist())))
-            outline = Outline(polys_ok[0], tuple(polys_ok[1:]))
+            anchors = [(p[0] - rd.ox, p[1] - rd.oy) for p in (rd.pt(find(f, "at")) for f in fps) if p]
+            outline = select_outline([p for p in polys if p is not None], anchors, rd.warn)
         else:
             rd.warn("outline_missing", "no Edge.Cuts outline; bounding box of footprint positions used")
             x0, x1 = (min(xs), max(xs)) if xs else (0, 0)
