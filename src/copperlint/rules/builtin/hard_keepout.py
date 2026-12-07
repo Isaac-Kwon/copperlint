@@ -8,7 +8,7 @@ listed as unknown and is not checked through its pads for the ``footprints`` cas
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -156,17 +156,6 @@ def _is_own_area(fp: Footprint, a: _Area, mount: tuple[Piece, ...]) -> bool:
     return any(p.x0 <= cx <= p.x1 and p.y0 <= cy <= p.y1 for p in mount)
 
 
-@dataclass(frozen=True, slots=True)
-class _Fix:
-    ref: str
-    area: str
-    forbidden: str
-    dx: int
-    dy: int
-    flip: bool
-    side: str
-
-
 class HardKeepout:
     id = "HARD-KEEPOUT"
     tier: Tier = "HARD"
@@ -174,9 +163,6 @@ class HardKeepout:
     default_priority: Priority | None = None
     params: Mapping[str, Param] = {}
     needs: frozenset[str] = frozenset()
-
-    def __init__(self) -> None:
-        self._fix: dict[tuple[tuple[str, ...], str], _Fix] = {}
 
     def prepare(
         self,
@@ -210,7 +196,6 @@ class HardKeepout:
         st = self.prepare(static, placement, routing, intent, ctx)
         assert isinstance(st, _State)
         roles = _roles(ctx.facts)
-        self._fix = {}
         out: list[Violation] = []
         xs, ys = placement.x.tolist(), placement.y.tolist()
         rots, sides = placement.rot.tolist(), placement.side.tolist()
@@ -234,9 +219,6 @@ class HardKeepout:
                 dx, dy = (o.sign * step, 0) if o.axis_x else (0, o.sign * step)
                 forbidden = "footprints" if f.kind == "fp" else "pads"
                 flip = a.sides == (f.side,) and roles.get(fp.key) not in _NO_FLIP_ROLES and f.kind == "fp"
-                self._fix[((fp.key,), disc)] = _Fix(
-                    fp.ref, a.name or a.label, forbidden, dx, dy, flip, _SIDE_NAME[f.side]
-                )
                 out.append(
                     Violation(
                         self.id,
@@ -249,6 +231,15 @@ class HardKeepout:
                         at,
                         magnitude=o.pen,
                         side=_SIDE_NAME[f.side],
+                        extra={
+                            "ref": fp.ref,
+                            "area": a.name or a.label,
+                            "forbidden": forbidden,
+                            "dx": dx,
+                            "dy": dy,
+                            "flip": flip,
+                            "side": _SIDE_NAME[f.side],
+                        },
                     )
                 )
         return out
@@ -281,24 +272,41 @@ class HardKeepout:
 
     # ------------------------------------------------------------------ report text
 
+    def instance_counts(
+        self,
+        static: BoardStatic,
+        placement: Placement,
+        routing: Routing,
+        intent: Mapping[str, Any],
+        ctx: RuleContext,
+        violations: Sequence[Violation],
+    ) -> tuple[int, int]:
+        """Instances are the parts with a courtyard, checked against every keepout area."""
+        checked = sum(1 for fp in static.footprints if has_courtyard(fp))
+        return checked, len({i for v in violations for i in v.ids})
+
     def hint(self, v: Violation) -> str:
-        fix = self._fix.get((v.ids, v.discriminator))
-        if fix is None:
+        fix = v.extra
+        if not fix:
             return f"{v.refs[0]} is inside a keepout; needs {nm_to_mm(v.magnitude or 0):g} mm to clear."
         return (
-            f"{v.refs[0]} is inside keepout '{fix.area}' ({fix.forbidden} forbidden on {fix.side}); "
+            f"{v.refs[0]} is inside keepout '{fix['area']}' ({fix['forbidden']} forbidden on {fix['side']}); "
             f"needs {nm_to_mm(v.magnitude or 0):g} mm to clear "
             f"(overlap {nm2_to_mm2(v.measured):g} mm²)."
         )
 
     def fix_actions(self, v: Violation) -> list[FixAction]:
-        fix = self._fix.get((v.ids, v.discriminator))
-        if fix is None:
+        fix = v.extra
+        if not fix:
             return []
-        out = [FixAction("move_out", {"ref": fix.ref, "dx_mm": nm_to_mm(fix.dx), "dy_mm": nm_to_mm(fix.dy)})]
-        if fix.flip:
-            out.append(FixAction("flip", {"ref": fix.ref}))
-        out.append(FixAction("legalise", {"ref": fix.ref}))
+        out = [
+            FixAction(
+                "move_out", {"ref": fix["ref"], "dx_mm": nm_to_mm(fix["dx"]), "dy_mm": nm_to_mm(fix["dy"])}
+            )
+        ]
+        if fix["flip"]:
+            out.append(FixAction("flip", {"ref": fix["ref"]}))
+        out.append(FixAction("legalise", {"ref": fix["ref"]}))
         return out
 
 

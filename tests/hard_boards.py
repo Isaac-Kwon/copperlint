@@ -119,8 +119,9 @@ def run(
     placement: Placement,
     intent: Mapping[str, Any] | None = None,
     facts: Mapping[str, Any] | None = None,
+    params: Mapping[str, Any] | None = None,
 ) -> tuple[list[Violation], RuleContext]:
-    ctx = RuleContext(rule.id, 0.0, {}, facts=facts or {})
+    ctx = RuleContext(rule.id, 0.0, {}, facts=facts or {}, params=params or {})
     vs = rule.violations(static, placement, Routing(), intent or {}, ctx)
     return vs, ctx
 

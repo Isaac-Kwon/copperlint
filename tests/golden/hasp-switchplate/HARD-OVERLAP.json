@@ -1,6 +1,8 @@
 {
   "by_rule": {
     "count": 9,
+    "instances_checked": 10,
+    "instances_fired": 8,
     "magnitude": 17.87199
   },
   "rule": "HARD-OVERLAP",

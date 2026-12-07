@@ -144,9 +144,14 @@ def decap(
 
 
 def ctx(
-    rule: Rule, fact_doc: Mapping[str, Any] | None = None, fab: Mapping[str, Any] | None = None
+    rule: Rule,
+    fact_doc: Mapping[str, Any] | None = None,
+    fab: Mapping[str, Any] | None = None,
+    params: Mapping[str, Any] | None = None,
 ) -> RuleContext:
-    return RuleContext(rule.id, 9.0, fab if fab is not None else {}, facts=dict(fact_doc or {}))
+    return RuleContext(
+        rule.id, 9.0, fab if fab is not None else {}, facts=dict(fact_doc or {}), params=params or {}
+    )
 
 
 def run(
@@ -155,8 +160,9 @@ def run(
     fact_doc: Mapping[str, Any] | None = None,
     intent: Mapping[str, Any] | None = None,
     fab: Mapping[str, Any] | None = None,
+    params: Mapping[str, Any] | None = None,
 ) -> list[Violation]:
-    c = ctx(rule, fact_doc, fab)
+    c = ctx(rule, fact_doc, fab, params)
     return rule.violations(b.static, b.placement, b.routing, intent or {}, c)
 
 

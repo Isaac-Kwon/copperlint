@@ -4,8 +4,9 @@ Each net is reduced to its minimum spanning tree over pad centres (exact integer
 tie order). One violation per pair of nets whose trees cross. The cost is the raw crossing count.
 
 ``delta_cost`` is always exact, so the sum of deltas equals the full evaluation. The expensive-rule
-schedule (``every_n``) is a hint for the caller: it may call ``apply`` for every move but ask for the cost
-only every ``every_n`` moves and at the end, using ``total_cost`` (a cached full evaluation of a state).
+schedule (the ``every_n`` parameter, ``every_n_of(state)``) is a hint for the caller: it may call ``apply``
+for every move but ask for the cost only every ``every_n`` moves and at the end, using ``total_cost`` (a
+cached full evaluation of a state).
 """
 
 from __future__ import annotations
@@ -214,6 +215,7 @@ class CrossState(RuleState):
     edges: tuple[tuple[Edge, ...], ...]
     store: EdgeStore
     weight: float
+    every_n: int
     fps: tuple[Any, ...]
     keys: tuple[str, ...]
     refs: tuple[str, ...]
@@ -244,6 +246,7 @@ def build_state(static: BoardStatic, placement: Placement, ctx: RuleContext) -> 
         edges,
         EdgeStore.build(edges),
         ctx.weight,
+        int(ctx.param("every_n", PARAMS)),
         static.footprints,
         tuple(fp.key for fp in static.footprints),
         tuple(fp.ref for fp in static.footprints),
@@ -256,12 +259,6 @@ def full_count(state: CrossState) -> int:
     if not state.total:
         state.total.append(sum(len(v) for v in _all_crossings(state.store).values()))
     return state.total[0]
-
-
-def total_cost(state: RuleState) -> float:
-    """Weighted cost of a state by full evaluation (cached), for callers querying every ``every_n`` moves."""
-    assert isinstance(state, CrossState)
-    return state.weight * full_count(state)
 
 
 def _changed(
@@ -293,12 +290,16 @@ class Cross:
     params: Mapping[str, Param] = PARAMS
     needs: frozenset[str] = frozenset()
     every_n = 50
+    """The declared default of the ``every_n`` parameter; ``every_n_of`` gives the value in force."""
 
-    def __init__(self) -> None:
-        # Fix candidates are evaluated against the state of the last ``violations`` call: ``fix_actions``
-        # receives only the violation. Single-threaded use is assumed.
-        self._last: CrossState | None = None
-        self._ids: dict[str, tuple[int, ...]] = {}
+    def every_n_of(self, state: RuleState) -> int:
+        assert isinstance(state, CrossState)
+        return state.every_n
+
+    def total_cost(self, state: RuleState) -> float:
+        """Weighted cost of a state by full evaluation (cached), for callers that ask every n moves."""
+        assert isinstance(state, CrossState)
+        return state.weight * full_count(state)
 
     def violations(
         self,
@@ -309,8 +310,6 @@ class Cross:
         ctx: RuleContext,
     ) -> list[Violation]:
         s = build_state(static, placement, ctx)
-        self._last = s
-        self._ids = {}
         out: list[Violation] = []
         pairs = _all_crossings(s.store)
         s.total.append(sum(len(v) for v in pairs.values()))
@@ -321,21 +320,36 @@ class Cross:
             keys = sorted({s.keys[r] for r in rows})
             first = hits[0]
             at = _intersection(s.store.edges[first[0]], s.store.edges[first[1]])
-            v = Violation(
-                self.id,
-                tuple(keys),
-                tuple(s.refs[s.keys.index(k)] for k in keys),
-                f"{na}|{nb}",
-                len(hits),
-                0,
-                "count",
-                at,
-                cost=float(len(hits)),
-                nets=(na, nb),
+            rows_of = tuple(s.keys.index(k) for k in keys)
+            out.append(
+                Violation(
+                    self.id,
+                    tuple(keys),
+                    tuple(s.refs[s.keys.index(k)] for k in keys),
+                    f"{na}|{nb}",
+                    len(hits),
+                    0,
+                    "count",
+                    at,
+                    cost=float(len(hits)),
+                    nets=(na, nb),
+                    extra={"fix": self._fixes(s, rows_of)},
+                )
             )
-            self._ids[v.discriminator] = tuple(s.keys.index(k) for k in keys)
-            out.append(v)
         return out
+
+    def instance_counts(
+        self,
+        static: BoardStatic,
+        placement: Placement,
+        routing: Routing,
+        intent: Mapping[str, Any],
+        ctx: RuleContext,
+        violations: Sequence[Violation],
+    ) -> tuple[int, int]:
+        """Instances are the nets with a ratsnest; one fires when it crosses another net."""
+        nets, _ = routable_nets(static, ctx)
+        return len(nets), len({n for v in violations for n in v.nets})
 
     def prepare(
         self,
@@ -371,6 +385,7 @@ class Cross:
             tuple(edges),
             EdgeStore.build(edges),
             state.weight,
+            state.every_n,
             state.fps,
             state.keys,
             state.refs,
@@ -389,12 +404,14 @@ class Cross:
         )
 
     def fix_actions(self, v: Violation) -> list[FixAction]:
-        s = self._last
-        rows = self._ids.get(v.discriminator)
-        if s is None or rows is None:
-            return [FixAction("run_placer", {"seed": 1})]
+        return [FixAction(str(f["tool"]), dict(f["args"])) for f in v.extra.get("fix", ())] or [
+            FixAction("run_placer", {"seed": 1})
+        ]
+
+    def _fixes(self, s: CrossState, rows: Sequence[int]) -> list[dict[str, Any]]:
+        """Fix candidates of one violation, evaluated against the state the violations come from."""
         cand = [r for r in rows if not s.locked[r]][:MAX_FIX_CANDIDATES]
-        found: list[FixAction] = []
+        found: list[dict[str, Any]] = []
         for r in cand:
             if len(s.fps[r].pads) != 2:
                 continue
@@ -402,7 +419,7 @@ class Cross:
             new_rot = (rot + 180_000) % 360_000
             mv = Move((r,), (x,), (y,), (new_rot,), (side,))
             if self.delta_cost(s, mv).soft < 0:
-                found.append(FixAction("rotate", {"ref": s.refs[r], "rot_deg": mdeg_to_deg(new_rot)}))
+                found.append({"tool": "rotate", "args": {"ref": s.refs[r], "rot_deg": mdeg_to_deg(new_rot)}})
                 if len(found) == 2:
                     return found
         for ai, a in enumerate(cand):
@@ -412,11 +429,9 @@ class Cross:
                 pa, pb = s.pose[a], s.pose[b]
                 mv = Move((a, b), (pb[0], pa[0]), (pb[1], pa[1]), (pa[2], pb[2]), (pa[3], pb[3]))
                 if self.delta_cost(s, mv).soft < 0:
-                    found.append(FixAction("swap", {"ref": s.refs[a], "target_ref": s.refs[b]}))
+                    found.append({"tool": "swap", "args": {"ref": s.refs[a], "target_ref": s.refs[b]}})
                     if len(found) == 2:
                         return found
-        if not found:
-            found.append(FixAction("run_placer", {"seed": 1}))
         return found
 
 

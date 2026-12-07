@@ -7,7 +7,7 @@ courtyard lies under the courtyard of a top-side IC it serves.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -33,9 +33,9 @@ from copperlint.rules.builtin._soft_common import (
     fact_components,
     mount_polygons,
     poses,
-    resolve_token,
 )
 from copperlint.rules.registry import REGISTRY
+from copperlint.rules.tokens import resolve_token
 
 TOP, BOTTOM = 0, 1
 
@@ -111,9 +111,9 @@ def build_state(
     single = board.get("single_sided_assembly", True) if isinstance(board, Mapping) else True  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
     decap = intent.get("decap")
     allow_i: object = decap.get("allow_bottom_under_ic") if isinstance(decap, Mapping) else None  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
-    allow = allow_i if isinstance(allow_i, bool) else bool(PARAMS["allow_bottom_decaps_under_ic"].default)
+    allow = allow_i if isinstance(allow_i, bool) else bool(ctx.param("allow_bottom_decaps_under_ic", PARAMS))
     comps = fact_components(ctx.facts)
-    roles = set(str(PARAMS["exempt_roles"].default).split(","))
+    roles = set(str(ctx.param("exempt_roles", PARAMS)).split(","))
     exempt = [
         bool({"dnp", "board_only"} & set(fp.attributes)) or str(comps.get(fp.key, {}).get("role")) in roles
         for fp in static.footprints
@@ -121,7 +121,7 @@ def build_state(
     for entry in approved(intent.get("anchors")):
         if entry.get("side") != "bottom":
             continue
-        row = resolve_token(intent, static, str(entry.get("component")))
+        row = resolve_token(static, intent, str(entry.get("component")))
         if row is None:
             ctx.unknown("other", f"anchor component {entry.get('component')!r} does not resolve")
         else:
@@ -200,6 +200,22 @@ class Side:
                     )
                 )
         return out
+
+    def instance_counts(
+        self,
+        static: BoardStatic,
+        placement: Placement,
+        routing: Routing,
+        intent: Mapping[str, Any],
+        ctx: RuleContext,
+        violations: Sequence[Violation],
+    ) -> tuple[int, int]:
+        """Instances are the parts the rule looks at: every non-exempt part (none when assembly is not
+        single-sided)."""
+        s = build_state(static, placement, intent, ctx)
+        if not s.active:
+            return 0, 0
+        return sum(1 for e in s.exempt if not e), len(violations)
 
     def prepare(
         self,

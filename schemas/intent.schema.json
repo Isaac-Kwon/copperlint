@@ -56,11 +56,20 @@
         "provenance": {"$ref": "#/$defs/provenance"}
       }
     },
+    "rules": {
+      "description": "Rule parameter overrides: `rules.<RULE-ID>.params.<name>`. Only entries with status approved are used; a ruleset override (the command line's --param RULE.name=value) beats them, and the rule's own default is used for every parameter not set here. Values are in the unit the rule's parameter declares (see the report's ruleset.rules[*].params). The report prints the value used and its source.",
+      "type": "object",
+      "propertyNames": {"$ref": "#/$defs/ruleId"},
+      "additionalProperties": {"$ref": "#/$defs/ruleParams"}
+    },
     "board": {
       "description": "Board-level constraints.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "placement_grid_mm": {"description": "Pitch of the placement grid the placer snaps footprint origins to.", "type": "number", "exclusiveMinimum": 0, "default": 0.1},
+        "grid_origin_mm": {"description": "Origin of the placement grid in KiCad board coordinates (the board file's grid origin when this is absent and the file has one).", "type": "array", "prefixItems": [{"type": "number"}, {"type": "number"}], "minItems": 2, "maxItems": 2, "default": [0, 0]},
+        "rotation_step_deg": {"description": "Rotation step the placer uses for parts without allowed_rot_deg.", "enum": [90, 45], "default": 90},
         "max_width_mm": {"type": "number", "exclusiveMinimum": 0},
         "max_height_mm": {"type": "number", "exclusiveMinimum": 0},
         "fixed_outline": {"type": "boolean"},
@@ -130,6 +139,23 @@
         "ref": {"description": "Last resort; resolving by ref alone warns.", "type": "string"}
       }
     },
+    "ruleParams": {
+      "description": "Parameter overrides of one rule. Names and units are those of the rule's declared parameters.",
+      "type": "object",
+      "required": ["provenance", "status", "params"],
+      "additionalProperties": false,
+      "properties": {
+        "provenance": {"$ref": "#/$defs/provenance"},
+        "status": {"$ref": "#/$defs/status"},
+        "note": {"type": "string"},
+        "params": {
+          "type": "object",
+          "minProperties": 1,
+          "propertyNames": {"pattern": "^[a-z][a-z0-9_]*$"},
+          "additionalProperties": {"type": ["number", "string", "boolean"]}
+        }
+      }
+    },
     "provenance": {
       "type": "object",
       "required": ["by"],
@@ -160,7 +186,8 @@
       "properties": {
         "components": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/componentToken"}},
         "lead": {"description": "Component the group packs around.", "$ref": "#/$defs/componentToken"},
-        "macro": {"description": "Packed and locked as a rigid macro.", "type": "boolean"}
+        "macro": {"description": "Packed and locked as a rigid macro.", "type": "boolean"},
+        "allowed_rot_deg": {"description": "When present, members may take only these absolute rotations (degrees).", "type": "array", "minItems": 1, "uniqueItems": true, "items": {"type": "number", "minimum": 0, "exclusiveMaximum": 360}}
       }
     },
     "anchor": {

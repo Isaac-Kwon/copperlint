@@ -846,6 +846,17 @@ class _Reader:
                     zones.append(replace(base, outline=extra, filled=(), uuid=None))
         return zones, areas
 
+    def grid_origin(self, root: list[Node]) -> IPt | None:
+        """``(setup (grid_origin x y))`` in KiCad board coordinates, ``None`` when absent or unreadable."""
+        setup = find(root, "setup")
+        try:
+            p = self.pt(find(setup, "grid_origin")) if setup is not None else None
+        except (ValueError, ArithmeticError):
+            return None
+        if p is not None and not all(-KERNEL_LIMIT_NM < c < KERNEL_LIMIT_NM for c in p):
+            return None  # outside the supported coordinate range: ignore rather than fail the read
+        return p
+
     # -- stack-up
 
     def stackup(self, root: list[Node]) -> StackUp:
@@ -1032,6 +1043,7 @@ def parse_board(text: str) -> ReadResult:
             stackup=stack,
             rule_areas=tuple(areas),
             origin=(rd.ox, rd.oy),
+            grid_origin=rd.grid_origin(root),
         )
         placement = Placement(
             x=np.array([b[1] - rd.ox for b in built], dtype=np.int64),

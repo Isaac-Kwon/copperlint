@@ -1,7 +1,9 @@
 {
   "by_rule": {
     "cost": 0.0,
-    "count": 0
+    "count": 0,
+    "instances_checked": 0,
+    "instances_fired": 0
   },
   "rule": "PROX-CRIT",
   "ruleset_entry": {
@@ -9,10 +11,6 @@
       "epsilon": {
         "source": "slope of the below-limit gradient, solver shaping only; provisional default",
         "value": 0.05
-      },
-      "intent_default_mm": {
-        "source": "provisional default for pairs named in the design intent without their own limit",
-        "value": 4.0
       },
       "load_cap_max_distance_mm": {
         "source": "provisional default for a load capacitor to its crystal pad; owner-set, to be replaced by a corpus percentile",

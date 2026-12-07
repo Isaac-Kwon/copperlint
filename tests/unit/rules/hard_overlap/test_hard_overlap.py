@@ -111,17 +111,18 @@ def test_missing_courtyard_is_unknown_not_checked() -> None:
 def test_exempt_pair() -> None:
     static, placement, _ = build(list(two(0)))
     assert run(RULE, static, placement)[0] != []
-    rule = HardOverlap(exempt_pairs=[("A", "B")])
-    assert run(rule, static, placement)[0] == []
-    state = rule.prepare(static, placement, Routing(), {}, RuleContext(rule.id, 0.0, {}))
+    rule = HardOverlap()
+    params = {"exempt_pairs": "A|B"}
+    assert run(rule, static, placement, params=params)[0] == []
+    state = rule.prepare(static, placement, Routing(), {}, RuleContext(rule.id, 0.0, {}, params=params))
     mv = move_of(placement, 0, 0, 0)
     assert rule.delta_cost(state, mv).hard_count == 0
 
 
 def test_min_area_threshold() -> None:
     static, placement, _ = build(list(two(MM - 1)))
-    assert run(HardOverlap(min_area_nm2=MM), static, placement)[0] == []
-    assert len(run(HardOverlap(min_area_nm2=MM - 1), static, placement)[0]) == 1
+    assert run(HardOverlap(), static, placement, params={"min_area_nm2": MM})[0] == []
+    assert len(run(HardOverlap(), static, placement, params={"min_area_nm2": MM - 1})[0]) == 1
 
 
 def test_violation_id_independent_of_depth() -> None:

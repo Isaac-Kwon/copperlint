@@ -1,7 +1,9 @@
 {
   "by_rule": {
     "cost": 36.0,
-    "count": 10
+    "count": 10,
+    "instances_checked": 23,
+    "instances_fired": 13
   },
   "rule": "CROSS",
   "ruleset_entry": {

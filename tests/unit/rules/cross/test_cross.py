@@ -10,7 +10,7 @@ import copperlint.rules.builtin  # noqa: F401
 from copperlint.core.geometry import segments_cross
 from copperlint.core.model import Placement
 from copperlint.io.kicad_file.reader import load_board
-from copperlint.rules.builtin.cross import Cross, mst_pairs, total_cost
+from copperlint.rules.builtin.cross import Cross, mst_pairs
 from copperlint.rules.registry import REGISTRY
 
 RULE = Cross()
@@ -141,10 +141,10 @@ def test_rotate_one_part_of_clean_pair_changes_by_hand_count() -> None:
 def test_every_n_total_cost_matches_deltas() -> None:
     static, pl, _ = build(seg_parts(X_A, ((0, 2 * MM), (2 * MM, 0))))
     s0 = prepared(RULE, static, pl, weight=2.0)
-    assert total_cost(s0) == 2.0 and RULE.every_n == 50
+    assert RULE.total_cost(s0) == 2.0 and RULE.every_n == 50 and RULE.every_n_of(s0) == 50
     mv = move_of(pl, 3, x=2 * MM, y=3 * MM)
     d = RULE.delta_cost(s0, mv).soft
-    assert total_cost(RULE.apply(s0, mv)) == total_cost(s0) + d == 0.0
+    assert RULE.total_cost(RULE.apply(s0, mv)) == RULE.total_cost(s0) + d == 0.0
 
 
 def test_translation_and_rot90_invariance() -> None:

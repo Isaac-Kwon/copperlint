@@ -38,6 +38,7 @@ PARAMS: Mapping[str, Param] = {
         px.EPSILON,
         "ratio",
         "slope of the below-limit gradient, solver shaping only; provisional default",
+        minimum=0.0,
     ),
     "max_distance_hs_mm": Param(
         1.5,
@@ -113,6 +114,7 @@ class _Result:
 
 @dataclass(frozen=True)
 class _Model:
+    epsilon: float
     fps: tuple[Footprint, ...]
     thickness: int
     via_forbidden: bool
@@ -167,9 +169,9 @@ def _build(static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext) -> 
     def is_hs(row: int) -> bool:
         return any(p.net in hs_nets for p in fps[row].pads)
 
-    limit_default = mm_to_nm(PARAMS["max_distance_mm"].default)
-    limit_hs = mm_to_nm(PARAMS["max_distance_hs_mm"].default)
-    limit_through = mm_to_nm(PARAMS["max_distance_through_mm"].default)
+    limit_default = mm_to_nm(float(ctx.param("max_distance_mm", PARAMS)))
+    limit_hs = mm_to_nm(float(ctx.param("max_distance_hs_mm", PARAMS)))
+    limit_through = mm_to_nm(float(ctx.param("max_distance_through_mm", PARAMS)))
 
     def make_cap(row: int, pad: int, eligible: tuple[int, ...], entry: Mapping[str, Any] | None) -> _Cap:
         ent_through = px.entry_mm(entry, "max_distance_through_mm") if entry is not None else None
@@ -297,6 +299,7 @@ def _build(static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext) -> 
             row_nets.setdefault(cap.row, set()).add(ni)
             row_nets.setdefault(pin.row, set()).add(ni)
     return _Model(
+        float(ctx.param("epsilon", PARAMS)),
         fps,
         static.stackup.board_thickness,
         forbidden,
@@ -374,7 +377,7 @@ def _solve(model: _Model, net: _Net, pose: px.PoseGetter) -> _Result:
             _, d, lim = k[i][pin_index]
             pairs.append(_Pair(caps[i], net.pins[pin_index], d, lim))
     cost = math.fsum(px.excess_cost(p.d, p.limit) for p in pairs)
-    shaping = math.fsum(px.shaping_term(p.d, p.limit) for p in pairs)
+    shaping = math.fsum(px.shaping_term(p.d, p.limit, model.epsilon) for p in pairs)
     return _Result(tuple(pairs), cost, shaping)
 
 
@@ -469,6 +472,24 @@ class ProxDecap:
         nets = self._affected(state, move)
         after = self._after(state, move, nets)
         return state.weight * math.fsum(after[i].shaping - state.results[i].shaping for i in nets)
+
+    def shaping_total(self, state: RuleState) -> float:
+        """Weighted below-limit gradient of the whole state (solver objective only)."""
+        assert isinstance(state, _State)
+        return state.weight * math.fsum(r.shaping for r in state.results)
+
+    def instance_counts(
+        self,
+        static: BoardStatic,
+        placement: Placement,
+        routing: Routing,
+        intent: Mapping[str, Any],
+        ctx: RuleContext,
+        violations: Sequence[Violation],
+    ) -> tuple[int, int]:
+        """Instances are the (capacitor, supply pin) pairs the assignment scores."""
+        model = _build(static, intent, ctx)
+        return sum(len(n.fixed) + len(n.caps) for n in model.nets), len(violations)
 
     def apply(self, state: RuleState, move: Move) -> RuleState:
         assert isinstance(state, _State)

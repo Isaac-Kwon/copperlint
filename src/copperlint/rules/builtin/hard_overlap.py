@@ -7,7 +7,7 @@ overlap area (nm2) on one side, ``magnitude`` the largest penetration depth (nm)
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -40,6 +40,7 @@ from copperlint.rules.builtin._courtyard import (
     set_row_boxes,
 )
 from copperlint.rules.registry import REGISTRY
+from copperlint.rules.tokens import resolve_token
 
 NUDGE_MARGIN_NM = 1_000
 _SIDE_NAME: tuple[Side, Side] = ("top", "bottom")
@@ -112,33 +113,35 @@ def _adjacency(terms: Mapping[tuple[int, int], Term]) -> dict[int, dict[int, Ter
     return adj
 
 
+PARAMS: Mapping[str, Param] = {
+    # exempt_pairs is written ``A|B,C|D``: a footprint key, intent alias or reference on each side.
+    "exempt_pairs": Param("", "pairs", "provisional default: none; shield cans and alternative footprints"),
+    "min_area_nm2": Param(0, "nm2", "provisional default: any positive overlap counts", minimum=0),
+}
+
+
 class HardOverlap:
     id = "HARD-OVERLAP"
     tier: Tier = "HARD"
     version = 1
     default_priority: Priority | None = None
-    params: Mapping[str, Param] = {
-        "exempt_pairs": Param(
-            "", "pairs", "provisional default: none; shield cans and alternative footprints"
-        ),
-        "min_area_nm2": Param(0, "nm2", "provisional default: any positive overlap counts"),
-    }
+    params: Mapping[str, Param] = PARAMS
     needs: frozenset[str] = frozenset()
-
-    def __init__(self, exempt_pairs: Iterable[tuple[str, str]] = (), min_area_nm2: int = 0) -> None:
-        self._exempt_tokens = tuple((a, b) for a, b in exempt_pairs)
-        self._min_area = int(min_area_nm2)
-        # Fix data of the violations of the latest run, keyed like the report id: (ids, discriminator).
-        self._fix: dict[tuple[tuple[str, ...], str], tuple[str, int, int, bool]] = {}
 
     # ------------------------------------------------------------------ state
 
-    def _exempt(self, static: BoardStatic) -> frozenset[tuple[int, int]]:
-        by_ref = {fp.ref: i for i, fp in enumerate(static.footprints)}
+    @staticmethod
+    def _exempt(
+        static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext
+    ) -> frozenset[tuple[int, int]]:
+        """Pairs named by ``exempt_pairs`` (``A|B,C|D``; each side an alias, reference or footprint key)."""
         out: set[tuple[int, int]] = set()
-        for a, b in self._exempt_tokens:
-            ia = static.index.get(a, by_ref.get(a))
-            ib = static.index.get(b, by_ref.get(b))
+        for item in str(ctx.param("exempt_pairs", PARAMS)).split(","):
+            a, bar, b = item.strip().partition("|")
+            if not bar:
+                continue
+            ia = static.index.get(a.strip(), resolve_token(static, intent, a.strip()))
+            ib = static.index.get(b.strip(), resolve_token(static, intent, b.strip()))
             if ia is not None and ib is not None and ia != ib:
                 out.add((min(ia, ib), max(ia, ib)))
         return frozenset(out)
@@ -159,8 +162,9 @@ class HardOverlap:
         boxes = empty_box_arrays(n)
         for i, p in enumerate(placed):
             set_row_boxes(boxes, i, p)
-        exempt = self._exempt(static)
-        terms = _terms_for(boxes, dict(enumerate(placed)), placed, exempt, self._min_area)
+        exempt = self._exempt(static, intent, ctx)
+        min_area = int(ctx.param("min_area_nm2", PARAMS))
+        terms = _terms_for(boxes, dict(enumerate(placed)), placed, exempt, min_area)
         return _State(
             cache,
             tuple(fp.key for fp in static.footprints),
@@ -170,7 +174,7 @@ class HardOverlap:
             boxes,
             _adjacency(terms),
             exempt,
-            self._min_area,
+            min_area,
         )
 
     # ------------------------------------------------------------------ full evaluation
@@ -192,7 +196,6 @@ class HardOverlap:
             )
         st = self.prepare(static, placement, routing, intent, ctx)
         assert isinstance(st, _State)
-        self._fix = {}
         out: list[Violation] = []
         for i in sorted(st.adj):
             for j in sorted(k for k in st.adj[i] if k > i):
@@ -219,21 +222,19 @@ class HardOverlap:
                             at,
                             magnitude=o.pen,
                             side=disc,
+                            extra=self._fix_for(st, i, j, o, a_wins=st.locked[j] and not st.locked[i]),
                         )
-                    )
-                    self._fix[(ids, disc)] = self._fix_for(
-                        st, i, j, o, a_wins=st.locked[j] and not st.locked[i]
                     )
         return out
 
     @staticmethod
-    def _fix_for(st: _State, i: int, j: int, o: SideOverlap, a_wins: bool) -> tuple[str, int, int, bool]:
+    def _fix_for(st: _State, i: int, j: int, o: SideOverlap, a_wins: bool) -> dict[str, Any]:
         both = st.locked[i] and st.locked[j]
         step = o.pen + NUDGE_MARGIN_NM
         # Direction that moves part i out of part j along the shortest way; part j moves the other way.
         sign = o.sign if a_wins else -o.sign
         dx, dy = (sign * step, 0) if o.axis_x else (0, sign * step)
-        return (st.refs[i] if a_wins else st.refs[j]), dx, dy, both
+        return {"nudge_ref": st.refs[i] if a_wins else st.refs[j], "dx": dx, "dy": dy, "both_locked": both}
 
     # ------------------------------------------------------------------ search face
 
@@ -298,6 +299,19 @@ class HardOverlap:
             return moved, state.boxes  # the moved row's own old box is excluded by the query
         return moved, _with_boxes(state.boxes, moved)
 
+    def instance_counts(
+        self,
+        static: BoardStatic,
+        placement: Placement,
+        routing: Routing,
+        intent: Mapping[str, Any],
+        ctx: RuleContext,
+        violations: Sequence[Violation],
+    ) -> tuple[int, int]:
+        """Instances are the parts with a courtyard; one fires when it is in any overlapping pair."""
+        checked = len(static.footprints) - len(courtyard_missing(static))
+        return checked, len({i for v in violations for i in v.ids})
+
     # ------------------------------------------------------------------ report text
 
     def hint(self, v: Violation) -> str:
@@ -305,16 +319,14 @@ class HardOverlap:
             f"{v.refs[0]} and {v.refs[1]} courtyards overlap on {v.side} by "
             f"{nm2_to_mm2(v.measured):g} mm² (needs {nm_to_mm(v.magnitude or 0):g} mm separation)."
         )
-        fix = self._fix.get((v.ids, v.discriminator))
-        if fix is not None and fix[3]:
+        if v.extra.get("both_locked"):
             text += " Both parts are locked."
         return text
 
     def fix_actions(self, v: Violation) -> list[FixAction]:
-        fix = self._fix.get((v.ids, v.discriminator))
-        if fix is None or fix[3]:
+        if not v.extra or v.extra["both_locked"]:
             return []
-        ref, dx, dy, _ = fix
+        ref, dx, dy = v.extra["nudge_ref"], v.extra["dx"], v.extra["dy"]
         return [
             FixAction("nudge", {"ref": ref, "dx_mm": nm_to_mm(dx), "dy_mm": nm_to_mm(dy)}),
             FixAction("legalise", {"ref": ref}),

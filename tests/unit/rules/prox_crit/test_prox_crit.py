@@ -126,23 +126,29 @@ def intent_board(dx: int, shared: bool) -> Board:
 
 
 def test_intent_pair_with_pin_and_default_limit() -> None:
-    b = intent_board(4 * MM + 1, True)
+    b = intent_board(6 * MM + 1, True)  # the pair names no limit: it follows the crystal limit, 6 mm
     entry = proximity_entry("FBK", "PROX-CRIT", "R1", {"ref": "U1", "pin": "1"})
     (v,) = run(RULE, b, facts(nets={"GND": "ground"}), {"proximity_rules": [entry]})
-    assert (v.measured, v.limit, v.discriminator) == (4 * MM + 1, 4 * MM, "intent/FBK")
+    assert (v.measured, v.limit, v.discriminator) == (6 * MM + 1, 6 * MM, "intent/FBK")
     assert v.pins == ("R1.1", "U1.1")
-    tight = proximity_entry("FBK", "PROX-CRIT", "R1", {"ref": "U1", "pin": "1"}, {"max_distance_mm": 5.0})
-    assert run(RULE, b, facts(), {"proximity_rules": [tight]}) == []
+    loose = run(
+        RULE, b, facts(nets={"GND": "ground"}), {"proximity_rules": [entry]}, params={"max_distance_mm": 7.0}
+    )
+    assert loose == []  # the default follows the parameter
+    tighter = run(RULE, b, facts(), {"proximity_rules": [entry]}, params={"max_distance_mm": 5.0})
+    assert tighter[0].limit == 5 * MM
+    own = proximity_entry("FBK", "PROX-CRIT", "R1", {"ref": "U1", "pin": "1"}, {"max_distance_mm": 7.0})
+    assert run(RULE, b, facts(), {"proximity_rules": [own]}) == []  # the pair's own limit wins
 
 
 def test_intent_pair_without_pin_uses_shared_signal_nets_then_origins() -> None:
     entry = proximity_entry("FBK", "PROX-CRIT", "R1", {"ref": "U1"})
-    shared = intent_board(6 * MM, True)
+    shared = intent_board(7 * MM, True)
     (v,) = run(RULE, shared, facts(nets={"GND": "ground"}), {"proximity_rules": [entry]})
-    assert v.measured == 6 * MM and v.nets == ("FB",)
-    apart = intent_board(6 * MM, False)
+    assert v.measured == 7 * MM and v.nets == ("FB",)
+    apart = intent_board(7 * MM, False)
     (v,) = run(RULE, apart, facts(nets={"GND": "ground"}), {"proximity_rules": [entry]})
-    assert v.measured == 6 * MM and v.pins == () and v.nets == ()  # origin to origin
+    assert v.measured == 7 * MM and v.pins == () and v.nets == ()  # origin to origin
 
 
 def test_intent_alias_and_unresolved_entries() -> None:
@@ -250,7 +256,6 @@ def test_rule_metadata() -> None:
     sources = RULE.params["max_distance_mm"].source
     assert "12 mm" in sources and "Microchip" in sources
     assert {k: p.default for k, p in RULE.params.items() if k != "epsilon"} == {
-        "intent_default_mm": 4.0,
         "load_cap_max_distance_mm": 2.0,
         "max_distance_mm": 6.0,
         "opposite_side_penalty_mm": 2.0,

@@ -20,6 +20,8 @@ from copperlint.rules.base import Unit
 REPORT_SCHEMA: Final = "copperlint/report@0"
 TOP_K: Final = 10
 DEFAULT_PAGE_LIMIT: Final = 5
+DEFAULT_PAGE_CHARS: Final = 6_000
+"""Size cap of one page of violations: compact JSON characters of the rows (MCP responses stay small)."""
 TIER_ORDER: Final = {"HARD": 0, "SOFT": 1}
 PRIORITY_ORDER: Final = {"P1": 0, "P2": 1, "P3": 2}
 Report = dict[str, Any]
@@ -93,17 +95,33 @@ def score_key(summary: Mapping[str, Any]) -> tuple[int, float, float]:
     return (int(summary["hard"]), float(summary["hard_magnitude"]), float(summary["soft_cost"]))
 
 
-def page(report: Mapping[str, Any], offset: int, limit: int) -> Report:
-    """Same summary, a slice of the violations in report order, and a body hash for the paged body."""
+def page(
+    report: Mapping[str, Any], offset: int, limit: int, page_chars: int | None = DEFAULT_PAGE_CHARS
+) -> Report:
+    """Same summary, a slice of the violations in report order, and a body hash for the paged body.
+
+    At most ``limit`` violations are returned, and fewer when their compact JSON would exceed
+    ``page_chars`` characters (``None`` = no size cap). A page always holds at least one violation when any
+    remain, so ``next_offset`` always advances. ``page.limit`` is the requested item limit.
+    """
     if offset < 0 or limit < 0:
         raise ValueError("offset and limit must be >= 0")
+    if page_chars is not None and page_chars < 1:
+        raise ValueError("page_chars must be >= 1")
     body: dict[str, Any] = copy.deepcopy(dict(report["body"]))
     # The slice is taken from the full list, which a report file holds at offset 0.
     full = body["violations"]
     total = int(body["page"]["total"])
     if len(full) != total:
         raise ValueError("page() needs a full report (all violations present)")
-    chunk = full[offset : offset + limit]
+    chunk: list[Any] = []
+    used = 0
+    for row in full[offset : offset + limit]:
+        size = len(json.dumps(row, sort_keys=True, separators=(",", ":"), ensure_ascii=False))
+        if chunk and page_chars is not None and used + size > page_chars:
+            break
+        chunk.append(row)
+        used += size
     end = offset + len(chunk)
     body["violations"] = chunk
     body["page"] = {
@@ -112,6 +130,8 @@ def page(report: Mapping[str, Any], offset: int, limit: int) -> Report:
         "total": total,
         "next_offset": end if end < total else None,
     }
+    if page_chars is not None:
+        body["page"]["page_chars"] = page_chars
     envelope = dict(report["envelope"])
     envelope["body_hash"] = body_hash(body)
     return {"schema": report["schema"], "envelope": envelope, "body": body}

@@ -7,7 +7,7 @@ of distance rules does not apply here and the report never contains one.
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -37,9 +37,9 @@ from copperlint.rules.registry import REGISTRY
 TOP_NETS = 10
 
 PARAMS: Mapping[str, Param] = {
-    "critical_weight": Param(2, "none", "provisional default; an int keeps the numerator exact"),
-    "class_weight_clock": Param(1, "none", "provisional default (off)"),
-    "class_weight_high_speed": Param(1, "none", "provisional default (off)"),
+    "critical_weight": Param(2, "none", "provisional default; an int keeps the numerator exact", minimum=1),
+    "class_weight_clock": Param(1, "none", "provisional default (off)", minimum=1),
+    "class_weight_high_speed": Param(1, "none", "provisional default (off)", minimum=1),
 }
 
 
@@ -66,7 +66,7 @@ class HpwlState(RuleState):
     fps: tuple[Any, ...]
 
 
-def _net_weights(intent: Mapping[str, Any], facts: Mapping[str, Any], names: list[str]) -> list[int]:
+def _net_weights(intent: Mapping[str, Any], ctx: RuleContext, names: list[str]) -> list[int]:
     critical: set[str] = set()
     by_kind: dict[str, set[str]] = {"clock": set(), "high_speed": set()}
     for entry in approved(intent.get("net_classes")):
@@ -76,10 +76,10 @@ def _net_weights(intent: Mapping[str, Any], facts: Mapping[str, Any], names: lis
         kind = entry.get("kind")
         if kind in by_kind:
             by_kind[str(kind)].update(nets)
-    cw = int(PARAMS["critical_weight"].default)
+    cw = int(ctx.param("critical_weight", PARAMS))
     kw = {
-        "clock": int(PARAMS["class_weight_clock"].default),
-        "high_speed": int(PARAMS["class_weight_high_speed"].default),
+        "clock": int(ctx.param("class_weight_clock", PARAMS)),
+        "high_speed": int(ctx.param("class_weight_high_speed", PARAMS)),
     }
     out: list[int] = []
     for name in names:
@@ -105,7 +105,7 @@ def build_state(
     pose = poses(placement)
     centres = tuple(pad_centres(fp, pose[i]) for i, fp in enumerate(static.footprints))
     names = [n for n, _ in nets]
-    weights = _net_weights(intent, ctx.facts, names)
+    weights = _net_weights(intent, ctx, names)
     net_pads = tuple(tuple(p) for _, p in nets)
     row_nets: dict[int, list[int]] = {}
     for ni, pads in enumerate(net_pads):
@@ -193,6 +193,19 @@ class Hpwl:
                 nets=tuple(s.net_names[i] for i in top),
             )
         ]
+
+    def instance_counts(
+        self,
+        static: BoardStatic,
+        placement: Placement,
+        routing: Routing,
+        intent: Mapping[str, Any],
+        ctx: RuleContext,
+        violations: Sequence[Violation],
+    ) -> tuple[int, int]:
+        """Instances are the nets with a ratsnest; the rule reports one total, so at most one fires."""
+        nets, _ = routable_nets(static, ctx)
+        return len(nets), len(violations)
 
     def prepare(
         self,

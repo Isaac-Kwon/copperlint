@@ -206,8 +206,10 @@ def test_hungarian_ties_go_to_the_lowest_column() -> None:
 
 
 def test_assign_cost_is_exact() -> None:
-    assert assign_cost(MM, 2 * MM) == 25_000_000  # 0.025 * 1e9
-    assert assign_cost(3 * MM, 2 * MM) == 550_000_000
+    tie = 1 << 48
+    # lint excess (parts per 1e9 of the limit) in the high part, the distance as the tie-break below it
+    assert assign_cost(MM, 2 * MM) == MM
+    assert assign_cost(3 * MM, 2 * MM) == 500_000_000 * tie + 3 * MM
 
 
 # ------------------------------------------------------------------ intent

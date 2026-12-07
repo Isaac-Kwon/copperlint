@@ -1,7 +1,9 @@
 {
   "by_rule": {
     "cost": 3.187083,
-    "count": 1
+    "count": 1,
+    "instances_checked": 15,
+    "instances_fired": 1
   },
   "rule": "HPWL",
   "ruleset_entry": {

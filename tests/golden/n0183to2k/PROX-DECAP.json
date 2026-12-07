@@ -1,7 +1,9 @@
 {
   "by_rule": {
     "cost": 0.426857,
-    "count": 1
+    "count": 1,
+    "instances_checked": 5,
+    "instances_fired": 1
   },
   "rule": "PROX-DECAP",
   "ruleset_entry": {

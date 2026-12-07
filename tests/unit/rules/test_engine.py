@@ -366,7 +366,13 @@ def test_paging() -> None:
     VALIDATOR.validate(p1)
     assert p1["body"]["summary"] == report["body"]["summary"]
     assert p1["body"]["violations"] == report["body"]["violations"][:5]
-    assert p1["body"]["page"] == {"offset": 0, "limit": 5, "total": total, "next_offset": 5}
+    assert p1["body"]["page"] == {
+        "offset": 0,
+        "limit": 5,
+        "total": total,
+        "next_offset": 5,
+        "page_chars": rep.DEFAULT_PAGE_CHARS,
+    }
     assert p1["envelope"]["body_hash"] == rep.body_hash(p1["body"])
     last = rep.page(report, total - 2, 5)
     assert last["body"]["page"]["next_offset"] is None and len(last["body"]["violations"]) == 2

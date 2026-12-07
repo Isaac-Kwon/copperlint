@@ -8,7 +8,7 @@ mount-side courtyard, so a part without one is listed as unknown for that check.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from fractions import Fraction
 from typing import Any
@@ -191,16 +191,6 @@ class _State(RuleState):
     terms: Mapping[int, tuple[int, int]]
 
 
-@dataclass(frozen=True, slots=True)
-class _Fix:
-    ref: str
-    check: str
-    locked: bool
-    anchor: Anchor
-    origin: tuple[int, int]
-    rot_now: int
-
-
 def _side_of(placement: Placement, i: int) -> Side:
     return "bottom" if int(placement.side[i]) else "top"
 
@@ -211,17 +201,20 @@ class HardAnchor:
     version = 1
     default_priority: Priority | None = None
     params: Mapping[str, Param] = {
-        "rot_tol_mdeg": Param(0, "mdeg", "provisional default: rotations are discrete, so exact"),
+        "rot_tol_mdeg": Param(0, "mdeg", "provisional default: rotations are discrete, so exact", minimum=0),
         "tolerance_mm": Param(
-            0.05, "mm", "provisional default: about half of a typical 0.1 mm connector tolerance"
+            0.05,
+            "mm",
+            "provisional default: about half of a typical 0.1 mm connector tolerance",
+            minimum=0.0,
         ),
     }
     needs: frozenset[str] = frozenset()
 
-    def __init__(self, tolerance_nm: int = 50_000, rot_tol_mdeg: int = 0) -> None:
-        self._tol = int(tolerance_nm)
-        self._rot_tol = int(rot_tol_mdeg)
-        self._fix: dict[tuple[tuple[str, ...], str], _Fix] = {}
+    def _tolerances(self, ctx: RuleContext) -> tuple[int, int]:
+        """Position tolerance (nm) and rotation tolerance (mdeg) in force for this run."""
+        tol = mm_to_nm(float(ctx.param("tolerance_mm", self.params)))
+        return tol, int(ctx.param("rot_tol_mdeg", self.params))
 
     def prepare(
         self,
@@ -231,6 +224,7 @@ class HardAnchor:
         intent: Mapping[str, Any],
         ctx: RuleContext,
     ) -> RuleState:
+        tol, rot_tol = self._tolerances(ctx)
         by_row: dict[int, list[Anchor]] = {}
         for a in parse_anchors(static, intent):
             if a.row is not None:
@@ -242,13 +236,9 @@ class HardAnchor:
         terms: dict[int, tuple[int, int]] = {}
         for r, anchors in frozen.items():
             pose = _pose(placement, r)
-            res = [
-                x
-                for a in anchors
-                for x in check_anchor(a, cache, pose, outline_box, self._tol, self._rot_tol)
-            ]
+            res = [x for a in anchors for x in check_anchor(a, cache, pose, outline_box, tol, rot_tol)]
             terms[r] = (len(res), sum(x.magnitude for x in res))
-        return _State(cache, frozen, outline_box, self._tol, self._rot_tol, terms)
+        return _State(cache, frozen, outline_box, tol, rot_tol, terms)
 
     def violations(
         self,
@@ -260,7 +250,6 @@ class HardAnchor:
     ) -> list[Violation]:
         st = self.prepare(static, placement, routing, intent, ctx)
         assert isinstance(st, _State)
-        self._fix = {}
         out: list[Violation] = []
         for a in parse_anchors(static, intent):
             if a.row is None:
@@ -280,9 +269,7 @@ class HardAnchor:
                 )
             for r in check_anchor(a, st.cache, pose, st.outline_box, st.tol, st.rot_tol):
                 disc = f"{a.entry}/{r.check}"
-                self._fix[((fp.key,), disc)] = _Fix(
-                    fp.ref, r.check, bool(placement.locked[i]), a, static.origin, pose[2]
-                )
+                at_kicad = None if a.at is None else (a.at[0] + static.origin[0], a.at[1] + static.origin[1])
                 out.append(
                     Violation(
                         self.id,
@@ -295,6 +282,17 @@ class HardAnchor:
                         r.at,
                         magnitude=r.magnitude,
                         side=_side_of(placement, i),
+                        extra={
+                            "ref": fp.ref,
+                            "check": r.check,
+                            "locked": bool(placement.locked[i]),
+                            "at": at_kicad,
+                            "edge": a.edge,
+                            "overhang": a.overhang,
+                            "rot_deg": a.rot_deg,
+                            "side": a.side_name,
+                            "rot_now": pose[2],
+                        },
                     )
                 )
         return out
@@ -335,51 +333,56 @@ class HardAnchor:
 
     # ------------------------------------------------------------------ report text
 
+    def instance_counts(
+        self,
+        static: BoardStatic,
+        placement: Placement,
+        routing: Routing,
+        intent: Mapping[str, Any],
+        ctx: RuleContext,
+        violations: Sequence[Violation],
+    ) -> tuple[int, int]:
+        """Instances are the approved anchors whose part resolves; one fires when any of its checks fails."""
+        checked = sum(1 for a in parse_anchors(static, intent) if a.row is not None)
+        return checked, len({v.discriminator.partition("/")[0] for v in violations})
+
     def hint(self, v: Violation) -> str:
-        f = self._fix.get((v.ids, v.discriminator))
+        f = v.extra
         ref = v.refs[0]
-        if f is None:
+        if not f:
             return f"{ref} does not match its anchor ({v.discriminator})."
-        a = f.anchor
         measured = f"{nm_to_mm(v.measured):g}"
-        if f.check == "pos" and a.at is not None:
+        if f["check"] == "pos" and f["at"] is not None:
             text = (
                 f"{ref} is {measured} mm from its anchor position "
-                f"({nm_to_mm(a.at[0] + f.origin[0]):g}, {nm_to_mm(a.at[1] + f.origin[1]):g}) mm."
+                f"({nm_to_mm(f['at'][0]):g}, {nm_to_mm(f['at'][1]):g}) mm."
             )
-        elif f.check == "edge":
+        elif f["check"] == "edge":
             text = (
-                f"{ref} should sit on the {a.edge} edge (overhang {nm_to_mm(a.overhang):g} mm); "
+                f"{ref} should sit on the {f['edge']} edge (overhang {nm_to_mm(f['overhang']):g} mm); "
                 f"off by {measured} mm."
             )
-        elif f.check == "rot":
-            text = f"{ref} rotation {mdeg_to_deg(f.rot_now):g} deg, anchor wants {a.rot_deg:g} deg."
+        elif f["check"] == "rot":
+            text = f"{ref} rotation {mdeg_to_deg(f['rot_now']):g} deg, anchor wants {f['rot_deg']:g} deg."
         else:
-            text = f"{ref} must be on the {a.side_name} side."
-        return text + (" (locked)" if f.locked else "")
+            text = f"{ref} must be on the {f['side']} side."
+        return text + (" (locked)" if f["locked"] else "")
 
     def fix_actions(self, v: Violation) -> list[FixAction]:
-        f = self._fix.get((v.ids, v.discriminator))
-        if f is None or f.locked:
+        f = v.extra
+        if not f or f["locked"]:
             return []
-        a = f.anchor
-        if f.check == "pos" and a.at is not None:
+        ref, check = f["ref"], f["check"]
+        if check == "pos" and f["at"] is not None:
             return [
-                FixAction(
-                    "move_to",
-                    {
-                        "ref": f.ref,
-                        "x_mm": nm_to_mm(a.at[0] + f.origin[0]),
-                        "y_mm": nm_to_mm(a.at[1] + f.origin[1]),
-                    },
-                )
+                FixAction("move_to", {"ref": ref, "x_mm": nm_to_mm(f["at"][0]), "y_mm": nm_to_mm(f["at"][1])})
             ]
-        if f.check == "edge" and a.edge is not None:
-            return [FixAction("snap_to_edge", {"ref": f.ref, "side": a.edge})]
-        if f.check == "rot" and a.rot_deg is not None:
-            return [FixAction("rotate", {"ref": f.ref, "rot_deg": a.rot_deg})]
-        if f.check == "side" and a.side_name is not None:
-            return [FixAction("flip", {"ref": f.ref, "side": a.side_name})]
+        if check == "edge" and f["edge"] is not None:
+            return [FixAction("snap_to_edge", {"ref": ref, "side": f["edge"]})]
+        if check == "rot" and f["rot_deg"] is not None:
+            return [FixAction("rotate", {"ref": ref, "rot_deg": f["rot_deg"]})]
+        if check == "side" and f["side"] is not None:
+            return [FixAction("flip", {"ref": ref, "side": f["side"]})]
         return []
 
 

@@ -8,7 +8,7 @@ spacing. A pair with less gap than that is one violation; the cost is the relati
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -108,17 +108,17 @@ def build_state(static: BoardStatic, placement: Placement, ctx: RuleContext) -> 
             heights.append(mm_to_nm(float(row["height_mm"])))
         else:
             heights.append(None)
-    base = mm_to_nm(float(PARAMS["gap_mm"].default))
-    k_ppm = round(float(PARAMS["k"].default) * 1_000_000)
-    min_dh = mm_to_nm(float(PARAMS["min_dh_mm"].default))
-    reach = mm_to_nm(float(PARAMS["shadow_reach_mm"].default))
+    base = mm_to_nm(float(ctx.param("gap_mm", PARAMS)))
+    k_ppm = round(float(ctx.param("k", PARAMS)) * 1_000_000)
+    min_dh = mm_to_nm(float(ctx.param("min_dh_mm", PARAMS)))
+    reach = mm_to_nm(float(ctx.param("shadow_reach_mm", PARAMS)))
     values = ctx.fab.get("values", {})
     fab = 0
     if isinstance(values, Mapping) and FAB_VALUE in values:
         fab = mm_to_nm(
             ctx.fab_value(FAB_VALUE, unit="mm", default=0.0, default_source="no fab spacing; rule default")
         )
-    pad_basis = str(PARAMS["fab_spacing_basis"].default) == "pad"
+    pad_basis = str(ctx.param("fab_spacing_basis", PARAMS)) == "pad"
     known = [h for h in heights if h is not None]
     max_dh = max(known) - min(known) if known else 0
     shadow_max = div_round(max_dh * k_ppm, 1_000_000) if max_dh >= min_dh else 0
@@ -276,11 +276,6 @@ class DfaSpace:
     params: Mapping[str, Param] = PARAMS
     needs: frozenset[str] = frozenset()
 
-    def __init__(self) -> None:
-        # (ids, discriminator) -> (ref to nudge, dx nm, dy nm), kept from the last ``violations`` call
-        # because ``fix_actions`` receives only the violation.
-        self._nudge: dict[tuple[tuple[str, ...], str], tuple[str, int, int]] = {}
-
     def violations(
         self,
         static: BoardStatic,
@@ -291,7 +286,6 @@ class DfaSpace:
     ) -> list[Violation]:
         s = build_state(static, placement, ctx)
         view = _view_of(s)
-        self._nudge = {}
         out: list[Violation] = []
         n = len(s.keys)
         unknown_rows: set[int] = set()
@@ -333,7 +327,12 @@ class DfaSpace:
             _closest_mid(view.boxes[i], view.boxes[j]),
             cost=(t.required - t.gap) / t.required,
             side="bottom" if side == "bottom" else "top",
+            extra=self._nudge_of(s, view, i, j, t),
         )
+        return v
+
+    @staticmethod
+    def _nudge_of(s: DfaState, view: _View, i: int, j: int, t: Term) -> dict[str, Any]:
         hi, hj = s.height[i], s.height[j]
         mover, other = (i, j) if (hi is not None and hj is not None and hi < hj) else (j, i)
         if hi is not None and hj is not None and hi == hj:
@@ -350,8 +349,7 @@ class DfaSpace:
         length = t.required - t.gap + 1000
         norm = math.isqrt(vx * vx + vy * vy)
         dx, dy = (0, -length) if norm == 0 else (div_round(vx * length, norm), div_round(vy * length, norm))
-        self._nudge[(v.ids, v.discriminator)] = (s.refs[mover], dx, dy)
-        return v
+        return {"nudge_ref": s.refs[mover], "dx": dx, "dy": dy}
 
     def prepare(
         self,
@@ -397,6 +395,19 @@ class DfaSpace:
             state.weight,
         )
 
+    def instance_counts(
+        self,
+        static: BoardStatic,
+        placement: Placement,
+        routing: Routing,
+        intent: Mapping[str, Any],
+        ctx: RuleContext,
+        violations: Sequence[Violation],
+    ) -> tuple[int, int]:
+        """Instances are the parts with a courtyard; one fires when it is in any too-close pair."""
+        checked = sum(1 for fp in static.footprints if fp.courtyard_mount)
+        return checked, len({i for v in violations for i in v.ids})
+
     def hint(self, v: Violation) -> str:
         return (
             f"{v.refs[0]} and {v.refs[1]} are {v.measured / 1_000_000:.3f} mm apart; "
@@ -404,10 +415,9 @@ class DfaSpace:
         )
 
     def fix_actions(self, v: Violation) -> list[FixAction]:
-        hit = self._nudge.get((v.ids, v.discriminator))
-        if hit is None:
+        if not v.extra:
             return []
-        ref, dx, dy = hit
+        ref, dx, dy = v.extra["nudge_ref"], v.extra["dx"], v.extra["dy"]
         return [FixAction("nudge", {"ref": ref, "dx_mm": dx / 1_000_000, "dy_mm": dy / 1_000_000})]
 
 

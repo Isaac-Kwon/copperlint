@@ -1,7 +1,9 @@
 {
   "by_rule": {
     "cost": 6.0,
-    "count": 2
+    "count": 2,
+    "instances_checked": 22,
+    "instances_fired": 2
   },
   "rule": "SIDE",
   "ruleset_entry": {

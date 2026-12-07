@@ -128,28 +128,6 @@ def approved(entries: object) -> list[Mapping[str, Any]]:
     return out
 
 
-def resolve_token(intent: Mapping[str, Any], static: BoardStatic, token: str) -> int | None:
-    """Row of the component an intent token names: alias table first, then the reference designator."""
-    table = intent.get("components")
-    entry: object = table.get(token) if isinstance(table, Mapping) else None  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
-    if isinstance(entry, Mapping):
-        spec: Mapping[str, Any] = entry  # pyright: ignore[reportUnknownVariableType]
-        for field in ("sym_path", "fp_uuid", "ref"):
-            want = spec.get(field)
-            if want is None:
-                continue
-            for row, fp in enumerate(static.footprints):
-                have = {"sym_path": fp.symbol_path, "fp_uuid": fp.fp_uuid, "ref": fp.ref}[field]
-                if have == want:
-                    return row
-            return None
-        return None
-    for row, fp in enumerate(static.footprints):
-        if fp.ref == token:
-            return row
-    return None
-
-
 def convex_hull(points: Sequence[Point]) -> list[Point]:
     """Andrew's monotone chain, exact ints; collinear points are dropped."""
     pts = sorted(set(points))

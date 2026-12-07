@@ -108,7 +108,21 @@
                 "enum": ["ran", "not_applicable", "skipped"]
               },
               "needs": {"type": "array", "items": {"type": "string"}},
-              "params": {"description": "Effective default params with their source.", "type": "object"}
+              "reason": {"description": "Why the rule is not_applicable (a missing input, or the rule found nothing it can judge on this board).", "type": "string"},
+              "params": {
+                "description": "Value of every declared parameter that this run used, with its source. `origin` is absent for the rule's own default, `intent` when an approved intent entry set it, `ruleset` when the run's ruleset did (command line).",
+                "type": "object",
+                "additionalProperties": {
+                  "type": "object",
+                  "required": ["value", "source"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "value": {"type": ["number", "string", "boolean"]},
+                    "source": {"type": "string"},
+                    "origin": {"enum": ["intent", "ruleset"]}
+                  }
+                }
+              }
             }
           }
         }
@@ -203,7 +217,8 @@
         "offset": {"type": "integer", "minimum": 0},
         "limit": {"type": "integer", "minimum": 0},
         "total": {"type": "integer", "minimum": 0},
-        "next_offset": {"type": ["integer", "null"], "minimum": 0}
+        "next_offset": {"type": ["integer", "null"], "minimum": 0},
+        "page_chars": {"description": "Size cap of this page in characters of compact JSON (default 6000 for API responses); a page holds fewer than `limit` violations when the next one would exceed it, and always at least one. Absent in report files.", "type": "integer", "minimum": 1}
       }
     },
     "violation": {

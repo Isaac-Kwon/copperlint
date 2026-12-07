@@ -17,10 +17,23 @@ priorities:
   rules: {PROX-DECAP: P1, HPWL: P2, ORIENT: P3}
   provenance: {by: human, evidence: "owner priorities"}
 
+rules:                           # parameter overrides; the report prints each value used and where it came from
+  HARD-ANCHOR:
+    params: {tolerance_mm: 0.1}
+    provenance: {by: human, evidence: "connector tolerance of the chosen part"}
+    status: approved
+  PROX-DECAP:
+    params: {max_distance_mm: 3.0}
+    provenance: {by: ai, source: planner}
+    status: proposed             # proposed entries are ignored
+
 board:
   max_width_mm: 50
   max_height_mm: 40
   single_sided_assembly: true
+  placement_grid_mm: 0.1
+  grid_origin_mm: [0, 0]
+  rotation_step_deg: 90
   provenance: {by: human}
   status: approved
 
@@ -28,6 +41,7 @@ groups:
   - id: BUCK
     components: [U_BUCK, L1, C_IN1, C_OUT1, D1]
     lead: U_BUCK
+    allowed_rot_deg: [0, 90, 180, 270]
     provenance: {by: ai, evidence: "U_BUCK SW net connects L1 and D1", source: planner}
     status: proposed
 

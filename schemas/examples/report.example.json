@@ -7,7 +7,7 @@
       "name": "copperlint",
       "version": "0.1.0"
     },
-    "body_hash": "sha256:1c47476cb66b543a0eb620de322db57e6f721b377c36a95ba13335a6c81ad7cc",
+    "body_hash": "sha256:4b2ba234abfb7ed874a941c105ad08e379d8475d34f7b706ef7747b9555eed5a",
     "session": null
   },
   "body": {
@@ -46,7 +46,12 @@
           "status": "ran",
           "params": {
             "max_distance_mm": {
-              "value": 2.0,
+              "value": 3.0,
+              "source": "intent rules.PROX-DECAP.params.max_distance_mm",
+              "origin": "intent"
+            },
+            "max_distance_through_mm": {
+              "value": 3.0,
               "source": "heuristic default"
             }
           }
@@ -62,6 +67,7 @@
           "version": 0,
           "tier": "SOFT",
           "status": "not_applicable",
+          "reason": "needs tracks",
           "needs": [
             "tracks"
           ]

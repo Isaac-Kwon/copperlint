@@ -39,7 +39,7 @@ def one(right_edge: int, **kw: object) -> Part:
 )
 def test_inset_limit(e: int, edge: int, mag: int | None) -> None:
     static, placement, _ = build([one(edge)], BOARD)
-    vs, _ = run(HardOutline(e), static, placement)
+    vs, _ = run(HardOutline(), static, placement, params={"edge_inset_mm": e / 1e6})
     if mag is None:
         assert vs == []
     else:
@@ -50,7 +50,7 @@ def test_inset_limit(e: int, edge: int, mag: int | None) -> None:
 
 def test_outside_with_inset_adds_inset() -> None:
     static, placement, _ = build([one(10 * MM + 300_000)], BOARD)
-    (v,), _ = run(HardOutline(200_000), static, placement)
+    (v,), _ = run(HardOutline(), static, placement, params={"edge_inset_mm": 0.2})
     assert v.measured == 300_000 and v.magnitude == 500_000 and v.limit == 200_000
     assert v.at[0] == 10 * MM + 300_000
 
@@ -160,9 +160,9 @@ def test_fix_points_inward_and_locked_has_none() -> None:
     (v,), _ = run(rule, static, placement, intent)
     assert [(f.tool, f.args["side"]) for f in rule.fix_actions(v)] == [("snap_to_edge", "E")]
     assert "allowed overhang" in rule.hint(v)
-    rule2 = HardOutline(500_000)
+    rule2 = HardOutline()
     static, placement, _ = build([one(9_800_000)], BOARD)
-    (v,), _ = run(rule2, static, placement)
+    (v,), _ = run(rule2, static, placement, params={"edge_inset_mm": 0.5})
     assert "from the edge" in rule2.hint(v) and rule2.fix_actions(v)[0].args["dx_mm"] == -0.301
 
 
@@ -248,13 +248,13 @@ moves_strategy = st.lists(
 @settings(max_examples=40, deadline=None, suppress_health_check=[HealthCheck.too_slow])
 @given(moves_strategy, st.sampled_from([0, 400_000]))
 def test_full_evaluation_equals_sum_of_deltas(moves: list[tuple], inset: int) -> None:
-    rule = HardOutline(inset)
+    rule = HardOutline()
     hole = rect(4 * MM, 4 * MM, 5 * MM, 5 * MM)
     static, placement, routing = build(_scene(), Outline(rect(0, 0, 10 * MM, 10 * MM), (hole,)))
     intent = {
         "anchors": [{"id": "A", "component": "R1", "edge": "N", "overhang_mm": 0.5, "status": "approved"}]
     }
-    ctx = RuleContext(rule.id, 0.0, {})
+    ctx = RuleContext(rule.id, 0.0, {}, params={"edge_inset_mm": inset / 1e6})
     state = rule.prepare(static, placement, routing, intent, ctx)
     cur = totals(rule.violations(static, placement, routing, intent, ctx))
     for a, x, y, rot, side, b, swap in moves:

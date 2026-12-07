@@ -15,11 +15,13 @@ from copperlint.core.geometry import dist, point_to_board, through_board
 from copperlint.core.model import BoardStatic, Footprint, Placement, Point
 from copperlint.core.units import Nm, div_round, mm_to_nm, nm_to_mm
 from copperlint.rules.base import FixAction, Side, Violation
+from copperlint.rules.tokens import resolve_token
 
-EPSILON_PPM: Final = 50_000
-"""The below-limit slope, 0.05 = 1/20, as an exact fraction for the integer assignment costs."""
 EPSILON: Final = 0.05
+"""Default slope of the below-limit gradient (a parameter of the rules that shape; the solver's only)."""
 COST_SCALE: Final = 10**9
+TIE_SCALE: Final = 1 << 48
+"""Distances (nm) stay far below this, so the distance only ever breaks ties between equal excess."""
 
 Pose = tuple[int, int, int, int]
 """(x, y, rot, side) of one footprint row."""
@@ -92,14 +94,16 @@ def excess_cost(d: int, limit: int) -> float:
     return (d - limit) / limit if d > limit else 0.0
 
 
-def shaping_term(d: int, limit: int) -> float:
+def shaping_term(d: int, limit: int, epsilon: float) -> float:
     """The below-limit gradient term, ``epsilon * min(d, limit) / limit``. Used by the solver only."""
-    return EPSILON * min(d, limit) / limit
+    return epsilon * min(d, limit) / limit
 
 
 def assign_cost(d: int, limit: int) -> int:
-    """Exact integer cost of a pair for the assignment: round(1e9 * (max(0, d-L) + eps*min(d, L)) / L)."""
-    return div_round((20 * max(0, d - limit) + min(d, limit)) * COST_SCALE, 20 * limit)
+    """Exact integer cost of a pair for the assignment: the lint excess, ``round(1e9 * max(0, d-L) / L)``,
+    with the distance as a tie-break (nearer wins). It does not depend on the shaping slope, so the
+    assignment, and with it the lint result, is the same whatever epsilon is."""
+    return div_round(max(0, d - limit) * COST_SCALE, limit) * TIE_SCALE + d
 
 
 def fmt_mm(nm: int) -> str:
@@ -114,31 +118,17 @@ def pair_side(side_a: int, side_b: int) -> Side:
 
 
 class Resolver:
-    """Resolves intent component tokens (alias, else reference designator) and facts ids to rows."""
+    """Resolves intent component tokens (through ``rules.tokens``) and facts ids to rows."""
 
     def __init__(self, static: BoardStatic, intent: Mapping[str, Any]) -> None:
         self.static = static
-        self._aliases: Mapping[str, Any] = intent.get("components") or {}
-        refs: dict[str, int] = {}
-        for i, fp in enumerate(static.footprints):
-            refs.setdefault(fp.ref, i)
-        self._refs = refs
+        self._intent = intent
 
     def row_of_id(self, component_id: str) -> int | None:
         return self.static.index.get(component_id)
 
     def row_of_token(self, token: str) -> int | None:
-        alias = self._aliases.get(token)
-        if isinstance(alias, Mapping):
-            sym = alias.get("sym_path")  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
-            if isinstance(sym, str) and sym in self.static.index:
-                return self.static.index[sym]
-            uuid = alias.get("fp_uuid")  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
-            if isinstance(uuid, str) and f"fp:{uuid}" in self.static.index:
-                return self.static.index[f"fp:{uuid}"]
-            ref = alias.get("ref")  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
-            return self._refs.get(ref) if isinstance(ref, str) else None
-        return self._refs.get(token)
+        return resolve_token(self.static, self._intent, token)
 
 
 def approved_entries(intent: Mapping[str, Any], rule_id: str) -> list[Mapping[str, Any]]:

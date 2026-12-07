@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Final
 
 import yaml
 
-from copperlint.rules.base import Rule
+from copperlint.rules.base import ParamValue, Rule
+from copperlint.rules.params import ParamOverrides, overrides_tag, parse_param_overrides, validate_overrides
 from copperlint.rules.weights import PRIORITY_WEIGHTS, UnitScale
 
 RULE_ID_RE: Final = re.compile(r"^[A-Z][A-Z0-9]*(-[A-Za-z0-9_]+)*$")
@@ -122,6 +124,8 @@ class RuleSet:
     """Everything that defines how a run scores: rules, catalogue, priority weights and unit scales.
 
     ``version`` is part of the state hash: change it whenever rules, weights or scales change.
+    ``param_overrides`` (rule id to parameter name to value) beat the intent's parameter entries and the
+    rules' defaults; they are part of ``state_version``, so they change the state hash.
     """
 
     version: str
@@ -130,6 +134,7 @@ class RuleSet:
     profile: str = "default"
     priority_weights: Mapping[str, float] = field(default_factory=lambda: PRIORITY_WEIGHTS)
     unit_scale: Mapping[str, UnitScale] = field(default_factory=lambda: MappingProxyType({}))
+    param_overrides: ParamOverrides = field(default_factory=lambda: MappingProxyType({}))
 
     def __post_init__(self) -> None:
         ids = [r.id for r in self.rules]
@@ -137,6 +142,27 @@ class RuleSet:
             raise RegistryError("rules must be sorted by id and unique")
         if not re.match(r"^\d+\.\d+\.\d+$", self.version):
             raise RegistryError("ruleset version must look like 1.2.3")
+        validate_overrides(self.param_overrides, self.rules)
+
+    @property
+    def state_version(self) -> str:
+        """The version text that goes into the state hash: ``version``, plus a digest of the overrides."""
+        tag = overrides_tag(self.param_overrides)
+        if not tag:
+            return self.version
+        return f"{self.version}+params.{hashlib.sha256(tag.encode('utf-8')).hexdigest()[:12]}"
+
+    def with_param_overrides(self, items: Sequence[str] | Mapping[str, Mapping[str, ParamValue]]) -> RuleSet:
+        """A copy with parameter overrides added: ``RULE-ID.name=value`` strings or a table."""
+        table: dict[str, dict[str, ParamValue]] = {r: dict(v) for r, v in self.param_overrides.items()}
+        parsed = (
+            parse_param_overrides(items, self.rules)
+            if not isinstance(items, Mapping)
+            else {r: dict(v) for r, v in items.items()}
+        )
+        for rule_id, values in parsed.items():
+            table.setdefault(rule_id, {}).update(values)
+        return replace(self, param_overrides=table)
 
     @classmethod
     def from_registry(

@@ -7,7 +7,7 @@ approved anchor with an overhang allowance lets its part extend that far beyond 
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from fractions import Fraction
 from typing import Any
@@ -112,16 +112,6 @@ class _State(RuleState):
     terms: tuple[int, ...]
 
 
-@dataclass(frozen=True, slots=True)
-class _Fix:
-    ref: str
-    dx: int
-    dy: int
-    outside: bool
-    anchored: bool
-    locked: bool
-
-
 def _side_name(placed: Placed) -> Side:
     if placed.top and placed.bottom:
         return "both"
@@ -138,15 +128,14 @@ class HardOutline:
             0,
             "mm",
             "provisional default: the courtyard already holds the assembly margin (library convention F5.3)",
+            minimum=0.0,
         ),
     }
     needs: frozenset[str] = frozenset()
 
-    def __init__(self, edge_inset_nm: int = 0) -> None:
-        if edge_inset_nm < 0:
-            raise ValueError("edge inset must be >= 0")
-        self._e = int(edge_inset_nm)
-        self._fix: dict[tuple[tuple[str, ...], str], _Fix] = {}
+    def _inset(self, ctx: RuleContext) -> int:
+        """Courtyard-to-edge inset in nm, from the ``edge_inset_mm`` parameter."""
+        return mm_to_nm(float(ctx.param("edge_inset_mm", self.params)))
 
     def prepare(
         self,
@@ -159,15 +148,16 @@ class HardOutline:
         cache = ShapeCache(static)
         idx = OutlineIndex(placement.outline)
         ov = anchor_overhangs(static, intent)
+        inset = self._inset(ctx)
         n = len(static.footprints)
         overhang = tuple(ov.get(i, 0) for i in range(n))
         xs, ys = placement.x.tolist(), placement.y.tolist()
         rots, sides = placement.rot.tolist(), placement.side.tolist()
         terms: list[int] = []
         for i in range(n):
-            ev = evaluate(idx, cache.place(i, xs[i], ys[i], rots[i], sides[i]), self._e, overhang[i])
+            ev = evaluate(idx, cache.place(i, xs[i], ys[i], rots[i], sides[i]), inset, overhang[i])
             terms.append(ev.m if ev else 0)
-        return _State(cache, idx, self._e, overhang, tuple(terms))
+        return _State(cache, idx, inset, overhang, tuple(terms))
 
     def violations(
         self,
@@ -186,7 +176,6 @@ class HardOutline:
             )
         st = self.prepare(static, placement, routing, intent, ctx)
         assert isinstance(st, _State)
-        self._fix = {}
         out: list[Violation] = []
         xs, ys = placement.x.tolist(), placement.y.tolist()
         rots, sides = placement.rot.tolist(), placement.side.tolist()
@@ -197,7 +186,6 @@ class HardOutline:
             ev = evaluate(st.idx, placed, st.e, st.overhang[i])
             assert ev is not None
             at, fix = self._locate(st.idx, placed, ev, fp.ref, st.overhang[i] > 0, bool(placement.locked[i]))
-            self._fix[((fp.key,), "cy")] = fix
             out.append(
                 Violation(
                     self.id,
@@ -210,13 +198,14 @@ class HardOutline:
                     at,
                     magnitude=ev.m,
                     side=_side_name(placed),
+                    extra=fix,
                 )
             )
         return out
 
     def _locate(
         self, idx: OutlineIndex, placed: Placed, ev: _Eval, ref: str, anchored: bool, locked: bool
-    ) -> tuple[Pt, _Fix]:
+    ) -> tuple[Pt, dict[str, Any]]:
         """The vertex that realises the measure, and the inward fix vector from it."""
         verts = [(int(x) + pc.ox, int(y) + pc.oy) for pc in placed.both for x, y in pc.rel.pts.tolist()]
         best: tuple[Fraction, Pt, tuple[Fraction, Fraction]] | None = None
@@ -246,7 +235,8 @@ class HardOutline:
             fy = sign * (q[1] - at[1]) * length / norm
             dx = div_round(fx.numerator, fx.denominator)
             dy = div_round(fy.numerator, fy.denominator)
-        return at, _Fix(ref, dx, dy, ev.outside, anchored, locked)
+        fix = {"ref": ref, "dx": dx, "dy": dy, "outside": ev.outside, "anchored": anchored, "locked": locked}
+        return at, fix
 
     # ------------------------------------------------------------------ search face
 
@@ -273,38 +263,49 @@ class HardOutline:
             terms[r] = new
         return _State(state.cache, state.idx, state.e, state.overhang, tuple(terms))
 
+    def instance_counts(
+        self,
+        static: BoardStatic,
+        placement: Placement,
+        routing: Routing,
+        intent: Mapping[str, Any],
+        ctx: RuleContext,
+        violations: Sequence[Violation],
+    ) -> tuple[int, int]:
+        """Instances are the parts with a courtyard; each is one check against the outline."""
+        return len(static.footprints) - len(courtyard_missing(static)), len(violations)
+
     # ------------------------------------------------------------------ report text
 
     def hint(self, v: Violation) -> str:
-        fix = self._fix.get((v.ids, v.discriminator))
+        fix = v.extra
         ref = v.refs[0]
         measured = f"{nm_to_mm(v.measured):g}"
         limit = f"{nm_to_mm(v.limit or 0):g}"
-        if fix is not None and not fix.outside:
+        if fix and not fix["outside"]:
             text = f"{ref} courtyard is {measured} mm from the edge; needs {limit} mm."
         else:
             text = f"{ref} extends {measured} mm beyond the board edge"
-            if fix is not None and fix.anchored:
+            if fix and fix["anchored"]:
                 text += f" (allowed overhang {limit} mm)"
             text += "."
-        if fix is not None and fix.locked:
+        if fix and fix["locked"]:
             text += " (locked)"
         return text
 
     def fix_actions(self, v: Violation) -> list[FixAction]:
-        fix = self._fix.get((v.ids, v.discriminator))
-        if fix is None or fix.locked or (fix.dx == 0 and fix.dy == 0):
+        fix = v.extra
+        if not fix or fix["locked"] or (fix["dx"] == 0 and fix["dy"] == 0):
             return []
-        if fix.anchored:
+        dx, dy = fix["dx"], fix["dy"]
+        if fix["anchored"]:
             # The inward vector points away from the edge the part belongs to.
-            if abs(fix.dx) >= abs(fix.dy):
-                side = "W" if fix.dx > 0 else "E"
+            if abs(dx) >= abs(dy):
+                side = "W" if dx > 0 else "E"
             else:
-                side = "N" if fix.dy > 0 else "S"
-            return [FixAction("snap_to_edge", {"ref": fix.ref, "side": side})]
-        return [
-            FixAction("move_inward", {"ref": fix.ref, "dx_mm": nm_to_mm(fix.dx), "dy_mm": nm_to_mm(fix.dy)})
-        ]
+                side = "N" if dy > 0 else "S"
+            return [FixAction("snap_to_edge", {"ref": fix["ref"], "side": side})]
+        return [FixAction("move_inward", {"ref": fix["ref"], "dx_mm": nm_to_mm(dx), "dy_mm": nm_to_mm(dy)})]
 
 
 REGISTRY.register(HardOutline())

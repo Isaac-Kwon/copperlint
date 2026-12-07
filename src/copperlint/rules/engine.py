@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Literal
 
 from copperlint.core.model import (
     BoardStatic,
@@ -20,7 +20,16 @@ from copperlint.core.model import (
     static_hash,
 )
 from copperlint.core.units import mm_to_nm, nm_to_mm, round_cost
-from copperlint.rules.base import Priority, Rule, RuleContext, Unknown, Violation
+from copperlint.rules.base import (
+    CountingRule,
+    ParamValue,
+    Priority,
+    Rule,
+    RuleContext,
+    Unknown,
+    Violation,
+)
+from copperlint.rules.params import ResolvedParam, resolve_params
 from copperlint.rules.registry import CatalogEntry, RuleSet, coverage
 from copperlint.rules.report import (
     TOP_K,
@@ -36,7 +45,19 @@ from copperlint.rules.report import (
 )
 from copperlint.rules.weights import OFF, resolve_priority, rule_weight
 
-__all__ = ["Score", "body_hash", "lint", "lint_body", "page", "score_key", "score_violations"]
+__all__ = [
+    "ActiveRule",
+    "Score",
+    "active_rules",
+    "available_inputs",
+    "body_hash",
+    "lint",
+    "lint_body",
+    "page",
+    "rule_context",
+    "score_key",
+    "score_violations",
+]
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,7 +84,8 @@ def score_violations(runs: Mapping[str, Sequence[Violation]], weights: Mapping[s
     return Score(count, magnitude, math.fsum(terms))
 
 
-def _available_inputs(routing: Routing) -> frozenset[str]:
+def available_inputs(routing: Routing) -> frozenset[str]:
+    """Routing inputs on the board (``tracks``, ``vias``, ``zones``); a rule needs a subset of them."""
     have: set[str] = set()
     if routing.tracks or routing.arcs:
         have.add("tracks")
@@ -72,6 +94,86 @@ def _available_inputs(routing: Routing) -> frozenset[str]:
     if routing.zones:
         have.add("zones")
     return frozenset(have)
+
+
+RuleStatus = Literal["ran", "skipped", "not_applicable"]
+
+
+@dataclass(frozen=True, slots=True)
+class ActiveRule:
+    """One rule as a run sees it: the rule, its priority and weight, whether it runs, and its parameters.
+
+    ``priority`` and ``weight`` are ``None`` / 0 for HARD rules and for rules the intent turns off.
+    ``reason`` says why a rule is ``not_applicable``. ``params`` holds the value of every declared
+    parameter with its source; ``issues`` lists intent parameter entries that were not used.
+    """
+
+    rule: Rule
+    priority: Priority | None
+    weight: float
+    status: RuleStatus
+    reason: str | None = None
+    params: Mapping[str, ResolvedParam] = field(default_factory=lambda: {})
+    issues: tuple[Unknown, ...] = ()
+
+
+def active_rules(ruleset: RuleSet, intent_doc: Mapping[str, Any], routing: Routing) -> tuple[ActiveRule, ...]:
+    """Which rules a run uses and with what weight and parameters, sorted by rule id.
+
+    ``lint_body`` and the placer's objective both call this, so they filter and weight alike.
+    Raises ``ParamError`` for a bad ruleset parameter override.
+    """
+    available = available_inputs(routing)
+    out: list[ActiveRule] = []
+    for rule in ruleset.rules:
+        params, issues = resolve_params(rule, intent_doc, ruleset.param_overrides)
+        priority = resolve_priority(rule, intent_doc)
+        if priority == OFF:
+            out.append(
+                ActiveRule(rule, None, 0.0, "skipped", "turned off by the intent", params, tuple(issues))
+            )
+            continue
+        assert priority is None or isinstance(priority, Priority)
+        weight = 0.0
+        if priority is not None:
+            weight = rule_weight(priority, ruleset.unit_scale.get(rule.id), ruleset.priority_weights)
+        missing = sorted(rule.needs - available)
+        if missing:
+            out.append(
+                ActiveRule(
+                    rule,
+                    priority,
+                    weight,
+                    "not_applicable",
+                    f"needs {', '.join(missing)}",
+                    params,
+                    tuple(issues),
+                )
+            )
+            continue
+        out.append(ActiveRule(rule, priority, weight, "ran", None, params, tuple(issues)))
+    return tuple(sorted(out, key=lambda a: a.rule.id))
+
+
+def rule_context(
+    active: ActiveRule,
+    fab_doc: Mapping[str, Any],
+    facts: Mapping[str, Any] | None = None,
+    *,
+    fab_applied: dict[str, dict[str, Any]] | None = None,
+    unknowns: list[Unknown] | None = None,
+) -> RuleContext:
+    """The context a run gives ``active.rule``: weight, resolved parameters, fab values and facts."""
+    values: dict[str, ParamValue] = {name: p.value for name, p in active.params.items()}
+    return RuleContext(
+        active.rule.id,
+        active.weight,
+        fab_doc,
+        fab_applied if fab_applied is not None else {},
+        unknowns if unknowns is not None else [],
+        dict(facts or {}),
+        values,
+    )
 
 
 def _manual_items(
@@ -139,43 +241,52 @@ def lint_body(
         placement,
         inputs["intent_hash"],
         inputs["fab_hash"],
-        ruleset.version,
+        ruleset.state_version,
         inputs["routing_hash"],
     )
-    available = _available_inputs(routing)
     fab_applied: dict[str, dict[str, Any]] = {}
     unknowns: list[Unknown] = []
     rule_entries: dict[str, dict[str, Any]] = {}
     found: dict[str, list[Violation]] = {}
+    counts: dict[str, tuple[int, int]] = {}
     weights: dict[str, float] = {}
     priorities: dict[str, Priority | None] = {}
 
-    for rule in ruleset.rules:
-        priority = resolve_priority(rule, intent_doc)
+    for act in active_rules(ruleset, intent_doc, routing):
+        rule = act.rule
         entry: dict[str, Any] = {"version": rule.version, "tier": rule.tier}
         if rule.needs:
             entry["needs"] = sorted(rule.needs)
-        entry["params"] = {
-            name: {"value": p.default, "source": p.source} for name, p in sorted(rule.params.items())
-        }
+        entry["params"] = {name: _param_entry(p) for name, p in sorted(act.params.items())}
         rule_entries[rule.id] = entry
-        if priority == OFF:
+        unknowns.extend(act.issues)
+        if act.status == "skipped":
             entry["status"] = "skipped"
             continue
-        assert priority is None or isinstance(priority, Priority)
-        weight = 0.0
-        if priority is not None:
-            weight = rule_weight(priority, ruleset.unit_scale.get(rule.id), ruleset.priority_weights)
-            entry["priority"] = priority.value
-            entry["weight"] = weight
-            weights[rule.id] = weight
-        priorities[rule.id] = priority
-        if not rule.needs <= available:
+        if act.priority is not None:
+            entry["priority"] = act.priority.value
+            entry["weight"] = act.weight
+            weights[rule.id] = act.weight
+        priorities[rule.id] = act.priority
+        if act.status == "not_applicable":
             entry["status"] = "not_applicable"
+            entry["reason"] = act.reason
+            continue
+        ctx = rule_context(act, fab_doc, facts, fab_applied=fab_applied, unknowns=unknowns)
+        vs = _checked(rule, rule.violations(static, placement, routing, intent_doc, ctx))
+        if ctx.not_applicable_reason is not None:
+            entry["status"] = "not_applicable"
+            entry["reason"] = ctx.not_applicable_reason
             continue
         entry["status"] = "ran"
-        ctx = RuleContext(rule.id, weight, fab_doc, fab_applied, unknowns, dict(facts or {}))
-        found[rule.id] = _checked(rule, rule.violations(static, placement, routing, intent_doc, ctx))
+        found[rule.id] = vs
+        if isinstance(rule, CountingRule):
+            scratch = replace(
+                ctx, unknowns=[], fab_applied=dict(fab_applied)
+            )  # counting must not report twice
+            counts[rule.id] = _checked_counts(
+                rule, rule.instance_counts(static, placement, routing, intent_doc, scratch, vs)
+            )
 
     items: list[dict[str, Any]] = []
     by_rule: dict[str, dict[str, Any]] = {}
@@ -193,6 +304,8 @@ def lint_body(
         else:
             terms = [weights[rule.id] * (v.cost or 0.0) for v in vs]
             by_rule[rule.id] = {"count": len(vs), "cost": round_cost(math.fsum(terms))}
+        if rule.id in counts:
+            by_rule[rule.id]["instances_checked"], by_rule[rule.id]["instances_fired"] = counts[rule.id]
     ext_rows = [dict(v) for v in external]
     ext_count = 0
     ext_magnitude = 0
@@ -281,6 +394,20 @@ def lint(
         "envelope": make_envelope(body, generated_at=generated_at, iteration=iteration, session=session),
         "body": body,
     }
+
+
+def _param_entry(p: ResolvedParam) -> dict[str, Any]:
+    entry: dict[str, Any] = {"value": p.value, "source": p.source}
+    if p.origin != "default":
+        entry["origin"] = p.origin
+    return entry
+
+
+def _checked_counts(rule: Rule, got: tuple[int, int]) -> tuple[int, int]:
+    checked, fired = got
+    if not 0 <= fired <= checked:
+        raise ValueError(f"{rule.id}: bad instance counts {got}")
+    return checked, fired
 
 
 def _checked(rule: Rule, vs: list[Violation]) -> list[Violation]:

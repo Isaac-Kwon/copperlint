@@ -30,7 +30,7 @@ import hashlib
 import json
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, fields, is_dataclass
+from dataclasses import dataclass, field, fields, is_dataclass
 from enum import Enum, IntEnum, StrEnum
 from functools import cached_property
 from typing import Any, Final, Literal, TypeAlias
@@ -328,9 +328,14 @@ class BoardStatic:
     rule_areas: tuple[RuleArea, ...] = ()
     origin: Point = (0, 0)
     """KiCad board coordinates of the local origin; board-local = file - origin."""
+    grid_origin: Point | None = field(default=None, metadata={"omit_if_none": True})
+    """The board file's grid origin in KiCad board coordinates (not board-local); ``None`` if absent.
+    Left out of the canonical form when ``None``, so boards without one keep their hashes."""
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "origin", _point(self.origin))
+        if self.grid_origin is not None:
+            object.__setattr__(self, "grid_origin", _point(self.grid_origin))
         keys = [fp.key for fp in self.footprints]
         _sorted_unique(keys, "footprint keys")
         names = [n.name for n in self.nets]
@@ -557,7 +562,10 @@ def _encode(obj: object, allow_float: bool) -> object:
     if is_dataclass(obj) and not isinstance(obj, type):
         out: dict[str, object] = {"@": type(obj).__name__}
         for f in fields(obj):
-            out[f.name] = _encode(getattr(obj, f.name), allow_float)
+            value = getattr(obj, f.name)
+            if value is None and f.metadata.get("omit_if_none"):
+                continue
+            out[f.name] = _encode(value, allow_float)
         return out
     if isinstance(obj, Mapping):
         enc: dict[str, object] = {}

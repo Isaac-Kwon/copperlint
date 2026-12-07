@@ -1,6 +1,8 @@
 {
   "by_rule": {
     "count": 7,
+    "instances_checked": 10,
+    "instances_fired": 7,
     "magnitude": 5.612495
   },
   "rule": "HARD-OUTLINE",

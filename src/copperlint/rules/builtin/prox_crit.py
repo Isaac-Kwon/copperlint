@@ -37,9 +37,7 @@ PARAMS: Mapping[str, Param] = {
         px.EPSILON,
         "ratio",
         "slope of the below-limit gradient, solver shaping only; provisional default",
-    ),
-    "intent_default_mm": Param(
-        4.0, "mm", "provisional default for pairs named in the design intent without their own limit"
+        minimum=0.0,
     ),
     "load_cap_max_distance_mm": Param(
         2.0,
@@ -90,6 +88,7 @@ class _Value:
 
 @dataclass(frozen=True)
 class _Model:
+    epsilon: float
     fps: tuple[Footprint, ...]
     thickness: int
     terms: tuple[_Term, ...]
@@ -113,10 +112,10 @@ def _build(static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext) -> 
     resolver = px.Resolver(static, intent)
     kinds = px.facts_nets(facts)
     roles = {str(c["id"]): str(c.get("role", "")) for c in px.as_list(facts.get("components"))}
-    limit_xtal = mm_to_nm(PARAMS["max_distance_mm"].default)
-    limit_load = mm_to_nm(PARAMS["load_cap_max_distance_mm"].default)
-    limit_intent = mm_to_nm(PARAMS["intent_default_mm"].default)
-    penalty = mm_to_nm(PARAMS["opposite_side_penalty_mm"].default)
+    limit_xtal = mm_to_nm(float(ctx.param("max_distance_mm", PARAMS)))
+    limit_load = mm_to_nm(float(ctx.param("load_cap_max_distance_mm", PARAMS)))
+    limit_intent = limit_xtal  # a pair the intent names without a limit follows the crystal limit
+    penalty = mm_to_nm(float(ctx.param("opposite_side_penalty_mm", PARAMS)))
 
     net_pads: dict[str, list[tuple[int, int]]] = {}
     for row, fp in enumerate(fps):
@@ -228,7 +227,11 @@ def _build(static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext) -> 
         row_terms.setdefault(t.part, set()).add(i)
         row_terms.setdefault(t.target, set()).add(i)
     return _Model(
-        fps, static.stackup.board_thickness, tuple(terms), {r: tuple(sorted(s)) for r, s in row_terms.items()}
+        float(ctx.param("epsilon", PARAMS)),
+        fps,
+        static.stackup.board_thickness,
+        tuple(terms),
+        {r: tuple(sorted(s)) for r, s in row_terms.items()},
     )
 
 
@@ -275,7 +278,9 @@ def _value(model: _Model, term: _Term, pose: px.PoseGetter) -> _Value:
             d += term.penalty
         if best_d < 0 or d < best_d:
             best_d, best_i = d, i
-    return _Value(best_d, best_i, px.excess_cost(best_d, term.limit), px.shaping_term(best_d, term.limit))
+    return _Value(
+        best_d, best_i, px.excess_cost(best_d, term.limit), px.shaping_term(best_d, term.limit, model.epsilon)
+    )
 
 
 def _evaluate(model: _Model, pose: px.PoseGetter) -> tuple[_Value, ...]:
@@ -370,6 +375,23 @@ class ProxCrit:
         assert isinstance(state, _State)
         after = self._after(state, move)
         return state.weight * math.fsum(v.shaping - state.values[i].shaping for i, v in after.items())
+
+    def shaping_total(self, state: RuleState) -> float:
+        """Weighted below-limit gradient of the whole state (solver objective only)."""
+        assert isinstance(state, _State)
+        return state.weight * math.fsum(v.shaping for v in state.values)
+
+    def instance_counts(
+        self,
+        static: BoardStatic,
+        placement: Placement,
+        routing: Routing,
+        intent: Mapping[str, Any],
+        ctx: RuleContext,
+        violations: Sequence[Violation],
+    ) -> tuple[int, int]:
+        """Instances are the terms: crystal to clock pin, load capacitor to crystal, intent pairs."""
+        return len(_build(static, intent, ctx).terms), len(violations)
 
     def apply(self, state: RuleState, move: Move) -> RuleState:
         assert isinstance(state, _State)
