@@ -1,0 +1,105 @@
+schema: copperlint/intent@0
+project:
+  name: sensor_node
+  fab_profile: jlcpcb_2l_std@2026-12
+  layers: {preferred: 2, allow_upgrade: true}
+approval_policy: {ref: "builtin:none"}
+
+components:                      # alias table, resolved by symbol path first
+  U_MCU: {sym_path: "/5d1e7c2a-0000-4000-8000-000000000001", ref: U1}
+  U_BUCK: {sym_path: "/5d1e7c2a-0000-4000-8000-000000000002", ref: U2}
+  U_ADC: {sym_path: "/5d1e7c2a-0000-4000-8000-0000000000a0/5d1e7c2a-0000-4000-8000-000000000003"}
+  J_USB: {sym_path: "/5d1e7c2a-0000-4000-8000-000000000004", ref: J1}
+  MH1: {fp_uuid: "9b0f3e11-0000-4000-8000-000000000101"}   # board-only mounting hole
+
+priorities:
+  profile: default
+  rules: {PROX-DECAP: P1, HPWL: P2, ORIENT: P3}
+  provenance: {by: human, evidence: "owner priorities"}
+
+board:
+  max_width_mm: 50
+  max_height_mm: 40
+  single_sided_assembly: true
+  provenance: {by: human}
+  status: approved
+
+groups:
+  - id: BUCK
+    components: [U_BUCK, L1, C_IN1, C_OUT1, D1]
+    lead: U_BUCK
+    provenance: {by: ai, evidence: "U_BUCK SW net connects L1 and D1", source: planner}
+    status: proposed
+
+anchors:
+  - id: USB_EDGE
+    component: J_USB
+    edge: W
+    overhang_mm: 0.8
+    provenance: {by: human}
+    status: approved
+  - id: HOLE_NE
+    component: MH1
+    at_mm: [47.0, 3.0]
+    provenance: {by: human}
+    status: approved
+
+partitions:
+  - id: ANALOG
+    kind: analog
+    components: [U_AFE, R_GAIN1, C_FILT1]
+    boundary_components: [U_ADC]
+    ground_policy: split_at_boundary
+    provenance: {by: skill, source: "skill:mixed-signal-partition", evidence: "AFE nets isolated from MCU nets"}
+    status: proposed
+
+proximity_rules:
+  - id: DECAP_MCU_VDD1
+    rule: PROX-DECAP
+    component: C10
+    target: {ref: U_MCU, pin: "14"}
+    params: {max_distance_mm: 2.0}
+    provenance: {by: auto, evidence: "C10 between +3V3 and GND; U_MCU pin 14 power_in on +3V3"}
+    status: approved
+
+hot_loops:
+  - id: BUCK_IN_LOOP
+    pins: [C_IN1.1, U_BUCK.VIN, U_BUCK.SW, D1.K, D1.A, C_IN1.2]
+    provenance: {by: ai, evidence: "buck input loop from datasheet layout guide", source: planner}
+    status: proposed
+
+net_classes:
+  - id: NC_SPI
+    nets: [SPI_SCK, SPI_MOSI, SPI_MISO]
+    kind: clock
+    provenance: {by: auto}
+    status: approved
+
+matched_groups:
+  - id: MG_USB
+    nets: [USB_D+, USB_D-]
+    max_skew_mm: 0.15
+    provenance: {by: auto, evidence: "diff pair candidate USB_D+/USB_D-"}
+    status: approved
+
+thermal_pairs:
+  - id: TP_BUCK_ADC
+    source: U_BUCK
+    sensitive: U_ADC
+    min_distance_mm: 8
+    provenance: {by: policy, source: "builtin:thermal-default"}
+    status: proposed
+
+locks:
+  - id: LOCK_HOLES
+    components: [MH1]
+    provenance: {by: human}
+    status: approved
+
+attestations:
+  - item: MANUAL-TIDY
+    by: owner
+    at: "2026-12-07T10:15:00Z"
+    state_hash: "sha256:3b1f0c9d2e8a7f6b5c4d3e2f1a0b9c8d7e6f5a4b3c2d1e0f9a8b7c6d5e4f3a2b"
+    verdict: pass
+    note: "Rows aligned, silk readable."

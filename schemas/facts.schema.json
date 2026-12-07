@@ -1,0 +1,129 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://copperlint.dev/schemas/facts@0.json",
+  "title": "copperlint board facts",
+  "description": "Facts extracted deterministically from the static board (netlist, pads, fields). Depends on the static board only, never on placement, so static_hash identifies it. Regenerated, never edited. Candidates are evidence for intent proposals, not decisions. Lists are sorted by id (components) or name (nets). Anything the extractor cannot classify goes to `unknowns` instead of being guessed.",
+  "type": "object",
+  "required": ["schema", "static_hash", "extractor", "nets", "components", "unknowns"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"const": "copperlint/facts@0"},
+    "static_hash": {"$ref": "#/$defs/hash"},
+    "extractor": {
+      "type": "object",
+      "required": ["version"],
+      "additionalProperties": false,
+      "properties": {"version": {"type": "string"}, "package_table": {"description": "Version or hash of the package class table.", "type": "string"}}
+    },
+    "nets": {"type": "array", "items": {"$ref": "#/$defs/net"}},
+    "components": {"type": "array", "items": {"$ref": "#/$defs/component"}},
+    "decap_candidates": {"type": "array", "items": {"$ref": "#/$defs/decap"}},
+    "crystals": {"type": "array", "items": {"$ref": "#/$defs/crystal"}},
+    "connectors": {"type": "array", "items": {"$ref": "#/$defs/connector"}},
+    "diff_pair_candidates": {"type": "array", "items": {"$ref": "#/$defs/diffPair"}},
+    "unknowns": {"type": "array", "items": {"$ref": "#/$defs/unknown"}}
+  },
+  "$defs": {
+    "hash": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "componentId": {"type": "string", "pattern": "^((/[0-9A-Za-z-]+)+|fp:[0-9A-Za-z-]+)$"},
+    "componentRef": {
+      "type": "object",
+      "required": ["id", "ref"],
+      "additionalProperties": false,
+      "properties": {"id": {"$ref": "#/$defs/componentId"}, "ref": {"type": "string"}}
+    },
+    "pinRef": {
+      "type": "object",
+      "required": ["id", "ref", "pad"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/componentId"},
+        "ref": {"type": "string"},
+        "pad": {"type": "string"},
+        "pinfunction": {"type": ["string", "null"]},
+        "pintype": {"type": ["string", "null"]}
+      }
+    },
+    "net": {
+      "type": "object",
+      "required": ["name", "kind", "plane_net", "pin_count"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {"type": "string"},
+        "kind": {"enum": ["ground", "power", "signal", "no_connect"]},
+        "plane_net": {"description": "Routed as a plane; excluded from HPWL / crossings.", "type": "boolean"},
+        "pin_count": {"type": "integer", "minimum": 0},
+        "has_zone": {"type": "boolean"},
+        "voltage_v": {"description": "Parsed from the net name or a field when unambiguous; else absent.", "type": "number"},
+        "evidence": {"type": "string"}
+      }
+    },
+    "component": {
+      "type": "object",
+      "required": ["id", "ref", "package_class", "height_mm", "height_source"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/componentId"},
+        "ref": {"type": "string"},
+        "fp_uuid": {"type": "string"},
+        "lib_id": {"type": "string"},
+        "value": {"type": "string"},
+        "package_class": {"description": "From the package class table; unknown if not listed.", "type": "string"},
+        "height_mm": {"type": ["number", "null"]},
+        "height_source": {"enum": ["field", "model", "table", "none"]},
+        "role": {"enum": ["ic", "passive", "connector", "crystal", "diode", "transistor", "inductor", "mechanical", "test_point", "other", "unknown"]}
+      }
+    },
+    "decap": {
+      "type": "object",
+      "required": ["component", "class", "nets", "pins"],
+      "additionalProperties": false,
+      "properties": {
+        "component": {"$ref": "#/$defs/componentRef"},
+        "class": {"enum": ["decap", "bulk", "other"]},
+        "nets": {"description": "[supply net, ground net].", "type": "array", "prefixItems": [{"type": "string"}, {"type": "string"}], "minItems": 2, "maxItems": 2},
+        "value_f": {"description": "Capacitance in farads, if the value field parsed.", "type": "number"},
+        "pins": {"description": "Power pins on the same supply net that this cap may serve.", "type": "array", "items": {"$ref": "#/$defs/pinRef"}},
+        "evidence": {"type": "string"}
+      }
+    },
+    "crystal": {
+      "type": "object",
+      "required": ["component", "load_caps"],
+      "additionalProperties": false,
+      "properties": {
+        "component": {"$ref": "#/$defs/componentRef"},
+        "load_caps": {"type": "array", "items": {"$ref": "#/$defs/componentRef"}},
+        "clock_pins": {"type": "array", "items": {"$ref": "#/$defs/pinRef"}},
+        "evidence": {"type": "string"}
+      }
+    },
+    "connector": {
+      "type": "object",
+      "required": ["component", "pin_count"],
+      "additionalProperties": false,
+      "properties": {
+        "component": {"$ref": "#/$defs/componentRef"},
+        "pin_count": {"type": "integer", "minimum": 0},
+        "edge_candidate": {"description": "Footprint suggests an edge-mounted part.", "type": "boolean"},
+        "evidence": {"type": "string"}
+      }
+    },
+    "diffPair": {
+      "type": "object",
+      "required": ["p", "n"],
+      "additionalProperties": false,
+      "properties": {"p": {"type": "string"}, "n": {"type": "string"}, "evidence": {"type": "string"}}
+    },
+    "unknown": {
+      "type": "object",
+      "required": ["kind", "detail"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"enum": ["package_class", "height", "courtyard_missing", "courtyard_open", "net_kind", "pin_type", "footprint_keepout", "other"]},
+        "component": {"$ref": "#/$defs/componentRef"},
+        "detail": {"type": "string"}
+      }
+    }
+  }
+}

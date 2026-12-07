@@ -1,0 +1,302 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://copperlint.dev/schemas/report@0.json",
+  "title": "copperlint lint report",
+  "description": "Deterministic lint report. Version @0 may change until the contracts freeze at @1. Split: `envelope` (run metadata: timestamp, iteration, tool, body hash; never hashed, never compared) and `body` (byte-identical for the same `state_hash` and attestations, on every OS). Body serialisation: UTF-8 JSON, keys sorted, separators (',', ':'), no NaN/Infinity. ROUNDING RULE: every reported quantity is computed in integers (nm, nm2, millidegrees) up to one final division. Lengths in mm are exact at 6 decimals (1 nm). Angles in degrees are exact at 3 decimals. Areas in mm2 are rounded half to even to 6 decimals (1 um2) from the exact integer nm2. Dimensionless costs are summed with math.fsum over unrounded terms, then rounded half to even to 6 decimals on the exact binary value (Python round(x, 6)); rounded values are never summed again. Numbers are written in Python's shortest round-trip repr; -0 is written as 0. Coordinates (`at_mm`) are KiCad board coordinates (y down), mm.",
+  "type": "object",
+  "required": ["schema", "envelope", "body"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"const": "copperlint/report@0"},
+    "envelope": {"$ref": "#/$defs/envelope"},
+    "body": {"$ref": "#/$defs/body"}
+  },
+  "$defs": {
+    "hash": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "ruleId": {
+      "description": "Rule ID from the rule catalogue (e.g. PROX-DECAP, HARD-OVERLAP, DRC-courtyards_overlap). Never reused for another meaning.",
+      "type": "string",
+      "pattern": "^[A-Z][A-Z0-9]*(-[A-Za-z0-9_]+)*$"
+    },
+    "manualId": {"type": "string", "pattern": "^MANUAL-[A-Z0-9]+(-[A-Z0-9]+)*$"},
+    "componentId": {
+      "description": "Stable component identity: symbol path (/<sheet uuid>/.../<symbol uuid>), or fp:<footprint uuid> for board-only items.",
+      "type": "string",
+      "pattern": "^((/[0-9A-Za-z-]+)+|fp:[0-9A-Za-z-]+)$"
+    },
+    "tier": {"description": "HARD and SOFT violations are scored; MANUAL items are listed in body.manual and never scored.", "enum": ["HARD", "SOFT", "MANUAL"]},
+    "priority": {"enum": ["P1", "P2", "P3"]},
+    "unit": {"enum": ["mm", "mm2", "deg", "count", "ratio", "none"]},
+    "num": {"type": "number"},
+    "envelope": {
+      "type": "object",
+      "required": ["generated_at", "tool", "body_hash"],
+      "additionalProperties": false,
+      "properties": {
+        "generated_at": {"type": "string", "format": "date-time"},
+        "iteration": {"description": "Agent / solver loop counter; null outside loops.", "type": ["integer", "null"], "minimum": 0},
+        "tool": {
+          "type": "object",
+          "required": ["name", "version"],
+          "additionalProperties": false,
+          "properties": {"name": {"type": "string"}, "version": {"type": "string"}}
+        },
+        "body_hash": {"description": "sha256 of the serialised body bytes.", "$ref": "#/$defs/hash"},
+        "session": {"description": "Session id when produced inside a session.", "type": ["string", "null"]}
+      }
+    },
+    "body": {
+      "type": "object",
+      "required": ["state_hash", "inputs", "ruleset", "fab_applied", "summary", "page", "violations", "manual"],
+      "additionalProperties": false,
+      "properties": {
+        "state_hash": {"$ref": "#/$defs/hash"},
+        "inputs": {
+          "description": "Hashes that make up the state hash, plus the attestations hash (attestations live in intent but outside the state hash).",
+          "type": "object",
+          "required": ["static_hash", "routing_hash", "intent_hash", "fab_hash", "attestations_hash"],
+          "additionalProperties": false,
+          "properties": {
+            "static_hash": {"$ref": "#/$defs/hash"},
+            "routing_hash": {"$ref": "#/$defs/hash"},
+            "intent_hash": {"$ref": "#/$defs/hash"},
+            "fab_hash": {"$ref": "#/$defs/hash"},
+            "attestations_hash": {"$ref": "#/$defs/hash"}
+          }
+        },
+        "ruleset": {"$ref": "#/$defs/ruleset"},
+        "fab_applied": {
+          "description": "Every fab value a rule used, keyed by fab value name.",
+          "type": "object",
+          "propertyNames": {"pattern": "^[a-z][a-z0-9_]*$"},
+          "additionalProperties": {"$ref": "#/$defs/fabApplied"}
+        },
+        "summary": {"$ref": "#/$defs/summary"},
+        "page": {"$ref": "#/$defs/page"},
+        "violations": {"type": "array", "items": {"$ref": "#/$defs/violation"}},
+        "manual": {"type": "array", "items": {"$ref": "#/$defs/manualItem"}}
+      }
+    },
+    "ruleset": {
+      "type": "object",
+      "required": ["version", "priority_weights", "rules"],
+      "additionalProperties": false,
+      "properties": {
+        "version": {"type": "string", "pattern": "^\\d+\\.\\d+\\.\\d+$"},
+        "priority_profile": {"type": "string"},
+        "priority_weights": {
+          "description": "Weight per priority class; a SOFT rule's weight = priority weight x its unit scale.",
+          "type": "object",
+          "required": ["P1", "P2", "P3"],
+          "additionalProperties": false,
+          "properties": {"P1": {"type": "number"}, "P2": {"type": "number"}, "P3": {"type": "number"}}
+        },
+        "rules": {
+          "type": "object",
+          "propertyNames": {"$ref": "#/$defs/ruleId"},
+          "additionalProperties": {
+            "type": "object",
+            "required": ["version", "tier", "status"],
+            "additionalProperties": false,
+            "properties": {
+              "version": {"type": "integer", "minimum": 0},
+              "tier": {"enum": ["HARD", "SOFT"]},
+              "priority": {"$ref": "#/$defs/priority"},
+              "weight": {"description": "SOFT only.", "type": "number", "minimum": 0},
+              "status": {
+                "description": "ran; not_applicable = required input absent (e.g. tracks); skipped = disabled by intent or budget.",
+                "enum": ["ran", "not_applicable", "skipped"]
+              },
+              "needs": {"type": "array", "items": {"type": "string"}},
+              "params": {"description": "Effective default params with their source.", "type": "object"}
+            }
+          }
+        }
+      }
+    },
+    "fabApplied": {
+      "type": "object",
+      "required": ["value", "unit", "level", "source"],
+      "additionalProperties": false,
+      "properties": {
+        "value": {"$ref": "#/$defs/num"},
+        "unit": {"$ref": "#/$defs/unit"},
+        "level": {"description": "Which fab profile value was applied.", "enum": ["hard_min", "preferred", "hard_max", "rule_default"]},
+        "source": {"description": "Citation of the fab profile value (document, date) or the rule default's source.", "type": "string", "minLength": 1},
+        "profile": {"type": "string"}
+      }
+    },
+    "summary": {
+      "description": "Score key = (hard, hard_magnitude, soft_cost), compared in that order, lower is better. MANUAL items never enter the score.",
+      "type": "object",
+      "required": ["hard", "hard_magnitude", "soft_cost", "by_rule", "excluded_nets", "coverage", "manual", "top"],
+      "additionalProperties": false,
+      "properties": {
+        "hard": {"description": "Number of HARD violations.", "type": "integer", "minimum": 0},
+        "hard_magnitude": {"description": "mm. fsum of HARD violations' magnitude_mm (distance needed to become legal), rounded per the rounding rule.", "type": "number", "minimum": 0},
+        "soft_cost": {"description": "Dimensionless J = fsum over SOFT rules of weight x normalised cost.", "type": "number", "minimum": 0},
+        "by_rule": {
+          "type": "object",
+          "propertyNames": {"$ref": "#/$defs/ruleId"},
+          "additionalProperties": {
+            "type": "object",
+            "required": ["count"],
+            "additionalProperties": false,
+            "properties": {
+              "count": {"type": "integer", "minimum": 0},
+              "cost": {"description": "SOFT: weighted contribution to soft_cost.", "type": "number", "minimum": 0},
+              "magnitude": {"description": "HARD: contribution to hard_magnitude, mm.", "type": "number", "minimum": 0}
+            }
+          }
+        },
+        "excluded_nets": {"description": "Plane nets excluded from HPWL / crossing terms, sorted.", "type": "array", "items": {"type": "string"}, "uniqueItems": true},
+        "unknowns": {
+          "description": "Inputs a rule could not classify (package class, height, missing courtyard), listed instead of guessed.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["kind", "detail"],
+            "additionalProperties": false,
+            "properties": {
+              "kind": {"type": "string"},
+              "refs": {"type": "array", "items": {"type": "string"}},
+              "ids": {"type": "array", "items": {"$ref": "#/$defs/componentId"}},
+              "detail": {"type": "string"}
+            }
+          }
+        },
+        "coverage": {
+          "description": "Engineer-judgment catalogue coverage: rows checked by a rule vs listed as MANUAL.",
+          "type": "object",
+          "required": ["catalog_rows", "checked", "manual"],
+          "additionalProperties": false,
+          "properties": {
+            "catalog_rows": {"type": "integer", "minimum": 0},
+            "checked": {"type": "integer", "minimum": 0},
+            "manual": {"type": "integer", "minimum": 0},
+            "ratio": {"description": "checked / catalog_rows, rounded half to even to 6 decimals.", "type": "number", "minimum": 0, "maximum": 1}
+          }
+        },
+        "manual": {
+          "description": "MANUAL items by attestation state.",
+          "type": "object",
+          "required": ["unattested", "attested", "stale"],
+          "additionalProperties": false,
+          "properties": {
+            "unattested": {"type": "integer", "minimum": 0},
+            "attested": {"type": "integer", "minimum": 0},
+            "stale": {"type": "integer", "minimum": 0},
+            "failed": {"type": "integer", "minimum": 0}
+          }
+        },
+        "top": {"description": "Ids of the first k violations in report order (k <= 10).", "type": "array", "maxItems": 10, "items": {"type": "string"}}
+      }
+    },
+    "page": {
+      "description": "Violations are listed in report order: tier (HARD, SOFT), priority (P1, P2, P3, none), magnitude_mm or cost descending, id ascending. A report file holds all of them (offset 0, limit = total); API responses page the same order with the same summary.",
+      "type": "object",
+      "required": ["offset", "limit", "total", "next_offset"],
+      "additionalProperties": false,
+      "properties": {
+        "offset": {"type": "integer", "minimum": 0},
+        "limit": {"type": "integer", "minimum": 0},
+        "total": {"type": "integer", "minimum": 0},
+        "next_offset": {"type": ["integer", "null"], "minimum": 0}
+      }
+    },
+    "violation": {
+      "type": "object",
+      "required": ["id", "rule", "tier", "refs", "ids", "measured", "limit", "unit", "hint", "fix"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "description": "Stable violation id: <rule>:<first 12 hex of sha256(rule, sorted ids, rule-specific discriminator)>. Independent of measured values, so it survives moves.",
+          "type": "string",
+          "pattern": "^[A-Z][A-Za-z0-9_-]*:[0-9a-f]{12}$"
+        },
+        "rule": {"$ref": "#/$defs/ruleId"},
+        "tier": {"allOf": [{"$ref": "#/$defs/tier"}], "enum": ["HARD", "SOFT"]},
+        "priority": {"$ref": "#/$defs/priority"},
+        "refs": {"description": "Reference designators (display only), same order as ids.", "type": "array", "items": {"type": "string"}},
+        "ids": {"type": "array", "items": {"$ref": "#/$defs/componentId"}},
+        "nets": {"type": "array", "items": {"type": "string"}},
+        "pins": {"description": "Pin references <ref>.<pad number> involved.", "type": "array", "items": {"type": "string"}},
+        "measured": {"$ref": "#/$defs/num"},
+        "limit": {"type": ["number", "null"]},
+        "unit": {"$ref": "#/$defs/unit"},
+        "magnitude_mm": {"description": "HARD only: distance needed to become legal (penetration depth, distance outside).", "type": "number", "minimum": 0},
+        "cost": {"description": "SOFT only: weighted contribution to soft_cost.", "type": "number", "minimum": 0},
+        "at_mm": {"type": "array", "prefixItems": [{"type": "number"}, {"type": "number"}], "minItems": 2, "maxItems": 2},
+        "side": {"enum": ["top", "bottom", "both"]},
+        "hint": {"type": "string"},
+        "fix": {"type": "array", "items": {"$ref": "#/$defs/fixAction"}},
+        "intent_entry": {"description": "Id of the intent entry that set this rule's params, if any.", "type": "string"}
+      },
+      "allOf": [
+        {"if": {"properties": {"tier": {"const": "HARD"}}}, "then": {"required": ["magnitude_mm"], "not": {"required": ["cost"]}}},
+        {"if": {"properties": {"tier": {"const": "SOFT"}}}, "then": {"required": ["cost", "priority"], "not": {"required": ["magnitude_mm"]}}}
+      ]
+    },
+    "fixAction": {
+      "description": "Enumerated agent action; args are validated by the tool.",
+      "type": "object",
+      "required": ["tool", "args"],
+      "additionalProperties": false,
+      "properties": {
+        "tool": {
+          "enum": [
+            "place_adjacent", "nudge", "move_to", "move_inward", "move_out", "rotate", "flip", "swap",
+            "legalise", "snap_to_edge", "pack_and_lock_group", "resize_outline", "adjust_region"
+          ]
+        },
+        "args": {
+          "type": "object",
+          "properties": {
+            "ref": {"type": "string"},
+            "id": {"$ref": "#/$defs/componentId"},
+            "target_ref": {"type": "string"},
+            "target_pin": {"type": "string"},
+            "side": {"enum": ["N", "E", "S", "W", "top", "bottom"]},
+            "dx_mm": {"type": "number"},
+            "dy_mm": {"type": "number"},
+            "x_mm": {"type": "number"},
+            "y_mm": {"type": "number"},
+            "rot_deg": {"type": "number"},
+            "group": {"type": "string"},
+            "region": {"type": "string"}
+          }
+        }
+      }
+    },
+    "manualItem": {
+      "description": "A catalogued engineer judgment that no rule checks yet. Listed in every report; never scored.",
+      "type": "object",
+      "required": ["item", "tier", "title", "state"],
+      "additionalProperties": false,
+      "properties": {
+        "item": {"$ref": "#/$defs/manualId"},
+        "tier": {"const": "MANUAL"},
+        "title": {"type": "string"},
+        "how_to_check": {"type": "string"},
+        "state": {
+          "description": "unattested: no attestation. attested: attested at the current state_hash. stale: last attested at another state_hash.",
+          "enum": ["unattested", "attested", "stale"]
+        },
+        "attestation": {
+          "type": "object",
+          "required": ["by", "at", "state_hash", "verdict"],
+          "additionalProperties": false,
+          "properties": {
+            "by": {"type": "string"},
+            "at": {"type": "string", "format": "date-time"},
+            "state_hash": {"$ref": "#/$defs/hash"},
+            "verdict": {"enum": ["pass", "fail", "waived"]},
+            "note": {"type": "string"}
+          }
+        }
+      },
+      "if": {"properties": {"state": {"enum": ["attested", "stale"]}}},
+      "then": {"required": ["attestation"]}
+    }
+  }
+}

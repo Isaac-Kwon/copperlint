@@ -1,0 +1,41 @@
+{
+  "schema": "copperlint/facts@0",
+  "static_hash": "sha256:8f2a6c1e0d9b7a5c3e1f0a2b4c6d8e0f1a3b5c7d9e1f2a4b6c8d0e2f4a6b8c0d",
+  "extractor": {"version": "0.1.0", "package_table": "0.1.0"},
+  "nets": [
+    {"name": "+3V3", "kind": "power", "plane_net": true, "pin_count": 14, "has_zone": false, "voltage_v": 3.3, "evidence": "name"},
+    {"name": "GND", "kind": "ground", "plane_net": true, "pin_count": 31, "has_zone": true},
+    {"name": "SPI_SCK", "kind": "signal", "plane_net": false, "pin_count": 2},
+    {"name": "USB_D+", "kind": "signal", "plane_net": false, "pin_count": 2},
+    {"name": "USB_D-", "kind": "signal", "plane_net": false, "pin_count": 2}
+  ],
+  "components": [
+    {"id": "/5d1e7c2a-0000-4000-8000-000000000001", "ref": "U1", "fp_uuid": "9b0f3e11-0000-4000-8000-000000000001", "lib_id": "Package_DFN_QFN:QFN-32-1EP_5x5mm_P0.5mm_EP3.45x3.45mm", "value": "STM32G031K8", "package_class": "qfn", "height_mm": null, "height_source": "none", "role": "ic"},
+    {"id": "/5d1e7c2a-0000-4000-8000-000000000010", "ref": "C10", "fp_uuid": "9b0f3e11-0000-4000-8000-000000000010", "lib_id": "Capacitor_SMD:C_0402_1005Metric", "value": "100n", "package_class": "chip_0402", "height_mm": 0.55, "height_source": "table", "role": "passive"},
+    {"id": "/5d1e7c2a-0000-4000-8000-000000000020", "ref": "Y1", "fp_uuid": "9b0f3e11-0000-4000-8000-000000000020", "lib_id": "Crystal:Crystal_SMD_3225-4Pin_3.2x2.5mm", "value": "8MHz", "package_class": "unknown", "height_mm": 0.8, "height_source": "field", "role": "crystal"},
+    {"id": "fp:9b0f3e11-0000-4000-8000-000000000101", "ref": "H1", "fp_uuid": "9b0f3e11-0000-4000-8000-000000000101", "lib_id": "MountingHole:MountingHole_3.2mm_M3", "package_class": "mechanical", "height_mm": null, "height_source": "none", "role": "mechanical"}
+  ],
+  "decap_candidates": [
+    {
+      "component": {"id": "/5d1e7c2a-0000-4000-8000-000000000010", "ref": "C10"},
+      "class": "decap",
+      "nets": ["+3V3", "GND"],
+      "value_f": 1e-7,
+      "pins": [{"id": "/5d1e7c2a-0000-4000-8000-000000000001", "ref": "U1", "pad": "14", "pinfunction": "VDD", "pintype": "power_in"}],
+      "evidence": "100n between +3V3 and GND; 0402"
+    }
+  ],
+  "crystals": [
+    {
+      "component": {"id": "/5d1e7c2a-0000-4000-8000-000000000020", "ref": "Y1"},
+      "load_caps": [{"id": "/5d1e7c2a-0000-4000-8000-000000000021", "ref": "C21"}, {"id": "/5d1e7c2a-0000-4000-8000-000000000022", "ref": "C22"}],
+      "clock_pins": [{"id": "/5d1e7c2a-0000-4000-8000-000000000001", "ref": "U1", "pad": "2", "pinfunction": "PC14-OSC32_IN", "pintype": "bidirectional"}]
+    }
+  ],
+  "connectors": [{"component": {"id": "/5d1e7c2a-0000-4000-8000-000000000004", "ref": "J1"}, "pin_count": 6, "edge_candidate": true, "evidence": "USB_C receptacle footprint"}],
+  "diff_pair_candidates": [{"p": "USB_D+", "n": "USB_D-", "evidence": "name suffix +/-"}],
+  "unknowns": [
+    {"kind": "package_class", "component": {"id": "/5d1e7c2a-0000-4000-8000-000000000020", "ref": "Y1"}, "detail": "Crystal_SMD_3225-4Pin not in package table"},
+    {"kind": "height", "component": {"id": "/5d1e7c2a-0000-4000-8000-000000000001", "ref": "U1"}, "detail": "no Height field, no table entry"}
+  ]
+}

@@ -1,0 +1,61 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://copperlint.dev/schemas/fab@0.json",
+  "title": "copperlint fab profile",
+  "description": "Manufacturing capability profile (fab_profile.yaml). Every value carries its source and retrieval date. hard_min / hard_max: the fab rejects or charges extra beyond it (HARD rules use it). preferred: the value rules use by default (standard process, better yield). Units are explicit per value; lengths in mm. YAML dates must be quoted.",
+  "type": "object",
+  "required": ["schema", "name", "source", "values"],
+  "additionalProperties": false,
+  "patternProperties": {"^x-": {}},
+  "properties": {
+    "schema": {"const": "copperlint/fab@0"},
+    "name": {"description": "<fab>_<process>@<YYYY-MM>, e.g. jlcpcb_2l_std@2026-12.", "type": "string", "pattern": "^[a-z0-9_]+@\\d{4}-\\d{2}$"},
+    "description": {"type": "string"},
+    "source": {"$ref": "#/$defs/source"},
+    "layers": {"type": "array", "items": {"type": "integer", "minimum": 1}, "uniqueItems": true},
+    "board_thickness_mm": {"type": "array", "items": {"type": "number", "exclusiveMinimum": 0}},
+    "values": {
+      "description": "Keyed by value name (snake_case, e.g. min_clearance, min_track_width, min_via_drill, min_annular_ring, edge_clearance, min_hole_to_hole, min_component_spacing).",
+      "type": "object",
+      "propertyNames": {"pattern": "^[a-z][a-z0-9_]*$"},
+      "additionalProperties": {"$ref": "#/$defs/value"}
+    },
+    "via_in_pad": {
+      "type": "object",
+      "required": ["policy"],
+      "additionalProperties": false,
+      "properties": {
+        "policy": {"enum": ["forbidden", "allowed", "filled_capped_only"]},
+        "extra_cost": {"type": "boolean"},
+        "source": {"$ref": "#/$defs/source"}
+      }
+    }
+  },
+  "$defs": {
+    "source": {
+      "type": "object",
+      "required": ["title", "retrieved"],
+      "additionalProperties": false,
+      "properties": {
+        "title": {"type": "string", "minLength": 1},
+        "url": {"type": "string", "format": "uri"},
+        "retrieved": {"type": "string", "format": "date"},
+        "note": {"type": "string"}
+      }
+    },
+    "value": {
+      "type": "object",
+      "required": ["unit"],
+      "additionalProperties": false,
+      "anyOf": [{"required": ["hard_min"]}, {"required": ["hard_max"]}, {"required": ["preferred"]}],
+      "properties": {
+        "unit": {"enum": ["mm", "mm2", "deg", "count", "ratio"]},
+        "hard_min": {"type": "number"},
+        "hard_max": {"type": "number"},
+        "preferred": {"type": "number"},
+        "applies_to": {"description": "Layer count, copper weight or process the value is for, if not all.", "type": "string"},
+        "source": {"$ref": "#/$defs/source", "description": "Overrides the profile-level source for this value."}
+      }
+    }
+  }
+}

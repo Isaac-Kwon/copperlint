@@ -1,0 +1,104 @@
+import copy
+import hashlib
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+from jsonschema import Draft202012Validator, FormatChecker
+
+ROOT = Path(__file__).resolve().parents[2]
+SCHEMAS = ROOT / "schemas"
+EXAMPLES = SCHEMAS / "examples"
+KINDS = ("facts", "intent", "fab", "report")
+
+
+def load_schema(kind: str) -> dict[str, Any]:
+    return json.loads((SCHEMAS / f"{kind}.schema.json").read_text(encoding="utf-8"))
+
+
+def load_example(kind: str) -> Any:
+    matches = sorted(EXAMPLES.glob(f"{kind}.example.*"))
+    assert matches, f"no example for {kind}"
+    path = matches[0]
+    text = path.read_text(encoding="utf-8")
+    return json.loads(text) if path.suffix == ".json" else yaml.safe_load(text)
+
+
+def validator(kind: str) -> Draft202012Validator:
+    schema = load_schema(kind)
+    Draft202012Validator.check_schema(schema)
+    return Draft202012Validator(schema, format_checker=FormatChecker())
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_schema_header(kind: str) -> None:
+    schema = load_schema(kind)
+    assert schema["$schema"] == "https://json-schema.org/draft/2020-12/schema"
+    assert schema["properties"]["schema"] == {"const": f"copperlint/{kind}@0"}
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_example_validates(kind: str) -> None:
+    errors = sorted(validator(kind).iter_errors(load_example(kind)), key=str)
+    assert not errors, "\n".join(f"{list(e.absolute_path)}: {e.message}" for e in errors)
+
+
+def test_report_body_hash_matches_canonical_body() -> None:
+    report = load_example("report")
+    body = json.dumps(report["body"], sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+    assert report["envelope"]["body_hash"] == "sha256:" + hashlib.sha256(body.encode("utf-8")).hexdigest()
+
+
+def test_report_rounding_rule_is_stated() -> None:
+    assert "ROUNDING RULE" in load_schema("report")["description"]
+
+
+def _set(doc: Any, path: list[Any], value: Any) -> Any:
+    doc = copy.deepcopy(doc)
+    node = doc
+    for key in path[:-1]:
+        node = node[key]
+    if value is _DELETE:
+        del node[path[-1]]
+    else:
+        node[path[-1]] = value
+    return doc
+
+
+_DELETE = object()
+
+INVALID = [
+    ("report", ["schema"], "copperlint/report@1"),
+    ("report", ["body", "violations", 0, "tier"], "MANUAL"),
+    ("report", ["body", "violations", 0, "magnitude_mm"], _DELETE),
+    ("report", ["body", "violations", 1, "cost"], _DELETE),
+    ("report", ["body", "violations", 1, "id"], "PROX-DECAP:xyz"),
+    ("report", ["body", "violations", 0, "fix", 0, "tool"], "teleport"),
+    ("report", ["body", "manual", 1, "attestation"], _DELETE),
+    ("report", ["body", "summary", "hard_magnitude"], _DELETE),
+    ("report", ["body", "envelope_leak"], 1),
+    ("report", ["body", "state_hash"], "abc"),
+    ("intent", ["components", "U_MCU"], {}),
+    ("intent", ["anchors", 0, "status"], "maybe"),
+    ("intent", ["anchors", 0, "provenance", "by"], "robot"),
+    ("intent", ["anchors", 0, "overhang_mm"], -1),
+    ("intent", ["hot_loops", 0, "pins"], ["C_IN1.1", "U_BUCK.VIN"]),
+    ("intent", ["partitions", 0, "ground_policy"], "whatever"),
+    ("intent", ["groups", 0, "unknown_key"], 1),
+    ("intent", ["attestations", 0, "verdict"], "ok"),
+    ("intent", ["approval_policy"], {}),
+    ("fab", ["values", "min_clearance"], {"unit": "mm"}),
+    ("fab", ["source", "retrieved"], _DELETE),
+    ("fab", ["via_in_pad", "policy"], "sometimes"),
+    ("facts", ["components", 0, "id"], "U1"),
+    ("facts", ["decap_candidates", 0, "class"], "maybe"),
+    ("facts", ["unknowns"], _DELETE),
+]
+
+
+@pytest.mark.parametrize(("kind", "path", "value"), INVALID)
+def test_invalid_mutation_rejected(kind: str, path: list[Any], value: Any) -> None:
+    doc = _set(load_example(kind), path, value)
+    assert not validator(kind).is_valid(doc)

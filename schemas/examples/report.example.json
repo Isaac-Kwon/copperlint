@@ -1,0 +1,246 @@
+{
+  "schema": "copperlint/report@0",
+  "envelope": {
+    "generated_at": "2026-12-07T12:00:00Z",
+    "iteration": 3,
+    "tool": {
+      "name": "copperlint",
+      "version": "0.1.0"
+    },
+    "body_hash": "sha256:318803fa12adeb89c2539cc8482984021ed2bfde41d1440292266b9ff9ba5009",
+    "session": null
+  },
+  "body": {
+    "state_hash": "sha256:4ba69735ca53765ed6a709edb56c6ea236b7193a3b29a6b390c346f0f4340e4e",
+    "inputs": {
+      "static_hash": "sha256:2053dbbf6ec7135c4e994d3464c478db6f48d3ca21052c8f44915edc96e02c39",
+      "routing_hash": "sha256:fc6672ade6fd208a2c9659f88884ecf3a5bf7b8841194261506ad9cc4570e286",
+      "intent_hash": "sha256:282bcbc3f0a34a8a4ac6f00c276fcf66cf3757a3332e83d92208e5079af46922",
+      "fab_hash": "sha256:c2242e2c12190babaf9f9488fb7bb1bb37182a94cda68699af53ed35160d3933",
+      "attestations_hash": "sha256:f745a15153c4dacf0ea4bbf57265e73283941f8335939b33c693975315cf5916"
+    },
+    "ruleset": {
+      "version": "0.1.0",
+      "priority_profile": "default",
+      "priority_weights": {
+        "P1": 9,
+        "P2": 3,
+        "P3": 1
+      },
+      "rules": {
+        "HARD-OVERLAP": {
+          "version": 1,
+          "tier": "HARD",
+          "status": "ran"
+        },
+        "HARD-OUTLINE": {
+          "version": 1,
+          "tier": "HARD",
+          "status": "ran"
+        },
+        "PROX-DECAP": {
+          "version": 1,
+          "tier": "SOFT",
+          "priority": "P1",
+          "weight": 9,
+          "status": "ran",
+          "params": {
+            "max_distance_mm": {
+              "value": 2.0,
+              "source": "heuristic default"
+            }
+          }
+        },
+        "HPWL": {
+          "version": 1,
+          "tier": "SOFT",
+          "priority": "P2",
+          "weight": 3,
+          "status": "ran"
+        },
+        "NOISE-IR": {
+          "version": 0,
+          "tier": "SOFT",
+          "status": "not_applicable",
+          "needs": [
+            "tracks"
+          ]
+        }
+      }
+    },
+    "fab_applied": {
+      "edge_clearance": {
+        "value": 0.5,
+        "unit": "mm",
+        "level": "preferred",
+        "source": "Fab capabilities page (example), retrieved 2026-12-01",
+        "profile": "jlcpcb_2l_std@2026-12"
+      },
+      "min_component_spacing": {
+        "value": 0.0,
+        "unit": "mm",
+        "level": "rule_default",
+        "source": "courtyards include assembly margin"
+      }
+    },
+    "summary": {
+      "hard": 1,
+      "hard_magnitude": 0.085,
+      "soft_cost": 19.65,
+      "by_rule": {
+        "HARD-OVERLAP": {
+          "count": 1,
+          "magnitude": 0.085
+        },
+        "HARD-OUTLINE": {
+          "count": 0,
+          "magnitude": 0.0
+        },
+        "PROX-DECAP": {
+          "count": 1,
+          "cost": 17.55
+        },
+        "HPWL": {
+          "count": 0,
+          "cost": 2.1
+        }
+      },
+      "excluded_nets": [
+        "+3V3",
+        "GND"
+      ],
+      "unknowns": [
+        {
+          "kind": "height",
+          "refs": [
+            "U1"
+          ],
+          "ids": [
+            "/5d1e7c2a-0000-4000-8000-000000000001"
+          ],
+          "detail": "no Height field, no table entry"
+        }
+      ],
+      "coverage": {
+        "catalog_rows": 120,
+        "checked": 14,
+        "manual": 106,
+        "ratio": 0.116667
+      },
+      "manual": {
+        "unattested": 1,
+        "attested": 0,
+        "stale": 1,
+        "failed": 0
+      },
+      "top": [
+        "HARD-OVERLAP:46e9ae63f6b3",
+        "PROX-DECAP:141267b6a2eb"
+      ]
+    },
+    "page": {
+      "offset": 0,
+      "limit": 2,
+      "total": 2,
+      "next_offset": null
+    },
+    "violations": [
+      {
+        "id": "HARD-OVERLAP:46e9ae63f6b3",
+        "rule": "HARD-OVERLAP",
+        "tier": "HARD",
+        "refs": [
+          "C10",
+          "C11"
+        ],
+        "ids": [
+          "/5d1e7c2a-0000-4000-8000-000000000010",
+          "/5d1e7c2a-0000-4000-8000-000000000011"
+        ],
+        "measured": 0.0425,
+        "limit": 0.0,
+        "unit": "mm2",
+        "magnitude_mm": 0.085,
+        "at_mm": [
+          131.2,
+          88.4
+        ],
+        "side": "top",
+        "hint": "Courtyards of C10 and C11 overlap by 0.085 mm; move C11 east.",
+        "fix": [
+          {
+            "tool": "nudge",
+            "args": {
+              "ref": "C11",
+              "dx_mm": 0.1,
+              "dy_mm": 0.0
+            }
+          }
+        ]
+      },
+      {
+        "id": "PROX-DECAP:141267b6a2eb",
+        "rule": "PROX-DECAP",
+        "tier": "SOFT",
+        "priority": "P1",
+        "refs": [
+          "C10",
+          "U1"
+        ],
+        "ids": [
+          "/5d1e7c2a-0000-4000-8000-000000000010",
+          "/5d1e7c2a-0000-4000-8000-000000000001"
+        ],
+        "nets": [
+          "+3V3"
+        ],
+        "pins": [
+          "U1.14"
+        ],
+        "measured": 5.8,
+        "limit": 2.0,
+        "unit": "mm",
+        "cost": 17.55,
+        "at_mm": [
+          131.2,
+          88.4
+        ],
+        "side": "top",
+        "hint": "Move C10 next to U1 pin 14 (west side).",
+        "fix": [
+          {
+            "tool": "place_adjacent",
+            "args": {
+              "ref": "C10",
+              "target_ref": "U1",
+              "target_pin": "14",
+              "side": "W"
+            }
+          }
+        ],
+        "intent_entry": "DECAP_MCU_VDD1"
+      }
+    ],
+    "manual": [
+      {
+        "item": "MANUAL-EMC-MARGIN",
+        "tier": "MANUAL",
+        "title": "EMC compliance margin",
+        "how_to_check": "Pre-compliance scan or review of the EMC checklist.",
+        "state": "unattested"
+      },
+      {
+        "item": "MANUAL-TIDY",
+        "tier": "MANUAL",
+        "title": "Overall layout looks clean and tidy",
+        "state": "stale",
+        "attestation": {
+          "by": "owner",
+          "at": "2026-12-07T10:15:00Z",
+          "state_hash": "sha256:3b1f0c9d2e8a7f6b5c4d3e2f1a0b9c8d7e6f5a4b3c2d1e0f9a8b7c6d5e4f3a2b",
+          "verdict": "pass"
+        }
+      }
+    ]
+  }
+}

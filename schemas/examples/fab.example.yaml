@@ -1,0 +1,24 @@
+schema: copperlint/fab@0
+name: jlcpcb_2l_std@2026-12
+description: Example 2-layer standard process profile (values illustrative).
+source:
+  title: Fab capabilities page (example)
+  url: "https://example.com/capabilities"
+  retrieved: "2026-12-01"
+layers: [1, 2]
+board_thickness_mm: [0.8, 1.0, 1.2, 1.6]
+values:
+  min_clearance: {unit: mm, hard_min: 0.1, preferred: 0.2}
+  min_track_width: {unit: mm, hard_min: 0.1, preferred: 0.15}
+  min_via_drill: {unit: mm, hard_min: 0.3, preferred: 0.4}
+  min_annular_ring: {unit: mm, hard_min: 0.13, preferred: 0.15}
+  edge_clearance: {unit: mm, hard_min: 0.3, preferred: 0.5}
+  min_hole_to_hole: {unit: mm, hard_min: 0.5}
+  max_board_size: {unit: mm, hard_max: 500, applies_to: "2 layers"}
+  min_component_spacing:
+    unit: mm
+    preferred: 0.3
+    source: {title: Assembly guidelines (example), retrieved: "2026-12-01"}
+via_in_pad:
+  policy: forbidden
+  source: {title: Fab capabilities page (example), retrieved: "2026-12-01", note: "plugged vias cost extra"}
