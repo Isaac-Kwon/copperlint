@@ -115,8 +115,13 @@ def lint_body(
     intent_doc: Mapping[str, Any],
     fab_doc: Mapping[str, Any],
     ruleset: RuleSet,
+    *,
+    facts: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """The deterministic part of the report: same inputs, same bytes."""
+    """The deterministic part of the report: same inputs, same bytes.
+
+    ``facts`` must be derived deterministically from the other inputs (no hash of its own).
+    """
     inputs = {
         "static_hash": static_hash(static),
         "routing_hash": routing_hash(routing),
@@ -164,7 +169,7 @@ def lint_body(
             entry["status"] = "not_applicable"
             continue
         entry["status"] = "ran"
-        ctx = RuleContext(rule.id, weight, fab_doc, fab_applied, unknowns)
+        ctx = RuleContext(rule.id, weight, fab_doc, fab_applied, unknowns, dict(facts or {}))
         found[rule.id] = _checked(rule, rule.violations(static, placement, routing, intent_doc, ctx))
 
     items: list[dict[str, Any]] = []
@@ -228,9 +233,10 @@ def lint(
     generated_at: str | None = None,
     iteration: int | None = None,
     session: str | None = None,
+    facts: Mapping[str, Any] | None = None,
 ) -> Report:
     """Full report: ``{schema, envelope, body}``. Only the envelope depends on time or the caller."""
-    body = lint_body(static, placement, routing, intent_doc, fab_doc, ruleset)
+    body = lint_body(static, placement, routing, intent_doc, fab_doc, ruleset, facts=facts)
     return {
         "schema": "copperlint/report@0",
         "envelope": make_envelope(body, generated_at=generated_at, iteration=iteration, session=session),

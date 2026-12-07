@@ -4,6 +4,7 @@ import re
 
 import numpy as np
 
+import copperlint.rules.builtin  # noqa: F401  (registers the built-in rules)
 from copperlint.core.model import BoardStatic, Outline, Placement, Polygon, Routing, StackUp
 from copperlint.rules.engine import lint
 from copperlint.rules.registry import REGISTRY, RuleSet, coverage, load_catalog

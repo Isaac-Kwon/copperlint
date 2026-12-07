@@ -136,6 +136,8 @@ class RuleContext:
     fab: Mapping[str, Any]
     fab_applied: dict[str, dict[str, Any]] = field(default_factory=lambda: {})
     unknowns: list[Unknown] = field(default_factory=lambda: [])
+    facts: Mapping[str, Any] = field(default_factory=lambda: {})
+    """Derived board facts (net kinds, part roles, decap groups). Deterministic from the inputs."""
 
     def unknown(self, kind: str, detail: str, refs: tuple[str, ...] = (), ids: tuple[str, ...] = ()) -> None:
         """Record an input that could not be classified, instead of guessing."""
