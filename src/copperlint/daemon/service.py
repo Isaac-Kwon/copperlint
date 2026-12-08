@@ -181,8 +181,13 @@ class BoardSessionService(Protocol):
         """Human only: skip a flow stage or take the skip back; returns the new flow."""
         ...
 
-    def run_placer(self, mode: str, seed: int, actor: str) -> str:
-        """Start a placer job (``job-<n>``); its result is applied as one undoable step."""
+    def run_placer(self, mode: str | None, seed: int, actor: str, time_cap_s: float | None = None) -> str:
+        """Start a placer job (``job-<n>``); its result is applied as one undoable step. ``mode`` None picks
+        scratch or improve from the board state; ``time_cap_s`` caps the wall time (the incumbent applies)."""
+        ...
+
+    def cancel_job(self, job: str) -> JsonDict:
+        """Stop a running placer job: it ends ``cancelled`` with nothing applied. Returns the job view."""
         ...
 
     # -- planner tools (intent proposals; never the board)

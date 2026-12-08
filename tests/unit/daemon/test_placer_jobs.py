@@ -1,0 +1,128 @@
+"""Placer jobs for agents: progress while running, cancel, the time cap and the mode chosen from the board."""
+
+from __future__ import annotations
+
+import time
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+import copperlint.solver.place as place_mod
+from copperlint.daemon.errors import ServiceError
+from copperlint.placing import choose_mode
+from copperlint.solver.place import PlaceConfig
+from copperlint.solver.place.explain import PLACE_STAGES, Recorder
+
+from .boards import wait_for
+from .test_flow_session import _job_done, _unrouted_session  # pyright: ignore[reportPrivateUsage]
+
+
+def test_choose_mode_follows_the_share_of_parts_outside_the_outline() -> None:
+    assert choose_mode(10, 6)[0] == "scratch"
+    assert choose_mode(10, 5)[0] == "improve"  # exactly half is not more than half
+    assert choose_mode(10, 0)[0] == "improve"
+    assert choose_mode(0, 0)[0] == "improve"
+    assert choose_mode(640, 600) == ("scratch", "600 of 640 movable parts lie outside the board outline")
+
+
+def test_the_recorder_stops_at_the_next_budget_check_after_a_cancel() -> None:
+    flag = {"stop": False}
+    rec = Recorder(SimpleNamespace(), PlaceConfig(), cancel=lambda: flag["stop"])  # type: ignore[arg-type]
+    assert rec.spend(3) and rec.total_candidates == 3 and not rec.cancelled
+    flag["stop"] = True
+    assert not rec.spend() and rec.cancelled and rec.exhausted and rec.stop_reason() == "cancelled"
+    flag["stop"] = False
+    assert not rec.spend()  # stays stopped
+    assert rec.total_candidates == 3
+
+
+def test_progress_names_the_stage_and_counts_candidates() -> None:
+    rec = Recorder(SimpleNamespace(), PlaceConfig(max_candidates=500))  # type: ignore[arg-type]
+    p = rec.progress()
+    assert p["stage"] == "preparing" and p["stage_index"] == 0 and p["candidates_max"] == 500
+    rec.records.append(SimpleNamespace(name="legalise", candidates=0))  # type: ignore[arg-type]
+    rec.total_candidates = 42
+    p = rec.progress()
+    assert (p["stage"], p["stage_index"], p["stages"], p["candidates_used"]) == ("legalise", 3, 5, 42)
+    assert p["stages"] == len(PLACE_STAGES)
+
+
+def test_a_job_shows_progress_and_a_cancel_applies_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    s, _ev, board = _unrouted_session(tmp_path)
+    seen: dict[str, Any] = {}
+
+    def slow_place(
+        static: Any, placement: Any, *a: Any, cancel: Any = None, on_recorder: Any = None, **k: Any
+    ) -> Any:
+        rec = Recorder(static, PlaceConfig(max_candidates=100), cancel=cancel)
+        on_recorder(rec)
+        rec.records.append(SimpleNamespace(name="initial", candidates=0))  # type: ignore[arg-type]
+        deadline = time.monotonic() + 30
+        while rec.spend() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        seen["cancelled"] = rec.cancelled
+        return SimpleNamespace(placement=placement, moved=(0,), unplaceable=[], recorder=rec)
+
+    monkeypatch.setattr(place_mod, "place", slow_place)
+    try:
+        before = board.read_bytes()
+        job = s.run_placer(None, 1, "agent:t", time_cap_s=60.0)
+        v = wait_for(
+            lambda: (j := s.job(job))["status"] == "running" and j.get("progress") and j, timeout=10.0
+        )
+        assert (
+            v["launch"]["mode_chosen"] is True and "movable parts lie outside" in v["launch"]["mode_reason"]
+        )
+        p = wait_for(
+            lambda: (j := s.job(job))["progress"]["stage"] == "initial" and j["progress"], timeout=10.0
+        )
+        assert (
+            p["stage_index"] == 2 and p["stages"] == 5 and p["candidates_max"] == 100 and p["elapsed_s"] >= 0
+        )
+        out = s.cancel_job(job)
+        assert out["status"] == "cancelled" and "progress" not in out
+        assert out["result"]["applied"] is False and out["result"]["txn_state"] == "none"
+        assert seen["cancelled"] is True
+        assert board.read_bytes() == before
+        assert s.flow()["running"]["place"] is None
+        assert s.cancel_job(job)["status"] == "cancelled"  # a second cancel changes nothing
+        with pytest.raises(ServiceError) as exc:
+            s.cancel_job(s.request_checkpoint("review", "look", "agent:t"))
+        assert exc.value.code == "invalid_arguments"
+    finally:
+        s.close()
+
+
+def test_no_mode_picks_from_the_board_and_says_why(tmp_path: Path) -> None:
+    s, _ev, _board = _unrouted_session(tmp_path)
+    try:
+        j = _job_done(s, s.run_placer(None, 1, "human:ui"))
+        assert j["status"] == "done", j
+        r = j["result"]
+        assert r["mode_chosen"] is True and r["mode"] in ("improve", "scratch")
+        assert "of" in r["mode_reason"] and "movable parts lie outside the board outline" in r["mode_reason"]
+        j2 = _job_done(s, s.run_placer("improve", 1, "human:ui"))
+        assert j2["result"]["mode_chosen"] is False and j2["result"]["mode"] == "improve"
+    finally:
+        s.close()
+
+
+def test_the_time_cap_returns_the_incumbent_as_one_whole_step(tmp_path: Path) -> None:
+    s, _ev, _board = _unrouted_session(tmp_path)
+    try:
+        j = _job_done(s, s.run_placer("scratch", 1, "agent:t", time_cap_s=0.001))
+        assert j["status"] == "done", j
+        r = j["result"]
+        assert r["time_capped"] is True and r["stopped"] == "time_cap" and r["time_cap_s"] == 0.001
+        assert r["txn_state"] in ("committed", "rolled_back", "none")  # whole or not at all
+        j2 = _job_done(s, s.run_placer("improve", 1, "agent:t"))
+        assert j2["result"]["time_capped"] is False and j2["result"]["time_cap_s"] is None
+        with pytest.raises(ServiceError) as exc:
+            s.run_placer("improve", 1, "agent:t", time_cap_s=0)
+        assert exc.value.code == "invalid_arguments"
+    finally:
+        s.close()

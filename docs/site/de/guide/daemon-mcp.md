@@ -1,5 +1,5 @@
 ---
-translates: 789b11d95aa7
+translates: f300a845e36c
 ---
 
 # Daemon und MCP für Coding-Agenten
@@ -64,7 +64,7 @@ Der Server bietet 25 Tools:
 | Lesen | `get_lint_report`, `get_violation`, `get_components`, `get_facts` |
 | Ändern | `preview_actions`, `apply_actions`, `apply_fix`, `begin`, `commit`, `rollback`, `revert_to` |
 | KiCad | `render_overlays`, `clear_overlays`, `select_in_kicad`, `export_copy` |
-| Ablauf und Jobs | `get_flow`, `run_placer`, `run_drc`, `get_job`, `request_human_checkpoint` |
+| Ablauf und Jobs | `get_flow`, `run_placer`, `run_drc`, `get_job`, `cancel_job`, `request_human_checkpoint` |
 | Planung | `get_planner_context`, `propose_intent` |
 
 Agenten optimieren nur, was der Bericht misst. `preview_actions` ist ein Probelauf mit dem Score vor und nach der Änderung;
@@ -82,6 +82,8 @@ eine Person sie freigibt.
 `get_flow` sagt, wo das Board zwischen Schaltplan und platzierter Platine steht und wie die nächste Stufe geht;
 `run_placer` führt den Placer auf dem geöffneten Board als einen rückgängig machbaren Schritt aus. Siehe
 [Vom Schaltplan zur platzierten Platine](flow.md).
+
+Jobs laufen im Hintergrund. `get_job` nimmt `wait_s` (0 bis 60): Der Aufruf blockiert, bis sich Status oder Stufe des Jobs ändert oder die Zeit abgelaufen ist; ein laufender Placer-Job liefert `progress` (Stufe, verbrauchte Kandidaten, vergangene Sekunden), sodass ein Agent wartet, statt zu pollen. `cancel_job` stoppt einen laufenden Placer-Job bei der nächsten Budgetprüfung; nichts wird angewendet, der Status ist `cancelled`. `run_placer` nimmt `time_cap_s` (1 bis 600, Standard 120): Bei Erreichen wird die bisher beste Platzierung angewendet und das Ergebnis meldet `time_capped`. Ohne `mode` läuft scratch, wenn mehr als die Hälfte der beweglichen Teile außerhalb des Boardumrisses liegt, sonst improve; das Ergebnis nennt Modus und Grund. `get_lint_report` mit `view: "summary"` antwortet in unter 1 kB (Zähler nach Tier und Regel, Teile außerhalb des Umrisses, die zehn Teile mit den meisten Befunden); ein `cursor` nimmt kein weiteres Argument an, Filter ändert man, indem man ohne Cursor neu beginnt.
 
 Der Server bietet außerdem drei MCP-Prompts. Ein Prompt ist eine Textvorlage, die dem Agenten sagt, welche Tools er in welcher
 Reihenfolge aufrufen soll; er führt selbst nichts aus. In Claude Code erscheinen sie als Slash-Befehle des Servers.

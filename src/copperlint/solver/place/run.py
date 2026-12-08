@@ -144,8 +144,14 @@ def place(
     config: PlaceConfig,
     *,
     clock: Callable[[], float] | None = None,
+    cancel: Callable[[], bool] | None = None,
+    on_recorder: Callable[[Recorder], None] | None = None,
 ) -> PlaceResult:
-    """Run the stages for ``config.mode`` and return the incumbent placement."""
+    """Run the stages for ``config.mode`` and return the incumbent placement.
+
+    ``cancel`` is polled at every budget check; once it returns True the run winds down at the next check
+    (``result.recorder.cancelled``) and the caller drops the result. ``on_recorder`` receives the recorder as
+    soon as it exists, so a caller on another thread can read ``recorder.progress()``."""
     if config.allow_side:
         raise NotImplementedError("side changes are proposals only; allow_side is not supported yet")
     cons = build_constraints(static, placement, routing, intent, facts, config)
@@ -157,6 +163,9 @@ def place(
     )
     mover = Mover(obj, cons, shapes, groups)
     rec = Recorder(static, config, clock, clock() if clock else 0.0)
+    rec.cancel = cancel
+    if on_recorder is not None:
+        on_recorder(rec)
     rec.attach(obj)
     rng = Rng(config.seed)
     start_poses: tuple[Pose, ...] = obj.snapshot()

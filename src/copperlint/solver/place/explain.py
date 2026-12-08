@@ -23,7 +23,9 @@ class StageRecord:
     refresh_jumps: int = 0
     key_before: tuple[int, int, float] = (0, 0, 0.0)
     key_after: tuple[int, int, float] = (0, 0, 0.0)
-    stopped: str = "converged"  # converged | budget | time_cap
+    stopped: str = (
+        "converged"  # converged | budget | time_cap (| cancelled: a cancelled run is never reported)
+    )
     wall_s: float = 0.0
     """Wall time of the stage when the run has a clock; not part of the deterministic result body."""
     t0: float = 0.0
@@ -51,6 +53,10 @@ def _pose_json(static: BoardStatic, pose: tuple[int, int, int, int]) -> dict[str
     }
 
 
+PLACE_STAGES: tuple[str, ...] = ("anchor_snap", "initial", "legalise", "anneal", "polish")
+"""Stage names in run order; ``Recorder.progress`` numbers them from 1."""
+
+
 @dataclass(slots=True)
 class Recorder:
     """Counts candidates against the global budget, applies accepted moves and writes the move log."""
@@ -68,6 +74,23 @@ class Recorder:
     time_capped: bool = False
     stage_limit: int | None = None
     """Candidates the current stage may spend (None: only the global budget limits it)."""
+    cancel: Callable[[], bool] | None = None
+    """Polled at every budget check; True stops the run like an exhausted budget (the caller discards it)."""
+    cancelled: bool = False
+
+    def progress(self) -> dict[str, Any]:
+        """Where the run is: the current (or last) stage, 1-based, and the candidates spent so far."""
+        name = (
+            self.current.name if self.current is not None else (self.records[-1].name if self.records else "")
+        )
+        idx = PLACE_STAGES.index(name) + 1 if name in PLACE_STAGES else 0
+        return {
+            "stage": name or "preparing",
+            "stage_index": idx,
+            "stages": len(PLACE_STAGES),
+            "candidates_used": self.total_candidates,
+            "candidates_max": self.config.max_candidates,
+        }
 
     def attach(self, obj: Objective) -> None:
         """Log every refresh jump of the objective, whoever triggers it."""
@@ -101,6 +124,9 @@ class Recorder:
 
     def spend(self, k: int = 1) -> bool:
         """Count ``k`` candidate evaluations; False when the global budget or the time cap is reached."""
+        if self.cancelled or (self.cancel is not None and self.cancel()):
+            self.cancelled = True
+            return False
         if self.total_candidates >= self.config.max_candidates:
             return False
         if (
@@ -123,10 +149,10 @@ class Recorder:
 
     @property
     def exhausted(self) -> bool:
-        return self.total_candidates >= self.config.max_candidates or self.time_capped
+        return self.total_candidates >= self.config.max_candidates or self.time_capped or self.cancelled
 
     def stop_reason(self) -> str:
-        return "time_cap" if self.time_capped else "budget"
+        return "cancelled" if self.cancelled else "time_cap" if self.time_capped else "budget"
 
     def commit(self, obj: Objective, kind: str, move: Move, ev: Eval) -> list[Jump]:
         """Apply an accepted move to the objective and log it."""

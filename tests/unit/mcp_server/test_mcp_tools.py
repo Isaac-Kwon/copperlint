@@ -50,6 +50,7 @@ def valid_calls(env: Env, client: McpClient) -> dict[str, dict[str, Any]]:
         "run_drc": {},
         "get_flow": {},
         "run_placer": {"mode": "scratch"},
+        "cancel_job": {"job": "job-1"},
         "get_job": {"job": "job-1"},
         "request_human_checkpoint": {"kind": "review", "message": "look"},
         "export_copy": {},
@@ -79,6 +80,7 @@ INVALID: dict[str, dict[str, Any]] = {
     "run_drc": {"x": 1},
     "get_flow": {"x": 1},
     "run_placer": {"mode": "everywhere"},
+    "cancel_job": {"job": "abc"},
     "get_job": {"job": "abc"},
     "request_human_checkpoint": {"kind": "CP9", "message": "x"},
     "export_copy": {"dest_dir": 5},
@@ -93,7 +95,7 @@ def test_all_25_tools_valid_and_invalid(env: Env) -> None:
     env.board.overlay_layer = "User.1"
     env.board.mode = "live"  # select_in_kicad needs live
     calls = valid_calls(env, c)
-    assert set(calls) == set(schemas.TOOL_NAMES) == set(INVALID) and len(calls) == 25
+    assert set(calls) == set(schemas.TOOL_NAMES) == set(INVALID) and len(calls) == 26
     # export_copy is offline-only, so exercise it first in offline mode
     env.board.mode = "offline"
     c.ok("export_copy")
@@ -575,6 +577,7 @@ def test_get_flow_hides_window_buttons_and_run_placer_starts_a_job(env: Env) -> 
     assert place["status"] == "todo" and "C3" in place["summary"]
     assert c.ok("run_placer", mode="scratch", seed=3)["job"] == "job-1"
     assert env.board.placer_calls[-1][:2] == ("scratch", 3)
+    assert env.board.placer_calls[-1][3] == 120.0
     assert env.board.placer_calls[-1][2].startswith("agent:")
     e = c.err("apply_actions", "not_implemented", actions=[{"tool": "run_placer", "args": {}}])
     assert "tool of its own" in e["message"]

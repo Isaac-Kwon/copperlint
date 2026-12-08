@@ -57,7 +57,7 @@ The server offers 25 tools:
 | Reading | `get_lint_report`, `get_violation`, `get_components`, `get_facts` |
 | Changing | `preview_actions`, `apply_actions`, `apply_fix`, `begin`, `commit`, `rollback`, `revert_to` |
 | KiCad | `render_overlays`, `clear_overlays`, `select_in_kicad`, `export_copy` |
-| Flow and jobs | `get_flow`, `run_placer`, `run_drc`, `get_job`, `request_human_checkpoint` |
+| Flow and jobs | `get_flow`, `run_placer`, `run_drc`, `get_job`, `cancel_job`, `request_human_checkpoint` |
 | Planning | `get_planner_context`, `propose_intent` |
 
 Agents optimise only what the report measures. `preview_actions` is a dry run with score before and after;
@@ -73,6 +73,15 @@ a person approves them.
 
 `get_flow` says where the board stands between schematic and placed board and how to do the next stage;
 `run_placer` runs the placer on the open board as one undoable step. See [from schematic to placed board](flow.md).
+
+Jobs run in the background. `get_job` takes `wait_s` (0 to 60): it blocks until the job's status or stage changes or
+the time is up, and a running placer job carries `progress` (stage, candidates used, elapsed seconds), so an agent
+waits instead of polling. `cancel_job` stops a running placer job at its next budget check; nothing is applied and the
+status is `cancelled`. `run_placer` takes `time_cap_s` (1 to 600, default 120): at the cap the best placement so far
+is applied and the result says `time_capped`. Without `mode` it runs scratch when more than half of the movable parts
+lie outside the board outline, else improve, and the result says which and why. `get_lint_report` with
+`view: "summary"` answers in under 1 kB (counts by tier and rule, parts outside the outline, the ten parts with most
+findings); a `cursor` takes no other argument, so change a filter by starting again without it.
 
 The server also offers three MCP prompts. A prompt is a text template that tells the agent which tools to call in
 which order; it runs nothing itself. In Claude Code they appear as slash commands of the server.

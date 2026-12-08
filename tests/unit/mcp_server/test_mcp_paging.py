@@ -79,8 +79,11 @@ def test_filters_travel_with_the_cursor(make_env: MakeEnv) -> None:
     e.open_board(c)
     pages, rows = all_pages(c, tier="SOFT", top=20, refs=["U1"])
     assert all(v["tier"] == "SOFT" and "U1" in v["refs"] for v in rows) and len(rows) == 70
-    nxt = c.ok("get_lint_report", cursor=pages[0]["page"]["next_cursor"], tier="HARD", top=3)
-    assert nxt["ignored_args"] == ["tier", "top"] and all(v["tier"] == "SOFT" for v in nxt["violations"])
+    cur = pages[0]["page"]["next_cursor"]
+    e1 = c.err("get_lint_report", "invalid_arguments", cursor=cur, tier="HARD", top=3)
+    assert "start again without the cursor" in e1["message"] and "tier, top" in e1["message"]
+    nxt = c.ok("get_lint_report", cursor=cur)
+    assert "ignored_args" not in nxt and all(v["tier"] == "SOFT" for v in nxt["violations"])
     by_rule = c.ok("get_lint_report", rule=["HARD-OVERLAP"])
     assert by_rule["page"]["total"] == 2
     assert c.ok("get_lint_report", priority="P1", top=1)["page"]["total"] == 70

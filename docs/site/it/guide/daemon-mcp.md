@@ -1,5 +1,5 @@
 ---
-translates: 789b11d95aa7
+translates: f300a845e36c
 ---
 
 # Daemon e MCP per agenti di coding
@@ -63,7 +63,7 @@ Il server offre 25 strumenti:
 | Lettura | `get_lint_report`, `get_violation`, `get_components`, `get_facts` |
 | Modifica | `preview_actions`, `apply_actions`, `apply_fix`, `begin`, `commit`, `rollback`, `revert_to` |
 | KiCad | `render_overlays`, `clear_overlays`, `select_in_kicad`, `export_copy` |
-| Flusso e job | `get_flow`, `run_placer`, `run_drc`, `get_job`, `request_human_checkpoint` |
+| Flusso e job | `get_flow`, `run_placer`, `run_drc`, `get_job`, `cancel_job`, `request_human_checkpoint` |
 | Pianificazione | `get_planner_context`, `propose_intent` |
 
 Gli agenti ottimizzano solo ciò che il report misura. `preview_actions` è una simulazione (dry run) con il punteggio prima e dopo;
@@ -80,6 +80,8 @@ persona non le approva.
 `get_flow` dice a che punto è la scheda tra lo schema e la scheda piazzata e come fare la fase successiva;
 `run_placer` esegue il placer sulla scheda aperta come un unico passaggio annullabile. Vedi
 [dallo schema alla scheda piazzata](flow.md).
+
+I job girano in background. `get_job` accetta `wait_s` (da 0 a 60): la chiamata si blocca finché lo stato o la fase del job cambia o il tempo scade; un job del placer in corso restituisce `progress` (fase, candidati usati, secondi trascorsi), così un agente attende invece di fare polling. `cancel_job` ferma un job del placer in corso al successivo controllo del budget; nulla viene applicato e lo stato è `cancelled`. `run_placer` accetta `time_cap_s` (da 1 a 600, predefinito 120): al limite viene applicato il miglior piazzamento ottenuto e il risultato indica `time_capped`. Senza `mode` esegue scratch se più della metà dei componenti mobili è fuori dal contorno della scheda, altrimenti improve, e il risultato dice quale e perché. `get_lint_report` con `view: "summary"` risponde in meno di 1 kB (conteggi per livello e regola, componenti fuori dal contorno, i dieci componenti con più rilievi); un `cursor` non accetta altri argomenti: per cambiare un filtro si riparte senza cursore.
 
 Il server offre anche tre prompt MCP. Un prompt è un modello di testo che indica all'agente quali strumenti chiamare e in quale
 ordine; di per sé non esegue nulla. In Claude Code compaiono come slash command del server.

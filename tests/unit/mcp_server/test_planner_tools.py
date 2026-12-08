@@ -168,7 +168,7 @@ def adc_board() -> str:
 
 def test_two_tools_added_and_no_approval_tool() -> None:
     names = [t["name"] for t in schemas.tool_list()]
-    assert len(names) == 25
+    assert len(names) == 26
     assert names[-2:] == ["get_planner_context", "propose_intent"]
     assert not any("approve" in n or "fetch" in n for n in names)
     by = {t["name"]: t for t in schemas.tool_list()}
@@ -178,7 +178,7 @@ def test_two_tools_added_and_no_approval_tool() -> None:
 
 def test_tool_list_size_stays_small() -> None:
     size = len(json.dumps(schemas.tool_list(), sort_keys=True, indent=2, ensure_ascii=False))
-    assert size < 31000, size
+    assert size < 33500, size
     added = [t for t in schemas.tool_list() if t["name"] in ("get_planner_context", "propose_intent")]
     assert len(json.dumps(added, sort_keys=True, indent=2)) < 5500
 

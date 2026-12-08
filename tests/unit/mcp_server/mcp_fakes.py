@@ -60,7 +60,11 @@ class FakeBoard:
         self._spec = spec
         self.parts = parts if parts is not None else default_parts()
         self.mode = spec.mode
-        self.placer_calls: list[tuple[str, int, str]] = []
+        self.placer_calls: list[tuple[str | None, int, str, float | None]] = []
+        self.cancelled: list[str] = []
+        self.job_script: list[JsonDict] = []
+        """Views get_job sees in turn (the last one stays); empty: the fixed done DRC job."""
+        self.job_reads = 0
         self.txn: JsonDict | None = None
         self.txn_start: dict[str, JsonDict] | None = None
         self.checkpoints: list[JsonDict] = []
@@ -267,7 +271,19 @@ class FakeBoard:
     def job(self, job: str) -> JsonDict:
         if job != "job-1":
             raise ServiceError("unknown_session", f"no job {job}", http_status=404)
-        return {"job": job, "kind": "drc", "status": "done", "result": {"drc_hard": 0}}
+        self.job_reads += 1
+        if self.job_script:
+            return self.job_script.pop(0) if len(self.job_script) > 1 else self.job_script[0]
+        out: JsonDict = {"job": job, "kind": "drc", "status": "done", "result": {"drc_hard": 0}}
+        if self.placer_calls:
+            mode = self.placer_calls[-1][0]
+            out["launch"] = {
+                "mode": mode or "scratch",
+                "mode_reason": "given by the caller"
+                if mode
+                else "5 of 6 movable parts lie outside the board outline",
+            }
+        return out
 
     def selection(self) -> list[str]:
         return []
@@ -607,9 +623,13 @@ class FakeBoard:
     def skip_stage(self, stage: str, by: str | None, note: str, skip: bool) -> JsonDict:
         return self.flow()
 
-    def run_placer(self, mode: str, seed: int, actor: str) -> str:
-        self.placer_calls.append((mode, seed, actor))
+    def run_placer(self, mode: str | None, seed: int, actor: str, time_cap_s: float | None = None) -> str:
+        self.placer_calls.append((mode, seed, actor, time_cap_s))
         return "job-1"
+
+    def cancel_job(self, job: str) -> JsonDict:
+        self.cancelled.append(job)
+        return {"job": job, "kind": "place", "status": "cancelled", "result": {"applied": False}}
 
     def export_copy(self, dest: Path | None) -> JsonDict:
         return {"path": str(dest or "out"), "moved_refs": sorted(self.parts)[:2]}

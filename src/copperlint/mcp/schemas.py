@@ -234,6 +234,29 @@ def _out(props: dict[str, Schema], required: list[str] | None = None) -> Schema:
     return obj(p, req)
 
 
+_JOB: Schema = {"type": "string", "pattern": "^job-[1-9][0-9]*$"}
+_JOB_OUT = _out(
+    {
+        "job": _S,
+        "kind": {"enum": ["drc", "place", "checkpoint"]},
+        "status": {"enum": ["queued", "running", "done", "failed", "cancelled"]},
+        "progress": obj(
+            {
+                "stage": _S,
+                "stage_index": _I,
+                "stages": _I,
+                "candidates_used": _I,
+                "candidates_max": _I,
+                "elapsed_s": _N,
+            },
+            ["stage", "stage_index", "stages", "candidates_used", "candidates_max", "elapsed_s"],
+        ),
+        "result": {"type": "object"},
+        "error": obj({"code": _S, "message": _S}, ["code", "message"]),
+    },
+    ["job", "kind", "status"],
+)
+
 _SCORE_STATE = {"state_hash": ref("hash"), "score": ref("score")}
 _SUMMARY_OUT = _out(
     {
@@ -418,9 +441,12 @@ TOOLS: Final[tuple[ToolDef, ...]] = (
         "unfixable; since_hash adds new/resolved/changed. stale_routing marks routing-derived findings on "
         "parts moved since open (copper still at the old site); they stay in every total. group_fixes "
         "(first page) is one action set for all findings of a rule that repeat one fix, e.g. every part "
-        "off the board: pass it to preview_actions.",
+        'off the board: pass it to preview_actions. view="summary" answers in under 1 kB instead of '
+        "violations: counts by tier and rule, parts outside the outline, the 10 parts with most findings; "
+        "use it first on a big board. A cursor takes no other argument.",
         _in(
             {
+                "view": {"enum": ["full", "summary"], "default": "full"},
                 "rule": arr(_S, maxItems=20),
                 "tier": {"enum": ["HARD", "SOFT"]},
                 "priority": {"enum": ["P1", "P2", "P3"]},
@@ -513,6 +539,18 @@ TOOLS: Final[tuple[ToolDef, ...]] = (
                     )
                 ),
                 "page": ref("page"),
+                "overview": obj(
+                    {
+                        "hard": _I,
+                        "hard_magnitude_mm": _N,
+                        "soft_cost": _N,
+                        "findings": _I,
+                        "by_tier": {"type": "object"},
+                        "outside_outline": obj({"count": _I, "refs": _STRS}, ["count", "refs"]),
+                        "top_parts": arr(obj({"ref": _S, "findings": _I}, ["ref", "findings"])),
+                    },
+                    ["hard", "hard_magnitude_mm", "soft_cost", "findings", "by_tier", "outside_outline"],
+                ),
                 "ignored_args": _STRS,
             },
             ["state_hash", "violations", "page"],
@@ -756,32 +794,51 @@ TOOLS: Final[tuple[ToolDef, ...]] = (
     ),
     ToolDef(
         "run_placer",
-        "Placer job (poll get_job), applied as one undoable step. scratch: first placement; improve: lower "
-        "the cost. Locked, held and routed parts stay.",
+        "Placer job (wait with get_job wait_s, stop with cancel_job), applied as one undoable step. scratch: "
+        "first placement; improve: lower the cost. Omit mode to let copperlint choose: scratch when more "
+        "than half of the movable parts lie outside the board outline, else improve (mode and mode_reason "
+        "say which and why). time_cap_s (default 120): at the cap the best placement so far is applied "
+        "and the result says time_capped. Locked, held and routed parts stay.",
         _in(
             {
                 "mode": {"enum": ["scratch", "improve", "readjust"]},
                 "seed": {"type": "integer", "minimum": 0, "maximum": 2147483647, "default": 1},
-            },
-            ["mode"],
+                "time_cap_s": {"type": "integer", "minimum": 1, "maximum": 600, "default": 120},
+            }
         ),
-        _out({"job": {"type": "string", "pattern": "^job-[1-9][0-9]*$"}}),
+        _out(
+            {
+                "job": {"type": "string", "pattern": "^job-[1-9][0-9]*$"},
+                "mode": {"enum": ["scratch", "improve", "readjust"]},
+                "mode_reason": _S,
+                "time_cap_s": _I,
+            },
+            ["job", "mode", "mode_reason", "time_cap_s"],
+        ),
         writes=True,
     ),
     ToolDef(
         "get_job",
-        "Status and result of a job (DRC, placer or human checkpoint).",
-        _in({"job": {"type": "string", "pattern": "^job-[1-9][0-9]*$"}}, ["job"]),
-        _out(
+        "Status and result of a job (DRC, placer or human checkpoint). Do not poll: wait_s (0-60) blocks "
+        "until the status or the stage changes or the time is up, then answers. A running placer job "
+        "carries progress.",
+        _in(
             {
-                "job": _S,
-                "kind": {"enum": ["drc", "place", "checkpoint"]},
-                "status": {"enum": ["queued", "running", "done", "failed", "cancelled"]},
-                "result": {"type": "object"},
-                "error": obj({"code": _S, "message": _S}, ["code", "message"]),
+                "job": _JOB,
+                "wait_s": {"type": "integer", "minimum": 0, "maximum": 60, "default": 0},
             },
-            ["job", "kind", "status"],
+            ["job"],
         ),
+        _JOB_OUT,
+    ),
+    ToolDef(
+        "cancel_job",
+        "Stop a running placer job at its next budget check: status cancelled, nothing applied. A job that "
+        "has finished is returned as it is.",
+        _in({"job": _JOB}, ["job"]),
+        _JOB_OUT,
+        writes=True,
+        idempotent=True,
     ),
     ToolDef(
         "request_human_checkpoint",

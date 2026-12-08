@@ -258,8 +258,11 @@ class StubSession:
     def skip_stage(self, stage: str, by: str | None, note: str, skip: bool) -> JsonDict:
         _nope("the flow")
 
-    def run_placer(self, mode: str, seed: int, actor: str) -> str:
+    def run_placer(self, mode: str | None, seed: int, actor: str, time_cap_s: float | None = None) -> str:
         _nope("the placer")
+
+    def cancel_job(self, job: str) -> JsonDict:
+        raise ServiceError("not_implemented", "jobs are not available in the stub session", http_status=404)
 
     def planner_inputs(self) -> PlannerInputs:
         _nope("planner tools")

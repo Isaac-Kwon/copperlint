@@ -1,5 +1,5 @@
 ---
-translates: 789b11d95aa7
+translates: f300a845e36c
 ---
 
 # Démon et MCP pour les agents de codage
@@ -64,7 +64,7 @@ Le serveur propose 25 outils :
 | Lecture | `get_lint_report`, `get_violation`, `get_components`, `get_facts` |
 | Modification | `preview_actions`, `apply_actions`, `apply_fix`, `begin`, `commit`, `rollback`, `revert_to` |
 | KiCad | `render_overlays`, `clear_overlays`, `select_in_kicad`, `export_copy` |
-| Parcours et tâches | `get_flow`, `run_placer`, `run_drc`, `get_job`, `request_human_checkpoint` |
+| Parcours et tâches | `get_flow`, `run_placer`, `run_drc`, `get_job`, `cancel_job`, `request_human_checkpoint` |
 | Planification | `get_planner_context`, `propose_intent` |
 
 Les agents n'optimisent que ce que le rapport mesure. `preview_actions` est un essai à blanc qui donne le score avant et après ;
@@ -79,6 +79,8 @@ Les outils de planification appartiennent à l'[agent planificateur](planner.md)
 `get_flow` indique où en est la carte entre le schéma et la carte placée, et comment faire l'étape suivante ;
 `run_placer` lance le placeur sur la carte ouverte en une seule étape annulable. Voir
 [du schéma à la carte placée](flow.md).
+
+Les tâches s'exécutent en arrière-plan. `get_job` accepte `wait_s` (0 à 60) : l'appel bloque jusqu'à ce que l'état ou l'étape de la tâche change, ou que le délai soit écoulé ; une tâche du placeur en cours renvoie `progress` (étape, candidats utilisés, secondes écoulées), si bien qu'un agent attend au lieu d'interroger en boucle. `cancel_job` arrête une tâche du placeur en cours au prochain contrôle de budget ; rien n'est appliqué et l'état est `cancelled`. `run_placer` accepte `time_cap_s` (1 à 600, 120 par défaut) : au plafond, le meilleur placement obtenu est appliqué et le résultat indique `time_capped`. Sans `mode`, il lance scratch quand plus de la moitié des pièces mobiles sont hors du contour de la carte, sinon improve, et le résultat dit lequel et pourquoi. `get_lint_report` avec `view: "summary"` répond en moins de 1 ko (compteurs par niveau et par règle, pièces hors du contour, les dix pièces avec le plus de constats) ; un `cursor` n'accepte aucun autre argument : pour changer un filtre, on repart sans curseur.
 
 Le serveur propose aussi trois prompts MCP. Un prompt est un modèle de texte qui indique à l'agent quels outils appeler et dans quel ordre ; il n'exécute rien lui-même. Dans Claude Code, ils apparaissent comme des commandes slash du serveur.
 

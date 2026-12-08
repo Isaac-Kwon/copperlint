@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -20,9 +21,17 @@ class Job:
     result: dict[str, Any] | None = None
     error: dict[str, str] | None = None
     meta: dict[str, Any] = field(default_factory=lambda: {})
+    cancel: threading.Event = field(default_factory=threading.Event)
+    """Set by a cancel request; a placer job polls it at every budget check."""
+    progress: Callable[[], dict[str, Any]] | None = None
+    """While the job runs: where it is (stage, candidates, elapsed); set by the thread that runs it."""
 
     def view(self) -> dict[str, Any]:
         out: dict[str, Any] = {"job": self.id, "kind": self.kind, "status": self.status}
+        if self.status == "running" and self.progress is not None:
+            out["progress"] = self.progress()
+        if self.meta.get("launch") is not None:
+            out["launch"] = self.meta["launch"]
         if self.result is not None:
             out["result"] = self.result
         if self.error is not None:

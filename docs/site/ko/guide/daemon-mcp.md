@@ -1,5 +1,5 @@
 ---
-translates: 789b11d95aa7
+translates: f300a845e36c
 ---
 
 # 데몬과 코딩 에이전트용 MCP
@@ -62,7 +62,7 @@ Claude Code의 `/mcp`는 이미 등록된 서버를 다시 연결하거나 켜�
 | 읽기 | `get_lint_report`, `get_violation`, `get_components`, `get_facts` |
 | 변경 | `preview_actions`, `apply_actions`, `apply_fix`, `begin`, `commit`, `rollback`, `revert_to` |
 | KiCad | `render_overlays`, `clear_overlays`, `select_in_kicad`, `export_copy` |
-| 흐름과 작업 | `get_flow`, `run_placer`, `run_drc`, `get_job`, `request_human_checkpoint` |
+| 흐름과 작업 | `get_flow`, `run_placer`, `run_drc`, `get_job`, `cancel_job`, `request_human_checkpoint` |
 | 계획 | `get_planner_context`, `propose_intent` |
 
 에이전트는 리포트가 측정하는 것만 최적화합니다. `preview_actions`는 적용 전후 점수를 보여주는 드라이런입니다.
@@ -78,6 +78,8 @@ Claude Code의 `/mcp`는 이미 등록된 서버를 다시 연결하거나 켜�
 
 `get_flow`는 보드가 회로도에서 배치 완료까지 중 어느 단계에 있는지, 다음 단계를 어떻게 진행할지 알려 줍니다.
 `run_placer`는 열린 보드에서 플레이서를 돌리고, 그 결과를 한 번에 되돌릴 수 있는 변경 하나로 적용합니다. [회로도에서 배치까지](flow.md)를 참고하세요.
+
+작업은 백그라운드에서 실행됩니다. `get_job`은 `wait_s`(0~60)를 받습니다. 작업의 상태나 단계가 바뀌거나 시간이 다 될 때까지 호출이 대기하며, 실행 중인 플레이서 작업은 `progress`(단계, 사용한 후보 수, 경과 초)를 담고 있어 에이전트가 반복 조회하지 않고 기다릴 수 있습니다. `cancel_job`은 실행 중인 플레이서 작업을 다음 예산 확인 때 멈추며, 아무것도 적용되지 않고 상태는 `cancelled`입니다. `run_placer`는 `time_cap_s`(1~600, 기본 120)를 받습니다. 한도에 이르면 그때까지의 최선 배치를 적용하고 결과에 `time_capped`가 표시됩니다. `mode`를 생략하면 이동 가능한 부품의 절반 넘게 보드 외곽선 밖에 있을 때 scratch, 아니면 improve로 실행하고, 결과에 어느 모드를 왜 골랐는지 적습니다. `get_lint_report`에 `view: "summary"`를 주면 1 kB 미만으로 답합니다(티어와 규칙별 개수, 외곽선 밖 부품, 지적이 가장 많은 부품 열 개). `cursor`는 다른 인자를 받지 않으므로 필터를 바꾸려면 커서 없이 다시 시작하세요.
 
 서버는 세 개의 MCP 프롬프트도 제공합니다. 프롬프트는 에이전트가 어떤 도구를 어떤 순서로 호출할지 알려 주는 텍스트 템플릿일
 뿐, 스스로 아무것도 실행하지 않습니다. Claude Code에서는 서버의 슬래시 명령으로 나타납니다.
