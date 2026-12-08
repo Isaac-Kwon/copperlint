@@ -135,15 +135,24 @@ def _inputs(body: str, **extra: object) -> object:
     )
 
 
-def _parts(n: int) -> str:
+def _parts(n: int, dx: int = 0) -> str:
     return "".join(
-        footprint(f"R{i}", f"{101 + i % 18} {101 + i // 18}", uuid=f"u{i}", path=f"/x/r{i}") for i in range(n)
+        footprint(f"R{i}", f"{101 + dx + i % 18} {101 + i // 18}", uuid=f"u{i}", path=f"/x/r{i}")
+        for i in range(n)
     )
+
+
+def test_a_placed_big_board_does_not_stay_on_assemble() -> None:
+    """Only movable parts still off the board count (contract 5.3)."""
+    fi = _inputs(_parts(85))
+    assert fi.movable == 0  # type: ignore[attr-defined]
+    st = {s["id"]: s["status"] for s in evaluate(fi)["stages"]}  # type: ignore[arg-type]
+    assert st["assemble"] == "optional"
 
 
 def test_a_synthetic_big_board_shows_assemble_as_the_current_stage() -> None:
     fi = _inputs(
-        _parts(85)
+        _parts(85, dx=200)
         + footprint("R999", "150 110", uuid="far").replace("(at 150 110)", "(at 150 110) (locked yes)")
     )
     assert fi.movable == 85  # type: ignore[attr-defined]

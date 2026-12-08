@@ -220,3 +220,16 @@ def test_mcp_cannot_set_reviewed() -> None:
         results[0]["ok"] and out["review"]["state"] == "skipped" and out["review"]["by"] == "mcp:claude-code"
     )
     assert model.effective_review(out) == "skipped"
+
+
+def test_a_stale_id_whose_ref_names_a_part_another_member_holds_by_id_is_refused() -> None:
+    static, facts, intent = _board()
+    d = propose_plan(static, facts, intent, DEFAULT, None, board_file="b.kicad_pcb")
+    doc = copy.deepcopy(d.doc)
+    leaf = next(c for c in doc["clusters"] if c["seed"] and c["seed"]["ref"] == "U1")
+    member = next(m for m in leaf["members"] if m["ref"] == "C1")
+    other = next((c for c in doc["clusters"] if c is not leaf), leaf)
+    other["members"].append({**member, "id": "/sA/pGONE"})
+    with pytest.raises(model.PlanError) as exc:
+        model.load_plan(doc, static, intent)
+    assert exc.value.code == "invalid_plan" and "holds by id" in exc.value.message

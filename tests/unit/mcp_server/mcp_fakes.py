@@ -648,7 +648,9 @@ class FakeBoard:
         return {"session": self.sid, "kind": kind, "plan_hash": None, "state_hash": None,
                 "status": "blocked", "blocked": "no_plan"}  # fmt: skip
 
-    def assembly_step(self, args: Mapping[str, Any], actor: str, source: str | None = None) -> JsonDict:
+    def assembly_step(
+        self, args: Mapping[str, Any], actor: str, source: str | None = None, on_step: Any = None
+    ) -> JsonDict:
         return {"session": self.sid, "step_id": args.get("step_id"), "answer": args["answer"],
                 "result": "skipped", "moved": 0}  # fmt: skip
 

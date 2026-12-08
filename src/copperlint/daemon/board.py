@@ -2424,6 +2424,8 @@ class BoardSession:
                 records=records,
                 drc_hard=int(drc["hard"]) if drc is not None else None,
                 skipped=skips,
+                assembly_path=None if (plan_path := self.assembly_plan_path()) is None else str(plan_path),
+                assembly_doc=self._assembly_doc_or_none(),
             )
             out = evaluate(fi)
             out["running"] = {"place": self._place_running, "drc": self._drc_running}
@@ -2448,6 +2450,23 @@ class BoardSession:
             self._log.append("flow_skip", stage=stage, skip=skip, by=by or "")
         self._emit("flow", stage=stage, skipped=skip)
         return self.flow()
+
+    def _parked_uuids(self, static: BoardStatic, placement: Placement) -> frozenset[str]:
+        """Held parts that sit wholly off the board and may be placed (and then released): dropped beside
+        the board after an update from the schematic. Not those held on purpose, and not the parts of a
+        pending bulk change, which stay held until a person decides. The placer and the assembly
+        runner both use this."""
+        from copperlint.flow.inputs import off_board_rows
+
+        assert self._session is not None
+        pending = self._session.pending_bulk
+        undecided = frozenset(pending.uuids) if pending is not None else frozenset()
+        held = self._session.held() - self._held_on_purpose - undecided
+        return frozenset(
+            static.footprints[i].fp_uuid
+            for i in off_board_rows(static, placement)
+            if static.footprints[i].fp_uuid in held
+        )
 
     def run_placer(
         self,
@@ -2497,13 +2516,7 @@ class BoardSession:
             static = self._read.static
             placement = self._placement_of(self._live)
             held = self._session.held()
-            pending = self._session.pending_bulk
-            undecided = frozenset(pending.uuids) if pending is not None else frozenset()
-            parked = frozenset(
-                static.footprints[i].fp_uuid
-                for i in off_board_rows(static, placement)
-                if static.footprints[i].fp_uuid in held - self._held_on_purpose - undecided
-            )
+            parked = self._parked_uuids(static, placement)
             cfg = PlaceConfig(
                 mode=mode or "improve",  # pyright: ignore[reportArgumentType]
                 seed=seed,
@@ -2627,9 +2640,9 @@ class BoardSession:
             raise ServiceError(
                 "forbidden", f"{job} was started by a person; only the person can stop it", http_status=403
             )
-        if found.kind != "place":
+        if found.kind not in ("place", "assembly"):
             raise ServiceError(
-                "invalid_arguments", f"{job} is not a placer job; only placer jobs can be cancelled"
+                "invalid_arguments", f"{job} is not a placer or assembly job; only those can be cancelled"
             )
         if found.status in ("queued", "running"):
             found.cancel.set()
@@ -2790,7 +2803,6 @@ class BoardSession:
     def assembly_snapshot(self) -> Any:
         """The board as the assembly runner needs it (worker thread): static, poses, inputs, frozen rows."""
         from copperlint.assembling import Snapshot
-        from copperlint.flow.inputs import off_board_rows
 
         def run() -> Any:
             self._require_board()
@@ -2801,8 +2813,8 @@ class BoardSession:
             static = self._read.static
             placement = self._placement_of(self._live)
             held = self._session.held()
-            off = set(off_board_rows(static, placement))
-            parked = {i for i in off if static.footprints[i].fp_uuid in held - self._held_on_purpose}
+            parked_uuids = self._parked_uuids(static, placement)
+            parked = {i for i, fp in enumerate(static.footprints) if fp.fp_uuid in parked_uuids}
             frozen = {i for i, fp in enumerate(static.footprints) if fp.fp_uuid in held} - parked
             return Snapshot(
                 static, placement, self._read.routing, self._lint_intent, self._fab_doc, self._ruleset,
@@ -2870,9 +2882,21 @@ class BoardSession:
         out = self._assembly().get(kind, cluster, cursor, actor)
         return {"session": self.sid, **out}
 
-    def assembly_step(self, args: Mapping[str, Any], actor: str, source: str | None = None) -> JsonDict:
+    def _assembly_doc_or_none(self) -> JsonDict | None:
+        """The parsed plan file for the flow; a missing or broken file counts as no plan."""
+        if self.assembly_plan_path() is None:
+            return None
+        try:
+            return self._assembly().plan_doc()
+        except ServiceError:
+            return None
+
+    def assembly_step(
+        self, args: Mapping[str, Any], actor: str, source: str | None = None,
+        on_step: Callable[[], None] | None = None,
+    ) -> JsonDict:  # fmt: skip
         self._require_board()
-        return {"session": self.sid, **self._assembly().step(args, actor, source)}
+        return {"session": self.sid, **self._assembly().step(args, actor, source, on_step)}
 
     def propose_assembly(self, args: Mapping[str, Any], actor: str) -> JsonDict:
         self._require_board()
@@ -2890,8 +2914,13 @@ class BoardSession:
         markers, which never delete them."""
         from copperlint.bridge.kicad_ipc.port import OverlayPolygon
 
-        shapes = self._assembly().shapes(focus, actor)["shapes"]
         want = {"regions": "region", "bodies": "body"}
+        unknown = sorted(set(parts) - set(want))
+        if unknown:  # slots are not drawn yet: say so instead of dropping them silently
+            raise ServiceError(
+                "invalid_arguments", f"parts must be from {', '.join(want)}; not drawn: {', '.join(unknown)}"
+            )
+        shapes = self._assembly().shapes(focus, actor)["shapes"]
         kinds = {want[p] for p in parts if p in want} or set(want.values())
 
         def run() -> JsonDict:

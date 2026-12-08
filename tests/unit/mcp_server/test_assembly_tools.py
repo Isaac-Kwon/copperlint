@@ -31,14 +31,13 @@ class Ctx:
     board: Path
 
 
-@pytest.fixture
-def ctx(tmp_path: Path) -> Iterator[Ctx]:
+def _make_ctx(tmp_path: Path, config: Config) -> Iterator[Ctx]:
     src = next(BOARD.glob("*.kicad_pcb"))
     board = tmp_path / "board" / "b.kicad_pcb"
     board.parent.mkdir()
     board.write_text(stripped_text(src.read_text(encoding="utf-8")), encoding="utf-8", newline="")
     paths = Paths(tmp_path / "run", tmp_path / "data", tmp_path / "config.toml")
-    daemon = Daemon(paths, Config(), instance_id=secrets.token_hex(4), session_factory=create_session)
+    daemon = Daemon(paths, config, instance_id=secrets.token_hex(4), session_factory=create_session)
     token = secrets.token_urlsafe(32)
     server = DaemonServer(daemon, token)
     thread = server.start_in_thread()
@@ -50,6 +49,24 @@ def ctx(tmp_path: Path) -> Iterator[Ctx]:
     finally:
         daemon.request_shutdown()
         thread.join(15)
+
+
+@pytest.fixture
+def ctx(tmp_path: Path) -> Iterator[Ctx]:
+    yield from _make_ctx(tmp_path, Config())
+
+
+@pytest.fixture
+def small_budget(tmp_path: Path) -> Iterator[Ctx]:
+    yield from _make_ctx(tmp_path, Config(mcp_max_steps_per_session=3))
+
+
+def test_an_auto_run_counts_every_step_against_the_session_budget(small_budget: Ctx) -> None:
+    c, sid = small_budget.c, small_budget.sid
+    c.ok("propose_assembly", session=sid, start="proposal", ops=[FAST_PARAMS])
+    out = c.ok("assembly_step", session=sid, answer="auto", max_steps=500, wait_s=55)
+    assert out["auto"]["steps"] == 3  # capped to what the session had left
+    c.err("assembly_step", "budget_exhausted", session=sid, answer="auto", max_steps=5)
 
 
 def test_each_new_tool_works_and_rejects_one_bad_argument(ctx: Ctx) -> None:
@@ -84,12 +101,9 @@ def test_each_new_tool_works_and_rejects_one_bad_argument(ctx: Ctx) -> None:
 def test_21_ops_are_refused_and_reviewed_is_not_in_the_schema(ctx: Ctx) -> None:
     ops = [{"op": "params", "params": {"seed": 3}}] * 21
     ctx.c.err("propose_assembly", "invalid_arguments", session=ctx.sid, ops=ops)
-    review = next(
-        o
-        for o in schemas.BY_NAME["propose_assembly"].input["properties"]["ops"]["items"]["oneOf"]
-        if o["properties"]["op"] == {"const": "review"}
-    )
-    assert review["properties"]["state"] == {"const": "skipped"}
+    op = schemas.BY_NAME["propose_assembly"].input["properties"]["ops"]["items"]
+    assert "review" in op["properties"]["op"]["enum"]
+    assert op["properties"]["state"] == {"const": "skipped"}
 
 
 def test_a_second_mcp_session_runs_the_plan_to_the_end(ctx: Ctx) -> None:

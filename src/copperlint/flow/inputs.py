@@ -112,10 +112,9 @@ def key_part_rows(static: BoardStatic, records: Sequence[DocInfo]) -> list[dict[
 
 
 def movable_count(static: BoardStatic, placement: Placement) -> int:
-    """Parts the placer may move: not locked, not an edge connector tab."""
-    return sum(
-        1 for i, fp in enumerate(static.footprints) if not bool(placement.locked[i]) and fp.edge_tab is None
-    )
+    """Movable parts that still lie off the board (not locked, not an edge connector tab): what the
+    ``assemble`` stage counts, so a board that is already placed does not stay on ``assemble``."""
+    return len(off_board_rows(static, placement))
 
 
 def assembly_inputs(path: str | None, doc: Mapping[str, Any] | None) -> AssemblyInputs | None:
@@ -132,7 +131,6 @@ def assembly_inputs(path: str | None, doc: Mapping[str, Any] | None) -> Assembly
         exists=True,
         counts=dict(s["counts"]),
         review_effective=str(s["review"]),
-        warnings=tuple(str(w) for w in doc.get("warnings") or () if isinstance(w, str)),
     )
 
 
