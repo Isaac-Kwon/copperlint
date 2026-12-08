@@ -1053,8 +1053,29 @@ class BoardSession:
                 r["home_ic"] = h0["ic"]
                 r["home_pin"] = h0["pin"]
                 r["home_distance_mm"] = h0["distance_mm"]
+        self._add_netlist_homes(rows)
         self._serves = (h, rows)
         return rows
+
+    def _add_netlist_homes(self, rows: list[JsonDict]) -> None:
+        """For a capacitor with no layout home that differs from its serving IC, name the IC its rail or
+        schematic sheet decides (``netlist_ic``, ``netlist_source``): it stays right when the board starts
+        with the capacitor displaced. Absent when the netlist does not decide."""
+        from copperlint.rules.builtin._decap_home import derive_homes
+
+        homes = {
+            self._static.footprints[h.cap].key: h
+            for h in derive_homes(self._static, self._intent_doc, self._facts, netlist=True)[0]
+        }
+        for r in rows:
+            h = homes.get(r["cap_id"])
+            if h is None:
+                continue
+            ic = self._static.footprints[h.ic]
+            r["netlist_ic"] = ic.ref
+            r["netlist_source"] = h.source
+            if "home_ic" not in r and ic.key != r["ic_id"]:
+                r["home_ic"] = ic.ref
 
     def _home_serves(self, ctx: Any) -> dict[str, JsonDict]:
         """Capacitor id to its row in the assignment of the placement the session was opened with (the

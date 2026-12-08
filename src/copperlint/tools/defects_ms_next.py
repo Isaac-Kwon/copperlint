@@ -18,6 +18,9 @@ reason: run the recall harness with ``--intent-dir`` to supply them.
 * ``refstress_near``: the reference part of an approved ``references`` entry is moved toward a connector (else a
   mounting hole) until it is 0.9x / 0.5x / 0.2x of the clearance the generated copy of the entry asks for
   (``STRESS_DIST_MM``, a test value, not a rule default), control 1.1x (REF-STRESS);
+* ``decap_displaced``: a decoupling capacitor whose IC the netlist decides (its rail feeds one IC, or its sheet
+  holds one of the rail's ICs) is moved away from that IC, with the netlist mode switched on in the copy of the
+  intent (PROX-DECAP-HOME);
 * ``orient_turn``: a converter is turned about its origin until the angle between its pin axis and the region
   axis is 1.1x / 2x / 5x the limit (capped at 180 degrees), control 0.9x (MS-IC-ORIENT).
 
@@ -87,7 +90,8 @@ def _choose(
         return None
     for cand in [first, *(c for c in cands if c is not first)]:
         intent, ref = make(cand)
-        assert ctx.ruleset is not None
+        if ctx.ruleset is None:  # no run ruleset (unit contexts): nothing to test the candidate against
+            return cand, intent
         body = D.lint_state(ctx.static, ctx.placement, ctx.routing, intent, ctx.facts, ctx.ruleset)
         if not any(v["rule"] == rule and ref in v["refs"] for v in body["violations"]):
             return cand, intent
@@ -119,9 +123,11 @@ def _move_part(
     ordered: bool = True,
     check_base: bool = True,
     any_pad: bool = False,
+    pads: list[int] | None = None,
 ) -> list[Result]:
     fp = ctx.static.footprints[row]
-    pads = [i for i, p in enumerate(fp.pads) if p.net is not None] if any_pad else _signal_pads(ctx, row)
+    if pads is None:
+        pads = [i for i, p in enumerate(fp.pads) if p.net is not None] if any_pad else _signal_pads(ctx, row)
     if not pads or bool(ctx.placement.locked[row]):
         return _skips(kind, variant, f"{fp.ref} is locked or has no signal pad", sweep)
     targets = D._pad_centres(ctx.static.footprints[target_row], [target_pad], ctx.pose(target_row))
@@ -456,6 +462,48 @@ def gen_orient_turn(ctx: D.BoardCtx, variant: int) -> list[Result]:
     return out
 
 
+# --------------------------------------------------------------------------- PROX-DECAP-HOME
+
+
+def _home_intent(ctx: D.BoardCtx) -> dict[str, Any]:
+    """The intent with the netlist mode of PROX-DECAP-HOME approved (board level parameter)."""
+    rules: dict[str, Any] = {k: v for k, v in (ctx.intent.get("rules") or {}).items()}
+    rules["PROX-DECAP-HOME"] = {
+        "params": {"homes": "netlist"},
+        "provenance": {"by": "human", "evidence": "recall generator"},
+        "status": "approved",
+    }
+    return {**ctx.intent, "rules": rules}
+
+
+def gen_decap_displaced(ctx: D.BoardCtx, variant: int) -> list[Result]:
+    from copperlint.rules.builtin import _decap_home as dh
+    from copperlint.rules.builtin import _prox as px
+
+    kind = "decap_displaced"
+    sweep = _sweep(ctx, "PROX-DECAP-HOME", "max_distance_mm", 6.0)
+    limit = ctx.limits.mm("PROX-DECAP-HOME", "max_distance_mm") or round(6.0 * 1e6)
+    intent = _home_intent(ctx)
+    homes, _, _ = dh.derive_homes(ctx.static, intent, ctx.facts, netlist=True)
+    cands = [h for h in homes if not bool(ctx.placement.locked[h.cap])]
+    if not cands:
+        return _skips(kind, variant, "no decoupling capacitor whose IC the netlist decides", sweep)
+    # the capacitors with no other IC, connector or filter part on the rail first: nothing can excuse them
+    cands.sort(key=lambda h: (len(h.others), ctx.static.footprints[h.cap].ref))
+    got = _choose(
+        ctx, kind, variant, "PROX-DECAP-HOME", cands, lambda h: (intent, ctx.static.footprints[h.cap].ref)
+    )
+    if got is None:
+        return _skips(kind, variant, "no capacitor that is quiet on the unmodified board", sweep)
+    home, intent = got
+    cap_fp = ctx.static.footprints[home.cap]
+    return _move_part(
+        ctx, kind, variant, "PROX-DECAP-HOME", home.cap, home.ic, home.pads[0], sweep, limit, intent,
+        f"{cap_fp.ref} moved from {ctx.static.footprints[home.ic].ref} ({home.source})",
+        hint_has=ctx.static.footprints[home.ic].ref, pads=list(px.pads_on_net(cap_fp, home.net)[:1]),
+    )  # fmt: skip
+
+
 GENERATORS_MS_NEXT: Final[Mapping[str, Callable[[D.BoardCtx, int], list[Result]]]] = {
     "acnet_far": gen_acnet_far,
     "outdamp_far": gen_outdamp_far,
@@ -463,6 +511,7 @@ GENERATORS_MS_NEXT: Final[Mapping[str, Callable[[D.BoardCtx, int], list[Result]]
     "orient_turn": gen_orient_turn,
     "intref_cap_far": gen_intref_cap_far,
     "refstress_near": gen_refstress_near,
+    "decap_displaced": gen_decap_displaced,
 }
 
 RULE_OF_KIND_MS_NEXT: Final[Mapping[str, str]] = {
@@ -472,4 +521,5 @@ RULE_OF_KIND_MS_NEXT: Final[Mapping[str, str]] = {
     "orient_turn": "MS-IC-ORIENT",
     "intref_cap_far": "REF-TOPO",
     "refstress_near": "REF-STRESS",
+    "decap_displaced": "PROX-DECAP-HOME",
 }

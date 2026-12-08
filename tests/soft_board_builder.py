@@ -32,6 +32,7 @@ FIRST_DEFAULTS: dict[str, dict[str, Any]] = {
         "max_distance_array_mm": 4.5,
         "max_distance_through_array_mm": 3.0,
     },
+    "PROX-DECAP-HOME": {"homes": "netlist"},
 }
 """Small synthetic boards hold few parts, so the double-sided test is switched off for them (a share above
 1 is never reached); it has its own tests. PROX-DECAP runs with the limits of the frozen first implementation

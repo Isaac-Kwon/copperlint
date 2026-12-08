@@ -1,0 +1,23 @@
+{
+  "by_rule": null,
+  "rule": "PROX-DECAP-HOME",
+  "ruleset_entry": {
+    "params": {
+      "homes": {
+        "source": "which capacitors have a known IC: `declared` = those an approved PROX-DECAP entry ties to a target; `netlist` also derives it from the rail (sole IC) or the schematic sheet; the netlist mode is off until turned on (heuristic: rail membership says which IC a capacitor serves only on a rail with one IC)",
+        "value": "declared"
+      },
+      "max_distance_mm": {
+        "source": "(heuristic) farthest a decoupling capacitor may sit from its IC's nearest supply pin: the 6 mm ceiling cited for other-layer and far capacitors (Microchip PIC16(L)F18425/45 data sheet, section 2.2.1) and the reach beyond which PROX-DECAP stops judging a capacitor",
+        "value": 6.0
+      }
+    },
+    "priority": "P2",
+    "reason": "no decoupling capacitor with a known IC: declare PROX-DECAP targets in the intent or set the homes parameter to netlist",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": []
+}
