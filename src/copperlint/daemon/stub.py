@@ -10,7 +10,7 @@ from __future__ import annotations
 import copy
 import json
 import threading
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -279,7 +279,13 @@ class StubSession:
     ) -> JsonDict:
         _nope("the assembly plan")
 
-    def assembly_step(self, args: Mapping[str, Any], actor: str, source: str | None = None) -> JsonDict:
+    def assembly_step(
+        self,
+        args: Mapping[str, Any],
+        actor: str,
+        source: str | None = None,
+        on_step: Callable[[], None] | None = None,
+    ) -> JsonDict:
         _nope("the assembly plan")
 
     def propose_assembly(self, args: Mapping[str, Any], actor: str) -> JsonDict:

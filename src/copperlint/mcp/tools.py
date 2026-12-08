@@ -1856,9 +1856,17 @@ def t_get_assembly(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
 def t_assembly_step(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
     s = _session(env, ms, args)
     _write_gate(env, ms, s.info(), step=True)
-    out = s.assembly_step(args, ms.actor, args.get("source"))
-    n = int(out.get("auto", {}).get("steps", 0)) if args["answer"] == "auto" else 1
-    ms.session_steps += max(1, n) if out.get("result") in ("committed", "rolled_back", "running") else 0
+    auto = args["answer"] == "auto"
+    if auto:  # an auto run may take many steps: cap it to what the session budget has left
+        left = max(0, env.config.mcp_max_steps_per_session - ms.session_steps)
+        args = {**args, "max_steps": max(1, min(int(args.get("max_steps", 1)), left))}
+
+    def count() -> None:
+        ms.session_steps += 1  # each step the run takes, as it takes it
+
+    out = s.assembly_step(args, ms.actor, args.get("source"), count if auto else None)
+    if not auto and out.get("result") in ("committed", "rolled_back"):
+        ms.session_steps += 1
     if ms.explicit_txn:
         ms.txn_steps += 1
     card = out.get("card")

@@ -631,12 +631,24 @@ def load_plan(
     warnings: list[tuple[str, str]] = []
     claimed: set[int] = set()
     resolved: dict[str, tuple[int | None, str | None]] = {}
-    for c in doc["clusters"]:
-        for m in c["members"]:
+    by_id_row = {
+        row: m["id"]
+        for c in doc["clusters"]
+        for m in c["members"]
+        if (row := static.index.get(m["id"])) is not None
+    }
+    for ci, c in enumerate(doc["clusters"]):
+        for mi, m in enumerate(c["members"]):
             row = static.index.get(m["id"])
             if row is None:
                 if m.get("ref"):
                     row = resolve_token(static, intent, m["ref"])
+                if row is not None and row in by_id_row:
+                    raise _bad(
+                        f"clusters[{ci}].members[{mi}]",
+                        f"{m['id']} resolves by ref to {static.footprints[row].key}, "
+                        f"which member {by_id_row[row]} holds by id",
+                    )
                 if row is not None:
                     warnings.append(("resolved_by_ref", f"{m['id']} -> {static.footprints[row].key}"))
                 else:

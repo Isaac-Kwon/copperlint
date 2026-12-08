@@ -58,6 +58,20 @@ DEFS: Final[dict[str, Schema]] = {
     "mm": {"type": "number", "minimum": -2000, "maximum": 2000},
     "deg": {"type": "number", "minimum": -360, "maximum": 360},
     "edge": {"enum": ["N", "E", "S", "W"]},
+    "asmKind": {
+        "enum": [
+            "power",
+            "clock",
+            "analog_fe",
+            "converter",
+            "reference",
+            "digital",
+            "connector",
+            "glue",
+            "block",
+        ]
+    },
+    "asmDomain": {"enum": ["analog", "digital", "power", "mixed", None]},
     "score": obj(
         {
             "hard": {"type": "integer", "minimum": 0},
@@ -867,7 +881,8 @@ TOOLS: tuple[ToolDef, ...] = (
     ),
     ToolDef(
         "cancel_job",
-        "Stop a running placer job at its next budget check: status cancelled, nothing applied. A job that "
+        "Stop a running placer job at its next budget check: status cancelled, nothing applied. An assembly "
+        "auto job stops before its next step (steps already taken stay, each one undoable). A job that "
         "has finished is returned as it is.",
         _in({"job": _JOB}, ["job"]),
         _JOB_OUT,
@@ -1015,114 +1030,50 @@ _ASM_OUT_COMMON: dict[str, Schema] = {
     "plan_hash": {"type": ["string", "null"]},
     "state_hash": {"type": ["string", "null"]},
 }
-_ASM_OP = {
-    "oneOf": [
-        obj(
-            {
-                "op": {"const": "set"},
-                "cluster": ref("clusterId"),
-                "fields": obj(
-                    {
-                        "kind": {
-                            "enum": [
-                                "power",
-                                "clock",
-                                "analog_fe",
-                                "converter",
-                                "reference",
-                                "digital",
-                                "connector",
-                                "glue",
-                                "block",
-                            ]
-                        },
-                        "domain": {"enum": ["analog", "digital", "power", "mixed", None]},
-                        "region": nullable(ref("clusterId")),
-                        "order": {"type": "integer", "minimum": 0, "maximum": 9999},
-                        "slack_mm": nullable(ref("slackMm")),
-                        "member_slack_mm": {
-                            "type": "object",
-                            "additionalProperties": nullable(ref("slackMm")),
-                            "maxProperties": 40,
-                        },
-                        "seed": ref("ref"),
-                        "label": {"type": "string", "maxLength": 60},
-                        "note": {"type": "string", "maxLength": 200},
-                    },
-                    minProperties=1,
-                ),
-            },
-            ["op", "cluster", "fields"],
-        ),
-        obj(
-            {
-                "op": {"const": "add"},
-                "id": ref("clusterId"),
-                "parent": nullable(ref("clusterId")),
-                "kind": {
-                    "enum": [
-                        "power",
-                        "clock",
-                        "analog_fe",
-                        "converter",
-                        "reference",
-                        "digital",
-                        "connector",
-                        "glue",
-                        "block",
-                    ]
-                },
-                "seed": ref("ref"),
-                "members": arr(ref("ref"), maxItems=60),
-                "order": {"type": "integer", "minimum": 0, "maximum": 9999},
-            },
-            ["op", "id", "kind"],
-        ),
-        obj({"op": {"const": "remove"}, "cluster": ref("clusterId")}, ["op", "cluster"]),
-        obj(
-            {
-                "op": {"const": "move_members"},
-                "members": arr(ref("ref"), minItems=1, maxItems=60),
-                "to": nullable(ref("clusterId")),
-            },
-            ["op", "members", "to"],
-        ),
-        obj(
-            {
-                "op": {"const": "set_parent"},
-                "cluster": ref("clusterId"),
-                "parent": nullable(ref("clusterId")),
-            },
-            ["op", "cluster", "parent"],
-        ),
-        obj(
-            {
-                "op": {"const": "set_region"},
-                "region": obj(
-                    {
-                        "id": ref("clusterId"),
-                        "domain": {"enum": ["analog", "digital", "power", "mixed", None]},
-                        "polygon_mm": arr(arr(ref("mm"), minItems=2, maxItems=2), minItems=3, maxItems=64),
-                        "edge_band": obj(
-                            {
-                                "edge": ref("edge"),
-                                "depth_mm": {"type": "number", "exclusiveMinimum": 0, "maximum": 100},
-                            },
-                            ["edge", "depth_mm"],
-                        ),
-                    },
-                    ["id"],
-                    oneOf=[{"required": ["polygon_mm"]}, {"required": ["edge_band"]}],
-                ),
-            },
-            ["op", "region"],
-        ),
-        obj({"op": {"const": "remove_region"}, "id": ref("clusterId")}, ["op", "id"]),
-        obj({"op": {"const": "reset"}, "cluster": ref("clusterId")}, ["op", "cluster"]),
-        obj({"op": {"const": "params"}, "params": {"type": "object", "maxProperties": 12}}, ["op", "params"]),
-        obj({"op": {"const": "review"}, "state": {"const": "skipped"}}, ["op", "state"]),
-    ]
-}
+_ASM_OP = obj(
+    {
+        "op": {
+            "enum": [
+                "set",
+                "add",
+                "remove",
+                "move_members",
+                "set_parent",
+                "set_region",
+                "remove_region",
+                "reset",
+                "params",
+                "review",
+            ]
+        },
+        "cluster": ref("clusterId"),
+        "id": ref("clusterId"),
+        "parent": nullable(ref("clusterId")),
+        "kind": ref("asmKind"),
+        "seed": ref("ref"),
+        "order": {"type": "integer", "minimum": 0, "maximum": 9999},
+        "members": arr(ref("ref"), maxItems=60),
+        "to": nullable(ref("clusterId")),
+        "fields": {
+            "type": "object",
+            "properties": {"kind": ref("asmKind"), "domain": ref("asmDomain")},
+            "maxProperties": 12,
+            "description": "set: kind, domain, region, order, slack_mm, member_slack_mm, seed, label, note",
+        },
+        "region": {
+            "type": "object",
+            "properties": {"id": ref("clusterId"), "domain": ref("asmDomain")},
+            "description": "set_region: id, domain, polygon_mm [[x, y], ...] or edge_band {edge, depth_mm}",
+        },
+        "params": {"type": "object", "maxProperties": 12},
+        "state": {"const": "skipped"},
+    },
+    ["op"],
+)
+"""One op object; which fields an op needs is checked on the server (``intent.assembly.edits.apply_ops``,
+which reports each failing op in ``results``): set: cluster, fields. add: id, kind, parent?, seed?, members?,
+order?. remove / reset: cluster. move_members: members, to. set_parent: cluster, parent. set_region: region.
+remove_region: id. params: params. review: state."""
 
 TOOLS = TOOLS + (
     ToolDef(
