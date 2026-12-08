@@ -48,7 +48,11 @@ MISPLACED_KINDS: Final = ("sibling", "tie", "mirror", "shared", "acknowledged")
 """Causes of a ``misplaced`` part that are not a warning: the other group is a sibling under the same
 parent; the weights are equal; the pull comes from the part's twin (same value and footprint) in the other
 group; a second group pulls about as hard (a shared part); or the planner gave a reason (a member
-``reason``, or the group's ``note`` naming the part)."""
+``reason``, or an ``ack: <ref> <reason>`` line in the group's ``note``). Sibling, mirror and shared need
+the part to be tied to its own group too (``OWN_MIN``): a part with no tie to its group stays a warning."""
+OWN_MIN_SHARE: Final = 500
+"""(heuristic) Own-group weight, as a share (permille) of the outside weight, that is enough for a
+sibling, mirror or shared cause; ``MISPLACED_MIN`` alone is also enough."""
 NOTE_TAGS: Final = ("assume", "ask", "change")
 """Line prefixes collected from group notes: an assumption made, a question for a person, a change the
 planner cannot make itself (a missing part)."""
@@ -364,8 +368,17 @@ def limits(params: Params, box: Box | None) -> dict[str, Any]:
     return out
 
 
+_ACK_LINE: Final = re.compile(r"(?i)\back:\s*([^;\n]+)")
+_REF_LIKE: Final = re.compile(r"^[A-Za-z]+\d+[A-Za-z]?$")
+
+
 def _named(note: str, ref: str) -> bool:
-    return bool(note) and re.search(rf"(?<![A-Za-z0-9_]){re.escape(ref)}(?![A-Za-z0-9_])", note) is not None
+    """Whether an ``ack:`` line of the note names ``ref`` and gives a reason (words beyond references)."""
+    for m in _ACK_LINE.finditer(note or ""):
+        words = re.findall(r"[A-Za-z0-9_.+-]+", m.group(1))
+        if ref in words and any(not _REF_LIKE.match(w) for w in words):
+            return True
+    return False
 
 
 def _note_lines(plan: _Plan) -> dict[str, list[str]]:
@@ -444,6 +457,8 @@ def check_plan(
             return "acknowledged"
         if top == own:
             return "tie"
+        if own < MISPLACED_MIN and own * 1000 < OWN_MIN_SHARE * top:
+            return None  # no real tie to its own group: whatever else pulls it, it is a warning
         pull = sum(w for o, w in adj.get(r, ()) if home.get(o) == k)
         mirrored = sum(w for o, w in adj.get(r, ()) if home.get(o) == k and twin(r, o))
         if pull and 2 * mirrored >= pull:
@@ -606,7 +621,11 @@ def check_plan(
     return out
 
 
-def block_view(g: Graph, static: BoardStatic, plan: _Plan, limit: int = 400) -> dict[str, Any]:
+BLOCK_ROWS: Final = 500
+"""Leaf-pair rows the block view returns (the MCP page limit of the view)."""
+
+
+def block_view(g: Graph, static: BoardStatic, plan: _Plan, limit: int = BLOCK_ROWS) -> dict[str, Any]:
     """The graph at the plan's block level: leaf-to-leaf weights (each part counts in the group that names
     it) as rows, and root-to-root weights in the head, heaviest first, with the heaviest nets (``*``: a
     control net). The head counts unassigned parts as the check does (``unassigned_ok`` excluded) and

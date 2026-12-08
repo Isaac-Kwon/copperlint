@@ -62,11 +62,25 @@ WEIGHTING: Final = (
 )
 CONTROL_WORDS: Final = frozenset(
     """CS NCS SS NSS CE SEL EN ENA ENABLE OE RANGE RNG RST RESET NRST LDAC SYNC CLR SHDN PWDN MODE INT IRQ
-    ALERT FAULT PG PGOOD PWRGD RDY DRDY BUSY LATCH GPIO GPA GPB WP HOLD ADDR""".split()
+    ALERT FAULT PG PGOOD PWRGD RDY DRDY BUSY LATCH WP HOLD ADDR""".split()
+)
+GENERIC_WORDS: Final = frozenset({"GPIO", "GPA", "GPB"})
+EXPANDER_PORTS: Final = 8
+"""(heuristic) Fewest port pins of an expander-like part."""
+"""Port pins: a control word only on an expander-like part (port pins, none of ``MCU_WORDS``)."""
+DATA_WORDS: Final = frozenset(
+    """SDA SCL TX TXD RX RXD MOSI MISO SCK SCLK SDI SDO SI SO DIN DOUT DATA SDATA BCK BCLK LRCK LRCLK WS MCLK
+    SCKI I2S CLK""".split()
+)
+ANALOG_WORDS: Final = frozenset("ADC DAC AIN AOUT IN OUT INP INN VIN VOUT FB SENSE SNS REF VREF".split())
+MCU_WORDS: Final = frozenset(
+    "XIN XOUT XI XO XTAL OSC OSCIN OSCOUT SWCLK SWDIO SWD TCK TMS TDI TDO USB QSPI BOOT VCAP".split()
 )
 CONTROL: Final = (
-    "control net: its name, or an IC pin function on it, has a control word (CS, SEL, EN, RANGE, RESET, "
-    "LDAC, SYNC, CLR, GPIO, INT, FAULT, PG, ...); marked * in net lists"
+    "control net: a data word (SDA, SCL, TX, RX, MOSI, SCK, DOUT, BCK, CLK, ...) in its name wins; else a "
+    "control word (CS, SEL, EN, RANGE, RESET, LDAC, SYNC, CLR, INT, FAULT, PG, ...) in its name; else, when "
+    "no pin on it has a data or analog function (ADC, AIN, IN, OUT, FB, REF, ...), a control word in a pin "
+    "function, a port pin (GPIO, GPA, GPB) only on an expander; marked * in net lists"
 )
 MERGE_MIN: Final = 1000
 """(heuristic) Least link weight per master (milli-nets) for two candidate clusters to merge."""
@@ -240,6 +254,10 @@ def _words(text: str) -> list[str]:
     """Upper-case words of a net name or pin function, digits and an active-low ``n`` or ``~{}`` dropped
     (``/CH1/~{CS}_DAC`` -> CS, DAC; ``SEL1_1`` -> SEL; ``nFAULT`` -> FAULT)."""
     base = text.rsplit("/", 1)[-1].replace("~{", "").replace("}", "")
+    return _tokens(base)
+
+
+def _tokens(base: str) -> list[str]:
     out: list[str] = []
     for tok in re.split(r"[^A-Za-z0-9]+", base):
         if len(tok) > 1 and tok[0] == "n" and tok[1:2].isupper():
@@ -250,18 +268,54 @@ def _words(text: str) -> list[str]:
     return out
 
 
-def _control(net: str, pads: Sequence[tuple[Footprint, Any]]) -> str:
-    """Why ``net`` is a control net, else ``""``: a control word in its name, else in the function of a pin
-    of an IC on it (pin number suffix ``_12`` dropped), first by reference and pin."""
-    for w in _words(net):
+def _pin_words(pinfunction: str | None) -> list[str]:
+    """Words of every ``/`` alternative of a pin function (``SCL/GPIO5_7`` -> SCL, GPIO), the pin number
+    suffix ``_7`` dropped."""
+    fn = re.sub(r"_\d+$", "", pinfunction or "").replace("~{", "").replace("}", "")
+    return _tokens(fn.replace("/", " "))
+
+
+def _expanders(static: BoardStatic, roles: Sequence[str]) -> frozenset[str]:
+    """References of expander-like parts: an IC with at least ``EXPANDER_PORTS`` port pins (GPIO, GPA, GPB)
+    making at least half of its pins that are not power, and no clock, debug, USB (``MCU_WORDS``) or analog
+    pins; an MCU or a module has those."""
+    out: set[str] = set()
+    for r, fp in enumerate(static.footprints):
+        if roles[r] != "ic":
+            continue
+        ports = signal = 0
+        words: set[str] = set()
+        for p in fp.pads:
+            ws = _pin_words(p.pinfunction)
+            words.update(ws)
+            if p.pintype in ("power_in", "power_out") or not ws:
+                continue
+            signal += 1
+            ports += any(w in GENERIC_WORDS for w in ws)
+        if ports >= EXPANDER_PORTS and 2 * ports >= signal and not words & (MCU_WORDS | ANALOG_WORDS):
+            out.add(fp.ref)
+    return frozenset(out)
+
+
+def _control(net: str, pads: Sequence[tuple[Footprint, Any]], expanders: frozenset[str] = frozenset()) -> str:
+    """Why ``net`` is a control net, else ``""`` (``CONTROL``): data words in the name win, then a control
+    word in the name, then (no data or analog pin on the net) a control word in a pin function, first by
+    reference and pin; a port pin counts only on an expander."""
+    name = _words(net)
+    if any(w in DATA_WORDS for w in name):
+        return ""
+    for w in name:
         if w in CONTROL_WORDS:
             return f"name {w}"
-    for fp, p in sorted(pads, key=lambda t: (natural(t[0].ref), str(t[1].number))):
-        fn = re.sub(r"_\d+$", "", p.pinfunction or "")
-        if not fn:
-            continue
-        for w in _words(fn):
-            if w in CONTROL_WORDS:
+    if any(w in ANALOG_WORDS for w in name):
+        return ""
+    pins = sorted(pads, key=lambda t: (natural(t[0].ref), str(t[1].number)))
+    words = [(fp, _pin_words(p.pinfunction)) for fp, p in pins]
+    if any(w in DATA_WORDS or w in ANALOG_WORDS for _, ws in words for w in ws):
+        return ""
+    for fp, ws in words:
+        for w in ws:
+            if w in CONTROL_WORDS or (w in GENERIC_WORDS and fp.ref in expanders):
                 return f"pin {fp.ref}.{w}"
     return ""
 
@@ -350,6 +404,7 @@ def build_graph(
             if p.net is not None:
                 net_pads.setdefault(p.net, []).append((fp, p))
     rail_kinds = ("power", "ground")
+    expanders = _expanders(static, roles)
     mpns: dict[str, str] = {}
     for c in facts.get("components") or ():
         if isinstance(c, Mapping) and c.get("mpn"):
@@ -374,7 +429,7 @@ def build_graph(
         rows = on_net[net]
         if kinds.get(net) != "signal" or len(rows) < 2:
             continue
-        why = _control(net, net_pads.get(net, ()))
+        why = _control(net, net_pads.get(net, ()), expanders)
         if why:
             control[net] = why
         if len(rows) > FANOUT_MAX:

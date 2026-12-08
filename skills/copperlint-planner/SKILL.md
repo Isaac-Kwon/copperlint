@@ -100,9 +100,10 @@ the parts may sit anywhere.
    makes), `wide` (roots), `lone`, `deep`, `misplaced` (a part tied more strongly to an unrelated group) and
    `apart` (a dependent away from its master), and plan-wide the unassigned parts, the cut and your notes'
    `assume:`/`ask:`/`change:` lines. A tie to a sibling leaf, an equal tie, a mirror twin's pull and a part
-   shared by two groups are counted under `misplaced_ok`, not warned. Fix what you did not mean and check
-   again. It is advice, not a gate: keep a choice the documents support and give the member a `reason` (or
-   name it in the group's `note`); the check then counts it as acknowledged.
+   shared by two groups are counted under `misplaced_ok`, not warned, when the part is also tied to its own
+   group. Fix what you did not mean and check again. It is advice, not a gate: keep a choice the documents
+   support and give the member a `reason` (or write `ack: <ref> <reason>` in the group's `note`); the check
+   then counts it as acknowledged.
 2. **Author the whole grouping in one call.** `propose_assembly {start: "planner", plan, dry_run: true}`, then
    the same call without `dry_run`. `plan` is YAML text or an object:
    `order: [root ids]`, `groups: [{id, label, kind, domain, note, members: [refs or {ref, reason}],

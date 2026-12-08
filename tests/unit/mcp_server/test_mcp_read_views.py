@@ -464,3 +464,24 @@ def test_netgraph_blocks_limits_and_no_part_positions(ctx: Ctx) -> None:
     after = [pages(ctx, "get_netgraph", "lines", view="text")]
     after.append(ctx.c.ok("get_netgraph", session=ctx.sid, view="check", plan=spec)["head"])
     assert after == before  # parts moved: no output changes
+
+
+def test_netgraph_blocks_cache_follows_the_stored_plan(ctx: Ctx) -> None:
+    first = ctx.c.ok("propose_assembly", session=ctx.sid, start="proposal")
+    a = ctx.c.ok("get_netgraph", session=ctx.sid, view="blocks")
+    assert a["head"]["source"] == "stored plan" and a == ctx.c.ok(
+        "get_netgraph", session=ctx.sid, view="blocks"
+    )
+    spec = {"groups": [{"id": "a", "members": ["U1"]}, {"id": "b", "members": ["U2", "U3"]}]}
+    ctx.c.ok(
+        "propose_assembly",
+        session=ctx.sid,
+        start="planner",
+        plan=spec,
+        fill=False,
+        replace=True,
+        expected_doc_hash=first["doc_hash_after"],
+    )
+    b = ctx.c.ok("get_netgraph", session=ctx.sid, view="blocks")
+    assert b["graph_state"] != a["graph_state"]
+    assert all({r["a"], r["b"]} <= {"a", "b"} for r in b["rows"])
