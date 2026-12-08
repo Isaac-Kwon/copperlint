@@ -1862,11 +1862,15 @@ def t_assembly_step(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
         args = {**args, "max_steps": max(1, min(int(args.get("max_steps", 1)), left))}
 
     def count() -> None:
-        ms.session_steps += 1  # each step the run takes, as it takes it
+        with ms.lock:  # each step the run takes, as it takes it (on the run's own thread)
+            ms.session_steps += 1
 
-    out = s.assembly_step(args, ms.actor, args.get("source"), count if auto else None)
+    out = s.assembly_step(
+        args, ms.actor, args.get("source"), count if auto else None, should_yield=ms.should_yield
+    )
     if not auto and out.get("result") in ("committed", "rolled_back"):
-        ms.session_steps += 1
+        with ms.lock:
+            ms.session_steps += 1
     if ms.explicit_txn:
         ms.txn_steps += 1
     card = out.get("card")
@@ -1878,7 +1882,7 @@ def t_assembly_step(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
 def t_propose_assembly(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
     s = _session(env, ms, args)
     _write_gate(env, ms, s.info())
-    return s.propose_assembly(args, ms.actor)
+    return s.propose_assembly(args, ms.actor, should_yield=ms.should_yield)
 
 
 HANDLERS: dict[str, Handler] = {

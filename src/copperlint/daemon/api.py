@@ -433,13 +433,15 @@ def _assembly_overlays(s: DaemonServer, req: Request, m: re.Match[str]) -> Respo
     if not isinstance(show, bool):
         raise ServiceError("invalid_arguments", "show must be true or false")
     sess = _sess(s, m)
+    # the window's cookie login is the person; a bearer client is an agent: a pause or an escalation applies
+    actor = "agent:api" if req.auth == "bearer" else ACTOR
     if not show:
-        out = sess.clear_assembly_overlays(ACTOR)
+        out = sess.clear_assembly_overlays(actor)
     else:
         parts = doc.get("parts", list(ASM_PARTS))
         if not isinstance(parts, list) or not all(p in ASM_PARTS for p in parts):  # pyright: ignore[reportUnknownVariableType]
             raise ServiceError("invalid_arguments", f"parts must be a list of {', '.join(ASM_PARTS)}")
-        out = sess.render_assembly_overlays(list(parts), _opt_str(doc, "focus"), ACTOR)  # pyright: ignore[reportUnknownArgumentType]
+        out = sess.render_assembly_overlays(list(parts), _opt_str(doc, "focus"), actor)  # pyright: ignore[reportUnknownArgumentType]
     layer = sess.info().get("overlays", {}).get("layer")
     return _result({**out, "layer": layer})
 

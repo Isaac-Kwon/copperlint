@@ -222,7 +222,7 @@ def test_mcp_cannot_set_reviewed() -> None:
     assert model.effective_review(out) == "skipped"
 
 
-def test_a_stale_id_whose_ref_names_a_part_another_member_holds_by_id_is_refused() -> None:
+def test_a_stale_id_whose_ref_names_a_part_another_member_holds_by_id_stays_unresolved() -> None:
     static, facts, intent = _board()
     d = propose_plan(static, facts, intent, DEFAULT, None, board_file="b.kicad_pcb")
     doc = copy.deepcopy(d.doc)
@@ -230,6 +230,36 @@ def test_a_stale_id_whose_ref_names_a_part_another_member_holds_by_id_is_refused
     member = next(m for m in leaf["members"] if m["ref"] == "C1")
     other = next((c for c in doc["clusters"] if c is not leaf), leaf)
     other["members"].append({**member, "id": "/sA/pGONE"})
-    with pytest.raises(model.PlanError) as exc:
-        model.load_plan(doc, static, intent)
-    assert exc.value.code == "invalid_plan" and "holds by id" in exc.value.message
+    plan = model.load_plan(doc, static, intent)  # loads: the later member is left unresolved
+    row = static.index[member["id"]]
+    assert [w[0] for w in plan.warnings if w[0] != "new_parts"] == ["duplicate_member"]
+    assert member["id"] in next(w[1] for w in plan.warnings if w[0] == "duplicate_member")
+    assert sum(1 for c in plan.clusters for m in c.members if m.row == row) == 1
+    gone = next(m for c in plan.clusters for m in c.members if m.id == "/sA/pGONE")
+    assert gone.row is None
+    refreshed = model.normalize(doc, static)  # the writer never puts two members on one part
+    model.load_plan(refreshed, static, intent)
+    ids = [m["id"] for c in refreshed["clusters"] for m in c["members"]]
+    assert ids.count(member["id"]) == 1 and "/sA/pGONE" in ids
+
+
+def test_two_stale_ids_that_resolve_to_one_part_leave_the_later_unresolved() -> None:
+    static, facts, intent = _board()
+    d = propose_plan(static, facts, intent, DEFAULT, None, board_file="b.kicad_pcb")
+    doc = copy.deepcopy(d.doc)
+    leaf = next(c for c in doc["clusters"] if c["seed"] and c["seed"]["ref"] == "U1")
+    member = next(m for m in leaf["members"] if m["ref"] == "C1")
+    key = member["id"]
+    member["id"] = "/sA/pGONE1"
+    other = next((c for c in doc["clusters"] if c is not leaf), leaf)
+    other["members"].append({"id": "/sA/pGONE2", "ref": "C1"})
+    plan = model.load_plan(doc, static, intent)
+    order = [m["id"] for c in doc["clusters"] for m in c["members"] if m["id"].startswith("/sA/pGONE")]
+    codes = sorted(w[0] for w in plan.warnings if w[0] != "new_parts")
+    assert codes == ["duplicate_member", "resolved_by_ref"]
+    row = {m.id: m.row for c in plan.clusters for m in c.members}
+    assert row[order[0]] == static.index[key] and row[order[1]] is None  # the later one stays unresolved
+    refreshed = model.normalize(doc, static)
+    model.load_plan(refreshed, static, intent)
+    ids = [m["id"] for c in refreshed["clusters"] for m in c["members"]]
+    assert ids.count(key) == 1

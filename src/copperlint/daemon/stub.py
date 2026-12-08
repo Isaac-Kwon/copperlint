@@ -285,10 +285,13 @@ class StubSession:
         actor: str,
         source: str | None = None,
         on_step: Callable[[], None] | None = None,
+        should_yield: Callable[[], bool] | None = None,
     ) -> JsonDict:
         _nope("the assembly plan")
 
-    def propose_assembly(self, args: Mapping[str, Any], actor: str) -> JsonDict:
+    def propose_assembly(
+        self, args: Mapping[str, Any], actor: str, should_yield: Callable[[], bool] | None = None
+    ) -> JsonDict:
         _nope("the assembly plan")
 
     def set_assembly_review(self, state: str, by: str, actor: str) -> JsonDict:

@@ -180,8 +180,12 @@ def test_overlays(ui: Ui) -> None:
     )
     r = ui.post(f"{base}/overlays", {"show": False})
     assert r.json()["deleted"] == 3
-    # bearer works too
+    # bearer works too, as an agent (a pause or an escalation applies to it)
     assert ui.run.request("POST", f"{base}/overlays", body={"show": False}).status == 200
+    assert [c for c in sess.asm_calls if c[0] == "clear"][-1] == ("clear", "agent:api")
+    body = {"show": True, "parts": ["bodies"]}
+    assert ui.run.request("POST", f"{base}/overlays", body=body).status == 200
+    assert [c for c in sess.asm_calls if c[0] == "overlays"][-1][1] == (["bodies"], None, "agent:api")
     for bad in (
         {},
         {"show": "yes"},
