@@ -1271,50 +1271,54 @@ TOOLS = TOOLS + (
     ),
     ToolDef(
         "propose_assembly",
-        "Create or edit the assembly plan. start 'planner': your grouping (plan) in one call; fill (default "
-        "true) forms small leaves (decaps, regulator, dedicated-pin parts) inside each group; parts no group "
-        "names stay loose (unassigned). start 'proposal': the automatic draft. Replacing needs replace and "
-        "expected_doc_hash. ops (up to 200): one all-or-nothing sequence, valid after the last op; results "
-        "per op, also on failure. expected_plan_hash guards the plan part, expected_doc_hash every field. "
+        "Create or edit the assembly plan. start 'planner': your grouping (plan); fill (default) "
+        "forms leaves of decaps, regulator and dedicated-pin parts inside each group; parts no group "
+        "names stay unassigned. "
+        "start 'proposal': the automatic draft. Replacing needs replace + "
+        "expected_doc_hash. ops (up to 200): all-or-nothing, valid after the last op; results "
+        "per op, even on failure. expected_plan_hash guards the plan, expected_doc_hash every field. "
         "review: skipped only.",
         _in(
             {
                 "start": {"enum": ["proposal", "planner"]},
                 "plan": {
                     "anyOf": [{"type": "string", "maxLength": 262144}, {"type": "object"}],
-                    "description": "start planner, YAML text or object: order [root ids], groups [{id, "
+                    "description": "start planner, YAML or object: order [root ids], groups [{id, "
                     "label?, kind?, domain?, note?, region?, slack_mm?, members [ref|{ref, reason}], "
                     "member_slack {ref: mm}?, order?, children?, seed?, single? + single_reason}], "
-                    "unassigned_ok [ref|{ref, reason}]?, params?, regions?. A dry run returns fill_preview "
-                    "(preview_groups)",
+                    "unassigned_ok [ref|{ref, reason}]?, params?, regions?. {id, mirror {of, ...}} "
+                    "copies a group",
                 },
                 "fill": {"type": "boolean", "default": True},
                 "preview_groups": arr(ref("clusterId"), maxItems=50),
+                "report": {"enum": ["summary", "compact", "full"]},
+                "cursor": ref("cursor"),
                 "replace": {"type": "boolean", "default": False},
                 "ops": arr(_ASM_OP, maxItems=200),
                 "expected_plan_hash": ref("hash"),
                 "expected_doc_hash": ref("hash"),
                 "dry_run": {"type": "boolean", "default": False},
             },
-            anyOf=[{"required": ["start"]}, {"required": ["ops"]}],
+            anyOf=[{"required": ["start"]}, {"required": ["ops"]}, {"required": ["cursor"]}],
         ),
         obj(
             {
                 "session": ref("session"),
                 **{k: _ANY for k in ("results", "diff", "warnings", "review", "dry_run", "plan_path")},
+                **{k: _ANY for k in ("report", "page", "ignored_args", "of_call")},
                 "plan_hash_before": {"type": ["string", "null"]},
                 "plan_hash_after": {"type": ["string", "null"]},
                 "doc_hash_before": {"type": ["string", "null"]},
                 "doc_hash_after": {"type": ["string", "null"]},
                 "results_omitted": _I,
-                **{k: _ANY for k in ("unassigned", "filled", "fill_preview", "restarted")},
+                **{k: _ANY for k in ("unassigned", "filled", "restarted")},
                 "written": _B,
                 "error": obj(
                     {"code": _S, "message": _S, "retryable": _B, "hint": _S, "details": {"type": "object"}},
                     ["code", "message", "retryable"],
                 ),
             },
-            ["session", "plan_hash_after", "written"],
+            ["session", "written"],
         ),
         writes=True,
     ),

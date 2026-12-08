@@ -235,24 +235,51 @@ def test_the_fill_places_a_blocks_own_parts_only_inside_that_block() -> None:
     assert out.filled == {"leaves": 1, "parts": 4}
     codes = [w["code"] for w in out.warnings]
     assert codes == ["ties_lost", "shared_rail", "fill_rejected", "fill_note"]  # one per code
-    assert out.warnings[2]["detail"].startswith("2x, first ")
-    assert "ties_lost" not in leaf  # a shared-rail loss is a note and a preview line, not a lost tie
+    assert out.warnings[2] == {"code": "fill_rejected", "count": 2, "detail": "blk-pwr: C1602"}
+    assert "ties_lost" not in leaf  # a shared-rail loss is counted, not a lost tie
     assert out.warnings[1]["detail"].startswith("1 shared-rail decap(s) given to another IC")
-    assert {"note": "a note from the fill"} in out.preview
-    preview = {(p["ref"], bool(p.get("lost"))): p for p in out.preview if "ref" in p}
-    assert preview["C1602", False]["to"] == "ldo1"
-    assert preview["C1602", False]["why"] == "PWR-LDO-CAP, regulator_pin:OUT"
-    assert preview["R1", False]["why"] == "stays" and preview["U312", False]["to"] == "blk-shared"
-    assert preview["C1622", True]["seed"] == "U1604" and preview["C1622", True]["to"] == "blk-pwr.U1602"
-    assert preview["C1602", True]["seed"] == "U1602" and preview["C1602", True]["to"] == "ldo1"
-    assert preview["C1602", True]["why"] == "PROX-DECAP, shared_rail"
+    rep = out.report
+    assert {"code": "fill_note", "detail": "a note from the fill"} in rep["warnings"]
+    assert [w["detail"] for w in rep["warnings"] if w["code"] == "fill_rejected"] == [
+        "blk-pwr: C1602",
+        "blk-ch: U1604",
+    ]  # every warning, uncut, in the report
+    leaves = {lf["leaf"]: lf for lf in rep["leaves"]}
+    assert leaves["ldo1"] == {
+        "leaf": "ldo1",
+        "block": "blk-pwr",
+        "seed": "U1604",
+        "new": False,
+        "add": [
+            {"ref": "C1602", "rule": "PWR-LDO-CAP", "via": "regulator_pin:OUT", "on": None}
+        ],  # no rail shared but ground
+    }
+    assert leaves["blk-pwr.U1602"]["new"] and [a["ref"] for a in leaves["blk-pwr.U1602"]["add"]] == ["C1622"]
+    assert leaves["blk-pwr.U1602"]["add"][0]["on"] == "AVDD12"  # the rail both share
+    assert rep["lost"] == [
+        {
+            "ref": "C1622", "block": "blk-pwr", "master": "U1604", "rule": "PROX-DECAP", "via": "sheet",
+            "why": "precedence", "in": "blk-pwr.U1602", "master_in": "ldo1",
+        }
+    ]  # fmt: skip
+    loose = {blk["block"]: blk["parts"] for blk in rep["loose"]}
+    assert loose["blk-ch"] == [{"ref": "R1", "why": "rejected", "detail": "the leaf of U1604"}]
+    assert loose["blk-shared"] == [{"ref": "U312", "why": "no_tie"}]
+    assert rep["summary"] == {
+        "fill": True, "parts": 4, "leaves": 3, "new_leaves": 1, "lost": {"precedence": 1}, "shared_rail": 1,
+        "loose": {"no_tie": 1, "rejected": 1}, "mirrors": 0, "warnings": 5, "unassigned": 0,
+    }  # fmt: skip
+    for lf in rep["leaves"]:  # the report says what the plan holds
+        tied = {m["ref"] for m in by[lf["leaf"]]["members"] if m.get("tie")}
+        assert {a["ref"] for a in lf["add"]} == tied
     model.load_plan(out.doc, static, intent, board_file="b.kicad_pcb")
     schema = json.loads(SCHEMA.read_text(encoding="utf-8"))
     Draft202012Validator(schema).validate(json.loads(model.dumps_json(out.doc)))
     off = author(
         SPEC, static, {}, intent, DEFAULT, board_file="b.kicad_pcb", actor=ACTOR, fill=False, fill_fn=fill
     )
-    assert "blk-pwr.U1602" not in _by(off.doc) and off.preview == []
+    assert "blk-pwr.U1602" not in _by(off.doc) and "leaves" not in off.report
+    assert off.report["summary"]["fill"] is False
 
 
 def test_the_real_fill_gathers_support_parts_under_their_ic_inside_the_block() -> None:
@@ -280,7 +307,7 @@ def test_the_real_fill_gathers_support_parts_under_their_ic_inside_the_block() -
     assert set(_refs(by["blk-pwr"])) == {"C1", "C2", "R1", "R2", "R3", "R4"} - {m["ref"] for m in moved}
     assert "C9" in _refs(by["load"]) or "C9" in _refs(by["blk-load"])  # never across the block boundary
     again = author(spec, static, facts, intent, DEFAULT, board_file="b", actor=ACTOR)
-    assert model.dumps(again.doc) == model.dumps(out.doc) and again.preview == out.preview
+    assert model.dumps(again.doc) == model.dumps(out.doc) and again.report == out.report
 
 
 def test_a_leaf_without_a_seed_prefers_a_held_part_then_an_ic_over_a_passive() -> None:
@@ -301,7 +328,7 @@ def test_a_leaf_without_a_seed_prefers_a_held_part_then_an_ic_over_a_passive() -
     assert by["b"]["seed"]["ref"] == "C1602"  # a seed the spec names is kept
     assert by["held"]["seed"]["ref"] == "C101"  # a locked or held part first
     assert by["caps"]["seed"]["ref"] == "C102"  # only passives: the first, with a warning
-    assert out.warnings == [{"code": "passive_seed", "detail": "2x, first held: C101"}]
+    assert out.warnings == [{"code": "passive_seed", "count": 2, "detail": "held: C101"}]
     assert by["ldo"]["label"] == "LDO"  # a label the planner wrote is kept on a leaf
     assert fill.groups == []  # leaves are not offered to the fill
 
@@ -389,7 +416,7 @@ def test_notes_up_to_1000_characters_labels_cut_with_a_warning() -> None:
     out = author(spec, static, {}, intent, DEFAULT, board_file="b", actor=ACTOR, fill_fn=_no_fill)
     by = _by(out.doc)
     assert by["blk-pwr"]["note"] == cited and len(by["blk-ch"]["label"]) == model.LABEL_MAX
-    assert {"code": "label_cut", "detail": "blk-ch: cut to 60 characters"} in out.warnings
+    assert {"code": "label_cut", "count": 1, "detail": "blk-ch: cut to 60 characters"} in out.warnings
     schema = json.loads(SCHEMA.read_text(encoding="utf-8"))
     Draft202012Validator(schema).validate(json.loads(model.dumps_json(out.doc)))
     model.load_plan(out.doc, static, intent, board_file="b")

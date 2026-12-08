@@ -31,7 +31,7 @@ from typing import Any, Final, cast
 from copperlint.core.model import BoardStatic
 from copperlint.core.units import mm_to_nm
 from copperlint.intent.assembly import author as au
-from copperlint.intent.assembly import model
+from copperlint.intent.assembly import mirror, model
 from copperlint.intent.assembly.graph import Graph, block_rows, mm2, natural, w_out
 from copperlint.intent.assembly.params import ParamError, Params, from_doc
 from copperlint.rules.tokens import resolve
@@ -154,9 +154,9 @@ def _list(v: Any) -> list[Any]:
 
 
 def _lenient(spec: Mapping[str, Any], static: BoardStatic, intent: Mapping[str, Any]) -> _Plan:
-    """A spec with errors read as far as it goes: unknown names, second claims, values of the wrong type
-    and bad ids are skipped (a bad id gets a generated one); the author's limits on groups, part names and
-    depth hold here too."""
+    """A spec with errors read as far as it goes: mirrors expanded as far as they map, unknown names, second
+    claims, values of the wrong type and bad ids skipped (a bad id gets a generated one); the author's limits
+    on groups, part names and depth hold here too."""
     groups: dict[str, _Grp] = {}
     claimed: set[int] = set()
     tokens = 0
@@ -213,10 +213,28 @@ def _lenient(spec: Mapping[str, Any], static: BoardStatic, intent: Mapping[str, 
                 g.children.append(cid)
         return gid
 
+    class _Quiet:  # mirror expansion without its reports (the author's errors are kept), on the same budget
+        def err(self, path: str, message: str, code: str = "invalid_plan") -> None:
+            pass
+
+        def warn(self, code: str, detail: str) -> None:
+            pass
+
+        def tick(self, path: str) -> None:
+            nonlocal tokens
+            tokens += 1
+            if tokens > au.MAX_TOKENS:
+                raise _Stop
+
     roots: list[str] = []
     ok: set[int] = set()
+    raw_groups = _list(spec.get("groups"))
     try:
-        for i, raw in enumerate(_list(spec.get("groups"))):
+        raw_groups = mirror.expand(raw_groups, static, intent, _Quiet()).groups
+    except _Stop:
+        tokens = 0  # read the groups as written
+    try:
+        for i, raw in enumerate(raw_groups):
             x = walk(raw, None, i, 0)
             if x is not None:
                 roots.append(x)

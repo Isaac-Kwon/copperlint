@@ -84,6 +84,13 @@ class TieSet:
     """Winning ties, sorted by ``(seed, sat)`` rows."""
     lost: tuple[Tie, ...]
     notes: tuple[str, ...]
+    dropped: tuple[Tie, ...] = ()
+    """Candidate ties ``allow`` refused (a group boundary between satellite and seed), sorted by
+    ``(sat, rank, seed, rule)``; they never reach the resolution."""
+    held_out: tuple[tuple[int, str, str], ...] = ()
+    """Parts left out of every tie on purpose: ``(row, why, detail)`` with ``why`` ``bulk`` (a bulk
+    capacitor joins only a regulator or power stage) or ``ambiguous`` (a decap of a rail no IC can be chosen
+    for); sorted by row."""
 
 
 class _FactsCtx:
@@ -131,6 +138,7 @@ def derive_ties(
     resolution, so a part whose best home is not allowed falls back to the next one."""
     notes: list[str] = []
     cands: list[Tie] = []
+    held_out: list[tuple[int, str, str]] = []
     fps = static.footprints
 
     def add(
@@ -146,6 +154,9 @@ def derive_ties(
         for c in px.as_list(facts.get("decap_candidates"))
         if (r := _facts_row(static, c.get("component"))) is not None
     }
+    held_out.extend(
+        (r, "bulk", "joins a leaf only through a regulator") for r, k in klass.items() if k == "bulk"
+    )
     homes, ambiguous, hnotes = dh.derive_homes(static, intent, facts, netlist=True)
     notes.extend(hnotes)
     for h in homes:
@@ -161,6 +172,7 @@ def derive_ties(
     notes.extend(pnotes)
     for a in left:
         notes.append(f"{fps[a.cap].ref}: decap of {a.net} is ambiguous between {len(a.ics)} ICs; left loose")
+        held_out.append((a.cap, "ambiguous", f"decap of {a.net} between {len(a.ics)} ICs"))
 
     # PROX-CRIT: facts crystals, then declared entries
     for cr in sorted(
@@ -276,10 +288,21 @@ def derive_ties(
             pads = tuple(i for i, pad in enumerate(fps[seed].pads) if pad.net in nets)
             add(p, seed, "ESD-FIRST", "esd_line", RANK_ESD, pads)
 
+    dropped: list[Tie] = []
     if allow is not None:
-        cands = [t for t in cands if allow(t.sat, t.seed)]
+        kept: list[Tie] = []
+        for t in cands:
+            (kept if allow(t.sat, t.seed) else dropped).append(t)
+        dropped.sort(key=lambda t: (t.sat, t.rank, t.seed, t.rule))
+        cands = kept
     ties, lost = _resolve(cands)
-    return TieSet(tuple(ties), tuple(lost), tuple(sorted(set(notes))))
+    return TieSet(
+        tuple(ties),
+        tuple(lost),
+        tuple(sorted(set(notes))),
+        tuple(dropped),
+        tuple(sorted(set(held_out))),
+    )
 
 
 def _natural(ref: str) -> tuple[tuple[int, int, str], ...]:

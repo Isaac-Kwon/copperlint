@@ -31,6 +31,7 @@ from copperlint.daemon import readviews as rv
 from copperlint.daemon.errors import ServiceError
 from copperlint.daemon.security import validate_client_path, validate_export_dest
 from copperlint.daemon.service import BoardSessionService, Daemon, SessionSpec
+from copperlint.intent.assembly import report as asm_report
 from copperlint.intent.entries import LIST_KINDS
 from copperlint.mcp import schemas
 from copperlint.mcp.paging import (
@@ -833,7 +834,8 @@ def _open_cursor(
 ) -> tuple[JsonDict, JsonDict, list[str]]:
     d = decode_cursor(cursor, tool, sid)
     filters = env.filters.get(d["f"])
-    if filters is None:
+    # (an entry that names its tool and session answers only those: a cursor forged from another's is stale)
+    if filters is None or filters.get("_k", tool) != tool or filters.get("sid", sid) != sid:
         raise ServiceError("cursor_expired", "cursor expired; fetch the first page again")
     ignored = sorted(k for k in args if k not in ("cursor", "session"))
     return d, filters, ignored
@@ -2359,11 +2361,95 @@ def _forbid_reviewed(name: str, args: JsonDict) -> None:
         )
 
 
+_REPORT_HEAD: Final = ("plan_hash_after", "doc_hash_after", "written", "dry_run")
+
+
+def _report_page(sid: str, out: JsonDict, stored: Mapping[str, Any], offset: int, advance: bool) -> None:
+    """Add to ``out`` the page of a stored fill report from ``offset`` that fits beside what ``out`` holds
+    (``report``, with the summary on the first page, and ``page``). With ``advance`` (a cursor page) at least
+    one row goes, cut to fit (``cut: true``) when even it alone is over the budget, so a cursor always moves
+    on; else no rows when not even one fits beside the rest of the result."""
+    rows: list[Any] = stored["rows"]
+    view: str = stored["view"]
+    total = len(rows)
+
+    def build(chunk: Sequence[Any]) -> JsonDict:
+        end = offset + len(chunk)
+        state = stored["head"].get("doc_hash_after") or "sha256:0"
+        nxt = encode_cursor("propose_assembly", state, stored["fh"], end, sid) if end < total else None
+        return {
+            **out,
+            "report": asm_report.page(view, stored["summary"] if offset == 0 else None, chunk),
+            "page": {"total": total, "offset": offset, "returned": len(chunk), "next_cursor": nxt},
+        }
+
+    _, page, fits = fit_rows(build, rows[offset:], total)
+    if not fits:
+        page = _cut_row(build, rows[offset]) if advance and offset < total else build([])
+    out.update(page)
+
+
+def _cut_row(build: Callable[[Sequence[Any]], JsonDict], row: tuple[str, Mapping[str, Any]]) -> JsonDict:
+    """The page of one report row over the budget, its long texts and lists cut (``cut: true``)."""
+    section, body = row
+    for most in (400, 100, 20, 0):
+        cut: JsonDict = {k: v[:most] if isinstance(v, (str, list)) else v for k, v in body.items()}
+        page = build([(section, {**cut, "cut": True})])
+        if size(page) <= BUDGET:
+            return page
+    return build([(section, {"cut": True})])
+
+
+def _attach_report(env: ToolEnv, sid: str, out: JsonDict, report: Mapping[str, Any], args: JsonDict) -> None:
+    """Put the first page of the fill report in a ``propose_assembly`` result, in the budget the rest of the
+    result leaves; the rest is kept for ``propose_assembly {cursor}``."""
+    view = str(args.get("report", "compact"))
+    groups = args.get("preview_groups")
+    rows = asm_report.rows(report, view, groups if isinstance(groups, list) else None)
+    head = {k: out.get(k) for k in _REPORT_HEAD}
+    fh = filter_hash({"_k": "propose_assembly", "sid": sid, "view": view, "head": head, "rows": rows})
+    stored: JsonDict = {
+        "_k": "propose_assembly",
+        "sid": sid,
+        "rows": rows,
+        "view": view,
+        "summary": report.get("summary") or {},
+        "head": head,
+        "fh": fh,
+    }
+    env.filters.put(fh, stored)
+    _report_page(sid, out, stored, 0, advance=False)
+
+
+def _propose_page(env: ToolEnv, s: BoardSessionService, args: JsonDict) -> JsonDict:
+    """``propose_assembly {cursor}``: the next page of the fill report of an earlier call; reads only and
+    writes nothing (``written: false``; the earlier call's hashes are under ``of_call``)."""
+    if any(k in args for k in ("start", "ops", "plan")):
+        raise ServiceError(
+            "invalid_arguments", "a cursor continues the report of an earlier call: send it alone"
+        )
+    d, stored, ignored = _open_cursor(env, "propose_assembly", s.sid, args["cursor"], args)
+    if "_k" not in stored:  # another tool's query under a forged cursor
+        raise ServiceError("cursor_expired", "cursor expired; fetch the first page again")
+    out: JsonDict = {"session": s.sid, "written": False, "of_call": dict(stored["head"])}
+    if ignored:
+        out["ignored_args"] = ignored
+    _report_page(s.sid, out, stored, d["o"], advance=True)
+    return out
+
+
 def t_propose_assembly(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
     s = _session(env, ms, args)
+    if "cursor" in args:
+        return _propose_page(env, s, args)
     _write_gate(env, ms, s.info())
     try:
-        return s.propose_assembly(args, ms.actor, should_yield=ms.should_yield)
+        out = s.propose_assembly(args, ms.actor, should_yield=ms.should_yield)
+        report = out.pop("report", None)
+        if isinstance(report, dict):
+            _shrink_assembly(out)  # the rest of the result first; the report pages
+            _attach_report(env, s.sid, out, report, args)  # pyright: ignore[reportUnknownArgumentType]
+        return out
     except ServiceError as exc:
         det = exc.details or {}
         if "results" not in det:
