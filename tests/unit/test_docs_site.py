@@ -1,0 +1,175 @@
+"""The documentation generator, the site leak check and the sub-path link check."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+from pathlib import Path
+from typing import Any
+
+from copperlint.rules.registry import load_catalog
+
+ROOT = Path(__file__).resolve().parents[2]
+
+# Built from parts so this file does not match the repository hygiene scan.
+PRIVATE = "docs/priv" + "ate/notes.md"
+PLANNING = "see D-0" + "41 for details"
+HOME = "C:/Users/" + "someone/work"
+
+
+def _script(name: str) -> Any:
+    spec = importlib.util.spec_from_file_location(name, ROOT / "scripts" / f"{name}.py")
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+build_docs = _script("build_docs")
+check_site = _script("check_site")
+check_links = _script("check_links")
+
+
+# ---- rule reference -------------------------------------------------------------------------------------
+
+
+def test_every_catalogue_row_has_a_page_and_an_index_row() -> None:
+    pages = build_docs.rule_pages()
+    index = pages["rules/index.md"]
+    for entry in load_catalog():
+        slug = entry.id.lower()
+        assert f"rules/{slug}.md" in pages, entry.id
+        assert f"[{entry.id}]({slug}.md)" in index
+        assert pages[f"rules/{slug}.md"].startswith(f"# {entry.id}\n")
+
+
+def test_rule_pages_are_deterministic() -> None:
+    assert build_docs.rule_pages() == build_docs.rule_pages()
+
+
+def test_rule_pages_carry_no_internal_ids_or_paths() -> None:
+    for rel, text in build_docs.rule_pages().items():
+        assert check_site.scan_text(text, check_site._runtime_home()) == [], rel  # pyright: ignore[reportPrivateUsage]
+
+
+def test_parameter_sources_are_kept_verbatim() -> None:
+    pages = build_docs.rule_pages()
+    assert "provisional default (off)" in pages["rules/hpwl.md"]
+    heuristics = [t for t in pages.values() if "(heuristic)" in t]
+    assert heuristics, "a catalogue with heuristic limits must show the wording"
+
+
+def test_example_findings_come_from_the_golden_reports() -> None:
+    page = build_docs.rule_pages()["rules/hpwl.md"]
+    golden = json.loads((ROOT / "tests" / "golden" / "hasp-switchplate" / "HPWL.json").read_text("utf-8"))
+    assert golden["violations"][0]["id"] in page
+
+
+def test_planned_and_manual_rows_get_pages() -> None:
+    pages = build_docs.rule_pages()
+    assert "planned and not implemented" in pages["rules/layer-route.md"]
+    assert "manual item" in pages["rules/manual-silk.md"]
+
+
+# ---- schemas and demo -----------------------------------------------------------------------------------
+
+
+def test_schema_index_lists_every_schema_file() -> None:
+    text = build_docs.schema_index()
+    for f in (ROOT / "schemas").glob("*.schema.json"):
+        assert f"({f.name})" in text
+
+
+def test_demo_covers_only_committed_boards_with_their_licences() -> None:
+    boards = build_docs.committed_boards()
+    assert boards and all("fetched" not in str(p) for p in boards.values())
+    licences = build_docs.fixture_licences()
+    assert set(boards) <= set(licences)
+    page = build_docs.demo_page(boards, licences)
+    for name in boards:
+        assert f"reports/{name}.json" in page
+        assert licences[name]["licence"] in page
+
+
+def test_demo_report_is_valid_and_stable() -> None:
+    board = next(iter(build_docs.committed_boards().values()))
+    a = build_docs.lint_report_text(board)
+    assert a == build_docs.lint_report_text(board)
+    assert json.loads(a)["schema"].startswith("copperlint/report@")
+    assert check_site.scan_text(a, check_site._runtime_home()) == []  # pyright: ignore[reportPrivateUsage]
+
+
+# ---- leak check -----------------------------------------------------------------------------------------
+
+
+def test_leak_check_passes_a_clean_site(tmp_path: Path) -> None:
+    (tmp_path / "index.html").write_text("<p>copperlint rules and examples</p>", encoding="utf-8")
+    assert check_site.scan_site(tmp_path) == []
+    assert check_site.main([str(tmp_path)]) == 0
+
+
+def test_leak_check_flags_each_kind(tmp_path: Path) -> None:
+    (tmp_path / "a.html").write_text(f"<p>{PRIVATE}</p>", encoding="utf-8")
+    (tmp_path / "b.json").write_text(json.dumps({"x": PLANNING}), encoding="utf-8")
+    (tmp_path / "c.js").write_text(f"var p = '{HOME}';", encoding="utf-8")
+    problems = "\n".join(check_site.scan_site(tmp_path))
+    assert "a.html: private path" in problems
+    assert "b.json: planning id" in problems
+    assert "c.js: home folder path" in problems
+    assert check_site.main([str(tmp_path)]) == 1
+
+
+def test_leak_check_flags_a_private_file_name(tmp_path: Path) -> None:
+    folder = tmp_path / ("priv" + "ate")
+    folder.mkdir()
+    (folder / "x.bin").write_bytes(b"\x00")
+    assert any("file name" in p for p in check_site.scan_site(tmp_path))
+
+
+def test_leak_check_usage_error(tmp_path: Path) -> None:
+    assert check_site.main([str(tmp_path / "missing")]) == 2
+
+
+# ---- link check -----------------------------------------------------------------------------------------
+
+
+def _site(tmp_path: Path, index_body: str) -> Path:
+    site = tmp_path / "site"
+    (site / "guide").mkdir(parents=True)
+    (site / "index.html").write_text(
+        f'<html><head><link rel="stylesheet" href="style.css"></head><body id="top">{index_body}</body></html>',
+        encoding="utf-8",
+    )
+    (site / "style.css").write_text("body { background: url(img/bg.png) }", encoding="utf-8")
+    (site / "img").mkdir()
+    (site / "img" / "bg.png").write_bytes(b"png")
+    (site / "guide" / "index.html").write_text(
+        '<h2 id="part">Part</h2><a href="../">home</a>', encoding="utf-8"
+    )
+    return site
+
+
+def test_link_check_accepts_relative_links_under_a_sub_path(tmp_path: Path) -> None:
+    site = _site(
+        tmp_path,
+        '<a href="guide/">g</a> <a href="guide/#part">p</a> <a href="#top">t</a> '
+        '<a href="https://elsewhere.invalid/x">out</a> <a href="https://example.invalid/copperlint/guide/">c</a>',
+    )
+    assert check_links.check(site) == []
+
+
+def test_link_check_finds_broken_and_root_absolute_links(tmp_path: Path) -> None:
+    site = _site(
+        tmp_path,
+        '<a href="nope/">a</a> <a href="/guide/">b</a> <a href="guide/#missing">c</a> <img src="img/none.png">',
+    )
+    problems = "\n".join(check_links.check(site))
+    assert "nope/" in problems
+    assert "root-absolute URL outside /copperlint/: /guide/" in problems
+    assert "no #missing" in problems
+    assert "img/none.png" in problems
+
+
+def test_link_check_follows_the_viewer_report_parameter(tmp_path: Path) -> None:
+    site = _site(tmp_path, '<a href="guide/?report=../reports/a.json">v</a>')
+    assert any("report parameter" in p for p in check_links.check(site))

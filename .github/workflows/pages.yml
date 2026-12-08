@@ -1,0 +1,66 @@
+name: pages
+
+# Builds the documentation site and publishes it with GitHub Pages ("GitHub Actions" build type).
+# The public URL, and so the base path, comes from actions/configure-pages and is passed to the
+# build as SITE_URL; nothing in the repository hard-codes a host.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+
+      - name: Install dependencies (runtime and docs group)
+        run: uv sync --locked --no-default-groups --group docs
+
+      - name: Configure Pages
+        id: pages
+        uses: actions/configure-pages@v5
+
+      - name: Build the site
+        env:
+          SITE_URL: ${{ steps.pages.outputs.base_url }}
+        run: uv run --no-sync python scripts/build_docs.py
+
+      - name: Check links and assets under the base path
+        env:
+          SITE_URL: ${{ steps.pages.outputs.base_url }}
+        run: uv run --no-sync python scripts/check_links.py build/site --site-url "$SITE_URL/"
+
+      - name: Leak check
+        run: uv run --no-sync python scripts/check_site.py build/site
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: build/site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

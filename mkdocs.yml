@@ -1,0 +1,51 @@
+# Documentation site. Built by scripts/build_docs.py, which stages tracked inputs (docs/site, the rule
+# catalogue, schemas, fixtures and the static viewer) into build/docs-src and then runs mkdocs.
+site_name: copperlint
+site_description: Lint and AI harness for PCB floorplanning in KiCad.
+# The base path comes from the SITE_URL environment variable (the Pages workflow passes the value that
+# actions/configure-pages reports). The default only serves local previews and the sub-path link check.
+site_url: !ENV [SITE_URL, "https://example.invalid/copperlint/"]
+repo_url: https://github.com/Isaac-Kwon/copperlint
+repo_name: Isaac-Kwon/copperlint
+docs_dir: build/docs-src
+site_dir: build/site
+use_directory_urls: true
+strict: true
+
+theme:
+  name: material
+  font: false # no web fonts from third-party hosts
+  features:
+    - navigation.sections
+    - navigation.top
+    - content.code.copy
+  palette:
+    - scheme: default
+      toggle: {icon: material/weather-night, name: Switch to dark mode}
+    - scheme: slate
+      toggle: {icon: material/weather-sunny, name: Switch to light mode}
+
+markdown_extensions:
+  - admonition
+  - tables
+  - toc: {permalink: true}
+  - pymdownx.highlight
+  - pymdownx.superfences
+
+nav:
+  - Home: index.md
+  - Guide:
+      - Lint and reports: guide/lint.md
+      - Design intent: guide/intent.md
+      - KiCad plugin and dashboard: guide/plugin-dashboard.md
+      - Daemon and MCP: guide/daemon-mcp.md
+      - Placer: guide/placer.md
+      - KiCad custom rules: guide/dru.md
+  - Rules: rules/index.md
+  - Schemas: schemas/index.md
+  - Demo: demo/index.md
+
+validation:
+  omitted_files: ignore
+  absolute_links: warn
+  unrecognized_links: warn
