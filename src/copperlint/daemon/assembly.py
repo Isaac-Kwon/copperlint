@@ -3,13 +3,19 @@
 One ``AssemblyService`` per board session. It holds the engine (``copperlint.assembling``), runs it with a
 ``Backend`` that reads the board through the session's snapshot and writes it through the session's step
 gate (one KiCad commit per applied step), and keeps the plan file under ``copperlint/`` next to the intent.
+
+Locking: every write, and the job thread (an ``auto`` run holds it for the whole run), takes ``lock``. Reads
+(summary, plan, cluster, proposal, shapes) never take it: they run on an engine of their own over the last
+saved plan file (read under the store's lock), so the window and the flow are answered while a run works.
 """
 
 from __future__ import annotations
 
 import datetime as _dt
 import threading
-from collections.abc import Callable, Mapping, Sequence
+import time
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
@@ -20,6 +26,7 @@ from copperlint.intent.assembly import model
 
 if TYPE_CHECKING:
     from copperlint.daemon.board import BoardSession
+    from copperlint.daemon.jobs import Job
 
 JsonDict = dict[str, Any]
 PAGE_ROWS: Final = 20
@@ -27,8 +34,16 @@ PAGE_CHARS: Final = 5500
 JOIN_GRACE_S: Final = 0.05
 CARD_WAIT_S: Final = 2.0
 """How long ``get_assembly`` waits for a card to be prepared before answering ``preparing`` (heuristic)."""
-PREPARE_JOIN_S: Final = 120.0
+PREPARE_WAIT_S: Final = 55.0
+"""The longest a write waits for a card being prepared (or for another write) before it answers
+``assembly_busy``: the MCP tools' wait ceiling (``assembly_step`` takes ``wait_s`` up to 55 s)."""
+WAIT_SLICE_S: Final = 0.2
+"""A waiting write looks at the job and at the caller's ``should_yield`` this often."""
+CLOSE_WAIT_S: Final = 10.0
+"""How long closing the session waits for a cancelled run to end the step in hand (heuristic: a stage or
+floor solve is time capped at a few seconds)."""
 CHAT_ACTOR_PREFIX: Final = "agent:chat-"
+READ_KINDS: Final = ("summary", "plan", "cluster", "proposal")
 
 
 def to_service_error(exc: AssemblyError) -> ServiceError:
@@ -51,15 +66,20 @@ class SessionBackend:
         self.stop_on_halt = False
         """Set by an ``auto`` run: a pause or an escalation ends the run instead of failing the step."""
         self.halted: str | None = None
+        self.last_read: dict[str, Any] | None = None
+        """The plan document the engine read last (for the review the service shows)."""
+        self.last_written: dict[str, Any] | None = None
 
     def snapshot(self) -> Snapshot:
         return self.s.assembly_snapshot()
 
     def read_plan(self) -> dict[str, Any] | None:
-        return self.store.read()
+        self.last_read = self.store.read()
+        return self.last_read
 
     def write_plan(self, doc: dict[str, Any]) -> None:
         self.store.write(doc)
+        self.last_written = doc
 
     def plan_path(self) -> str:
         return str(self.store.path)
@@ -83,34 +103,58 @@ class AssemblyService:
     def __init__(self, session: BoardSession) -> None:
         self.s = session
         self.lock = threading.RLock()
+        """The writer engine and every write; the job thread holds it while the job runs."""
         self._asm: Assembler | None = None
         self._store: PlanStore | None = None
+        self._store_guard = threading.Lock()
         self._guard = threading.Lock()
-        self._job: Any = None
+        """Starting a job: at most one assembly job per session."""
+        self._job: Job | None = None
         self._thread: threading.Thread | None = None
 
     # ------------------------------------------------------------------ plumbing
 
     def _store_for(self) -> PlanStore:
-        if self._store is None:
-            path = self.s.assembly_plan_path()
-            if path is None:
-                raise ServiceError("unavailable", "the session has no project folder for the plan file")
-            self._store = PlanStore(Path(path))
-        return self._store
+        with self._store_guard:
+            if self._store is None:
+                path = self.s.assembly_plan_path()
+                if path is None:
+                    raise ServiceError("unavailable", "the session has no project folder for the plan file")
+                self._store = PlanStore(Path(path))
+            return self._store
 
     def plan_doc(self) -> dict[str, Any] | None:
+        """The last saved plan document (under the store's lock: never while the runner replaces it)."""
         return self._store_for().read()
 
     def _engine(self, actor: str) -> Assembler:
+        """The writer engine (keeps the prepared step between calls). Only with ``lock`` held."""
         backend = SessionBackend(self.s, actor, self._store_for())
         if self._asm is None:
             self._asm = Assembler(backend)
         self._asm.backend = backend
         return self._asm
 
+    def _reader(self, actor: str) -> tuple[Assembler, SessionBackend]:
+        """A fresh engine for one read: it shares nothing with the writer, so it needs no ``lock``."""
+        backend = SessionBackend(self.s, actor, self._store_for())
+        return Assembler(backend), backend
+
     def _running(self) -> bool:
-        return self._job is not None and self._job.status in ("queued", "running")
+        job, thread = self._job, self._thread
+        if job is None or job.status not in ("queued", "running"):
+            return False
+        if thread is not None and thread.ident is not None and not thread.is_alive():
+            # the thread is gone; it ends every job it runs, so a job still marked running lost its result
+            if job.status in ("queued", "running"):
+                self.s._jobs.update(  # pyright: ignore[reportPrivateUsage]
+                    job,
+                    "failed",
+                    error={"code": "internal", "message": "the assembly job ended without a result"},
+                )
+                self._emit_job(job)
+            return False
+        return True
 
     def plan_path(self) -> Path:
         return self._store_for().path
@@ -130,31 +174,43 @@ class AssemblyService:
                 needs_person=asm.needs_person(),
             )
 
+    def _emit_job(self, job: Job) -> None:
+        emit = getattr(self.s, "_emit", None)
+        if emit is not None:
+            extra = {"prepare": True} if job.meta.get("prepare") else {}
+            emit("job", job=job.id, kind="assembly", status=job.status, **extra)
+
     # ------------------------------------------------------------------ reads
 
     def get(self, kind: str, cluster: str | None, cursor: str | None, actor: str) -> JsonDict:
         try:
             if kind == "card":
                 return self._card(actor)
-            with self.lock:
-                asm = self._engine(actor)
-                if kind == "summary":
-                    return asm.summary()
-                if kind == "plan":
-                    head, rows = asm.plan_rows()
-                    return self._page("plan", None, head, rows, cursor, head["plan_hash"], first_only=True)
-                if kind == "cluster":
-                    assert cluster is not None
-                    return asm.cluster_view(cluster)
-                head, rows, diff = asm.proposal()
-                out = self._page("proposal", None, head, rows, cursor, head["draft_hash"], first_only=False)
-                if cursor is None:
-                    out["diff"] = {
-                        "added": diff["added"][:20],
-                        "removed": diff["removed"][:20],
-                        "changed": diff["changed"][:20],
-                    }
+            if kind not in READ_KINDS:
+                raise ServiceError(
+                    "invalid_arguments", f"kind must be card or one of {', '.join(READ_KINDS)}"
+                )
+            asm, backend = self._reader(actor)
+            if kind == "summary":
+                out = asm.summary()
+                out["review"] = model.review_view(backend.last_read)
                 return out
+            if kind == "plan":
+                head, rows = asm.plan_rows()
+                head["review"] = model.review_view(backend.last_read)
+                return self._page("plan", None, head, rows, cursor, head["plan_hash"], first_only=True)
+            if kind == "cluster":
+                assert cluster is not None
+                return asm.cluster_view(cluster)
+            head, rows, diff = asm.proposal()
+            out = self._page("proposal", None, head, rows, cursor, head["draft_hash"], first_only=False)
+            if cursor is None:
+                out["diff"] = {
+                    "added": diff["added"][:20],
+                    "removed": diff["removed"][:20],
+                    "changed": diff["changed"][:20],
+                }
+            return out
         except AssemblyError as exc:
             raise to_service_error(exc) from exc
 
@@ -190,6 +246,59 @@ class AssemblyService:
                 return out
             n = max(1, n // 2)
 
+    # ------------------------------------------------------------------ waiting
+
+    def _busy(self, job: Job | None = None) -> ServiceError:
+        job = job if job is not None else self._job
+        preparing = job is not None and bool(job.meta.get("prepare"))
+        return ServiceError(
+            "assembly_busy",
+            "a card is being prepared; try again in a moment" if preparing else "an assembly job is running",
+            retryable=True, details={"job": job.id if job is not None else None},
+        )  # fmt: skip
+
+    def _wait_prepare(self, should_yield: Callable[[], bool] | None, deadline: float) -> None:
+        """A card being prepared is not a reason to refuse a write: it ends on its own, so wait for it, up
+        to ``deadline`` (monotonic) or until the caller should yield; then ``assembly_busy`` with the job
+        (retryable)."""
+        while True:
+            job, thread = self._job, self._thread
+            if job is None or not job.meta.get("prepare") or not self._running():
+                return
+            left = deadline - time.monotonic()
+            if left <= 0 or (should_yield is not None and should_yield()):
+                raise self._busy(job)
+            if thread is not None:
+                thread.join(min(WAIT_SLICE_S, left))
+            else:
+                time.sleep(min(WAIT_SLICE_S, left))
+
+    @contextmanager
+    def _writing(self, should_yield: Callable[[], bool] | None, deadline: float) -> Iterator[None]:
+        """Hold ``lock`` for one write: after a card being prepared (waited for), never during a run
+        (``assembly_busy`` at once), and for no longer than ``deadline`` behind another write."""
+        while True:
+            self._wait_prepare(should_yield, deadline)
+            if self._running():
+                raise self._busy()
+            if self.lock.acquire(timeout=WAIT_SLICE_S):
+                break
+            if time.monotonic() >= deadline or (should_yield is not None and should_yield()):
+                raise self._busy()
+        try:
+            yield
+        finally:
+            self.lock.release()
+
+    def cancel(self, wait_s: float = CLOSE_WAIT_S) -> None:
+        """Stop a running job before its next step (the session is closing); wait a moment for it."""
+        job, thread = self._job, self._thread
+        if job is None or not self._running():
+            return
+        job.cancel.set()
+        if thread is not None and thread.ident is not None:
+            thread.join(wait_s)
+
     # ------------------------------------------------------------------ writes
 
     def step(
@@ -198,11 +307,14 @@ class AssemblyService:
         actor: str,
         source: str | None,
         on_step: Callable[[], None] | None = None,
+        should_yield: Callable[[], bool] | None = None,
     ) -> JsonDict:
         """Answer the current step. ``source``: ``model`` (default for agents), ``policy`` (the default
         policy's pick; only the chat harness's own MCP sessions, ``agent:chat-*``, or a person may send it, so
         no other agent can avoid ``needs_person``) or ``person`` (``human:*`` only). ``on_step`` is called
-        once per step an ``auto`` run takes (the MCP session counts them against its step budget)."""
+        once per step an ``auto`` run takes (the MCP session counts them against its step budget).
+        ``should_yield``: true when the caller wants its answer now (an MCP call that is cancelled or has
+        another call queued); a wait for a card being prepared then ends with ``assembly_busy``."""
         answer = str(args["answer"])
         if source is None:
             source = "person" if actor.startswith("human:") else "model"
@@ -218,13 +330,11 @@ class AssemblyService:
                 else "only a person answers with source person",
                 http_status=403,
             )
-        self._wait_prepare()
+        deadline = time.monotonic() + PREPARE_WAIT_S
         try:
             if answer == "auto":
-                return self._auto(args, actor, on_step)
-            if self._running():
-                raise self._busy()
-            with self.lock:
+                return self._auto(args, actor, on_step, lambda: self._wait_prepare(should_yield, deadline))
+            with self._writing(should_yield, deadline):
                 asm = self._engine(actor)
                 out = asm.answer(
                     str(args["step_id"]), answer, index=args.get("index"), seed=args.get("seed"),
@@ -235,53 +345,62 @@ class AssemblyService:
         except AssemblyError as exc:
             raise to_service_error(exc) from exc
 
-    def _wait_prepare(self) -> None:
-        """A card still being prepared is not a reason to refuse a write: wait for it (it ends on its own)."""
-        job, thread = self._job, self._thread
-        if job is not None and job.meta.get("prepare") and thread is not None and self._running():
-            thread.join(PREPARE_JOIN_S)
-
-    def _busy(self) -> ServiceError:
-        return ServiceError(
-            "assembly_busy", "an assembly job is running", retryable=True,
-            details={"job": self._job.id if self._job is not None else None},
-        )  # fmt: skip
-
     def _launch(
-        self, actor: str, wait_s: float, body: Callable[[Any], tuple[str, JsonDict]], **meta: Any
-    ) -> Any:
+        self,
+        actor: str,
+        wait_s: float,
+        body: Callable[[Any], tuple[str, JsonDict]],
+        wait_prepare: Callable[[], None] | None = None,
+        **meta: Any,
+    ) -> Job:
         """Run ``body(job)`` as an ``assembly`` job on its own thread and wait up to ``wait_s`` for it. The
         thread takes ``self.lock`` itself, so the caller must not hold it. ``body`` returns the final status
-        (``done`` or ``cancelled``) and the job result; an error ends the job ``failed``."""
+        (``done`` or ``cancelled``) and the job result; an error ends the job ``failed``. Another job running
+        is ``assembly_busy``, except a card being prepared when ``wait_prepare`` is given: that waits for it
+        (and raises ``assembly_busy`` itself when the wait runs out)."""
         reg = self.s._jobs  # pyright: ignore[reportPrivateUsage]
-        with self._guard:
-            if self._running():
-                raise self._busy()
-            job = reg.new("assembly", self.s.sid, actor=actor, **meta)
-            self._job = job
-            reg.update(job, "running")
-
-            def work() -> None:
-                try:
-                    with self.lock:
-                        status, result = body(job)
-                    reg.update(job, status, result=result)
-                except (AssemblyError, ServiceError) as exc:
-                    reg.update(job, "failed", error={"code": exc.code, "message": exc.message})
-                except Exception as exc:  # noqa: BLE001 - the job must end
-                    reg.update(job, "failed", error={"code": "internal", "message": str(exc)})
-                finally:
-                    emit = getattr(self.s, "_emit", None)
-                    if emit is not None:
-                        emit("job", job=job.id, kind="assembly", status=job.status)
-
-            thread = threading.Thread(target=work, daemon=True, name=f"copperlint-assembly-{job.id}")
-            self._thread = thread
-            thread.start()
+        while True:
+            with self._guard:
+                if not self._running():
+                    job = reg.new("assembly", self.s.sid, actor=actor, **meta)
+                    reg.update(job, "running")
+                    self._emit_job(job)  # before the thread can end it: the window shows the job line
+                    thread = threading.Thread(
+                        target=self._work, args=(job, body), daemon=True, name=f"copperlint-assembly-{job.id}"
+                    )
+                    thread.start()
+                    # the thread first: a reader that sees this job then sees its (started) thread, never
+                    # the previous, dead one (``_running`` would mark the new job failed)
+                    self._thread = thread
+                    self._job = job
+                    break
+                current = self._job
+                if wait_prepare is None or current is None or not current.meta.get("prepare"):
+                    raise self._busy()
+            wait_prepare()
         thread.join(max(0.0, wait_s) + JOIN_GRACE_S if wait_s > 0 else JOIN_GRACE_S)
         return job
 
-    def _auto(self, args: Mapping[str, Any], actor: str, on_step: Callable[[], None] | None) -> JsonDict:
+    def _work(self, job: Job, body: Callable[[Any], tuple[str, JsonDict]]) -> None:
+        reg = self.s._jobs  # pyright: ignore[reportPrivateUsage]
+        try:
+            with self.lock:
+                status, result = body(job)
+            reg.update(job, status, result=result)
+        except (AssemblyError, ServiceError) as exc:
+            reg.update(job, "failed", error={"code": exc.code, "message": exc.message})
+        except Exception as exc:  # noqa: BLE001 - the job must end
+            reg.update(job, "failed", error={"code": "internal", "message": str(exc)})
+        finally:
+            self._emit_job(job)
+
+    def _auto(
+        self,
+        args: Mapping[str, Any],
+        actor: str,
+        on_step: Callable[[], None] | None,
+        wait_prepare: Callable[[], None],
+    ) -> JsonDict:
         """The default policy for up to ``max_steps`` steps, as a job. A cancel (``cancel_job``) stops it
         before its next step; every step already taken is one committed, undoable KiCad step and none is
         half applied."""
@@ -304,8 +423,13 @@ class AssemblyService:
                 max_steps, on_progress=progress,
                 cancelled=lambda: job.cancel.is_set() or backend.halted is not None,
             )  # fmt: skip
-            self._emit(asm)
-            holder["card"] = asm.card()
+            try:
+                self._emit(asm)
+                holder["card"] = asm.card()
+            except (AssemblyError, ServiceError):
+                if res.get("stopped") != "cancelled":
+                    raise
+                holder["card"] = {}  # cancelled as the session closes: the run's result stands without it
             if backend.halted is not None:  # the write guard stopped the run: hand over to a person
                 res["stopped"] = backend.halted
                 res["steps"] = max(0, int(res["steps"]) - 1)  # the refused step did not run
@@ -315,7 +439,7 @@ class AssemblyService:
                 return "done", res
             return ("cancelled" if res.get("stopped") == "cancelled" else "done"), res
 
-        job = self._launch(actor, wait_s, body, max_steps=max_steps)
+        job = self._launch(actor, wait_s, body, wait_prepare, max_steps=max_steps)
         if job.status in ("queued", "running"):
             return {"kind": "step", "step_id": None, "answer": "auto", "result": "running", "job": job.id,
                     "moved": 0}  # fmt: skip
@@ -330,12 +454,29 @@ class AssemblyService:
         return {"kind": "step", "step_id": res.get("last_step_id"), "answer": "auto", "result": result,
                 "job": job.id, "moved": 0, "auto": res, "card": card, "plan_hash": card.get("plan_hash")}  # fmt: skip  # noqa: E501
 
+    # ------------------------------------------------------------------ the card
+
     def _card(self, actor: str) -> JsonDict:
         """The current card. Preparing a step can take seconds (a stage or floor solve), so it runs as a job:
-        a card that is ready within ``CARD_WAIT_S`` is returned, else ``status: preparing`` with the job (the
-        result is cached, so asking again after the job is done is quick; ``get_job wait_s`` waits)."""
+        a card that is ready within ``CARD_WAIT_S`` is returned, else ``status: preparing`` with the job. A
+        card whose step is already prepared for this board and plan (or one that needs no solve: no plan,
+        blocked, done) is answered at once without a job, and a poll while a card is being prepared waits
+        on that job instead of starting another (``get_job wait_s`` waits too)."""
+        job, thread = self._job, self._thread
         if self._running():
+            if job is not None and job.meta.get("prepare") and thread is not None:
+                thread.join(CARD_WAIT_S)
+            if self._running():
+                return self._preparing()
+        if not self.lock.acquire(timeout=CARD_WAIT_S):  # a write holds the engine
             return self._preparing()
+        try:
+            quick = self._quick_card(self._engine(actor))
+        finally:
+            self.lock.release()
+        if quick is not None:
+            quick.setdefault("job", None)
+            return quick
         holder: JsonDict = {}
 
         def body(job: Any) -> tuple[str, JsonDict]:
@@ -343,7 +484,12 @@ class AssemblyService:
             holder["card"] = card
             return "done", {"step_id": card.get("step_id"), "status": card.get("status")}
 
-        job = self._launch(actor, CARD_WAIT_S, body, prepare=True)
+        try:
+            job = self._launch(actor, CARD_WAIT_S, body, prepare=True)
+        except ServiceError as exc:
+            if exc.code != "assembly_busy":
+                raise
+            return self._preparing()  # another poll or a run started a job first
         if job.status in ("queued", "running"):
             return self._preparing()
         if job.status == "failed":
@@ -353,47 +499,122 @@ class AssemblyService:
         out.setdefault("job", None)
         return out
 
+    @staticmethod
+    def _quick_card(asm: Assembler) -> JsonDict | None:
+        """The card when it needs no solve: no plan, a blocked or finished run, or a step the engine has
+        already prepared for this board state, plan hash, step and holds. ``None``: it must be prepared."""
+        ctx = asm._load()  # pyright: ignore[reportPrivateUsage]
+        if ctx is None:
+            return asm.card()
+        if asm._blocked(ctx) is None:  # pyright: ignore[reportPrivateUsage]
+            nxt = asm._next(ctx.plan, ctx.doc)  # pyright: ignore[reportPrivateUsage]
+            if nxt is not None:
+                prep = asm._prep  # pyright: ignore[reportPrivateUsage]
+                if prep is None:
+                    return None
+                prog = asm._prog(ctx.doc, ctx.plan)  # pyright: ignore[reportPrivateUsage]
+                step_id = asm._step_id(prog, nxt[0], nxt[1].id if nxt[1] else None)[0]  # pyright: ignore[reportPrivateUsage]
+                key = (ctx.snap.state_hash, ctx.plan.plan_hash, step_id, tuple(sorted(ctx.snap.frozen)))
+                if prep.key != key:
+                    return None
+        return asm._card_of(ctx)  # pyright: ignore[reportPrivateUsage]
+
     def _preparing(self) -> JsonDict:
+        """``status: preparing`` with the running job (``None`` while a write holds the engine: ask again)."""
+        job = self._job if self._running() else None
         return {
             "kind": "card", "plan_hash": None, "state_hash": None, "step_id": None, "status": "preparing",
-            "job": self._job.id if self._job is not None else None, "answers": [], "default": "",
+            "job": job.id if job is not None else None, "answers": [], "default": "",
             "needs_person": False, "time_capped": False, "attempt": 0, "note": "",
         }  # fmt: skip
 
-    def propose(self, args: Mapping[str, Any], actor: str) -> JsonDict:
-        self._wait_prepare()
+    # ------------------------------------------------------------------ the plan
+
+    def propose(
+        self, args: Mapping[str, Any], actor: str, should_yield: Callable[[], bool] | None = None
+    ) -> JsonDict:
         try:
-            if self._running():
-                raise self._busy()
-            with self.lock:
+            with self._writing(should_yield, time.monotonic() + PREPARE_WAIT_S):
                 asm = self._engine(actor)
+                backend = asm.backend
+                assert isinstance(backend, SessionBackend)
                 out = asm.propose(
                     start=args.get("start"), replace=bool(args.get("replace", False)),
                     ops=list(args.get("ops", [])), expected=args.get("expected_plan_hash"),
                     dry_run=bool(args.get("dry_run", False)),
                 )  # fmt: skip
+                out["review"] = self._review_of(backend, str(out.get("review") or "none"))
                 if out["written"]:
                     self._emit(asm)
                 return out
         except AssemblyError as exc:
             raise to_service_error(exc) from exc
 
+    @staticmethod
+    def _review_of(backend: SessionBackend, state: str) -> JsonDict:
+        """``{state, by, at}`` of the plan a write left: the document written, else (a dry run, nothing to
+        write) the one read when it still has this state, else the state alone."""
+        if backend.last_written is not None:
+            return model.review_view(backend.last_written)
+        seen = model.review_view(backend.last_read)
+        return seen if seen["state"] == state else {"state": state, "by": None, "at": None}
+
     def set_review(self, state: str, by: str, actor: str) -> JsonDict:
         try:
-            with self.lock:
+            with self._writing(None, time.monotonic() + PREPARE_WAIT_S):
                 asm = self._engine(actor)
+                backend = asm.backend
+                assert isinstance(backend, SessionBackend)
                 out = asm.set_review(state, by, actor.startswith("human:"))
+                out["review"] = self._review_of(backend, str(out.get("review") or "none"))
                 self._emit(asm)
                 return out
         except AssemblyError as exc:
             raise to_service_error(exc) from exc
 
     def shapes(self, focus: str | None, actor: str) -> JsonDict:
+        """Overlay polygons. ``focus`` a cluster id: its region (or the nearest ancestor's) and the bodies of
+        it and its descendants (or else the body of the ancestor it was staged in), each shape tagged with
+        ``cluster``; a region id: that region; anything else: no shape."""
         try:
-            with self.lock:
-                return self._engine(actor).shapes(focus)
+            asm, backend = self._reader(actor)
+            out = asm.shapes(None)
         except AssemblyError as exc:
             raise to_service_error(exc) from exc
+        if focus is None:
+            return out
+        doc = backend.last_read or {}
+        clusters = {str(c["id"]): c for c in doc.get("clusters") or []}
+        regions = {str(r["id"]) for r in doc.get("regions") or []}
+        shapes: list[JsonDict] = out["shapes"]
+        if focus in clusters:
+            region = None
+            ancestors: list[str] = []
+            cur = clusters.get(focus)
+            while cur is not None:
+                if region is None and cur.get("region"):
+                    region = cur["region"]
+                parent = cur.get("parent")
+                if parent is not None:
+                    ancestors.append(str(parent))
+                cur = clusters.get(parent) if parent is not None else None
+            below = {focus}
+            grew = True
+            while grew:
+                more = {cid for cid, c in clusters.items() if c.get("parent") in below} - below
+                grew = bool(more)
+                below |= more
+            bodies = {sh["id"] for sh in shapes if sh["kind"] == "body"}
+            want = bodies & below or {next((a for a in ancestors if a in bodies), "")}
+            keep = [
+                {**sh, "cluster": focus}
+                for sh in shapes
+                if (sh["kind"] == "region" and sh["id"] == region)
+                or (sh["kind"] == "body" and sh["id"] in want)
+            ]
+        else:  # a region id; anything else (``loose``, the fill step) has no shape
+            keep = [sh for sh in shapes if sh["kind"] == "region" and sh["id"] == focus and focus in regions]
+        return {**out, "shapes": keep}
 
 
 def plan_hash_of(doc: Mapping[str, Any]) -> str:

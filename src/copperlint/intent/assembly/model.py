@@ -417,6 +417,18 @@ def effective_review(doc: Mapping[str, Any]) -> str:
     return "none"
 
 
+def review_view(doc: Mapping[str, Any] | None) -> dict[str, Any]:
+    """The review as the service shows it: ``{state, by, at}`` with the effective state; ``by`` and ``at``
+    are ``None`` while the state is ``none`` (never reviewed, or dropped by a plan edit)."""
+    if doc is None:
+        return {"state": "none", "by": None, "at": None}
+    state = effective_review(doc)
+    rv = doc.get("review") or {}
+    if state == "none" or not isinstance(rv, Mapping):
+        return {"state": "none", "by": None, "at": None}
+    return {"state": state, "by": rv.get("by"), "at": rv.get("at")}
+
+
 def summary(doc: Mapping[str, Any]) -> dict[str, Any]:
     """Counts by status, the effective review and the hash: a pure read of a parsed file."""
     counts = dict.fromkeys(STATUSES, 0)
@@ -451,10 +463,14 @@ def normalize(doc: Mapping[str, Any], static: BoardStatic | None = None) -> dict
         for fp in static.footprints:
             by_ref.setdefault(fp.ref, []).append(fp.key)
             refs[fp.key] = fp.ref
+        taken = {m["id"] for c in d["clusters"] for m in c["members"] if m["id"] in static.index}
         for c in d["clusters"]:
             for m in c["members"]:
                 if m["id"] not in static.index and len(by_ref.get(m.get("ref", ""), [])) == 1:
-                    fresh[m["id"]] = by_ref[m["ref"]][0]
+                    key = by_ref[m["ref"]][0]
+                    if key not in taken:  # never two members on one part: the later one keeps its old id
+                        fresh[m["id"]] = key
+                        taken.add(key)
     if fresh:
         for c in d["clusters"]:
             for m in c["members"]:
@@ -629,33 +645,36 @@ def load_plan(
         if c.get("parent") is not None:
             kids[c["parent"]].append(c["id"])
     warnings: list[tuple[str, str]] = []
-    claimed: set[int] = set()
     resolved: dict[str, tuple[int | None, str | None]] = {}
-    by_id_row = {
+    # footprint row -> the member that holds it: members found by id first, then by ref in document order
+    claimed: dict[int, str] = {
         row: m["id"]
         for c in doc["clusters"]
         for m in c["members"]
         if (row := static.index.get(m["id"])) is not None
     }
-    for ci, c in enumerate(doc["clusters"]):
-        for mi, m in enumerate(c["members"]):
+    for c in doc["clusters"]:
+        for m in c["members"]:
             row = static.index.get(m["id"])
             if row is None:
                 if m.get("ref"):
                     row = resolve_token(static, intent, m["ref"])
-                if row is not None and row in by_id_row:
-                    raise _bad(
-                        f"clusters[{ci}].members[{mi}]",
-                        f"{m['id']} resolves by ref to {static.footprints[row].key}, "
-                        f"which member {by_id_row[row]} holds by id",
+                if row is not None and row in claimed:
+                    # the part already belongs to a member (by id, or an earlier stale id by ref): this one
+                    # stays unresolved instead of the plan failing to load
+                    warnings.append(
+                        (
+                            "duplicate_member",
+                            f"{m['id']} -> {static.footprints[row].key}, held by {claimed[row]}",
+                        )
                     )
-                if row is not None:
+                    row = None
+                elif row is not None:
                     warnings.append(("resolved_by_ref", f"{m['id']} -> {static.footprints[row].key}"))
+                    claimed[row] = m["id"]
                 else:
                     warnings.append(("unresolved_member", m["id"]))
             resolved[m["id"]] = (row, m.get("ref"))
-            if row is not None:
-                claimed.add(row)
     loose = tuple(r for r in range(len(static.footprints)) if r not in claimed)
     stored = doc["board"].get("static_hash")
     if loose and stored is not None and stored != static_hash(static):

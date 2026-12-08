@@ -180,17 +180,18 @@ def test_propose_dry_run_stale_plan_failing_op_review_and_status_writes(
     assert exc.value.code == "unknown_cluster"
     assert plan.read_text(encoding="utf-8") == text
     out = s.propose_assembly({"ops": [{"op": "review", "state": "skipped"}]}, ACTOR)
-    assert out["review"] == "skipped"
+    assert out["review"] == {"state": "skipped", "by": ACTOR, "at": out["review"]["at"]}
     with pytest.raises(ServiceError) as exc:
         s.set_assembly_review("reviewed", "x", ACTOR)
     assert exc.value.code == "forbidden_review"
-    assert s.set_assembly_review("reviewed", "Ann", "human:ui")["review"] == "reviewed"
+    rv = s.set_assembly_review("reviewed", "Ann", "human:ui")["review"]
+    assert rv["state"] == "reviewed" and rv["by"] == "Ann" and rv["at"]
     # a status write by the runner keeps the plan hash
     h2 = s.get_assembly("summary", None, None, ACTOR)["plan_hash"]
     card = s.get_assembly("card", None, None, ACTOR)
     s.assembly_step({"answer": "skip", "step_id": card["step_id"]}, ACTOR)
     sm = s.get_assembly("summary", None, None, ACTOR)
-    assert sm["plan_hash"] == h2 and sm["counts"]["skipped"] == 1 and sm["review"] == "reviewed"
+    assert sm["plan_hash"] == h2 and sm["counts"]["skipped"] == 1 and sm["review"] == rv
 
 
 def test_locked_seed_is_built_in_place_and_never_moves(live: tuple[BoardSession, Any, Path]) -> None:

@@ -2838,7 +2838,7 @@ class BoardSession:
             self._check_write(actor)
             with self._errors():
                 self._ensure_fresh()
-            assert self._session is not None and self._read is not None
+            assert self._session is not None and self._read is not None and self._live is not None
             if str(self._report["body"]["state_hash"]) != expected_state:
                 raise ServiceError(
                     "stale_state", "the board changed since the card", retryable=True,
@@ -2852,14 +2852,18 @@ class BoardSession:
             static = self._read.static
             ox, oy = static.origin
             held = self._session.held()
+            # ``release`` names the parts parked when the card was prepared; a part the person held since
+            # (or that a pending bulk change now covers) is no longer parked, so it stays where it is
+            parked = self._parked_uuids(static, self._placement_of(self._live))
+            free = {static.footprints[r].fp_uuid for r in release} & parked
             transforms = tuple(
                 FootprintTransform(static.footprints[r].fp_uuid, x=p[0] + ox, y=p[1] + oy, rot=p[2])
                 for r, p in sorted(poses.items())
-                if static.footprints[r].fp_uuid not in held or r in release
+                if static.footprints[r].fp_uuid not in held or static.footprints[r].fp_uuid in free
             )
             if not transforms:
                 return Commit(True, None, None, 0)
-            placed = sorted(static.footprints[r].fp_uuid for r in release)
+            placed = sorted(free & {t.uuid for t in transforms})
             result, tx, outcome = self._run_step(
                 Step(transforms=transforms, message=label), actor, label, release=placed
             )
@@ -2893,14 +2897,16 @@ class BoardSession:
 
     def assembly_step(
         self, args: Mapping[str, Any], actor: str, source: str | None = None,
-        on_step: Callable[[], None] | None = None,
+        on_step: Callable[[], None] | None = None, should_yield: Callable[[], bool] | None = None,
     ) -> JsonDict:  # fmt: skip
         self._require_board()
-        return {"session": self.sid, **self._assembly().step(args, actor, source, on_step)}
+        return {"session": self.sid, **self._assembly().step(args, actor, source, on_step, should_yield)}
 
-    def propose_assembly(self, args: Mapping[str, Any], actor: str) -> JsonDict:
+    def propose_assembly(
+        self, args: Mapping[str, Any], actor: str, should_yield: Callable[[], bool] | None = None
+    ) -> JsonDict:
         self._require_board()
-        return {"session": self.sid, **self._assembly().propose(args, actor)}
+        return {"session": self.sid, **self._assembly().propose(args, actor, should_yield)}
 
     def set_assembly_review(self, state: str, by: str, actor: str) -> JsonDict:
         self._require_board()
@@ -2920,8 +2926,10 @@ class BoardSession:
             raise ServiceError(
                 "invalid_arguments", f"parts must be from {', '.join(want)}; not drawn: {', '.join(unknown)}"
             )
+        if not parts:
+            raise ServiceError("invalid_arguments", f"parts is empty: name one or more of {', '.join(want)}")
         shapes = self._assembly().shapes(focus, actor)["shapes"]
-        kinds = {want[p] for p in parts if p in want} or set(want.values())
+        kinds = {want[p] for p in parts}
 
         def run() -> JsonDict:
             self._check_write(actor)
@@ -3579,6 +3587,9 @@ class BoardSession:
     def close(self) -> None:
         if self._closed:
             return
+        svc = getattr(self, "_asm_service", None)
+        if svc is not None:  # an assembly run stops before its next step; the step in hand ends whole
+            svc.cancel()
 
         def run() -> None:
             if self._session is not None and self._log is not None:

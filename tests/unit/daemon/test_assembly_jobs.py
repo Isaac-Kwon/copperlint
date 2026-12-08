@@ -3,13 +3,14 @@
 
 from __future__ import annotations
 
+import threading
 import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
-from assembly_support import live_stripped
+from assembly_support import live_stripped, offline
 
 from copperlint.assembling import Assembler
 from copperlint.daemon import assembly as asm_mod
@@ -149,3 +150,245 @@ def test_overlay_parts_that_are_not_drawn_are_refused(live: tuple[BoardSession, 
     with pytest.raises(ServiceError) as exc:
         s.render_assembly_overlays(["regions", "slots"], None, ACTOR)
     assert exc.value.code == "invalid_arguments"
+
+
+def _slow_first_card(monkeypatch: pytest.MonkeyPatch, delay: float) -> None:
+    real = Assembler.card
+    calls: list[int] = []
+
+    def slow(self: Assembler) -> dict[str, Any]:
+        calls.append(1)
+        if len(calls) == 1:
+            time.sleep(delay)
+        return real(self)
+
+    monkeypatch.setattr(Assembler, "card", slow)
+    monkeypatch.setattr(asm_mod, "CARD_WAIT_S", 0.0)
+
+
+def test_repeated_card_polls_start_at_most_one_job(
+    live: tuple[BoardSession, Any, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    s, _b, _p = live
+    start(s)
+    _slow_first_card(monkeypatch, 0.8)
+    reg = s._jobs  # pyright: ignore[reportPrivateUsage]
+    before = set(reg._jobs)  # pyright: ignore[reportPrivateUsage]
+    polls = [s.get_assembly("card", None, None, ACTOR) for _ in range(5)]
+    assert {p["status"] for p in polls} == {"preparing"} and len({p["job"] for p in polls}) == 1
+    assert wait_job(s, polls[0]["job"])["status"] == "done"
+    for _ in range(5):  # the prepared card is current: answered at once, no new job
+        card = s.get_assembly("card", None, None, ACTOR)
+        assert card["status"] == "ready" and card["job"] is None
+    assert len(set(reg._jobs) - before) == 1  # pyright: ignore[reportPrivateUsage]
+
+
+def test_a_write_waits_for_a_card_being_prepared_only_so_long(
+    live: tuple[BoardSession, Any, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    s, _b, _p = live
+    start(s)
+    _slow_first_card(monkeypatch, 2.0)
+    monkeypatch.setattr(asm_mod, "PREPARE_WAIT_S", 0.3)
+    card = s.get_assembly("card", None, None, ACTOR)
+    assert card["status"] == "preparing"
+    with pytest.raises(ServiceError) as exc:
+        s.assembly_step({"answer": "skip", "step_id": "st:x:1"}, ACTOR)
+    assert exc.value.code == "assembly_busy" and exc.value.retryable
+    assert exc.value.details == {"job": card["job"]}
+    t0 = time.monotonic()
+    monkeypatch.setattr(asm_mod, "PREPARE_WAIT_S", 60.0)
+    with pytest.raises(ServiceError) as exc:  # the MCP call has another call queued: answer now
+        s.assembly_step({"answer": "auto", "max_steps": 1}, ACTOR, should_yield=lambda: True)
+    assert exc.value.code == "assembly_busy" and time.monotonic() - t0 < 1.5
+    assert wait_job(s, card["job"])["status"] == "done"
+
+
+def test_reads_are_served_while_an_auto_run_holds_the_engine(
+    live: tuple[BoardSession, Any, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    s, _b, _p = live
+    start(s)
+    events: list[tuple[str, dict[str, Any]]] = []
+    s._emit_fn = lambda t, d: events.append((t, d))  # pyright: ignore[reportPrivateUsage]
+    gate, entered = threading.Event(), threading.Event()
+    real = Assembler.auto
+
+    def held(self: Assembler, *a: Any, **k: Any) -> dict[str, Any]:
+        entered.set()
+        gate.wait(60)
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(Assembler, "auto", held)
+    out = s.assembly_step({"answer": "auto", "max_steps": 1, "wait_s": 0}, ACTOR)
+    try:
+        assert out["result"] == "running" and entered.wait(30)
+        assert ("job", {"job": out["job"], "kind": "assembly", "status": "running"}) in events
+        t0 = time.monotonic()
+        sm = s.get_assembly("summary", None, None, ACTOR)
+        plan = s.get_assembly("plan", None, None, ACTOR)
+        s.get_assembly("cluster", plan["clusters"][0]["id"], None, ACTOR)
+        s.assembly_shapes()
+        s.flow()
+        assert time.monotonic() - t0 < 20  # not held up by the run (the gate holds it for 60 s)
+        assert sm["review"] == {"state": "none", "by": None, "at": None}
+        card = s.get_assembly("card", None, None, ACTOR)
+        assert card["status"] == "preparing" and card["job"] == out["job"]
+        with pytest.raises(ServiceError) as exc:  # a write during the run is refused at once
+            s.set_assembly_review("skipped", "Ann", "human:ui")
+        assert exc.value.code == "assembly_busy" and exc.value.details == {"job": out["job"]}
+    finally:
+        gate.set()
+    assert wait_job(s, out["job"])["status"] == "done"
+    assert ("job", {"job": out["job"], "kind": "assembly", "status": "done"}) in events
+
+
+def test_a_job_whose_thread_died_is_marked_failed(live: tuple[BoardSession, Any, Path]) -> None:
+    s, _b, _p = live
+    start(s)
+    svc = s._assembly()  # pyright: ignore[reportPrivateUsage]
+    reg = s._jobs  # pyright: ignore[reportPrivateUsage]
+    job = reg.new("assembly", s.sid, actor=ACTOR, prepare=True)
+    reg.update(job, "running")
+    dead = threading.Thread(target=lambda: None)
+    dead.start()
+    dead.join()
+    svc._job, svc._thread = job, dead  # pyright: ignore[reportPrivateUsage]
+    assert svc._running() is False  # pyright: ignore[reportPrivateUsage]
+    assert s.job(job.id)["status"] == "failed"
+    assert s.get_assembly("card", None, None, ACTOR)["status"] == "ready"
+
+
+def test_a_part_held_after_the_card_stays_put_and_keeps_its_hold(tmp_path: Path) -> None:
+    s, _board = offline(tmp_path, BOARD)
+    try:
+        snap = s.assembly_snapshot()
+        sess = s._session  # pyright: ignore[reportPrivateUsage]
+        assert sess is not None
+        free = [
+            i
+            for i, fp in enumerate(snap.static.footprints)
+            if not snap.placement.locked[i] and fp.edge_tab is None
+        ]
+        kept, moved = free[0], free[1]
+        uuids = [snap.static.footprints[r].fp_uuid for r in (kept, moved)]
+        sess.session_held.update(uuids)  # dropped beside the board by an update from the schematic: parked
+        card = s.assembly_snapshot()  # what the card was prepared from
+        assert {kept, moved} <= card.parked
+        ref = snap.static.footprints[kept].ref
+        s.lock([c["id"] for c in s.components() if c["ref"] == ref], "human:ui")  # the person holds it now
+        poses = {
+            r: (int(card.placement.x[r]) + 4_000_000, int(card.placement.y[r]), 0) for r in (kept, moved)
+        }
+        res = s.assembly_commit(
+            poses, "copperlint: assemble test", [kept, moved], s.assembly_snapshot().state_hash, ACTOR
+        )
+        assert res.committed and res.moved == 1
+        after = s.assembly_snapshot()
+        assert (int(after.placement.x[kept]), int(after.placement.y[kept])) == (
+            int(card.placement.x[kept]), int(card.placement.y[kept]),
+        )  # fmt: skip
+        assert int(after.placement.x[moved]) == poses[moved][0]
+        assert uuids[0] in sess.held() and uuids[0] in s._held_on_purpose  # pyright: ignore[reportPrivateUsage]
+        assert uuids[1] not in sess.held()  # placed: its parking hold ended
+    finally:
+        s.close()
+
+
+def test_closing_the_session_cancels_a_running_auto(live: tuple[BoardSession, Any, Path]) -> None:
+    s, _b, _p = live
+    start(s)
+    out = s.assembly_step({"answer": "auto", "max_steps": 1000, "wait_s": 0}, ACTOR)
+    assert out["result"] == "running"
+    s.close()
+    job = s._jobs.get(out["job"])  # pyright: ignore[reportPrivateUsage]
+    end = time.monotonic() + 60
+    while job.status in ("queued", "running") and time.monotonic() < end:
+        time.sleep(0.05)
+    assert job.status == "cancelled" and job.result is not None and job.result["steps"] < 1000
+
+
+def test_card_focus_shapes_follow_the_cluster_and_empty_parts_are_refused(
+    live: tuple[BoardSession, Any, Path],
+) -> None:
+    s, _b, _p = live
+    start(s)
+    cid = s.get_assembly("plan", None, None, ACTOR)["clusters"][0]["id"]
+    s.propose_assembly(
+        {"ops": [
+            {"op": "set_region", "region": {"id": "edge-n", "edge_band": {"edge": "N", "depth_mm": 5}}},
+            {"op": "set", "cluster": cid, "fields": {"region": "edge-n"}},
+        ]},
+        ACTOR,
+    )  # fmt: skip
+    shapes = s.assembly_shapes(cid)["shapes"]  # a todo cluster: no body yet, its region
+    assert [(x["kind"], x["id"], x["cluster"]) for x in shapes] == [("region", "edge-n", cid)]
+    assert [x["id"] for x in s.assembly_shapes("edge-n")["shapes"]] == ["edge-n"]
+    assert s.assembly_shapes("loose")["shapes"] == []  # the fill step has no shape
+    with pytest.raises(ServiceError) as exc:
+        s.render_assembly_overlays([], cid, ACTOR)
+    assert exc.value.code == "invalid_arguments"
+
+
+def test_the_review_is_an_object_in_summary_plan_and_set_review(live: tuple[BoardSession, Any, Path]) -> None:
+    s, _b, _p = live
+    start(s)
+    none = {"state": "none", "by": None, "at": None}
+    assert s.get_assembly("summary", None, None, ACTOR)["review"] == none
+    assert s.get_assembly("plan", None, None, ACTOR)["review"] == none
+    rv = s.set_assembly_review("reviewed", "Ann", "human:ui")["review"]
+    assert rv["state"] == "reviewed" and rv["by"] == "Ann" and rv["at"]
+    assert s.get_assembly("plan", None, None, ACTOR)["review"] == rv
+    dry = s.propose_assembly({"ops": [{"op": "params", "params": {"seed": 5}}], "dry_run": True}, ACTOR)
+    assert dry["review"] == none  # the edit would drop the review
+    out = s.propose_assembly({"ops": [{"op": "params", "params": {"seed": 5}}]}, ACTOR)
+    assert out["written"] and out["review"] == none
+    assert s.get_assembly("summary", None, None, ACTOR)["review"] == none
+
+
+def test_finished_jobs_are_pruned_but_running_ones_stay() -> None:
+    from copperlint.daemon.jobs import JobRegistry
+
+    now = [0.0]
+    reg = JobRegistry(keep=3, keep_s=100.0, clock=lambda: now[0])
+    running = reg.new("assembly", "s1")
+    reg.update(running, "running")
+    done = [reg.new("assembly", "s1") for _ in range(5)]
+    for j in done:
+        reg.update(j, "done")
+    reg.new("assembly", "s1")  # pruning happens as a job is added
+    with pytest.raises(ServiceError):
+        reg.get(done[0].id)
+    assert [reg.get(j.id).status for j in done[2:]] == ["done"] * 3
+    now[0] = 500.0
+    reg.new("assembly", "s1")
+    for j in done[2:]:
+        with pytest.raises(ServiceError):
+            reg.get(j.id)
+    assert reg.get(running.id).status == "running"
+
+
+def test_the_plan_store_tries_the_replace_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import os
+
+    from copperlint.daemon import assembly_store
+
+    real = os.replace
+    fails = [2]
+
+    def flaky(src: Any, dst: Any) -> None:
+        if fails[0]:
+            fails[0] -= 1
+            raise PermissionError(13, "in use")
+        real(src, dst)
+
+    monkeypatch.setattr(assembly_store.os, "replace", flaky)
+    monkeypatch.setattr(assembly_store, "REPLACE_PAUSE_S", 0.0)
+    src, dst = tmp_path / "a.tmp", tmp_path / "a.yaml"
+    src.write_text("x", encoding="utf-8")
+    assembly_store.replace_retrying(src, dst, pause_s=0.0)
+    assert dst.read_text(encoding="utf-8") == "x" and fails == [0]
+    fails[0] = 99
+    src.write_text("y", encoding="utf-8")
+    with pytest.raises(PermissionError):
+        assembly_store.replace_retrying(src, dst, pause_s=0.0)
