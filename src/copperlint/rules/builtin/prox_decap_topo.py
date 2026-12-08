@@ -38,6 +38,8 @@ from copperlint.intent.facts import DECAP_REACH_MM
 from copperlint.rules.base import (
     Delta,
     FixAction,
+    InstanceKey,
+    Limit,
     Move,
     Param,
     Priority,
@@ -47,6 +49,7 @@ from copperlint.rules.base import (
     Violation,
 )
 from copperlint.rules.builtin import _prox as px
+from copperlint.rules.params import net_key, pair_key, part_key, pin_key, with_overrides
 from copperlint.rules.registry import REGISTRY
 
 RULE_ID = "PROX-DECAP-TOPO"
@@ -67,6 +70,8 @@ PARAMS: Mapping[str, Param] = {
         "part's nearest ground pad, over 173 decoupling pairs on 14 public boards, 13.04 mm; with the order "
         "check, 34 of 173 pairs fire",
         minimum=0.0,
+        keys=frozenset({"pair", "pin", "part", "net"}),
+        stricter="lower",
     ),
     "plane_min_area_mm2": Param(
         25.0,
@@ -89,8 +94,10 @@ class _Inst:
     """Ground pads of the pin's part."""
     supply: str
     ground: str
-    max_loop: int | None
-    """Per-entry loop limit (nm) from the intent, else None (the parameter applies)."""
+    max_loop: int
+    """Loop limit (nm) for this instance."""
+    loop_ref: Limit
+    """Where the loop limit came from."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -205,6 +212,7 @@ def _instances(
     intent: Mapping[str, Any],
     ctx: RuleContext,
 ) -> list[_Inst]:
+    ctx = with_overrides(ctx, static, intent, PARAMS)
     fps = static.footprints
     resolver = px.Resolver(static, intent)
     facts = ctx.facts
@@ -222,6 +230,19 @@ def _instances(
     def ground_pads(row: int, net: str) -> tuple[Cell, ...]:
         return tuple((row, i) for i in px.pads_on_net(fps[row], net))
 
+    def loop_limit(cap: Cell, pin: Cell, supply: str) -> tuple[int, Limit]:
+        c_fp, i_fp = fps[cap[0]], fps[pin[0]]
+        i_pin = pin_key(i_fp, pin[1])
+        keys: tuple[InstanceKey, ...] = (
+            pair_key(part_key(c_fp), i_pin),
+            pair_key(part_key(c_fp), part_key(i_fp)),
+            i_pin,
+            part_key(c_fp),
+            net_key(supply),
+        )
+        ref = ctx.limit_for("max_loop_mm", PARAMS, keys)
+        return mm_to_nm(float(ref.value)), ref
+
     for entry in px.approved_entries(intent, PROX_DECAP_ID):
         target = entry.get("target")
         cap_row = resolver.row_of_token(str(entry.get("component", "")))
@@ -237,7 +258,7 @@ def _instances(
         if not c_pads or g is None:
             continue
         fixed_caps.add(cap_row)
-        limit = px.entry_mm(entry, "max_loop_mm")
+        limit, ref = loop_limit((cap_row, c_pads[0]), (t_row, pin), supply)
         out.append(
             _Inst(
                 (cap_row, c_pads[0]),
@@ -247,6 +268,7 @@ def _instances(
                 supply,
                 g[0],
                 limit,
+                ref,
             )
         )
 
@@ -280,7 +302,10 @@ def _instances(
             continue
         _, row, pad = best
         gp = tuple((row, i) for i in px.pads_on_net(fps[row], ground))
-        out.append(_Inst((cap_row, c_pads[0]), (cap_row, g_pads[0]), (row, pad), gp, supply, ground, None))
+        limit, ref = loop_limit((cap_row, c_pads[0]), (row, pad), supply)
+        out.append(
+            _Inst((cap_row, c_pads[0]), (cap_row, g_pads[0]), (row, pad), gp, supply, ground, limit, ref)
+        )
     out.sort(key=lambda i: (fps[i.cap[0]].key, i.cap[1], fps[i.pin[0]].key, i.pin[1]))
     return out
 
@@ -319,9 +344,10 @@ def _violations(
     ctx: RuleContext,
 ) -> tuple[list[Violation], int]:
     fps = static.footprints
-    order_tol = mm_to_nm(float(ctx.param("order_tol_mm", PARAMS)))
+    ctx = with_overrides(ctx, static, intent, PARAMS)
+    order_ref = ctx.limit_for("order_tol_mm", PARAMS)
+    order_tol = mm_to_nm(float(order_ref.value))
     share_tol = mm_to_nm(float(ctx.param("share_tol_mm", PARAMS)))
-    max_loop = mm_to_nm(float(ctx.param("max_loop_mm", PARAMS)))
     poses = px.Poses.of(placement)
     measured = _evaluate(static, placement, routing, intent, ctx)
     out: list[Violation] = []
@@ -359,9 +385,10 @@ def _violations(
                     nets=(inst.supply,),
                     pins=pins,
                     extra=ex,
+                    limit_ref=order_ref,
                 )
             )
-        limit = inst.max_loop if inst.max_loop is not None else max_loop
+        limit = inst.max_loop
         if m.loop is not None and m.loop > limit:
             out.append(
                 Violation(
@@ -373,11 +400,12 @@ def _violations(
                     limit,
                     "mm",
                     at,
-                    cost=(m.loop - limit) / limit,
+                    cost=(m.loop - limit) / max(limit, 1),
                     side=side,
                     nets=(inst.supply, inst.ground),
                     pins=pins,
                     extra=dict(extra, ground=inst.ground),
+                    limit_ref=inst.loop_ref,
                 )
             )
     return out, len(measured)

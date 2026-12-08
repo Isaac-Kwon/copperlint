@@ -40,6 +40,7 @@ from copperlint.rules.builtin._soft_common import (
     mount_polygons,
     poses,
 )
+from copperlint.rules.params import part_key, with_overrides
 from copperlint.rules.registry import REGISTRY
 from copperlint.rules.tokens import resolve_token
 
@@ -56,6 +57,13 @@ PARAMS: Mapping[str, Param] = {
         "share of assembled parts on the bottom from which a board counts as double-sided by design: 4 of "
         "15 public boards are above 25 % (39 to 46 % bottom), the other 11 hold 7 % or fewer",
         minimum=0.0,
+    ),
+    "exempt": Param(
+        False,
+        "none",
+        "off by default; set per part for a part that belongs on the bottom (a sensor, an LED, a button)",
+        keys=frozenset({"part"}),
+        board=False,
     ),
 }
 
@@ -154,10 +162,13 @@ def build_state(
     decap = intent.get("decap")
     allow_i: object = decap.get("allow_bottom_under_ic") if isinstance(decap, Mapping) else None  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
     allow = allow_i if isinstance(allow_i, bool) else bool(ctx.param("allow_bottom_decaps_under_ic", PARAMS))
+    ctx = with_overrides(ctx, static, intent, PARAMS)
     comps = fact_components(ctx.facts)
     roles = set(str(ctx.param("exempt_roles", PARAMS)).split(","))
     exempt = [
-        bool({"dnp", "board_only"} & set(fp.attributes)) or str(comps.get(fp.key, {}).get("role")) in roles
+        bool({"dnp", "board_only"} & set(fp.attributes))
+        or str(comps.get(fp.key, {}).get("role")) in roles
+        or ctx.limit_for("exempt", PARAMS, (part_key(fp),)).value is True
         for fp in static.footprints
     ]
     for entry in approved(intent.get("anchors")):
@@ -228,6 +239,7 @@ class Side:
             )
             return []
         out: list[Violation] = []
+        share_ref = with_overrides(ctx, static, intent, PARAMS).limit_for("double_sided_share", PARAMS)
         for row, fp in enumerate(static.footprints):
             if s.pose[row][3] != BOTTOM:
                 continue
@@ -252,6 +264,7 @@ class Side:
                         (s.pose[row][0], s.pose[row][1]),
                         cost=1.0,
                         side="bottom",
+                        limit_ref=share_ref,
                     )
                 )
         return out

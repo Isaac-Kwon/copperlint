@@ -25,6 +25,7 @@ from copperlint.core.units import mm_to_nm
 from copperlint.rules.base import (
     Delta,
     FixAction,
+    Limit,
     Move,
     Param,
     Priority,
@@ -85,6 +86,8 @@ class _Cfg:
     min_ppm: int
     peer2: int
     """Squared ``max_peer_mm`` in nm2."""
+    share_ref: Limit | None = None
+    """Where ``min_share`` came from; the report names it for every finding."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -133,9 +136,8 @@ def _groups(static: BoardStatic, ctx: RuleContext) -> list[_Group]:
 def _cfg(ctx: RuleContext) -> _Cfg:
     step = max(1, round(float(ctx.param("step_deg", PARAMS)) * 1000))
     peer = mm_to_nm(float(ctx.param("max_peer_mm", PARAMS)))
-    return _Cfg(
-        step, max(1, FULL_TURN // step), round(float(ctx.param("min_share", PARAMS)) * 1_000_000), peer * peer
-    )
+    share = ctx.limit_for("min_share", PARAMS)
+    return _Cfg(step, max(1, FULL_TURN // step), round(float(share.value) * 1_000_000), peer * peer, share)
 
 
 def _key(rot: int, cfg: _Cfg) -> int:
@@ -220,6 +222,7 @@ class Orient:
                         "deg",
                         (x, y),
                         cost=1.0,
+                        limit_ref=s.cfg.share_ref,
                         side="bottom" if side else "top",
                         extra={
                             "rot_mdeg": rot,

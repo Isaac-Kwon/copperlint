@@ -3,6 +3,10 @@
   "rule": "TIMING-PROXY",
   "ruleset_entry": {
     "params": {
+      "max_skew_mm": {
+        "source": "no default: -1 means the group states no limit and skew_fraction of the median length applies; a group's own max_skew_mm (or a limits entry on the group) sets it",
+        "value": -1.0
+      },
       "metric": {
         "source": "provisional default: Manhattan length is the usual first estimate of a routed length",
         "value": "manhattan"

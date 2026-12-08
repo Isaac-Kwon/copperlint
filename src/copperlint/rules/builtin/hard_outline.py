@@ -19,6 +19,7 @@ from copperlint.core.units import div_round, mm_to_nm, nm_to_mm
 from copperlint.rules.base import (
     Delta,
     FixAction,
+    Limit,
     Move,
     Param,
     Priority,
@@ -38,6 +39,7 @@ from copperlint.rules.builtin._outline import (
     round_sqrt,
 )
 from copperlint.rules.builtin._parts import copper_pieces
+from copperlint.rules.params import part_key, with_overrides
 from copperlint.rules.registry import REGISTRY
 
 FIX_MARGIN_NM = 1_000
@@ -118,7 +120,10 @@ def _in_region(idx: OutlineIndex, p: Pt) -> bool:
 class _State(RuleState):
     cache: ShapeCache
     idx: OutlineIndex
-    e: int
+    e: tuple[int, ...]
+    """Inset (nm) per footprint row."""
+    refs: tuple[Limit, ...]
+    """Where each row's inset came from."""
     overhang: tuple[int, ...]
     terms: tuple[int, ...]
 
@@ -145,13 +150,16 @@ class HardOutline:
             "provisional default: copper to the edge distance is the fab's (kicad-cli DRC); this rule only "
             "asks that no pad leaves the board",
             minimum=0.0,
+            keys=frozenset({"part"}),
+            stricter="higher",
         ),
     }
     needs: frozenset[str] = frozenset()
 
-    def _inset(self, ctx: RuleContext) -> int:
-        """Courtyard-to-edge inset in nm, from the ``edge_inset_mm`` parameter."""
-        return mm_to_nm(float(ctx.param("edge_inset_mm", self.params)))
+    def _insets(self, ctx: RuleContext, static: BoardStatic) -> tuple[tuple[int, ...], tuple[Limit, ...]]:
+        """Courtyard-to-edge inset in nm of every footprint row (``edge_inset_mm``, per part)."""
+        refs = tuple(ctx.limit_for("edge_inset_mm", self.params, (part_key(fp),)) for fp in static.footprints)
+        return tuple(mm_to_nm(float(r.value)) for r in refs), refs
 
     def prepare(
         self,
@@ -164,16 +172,19 @@ class HardOutline:
         cache = ShapeCache(static)
         idx = OutlineIndex(placement.outline)
         ov = anchor_overhangs(static, intent)
-        inset = self._inset(ctx)
+        ctx = with_overrides(ctx, static, intent, self.params)
+        inset, refs = self._insets(ctx, static)
         n = len(static.footprints)
         overhang = tuple(ov.get(i, 0) for i in range(n))
         xs, ys = placement.x.tolist(), placement.y.tolist()
         rots, sides = placement.rot.tolist(), placement.side.tolist()
         terms: list[int] = []
         for i in range(n):
-            ev = evaluate(idx, copper_pieces(cache, i, xs[i], ys[i], rots[i], sides[i]), inset, overhang[i])
+            ev = evaluate(
+                idx, copper_pieces(cache, i, xs[i], ys[i], rots[i], sides[i]), inset[i], overhang[i]
+            )
             terms.append(ev.m if ev else 0)
-        return _State(cache, idx, inset, overhang, tuple(terms))
+        return _State(cache, idx, inset, refs, overhang, tuple(terms))
 
     def violations(
         self,
@@ -192,7 +203,7 @@ class HardOutline:
             if st.terms[i] <= 0:
                 continue
             pieces = copper_pieces(st.cache, i, xs[i], ys[i], rots[i], sides[i])
-            ev = evaluate(st.idx, pieces, st.e, st.overhang[i])
+            ev = evaluate(st.idx, pieces, st.e[i], st.overhang[i])
             assert ev is not None
             at, fix = self._locate(st.idx, pieces, ev, fp.ref, st.overhang[i] > 0, bool(placement.locked[i]))
             out.append(
@@ -208,6 +219,7 @@ class HardOutline:
                     magnitude=ev.m,
                     side=_side_name(st.cache, i, sides[i]),
                     extra=fix,
+                    limit_ref=st.refs[i] if st.overhang[i] <= 0 else None,
                 )
             )
         return out
@@ -252,7 +264,7 @@ class HardOutline:
     def _new_terms(self, st: _State, move: Move) -> list[int]:
         out: list[int] = []
         for r, x, y, rot, sd in zip(move.rows, move.x, move.y, move.rot, move.side, strict=True):
-            ev = evaluate(st.idx, copper_pieces(st.cache, r, x, y, rot, sd), st.e, st.overhang[r])
+            ev = evaluate(st.idx, copper_pieces(st.cache, r, x, y, rot, sd), st.e[r], st.overhang[r])
             out.append(ev.m if ev else 0)
         return out
 
@@ -270,7 +282,7 @@ class HardOutline:
         terms = list(state.terms)
         for r, new in zip(move.rows, self._new_terms(state, move), strict=True):
             terms[r] = new
-        return _State(state.cache, state.idx, state.e, state.overhang, tuple(terms))
+        return _State(state.cache, state.idx, state.e, state.refs, state.overhang, tuple(terms))
 
     def instance_counts(
         self,

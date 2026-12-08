@@ -9,7 +9,7 @@ the relative shortfall.
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -22,6 +22,8 @@ from copperlint.core.units import div_round, mm_to_nm
 from copperlint.rules.base import (
     Delta,
     FixAction,
+    InstanceKey,
+    Limit,
     Move,
     Param,
     Priority,
@@ -37,10 +39,17 @@ from copperlint.rules.builtin._soft_common import (
     polygon_box,
     poses,
 )
+from copperlint.rules.params import pair_key, part_key, with_overrides
 from copperlint.rules.registry import REGISTRY
 
 PARAMS: Mapping[str, Param] = {
-    "gap_mm": Param(0.0, "mm", "provisional default; courtyards already include an assembly margin"),
+    "gap_mm": Param(
+        0.0,
+        "mm",
+        "provisional default; courtyards already include an assembly margin",
+        keys=frozenset({"pair", "part"}),
+        stricter="higher",
+    ),
     "height_term": Param(
         False,
         "none",
@@ -75,6 +84,8 @@ class Term:
     gap: int
     required: int
     reason: str
+    ref: Limit | None
+    """The limit behind ``required``: the gap, the height factor or the fab spacing."""
     box: tuple[int, int, int, int]
     """Boxes of the two parts' courtyards, to place the finding."""
 
@@ -91,6 +102,11 @@ class DfaState(RuleState):
     keys: tuple[str, ...]
     refs: tuple[str, ...]
     base: int
+    """Board-wide base gap (nm)."""
+    base_of: Callable[[int, int], tuple[int, Limit]]
+    """Base gap (nm) and its source for the pair of rows; reads per-part and per-pair values."""
+    k_ref: Limit
+    fab_ref: Limit | None
     k_ppm: int
     min_dh: int
     fab: int
@@ -114,7 +130,10 @@ def _row(
     return polys, pads, box
 
 
-def build_state(static: BoardStatic, placement: Placement, ctx: RuleContext) -> DfaState:
+def build_state(
+    static: BoardStatic, placement: Placement, ctx: RuleContext, intent: Mapping[str, Any] | None = None
+) -> DfaState:
+    ctx = with_overrides(ctx, static, intent or {}, PARAMS)
     comps = fact_components(ctx.facts)
     heights: list[int | None] = []
     for fp in static.footprints:
@@ -127,16 +146,49 @@ def build_state(static: BoardStatic, placement: Placement, ctx: RuleContext) -> 
             heights.append(mm_to_nm(float(row["height_mm"])))
         else:
             heights.append(None)
-    base = mm_to_nm(float(ctx.param("gap_mm", PARAMS)))
-    k_ppm = round(float(ctx.param("k", PARAMS)) * 1_000_000) if ctx.param("height_term", PARAMS) else 0
+    base_ref = ctx.limit_for("gap_mm", PARAMS)
+    base = mm_to_nm(float(base_ref.value))
+    fps = static.footprints
+    memo: dict[tuple[int, int], tuple[int, Limit]] = {}
+
+    def base_of(i: int, j: int) -> tuple[int, Limit]:
+        slot = (i, j) if i < j else (j, i)
+        got = memo.get(slot)
+        if got is None:
+            a, b = fps[slot[0]], fps[slot[1]]
+            keys: tuple[InstanceKey, ...] = (
+                pair_key(part_key(a), part_key(b)),
+                part_key(a),
+                part_key(b),
+            )
+            ref = ctx.limit_for("gap_mm", PARAMS, keys)
+            got = memo[slot] = (mm_to_nm(float(ref.value)), ref)
+        return got
+
+    # the widest gap any instance value asks for bounds the neighbour search
+    widest = max(
+        (
+            mm_to_nm(float(o.value))
+            for (rule, name, _), group in (ctx.overrides.table.items() if ctx.overrides else ())
+            if rule == ctx.rule_id and name == "gap_mm"
+            for o in group
+            if not o.stale
+        ),
+        default=0,
+    )
+    k_ref = ctx.limit_for("k", PARAMS)
+    k_ppm = round(float(k_ref.value) * 1_000_000) if ctx.param("height_term", PARAMS) else 0
     min_dh = mm_to_nm(float(ctx.param("min_dh_mm", PARAMS)))
     reach = mm_to_nm(float(ctx.param("shadow_reach_mm", PARAMS)))
     values = ctx.fab.get("values", {})
     fab = 0
+    fab_ref: Limit | None = None
     if isinstance(values, Mapping) and FAB_VALUE in values:
-        fab = mm_to_nm(
-            ctx.fab_value(FAB_VALUE, unit="mm", default=0.0, default_source="no fab spacing; rule default")
+        fab_mm = ctx.fab_value(
+            FAB_VALUE, unit="mm", default=0.0, default_source="no fab spacing; rule default"
         )
+        fab = mm_to_nm(fab_mm)
+        fab_ref = Limit(FAB_VALUE, fab_mm, "fab")
     pad_basis = str(ctx.param("fab_spacing_basis", PARAMS)) == "pad"
     known = [h for h in heights if h is not None]
     max_dh = max(known) - min(known) if known else 0
@@ -154,31 +206,37 @@ def build_state(static: BoardStatic, placement: Placement, ctx: RuleContext) -> 
         tuple(fp.key for fp in static.footprints),
         tuple(fp.ref for fp in static.footprints),
         base,
+        base_of,
+        k_ref,
+        fab_ref,
         k_ppm,
         min_dh,
         fab,
         pad_basis,
         reach,
-        max(base, shadow_max, fab),
+        max(base, widest, shadow_max, fab),
         ctx.weight,
     )
 
 
-def _required(s: DfaState, hi: int | None, hj: int | None) -> tuple[int, str]:
+def _required(
+    s: DfaState, hi: int | None, hj: int | None, rows: tuple[int, int]
+) -> tuple[int, str, Limit | None]:
+    base, base_ref = s.base_of(*rows)
     shadow = 0
     if hi is not None and hj is not None:
         dh = abs(hi - hj)
         if dh >= s.min_dh:
             shadow = div_round(dh * s.k_ppm, 1_000_000)
     fab = 0 if s.pad_basis else s.fab
-    best = max(s.base, shadow, fab)
+    best = max(base, shadow, fab)
     if best == 0:
-        return 0, "base gap"
+        return 0, "base gap", base_ref
     if shadow == best:
-        return best, "height difference"
+        return best, "height difference", s.k_ref
     if fab == best:
-        return best, "fab spacing"
-    return best, "base gap"
+        return best, "fab spacing", s.fab_ref
+    return best, "base gap", base_ref
 
 
 def _box_d2(a: NDArray[np.int64], b: NDArray[np.int64]) -> int:
@@ -194,7 +252,7 @@ def _min_gap(pa: tuple[Polygon, ...], pb: tuple[Polygon, ...]) -> int:
 def _terms(s: DfaState, view: _View, i: int, j: int) -> list[Term]:
     """Spacing findings of one pair (same side, both with courtyards)."""
     out: list[Term] = []
-    g_req, reason = _required(s, s.height[i], s.height[j])
+    g_req, reason, ref = _required(s, s.height[i], s.height[j], (i, j))
     bi, bj = view.boxes[i], view.boxes[j]
     box = (
         int(min(bi[0], bj[0])),
@@ -205,7 +263,7 @@ def _terms(s: DfaState, view: _View, i: int, j: int) -> list[Term]:
     if g_req > 0 and _box_d2(bi, bj) < g_req * g_req and view.polys[i] and view.polys[j]:
         g = _min_gap(view.polys[i], view.polys[j])
         if g < g_req:
-            out.append(Term("cy", g, g_req, reason, box))
+            out.append(Term("cy", g, g_req, reason, ref, box))
     if (
         s.pad_basis
         and s.fab > 0
@@ -215,7 +273,7 @@ def _terms(s: DfaState, view: _View, i: int, j: int) -> list[Term]:
     ):
         g = _min_gap(view.pads[i], view.pads[j])
         if g < s.fab:
-            out.append(Term("pad", g, s.fab, "fab spacing", box))
+            out.append(Term("pad", g, s.fab, "fab spacing", s.fab_ref, box))
     return out
 
 
@@ -303,7 +361,7 @@ class DfaSpace:
         intent: Mapping[str, Any],
         ctx: RuleContext,
     ) -> list[Violation]:
-        s = build_state(static, placement, ctx)
+        s = build_state(static, placement, ctx, intent)
         view = _view_of(s)
         out: list[Violation] = []
         n = len(s.keys)
@@ -347,6 +405,7 @@ class DfaSpace:
             cost=(t.required - t.gap) / t.required,
             side="bottom" if side == "bottom" else "top",
             extra=self._nudge_of(s, view, i, j, t),
+            limit_ref=t.ref,
         )
         return v
 
@@ -378,7 +437,7 @@ class DfaSpace:
         intent: Mapping[str, Any],
         ctx: RuleContext,
     ) -> RuleState:
-        return build_state(static, placement, ctx)
+        return build_state(static, placement, ctx, intent)
 
     def delta_cost(self, state: RuleState, move: Move) -> Delta:
         assert isinstance(state, DfaState)
@@ -405,6 +464,9 @@ class DfaSpace:
             state.keys,
             state.refs,
             state.base,
+            state.base_of,
+            state.k_ref,
+            state.fab_ref,
             state.k_ppm,
             state.min_dh,
             state.fab,

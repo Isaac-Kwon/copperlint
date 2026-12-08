@@ -11,6 +11,10 @@
         "source": "share of assembled parts on the bottom from which a board counts as double-sided by design: 4 of 15 public boards are above 25 % (39 to 46 % bottom), the other 11 hold 7 % or fewer",
         "value": 0.25
       },
+      "exempt": {
+        "source": "off by default; set per part for a part that belongs on the bottom (a sensor, an LED, a button)",
+        "value": false
+      },
       "exempt_roles": {
         "source": "provisional default",
         "value": "mechanical,test_point"

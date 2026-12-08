@@ -25,6 +25,9 @@ from copperlint.core.units import mm_to_nm
 from copperlint.rules.base import (
     Delta,
     FixAction,
+    InstanceKey,
+    KeyKind,
+    Limit,
     Move,
     Param,
     Priority,
@@ -36,10 +39,13 @@ from copperlint.rules.base import (
 from copperlint.rules.builtin import _paths as pp
 from copperlint.rules.builtin._intent import approved, as_map
 from copperlint.rules.builtin._prox import as_list, fmt_mm
+from copperlint.rules.params import group_key, net_key, with_overrides
 from copperlint.rules.registry import REGISTRY
 
 RULE_ID = "DIFF-COUPLE"
 MAX_PADS = 16
+
+_KEYS: frozenset[KeyKind] = frozenset({"group", "net"})
 
 PARAMS: Mapping[str, Param] = {
     "max_skew_mm": Param(
@@ -49,6 +55,8 @@ PARAMS: Mapping[str, Param] = {
         "max 3.5 mm); tight interface limits belong in the intent pair (max_skew_mm), a hand-routed 0.15 mm "
         "would flag every corpus pair",
         minimum=0.0,
+        keys=_KEYS,
+        stricter="lower",
     ),
     "max_uncoupled_mm": Param(
         4.0,
@@ -56,6 +64,8 @@ PARAMS: Mapping[str, Param] = {
         "provisional default from the public corpus (7 measured pairs: median 3.1, 85th percentile 3.5, "
         "max 4.8 mm); the intent pair can set its own (max_uncoupled_mm)",
         minimum=0.0,
+        keys=_KEYS,
+        stricter="lower",
     ),
     "gap_tol": Param(
         0.5,
@@ -89,9 +99,11 @@ class _Pair:
     p: str
     n: str
     gap: int | None
-    skew: int | None
-    uncoupled: int | None
+    skew: int
+    uncoupled: int
     source: str
+    skew_ref: Limit
+    unc_ref: Limit
 
 
 @dataclass(frozen=True, slots=True)
@@ -131,24 +143,33 @@ def _split(item: str, nets: frozenset[str]) -> list[str]:
 
 
 def _pairs(static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext) -> list[_Pair]:
+    ctx = with_overrides(ctx, static, intent, PARAMS)
     out: list[_Pair] = []
     seen: set[frozenset[str]] = set()
+
+    def make(key: str, p: str, n: str, gap: int | None, source: str, entry_id: str | None) -> _Pair:
+        keys: list[InstanceKey] = [] if entry_id is None else [group_key(f"diff_pairs/{entry_id}")]
+        keys += [net_key(p), net_key(n)]
+        skew = ctx.limit_for("max_skew_mm", PARAMS, keys)
+        unc = ctx.limit_for("max_uncoupled_mm", PARAMS, keys)
+        return _Pair(
+            key, p, n, gap, mm_to_nm(float(skew.value)), mm_to_nm(float(unc.value)), source, skew, unc
+        )
+
     for entry in approved(intent, "diff_pairs"):
         p, n = str(entry.get("p", "")), str(entry.get("n", ""))
         if not p or not n:
             continue
         gap = entry.get("gap_mm")
-        skew = entry.get("max_skew_mm")
-        unc = entry.get("max_uncoupled_mm")
+        eid = entry.get("id")
         out.append(
-            _Pair(
-                str(entry.get("id", f"{p}/{n}")),
+            make(
+                str(eid if eid is not None else f"{p}/{n}"),
                 p,
                 n,
                 mm_to_nm(gap) if isinstance(gap, (int, float)) else None,
-                mm_to_nm(skew) if isinstance(skew, (int, float)) else None,
-                mm_to_nm(unc) if isinstance(unc, (int, float)) else None,
                 "intent",
+                str(eid) if eid is not None else None,
             )
         )
         seen.add(frozenset((p, n)))
@@ -156,7 +177,7 @@ def _pairs(static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext) -> 
         c = as_map(cand)
         p, n = str(c.get("p", "")), str(c.get("n", ""))
         if p and n and frozenset((p, n)) not in seen:
-            out.append(_Pair(f"{p}/{n}", p, n, None, None, None, "facts"))
+            out.append(make(f"{p}/{n}", p, n, None, "facts", None))
             seen.add(frozenset((p, n)))
     return out
 
@@ -318,15 +339,13 @@ def _evaluate(
     nets = frozenset(n.name for n in static.nets)
     found: list[Violation] = []
     checked = 0
-    default_skew = mm_to_nm(float(ctx.param("max_skew_mm", PARAMS)))
-    default_unc = mm_to_nm(float(ctx.param("max_uncoupled_mm", PARAMS)))
     pairs = _pairs(static, intent, ctx)
     for pair in pairs:
         m = _measure(model, pair, nets, ctx)
         if m is None:
             continue
         checked += len(CHECKS)
-        found.extend(_violations(static, model, m, default_skew, default_unc))
+        found.extend(_violations(static, model, m))
     return found, checked, len(pairs)
 
 
@@ -335,9 +354,7 @@ def _fp_ids(static: BoardStatic, m: _Measure) -> tuple[tuple[str, ...], tuple[st
     return tuple(f.key for f in fps), tuple(f.ref for f in fps)
 
 
-def _violations(
-    static: BoardStatic, model: CopperModel, m: _Measure, default_skew: int, default_unc: int
-) -> list[Violation]:
+def _violations(static: BoardStatic, model: CopperModel, m: _Measure) -> list[Violation]:
     pair = m.pair
     ids, refs = _fp_ids(static, m)
     nets = (pair.p, pair.n)
@@ -347,7 +364,7 @@ def _violations(
     out: list[Violation] = []
     base = {"p": pair.p, "n": pair.n}
 
-    limit_u = pair.uncoupled if pair.uncoupled is not None else default_unc
+    limit_u = pair.uncoupled
     worse, tag = (m.unc_p, pair.p) if m.unc_p.length >= m.unc_n.length else (m.unc_n, pair.n)
     if worse.length > limit_u:
         start = model.pad(m.p.ends[0]).center
@@ -365,10 +382,11 @@ def _violations(
                 nets=nets,
                 pins=pins,
                 extra={**base, "check": "uncoupled", "net": tag, "longest": worse.longest},
+                limit_ref=pair.unc_ref,
             )
         )
 
-    limit_s = pair.skew if pair.skew is not None else default_skew
+    limit_s = pair.skew
     lp, ln = m.p.route.length, m.n.route.length
     skew = abs(lp - ln)
     if skew > limit_s:
@@ -387,6 +405,7 @@ def _violations(
                 nets=nets,
                 pins=pins,
                 extra={**base, "check": "skew", "longer": longer, "shorter": shorter},
+                limit_ref=pair.skew_ref,
             )
         )
 

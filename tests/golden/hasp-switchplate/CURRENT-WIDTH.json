@@ -26,6 +26,10 @@
         "source": "IPC-2221B section 6.2",
         "value": 0.024
       },
+      "max_current_a": {
+        "source": "no board-wide value: the current a net must carry, from its net class or a limits entry on the net",
+        "value": 0.0
+      },
       "model": {
         "source": "IPC-2221B section 6.2; ipc2152_table reads curves the owner supplies (none by default)",
         "value": "ipc2221"

@@ -30,6 +30,7 @@ from copperlint.core.units import mm_to_nm
 from copperlint.rules.base import (
     Delta,
     FixAction,
+    Limit,
     Move,
     Param,
     Priority,
@@ -41,6 +42,7 @@ from copperlint.rules.base import (
 from copperlint.rules.builtin import _paths as pp
 from copperlint.rules.builtin import _prox as px
 from copperlint.rules.builtin._intent import approved
+from copperlint.rules.params import group_key, with_overrides
 from copperlint.rules.registry import REGISTRY
 
 SOFT_ID = "TIMING-PROXY"
@@ -48,6 +50,15 @@ HARD_ID = "TIMING-PROXY-MAX"
 SECTION = "matched_groups"
 
 PARAMS: Mapping[str, Param] = {
+    "max_skew_mm": Param(
+        -1.0,
+        "mm",
+        "no default: -1 means the group states no limit and skew_fraction of the median length applies; a "
+        "group's own max_skew_mm (or a limits entry on the group) sets it",
+        minimum=0.0,
+        keys=frozenset({"group"}),
+        stricter="lower",
+    ),
     "skew_fraction": Param(
         0.05,
         "ratio",
@@ -61,7 +72,17 @@ PARAMS: Mapping[str, Param] = {
         choices=("manhattan", "euclidean"),
     ),
 }
-HARD_PARAMS: Mapping[str, Param] = {}
+HARD_PARAMS: Mapping[str, Param] = {
+    "max_length_mm": Param(
+        0.0,
+        "mm",
+        "no default: 0 means the group states no maximum length; a group's own max_length_mm (or a limits "
+        "entry on the group) sets it",
+        minimum=0.0,
+        keys=frozenset({"group"}),
+        stricter="lower",
+    ),
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,6 +99,8 @@ class _Group:
     items: tuple[_Item, ...]
     skew: int | None
     max_length: int | None
+    skew_ref: Limit | None = None
+    length_ref: Limit | None = None
 
 
 @dataclass(frozen=True)
@@ -90,6 +113,7 @@ class _Model:
     """Net name to ``(row, pad index)`` list."""
     groups: tuple[_Group, ...]
     row_groups: Mapping[int, tuple[int, ...]]
+    fraction_ref: Limit
 
 
 @dataclass(frozen=True, slots=True)
@@ -133,7 +157,14 @@ def _split(text: str, nets: frozenset[str]) -> tuple[str, ...]:
     return parts if all(p in nets for p in parts) else (text,)
 
 
-def _build(static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext, record: bool) -> _Model:
+def _build(
+    static: BoardStatic,
+    intent: Mapping[str, Any],
+    ctx: RuleContext,
+    record: bool,
+    declared: Mapping[str, Param] = PARAMS,
+) -> _Model:
+    ctx = with_overrides(ctx, static, intent, declared)
     names = frozenset(n.name for n in static.nets)
     pads: dict[str, list[tuple[int, int]]] = {}
     for row, fp in enumerate(static.footprints):
@@ -156,17 +187,14 @@ def _build(static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext, rec
                     ctx.unknown(f"{SOFT_ID}:degenerate_net", f"group {gid}: {label} has fewer than 2 pads")
                 continue
             items.append(_Item(label, parts))
-        skew, length = entry.get("max_skew_mm"), entry.get("max_length_mm")
-        groups.append(
-            _Group(
-                gid,
-                tuple(items),
-                mm_to_nm(skew) if isinstance(skew, (int, float)) and not isinstance(skew, bool) else None,
-                mm_to_nm(length)
-                if isinstance(length, (int, float)) and not isinstance(length, bool)
-                else None,
-            )
+        keys = (group_key(f"{SECTION}/{gid}"),)
+        skew_ref = ctx.limit_for("max_skew_mm", declared, keys) if "max_skew_mm" in declared else None
+        length_ref = ctx.limit_for("max_length_mm", declared, keys) if "max_length_mm" in declared else None
+        skew = None if skew_ref is None or float(skew_ref.value) < 0 else mm_to_nm(float(skew_ref.value))
+        length = (
+            None if length_ref is None or float(length_ref.value) <= 0 else mm_to_nm(float(length_ref.value))
         )
+        groups.append(_Group(gid, tuple(items), skew, length, skew_ref, length_ref))
     row_groups: dict[int, set[int]] = {}
     for gi, g in enumerate(groups):
         for item in g.items:
@@ -181,6 +209,7 @@ def _build(static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext, rec
         {n: tuple(p) for n, p in pads.items()},
         tuple(groups),
         {r: tuple(sorted(s)) for r, s in row_groups.items()},
+        ctx.limit_for("skew_fraction", PARAMS),
     )
 
 
@@ -332,6 +361,7 @@ class TimingProxy(_Base):
                     "mm",
                     hi.at,
                     cost=val.soft,
+                    limit_ref=g.skew_ref if g.skew is not None else model.fraction_ref,
                     nets=(g.items[val.longest].label, g.items[val.shortest].label),
                     extra={
                         "group": g.id,
@@ -388,7 +418,7 @@ class TimingProxyMax(_Base):
     params: Mapping[str, Param] = HARD_PARAMS
 
     def _model(self, static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext) -> _Model:
-        return _build(static, intent, ctx, record=False)
+        return _build(static, intent, ctx, record=False, declared=HARD_PARAMS)
 
     def violations(
         self,
@@ -421,6 +451,7 @@ class TimingProxyMax(_Base):
                         "mm",
                         ln.at,
                         magnitude=magnitude,
+                        limit_ref=g.length_ref,
                         nets=(item.label,),
                         extra={"group": g.id, "net": item.label, "move": refs[-1], "toward": refs[0]},
                     )
@@ -447,7 +478,7 @@ class TimingProxyMax(_Base):
         violations: Sequence[Violation],
     ) -> tuple[int, int]:
         """Instances are the nets of groups that set a maximum length."""
-        model = _build(static, intent, ctx, record=False)
+        model = _build(static, intent, ctx, record=False, declared=HARD_PARAMS)
         return sum(len(g.items) for g in model.groups if g.max_length is not None), len(violations)
 
     def hint(self, v: Violation) -> str:

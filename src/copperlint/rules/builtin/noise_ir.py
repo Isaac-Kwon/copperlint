@@ -42,9 +42,10 @@ from copperlint.copper.kernels import Pt, segment_polygon_intervals
 from copperlint.copper.values import PadRef
 from copperlint.core.model import BoardStatic, Placement, Routing
 from copperlint.core.units import mm_to_nm, nm_to_mm
-from copperlint.rules.base import FixAction, Param, Priority, RuleContext, Tier, Unit, Violation
+from copperlint.rules.base import FixAction, Limit, Param, Priority, RuleContext, Tier, Unit, Violation
 from copperlint.rules.builtin._intent import approved, as_map, resolve_token
 from copperlint.rules.builtin._routing_only import RoutingOnly
+from copperlint.rules.params import net_key, with_overrides
 from copperlint.rules.registry import REGISTRY
 
 RULE_ID: Final = "NOISE-IR"
@@ -57,6 +58,16 @@ _MIN_RADIUS_NM: Final = 1_000
 _TRACK_FALLBACK_RADIUS_NM: Final = 25_000
 
 PARAMS: Mapping[str, Param] = {
+    "max_ir_drop_mv": Param(
+        -1.0,
+        "mV",
+        "no board-wide budget: -1 means a net is not judged unless its net class (or a limits entry on the "
+        "net) sets one",
+        minimum=0.0,
+        keys=frozenset({"net"}),
+        stricter="lower",
+        board=False,
+    ),
     "rho_20": Param(
         1.7241e-8,
         "ohm_m",
@@ -565,9 +576,22 @@ class NoiseIr(RoutingOnly):
         intent: Mapping[str, Any],
         ctx: RuleContext,
     ) -> tuple[list[Violation], int]:
-        entries = [e for e in approved(intent, "net_classes") if "max_ir_drop_mv" in e]
-        if not entries:
-            ctx.not_applicable("no net class sets max_ir_drop_mv")
+        outer = ctx
+        ctx = with_overrides(ctx, static, intent, PARAMS)
+        # a net class that states a budget comes first, so the entry that sets a budget also supplies the
+        # source and loads; the other classes judge their nets when a limits entry gives them one
+        classes = approved(intent, "net_classes")
+        entries = [e for e in classes if "max_ir_drop_mv" in e] + [
+            e for e in classes if "max_ir_drop_mv" not in e
+        ]
+        budgets: dict[tuple[int, str], Limit] = {}
+        for ei, entry in enumerate(entries):
+            for net in sorted({str(n) for n in entry.get("nets") or ()}):
+                ref = ctx.limit_for("max_ir_drop_mv", PARAMS, (net_key(net),))
+                if float(ref.value) >= 0:
+                    budgets[(ei, net)] = ref
+        if not budgets:
+            outer.not_applicable("no net class sets max_ir_drop_mv")
             return [], 0
         plane = frozenset(str(n["name"]) for n in ctx.facts.get("nets") or () if n.get("plane_net"))
         cm: CopperModel = (
@@ -588,12 +612,14 @@ class NoiseIr(RoutingOnly):
         out: list[Violation] = []
         judged = 0
         seen: set[str] = set()
-        for entry in entries:
+        for ei, entry in enumerate(entries):
             for net in sorted({str(n) for n in entry.get("nets") or ()}):
-                if net in seen:
+                if net in seen or (ei, net) not in budgets:
                     continue
                 seen.add(net)
-                vs, n = self._net(static, cm, mat, intent, entry, net, kinds, roles, include_return, ctx)
+                vs, n = self._net(
+                    static, cm, mat, intent, entry, net, kinds, roles, include_return, ctx, budgets[(ei, net)]
+                )
                 out.extend(vs)
                 judged += n
         return out, judged
@@ -610,6 +636,7 @@ class NoiseIr(RoutingOnly):
         roles: Mapping[str, str],
         include_return: bool,
         ctx: RuleContext,
+        budget: Limit,
     ) -> tuple[list[Violation], int]:
         if net not in cm.net_names:
             ctx.unknown("NOISE-IR:unrouted", f"{net}: no pads or copper on the board")
@@ -631,7 +658,7 @@ class NoiseIr(RoutingOnly):
                 ctx.unknown("NOISE-IR:no_current", f"{net}: no load currents and no max_current_a")
                 return [], 0
             worst = _dec(cap)
-        limit_uv = int((_dec(entry["max_ir_drop_mv"]) * 1000).to_integral_value(ROUND_HALF_EVEN))
+        limit_uv = int((_dec(budget.value) * 1000).to_integral_value(ROUND_HALF_EVEN))
 
         g = cm.net(net)
         nm = _NetModel(cm, g, mat)
@@ -658,7 +685,9 @@ class NoiseIr(RoutingOnly):
             judged += 1
             uv = int((drop.total_nv / 1000).to_integral_value(ROUND_HALF_EVEN))
             if uv > limit_uv:
-                out.append(self._violation(static, cm, mat, entry, net, src, drop, uv, limit_uv, worst))
+                out.append(
+                    self._violation(static, cm, mat, entry, net, src, drop, uv, limit_uv, worst, budget)
+                )
         return out, judged
 
     def _violation(
@@ -673,6 +702,7 @@ class NoiseIr(RoutingOnly):
         uv: int,
         limit_uv: int,
         worst: Decimal | None,
+        budget: Limit,
     ) -> Violation:
         ld_ref = drop.load.pads[0]
         ld_fp = static.footprints[ld_ref.fp]
@@ -704,6 +734,7 @@ class NoiseIr(RoutingOnly):
             MV,
             centre,
             cost=(uv - limit_uv) / limit_uv if limit_uv > 0 else 1.0,
+            limit_ref=budget,
             side="bottom" if int(cm.placement.side[ld_ref.fp]) else "top",
             nets=nets,
             pins=(drop.load.token, _token(static, src)),

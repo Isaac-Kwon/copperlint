@@ -44,6 +44,7 @@ from copperlint.core.units import Nm, div_round, nm_to_mm
 from copperlint.rules.base import (
     Delta,
     FixAction,
+    Limit,
     Move,
     Param,
     Priority,
@@ -52,6 +53,7 @@ from copperlint.rules.base import (
     Tier,
     Violation,
 )
+from copperlint.rules.params import part_key, with_overrides
 from copperlint.rules.registry import REGISTRY
 
 POLICIES = ("fab", "forbidden", "allowed", "filled_capped_only")
@@ -62,12 +64,16 @@ PARAMS: Mapping[str, Param] = {
         "none",
         "fab profile via_in_pad.policy; 'forbidden' when the profile has none",
         choices=POLICIES,
+        keys=frozenset({"part"}),
     ),
     "allow_microvia": Param(
         True, "none", "IPC-2226: a microvia in the pad is the design intent of HDI Type III and above"
     ),
     "exempt_thermal_pads": Param(
-        True, "none", "provisional default: common fab practice for thermal vias under an exposed pad"
+        True,
+        "none",
+        "provisional default: common fab practice for thermal vias under an exposed pad",
+        keys=frozenset({"part"}),
     ),
     "ep_area_factor": Param(4.0, "ratio", "provisional default", minimum=1.0),
 }
@@ -248,13 +254,22 @@ class ViaPadState(RuleState):
     via_r: np.ndarray  # type: ignore[type-arg]
     copper: tuple[str, ...]
     exposed: tuple[frozenset[int], ...]
-    exempt_thermal: bool
+    exempt_row: tuple[bool, ...]
+    """Per footprint row: exposed / thermal pads are exempt."""
     per_row: tuple[tuple[int, int], ...]
     """Cached ``(count, magnitude)`` of each row at its current pose."""
+    policy_row: tuple[str, ...] = ()
+    """Per footprint row: the resolved policy (``forbidden``, ``allowed`` or ``filled_capped_only``)."""
+    policy_ref: tuple[Limit, ...] = ()
+    """Per footprint row: where its policy came from."""
+    protected: tuple[bool, ...] = ()
+    """Per via in ``vias``: filled and capped."""
+    n_counted: int = 0
+    """Vias that count under the board-wide policy (the instance count)."""
 
 
-def _policy(ctx: RuleContext) -> str:
-    chosen = str(ctx.param("policy", PARAMS))
+def _policy(ctx: RuleContext, chosen: str | None = None) -> str:
+    chosen = str(ctx.param("policy", PARAMS)) if chosen is None else chosen
     if chosen != "fab":
         return chosen
     found = ctx.fab_text(
@@ -270,24 +285,46 @@ def _copper_layers(static: BoardStatic) -> tuple[str, ...]:
     return static.stackup.copper_layers or _FALLBACK_LAYERS
 
 
-def _build(static: BoardStatic, placement: Placement, routing: Routing, ctx: RuleContext) -> ViaPadState:
+def _build(
+    static: BoardStatic,
+    placement: Placement,
+    routing: Routing,
+    ctx: RuleContext,
+    intent: Mapping[str, Any] | None = None,
+) -> ViaPadState:
+    ctx = with_overrides(ctx, static, intent or {}, PARAMS)
     policy = _policy(ctx)
     allow_micro = bool(ctx.param("allow_microvia", PARAMS))
     copper = _copper_layers(static)
+    policy_refs = tuple(ctx.limit_for("policy", PARAMS, (part_key(fp),)) for fp in static.footprints)
+    named = {str(r.value) for r in policy_refs}
+    by_name = {name: _policy(ctx, name) for name in sorted(named)}
+    policy_row = tuple(by_name[str(r.value)] for r in policy_refs)
+    thermal_row = tuple(
+        bool(ctx.limit_for("exempt_thermal_pads", PARAMS, (part_key(fp),)).value) for fp in static.footprints
+    )
+    # every via some footprint's policy could count; each row filters them again by its own policy
+    in_use = {policy, *policy_row}
     counted: list[Via] = []
     index: list[int] = []
+    protected: list[bool] = []
+    n_counted = 0
     unknown_protection = False
-    if policy != "allowed":
+    if in_use != {"allowed"}:
         for k, v in enumerate(routing.vias):
             if allow_micro and v.kind is ViaKind.MICRO:
                 continue
-            if policy == "filled_capped_only":
+            safe = False
+            if "filled_capped_only" in in_use:
                 if v.filling is None or v.capping is None:
                     unknown_protection = True
                 elif v.filling and v.capping:
-                    continue
+                    safe = True
             counted.append(v)
             index.append(k)
+            protected.append(safe)
+            if policy == "forbidden" or (policy == "filled_capped_only" and not safe):
+                n_counted += 1
     if unknown_protection:
         ctx.unknown(
             "VIA-IN-PAD:via_protection_unknown", "via fill / cap not in the file; treated as not filled"
@@ -314,8 +351,12 @@ def _build(static: BoardStatic, placement: Placement, routing: Routing, ctx: Rul
         np.array([v.drill for v in counted], dtype=np.int64),
         copper,
         exposed,
-        bool(ctx.param("exempt_thermal_pads", PARAMS)),
+        thermal_row,
         (),
+        policy_row,
+        policy_refs,
+        tuple(protected),
+        n_counted,
     )
     rows = tuple(_row_total(state, r, pose[r]) for r in range(len(pose)))
     return replace(state, per_row=rows)
@@ -330,7 +371,7 @@ def _row_hits(state: ViaPadState, row: int, pose: tuple[int, int, int, int]) -> 
     for pi, pad in enumerate(fp.pads):
         if pad.kind not in (PadKind.SMD, PadKind.CONNECT):
             continue
-        if state.exempt_thermal and pi in state.exposed[row]:
+        if state.exempt_row[row] and pi in state.exposed[row]:
             continue
         layers = pad_layers(pad, pose[3], state.copper)
         if not layers:
@@ -345,7 +386,10 @@ def _row_hits(state: ViaPadState, row: int, pose: tuple[int, int, int, int]) -> 
             & (state.via_xy[:, 1] + r > lo[1])
             & (state.via_xy[:, 1] - r < hi[1])
         )[0]
+        policy = state.policy_row[row]
         for k in near.tolist():
+            if policy == "allowed" or (policy == "filled_capped_only" and state.protected[k]):
+                continue
             if not (state.via_span[k] & layers):
                 continue
             found = _hole_overlap(state.vias[k], poly)
@@ -381,7 +425,7 @@ class ViaInPad:
         intent: Mapping[str, Any],
         ctx: RuleContext,
     ) -> list[Violation]:
-        state = _build(static, placement, routing, ctx)
+        state = _build(static, placement, routing, ctx, intent)
         out: list[Violation] = []
         for row, fp in enumerate(static.footprints):
             pose = state.pose[row]
@@ -413,6 +457,7 @@ class ViaInPad:
                         "mm",
                         via.at,
                         magnitude=hit.magnitude,
+                        limit_ref=state.policy_ref[row],
                         side="bottom" if on_bottom else "top",
                         nets=(via.net,) if via.net else (),
                         pins=(f"{fp.ref}.{pad.number}",),
@@ -424,7 +469,7 @@ class ViaInPad:
                             "origin_x": static.origin[0],
                             "origin_y": static.origin[1],
                             "pad_number": pad.number,
-                            "policy": _policy(ctx),
+                            "policy": state.policy_row[row],
                         },
                     )
                 )
@@ -441,8 +486,8 @@ class ViaInPad:
         violations: Sequence[Violation],
     ) -> tuple[int, int]:
         """Instances are the counted vias (not exempt by policy, protection or microvia type)."""
-        state = _build(static, placement, routing, ctx)
-        return len(state.vias), len({v.extra["via"] for v in violations})
+        state = _build(static, placement, routing, ctx, intent)
+        return state.n_counted, len({v.extra["via"] for v in violations})
 
     def prepare(
         self,
@@ -452,7 +497,7 @@ class ViaInPad:
         intent: Mapping[str, Any],
         ctx: RuleContext,
     ) -> RuleState:
-        return _build(static, placement, routing, ctx)
+        return _build(static, placement, routing, ctx, intent)
 
     def delta_cost(self, state: RuleState, move: Move) -> Delta:
         assert isinstance(state, ViaPadState)

@@ -31,6 +31,7 @@ from copperlint.core.units import mm_to_nm, nm_to_mm
 from copperlint.rules.base import (
     Delta,
     FixAction,
+    Limit,
     Move,
     Param,
     Priority,
@@ -42,6 +43,7 @@ from copperlint.rules.base import (
 from copperlint.rules.builtin._ipc_width import DEFAULT_TABLE, Ipc2152Table, dec, ipc2221_width_nm
 from copperlint.rules.builtin._routed import copper_of, pad_ref_of_pin
 from copperlint.rules.builtin._soft_common import approved, fact_components
+from copperlint.rules.params import net_key, with_overrides
 from copperlint.rules.registry import REGISTRY
 
 PARAMS: Mapping[str, Param] = {
@@ -58,7 +60,23 @@ PARAMS: Mapping[str, Param] = {
         "none",
         "IPC-2152: internal and external layers heat alike; always on for the ipc2152_table model",
     ),
-    "delta_t_c": Param(10.0, "none", "provisional default: a common design target", minimum=0.1),
+    "delta_t_c": Param(
+        10.0,
+        "none",
+        "provisional default: a common design target",
+        minimum=0.1,
+        keys=frozenset({"net"}),
+        stricter="lower",
+    ),
+    "max_current_a": Param(
+        0.0,
+        "A",
+        "no board-wide value: the current a net must carry, from its net class or a limits entry on the net",
+        minimum=0.0,
+        keys=frozenset({"net"}),
+        stricter="higher",
+        board=False,
+    ),
     "copper_um_default": Param(
         35.0, "none", "provisional default: 1 oz, used when the stack-up has no thickness", minimum=1.0
     ),
@@ -85,6 +103,8 @@ class _Source:
     net: str
     pairs: list[tuple[PadRef, PadRef, Decimal]] = field(default_factory=lambda: [])
     """End points and current of each route (a coarse source lists every terminal pair)."""
+    cur_ref: Limit | None = None
+    """Where the current came from, for a ``max_current_a`` source."""
 
 
 @dataclass(slots=True)
@@ -143,8 +163,10 @@ def _terminals(
 def _sources(
     static: BoardStatic, model: CopperModel, intent: Mapping[str, Any], ctx: RuleContext
 ) -> list[_Source]:
+    ctx = with_overrides(ctx, static, intent, PARAMS)
     roles = fact_components(ctx.facts)
     out: list[_Source] = []
+    class_nets: set[str] = set()
 
     def resolve(token: object, what: str, entry: str) -> PadRef | None:
         ref, why = pad_ref_of_pin(static, intent, str(token))
@@ -192,10 +214,12 @@ def _sources(
                 pairs.append((src, dst, cur))
             if pairs and net is not None:
                 out.append(_Source(f"net_classes:{eid}:loads", "loads", net, pairs))
-        cur = _num(entry.get("max_current_a"))
-        if cur is None:
-            continue
         for net in nets:
+            class_nets.add(net)
+            cur_ref = ctx.limit_for("max_current_a", PARAMS, (net_key(net),))
+            cur = _num(cur_ref.value)
+            if cur is None:
+                continue
             terms = _terminals(static, model, net, roles)
             if len(terms) < 2:
                 ctx.unknown("CURRENT-WIDTH:terminals", f"{eid}: net {net} has fewer than two terminal pads")
@@ -207,7 +231,32 @@ def _sources(
                 )
                 terms = terms[:MAX_TERMINALS]
             pairs = [(a, b, cur) for i, a in enumerate(terms) for b in terms[i + 1 :]]
-            out.append(_Source(f"net_classes:{eid}:{net}", "max_current_a", net, pairs))
+            out.append(_Source(f"net_classes:{eid}:{net}", "max_current_a", net, pairs, cur_ref))
+
+    # a limits entry may state the current of a net no net class lists
+    stated = sorted(
+        {
+            k.value
+            for (rule, name, k), group in (ctx.overrides.table.items() if ctx.overrides else ())
+            if rule == ctx.rule_id
+            and name == "max_current_a"
+            and k.kind == "net"
+            and any(not o.stale for o in group)
+        }
+    )
+    for net in stated:
+        if net in class_nets or net not in static.net_index:
+            continue
+        cur_ref = ctx.limit_for("max_current_a", PARAMS, (net_key(net),))
+        cur = _num(cur_ref.value)
+        terms = _terminals(static, model, net, roles)
+        if cur is None or len(terms) < 2:
+            if cur is not None:
+                ctx.unknown("CURRENT-WIDTH:terminals", f"limits: net {net} has fewer than two terminal pads")
+            continue
+        terms = terms[:MAX_TERMINALS]
+        pairs = [(a, b, cur) for i, a in enumerate(terms) for b in terms[i + 1 :]]
+        out.append(_Source(f"limits:{net}", "max_current_a", net, pairs, cur_ref))
     return out
 
 
@@ -233,14 +282,23 @@ def _evaluate(
     table: Ipc2152Table,
 ) -> tuple[list[Violation], int, int]:
     """``(violations, sources checked, sources fired)``."""
+    outer = ctx
+    ctx = with_overrides(ctx, static, intent, PARAMS)
     model = copper_of(ctx, static, placement, routing)
     sources = _sources(static, model, intent, ctx)
     if not sources:
-        ctx.not_applicable("no current given: no approved current_paths, net class max_current_a or loads")
+        outer.not_applicable("no current given: no approved current_paths, net class max_current_a or loads")
         return [], 0, 0
 
     use_table = ctx.param("model", PARAMS) == "ipc2152_table"
-    dt = dec(float(ctx.param("delta_t_c", PARAMS)))
+    rises: dict[str, tuple[Decimal, Limit]] = {}
+
+    def rise(net: str) -> tuple[Decimal, Limit]:
+        if net not in rises:
+            ref = ctx.limit_for("delta_t_c", PARAMS, (net_key(net),))
+            rises[net] = (dec(float(ref.value)), ref)
+        return rises[net]
+
     k_ext, k_int = dec(float(ctx.param("k_external", PARAMS))), dec(float(ctx.param("k_internal", PARAMS)))
     internal_as_ext = use_table or bool(ctx.param("internal_as_external", PARAMS))
     last = len(model.layers) - 1
@@ -284,12 +342,12 @@ def _evaluate(
     for key, piece in sorted(pieces.items()):
         thk = _thickness_nm(model, piece.layer, ctx)
         if use_table:
-            w = table.width_nm(piece.current, dt, thk)
+            w = table.width_nm(piece.current, rise(piece.net)[0], thk)
             if w is None:
                 table_missing = True
         else:
             external = piece.layer in (0, last) or internal_as_ext
-            w = ipc2221_width_nm(piece.current, dt, thk, k_ext if external else k_int)
+            w = ipc2221_width_nm(piece.current, rise(piece.net)[0], thk, k_ext if external else k_int)
         required[key] = w
     if table_missing:
         ctx.unknown(
@@ -315,7 +373,7 @@ def _evaluate(
         if run:
             runs.append(run)
         for r in runs:
-            v = _violation(static, model, ctx, src, path, r, pieces, required, dt, use_table, last)
+            v = _violation(static, model, ctx, src, path, r, pieces, required, rise(src.net), use_table, last)
             out.append(v)
             fired.add(src.key)
             claimed.update(_pkey(src.net, path.steps[i]) for i in r)
@@ -331,10 +389,11 @@ def _violation(
     run: list[int],
     pieces: Mapping[PieceKey, _Piece],
     required: Mapping[PieceKey, int | None],
-    dt: Decimal,
+    rise: tuple[Decimal, Limit],
     use_table: bool,
     last: int,
 ) -> Violation:
+    dt, rise_ref = rise
     steps = [path.steps[i] for i in run]
 
     def shortfall(i: int) -> Fraction:
@@ -366,6 +425,9 @@ def _violation(
         "mm",
         (x, y),
         cost=float(shortfall(worst)),
+        limit_ref=src.cur_ref
+        if src.cur_ref is not None and src.cur_ref.layer == "instance" and rise_ref.layer != "instance"
+        else rise_ref,
         side=side,  # type: ignore[arg-type]
         nets=(src.net,),
         pins=(_pin(static, path.src), _pin(static, path.dst)),

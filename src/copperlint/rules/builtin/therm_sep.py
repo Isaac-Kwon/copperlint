@@ -22,6 +22,7 @@ from copperlint.core.units import div_round, mm_to_nm, nm_to_mm
 from copperlint.rules.base import (
     Delta,
     FixAction,
+    Limit,
     Move,
     Param,
     Priority,
@@ -33,6 +34,7 @@ from copperlint.rules.base import (
 from copperlint.rules.builtin._extent import cover
 from copperlint.rules.builtin._intent import approved
 from copperlint.rules.builtin._soft_common import Pose, poses
+from copperlint.rules.params import pair_key, part_key, with_overrides
 from copperlint.rules.registry import REGISTRY
 from copperlint.rules.tokens import resolve_token
 
@@ -46,6 +48,8 @@ PARAMS: Mapping[str, Param] = {
         "provisional default (heuristic): the corpus labels no heat sources, so no percentile exists; the "
         "intent pair's own min_distance_mm is the real limit",
         minimum=0.0,
+        keys=frozenset({"pair", "part"}),
+        stricter="higher",
     ),
 }
 
@@ -56,6 +60,7 @@ class _Pair:
     source: int
     sensitive: int
     limit: int
+    limit_ref: Limit
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,7 +81,7 @@ class _State(RuleState):
 
 
 def _pairs(static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext, record: bool) -> list[_Pair]:
-    default = mm_to_nm(float(ctx.param("min_distance_mm", PARAMS)))
+    ctx = with_overrides(ctx, static, intent, PARAMS)
     out: list[_Pair] = []
     for n, entry in enumerate(approved(intent, SECTION)):
         eid = str(entry.get("id", f"pair{n}"))
@@ -93,9 +98,11 @@ def _pairs(static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext, rec
             continue
         if any({"dnp", "board_only"} & set(static.footprints[r].attributes) for r in rows):
             continue
-        raw = entry.get("min_distance_mm")
-        limit = mm_to_nm(raw) if isinstance(raw, (int, float)) and not isinstance(raw, bool) else default
-        out.append(_Pair(eid, rows[0], rows[1], limit))
+        a, b = static.footprints[rows[0]], static.footprints[rows[1]]
+        ref = ctx.limit_for(
+            "min_distance_mm", PARAMS, (pair_key(part_key(a), part_key(b)), part_key(b), part_key(a))
+        )
+        out.append(_Pair(eid, rows[0], rows[1], mm_to_nm(float(ref.value)), ref))
     return out
 
 
@@ -198,6 +205,7 @@ class ThermSep:
                     "mm",
                     (pb[0], pb[1]),
                     cost=v.cost,
+                    limit_ref=p.limit_ref,
                     side="both" if len(sides) == 2 else ("bottom" if pa[3] else "top"),
                     extra={
                         "source": a.ref,

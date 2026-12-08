@@ -19,6 +19,7 @@ from copperlint.core.units import mm_to_nm, nm_to_mm
 from copperlint.rules.base import (
     Delta,
     FixAction,
+    Limit,
     Move,
     Param,
     Priority,
@@ -32,6 +33,7 @@ from copperlint.rules.builtin._courtyard import ShapeCache, group_box
 from copperlint.rules.builtin._outline import OutlineIndex
 from copperlint.rules.builtin._parts import copper_pieces, fact_roles
 from copperlint.rules.builtin.hard_outline import anchor_overhangs, outside_extent
+from copperlint.rules.params import part_key, with_overrides
 from copperlint.rules.registry import REGISTRY
 
 NM_PER_MM = 1_000_000
@@ -43,6 +45,15 @@ PARAMS: Mapping[str, Param] = {
         "courtyard overhangs of 0.003 to 0.105 mm on 15 public boards were library rounding with every pad "
         "inside (41 parts, none a defect); 0.15 mm is just above the largest",
         minimum=0.0,
+        keys=frozenset({"part"}),
+        stricter="lower",
+    ),
+    "exempt": Param(
+        False,
+        "none",
+        "off by default; set per part for a courtyard that is meant to hang over the edge",
+        keys=frozenset({"part"}),
+        board=False,
     ),
     "check_roles": Param(
         "passive,inductor,diode,transistor,crystal",
@@ -58,7 +69,9 @@ PARAMS: Mapping[str, Param] = {
 class _State(RuleState):
     cache: ShapeCache
     idx: OutlineIndex
-    min_o: int
+    min_o: tuple[int, ...]
+    """Smallest reported overhang (nm) per row."""
+    refs: tuple[Limit, ...]
     exempt: tuple[bool, ...]
     terms: tuple[int, ...]
     """Overhang (nm) per row; 0 when the row is not reported."""
@@ -106,21 +119,25 @@ class EdgeCourtyard:
     ) -> RuleState:
         cache = ShapeCache(static)
         idx = OutlineIndex(placement.outline)
-        min_o = mm_to_nm(float(ctx.param("min_overhang_mm", PARAMS)))
+        ctx = with_overrides(ctx, static, intent, PARAMS)
+        refs = tuple(ctx.limit_for("min_overhang_mm", PARAMS, (part_key(fp),)) for fp in static.footprints)
+        min_o = tuple(mm_to_nm(float(r.value)) for r in refs)
         roles = {r.strip() for r in str(ctx.param("check_roles", PARAMS)).split(",") if r.strip()}
         by_key = fact_roles(ctx.facts)
         anchored = anchor_overhangs(static, intent)
         exempt = tuple(
-            (by_key.get(fp.key, "") not in roles and fp.key in by_key) or i in anchored
+            (by_key.get(fp.key, "") not in roles and fp.key in by_key)
+            or i in anchored
+            or ctx.limit_for("exempt", PARAMS, (part_key(fp),)).value is True
             for i, fp in enumerate(static.footprints)
         )
         xs, ys = placement.x.tolist(), placement.y.tolist()
         rots, sides = placement.rot.tolist(), placement.side.tolist()
         terms = tuple(
-            0 if exempt[i] else _term(cache, idx, min_o, i, xs[i], ys[i], rots[i], sides[i])
+            0 if exempt[i] else _term(cache, idx, min_o[i], i, xs[i], ys[i], rots[i], sides[i])
             for i in range(len(static.footprints))
         )
-        return _State(cache, idx, min_o, exempt, terms, ctx.weight)
+        return _State(cache, idx, min_o, refs, exempt, terms, ctx.weight)
 
     def violations(
         self,
@@ -144,12 +161,13 @@ class EdgeCourtyard:
                     (fp.ref,),
                     "cy",
                     over,
-                    st.min_o,
+                    st.min_o[i],
                     "mm",
                     (int(placement.x[i]), int(placement.y[i])),
                     cost=over / NM_PER_MM,
                     side=_side(st.cache, i, int(placement.side[i])),
                     extra={"ref": fp.ref, "locked": bool(placement.locked[i])},
+                    limit_ref=st.refs[i],
                 )
             )
         return out
@@ -175,7 +193,7 @@ class EdgeCourtyard:
 
     def _new(self, st: _State, move: Move) -> list[int]:
         return [
-            0 if st.exempt[r] else _term(st.cache, st.idx, st.min_o, r, x, y, rot, sd)
+            0 if st.exempt[r] else _term(st.cache, st.idx, st.min_o[r], r, x, y, rot, sd)
             for r, x, y, rot, sd in zip(move.rows, move.x, move.y, move.rot, move.side, strict=True)
         ]
 
@@ -189,7 +207,9 @@ class EdgeCourtyard:
         terms = list(state.terms)
         for r, new in zip(move.rows, self._new(state, move), strict=True):
             terms[r] = new
-        return _State(state.cache, state.idx, state.min_o, state.exempt, tuple(terms), state.weight)
+        return _State(
+            state.cache, state.idx, state.min_o, state.refs, state.exempt, tuple(terms), state.weight
+        )
 
     def hint(self, v: Violation) -> str:
         text = (

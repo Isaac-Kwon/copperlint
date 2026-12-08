@@ -22,6 +22,7 @@ from copperlint.core.units import mm_to_nm, nm_to_mm
 from copperlint.rules.base import (
     Delta,
     FixAction,
+    Limit,
     Move,
     Param,
     Priority,
@@ -53,6 +54,7 @@ class _Check:
     measured: int
     limit: int
     unit: str
+    ref: Limit
 
 
 @dataclass(frozen=True)
@@ -80,15 +82,18 @@ def _checks(
     for kind, axis, key in (("width", 0, "max_width_mm"), ("height", 1, "max_height_mm")):
         limit = _num(board.get(key))
         if limit is not None:
-            out.append(_Check(kind, int(pts[:, axis].max() - pts[:, axis].min()), limit, "mm"))
+            # the extent limits are statements of the intent's own board section
+            ref = Limit(key, nm_to_mm(limit), "board", "board")
+            out.append(_Check(kind, int(pts[:, axis].max() - pts[:, axis].min()), limit, "mm", ref))
     if board.get("fixed_outline") is True:
         return out, bool(out)
     need = sum(cover_area(fp) for fp in static.footprints)
     if need <= 0:
         ctx.unknown("courtyard_missing", "no part has a courtyard or pads; the board area cannot be compared")
         return out, bool(out)
-    alpha = float(ctx.param("max_area_ratio", PARAMS))
-    out.insert(0, _Check("area", _outline_area(placement.outline), round(alpha * need), "mm2"))
+    ratio = ctx.limit_for("max_area_ratio", PARAMS)
+    alpha = float(ratio.value)
+    out.insert(0, _Check("area", _outline_area(placement.outline), round(alpha * need), "mm2", ratio))
     return out, True
 
 
@@ -128,6 +133,7 @@ class Area:
                         "mm2" if c.unit == "mm2" else "mm",
                         at,
                         cost=(c.measured - c.limit) / c.limit,
+                        limit_ref=c.ref,
                         side="both",
                         extra={"kind": c.kind},
                     )

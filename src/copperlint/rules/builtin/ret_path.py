@@ -22,7 +22,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import Decimal, localcontext
 from fractions import Fraction
 from typing import Any, Final
@@ -34,6 +34,7 @@ from copperlint.core.model import BoardStatic, Placement, Routing
 from copperlint.core.units import mm_to_nm, nm_to_mm
 from copperlint.rules.base import (
     FixAction,
+    Limit,
     Param,
     Priority,
     RuleContext,
@@ -42,6 +43,7 @@ from copperlint.rules.base import (
 )
 from copperlint.rules.builtin._intent import approved, as_map
 from copperlint.rules.builtin._routing_only import RoutingOnly
+from copperlint.rules.params import net_key, with_overrides
 from copperlint.rules.registry import REGISTRY
 
 RULE_ID: Final = "RET-PATH"
@@ -54,6 +56,8 @@ PARAMS: Mapping[str, Param] = {
         "provisional default: a layer is a reference only if its plane pours cover at least this share of "
         "the board outline area",
         minimum=0.0,
+        keys=frozenset({"net"}),
+        stricter="higher",
     ),
     "min_void_run_mm": Param(
         1.5,
@@ -189,6 +193,10 @@ class _Analysis:
     chains: tuple[_Chain, ...]
     judged: int
     """Chains that had a qualifying reference layer."""
+    coverage: Mapping[str, Limit] = field(default_factory=lambda: {})
+    """Where each scope net's reference-coverage threshold came from."""
+    void_ref: Limit | None = None
+    """Where ``min_void_run_mm`` came from."""
 
 
 def _net_pieces(cm: CopperModel, net: str) -> dict[int, list[_Piece]]:
@@ -475,24 +483,32 @@ def _analyse(
     intent: Mapping[str, Any],
     ctx: RuleContext,
 ) -> _Analysis | None:
+    outer = ctx
+    ctx = with_overrides(ctx, static, intent, PARAMS)
     plane = _plane_nets(ctx, static)
     scope = _scope_nets(static, intent, ctx, plane, str(ctx.param("scope", PARAMS)))
     if not scope:
-        ctx.not_applicable("no high-speed, clock or sensitive nets to judge")
+        outer.not_applicable("no high-speed, clock or sensitive nets to judge")
         return None
     cm: CopperModel = (
         ctx.copper
         if isinstance(ctx.copper, CopperModel)
         else CopperModel(static, placement, routing, plane_nets=plane)
     )
-    ref = _Reference(cm, plane, Fraction(str(float(ctx.param("min_ref_coverage", PARAMS)))))
-    min_void = mm_to_nm(float(ctx.param("min_void_run_mm", PARAMS)))
+    references: dict[Fraction, _Reference] = {}
+    coverage: dict[str, Limit] = {}
+    void_ref = ctx.limit_for("min_void_run_mm", PARAMS)
+    min_void = mm_to_nm(float(void_ref.value))
     escape = mm_to_nm(float(ctx.param("escape_mm", PARAMS)))
     chains: list[_Chain] = []
     judged = 0
     no_ref: dict[str, set[int]] = defaultdict(set)
     unfilled_layers: set[int] = set()
     for net in scope:
+        cov = ctx.limit_for("min_ref_coverage", PARAMS, (net_key(net),))
+        coverage[net] = cov
+        need = Fraction(str(float(cov.value)))
+        ref = references.setdefault(need, _Reference(cm, plane, need))
         by_layer = _net_pieces(cm, net)
         for layer in sorted(by_layer):
             stops, discs = _terminals(cm, net, layer)
@@ -508,14 +524,14 @@ def _analyse(
         ctx.unknown(
             "RET-PATH:no_reference_layer",
             f"{name}: no adjacent layer is a reference plane (plane copper under "
-            f"{float(ctx.param('min_ref_coverage', PARAMS)):.0%} of the board is needed)",
+            f"{float(ctx.limit_for('min_ref_coverage', PARAMS).value):.0%} of the board is needed)",
         )
     for layer in sorted(unfilled_layers):
         ctx.unknown(
             "RET-PATH:ref_unknown",
             f"{cm.layers[layer]}: plane zone is hatched or has no fill; ask the user to refill it in KiCad",
         )
-    return _Analysis(tuple(chains), judged)
+    return _Analysis(tuple(chains), judged, coverage, void_ref)
 
 
 # --------------------------------------------------------------------------- rule
@@ -546,15 +562,17 @@ class RetPath(RoutingOnly):
             if isinstance(ctx.copper, CopperModel)
             else CopperModel(static, placement, routing, plane_nets=_plane_nets(ctx, static))
         )
-        min_void = mm_to_nm(float(ctx.param("min_void_run_mm", PARAMS)))
+        assert found.void_ref is not None
+        min_void = mm_to_nm(float(found.void_ref.value))
         out: list[Violation] = []
         for ch in found.chains:
             for run in ch.runs:
-                out.append(self._violation(static, cm, ch, run, min_void))
+                lim = found.void_ref if run.kind == "void" else found.coverage[ch.net]
+                out.append(self._violation(static, cm, ch, run, min_void, lim))
         return out
 
     def _violation(
-        self, static: BoardStatic, cm: CopperModel, ch: _Chain, run: _Run, min_void: int
+        self, static: BoardStatic, cm: CopperModel, ch: _Chain, run: _Run, min_void: int, lim: Limit
     ) -> Violation:
         piece = ch.pieces[run.piece]
         pads = _end_pads(cm, ch)
@@ -580,6 +598,7 @@ class RetPath(RoutingOnly):
             "mm",
             run.mid,
             cost=cost,
+            limit_ref=lim,
             side="bottom"
             if cm.layers[ch.layer] == "B.Cu"
             else "top"

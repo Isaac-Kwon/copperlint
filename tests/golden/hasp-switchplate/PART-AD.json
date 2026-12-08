@@ -7,6 +7,10 @@
         "source": "provisional default; distance a boundary part may sit off the boundary",
         "value": 1.0
       },
+      "exempt": {
+        "source": "off by default; set per part for a part that may sit in a region of the other kind",
+        "value": false
+      },
       "exempt_roles": {
         "source": "provisional default; parts of these roles (and DNP parts) never intrude",
         "value": "mechanical,test_point"

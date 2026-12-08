@@ -5,7 +5,16 @@
     "needs": [
       "tracks"
     ],
-    "params": {},
+    "params": {
+      "max_length_mm": {
+        "source": "no default: 0 means the group states no maximum length; a group's own max_length_mm (or a limits entry on the group) sets it",
+        "value": 0.0
+      },
+      "max_skew_mm": {
+        "source": "no default: -1 means the group states no skew limit; a group's own max_skew_mm (or a limits entry on the group) sets it",
+        "value": -1.0
+      }
+    },
     "reason": "no matched group in the intent sets a length or skew limit",
     "status": "not_applicable",
     "tier": "HARD",

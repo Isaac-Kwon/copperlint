@@ -54,6 +54,13 @@
         "fp:00000000-0000-0000-0000-00005b3f6bdc"
       ],
       "limit": 0.0,
+      "limit_source": {
+        "keys": [
+          "part:fp:00000000-0000-0000-0000-00005b3f6bdc"
+        ],
+        "layer": "default",
+        "param": "policy"
+      },
       "magnitude_mm": 1.062678,
       "measured": 1.062678,
       "nets": [
@@ -91,6 +98,13 @@
         "/00000000-0000-0000-0000-000054e1fe0e"
       ],
       "limit": 0.0,
+      "limit_source": {
+        "keys": [
+          "part:/00000000-0000-0000-0000-000054e1fe0e"
+        ],
+        "layer": "default",
+        "param": "policy"
+      },
       "magnitude_mm": 0.95,
       "measured": 0.95,
       "nets": [
@@ -128,6 +142,13 @@
         "fp:00000000-0000-0000-0000-00005b3f6bdc"
       ],
       "limit": 0.0,
+      "limit_source": {
+        "keys": [
+          "part:fp:00000000-0000-0000-0000-00005b3f6bdc"
+        ],
+        "layer": "default",
+        "param": "policy"
+      },
       "magnitude_mm": 0.825481,
       "measured": 0.825481,
       "nets": [
@@ -165,6 +186,13 @@
         "fp:00000000-0000-0000-0000-00005b3f6bdc"
       ],
       "limit": 0.0,
+      "limit_source": {
+        "keys": [
+          "part:fp:00000000-0000-0000-0000-00005b3f6bdc"
+        ],
+        "layer": "default",
+        "param": "policy"
+      },
       "magnitude_mm": 0.687912,
       "measured": 0.687912,
       "nets": [
@@ -202,6 +230,13 @@
         "fp:00000000-0000-0000-0000-00005b3f6bdc"
       ],
       "limit": 0.0,
+      "limit_source": {
+        "keys": [
+          "part:fp:00000000-0000-0000-0000-00005b3f6bdc"
+        ],
+        "layer": "default",
+        "param": "policy"
+      },
       "magnitude_mm": 0.5936,
       "measured": 0.5936,
       "nets": [
@@ -239,6 +274,13 @@
         "fp:00000000-0000-0000-0000-00005b3f6bdc"
       ],
       "limit": 0.0,
+      "limit_source": {
+        "keys": [
+          "part:fp:00000000-0000-0000-0000-00005b3f6bdc"
+        ],
+        "layer": "default",
+        "param": "policy"
+      },
       "magnitude_mm": 0.1336,
       "measured": 0.1336,
       "nets": [
@@ -276,6 +318,13 @@
         "fp:00000000-0000-0000-0000-00005b3f6bdc"
       ],
       "limit": 0.0,
+      "limit_source": {
+        "keys": [
+          "part:fp:00000000-0000-0000-0000-00005b3f6bdc"
+        ],
+        "layer": "default",
+        "param": "policy"
+      },
       "magnitude_mm": 0.093942,
       "measured": 0.093942,
       "nets": [
@@ -313,6 +362,13 @@
         "/00000000-0000-0000-0000-0000556e13d2"
       ],
       "limit": 0.0,
+      "limit_source": {
+        "keys": [
+          "part:/00000000-0000-0000-0000-0000556e13d2"
+        ],
+        "layer": "default",
+        "param": "policy"
+      },
       "magnitude_mm": 0.05,
       "measured": 0.05,
       "nets": [

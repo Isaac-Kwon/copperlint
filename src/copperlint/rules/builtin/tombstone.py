@@ -33,6 +33,7 @@ from copperlint.rules.base import (
 )
 from copperlint.rules.builtin._routed import copper_of
 from copperlint.rules.builtin._soft_common import fact_components
+from copperlint.rules.params import part_key, with_overrides
 from copperlint.rules.registry import REGISTRY
 
 PARAMS: Mapping[str, Param] = {
@@ -48,6 +49,8 @@ PARAMS: Mapping[str, Param] = {
         "assembler guides ask for equal trace widths and thermal relief with no number, and a limit of 2 "
         "would flag half of the human-routed parts",
         minimum=1.0,
+        keys=frozenset({"part"}),
+        stricter="lower",
     ),
     "delta_um": Param(50.0, "um", "provisional default", minimum=1.0),
     "c_floor_mm": Param(0.1, "mm", "provisional default", minimum=0.0),
@@ -116,9 +119,10 @@ def _evaluate(
     placement: Placement,
     routing: Routing,
     ctx: RuleContext,
+    intent: Mapping[str, Any],
 ) -> tuple[list[Violation], int]:
+    ctx = with_overrides(ctx, static, intent, PARAMS)
     model = copper_of(ctx, static, placement, routing)
-    ratio_limit = Fraction(str(ctx.param("max_ratio", PARAMS)))
     delta = mm_to_nm(float(ctx.param("delta_um", PARAMS)) / 1000)
     floor = mm_to_nm(float(ctx.param("c_floor_mm", PARAMS)))
     cands = _candidates(static, ctx)
@@ -133,6 +137,8 @@ def _evaluate(
                 (fp.key,),
             )
             continue
+        ratio_ref = ctx.limit_for("max_ratio", PARAMS, (part_key(fp),))
+        ratio_limit = Fraction(str(ratio_ref.value))
         refs = [PadRef(cand.row, pi) for pi in cand.pads]
         c = [model.contact_width(r, delta) for r in refs]
         big, small = max(c), min(c)
@@ -156,6 +162,7 @@ def _evaluate(
                 "ratio",
                 (int(placement.x[cand.row]), int(placement.y[cand.row])),
                 cost=float(ratio / ratio_limit - 1),
+                limit_ref=ratio_ref,
                 side="bottom" if side == 1 else "top",
                 nets=tuple(n for n in (pad_a.net, pad_b.net) if n is not None),
                 pins=(f"{fp.ref}.{pad_a.number}", f"{fp.ref}.{pad_b.number}"),
@@ -196,7 +203,7 @@ class Tombstone:
         if not (routing.tracks or routing.arcs or any(z.filled for z in routing.zones)):
             ctx.not_applicable("needs copper: no tracks and no filled zones")
             return []
-        out, checked = _evaluate(static, placement, routing, ctx)
+        out, checked = _evaluate(static, placement, routing, ctx, intent)
         if checked == 0:
             ctx.not_applicable("no 2-pad chip part of the configured small package classes")
         return out

@@ -34,6 +34,9 @@ from copperlint.core.units import mm_to_nm
 from copperlint.rules.base import (
     Delta,
     FixAction,
+    InstanceKey,
+    KeyKind,
+    Limit,
     Move,
     Param,
     Priority,
@@ -46,9 +49,12 @@ from copperlint.rules.builtin import _esd_parts as parts
 from copperlint.rules.builtin import _prox as px
 from copperlint.rules.builtin._intent import approved
 from copperlint.rules.builtin._soft_common import fact_components, fact_nets, net_pad_index
+from copperlint.rules.params import net_key, pair_key, part_key, pin_key, with_overrides
 from copperlint.rules.registry import REGISTRY
 
 RULE_ID = "ESD-FIRST"
+
+_KEYS: frozenset[KeyKind] = frozenset({"pin", "part", "pair", "net"})
 
 PARAMS: Mapping[str, Param] = {
     "mode": Param(
@@ -63,12 +69,16 @@ PARAMS: Mapping[str, Param] = {
         "provisional default; vendor application notes say to place the device as close to the connector as "
         "possible and give no number",
         minimum=0.0,
+        keys=_KEYS,
+        stricter="lower",
     ),
     "order_tol_mm": Param(
         0.5,
         "mm",
         "provisional default",
         minimum=0.0,
+        keys=_KEYS,
+        stricter="lower",
     ),
     "check_unprotected": Param(
         False,
@@ -101,6 +111,11 @@ class _Inst:
     r_x: tuple[int, Cell] | None
     """Routed distance to the nearest other pad and that pad (None: no other part on the line)."""
     rows: frozenset[int]
+    max_dist: int
+    """Distance limit (nm) to the protection part for this connector pin."""
+    order_tol: int
+    dist_ref: Limit
+    tol_ref: Limit
 
 
 @dataclass(frozen=True, slots=True)
@@ -123,8 +138,6 @@ class _Model:
     thickness: int
     insts: tuple[_Inst, ...]
     unprotected: tuple[_Unprotected, ...]
-    max_dist: int
-    order_tol: int
     row_insts: Mapping[int, tuple[int, ...]]
 
 
@@ -146,6 +159,7 @@ def _build(
     intent: Mapping[str, Any],
     ctx: RuleContext,
 ) -> _Model:
+    ctx = with_overrides(ctx, static, intent, PARAMS)
     fps = static.footprints
     facts = ctx.facts
     resolver = px.Resolver(static, intent)
@@ -154,8 +168,6 @@ def _build(
     pads_by_net = net_pad_index(static)
     has_copper = bool(routing.tracks or routing.arcs or routing.zones)
     mode = str(ctx.param("mode", PARAMS))
-    max_dist = mm_to_nm(float(ctx.param("max_dist_mm", PARAMS)))
-    tol = mm_to_nm(float(ctx.param("order_tol_mm", PARAMS)))
     check_unprotected = bool(ctx.param("check_unprotected", PARAMS))
     allowed = {s.strip() for s in str(ctx.param("allowed_before_power", PARAMS)).split(",") if s.strip()}
 
@@ -197,7 +209,7 @@ def _build(
             connector_rows.append(row)
     connector_rows = sorted(set(connector_rows), key=lambda r: fps[r].key)
     if not connector_rows:
-        return _Model(fps, static.stackup.board_thickness, (), (), max_dist, tol, {})
+        return _Model(fps, static.stackup.board_thickness, (), (), {})
 
     copper = ctx.copper if isinstance(ctx.copper, CopperModel) else CopperModel(static, placement, routing)
     insts: list[_Inst] = []
@@ -259,7 +271,29 @@ def _build(
             elif mode == "routed":
                 continue
             rows = frozenset({krow, *(c[0] for c in t_pads), *(c[0] for c in x_pads)})
-            insts.append(_Inst((krow, kpi), net, t_pads, x_pads, external, routed, r_t, r_x, rows))
+            keys: list[InstanceKey] = [pin_key(fps[krow], kpi)]
+            t_parts = sorted({c[0] for c in t_pads}, key=lambda r: fps[r].key)
+            keys += [pair_key(part_key(fps[krow]), part_key(fps[r])) for r in t_parts]
+            keys += [part_key(fps[krow]), *(part_key(fps[r]) for r in t_parts), net_key(net)]
+            dist_ref = ctx.limit_for("max_dist_mm", PARAMS, keys)
+            tol_ref = ctx.limit_for("order_tol_mm", PARAMS, keys)
+            insts.append(
+                _Inst(
+                    (krow, kpi),
+                    net,
+                    t_pads,
+                    x_pads,
+                    external,
+                    routed,
+                    r_t,
+                    r_x,
+                    rows,
+                    mm_to_nm(float(dist_ref.value)),
+                    mm_to_nm(float(tol_ref.value)),
+                    dist_ref,
+                    tol_ref,
+                )
+            )
 
     row_insts: dict[int, list[int]] = {}
     for i, inst in enumerate(insts):
@@ -271,8 +305,6 @@ def _build(
         static.stackup.board_thickness,
         tuple(insts),
         tuple(unprotected),
-        max_dist,
-        tol,
         {r: tuple(v) for r, v in row_insts.items()},
     )
 
@@ -311,30 +343,30 @@ def _evaluate(model: _Model, inst: _Inst, pose_of: px.PoseGetter) -> _Eval:
     return _Eval(t[0], t[1], None if x is None else x[0], None if x is None else x[1])
 
 
-def _order_fires(model: _Model, e: _Eval) -> bool:
-    return e.d_x is not None and e.d_x < e.d_t - model.order_tol
+def _order_fires(inst: _Inst, e: _Eval) -> bool:
+    return e.d_x is not None and e.d_x < e.d_t - inst.order_tol
 
 
 def _distance_fires(model: _Model, inst: _Inst, e: _Eval) -> bool:
-    return inst.external and e.d_t > model.max_dist
+    return inst.external and e.d_t > inst.max_dist
 
 
-def _order_cost(model: _Model, e: _Eval) -> float:
+def _order_cost(inst: _Inst, e: _Eval) -> float:
     assert e.d_x is not None
-    return 1.0 + (e.d_t - e.d_x) / model.max_dist
+    return 1.0 + (e.d_t - e.d_x) / max(inst.max_dist, 1)
 
 
-def _distance_cost(model: _Model, e: _Eval) -> float:
-    return (e.d_t - model.max_dist) / model.max_dist
+def _distance_cost(inst: _Inst, e: _Eval) -> float:
+    return (e.d_t - inst.max_dist) / max(inst.max_dist, 1)
 
 
 def _inst_cost(model: _Model, inst: _Inst, pose_of: px.PoseGetter) -> float:
     e = _evaluate(model, inst, pose_of)
     parts_: list[float] = []
-    if _order_fires(model, e):
-        parts_.append(_order_cost(model, e))
+    if _order_fires(inst, e):
+        parts_.append(_order_cost(inst, e))
     if _distance_fires(model, inst, e):
-        parts_.append(_distance_cost(model, e))
+        parts_.append(_distance_cost(inst, e))
     return math.fsum(parts_)
 
 
@@ -373,14 +405,15 @@ def _violation(
             (k_fp.ref, t_fp.ref, x_fp.ref),
             _disc(model, inst.k, inst.net, "order"),
             e.d_t - e.d_x,
-            model.order_tol,
+            inst.order_tol,
             "mm",
             at,
-            cost=_order_cost(model, e),
+            cost=_order_cost(inst, e),
             side=side,
             nets=(inst.net,),
             pins=(k_pin, t_pin, px.pin_token(x_fp, e.x[1])),
             extra=extra,
+            limit_ref=inst.tol_ref,
         )
     return Violation(
         RULE_ID,
@@ -388,14 +421,15 @@ def _violation(
         (k_fp.ref, t_fp.ref),
         _disc(model, inst.k, inst.net, "distance"),
         e.d_t,
-        model.max_dist,
+        inst.max_dist,
         "mm",
         at,
-        cost=_distance_cost(model, e),
+        cost=_distance_cost(inst, e),
         side=side,
         nets=(inst.net,),
         pins=(k_pin, t_pin),
         extra=extra,
+        limit_ref=inst.dist_ref,
     )
 
 
@@ -403,7 +437,7 @@ def _all(model: _Model, poses: px.Poses) -> list[Violation]:
     out: list[Violation] = []
     for inst in model.insts:
         e = _evaluate(model, inst, poses.at)
-        if _order_fires(model, e):
+        if _order_fires(inst, e):
             out.append(_violation(model, inst, e, "order", poses))
         if _distance_fires(model, inst, e):
             out.append(_violation(model, inst, e, "distance", poses))

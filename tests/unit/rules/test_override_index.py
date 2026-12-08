@@ -228,3 +228,51 @@ def test_baseline_without_an_entry_is_the_value_a_citation_must_beat() -> None:
     assert baseline_without(rule, "max_mm", keys, idx, {}, "limits/A").value == 2.0
     assert baseline_without(rule, "max_mm", keys, idx, {}, "nope").value == 1.0
     assert baseline_without(rule, "max_mm", keys, idx, {}, "limits/A").layer == "instance"
+
+
+def test_group_pair_and_net_fields_become_instance_values() -> None:
+    prov = {"by": "human"}
+    rules = [
+        REGISTRY.get(r)
+        for r in (
+            "TIMING-PROXY", "TIMING-PROXY-MAX", "TIMING-LEN", "DIFF-COUPLE", "THERM-SEP",
+            "NOISE-IR", "CURRENT-WIDTH",
+        )
+    ]  # fmt: skip
+    common = {"status": "approved", "provenance": prov}
+    idx = build_override_index(
+        B.static,
+        {
+            "matched_groups": [
+                {"id": "G1", "nets": ["A", "B"], "max_skew_mm": 0.5, "max_length_mm": 30.0, **common}
+            ],
+            "diff_pairs": [
+                {"id": "D1", "p": "P", "n": "N", "max_skew_mm": 0.1, "max_uncoupled_mm": 2.0, **common}
+            ],
+            "thermal_pairs": [
+                {"id": "T1", "source": "U1", "sensitive": "C1", "min_distance_mm": 7.0, **common}
+            ],
+            "net_classes": [
+                {"id": "NC", "nets": ["+3V3"], "max_ir_drop_mv": 20.0, "max_current_a": 2.0, **common}
+            ],
+        },
+        rules,
+    )
+    got = {(o.rule, o.param, o.key.text()): (o.entry, o.value) for o in idx.rows}
+    mg = "group:matched_groups/G1"
+    u1, c1 = B.fp("U1").key, B.fp("C1").key
+    assert got[("TIMING-PROXY", "max_skew_mm", mg)] == ("matched_groups/G1", 0.5)
+    assert got[("TIMING-LEN", "max_skew_mm", mg)] == ("matched_groups/G1", 0.5)
+    assert got[("TIMING-PROXY-MAX", "max_length_mm", mg)] == (
+        "matched_groups/G1",
+        30.0,
+    )
+    assert got[("TIMING-LEN", "max_length_mm", mg)] == ("matched_groups/G1", 30.0)
+    assert got[("DIFF-COUPLE", "max_skew_mm", "group:diff_pairs/D1")] == ("diff_pairs/D1", 0.1)
+    assert got[("DIFF-COUPLE", "max_uncoupled_mm", "group:diff_pairs/D1")] == ("diff_pairs/D1", 2.0)
+    assert got[("THERM-SEP", "min_distance_mm", f"pair:{'|'.join(sorted([u1, c1]))}")] == (
+        "thermal_pairs/T1",
+        7.0,
+    )
+    assert got[("NOISE-IR", "max_ir_drop_mv", "net:+3V3")] == ("net_classes/NC", 20.0)
+    assert got[("CURRENT-WIDTH", "max_current_a", "net:+3V3")] == ("net_classes/NC", 2.0)

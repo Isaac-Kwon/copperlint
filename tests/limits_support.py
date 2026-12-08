@@ -94,3 +94,11 @@ def context(
 
 def lim(ctx: RuleContext, rule: SynRule, keys: Sequence[InstanceKey] = ()) -> Limit:
     return ctx.limit_for("max_mm", rule.params, keys)
+
+
+def source(v: Any) -> dict[str, Any]:
+    """The report's ``limit_source`` of a violation, as the engine writes it; the violation must carry one."""
+    from copperlint.rules.engine import _limit_source  # pyright: ignore[reportPrivateUsage]
+
+    assert v.limit_ref is not None
+    return _limit_source(v.limit_ref)

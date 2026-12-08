@@ -34,6 +34,7 @@ from copperlint.rules.base import (
 from copperlint.rules.builtin import _paths as pp
 from copperlint.rules.builtin._intent import approved, as_map
 from copperlint.rules.builtin._prox import as_list, fmt_mm
+from copperlint.rules.params import net_key, with_overrides
 from copperlint.rules.registry import REGISTRY
 
 RULE_ID = "STUB"
@@ -46,6 +47,8 @@ PARAMS: Mapping[str, Param] = {
         "provisional default; rule of thumb: a stub's delay stays below a tenth of the rise time, 2.5 mm is "
         "about 16 ps on FR-4",
         minimum=0.0,
+        keys=frozenset({"net"}),
+        stricter="lower",
     ),
     "max_via_stub_mm": Param(
         1.0,
@@ -53,6 +56,8 @@ PARAMS: Mapping[str, Param] = {
         "provisional default; 40 of 40 via stubs on the public corpus are 0.5 to 1.1 mm (4-layer boards), "
         "so only longer ones are reported",
         minimum=0.0,
+        keys=frozenset({"net"}),
+        stricter="lower",
     ),
     "report_loops": Param(
         0,
@@ -111,8 +116,7 @@ def _evaluate(
 ) -> tuple[list[Violation], list[_Checked], int]:
     model = pp.copper_of(ctx, static, placement, routing)
     scope = _scope(static, intent, ctx)
-    max_branch = mm_to_nm(float(ctx.param("max_branch_mm", PARAMS)))
-    max_via = mm_to_nm(float(ctx.param("max_via_stub_mm", PARAMS)))
+    ctx = with_overrides(ctx, static, intent, PARAMS)
     exempt = mm_to_nm(float(ctx.param("pad_exempt_mm", PARAMS)))
     loops = int(ctx.param("report_loops", PARAMS)) != 0
     found: list[Violation] = []
@@ -134,6 +138,10 @@ def _evaluate(
             ctx.unknown(f"{RULE_ID}:unrouted", f"{net} is not fully routed")
             continue
         mine: list[Violation] = []
+        branch_ref = ctx.limit_for("max_branch_mm", PARAMS, (net_key(net),))
+        via_ref = ctx.limit_for("max_via_stub_mm", PARAMS, (net_key(net),))
+        max_branch = mm_to_nm(float(branch_ref.value))
+        max_via = mm_to_nm(float(via_ref.value))
         for b in graph.branches(trunk):
             if b.kind == "loop" and not loops:
                 continue
@@ -182,6 +190,7 @@ def _evaluate(
                     nets=(net,),
                     pins=pins,
                     extra={"kind": b.kind, "net": net, "target": end},
+                    limit_ref=branch_ref,
                 )
             )
         for vs in graph.via_stubs(trunk):
@@ -207,6 +216,7 @@ def _evaluate(
                         cost=_cost(vs.length, max_via),
                         nets=(net,),
                         extra={"kind": "via", "net": net, "layers": f"{via.layers[0]}-{via.layers[1]}"},
+                        limit_ref=via_ref,
                     )
                 )
         found.extend(mine)

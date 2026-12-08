@@ -38,6 +38,10 @@
       "id": "AREA:f7e8a4811308",
       "ids": [],
       "limit": 413.001639,
+      "limit_source": {
+        "layer": "default",
+        "param": "max_area_ratio"
+      },
       "measured": 2316.121446,
       "priority": "P3",
       "refs": [],

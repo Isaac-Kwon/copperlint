@@ -18,6 +18,10 @@
         "source": "provisional default: add the drop on the ground net between the source and load parts",
         "value": true
       },
+      "max_ir_drop_mv": {
+        "source": "no board-wide budget: -1 means a net is not judged unless its net class (or a limits entry on the net) sets one",
+        "value": -1.0
+      },
       "rho_20": {
         "source": "IEC 60028, annealed copper, 100 % IACS, at 20 degC",
         "value": 1.7241e-08

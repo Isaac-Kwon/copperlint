@@ -4,7 +4,9 @@ Order of precedence for the limit a rule compares against, highest first (``Rule
 
 1. instance: an approved per-instance value (intent section ``limits``, or a field of an approved entry
    that the table in ``_embedded`` maps onto one: a proximity rule's ``params``, a hot loop's ``params``,
-   an anchor's ``tolerance_mm``, a KiCad DRC exclusion);
+   an anchor's ``tolerance_mm``, a matched group's ``max_skew_mm`` / ``max_length_mm``, a differential
+   pair's ``max_skew_mm`` / ``max_uncoupled_mm``, a thermal pair's ``min_distance_mm``, a net class's
+   ``max_ir_drop_mv`` / ``max_current_a``, a KiCad DRC exclusion);
 2. board: ``rules.<RULE-ID>.params.<name>`` of an entry with ``status: approved``;
 3. ruleset: ``RuleSet.param_overrides`` (the command line's ``--param RULE.name=value``);
 4. fab: a value a rule passes as ``fallback`` from the fab profile;
@@ -82,6 +84,25 @@ DRC_SOURCE: Final = "kicad_drc_exclusion"
 """Provenance source of the entries derived from a KiCad project's DRC exclusions."""
 _REAL_UNITS: Final = frozenset({"mm", "mm2", "ratio", "deg"})
 """Parameters in these units take fractions even when their default is a whole number."""
+TOPO: Final = "PROX-DECAP-TOPO"
+_PARAMS_SECTIONS: Final = frozenset({"proximity_rules", "hot_loops"})
+"""Sections whose approved entries carry limits in a ``params`` mapping; the others carry them as fields."""
+
+_FIELD_ROWS: Final = (
+    # (section, entry field, rule, parameter, the key the entry's field is set on)
+    ("matched_groups", "max_skew_mm", "TIMING-PROXY", "max_skew_mm", "group"),
+    ("matched_groups", "max_length_mm", "TIMING-PROXY-MAX", "max_length_mm", "group"),
+    ("matched_groups", "max_skew_mm", "TIMING-LEN", "max_skew_mm", "group"),
+    ("matched_groups", "max_length_mm", "TIMING-LEN", "max_length_mm", "group"),
+    ("diff_pairs", "max_skew_mm", "DIFF-COUPLE", "max_skew_mm", "group"),
+    ("diff_pairs", "max_uncoupled_mm", "DIFF-COUPLE", "max_uncoupled_mm", "group"),
+    ("thermal_pairs", "min_distance_mm", "THERM-SEP", "min_distance_mm", "pair"),
+    ("net_classes", "max_ir_drop_mv", "NOISE-IR", "max_ir_drop_mv", "nets"),
+    ("net_classes", "max_current_a", "CURRENT-WIDTH", "max_current_a", "nets"),
+)
+"""Entry fields of the intent that are limits, and where each is read as an instance value. A matched group
+keeps its length limit under TIMING-PROXY-MAX (the hard rule) and TIMING-LEN, its skew limit under the soft
+TIMING-PROXY and TIMING-LEN."""
 _MAX_CITATIONS: Final = 3
 _MAX_EXPANSION: Final = 256
 
@@ -459,11 +480,14 @@ def _embedded_cands(
         name: str,
         value: object,
         keys: tuple[InstanceKey, ...],
+        field: str | None = None,
     ) -> None:
         out.append(
             _Cand(
                 f"{section}/{e.get('id')}",
-                f"{section}[{i}].params.{name}" if section != "anchors" else f"{section}[{i}].{name}",
+                f"{section}[{i}].params.{name}"
+                if section in _PARAMS_SECTIONS
+                else f"{section}[{i}].{field or name}",
                 rule,
                 name,
                 value,
@@ -483,11 +507,17 @@ def _embedded_cands(
     for i, raw in enumerate(_list(intent.get("proximity_rules"))):
         e = _mapping(raw)
         rule = str(e.get("rule", ""))
-        if e.get("status") != "approved" or rule not in decls:
+        if e.get("status") != "approved" or not (rule in decls or (rule == "PROX-DECAP" and TOPO in decls)):
             continue
         params = _mapping(e.get("params"))
         names = [n for n in sorted(params) if takes_keys(rule, n)]
-        if not names:
+        # a decoupling entry may bound the loop its pair is checked with (PROX-DECAP-TOPO reads it)
+        topo = [
+            n
+            for n in sorted(params)
+            if rule == "PROX-DECAP" and not takes_keys(rule, n) and takes_keys(TOPO, n)
+        ]
+        if not names and not topo:
             continue
         comp = resolve(static, intent, str(e.get("component", ""))).row
         if comp is None:
@@ -508,6 +538,8 @@ def _embedded_cands(
             key = pair_key(key, t_key)
         for n in names:
             add("proximity_rules", i, e, rule, n, params[n], (key,))
+        for n in topo:
+            add("proximity_rules", i, e, TOPO, n, params[n], (key,))
     for i, raw in enumerate(_list(intent.get("hot_loops"))):
         e = _mapping(raw)
         if e.get("status") != "approved" or "LOOP-AREA" not in decls:
@@ -536,7 +568,34 @@ def _embedded_cands(
             e["tolerance_mm"],
             (part_key(static.footprints[row]),),
         )
+    for section, field, rule, name, kind in _FIELD_ROWS:
+        if rule not in decls or not takes_keys(rule, name):
+            continue
+        for i, raw in enumerate(_list(intent.get(section))):
+            e = _mapping(raw)
+            if e.get("status") != "approved" or field not in e:
+                continue
+            keys = _field_keys(static, intent, e, section, kind)
+            if keys:
+                add(section, i, e, rule, name, e[field], keys, field)
     return out
+
+
+def _field_keys(
+    static: BoardStatic, intent: Mapping[str, Any], e: Mapping[str, Any], section: str, kind: str
+) -> tuple[InstanceKey, ...]:
+    """The keys an entry's own limit field is set on; none when the entry does not resolve (the rule that
+    reads the entry reports that)."""
+    if kind == "group":
+        return (group_key(f"{section}/{e.get('id')}"),)
+    if kind == "nets":
+        names = {str(n) for n in _list(e.get("nets"))}
+        return tuple(net_key(n) for n in sorted(names) if n in static.net_index)
+    src = resolve(static, intent, str(e.get("source", ""))).row
+    snd = resolve(static, intent, str(e.get("sensitive", ""))).row
+    if src is None or snd is None or src == snd:
+        return ()
+    return (pair_key(part_key(static.footprints[src]), part_key(static.footprints[snd])),)
 
 
 # --------------------------------------------------------------------------- the index

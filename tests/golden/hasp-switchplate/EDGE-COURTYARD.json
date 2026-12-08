@@ -12,6 +12,10 @@
         "source": "part roles the rule looks at (a part the facts do not list is looked at too); every one of the 41 courtyard-only overhangs on 15 public boards was deliberate: plugs, switches, antenna modules, buzzers and mounting holes, so only small discrete parts are checked",
         "value": "passive,inductor,diode,transistor,crystal"
       },
+      "exempt": {
+        "source": "off by default; set per part for a courtyard that is meant to hang over the edge",
+        "value": false
+      },
       "min_overhang_mm": {
         "source": "courtyard overhangs of 0.003 to 0.105 mm on 15 public boards were library rounding with every pad inside (41 parts, none a defect); 0.15 mm is just above the largest",
         "value": 0.15

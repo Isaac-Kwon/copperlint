@@ -19,18 +19,38 @@ from typing import Any
 from copperlint.copper import CopperModel, PadRef
 from copperlint.core.model import BoardStatic, Placement, Routing
 from copperlint.core.units import mm_to_nm, nm_to_mm
-from copperlint.rules.base import FixAction, Param, Priority, RuleContext, Tier, Violation
+from copperlint.rules.base import FixAction, Limit, Param, Priority, RuleContext, Tier, Violation
 from copperlint.rules.builtin import _paths as pp
 from copperlint.rules.builtin._intent import approved
 from copperlint.rules.builtin._prox import as_list
 from copperlint.rules.builtin._routing_only import RoutingOnly
+from copperlint.rules.params import group_key, with_overrides
 from copperlint.rules.registry import REGISTRY
 
 RULE_ID = "TIMING-LEN"
 SECTION = "matched_groups"
 MAX_PADS = 16
 
-PARAMS: Mapping[str, Param] = {}
+PARAMS: Mapping[str, Param] = {
+    "max_length_mm": Param(
+        0.0,
+        "mm",
+        "no default: 0 means the group states no maximum length; a group's own max_length_mm (or a limits "
+        "entry on the group) sets it",
+        minimum=0.0,
+        keys=frozenset({"group"}),
+        stricter="lower",
+    ),
+    "max_skew_mm": Param(
+        -1.0,
+        "mm",
+        "no default: -1 means the group states no skew limit; a group's own max_skew_mm (or a limits entry "
+        "on the group) sets it",
+        minimum=0.0,
+        keys=frozenset({"group"}),
+        stricter="lower",
+    ),
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -39,6 +59,8 @@ class _Group:
     items: tuple[str, ...]
     max_length: int | None
     max_skew: int | None
+    length_ref: Limit
+    skew_ref: Limit
 
 
 @dataclass(frozen=True, slots=True)
@@ -50,20 +72,20 @@ class _Len:
     at: tuple[int, int]
 
 
-def _num(raw: object) -> int | None:
-    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
-        return mm_to_nm(raw)
-    return None
-
-
-def _groups(intent: Mapping[str, Any]) -> list[_Group]:
+def _groups(static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext) -> list[_Group]:
+    ctx = with_overrides(ctx, static, intent, PARAMS)
     out: list[_Group] = []
     for n, entry in enumerate(approved(intent, SECTION)):
-        length, skew = _num(entry.get("max_length_mm")), _num(entry.get("max_skew_mm"))
+        gid = str(entry.get("id", f"group{n}"))
+        keys = (group_key(f"{SECTION}/{gid}"),)
+        length_ref = ctx.limit_for("max_length_mm", PARAMS, keys)
+        skew_ref = ctx.limit_for("max_skew_mm", PARAMS, keys)
+        length = mm_to_nm(float(length_ref.value)) if float(length_ref.value) > 0 else None
+        skew = mm_to_nm(float(skew_ref.value)) if float(skew_ref.value) >= 0 else None
         if length is None and skew is None:
             continue
         items = tuple(str(x) for x in as_list(entry.get("nets")))
-        out.append(_Group(str(entry.get("id", f"group{n}")), items, length, skew))
+        out.append(_Group(gid, items, length, skew, length_ref, skew_ref))
     return out
 
 
@@ -156,7 +178,7 @@ def _evaluate(
     ctx: RuleContext,
     record: bool,
 ) -> tuple[list[Violation], int, int]:
-    groups = _groups(intent)
+    groups = _groups(static, intent, ctx)
     if not groups:
         return [], 0, 0
     model = pp.copper_of(ctx, static, placement, routing)
@@ -168,18 +190,29 @@ def _evaluate(
             for ln in lens:
                 checked += 1
                 if ln.length > g.max_length:
-                    found.append(_viol(static, g, ln, ln.length, g.max_length, f"net:{ln.label}", (ln,)))
+                    found.append(
+                        _viol(static, g, ln, ln.length, g.max_length, f"net:{ln.label}", (ln,), g.length_ref)
+                    )
         if g.max_skew is not None and len(lens) >= 2:
             checked += 1
             hi = max(lens, key=lambda x: (x.length, x.label))
             lo = min(lens, key=lambda x: (x.length, x.label))
             if hi.length - lo.length > g.max_skew:
-                found.append(_viol(static, g, hi, hi.length - lo.length, g.max_skew, "skew", (hi, lo)))
+                found.append(
+                    _viol(static, g, hi, hi.length - lo.length, g.max_skew, "skew", (hi, lo), g.skew_ref)
+                )
     return found, checked, len(groups)
 
 
 def _viol(
-    static: BoardStatic, g: _Group, at: _Len, measured: int, limit: int, tag: str, lens: Sequence[_Len]
+    static: BoardStatic,
+    g: _Group,
+    at: _Len,
+    measured: int,
+    limit: int,
+    tag: str,
+    lens: Sequence[_Len],
+    ref: Limit,
 ) -> Violation:
     rows = sorted({r for ln in lens for r in ln.rows}, key=lambda r: static.footprints[r].key)
     fps = [static.footprints[r] for r in rows]
@@ -194,6 +227,7 @@ def _viol(
         "mm",
         at.at,
         magnitude=measured - limit,
+        limit_ref=ref,
         side="both",
         nets=tuple(ln.label for ln in lens),
         extra={

@@ -30,6 +30,7 @@ from copperlint.core.units import mm_to_nm
 from copperlint.rules.base import (
     Delta,
     FixAction,
+    InstanceKey,
     Move,
     Param,
     Priority,
@@ -41,6 +42,7 @@ from copperlint.rules.base import (
 from copperlint.rules.builtin import _paths as pp
 from copperlint.rules.builtin._intent import approved
 from copperlint.rules.builtin._prox import as_list, as_map, fmt_mm, split_pin
+from copperlint.rules.params import group_key, net_key, part_key, with_overrides
 from copperlint.rules.registry import REGISTRY
 from copperlint.rules.tokens import resolve_token
 
@@ -55,6 +57,8 @@ PARAMS: Mapping[str, Param] = {
         "mm",
         "provisional default: how far the sense copper may share the current path, counted from the pad edge",
         minimum=0.0,
+        keys=frozenset({"group", "net", "part"}),
+        stricter="lower",
     ),
 }
 
@@ -112,6 +116,8 @@ class _Job:
     at: tuple[PadRef, ...]
     sense: tuple[PadRef, ...]
     power: tuple[PadRef, ...]
+    keys: tuple[InstanceKey, ...] = ()
+    """Instance keys of the job, most specific first: the intent entry or the shunt part, then the net."""
 
 
 _NOT_FITTED = re.compile(r"(?i)\b(DNP|DNF|DNI|NC|NM|NF)\b|DO[_ -]?NOT|NOT[_ -]?(FITTED|MOUNT|POP)|^~$")
@@ -172,7 +178,7 @@ def _shunt_jobs(static: BoardStatic, model: CopperModel, ctx: RuleContext) -> li
                 continue  # not a sense shunt: an RC filter, a pull-down, a bleed resistor
             if not power:
                 continue  # the net carries no current path to measure against
-            jobs.append(_Job(fp.key, net, at, tuple(sense), tuple(power)))
+            jobs.append(_Job(fp.key, net, at, tuple(sense), tuple(power), (part_key(fp), net_key(net))))
     return jobs
 
 
@@ -217,7 +223,16 @@ def _intent_jobs(
         if not source:
             ctx.unknown(f"{RULE_ID}:no_source", f"kelvin entry {eid}: no output pin found on net {net}")
             continue
-        jobs.append(_Job(eid, net, tuple(at_refs), tuple(mine), tuple(source)))
+        jobs.append(
+            _Job(
+                eid,
+                net,
+                tuple(at_refs),
+                tuple(mine),
+                tuple(source),
+                (group_key(f"kelvin/{eid}"), net_key(net)),
+            )
+        )
     return jobs
 
 
@@ -289,7 +304,7 @@ def _evaluate(
 ) -> tuple[list[Violation], int, int]:
     """Findings, instances checked and the number of jobs."""
     model = pp.copper_of(ctx, static, placement, routing)
-    limit = mm_to_nm(float(ctx.param("max_shared_mm", PARAMS)))
+    ctx = with_overrides(ctx, static, intent, PARAMS)
     jobs = _shunt_jobs(static, model, ctx) + _intent_jobs(static, model, intent, ctx)
     found: list[Violation] = []
     checked = 0
@@ -310,6 +325,8 @@ def _evaluate(
         if worst is None:
             continue
         checked += 1
+        limit_ref = ctx.limit_for("max_shared_mm", PARAMS, job.keys)
+        limit = mm_to_nm(float(limit_ref.value))
         if worst.shared <= limit:
             continue
         a = static.footprints[worst.at_pad.fp]
@@ -330,6 +347,7 @@ def _evaluate(
                 nets=(job.net,),
                 pins=(a_tok, s_tok),
                 extra={"net": job.net, "pad": a_tok, "sense": s_tok},
+                limit_ref=limit_ref,
             )
         )
     return found, checked, len(jobs)

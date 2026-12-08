@@ -20,6 +20,7 @@ from copperlint.core.units import div_round
 from copperlint.rules.base import (
     Delta,
     FixAction,
+    Limit,
     Move,
     Param,
     Priority,
@@ -32,6 +33,7 @@ from copperlint.rules.builtin._extent import cover, cover_area, hull_area, hull_
 from copperlint.rules.builtin._intent import approved
 from copperlint.rules.builtin._prox import as_list
 from copperlint.rules.builtin._soft_common import Pose, poses
+from copperlint.rules.params import group_key, with_overrides
 from copperlint.rules.registry import REGISTRY
 from copperlint.rules.tokens import resolve_token
 
@@ -47,6 +49,8 @@ PARAMS: Mapping[str, Param] = {
         "on 5 public boards, p50 1.97, p85 8.06, max 13.1; an IC with its decoupling capacitors within "
         "10 mm (36 clusters) has p50 2.09, p85 2.92, p95 4.84, so tighter groups take a lower value",
         minimum=1.0,
+        keys=frozenset({"group"}),
+        stricter="lower",
     ),
 }
 
@@ -59,6 +63,8 @@ class _Group:
     """Sum of the members' courtyard areas (nm2)."""
     limit: int
     """``max_spread_ratio * baseline`` rounded half to even (nm2)."""
+    limit_ref: Limit
+    """Where the ratio came from."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,8 +84,7 @@ class _State(RuleState):
 
 
 def _groups(static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext, record: bool) -> list[_Group]:
-    ratio = float(ctx.param("max_spread_ratio", PARAMS))
-    ppm = round(ratio * PPM)
+    ctx = with_overrides(ctx, static, intent, PARAMS)
     out: list[_Group] = []
     for n, entry in enumerate(approved(intent, SECTION)):
         gid = str(entry.get("id", f"group{n}"))
@@ -96,7 +101,9 @@ def _groups(static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext, re
             if record and len(rows) >= 2:
                 ctx.unknown("courtyard_missing", f"group {gid}: no member has a courtyard or pads")
             continue
-        out.append(_Group(gid, tuple(sorted(rows)), base, div_round(base * ppm, PPM)))
+        ref = ctx.limit_for("max_spread_ratio", PARAMS, (group_key(f"{SECTION}/{gid}"),))
+        ppm = round(float(ref.value) * PPM)
+        out.append(_Group(gid, tuple(sorted(rows)), base, div_round(base * ppm, PPM), ref))
     return out
 
 
@@ -175,6 +182,7 @@ class ProxGroup:
                     "mm2",
                     centre,
                     cost=v.cost,
+                    limit_ref=g.limit_ref,
                     side="both" if len(sides) == 2 else ("bottom" if sides == {1} else "top"),
                     extra={
                         "group": g.id,

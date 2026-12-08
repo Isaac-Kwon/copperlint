@@ -37,7 +37,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from fractions import Fraction
 from typing import Any, cast
 
@@ -58,6 +58,7 @@ from copperlint.core.units import div_round, mm_to_nm, nm_to_mm
 from copperlint.rules.base import (
     Delta,
     FixAction,
+    Limit,
     Move,
     Param,
     Priority,
@@ -77,6 +78,7 @@ from copperlint.rules.builtin._soft_common import (
     routable_nets,
 )
 from copperlint.rules.builtin.cross import mst_pairs
+from copperlint.rules.params import part_key, with_overrides
 from copperlint.rules.registry import REGISTRY
 from copperlint.rules.tokens import resolve_token
 
@@ -89,7 +91,12 @@ PARAMS: Mapping[str, Param] = {
         3.0, "mm", "provisional default; courtyards closer than this form one cluster", minimum=0.0
     ),
     "boundary_tol_mm": Param(
-        1.0, "mm", "provisional default; distance a boundary part may sit off the boundary", minimum=0.001
+        1.0,
+        "mm",
+        "provisional default; distance a boundary part may sit off the boundary",
+        minimum=0.001,
+        keys=frozenset({"part"}),
+        stricter="lower",
     ),
     "min_net_inside_mm": Param(
         0.5, "mm", "provisional default; shorter stretches of a net inside a region are ignored", minimum=0.0
@@ -98,6 +105,13 @@ PARAMS: Mapping[str, Param] = {
         "mechanical,test_point",
         "none",
         "provisional default; parts of these roles (and DNP parts) never intrude",
+    ),
+    "exempt": Param(
+        False,
+        "none",
+        "off by default; set per part for a part that may sit in a region of the other kind",
+        keys=frozenset({"part"}),
+        board=False,
     ),
     "validity_include_proposed": Param(
         False,
@@ -358,17 +372,33 @@ class PartState(RuleState):
     weight: float
     l0: int
     tol: int
+    """Board-wide boundary tolerance (nm)."""
     min_net: int
     link_gap: int
+    tol_row: Mapping[int, int] = field(default_factory=lambda: {})
+    """Rows whose own tolerance (nm) differs from ``tol``."""
+    tol_refs: Mapping[int, Limit] = field(default_factory=lambda: {})
+    """Where each boundary row's tolerance came from."""
+    tol_ref: Limit | None = None
+
+    def tol_of(self, row: int) -> int:
+        return self.tol_row.get(row, self.tol)
 
     @property
     def totals(self) -> tuple[int, int, int, int]:
         """``(count, depth sum, excess sum, shaping sum)`` of the terms, all integers."""
         count = sum(len(d) for d in self.intr) + sum(len(d) for d in self.netin)
         depth = sum(sum(d.values()) for d in self.intr) + sum(sum(d.values()) for d in self.netin)
-        excess = sum(max(0, d - self.tol) for d in self.bdist.values())
-        shape = sum(min(d, self.tol) for d in self.bdist.values())
+        excess = sum(max(0, d - self.tol_of(r)) for (_, r), d in self.bdist.items())
+        shape = sum(min(d, self.tol_of(r)) for (_, r), d in self.bdist.items())
         return count, depth, excess, shape
+
+    @property
+    def normalised(self) -> tuple[float, float]:
+        """Excess and shaping sums, each term relative to its own tolerance (used when tolerances differ)."""
+        ex = math.fsum(max(0, d - self.tol_of(r)) / self.tol_of(r) for (_, r), d in self.bdist.items())
+        sh = math.fsum(min(d, self.tol_of(r)) / self.tol_of(r) for (_, r), d in self.bdist.items())
+        return ex, sh
 
 
 def _entries(intent: Mapping[str, Any], include_proposed: bool) -> list[Mapping[str, Any]]:
@@ -442,12 +472,14 @@ def build_state(
     intent: Mapping[str, Any],
     ctx: RuleContext,
 ) -> PartState:
+    ctx = with_overrides(ctx, static, intent, PARAMS)
     pose = poses(placement)
     fps = static.footprints
     polys = tuple(cy_polys(fp, pose[i]) for i, fp in enumerate(fps))
     entries = _entries(intent, bool(ctx.param("validity_include_proposed", PARAMS)))
     link_gap = mm_to_nm(float(ctx.param("link_gap_mm", PARAMS)))
-    tol = mm_to_nm(float(ctx.param("boundary_tol_mm", PARAMS)))
+    tol_ref = ctx.limit_for("boundary_tol_mm", PARAMS)
+    tol = mm_to_nm(float(tol_ref.value))
     min_net = mm_to_nm(float(ctx.param("min_net_inside_mm", PARAMS)))
     exempt_roles = set(str(ctx.param("exempt_roles", PARAMS)).split(","))
     comps = fact_components(ctx.facts)
@@ -512,6 +544,7 @@ def build_state(
     exempt_row = [
         bool({"board_only", "dnp"} & set(fp.attributes))
         or str(comps.get(fp.key, {}).get("role")) in exempt_roles
+        or ctx.limit_for("exempt", PARAMS, (part_key(fp),)).value is True
         for fp in fps
     ]
     for r in sorted(assigned):
@@ -620,6 +653,16 @@ def build_state(
                     dn[n] = ln
         intr.append(di)
         netin.append(dn)
+    tol_refs: dict[int, Limit] = {}
+    tol_row: dict[int, int] = {}
+    for sp in specs:
+        for r in sp.boundary:
+            if r in tol_refs:
+                continue
+            ref = ctx.limit_for("boundary_tol_mm", PARAMS, (part_key(fps[r]),))
+            tol_refs[r] = ref
+            if mm_to_nm(float(ref.value)) != tol:
+                tol_row[r] = mm_to_nm(float(ref.value))
     state = PartState(
         active,
         tuple(specs),
@@ -643,6 +686,9 @@ def build_state(
         tol,
         min_net,
         link_gap,
+        tol_row,
+        tol_refs,
+        tol_ref,
     )
     bd = _boundary(state, state.regions, state.polys, None, None)
     return _replace(state, bdist=bd)
@@ -745,7 +791,7 @@ def _evaluate(s: PartState, move: Move) -> PartState:
 
 def _soft(s: PartState, t: tuple[int, int, int, int]) -> float:
     count, depth, excess, _ = t
-    return count + (depth / s.l0 if s.l0 > 0 else 0.0) + excess / s.tol
+    return count + (depth / s.l0 if s.l0 > 0 else 0.0) + (excess / s.tol if not s.tol_row else 0.0)
 
 
 class PartAd:
@@ -829,7 +875,8 @@ class PartAd:
                 )
             for r in sp.boundary:
                 d = s.bdist.get((i, r))
-                if d is None or d <= s.tol:
+                tol = s.tol_of(r)
+                if d is None or d <= tol:
                     continue
                 tx, ty = nearest_on_outline((s.pose[r][0], s.pose[r][1]), reg)
                 out.append(
@@ -839,11 +886,12 @@ class PartAd:
                         (s.refs[r],),
                         f"boundary:{sp.pid}",
                         d,
-                        s.tol,
+                        tol,
                         "mm",
                         (s.pose[r][0], s.pose[r][1]),
-                        cost=(d - s.tol) / s.tol,
+                        cost=(d - tol) / tol,
                         side="bottom" if s.pose[r][3] else "top",
+                        limit_ref=s.tol_refs.get(r, s.tol_ref),
                         extra={
                             "kind": "boundary",
                             "partition": sp.pid,
@@ -892,6 +940,8 @@ class PartAd:
         nxt = _evaluate(state, move)
         before, after = state.totals, nxt.totals
         delta = _soft(state, (after[0] - before[0], after[1] - before[1], after[2] - before[2], 0))
+        if state.tol_row:
+            delta += nxt.normalised[0] - state.normalised[0]
         return Delta(0, 0, state.weight * delta)
 
     def apply(self, state: RuleState, move: Move) -> RuleState:
@@ -904,11 +954,17 @@ class PartAd:
         if not state.active:
             return 0.0
         nxt = _evaluate(state, move)
+        if state.tol_row:
+            return state.weight * EPSILON * (nxt.normalised[1] - state.normalised[1])
         return state.weight * EPSILON * (nxt.totals[3] - state.totals[3]) / state.tol
 
     def shaping_total(self, state: RuleState) -> float:
         assert isinstance(state, PartState)
-        return state.weight * EPSILON * state.totals[3] / state.tol if state.active else 0.0
+        if not state.active:
+            return 0.0
+        if state.tol_row:
+            return state.weight * EPSILON * state.normalised[1]
+        return state.weight * EPSILON * state.totals[3] / state.tol
 
     def hint(self, v: Violation) -> str:
         x = v.extra
