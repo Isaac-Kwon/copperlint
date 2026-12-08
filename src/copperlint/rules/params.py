@@ -108,6 +108,10 @@ _FIELD_ROWS: Final = (
     ("sensor_chains", "max_uncoupled_mm", "SENSE-PAIR", "max_uncoupled_mm", "group"),
     ("sensor_chains", "max_skew_mm", "SENSE-PAIR", "max_skew_mm", "group"),
     ("sensor_chains", "max_vias", "SENSE-PAIR", "max_vias", "group"),
+    ("regulators", "fb_max_length_mm", "PWR-FB-ROUTE", "max_length_mm", "group"),
+    ("regulators", "fb_min_clearance_mm", "PWR-FB-ROUTE", "min_clearance_mm", "group"),
+    ("regulators", "sw_min_clearance_mm", "PWR-SW-CLEAR", "min_clearance_mm", "group"),
+    ("regulators", "shield_margin_mm", "PWR-SW-SHIELD", "margin_mm", "group"),
 )
 """Entry fields of the intent that are limits, and where each is read as an instance value. A matched group
 keeps its length limit under TIMING-PROXY-MAX (the hard rule) and TIMING-LEN, its skew limit under the soft
@@ -551,12 +555,13 @@ def _embedded_cands(
             add("proximity_rules", i, e, TOPO, n, params[n], (key,))
     for i, raw in enumerate(_list(intent.get("hot_loops"))):
         e = _mapping(raw)
-        if e.get("status") != "approved" or "LOOP-AREA" not in decls:
+        if e.get("status") != "approved":
             continue
         params = _mapping(e.get("params"))
         for n in sorted(params):
-            if takes_keys("LOOP-AREA", n):
-                add("hot_loops", i, e, "LOOP-AREA", n, params[n], (group_key(f"hot_loops/{e.get('id')}"),))
+            for loop_rule in ("LOOP-AREA", "PWR-LOOP-VIA", "PWR-LOOP-IMAGE"):
+                if loop_rule in decls and takes_keys(loop_rule, n):
+                    add("hot_loops", i, e, loop_rule, n, params[n], (group_key(f"hot_loops/{e.get('id')}"),))
     for i, raw in enumerate(_list(intent.get("anchors"))):
         e = _mapping(raw)
         if (

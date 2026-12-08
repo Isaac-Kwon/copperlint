@@ -66,6 +66,11 @@ rules:
   - {id: GUARD-RING, tier: SOFT, stage: routing, milestone: M4, status: implemented}
   - {id: HIZ-SPACE, tier: SOFT, stage: routing, milestone: M4, status: implemented}
   - {id: PSU-AN-FILTER, tier: SOFT, stage: both, milestone: M4, status: implemented}
+  - {id: PWR-FB-ROUTE, tier: SOFT, stage: routing, milestone: M4, status: implemented}
+  - {id: PWR-SW-CLEAR, tier: SOFT, stage: routing, milestone: M4, status: implemented}
+  - {id: PWR-SW-SHIELD, tier: SOFT, stage: routing, milestone: M4, status: implemented}
+  - {id: PWR-LOOP-VIA, tier: SOFT, stage: routing, milestone: M4, status: implemented}
+  - {id: PWR-LOOP-IMAGE, tier: SOFT, stage: routing, milestone: M4, status: implemented}
   - id: MANUAL-TIDY
     tier: MANUAL
     stage: placement

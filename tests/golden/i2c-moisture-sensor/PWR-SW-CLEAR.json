@@ -1,0 +1,22 @@
+{
+  "by_rule": null,
+  "rule": "PWR-SW-CLEAR",
+  "ruleset_entry": {
+    "needs": [
+      "tracks"
+    ],
+    "params": {
+      "min_clearance_mm": {
+        "source": "(heuristic) smallest clearance of switch-node copper and the inductor body to a sensitive net on the same layer; vendor layout notes say to keep sensitive traces away from the switch node and the coil without a distance (TI LM5166 data sheet, section 10.1.2: route the voltage sense trace 'keeping away from the SW node'; Analog Devices RAQ issue 164, the coil swings like the switch node, secondary). Set min_clearance_mm from the converter's edge rate and the victim's tolerance",
+        "value": 1.0
+      }
+    },
+    "priority": "P2",
+    "reason": "no approved regulators entry with a switch node and a sensitive net (analog nets, a sensitive net class, sensitive_nets or a feedback net)",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": []
+}

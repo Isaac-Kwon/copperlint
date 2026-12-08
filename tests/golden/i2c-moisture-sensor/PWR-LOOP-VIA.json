@@ -1,0 +1,22 @@
+{
+  "by_rule": null,
+  "rule": "PWR-LOOP-VIA",
+  "ruleset_entry": {
+    "needs": [
+      "tracks"
+    ],
+    "params": {
+      "max_vias": {
+        "source": "(heuristic) layer changes allowed on the copper path of a hot loop; vendor notes ask for as few as possible and for several vias in parallel where the loop must change layers (Analog Devices AN-136: 'multiple vias' where a high-current loop changes layers, secondary, no count given), so the default is none; set it per loop",
+        "value": 0
+      }
+    },
+    "priority": "P2",
+    "reason": "no approved hot_loops entry",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": []
+}

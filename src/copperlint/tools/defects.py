@@ -1549,5 +1549,10 @@ def _register_second_wave() -> None:
     GENERATORS.update(defects_return.GENERATORS_RETURN)
     RULE_OF_KIND.update(defects_return.RULE_OF_KIND_RETURN)
 
+    from copperlint.tools import defects_switcher
+
+    GENERATORS.update(defects_switcher.GENERATORS_SWITCHER)
+    RULE_OF_KIND.update(defects_switcher.RULE_OF_KIND_SWITCHER)
+
 
 _register_second_wave()

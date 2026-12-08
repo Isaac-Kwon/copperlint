@@ -1,0 +1,30 @@
+{
+  "by_rule": null,
+  "rule": "PWR-FB-ROUTE",
+  "ruleset_entry": {
+    "needs": [
+      "tracks"
+    ],
+    "params": {
+      "max_length_mm": {
+        "source": "(heuristic) longest copper path of the feedback node from the IC pin to the divider; vendor notes ask for a short feedback trace with the divider next to the pin without a number (TI LM70840-Q1 data sheet, section 8.4.1: placing the divider near the FB pin 'reduces the FB trace length and related noise coupling')",
+        "value": 15.0
+      },
+      "max_tap_distance_mm": {
+        "source": "(heuristic) longest copper path along the output net from the divider's output-side pad to the nearest output capacitor pad; the sense point belongs at the output capacitors (TI LM70840-Q1 data sheet, section 8.4.1: the VOUT connection may be longer but must not run near the switch node), no number is given",
+        "value": 20.0
+      },
+      "min_clearance_mm": {
+        "source": "(heuristic) smallest clearance of feedback copper to the switch-node copper and the inductor body; vendor notes say 'away from' without a distance (TI LM5166 data sheet, section 10.1.2: keep the voltage sense trace away from the SW node; Analog Devices AN-1119: feedback paths away from switch nodes, secondary)",
+        "value": 1.0
+      }
+    },
+    "priority": "P2",
+    "reason": "no approved regulators entry names a feedback net or feedback pin",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": []
+}

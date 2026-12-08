@@ -496,6 +496,12 @@ class _Checker:
                 ]
             elif e.kind == "sensor_chains":
                 names = [("p", str(e.entry.get("p"))), ("n", str(e.entry.get("n")))]
+            elif e.kind == "regulators":
+                for key in ("switch_nets", "sensitive_nets", "ignore_nets"):
+                    names += [(f"{key}[{i}]", str(n)) for i, n in enumerate(as_list(e.entry.get(key)))]
+                for key in ("feedback_net", "output_net", "input_net"):
+                    if e.entry.get(key) is not None:
+                        names.append((key, str(e.entry.get(key))))
             for loc, n in names:
                 if self.nets_matching(n):
                     continue

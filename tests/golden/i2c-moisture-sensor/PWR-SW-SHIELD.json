@@ -1,0 +1,22 @@
+{
+  "by_rule": null,
+  "rule": "PWR-SW-SHIELD",
+  "ruleset_entry": {
+    "needs": [
+      "tracks"
+    ],
+    "params": {
+      "margin_mm": {
+        "source": "(heuristic) plan-view distance within which sensitive copper on an adjacent layer counts as under the switch node or the inductor (fringing allowance); vendor notes ask for a ground plane between the sense path and the switch node without a distance (TI LM5166 data sheet, section 10.1, item 8: route the sense path 'on the other side of a shielding layer')",
+        "value": 0.2
+      }
+    },
+    "priority": "P2",
+    "reason": "no approved regulators entry with a switch node and a sensitive net (analog nets, a sensitive net class, sensitive_nets or a feedback net)",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": []
+}

@@ -1,0 +1,22 @@
+{
+  "by_rule": null,
+  "rule": "PWR-LOOP-IMAGE",
+  "ruleset_entry": {
+    "needs": [
+      "tracks"
+    ],
+    "params": {
+      "max_uncovered_ratio": {
+        "source": "(heuristic) share of the loop's copper length that may lack a ground plane on an adjacent layer; vendor notes ask for a solid ground plane on the layer directly under the loop without a share (TI LM70840-Q1 data sheet, section 8.4.1: use a solid ground plane on the layer beneath the top layer, which 'minimizes the magnetic field associated with the currents in the switching loops')",
+        "value": 0.1
+      }
+    },
+    "priority": "P2",
+    "reason": "no approved hot_loops entry",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": []
+}

@@ -266,6 +266,17 @@ sensor_chains:                   # SENSE-PAIR
     provenance: {by: human}
     status: proposed
 
+regulators:                      # PWR-FB-ROUTE, PWR-SW-CLEAR, PWR-SW-SHIELD
+  - id: REG_5V
+    ic: U_ADC
+    topology: buck
+    switch_nets: [SW]
+    inductor: R_SHUNT
+    output_net: VOUT
+    feedback_pin: U_ADC.3
+    provenance: {by: human}
+    status: proposed
+
 locks:
   - id: LOCK_HOLES
     components: [MH1]

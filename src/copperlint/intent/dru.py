@@ -557,7 +557,15 @@ class _Builder:
             n = len(self.approved(section))
             if n:
                 self.skip(section, f"{n} approved entries: no KiCad DRC equivalent")
-        for section in ("thermal_pairs", "locks", "filters", "symmetric_pairs", "guards", "sensor_chains"):
+        for section in (
+            "thermal_pairs",
+            "locks",
+            "filters",
+            "symmetric_pairs",
+            "guards",
+            "sensor_chains",
+            "regulators",
+        ):
             n = len(self.approved(section))
             if n:
                 self.skip(section, f"{n} approved entries: no KiCad DRC equivalent")

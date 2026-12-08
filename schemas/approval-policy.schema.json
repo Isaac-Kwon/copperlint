@@ -14,7 +14,7 @@
       "uniqueItems": true,
       "items": {"enum": [
         "groups", "anchors", "partitions", "proximity_rules", "hot_loops", "net_classes", "matched_groups",
-        "diff_pairs", "current_paths", "kelvin", "thermal_pairs", "locks", "data_converters", "references", "ground_domains", "filters", "symmetric_pairs", "guards", "sensor_chains", "board", "decap", "rules", "priorities"
+        "diff_pairs", "current_paths", "kelvin", "thermal_pairs", "locks", "data_converters", "references", "ground_domains", "filters", "symmetric_pairs", "guards", "sensor_chains", "regulators", "board", "decap", "rules", "priorities"
       ]}
     },
     "auto_approve": {
@@ -36,7 +36,7 @@
           "minItems": 1,
           "items": {"enum": [
             "groups", "anchors", "partitions", "proximity_rules", "hot_loops", "net_classes", "matched_groups",
-            "diff_pairs", "current_paths", "kelvin", "thermal_pairs", "locks", "data_converters", "references", "ground_domains", "filters", "symmetric_pairs", "guards", "sensor_chains", "board", "decap", "rules"
+            "diff_pairs", "current_paths", "kelvin", "thermal_pairs", "locks", "data_converters", "references", "ground_domains", "filters", "symmetric_pairs", "guards", "sensor_chains", "regulators", "board", "decap", "rules"
           ]}
         },
         "by": {

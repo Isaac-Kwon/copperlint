@@ -37,6 +37,8 @@ SECTIONS: Final = (
     "symmetric_pairs",
     "guards",
     "sensor_chains",
+    "regulators",
+    "hot_loops",
 )
 MIN_CONVERTER_PADS: Final = 6
 """A converter part has at least this many pads (rules out single-gate and 3-pin parts)."""
@@ -772,9 +774,17 @@ def propose_mixed(
     kinds = {row: _kind_of(sections["data_converters"], static.footprints[row], al) for row in conv_rows}
     sections.update(propose_afe(b, al, conv_rows, conv_pins, kinds, entry_id, SOURCE, placement))
 
+    from copperlint.tools.switcher_proposer import propose_regulators
+
+    sections["regulators"], loops, reg_summary = propose_regulators(
+        b, al, set(conv_rows), entry_id, SOURCE, placement
+    )
+    sections["hot_loops"] = loops
+
     summary = {
         "version": PROPOSER_VERSION,
         **{s: len(sections[s]) for s in SECTIONS},
+        "regulator_inductors_ambiguous": reg_summary["regulator_inductors_ambiguous"],
         "pin_names_from_schematic": len(b.from_schematic),
         "unclassified_pins": {k: v for k, v in sorted(unclassified.items())},
     }

@@ -41,6 +41,7 @@ LIST_KINDS: Final = (
     "symmetric_pairs",
     "guards",
     "sensor_chains",
+    "regulators",
 )
 SINGLETON_KINDS: Final = ("board", "decap")
 RULES_KIND: Final = "rules"
@@ -101,6 +102,14 @@ TOKEN_SPECS: Final[dict[str, tuple[_Spec, ...]]] = {
     "symmetric_pairs": ((("parts", "*", "*"), "tok"), (("centre",), "tok")),
     "guards": ((("drivers", "*"), "pin"),),
     "sensor_chains": ((("amp",), "tok"), (("shunt",), "tok"), (("filter", "*"), "tok")),
+    "regulators": (
+        (("ic",), "tok"),
+        (("inductor",), "tok"),
+        (("input_caps", "*"), "tok"),
+        (("output_caps", "*"), "tok"),
+        (("divider", "*"), "tok"),
+        (("feedback_pin",), "pin"),
+    ),
     "constraints": (
         (("a",), "any"),
         (("b",), "any"),
