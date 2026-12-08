@@ -173,6 +173,18 @@ limits:                          # per-instance values; an approved one beats ru
     provenance: {by: human, evidence: "socketed module, overlap is intended"}
     status: proposed
 
+constraints:                     # generic primitives for what no named rule says; each kind is a SOFT rule
+  - id: ANT_KEEPOUT
+    kind: CON-REGION
+    purpose: "Keep other parts off the antenna end of the radio module"
+    components: ["*"]
+    mode: keep_out
+    frame: part                  # polygon_mm is in the footprint frame of relative_to and moves with it
+    relative_to: U_MCU
+    polygon_mm: [[-8, -12], [8, -12], [8, -4], [-8, -4]]
+    provenance: {by: ai, source: planner}
+    status: proposed
+
 locks:
   - id: LOCK_HOLES
     components: [MH1]

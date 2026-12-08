@@ -30,7 +30,9 @@ from copperlint.intent.evidence import (
     Stricter,
     citations_of,
     cited_numeric_limit,
+    constraint_fields,
     field_ci,
+    is_constraint,
     verify_citation,
 )
 from copperlint.io.doc_extract import sniff
@@ -298,6 +300,13 @@ def entry_part_rows(entry: Mapping[str, Any], static: BoardStatic, intent: Mappi
 
     on = as_map(entry.get("on"))
     tokens: list[str] = []
+    nets: list[str] = []
+    if is_constraint(entry):
+        from copperlint.intent.entries import entry_tokens
+
+        tokens += [comp for _, comp, _ in entry_tokens("constraints", entry)]
+        if isinstance(entry.get("net"), str):
+            nets.append(str(entry["net"]))
     for key in ("part", "pin"):
         if isinstance(on.get(key), str):
             tokens.append(str(on[key]).partition(".")[0] if key == "pin" else str(on[key]))
@@ -311,7 +320,9 @@ def entry_part_rows(entry: Mapping[str, Any], static: BoardStatic, intent: Mappi
             rows.append(r)
     net = on.get("net")
     if isinstance(net, str):
-        rows += [i for i, f in enumerate(static.footprints) if any(p.net == net for p in f.pads)]
+        nets.append(net)
+    for n in nets:
+        rows += [i for i, f in enumerate(static.footprints) if any(p.net == n for p in f.pads)]
     return sorted(set(rows))
 
 
@@ -356,6 +367,7 @@ def check_entry_citations(
                 stricter=stricter,
                 parts=parts,
                 doc_is_parts_datasheet=from_datasheet,
+                fields=constraint_fields(entry) if is_constraint(entry) else (),
             )
         )
     return out

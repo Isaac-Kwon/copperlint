@@ -1,0 +1,19 @@
+{
+  "by_rule": null,
+  "rule": "CON-DIST",
+  "ruleset_entry": {
+    "params": {
+      "measure_default": {
+        "source": "provisional default: the pad-centre distance the proximity rules use; an entry's own measure wins",
+        "value": "pad_centre"
+      }
+    },
+    "priority": "P2",
+    "reason": "the intent has no CON-DIST constraints",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": []
+}

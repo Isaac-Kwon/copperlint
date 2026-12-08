@@ -1,0 +1,14 @@
+{
+  "by_rule": null,
+  "rule": "CON-SIDE",
+  "ruleset_entry": {
+    "params": {},
+    "priority": "P2",
+    "reason": "the intent has no CON-SIDE constraints",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": []
+}

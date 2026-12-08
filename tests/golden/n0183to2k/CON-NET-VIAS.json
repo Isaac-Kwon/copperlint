@@ -1,0 +1,17 @@
+{
+  "by_rule": null,
+  "rule": "CON-NET-VIAS",
+  "ruleset_entry": {
+    "needs": [
+      "tracks"
+    ],
+    "params": {},
+    "priority": "P2",
+    "reason": "the intent has no CON-NET-VIAS constraints",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": []
+}

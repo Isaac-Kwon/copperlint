@@ -102,7 +102,7 @@ def quote_long_enough(quote: str) -> bool:
 
 # --------------------------------------------------------------------------- quantities
 
-Dimension = Literal["length", "area", "angle", "ratio"]
+Dimension = Literal["length", "area", "angle", "ratio", "count"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -132,6 +132,16 @@ _UNIT_RE: Final = re.compile(
     r"|(?P<pct>%)"
 )
 _NUMBER_RE: Final = re.compile(r"(?<![\w.])\d+(?:[.,]\d+)?")
+_WORD_NUMBERS: Final = {
+    w: i
+    for i, w in enumerate(
+        ("no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten")
+    )
+}
+_WORD_COUNT_RE: Final = re.compile(
+    r"(?<![a-z])(no|one|two|three|four|five|six|seven|eight|nine|ten)\s+vias?(?![a-z])"
+)
+_COUNT_RE: Final = re.compile(r"vias?(?![a-z])")
 
 
 def _to_float(token: str) -> float:
@@ -143,7 +153,8 @@ def _to_float(token: str) -> float:
 
 
 def quoted_values(quote: str) -> list[Quantity]:
-    """Numbers followed by a known unit in ``quote``, converted to mm, mm2, degrees or a plain ratio."""
+    """Numbers followed by a known unit in ``quote``, converted to mm, mm2, degrees, a ratio or
+    a via count (``2 vias``, ``no vias``)."""
     text = unicodedata.normalize("NFKC", quote).casefold()
     out: list[Quantity] = []
     for m in _NUMBER_RE.finditer(text):
@@ -161,6 +172,11 @@ def quoted_values(quote: str) -> list[Quantity]:
             out.append(Quantity(v, "angle"))
         else:
             out.append(Quantity(v * 0.01, "ratio"))
+    for m in _NUMBER_RE.finditer(text):  # a count: "2 vias"
+        if _COUNT_RE.match(text, _skip_space(text, m.end())):
+            out.append(Quantity(_to_float(m.group(0)), "count"))
+    for wm in _WORD_COUNT_RE.finditer(text):  # "no vias", "two vias"
+        out.append(Quantity(float(_WORD_NUMBERS[wm.group(1)]), "count"))
     return out
 
 
@@ -175,6 +191,7 @@ _UNIT_DIMENSION: Final[dict[str, Dimension]] = {
     "mm2": "area",
     "deg": "angle",
     "ratio": "ratio",
+    "count": "count",
 }
 
 
@@ -202,6 +219,10 @@ _UPPER: Final = (
     "up to",
     "as close as",
     "shorter than",
+    "no longer than",
+    "at most",
+    "not more than",
+    "fewer than",
     "≤",
     "<",
 )
@@ -325,6 +346,23 @@ def part_fingerprint(fp: Footprint) -> str:
 
 
 @dataclass(frozen=True, slots=True)
+class FieldSpec:
+    """A numeric field of a ``constraints`` entry that a quote has to support."""
+
+    name: str
+    unit: str
+    value: float
+    stricter: Stricter
+
+
+@dataclass(frozen=True, slots=True)
+class FieldCheck:
+    name: str
+    value_check: Check3
+    direction_check: DirectionCheck
+
+
+@dataclass(frozen=True, slots=True)
 class CitationCheck:
     doc: str | None
     page: int | None
@@ -333,6 +371,8 @@ class CitationCheck:
     value_check: Check3 = "n/a"
     direction_check: DirectionCheck = "n/a"
     mpn_check: Check3 = "n/a"
+    field_checks: tuple[FieldCheck, ...] = ()
+    """For a ``constraints`` entry: the value and direction check of each numeric field it sets."""
 
     def as_log(self) -> dict[str, Any]:
         """The record the approval log keeps."""
@@ -355,11 +395,13 @@ def verify_citation(
     stricter: Stricter | None = None,
     parts: Sequence[Footprint] = (),
     doc_is_parts_datasheet: bool = False,
+    fields: Sequence[FieldSpec] = (),
 ) -> CitationCheck:
     """Check one citation of an entry against the text of the document it names.
 
     ``parts`` are the footprints the entry names; ``doc_is_parts_datasheet`` says the document was fetched
-    from one of their ``Datasheet`` fields (which stands in for a part number on the citation).
+    from one of their ``Datasheet`` fields (which stands in for a part number on the citation). ``fields`` are
+    the numeric fields of a ``constraints`` entry, each checked against the quote on its own.
     """
     doc_id = cit.get("doc")
     doc_id = doc_id if isinstance(doc_id, str) else None
@@ -382,6 +424,12 @@ def verify_citation(
             value_check(unit, value, quote) if found else "n/a",
             direction_check(stricter, quote) if found else "n/a",
             mpn,
+            tuple(
+                FieldCheck(f.name, value_check(f.unit, f.value, quote), direction_check(f.stricter, quote))
+                for f in fields
+            )
+            if found
+            else (),
         )
 
     if doc_id is None:
@@ -409,6 +457,34 @@ def cited_numeric_limit(entry: Mapping[str, Any]) -> tuple[str, object] | None:
     if isinstance(param, str) and "value" in entry:
         return param, entry["value"]
     return None
+
+
+CONSTRAINT_NUMBERS: Final[dict[str, tuple[str, Stricter]]] = {
+    "max_mm": ("mm", "lower"),
+    "min_mm": ("mm", "higher"),
+    "max_extent_mm": ("mm", "lower"),
+    "max_length_mm": ("mm", "lower"),
+    "max_vias": ("count", "lower"),
+}
+"""The numeric fields of a ``constraints`` entry a citation has to support, with their unit and which way is
+stricter. Tolerances (``tol_mm``, ``tol_deg``) are not limits and are left out."""
+
+
+def is_constraint(entry: Mapping[str, Any]) -> bool:
+    """A ``constraints`` entry (it has a ``kind`` of a ``CON-`` rule and no ``rule`` / ``param``)."""
+    kind = entry.get("kind")
+    return isinstance(kind, str) and kind.startswith("CON-") and "rule" not in entry
+
+
+def constraint_fields(entry: Mapping[str, Any]) -> list[FieldSpec]:
+    """The numeric fields of a ``constraints`` entry that are set to a number, in field-name order."""
+    out: list[FieldSpec] = []
+    for name in sorted(CONSTRAINT_NUMBERS):
+        raw = entry.get(name)
+        if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+            unit, stricter = CONSTRAINT_NUMBERS[name]
+            out.append(FieldSpec(name, unit, float(raw), stricter))
+    return out
 
 
 def citations_of(entry: Mapping[str, Any]) -> list[Mapping[str, Any]]:
@@ -476,36 +552,57 @@ def unmet_conditions(
     tighten_only: bool = True,
 ) -> list[str]:
     """Why a cited entry may not be approved by a policy rule that requires verified citations; empty when all
-    seven conditions hold. ``checks`` are the results of ``verify_citation`` for the entry's citations."""
+    seven conditions hold. ``checks`` are the results of ``verify_citation`` for the entry's citations.
+
+    A ``constraints`` entry has no parameter to compare with: every number it sets (``max_mm``, ``min_mm``,
+    ``max_extent_mm``, ``max_length_mm``, ``max_vias``) has to equal a number in a found quote, with a
+    direction word that agrees (``max_*`` an upper bound, ``min_*`` a lower bound). It only adds a demand, so
+    it cannot loosen anything, and ``facts`` is not needed. A constraint with none of those numbers (a side,
+    a region, an orientation) has nothing a quote could be checked against and is never approved this way.
+    """
     why: list[str] = []
     docs = [(c, ck) for c, ck in zip(citations_of(entry), checks, strict=False) if c.get("doc")]
     if not docs:
         why.append("no citation with a document")
     elif any(ck.status != "found" for _, ck in docs):
         why.append("a cited quote is not found on its cited page")
-    lim = cited_numeric_limit(entry)
-    value = lim[1] if lim else None
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        why.append("not a numeric limit (flags and strings are never auto-approved)")
-    if facts is None:
-        why.append("the parameter is unknown")
-    elif facts.stricter is None and tighten_only:
-        why.append("the parameter declares no stricter direction")
     good = [ck for _, ck in docs if ck.status == "found"]
-    if good and not any(ck.value_check == "match" for ck in good):
-        why.append("the number in the quote does not equal the value")
-    check_direction = facts is not None and (facts.stricter is not None or tighten_only)
-    if good and check_direction and not any(ck.direction_check == "match" for ck in good):
-        why.append("the quote's direction word does not agree with the limit")
+    if is_constraint(entry):
+        fields = constraint_fields(entry)
+        if not fields:
+            why.append("no number in the constraint that a quote could support")
+        for f in fields:
+            seen = [fc for ck in good for fc in ck.field_checks if fc.name == f.name]
+            if good and not any(fc.value_check == "match" for fc in seen):
+                why.append(f"the number in the quote does not equal {f.name}")
+            if good and not any(fc.direction_check == "match" for fc in seen):
+                why.append(f"the quote's direction word does not agree with {f.name}")
+    else:
+        lim = cited_numeric_limit(entry)
+        value = lim[1] if lim else None
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            why.append("not a numeric limit (flags and strings are never auto-approved)")
+        if facts is None:
+            why.append("the parameter is unknown")
+        elif facts.stricter is None and tighten_only:
+            why.append("the parameter declares no stricter direction")
+        if good and not any(ck.value_check == "match" for ck in good):
+            why.append("the number in the quote does not equal the value")
+        check_direction = facts is not None and (facts.stricter is not None or tighten_only)
+        if good and check_direction and not any(ck.direction_check == "match" for ck in good):
+            why.append("the quote's direction word does not agree with the limit")
     if good and not any(ck.mpn_check == "match" for ck in good):
         why.append("the document is not shown to belong to the part")
-    if tighten_only and facts is not None and facts.stricter is not None and isinstance(value, (int, float)):
-        if facts.baseline is None:
-            why.append("the value the instance gets without this entry is unknown")
-        elif not isinstance(value, bool):
-            tighter = value <= facts.baseline if facts.stricter == "lower" else value >= facts.baseline
-            if not tighter:
-                why.append("the value loosens the limit")
+    if not is_constraint(entry) and tighten_only and facts is not None and facts.stricter is not None:
+        lim = cited_numeric_limit(entry)
+        value = lim[1] if lim else None
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            if facts.baseline is None:
+                why.append("the value the instance gets without this entry is unknown")
+            else:
+                tighter = value <= facts.baseline if facts.stricter == "lower" else value >= facts.baseline
+                if not tighter:
+                    why.append("the value loosens the limit")
     if not bound_parts(entry):
         why.append("the entry is not bound to its parts")
     elif stale:
@@ -540,8 +637,11 @@ def cited_ok(
 
 
 __all__ = [
+    "CONSTRAINT_NUMBERS",
     "CitationCheck",
     "DocText",
+    "FieldCheck",
+    "FieldSpec",
     "LimitFacts",
     "MPN_FIELDS",
     "Quantity",
@@ -550,8 +650,10 @@ __all__ = [
     "canonical",
     "cited_ok",
     "citations_of",
+    "constraint_fields",
     "direction_check",
     "find_quote",
+    "is_constraint",
     "mpn_match",
     "mpn_of",
     "part_fingerprint",

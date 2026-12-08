@@ -1,0 +1,19 @@
+{
+  "by_rule": null,
+  "rule": "CON-ORIENT",
+  "ruleset_entry": {
+    "params": {
+      "tol_deg": {
+        "source": "provisional default: an exact orientation; an entry's own tol_deg wins",
+        "value": 0.0
+      }
+    },
+    "priority": "P2",
+    "reason": "the intent has no CON-ORIENT constraints",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": []
+}

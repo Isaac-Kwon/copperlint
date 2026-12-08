@@ -120,6 +120,11 @@
       "type": "array",
       "items": {"$ref": "#/$defs/limit"}
     },
+    "constraints": {
+      "description": "Generic constraints a planner can state when no named rule fits: a distance between parts or pins, a keep-in or keep-out region (also one that moves with a part), a board side, an orientation, the spread of a set of parts, a net's length or via count. Each `kind` is a SOFT rule of the same id (priority P2) that judges only approved entries. Lengths in mm, angles in degrees. Entries may carry citations and `bound` like `limits`.",
+      "type": "array",
+      "items": {"$ref": "#/$defs/constraint"}
+    },
     "attestations": {"type": "array", "items": {"$ref": "#/$defs/attestation"}}
   },
   "$defs": {
@@ -249,6 +254,63 @@
         "on": {"$ref": "#/$defs/instanceSelector"}
       }
     },
+    "constraint": {
+      "allOf": [
+        {"$ref": "#/$defs/entryBase"},
+        {"if": {"properties": {"kind": {"const": "CON-DIST"}}, "required": ["kind"]},
+         "then": {"required": ["a", "b"], "anyOf": [{"required": ["max_mm"]}, {"required": ["min_mm"]}]}},
+        {"if": {"properties": {"kind": {"const": "CON-REGION"}}, "required": ["kind"]},
+         "then": {"required": ["components", "mode", "polygon_mm"]}},
+        {"if": {"properties": {"kind": {"const": "CON-SIDE"}}, "required": ["kind"]},
+         "then": {"required": ["components"], "anyOf": [{"required": ["side"]}, {"required": ["same_side_as"]}]}},
+        {"if": {"properties": {"kind": {"const": "CON-ORIENT"}}, "required": ["kind"]},
+         "then": {"required": ["components"],
+                  "anyOf": [{"required": ["allowed_rot_deg"]}, {"required": ["relative_to", "delta_deg"]}]}},
+        {"if": {"properties": {"kind": {"const": "CON-SPREAD"}}, "required": ["kind"]},
+         "then": {"required": ["components", "max_extent_mm"], "properties": {"components": {"minItems": 2}}}},
+        {"if": {"properties": {"kind": {"const": "CON-NET-LEN"}}, "required": ["kind"]},
+         "then": {"required": ["max_length_mm"], "anyOf": [{"required": ["net"]}, {"required": ["from", "to"]}]}},
+        {"if": {"properties": {"kind": {"const": "CON-NET-VIAS"}}, "required": ["kind"]},
+         "then": {"required": ["net", "max_vias"]}}
+      ],
+      "type": "object",
+      "required": ["kind", "purpose"],
+      "unevaluatedProperties": false,
+      "properties": {
+        "kind": {"enum": ["CON-DIST", "CON-REGION", "CON-SIDE", "CON-ORIENT", "CON-SPREAD", "CON-NET-LEN", "CON-NET-VIAS"]},
+        "purpose": {"description": "Why the constraint exists, in the planner's words.", "type": "string", "minLength": 1, "maxLength": 300},
+        "a": {"description": "CON-DIST: one end (a part or a pin).", "anyOf": [{"$ref": "#/$defs/componentToken"}, {"$ref": "#/$defs/pinToken"}]},
+        "b": {"description": "CON-DIST: the other end.", "anyOf": [{"$ref": "#/$defs/componentToken"}, {"$ref": "#/$defs/pinToken"}]},
+        "max_mm": {"description": "CON-DIST: upper bound of the distance.", "type": "number", "minimum": 0},
+        "min_mm": {"description": "CON-DIST: lower bound of the distance.", "type": "number", "minimum": 0},
+        "measure": {"description": "CON-DIST: what is measured (default pad_centre).", "enum": ["pad_centre", "pad_gap", "courtyard_gap", "origin"]},
+        "components": {
+          "description": "The parts the constraint is about; [\"*\"] = every part except `relative_to`, mechanical and do-not-populate parts (CON-REGION, CON-SIDE, CON-ORIENT).",
+          "type": "array",
+          "minItems": 1,
+          "items": {"anyOf": [{"$ref": "#/$defs/componentToken"}, {"const": "*"}]}
+        },
+        "mode": {"description": "CON-REGION.", "enum": ["keep_in", "keep_out"]},
+        "polygon_mm": {"description": "CON-REGION: the region, in KiCad board coordinates (frame board) or in the footprint frame of `relative_to` (frame part).", "$ref": "#/$defs/polygonMm"},
+        "frame": {"description": "CON-REGION: default board.", "enum": ["board", "part"]},
+        "basis": {"description": "CON-REGION: what is tested against the region (default courtyard).", "enum": ["courtyard", "pads"]},
+        "tol_mm": {"description": "CON-REGION: how far into the region (or out of it) a part may go; default 0.", "type": "number", "minimum": 0},
+        "relative_to": {"description": "CON-REGION (frame part) and CON-ORIENT: the reference part.", "$ref": "#/$defs/componentToken"},
+        "side": {"description": "CON-SIDE.", "enum": ["top", "bottom"]},
+        "same_side_as": {"description": "CON-SIDE: the part whose side is wanted.", "$ref": "#/$defs/componentToken"},
+        "allowed_rot_deg": {"description": "CON-ORIENT: absolute rotations that are fine.", "type": "array", "minItems": 1, "items": {"type": "number"}},
+        "delta_deg": {"description": "CON-ORIENT: rotations relative to `relative_to` that are fine.", "type": "array", "minItems": 1, "items": {"type": "number"}},
+        "tol_deg": {"description": "CON-ORIENT: default 0.", "type": "number", "minimum": 0, "maximum": 180},
+        "max_extent_mm": {"description": "CON-SPREAD: largest width or height of the box around the parts.", "type": "number", "exclusiveMinimum": 0},
+        "net": {"description": "CON-NET-LEN, CON-NET-VIAS.", "type": "string", "minLength": 1},
+        "from": {"description": "CON-NET-LEN: first pin of a point-to-point length.", "$ref": "#/$defs/pinToken"},
+        "to": {"description": "CON-NET-LEN: second pin.", "$ref": "#/$defs/pinToken"},
+        "max_length_mm": {"description": "CON-NET-LEN.", "type": "number", "minimum": 0},
+        "stage": {"description": "CON-NET-LEN: placement estimate, routed copper, or whichever exists (default auto).", "enum": ["auto", "placement", "routed"]},
+        "max_vias": {"description": "CON-NET-VIAS.", "type": "integer", "minimum": 0}
+      }
+    },
+
     "group": {
       "allOf": [{"$ref": "#/$defs/entryBase"}],
       "type": "object",

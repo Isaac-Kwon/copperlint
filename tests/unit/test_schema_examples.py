@@ -140,6 +140,13 @@ INVALID = [
     ("intent", ["limits", 0, "bound", "parts"], {"U_MCU": "sha256:" + "0" * 64}),  # an alias is not an id
     ("intent", ["limits", 0, "bound", "parts"], {"/5d1e7c2a-0000": "not-a-hash"}),
     ("intent", ["limits", 0, "unknown_key"], 1),
+    ("intent", ["constraints", 0, "purpose"], _DELETE),
+    ("intent", ["constraints", 0, "kind"], "CON-FLY"),
+    ("intent", ["constraints", 0, "mode"], "keep_around"),
+    ("intent", ["constraints", 0, "polygon_mm"], _DELETE),
+    ("intent", ["constraints", 0, "citations"], [{"quote": "within two millimetres"}]),
+    ("intent", ["constraints", 0, "frame"], "world"),
+    ("intent", ["constraints", 0, "components"], []),
     ("intent", ["hot_loops", 0, "params"], {"mode": "sideways"}),
     ("intent", ["hot_loops", 0, "params"], {"unknown": 1}),
     ("fab", ["values", "min_clearance"], {"unit": "mm"}),
@@ -184,6 +191,13 @@ VALID = [
         {"ref_text": "datasheet section 7.3", "quote": "within two millimetres"},
     ),
     ("intent", ["hot_loops", 0, "params"], {"mode": "routed", "max_area_mm2": 12.5}),
+    ("intent", ["constraints", 0, "frame"], "board"),
+    ("intent", ["constraints", 0, "components"], ["U_BUCK", "J_USB"]),
+    (
+        "intent",
+        ["constraints", 0, "citations"],
+        [{"ref_text": "app note 4.2", "quote": "keep clear of the antenna"}],
+    ),
     (
         "intent",
         ["rules", "PROX-DECAP", "citations"],

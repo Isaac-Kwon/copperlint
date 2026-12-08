@@ -31,6 +31,7 @@ LIST_KINDS: Final = (
     "thermal_pairs",
     "locks",
     "limits",
+    "constraints",
 )
 SINGLETON_KINDS: Final = ("board", "decap")
 RULES_KIND: Final = "rules"
@@ -59,7 +60,19 @@ TOKEN_SPECS: Final[dict[str, tuple[_Spec, ...]]] = {
     "thermal_pairs": ((("source",), "tok"), (("sensitive",), "tok")),
     "locks": ((("components", "*"), "tok"),),
     "limits": ((("on", "part"), "tok"), (("on", "pin"), "pin"), (("on", "pair", "*"), "any")),
+    "constraints": (
+        (("a",), "any"),
+        (("b",), "any"),
+        (("components", "*"), "tok"),
+        (("relative_to",), "tok"),
+        (("same_side_as",), "tok"),
+        (("from",), "pin"),
+        (("to",), "pin"),
+    ),
 }
+
+WILDCARD: Final = "*"
+"""A ``constraints`` component list may say ``["*"]`` (every part): it names no component."""
 
 SET_FIELDS: Final = frozenset(
     {"components", "boundary_components", "nets", "sense_pins", "at_pins", "allowed_rot_deg"}
@@ -191,7 +204,7 @@ def entry_tokens(kind: str, entry: Mapping[str, Any]) -> list[tuple[str, str, st
     for path, mode in TOKEN_SPECS.get(kind, ()):
         for container, key, loc in _leaves(entry, path, ""):
             value = container[key]
-            if not isinstance(value, str):
+            if not isinstance(value, str) or value == WILDCARD:
                 continue
             if mode == "pin" or (mode == "any" and "." in value):
                 comp, _, pin = value.partition(".")
@@ -207,7 +220,7 @@ def rewrite_tokens(kind: str, entry: Mapping[str, Any], fn: Callable[[str], str]
     for path, mode in TOKEN_SPECS.get(kind, ()):
         for container, key, _ in _leaves(out, path, ""):
             value = container[key]
-            if not isinstance(value, str):
+            if not isinstance(value, str) or value == WILDCARD:
                 continue
             if mode == "pin" or (mode == "any" and "." in value):
                 comp, dot, pin = value.partition(".")

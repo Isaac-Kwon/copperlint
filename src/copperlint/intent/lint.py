@@ -16,6 +16,8 @@ Checks, by code:
 * parameters: ``unknown-rule``, ``rule-not-implemented``, ``unknown-param``, ``bad-param-value``
 * attestations: ``attestation-stale``, ``attestation-by-ai``, ``unknown-manual-item``
 * approval state: ``approved-without-approver``, ``priorities-missing``, ``priorities-proposed``
+* ``constraints`` entries: see ``constraint_lint`` (``constraint-field``, ``primitive-duplicates-rule``,
+  ``primitive-redundant``; names and pins are checked with the other sections)
 * citations and bound parts: see ``citation_lint`` (``citation-missing``, ``citation-unverified``,
   ``citation-doc-missing``, ``entry-unbound``, ``entry-stale``)
 
@@ -41,6 +43,7 @@ from copperlint.core.geometry import point_in
 from copperlint.core.model import BoardStatic, Footprint, Placement, document_hash
 from copperlint.core.units import mm_to_nm
 from copperlint.intent.citation_lint import citation_findings
+from copperlint.intent.constraint_lint import Names, constraint_findings
 from copperlint.intent.entries import (
     EntryRef,
     Finding,
@@ -151,6 +154,9 @@ class CheckContext:
     cited_checks: Mapping[str, Sequence[CitationCheck]] | None = field(default=None, compare=False)
     """Citation check results per entry ref (from the document store); without them the citation findings
     that need the documents are skipped."""
+    facts: Mapping[str, Any] | None = field(default=None, compare=False)
+    """The board's facts document; the checks of ``constraints`` entries that compare them with the named
+    rules (decoupling, crystal, protection) compute it from the board when it is not given."""
 
 
 # --------------------------------------------------------------------------- scoped attestations
@@ -257,6 +263,7 @@ class _Checker:
         self.entries = list(iter_entries(doc))
         self.aliases = as_map(doc.get("components"))
         self._res: dict[str, Any] = {}
+        self._facts: Mapping[str, Any] | None = None
 
     # ---- helpers
     def add(self, sev: str, code: str, path: str, msg: str, entry: str | None = None) -> None:
@@ -305,6 +312,18 @@ class _Checker:
         pads = [p for p in fp.pads if p.number == pin or p.pinfunction == pin]
         return [p.net for p in pads] if pads else None
 
+    def board_facts(self) -> Mapping[str, Any]:
+        if self._facts is None:
+            if self.ctx.facts is not None:
+                self._facts = self.ctx.facts
+            elif self.static is not None:
+                from copperlint.intent.facts import extract_facts
+
+                self._facts = extract_facts(self.static, None, self.doc, {})
+            else:
+                self._facts = {}
+        return self._facts
+
     # ---- run
     def run(self) -> list[Finding]:
         self.timestamps()
@@ -319,6 +338,11 @@ class _Checker:
         self.attestations()
         self.approval_state()
         self.out += citation_findings(self.entries, static=self.static, cited_checks=self.ctx.cited_checks)
+        self.out += constraint_findings(
+            self.entries,
+            self.doc,
+            Names(self.static, self.identity, self.row, self.board_facts, self.soft),
+        )
         return sort_findings(self.out)
 
     # ---- timestamps and ids

@@ -37,6 +37,22 @@ from copperlint.intent.entries import (
 from copperlint.rules.tokens import resolve
 
 _NON_CONTENT: Final = ("id", "provenance", "status", "note")
+_CONSTRAINT_IDENTITY: Final = (
+    "kind",
+    "a",
+    "b",
+    "components",
+    "net",
+    "from",
+    "to",
+    "mode",
+    "frame",
+    "relative_to",
+    "same_side_as",
+    "measure",
+    "basis",
+    "polygon_mm",
+)
 
 
 @dataclass
@@ -95,7 +111,12 @@ def content_key(kind: str, entry: Mapping[str, Any], ident: _Identity) -> str:
     if kind == "limits":
         # one value per rule, parameter and instance: a second proposal for it is the same entry
         body = {k: body[k] for k in ("rule", "param", "on") if k in body}
+    if kind == "constraints":
+        # what is constrained, not how much: the same kind on the same parts, net or pins is one entry
+        body = {k: body[k] for k in _CONSTRAINT_IDENTITY if k in body}
     mapped = rewrite_tokens(kind, body, ident.of)
+    if kind == "constraints" and "a" in mapped and "b" in mapped:
+        mapped["a"], mapped["b"] = sorted((str(mapped["a"]), str(mapped["b"])))
     if kind == "limits" and isinstance(as_map(mapped.get("on")).get("pair"), list):
         mapped["on"] = {"pair": sorted(str(v) for v in mapped["on"]["pair"])}
     for k in sorted(SET_FIELDS):

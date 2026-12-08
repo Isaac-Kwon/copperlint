@@ -319,3 +319,66 @@ def test_citation_missing_and_unbound_notes() -> None:
 
 def test_pdf_unused_import_guard() -> None:
     assert make_pdf([["x"]]).startswith(b"%PDF-") and C1
+
+
+# --------------------------------------------------------------------------- constraints entries
+
+
+def constraint_entry(static: Any, doc_id: str, **over: Any) -> dict[str, Any]:
+    e = limit_entry(static, doc_id)
+    for k in ("rule", "param", "value", "on"):
+        e.pop(k)
+    e.update(id="K1", kind="CON-DIST", a=U1, b=C1, max_mm=2.0, purpose="C1 close to U1")
+    e["bound"] = e["bound"] | {}
+    e.update(over)
+    return e
+
+
+def run_constraint(tmp_path: Path, mutate: Any = None, *, stale: bool = False, clean: bool = True) -> Any:
+    static = board_with_parts()
+    store, doc_id = make_store(tmp_path)
+    e = constraint_entry(static, doc_id)
+    if mutate:
+        mutate(e)
+    d = intent_with(limit_entry(static, doc_id))
+    d.pop("limits")
+    d["constraints"] = [e]
+    checks = check_entry_citations(e, store, static, d)
+    ref = "constraints/K1"
+    ok = cited_ok(
+        {ref: e},
+        {ref: checks},
+        {ref: None},
+        stale=[ref] if stale else [],
+        clean=[ref] if clean else [],
+    )
+    new, done = approve_by_policy(d, BUILTIN_CITED_LIMITS, at=AT, clean=[ref] if clean else [], cited_ok=ok)
+    return new["constraints"][0], done
+
+
+def test_verified_constraint_is_approved_by_policy(tmp_path: Path) -> None:
+    e, done = run_constraint(tmp_path)
+    assert e["status"] == "approved" and [a.ref for a in done] == ["constraints/K1"]
+
+
+CON_FAILING = {
+    "number differs": set_(max_mm=2.5),
+    "direction differs": lambda e: e.update(max_mm=None, min_mm=2.0),
+    "second number unsupported": set_(min_mm=0.5),
+    "no number": lambda e: e.pop("max_mm"),
+    "quote not found": set_quote("Place C1 within 2.5 mm of pin VIN."),
+    "no part number": lambda e: e["citations"][0].pop("mpn"),
+    "unbound": lambda e: e.pop("bound"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(CON_FAILING))
+def test_each_failed_constraint_condition_keeps_it_proposed(tmp_path: Path, case: str) -> None:
+    e, done = run_constraint(tmp_path, CON_FAILING[case])
+    assert done == [] and e["status"] == "proposed", case
+
+
+@pytest.mark.parametrize("kw", [{"stale": True}, {"clean": False}])
+def test_stale_or_unclean_constraint_keeps_it_proposed(tmp_path: Path, kw: dict[str, bool]) -> None:
+    e, done = run_constraint(tmp_path, **kw)
+    assert done == [] and e["status"] == "proposed"

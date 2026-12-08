@@ -39,6 +39,13 @@ rules:
   - {id: NOISE-IR, tier: SOFT, stage: routing, milestone: M2, status: implemented}
   - {id: NOISE-3W, tier: SOFT, stage: routing, milestone: M6, status: planned}
   - {id: THERM-EST, tier: SOFT, stage: routing, milestone: M6, status: planned}
+  - {id: CON-DIST, tier: SOFT, stage: placement, milestone: M2, status: implemented}
+  - {id: CON-REGION, tier: SOFT, stage: placement, milestone: M2, status: implemented}
+  - {id: CON-SIDE, tier: SOFT, stage: placement, milestone: M2, status: implemented}
+  - {id: CON-ORIENT, tier: SOFT, stage: placement, milestone: M2, status: implemented}
+  - {id: CON-SPREAD, tier: SOFT, stage: placement, milestone: M2, status: implemented}
+  - {id: CON-NET-LEN, tier: SOFT, stage: both, milestone: M2, status: implemented}
+  - {id: CON-NET-VIAS, tier: SOFT, stage: routing, milestone: M2, status: implemented}
   - id: MANUAL-TIDY
     tier: MANUAL
     stage: placement

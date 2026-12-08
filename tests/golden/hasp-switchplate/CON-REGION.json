@@ -1,0 +1,19 @@
+{
+  "by_rule": null,
+  "rule": "CON-REGION",
+  "ruleset_entry": {
+    "params": {
+      "tol_mm": {
+        "source": "provisional default: no intrusion is accepted; an entry's own tol_mm wins",
+        "value": 0.0
+      }
+    },
+    "priority": "P2",
+    "reason": "the intent has no CON-REGION constraints",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": []
+}
