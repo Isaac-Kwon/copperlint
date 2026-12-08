@@ -4,7 +4,7 @@
 
 bad=$(git diff --cached --name-only --diff-filter=ACMR | while IFS= read -r path; do
   case "$path" in
-    docs/private/*|private/*)
+    private/*|*/private/*|*.private.*|.env|.env.*|*/.env|*/.env.*)
       echo "$path"
       ;;
     *.kicad_pcb)

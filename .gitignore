@@ -1,6 +1,12 @@
-# Private material: never committed (owner docs, agent-shared docs, proprietary boards)
+# Private material: never committed (owner docs, agent-shared docs, proprietary boards).
+# Any folder named private, at any depth, plus local secrets and per-machine settings.
 /docs/private/
 /private/
+**/private/
+*.private.*
+.env
+.env.*
+.claude/settings.local.json
 
 # Python
 __pycache__/
@@ -25,6 +31,9 @@ _autosave-*
 *.copperlint.kicad_pcb
 .copperlint/
 bench/results/local/
+prof.out
+*.prof
+native/target/
 
 # Editors / OS
 .idea/
