@@ -14,6 +14,7 @@ strict: true
 
 theme:
   name: material
+  custom_dir: docs/theme # per-page language selector (partials/alternate.html)
   font: false # no web fonts from third-party hosts
   features:
     - navigation.sections
@@ -31,6 +32,13 @@ markdown_extensions:
   - toc: {permalink: true}
   - pymdownx.highlight
   - pymdownx.superfences
+
+extra:
+  # Links are relative to the root of the build they appear in. The Korean build (scripts/build_docs.py)
+  # writes its own list, so the selector keeps the current page in both.
+  alternate:
+    - {name: English, link: "./", lang: en}
+    - {name: 한국어, link: ko/, lang: ko}
 
 nav:
   - Home: index.md

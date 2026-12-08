@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +22,7 @@ def _script(name: str) -> Any:
     spec = importlib.util.spec_from_file_location(name, ROOT / "scripts" / f"{name}.py")
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module  # dataclasses look their module up here
     spec.loader.exec_module(module)
     return module
 
@@ -173,3 +175,71 @@ def test_link_check_finds_broken_and_root_absolute_links(tmp_path: Path) -> None
 def test_link_check_follows_the_viewer_report_parameter(tmp_path: Path) -> None:
     site = _site(tmp_path, '<a href="guide/?report=../reports/a.json">v</a>')
     assert any("report parameter" in p for p in check_links.check(site))
+
+
+# ---- translations ---------------------------------------------------------------------------------------
+
+
+def _translation(source: str, text: str = "x") -> str:
+    return f"---\ntranslates: {build_docs.source_hash(source)}\n---\n\n{text}\n"
+
+
+def test_translation_staleness_detection() -> None:
+    english = {"index.md": "# A\n", "guide/x.md": "# X\n", "guide/y.md": "# Y\n", "guide/z.md": "# Z\n"}
+    korean = {
+        "index.md": _translation("# A\n"),  # current
+        "guide/x.md": _translation("# X old\n"),  # stale
+        "guide/y.md": "# no front matter\n",  # no recorded hash
+        "gone.md": _translation("# G\n"),  # no English page
+    }
+    warnings = build_docs.stale_translations(english, korean)
+    assert warnings == [
+        "guide/x.md: stale, the English page changed since it was translated",
+        "guide/y.md: translation records no source hash",
+        "guide/z.md: not translated (the English page is shown)",
+        "gone.md: translation without an English page",
+    ]
+
+
+def test_source_hash_ignores_line_endings() -> None:
+    assert build_docs.source_hash("a\r\nb\r\n") == build_docs.source_hash("a\nb\n")
+    assert build_docs.translated_hash("---\ntranslates: '0123abcd'\n---\nbody") == "0123abcd"
+    assert build_docs.translated_hash("no front matter") is None
+
+
+def test_committed_translations_are_current() -> None:
+    for code in build_docs.LANGUAGES:
+        for line in build_docs.translation_warnings(code):
+            assert "stale" not in line and "records no source hash" not in line, f"{code}: {line}"
+
+
+def test_every_language_config_lists_all_languages_with_relative_links() -> None:
+    for code, spec in build_docs.LANGUAGES.items():
+        cfg = build_docs.language_config(
+            code, "https://example.invalid/copperlint/", "docs-" + code, "site/" + code
+        )
+        assert f"language: {spec.theme_language}" in cfg
+        assert f'site_url: "https://example.invalid/copperlint/{code}/"' in cfg
+        for other, other_spec in [("en", None), *build_docs.LANGUAGES.items()]:
+            assert f"lang: {other}}}" in cfg
+            if other_spec is not None:
+                assert other_spec.name in cfg
+        assert 'link: "../", lang: en' in cfg
+        assert "http" not in cfg.split("alternate:")[1].split("nav:")[0]
+
+
+def test_english_build_excludes_translation_sources(tmp_path: Path) -> None:
+    out = ROOT / "build" / "test-docs-src"
+    try:
+        build_docs.stage(out)
+        for code in build_docs.LANGUAGES:
+            assert not (out / code).exists()
+        build_docs.stage_language(out, "ko", out.with_name("test-docs-src-ko"))
+        ko = out.with_name("test-docs-src-ko")
+        assert (ko / "guide" / "lint.md").read_text(encoding="utf-8").startswith("---\ntranslates:")
+        assert (ko / "rules" / "index.md").is_file()  # generated page falls back to English
+    finally:
+        import shutil
+
+        shutil.rmtree(out, ignore_errors=True)
+        shutil.rmtree(out.with_name("test-docs-src-ko"), ignore_errors=True)

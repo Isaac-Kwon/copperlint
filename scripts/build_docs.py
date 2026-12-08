@@ -11,12 +11,18 @@ Stages the tracked inputs into ``build/docs-src`` and runs MkDocs on them:
 Nothing under ``docs/private`` or ``fixtures/fetched`` is ever read. The site URL (and so the base path)
 comes from ``--site-url`` or the ``SITE_URL`` environment variable.
 
+A second build writes the Korean site into ``build/site/ko``: ``docs/site/ko/`` holds the translated pages, any
+page without a translation is the English page, and the theme chrome is Korean. Each translated page records
+(front matter ``translates``) a short hash of the English source it was written from; a stale or missing
+translation is reported as a warning, never a failure.
+
 Usage: uv run --group docs python scripts/build_docs.py [--site-url URL] [--no-mkdocs] [--out DIR]
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import inspect
 import json
 import os
@@ -25,6 +31,7 @@ import shutil
 import subprocess
 import sys
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -36,7 +43,56 @@ LICENSES = ROOT / "fixtures" / "LICENSES.md"
 GOLDEN = ROOT / "tests" / "golden"
 VIEWER = ROOT / "src" / "copperlint" / "dashboard" / "static"
 DEFAULT_OUT = ROOT / "build" / "docs-src"
+DEFAULT_SITE_URL = "https://example.invalid/copperlint/"  # as in mkdocs.yml
+KO_NAV: list[tuple[str, Any]] = [
+    ("홈", "index.md"),
+    (
+        "가이드",
+        [
+            ("린트와 리포트", "guide/lint.md"),
+            ("설계 의도(Design intent)", "guide/intent.md"),
+            ("KiCad 플러그인과 대시보드", "guide/plugin-dashboard.md"),
+            ("데몬과 MCP", "guide/daemon-mcp.md"),
+            ("플레이서(Placer)", "guide/placer.md"),
+            ("KiCad 커스텀 룰", "guide/dru.md"),
+        ],
+    ),
+    ("룰 레퍼런스", "rules/index.md"),
+    ("스키마", "schemas/index.md"),
+    ("데모", "demo/index.md"),
+]
 FIXED_TIME = "2026-01-01T00:00:00Z"
+SOURCE_HASH_LEN = 12
+
+
+@dataclass(frozen=True)
+class Language:
+    """One translated build. English is the root build and is not listed here."""
+
+    name: str  # shown in the language selector
+    theme_language: str  # Material's ``theme.language`` (the chrome: search, labels, dates)
+    description: str = ""  # translated ``site_description`` (optional)
+    nav: list[tuple[str, Any]] | None = None  # translated nav labels; None keeps the English nav
+    palette_names: tuple[str, str] | None = None  # tooltips of the dark / light toggle; None keeps English
+
+
+EN_CODE = "en"
+EN_NAME = "English"
+# The one list that drives the build. Sources of a language live in docs/site/<code>/ and mirror the English
+# paths; a page without a file there is the English page. Add a language by adding a row.
+LANGUAGES: dict[str, Language] = {
+    "ko": Language(
+        "한국어",
+        "ko",
+        "KiCad PCB 플로어플래닝을 위한 린트와 AI 하네스.",
+        KO_NAV,
+        ("다크 모드로 전환", "라이트 모드로 전환"),
+    ),
+    "it": Language("Italiano", "it"),
+    "fr": Language("Français", "fr"),
+    "de": Language("Deutsch", "de"),
+}
+LANG_CODES = frozenset(LANGUAGES)
 
 sys.path.insert(0, str(ROOT / "src"))
 
@@ -291,6 +347,137 @@ def _write(path: Path, text: str) -> None:
     path.write_bytes(text.encode("utf-8"))
 
 
+# ---- translations -------------------------------------------------------------------------------------
+
+
+def source_hash(text: str) -> str:
+    """Short sha256 of an English page (line endings normalised), recorded in its translation."""
+    flat = text.replace("\r\n", "\n")
+    return hashlib.sha256(flat.encode("utf-8")).hexdigest()[:SOURCE_HASH_LEN]
+
+
+def translated_hash(text: str) -> str | None:
+    """The ``translates`` value of a page's front matter, or None."""
+    lines = text.replace("\r\n", "\n").split("\n")
+    if not lines or lines[0].strip() != "---":
+        return None
+    for line in lines[1:]:
+        if line.strip() == "---":
+            break
+        key, _, value = line.partition(":")
+        if key.strip() == "translates":
+            return value.strip().strip("\"'") or None
+    return None
+
+
+def stale_translations(english: Mapping[str, str], korean: Mapping[str, str]) -> list[str]:
+    """Warning lines for English pages whose Korean page is missing, stale or without a recorded hash.
+
+    ``english`` and ``korean`` map a page path (``guide/lint.md``) to its text. Korean pages with no English
+    source are reported too, so a renamed page does not linger.
+    """
+    out: list[str] = []
+    for rel in sorted(english):
+        if rel not in korean:
+            out.append(f"{rel}: not translated (the English page is shown)")
+            continue
+        recorded = translated_hash(korean[rel])
+        if recorded is None:
+            out.append(f"{rel}: translation records no source hash")
+        elif recorded != source_hash(english[rel]):
+            out.append(f"{rel}: stale, the English page changed since it was translated")
+    out += [f"{rel}: translation without an English page" for rel in sorted(set(korean) - set(english))]
+    return out
+
+
+def _page_texts(root: Path) -> dict[str, str]:
+    return {
+        p.relative_to(root).as_posix(): p.read_text(encoding="utf-8")
+        for p in sorted(root.rglob("*.md"))
+        if p.relative_to(root).parts[0] not in LANG_CODES
+    }
+
+
+def translation_warnings(code: str) -> list[str]:
+    root = PAGES_SRC / code
+    translated = _page_texts(root) if root.is_dir() else {}
+    if not translated:
+        return ["no translated pages yet (the English pages are shown)"]
+    return stale_translations(_page_texts(PAGES_SRC), translated)
+
+
+def stage_language(english: Path, code: str, out: Path) -> None:
+    """A copy of the staged English tree with ``docs/site/<code>/`` laid over it (every page exists)."""
+    build_root = (ROOT / "build").resolve()
+    if out.exists():
+        if not out.resolve().is_relative_to(build_root):
+            raise SystemExit(f"refusing to empty {out}: not below {build_root}")
+        shutil.rmtree(out)
+    shutil.copytree(english, out)
+    root = PAGES_SRC / code
+    for src in sorted(root.rglob("*")) if root.is_dir() else []:
+        if src.is_file():
+            dst = out / src.relative_to(root)
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(src, dst)
+
+
+def _nav_lines(items: list[tuple[str, Any]], indent: str = "  ") -> list[str]:
+    lines: list[str] = []
+    for label, target in items:
+        key = json.dumps(label, ensure_ascii=False)
+        if isinstance(target, str):
+            lines.append(f"{indent}- {key}: {target}")
+        else:
+            lines.append(f"{indent}- {key}:")
+            lines += _nav_lines(target, indent + "    ")
+    return lines
+
+
+def alternate_lines(current: str) -> list[str]:
+    """``extra.alternate`` for one build; each link is relative to that build's root."""
+    out = ["extra:", "  alternate:"]
+    for code, name in [(EN_CODE, EN_NAME)] + [(c, spec.name) for c, spec in LANGUAGES.items()]:
+        if code == current:
+            link = "./"
+        elif current == EN_CODE:
+            link = f"{code}/"
+        else:
+            link = "../" if code == EN_CODE else f"../{code}/"
+        out.append(
+            f"    - {{name: {json.dumps(name, ensure_ascii=False)}, link: {json.dumps(link)}, lang: {code}}}"
+        )
+    return out
+
+
+def language_config(code: str, site_url: str, docs_dir: str, site_dir: str) -> str:
+    """MkDocs config of one translated build: the English one plus chrome language, nav, selector, site URL."""
+    spec = LANGUAGES[code]
+    j = json.dumps
+    lines = [
+        "INHERIT: ../mkdocs.yml",
+        f"docs_dir: {j(docs_dir)}",
+        f"site_dir: {j(site_dir)}",
+        f"site_url: {j(site_url + code + '/')}",
+    ]
+    if spec.description:
+        lines.append(f"site_description: {j(spec.description, ensure_ascii=False)}")
+    lines += ["theme:", '  custom_dir: "../docs/theme"', f"  language: {spec.theme_language}"]
+    if spec.palette_names:
+        dark, light = spec.palette_names
+        lines += [
+            "  palette:",
+            "    - scheme: default",
+            f"      toggle: {{icon: material/weather-night, name: {j(dark, ensure_ascii=False)}}}",
+            "    - scheme: slate",
+            f"      toggle: {{icon: material/weather-sunny, name: {j(light, ensure_ascii=False)}}}",
+        ]
+    lines += alternate_lines(code)
+    if spec.nav:
+        lines += ["nav:", *_nav_lines(spec.nav)]
+    return "\n".join(lines) + "\n"
+
+
 def stage(out: Path) -> None:
     """Fill ``out`` with every tracked input of the site. ``out`` is emptied first."""
     build_root = (ROOT / "build").resolve()
@@ -301,7 +488,7 @@ def stage(out: Path) -> None:
     out.mkdir(parents=True)
 
     for src in sorted(PAGES_SRC.rglob("*")):
-        if src.is_file():
+        if src.is_file() and src.relative_to(PAGES_SRC).parts[0] not in LANG_CODES:
             dst = out / src.relative_to(PAGES_SRC)
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(src, dst)
@@ -340,19 +527,49 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--site-url", default=os.environ.get("SITE_URL"), help="public URL incl. base path")
     ap.add_argument("--no-mkdocs", action="store_true", help="only stage the sources")
     ap.add_argument("--out", type=Path, default=DEFAULT_OUT, help="staging folder (below build/)")
+    ap.add_argument(
+        "--hash", type=Path, metavar="FILE", help="print the source hash of an English page and exit"
+    )
     ns = ap.parse_args(argv)
+    if ns.hash:
+        print(source_hash(ns.hash.read_text(encoding="utf-8")))
+        return 0
     stage(ns.out)
     print(f"staged {sum(1 for p in ns.out.rglob('*') if p.is_file())} files in {ns.out}")
+    staged: dict[str, Path] = {}
+    for code in LANGUAGES:
+        staged[code] = ns.out.with_name(f"{ns.out.name}-{code}")
+        stage_language(ns.out, code, staged[code])
+        for line in translation_warnings(code):
+            print(f"warning: {code}: {line}", file=sys.stderr)
     if ns.no_mkdocs:
         return 0
     env = dict(os.environ)
+    site_url = DEFAULT_SITE_URL
     if ns.site_url:
-        env["SITE_URL"] = ns.site_url if ns.site_url.endswith("/") else ns.site_url + "/"
-    return subprocess.run(
+        site_url = ns.site_url if ns.site_url.endswith("/") else ns.site_url + "/"
+        env["SITE_URL"] = site_url
+    code_ = subprocess.run(
         [sys.executable, "-m", "mkdocs", "build", "--strict", "-f", str(ROOT / "mkdocs.yml")],
         env=env,
         cwd=ROOT,
     ).returncode
+    if code_:
+        return code_
+    # Each language is built into <site_dir>/<code> after the English build (which empties site_dir first).
+    build = ROOT / "build"
+    for code, docs in staged.items():
+        cfg = build / f"mkdocs-{code}.yml"
+        cfg.write_text(
+            language_config(code, site_url, docs.relative_to(build).as_posix(), f"site/{code}"),
+            encoding="utf-8",
+        )
+        code_ = subprocess.run(
+            [sys.executable, "-m", "mkdocs", "build", "--strict", "-f", str(cfg)], env=env, cwd=ROOT
+        ).returncode
+        if code_:
+            return code_
+    return 0
 
 
 if __name__ == "__main__":
