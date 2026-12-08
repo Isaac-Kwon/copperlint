@@ -7,11 +7,13 @@ seeds goes to the first by precedence; the losing ties are kept (``Tie.lost``) f
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from typing import Any, Final, cast
 
 from copperlint.core.model import BoardStatic
+from copperlint.intent.assembly import domain as dm
 from copperlint.intent.assembly.params import Params
 from copperlint.rules.base import RuleContext
 from copperlint.rules.builtin import _decap_home as dh
@@ -28,6 +30,12 @@ RANK_ESD: Final = 4
 RANK_SOLE_IC: Final = 5
 RANK_SHEET: Final = 6
 RANK_OTHER: Final = 7
+RANK_SHARED: Final = 8
+"""A decoupling capacitor of a rail shared by several ICs, given to one of them (``via: shared_rail``)."""
+RANK_SHARED_ALT: Final = 9
+"""The other ICs that capacitor could serve: always lost ties, kept as the record of the ambiguity."""
+
+SHARED_RAIL: Final = "shared_rail"
 
 SOURCES: Final[tuple[tuple[str, str], ...]] = (
     ("PROX-DECAP", "derive_homes"),
@@ -53,7 +61,8 @@ class Tie:
     """Footprint row of the seed."""
     rule: str
     via: str
-    """``declared``, ``sole_ic``, ``sheet``, ``section:<name>``, ``crystal`` or ``esd_line``."""
+    """``declared``, ``sole_ic``, ``sheet``, ``shared_rail``, ``section:<name>``, ``crystal`` or
+    ``esd_line``."""
     rank: int
     pads: tuple[int, ...] = ()
     """Pads of the seed the satellite serves (packing targets), may be empty."""
@@ -132,7 +141,10 @@ def derive_ties(
             continue
         rank = {dh.DECLARED: RANK_DECLARED, dh.SOLE_IC: RANK_SOLE_IC}.get(h.source, RANK_SHEET)
         add(h.cap, h.ic, "PROX-DECAP", h.source, rank, h.pads)
-    for a in ambiguous:
+    shared, left, snotes = _shared_rail(static, facts, ambiguous)
+    cands.extend(shared)
+    notes.extend(snotes)
+    for a in left:
         notes.append(f"{fps[a.cap].ref}: decap of {a.net} is ambiguous between {len(a.ics)} ICs; left loose")
 
     # PROX-CRIT: facts crystals, then declared entries
@@ -251,6 +263,113 @@ def derive_ties(
 
     ties, lost = _resolve(cands)
     return TieSet(tuple(ties), tuple(lost), tuple(sorted(set(notes))))
+
+
+def _natural(ref: str) -> tuple[tuple[int, int, str], ...]:
+    return tuple((0, int(s), "") if s.isdigit() else (1, 0, s) for s in re.split(r"(\d+)", ref) if s)
+
+
+def _sheet_segments(static: BoardStatic, row: int) -> tuple[str, ...] | None:
+    sheet = dh.sheet_of(static.footprints[row])
+    return None if sheet is None else tuple(s for s in sheet.split("/") if s)
+
+
+def _common_depth(a: tuple[str, ...], b: tuple[str, ...]) -> int:
+    n = 0
+    for x, y in zip(a, b, strict=False):
+        if x != y:
+            break
+        n += 1
+    return n
+
+
+def _shared_rail(
+    static: BoardStatic, facts: Mapping[str, Any], ambiguous: list[dh.Ambiguous]
+) -> tuple[list[Tie], list[dh.Ambiguous], list[str]]:
+    """Give each decoupling capacitor of a rail that several ICs share to one of them, deterministically.
+
+    The candidates are the ICs ``derive_homes`` found on the rail. Kept, in turn: those on the schematic sheet
+    nearest the capacitor's (its own sheet, else the longest common symbol-path prefix; sharing only the root
+    sheet is no evidence); then those with a supply pin on the rail (a pin PROX-DECAP itself scores, from the
+    facts ``pins``, or a power or supply-named pin whose type the schematic left out), else any pad on it.
+    The capacitors of one rail and candidate set are then dealt to the candidates' pins in annotation order:
+    KiCad numbers parts by their position on the sheet, so the k-th capacitor goes with the IC whose pins hold
+    the same share of the order (one capacitor per pin when the counts match, as the lint's assignment does).
+    Reference designators only order the evidence; every id stays the symbol path. Each capacitor also gets
+    lost ties to the other candidates, which record the ambiguity. A capacitor with no sheet in common with
+    any candidate stays ambiguous (heuristic throughout).
+    """
+    fps = static.footprints
+    lint_pins: dict[int, set[tuple[int, str]]] = {}
+    for cand in px.as_list(facts.get("decap_candidates")):
+        row = _facts_row(static, cand.get("component"))
+        if row is None:
+            continue
+        lint_pins[row] = {
+            (r, str(as_map(pin).get("pad")))
+            for pin in px.as_list(cand.get("pins"))
+            if (r := static.index.get(str(as_map(pin).get("id")))) is not None
+        }
+
+    def tier_pads(ic: int, net: str, cap: int) -> dict[int, int]:
+        """Pad counts of the IC on the rail by tier: 1 supply pins (those the lint scores, and power or
+        supply-named pins whose type the schematic left out), 2 any pad."""
+        out: dict[int, int] = {}
+        pads = [p for p in fps[ic].pads if p.net == net]
+        sup = [p for p in pads if (ic, p.number) in lint_pins.get(cap, set()) or dm.is_supply_pin(p)]
+        if sup:
+            out[1] = len(sup)
+        if pads:
+            out[2] = len(pads)
+        return out
+
+    groups: dict[tuple[str, tuple[int, ...]], list[int]] = {}
+    demand: dict[tuple[str, tuple[int, ...]], dict[int, int]] = {}
+    left: list[dh.Ambiguous] = []
+    for a in ambiguous:
+        mine = _sheet_segments(static, a.cap)
+        score: dict[int, tuple[int, int]] = {}
+        for ic in a.ics:
+            theirs = _sheet_segments(static, ic)
+            if mine is not None and theirs is not None:
+                # the same sheet first, then the longest common sheet path
+                score[ic] = (int(theirs == mine), _common_depth(mine, theirs))
+        best = max(score.values(), default=(0, 0))
+        near = [ic for ic, s in score.items() if s == best]
+        if best == (0, 0) or not near:
+            left.append(a)
+            continue
+        tiers = {ic: tier_pads(ic, a.net, a.cap) for ic in near}
+        top = min((t for tp in tiers.values() for t in tp), default=2)
+        chosen = tuple(
+            sorted((ic for ic in near if top in tiers[ic]), key=lambda r: (_natural(fps[r].ref), fps[r].key))
+        )
+        if not chosen:
+            left.append(a)
+            continue
+        key = (a.net, chosen)
+        groups.setdefault(key, []).append(a.cap)
+        demand[key] = {ic: max(1, tiers[ic][top]) for ic in chosen}
+
+    out: list[Tie] = []
+    notes: list[str] = []
+    for key in sorted(groups, key=lambda k: (k[0], [fps[r].key for r in k[1]])):
+        net, chosen = key
+        caps = sorted(groups[key], key=lambda r: (_natural(fps[r].ref), fps[r].key))
+        slots = [ic for ic in chosen for _ in range(demand[key][ic])]
+        n, m = len(caps), len(slots)
+        for i, cap in enumerate(caps):
+            home = slots[((2 * i + 1) * m - 1) // (2 * n)]  # the slot at the capacitor's share, ties low
+            out.append(Tie(cap, home, "PROX-DECAP", SHARED_RAIL, RANK_SHARED, px.pads_on_net(fps[home], net)))
+            for other in chosen:
+                if other != home:
+                    out.append(Tie(cap, other, "PROX-DECAP", SHARED_RAIL, RANK_SHARED_ALT))
+        if len(chosen) > 1:
+            notes.append(
+                f"{', '.join(fps[r].ref for r in caps)}: decaps of {net} shared by "
+                f"{', '.join(fps[r].ref for r in chosen)}; given by sheet and annotation order"
+            )
+    return out, left, notes
 
 
 def _resolve(cands: list[Tie]) -> tuple[list[Tie], list[Tie]]:
