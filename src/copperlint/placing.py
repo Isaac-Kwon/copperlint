@@ -36,6 +36,16 @@ from copperlint.solver.place.classify import HardSplit, split_hard
 
 PLACE_SCHEMA: Final = "copperlint/place@0"
 DEFAULT_BUDGET: Final = 2_000_000
+DEFAULT_TIME_CAP_S: Final = 120
+"""Wall-time cap of a placer job started from MCP or the chat (the config field is unset elsewhere)."""
+
+
+def choose_mode(movable: int, off_board: int) -> tuple[str, str]:
+    """``(mode, reason)`` for a placer run that was not given a mode: scratch when more than half of the
+    movable parts lie outside the board outline, else improve."""
+    if movable > 0 and off_board * 2 > movable:
+        return "scratch", f"{off_board} of {movable} movable parts lie outside the board outline"
+    return "improve", f"{off_board} of {movable} movable parts lie outside the board outline"
 
 
 @dataclass(slots=True)

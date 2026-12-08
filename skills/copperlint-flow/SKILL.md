@@ -31,10 +31,10 @@ Never redo a stage that is done. Read the flow again after every stage.
 | datasheets (optional) | person | `copperlint documents add FILE --mpn PART` for the key parts |
 | plan | you (planner) or another tool | the `copperlint-planner` skill / `plan_board` prompt; a plan from elsewhere comes in with `copperlint intent propose-merge --from PLAN.yaml --write` |
 | approve | **person only** | `copperlint intent approve --by NAME ENTRY ...` |
-| place | you | `run_placer {mode: "scratch"}`, poll `get_job` |
+| place | you | `run_placer {mode: "scratch"}`, wait with `get_job {wait_s: 60}` |
 | refine | you | `run_placer {mode: "improve"}`, then the `copperlint-placer` skill loop |
 | edges | person, in KiCad | cut the board edge at the tab ends the stage lists (offline: `copperlint place ... --split-edge-tabs` writes a copy) |
-| check | you | `run_drc`, poll `get_job` |
+| check | you | `run_drc`, wait with `get_job {wait_s: 60}` |
 
 ## Gates (never cross)
 
@@ -48,7 +48,11 @@ Never redo a stage that is done. Read the flow again after every stage.
 
 ## Placing
 
-`run_placer` returns a job. Its result lists `moved_refs`, `frozen` (parts kept in place, by reason),
+`run_placer` returns a job; leave `mode` out and it picks scratch when most movable parts lie outside the
+outline, else improve (`mode_reason` says why). Wait with `get_job {job, wait_s: 60}`, which returns early when the
+stage changes and shows `progress`; never poll in a loop. `cancel_job` stops it and applies nothing. At `time_cap_s`
+(default 120, up to 600) the best placement so far is applied and the result says `time_capped`. On a big board read
+`get_lint_report {view: "summary"}` first. Its result lists `moved_refs`, `frozen` (parts kept in place, by reason),
 `unplaceable`, the score before and after and `txn_state`. `rolled_back` means the step would have raised the
 HARD count and was undone; `stale_state` means the board changed while the placer ran: read the flow and run
 it once more. A board whose parts all carry copper has nothing to move: say so instead of retrying.

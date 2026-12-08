@@ -24,7 +24,7 @@ def test_initialize(env: Env) -> None:
     assert result["protocolVersion"] == LATEST
     assert result["capabilities"] == {"tools": {"listChanged": False}, "prompts": {"listChanged": False}}
     assert result["serverInfo"]["name"] == "copperlint"
-    assert result["instructions"] == INSTRUCTIONS and len(INSTRUCTIONS) <= 1800
+    assert result["instructions"] == INSTRUCTIONS and len(INSTRUCTIONS) <= 2000
     assert r.headers["content-type"].startswith("application/json")
 
 
@@ -80,12 +80,12 @@ def test_framing_and_methods(env: Env) -> None:
 def test_tools_list_matches_catalogue(env: Env) -> None:
     c = env.client()
     tools = c.rpc("tools/list").json()["result"]["tools"]
-    assert [t["name"] for t in tools] == list(schemas.TOOL_NAMES) and len(tools) == 25
+    assert [t["name"] for t in tools] == list(schemas.TOOL_NAMES) and len(tools) == 26
     assert tools == json.loads(json.dumps(schemas.tool_list()))
     for t in tools:
         assert t["inputSchema"]["type"] == "object" and "outputSchema" not in t
     # the list is a fixed per-session cost: keep it small (it was 56 kB with output schemas)
-    assert len(json.dumps(tools, separators=(",", ":"))) < 20_000
+    assert len(json.dumps(tools, separators=(",", ":"))) < 21_500
 
 
 def test_structured_content_flag_drops_structured_results(make_env: MakeEnv) -> None:

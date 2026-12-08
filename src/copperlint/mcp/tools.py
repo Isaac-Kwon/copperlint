@@ -39,6 +39,7 @@ from copperlint.mcp.paging import (
     size,
     state_prefix,
 )
+from copperlint.placing import DEFAULT_TIME_CAP_S
 
 JsonDict = dict[str, Any]
 Handler = Callable[["ToolEnv", "McpSession", JsonDict], JsonDict]
@@ -723,6 +724,48 @@ def _lint_summary(body: Mapping[str, Any], info: Mapping[str, Any]) -> JsonDict:
     }
 
 
+OVERVIEW_RULES = 12
+OVERVIEW_PARTS = 10
+OVERVIEW_REFS = 10
+
+
+def _overview(body: Mapping[str, Any], rows: Sequence[Mapping[str, Any]]) -> JsonDict:
+    """Counts by tier and rule (the ``OVERVIEW_RULES`` biggest per tier, the rest as ``other``), the parts
+    outside the board outline, and the ``OVERVIEW_PARTS`` parts with most findings. Fixed order, so the
+    same report gives the same bytes; small enough for a board with hundreds of findings."""
+    sm = body["summary"]
+    counts: dict[str, dict[str, int]] = {"HARD": {}, "SOFT": {}}
+    per_part: dict[str, int] = {}
+    outside: set[str] = set()
+    for v in rows:
+        tier = "HARD" if v["tier"] == "HARD" else "SOFT"
+        counts[tier][v["rule"]] = counts[tier].get(v["rule"], 0) + 1
+        for r in v.get("refs", []):
+            per_part[r] = per_part.get(r, 0) + 1
+        if v["rule"] == "HARD-OUTLINE":
+            outside.update(v.get("refs", []))
+    by_tier: JsonDict = {}
+    for tier, by_rule in counts.items():
+        ranked = sorted(by_rule.items(), key=lambda kv: (-kv[1], kv[0]))
+        entry: JsonDict = {"total": sum(by_rule.values()), "rules": dict(sorted(ranked[:OVERVIEW_RULES]))}
+        if len(ranked) > OVERVIEW_RULES:
+            entry["other"] = sum(n for _, n in ranked[OVERVIEW_RULES:])
+        by_tier[tier] = entry
+    top = sorted(per_part.items(), key=lambda kv: (-kv[1], _natural(kv[0])))[:OVERVIEW_PARTS]
+    return {
+        "hard": int(sm["hard"]),
+        "hard_magnitude_mm": sm["hard_magnitude"],
+        "soft_cost": sm["soft_cost"],
+        "findings": len(rows),
+        "by_tier": by_tier,
+        "outside_outline": {
+            "count": len(outside),
+            "refs": sorted(outside, key=_natural)[:OVERVIEW_REFS],
+        },
+        "top_parts": [{"ref": r, "findings": n} for r, n in top],
+    }
+
+
 def _matches(v: Mapping[str, Any], f: Mapping[str, Any]) -> bool:
     if f.get("rule") and v["rule"] not in f["rule"]:
         return False
@@ -766,6 +809,18 @@ def _open_cursor(
     return d, filters, ignored
 
 
+def _same_filter(key: str, value: Any, stored: Mapping[str, Any]) -> bool:
+    """A client may send a cursor again with the arguments of the query it continues; anything else is a
+    change the cursor cannot make."""
+    if key not in stored:
+        return False
+    if key in ("rule", "refs"):
+        return list(value) == list(stored[key])
+    if key in ("include_ids", "include_drc", "actionable_only"):
+        return bool(value) == bool(stored[key])
+    return bool(value == stored[key])
+
+
 def _fetch_report(s: BoardSessionService, state_hash: str | None, drc: bool) -> Mapping[str, Any]:
     if state_hash is None:
         return s.report(drc=drc)
@@ -804,10 +859,18 @@ def t_get_lint_report(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
     s = _session(env, ms, args)
     sid = s.sid
     cursor = args.get("cursor")
-    ignored: list[str] = []
     offset = 0
     if cursor:
-        d, filters, ignored = _open_cursor(env, "get_lint_report", sid, cursor, args)
+        d, filters, _ = _open_cursor(env, "get_lint_report", sid, cursor, args)
+        changed = sorted(
+            k for k in args if k not in ("cursor", "session") and not _same_filter(k, args[k], filters)
+        )
+        if changed:
+            raise ServiceError(
+                "invalid_arguments",
+                f"a cursor continues the earlier query; {', '.join(changed)} would change it: "
+                "start again without the cursor to change the filters",
+            )
         full = env.full_state(sid, d["s"])
         if full is None:
             raise ServiceError("cursor_expired", "cursor expired; fetch the first page again")
@@ -833,6 +896,14 @@ def t_get_lint_report(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
     rows = [v for v in body["violations"] if _matches(v, filters)]
     if filters.get("actionable_only"):
         rows = [v for v in rows if is_fixable(v)]
+    if not cursor and args.get("view") == "summary":
+        return {
+            "session": sid,
+            "state_hash": state_hash,
+            "violations": [],
+            "page": {"total": len(rows), "returned": 0, "next_cursor": None},
+            "overview": _overview(body, rows),
+        }
     rows.sort(key=lambda v: not is_fixable(v))  # fixable by placement first; stable, so report order inside
     total = len(rows)
     rows = rows[offset:]
@@ -886,8 +957,6 @@ def t_get_lint_report(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
             out["group_fixes"] = ctx["group_fixes"]
         if first and stale_note is not None:
             out["stale_routing"] = stale_note
-        if ignored:
-            out["ignored_args"] = ignored
         return out
 
     def drop_since_lists() -> None:
@@ -1464,13 +1533,18 @@ def t_run_placer(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
     s = _session(env, ms, args)
     info = s.info()
     _write_gate(env, ms, info, step=True)
-    job = s.run_placer(args["mode"], int(args.get("seed", 1)), ms.actor)
+    cap = int(args.get("time_cap_s", DEFAULT_TIME_CAP_S))
+    job = s.run_placer(args.get("mode"), int(args.get("seed", 1)), ms.actor, time_cap_s=float(cap))
+    launch = s.job(job).get("launch") or {}
     b = info.get("board", {})
     total, movable, held = int(b.get("footprints", 0)), int(b.get("movable", 0)), int(b.get("held", 0))
     pending = info.get("pending_bulk_change")
     out: JsonDict = {
         "session": s.sid,
         "job": job,
+        "mode": launch.get("mode", args.get("mode", "improve")),
+        "mode_reason": str(launch.get("mode_reason", "given by the caller")),
+        "time_cap_s": cap,
         "movable": movable,
         "held": held,
         "pending_bulk_change": pending,
@@ -1487,10 +1561,35 @@ def t_run_placer(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
     return out
 
 
+JOB_WAIT_POLL_S = 0.2
+
+
+def _job_mark(raw: Mapping[str, Any]) -> tuple[Any, Any]:
+    """What a waiting caller wants to hear about: the status, and the stage of a running placer."""
+    pr = raw.get("progress") or {}
+    return raw.get("status"), (pr.get("stage_index"), pr.get("stage"))
+
+
 def t_get_job(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
     s = _session(env, ms, args)
     raw = s.job(args["job"])
+    wait = min(max(float(args.get("wait_s", 0)), 0.0), 60.0)
+    if wait and raw.get("status") in ("queued", "running"):
+        first = _job_mark(raw)
+        deadline = time.monotonic() + wait
+        while time.monotonic() < deadline and not env.daemon.shutting_down:
+            time.sleep(min(JOB_WAIT_POLL_S, max(deadline - time.monotonic(), 0.0)))
+            raw = s.job(args["job"])
+            if _job_mark(raw) != first:
+                break
     out = _shape("get_job", s.sid, raw)
+    out.setdefault("job", args["job"])
+    return out
+
+
+def t_cancel_job(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
+    s = _session(env, ms, args)
+    out = _shape("cancel_job", s.sid, s.cancel_job(args["job"]))
     out.setdefault("job", args["job"])
     return out
 
@@ -1718,6 +1817,7 @@ HANDLERS: dict[str, Handler] = {
     "get_flow": t_get_flow,
     "run_placer": t_run_placer,
     "get_job": t_get_job,
+    "cancel_job": t_cancel_job,
     "request_human_checkpoint": t_request_human_checkpoint,
     "export_copy": t_export_copy,
     "get_planner_context": t_get_planner_context,

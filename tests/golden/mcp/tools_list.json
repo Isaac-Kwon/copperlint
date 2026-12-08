@@ -124,7 +124,7 @@
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Lint report. Summary: by_rule has only rules with findings; clean_rules ran and found nothing; inactive_rules could not run (reason); unjudged lists parts a rule skipped. Violations come fixable ones first (fixable = a placement action exists), at most 6000 chars per page: follow page.next_cursor. Filters: tier, rule [ids], refs [refs], priority. actionable_only drops the unfixable; since_hash adds new/resolved/changed. stale_routing marks routing-derived findings on parts moved since open (copper still at the old site); they stay in every total. group_fixes (first page) is one action set for all findings of a rule that repeat one fix, e.g. every part off the board: pass it to preview_actions.",
+    "description": "Lint report. Summary: by_rule has only rules with findings; clean_rules ran and found nothing; inactive_rules could not run (reason); unjudged lists parts a rule skipped. Violations come fixable ones first (fixable = a placement action exists), at most 6000 chars per page: follow page.next_cursor. Filters: tier, rule [ids], refs [refs], priority. actionable_only drops the unfixable; since_hash adds new/resolved/changed. stale_routing marks routing-derived findings on parts moved since open (copper still at the old site); they stay in every total. group_fixes (first page) is one action set for all findings of a rule that repeat one fix, e.g. every part off the board: pass it to preview_actions. view=\"summary\" answers in under 1 kB instead of violations: counts by tier and rule, parts outside the outline, the 10 parts with most findings; use it first on a big board. A cursor takes no other argument.",
     "inputSchema": {
       "$defs": {
         "cursor": {
@@ -201,6 +201,13 @@
           "maximum": 50,
           "minimum": 1,
           "type": "integer"
+        },
+        "view": {
+          "default": "full",
+          "enum": [
+            "full",
+            "summary"
+          ]
         }
       },
       "type": "object"
@@ -901,7 +908,7 @@
       "openWorldHint": false,
       "readOnlyHint": false
     },
-    "description": "Placer job (poll get_job), applied as one undoable step. scratch: first placement; improve: lower the cost. Locked, held and routed parts stay.",
+    "description": "Placer job (wait with get_job wait_s, stop with cancel_job), applied as one undoable step. scratch: first placement; improve: lower the cost. Omit mode to let copperlint choose: scratch when more than half of the movable parts lie outside the board outline, else improve (mode and mode_reason say which and why). time_cap_s (default 120): at the cap the best placement so far is applied and the result says time_capped. Locked, held and routed parts stay.",
     "inputSchema": {
       "$defs": {
         "session": {
@@ -926,11 +933,14 @@
         },
         "session": {
           "$ref": "#/$defs/session"
+        },
+        "time_cap_s": {
+          "default": 120,
+          "maximum": 600,
+          "minimum": 1,
+          "type": "integer"
         }
       },
-      "required": [
-        "mode"
-      ],
       "type": "object"
     },
     "name": "run_placer"
@@ -940,7 +950,45 @@
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Status and result of a job (DRC, placer or human checkpoint).",
+    "description": "Status and result of a job (DRC, placer or human checkpoint). Do not poll: wait_s (0-60) blocks until the status or the stage changes or the time is up, then answers. A running placer job carries progress.",
+    "inputSchema": {
+      "$defs": {
+        "session": {
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "properties": {
+        "job": {
+          "pattern": "^job-[1-9][0-9]*$",
+          "type": "string"
+        },
+        "session": {
+          "$ref": "#/$defs/session"
+        },
+        "wait_s": {
+          "default": 0,
+          "maximum": 60,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "job"
+      ],
+      "type": "object"
+    },
+    "name": "get_job"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Stop a running placer job at its next budget check: status cancelled, nothing applied. A job that has finished is returned as it is.",
     "inputSchema": {
       "$defs": {
         "session": {
@@ -963,7 +1011,7 @@
       ],
       "type": "object"
     },
-    "name": "get_job"
+    "name": "cancel_job"
   },
   {
     "annotations": {

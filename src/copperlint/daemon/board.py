@@ -270,6 +270,10 @@ class _Stop(Exception):
     pass
 
 
+class _PlaceCancelled(Exception):
+    """A placer job was cancelled before its step started."""
+
+
 # --------------------------------------------------------------------------- the session
 
 
@@ -2439,8 +2443,12 @@ class BoardSession:
         self._emit("flow", stage=stage, skipped=skip)
         return self.flow()
 
-    def run_placer(self, mode: str, seed: int, actor: str) -> str:
+    def run_placer(self, mode: str | None, seed: int, actor: str, time_cap_s: float | None = None) -> str:
         """Start a placer job on the board as it is now; the result is applied as one undoable step.
+
+        ``mode`` None: scratch when more than half of the movable parts lie outside the board outline, else
+        improve; the result says which ran and why. ``time_cap_s``: wall-time cap; at the cap the incumbent is
+        applied and the result says it was capped. ``cancel_job`` stops a running job and applies nothing.
 
         Parts held by the session (moved by the user, or locked) stay where they are, and so do parts with
         copper attached (the live board keeps its routing). A held part that sits wholly off the board is only
@@ -2449,8 +2457,10 @@ class BoardSession:
         with ``stale_state`` and nothing is applied."""
         from copperlint.solver.place.config import MODES
 
-        if mode not in MODES:
+        if mode is not None and mode not in MODES:
             raise ServiceError("invalid_arguments", f"mode must be one of {', '.join(MODES)}")
+        if time_cap_s is not None and not 0 < time_cap_s <= 3600:
+            raise ServiceError("invalid_arguments", "time_cap_s must be between 0 and 3600 seconds")
         if not 0 <= seed < 2**31:
             raise ServiceError("invalid_arguments", "seed must be between 0 and 2**31 - 1")
 
@@ -2465,8 +2475,9 @@ class BoardSession:
                 self._ensure_fresh()
             assert self._read is not None and self._live is not None and self._session is not None
             from copperlint.flow.inputs import off_board_rows
-            from copperlint.placing import DEFAULT_BUDGET
+            from copperlint.placing import DEFAULT_BUDGET, choose_mode
             from copperlint.solver.place import PlaceConfig
+            from copperlint.solver.place.constraints import build_constraints
 
             static = self._read.static
             placement = self._placement_of(self._live)
@@ -2477,13 +2488,25 @@ class BoardSession:
                 if static.footprints[i].fp_uuid in held - self._held_on_purpose
             )
             cfg = PlaceConfig(
-                mode=mode,  # pyright: ignore[reportArgumentType]
+                mode=mode or "improve",  # pyright: ignore[reportArgumentType]
                 seed=seed,
                 held=tuple(sorted(fp.key for fp in static.footprints if fp.fp_uuid in held - parked)),
                 max_candidates=DEFAULT_BUDGET,
+                time_cap_s=time_cap_s,
             )
+            if mode is None:
+                cons = build_constraints(
+                    static, placement, self._read.routing, self._lint_intent, self._facts, cfg
+                )
+                movable = [i for i in range(len(static.footprints)) if not cons.frozen(i)]
+                outside = set(off_board_rows(static, placement))
+                chosen, why = choose_mode(len(movable), sum(1 for i in movable if i in outside))
+                cfg = replace(cfg, mode=chosen)  # pyright: ignore[reportArgumentType]
+                launch: JsonDict = {"mode": chosen, "mode_chosen": True, "mode_reason": why}
+            else:
+                launch = {"mode": cfg.mode, "mode_chosen": False, "mode_reason": "given by the caller"}
             start = str(self._report["body"]["state_hash"])
-            job = self._jobs.new("place", self.sid, mode=mode, seed=seed, actor=actor)
+            job = self._jobs.new("place", self.sid, mode=cfg.mode, seed=seed, actor=actor, launch=launch)
             self._place_running = job.id
             self._jobs.update(job, "running")
             self._emit("job", job=job.id, kind="place", status="running")
@@ -2511,16 +2534,54 @@ class BoardSession:
         from copperlint.solver.place import place
 
         assert self._ruleset is not None
+        t0 = time.monotonic()
+        recs: list[Any] = []
+
+        def progress() -> JsonDict:
+            base = recs[0].progress() if recs else {"stage": "preparing", "stage_index": 0, "stages": 5}
+            if not recs:
+                base = {**base, "candidates_used": 0, "candidates_max": int(cfg.max_candidates)}
+            return {**base, "elapsed_s": round(time.monotonic() - t0, 1)}
+
+        job.progress = progress
+        launch: JsonDict = dict(job.meta.get("launch") or {})
         try:
             # no LINT_LOCK: the placer reads the facts already derived and writes no shared cache
             res = place(
-                static, placement, routing, self._lint_intent, self._fab_doc, self._ruleset, self._facts, cfg
+                static,
+                placement,
+                routing,
+                self._lint_intent,
+                self._fab_doc,
+                self._ruleset,
+                self._facts,
+                cfg,
+                clock=time.monotonic if cfg.time_cap_s is not None else None,
+                cancel=job.cancel.is_set,
+                on_recorder=recs.append,
             )
-            result = self._call(
-                lambda: self._apply_placed(res, cfg, start, actor, parked),
-                AGENT_PRIORITY if is_agent(actor) else HUMAN_PRIORITY,
-            )
+
+            def apply() -> JsonDict:
+                if job.cancel.is_set():  # last look before the step starts; once it starts it is whole
+                    raise _PlaceCancelled
+                return self._apply_placed(res, cfg, start, actor, parked)
+
+            result = self._call(apply, AGENT_PRIORITY if is_agent(actor) else HUMAN_PRIORITY)
+            capped = bool(res.recorder.time_capped)
+            result = {
+                **result,
+                **launch,
+                "time_cap_s": cfg.time_cap_s,
+                "time_capped": capped,
+                "stopped": "time_cap" if capped else ("budget" if res.recorder.exhausted else "converged"),
+            }
             self._jobs.update(job, "done", result=result)
+        except _PlaceCancelled:
+            self._jobs.update(
+                job,
+                "cancelled",
+                result={"mode": cfg.mode, "applied": False, "cancelled": True, "txn_state": "none", **launch},
+            )
         except ServiceError as exc:
             self._jobs.update(job, "failed", error={"code": exc.code, "message": exc.message})
         except (ValueError, NotImplementedError) as exc:
@@ -2535,6 +2596,21 @@ class BoardSession:
                 self._call(self._publish_snapshot, TICK_PRIORITY)
             except ServiceError:
                 pass
+
+    def cancel_job(self, job: str) -> JsonDict:
+        """Ask a running placer job to stop; it ends ``cancelled`` with nothing applied. A job that has
+        finished is returned as it is. Waits a moment for the job to wind down."""
+        found = self._jobs.get(job)
+        if found.kind != "place":
+            raise ServiceError(
+                "invalid_arguments", f"{job} is not a placer job; only placer jobs can be cancelled"
+            )
+        if found.status in ("queued", "running"):
+            found.cancel.set()
+            deadline = time.monotonic() + 3.0
+            while found.status in ("queued", "running") and time.monotonic() < deadline:
+                time.sleep(0.05)
+        return found.view()
 
     def _apply_placed(
         self, res: Any, cfg: Any, start: str, actor: str, parked: frozenset[str] = frozenset()
