@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from copperlint.core.geometry import dist, through_board
@@ -162,12 +162,33 @@ class _Model:
     lims: Mapping[tuple[int, int, int, int], _Lims]
 
 
+Entry = tuple[int, int, int]
+"""``(assignment cost, distance, limit)`` of one capacitor / pin pair."""
+
+
+@dataclass(frozen=True, slots=True)
+class _Table:
+    """What a solve of one supply net computed, kept so that the next solve repeats only what changed."""
+
+    entries: Mapping[tuple[int, int], Entry]
+    """Every eligible (capacitor index, pin index) pair of the net."""
+    signature: tuple[tuple[int, tuple[tuple[int, Entry], ...]], ...]
+    """The assignment input: the capacitors in reach and, for each, its entries within reach. Equal
+    signatures give the same assignment, so the assignment is not solved again."""
+    assigned: tuple[_Pair, ...]
+    """Pairs of the pooled capacitors from the assignment."""
+
+
 @dataclass(frozen=True)
 class _State(RuleState):
     model: _Model
     poses: px.Poses
     results: tuple[_Result, ...]
     weight: float
+    tables: tuple[_Table, ...]
+    memo: list[tuple[tuple[Any, ...], dict[int, tuple[_Result, _Table]]]] = field(default_factory=lambda: [])
+    """One slot: the last move priced against this state and its re-solved nets. The delta, the shaping
+    term and the apply of one candidate share it."""
 
 
 # --------------------------------------------------------------------------- model
@@ -408,24 +429,43 @@ def _limit(model: _Model, cap: _Cap, pin: _Pin, pose: px.PoseGetter) -> int:
     return _lim(model, cap, pin, pose).nm
 
 
-def _solve(model: _Model, net: _Net, pose: px.PoseGetter) -> _Result:
+def _solve(
+    model: _Model,
+    net: _Net,
+    pose: px.PoseGetter,
+    prev: _Table | None = None,
+    moved: frozenset[int] = frozenset(),
+) -> tuple[_Result, _Table]:
+    """Result of one supply net. With ``prev`` (the table of the state before the move) and the moved rows,
+    distances between parts that did not move are taken from it, and an unchanged assignment input skips
+    the assignment; the result is the same as a solve from scratch."""
     pairs: list[_Pair] = []
     for cap, pin in net.fixed:
         pairs.append(_Pair(cap, pin, _distance(model, cap, pin, pose), _limit(model, cap, pin, pose)))
     # integer cost of every eligible pair; a capacitor with no pin within reach is not a decoupling
     # capacitor of this board state: the lint skips it, the solver term keeps pulling it toward its
     # nearest pin so that moving a capacitor away is never a way to lower the objective
-    k: list[dict[int, tuple[int, int, int]]] = []
+    old = prev.entries if prev is not None else None
+    entries: dict[tuple[int, int], Entry] = {}
+    k: list[dict[int, Entry]] = []
     best: list[int] = []
     active: list[_Cap] = []
+    sig: list[tuple[int, tuple[tuple[int, Entry], ...]]] = []
     away: list[_Cap] = []
     away_excess = 0.0
-    for cap in net.caps:
-        row: dict[int, tuple[int, int, int]] = {}
+    for ci, cap in enumerate(net.caps):
+        row: dict[int, Entry] = {}
+        cap_moved = cap.row in moved
         for j in cap.eligible:
-            d = _distance(model, cap, net.pins[j], pose)
-            lim = _limit(model, cap, net.pins[j], pose)
-            row[j] = (px.assign_cost(d, lim), d, lim)
+            ent = None
+            if old is not None and not cap_moved and net.pins[j].row not in moved:
+                ent = old[(ci, j)]
+            if ent is None:
+                d = _distance(model, cap, net.pins[j], pose)
+                lim = _limit(model, cap, net.pins[j], pose)
+                ent = (px.assign_cost(d, lim), d, lim)
+            row[j] = ent
+            entries[(ci, j)] = ent
         near = {j: v for j, v in row.items() if v[1] <= model.reach}
         if not near:
             away.append(cap)
@@ -434,40 +474,56 @@ def _solve(model: _Model, net: _Net, pose: px.PoseGetter) -> _Result:
             continue
         active.append(cap)
         k.append(near)
+        sig.append((ci, tuple(sorted(near.items()))))
         first = min(near)
         for j in sorted(near):
             if near[j][0] < near[first][0]:
                 first = j
         best.append(first)
-    caps = tuple(active)
-    n = len(caps)
-    if n:
-        reach = net.reachable
-        col_of = {pin_index: c for c, pin_index in enumerate(reach)}
-        n_cols = max(len(reach), n)
-        big = sum(max(c for c, _, _ in r.values()) for r in k) + 1
-        matrix: list[list[int]] = []
-        for i in range(n):
-            line = [big] * n_cols
-            for j, (c, _, _) in k[i].items():
-                line[col_of[j]] = c
-            spare = k[i][best[i]][0]
-            for c in range(len(reach), n_cols):
-                line[c] = spare
-            matrix.append(line)
-        for i, col in enumerate(px.hungarian(matrix)):
-            pin_index = reach[col] if col < len(reach) else best[i]
-            if pin_index not in k[i]:  # forced onto an unreachable pin: score it as a spare instead
-                pin_index = best[i]
-            _, d, lim = k[i][pin_index]
-            pairs.append(_Pair(caps[i], net.pins[pin_index], d, lim))
+    signature = tuple(sig)
+    if prev is not None and prev.signature == signature:
+        assigned = prev.assigned
+    else:
+        assigned = _assign(net, tuple(active), k, best)
+    pairs.extend(assigned)
     cost = math.fsum(px.excess_cost(p.d, p.limit) for p in pairs)
     shaping = math.fsum(px.shaping_term(p.d, p.limit, model.epsilon) for p in pairs) + away_excess
-    return _Result(tuple(pairs), cost, shaping, tuple(away))
+    return _Result(tuple(pairs), cost, shaping, tuple(away)), _Table(entries, signature, assigned)
 
 
-def _evaluate(model: _Model, poses: px.Poses) -> tuple[_Result, ...]:
-    return tuple(_solve(model, net, poses.at) for net in model.nets)
+def _assign(
+    net: _Net, caps: tuple[_Cap, ...], k: Sequence[Mapping[int, Entry]], best: Sequence[int]
+) -> tuple[_Pair, ...]:
+    """Minimum-cost assignment of the capacitors in reach to the pins (the rest of ``_solve``)."""
+    n = len(caps)
+    if not n:
+        return ()
+    reach = net.reachable
+    col_of = {pin_index: c for c, pin_index in enumerate(reach)}
+    n_cols = max(len(reach), n)
+    big = sum(max(c for c, _, _ in r.values()) for r in k) + 1
+    matrix: list[list[int]] = []
+    for i in range(n):
+        line = [big] * n_cols
+        for j, (c, _, _) in k[i].items():
+            line[col_of[j]] = c
+        spare = k[i][best[i]][0]
+        for c in range(len(reach), n_cols):
+            line[c] = spare
+        matrix.append(line)
+    out: list[_Pair] = []
+    for i, col in enumerate(px.hungarian(matrix)):
+        pin_index = reach[col] if col < len(reach) else best[i]
+        if pin_index not in k[i]:  # forced onto an unreachable pin: score it as a spare instead
+            pin_index = best[i]
+        _, d, lim = k[i][pin_index]
+        out.append(_Pair(caps[i], net.pins[pin_index], d, lim))
+    return tuple(out)
+
+
+def _evaluate(model: _Model, poses: px.Poses) -> tuple[tuple[_Result, ...], tuple[_Table, ...]]:
+    solved = [_solve(model, net, poses.at) for net in model.nets]
+    return tuple(r for r, _ in solved), tuple(t for _, t in solved)
 
 
 # --------------------------------------------------------------------------- who serves whom
@@ -501,7 +557,7 @@ def serving(
             "status": status,
         }
 
-    for net, result in zip(model.nets, _evaluate(model, poses), strict=True):
+    for net, result in zip(model.nets, _evaluate(model, poses)[0], strict=True):
         fixed = {id(c) for c, _p in net.fixed}
         for pair in result.pairs:
             status = "fixed" if id(pair.cap) in fixed else ("ok" if pair.d <= pair.limit else "far")
@@ -554,7 +610,7 @@ class ProxDecap:
         model = _build(static, intent, ctx)
         poses = px.Poses.of(placement)
         out: list[Violation] = []
-        for net, result in zip(model.nets, _evaluate(model, poses), strict=True):
+        for net, result in zip(model.nets, _evaluate(model, poses)[0], strict=True):
             for cap in result.out_of_reach:
                 cap_fp = model.fps[cap.row]
                 ctx.unknown(
@@ -598,7 +654,8 @@ class ProxDecap:
     ) -> RuleState:
         model = _build(static, intent, ctx)
         poses = px.Poses.of(placement)
-        return _State(model, poses, _evaluate(model, poses), ctx.weight)
+        results, tables = _evaluate(model, poses)
+        return _State(model, poses, results, ctx.weight, tables)
 
     def _affected(self, state: _State, move: Move) -> tuple[int, ...]:
         found: set[int] = set()
@@ -606,21 +663,27 @@ class ProxDecap:
             found.update(state.model.row_nets.get(r, ()))
         return tuple(sorted(found))
 
-    def _after(self, state: _State, move: Move, nets: Sequence[int]) -> dict[int, _Result]:
+    def _after(self, state: _State, move: Move, nets: Sequence[int]) -> dict[int, tuple[_Result, _Table]]:
+        key = (move.rows, move.x, move.y, move.rot, move.side)
+        if state.memo and state.memo[0][0] == key:
+            return state.memo[0][1]
         new = {
             r: (x, y, rot, side)
             for r, x, y, rot, side in zip(move.rows, move.x, move.y, move.rot, move.side, strict=True)
         }
         pose = px.overlay(state.poses, new)
-        return {i: _solve(state.model, state.model.nets[i], pose) for i in nets}
+        moved = frozenset(move.rows)
+        out = {i: _solve(state.model, state.model.nets[i], pose, state.tables[i], moved) for i in nets}
+        state.memo[:] = [(key, out)]
+        return out
 
     def delta_cost(self, state: RuleState, move: Move) -> Delta:
-        """Change of the weighted lint cost. Only the supply nets the moved parts belong to are
-        re-solved (a full assignment per affected net, not an incremental update)."""
+        """Change of the weighted lint cost. Only the supply nets the moved parts belong to are re-solved,
+        reusing the distances of parts that did not move and the assignment when its input is unchanged."""
         assert isinstance(state, _State)
         nets = self._affected(state, move)
         after = self._after(state, move, nets)
-        diff = math.fsum(after[i].cost - state.results[i].cost for i in nets)
+        diff = math.fsum(after[i][0].cost - state.results[i].cost for i in nets)
         return Delta(0, 0, state.weight * diff)
 
     def shaping(self, state: RuleState, move: Move) -> float:
@@ -628,7 +691,7 @@ class ProxDecap:
         assert isinstance(state, _State)
         nets = self._affected(state, move)
         after = self._after(state, move, nets)
-        return state.weight * math.fsum(after[i].shaping - state.results[i].shaping for i in nets)
+        return state.weight * math.fsum(after[i][0].shaping - state.results[i].shaping for i in nets)
 
     def shaping_total(self, state: RuleState) -> float:
         """Weighted below-limit gradient of the whole state (solver objective only)."""
@@ -656,8 +719,9 @@ class ProxDecap:
             r: (x, y, rot, side)
             for r, x, y, rot, side in zip(move.rows, move.x, move.y, move.rot, move.side, strict=True)
         }
-        results = tuple(after.get(i, res) for i, res in enumerate(state.results))
-        return _State(state.model, state.poses.moved(new), results, state.weight)
+        results = tuple(after[i][0] if i in after else res for i, res in enumerate(state.results))
+        tables = tuple(after[i][1] if i in after else t for i, t in enumerate(state.tables))
+        return _State(state.model, state.poses.moved(new), results, state.weight, tables)
 
     def hint(self, v: Violation) -> str:
         cap, ic = v.refs

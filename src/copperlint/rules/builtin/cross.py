@@ -14,7 +14,8 @@ cached full evaluation of a state).
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections import Counter
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -39,6 +40,10 @@ from copperlint.rules.builtin._soft_common import Pose, fact_components, pad_cen
 from copperlint.rules.registry import REGISTRY
 
 PRIM_ABOVE = 64
+VEC_FROM = 12
+"""Nets with at least this many pads take the vectorised Kruskal (below it the Python one is quicker)."""
+VEC_UP_TO = 400
+"""Above this many pads the pair table is too large; Prim takes over."""
 MAX_FIX_CANDIDATES = 8
 TOP_PAIRS = 10
 
@@ -64,6 +69,10 @@ def mst_pairs(points: Sequence[Point]) -> list[tuple[int, int]]:
         dx, dy = points[i][0] - points[j][0], points[i][1] - points[j][1]
         return dx * dx + dy * dy
 
+    if VEC_FROM <= n <= VEC_UP_TO:
+        found = _mst_vector(points)
+        if found is not None:
+            return found
     if n <= PRIM_ABOVE:
         edges = sorted((w(i, j), i, j) for i in range(n) for j in range(i + 1, n))
         parent = list(range(n))
@@ -100,6 +109,36 @@ def mst_pairs(points: Sequence[Point]) -> list[tuple[int, int]]:
     return [(i, j) for _, i, j in chosen]
 
 
+def _mst_vector(points: Sequence[Point]) -> list[tuple[int, int]] | None:
+    """Kruskal over the numpy pair table, same strict order ``(squared length, i, j)``; None when the
+    coordinates are too large for exact int64 squares."""
+    pts = np.array(points, dtype=np.int64)
+    if int(np.abs(pts).max()) >= VEC_LIMIT:
+        return None
+    n = len(points)
+    ii, jj = np.triu_indices(n, 1)
+    dx, dy = pts[ii, 0] - pts[jj, 0], pts[ii, 1] - pts[jj, 1]
+    w = dx * dx + dy * dy
+    order = np.lexsort((jj, ii, w))  # last key is the primary one; ``triu_indices`` is already (i, j) sorted  # pyright: ignore[reportUnknownMemberType]
+    parent = list(range(n))
+
+    def find(a: int) -> int:
+        while parent[a] != a:
+            parent[a] = parent[parent[a]]
+            a = parent[a]
+        return a
+
+    out: list[tuple[int, int]] = []
+    for i, j in zip(ii[order].tolist(), jj[order].tolist(), strict=True):
+        ri, rj = find(i), find(j)
+        if ri != rj:
+            parent[ri] = rj
+            out.append((i, j))
+            if len(out) == n - 1:
+                break
+    return out
+
+
 def net_edges(rows_pads: Sequence[tuple[int, int]], centres: Sequence[Sequence[Point]]) -> tuple[Edge, ...]:
     pts = [centres[r][p] for r, p in rows_pads]
     out: list[Edge] = []
@@ -111,8 +150,11 @@ def net_edges(rows_pads: Sequence[tuple[int, int]], centres: Sequence[Sequence[P
     return tuple(out)
 
 
-def _boxes(edges: Sequence[Edge]) -> NDArray[np.int64]:
-    arr = np.array([e[:4] for e in edges], dtype=np.int64).reshape(-1, 4)
+def _coords(edges: Sequence[Edge]) -> NDArray[np.int64]:
+    return np.array([e[:4] for e in edges], dtype=np.int64).reshape(-1, 4)
+
+
+def _boxes_of(arr: NDArray[np.int64]) -> NDArray[np.int64]:
     lo: NDArray[np.int64] = np.minimum(arr[:, :2], arr[:, 2:])
     hi: NDArray[np.int64] = np.maximum(arr[:, :2], arr[:, 2:])
     return np.concatenate((lo, hi), axis=1)  # pyright: ignore[reportUnknownVariableType, reportUnknownMemberType]
@@ -122,79 +164,158 @@ def _crosses(e: Edge, f: Edge) -> bool:
     return segments_cross((e[0], e[1]), (e[2], e[3]), (f[0], f[1]), (f[2], f[3]))
 
 
+FEW = 24
+"""Candidate pairs up to this number are tested in Python: cheaper than the numpy call overhead."""
+VEC_LIMIT = 1 << 30
+"""Coordinates below this magnitude keep every cross product inside int64, so the vectorised exact test is
+exact; edges outside it take the Python test."""
+
+
+def _cross_flags(p: NDArray[np.int64], q: NDArray[np.int64]) -> NDArray[np.bool_]:
+    """Row-wise proper crossing of segment rows ``p`` and ``q`` (columns ax, ay, bx, by); exact."""
+    if p.shape[0] == 0:
+        return np.zeros(0, dtype=np.bool_)
+    if int(np.abs(p).max()) >= VEC_LIMIT or int(np.abs(q).max()) >= VEC_LIMIT:
+        return np.fromiter(
+            (
+                segments_cross((a[0], a[1]), (a[2], a[3]), (b[0], b[1]), (b[2], b[3]))
+                for a, b in zip(p.tolist(), q.tolist(), strict=True)
+            ),
+            dtype=np.bool_,
+            count=p.shape[0],
+        )
+    ax, ay, bx, by = p[:, 0], p[:, 1], p[:, 2], p[:, 3]
+    cx, cy, dx, dy = q[:, 0], q[:, 1], q[:, 2], q[:, 3]
+    rx, ry = bx - ax, by - ay
+    sx, sy = dx - cx, dy - cy
+    # signs of the four orientations; a proper crossing needs opposite non-zero signs on both segments
+    o1 = np.sign(rx * (cy - ay) - ry * (cx - ax))
+    o2 = np.sign(rx * (dy - ay) - ry * (dx - ax))
+    o3 = np.sign(sx * (ay - cy) - sy * (ax - cx))
+    o4 = np.sign(sx * (by - cy) - sy * (bx - cx))
+    return (o1 * o2 < 0) & (o3 * o4 < 0)  # pyright: ignore[reportReturnType]
+
+
 @dataclass(frozen=True, slots=True)
 class EdgeStore:
-    """All edges as flat arrays for the broad phase; ``net`` is the owning net index."""
+    """All edges as flat arrays; ``net`` is the owning net index, ``xy`` the end points, ``box`` the bounds.
+
+    The edges of one net are contiguous: net ``n`` owns ``edges[start[n]:start[n + 1]]``.
+    """
 
     edges: tuple[Edge, ...]
     net: NDArray[np.int64]
+    xy: NDArray[np.int64]
     box: NDArray[np.int64]
+    start: tuple[int, ...]
 
     @staticmethod
     def build(per_net: Sequence[tuple[Edge, ...]]) -> EdgeStore:
         flat = [e for es in per_net for e in es]
         net = np.array([ni for ni, es in enumerate(per_net) for _ in es], dtype=np.int64)
-        return EdgeStore(tuple(flat), net, _boxes(flat))
+        xy = _coords(flat)
+        start = [0]
+        for es in per_net:
+            start.append(start[-1] + len(es))
+        return EdgeStore(tuple(flat), net, xy, _boxes_of(xy), tuple(start))
+
+
+def _box_hits(box: NDArray[np.int64], other: NDArray[np.int64]) -> NDArray[np.bool_]:
+    """``hit[i, j]``: box ``i`` of ``box`` and box ``j`` of ``other`` overlap (closed)."""
+    return (
+        (box[:, None, 0] <= other[None, :, 2])
+        & (box[:, None, 2] >= other[None, :, 0])
+        & (box[:, None, 1] <= other[None, :, 3])
+        & (box[:, None, 3] >= other[None, :, 1])
+    )
 
 
 def _count_against(store: EdgeStore, edges: Sequence[Edge], skip: set[int]) -> int:
     """Crossings between ``edges`` and the stored edges whose net is not in ``skip``."""
     if not store.edges or not edges:
         return 0
-    keep = ~np.isin(store.net, np.fromiter(skip, dtype=np.int64, count=len(skip)))  # pyright: ignore[reportUnknownMemberType]
-    idx = np.nonzero(keep)[0]
-    if idx.size == 0:
+    xy = _coords(edges)
+    box = _boxes_of(xy)
+    hit = _box_hits(box, store.box)
+    for ni in skip:
+        hit[:, store.start[ni] : store.start[ni + 1]] = False
+    ri, cj = np.nonzero(hit)  # pyright: ignore[reportUnknownVariableType]
+    if ri.size == 0:  # pyright: ignore[reportUnknownMemberType]
         return 0
-    box = store.box[idx]
-    count = 0
-    for e, eb in zip(edges, _boxes(edges).tolist(), strict=True):
-        hit = (box[:, 0] <= eb[2]) & (box[:, 2] >= eb[0]) & (box[:, 1] <= eb[3]) & (box[:, 3] >= eb[1])
-        for k in idx[np.nonzero(hit)[0]].tolist():  # pyright: ignore[reportUnknownVariableType]
-            if _crosses(e, store.edges[k]):  # pyright: ignore[reportUnknownArgumentType]
-                count += 1
-    return count
+    if ri.size <= FEW:  # pyright: ignore[reportUnknownMemberType]
+        return sum(_crosses(edges[r], store.edges[c]) for r, c in zip(ri.tolist(), cj.tolist(), strict=True))  # pyright: ignore[reportUnknownMemberType]
+    return int(_cross_flags(xy[ri], store.xy[cj]).sum())  # pyright: ignore[reportUnknownArgumentType]
 
 
-def _count_within(per_net: Mapping[int, tuple[Edge, ...]]) -> int:
-    """Crossings between edges of different nets inside one group of nets."""
-    flat = [(ni, e) for ni in sorted(per_net) for e in per_net[ni]]
-    if len(flat) < 2:
+def _count_pairs(first: Sequence[tuple[int, Edge]], second: Sequence[tuple[int, Edge]] | None = None) -> int:
+    """Crossing pairs between edges of different nets: all pairs of ``first`` with ``second``, or, without
+    ``second``, the unordered pairs inside ``first``. Edges come as ``(net, edge)``."""
+    if not first or (second is not None and not second):
         return 0
-    box = _boxes([e for _, e in flat])
-    count = 0
-    for a in range(len(flat)):
-        hit = (
-            (box[a + 1 :, 0] <= box[a, 2])
-            & (box[a + 1 :, 2] >= box[a, 0])
-            & (box[a + 1 :, 1] <= box[a, 3])
-            & (box[a + 1 :, 3] >= box[a, 1])
-        )
-        for off in np.nonzero(hit)[0].tolist():
-            b = a + 1 + off
-            if flat[a][0] != flat[b][0] and _crosses(flat[a][1], flat[b][1]):
-                count += 1
-    return count
+    if second is None and len(first) < 2:
+        return 0
+    xa = _coords([e for _, e in first])
+    na = np.array([ni for ni, _ in first], dtype=np.int64)
+    if second is None:
+        xb, nb = xa, na
+    else:
+        xb = _coords([e for _, e in second])
+        nb = np.array([ni for ni, _ in second], dtype=np.int64)
+    hit = _box_hits(_boxes_of(xa), _boxes_of(xb))
+    if second is None:
+        hit = np.triu(hit, 1)  # pyright: ignore[reportUnknownMemberType]
+    hit &= na[:, None] != nb[None, :]
+    ri, cj = np.nonzero(hit)  # pyright: ignore[reportUnknownVariableType]
+    if ri.size == 0:  # pyright: ignore[reportUnknownMemberType]
+        return 0
+    if ri.size <= FEW:  # pyright: ignore[reportUnknownMemberType]
+        ea, eb = [e for _, e in first], [e for _, e in (first if second is None else second)]
+        return sum(_crosses(ea[r], eb[c]) for r, c in zip(ri.tolist(), cj.tolist(), strict=True))  # pyright: ignore[reportUnknownMemberType]
+    return int(_cross_flags(xa[ri], xb[cj]).sum())  # pyright: ignore[reportUnknownArgumentType]
+
+
+BLOCK = 256
+
+
+def _crossing_blocks(store: EdgeStore) -> Iterator[tuple[NDArray[np.int64], NDArray[np.int64]]]:
+    """Index arrays ``(i, j)`` of every crossing edge pair with ``net[i] < net[j]``, in row-major order.
+
+    The broad phase sweeps in blocks of ``BLOCK`` rows against the columns that can reach them (sorted by the
+    left bound), the exact test is vectorised.
+    """
+    m = len(store.edges)
+    if m < 2:
+        return
+    order = np.argsort(store.box[:, 0], kind="stable")  # pyright: ignore[reportUnknownMemberType]
+    left = store.box[order, 0]
+    for lo in range(0, m, BLOCK):
+        hi = min(m, lo + BLOCK)
+        sub = store.box[lo:hi]
+        # columns whose left bound is at most the largest right bound of the block
+        stop = int(np.searchsorted(left, sub[:, 2].max(), side="right"))  # pyright: ignore[reportUnknownMemberType]
+        cols = np.sort(order[:stop])  # pyright: ignore[reportUnknownMemberType]
+        hit = _box_hits(sub, store.box[cols]) & (store.net[lo:hi, None] < store.net[None, cols])
+        ri, cj = np.nonzero(hit)  # pyright: ignore[reportUnknownVariableType]
+        if ri.size == 0:  # pyright: ignore[reportUnknownMemberType]
+            continue
+        i = ri + lo  # pyright: ignore[reportUnknownVariableType]
+        j = cols[cj]
+        ok = _cross_flags(store.xy[i], store.xy[j])  # pyright: ignore[reportUnknownArgumentType]
+        yield i[ok], j[ok]  # pyright: ignore[reportUnknownVariableType]
+
+
+def _count_all(store: EdgeStore) -> int:
+    return sum(int(i.size) for i, _ in _crossing_blocks(store))
 
 
 def _all_crossings(store: EdgeStore) -> dict[tuple[int, int], list[tuple[int, int]]]:
     """Crossing edge index pairs per net pair ``(a, b)``, ``a < b``, in edge order."""
-    m = len(store.edges)
     out: dict[tuple[int, int], list[tuple[int, int]]] = {}
-    block = 256
-    for lo in range(0, m, block):
-        hi = min(m, lo + block)
-        sub = store.box[lo:hi]
-        hit = (
-            (sub[:, None, 0] <= store.box[None, :, 2])
-            & (sub[:, None, 2] >= store.box[None, :, 0])
-            & (sub[:, None, 1] <= store.box[None, :, 3])
-            & (sub[:, None, 3] >= store.box[None, :, 1])
-            & (store.net[lo:hi, None] < store.net[None, :])
-        )
-        for ri, cj in np.argwhere(hit).tolist():  # pyright: ignore[reportUnknownMemberType]
-            i, j = lo + ri, cj
-            if _crosses(store.edges[i], store.edges[j]):
-                out.setdefault((int(store.net[i]), int(store.net[j])), []).append((i, j))
+    for i, j in _crossing_blocks(store):
+        for a, b, na, nb in zip(
+            i.tolist(), j.tolist(), store.net[i].tolist(), store.net[j].tolist(), strict=True
+        ):
+            out.setdefault((na, nb), []).append((a, b))
     return out
 
 
@@ -264,7 +385,7 @@ def build_state(static: BoardStatic, placement: Placement, ctx: RuleContext) -> 
 
 def full_count(state: CrossState) -> int:
     if not state.total:
-        state.total.append(sum(len(v) for v in _all_crossings(state.store).values()))
+        state.total.append(_count_all(state.store))
     return state.total[0]
 
 
@@ -280,13 +401,25 @@ def _changed(
 
 
 def _delta_count(state: CrossState, new_edges: Mapping[int, tuple[Edge, ...]]) -> int:
+    """Change of the crossing count. Edges a net keeps (same end points and parts) cross the same things
+    before and after, so only the edges that changed are counted, against the rest of the board and
+    against the edges the affected nets keep."""
     skip = set(new_edges)
-    old = {ni: state.edges[ni] for ni in new_edges}
-    new_total = _count_within(new_edges) + sum(
-        _count_against(state.store, es, skip) for es in new_edges.values()
+    gone: list[tuple[int, Edge]] = []
+    added: list[tuple[int, Edge]] = []
+    kept: list[tuple[int, Edge]] = []
+    for ni in sorted(new_edges):
+        was, now = Counter(state.edges[ni]), Counter(new_edges[ni])
+        gone.extend((ni, e) for e in (was - now).elements())
+        added.extend((ni, e) for e in (now - was).elements())
+        kept.extend((ni, e) for e in (was & now).elements())
+    if not gone and not added:
+        return 0
+    against = _count_against(state.store, [e for _, e in added], skip) - _count_against(
+        state.store, [e for _, e in gone], skip
     )
-    old_total = _count_within(old) + sum(_count_against(state.store, es, skip) for es in old.values())
-    return new_total - old_total
+    within = _count_pairs(added) + _count_pairs(added, kept) - _count_pairs(gone) - _count_pairs(gone, kept)
+    return against + within
 
 
 class Cross:

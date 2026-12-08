@@ -226,31 +226,32 @@ def hungarian(cost: Sequence[Sequence[int]]) -> list[int]:
         owner[0] = i
         j0 = 0
         minv = [inf] * (m + 1)
-        used = [False] * (m + 1)
+        free = list(range(1, m + 1))  # columns not yet reached, in increasing order
+        reached = [0]  # columns reached so far (column 0 stands for the new row)
         while True:
-            used[j0] = True
-            i0 = owner[j0]
+            row = cost[owner[j0] - 1]
+            ui = u[owner[j0]]
             delta = inf
             j1 = 0
-            for j in range(1, m + 1):
-                if used[j]:
-                    continue
-                cur = cost[i0 - 1][j - 1] - u[i0] - v[j]
-                if cur < minv[j]:
-                    minv[j] = cur
+            for j in free:
+                cur = row[j - 1] - ui - v[j]
+                mj = minv[j]
+                if cur < mj:
+                    minv[j] = mj = cur
                     way[j] = j0
-                if minv[j] < delta:
-                    delta = minv[j]
+                if mj < delta:
+                    delta = mj
                     j1 = j
-            for j in range(m + 1):
-                if used[j]:
-                    u[owner[j]] += delta
-                    v[j] -= delta
-                else:
-                    minv[j] -= delta
+            for j in reached:
+                u[owner[j]] += delta
+                v[j] -= delta
+            for j in free:
+                minv[j] -= delta
             j0 = j1
             if owner[j0] == 0:
                 break
+            free.remove(j0)
+            reached.append(j0)
         while j0:
             j1 = way[j0]
             owner[j0] = owner[j1]
