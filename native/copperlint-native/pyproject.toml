@@ -7,6 +7,7 @@ name = "copperlint-native"
 version = "0.0.1"
 description = "Optional native kernels for copperlint (exact integer geometry, Hungarian assignment)"
 requires-python = ">=3.11"
+license = "MIT"
 license = { text = "MIT OR Apache-2.0" }
 classifiers = ["Programming Language :: Rust"]
 
