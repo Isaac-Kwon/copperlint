@@ -21,7 +21,10 @@ its tools. Field lists and tables are in `references/`.
    - `suggestions`: drafts from the proposers (anchors, net classes, converters, references, ground
      domains, filters, guards ...) not yet in the intent. Each row has a `ref`; `refs` returns full entries.
    - `unknowns`: what the lint could not judge and why. Each one is a question you may be able to answer.
-   - Also `get_facts` (pages: crystals, decap candidates, which pin each capacitor serves) and
+   - Also `get_facts` (compact pages; `kinds` picks one kind: `sheets` gives the sheet names that plan labels
+     use, `components` the parts with MPN and sheet, `decap_candidates`; `decap_serves` is by the current
+     placement, so on an unplaced board use `get_assembly kind=ties`, the schematic-based ties),
+     `get_pins` (the pins of a part, or the parts on a net, with pin names and types) and
      `get_components` when you need positions, sides, locks.
 3. **Find the critical parts.** Converters (ADC, DAC, codec), voltage references, regulators and power
    stages, oscillators and crystals, connectors that bring signals in, sensitive analog front ends

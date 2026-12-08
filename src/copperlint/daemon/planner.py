@@ -139,9 +139,15 @@ def refuse_fetch(config_value: str, inputs: PlannerInputs) -> ServiceError:
     return ServiceError("documents_not_allowed", str(pol["reason"]), details={"code": pol["code"]})
 
 
+PART_REFS: Final = 12
+PART_REFS_FULL: Final = 300
+
+
 def part_rows(
-    inputs: PlannerInputs, store: DocStore, *, all_parts: bool, refs: Sequence[str]
+    inputs: PlannerInputs, store: DocStore, *, all_parts: bool, refs: Sequence[str], full_refs: bool = False
 ) -> list[dict[str, Any]]:
+    """Part groups; ``refs`` lists ``PART_REFS`` per group (all of them with ``full_refs``) and ``n_refs``
+    counts them."""
     from copperlint.tools.documents_cli import missing_rows
 
     rows = missing_rows(inputs.static, store.records(), all_parts=all_parts)
@@ -155,7 +161,7 @@ def part_rows(
                 "part": r["part"],
                 "mpn": r["mpn"],
                 "datasheet": r["datasheet"],
-                "refs": r["refs"][:12],
+                "refs": r["refs"][: PART_REFS_FULL if full_refs else PART_REFS],
                 "n_refs": len(r["refs"]),
                 "docs": r["docs"],
                 "status": r["status"],

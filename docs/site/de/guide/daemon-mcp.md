@@ -1,5 +1,5 @@
 ---
-translates: f300a845e36c
+translates: 13944acbad0d
 ---
 
 # Daemon und MCP für Coding-Agenten
@@ -56,16 +56,16 @@ Sie einen dieser beiden Wege:
 Starten Sie danach eine neue Claude-Code-Sitzung, oder wählen Sie copperlint in `/mcp` und verbinden Sie es neu. `/mcp`
 listet den Server und seinen Zustand.
 
-Der Server bietet 25 Tools:
+Der Server bietet 32 Tools:
 
 | Gruppe | Tools |
 | --- | --- |
 | Sitzungen | `list_sessions`, `open_session`, `get_board_summary` |
-| Lesen | `get_lint_report`, `get_violation`, `get_components`, `get_facts` |
+| Lesen | `get_lint_report`, `get_violation`, `get_components`, `get_pins`, `get_facts`, `get_board_digest`, `get_project_docs` |
 | Ändern | `preview_actions`, `apply_actions`, `apply_fix`, `begin`, `commit`, `rollback`, `revert_to` |
 | KiCad | `render_overlays`, `clear_overlays`, `select_in_kicad`, `export_copy` |
 | Ablauf und Jobs | `get_flow`, `run_placer`, `run_drc`, `get_job`, `cancel_job`, `request_human_checkpoint` |
-| Planung | `get_planner_context`, `propose_intent` |
+| Planung | `get_planner_context`, `propose_intent`, `get_assembly`, `assembly_step`, `propose_assembly` |
 
 Agenten optimieren nur, was der Bericht misst. `preview_actions` ist ein Probelauf mit dem Score vor und nach der Änderung;
 `apply_actions` führt einen Schritt aus (ein Undo-Eintrag in KiCad) und lehnt einen Satz von Aktionen ab, der die Anzahl der HARD-Verletzungen erhöhen

@@ -2910,9 +2910,16 @@ class BoardSession:
         return self._call(run, AGENT_PRIORITY if is_agent(actor) else HUMAN_PRIORITY)
 
     def get_assembly(
-        self, kind: str, cluster: str | None, cursor: str | None, actor: str = "cli"
+        self,
+        kind: str,
+        cluster: str | None,
+        cursor: str | None,
+        actor: str = "cli",
+        *,
+        compact: bool = False,
+        ids: bool = False,
     ) -> JsonDict:
-        out = self._assembly().get(kind, cluster, cursor, actor)
+        out = self._assembly().get(kind, cluster, cursor, actor, compact=compact, ids=ids)
         return {"session": self.sid, **out}
 
     def _assembly_doc_or_none(self) -> JsonDict | None:

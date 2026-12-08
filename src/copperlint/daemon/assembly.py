@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
 from copperlint.assembling import Assembler, AssemblyError, Commit, Pose, Snapshot
+from copperlint.daemon import readviews as rv
 from copperlint.daemon.assembly_store import PlanStore
 from copperlint.daemon.errors import ServiceError
 from copperlint.intent.assembly import model
@@ -31,6 +32,8 @@ if TYPE_CHECKING:
 JsonDict = dict[str, Any]
 PAGE_ROWS: Final = 20
 PAGE_CHARS: Final = 5500
+CARD_BYTES: Final = 1500
+"""The card's size budget (``copperlint.assembling.CARD_BUDGET``)."""
 JOIN_GRACE_S: Final = 0.05
 CARD_WAIT_S: Final = 2.0
 """How long ``get_assembly`` waits for a card to be prepared before answering ``preparing`` (heuristic)."""
@@ -43,7 +46,9 @@ CLOSE_WAIT_S: Final = 40.0
 """How long closing the session waits for a cancelled run, or a single step, to end the step in hand
 (heuristic: a floor settle is capped at 30 s, plus a margin)."""
 CHAT_ACTOR_PREFIX: Final = "agent:chat-"
-READ_KINDS: Final = ("summary", "plan", "cluster", "proposal")
+READ_KINDS: Final = ("summary", "plan", "cluster", "proposal", "ties")
+TIE_ROWS: Final = 60
+"""Most tie rows on one page (the page also stops at ``PAGE_CHARS``)."""
 
 
 def to_service_error(exc: AssemblyError) -> ServiceError:
@@ -118,6 +123,8 @@ class AssemblyService:
         """Starting a job: at most one assembly job per session."""
         self._job: Job | None = None
         self._thread: threading.Thread | None = None
+        self._draft: tuple[str, Mapping[str, Any] | None] | None = None
+        """The last proposer draft, by its hash (for the member lists of the proposal rows)."""
 
     # ------------------------------------------------------------------ plumbing
 
@@ -200,10 +207,19 @@ class AssemblyService:
 
     # ------------------------------------------------------------------ reads
 
-    def get(self, kind: str, cluster: str | None, cursor: str | None, actor: str) -> JsonDict:
+    def get(
+        self,
+        kind: str,
+        cluster: str | None,
+        cursor: str | None,
+        actor: str,
+        *,
+        compact: bool = False,
+        ids: bool = False,
+    ) -> JsonDict:
         try:
             if kind == "card":
-                return self._card(actor)
+                return self.fill_card_packages(self._card(actor))
             if kind not in READ_KINDS:
                 raise ServiceError(
                     "invalid_arguments", f"kind must be card or one of {', '.join(READ_KINDS)}"
@@ -217,11 +233,18 @@ class AssemblyService:
                 if kind == "plan":
                     head, rows = asm.plan_rows()
                     head["review"] = model.review_view(backend.last_read)
+                    if compact:
+                        self._label_rows(rows, backend.last_read)
                     return self._page("plan", None, head, rows, cursor, head["plan_hash"], first_only=True)
                 if kind == "cluster":
                     assert cluster is not None
-                    return asm.cluster_view(cluster)
+                    view = asm.cluster_view(cluster)
+                    return self._cluster_page(view, cluster, cursor, ids) if compact else view
+                if kind == "ties":
+                    return self._ties_page(backend, cursor)
                 head, rows, diff = asm.proposal()
+                if compact:
+                    self._label_rows(rows, self._draft_doc(backend, head["draft_hash"]))
                 out = self._page("proposal", None, head, rows, cursor, head["draft_hash"], first_only=False)
                 if cursor is None:
                     out["diff"] = {
@@ -237,19 +260,22 @@ class AssemblyService:
 
     def _page(
         self, kind: str, cluster: str | None, head: JsonDict, rows: list[JsonDict], cursor: str | None,
-        version: str, *, first_only: bool,
+        version: str, *, first_only: bool, key: str = "clusters", rows_per: int = PAGE_ROWS,
     ) -> JsonDict:  # fmt: skip
         tag = version[7:15] if version.startswith("sha256:") else version[:8]
         offset = 0
         if cursor:
-            parts = cursor.split(".")
+            # a1.<kind>.<tag>.<offset>; a cluster kind carries the cluster id, which may hold dots
+            pre, _, rest = cursor.partition(".")
+            mid = rest.rsplit(".", 2)
+            parts = [pre, *mid]
             if len(parts) != 4 or parts[0] != "a1" or parts[1] != kind or not parts[3].isdigit():
                 raise ServiceError("cursor_invalid", "not a cursor of this tool and kind")
             if parts[2] != tag:
                 raise ServiceError("cursor_expired", "the plan changed; ask for the first page")
             offset = int(parts[3])
         total = len(rows)
-        n = PAGE_ROWS
+        n = rows_per
         while True:
             chunk = rows[offset : offset + n]
             end = offset + len(chunk)
@@ -257,15 +283,146 @@ class AssemblyService:
                 "total": total, "returned": len(chunk),
                 "next_cursor": f"a1.{kind}.{tag}.{end}" if end < total else None,
             }  # fmt: skip
-            out: JsonDict = {"kind": kind, "clusters": chunk, "page": page}
+            out: JsonDict = {"kind": kind.split(":")[0], key: chunk, "page": page}
             if offset == 0:
                 out = {**head, **out}
             else:
-                out = {"kind": kind, "plan_hash": head.get("plan_hash"), "state_hash": head.get("state_hash"),
-                       "clusters": chunk, "page": page}  # fmt: skip
+                out = {"kind": kind.split(":")[0], "plan_hash": head.get("plan_hash"),
+                       "state_hash": head.get("state_hash"), key: chunk, "page": page}  # fmt: skip
             if _size(out) <= PAGE_CHARS or n <= 1:
                 return out
             n = max(1, n // 2)
+
+    # ------------------------------------------------------------------ compact read views
+
+    def _names(self) -> dict[str, str]:
+        return rv.sheet_label_names(self.s.planner_inputs().static)
+
+    def _label_rows(self, rows: list[JsonDict], doc: Mapping[str, Any] | None) -> None:
+        """Give plan and proposal rows a readable label (sheet blocks by the sheet's name) and their own
+        members as refs: at most ``MEMBER_REFS`` of them and ``members_more`` for the rest."""
+        names = self._names()
+        by_id: dict[str, Mapping[str, Any]] = {}
+        for c in (doc or {}).get("clusters", ()):
+            by_id[str(c.get("id"))] = c
+        for r in rows:
+            c = by_id.get(str(r["id"]))
+            if c is None:
+                continue
+            label = str(c.get("label", ""))
+            r["label"] = rv.display_label(label, names)
+            refs = sorted((str(m.get("ref", "")) for m in c.get("members", ())), key=rv._ref_key)  # pyright: ignore[reportPrivateUsage]
+            r["members"] = refs[: rv.MEMBER_REFS]
+            if len(refs) > rv.MEMBER_REFS:
+                r["members_more"] = len(refs) - rv.MEMBER_REFS
+
+    def _draft_doc(self, backend: SessionBackend, draft_hash: str) -> Mapping[str, Any] | None:
+        """The proposer's draft, for the member lists of the proposal rows. Kept for the last draft hash, so
+        the pages of one proposal compute it once more at most."""
+        hit = self._draft
+        if hit is not None and hit[0] == draft_hash:
+            return hit[1]
+        from copperlint.intent.assembly.params import from_doc as params_from_doc
+        from copperlint.intent.assembly.propose import propose_plan
+        from copperlint.solver.place.geom import outline_box
+
+        snap = backend.snapshot()
+        old = backend.store.read()
+        params = params_from_doc((old or {}).get("params"))
+        draft = propose_plan(
+            snap.static, snap.facts, snap.intent, params, outline_box(snap.placement.outline),
+            board_file=snap.board_file, at=backend.now(),
+        )  # fmt: skip
+        doc = model.normalize(draft.doc, snap.static)
+        if doc.get("plan_hash") == draft_hash:  # a draft of another state is used once, never kept
+            self._draft = (draft_hash, doc)
+        return doc
+
+    def _cluster_page(self, view: JsonDict, cid: str, cursor: str | None, ids: bool) -> JsonDict:
+        """One cluster, its members as compact rows (``ref``, ``sid``, and the tie, via and slack when set)
+        in pages. The full symbol path of a member is ``id`` and is left out (``get_assembly ids``)."""
+        members = view.pop("members")
+        rows: list[JsonDict] = []
+        for m in members:
+            row: JsonDict = {"ref": m["ref"], "sid": rv.short_id(str(m["id"]))}
+            if ids:
+                row["id"] = m["id"]
+            for k in ("tie", "via", "slack_mm"):
+                if m.get(k) is not None:
+                    row[k] = m[k]
+            rows.append(row)
+        names = self._names()
+        cl = view["cluster"]
+        sheet = rv.sheet_name_of(str(cl["label"]), names)
+        cl["label"] = rv.display_label(str(cl["label"]), names)
+        if sheet:
+            cl["sheet"] = sheet
+        return self._page(
+            f"cluster:{cid}", None, view, rows, cursor, str(view["plan_hash"]),
+            first_only=False, key="members", rows_per=200,
+        )  # fmt: skip
+
+    def _ties_page(self, backend: SessionBackend, cursor: str | None) -> JsonDict:
+        """The proposer's schematic-based ties (``basis: schematic``): which part a placement rule binds to
+        which seed, however the board is placed now. Lost ties name the seed the part went to."""
+        from copperlint.intent.assembly.params import from_doc as params_from_doc
+        from copperlint.intent.assembly.ties import derive_ties
+
+        snap = backend.snapshot()
+        old = backend.store.read()
+        ts = derive_ties(snap.static, snap.facts, snap.intent, params_from_doc((old or {}).get("params")))
+        fps = snap.static.footprints
+        rows: list[JsonDict] = []
+        for t in (*ts.ties, *ts.lost):
+            row: JsonDict = {"sat": fps[t.sat].ref, "seed": fps[t.seed].ref, "rule": t.rule, "via": t.via}
+            if t.lost:
+                row["lost"] = True
+                if t.to is not None:
+                    row["to"] = fps[t.to].ref
+            rows.append(row)
+        rows.sort(
+            key=lambda r: (r["rule"], rv._ref_key(r["seed"]), rv._ref_key(r["sat"]), r.get("lost", False))
+        )  # pyright: ignore[reportPrivateUsage]
+        head: JsonDict = {
+            "kind": "ties", "plan_hash": model.plan_hash(old) if old else None, "state_hash": snap.state_hash,
+            "basis": "schematic", "notes": [n[:120] for n in ts.notes[:3]],
+        }  # fmt: skip
+        return self._page(
+            "ties", None, head, rows, cursor, snap.state_hash, first_only=False, key="ties", rows_per=TIE_ROWS
+        )
+
+    def fill_card_packages(self, out: JsonDict) -> JsonDict:
+        """The card builder reads the package of a member from the footprint, which has none; the facts
+        know it. Fill ``unknown`` from the facts (the card is built in ``copperlint.assembling``). A
+        failure here (the board busy, the session gone) leaves the card as it is: the step it reports has
+        already happened. The card stays within its size budget."""
+        try:
+            return self._fill_card_packages(out)
+        except Exception:  # noqa: BLE001 - never lose a committed step's card over a label
+            return out
+
+    def _fill_card_packages(self, out: JsonDict) -> JsonDict:
+        card = out.get("card") if out.get("kind") == "step" else out
+        cl = card.get("cluster") if isinstance(card, dict) else None
+        if not isinstance(cl, dict) or not cl.get("members"):
+            return out
+        inputs = self.s.planner_inputs()
+        key_of: dict[str, list[str]] = {}
+        for fp in inputs.static.footprints:
+            key_of.setdefault(fp.ref, []).append(fp.key)
+        pkg = {
+            str(c["id"]): str(c.get("package_class", ""))
+            for c in inputs.facts.get("components", ())
+            if isinstance(c, Mapping) and c.get("id")
+        }
+        for m in cl["members"]:
+            keys = key_of.get(str(m[0]), [])
+            if len(m) >= 3 and m[2] == "unknown" and len(keys) == 1 and pkg.get(keys[0]):
+                m[2] = pkg[keys[0]][:12]
+        while _size(card) > CARD_BYTES and cl["members"]:
+            cl["members"].pop()
+            cl["more"] = int(cl.get("more", 0)) + 1
+        return out
 
     # ------------------------------------------------------------------ waiting
 
@@ -362,7 +519,7 @@ class AssemblyService:
                     into=args.get("into"), source=source,
                 )  # fmt: skip
                 self._emit(asm)
-                return {"kind": "step", **out}
+                return self.fill_card_packages({"kind": "step", **out})
         except AssemblyError as exc:
             raise to_service_error(exc) from exc
 
@@ -472,8 +629,10 @@ class AssemblyService:
             "committed" if res.get("committed") else ("rolled_back" if res.get("rolled_back") else "skipped")
         )
         card = holder.get("card") or {}
-        return {"kind": "step", "step_id": res.get("last_step_id"), "answer": "auto", "result": result,
-                "job": job.id, "moved": 0, "auto": res, "card": card, "plan_hash": card.get("plan_hash")}  # fmt: skip  # noqa: E501
+        return self.fill_card_packages(
+            {"kind": "step", "step_id": res.get("last_step_id"), "answer": "auto", "result": result,
+             "job": job.id, "moved": 0, "auto": res, "card": card, "plan_hash": card.get("plan_hash")}
+        )  # fmt: skip
 
     # ------------------------------------------------------------------ the card
 

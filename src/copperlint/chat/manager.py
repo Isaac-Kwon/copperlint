@@ -108,6 +108,9 @@ ROLE_TOOLS: dict[str, tuple[str, ...]] = {
     "planner": (
         *READ_TOOLS,
         "get_planner_context",
+        "get_pins",
+        "get_board_digest",
+        "get_project_docs",
         "propose_intent",
         "get_assembly",
         "propose_assembly",
