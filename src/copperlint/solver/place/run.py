@@ -1,0 +1,238 @@
+"""Stage orchestration: anchor snap, constructive start, legalise, anneal (opt-in), greedy polish."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from typing import Any
+
+from copperlint.core.model import BoardStatic, Placement, Routing
+from copperlint.core.units import mm_to_nm
+from copperlint.rules.registry import RuleSet
+from copperlint.solver.place.anneal import _better, anneal  # pyright: ignore[reportPrivateUsage]
+from copperlint.solver.place.config import PlaceConfig
+from copperlint.solver.place.constraints import Constraints, build_constraints
+from copperlint.solver.place.evaluator import Key, Pose
+from copperlint.solver.place.explain import Recorder, StageRecord
+from copperlint.solver.place.geom import Shapes, outline_box
+from copperlint.solver.place.groups import Group, derive
+from copperlint.solver.place.initial import initial_stage
+from copperlint.solver.place.legalise import legalise
+from copperlint.solver.place.moves import Mover
+from copperlint.solver.place.objective import Objective
+from copperlint.solver.place.polish import Polisher, tolerance
+from copperlint.solver.rng import Rng
+
+FROZEN_BY_USER = ("locked", "intent_lock", "held")
+
+
+@dataclass(slots=True)
+class PlaceResult:
+    """What a run produced. Keys exclude rules that need routing (the caller's full lint reports them)."""
+
+    placement: Placement
+    start: Placement
+    constraints: Constraints
+    groups: tuple[Group, ...]
+    group_notes: tuple[str, ...]
+    stages: list[StageRecord]
+    recorder: Recorder
+    key_before: Key
+    key_after: Key
+    unplaceable: list[tuple[int, str]]
+    snapped_anchors: tuple[int, ...]
+    anchor_notes: list[str]
+    side_proposals: list[tuple[int, float]]
+    skipped_rules: dict[str, str]
+    frozen_cost_rules: tuple[str, ...]
+    deterministic: bool
+    moved: tuple[int, ...] = field(default=())
+
+
+def snap_anchors(
+    obj: Objective, cons: Constraints, shapes: Shapes, rec: Recorder
+) -> tuple[list[int], list[str]]:
+    """Stage 0: move each anchored part (not frozen by lock, intent lock or hold) onto its anchor."""
+    done: list[int] = []
+    notes: list[str] = []
+    ob = outline_box(obj.base.outline)
+    for a in cons.anchors:
+        r = a.row
+        assert r is not None
+        ref = obj.static.footprints[r].ref
+        if any(why in FROZEN_BY_USER for why in cons.reasons[r]):
+            notes.append(f"{ref}: anchor {a.entry} not applied, part is locked or held")
+            continue
+        x, y, rot, side = obj.pose(r)
+        if a.side is not None and side != a.side:
+            notes.append(f"{ref}: anchor {a.entry} needs the other side; side changes are proposals")
+        if a.rot is not None:
+            rot = a.rot
+        if a.at is not None:
+            x, y = a.at
+        if a.edge is not None:
+            box = shapes.mount_box(r, x, y, rot, side)
+            if box is not None:
+                if a.edge == "N":
+                    y += (ob[1] - a.overhang) - box[1]
+                elif a.edge == "S":
+                    y += (ob[3] + a.overhang) - box[3]
+                elif a.edge == "W":
+                    x += (ob[0] - a.overhang) - box[0]
+                else:
+                    x += (ob[2] + a.overhang) - box[2]
+        if (x, y, rot) == obj.pose(r)[:3]:
+            continue
+        from copperlint.rules.base import Move
+
+        mv = Move((r,), (x,), (y,), (rot,), (side,))
+        rec.commit(obj, "anchor", mv, obj.evaluate(mv, exact=False))
+        done.append(r)
+    return done, notes
+
+
+def _neighbours(static: BoardStatic, rows: set[int], plane: set[str]) -> set[int]:
+    nets: set[str] = set()
+    for r in rows:
+        nets.update(p.net for p in static.footprints[r].pads if p.net is not None and p.net not in plane)
+    out = set(rows)
+    for i, fp in enumerate(static.footprints):
+        if any(p.net in nets for p in fp.pads):
+            out.add(i)
+    return out
+
+
+def place(
+    static: BoardStatic,
+    placement: Placement,
+    routing: Routing,
+    intent: Mapping[str, Any],
+    fab: Mapping[str, Any],
+    ruleset: RuleSet,
+    facts: Mapping[str, Any],
+    config: PlaceConfig,
+    *,
+    clock: Callable[[], float] | None = None,
+) -> PlaceResult:
+    """Run the stages for ``config.mode`` and return the incumbent placement."""
+    if config.allow_side:
+        raise NotImplementedError("side changes are proposals only; allow_side is not supported yet")
+    cons = build_constraints(static, placement, routing, intent, facts, config)
+    obj = Objective.create(static, placement, routing, intent, fab, ruleset, facts, config)
+    shapes = Shapes(static)
+    limit = mm_to_nm(obj.param("PROX-DECAP", "max_distance_mm", 2.0))
+    groups, notes = derive(static, facts, cons, [obj.pose(i) for i in range(obj.n)], limit)
+    mover = Mover(obj, cons, shapes, groups)
+    rec = Recorder(static, config, clock, clock() if clock else 0.0)
+    rec.attach(obj)
+    rng = Rng(config.seed)
+    start_poses: tuple[Pose, ...] = obj.snapshot()
+    key_before = obj.key()
+    inc_key, inc_shape, inc_poses = key_before, obj.shape(), start_poses
+    unplaceable: list[tuple[int, str]] = []
+    touched: set[int] = set()
+    snapped: list[int] = []
+    anchor_notes: list[str] = []
+    mode = config.mode
+
+    def close(stopped: str = "converged") -> None:
+        nonlocal inc_key, inc_shape, inc_poses
+        name = rec.current.name if rec.current else ""
+        if config.drift_check == "stage" or (config.drift_check == "final" and name == "polish"):
+            obj.check_drift(name)
+        else:
+            obj.refresh_deferred()
+        rec.end(obj, stopped)
+        key, shape = obj.key(), obj.shape()
+        if _better(key, shape, inc_key, inc_shape):
+            inc_key, inc_shape, inc_poses = key, shape, obj.snapshot()
+
+    def moved_since(before: tuple[Pose, ...]) -> set[int]:
+        return {i for i in range(obj.n) if obj.pose(i) != before[i]}
+
+    # stage 0
+    if mode in ("readjust", "scratch") or config.snap_anchors:
+        before = obj.snapshot()
+        rec.begin("anchor_snap", obj)
+        snapped, anchor_notes = snap_anchors(obj, cons, shapes, rec)
+        close()
+        touched |= moved_since(before)
+    else:
+        rec.skipped("anchor_snap", obj)
+    # stage 1
+    if mode == "scratch":
+        before = obj.snapshot()
+        before_key = obj.key()
+        rec.begin("initial", obj)
+        initial_stage(obj, cons, shapes, mover, groups, facts, rec)
+        if obj.key()[:2] > before_key[:2]:
+            obj.set_poses(before)
+            rec.records[-1].status = "rejected"
+        close()
+        touched |= moved_since(before)
+    else:
+        rec.skipped("initial", obj)
+    # stage 2
+    if mode in ("readjust", "scratch") or obj.key()[0] > 0:
+        before = obj.snapshot()
+        rec.begin("legalise", obj)
+        res = legalise(obj, cons, shapes, rec)
+        unplaceable = res.unplaceable
+        close(rec.stop_reason() if rec.exhausted else "converged")
+        touched |= moved_since(before)
+    else:
+        rec.skipped("legalise", obj)
+    # stage 3
+    if config.anneal and mode != "readjust":
+        rec.begin("anneal", obj)
+        why = anneal(obj, cons, mover, groups, rec, rng)
+        close(why)
+    else:
+        rec.skipped("anneal", obj)
+    # stage 4
+    plane = {str(n["name"]) for n in facts.get("nets", ()) if n.get("plane_net")}
+    rows = _neighbours(static, touched, plane) if mode == "readjust" else None
+    rec.begin("polish", obj)
+    why = Polisher(obj, cons, shapes, mover, groups, rec, rows=rows).run()
+    close(why)
+    # incumbent
+    if _better(inc_key, inc_shape, obj.key(), obj.shape()):
+        obj.set_poses(inc_poses)
+    result = obj.current_placement()
+    key_after = obj.key()
+    moved = tuple(i for i in range(obj.n) if obj.pose(i) != start_poses[i])
+    return PlaceResult(
+        result,
+        placement,
+        cons,
+        groups,
+        notes,
+        rec.records,
+        rec,
+        key_before,
+        key_after,
+        unplaceable,
+        tuple(snapped),
+        anchor_notes,
+        _side_proposals(obj, cons) if "SIDE" in obj.rule_ids else [],
+        dict(obj.skipped),
+        tuple(obj.frozen_cost),
+        not rec.time_capped,
+        moved,
+    )
+
+
+def _side_proposals(obj: Objective, cons: Constraints) -> list[tuple[int, float]]:
+    """Rows whose side flip alone would not raise HARD and lowers the soft cost (evaluated, not applied)."""
+    from copperlint.rules.base import Move
+
+    out: list[tuple[int, float]] = []
+    tau = tolerance(obj.soft)
+    for r in range(obj.n):
+        if not cons.movable(r):
+            continue
+        x, y, rot, side = obj.pose(r)
+        ev = obj.evaluate(Move((r,), (x,), (y,), (rot,), (1 - side,)), forbid_hard_increase=True, exact=False)
+        if not ev.rejected and ev.hard <= (0, 0) and ev.dsoft < -tau:
+            out.append((r, -ev.dsoft))
+    return out

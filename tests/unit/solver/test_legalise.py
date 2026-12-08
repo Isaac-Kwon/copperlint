@@ -1,0 +1,125 @@
+"""The spiral legaliser on hand-made boards."""
+
+from __future__ import annotations
+
+import numpy as np
+from hard_boards import MM, Part, build, rect, row, smd_pad
+from placer_helpers import FAB, RULESET
+
+from copperlint.core.model import BoardStatic, Outline, Placement, Polygon, Routing, RuleArea
+from copperlint.solver.place import PlaceConfig
+from copperlint.solver.place.constraints import build_constraints
+from copperlint.solver.place.explain import Recorder
+from copperlint.solver.place.geom import Shapes
+from copperlint.solver.place.legalise import LegaliseResult, legalise, ring_points
+from copperlint.solver.place.objective import Objective
+
+
+def run_legalise(
+    static: BoardStatic, pl: Placement, rt: Routing, **cfg: object
+) -> tuple[Objective, LegaliseResult]:
+    config = PlaceConfig(**cfg)  # type: ignore[arg-type]
+    obj = Objective.create(static, pl, rt, {}, FAB, RULESET, {}, config)
+    cons = build_constraints(static, pl, rt, {}, {}, config)
+    rec = Recorder(static, config)
+    rec.attach(obj)
+    rec.begin("legalise", obj)
+    res = legalise(obj, cons, Shapes(static), rec)
+    return obj, res
+
+
+def test_ring_order_starts_north_west_and_runs_clockwise() -> None:
+    assert list(ring_points(0)) == [(0, 0)]
+    ring = list(ring_points(1))
+    assert ring[0] == (-1, -1) and ring[1] == (0, -1) and ring[2] == (1, -1)
+    assert ring[3] == (1, 0) and ring[5] == (0, 1) and ring[7] == (-1, 0)
+    assert len(ring) == 8 and len(set(ring)) == 8
+
+
+def test_overlapping_square_goes_to_the_nearest_free_grid_point() -> None:
+    # A is locked at the origin. B (1 mm square) sits 0.2 mm to its right. The ring spacing is a quarter of
+    # the side rounded up to the 0.1 mm grid: 0.3 mm. Free (touching is fine) needs |x| >= 1 or |y| >= 1;
+    # the first free point in ring order is ring 3, east column, top row: (0.2 + 0.9, -0.9) = (1.1, -0.9).
+    static, pl, rt = build([Part("A", MM, MM, 0, 0, locked=True), Part("B", MM, MM, 200_000, 0)])
+    obj, res = run_legalise(static, pl, rt)
+    b = row(static, "B")
+    assert obj.pose(b)[:2] == (1_100_000, -900_000)
+    assert obj.key()[:2] == (0, 0)
+    assert obj.pose(row(static, "A"))[:2] == (0, 0)
+    assert res.moved == [b] and not res.unplaceable
+
+
+def test_part_outside_the_edge_moves_inside() -> None:
+    outline = Outline(rect(0, 0, 20 * MM, 20 * MM))
+    static, pl, rt = build(
+        [
+            Part("A", MM, MM, 10 * MM, 10 * MM),
+            Part("B", MM, MM, 100_000, 5 * MM, pads=(smd_pad("1", -300_000, 0),)),
+        ],
+        outline,
+    )
+    # B's pad sticks out 0.3 mm over the left edge (a courtyard overhang alone is only soft)
+    obj, res = run_legalise(static, pl, rt)
+    assert obj.key()[:2] == (0, 0)
+    x, y, _, _ = obj.pose(row(static, "B"))
+    assert x - MM // 2 >= 0 and y - MM // 2 >= 0 and res.moved == [row(static, "B")]
+
+
+def test_keepout_is_respected() -> None:
+    outline = Outline(rect(0, 0, 20 * MM, 20 * MM))
+    area = RuleArea("ko", ("F.Cu",), rect(8 * MM, 8 * MM, 14 * MM, 14 * MM), ("footprints",))
+    static, pl, rt = build([Part("A", MM, MM, 9 * MM, 9 * MM)], outline, [area])
+    obj, res = run_legalise(static, pl, rt)
+    assert obj.key()[:2] == (0, 0) and res.moved == [0]
+    x, y, _, _ = obj.pose(0)
+    inside = 8 * MM < x + MM // 2 and x - MM // 2 < 14 * MM and 8 * MM < y + MM // 2 and y - MM // 2 < 14 * MM
+    assert not inside
+
+
+def test_a_full_board_reports_unplaceable_instead_of_raising() -> None:
+    outline = Outline(rect(0, 0, 2 * MM, 1 * MM))
+    static, pl, rt = build(
+        [Part("A", 2 * MM, MM, MM, MM // 2, locked=True), Part("B", 2 * MM, MM, MM + 100_000, MM // 2)],
+        outline,
+    )
+    obj, res = run_legalise(static, pl, rt, legalise_max_candidates=50)
+    assert [r for r, _ in res.unplaceable] == [row(static, "B")]
+    assert obj.key()[0] > 0
+
+
+def test_repeat_run_gives_the_same_bytes() -> None:
+    parts = [Part(f"P{i}", MM, MM, 3 * MM + (i % 3) * 200_000, 3 * MM + (i // 3) * 200_000) for i in range(6)]
+    outline = Outline(rect(0, 0, 30 * MM, 30 * MM))
+    static, pl, rt = build(parts, outline)
+    a, _ = run_legalise(static, pl, rt)
+    b, _ = run_legalise(static, pl, rt)
+    assert a.snapshot() == b.snapshot() and a.key()[:2] == (0, 0)
+
+
+def _inset(pts: np.ndarray, d: int) -> np.ndarray:
+    lo_x, lo_y, hi_x, hi_y = pts[:, 0].min(), pts[:, 1].min(), pts[:, 0].max(), pts[:, 1].max()
+    return np.array(
+        [[lo_x + d if p[0] == lo_x else hi_x - d, lo_y + d if p[1] == lo_y else hi_y - d] for p in pts],
+        dtype=np.int64,
+    )
+
+
+def test_readjust_after_shrinking_the_outline_only_moves_parts_in_violation() -> None:
+    from place_boards import synth
+    from placer_helpers import full_lint, run
+
+    static, pl0, rt, facts = synth(12, 4)
+    legal = run(static, pl0, rt, facts, seed=1).placement
+    assert full_lint(static, legal, rt, facts)["summary"]["hard"] == 0
+    shrunk = Outline(Polygon(_inset(legal.outline.outer.pts, 4 * MM)))
+    tight = Placement(
+        x=legal.x, y=legal.y, rot=legal.rot, side=legal.side, locked=legal.locked, outline=shrunk
+    )
+    body = full_lint(static, tight, rt, facts)
+    violating = {static.index[i] for v in body["violations"] if v["tier"] == "HARD" for i in v["ids"]}
+    assert violating
+    obj, lres = run_legalise(static, tight, rt)
+    assert set(lres.moved) <= violating
+    res = run(static, tight, rt, facts, mode="readjust", seed=1)
+    assert res.key_after[:2] == (0, 0)
+    assert next(s for s in res.stages if s.name == "legalise").status == "ran"

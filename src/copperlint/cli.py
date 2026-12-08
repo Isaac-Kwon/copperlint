@@ -110,6 +110,38 @@ def _cmd_facts(ns: argparse.Namespace) -> int:
     return EXIT_CLEAN
 
 
+def _cmd_place(ns: argparse.Namespace) -> int:
+    from copperlint.pipeline import PipelineError
+    from copperlint.placing import DEFAULT_BUDGET, place_board
+    from copperlint.placing import summary_text as place_summary
+    from copperlint.solver.place import PlaceConfig
+
+    cfg = PlaceConfig(
+        mode=ns.mode,
+        seed=ns.seed,
+        max_candidates=ns.budget if ns.budget is not None else DEFAULT_BUDGET,
+        anneal=ns.anneal,
+        move_routed=ns.move_routed,
+    )
+    try:
+        outcome = place_board(
+            ns.board,
+            ns.out,
+            fab=ns.fab,
+            intent=ns.intent,
+            config=cfg,
+            result_path=ns.result,
+            moves_path=ns.moves,
+            overwrite_copy=ns.overwrite_copy,
+        )
+    except (PipelineError, ValueError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    sys.stdout.write(place_summary(outcome.result))
+    sys.stdout.write(f"wrote {outcome.out} and {outcome.result_path}\n")
+    return EXIT_HARD if outcome.result["body"]["score_after"]["hard"] else EXIT_CLEAN
+
+
 class _Parser(argparse.ArgumentParser):
     def error(self, message: str) -> Any:  # argparse exits 2 by default; keep that, say it plainly
         self.print_usage(sys.stderr)
@@ -144,6 +176,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     from copperlint.render.cli import add_parser as add_render_parser
 
     add_render_parser(sub)
+    pl = sub.add_parser("place", help="place a board with the deterministic placer; writes a separate copy")
+    pl.add_argument("board", type=Path)
+    pl.add_argument("-o", "--out", type=Path, required=True, help="path of the new .kicad_pcb copy")
+    pl.add_argument("--mode", choices=("improve", "readjust", "scratch"), default="improve")
+    pl.add_argument("--seed", type=int, default=1)
+    pl.add_argument("--budget", type=int, help="cap on candidate evaluations (default 2000000)")
+    pl.add_argument("--fab", help="fab profile name or path")
+    pl.add_argument("--intent", type=Path, help="design intent YAML")
+    pl.add_argument("--anneal", action="store_true", help="add the annealing stage (off by default)")
+    pl.add_argument("--move-routed", action="store_true", help="also move parts that have copper attached")
+    pl.add_argument("--result", type=Path, help="result file (default: <out>.place.json)")
+    pl.add_argument("--moves", type=Path, help="write the accepted-move log (JSON lines) here")
+    pl.add_argument("--overwrite-copy", action="store_true", help="replace an existing output copy")
     from copperlint.daemon.cli import add_parsers as add_daemon_parsers
 
     add_daemon_parsers(sub)
@@ -162,6 +207,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _cmd_lint(ns)
     if ns.command == "facts":
         return _cmd_facts(ns)
+    if ns.command == "place":
+        return _cmd_place(ns)
     if ns.command == "render":
         from copperlint.render.cli import run as run_render
 

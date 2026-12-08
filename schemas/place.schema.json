@@ -1,0 +1,83 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://copperlint.dev/schemas/place@0.json",
+  "title": "copperlint placer result",
+  "description": "Result of one placer run. Version @0 may change until the contracts freeze at @1. Split like the report: `envelope` (time, wall clock, tool, body hash; never compared) and `body` (byte-identical for the same inputs, config and seed on one platform when `deterministic` is true). Positions are KiCad board coordinates (y down), mm; angles in degrees; costs rounded half to even to 6 decimals.",
+  "type": "object",
+  "required": ["schema", "envelope", "body"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"const": "copperlint/place@0"},
+    "envelope": {
+      "type": "object",
+      "required": ["generated_at", "tool", "body_hash"],
+      "additionalProperties": false,
+      "properties": {
+        "generated_at": {"type": "string", "format": "date-time"},
+        "wall_s": {"type": "number", "minimum": 0},
+        "tool": {
+          "type": "object",
+          "required": ["name", "version"],
+          "additionalProperties": false,
+          "properties": {"name": {"const": "copperlint"}, "version": {"type": "string"}}
+        },
+        "body_hash": {"$ref": "#/$defs/hash"}
+      }
+    },
+    "body": {
+      "type": "object",
+      "required": [
+        "config", "seed", "mode", "start_state_hash", "result_state_hash", "frozen", "groups", "stages", "moved",
+        "unplaceable", "score_before", "score_after", "by_rule", "top_parts", "proposals", "routing_rules_worsened",
+        "deterministic"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "config": {
+          "type": "object",
+          "required": ["config_hash", "mode", "seed"],
+          "properties": {"config_hash": {"$ref": "#/$defs/hash"}, "mode": {"enum": ["improve", "readjust", "scratch"]}, "seed": {"type": "integer"}}
+        },
+        "seed": {"type": "integer"},
+        "mode": {"enum": ["improve", "readjust", "scratch"]},
+        "start_state_hash": {"$ref": "#/$defs/hash"},
+        "result_state_hash": {"$ref": "#/$defs/hash"},
+        "frozen": {"type": "array", "items": {"type": "object", "required": ["id", "ref", "reasons"], "properties": {"id": {"type": "string"}, "ref": {"type": "string"}, "reasons": {"type": "array", "items": {"enum": ["locked", "intent_lock", "held", "anchor", "mechanical", "routed_copper", "macro"]}}}}},
+        "groups": {"type": "array", "items": {"type": "object", "required": ["id", "kind", "lead", "members", "macro"], "properties": {"id": {"type": "string"}, "kind": {"enum": ["intent", "decap", "xtal"]}, "lead": {"type": "string"}, "members": {"type": "array", "items": {"type": "string"}}, "macro": {"type": "boolean"}}}},
+        "stages": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "status", "candidates", "accepted", "refresh_jumps", "key_before", "key_after", "stopped"],
+            "properties": {
+              "name": {"enum": ["anchor_snap", "initial", "legalise", "anneal", "polish"]},
+              "status": {"enum": ["ran", "skipped", "rejected"]},
+              "candidates": {"type": "integer", "minimum": 0},
+              "accepted": {"type": "integer", "minimum": 0},
+              "refresh_jumps": {"type": "integer", "minimum": 0},
+              "key_before": {"$ref": "#/$defs/key"},
+              "key_after": {"$ref": "#/$defs/key"},
+              "stopped": {"enum": ["converged", "budget", "time_cap"]}
+            }
+          }
+        },
+        "moved": {"type": "array", "items": {"type": "object", "required": ["id", "ref", "from", "to"], "properties": {"id": {"type": "string"}, "ref": {"type": "string"}, "from": {"$ref": "#/$defs/pose"}, "to": {"$ref": "#/$defs/pose"}}}},
+        "unplaceable": {"type": "array", "items": {"type": "object", "required": ["id", "ref", "reason"], "properties": {"id": {"type": "string"}, "ref": {"type": "string"}, "reason": {"type": "string"}}}},
+        "score_before": {"$ref": "#/$defs/score"},
+        "score_after": {"$ref": "#/$defs/score"},
+        "by_rule": {"type": "array", "items": {"type": "object", "required": ["rule", "tier", "before", "after", "delta", "verdict"], "properties": {"rule": {"type": "string"}, "tier": {"enum": ["HARD", "SOFT"]}, "before": {"type": "object"}, "after": {"type": "object"}, "delta": {"type": "number"}, "verdict": {"enum": ["improved", "worsened", "same"]}}}},
+        "top_parts": {"type": "array", "maxItems": 10, "items": {"type": "object", "required": ["id", "ref", "gain"], "properties": {"id": {"type": "string"}, "ref": {"type": "string"}, "gain": {"type": "number"}}}},
+        "proposals": {"type": "object", "required": ["side_flips"], "properties": {"side_flips": {"type": "array", "items": {"type": "object", "required": ["id", "ref", "gain"], "properties": {"id": {"type": "string"}, "ref": {"type": "string"}, "gain": {"type": "number"}}}}}},
+        "skipped_rules": {"type": "object", "additionalProperties": {"type": "string"}},
+        "routing_rules_worsened": {"type": "boolean"},
+        "deterministic": {"type": "boolean"}
+      }
+    }
+  },
+  "$defs": {
+    "hash": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "key": {"type": "array", "prefixItems": [{"type": "integer"}, {"type": "integer"}, {"type": "number"}], "minItems": 3, "maxItems": 3},
+    "pose": {"type": "object", "required": ["x_mm", "y_mm", "rot_deg", "side"], "properties": {"x_mm": {"type": "number"}, "y_mm": {"type": "number"}, "rot_deg": {"type": "number"}, "side": {"enum": ["top", "bottom"]}}},
+    "score": {"type": "object", "required": ["hard", "hard_magnitude", "soft_cost"], "properties": {"hard": {"type": "integer"}, "hard_magnitude": {"type": "number"}, "soft_cost": {"type": "number"}}}
+  }
+}

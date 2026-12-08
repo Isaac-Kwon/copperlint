@@ -1,0 +1,231 @@
+"""The I/O side of the placer (mirrors ``pipeline.py``): load a board, run the solver, write a separate copy.
+
+``copperlint place BOARD -o COPY`` never writes ``BOARD``: the patched text goes to ``COPY`` (refused when it
+is the input, exists without ``--overwrite-copy``, or lies in a ``private`` folder of this repository), next
+to a result file in the ``copperlint/place@0`` shape.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Final
+
+from copperlint import __version__
+from copperlint.core.model import BoardStatic, Placement
+from copperlint.core.units import nm_to_mm, round_cost
+from copperlint.io.kicad_file.pose_patch import patch_poses
+from copperlint.pipeline import (
+    ROOT,
+    PipelineError,
+    _board_provider,  # pyright: ignore[reportPrivateUsage]
+    _load_text_and_board,  # pyright: ignore[reportPrivateUsage]
+    default_ruleset,
+    load_fab,
+    load_intent,
+)
+from copperlint.rules.engine import lint
+from copperlint.rules.report import body_hash
+from copperlint.solver.place import PlaceConfig, PlaceResult, place
+
+PLACE_SCHEMA: Final = "copperlint/place@0"
+DEFAULT_BUDGET: Final = 2_000_000
+
+
+@dataclass(slots=True)
+class PlaceOutcome:
+    result: dict[str, Any]
+    out: Path
+    result_path: Path
+    moves: bytes
+    text: str
+
+
+def check_output_path(board: Path, out: Path, overwrite_copy: bool) -> None:
+    """Refuse every target that is not a fresh separate copy."""
+    b, o = board.resolve(), out.resolve()
+    if b == o:
+        raise PipelineError("refusing to write the input board; give a separate output path")
+    if o.exists() and not overwrite_copy:
+        raise PipelineError(f"{out} exists; use --overwrite-copy to replace it")
+    for private in (ROOT / "private", ROOT / "docs" / "private"):
+        if o == private.resolve() or private.resolve() in o.parents:
+            raise PipelineError("refusing to write inside a private folder")
+
+
+def _pose_json(static: BoardStatic, p: Placement, i: int) -> dict[str, Any]:
+    ox, oy = static.origin
+    return {
+        "x_mm": nm_to_mm(int(p.x[i]) + ox),
+        "y_mm": nm_to_mm(int(p.y[i]) + oy),
+        "rot_deg": int(p.rot[i]) / 1000,
+        "side": "bottom" if int(p.side[i]) else "top",
+    }
+
+
+def _score(report: Mapping[str, Any]) -> dict[str, Any]:
+    s = report["body"]["summary"]
+    return {"hard": s["hard"], "hard_magnitude": s["hard_magnitude"], "soft_cost": s["soft_cost"]}
+
+
+def _by_rule(before: Mapping[str, Any], after: Mapping[str, Any]) -> list[dict[str, Any]]:
+    b, a = before["body"]["summary"]["by_rule"], after["body"]["summary"]["by_rule"]
+    tiers = {r: v["tier"] for r, v in after["body"]["ruleset"]["rules"].items()}
+    out: list[dict[str, Any]] = []
+    for rule in sorted(set(b) | set(a)):
+        rb, ra = b.get(rule, {"count": 0}), a.get(rule, {"count": 0})
+        key = "magnitude" if "magnitude" in rb or "magnitude" in ra else "cost"
+        vb, va = float(rb.get(key, 0.0)), float(ra.get(key, 0.0))
+        delta = round_cost(va - vb)
+        worse = (ra["count"], va) > (rb["count"], vb)
+        better = (ra["count"], va) < (rb["count"], vb)
+        out.append(
+            {
+                "rule": rule,
+                "tier": tiers.get(rule, "SOFT" if key == "cost" else "HARD"),
+                "before": {"count": rb["count"], key: vb},
+                "after": {"count": ra["count"], key: va},
+                "delta": delta,
+                "verdict": "worsened" if worse else "improved" if better else "same",
+            }
+        )
+    return out
+
+
+def build_body(
+    static: BoardStatic,
+    res: PlaceResult,
+    config: PlaceConfig,
+    before: Mapping[str, Any],
+    after: Mapping[str, Any],
+) -> dict[str, Any]:
+    fps = static.footprints
+    moved = [
+        {
+            "id": fps[i].key,
+            "ref": fps[i].ref,
+            "from": _pose_json(static, res.start, i),
+            "to": _pose_json(static, res.placement, i),
+        }
+        for i in res.moved
+    ]
+    frozen = [
+        {"id": fps[i].key, "ref": fps[i].ref, "reasons": list(r)}
+        for i, r in enumerate(res.constraints.reasons)
+        if r
+    ]
+    groups = [
+        {
+            "id": g.id,
+            "kind": g.kind,
+            "lead": fps[g.lead].key,
+            "members": [fps[m].key for m in g.members],
+            "macro": g.macro,
+        }
+        for g in res.groups
+    ]
+    return {
+        "config": {**config.as_dict(), "config_hash": config.config_hash()},
+        "seed": config.seed,
+        "mode": config.mode,
+        "start_state_hash": before["body"]["state_hash"],
+        "result_state_hash": after["body"]["state_hash"],
+        "frozen": frozen,
+        "groups": groups,
+        "stages": [s.as_dict() for s in res.stages],
+        "moved": moved,
+        "unplaceable": [{"id": fps[i].key, "ref": fps[i].ref, "reason": why} for i, why in res.unplaceable],
+        "score_before": _score(before),
+        "score_after": _score(after),
+        "by_rule": _by_rule(before, after),
+        "top_parts": [
+            {"id": fps[i].key, "ref": fps[i].ref, "gain": round_cost(-g)} for i, g in res.recorder.top_parts()
+        ],
+        "proposals": {
+            "side_flips": [
+                {"id": fps[i].key, "ref": fps[i].ref, "gain": round_cost(g)} for i, g in res.side_proposals
+            ]
+        },
+        "skipped_rules": dict(sorted(res.skipped_rules.items())),
+        "routing_rules_worsened": False,
+        "deterministic": res.deterministic,
+    }
+
+
+def place_board(
+    board: Path,
+    out: Path,
+    *,
+    fab: str | Path | None = None,
+    intent: Path | None = None,
+    config: PlaceConfig | None = None,
+    result_path: Path | None = None,
+    moves_path: Path | None = None,
+    overwrite_copy: bool = False,
+) -> PlaceOutcome:
+    """Place ``board`` and write the patched copy ``out``, the result file and optionally the move log."""
+    cfg = config or PlaceConfig()
+    check_output_path(board, out, overwrite_copy)
+    if moves_path is not None and cfg.log_level != "accepted":
+        cfg = replace(cfg, log_level="accepted")
+    _, read = _load_text_and_board(board)
+    raw = board.read_bytes().decode("utf-8")
+    static, start, routing = read.static, read.placement, read.routing
+    if cfg.mode == "scratch" and (routing.tracks or routing.arcs or routing.vias) and not cfg.move_routed:
+        raise PipelineError(
+            "scratch mode on a routed board needs --move-routed (the old copper stays in the copy)"
+        )
+    fab_doc, intent_doc = load_fab(fab), load_intent(intent)
+    rs = default_ruleset()
+    facts = _board_provider(raw, read, None)(static, start, routing, intent_doc)
+    t0 = time.monotonic()
+    res = place(static, start, routing, intent_doc, fab_doc, rs, facts, cfg)
+    wall = time.monotonic() - t0
+    before = lint(static, start, routing, intent_doc, fab_doc, rs, facts=facts)
+    after = lint(static, res.placement, routing, intent_doc, fab_doc, rs, facts=facts)
+    body = build_body(static, res, cfg, before, after)
+    body["routing_rules_worsened"] = _routing_worsened(body)
+    doc: dict[str, Any] = {
+        "schema": PLACE_SCHEMA,
+        "envelope": {
+            "generated_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "wall_s": round(wall, 3),
+            "tool": {"name": "copperlint", "version": __version__},
+            "body_hash": body_hash(body),
+        },
+        "body": body,
+    }
+    patched = patch_poses(raw, static, start, res.placement)
+    out.write_bytes(patched.encode("utf-8"))
+    rp = result_path if result_path is not None else out.with_name(out.name + ".place.json")
+    rp.write_text(json.dumps(doc, sort_keys=True, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    log = res.recorder.move_log_bytes()
+    if moves_path is not None:
+        moves_path.write_bytes(log)
+    return PlaceOutcome(doc, out, rp, log, patched)
+
+
+def _routing_worsened(body: Mapping[str, Any]) -> bool:
+    return any(r["verdict"] == "worsened" and r["tier"] == "HARD" for r in body["by_rule"])
+
+
+def summary_text(doc: Mapping[str, Any]) -> str:
+    b = doc["body"]
+    s0, s1 = b["score_before"], b["score_after"]
+    lines = [
+        f"mode {b['mode']}  seed {b['seed']}  moved {len(b['moved'])} parts, {len(b['frozen'])} frozen",
+        f"HARD {s0['hard']} -> {s1['hard']}   magnitude {s0['hard_magnitude']} -> {s1['hard_magnitude']} mm"
+        f"   SOFT {s0['soft_cost']} -> {s1['soft_cost']}",
+    ]
+    for st in b["stages"]:
+        lines.append(
+            f"  {st['name']:<12} {st['status']:<8} candidates {st['candidates']:>7}"
+            f"  accepted {st['accepted']:>5}  {st['stopped']}"
+        )
+    for u in b["unplaceable"]:
+        lines.append(f"  unplaceable {u['ref']}: {u['reason']}")
+    return "\n".join(lines) + "\n"
