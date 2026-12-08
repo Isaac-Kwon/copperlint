@@ -61,7 +61,9 @@ def decide(card: Mapping[str, Any]) -> Answer:
     if phase == "stage":
         if _int(card, "local_hard") == 0 and attempts < MAX_ATTEMPTS:
             return Answer("accept")
-        if attempts < MAX_ATTEMPTS and _cut(card):
+        if attempts < MAX_ATTEMPTS and _cut(card) and card.get("kind") != "block":
+            # a block is not retried: its children are staged bodies already, so splitting it (they go to
+            # the floor one by one) is cheaper than another capped run over all of them
             return Answer("retry", None, "local HARD findings in a cut run")
         if card.get("kind") == "block" or _int(card, "members") >= SPLIT_MIN_MEMBERS:
             return Answer("split", None, "still HARD")

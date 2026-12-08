@@ -26,6 +26,9 @@ from copperlint.solver.place.constraints import build_constraints
 from .memory import MemoryBackend
 
 MAX_STEPS: Final = 2000
+ASSEMBLY_BOX: Final = 10
+"""The assembly arm's wall-clock box in scratch time caps: past it the remaining stage and floor steps are
+skipped (their parts go to fill), then fill and refine run as usual."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,7 +100,8 @@ def _scratch(board: Path, cfg: RunCfg) -> dict[str, Any]:
 
 def _assembly(board: Path, cfg: RunCfg) -> dict[str, Any]:
     """The staged assembly run with the default policy (plan proposal, review skipped, ``auto`` to the end).
-    ``cfg.time_cap_s`` and ``max_candidates`` do not apply: the plan's own caps do (default parameters)."""
+    The plan's own caps apply per step (default parameters); the whole run is boxed at ``ASSEMBLY_BOX`` times
+    ``cfg.time_cap_s`` (then the clusters left are skipped, flagged ``boxed``)."""
     from copperlint.assembling import Assembler
 
     cfg.work.mkdir(parents=True, exist_ok=True)
@@ -109,6 +113,7 @@ def _assembly(board: Path, cfg: RunCfg) -> dict[str, Any]:
     asm.propose(start="proposal", replace=False, ops=ops, expected=None, dry_run=False)
     phases: dict[str, int] = {}
     capped = False
+    boxed = False
     stopped = "max_steps"
     for _ in range(MAX_STEPS):
         card = asm.card()
@@ -117,6 +122,10 @@ def _assembly(board: Path, cfg: RunCfg) -> dict[str, Any]:
             break
         capped = capped or bool(card.get("time_capped"))
         phases[card["phase"]] = phases.get(card["phase"], 0) + 1
+        if card["phase"] in ("stage", "floor") and time.monotonic() - t0 > ASSEMBLY_BOX * cfg.time_cap_s:
+            boxed = True
+            asm.answer(card["step_id"], "skip", source="policy")
+            continue
         res = asm.auto(1)
         if res["stopped"] not in ("max_steps", "done"):
             stopped = str(res["stopped"])
@@ -143,6 +152,7 @@ def _assembly(board: Path, cfg: RunCfg) -> dict[str, Any]:
         "commits": be.commits,
         "skipped_steps": sum(1 for e in log if e.get("result") == "skipped"),
         "stopped": stopped,
+        "boxed": boxed,
     }
 
 

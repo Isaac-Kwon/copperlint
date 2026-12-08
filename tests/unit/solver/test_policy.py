@@ -12,6 +12,8 @@ def test_stage_rows() -> None:
     assert decide({"phase": "stage", "local_hard": 0, "attempts": 3, "members": 1}).action == "skip"
     assert decide({"phase": "stage", "local_hard": 2, "attempts": 2, "time_capped": True}).action == "retry"
     assert decide({"phase": "stage", "local_hard": 2, "attempts": 0, "out_of_budget": True}).action == "retry"
+    blk = {"phase": "stage", "local_hard": 2, "attempts": 0, "time_capped": True, "kind": "block"}
+    assert decide(blk).action == "split"
     # a run that ended on its own is not retried: split (or skip) at once
     assert decide({"phase": "stage", "local_hard": 2, "attempts": 0, "members": 3}).action == "split"
     assert (
