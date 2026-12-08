@@ -186,7 +186,7 @@ class BoardSessionService(Protocol):
         scratch or improve from the board state; ``time_cap_s`` caps the wall time (the incumbent applies)."""
         ...
 
-    def cancel_job(self, job: str) -> JsonDict:
+    def cancel_job(self, job: str, actor: str = "human") -> JsonDict:
         """Stop a running placer job: it ends ``cancelled`` with nothing applied. Returns the job view."""
         ...
 

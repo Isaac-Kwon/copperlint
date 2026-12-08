@@ -630,7 +630,7 @@ class FakeBoard:
         self.placer_calls.append((mode, seed, actor, time_cap_s))
         return "job-1"
 
-    def cancel_job(self, job: str) -> JsonDict:
+    def cancel_job(self, job: str, actor: str = "human") -> JsonDict:
         self.cancelled.append(job)
         return {"job": job, "kind": "place", "status": "cancelled", "result": {"applied": False}}
 

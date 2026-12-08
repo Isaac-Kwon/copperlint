@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  bulkCardText,
   boxOnPicture, connectionView, controlsState, filterViolations, flowCopyText, flowView, hitTest, logEntryLine, newModel, pictureToBoard,
   overlayLayerOptions, reduce, resultText, scoreView, selectedRowIds, sessionFromSearch, sortViolations, trendSeries,
 } from "../../src/copperlint/dashboard/static/pure.js";
@@ -256,4 +257,15 @@ test("flow view: a running placer disables its button; a finished board says wha
   assert.equal(done.next, "The board is placed and checked: route it in KiCad.");
   assert.equal(flowView(null), null);
   assert.equal(flowCopyText({ kind: "kicad", label: "x", text: "y" }), "");
+});
+
+test("the bulk change card and the release-all action", () => {
+  assert.equal(bulkCardText({ pending_bulk_change: null }), null);
+  assert.match(bulkCardText({ pending_bulk_change: { count: 25 } }), /^25 parts changed in KiCad at once \(Update PCB\?\)/);
+  const live = (board) => ({ mode: "live", connection: "connected", board });
+  assert.equal(controlsState(live({ held: 0 })).releaseAll.enabled, false);
+  assert.equal(controlsState(live({ held: 3 })).releaseAll.enabled, true);
+  assert.match(resultText("bulk", { decision: "hold", count: 4 }), /Holding 4/);
+  assert.match(resultText("bulk", { decision: "leave", count: 4 }), /4 part\(s\) left movable/);
+  assert.match(resultText("releaseAll", { released: ["C1", "C2"] }), /2 part/);
 });

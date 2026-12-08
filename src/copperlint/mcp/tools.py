@@ -72,6 +72,8 @@ class McpSession:
     rollbacks: int = 0
     busy_s: float = 0.0
     lock: threading.Lock = field(default_factory=threading.Lock)
+    should_yield: Callable[[], bool] | None = None
+    """Set while a call runs: true when a long wait should end (a call is queued, or it is cancelled)."""
 
     @property
     def actor(self) -> str:
@@ -551,7 +553,7 @@ def _summary(env: ToolEnv, ms: McpSession, s: BoardSessionService, info: Mapping
             "outline_bbox_mm": b.get("outline_bbox_mm"),
             "overlay_layer": ov.get("layer"),
         },
-        "pending_bulk_change": info.get("pending_bulk_change"),
+        "pending_bulk_change": _pending_bulk(info),
         "state_hash": info.get("state_hash"),
         "placement_hash": info.get("placement_hash"),
         "score": info.get("score"),
@@ -634,6 +636,17 @@ def t_open_session(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
             + "; pass fresh: true to close it and read the file again"
         )
     return out
+
+
+WINDOW_BULK_ACTION = (
+    'only the person decides, in the copperlint window card "parts changed in KiCad at once": '
+    "Hold them or Leave movable. Until then these parts count as held."
+)
+
+
+def _pending_bulk(info: Mapping[str, Any]) -> JsonDict | None:
+    pending = info.get("pending_bulk_change")
+    return {**pending, "window_action": WINDOW_BULK_ACTION} if pending else None
 
 
 def t_get_board_summary(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
@@ -731,7 +744,8 @@ OVERVIEW_REFS = 10
 
 def _overview(body: Mapping[str, Any], rows: Sequence[Mapping[str, Any]]) -> JsonDict:
     """Counts by tier and rule (the ``OVERVIEW_RULES`` biggest per tier, the rest as ``other``), the parts
-    outside the board outline, and the ``OVERVIEW_PARTS`` parts with most findings. Fixed order, so the
+    with a HARD-OUTLINE finding (crossing or past the outline; the placer's mode choice counts only parts
+    wholly off the board), and the ``OVERVIEW_PARTS`` parts with most findings. Fixed order, so the
     same report gives the same bytes; small enough for a board with hundreds of findings."""
     sm = body["summary"]
     counts: dict[str, dict[str, int]] = {"HARD": {}, "SOFT": {}}
@@ -758,7 +772,7 @@ def _overview(body: Mapping[str, Any], rows: Sequence[Mapping[str, Any]]) -> Jso
         "soft_cost": sm["soft_cost"],
         "findings": len(rows),
         "by_tier": by_tier,
-        "outside_outline": {
+        "hard_outline": {
             "count": len(outside),
             "refs": sorted(outside, key=_natural)[:OVERVIEW_REFS],
         },
@@ -807,6 +821,19 @@ def _open_cursor(
         raise ServiceError("cursor_expired", "cursor expired; fetch the first page again")
     ignored = sorted(k for k in args if k not in ("cursor", "session"))
     return d, filters, ignored
+
+
+LINT_FILTER_KEYS = (
+    "rule",
+    "tier",
+    "priority",
+    "refs",
+    "top",
+    "include_ids",
+    "include_drc",
+    "actionable_only",
+)
+"""The get_lint_report arguments that select rows; ``view``, ``since_hash`` and the like never do."""
 
 
 def _same_filter(key: str, value: Any, stored: Mapping[str, Any]) -> bool:
@@ -862,9 +889,7 @@ def t_get_lint_report(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
     offset = 0
     if cursor:
         d, filters, _ = _open_cursor(env, "get_lint_report", sid, cursor, args)
-        changed = sorted(
-            k for k in args if k not in ("cursor", "session") and not _same_filter(k, args[k], filters)
-        )
+        changed = sorted(k for k in args if k in LINT_FILTER_KEYS and not _same_filter(k, args[k], filters))
         if changed:
             raise ServiceError(
                 "invalid_arguments",
@@ -1508,6 +1533,8 @@ def t_get_flow(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
     s = _session(env, ms, args)
     _not_report(s.info())
     raw = s.flow()
+    info = s.info()
+    b = info.get("board", {})
     stages = [
         {
             "id": st["id"],
@@ -1526,6 +1553,12 @@ def t_get_flow(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
         "next": raw["next"],
         "stages": stages,
         "running": raw.get("running", {}),
+        "board": {
+            "footprints": int(b.get("footprints", 0)),
+            "held": int(b.get("held", 0)),
+            "movable": int(b.get("movable", 0)),
+        },
+        "pending_bulk_change": _pending_bulk(info),
     }
 
 
@@ -1538,7 +1571,7 @@ def t_run_placer(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
     launch = s.job(job).get("launch") or {}
     b = info.get("board", {})
     total, movable, held = int(b.get("footprints", 0)), int(b.get("movable", 0)), int(b.get("held", 0))
-    pending = info.get("pending_bulk_change")
+    pending = _pending_bulk(info)
     out: JsonDict = {
         "session": s.sid,
         "job": job,
@@ -1556,7 +1589,8 @@ def t_run_placer(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
             cause = f"{held} parts are held and {max(0, total - movable - held)} are locked"
         out["warning"] = (
             f"Only {movable} of {total} parts are movable, so the placer can move few parts: {cause}. "
-            "The person can release holds in the copperlint window."
+            "Only the person can free them, in the copperlint window: the card "
+            '"parts changed in KiCad at once" (Leave movable) or the button Release all holds.'
         )
     return out
 
@@ -1578,6 +1612,8 @@ def t_get_job(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
         first = _job_mark(raw)
         deadline = time.monotonic() + wait
         while time.monotonic() < deadline and not env.daemon.shutting_down:
+            if ms.should_yield is not None and ms.should_yield():
+                break
             time.sleep(min(JOB_WAIT_POLL_S, max(deadline - time.monotonic(), 0.0)))
             raw = s.job(args["job"])
             if _job_mark(raw) != first:
@@ -1589,7 +1625,7 @@ def t_get_job(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
 
 def t_cancel_job(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
     s = _session(env, ms, args)
-    out = _shape("cancel_job", s.sid, s.cancel_job(args["job"]))
+    out = _shape("cancel_job", s.sid, s.cancel_job(args["job"], ms.actor))
     out.setdefault("job", args["job"])
     return out
 

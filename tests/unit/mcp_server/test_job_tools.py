@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 import time
 from typing import Any
 
@@ -92,6 +93,55 @@ def test_cancel_job(env: Env) -> None:
     assert env.board.cancelled == ["job-1"]
 
 
+def _wait_in_thread(c: Any, **args: Any) -> tuple[threading.Thread, dict[str, Any]]:
+    box: dict[str, Any] = {}
+
+    def run() -> None:
+        t0 = time.monotonic()
+        box["out"] = c.ok("get_job", job="job-1", **args)
+        box["s"] = time.monotonic() - t0
+
+    th = threading.Thread(target=run)
+    th.start()
+    time.sleep(0.6)  # the wait has started and holds the session's one running call
+    return th, box
+
+
+def test_cancel_job_behind_a_long_wait_goes_through_and_ends_the_wait(env: Env) -> None:
+    c = env.client()
+    env.open_board(c)
+    env.board.job_script = [RUNNING]
+    th, box = _wait_in_thread(c, wait_s=60)
+    t0 = time.monotonic()
+    out = c.ok("cancel_job", job="job-1")
+    assert out["status"] == "cancelled" and time.monotonic() - t0 < 8
+    th.join(10)
+    assert not th.is_alive() and box["s"] < 10  # the wait gave way to the queued call, not after 60 s
+    assert box["out"]["status"] == "running"
+    assert env.board.cancelled == ["job-1"]
+
+
+def test_get_job_wait_gives_way_to_any_queued_call(env: Env) -> None:
+    c = env.client()
+    env.open_board(c)
+    env.board.job_script = [RUNNING]
+    th, box = _wait_in_thread(c, wait_s=60)
+    assert c.ok("get_board_summary")["mode"]
+    th.join(10)
+    assert not th.is_alive() and box["s"] < 10
+
+
+def test_get_job_wait_ends_when_its_call_is_cancelled(env: Env) -> None:
+    c = env.client()
+    env.open_board(c)
+    env.board.job_script = [RUNNING]
+    th, box = _wait_in_thread(c, wait_s=60)
+    wait_id = c.next_id - 1  # the id of the waiting call
+    c.http("POST", {"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": wait_id}})
+    th.join(10)
+    assert not th.is_alive() and box["s"] < 10
+
+
 def test_run_placer_default_cap_explicit_cap_and_chosen_mode(env: Env) -> None:
     c = env.client()
     env.open_board(c)
@@ -129,7 +179,7 @@ def test_summary_view_is_small_and_deterministic_on_a_big_board(make_env: MakeEn
     assert 1 <= len(ov["top_parts"]) <= 10
     counts = [p["findings"] for p in ov["top_parts"]]
     assert counts == sorted(counts, reverse=True)
-    assert set(ov["outside_outline"]) == {"count", "refs"}
+    assert set(ov["hard_outline"]) == {"count", "refs"}
 
 
 def test_summary_view_follows_filters(make_env: MakeEnv) -> None:
@@ -148,8 +198,6 @@ def test_a_cursor_with_a_filter_says_to_start_again(make_env: MakeEnv) -> None:
     for extra in (
         {"rule": ["HARD-OVERLAP"]},
         {"top": 3},
-        {"view": "summary"},
-        {"since_hash": "sha256:" + "0" * 64},
     ):
         err = c.err("get_lint_report", "invalid_arguments", cursor=cur, **extra)
         assert "start again without the cursor" in err["message"]
@@ -157,3 +205,6 @@ def test_a_cursor_with_a_filter_says_to_start_again(make_env: MakeEnv) -> None:
     # the same query sent again with its cursor (a client that repeats its arguments) is fine
     again = c.ok("get_lint_report", cursor=cur, top=20, include_ids=False, rule=[])
     assert again["page"]["total"] == 72
+    # arguments that are not filters never count as a change: view, since_hash, session
+    for extra in ({"view": "summary"}, {"since_hash": "sha256:" + "0" * 64}, {"view": "full", "top": 20}):
+        assert c.ok("get_lint_report", cursor=cur, **extra)["page"]["total"] == 72

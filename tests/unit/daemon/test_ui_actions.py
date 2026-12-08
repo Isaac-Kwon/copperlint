@@ -163,6 +163,25 @@ def test_release_hold_never_unlocks_in_kicad(ui: Ui) -> None:
     assert ui.post(f"/api/v1/sessions/{sid}/holds/release", {"ids": "u1"}).status == 400
 
 
+def test_decide_a_bulk_change_and_release_all_holds(ui: Ui) -> None:
+    sid, sess = live(ui)
+    base = f"/api/v1/sessions/{sid}/holds"
+    err = ui.post(f"{base}/bulk", {"decision": "hold"})
+    assert err.status == 409 and err.json()["error"]["code"] == "no_pending_bulk_change"
+    assert ui.post(f"{base}/bulk", {"decision": "maybe"}).status == 400
+    assert ui.post(f"{base}/bulk", {}).status == 400
+    sess.pending_bulk = {"u1", "u2", "u3"}  # type: ignore[attr-defined]
+    assert ui.post(f"{base}/bulk", {"decision": "leave"}).json() == {"decision": "leave", "count": 3}
+    assert sess.held == set()
+    sess.pending_bulk = {"u1", "u2"}  # type: ignore[attr-defined]
+    assert ui.post(f"{base}/bulk", {"decision": "hold"}).json()["count"] == 2 and sess.held == {"u1", "u2"}
+    sess.locked.add("u1")
+    assert ui.post(f"{base}/release-all").json() == {"released": ["u1", "u2"]}
+    assert sess.held == set() and sess.locked == {"u1"}
+    # window only: the browser login is needed, the CSRF header too
+    assert ui.send("POST", f"{base}/release-all", {}, csrf=None).status in (401, 403)
+
+
 def test_overlay_layer_refresh_and_clear(ui: Ui) -> None:
     sid, sess = live(ui)
     err = ui.post(f"/api/v1/sessions/{sid}/overlays/refresh")

@@ -71,6 +71,7 @@ ROLE_TOOLS: dict[str, tuple[str, ...]] = {
         "rollback",
         "revert_to",
         "run_placer",
+        "cancel_job",
         "run_drc",
         "render_overlays",
         "clear_overlays",

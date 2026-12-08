@@ -234,7 +234,9 @@ def _out(props: dict[str, Schema], required: list[str] | None = None) -> Schema:
     return obj(p, req)
 
 
-_BULK_OUT = obj({"count": _I, "refs": arr(_S), "at": _N}, ["count", "refs", "at"])
+_BULK_OUT = obj(
+    {"count": _I, "refs": arr(_S), "at": _N, "window_action": _S}, ["count", "refs", "at", "window_action"]
+)
 _JOB: Schema = {"type": "string", "pattern": "^job-[1-9][0-9]*$"}
 _JOB_OUT = _out(
     {
@@ -445,7 +447,8 @@ TOOLS: Final[tuple[ToolDef, ...]] = (
         "parts moved since open (copper still at the old site); they stay in every total. group_fixes "
         "(first page) is one action set for all findings of a rule that repeat one fix, e.g. every part "
         'off the board: pass it to preview_actions. view="summary" answers in under 1 kB instead of '
-        "violations: counts by tier and rule, parts outside the outline, the 10 parts with most findings; "
+        "violations: counts by tier and rule, parts with an outline finding, the 10 parts with most "
+        "findings; "
         "use it first on a big board. A cursor takes no other argument.",
         _in(
             {
@@ -549,10 +552,10 @@ TOOLS: Final[tuple[ToolDef, ...]] = (
                         "soft_cost": _N,
                         "findings": _I,
                         "by_tier": {"type": "object"},
-                        "outside_outline": obj({"count": _I, "refs": _STRS}, ["count", "refs"]),
+                        "hard_outline": obj({"count": _I, "refs": _STRS}, ["count", "refs"]),
                         "top_parts": arr(obj({"ref": _S, "findings": _I}, ["ref", "findings"])),
                     },
-                    ["hard", "hard_magnitude_mm", "soft_cost", "findings", "by_tier", "outside_outline"],
+                    ["hard", "hard_magnitude_mm", "soft_cost", "findings", "by_tier", "hard_outline"],
                 ),
                 "ignored_args": _STRS,
             },
@@ -791,8 +794,12 @@ TOOLS: Final[tuple[ToolDef, ...]] = (
                     )
                 ),
                 "running": {"type": "object"},
+                "board": obj(
+                    {"footprints": _I, "held": _I, "movable": _I}, ["footprints", "held", "movable"]
+                ),
+                "pending_bulk_change": nullable(_BULK_OUT),
             },
-            ["current", "next", "stages"],
+            ["current", "next", "stages", "board"],
         ),
     ),
     ToolDef(

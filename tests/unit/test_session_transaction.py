@@ -213,17 +213,21 @@ def _many(tmp_path: Path, n: int = 40) -> tuple[Session, FakeBackend, Path]:
     return Session(bridge, SessionLog(path), hard_by_x(10**9)), backend, path
 
 
-def test_a_bulk_user_change_is_not_held_but_kept_as_a_pending_decision(tmp_path: Path) -> None:
+def test_a_bulk_user_change_stays_held_as_a_pending_decision(tmp_path: Path) -> None:
     session, backend, path = _many(tmp_path)
     session.sync()
     for i in range(25):  # more than max(20, 10 % of 40)
         backend.user_edit(f"p{i}", y=5)
     report = session.sync()
     assert report.bulk and len(report.user_moved) == 25
-    assert session.held() == frozenset()
     assert session.pending_bulk is not None and len(session.pending_bulk.uuids) == 25
-    ev = next(e for e in SessionLog.read(path) if e["event"] == "user_changes")
+    assert session.held() == frozenset(session.pending_bulk.uuids) and session.session_held == set()
+    events = list(SessionLog.read(path))
+    ev = next(e for e in events if e["event"] == "user_changes")
     assert ev["bulk"] is True and ev["newly_held"] == []
+    assert (
+        len(next(e for e in events if e["event"] == "bulk_pending")["ids"]) == 25
+    )  # restored after a restart
 
 
 def test_a_small_user_change_is_still_held(tmp_path: Path) -> None:
@@ -264,5 +268,5 @@ def test_release_all_drops_holds_and_the_pending_change(tmp_path: Path) -> None:
         backend.user_edit(f"p{i}", y=5)
     session.sync()
     assert session.pending_bulk is not None
-    assert session.release_all() == ["p0"]
+    assert len(session.release_all()) == 30  # the hold and the pending parts
     assert session.held() == frozenset() and session.pending_bulk is None

@@ -64,6 +64,8 @@ export function createApi({ fetchImpl = (...a) => fetch(...a), getCsrf = () => n
     revert: (sid, checkpoint) => call("POST", `${S(sid)}/revert`, { checkpoint }),
     lock: (sid, ids) => call("POST", `${S(sid)}/lock`, { ids }),
     release: (sid, ids) => call("POST", `${S(sid)}/holds/release`, { ids }),
+    releaseAll: (sid) => call("POST", `${S(sid)}/holds/release-all`),
+    bulkDecide: (sid, decision) => call("POST", `${S(sid)}/holds/bulk`, { decision }),
     overlayLayer: (sid, layer) => call("POST", `${S(sid)}/overlays/layer`, { layer }),
     overlayAuto: (sid, on) => call("POST", `${S(sid)}/overlays/auto`, { on }),
     overlayRefresh: (sid) => call("POST", `${S(sid)}/overlays/refresh`),

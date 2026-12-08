@@ -19,7 +19,18 @@ from copperlint.mcp import schemas
 from copperlint.mcp.stdio import StdioShim
 
 GOLDEN = Path(__file__).resolve().parents[2] / "golden" / "mcp" / "tools_list.json"
-HUMAN_ONLY = ("resume", "release_hold", "overlay_layer", "decide", "shutdown", "pause", "lock", "reload")
+HUMAN_ONLY = (
+    "resume",
+    "release_hold",
+    "release_all_holds",
+    "decide_bulk_change",
+    "overlay_layer",
+    "decide",
+    "shutdown",
+    "pause",
+    "lock",
+    "reload",
+)
 
 
 def dump_golden() -> str:

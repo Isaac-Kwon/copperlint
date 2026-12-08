@@ -263,7 +263,7 @@ class StubSession:
     def run_placer(self, mode: str | None, seed: int, actor: str, time_cap_s: float | None = None) -> str:
         _nope("the placer")
 
-    def cancel_job(self, job: str) -> JsonDict:
+    def cancel_job(self, job: str, actor: str = "human") -> JsonDict:
         raise ServiceError("not_implemented", "jobs are not available in the stub session", http_status=404)
 
     def planner_inputs(self) -> PlannerInputs:

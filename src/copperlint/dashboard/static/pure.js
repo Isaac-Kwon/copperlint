@@ -149,7 +149,7 @@ const no = (reason) => ({ enabled: false, reason });
 export function controlsState(info, ctx = {}) {
   const none = no("No session open");
   const keys = [
-    "select", "pause", "resume", "commit", "rollback", "revert", "lock", "release", "lint", "drc",
+    "select", "pause", "resume", "commit", "rollback", "revert", "lock", "release", "releaseAll", "lint", "drc",
     "overlayToggle", "overlayRefresh", "overlayClear", "overlayLayer", "export", "reload",
   ];
   if (!info) return Object.fromEntries(keys.map((k) => [k, none]));
@@ -170,6 +170,7 @@ export function controlsState(info, ctx = {}) {
     revert: !live ? no("Needs a live KiCad session") : !(info.checkpoints || []).length ? no("No checkpoints yet") : yes,
     lock: readOnly ? no("Read-only report") : !hasSel ? no("Select parts first") : yes,
     release: readOnly ? no("Read-only report") : !(info.board?.held > 0) ? no("No held parts") : !hasSel ? no("Select the held parts first") : yes,
+    releaseAll: readOnly ? no("Read-only report") : !(info.board?.held > 0) ? no("No held parts") : yes,
     lint: readOnly ? no("Read-only report") : yes,
     drc: readOnly ? no("Read-only report") : info.drc?.state === "running" ? no("DRC is running") : yes,
     overlayToggle: reachable ? yes : no(live ? why("") : "Needs a live KiCad session"),
@@ -415,6 +416,10 @@ export function resultText(kind, res) {
       return res?.note || "Done";
     case "release":
       return `Released ${res?.released?.length ?? res?.released ?? 0} hold(s)`;
+    case "releaseAll":
+      return `Released all holds (${res?.released?.length ?? 0} part(s))`;
+    case "bulk":
+      return res?.decision === "hold" ? `Holding ${res.count} part(s)` : `${res?.count ?? 0} part(s) left movable`;
     case "place":
       return res?.job ? `Placer started (${res.job}); the result arrives as one undoable step` : "Done";
     case "skip":
@@ -424,6 +429,12 @@ export function resultText(kind, res) {
     default:
       return "Done";
   }
+}
+
+/** The card for a bulk change in KiCad that waits for the person; null when none is pending. */
+export function bulkCardText(info) {
+  const p = info?.pending_bulk_change;
+  return p ? `${p.count} parts changed in KiCad at once (Update PCB?). They stay held until you decide.` : null;
 }
 
 export function sessionFromSearch(search) {

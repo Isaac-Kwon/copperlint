@@ -2215,7 +2215,7 @@ class BoardSession:
             self._require_board()
             assert self._session is not None
             if self._session.pending_bulk is None:
-                raise ServiceError("unavailable", "there is no pending bulk change")
+                raise ServiceError("no_pending_bulk_change", "there is no pending bulk change to decide")
             count = len(self._session.pending_bulk.uuids)
             self._session.decide_bulk(decision == "hold")
             self._publish_snapshot()
@@ -2597,10 +2597,17 @@ class BoardSession:
             except ServiceError:
                 pass
 
-    def cancel_job(self, job: str) -> JsonDict:
-        """Ask a running placer job to stop; it ends ``cancelled`` with nothing applied. A job that has
-        finished is returned as it is. Waits a moment for the job to wind down."""
+    def cancel_job(self, job: str, actor: str = "human") -> JsonDict:
+        """Ask a running placer job of this board session to stop; it ends ``cancelled`` with nothing applied.
+        An agent cannot cancel a job a person started. A job that has finished is returned as it is. Waits a
+        moment for the job to wind down."""
         found = self._jobs.get(job)
+        if found.session != self.sid:
+            raise ServiceError("not_found", f"no job {job} in this board session", http_status=404)
+        if is_agent(actor) and not is_agent(str(found.meta.get("actor", ""))):
+            raise ServiceError(
+                "forbidden", f"{job} was started by a person; only the person can stop it", http_status=403
+            )
         if found.kind != "place":
             raise ServiceError(
                 "invalid_arguments", f"{job} is not a placer job; only placer jobs can be cancelled"
@@ -3250,6 +3257,7 @@ class BoardSession:
         assert self._session is not None and self._log is not None
         cutoff = time.time() - self._opts.hold_restore_s
         held: set[str] = set()
+        pending: set[str] = set()
         for path in sorted(log_dir.glob("*.jsonl")):
             if path == self._log.path or path.stat().st_mtime < cutoff:
                 continue
@@ -3258,10 +3266,18 @@ class BoardSession:
                     kind = ev.get("event")
                     if kind == "user_changes":
                         held.update(ev.get("newly_held", []))
-                    elif kind == "hold":
+                    elif kind in ("hold", "holds_restored"):
                         held.update(ev.get("ids", []))
+                        if ev.get("source") == "bulk_change":
+                            pending.clear()
                     elif kind == "hold_released":
                         held.difference_update(ev.get("ids", []))
+                        if ev.get("all"):
+                            pending.clear()
+                    elif kind == "bulk_pending":
+                        pending = set(ev.get("ids", []))
+                    elif kind == "bulk_change_decided":
+                        pending.clear()
             except (OSError, ValueError):
                 continue
         known = {fp.fp_uuid for fp in self._static.footprints}
@@ -3269,6 +3285,7 @@ class BoardSession:
         if restored:
             self._session.session_held.update(restored)
             self._log.append("holds_restored", ids=restored)
+        self._session.restore_pending_bulk(sorted(pending & known))
 
     def _adopt_candidates(self, log_dir: Path) -> list[CreatedItem]:
         assert self._log is not None

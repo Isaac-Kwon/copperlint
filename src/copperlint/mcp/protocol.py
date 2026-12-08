@@ -44,13 +44,13 @@ INSTRUCTIONS = (
     "copperlint lints PCB placement in KiCad; you fix it in small undoable steps.\n"
     "Start: list_sessions, else open_session {mode:offline, board_path, intent_path?} (never writes the "
     "board; export_copy saves a copy).\n"
-    "Loop: get_lint_report (fixable first; rules in inactive_rules or unjudged did NOT judge, a clean count "
-    "there means nothing), preview_actions, apply_actions with expected_state_hash, repeat. Without begin "
-    "every apply is its own committed transaction; begin/commit only groups steps.\n"
+    "Loop: get_lint_report (fixable first; rules in inactive_rules or unjudged did NOT judge), "
+    "preview_actions, apply_actions with expected_state_hash, repeat. Without begin "
+    "each apply commits alone; begin/commit group steps.\n"
     'Example: apply_actions {"expected_state_hash":"sha256:..","actions":[{"tool":"place_adjacent","args":'
     '{"ref":"C3","target_ref":"U1","target_pin":"20"}}]}. Fix entries without executable:false can be '
-    "passed unchanged, or use apply_fix. A crystal moves with its load caps (group) in one call; "
-    "get_facts decap_serves says which IC pin each decap serves.\n"
+    "passed unchanged, or use apply_fix. A crystal moves with its load caps in one call; "
+    "get_facts decap_serves names the pin a decap serves.\n"
     "Done: HARD is 0 (or not above the start when the rest needs routing) and no fixable SOFT finding "
     "remains above 1.0 cost, or two previews in a row show improves:false.\n"
     "mm and degrees, KiCad board coordinates (vias too). Ambiguous refs fail (use id). Locked and held "
@@ -58,11 +58,11 @@ INSTRUCTIONS = (
     "routing. Limits: 240 calls/min, 50 steps/transaction, 1000/session.\n"
     "Jobs: get_job {job, wait_s:60} waits for a change, never poll in a loop; cancel_job stops a placer; "
     "run_placer without mode picks scratch or improve. Big board: get_lint_report view:summary first.\n"
-    "Planner (datasheet limits): get_planner_context kind=parts (parts and stored datasheets; fetching is "
-    "off, a person runs `copperlint documents add FILE --mpn PART`), suggestions (proposer drafts), "
+    "Planner (datasheet limits): get_planner_context kind=parts (fetching is off: "
+    "a person runs `copperlint documents add FILE --mpn PART`), suggestions (proposer drafts), "
     "unknowns, kinds, document (pages or find), verify. propose_intent writes only status:proposed "
-    "entries; limits and constraints must cite {doc, page, quote}: the quote verbatim from that page, "
-    "holding the number. Approved entries never change; a person approves.\n"
+    "entries; limits and constraints must cite {doc, page, quote}: quote verbatim from that page, "
+    "with the number. Approved entries never change; a person approves.\n"
     "Prompts: zero_to_placing, plan_board, place_board."
 )
 
@@ -144,10 +144,17 @@ class _Gate:
 
     def cancel(self, request_id: Any) -> None:
         with self.cond:
-            for t in self.queue[1:]:  # the running call (first) is never interrupted
+            # a queued call is dropped; the running call (first) is not interrupted, but a long wait
+            # inside it (get_job wait_s) sees the flag and returns
+            for t in self.queue:
                 if t.request_id == request_id:
                     t.cancelled = True
             self.cond.notify_all()
+
+    def should_yield(self, ticket: _Ticket) -> bool:
+        """True when the running call should stop waiting: it was cancelled, or another call is queued."""
+        with self.cond:
+            return ticket.cancelled or len(self.queue) > 1
 
 
 class _Cancelled(Exception):
@@ -424,9 +431,11 @@ class McpEndpoint:
             return {}, False, True
         except ServiceError as exc:
             return exc.to_dict(), True, False
+        ms.should_yield = lambda: gate.should_yield(ticket)
         try:
             out, is_error = call_tool(self.env, ms, name, args)
         finally:
+            ms.should_yield = None
             gate.leave(ticket)
         return out, is_error, False
 

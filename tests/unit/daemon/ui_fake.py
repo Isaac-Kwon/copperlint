@@ -41,6 +41,7 @@ class LiveFakeSession(StubSession):
         self.selected: list[str] = []
         self.locked: set[str] = set()
         self.held: set[str] = set()
+        self.pending_bulk: set[str] | None = None
         self.overlay_layer: str | None = None
         self.overlay_count = 0
         self.queue: dict[int, tuple[str, Any]] = {}
@@ -224,6 +225,27 @@ class LiveFakeSession(StubSession):
             return {"released": gone}
 
         return self._write("release", go)
+
+    def decide_bulk_change(self, decision: str) -> JsonDict:
+        def go() -> JsonDict:
+            pending = self.pending_bulk
+            if not pending:
+                raise ServiceError("no_pending_bulk_change", "there is no pending bulk change to decide")
+            self.pending_bulk = None
+            if decision == "hold":
+                self.held.update(pending)
+            return {"decision": decision, "count": len(pending)}
+
+        return self._write("bulk", go)
+
+    def release_all_holds(self) -> JsonDict:
+        def go() -> JsonDict:
+            gone = sorted(self.held)
+            self.held.clear()  # locks stay: a hold release never unlocks in KiCad
+            self.pending_bulk = None
+            return {"released": gone}
+
+        return self._write("release_all", go)
 
     def lint_now(self) -> JsonDict:
         def go() -> JsonDict:

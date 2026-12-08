@@ -5,7 +5,7 @@ import { $, clear, dl, el } from "./dom.js";
 import { initTools, openTool } from "./tools.js";
 import {
   CHAT_QUICK, COLUMNS, PAGE_SIZE, REPORT_PAGE, MAX_REPORT_PAGES, accountingRow, boxOnPicture, chatArgsText,
-  chatResultText, connectionView, controlsState, endpointKind,
+  bulkCardText, chatResultText, connectionView, controlsState, endpointKind,
   distinctRules, errorText, filterViolations, flowView, fmt, hitTest, logEntryLine, newModel, overlayLayerOptions, pageOf,
   reduce, resultText, scoreView, selectedRowIds, sessionFromSearch, sessionLabel, sortViolations, trendLabel,
   trendSeries,
@@ -644,7 +644,15 @@ function buildControls() {
   C.dest = el("input", { id: "c-dest", type: "text", "aria-label": "Export folder (optional)", placeholder: "Export folder (optional, empty = default)", autocomplete: "off", spellcheck: "false" });
   C.why = el("p", { class: "muted", id: "ctl-why" });
   C.revertSel = el("select", { "aria-label": "Checkpoint" });
+  C.bulkText = el("p", { class: "muted" });
+  C.bulkCard = el("div", { class: "group", id: "c-bulk", role: "alert", hidden: true },
+    C.bulkText,
+    row(
+      btn("bulkHold", "Hold them", () => act("bulk", () => api.bulkDecide(sid(), "hold"))),
+      btn("bulkLeave", "Leave movable", () => act("bulk", () => api.bulkDecide(sid(), "leave"))),
+    ));
   root.append(
+    C.bulkCard,
     group("Agents", row(
       btn("pause", "Pause agents", () => act("pause", () => api.pause(sid()))),
       btn("resume", "Resume agents", () => act("resume", () => api.resume(sid()))),
@@ -658,6 +666,7 @@ function buildControls() {
     ), row(
       btn("lock", "Lock selected", () => act("lock", () => api.lock(sid(), selectionIds()))),
       btn("release", "Release holds", () => act("release", () => api.release(sid(), selectionIds())), "release holds"),
+      btn("releaseAll", "Release all holds", () => act("releaseAll", () => api.releaseAll(sid())), "release all holds"),
     ), row(C.revertSel, btn("revert", "Revert to checkpoint", () => act("revert", () => api.revert(sid(), Number(C.revertSel.value))), "revert"))),
     group("Overlays", row(el("label", { class: "lbl" }, "Layer ", C.layer), C.layers, btn("overlayLayer", "Set layer", () => act("layer", () => api.overlayLayer(sid(), C.layer.value.trim())))),
       row(btn("overlayRefresh", "Refresh overlays", () => act("overlays", () => api.overlayRefresh(sid()))), btn("overlayClear", "Clear overlays", () => act("overlays", () => api.overlayClear(sid())))),
@@ -692,6 +701,9 @@ function renderControls() {
       C[key].title = s.reason;
     }
   }
+  const bulk = bulkCardText(i);
+  C.bulkCard.hidden = !bulk;
+  C.bulkText.textContent = bulk ?? "";
   if (C.reloadDiscard) {
     C.reloadDiscard.disabled = !st.reload.enabled;
     C.reloadDiscard.title = st.reload.reason;

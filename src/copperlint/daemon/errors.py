@@ -28,6 +28,7 @@ CODES: dict[str, tuple[bool, int]] = {
     "bad_transform": (False, 400),
     "bad_shape": (False, 400),
     "no_transaction": (False, 409),
+    "no_pending_bulk_change": (False, 409),
     "transaction_open": (False, 409),
     "revert_detected": (False, 409),
     "budget_exhausted": (False, 429),

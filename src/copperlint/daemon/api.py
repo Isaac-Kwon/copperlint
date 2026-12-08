@@ -275,6 +275,17 @@ def _holds_release(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
     return _result(_sess(s, m).release_hold(_str_list(req.json_object(), "ids")))
 
 
+def _holds_bulk(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    decision = req.json_object().get("decision")
+    if decision not in ("hold", "leave"):
+        raise ServiceError("invalid_arguments", "decision must be 'hold' or 'leave'")
+    return _result(_sess(s, m).decide_bulk_change(decision))
+
+
+def _holds_release_all(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    return _result(_sess(s, m).release_all_holds())
+
+
 def _overlay_layer(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
     layer = req.json_object().get("layer")
     if not isinstance(layer, str) or not layer or len(layer) > 64:
@@ -565,6 +576,8 @@ ROUTES: tuple[Route, ...] = (
     _r("POST", S + "/revert", _revert),
     _r("POST", S + "/lock", _lock),
     _r("POST", S + "/holds/release", _holds_release),
+    _r("POST", S + "/holds/release-all", _holds_release_all),
+    _r("POST", S + "/holds/bulk", _holds_bulk),
     _r("POST", S + "/overlays/layer", _overlay_layer),
     _r("POST", S + "/overlays/auto", _overlay_auto),
     _r("POST", S + "/overlays/refresh", _overlay_refresh),

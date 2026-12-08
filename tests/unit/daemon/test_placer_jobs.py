@@ -16,7 +16,7 @@ from copperlint.solver.place import PlaceConfig
 from copperlint.solver.place.explain import PLACE_STAGES, Recorder
 
 from .boards import wait_for
-from .test_flow_session import _job_done, _unrouted_session  # pyright: ignore[reportPrivateUsage]
+from .test_flow_session import OFF_BOARD, _job_done, _unrouted_session  # pyright: ignore[reportPrivateUsage]
 
 
 def test_choose_mode_follows_the_share_of_parts_outside_the_outline() -> None:
@@ -124,5 +124,123 @@ def test_the_time_cap_returns_the_incumbent_as_one_whole_step(tmp_path: Path) ->
         with pytest.raises(ServiceError) as exc:
             s.run_placer("improve", 1, "agent:t", time_cap_s=0)
         assert exc.value.code == "invalid_arguments"
+    finally:
+        s.close()
+
+
+def test_the_time_cap_state_is_whole_or_not_at_all(tmp_path: Path) -> None:
+    s, _ev, _board = _unrouted_session(tmp_path)
+    try:
+        before = s.info()["placement_hash"]
+        j = _job_done(s, s.run_placer("scratch", 1, "agent:t", time_cap_s=0.001))
+        r = j["result"]
+        assert r["time_capped"] is True and r["stopped"] == "time_cap"
+        info = s.info()
+        assert info["txn"] is None or info["txn"]["state"] != "open"  # nothing is left half applied
+        if r["txn_state"] == "committed":
+            assert r["applied"] is True and info["placement_hash"] != before
+        else:
+            assert r["applied"] is False and info["placement_hash"] == before
+    finally:
+        s.close()
+
+
+def test_a_cancel_after_the_step_started_applies_the_whole_step(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from copperlint.daemon.board import BoardSession
+
+    s, _ev, _board = _unrouted_session(tmp_path)
+    real = BoardSession._apply_placed  # pyright: ignore[reportPrivateUsage]
+    seen: dict[str, Any] = {}
+
+    def cancel_then_apply(self: Any, *a: Any, **k: Any) -> Any:
+        for job in self._jobs.running():
+            job.cancel.set()  # the cancel arrives once the step has begun
+        seen["asked"] = True
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(BoardSession, "_apply_placed", cancel_then_apply)
+    try:
+        before = s.info()["placement_hash"]
+        j = _job_done(s, s.run_placer("scratch", 1, "agent:t"))
+        assert seen["asked"] and j["status"] == "done", j
+        r = j["result"]
+        assert r["applied"] is True and r["txn_state"] == "committed"
+        assert s.info()["placement_hash"] != before
+        assert s.cancel_job(j["job"], "agent:t")["status"] == "done"  # too late: it stays as it ended
+    finally:
+        s.close()
+
+
+def test_a_cancel_before_the_step_started_applies_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    s, _ev, _board = _unrouted_session(tmp_path)
+    real = place_mod.place
+
+    def place_then_cancel(*a: Any, **k: Any) -> Any:
+        res = real(*a, **k)
+        for job in s._jobs.running():  # pyright: ignore[reportPrivateUsage]
+            job.cancel.set()  # after the search, before the step begins
+        return res
+
+    monkeypatch.setattr(place_mod, "place", place_then_cancel)
+    try:
+        before = s.info()["placement_hash"]
+        job = s.run_placer("scratch", 1, "agent:t")
+        j = wait_for(
+            lambda: (v := s.job(job))["status"] in ("done", "failed", "cancelled") and v, timeout=60.0
+        )
+        assert j["status"] == "cancelled" and j["result"]["applied"] is False
+        assert s.info()["placement_hash"] == before
+    finally:
+        s.close()
+
+
+def test_cancel_job_is_for_the_callers_board_session_and_for_agent_started_jobs(tmp_path: Path) -> None:
+    s, _ev, _board = _unrouted_session(tmp_path)
+    try:
+        reg = s._jobs  # pyright: ignore[reportPrivateUsage]
+        other = reg.new("place", "s77", actor="agent:t")  # a job of another board session
+        with pytest.raises(ServiceError) as exc:
+            s.cancel_job(other.id, "agent:t")
+        assert exc.value.code == "not_found" and not other.cancel.is_set()
+        human = reg.new("place", s.sid, actor="human:ui")  # started by a person
+        reg.update(human, "running")
+        with pytest.raises(ServiceError) as exc:
+            s.cancel_job(human.id, "agent:t")
+        assert exc.value.code == "forbidden" and "person" in exc.value.message
+        assert not human.cancel.is_set() and human.status == "running"
+        mine = reg.new("place", s.sid, actor="agent:t")
+        reg.update(mine, "done", result={"applied": True})
+        assert s.cancel_job(mine.id, "agent:t")["status"] == "done"
+        reg.update(human, "done")
+        assert s.cancel_job(human.id, "human:ui")["status"] == "done"  # a person may cancel their own
+    finally:
+        s.close()
+
+
+def test_the_placer_does_not_move_parts_of_a_pending_bulk_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from copperlint.session.transaction import BulkChange
+
+    s, _ev, _board = _unrouted_session(tmp_path / "a")
+    try:
+        free = _job_done(s, s.run_placer("improve", 1, "agent:t"))["result"]
+        moved = [r for r in free["moved_refs"] if r not in OFF_BOARD]  # parked parts may always be placed
+    finally:
+        s.close()
+    assert moved, "the placer must move something on this board for the test to mean anything"
+    s, _ev, _board = _unrouted_session(tmp_path / "b")
+    try:
+        sess = s._session  # pyright: ignore[reportPrivateUsage]
+        assert sess is not None
+        uuids = tuple(sorted(s._uuids_of([c["id"] for c in s.components() if c["ref"] in moved])))  # pyright: ignore[reportPrivateUsage]
+        sess.pending_bulk = BulkChange(uuids, time.time())
+        assert len(sess.held()) == len(moved)
+        out = _job_done(s, s.run_placer("improve", 1, "agent:t"))["result"]
+        assert not set(out["moved_refs"]) & set(moved)
     finally:
         s.close()

@@ -237,8 +237,9 @@ class Session:
     """One live session on one board. At most one transaction is open at a time.
 
     A user change touching more than ``max(BULK_MIN_PARTS, BULK_FRACTION of the footprints)`` parts at once is
-    a bulk change and is not held automatically. Both numbers are heuristics (a person rarely drags more than
-    a few parts by hand; a bulk update touches most of the board), not derived from KiCad."""
+    a bulk change: its parts stay held, as one pending decision, until a person says ``hold`` or ``leave``.
+    Both numbers are heuristics (a person rarely drags more than a few parts by hand; a bulk update touches
+    most of the board), not derived from KiCad."""
 
     BULK_MIN_PARTS = 20
     BULK_FRACTION = 0.10
@@ -306,9 +307,15 @@ class Session:
         self.log.append("bulk_change_decided", decision="leave", count=len(pending.uuids))
         return ()
 
+    def restore_pending_bulk(self, uuids: Collection[str]) -> None:
+        """A pending bulk change from an earlier run of this board, still undecided."""
+        if uuids:
+            self.pending_bulk = BulkChange(tuple(sorted(uuids)), time.time())
+            self.log.append("bulk_pending", ids=list(self.pending_bulk.uuids), restored=True)
+
     def release_all(self) -> list[str]:
         """Drop every session hold and any pending bulk change. Never unlocks anything in KiCad."""
-        released = sorted(self.session_held)
+        released = sorted(self.session_held | set(self.pending_bulk.uuids if self.pending_bulk else ()))
         self.session_held.clear()
         self.pending_bulk = None
         self.log.append("hold_released", ids=released, all=True)
@@ -316,7 +323,8 @@ class Session:
 
     def held(self) -> frozenset[str]:
         extra = frozenset(self._extra_held()) if self._extra_held is not None else frozenset()
-        return frozenset(self.session_held) | extra
+        pending = frozenset(self.pending_bulk.uuids) if self.pending_bulk is not None else frozenset()
+        return frozenset(self.session_held) | extra | pending
 
     def _checkpoint(self, label: str, state: LiveState, hard: int | None) -> Checkpoint:
         cp = Checkpoint(len(self.checkpoints), label, state, hard)
@@ -345,6 +353,7 @@ class Session:
             old = self.pending_bulk.uuids if self.pending_bulk is not None else ()
             self.pending_bulk = BulkChange(tuple(sorted(set(old) | set(moved))), time.time())
             self.log.append("user_changes", moved=list(moved), newly_held=[], bulk=True, hash=live.hash)
+            self.log.append("bulk_pending", ids=list(self.pending_bulk.uuids))
             return SyncReport(user_moved=moved, bulk=True)
         new_held = [u for u in moved if u not in self.session_held]
         self.session_held.update(moved)
