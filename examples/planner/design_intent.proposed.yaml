@@ -1,0 +1,75 @@
+schema: copperlint/intent@0
+project:
+  name: n0183to2k
+groups:
+- id: LDO_5V
+  components:
+  - U4
+  - C8
+  - C9
+  lead: U4
+  provenance:
+    by: ai
+    source: planner (mcp)
+    at: '2026-12-08T10:00:00Z'
+    evidence: the regulator and its two capacitors belong together
+  status: proposed
+limits:
+- id: U4_OUT_DECAP
+  rule: PROX-DECAP
+  param: max_distance_mm
+  value: 2.0
+  'on':
+    pin: U4.2
+  citations:
+  - doc: sha256:bfe4f5217598522754335d56c1a5516b5033118dcd483ffbd68cfc020c76895d
+    page: 1
+    quote: Place the output capacitor within 2 mm of the OUT pin
+  status: proposed
+  provenance:
+    by: ai
+    source: planner (mcp)
+    at: '2026-12-08T10:00:00Z'
+  bound:
+    parts:
+      /00000000-0000-0000-0000-0000604437c3: sha256:cad616b173cbdfa27a1c92d57c2655b1fb35d8d42c1b18e8ce96b58cec2688bb
+components:
+  J1:
+    sym_path: /00000000-0000-0000-0000-00006052278e
+    ref: J1
+  J4:
+    sym_path: /00000000-0000-0000-0000-00006229a3ae
+    ref: J4
+  J5:
+    sym_path: /00000000-0000-0000-0000-00006229a3b5
+    ref: J5
+anchors:
+- id: ANCHOR_J1
+  component: J1
+  edge: S
+  external: true
+  provenance:
+    by: auto
+    source: connector J1 within 1.5 mm of the outline
+    evidence: J1 position taken from the board
+  status: proposed
+- id: ANCHOR_J4
+  component: J4
+  edge: N
+  overhang_mm: 0.79
+  external: true
+  provenance:
+    by: auto
+    source: connector J4 within 1.5 mm of the outline
+    evidence: J4 position taken from the board
+  status: proposed
+- id: ANCHOR_J5
+  component: J5
+  edge: N
+  overhang_mm: 0.79
+  external: true
+  provenance:
+    by: auto
+    source: connector J5 within 1.5 mm of the outline
+    evidence: J5 position taken from the board
+  status: proposed

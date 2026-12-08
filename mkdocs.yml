@@ -47,6 +47,7 @@ nav:
   - Guide:
       - Lint and reports: guide/lint.md
       - Design intent: guide/intent.md
+      - Planner agent: guide/planner.md
       - KiCad plugin and dashboard: guide/plugin-dashboard.md
       - Daemon and MCP: guide/daemon-mcp.md
       - Placer: guide/placer.md

@@ -282,6 +282,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     from copperlint.tools.documents_cli import add_parser as add_documents_parser
 
     add_documents_parser(sub)
+    from copperlint.tools.skills_cli import add_parser as add_skills_parser
+
+    add_skills_parser(sub)
     try:
         ns = parser.parse_args(args)
     except SystemExit as exc:
@@ -323,6 +326,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         from copperlint.tools.documents_cli import run as run_documents
 
         return run_documents(ns)
+    if ns.command == "install-skills":
+        from copperlint.tools.skills_cli import run as run_skills
+
+        return run_skills(ns)
     if ns.command == "dru":
         from copperlint.tools.dru_cli import run as run_dru
 

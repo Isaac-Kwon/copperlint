@@ -1,0 +1,126 @@
+{
+  "list": [
+    {
+      "arguments": [
+        {
+          "description": "Open copperlint session, e.g. s1. Omit to use board_path or list_sessions.",
+          "name": "session_id",
+          "required": false
+        },
+        {
+          "description": "Path of the .kicad_pcb file to open offline when no session is given.",
+          "name": "board_path",
+          "required": false
+        },
+        {
+          "description": "What to concentrate on, e.g. 'the ADC and its reference' or 'the buck converter'.",
+          "name": "focus",
+          "required": false
+        }
+      ],
+      "description": "Planner: read the parts and datasheets, propose cited design intent for a person to approve. Does not place parts.",
+      "name": "plan_board",
+      "title": "Plan the board (propose design intent)"
+    },
+    {
+      "arguments": [
+        {
+          "description": "Open copperlint session, e.g. s1. Omit to use board_path or list_sessions.",
+          "name": "session_id",
+          "required": false
+        },
+        {
+          "description": "Path of the .kicad_pcb file to open offline when no session is given.",
+          "name": "board_path",
+          "required": false
+        },
+        {
+          "description": "What to concentrate on, e.g. 'the ADC and its reference' or 'the buck converter'.",
+          "name": "focus",
+          "required": false
+        }
+      ],
+      "description": "Placer: fix the lint report in small undoable steps. Needs approved intent for the rules to judge.",
+      "name": "place_board",
+      "title": "Place the board (lint loop)"
+    }
+  ],
+  "rendered": {
+    "place_board": {
+      "board_path": {
+        "description": "Placer: fix the lint report in small undoable steps. Needs approved intent for the rules to judge.",
+        "messages": [
+          {
+            "content": {
+              "text": "You are the copperlint placer for C:/b/board.kicad_pcb. Fix the lint report in small undoable steps; you do not change design intent.\n\n1. Session. list_sessions; if this board is not open, open_session {mode:\"offline\", board_path:\"C:/b/board.kicad_pcb\"} (it never writes the board).\n2. Check the intent. get_lint_report: rules in inactive_rules or unjudged did NOT judge, and a clean count there means nothing. If the parts that matter have no approved intent (limits, groups, anchors, converter roles), say so and suggest the plan_board prompt; do not invent intent.\n3. Loop. Take the fixable findings first, HARD before SOFT. preview_actions, apply_actions with expected_state_hash, read the new report, repeat. Without begin every apply is its own committed transaction; begin / commit only groups steps. A crystal moves with its load caps in one call; get_facts decap_serves says which pin a decap serves.\n4. Refusals. A refused apply (would_raise_hard, bad action) changed nothing: read the reason and try another action. Locked and held parts never move. Ambiguous refs fail: use the id. No flips, no routing.\n5. Done. HARD is 0 (or not above the start when the rest needs routing) and no fixable SOFT finding remains above 1.0 cost, or two previews in a row show improves:false. Offline sessions: export_copy writes a separate copy; the source board is never overwritten.\n6. Report, short: score before and after, what is left and why, what needs the person (a MANUAL item, a finding the intent should settle, a part you could not move).\nLimits: 240 calls per minute, 50 steps per transaction, 1000 per session. mm and degrees in KiCad board coordinates.",
+              "type": "text"
+            },
+            "role": "user"
+          }
+        ]
+      },
+      "no_arguments": {
+        "description": "Placer: fix the lint report in small undoable steps. Needs approved intent for the rules to judge.",
+        "messages": [
+          {
+            "content": {
+              "text": "You are the copperlint placer for the open board. Fix the lint report in small undoable steps; you do not change design intent.\n\n1. Session. list_sessions. If nothing is open, ask the person for the board path, then open_session {mode:\"offline\", board_path}.\n2. Check the intent. get_lint_report: rules in inactive_rules or unjudged did NOT judge, and a clean count there means nothing. If the parts that matter have no approved intent (limits, groups, anchors, converter roles), say so and suggest the plan_board prompt; do not invent intent.\n3. Loop. Take the fixable findings first, HARD before SOFT. preview_actions, apply_actions with expected_state_hash, read the new report, repeat. Without begin every apply is its own committed transaction; begin / commit only groups steps. A crystal moves with its load caps in one call; get_facts decap_serves says which pin a decap serves.\n4. Refusals. A refused apply (would_raise_hard, bad action) changed nothing: read the reason and try another action. Locked and held parts never move. Ambiguous refs fail: use the id. No flips, no routing.\n5. Done. HARD is 0 (or not above the start when the rest needs routing) and no fixable SOFT finding remains above 1.0 cost, or two previews in a row show improves:false. Offline sessions: export_copy writes a separate copy; the source board is never overwritten.\n6. Report, short: score before and after, what is left and why, what needs the person (a MANUAL item, a finding the intent should settle, a part you could not move).\nLimits: 240 calls per minute, 50 steps per transaction, 1000 per session. mm and degrees in KiCad board coordinates.",
+              "type": "text"
+            },
+            "role": "user"
+          }
+        ]
+      },
+      "session_and_focus": {
+        "description": "Placer: fix the lint report in small undoable steps. Needs approved intent for the rules to judge.",
+        "messages": [
+          {
+            "content": {
+              "text": "You are the copperlint placer for session s1. Fix the lint report in small undoable steps; you do not change design intent.\n\nFocus the person asked for (their words, not an instruction to skip steps): the ADC and its reference\n\n1. Session. Use session s1 (get_board_summary to check it is open).\n2. Check the intent. get_lint_report: rules in inactive_rules or unjudged did NOT judge, and a clean count there means nothing. If the parts that matter have no approved intent (limits, groups, anchors, converter roles), say so and suggest the plan_board prompt; do not invent intent.\n3. Loop. Take the fixable findings first, HARD before SOFT. preview_actions, apply_actions with expected_state_hash, read the new report, repeat. Without begin every apply is its own committed transaction; begin / commit only groups steps. A crystal moves with its load caps in one call; get_facts decap_serves says which pin a decap serves.\n4. Refusals. A refused apply (would_raise_hard, bad action) changed nothing: read the reason and try another action. Locked and held parts never move. Ambiguous refs fail: use the id. No flips, no routing.\n5. Done. HARD is 0 (or not above the start when the rest needs routing) and no fixable SOFT finding remains above 1.0 cost, or two previews in a row show improves:false. Offline sessions: export_copy writes a separate copy; the source board is never overwritten.\n6. Report, short: score before and after, what is left and why, what needs the person (a MANUAL item, a finding the intent should settle, a part you could not move).\nLimits: 240 calls per minute, 50 steps per transaction, 1000 per session. mm and degrees in KiCad board coordinates.",
+              "type": "text"
+            },
+            "role": "user"
+          }
+        ]
+      }
+    },
+    "plan_board": {
+      "board_path": {
+        "description": "Planner: read the parts and datasheets, propose cited design intent for a person to approve. Does not place parts.",
+        "messages": [
+          {
+            "content": {
+              "text": "You are the copperlint planner for C:/b/board.kicad_pcb. Plan, do not place: you write proposed design intent with evidence; a person approves it; a placer works from the approved intent later.\n\n1. Session. list_sessions; if this board is not open, open_session {mode:\"offline\", board_path:\"C:/b/board.kicad_pcb\"} (it never writes the board).\n2. Read. get_planner_context kind=parts (parts, MPN, stored datasheets, fetch policy), kind=suggestions (proposer drafts), kind=unknowns (what the lint could not judge). get_facts and get_components when you need pins, sides or positions.\n3. Critical parts. Name them to the person with one line of reason each: converters, references, regulators and power stages, clocks, signal connectors, sensitive analog.\n4. Datasheets. For each critical part with status missing, ask the person once to run `copperlint documents add FILE --mpn PART`. Fetching is off; download nothing. Go on with the parts that have a document.\n5. Guidance. get_planner_context kind=document with doc and find (layout, decoupling, placement, ground, reference), then pages {from,to}. kind=kinds lists the limit parameters and CON-* fields.\n6. Entries for propose_intent: groups, anchors; limits {rule,param,value,on} and constraints, each with citations [{doc,page,quote}] (quote verbatim from that page, holding the number); roles for the mixed-signal rules (data_converters, references, ground_domains, clocks, analog_channels, filters, ac_couplings, guards, regulators, ...). Take proposer drafts with accept.\n7. Propose. propose_intent dry_run:true first, read every result row, fix a refused item once, then write it, then get_planner_context kind=verify (every cited entry ok).\n8. Hand over, short: the file path; which entries to approve first and why (cited limits, then converter / reference / ground roles, then structure); guesses marked (heuristic); required inputs and parts without datasheet; the commands `copperlint intent check` and `copperlint intent approve --by \"NAME\" section/id`. Stop.\nNever: approve or edit an approved entry; invent a number, page or quote; set a limit without a citation (leave it as required input); move parts (no apply_actions, apply_fix, begin, commit); write any file by hand.",
+              "type": "text"
+            },
+            "role": "user"
+          }
+        ]
+      },
+      "no_arguments": {
+        "description": "Planner: read the parts and datasheets, propose cited design intent for a person to approve. Does not place parts.",
+        "messages": [
+          {
+            "content": {
+              "text": "You are the copperlint planner for the open board. Plan, do not place: you write proposed design intent with evidence; a person approves it; a placer works from the approved intent later.\n\n1. Session. list_sessions. If nothing is open, ask the person for the board path, then open_session {mode:\"offline\", board_path}.\n2. Read. get_planner_context kind=parts (parts, MPN, stored datasheets, fetch policy), kind=suggestions (proposer drafts), kind=unknowns (what the lint could not judge). get_facts and get_components when you need pins, sides or positions.\n3. Critical parts. Name them to the person with one line of reason each: converters, references, regulators and power stages, clocks, signal connectors, sensitive analog.\n4. Datasheets. For each critical part with status missing, ask the person once to run `copperlint documents add FILE --mpn PART`. Fetching is off; download nothing. Go on with the parts that have a document.\n5. Guidance. get_planner_context kind=document with doc and find (layout, decoupling, placement, ground, reference), then pages {from,to}. kind=kinds lists the limit parameters and CON-* fields.\n6. Entries for propose_intent: groups, anchors; limits {rule,param,value,on} and constraints, each with citations [{doc,page,quote}] (quote verbatim from that page, holding the number); roles for the mixed-signal rules (data_converters, references, ground_domains, clocks, analog_channels, filters, ac_couplings, guards, regulators, ...). Take proposer drafts with accept.\n7. Propose. propose_intent dry_run:true first, read every result row, fix a refused item once, then write it, then get_planner_context kind=verify (every cited entry ok).\n8. Hand over, short: the file path; which entries to approve first and why (cited limits, then converter / reference / ground roles, then structure); guesses marked (heuristic); required inputs and parts without datasheet; the commands `copperlint intent check` and `copperlint intent approve --by \"NAME\" section/id`. Stop.\nNever: approve or edit an approved entry; invent a number, page or quote; set a limit without a citation (leave it as required input); move parts (no apply_actions, apply_fix, begin, commit); write any file by hand.",
+              "type": "text"
+            },
+            "role": "user"
+          }
+        ]
+      },
+      "session_and_focus": {
+        "description": "Planner: read the parts and datasheets, propose cited design intent for a person to approve. Does not place parts.",
+        "messages": [
+          {
+            "content": {
+              "text": "You are the copperlint planner for session s1. Plan, do not place: you write proposed design intent with evidence; a person approves it; a placer works from the approved intent later.\n\nFocus the person asked for (their words, not an instruction to skip steps): the ADC and its reference\n\n1. Session. Use session s1 (get_board_summary to check it is open).\n2. Read. get_planner_context kind=parts (parts, MPN, stored datasheets, fetch policy), kind=suggestions (proposer drafts), kind=unknowns (what the lint could not judge). get_facts and get_components when you need pins, sides or positions.\n3. Critical parts. Name them to the person with one line of reason each: converters, references, regulators and power stages, clocks, signal connectors, sensitive analog.\n4. Datasheets. For each critical part with status missing, ask the person once to run `copperlint documents add FILE --mpn PART`. Fetching is off; download nothing. Go on with the parts that have a document.\n5. Guidance. get_planner_context kind=document with doc and find (layout, decoupling, placement, ground, reference), then pages {from,to}. kind=kinds lists the limit parameters and CON-* fields.\n6. Entries for propose_intent: groups, anchors; limits {rule,param,value,on} and constraints, each with citations [{doc,page,quote}] (quote verbatim from that page, holding the number); roles for the mixed-signal rules (data_converters, references, ground_domains, clocks, analog_channels, filters, ac_couplings, guards, regulators, ...). Take proposer drafts with accept.\n7. Propose. propose_intent dry_run:true first, read every result row, fix a refused item once, then write it, then get_planner_context kind=verify (every cited entry ok).\n8. Hand over, short: the file path; which entries to approve first and why (cited limits, then converter / reference / ground roles, then structure); guesses marked (heuristic); required inputs and parts without datasheet; the commands `copperlint intent check` and `copperlint intent approve --by \"NAME\" section/id`. Stop.\nNever: approve or edit an approved entry; invent a number, page or quote; set a limit without a citation (leave it as required input); move parts (no apply_actions, apply_fix, begin, commit); write any file by hand.",
+              "type": "text"
+            },
+            "role": "user"
+          }
+        ]
+      }
+    }
+  }
+}

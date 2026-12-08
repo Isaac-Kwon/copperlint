@@ -22,7 +22,7 @@ def test_initialize(env: Env) -> None:
     assert len(sid) >= 32 and sid.isascii() and sid.isprintable()
     result = r.json()["result"]
     assert result["protocolVersion"] == LATEST
-    assert result["capabilities"] == {"tools": {"listChanged": False}}
+    assert result["capabilities"] == {"tools": {"listChanged": False}, "prompts": {"listChanged": False}}
     assert result["serverInfo"]["name"] == "copperlint"
     assert result["instructions"] == INSTRUCTIONS and len(INSTRUCTIONS) <= 1800
     assert r.headers["content-type"].startswith("application/json")

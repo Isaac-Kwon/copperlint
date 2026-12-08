@@ -18,7 +18,7 @@ from typing import Any
 from copperlint.daemon.errors import ServiceError
 from copperlint.daemon.service import Daemon
 from copperlint.daemon.wire import Request, Response, dumps
-from copperlint.mcp import schemas
+from copperlint.mcp import prompts, schemas
 from copperlint.mcp.paging import dumps as text_dumps
 from copperlint.mcp.tools import McpSession, ToolEnv, call_tool
 
@@ -60,7 +60,8 @@ INSTRUCTIONS = (
     "off, a person runs `copperlint documents add FILE --mpn PART`), suggestions (proposer drafts), "
     "unknowns, kinds, document (pages or find), verify. propose_intent writes only status:proposed "
     "entries; limits and constraints must cite {doc, page, quote}: the quote verbatim from that page, "
-    "holding the number. Approved entries never change; a person approves."
+    "holding the number. Approved entries never change; a person approves.\n"
+    "Prompts: plan_board (planner), place_board (placer loop)."
 )
 
 
@@ -246,6 +247,10 @@ class McpEndpoint:
             )
         if method == "tools/call":
             return self._tools_call(ms, req_id, params)  # pyright: ignore[reportUnknownArgumentType]
+        if method == "prompts/list":
+            return self._rpc(200, rpc_result(req_id, {"prompts": prompts.prompt_list()}))
+        if method == "prompts/get":
+            return self._prompts_get(req_id, params)  # pyright: ignore[reportUnknownArgumentType]
         return self._rpc(200, rpc_error(req_id, METHOD_NOT_FOUND, f"method not found: {method}"))
 
     @staticmethod
@@ -272,7 +277,7 @@ class McpEndpoint:
         self._publish(ms)
         result = {
             "protocolVersion": version,
-            "capabilities": {"tools": {"listChanged": False}},
+            "capabilities": {"tools": {"listChanged": False}, "prompts": {"listChanged": False}},
             "serverInfo": {"name": "copperlint", "version": self.daemon.version},
             "instructions": INSTRUCTIONS,
         }
@@ -350,6 +355,20 @@ class McpEndpoint:
             if gate is not None and "requestId" in params:
                 gate.cancel(params["requestId"])
         return Response(202, b"")
+
+    # ---- prompts/get
+    def _prompts_get(self, req_id: Any, params: JsonDict) -> Response:
+        name = params.get("name")
+        args = params.get("arguments")
+        if not isinstance(name, str):
+            return self._rpc(200, rpc_error(req_id, INVALID_PARAMS, "name is required"))
+        if args is not None and not isinstance(args, dict):
+            return self._rpc(200, rpc_error(req_id, INVALID_PARAMS, "arguments must be an object"))
+        try:
+            result = prompts.get_prompt(name, args)  # pyright: ignore[reportUnknownArgumentType]
+        except prompts.PromptError as exc:
+            return self._rpc(200, rpc_error(req_id, INVALID_PARAMS, str(exc)))
+        return self._rpc(200, rpc_result(req_id, result))
 
     # ---- tools/call
     def _tools_call(self, ms: McpSession, req_id: Any, params: JsonDict) -> Response:

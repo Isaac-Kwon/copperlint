@@ -46,6 +46,7 @@ packages = ["src/copperlint"]
 
 [tool.hatch.build.targets.wheel.force-include]
 "plugin" = "copperlint/plugin_files"
+"skills" = "copperlint/skills_files"
 
 [tool.ruff]
 line-length = 110
