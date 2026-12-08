@@ -235,3 +235,11 @@ def test_v1_style_is_kept_as_an_option() -> None:
     text = ap.render_step(card, SUMMARY, menu, style="v1")
     assert text.endswith(ap._ANSWER_LINE)  # pyright: ignore[reportPrivateUsage]
     assert "must-not rule" not in text
+
+
+def test_review_state_reads_the_object_or_a_string() -> None:
+    assert ap.review_state({"state": "reviewed", "by": "human:a", "at": "t"}) == "reviewed"
+    assert ap.review_state("skipped") == "skipped"
+    assert ap.review_state(None) == "none" and ap.review_state({"by": "x"}) == "none"
+    line = ap.render_summary({**SUMMARY, "review": {"state": "reviewed", "by": "h", "at": "t"}})
+    assert "Review: reviewed." in line and "{" not in line

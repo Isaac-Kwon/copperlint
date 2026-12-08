@@ -59,7 +59,7 @@ class FakeAssembly:
                 return {
                     "counts": {"todo": 3, "staged": 0, "placed": 0, "skipped": 0},
                     "loose": 0,
-                    "review": "none",
+                    "review": {"state": "none", "by": None, "at": None},
                 }, False
             if kind == "plan":
                 return {"kind": "plan", "plan_hash": self.plan_hash, "clusters": [], "page": {}}, False

@@ -752,7 +752,7 @@ class AssemblerRun:
         changed = [k for k in rows if k in old and rows[k] != old[k]]
         who = head.get("changed") if isinstance(head.get("changed"), dict) else {}
         by, at, tool = (who.get("by"), who.get("at"), who.get("tool")) if who else (None, None, None)  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
-        review = head.get("review")
+        review = ap.review_state(head.get("review")) if head.get("review") else None
         for k in removed:
             self.failures.pop(k, None)
         src = " ".join(

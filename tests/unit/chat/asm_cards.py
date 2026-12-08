@@ -15,7 +15,7 @@ SUMMARY: JsonDict = {
     "loose": 23,
     "current": "st:cl-3f9a0c2d1e:1",
     "last": [{"step_id": "st:cl-0a1b2c3d4e:1", "answer": "accept", "result": "committed"}],
-    "review": "none",
+    "review": {"state": "none", "by": None, "at": None},
     "warnings": [],
 }
 

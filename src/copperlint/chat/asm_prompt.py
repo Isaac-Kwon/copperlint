@@ -171,6 +171,12 @@ def _num(v: Any) -> float:
     return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else 0.0
 
 
+def review_state(review: Any) -> str:
+    """The state word of a plan review (``{state, by, at}`` or a bare string); ``none`` when absent."""
+    state = review.get("state") if isinstance(review, Mapping) else review
+    return state if isinstance(state, str) and state else "none"
+
+
 def _clip(text: Any, n: int) -> str:
     s = " ".join(str(text).split())
     return s if len(s) <= n else s[: max(0, n - 1)] + "…"
@@ -401,8 +407,7 @@ def render_summary(summary: Mapping[str, Any]) -> str:
         f"Plan: {_int(c.get('placed'))} placed, {_int(c.get('staged'))} staged, {_int(c.get('skipped'))} "
         f"skipped, {_int(c.get('todo'))} to do, {_int(summary.get('loose'))} loose."
     )
-    review = summary.get("review")
-    line += f" Review: {_clip(review if review else 'none', 40)}."
+    line += f" Review: {_clip(review_state(summary.get('review')), 40)}."
     last = [_map(x) for x in _seq(summary.get("last"))][-MAX_LAST:]
     if last:
         line += " Last: " + "; ".join(

@@ -299,7 +299,7 @@ def test_a_plan_change_between_steps_gives_one_notice_with_counts() -> None:
             sim.plan_rows = [{"id": "b", "status": "placed"}, {"id": "c", "status": "todo"}]
             sim.plan_head = {
                 "changed": {"by": "mcp:claude-code", "at": "15:30", "tool": "propose_assembly"},
-                "review": "none",
+                "review": {"state": "none", "by": None, "at": None},
             }
         return orig(name, args)
 

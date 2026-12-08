@@ -1028,6 +1028,11 @@ const A = {
   parts: { slots: true, regions: true, bodies: true },
 };
 const ASM_BULK = ["slots", "regions", "bodies"];
+/** The `parts` key of an overlay request: left out when no part is ticked (the daemon rejects an empty list). */
+const partsKey = () => {
+  const parts = ASM_BULK.filter((p) => A.parts[p]);
+  return parts.length ? { parts } : {};
+};
 
 function asmActive() {
   const i = info();
@@ -1433,7 +1438,7 @@ async function showCluster(id) {
   await loadShapes();
   A.sig = "";
   renderAsm();
-  if (info()?.overlays?.layer) act("asmOverlays", () => api.assemblyOverlays(sid(), { show: true, parts: ASM_BULK.filter((p) => A.parts[p]), focus: id }));
+  if (info()?.overlays?.layer) act("asmOverlays", () => api.assemblyOverlays(sid(), { show: true, ...partsKey(), focus: id }));
 }
 
 /**
@@ -1565,7 +1570,7 @@ function renderAsmOverlays() {
     row.append(el("label", { class: "chk" }, cb, ` ${p}`));
   }
   const show = el("button", { type: "button", id: "asm-show-kicad", text: "Show in KiCad", disabled: !layer, title: layer ? "One undoable step on the overlay layer" : "Choose an overlay layer in the Controls tab first" });
-  show.addEventListener("click", () => act("asmOverlays", () => api.assemblyOverlays(sid(), { show: true, parts: ASM_BULK.filter((p) => A.parts[p]) })));
+  show.addEventListener("click", () => act("asmOverlays", () => api.assemblyOverlays(sid(), { show: true, ...partsKey() })));
   const clr = el("button", { type: "button", id: "asm-clear-kicad", text: "Clear assembly overlays", disabled: !layer });
   clr.addEventListener("click", () => act("asmOverlays", () => api.assemblyOverlays(sid(), { show: false })));
   const pic = el("button", { type: "button", id: "asm-pic", "aria-pressed": String(A.shapes !== null), text: A.shapes ? "Hide on the board picture" : "Show on the board picture" });
