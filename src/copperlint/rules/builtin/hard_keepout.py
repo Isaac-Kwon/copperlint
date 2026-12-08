@@ -8,7 +8,7 @@ listed as unknown and is not checked through its pads for the ``footprints`` cas
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -23,6 +23,7 @@ from copperlint.rules.base import (
     Move,
     Param,
     Priority,
+    RowFinding,
     RuleContext,
     RuleState,
     Side,
@@ -242,6 +243,19 @@ class HardKeepout:
                         },
                     )
                 )
+        return out
+
+    def row_findings(self, state: RuleState, placement: Placement, rows: Collection[int]) -> list[RowFinding]:
+        """``LocalRule``: a row's findings are decided by its own pose."""
+        assert isinstance(state, _State)
+        fps = state.cache.static.footprints
+        out: list[RowFinding] = []
+        for i in sorted(set(rows)):
+            if state.terms[i][0] == 0:
+                continue
+            pose = (int(placement.x[i]), int(placement.y[i]), int(placement.rot[i]), int(placement.side[i]))
+            for f in _findings(state.cache, state.areas, state.boxes, i, pose):
+                out.append(RowFinding((i,), (fps[i].key,), f.overlap.pen))
         return out
 
     # ------------------------------------------------------------------ search face

@@ -9,7 +9,7 @@ checked: they sit on the board material the tab adds, and HARD-EDGE-TAB puts the
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from fractions import Fraction
 from typing import Any
@@ -24,6 +24,7 @@ from copperlint.rules.base import (
     Move,
     Param,
     Priority,
+    RowFinding,
     RuleContext,
     RuleState,
     Side,
@@ -237,6 +238,14 @@ class HardOutline:
                 )
             )
         return out
+
+    def row_findings(self, state: RuleState, placement: Placement, rows: Collection[int]) -> list[RowFinding]:
+        """``LocalRule``: one finding per row, decided by its own pose."""
+        assert isinstance(state, _State)
+        fps = state.cache.static.footprints
+        return [
+            RowFinding((i,), (fps[i].key,), state.terms[i]) for i in sorted(set(rows)) if state.terms[i] > 0
+        ]
 
     def _locate(
         self, idx: OutlineIndex, pieces: Sequence[Piece], ev: _Eval, ref: str, anchored: bool, locked: bool

@@ -12,6 +12,7 @@ from collections.abc import Collection, Sequence
 
 from copperlint.core.units import deg_to_mdeg, mm_to_nm
 from copperlint.rules.base import FixAction, Move
+from copperlint.solver.evaluate import HardFindings
 from copperlint.solver.place.constraints import Constraints
 from copperlint.solver.place.evaluator import Eval
 from copperlint.solver.place.explain import Recorder
@@ -70,6 +71,8 @@ class Polisher:
         self.rows = None if rows is None else frozenset(rows)
         self.refs = _ref_rows(obj)
         self.occ = Occupancy(shapes, obj)
+        self.found = HardFindings(obj)
+        """The HARD findings, kept in step move by move (a full evaluation per fix would dominate)."""
 
     # ------------------------------------------------------------------ fix actions
 
@@ -138,7 +141,7 @@ class Polisher:
                 cands = self._candidates(a)
                 if cands == "legalise":
                     row = self.refs[str(a.args["ref"])]
-                    if self.cons.movable(row) and self.obj.hard_violations():
+                    if self.cons.movable(row) and len(self.found):
                         before = obj.key()
                         res = legalise_row(
                             obj,

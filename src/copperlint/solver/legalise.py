@@ -17,6 +17,8 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Literal
 
+import numpy as np
+
 from copperlint.rules.base import Move
 from copperlint.solver.evaluate import Evaluator
 
@@ -110,49 +112,98 @@ def search_site(
     left_work = work_budget if work_budget is not None else 1 << 62
     checks = 0
     enumerated = 0
+    n_rots = len(rots)
+    # the row's own pose as a lattice offset (it is checked before the mask, so it is never skipped)
+    own: tuple[int, int] | None = None
+    if spacing > 0 and (x0 - cx) % spacing == 0 and (y0 - cy) % spacing == 0:
+        own = ((x0 - cx) // spacing, (y0 - cy) // spacing)
+    own_rots = [r for r, rot in enumerate(rots) if rot == rot0]
+
+    def advance(lo: int, hi: int) -> Site | None:
+        """Account the enumerated candidates ``lo + 1 .. hi`` as the per-candidate loop does: the polls of
+        ``stop`` at multiples of ``STOP_POLL``, then the enumeration limit."""
+        top = hi if max_enum is None else min(hi, max_enum)
+        if stop is not None:
+            for q in range((lo // STOP_POLL + 1) * STOP_POLL, top + 1, STOP_POLL):
+                if q > lo and stop():
+                    return Site("spent", None, checks, left_work)
+        if max_enum is not None and hi > max_enum:
+            return Site("budget", None, checks, left_work)
+        return None
+
     for k in range(rings + 1):
         best: tuple[tuple[int, int, float], int, PosRot] | None = None
-        order = 0
-        offsets: Iterable[tuple[int, int]] = ring(k)
+        order: int = 0
+        offsets: Sequence[tuple[int, int]] = list(ring(k))
+        total = len(offsets) * n_rots
         mask: Sequence[int] | None = None
         if ring_mask is not None:
-            offsets = list(offsets)
             mask = ring_mask([(cx + i * spacing, cy + j * spacing) for i, j in offsets])
-        n_rots = len(rots)
-        for p, (i, j) in enumerate(offsets):
-            x, y = cx + i * spacing, cy + j * spacing
-            for r, rot in enumerate(rots):
-                enumerated += 1
-                if max_enum is not None and enumerated > max_enum:
-                    return Site("budget", None, checks, left_work)
-                if stop is not None and enumerated % STOP_POLL == 0 and stop():
-                    return Site("spent", None, checks, left_work)
-                if (x, y, rot) == (x0, y0, rot0):
-                    if clear is not None and not clear:
-                        return Site("found", (x, y, rot), checks, left_work)
+        if mask is None:
+            idxs: Iterable[int] = range(total)
+        else:
+            # only the candidates the mask keeps (and the row's own pose) are visited; the skipped ones are
+            # still counted, polled and held to the enumeration limit (``advance``)
+            flags = np.asarray(
+                bytearray(mask) if isinstance(mask, (bytes, bytearray)) else mask, dtype=np.uint8
+            )
+            kept: list[int] = np.flatnonzero(flags).tolist()  # pyright: ignore[reportUnknownMemberType]
+            if (
+                own is not None
+                and own_rots
+                and (ring is not ring_points or max(abs(own[0]), abs(own[1])) == k)
+            ):
+                extra = [p * n_rots + r for p, o in enumerate(offsets) if o == own for r in own_rots]
+                if extra:
+                    kept = sorted(set(kept).union(extra))
+            idxs = kept
+        done = enumerated
+        for c in idxs:
+            e = enumerated + c + 1
+            if e - 1 > done:
+                halt = advance(done, e - 1)
+                if halt is not None:
+                    return halt
+            done = e
+            if max_enum is not None and e > max_enum:
+                return Site("budget", None, checks, left_work)
+            if stop is not None and e % STOP_POLL == 0 and stop():
+                return Site("spent", None, checks, left_work)
+            p, r = divmod(c, n_rots)
+            i, j = offsets[p]
+            x, y, rot = cx + i * spacing, cy + j * spacing, rots[r]
+            if (x, y, rot) == (x0, y0, rot0):
+                if clear is not None and not clear:
+                    return Site("found", (x, y, rot), checks, left_work)
+                continue
+            if mask is not None and not mask[c]:
+                continue
+            if prefilter is not None and not prefilter(x, y, rot):
+                continue
+            if checks >= max_checks or left_work <= 0:
+                return Site("budget", None, checks, left_work)
+            if spend is not None and not spend():
+                return Site("spent", None, checks, left_work)
+            checks += 1
+            if charge is not None:
+                left_work -= charge(x, y, rot)
+            move = Move((row,), (x,), (y,), (rot,), (side,))
+            if clear is not None:
+                if not clears(ev, rules, move, clear):
                     continue
-                if mask is not None and not mask[p * n_rots + r]:
-                    continue
-                if prefilter is not None and not prefilter(x, y, rot):
-                    continue
-                if checks >= max_checks or left_work <= 0:
-                    return Site("budget", None, checks, left_work)
-                if spend is not None and not spend():
-                    return Site("spent", None, checks, left_work)
-                checks += 1
-                if charge is not None:
-                    left_work -= charge(x, y, rot)
-                move = Move((row,), (x,), (y,), (rot,), (side,))
-                if clear is not None:
-                    if not clears(ev, rules, move, clear):
-                        continue
-                elif ev.hard_delta(move) >= (0, 0):
-                    continue
-                e = ev.evaluate(move, exact=False, shaping=shaping_scale > 0)
-                cost = (e.dc, e.dm, e.dsoft + shaping_scale * e.dshape)
-                order += 1
-                if best is None or cost < best[0]:
-                    best = (cost, order, (x, y, rot))
+            elif ev.hard_delta(move) >= (0, 0):
+                continue
+            ev_ = ev.evaluate(move, exact=False, shaping=shaping_scale > 0)
+            cost = (ev_.dc, ev_.dm, ev_.dsoft + shaping_scale * ev_.dshape)
+            order += 1
+            if best is None or cost < best[0]:
+                best = (cost, order, (x, y, rot))
+        end_ = enumerated + total
+        if end_ > done:
+            halt = advance(done, end_)
+            if halt is not None:
+                return halt
+        enumerated = end_
         if best is not None:
             return Site("found", best[2], checks, left_work)
     return Site("none", None, checks, left_work)
