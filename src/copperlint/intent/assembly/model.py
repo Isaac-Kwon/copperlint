@@ -361,7 +361,8 @@ def validate(doc: Any) -> Params:
             owner[mid] = cid
             mine.add(mid)
         own[cid] = mine
-        if obj.get("region") is not None and obj["region"] not in region_ids:
+        region = obj.get("region")
+        if region is not None and (not isinstance(region, str) or region not in region_ids):
             raise _bad(f"{p}.region", "unknown region")
     for i, c in enumerate(clusters):
         parent = c.get("parent")

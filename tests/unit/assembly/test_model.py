@@ -51,6 +51,8 @@ CL = ["clusters", 2]  # cl-3f9a0c2d1e: seed U4 with members U4, C41, C42; parent
         ([*CL, "seed"], {"id": KEY + "99"}, "clusters[2].seed.id"),  # seed not a member
         ([*CL, "seed"], None, "clusters[2].seed"),  # null seed without children
         ([*CL, "region"], "nowhere", "clusters[2].region"),
+        ([*CL, "region"], ["edge-n"], "clusters[2].region"),  # not a string: no crash on hashing
+        ([*CL, "region"], {"id": "edge-n"}, "clusters[2].region"),
         ([*CL, "members", 1, "id"], KEY + "40", "clusters[2].members[1].id"),  # duplicate in one cluster
         ([*CL, "member_slack_mm"], {KEY + "20": 1}, "clusters[2].member_slack_mm"),  # not in subtree
         ([*CL, "order"], 10000, "clusters[2].order"),

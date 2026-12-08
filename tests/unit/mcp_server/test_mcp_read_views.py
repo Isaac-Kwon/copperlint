@@ -425,6 +425,8 @@ def test_netgraph_check_follows_the_stored_plan_and_its_params(ctx: Ctx) -> None
         "groups:\n" + "".join("  " * i + f"- id: d{i}\n" + "  " * i + "  children:\n" for i in range(30)),
         {"groups": [{"id": "g", "members": 5, "children": 7, "region": ["x"]}], "regions": 5},
         {"groups": 5, "unassigned_ok": 7},
+        {"groups": [{"id": "g", "members": ["U1"], "region": ["x"]}]},  # passes the author, not the model
+        {"groups": [{"id": "g", "members": ["U1"], "region": {"id": "x"}}]},
         {
             "groups": [{"id": "g", "region": "r", "members": ["U1"]}],
             "regions": [{"id": "r", "polygon_mm": "abc"}],
