@@ -79,6 +79,7 @@ def search_site(
     rings: int,
     ring: Callable[[int], Iterable[tuple[int, int]]] = ring_points,
     prefilter: Callable[[int, int, int], bool] | None = None,
+    ring_mask: Callable[[Sequence[tuple[int, int]]], Sequence[int] | None] | None = None,
     charge: Callable[[int, int, int], int] | None = None,
     max_checks: int,
     max_enum: int | None = None,
@@ -91,7 +92,11 @@ def search_site(
     docstring). ``ring(k)`` lists the unit offsets of ring ``k`` and ``spacing`` scales them. ``rots`` are
     tried in order at every point. A candidate equal to the row's current pose is never taken, except in
     ``clear`` mode when the row has no involvement (it is already legal there). ``prefilter(x, y, rot)``
-    drops a candidate without cost; ``charge`` prices the exact check in work units against ``work_budget``;
+    drops a candidate without cost; ``ring_mask(points)``, when given, answers for a whole ring at once
+    (``points`` are absolute ``(x, y)``): one entry per point and rotation, point-major, 0 meaning the
+    prefilter would drop it (it must never say 0 for a candidate the prefilter keeps; ``None`` means no
+    answer for this ring). Survivors still go through ``prefilter``. ``charge`` prices the exact check in
+    work units against ``work_budget``;
     ``spend()`` is called before each exact check and may refuse (``spent``)."""
     x0, y0, rot0, side = ev.pose(row)
     cx, cy = centre
@@ -102,15 +107,23 @@ def search_site(
     for k in range(rings + 1):
         best: tuple[tuple[int, int, float], int, PosRot] | None = None
         order = 0
-        for i, j in ring(k):
+        offsets: Iterable[tuple[int, int]] = ring(k)
+        mask: Sequence[int] | None = None
+        if ring_mask is not None:
+            offsets = list(offsets)
+            mask = ring_mask([(cx + i * spacing, cy + j * spacing) for i, j in offsets])
+        n_rots = len(rots)
+        for p, (i, j) in enumerate(offsets):
             x, y = cx + i * spacing, cy + j * spacing
-            for rot in rots:
+            for r, rot in enumerate(rots):
                 enumerated += 1
                 if max_enum is not None and enumerated > max_enum:
                     return Site("budget", None, checks, left_work)
                 if (x, y, rot) == (x0, y0, rot0):
                     if clear is not None and not clear:
                         return Site("found", (x, y, rot), checks, left_work)
+                    continue
+                if mask is not None and not mask[p * n_rots + r]:
                     continue
                 if prefilter is not None and not prefilter(x, y, rot):
                     continue

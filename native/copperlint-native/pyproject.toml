@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "copperlint-native"
-version = "0.0.1"
+version = "0.1.0"
 description = "Optional native kernels for copperlint (exact integer geometry, Hungarian assignment)"
 requires-python = ">=3.11"
 license = "MIT"

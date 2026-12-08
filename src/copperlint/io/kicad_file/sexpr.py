@@ -11,6 +11,8 @@ import re
 from collections.abc import Iterator
 from typing import TypeAlias
 
+from copperlint import _native
+
 Node: TypeAlias = "str | list[Node]"
 
 _TOKEN = re.compile(r'\(|\)|"((?:[^"\\]|\\.)*)"|([^\s()"]+)', re.DOTALL)
@@ -34,7 +36,23 @@ def _unescape(m: re.Match[str]) -> str:
 
 
 def parse(text: str) -> list[Node]:
-    """Parse one top-level expression (``(kicad_pcb ...)``) and return it as a list."""
+    """Parse one top-level expression (``(kicad_pcb ...)``) and return it as a list.
+
+    Runs in the optional native module when it is built; a malformed text is declined there and parsed
+    here, so errors (and their messages) come from this code only. Both build the same tree."""
+    mod = _native.NATIVE
+    if mod is not None:
+        try:
+            fast = mod.sexpr_parse(text, QStr)
+        except _native.BAD_ARGUMENT:
+            fast = None
+        if fast is not None:
+            return fast
+    return parse_py(text)
+
+
+def parse_py(text: str) -> list[Node]:
+    """The pure-Python parser (the reference the native one is tested against)."""
     stack: list[list[Node]] = []
     root: list[Node] | None = None
     pos = 0

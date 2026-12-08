@@ -6,13 +6,12 @@ or output, no KiCad. The module name starts with an underscore, so the rule load
 
 from __future__ import annotations
 
-import importlib
 import math
-import os
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final, cast
 
+from copperlint import _native
 from copperlint.core.geometry import dist, point_to_board, through_board
 from copperlint.core.model import BoardStatic, Footprint, Placement, Point
 from copperlint.core.units import Nm, div_round, mm_to_nm, nm_to_mm
@@ -208,12 +207,7 @@ def pin_token(fp: Footprint, pad_index: int) -> str:
 
 def _load_native() -> Any:
     """The optional ``copperlint_native`` module, or ``None``: not built, or ``COPPERLINT_NO_NATIVE=1``."""
-    if os.environ.get("COPPERLINT_NO_NATIVE") == "1":
-        return None
-    try:
-        return importlib.import_module("copperlint_native")
-    except ImportError:
-        return None
+    return _native.load()
 
 
 _NATIVE: Any = _load_native()
@@ -230,10 +224,11 @@ def hungarian(cost: Sequence[Sequence[int]]) -> list[int]:
     at most 1024 rows, ints only); otherwise, and when the native side declines, in ``hungarian_py``. Both
     return the same columns, ties included.
     """
-    if _NATIVE is not None and 0 < len(cost) <= _NATIVE_MAX_ROWS:
+    mod = _native.NATIVE
+    if mod is not None and 0 < len(cost) <= _NATIVE_MAX_ROWS:
         try:
-            r = _NATIVE.hungarian(cost)
-        except (TypeError, ValueError, OverflowError):
+            r = mod.hungarian(cost)
+        except _native.BAD_ARGUMENT:
             r = None
         if r is not None:
             return list(r)

@@ -15,6 +15,7 @@ from dataclasses import dataclass
 import numpy as np
 from numpy.typing import NDArray
 
+from copperlint import _native as native
 from copperlint.core.geometry import area2, overlap_area
 from copperlint.core.model import Polygon
 from copperlint.core.units import mm_to_nm
@@ -108,6 +109,7 @@ class Occupancy:
         self.shapes = shapes
         n = obj.n
         self.tole = tolerance(obj)
+        self._row_filter: dict[int, tuple[NDArray[np.int64], NDArray[np.bool_]]] = {}
         self.boxes: NDArray[np.int64] = np.empty((2, 4, n), dtype=np.int64)
         self.boxes[:, 0:2, :] = _FAR
         self.boxes[:, 2:4, :] = -_FAR
@@ -147,12 +149,20 @@ class Occupancy:
             else:
                 self.boxes[s, :, row] = b
 
+    def row_filter(self, row: int) -> tuple[NDArray[np.int64], NDArray[np.bool_]]:
+        """``(margin, lax)`` of ``row`` (see ``Tolerance``); they depend on the row only, so they are kept."""
+        hit = self._row_filter.get(row)
+        if hit is None:
+            hit = self._row_filter[row] = (self.tole.margin(row), self.tole.lax(row))
+        return hit
+
     def free(self, row: int, placed: tuple[Box | None, Box | None]) -> bool:
         """No other row's box on the same side overlaps (positive area), apart from the overlaps the rule
         lets through (see ``Tolerance``)."""
         return bool(self.tole.marker[row]) or self._free(row, placed, True)
 
     def _free(self, row: int, placed: tuple[Box | None, Box | None], skip_lax: bool) -> bool:
+        margin, lax = self.row_filter(row)
         for s in (0, 1):
             b = placed[s]
             if b is None:
@@ -163,7 +173,7 @@ class Occupancy:
             if skip_lax:
                 ox = np.minimum(b[2], arr[2]) - np.maximum(b[0], arr[0])
                 oy = np.minimum(b[3], arr[3]) - np.maximum(b[1], arr[1])
-                hit &= (np.minimum(ox, oy) >= self.tole.margin(row)) & ~self.tole.lax(row)
+                hit &= (np.minimum(ox, oy) >= margin) & ~lax
             if bool(hit.any()):
                 return False
         return True
@@ -242,6 +252,51 @@ def _on_board(
     return _inside(placed[0], oline) and _inside(placed[1], oline)
 
 
+def _native_ring_mask(
+    occ: Occupancy,
+    shapes: Shapes,
+    row: int,
+    side: int,
+    rots: Sequence[int],
+    oline: Box,
+    strict: bool,
+) -> Callable[[Sequence[tuple[int, int]]], Sequence[int] | None] | None:
+    """The native box filter for a whole ring of candidates: 1 where the pose is on the board and free (what
+    ``_on_board`` and ``Occupancy.free`` decide together), else 0. ``None`` without the native module."""
+    mod = native.NATIVE
+    if mod is None:
+        return None
+    n = occ.boxes.shape[2]
+    rel = np.zeros((len(rots), 2, 5), dtype=np.int64)
+    pads = np.zeros((len(rots), 5), dtype=np.int64)
+    for r, rot in enumerate(rots):
+        for s, b in enumerate(shapes.rel(row, rot, side)):
+            if b is not None:
+                rel[r, s] = (*b, 1)
+        p = shapes.pad_rel(row, rot, side)
+        if p is not None:
+            pads[r] = (*p, 1)
+    margin, lax = occ.row_filter(row)
+    margin = np.ascontiguousarray(margin, dtype=np.int64)
+    lax8 = np.ascontiguousarray(lax, dtype=np.bool_).view(np.uint8)
+    marker = bool(occ.tole.marker[row])
+    boxes = np.ascontiguousarray(occ.boxes)
+
+    def mask(pts: Sequence[tuple[int, int]]) -> Sequence[int] | None:
+        if not pts:
+            return ()
+        try:
+            out = mod.site_scan(
+                boxes, n, row, marker, margin, lax8, rel, pads, oline, strict,
+                np.array(pts, dtype=np.int64), len(rots),
+            )  # fmt: skip
+        except native.BAD_ARGUMENT:
+            return None
+        return None if out is None else bytes(out)
+
+    return mask
+
+
 def legalise_row(
     obj: Objective,
     cons: Constraints,
@@ -292,6 +347,7 @@ def legalise_row(
             spacing=spacing,
             rings=reach,
             prefilter=prefilter(strict),
+            ring_mask=_native_ring_mask(occ, shapes, row, side, rots, oline, strict),
             max_checks=max_candidates,
             max_enum=max_candidates * 40,
             spend=rec.spend,

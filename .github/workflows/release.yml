@@ -1,8 +1,12 @@
 name: release
 
-# On a version tag (v<major>.<minor>.<patch>) build the wheel and the KiCad Plugin and Content Manager
-# package and attach both to a GitHub Release. The documentation site then lists the package for KiCad
-# (see pages.yml). Nothing here publishes to PyPI.
+# On a version tag (v<major>.<minor>.<patch>) build the wheel, the optional native kernel wheels (see
+# native-wheels.yml) and the KiCad Plugin and Content Manager package, and attach them to a GitHub Release.
+# The documentation site then lists the package for KiCad (see pages.yml). Nothing here publishes to PyPI.
+#
+# The release does not depend on the native wheels: when that build fails the release is made without them.
+# The KiCad package only requires them when the repository variable PCM_NATIVE is "true" (the owner's
+# switch; see scripts/build_pcm.py --with-native for the trade-offs).
 
 on:
   push:
@@ -12,7 +16,12 @@ permissions:
   contents: write
 
 jobs:
+  native:
+    uses: ./.github/workflows/native-wheels.yml
+
   release:
+    needs: native
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -32,15 +41,30 @@ jobs:
       - name: Build the wheel
         run: uv build --wheel
 
+      # Skipped, not failed, when the native build did not succeed: the release goes out without them.
+      - name: Get the native wheels (optional)
+        if: ${{ needs.native.result == 'success' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: native-wheels
+          path: build/native
+
       - name: Build the KiCad package
+        env:
+          PCM_NATIVE: ${{ vars.PCM_NATIVE }}
         run: |
           export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
-          python3 scripts/build_pcm.py build --wheel dist/copperlint-${GITHUB_REF_NAME#v}-py3-none-any.whl --out build/pcm
+          flags=""
+          # only with all four wheels in hand, and only when the owner has switched it on
+          if [ "$PCM_NATIVE" = "true" ] && [ "$(ls build/native/*.whl 2>/dev/null | wc -l)" -eq 4 ]; then flags="--with-native"; fi
+          python3 scripts/build_pcm.py build $flags --wheel dist/copperlint-${GITHUB_REF_NAME#v}-py3-none-any.whl --out build/pcm
 
       - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          shopt -s nullglob
           gh release create "$GITHUB_REF_NAME" --title "copperlint ${GITHUB_REF_NAME#v}" --generate-notes \
             "build/pcm/copperlint-${GITHUB_REF_NAME#v}-py3-none-any.whl" \
-            "build/pcm/copperlint-pcm-${GITHUB_REF_NAME#v}.zip"
+            "build/pcm/copperlint-pcm-${GITHUB_REF_NAME#v}.zip" \
+            build/native/*.whl

@@ -42,3 +42,43 @@ jobs:
         env:
           HYPOTHESIS_PROFILE: thorough
         run: uv run pytest tests/property tests/unit/test_units.py tests/unit/rules/test_engine.py -q
+
+  native:
+    # Additive: the gates above run without the native module. This job builds it and runs the same tests with
+    # it, plus the tests that compare every native kernel with its Python code (tests/native) and the crate's
+    # own tests. Without it nothing else changes: the module is optional.
+    name: native kernels (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      - name: Crate tests
+        run: cargo test --manifest-path native/copperlint-native/Cargo.toml
+
+      - name: Build and install the native module
+        run: |
+          export VIRTUAL_ENV="$PWD/.venv"
+          uv tool run maturin develop --uv --release -m native/copperlint-native/Cargo.toml
+          uv run --no-sync python -c "from copperlint import _native; assert _native.NATIVE is not None"
+
+      - name: Tests with the native module
+        run: uv run --no-sync pytest -m "not kicad and not bench and not live" -q
+
+      - name: Native against Python (thorough)
+        env:
+          HYPOTHESIS_PROFILE: thorough
+        run: uv run --no-sync pytest tests/native -q

@@ -15,11 +15,12 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from decimal import ROUND_HALF_EVEN, Decimal, localcontext
 from fractions import Fraction
-from typing import TypeAlias
+from typing import Any, TypeAlias
 
 import numpy as np
 from numpy.typing import NDArray
 
+from copperlint import _native as native
 from copperlint.core.model import Polygon
 from copperlint.core.units import Nm, Nm2, div_round
 
@@ -192,7 +193,7 @@ _MAX_INT64_DEN = 1 << 32
 class Ring:
     """A polygon ring with cached integer arrays for exact inside and distance tests."""
 
-    __slots__ = ("bbox", "edges", "n", "pts", "x0", "x1", "y0", "y1")
+    __slots__ = ("_handle", "bbox", "edges", "n", "pts", "x0", "x1", "y0", "y1")
 
     def __init__(self, poly: Polygon) -> None:
         arr = np.asarray(poly.pts, dtype=np.int64)
@@ -210,6 +211,13 @@ class Ring:
             int(arr[:, 1].max()),
         )
         self.edges: list[tuple[int, int, int, int]] | None = None
+        self._handle: Any = None
+
+    def native_ring(self, mod: Any) -> Any:
+        """This ring's edges held by the native module (built once; ``mod`` is the module in use)."""
+        if self._handle is None:
+            self._handle = mod.Ring(np.ascontiguousarray(np.stack((self.x0, self.y0, self.x1, self.y1))))
+        return self._handle
 
     def edge_list(self) -> list[tuple[int, int, int, int]]:
         if self.edges is None:
@@ -228,6 +236,14 @@ class Ring:
 
     def edges_in_box(self, xlo: int, ylo: int, xhi: int, yhi: int) -> list[tuple[int, int, int, int]]:
         """Edges whose bounding box meets the closed box."""
+        mod = native.NATIVE
+        if mod is not None:
+            try:
+                found = self.native_ring(mod).edges_in_box(xlo, ylo, xhi, yhi)
+            except native.BAD_ARGUMENT:
+                found = None
+            if found is not None:
+                return found
         if self.n <= _SMALL_RING:
             return [
                 e
@@ -264,6 +280,14 @@ class Ring:
         bx0, by0, bx1, by1 = self.bbox
         if px < bx0 or px > bx1 or py < by0 or py > by1:
             return -1
+        mod = native.NATIVE
+        if mod is not None:
+            try:
+                got = self.native_ring(mod).contains(px, py, 1)
+            except native.BAD_ARGUMENT:
+                got = None
+            if got is not None:
+                return got
         if self.n <= _SMALL_RING:
             return _contains_edges(self.edge_list(), px, py, 1)
         m = (np.minimum(self.y0, self.y1) <= py) & (np.maximum(self.y0, self.y1) >= py)
@@ -285,6 +309,14 @@ class Ring:
         bx0, by0, bx1, by1 = self.bbox
         if px < bx0 * den or px > bx1 * den or py < by0 * den or py > by1 * den:
             return -1
+        mod = native.NATIVE
+        if mod is not None:
+            try:
+                got = self.native_ring(mod).contains(px, py, den)
+            except native.BAD_ARGUMENT:
+                got = None
+            if got is not None:
+                return got
         ylo, yhi = py // den, -((-py) // den)
         reach = max(abs(bx0), abs(bx1), abs(by0), abs(by1))
         if den >= _MAX_INT64_DEN or den.bit_length() + reach.bit_length() >= 62:

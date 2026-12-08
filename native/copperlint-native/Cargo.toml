@@ -1,9 +1,9 @@
 [package]
 name = "copperlint-native"
-version = "0.0.1"
+version = "0.1.0"
 edition = "2021"
 license = "MIT"
-description = "Optional native kernels for copperlint (spike)"
+description = "Optional native kernels for copperlint"
 publish = false
 
 [lib]

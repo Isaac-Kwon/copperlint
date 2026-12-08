@@ -1,16 +1,18 @@
-"""Native kernels give exactly the Python results (hypothesis, edge values near the kernel limit)."""
+"""Native geometry, broad-phase and assignment kernels give exactly the Python results (hypothesis, edge
+values near the kernel limit). The whole file skips when the native module is not built."""
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
-pytest.importorskip("copperlint_native")
+nat: Any = pytest.importorskip("copperlint_native")
 
-import copperlint_accel as acc  # noqa: E402
-import copperlint_native as nat  # noqa: E402
 import numpy as np  # noqa: E402
 from hypothesis import HealthCheck, given, settings  # noqa: E402
 from hypothesis import strategies as st  # noqa: E402
+from native_support import both, python_only  # noqa: E402  # pyright: ignore[reportMissingImports]
 
 from copperlint.core import geometry as g  # noqa: E402
 from copperlint.core.model import Polygon  # noqa: E402
@@ -18,9 +20,7 @@ from copperlint.rules.builtin import _courtyard as cy  # noqa: E402
 from copperlint.rules.builtin import _prox as prox  # noqa: E402
 
 pytestmark = pytest.mark.native
-SET = settings(
-    max_examples=400, deadline=None, suppress_health_check=[HealthCheck.too_slow, HealthCheck.data_too_large]
-)
+SET = settings(deadline=None, suppress_health_check=[HealthCheck.too_slow, HealthCheck.data_too_large])
 KERNEL = 1 << 30  # native range: |coord| < KERNEL
 COORD = 1 << 31  # model range: |coord| < COORD
 
@@ -139,13 +139,13 @@ def _inside_kernel(*polys: Polygon) -> bool:
 def test_overlap_and_penetration(kind: str, data: st.DataObject) -> None:
     a, b = data.draw(pair(kind))
     for x, y in ((a, b), (b, a)):
-        assert acc.overlap_area(x, y) == g.overlap_area(x, y)
-        assert acc.penetration(x, y) == g.penetration(x, y)
+        assert g.overlap_area(x, y) == g.overlap_area_py(x, y)
+        assert g.penetration(x, y) == g.penetration_py(x, y)
         if _inside_kernel(x, y):  # convex / rect inside the kernel range: the native path must run
             ra = nat.overlap_area(x.pts, y.pts)
             rp = nat.penetration(x.pts, y.pts)
-            assert ra == g.overlap_area(x, y)
-            assert rp == g.penetration(x, y)
+            assert ra == g.overlap_area_py(x, y)
+            assert rp == g.penetration_py(x, y)
         else:
             assert nat.overlap_area(x.pts, y.pts) is None
 
@@ -155,10 +155,10 @@ def test_overlap_and_penetration(kind: str, data: st.DataObject) -> None:
 def test_non_convex_falls_back_exactly(data: st.DataObject) -> None:
     a, b = data.draw(pair("star"))
     try:
-        want = (g.overlap_area(a, b), g.penetration(a, b))
+        want = (g.overlap_area_py(a, b), g.penetration_py(a, b))
     except ValueError:
         return  # not a simple ring: the Python kernel refuses it too
-    assert (acc.overlap_area(a, b), acc.penetration(a, b)) == want
+    assert (g.overlap_area(a, b), g.penetration(a, b)) == want
 
 
 @pytest.mark.parametrize("kind", ["rect", "convex", "star", "mixed"])
@@ -166,9 +166,9 @@ def test_non_convex_falls_back_exactly(data: st.DataObject) -> None:
 @given(data=st.data())
 def test_gap(kind: str, data: st.DataObject) -> None:
     a, b = data.draw(pair(kind, hits=data.draw(st.booleans())))
-    assert acc.gap(a, b) == g.gap(a, b)
+    assert g.gap(a, b) == g.gap_py(a, b)
     if _inside_kernel(a, b):
-        assert nat.gap(a.pts, b.pts) == g.gap(a, b)
+        assert nat.gap(a.pts, b.pts) == g.gap_py(a, b)
     else:
         assert nat.gap(a.pts, b.pts) is None
 
@@ -178,19 +178,19 @@ def test_limit_values() -> None:
     a = _poly([(-k, -k), (k, -k), (k, k), (-k, k)])
     b = _poly([(-k, -k), (0, -k), (0, 0), (-k, 0)])
     for f in ("overlap_area", "penetration", "gap"):
-        assert getattr(acc, f)(a, b) == getattr(g, f)(a, b)
-        assert getattr(nat, f)(a.pts, b.pts) == getattr(g, f)(a, b)
+        assert getattr(g, f)(a, b) == getattr(g, f + "_py")(a, b)
+        assert getattr(nat, f)(a.pts, b.pts) == getattr(g, f + "_py")(a, b)
     # a convex diamond at the extreme corners
     d = _poly([(-k, 0), (0, -k), (k, 0), (0, k)])
     for f in ("overlap_area", "penetration", "gap"):
-        assert getattr(nat, f)(a.pts, d.pts) == getattr(g, f)(a, d)
-        assert getattr(nat, f)(d.pts, d.pts) == getattr(g, f)(d, d)
+        assert getattr(nat, f)(a.pts, d.pts) == getattr(g, f + "_py")(a, d)
+        assert getattr(nat, f)(d.pts, d.pts) == getattr(g, f + "_py")(d, d)
     # at the model bound the native module declines and the shim answers
     big = COORD - 1
     c = _poly([(-big, -big), (big, -big), (big, big), (-big, big)])
     assert nat.overlap_area(c.pts, c.pts) is None
     for f in ("overlap_area", "penetration", "gap"):
-        assert getattr(acc, f)(c, c) == getattr(g, f)(c, c)
+        assert getattr(g, f)(c, c) == getattr(g, f + "_py")(c, c)
 
 
 @SET
@@ -201,10 +201,12 @@ def test_pair_overlap_with_offsets(data: st.DataObject) -> None:
     mk = rect_ring if kinds == "rect" else convex_ring
     ra, rb = data.draw(mk(ext)), data.draw(convex_ring(ext) if kinds == "convex" else mk(ext))
     off = [data.draw(st.integers(-ext, ext)) for _ in range(4)]
-    a = cy.Piece(cy.Rel(np.array(ra, dtype=np.int64)), off[0], off[1])
-    b = cy.Piece(cy.Rel(np.array(rb, dtype=np.int64)), off[2], off[3])
-    assert acc.pair_overlap(a, b) == cy.pair_overlap(a, b)
-    assert acc.pair_overlap(b, a) == cy.pair_overlap(b, a)
+    rel_a, rel_b = cy.Rel(np.array(ra, dtype=np.int64)), cy.Rel(np.array(rb, dtype=np.int64))
+    rel_a.memo = rel_b.memo = False  # no shared memo between the native and the Python run
+    a, b = cy.Piece(rel_a, off[0], off[1]), cy.Piece(rel_b, off[2], off[3])
+    for x, y in ((a, b), (b, a)):
+        fast, slow = both(lambda x=x, y=y: cy.pair_overlap(x, y))
+        assert fast == slow
 
 
 # --------------------------------------------------------------------------- broad phase
@@ -230,8 +232,8 @@ def boxes_arr(draw: st.DrawFn) -> np.ndarray:
 @SET
 @given(b=boxes_arr(), margin=st.sampled_from([0, 1, 7, 1000, 1 << 20, 1 << 31, 1 << 40]))
 def test_aabb_pairs(b: np.ndarray, margin: int) -> None:
-    want = g.aabb_pairs(b, margin)
-    got = acc.aabb_pairs(b, margin)
+    want = g.aabb_pairs_py(b, margin)
+    got = g.aabb_pairs(b, margin)
     assert got.dtype == want.dtype == np.int64 and got.shape == want.shape
     assert np.array_equal(got, want)
 
@@ -248,21 +250,20 @@ def test_rows_overlapping(b: np.ndarray) -> None:
         store[1, :, i] = b[i]
     store = np.ascontiguousarray(store)
     for q in b[:5].tolist() + [[-3, -3, 3, 3]]:
-        want = cy.overlapping_rows(store, 1, tuple(q))
-        got = acc.overlapping_rows(store, 1, tuple(q))
+        got, want = both(lambda q=q: cy.overlapping_rows(store, 1, tuple(q)))
         assert np.array_equal(got, want) and got.dtype == want.dtype
 
 
 def test_aabb_pairs_edges() -> None:
-    assert acc.aabb_pairs(np.empty((0, 4), dtype=np.int64)).shape == (0, 2)
+    assert g.aabb_pairs(np.empty((0, 4), dtype=np.int64)).shape == (0, 2)
     one = np.array([[0, 0, 1, 1]], dtype=np.int64)
-    assert acc.aabb_pairs(one).shape == (0, 2)
+    assert g.aabb_pairs(one).shape == (0, 2)
     touch = np.array([[0, 0, 1, 1], [1, 0, 2, 1], [3, 0, 4, 1]], dtype=np.int64)
-    assert acc.aabb_pairs(touch).tolist() == [[0, 1]] == g.aabb_pairs(touch).tolist()
+    assert g.aabb_pairs(touch).tolist() == [[0, 1]] == g.aabb_pairs_py(touch).tolist()
     with pytest.raises(ValueError):
-        acc.aabb_pairs(touch, -1)
+        g.aabb_pairs(touch, -1)
     with pytest.raises(ValueError):
-        acc.aabb_pairs(touch[:, :3])
+        g.aabb_pairs(touch[:, :3])
 
 
 # --------------------------------------------------------------------------- Hungarian
@@ -291,25 +292,103 @@ def cost_matrix(draw: st.DrawFn) -> list[list[int]]:
 @SET
 @given(c=cost_matrix())
 def test_hungarian_identical(c: list[list[int]]) -> None:
-    assert acc.hungarian(c) == prox.hungarian(c)
+    assert prox.hungarian(c) == prox.hungarian_py(c)
+    with python_only():
+        assert prox.hungarian(c) == prox.hungarian_py(c)
 
 
 @given(n=st.integers(1, 12), m=st.integers(1, 12), data=st.data())
-@settings(max_examples=200, deadline=None)
+@settings(deadline=None)
 def test_hungarian_ties_everywhere(n: int, m: int, data: st.DataObject) -> None:
     m = max(m, n)
     c = [[data.draw(st.integers(0, 1)) * 5 for _ in range(m)] for _ in range(n)]
-    assert nat.hungarian(c) == prox.hungarian(c)
+    assert nat.hungarian(c) == prox.hungarian_py(c)
     zero = [[0] * m for _ in range(n)]
-    assert nat.hungarian(zero) == prox.hungarian(zero)
+    assert nat.hungarian(zero) == prox.hungarian_py(zero)
 
 
 def test_hungarian_errors_like_python() -> None:
     with pytest.raises(ValueError):
-        acc.hungarian([[1], [2]])
-    assert acc.hungarian([]) == []
+        prox.hungarian([[1], [2]])
+    assert prox.hungarian([]) == []
     assert nat.hungarian([[1 << 100]]) is None  # beyond the native range: Python answers
-    assert acc.hungarian([[1 << 100]]) == [0]
+    assert prox.hungarian([[1 << 100]]) == [0]
     with pytest.raises(OverflowError):
         nat.hungarian([[1 << 130]])
-    assert acc.hungarian([[1 << 130, 5]]) == prox.hungarian([[1 << 130, 5]])
+    assert prox.hungarian([[1 << 130, 5]]) == prox.hungarian_py([[1 << 130, 5]])
+
+
+# --------------------------------------------------------------------------- rotations
+
+
+ANGLES = st.one_of(
+    st.sampled_from([0, 90_000, 180_000, 270_000, 45_000, 359_999, 1, 123_457]),
+    st.integers(0, 359_999),
+)
+SIDES = st.sampled_from([0, 1])
+
+
+@st.composite
+def frame_points(draw: st.DrawFn) -> np.ndarray:
+    ext = draw(st.sampled_from([10, 5_000_000, 1 << 29, COORD - 1]))
+    n = draw(st.integers(0, 12))
+    return np.array(
+        [(draw(st.integers(-ext, ext)), draw(st.integers(-ext, ext))) for _ in range(n)], dtype=np.int64
+    ).reshape(-1, 2)
+
+
+@SET
+@given(
+    pts=frame_points(),
+    x=st.integers(-COORD + 1, COORD - 1),
+    y=st.integers(-COORD + 1, COORD - 1),
+    rot=ANGLES,
+    side=SIDES,
+)
+def test_to_board_and_point_to_board(pts: np.ndarray, x: int, y: int, rot: int, side: int) -> None:
+    fast, slow = both(lambda: g.to_board(pts, x, y, rot, side))
+    assert fast.dtype == slow.dtype == np.int64 and fast.shape == slow.shape
+    assert np.array_equal(fast, slow)
+    for u, v in pts.tolist()[:4]:
+        fast_p, slow_p = both(lambda u=u, v=v: g.point_to_board((u, v), x, y, rot, side))
+        assert fast_p == slow_p and all(type(c) is int for c in fast_p)
+
+
+def test_to_board_out_of_range_raises_like_python() -> None:
+    bad = np.array([[COORD, 0]], dtype=np.int64)
+    for run in (lambda: g.to_board(bad, 0, 0, 0, 0),):
+        with pytest.raises(ValueError):
+            run()
+        with python_only(), pytest.raises(ValueError):
+            run()
+
+
+@SET
+@given(
+    w=st.integers(1, 1 << 33),
+    h=st.integers(1, 1 << 33),
+    x=st.integers(-COORD + 1, COORD - 1),
+    y=st.integers(-COORD + 1, COORD - 1),
+    rot=ANGLES,
+    side=SIDES,
+    angle=ANGLES,
+)
+def test_pad_box_on_board(w: int, h: int, x: int, y: int, rot: int, side: int, angle: int) -> None:
+    from copperlint.core.model import Pad, PadKind, PadShape
+
+    pad = Pad(
+        number="1",
+        kind=PadKind.SMD,
+        shape=PadShape.RECT,
+        at=(x // 3, y // 5),
+        angle=angle,
+        size=(w, h),
+        layers=("F.Cu",),
+    )
+    try:
+        fast, slow = both(lambda: g.pad_box_on_board(pad, x, y, rot, side))
+    except ValueError:  # a corner beyond the model range: Python raises, and so must the native run
+        with pytest.raises(ValueError):
+            g.pad_box_on_board(pad, x, y, rot, side)
+        return
+    assert np.array_equal(fast.pts, slow.pts) and fast.pts.dtype == slow.pts.dtype

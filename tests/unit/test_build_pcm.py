@@ -189,3 +189,42 @@ def test_a_wheel_with_the_wrong_name_is_refused(tmp_path: Path) -> None:
     wheel = tmp_path / "copperlint-9.9.9-py3-none-any.whl"
     wheel.write_bytes(b"x")
     assert pcm.main(["build", "--out", str(tmp_path / "o"), "--wheel", str(wheel)]) == 2
+
+
+# ---- the optional native wheels ----------------------------------------------------------------------------
+
+
+def _reqs(blob: bytes) -> list[str]:
+    return zipfile.ZipFile(io.BytesIO(blob)).read("plugins/copperlint-requirements.txt").decode().splitlines()
+
+
+def test_native_wheels_are_off_by_default() -> None:
+    assert not any("native" in r for r in _reqs(build()))
+    assert build() == build(native=False)
+
+
+def test_native_requirements_pick_one_wheel_per_platform() -> None:
+    from packaging.requirements import Requirement
+
+    reqs = [Requirement(r) for r in _reqs(build(native=True)) if "native" in r]
+    assert len(reqs) == 4 and all(r.name == "copperlint-native" and r.url for r in reqs)
+    envs = {
+        "win_amd64": {"sys_platform": "win32", "platform_machine": "AMD64"},
+        "macosx_10_12_x86_64": {"sys_platform": "darwin", "platform_machine": "x86_64"},
+        "macosx_11_0_arm64": {"sys_platform": "darwin", "platform_machine": "arm64"},
+        "manylinux_2_17_x86_64.manylinux2014_x86_64": {"sys_platform": "linux", "platform_machine": "x86_64"},
+    }
+    for tag, env in envs.items():
+        chosen = [r for r in reqs if r.marker and r.marker.evaluate({**env, "python_version": "3.12"})]
+        assert len(chosen) == 1 and chosen[0].url is not None
+        assert chosen[0].url.endswith(f"/v1.2.3/copperlint_native-1.2.3-cp311-abi3-{tag}.whl")
+        # an interpreter older than the wheels' abi3 floor, or another machine, selects nothing
+        assert not any(r.marker and r.marker.evaluate({**env, "python_version": "3.10"}) for r in reqs)
+    other = {"sys_platform": "linux", "platform_machine": "aarch64", "python_version": "3.12"}
+    assert not any(r.marker and r.marker.evaluate(other) for r in reqs)
+
+
+def test_native_lines_keep_the_plugin_requirements_in_place() -> None:
+    lines = _reqs(build(native=True))
+    assert lines[0].startswith("copperlint @ ") and lines[-1].startswith("kicad-python==")
+    assert _reqs(build(native=True, source="pypi"))[1].startswith("copperlint-native==1.2.3 ; ")

@@ -1,25 +1,35 @@
 # Optional native kernels
 
-A Rust crate (`copperlint-native`, PyO3 + maturin) with exact integer kernels. It is **not** part of the
-default install: copperlint is pure Python, and every kernel keeps its Python version as the reference.
+A Rust crate (`copperlint-native`, PyO3 + maturin, `abi3-py311`) with exact integer kernels. It is **not** part of
+the default install: copperlint is pure Python, and every kernel keeps its Python version as the reference and the
+fallback. `copperlint._native` loads the module once; each caller asks it at call time and runs its Python code
+when the module is absent, switched off, of another `KERNEL_VERSION`, or declines the input (returns `None`, or
+raises `OverflowError` for a number beyond 128 bits). Results are the same either way, ties and rounding included.
 
-Used today by the code itself: the PROX assignment (`copperlint.rules.builtin._prox.hungarian`) calls
-`copperlint_native.hungarian` when the module imports and the input fits (integer costs below 2**100, at
-most 1024 rows). Otherwise, or when the native side declines, it runs `hungarian_py`. Results, ties included,
-are identical either way. The other kernels (box broad phase, polygon area / penetration / gap) are spike
-code behind `native/shim/copperlint_accel.py` and are not called by the package.
+| Kernel (Rust) | Called from | Python reference |
+| --- | --- | --- |
+| `sexpr_parse` | `io/kicad_file/sexpr.parse` | `parse_py` |
+| `site_scan` | `solver/place/legalise._native_ring_mask` (via `search_site(ring_mask=...)`) | `_on_board` + `Occupancy.free` |
+| `Ring.contains`, `Ring.edges_in_box` | `copper/kernels.Ring` | the numpy / `_contains_edges` code in the same class |
+| `overlap_area`, `penetration`, `gap`, `aabb_pairs`, `overlap_pen`, `rows_overlapping` | `core/geometry`, `rules/builtin/_courtyard` | `*_py` in `core/geometry`, numpy mask |
+| `hungarian` | `rules/builtin/_prox.hungarian` | `hungarian_py` |
+| `to_board`, `rotate`, `pad_box` | `core/geometry.to_board`, `rotate`, `pad_box_on_board` | the numpy / Python integer code in the same functions |
 
-## Build (opt-in, dev only)
+Any change to what a kernel means bumps `KERNEL_VERSION` in `src/lib.rs` and in `src/copperlint/_native.py`.
+
+## Build (opt-in)
 
 Needs a Rust toolchain (`cargo`) and maturin; maturin is a build tool and is not a dependency of copperlint.
 
-    uvx maturin build --release -m native/copperlint-native/Cargo.toml -o dist-native
-    uv pip install --python .venv/Scripts/python.exe --no-deps dist-native/copperlint_native-*.whl
+    # from the repository root, with the project's virtual environment selected
+    # (PowerShell: $env:VIRTUAL_ENV = "<repo>\.venv"; uv.exe must be on PATH)
+    export VIRTUAL_ENV=<repo>/.venv
+    uv tool run maturin develop --uv --release -m native/copperlint-native/Cargo.toml
 
-(`.venv/bin/python` on Linux.) Name the venv's interpreter with `--python`: plain `uv pip install` targets
-another Python. A later `uv sync` removes the module again (run with `uv run --no-sync` to keep it).
+A later plain `uv sync` removes the module again; run with `uv run --no-sync` to keep it. To make a wheel
+instead: `uv tool run maturin build --release -m native/copperlint-native/Cargo.toml -o dist-native`.
 
-Check: `uv run --no-sync python -c "from copperlint.rules.builtin import _prox; print(_prox.NATIVE_AVAILABLE)"`.
+Check: `uv run --no-sync python -c "from copperlint import _native; print(_native.NATIVE is not None)"`.
 
 ## Force pure Python
 
@@ -27,7 +37,16 @@ Check: `uv run --no-sync python -c "from copperlint.rules.builtin import _prox; 
 
 ## Tests
 
-- `uv run pytest tests/unit/rules/prox_decap -q`: the trace-equality tests against the reference run with
-  whichever side is active; the test that calls the native function directly skips when it is not built.
-- `uv run pytest native/tests -q`: kernel parity (skips when the module is absent).
-- Gates must pass both with the module built and without it (and with `COPPERLINT_NO_NATIVE=1`).
+- `uv run --no-sync pytest tests/native -q`: every kernel against its Python code (hypothesis; set
+  `HYPOTHESIS_PROFILE=thorough` for more examples), a placer run and the lint report body of every committed
+  board with and without the module. Skips when the module is absent or `COPPERLINT_NO_NATIVE=1`; fails on a
+  build of another `KERNEL_VERSION`.
+- `cargo test --manifest-path native/copperlint-native/Cargo.toml`: the crate's own tests.
+- The normal gates must pass both with the module built and without it (and with `COPPERLINT_NO_NATIVE=1`).
+- `uv run --no-sync python bench/solver/native_speedup.py [--corpus DIR]`: speed with and without the module.
+
+## Wheels
+
+`.github/workflows/native-wheels.yml` builds the abi3 wheels (Windows x64, macOS x86_64 and arm64, Linux x86_64
+manylinux 2.17) and release.yml attaches them to the release of the same version tag. `scripts/build_pcm.py
+--with-native` makes the KiCad package require them (off by default; see that script's docstring).

@@ -15,6 +15,7 @@ from dataclasses import dataclass
 import numpy as np
 from numpy.typing import NDArray
 
+from copperlint import _native
 from copperlint.core.geometry import overlap_area, pad_box_on_board, penetration, to_board
 from copperlint.core.model import BoardStatic, Footprint, Pad, PadKind, Polygon, Side
 
@@ -93,11 +94,21 @@ def _area_pen(a: Piece, b: Piece) -> tuple[int, int]:
         hit = _MEMO.get(key)
         if hit is not None:
             return hit[2], hit[3]
-    pa, pb = a.poly(), b.poly()
-    area = overlap_area(pa, pb)
+    mod = _native.NATIVE
+    both: tuple[int, int] | None = None
+    if mod is not None:  # area and penetration in one call, reading the rings and offsets in place
+        try:
+            both = mod.overlap_pen(a.rel.pts, b.rel.pts, a.ox, a.oy, b.ox, b.oy)
+        except _native.BAD_ARGUMENT:
+            both = None
+    if both is not None:
+        area, pen = both
+    else:
+        pa, pb = a.poly(), b.poly()
+        area = overlap_area(pa, pb)
+        pen = penetration(pa, pb) if area > 0 else 0
     if not memo:
-        return area, penetration(pa, pb) if area > 0 else 0
-    pen = penetration(pa, pb) if area > 0 else 0
+        return area, pen
     if len(_MEMO) >= _MEMO_LIMIT:
         _MEMO.clear()
     _MEMO[key] = (a.rel, b.rel, area, pen)
@@ -321,6 +332,14 @@ def overlapping_rows(boxes: NDArray[np.int64], side: int, box: tuple[int, int, i
     """Rows whose box on ``side`` has positive-area overlap with ``box``."""
     b = boxes[side]
     x0, y0, x1, y1 = box
+    mod = _native.NATIVE
+    if mod is not None:
+        try:
+            raw = mod.rows_overlapping(b, b.shape[1], x0, y0, x1, y1)
+        except _native.BAD_ARGUMENT:
+            raw = None
+        if raw is not None:
+            return np.frombuffer(raw, dtype=np.intp)  # pyright: ignore[reportUnknownMemberType]
     mask = (b[0] < x1) & (b[2] > x0) & (b[1] < y1) & (b[3] > y0)
     return np.flatnonzero(mask)  # pyright: ignore[reportUnknownMemberType]
 

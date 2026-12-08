@@ -41,6 +41,7 @@ from typing import TypeAlias
 import numpy as np
 from numpy.typing import NDArray
 
+from copperlint import _native
 from copperlint.core.model import BoardStatic, Outline, Pad, Placement, Point, Polygon, Side
 from copperlint.core.units import (
     FULL_TURN_MDEG,
@@ -139,6 +140,14 @@ def rotate(p: Point, a: MilliDeg) -> Point:
     per coordinate only for ``|u|, |v| <= ROUND_TRIP_LIMIT_NM`` (see the module docstring)."""
     s, c = sincos_q30(a)
     u, v = p
+    mod = _native.NATIVE
+    if mod is not None and type(u) is int and type(v) is int:
+        try:
+            got = mod.rotate(u, v, s, c)
+        except _native.BAD_ARGUMENT:
+            got = None
+        if got is not None:
+            return got
     return (div_round(u * c + v * s, Q30), div_round(-u * s + v * c, Q30))
 
 
@@ -217,6 +226,16 @@ def to_board(pts: NDArray[np.int64], x: Nm, y: Nm, rot: MilliDeg, side: int) -> 
 
     Inputs obey the coordinate bound (|v| < 2**31), so every int64 intermediate stays below 2**62.
     """
+    mod = _native.NATIVE
+    if mod is not None and isinstance(pts, np.ndarray) and pts.dtype == np.int64 and pts.ndim == 2:
+        if pts.shape[1] == 2 and pts.flags.c_contiguous:
+            s, c = sincos_q30(rot)
+            try:
+                raw = mod.to_board(pts, int(x), int(y), s, c, int(side) == int(Side.BOTTOM))
+            except _native.BAD_ARGUMENT:
+                raw = None
+            if raw is not None:
+                return np.frombuffer(raw, dtype=np.int64).reshape(-1, 2)  # pyright: ignore[reportUnknownMemberType]
     p = check_coords(pts)
     if p.ndim != 2 or p.shape[1] != 2:
         raise ValueError("pts must have shape (n, 2)")
@@ -257,6 +276,14 @@ def pad_box_on_board(pad: Pad, x: Nm, y: Nm, rot: MilliDeg, side: int) -> Polygo
     cx, cy = point_to_board(pad.at, x, y, rot, side)
     s, c = sincos_q30(pad_abs_angle(pad.angle, rot, side))
     w, h = pad.size
+    mod = _native.NATIVE
+    if mod is not None and type(w) is int and type(h) is int and type(cx) is int and type(cy) is int:
+        try:
+            corners = mod.pad_box(w, h, cx, cy, s, c)
+        except _native.BAD_ARGUMENT:
+            corners = None
+        if corners is not None:
+            return Polygon(np.array(corners, dtype=np.int64).reshape(4, 2))
     out: list[tuple[int, int]] = []
     for su, sv in ((-1, -1), (1, -1), (1, 1), (-1, 1)):
         u, v = su * w, sv * h  # doubled half-sizes
@@ -683,7 +710,7 @@ def _convex_overlap2(a: list[_Pt], b: list[_Pt]) -> Fraction:
     return abs(_area2_h(res))
 
 
-def overlap_area(a: Polygon, b: Polygon) -> Nm2:
+def overlap_area_py(a: Polygon, b: Polygon) -> Nm2:
     """Exact intersection area in nm2 (one final rounding, half to even). Contact gives 0."""
     ra, rb = _ring(a), _ring(b)
     ba, bb = _bbox(ra), _bbox(rb)
@@ -843,7 +870,7 @@ def _canonical_pieces_of(ring: tuple[_Pt, ...]) -> list[list[_Pt]]:
     return out
 
 
-def penetration(a: Polygon, b: Polygon) -> Nm:
+def penetration_py(a: Polygon, b: Polygon) -> Nm:
     """Minimum translation distance that separates the overlapping polygons, 0 when ``overlap_area`` is 0.
 
     Convex pairs use the separating-axis test over edge normals and are exact (a polygon wholly inside the
@@ -898,7 +925,7 @@ def _ring_gap2(ra: Sequence[_Pt], rb: Sequence[_Pt]) -> tuple[_Num, _Num]:
     return best
 
 
-def gap(a: Polygon, b: Polygon) -> Nm:
+def gap_py(a: Polygon, b: Polygon) -> Nm:
     """Minimum distance between the two regions, 0 when they touch, overlap or one contains the other."""
     ra, rb = _ring(a), _ring(b)
     best = _ring_gap2(ra, rb)
@@ -1041,7 +1068,7 @@ def polygon_boxes(polys: Sequence[Polygon]) -> NDArray[np.int64]:
     return out
 
 
-def aabb_pairs(boxes: NDArray[np.int64], margin: Nm = 0) -> NDArray[np.int64]:
+def aabb_pairs_py(boxes: NDArray[np.int64], margin: Nm = 0) -> NDArray[np.int64]:
     """Index pairs ``(i, j)``, ``i < j``, whose boxes lie within ``margin`` of each other (touching counts),
     sorted lexicographically. ``boxes`` is ``(n, 4)`` ``(xmin, ymin, xmax, ymax)``."""
     b = check_coords(boxes)
@@ -1057,6 +1084,75 @@ def aabb_pairs(boxes: NDArray[np.int64], margin: Nm = 0) -> NDArray[np.int64]:
     ov &= (y0[:, None] <= y1[None, :]) & (y0[None, :] <= y1[:, None])
     ov = np.triu(ov, 1)
     return np.argwhere(ov).astype(np.int64, copy=False)
+
+
+def _flat(poly: Polygon) -> NDArray[np.int64]:
+    pts = poly.pts
+    return (
+        pts if pts.dtype == np.int64 and pts.flags.c_contiguous else np.ascontiguousarray(pts, dtype=np.int64)
+    )
+
+
+def overlap_area(a: Polygon, b: Polygon) -> Nm2:
+    """Exact intersection area in nm2 (one final rounding, half to even). Contact gives 0.
+
+    Runs in the optional native module when it is built and the rings are in its range (convex pieces,
+    coordinates below 2**30); otherwise in ``overlap_area_py``. Both give the same integer."""
+    mod = _native.NATIVE
+    if mod is not None:
+        try:
+            r = mod.overlap_area(_flat(a), _flat(b))
+        except _native.BAD_ARGUMENT:
+            r = None
+        if r is not None:
+            return r
+    return overlap_area_py(a, b)
+
+
+def penetration(a: Polygon, b: Polygon) -> Nm:
+    """Minimum translation distance that separates the overlapping polygons (see ``penetration_py``)."""
+    mod = _native.NATIVE
+    if mod is not None:
+        try:
+            r = mod.penetration(_flat(a), _flat(b))
+        except _native.BAD_ARGUMENT:
+            r = None
+        if r is not None:
+            return r
+    return penetration_py(a, b)
+
+
+def gap(a: Polygon, b: Polygon) -> Nm:
+    """Minimum distance between the two regions (see ``gap_py``)."""
+    mod = _native.NATIVE
+    if mod is not None:
+        try:
+            r = mod.gap(_flat(a), _flat(b))
+        except _native.BAD_ARGUMENT:
+            r = None
+        if r is not None:
+            return r
+    return gap_py(a, b)
+
+
+def aabb_pairs(boxes: NDArray[np.int64], margin: Nm = 0) -> NDArray[np.int64]:
+    """Index pairs ``(i, j)``, ``i < j``, whose boxes lie within ``margin`` of each other (touching counts),
+    sorted lexicographically (see ``aabb_pairs_py``)."""
+    mod = _native.NATIVE
+    if mod is not None:
+        b = check_coords(boxes)
+        if b.ndim != 2 or b.shape[1] != 4:
+            raise ValueError("boxes must have shape (n, 4)")
+        if margin < 0:
+            raise ValueError("margin must be >= 0")
+        if b.shape[0] < 2:
+            return np.empty((0, 2), dtype=np.int64)
+        try:
+            raw = mod.aabb_pairs(np.ascontiguousarray(b), margin, False)
+        except _native.BAD_ARGUMENT:
+            return aabb_pairs_py(boxes, margin)
+        return np.frombuffer(raw, dtype=np.int64).reshape(-1, 2)
+    return aabb_pairs_py(boxes, margin)
 
 
 def box_gap_sq(boxes: NDArray[np.int64], pairs: NDArray[np.int64]) -> NDArray[np.int64]:
@@ -1101,6 +1197,7 @@ __all__ = [
     "Q30",
     "ROUND_TRIP_LIMIT_NM",
     "aabb_pairs",
+    "aabb_pairs_py",
     "arc_segments",
     "area2",
     "boundary_distance",
@@ -1109,14 +1206,17 @@ __all__ = [
     "dec_sincos",
     "dist",
     "gap",
+    "gap_py",
     "gap_pairs",
     "outside_distance",
     "overlap_area",
+    "overlap_area_py",
     "pad_abs_angle",
     "pad_box_on_board",
     "pad_center_on_board",
     "pad_polygon_on_board",
     "penetration",
+    "penetration_py",
     "point_in",
     "point_to_board",
     "polygon_boxes",

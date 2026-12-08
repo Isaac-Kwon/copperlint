@@ -15,6 +15,13 @@ environment on the first button press, with ``--only-binary :all:`` (wheels only
 names the copperlint wheel by URL (a GitHub Release asset, built with ``uv build``) and pins ``kicad-python``;
 ``--source pypi`` names the package on PyPI instead.
 
+``--with-native`` (off by default) adds the optional Rust kernels (``copperlint-native``, one abi3 wheel per
+platform) to requirements.txt, one line per platform with an environment marker, so that pip takes the line
+of the machine it runs on and skips the others. The wheels must already be attached to the same release.
+pip installs a requirements file all or nothing: a marker that selects a URL that does not exist (or a wheel
+this Python cannot use) fails the whole install of the plugin, so the markers name only the platform and
+Python versions the wheels are built for, and the flag stays off until the owner has approved it.
+
 The output is a pure function of the repository files, the version and ``SOURCE_DATE_EPOCH`` (default: the
 time of the last commit): the same inputs give the same bytes. Nothing is uploaded and nothing is installed.
 
@@ -110,7 +117,37 @@ def release_url(base: str, version: str) -> str:
     return f"{base.rstrip('/')}/releases/download/v{version}/"
 
 
-def requirements_text(version: str, source: str, repo_url: str) -> str:
+NATIVE_PYTHON_MARKER = 'python_version >= "3.11"'
+"""The native wheels are abi3 for CPython 3.11 and later; an older interpreter cannot use them."""
+NATIVE_PLATFORMS: tuple[tuple[str, str], ...] = (
+    ("win_amd64", 'sys_platform == "win32" and platform_machine == "AMD64"'),
+    ("macosx_10_12_x86_64", 'sys_platform == "darwin" and platform_machine == "x86_64"'),
+    ("macosx_11_0_arm64", 'sys_platform == "darwin" and platform_machine == "arm64"'),
+    (
+        "manylinux_2_17_x86_64.manylinux2014_x86_64",
+        'sys_platform == "linux" and platform_machine == "x86_64"',
+    ),
+)
+"""Platform tag of each native wheel (as the release workflow builds it) and the marker that selects it."""
+
+
+def native_wheel_name(version: str, platform_tag: str) -> str:
+    return f"copperlint_native-{version}-cp311-abi3-{platform_tag}.whl"
+
+
+def native_requirements(version: str, source: str, repo_url: str) -> str:
+    """One requirement line per native platform, each with the marker that selects it."""
+    lines = []
+    for tag, marker in NATIVE_PLATFORMS:
+        if source == "pypi":
+            head = f"copperlint-native=={version}"
+        else:
+            head = f"copperlint-native @ {release_url(repo_url, version)}{native_wheel_name(version, tag)}"
+        lines.append(f"{head} ; {marker} and {NATIVE_PYTHON_MARKER}\n")
+    return "".join(lines)
+
+
+def requirements_text(version: str, source: str, repo_url: str, native: bool = False) -> str:
     """The packages the plugin installs on first use. A direct URL to a wheel is allowed with
     ``--only-binary :all:``."""
     if source == "pypi":
@@ -119,7 +156,8 @@ def requirements_text(version: str, source: str, repo_url: str) -> str:
         head = f"copperlint @ {release_url(repo_url, version)}{wheel_name(version)}"
     else:
         raise SystemExit(f"unknown source {source!r} (release or pypi)")
-    return f"{head}\n{KICAD_PYTHON}\n"
+    extra = native_requirements(version, source, repo_url) if native else ""
+    return f"{head}\n{extra}{KICAD_PYTHON}\n"
 
 
 # ---- icon -----------------------------------------------------------------------------------------------
@@ -231,6 +269,7 @@ def package_files(
     repo_url: str = DEFAULT_REPO_URL,
     status: str = "testing",
     plugin_dir: Path = PLUGIN_DIR,
+    native: bool = False,
 ) -> dict[str, bytes]:
     """Archive path -> content, for every file of the package."""
     files: dict[str, bytes] = {}
@@ -238,7 +277,7 @@ def package_files(
         if f.is_file() and f.suffix in PLUGIN_SUFFIXES and f.name != "launcher.json":
             files[f"plugins/{f.name}"] = f.read_bytes()
     files["plugins/requirements.txt"] = KICAD_REQUIREMENTS.encode("utf-8")
-    files[f"plugins/{PACKAGES_FILE}"] = requirements_text(version, source, repo_url).encode("utf-8")
+    files[f"plugins/{PACKAGES_FILE}"] = requirements_text(version, source, repo_url, native).encode("utf-8")
     files["plugins/launcher.json"] = _json_bytes(
         {
             "schema": LAUNCHER_SCHEMA,
@@ -363,6 +402,11 @@ def main(argv: list[str] | None = None) -> int:
     b = sub.choices["build"]
     b.add_argument("--source", choices=("release", "pypi"), default="release")
     b.add_argument("--status", choices=("stable", "testing", "development", "deprecated"), default="testing")
+    b.add_argument(
+        "--with-native",
+        action="store_true",
+        help="also require the native kernel wheels (one marker line per platform; see the module docstring)",
+    )
     b.add_argument("--wheel", type=Path, help="a built wheel: checked for the right name and copied to --out")
     sub.choices["index"].add_argument("--zip", type=Path, required=True, dest="zip_path")
     args = ap.parse_args(argv)
@@ -375,7 +419,13 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"error: {args.wheel.name} is not {wheel_name(version)}", file=sys.stderr)
                 return 2
         zip_bytes = write_zip(
-            package_files(version, source=args.source, repo_url=args.repo_url, status=args.status),
+            package_files(
+                version,
+                source=args.source,
+                repo_url=args.repo_url,
+                status=args.status,
+                native=args.with_native,
+            ),
             source_epoch(),
         )
         files = {zip_name(version): zip_bytes}
