@@ -244,3 +244,81 @@ def test_holds_survive_a_new_session_on_the_same_board(tmp_path: Path) -> None:
         assert released == {"released": ["C1"]}
     finally:
         again.close()
+
+
+def test_select_with_zoom_zooms_to_the_selection(tmp_path: Path) -> None:
+    s, backend, _ev, _board = live_session(tmp_path)
+    try:
+        out = s.select([], ["C1"], None, True)
+        assert out["zoomed"] is True and out["selected_refs"] == ["C1"]
+        assert backend.actions[-1] == "common.Control.zoomFitSelection"
+        n = len(backend.actions)
+        assert s.select([], ["C1"], None, False)["zoomed"] is False
+        assert len(backend.actions) == n
+    finally:
+        s.close()
+
+
+def test_board_session_commits_an_idle_transaction_once(tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    s, _backend, _ev, _board = live_session(tmp_path, replace(FAST, txn_idle_commit_s=0.3))
+    try:
+        s.begin("t", "agent:t")
+        s.apply(_nudge("C1"), "test", None, False, "agent:t")
+        assert s.info()["txn"] is not None
+        wait_for(lambda: s.info()["txn"] is None, timeout=5.0)
+        kinds = [r["event"] for r in s.log(0, 200)]
+        assert kinds.count("txn_idle_commit") == 1
+    finally:
+        s.close()
+
+
+def test_session_info_lists_the_enabled_overlay_layers(tmp_path: Path) -> None:
+    s, backend, _ev, _board = live_session(tmp_path)
+    try:
+        layers = s.info()["overlays"]["layers"]
+        assert layers == sorted(layers, key=lambda n: (not n.startswith("User."), n))  # User.N first
+        enabled = {n for n in backend.enabled_layers() if n.endswith(".User") or n.startswith("User.")}
+        assert set(layers) == enabled and layers
+        assert all("Cu" not in n for n in layers)
+    finally:
+        s.close()
+
+
+def test_unchanged_board_is_watched_with_boxes_only(tmp_path: Path) -> None:
+    s, backend, _ev, _board = live_session(tmp_path)
+    try:
+        wait_for(lambda: s.stats["box_polls"] >= 5)
+        reads = backend.footprint_reads
+        time.sleep(0.4)
+        assert backend.footprint_reads == reads  # no full read while the boxes stay the same
+        assert backend.box_reads > 5
+    finally:
+        s.close()
+
+
+def test_a_moved_part_is_found_through_the_box_signal(tmp_path: Path) -> None:
+    s, backend, ev, _board = live_session(tmp_path)
+    try:
+        wait_for(lambda: s.stats["box_polls"] >= 2)
+        uuid = uuid_of(s, "C1")
+        backend.user_edit(uuid, x=backend.pose(uuid).x + 1_000_000)
+        assert wait_for(lambda: ev.of("user_changes"), timeout=3.0)[0]["moved_refs"] == ["C1"]
+    finally:
+        s.close()
+
+
+def test_a_half_turn_is_invisible_to_boxes_but_the_periodic_full_read_finds_it(tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    s, backend, ev, _board = live_session(tmp_path, replace(FAST, full_read_s=0.4))
+    try:
+        wait_for(lambda: s.stats["box_polls"] >= 2)
+        uuid = uuid_of(s, "C1")
+        before = backend.footprint_reads
+        backend.user_edit(uuid, rot=(backend.pose(uuid).rot + 180_000) % 360_000)
+        assert wait_for(lambda: ev.of("user_changes"), timeout=3.0)[0]["moved_refs"] == ["C1"]
+        assert backend.footprint_reads > before
+    finally:
+        s.close()

@@ -315,6 +315,28 @@ def _convex_hull(pts: list[IPt]) -> list[IPt]:
     return lower[:-1] + upper[:-1]
 
 
+_SNAP_GRID_NM = 10
+_SNAP_TOL_NM = 1
+
+
+def _snap(v: int) -> int:
+    """Pull a value within 1 nm of a 10 nm multiple onto it (KiCad re-saves floats with +-1 nm noise)."""
+    r = div_round(v, _SNAP_GRID_NM) * _SNAP_GRID_NM
+    return r if abs(v - r) <= _SNAP_TOL_NM else v
+
+
+def _canonical_ring(ring: list[IPt]) -> list[IPt]:
+    """Snap 1 nm noise, then fix winding (counter-clockwise) and the start vertex (lexicographic minimum),
+    so a ring re-saved with another vertex order or a 1 nm wobble hashes the same."""
+    pts = _dedupe([(_snap(x), _snap(y)) for x, y in ring])
+    if len(pts) < 3:
+        return pts
+    if _area2(pts) < 0:
+        pts.reverse()
+    i = pts.index(min(pts))
+    return pts[i:] + pts[:i]
+
+
 def _area2(r: list[IPt]) -> int:
     return sum(r[i][0] * r[(i + 1) % len(r)][1] - r[(i + 1) % len(r)][0] * r[i][1] for i in range(len(r)))
 
@@ -543,13 +565,14 @@ class _Reader:
                 self.warn("courtyard_open", f"{frame_layer} chain is open; convex hull used", key, ref)
                 if p is not None:
                     polys.append(p)
+            polys.sort(key=lambda q: q.pts.tolist())
             out[frame_layer] = tuple(polys)
         if not out["F.CrtYd"]:
             self.warn("courtyard_missing", "no courtyard on the mounting side", key, ref)
         return out["F.CrtYd"], out["B.CrtYd"]
 
     def _fp_poly(self, pts: list[IPt]) -> Polygon | None:
-        ring = _dedupe(pts)
+        ring = _canonical_ring(pts)
         if len(ring) < 3:
             self.degenerate += 1
             return None

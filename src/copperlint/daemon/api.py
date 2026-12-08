@@ -132,7 +132,10 @@ def _create_session(s: DaemonServer, req: Request, m: re.Match[str]) -> Response
         fab = doc.get("fab")
         if fab is not None and (not isinstance(fab, str) or len(fab) > 256):
             raise ServiceError("invalid_arguments", "fab must be a string of at most 256 characters")
-        spec = SessionSpec("offline", board_path=board, intent_path=intent, fab=fab)
+        excl = doc.get("project_exclusions")
+        if excl is not None and not isinstance(excl, bool):
+            raise ServiceError("invalid_arguments", "project_exclusions must be a boolean")
+        spec = SessionSpec("offline", board_path=board, intent_path=intent, fab=fab, project_exclusions=excl)
     elif mode == "report":
         spec = SessionSpec(
             "report", report_path=validate_client_path(doc.get("report_path"), (".json",), "report_path")

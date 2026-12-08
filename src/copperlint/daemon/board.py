@@ -34,7 +34,7 @@ from collections import OrderedDict, deque
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import Future
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Final
 
@@ -56,6 +56,7 @@ from copperlint.bridge.kicad_ipc.port import (
     RetryPolicy,
     Step,
     StepResult,
+    is_overlay_layer_name,
 )
 from copperlint.core.geometry import to_board
 from copperlint.core.model import (
@@ -78,7 +79,7 @@ from copperlint.daemon.views import (
     score_view,
     violation_diff,
 )
-from copperlint.daemon.watcher import Backoff, Debouncer, placement_interval
+from copperlint.daemon.watcher import Backoff, BoxWatch, Debouncer, placement_interval
 from copperlint.io.kicad_file.reader import ReadError, ReadResult, parse_board
 from copperlint.rules.base import Move
 from copperlint.rules.engine import lint
@@ -126,6 +127,8 @@ jobs = JobRegistry()
 class BoardOptions:
     poll_min_s: float = 0.5
     poll_max_s: float = 10.0
+    full_read_s: float = 10.0
+    """Slow periodic full read that catches what bounding boxes cannot show (see ``BoxWatch``)."""
     poll_selection_s: float = 0.25
     static_min_s: float = 30.0
     static_stale_s: float = 10.0
@@ -144,6 +147,7 @@ class BoardOptions:
     overlays_top: int = 50
     auto_refresh_overlays: bool = True
     kicad_cli: str = ""
+    project_exclusions: bool = True
     file_poll_s: float = 2.0
     hold_restore_s: float = 24 * 3600.0
     reconnect_start_s: float = 2.0
@@ -155,6 +159,7 @@ class BoardOptions:
         return BoardOptions(
             poll_min_s=float(cfg.poll_placements_min_s),
             poll_max_s=float(cfg.poll_placements_max_s),
+            full_read_s=float(cfg.poll_placements_max_s),
             poll_selection_s=float(cfg.poll_selection_s),
             static_min_s=float(cfg.poll_static_min_s),
             debounce_s=float(cfg.debounce_ms) / 1000.0,
@@ -168,6 +173,7 @@ class BoardOptions:
             overlays_top=int(cfg.overlays_top),
             auto_refresh_overlays=bool(cfg.overlays_auto_refresh_on_step),
             kicad_cli=str(cfg.kicad_cli or ""),
+            project_exclusions=bool(getattr(cfg, "project_exclusions", True)),
         )
 
 
@@ -298,6 +304,10 @@ class BoardSession:
         self._hashes: tuple[str, str, str, str] = ("", "", "", "")  # static, routing, intent, fab
         self._facts_key: tuple[str, str] | None = None
         self._intent_doc: Mapping[str, Any] = {}
+        self._lint_intent: Mapping[str, Any] = {}
+        """What the rules see: ``_intent_doc`` plus the project's DRC exclusions as approved exempt pairs."""
+        self.exclusion_notes: list[str] = []
+        self._overlay_layers: list[str] = []
         self._fab_doc: Mapping[str, Any] = {}
         self._intent_sig: tuple[int, int] | None = None
         self._ruleset: RuleSet | None = None
@@ -306,7 +316,8 @@ class BoardSession:
         self._reports: OrderedDict[str, Mapping[str, Any]] = OrderedDict()
         self._evaluator: tuple[str, Evaluator] | None = None
         self._last_lint_s = 0.0
-        self.stats: dict[str, int] = {"lints": 0, "polls": 0, "static_reads": 0}
+        self.stats: dict[str, int] = {"lints": 0, "polls": 0, "static_reads": 0, "box_polls": 0}
+        self._box_interval = self._opts.poll_min_s
         self._tx_owner: str | None = None
         self._tx_auto = False
         self._tx_last = 0.0
@@ -321,6 +332,7 @@ class BoardSession:
         self._overlay_shown = False
         self._overlay_state: str | None = None
         self._connection = "offline" if mode == "offline" else ("report" if mode == "report" else "connected")
+        self._box_watch = BoxWatch(full_every=self._opts.full_read_s)
         self._debounce = Debouncer(self._opts.debounce_s, self._opts.debounce_max_s)
         self._busy_backoff = Backoff(self._opts.poll_min_s, 2.0, 5.0)
         self._reconnect = Backoff(self._opts.reconnect_start_s, 1.5, self._opts.reconnect_cap_s)
@@ -475,10 +487,26 @@ class BoardSession:
             self._session.reset_known()
             self._restore_holds(log_dir)
             self._bridge.adopt_created(self._adopt_candidates(log_dir))
+            self._refresh_overlay_layers()
             self._update_current(self._session.live(), source="initial")
         if self.mode == "offline" and self._board_path is not None:
             self._board_sig = _file_sig(self._board_path)
         self._next_poll = self._clock() + self._opts.poll_min_s
+
+    def _refresh_overlay_layers(self) -> None:
+        """The enabled layers copperlint may draw on, for the overlay layer picker (``overlays.layers``)."""
+        assert self._bridge is not None
+        try:
+            names = [n for n in self._bridge.enabled_layers() if is_overlay_layer_name(n)]
+        except BridgeError:
+            return
+
+        def order(n: str) -> tuple[int, int, str]:
+            if n.startswith("User.") and n[5:].isdigit():
+                return (0, int(n[5:]), n)
+            return (1, 0, n)
+
+        self._overlay_layers = sorted(names, key=order)
 
     def _attach_report(self) -> None:
         assert self._report_path is not None
@@ -530,6 +558,7 @@ class BoardSession:
             self._fab_doc = load_fab(fab_spec)
         except PipelineError as exc:
             raise ServiceError("bad_path", str(exc)) from exc
+        self._lint_intent = self._intent_doc
         self._intent_sig = _file_sig(intent) if intent is not None else None
 
     def _read_static(self) -> None:
@@ -548,11 +577,12 @@ class BoardSession:
         self._static_at = self._clock()
         self.stats["static_reads"] += 1
         sh, rh = static_hash(read.static), routing_hash(read.routing)
-        self._hashes = (sh, rh, intent_hash(self._intent_doc), fab_hash(self._fab_doc))
+        self._apply_project_exclusions(read.static)
+        self._hashes = (sh, rh, intent_hash(self._lint_intent), fab_hash(self._fab_doc))
         if self._facts_key != (sh, rh) or not self._facts:
             with LINT_LOCK:
                 provider = board_facts_provider(text, read, self._knowledge)
-                self._facts = provider(read.static, read.placement, read.routing, self._intent_doc)
+                self._facts = provider(read.static, read.placement, read.routing, self._lint_intent)
             self._facts_key = (sh, rh)
         self._evaluator = None
         self._snap_static = None
@@ -560,6 +590,23 @@ class BoardSession:
             self._log.append(
                 "static_read", seconds=round(self._static_read_s, 3), footprints=len(read.static.footprints)
             )
+
+    def _apply_project_exclusions(self, static: BoardStatic) -> None:
+        """Same as ``pipeline.lint_board``: courtyard overlaps the author excluded in the ``.kicad_pro``
+        beside the board become approved exempt pairs of the overlap rule (config ``project_exclusions``)."""
+        self._lint_intent = self._intent_doc
+        self.exclusion_notes = []
+        if not self._opts.project_exclusions or self._board_path is None or self.mode == "report":
+            return
+        from copperlint.io.kicad_file.project_exclusions import (
+            apply_to_intent,
+            load_exclusions,
+            resolve_exclusions,
+        )
+
+        outcome = resolve_exclusions(static, load_exclusions(self._board_path))
+        self._lint_intent = apply_to_intent(self._intent_doc, outcome)
+        self.exclusion_notes = outcome.notes()
 
     def _refresh_static_if_old(self) -> None:
         if self.mode == "live" and self._clock() - self._static_at > self._opts.static_stale_s:
@@ -605,7 +652,7 @@ class BoardSession:
                 self._read.static,
                 placement,
                 self._read.routing,
-                self._intent_doc,
+                self._lint_intent,
                 self._fab_doc,
                 self._ruleset,
                 generated_at=_iso(_utc_now()),
@@ -657,7 +704,7 @@ class BoardSession:
                     self._read.static,
                     placement,
                     self._read.routing,
-                    self._intent_doc,
+                    self._lint_intent,
                     self._fab_doc,
                     self._ruleset,
                     self._facts,
@@ -821,6 +868,7 @@ class BoardSession:
         state = self._report.get("body", {}).get("state_hash") if self._report else None
         return {
             "layer": bridge.overlay_layer if bridge is not None else None,
+            "layers": list(self._overlay_layers),
             "count": count,
             "stale": bool(count) and self._overlay_state is not None and self._overlay_state != state,
         }
@@ -1855,13 +1903,14 @@ class BoardSession:
                 uuids += self._uuids_of([i for i in hit[0].get("ids", []) if i in static.index])
             with self._errors():
                 self._bridge.select(uuids)
+                zoomed = bool(zoom and uuids and self._bridge.zoom_selection())
             self._select_echo = (tuple(sorted(uuids)), self._clock())
             keys = {fp.fp_uuid: fp.key for fp in static.footprints}
             return {
                 "session": self.sid,
                 "selected": [keys.get(u, u) for u in uuids],
                 "selected_refs": self._refs_of(uuids),
-                "zoomed": False,
+                "zoomed": zoomed,
             }
 
         return self._call(run, HUMAN_PRIORITY)
@@ -1930,7 +1979,7 @@ class BoardSession:
                 copy,
                 static,
                 placement,
-                drop_overlap=overlap_enabled(self._ruleset, self._intent_doc),
+                drop_overlap=overlap_enabled(self._ruleset, self._lint_intent),
                 cli_path=cli,
             )
             report = self._call(lambda: self._lint(placement, external=violations), TICK_PRIORITY)
@@ -2134,6 +2183,17 @@ class BoardSession:
         t0 = self._clock()
         try:
             with self._bridge.using_retry(NO_RETRY):
+                boxes = self._read_boxes()
+                if (
+                    boxes is not None
+                    and not self._debounce.pending
+                    and not self._box_watch.full_needed(boxes, self._clock())
+                ):
+                    self.stats["box_polls"] += 1
+                    self.stats["polls"] += 1
+                    self._busy_backoff.reset()
+                    self._next_poll = self._clock() + self._box_interval
+                    return
                 poses = self._bridge.placements()
         except (KiCadBusy, BusyTimeout):
             if self._connection != "busy":
@@ -2150,12 +2210,25 @@ class BoardSession:
             self._emit("busy", busy=False, operation="poll")
             self._set_connection("connected" if self.mode == "live" else "offline")
         read_s = self._clock() - t0
+        self._box_watch.full_done(boxes, self._clock())
+        self._box_interval = placement_interval(read_s, self._opts.poll_min_s, self._opts.poll_max_s)
         live = LiveState.of(poses)
         act = self._debounce.observe(live.hash, self._clock())
         base = placement_interval(read_s, self._opts.poll_min_s, self._opts.poll_max_s)
         self._next_poll = self._clock() + self._debounce.next_poll(base)
         if act is not None:
             self._on_board_changed(live)
+
+    def _read_boxes(self) -> dict[str, tuple[int, int, int, int]] | None:
+        """Bounding boxes of the known footprints, or None when the backend cannot give them."""
+        assert self._bridge is not None
+        uuids = sorted(fp.fp_uuid for fp in self._static.footprints)
+        try:
+            return self._bridge.footprint_boxes(uuids)
+        except BridgeError as exc:
+            if isinstance(exc, (KiCadBusy, BusyTimeout, Disconnected)):
+                raise
+            return None
 
     def _on_board_changed(self, live: LiveState) -> None:
         """A settled change made outside copperlint: sync (revert or user edits), then re-lint."""
@@ -2231,7 +2304,6 @@ class BoardSession:
                     return
                 self._reports.clear()
                 assert self._read is not None
-                self._hashes = (*self._hashes[:2], intent_hash(self._intent_doc), fab_hash(self._fab_doc))
                 self._facts_key = None
                 self._read_static()
                 self._emit("file_changed", path_kind="intent")
@@ -2413,6 +2485,8 @@ def create_session(spec: Any, ctx: Any, *, backend_factory: BackendFactory | Non
 
     ``backend_factory`` replaces the KiCad backend of a live session (tests: a fake or ``ModelBackend``)."""
     opts = BoardOptions.from_config(ctx.config)
+    if spec.project_exclusions is not None:
+        opts = replace(opts, project_exclusions=bool(spec.project_exclusions))
 
     def emit(type_: str, data: JsonDict) -> None:
         ctx.emit(type_, **data)

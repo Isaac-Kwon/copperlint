@@ -5,6 +5,7 @@ from __future__ import annotations
 import http.client
 import json
 import secrets
+import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -50,7 +51,18 @@ class McpClient:
     next_id: int = 1
     results: list[dict[str, Any]] = field(default_factory=lambda: [])
 
-    def http(
+    def http(self, *args: Any, **kw: Any) -> Http:
+        """One request; a connection refused or reset before any answer (a loaded machine) is retried."""
+        for attempt in range(4):
+            try:
+                return self._http_once(*args, **kw)
+            except (ConnectionError, TimeoutError):
+                if attempt == 3:
+                    raise
+                time.sleep(0.2 * (attempt + 1))
+        raise AssertionError("unreachable")
+
+    def _http_once(
         self,
         method: str,
         body: bytes | dict[str, Any] | list[Any] | None = None,

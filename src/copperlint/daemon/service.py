@@ -51,6 +51,8 @@ class SessionSpec:
     intent_path: Path | None = None
     fab: str | None = None
     report_path: Path | None = None
+    project_exclusions: bool | None = None
+    """Apply the KiCad project's DRC exclusions to the lint; ``None`` follows the daemon config."""
 
     def key(self) -> tuple[str, str]:
         """Identity for de-duplication: the same key returns the existing session."""
@@ -85,7 +87,8 @@ class BoardSessionService(Protocol):
     # -- reads (served from the latest snapshot, never wait for KiCad)
     def info(self) -> JsonDict:
         """SessionInfo: session, mode, board, connection, agents, state_hash, placement_hash, score, txn,
-        checkpoints, overlays, drc, base_file_changed, queued_commands."""
+        checkpoints, overlays (layer, layers = enabled overlay layers, count, stale), drc, base_file_changed,
+        queued_commands."""
         ...
 
     def report(self, *, drc: bool = False, state_hash: str | None = None) -> Mapping[str, Any]:

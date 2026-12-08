@@ -47,6 +47,8 @@ ACTION_ALLOWLIST: Final = frozenset(
         "common.Interactive.redo",
         "common.Control.zoomFitScreen",
         "common.Control.zoomFitObjects",
+        "common.Control.zoomFitSelection",
+        "common.Control.centerSelection",
         "common.Control.zoomInCenter",
         "common.Control.zoomOutCenter",
         "common.Control.zoomIn",
@@ -395,6 +397,11 @@ class Backend(Protocol):
         ...
 
     def footprints(self) -> list[FootprintPose]: ...
+
+    def footprint_boxes(self, uuids: Sequence[str]) -> dict[str, tuple[int, int, int, int]]:
+        """Cheap change signal: KiCad's bounding box ``(x, y, width, height)`` of each of these footprints
+        that still exists (about 100 times cheaper than ``footprints`` on a real board)."""
+        ...
 
     def enabled_layers(self) -> list[str]: ...
 

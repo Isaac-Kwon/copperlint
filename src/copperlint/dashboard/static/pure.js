@@ -314,7 +314,7 @@ export function reduce(model, type, d, now = "") {
       if (info) info.agents = { ...info.agents, paused: !!d.paused, escalated: !!d.escalated };
       break;
     case "overlays":
-      if (info) info.overlays = { layer: d.layer, count: d.count, stale: !!d.stale };
+      if (info) info.overlays = { ...info.overlays, layer: d.layer, count: d.count, stale: !!d.stale, ...(Array.isArray(d.layers) ? { layers: d.layers } : {}) };
       break;
     case "job":
       model.jobs[d.job] = { kind: d.kind, status: d.status };

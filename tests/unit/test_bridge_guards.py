@@ -485,3 +485,11 @@ def test_reads_that_work_during_a_modal_do_not_end_the_busy_state() -> None:
     backend.modal_open = False
     bridge.placements()
     assert [e.busy for e in events] == [True, False]
+
+
+def test_zoom_to_selection_actions_are_allowed_and_the_list_stays_closed() -> None:
+    bridge, backend = board()
+    assert bridge.zoom_selection() and bridge.run_action("common.Control.centerSelection")
+    assert backend.actions == ["common.Control.zoomFitSelection", "common.Control.centerSelection"]
+    assert {a for a in ACTION_ALLOWLIST if "Selection" in a} == set(backend.actions)
+    assert len(ACTION_ALLOWLIST) == 10

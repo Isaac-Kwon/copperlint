@@ -471,13 +471,13 @@ def test_end_of_mcp_session_commits_open_transaction(env: Env) -> None:
     assert env.board.txn is None
 
 
-def test_idle_open_transaction_is_committed(env: Env) -> None:
+def test_mcp_layer_leaves_idle_transactions_to_the_board_session(env: Env) -> None:
     c = env.client()
     env.open_board(c)
     c.ok("begin")
-    env.clock.now += 11 * 60
+    env.clock.now += 11 * 60  # past the idle commit time, well inside the MCP session lifetime
     env.client().ok("list_sessions")  # any request triggers the reaper
-    assert env.board.txn is None
+    assert env.board.txn is not None  # only one place commits idle transactions: the board session
 
 
 def test_internal_errors_are_reported_and_logged(
@@ -501,3 +501,13 @@ def test_compact_violation_cuts_long_hints() -> None:
     }
     c = compact_violation(v, hint_limit=200, fix_limit=1)
     assert len(c["hint"]) == 200 and c["hint"].endswith("…") and c["truncated"] is True and len(c["fix"]) == 1
+
+
+def test_no_tool_writes_intent_so_an_agent_cannot_touch_an_approved_entry() -> None:
+    """Agents only propose, and no MCP tool writes intent at all today. If one is added it must go through
+    ``intent.approval.apply_agent_change``: this test then needs a case that it refuses an approved entry."""
+    words = ("intent", "approve", "approval", "propose", "exempt")
+    assert [n for n in schemas.TOOL_NAMES if any(w in n for w in words)] == []
+    for t in schemas.TOOLS:
+        props = t.input.get("properties", {})
+        assert [p for p in props if "intent" in p and p != "intent_path"] == []

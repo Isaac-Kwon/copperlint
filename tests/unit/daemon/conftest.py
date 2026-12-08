@@ -8,6 +8,7 @@ import os
 import re
 import secrets
 import threading
+import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -77,7 +78,19 @@ class Running:
     def port(self) -> int:
         return self.server.port
 
-    def request(
+    def request(self, method: str, path: str, **kw: Any) -> Resp:
+        """One request. A connection refused or reset before an answer arrived (a loaded machine, or a
+        server that answered 413 and closed while the body was still being sent) is retried."""
+        for attempt in range(4):
+            try:
+                return self._request_once(method, path, **kw)
+            except (ConnectionError, TimeoutError):
+                if attempt == 3:
+                    raise
+                time.sleep(0.2 * (attempt + 1))
+        raise AssertionError("unreachable")
+
+    def _request_once(
         self,
         method: str,
         path: str,

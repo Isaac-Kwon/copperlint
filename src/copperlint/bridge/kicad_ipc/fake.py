@@ -83,6 +83,8 @@ class FakeBackend:
         self.saved_copies: list[str] = []
         self.actions: list[str] = []
         self.board_text_calls = 0
+        self.footprint_reads = 0
+        self.box_reads = 0
 
     # -------------------------------------------------------------- test helpers
 
@@ -162,7 +164,19 @@ class FakeBackend:
 
     def footprints(self) -> list[FootprintPose]:
         self._item_request("get_footprints")
+        self.footprint_reads += 1
         return list(self._state.footprints.values())
+
+    def footprint_boxes(self, uuids: Sequence[str]) -> dict[str, tuple[int, int, int, int]]:
+        """Stand-in for KiCad's bounding boxes. Like the real ones it is blind to a 180 degree turn: the
+        box holds the position and the orientation modulo 180 degrees (in the width / height slots)."""
+        self._item_request("get_item_bounding_box")
+        self.box_reads += 1
+        return {
+            u: (p.x, p.y, p.rot % 180_000, int(p.side))
+            for u in uuids
+            if (p := self._state.footprints.get(u)) is not None
+        }
 
     def enabled_layers(self) -> list[str]:
         self._item_request("get_enabled_layers")
@@ -273,7 +287,7 @@ class FakeBackend:
                 self.undo_stack.append((copy.deepcopy(self._state), msg))
                 self._state = nxt
             return True
-        return name.startswith("common.Control.zoom")
+        return name.startswith("common.Control.zoom") or name == "common.Control.centerSelection"
 
     def save_as(self, path: str) -> None:
         self._item_request("save_as")

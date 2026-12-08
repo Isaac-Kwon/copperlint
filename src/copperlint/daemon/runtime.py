@@ -107,6 +107,7 @@ class Config:
     overlays_top: int = 50
     overlays_auto_refresh_on_step: bool = True
     kicad_cli: str = ""
+    project_exclusions: bool = True
     ui_queue_busy_minutes: float = 5.0
     warnings: list[str] = field(default_factory=lambda: [])
 
@@ -320,7 +321,7 @@ def wait_for_daemon(paths: Paths, timeout_s: float = 10.0) -> DaemonInfo | None:
     return None
 
 
-def ensure_daemon(paths: Paths, *, start: bool = True, timeout_s: float = 10.0) -> DaemonInfo:
+def ensure_daemon(paths: Paths, *, start: bool = True, timeout_s: float = 30.0) -> DaemonInfo:
     """A running daemon for these paths, started in the background if needed. Never talks to a daemon whose
     instance id differs from the file's."""
     info = healthy_info(paths)

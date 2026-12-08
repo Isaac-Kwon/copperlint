@@ -975,6 +975,8 @@ def _apply(
     tool: str,
 ) -> JsonDict:
     info = s.info()
+    if ms.explicit_txn and not info.get("txn"):
+        _reset_txn(ms)  # the board session committed it after the idle timeout
     _write_gate(env, ms, info, step=True)
     refuse_unsupported(actions)
     raw = s.apply(actions, message, expected, auto, ms.actor)

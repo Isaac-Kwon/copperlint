@@ -323,12 +323,11 @@ class McpEndpoint:
         now = self.clock()
         with self._lock:
             sessions = list(self._sessions.values())
-        txn_idle = self.daemon.config.mcp_txn_idle_commit_minutes * 60.0
+        # Idle open transactions are committed by the board session itself (one owner of that rule);
+        # this layer only ends MCP sessions, committing what they still own.
         for ms in sessions:
             if now - ms.last_used > self.session_idle_s:
                 self._end(ms)
-            elif ms.explicit_txn and txn_idle > 0 and now - ms.last_used > txn_idle:
-                self._commit_open(ms)
 
     def _publish(self, ms: McpSession) -> None:
         self.daemon.mcp_sessions.update(ms.id, ms.accounting(self.clock()))

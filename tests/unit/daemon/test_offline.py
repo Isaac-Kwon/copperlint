@@ -138,3 +138,22 @@ def test_report_sessions_are_read_only(tmp_path: Path) -> None:
             assert exc.value.code == "read_only"
     finally:
         s.close()
+
+
+def test_agent_steps_never_rewrite_an_approved_intent_file(tmp_path: Path) -> None:
+    s, _ev, board = offline_session(tmp_path)
+    intent = board.parent / "copperlint" / "design_intent.yaml"
+    intent.parent.mkdir()
+    intent.write_text(
+        "schema: copperlint/intent@1\nproject: t\nrules:\n  HARD-OVERLAP:\n    status: approved\n"
+        "    params: {exempt_pairs: 'C1|C2'}\n",
+        encoding="utf-8",
+    )
+    try:
+        before = _sha(intent)
+        s.apply(_nudge("C1"), None, None, True, "agent:t")
+        s.export_copy(None)
+        s.lint_now()
+        assert _sha(intent) == before
+    finally:
+        s.close()

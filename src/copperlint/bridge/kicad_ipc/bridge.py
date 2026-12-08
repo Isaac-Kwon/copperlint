@@ -198,6 +198,9 @@ class Bridge:
     def placements(self) -> tuple[FootprintPose, ...]:
         return tuple(sorted(self._call("footprints", self._backend.footprints), key=lambda p: p.uuid))
 
+    def footprint_boxes(self, uuids: Sequence[str]) -> dict[str, tuple[int, int, int, int]]:
+        return dict(self._call("footprint_boxes", lambda: self._backend.footprint_boxes(list(uuids))))
+
     def enabled_layers(self) -> frozenset[str]:
         return frozenset(self._call("enabled_layers", self._backend.enabled_layers))
 
@@ -422,6 +425,10 @@ class Bridge:
 
     def zoom_fit(self) -> bool:
         return self.run_action("common.Control.zoomFitObjects")
+
+    def zoom_selection(self) -> bool:
+        """Zoom the view to the current selection (call after ``select``)."""
+        return self.run_action("common.Control.zoomFitSelection")
 
     def board_path(self) -> str:
         """Absolute path of the open board file ("" for an unsaved board)."""

@@ -266,7 +266,8 @@ def test_courtyard_arc_and_circle_are_tessellated_deterministically() -> None:
     r = parse_board(board(footprint("U1", "105 105", courtyard=circle, uuid="a")))
     poly = r.static.footprints[0].courtyard_mount[0]
     assert len(poly) >= 8
-    assert tuple(poly.pts[0]) == (MM, 0)
+    assert tuple(poly.pts[0]) == (-MM, 0)  # canonical start: lexicographic minimum vertex
+    assert (MM, 0) in map(tuple, poly.pts.tolist())
     assert int(poly.pts[:, 0].max()) == MM and int(poly.pts[:, 1].max()) <= MM
     # half circle arc closed by a line: all vertices on the circle within the sag bound
     arc = '(fp_arc (start 1 0) (mid 0 1) (end -1 0) (layer "F.CrtYd")) (fp_line (start -1 0) (end 1 0) (layer "F.CrtYd"))'  # noqa: E501
@@ -494,3 +495,35 @@ def test_stackup_usage_and_from_file() -> None:
     )
     su = parse_board(board(setup=setup)).static.stackup
     assert su.from_file is True and [layer.usage for layer in su.layers] == ["signal", "signal"]
+
+
+def _courtyard(polys: list[str]) -> str:
+    return "".join(
+        f'(fp_poly (pts {p}) (stroke (width 0.05) (type solid)) (fill no) (layer "F.CrtYd") (uuid "c{i}"))\n'
+        for i, p in enumerate(polys)
+    )
+
+
+_SQ_A = "(xy -1 -0.5) (xy 3 -0.5) (xy 3 1.5) (xy -1 1.5)"
+_SQ_B = "(xy 5 5) (xy 6 5) (xy 6 6) (xy 5 6)"
+
+
+def _hash_with(polys: list[str]) -> str:
+    fp = footprint("R1", "105 106", courtyard=_courtyard(polys))
+    return static_hash(parse_board(board(fp)).static)
+
+
+def test_courtyard_item_and_vertex_order_do_not_change_the_static_hash() -> None:
+    base = _hash_with([_SQ_A, _SQ_B])
+    assert _hash_with([_SQ_B, _SQ_A]) == base
+    # other start vertex and reversed winding
+    assert _hash_with(["(xy 3 1.5) (xy -1 1.5) (xy -1 -0.5) (xy 3 -0.5)", _SQ_B]) == base
+    assert _hash_with(["(xy 3 1.5) (xy 3 -0.5) (xy -1 -0.5) (xy -1 1.5)", _SQ_B]) == base
+
+
+def test_courtyard_one_nanometre_noise_is_snapped() -> None:
+    base = _hash_with([_SQ_A])
+    noisy = "(xy -1.000001 -0.499999) (xy 3.000001 -0.5) (xy 2.999999 1.500001) (xy -1 1.5)"
+    assert _hash_with([noisy]) == base
+    # a real 1 um change is not noise
+    assert _hash_with(["(xy -1.001 -0.5) (xy 3 -0.5) (xy 3 1.5) (xy -1 1.5)"]) != base

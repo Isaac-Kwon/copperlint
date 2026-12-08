@@ -31,6 +31,7 @@ from kipy.errors import ApiError
 from kipy.errors import ConnectionError as KipyConnectionError
 from kipy.geometry import Angle, PolygonWithHoles, PolyLine, PolyLineNode, Vector2
 from kipy.proto.board.board_types_pb2 import BoardLayer, ZoneType
+from kipy.proto.common.commands import editor_commands_pb2
 from kipy.proto.common.commands.editor_commands_pb2 import RunActionStatus
 from kipy.proto.common.envelope_pb2 import ApiStatusCode
 from kipy.proto.common.types import KIID, DocumentType
@@ -171,6 +172,25 @@ class KipyBackend:
     def footprints(self) -> list[FootprintPose]:
         board = self._b()
         return [self._pose(fp) for fp in self._guard(board.get_footprints)]
+
+    def footprint_boxes(self, uuids: Sequence[str]) -> dict[str, tuple[int, int, int, int]]:
+        board = self._b()
+        cmd = editor_commands_pb2.GetBoundingBox()
+        cmd.header.document.CopyFrom(board._doc)  # pyright: ignore[reportPrivateUsage]
+        cmd.mode = editor_commands_pb2.BoundingBoxMode.BBM_ITEM_ONLY
+        cmd.items.extend([_kiid(u) for u in uuids])
+        # not Board.get_item_bounding_box: it drops missing ids and loses which box belongs to which item
+        send = self._kicad._client.send  # pyright: ignore[reportPrivateUsage]
+        response = self._guard(lambda: send(cmd, editor_commands_pb2.GetBoundingBoxResponse))
+        out: dict[str, tuple[int, int, int, int]] = {}
+        for item, box in zip(response.items, response.boxes, strict=False):
+            out[item.value] = (
+                int(box.position.x_nm),
+                int(box.position.y_nm),
+                int(box.size.x_nm),
+                int(box.size.y_nm),
+            )
+        return out
 
     def enabled_layers(self) -> list[str]:
         board = self._b()

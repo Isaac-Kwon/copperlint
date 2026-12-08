@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   boxOnPicture, connectionView, controlsState, filterViolations, hitTest, logEntryLine, newModel, pictureToBoard,
-  reduce, resultText, scoreView, selectedRowIds, sessionFromSearch, sortViolations, trendSeries,
+  overlayLayerOptions, reduce, resultText, scoreView, selectedRowIds, sessionFromSearch, sortViolations, trendSeries,
 } from "../../src/copperlint/dashboard/static/pure.js";
 
 const live = (over = {}) => ({
@@ -126,6 +126,11 @@ test("events fold into the model and name the refetches", () => {
   assert.ok(rb.some((e) => e.startsWith("toast:")));
   reduce(m, "overlays", { session: "s1", layer: "User.1", count: 4, stale: false });
   assert.equal(m.infos.s1.overlays.count, 4);
+  reduce(m, "overlays", { session: "s1", layer: "User.2", layers: ["User.2", "Eco1.User"], count: 4, stale: false });
+  assert.deepEqual(overlayLayerOptions(m.infos.s1), ["User.2", "Eco1.User"]);
+  reduce(m, "overlays", { session: "s1", layer: "User.2", count: 5, stale: false });
+  assert.deepEqual(m.infos.s1.overlays.layers, ["User.2", "Eco1.User"]);
+  assert.equal(overlayLayerOptions({}).length, 9);
   reduce(m, "file_changed", { session: "s1", path_kind: "board" });
   assert.equal(m.infos.s1.base_file_changed, true);
   reduce(m, "connection", { session: "s1", state: "disconnected" });

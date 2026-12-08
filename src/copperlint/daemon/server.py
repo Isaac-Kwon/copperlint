@@ -214,7 +214,7 @@ class _Handler(BaseHTTPRequestHandler):
         try:
             self.wfile.flush()
             self.connection.shutdown(socket.SHUT_WR)
-            self.connection.settimeout(1.0)
+            self.connection.settimeout(5.0)
             left = min(max(length, 0), _LINGER_MAX)
             while left > 0:
                 chunk = self.connection.recv(min(65536, left))
