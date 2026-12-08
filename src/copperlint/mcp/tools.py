@@ -1427,11 +1427,16 @@ def t_get_netgraph(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
             for r, m in g.tree.items():
                 home.setdefault(r, static.footprints[m].ref)
             head = {"level": "candidate cluster, else master tree", "source": "clusters"}
-            rows = ng.block_rows(g, static, home, 500)
+            rows = ng.block_rows(g, static, home, pc.BLOCK_ROWS)
         else:
-            res = pc.block_view(g, static, read(f["plan"]))
+            bk = "b:" + _sha(state, f)
+            res = env.graphs.get(bk)
+            if res is None:
+                res = pc.block_view(g, static, read(f["plan"]))
+                if len(res["rows"]) <= GRAPH_CACHE_ROWS:
+                    env.graphs.put(bk, res)
             head = {**res["head"], "source": "plan" if f["plan"] is not None else "stored plan"}
-            rows = res["rows"]
+            rows = list(res["rows"])
         head["weighting"] = ng.WEIGHTING
     else:
         ck = "k:" + _sha(state, f)

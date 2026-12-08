@@ -256,3 +256,48 @@ def test_identity_shows_value_size_and_tag() -> None:
     d7, c9 = g.nodes[_row(static, "D7")], g.nodes[_row(static, "C9")]
     assert d7.ident() == "BAV199 SOT-23 [D_ADCF.2]"
     assert c9.ident() == "100n 0402"
+
+
+def _mcu(ref: str, pins: list[tuple[str, str]]) -> Footprint:
+    """An MCU: crystal and debug pins, then ``(net, pin function)`` pairs."""
+    pads: list[tuple[str, str | None, str | None, str | None]] = [
+        ("1", "+3V3", "power_in", "IOVDD"),
+        ("2", "GND", "power_in", "GND"),
+        ("3", "XI", "input", "XIN"),
+        ("4", "SWC", "input", "SWCLK"),
+    ]
+    pads += [(str(5 + i), n, "bidirectional", f) for i, (n, f) in enumerate(pins)]
+    return part(ref, "Package_DFN_QFN:QFN-56", pads, value="MCU")
+
+
+def _expander(ref: str, pins: list[tuple[str, str]]) -> Footprint:
+    pads: list[tuple[str, str | None, str | None, str | None]] = [
+        ("1", "+3V3", "power_in", "VDD"),
+        ("2", "GND", "power_in", "VSS"),
+        ("3", "SCLK", None, "SCK"),
+    ]
+    ports = [(f"P{i}", f"GPA{i}") for i in range(8)]
+    for i, (n, f) in enumerate(pins):
+        ports[i] = (n, f)
+    pads += [(str(4 + i), n, "bidirectional", f) for i, (n, f) in enumerate(ports)]
+    return part(ref, "Package_SO:SOIC-28W", pads, value="MCP23S17")
+
+
+def test_port_pins_are_control_only_on_an_expander_and_data_wins() -> None:
+    sensor = part("U9", "Package_SO:SOIC-8", [("1", "N_SDA", None, "SDA"), ("2", "N_EVT", None, "EVT")])
+    mux = part("U8", "Package_SO:TSSOP-16", [("1", "N_X", None, "A0"), ("2", "N_SW", None, "S1")])
+    parts = [
+        _mcu("U1", [("N_SDA", "GPIO4"), ("N_EVT", "GPIO5"), ("N_ALT", "SCL/GPIO6_7"), ("/GPIO_CS", "GPIO8")]),
+        _expander("U2", [("N_X", "GPA0"), ("N_SW", "GPA1")]),
+        sensor,
+        mux,
+        ic("U7", ["+3V3"], ["N_ALT", "/GPIO_CS", "SCLK"]),
+    ]
+    static, g = _graph(parts)
+    assert "N_SDA" not in g.control  # a data pin on the net wins over the MCU's port pin
+    assert "N_EVT" not in g.control  # an MCU port pin is no control word
+    assert "N_ALT" not in g.control  # every / alternative is read: SCL
+    assert g.control["/GPIO_CS"] == "name CS"
+    assert g.control["N_X"] == "pin U2.GPA"  # an expander's port pin
+    assert "SCLK" not in g.control
+    assert ng._expanders(static, ng._roles(static, {})) == frozenset({"U2"})  # pyright: ignore[reportPrivateUsage]

@@ -74,10 +74,9 @@ def test_check_flags_lone_deep_unassigned_misplaced_and_apart() -> None:
     assert w["lone"] == ["lone", "wrong"]
     assert "wrong" in w["deep"]
     assert out["unassigned"] == ["J1"] and w["unassigned"] == ["J1"]
-    assert w["misplaced"] == ["U3->core 1.0>0.0"]  # U2 is tied to its sibling leaf: counted, not warned
-    ok = _rows(out)["io"]["misplaced_ok"]
-    assert any(x.startswith("U2->core 2.0>") and x.endswith(" sibling") for x in ok)
-    assert out["totals"]["misplaced_not_warned"] == {"sibling": 1}
+    # U2 is tied to its sibling leaf only, not to its own: a sibling with no own tie stays a warning
+    assert w["misplaced"] == ["U2->core 2.0>0.0", "U3->core 1.0>0.0"]
+    assert out["totals"]["misplaced_not_warned"] == {}
     assert len(w["apart"]) == 1 and w["apart"][0].startswith("C1->")
     assert _rows(out)["wrong"]["apart"] == w["apart"]
     assert _rows(out)["wrong"]["flags"] == ["lone", "deep"]
@@ -259,8 +258,13 @@ def test_misplaced_is_split_by_cause_and_can_be_acknowledged() -> None:
     out = _check(acked)
     assert not any(x.startswith("U2->") for x in _warn(out)["misplaced"])
     assert out["totals"]["misplaced_not_warned"]["acknowledged"] == 1
-    noted = TWO.replace("members: [U2, C2, R1]", "note: U2 stays here (spec 4.2), members: [U2, C2, R1]")
+    noted = TWO.replace(
+        "members: [U2, C2, R1]", "note: 'ack: U2 stays here (spec 4.2)', members: [U2, C2, R1]"
+    )
     assert _check(noted)["totals"]["misplaced_not_warned"] == {"acknowledged": 1}
+    for note in ("U2 stays here (spec 4.2)", "ack: U2", "ack: U2, R1"):  # no ack line, or no reason
+        named = TWO.replace("members: [U2, C2, R1]", f"note: '{note}', members: [U2, C2, R1]")
+        assert _check(named)["totals"]["misplaced_not_warned"] == {}, note
 
 
 def test_mirror_twins_and_shared_parts_are_not_warned() -> None:
@@ -284,10 +288,10 @@ def test_mirror_twins_and_shared_parts_are_not_warned() -> None:
     out = _check(spec, twins)
     assert out["totals"]["misplaced_not_warned"] == {"mirror": 2} and "misplaced" not in _warn(out)
     shared = [
-        ic("U1", ["+3V3"], ["S1"]),
-        ic("U2", ["+3V3"], ["S2"]),
-        ic("U3", ["+3V3"], ["S1", "S2"]),
-        ic("U4", ["+3V3"]),
+        ic("U1", ["+3V3"], ["S1", "T1"]),
+        ic("U2", ["+3V3"], ["S2", "T2"]),
+        ic("U3", ["+3V3"], ["S1", "T1", "S2", "T2", "S3"]),
+        ic("U4", ["+3V3"], ["S3"]),
     ]
     spec = {
         "groups": [
@@ -297,8 +301,8 @@ def test_mirror_twins_and_shared_parts_are_not_warned() -> None:
         ]
     }
     out = _check(spec, shared)
-    assert out["totals"]["misplaced_not_warned"] == {"shared": 1}  # U3 serves both x and y
-    assert _warn(out)["misplaced"] == ["U1->z 1.0>0.0", "U2->z 1.0>0.0"]
+    assert out["totals"]["misplaced_not_warned"] == {"shared": 1}  # U3 serves both x and y, and U4
+    assert _warn(out)["misplaced"] == ["U1->z 2.0>0.0", "U2->z 2.0>0.0"]
 
 
 def test_notes_collect_assumptions_questions_and_changes() -> None:
@@ -339,3 +343,20 @@ def test_block_view_counts_unassigned_as_the_check_and_names_spec_errors() -> No
     bad = pc.read_plan(static, facts, doc, DEFAULT, spec=TWO.replace("R1]", "R1, Q999]"), fill=False)
     head = pc.block_view(g, static, bad)["head"]
     assert head["spec_errors_n"] == 1 and head["spec_errors"][0]["code"] == "unknown_component"
+
+
+def test_a_cause_needs_a_tie_to_the_own_group() -> None:
+    parts = [ic("U1", ["+3V3"], ["A", "B"]), ic("U2", ["+3V3"], ["A", "B", "C"]), ic("U5", ["+3V3"], ["C"])]
+    spec = {
+        "groups": [
+            {"id": "p", "children": [{"id": "s1", "members": ["U1"]}, {"id": "s2", "members": ["U2", "U5"]}]}
+        ]
+    }
+    out = _check(spec, parts)
+    # U2 (tied to U5 in its own leaf) is a sibling case; U1 has no tie in its own leaf: a warning
+    assert out["totals"]["misplaced_not_warned"] == {"sibling": 1}
+    assert _warn(out)["misplaced"] == ["U1->s2 2.0>0.0"]
+    spec["groups"][0]["children"][1]["members"] = ["U2"]
+    spec["groups"][0]["children"].append({"id": "s3", "members": ["U5"]})
+    out = _check(spec, parts)  # U2 is now tied to no part of its own leaf: a warning, sibling or not
+    assert any(x.startswith("U2->s1 2.0>0.0") for x in _warn(out)["misplaced"])
