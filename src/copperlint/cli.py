@@ -206,6 +206,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     from copperlint.tools.dru_cli import add_parser as add_dru_parser
 
     add_dru_parser(sub)
+    from copperlint.tools.documents_cli import add_parser as add_documents_parser
+
+    add_documents_parser(sub)
     try:
         ns = parser.parse_args(args)
     except SystemExit as exc:
@@ -241,6 +244,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         from copperlint.tools.intent_cli import run as run_intent
 
         return run_intent(ns)
+    if ns.command in ("documents", "constraints"):
+        from copperlint.tools.documents_cli import run as run_documents
+
+        return run_documents(ns)
     if ns.command == "dru":
         from copperlint.tools.dru_cli import run as run_dru
 

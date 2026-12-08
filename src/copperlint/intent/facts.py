@@ -20,8 +20,9 @@ from typing import Any, Final, Protocol
 from copperlint.core.model import BoardStatic, Footprint, Pad, PadKind, Routing, static_hash
 from copperlint.core.units import Nm, mm_to_nm, nm_to_mm
 from copperlint.intent.components import split_lib_id
+from copperlint.intent.evidence import field_ci, mpn_of
 
-EXTRACTOR_VERSION: Final = "0.3.0"
+EXTRACTOR_VERSION: Final = "0.4.0"
 PACKAGE_TABLE_VERSION: Final = "copperlint/package_classes@1"
 
 DECAP_REACH_MM: Final = 6.0
@@ -411,6 +412,12 @@ def extract_facts(
         value = fp.field("Value")
         if value:
             crow["value"] = value
+        mpn = mpn_of(fp)
+        if mpn:
+            crow["mpn"] = mpn
+        sheet = (field_ci(fp, "Datasheet") or "").strip()
+        if sheet and sheet != "~":
+            crow["datasheet"] = sheet
         crow.update(
             package_class=pkg,
             height_mm=None if h_nm is None else nm_to_mm(h_nm),

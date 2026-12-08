@@ -109,6 +109,7 @@ class Config:
     kicad_cli: str = ""
     project_exclusions: bool = True
     ui_queue_busy_minutes: float = 5.0
+    documents_fetch: str = "never"  # [documents] fetch; "never" is the only value this build honours
     warnings: list[str] = field(default_factory=lambda: [])
 
     def validate(self) -> None:
@@ -116,6 +117,8 @@ class Config:
             raise ConfigError(f"host must be one of {ALLOWED_HOSTS}, got {self.host!r}")
         if not 0 <= self.port <= 65535:
             raise ConfigError(f"port out of range: {self.port}")
+        if self.documents_fetch not in ("never", "per_project"):
+            raise ConfigError(f"documents.fetch must be never or per_project, got {self.documents_fetch!r}")
 
 
 def _flatten(doc: dict[str, Any], prefix: str = "") -> dict[str, Any]:

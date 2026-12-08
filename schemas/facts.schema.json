@@ -68,6 +68,8 @@
         "fp_uuid": {"type": "string"},
         "lib_id": {"type": "string"},
         "value": {"type": "string"},
+        "mpn": {"description": "Manufacturer part number from a footprint / symbol field (MPN, Manufacturer_Part_Number, ...); absent when none. The Value field is not an MPN.", "type": "string"},
+        "datasheet": {"description": "The Datasheet field as written (a URL or a path); absent when empty or `~`. Nothing is fetched from it.", "type": "string"},
         "package_class": {"description": "From the package class table; unknown if not listed.", "type": "string"},
         "height_mm": {"type": ["number", "null"]},
         "height_nm": {"type": ["integer", "null"]},

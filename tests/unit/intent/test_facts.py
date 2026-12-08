@@ -541,7 +541,7 @@ def test_crystal_with_signal_and_ground_pads_stays_a_crystal() -> None:
 
 
 def test_extractor_version_and_decap_reach_are_pinned() -> None:
-    assert facts_of(cap("C1", "100n", "+3V3", "GND"))["extractor"]["version"] == "0.3.0"
+    assert facts_of(cap("C1", "100n", "+3V3", "GND"))["extractor"]["version"] == "0.4.0"
     assert DECAP_REACH_MM == 6.0
 
 
@@ -666,3 +666,25 @@ def test_legacy_board_without_pin_metadata() -> None:
     assert cand is not None and cand["class"] == "decap" and [p["pad"] for p in cand["pins"]] == ["1"]
     notes = [u for u in facts["unknowns"] if u["kind"] == "pin_type"]
     assert len(notes) == 1 and "no pin metadata" in notes[0]["detail"]
+
+
+def test_mpn_and_datasheet_in_facts() -> None:
+    part = fp("U9", "Package_SO:SOIC-8", [pad("1", "+3V3"), pad("2", "GND")])
+    plain = facts_of(part)["components"][0]
+    assert "mpn" not in plain and "datasheet" not in plain
+    from dataclasses import replace
+
+    with_fields = replace(
+        part,
+        fields=(
+            ("Datasheet", "https://example.invalid/u9.pdf"),
+            ("MPN", " ABC123 "),
+            ("Value", "ABC"),
+        ),
+    )
+    facts = facts_of(with_fields)
+    comp = facts["components"][0]
+    assert comp["mpn"] == "ABC123" and comp["datasheet"] == "https://example.invalid/u9.pdf"
+    assert schema_errors(facts) == []
+    tilde = replace(part, fields=(("Datasheet", "~"), ("Value", "ABC")))
+    assert "datasheet" not in facts_of(tilde)["components"][0]
