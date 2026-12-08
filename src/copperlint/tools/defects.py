@@ -16,7 +16,8 @@ Design points
 * Side effects: a defect is placed in the free direction with the fewest courtyard conflicts; whatever
   conflict is left is recorded in ``Defect.side_effects``. After the lint run, ``evaluate`` lists every
   other violation the injection created, changed or removed (cross-talk).
-* Routing generators are not provided: no routing rule is registered yet.
+* The generators for the routing-stage rules and the later placement rules live in ``defects_m2`` and are
+  registered into ``GENERATORS`` at the end of this module.
 """
 
 from __future__ import annotations
@@ -105,6 +106,13 @@ class Defect:
     note: str = ""
     ordered: bool = False
     """The first reference must be the violation's first reference (the part, not its partner)."""
+    nets: tuple[str, ...] = ()
+    """Nets that must all appear in a matching violation (rules that judge a net and name no part)."""
+    hint_has: str = ""
+    """Text the matching violation's hint must contain (tells the checks of one rule apart)."""
+    reference_intent: Mapping[str, Any] | None = None
+    """Intent of the reference lint when the defect needs intent entries: the unmodified board is linted
+    with it, so a violation that exists only because an entry was added is not counted as a detection."""
 
     @property
     def label(self) -> str:
@@ -154,6 +162,8 @@ class BoardCtx:
     limits: Limits
     seed: str = "0"
     _occ: Occupancy | None = field(default=None, repr=False)
+    ruleset: RuleSet | None = field(default=None, repr=False)
+    """The ruleset of the run (probes lint the unmodified board with other parameters)."""
 
     @property
     def occ(self) -> Occupancy:
@@ -521,6 +531,10 @@ def _base_defect(
     side_effects: Sequence[str] = (),
     note: str = "",
     ordered: bool = False,
+    routing: Routing | None = None,
+    nets: Sequence[str] = (),
+    hint_has: str = "",
+    reference_intent: Mapping[str, Any] | None = None,
 ) -> Defect:
     return Defect(
         kind,
@@ -536,11 +550,14 @@ def _base_defect(
         unit,
         static if static is not None else ctx.static,
         placement if placement is not None else ctx.placement,
-        ctx.routing,
+        routing if routing is not None else ctx.routing,
         intent if intent is not None else ctx.intent,
         tuple(side_effects),
         note,
         ordered,
+        tuple(nets),
+        hint_has,
+        reference_intent,
     )
 
 
@@ -1317,7 +1334,7 @@ def gen_flip_bottom(ctx: BoardCtx, variant: int) -> list[Result]:
     ]
 
 
-GENERATORS: Final[Mapping[str, Callable[[BoardCtx, int], list[Result]]]] = {
+GENERATORS: Final[dict[str, Callable[[BoardCtx, int], list[Result]]]] = {
     "decap_far": gen_decap_far,
     "crystal_far": gen_crystal_far,
     "loadcap_far": gen_loadcap_far,
@@ -1330,7 +1347,7 @@ GENERATORS: Final[Mapping[str, Callable[[BoardCtx, int], list[Result]]]] = {
     "flip_bottom": gen_flip_bottom,
 }
 
-RULE_OF_KIND: Final[Mapping[str, str]] = {
+RULE_OF_KIND: Final[dict[str, str]] = {
     "decap_far": "PROX-DECAP",
     "crystal_far": "PROX-CRIT",
     "loadcap_far": "PROX-CRIT",
@@ -1343,9 +1360,6 @@ RULE_OF_KIND: Final[Mapping[str, str]] = {
     "flip_bottom": "SIDE",
 }
 
-ROUTING_KINDS: Final = ("via_in_pad", "plane_cut", "stub")
-"""Routing defects the brief names; they need rules that are not registered yet."""
-
 
 def generate(ctx: BoardCtx, kinds: Sequence[str] | None = None, variants: int = 2) -> list[Result]:
     """Every generator, ``variants`` distinct targets each, in a fixed order."""
@@ -1357,6 +1371,11 @@ def generate(ctx: BoardCtx, kinds: Sequence[str] | None = None, variants: int = 
 
 
 # --------------------------------------------------------------------------- running and judging
+
+
+RUN_PARAMS: Final = ("ESD-FIRST.mode=placement", "LOOP-AREA.mode=placement")
+"""Parameter overrides of a recall run. A part move does not move copper, so the rules that measure along
+copper when the net is routed (``auto``) would not see a moved part; the placement estimate does."""
 
 
 def default_run_ruleset(ruleset: RuleSet) -> RuleSet:
@@ -1387,6 +1406,10 @@ def lint_state(
 
 def matches(defect: Defect, v: Mapping[str, Any]) -> bool:
     if v["rule"] != defect.rule or not set(defect.refs) <= set(v["refs"]):
+        return False
+    if defect.nets and not set(defect.nets) <= set(v.get("nets", ())):
+        return False
+    if defect.hint_has and defect.hint_has not in str(v.get("hint", "")):
         return False
     return not defect.ordered or v["refs"][0] == defect.refs[0]
 
@@ -1433,7 +1456,7 @@ def evaluate(defect: Defect, before: Mapping[str, Any], after: Mapping[str, Any]
             change = "new" if k in a else "gone"
         if not change:
             continue
-        local = bool(set(v["refs"]) & set(defect.involved))
+        local = bool(set(v["refs"]) & set(defect.involved)) or bool(set(v.get("nets", ())) & set(defect.nets))
         cross.append({"change": change, "rule": v["rule"], "refs": list(v["refs"]), "local": local, "id": k})
     detail = ""
     if hit is None:
@@ -1451,9 +1474,22 @@ def evaluate(defect: Defect, before: Mapping[str, Any], after: Mapping[str, Any]
     )
 
 
+def reference_state(ctx: BoardCtx, defect: Defect, ruleset: RuleSet) -> Mapping[str, Any]:
+    """Lint body the defect is compared with: the unmodified board, with the defect's intent if it has one."""
+    if defect.reference_intent is None:
+        return ctx.baseline
+    cache: dict[int, Mapping[str, Any]] = ctx.__dict__.setdefault("_reference_cache", {})
+    key = id(defect.reference_intent)
+    if key not in cache:
+        cache[key] = lint_state(
+            ctx.static, ctx.placement, ctx.routing, defect.reference_intent, ctx.facts, ruleset
+        )
+    return cache[key]
+
+
 def run_defect(ctx: BoardCtx, defect: Defect, ruleset: RuleSet) -> Outcome:
     after = lint_state(defect.static, defect.placement, defect.routing, defect.intent, ctx.facts, ruleset)
-    return evaluate(defect, ctx.baseline, after)
+    return evaluate(defect, reference_state(ctx, defect, ruleset), after)
 
 
 # --------------------------------------------------------------------------- aggregation
@@ -1481,3 +1517,13 @@ def courtyards_of(static: BoardStatic, placement: Placement, row: int) -> tuple[
     """Mount-side courtyard polygons of a row on the board (for tests and rendering)."""
     top, bottom = courtyards_on_board(static, placement, row)
     return bottom if int(placement.side[row]) == int(Side.BOTTOM) else top
+
+
+def _register_second_wave() -> None:
+    from copperlint.tools import defects_m2  # imported here only: it imports this module
+
+    GENERATORS.update(defects_m2.GENERATORS_M2)
+    RULE_OF_KIND.update(defects_m2.RULE_OF_KIND_M2)
+
+
+_register_second_wave()

@@ -46,13 +46,14 @@ def run_board(job: tuple[str, str, list[str] | None, int, str, int, str | None])
     try:
         read = load_board(Path(pcb))
         facts = board_facts(Path(pcb))
-        rs = D.default_run_ruleset(default_ruleset()).with_param_overrides(params)
+        rs = D.default_run_ruleset(default_ruleset()).with_param_overrides([*D.RUN_PARAMS, *params])
         intent = load_intent(None)
         base = D.lint_state(read.static, read.placement, read.routing, intent, facts, rs)
         ctx = D.BoardCtx(
             name, read.static, read.placement, read.routing, intent, facts, base,
             D.Limits.of(rs, intent, read.routing), seed,
         )  # fmt: skip
+        ctx.ruleset = rs
         results = D.generate(ctx, kinds, variants)
     except Exception as exc:  # noqa: BLE001 - one bad board must not stop the run
         return {"board": name, "error": f"{type(exc).__name__}: {exc}", "records": []}
@@ -83,8 +84,8 @@ def run_board(job: tuple[str, str, list[str] | None, int, str, int, str | None])
             {
                 "rule": r.rule, "tier": r.tier, "status": "detected" if out.detected else "missed",
                 "refs": list(r.refs), "involved": list(r.involved), "factor": r.factor,
-                "intended_mm": mm(r.intended_nm) if r.unit == "mm" else r.intended_nm,
-                "limit_mm": mm(r.limit_nm) if r.unit == "mm" else r.limit_nm,
+                "intended_mm": mm(r.intended_nm) if r.unit == "mm" else (r.intended_nm / 1e12 if r.unit == "mm2" and r.intended_nm else r.intended_nm),
+                "limit_mm": mm(r.limit_nm) if r.unit == "mm" else (r.limit_nm / 1e12 if r.unit == "mm2" and r.limit_nm else r.limit_nm),
                 "measured": out.measured, "severity": out.severity, "control": D.is_control(r), "reported_limit": out.limit, "unit": r.unit,
                 "side_effects": list(r.side_effects), "note": r.note, "detail": out.detail,
                 "cross_local": dict(Counter(f"{c['rule']}:{c['change']}" for c in local)),
@@ -193,7 +194,7 @@ def tables(records: list[dict]) -> str:
             continue
         if r["kind"] in ("overlap", "keepout"):  # these report an area; the penetration is the magnitude
             ratios[(r["rule"], r["kind"])].append(r["severity"] / r["intended_mm"])
-        elif r["unit"] == "mm":
+        elif r["unit"] in ("mm", "mm2"):
             ratios[(r["rule"], r["kind"])].append(r["measured"] / r["intended_mm"])
     for key in sorted(set(by_kind) | set(ratios)):
         n, ok, _ = by_kind.get(key, [0, 0, []])

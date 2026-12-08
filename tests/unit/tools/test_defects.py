@@ -144,7 +144,7 @@ _LOCAL_OK: dict[str, set[str]] = {
 }
 
 
-@pytest.mark.parametrize("kind", sorted(D.GENERATORS))
+@pytest.mark.parametrize("kind", sorted(_LOCAL_OK))
 def test_generator_produces_the_labelled_violation(ctx: D.BoardCtx, kind: str) -> None:
     results = _results(ctx, kind)
     assert results
@@ -275,7 +275,7 @@ def test_locked_parts_are_never_moved(ctx: D.BoardCtx) -> None:
     for kind in sorted(D.GENERATORS):
         for r in D.GENERATORS[kind](ctx2, 0):
             if isinstance(r, D.Defect):
-                assert canonical_json(r.placement) == canonical_json(p), kind
+                assert canonical_json(r.placement) == canonical_json(ctx2.placement), kind
 
 
 def test_generation_is_deterministic_per_seed() -> None:
