@@ -52,6 +52,8 @@ How a part of the source finds its counterpart:
 The mirror expands into plain groups before anything is checked; the written plan has no mirror in it.
 - Child ids: the source id at the start is replaced by the mirror's (`ch1_core_eai` -> `ch2_core_eai`);
   any other child id gets the prefix `<mirror id>.`.
+- `rename` replaces in one pass, the longest text first, so `{CH1: CH2, CH2: CH3}` never turns CH1 into
+  CH3. At most 20 pairs of 40 characters each; a copied label or note that grows past its cap is an error.
 - Copied: members with their reasons, seeds, `member_slack`, child order, kind, domain, slack, `single`.
 - Not copied: regions below the root (a mirror sits elsewhere); a warning names them.
 - The root's note starts with `Mirror of <source> (<method>[; geometry: ...]).`.

@@ -48,6 +48,8 @@ OWN_KEYS: Final = ("id", "mirror", "label", "note", "order", "region", "kind", "
 METHODS: Final = ("sheet", "offset", "map")
 OFFSET_MAX: Final = 1_000_000
 RENAME_MAX: Final = 20
+RENAME_TEXT_MAX: Final = 40
+"""Longest text on either side of a ``rename`` pair."""
 GEOMETRY_MAX: Final = 200
 _COPIED: Final = ("label", "note", "kind", "domain", "slack_mm", "leaf", "single", "single_reason")
 _REF_NUM: Final = re.compile(r"^(.*?)(\d+)$")
@@ -265,12 +267,11 @@ class _Mirror:
         if geometry is not None and (not isinstance(geometry, str) or len(geometry) > GEOMETRY_MAX):
             self.err(f"{mp}.geometry", f"must be text of at most {GEOMETRY_MAX} characters")
         rename = spec.get("rename")
-        if rename is not None and (
-            not isinstance(rename, Mapping)
-            or len(rename) > RENAME_MAX
-            or not all(isinstance(k, str) and k and isinstance(v, str) for k, v in rename.items())
-        ):
-            self.err(f"{mp}.rename", f"must map text to its replacement, at most {RENAME_MAX} pairs")
+        if rename is not None and not _rename_ok(rename):
+            self.err(
+                f"{mp}.rename",
+                f"must map text to text, at most {RENAME_MAX} pairs of {RENAME_TEXT_MAX} characters each",
+            )
         return by
 
     def source(self, src: Mapping[str, Any]) -> list[Mapping[str, Any]] | None:
@@ -300,7 +301,7 @@ class _Mirror:
         self.sink.tick(path)
         if isinstance(token, Mapping):
             token = token.get("ref") or token.get("id")
-        if not isinstance(token, str) or not token:
+        if not isinstance(token, str) or not token or len(token) > model.TOKEN_MAX:
             return None
         if token not in self.cache:
             self.cache[token] = resolve(self.static, self.intent, token).row
@@ -484,15 +485,26 @@ class _Mirror:
         pairs: Mapping[int, int],
         spec: Mapping[str, Any],
     ) -> dict[str, Any]:
-        rename = spec.get("rename") if isinstance(spec.get("rename"), Mapping) else {}
-        assert isinstance(rename, Mapping)
+        raw = spec.get("rename")
+        rename: dict[str, str] = {}
+        if _rename_ok(raw):
+            assert isinstance(raw, Mapping)
+            rename = {str(a): str(b) for a, b in raw.items()}
+        # one pass, longest text first: a replacement is never replaced again ({CH1: CH2, CH2: CH3} keeps CH2)
+        swap = re.compile("|".join(re.escape(a) for a in sorted(rename, key=lambda a: (-len(a), a))))
+        most = {"label": model.LABEL_MAX, "note": model.NOTE_MAX}
 
-        def text(v: Any) -> Any:
-            if not isinstance(v, str):
-                return v
-            for a, b in rename.items():
-                v = v.replace(str(a), str(b))
-            return v
+        def text(v: Any, key: str, gid_: Any) -> Any:
+            if not isinstance(v, str) or not rename or len(v) > most[key]:
+                return v  # (a source text over its cap is the source's own error)
+            out = swap.sub(lambda m: rename[m.group(0)], v)
+            if len(out) > most[key]:
+                self.err(
+                    f"{self.mp}.rename",
+                    f"{key} of {_cut(gid_)} grows to {len(out)} characters, over {most[key]}",
+                )
+                return out[: most[key]]
+            return out
 
         def gid(v: Any) -> Any:
             if not isinstance(v, str):
@@ -506,12 +518,22 @@ class _Mirror:
             return None if t is None else self.board.token(t)
 
         dropped: list[str] = []
+        made: dict[str, str] = {}
 
         def one(g: Mapping[str, Any], depth: int) -> dict[str, Any]:
             c: dict[str, Any] = {"id": gid(g.get("id"))}
+            new, old = c["id"], g.get("id")
+            if isinstance(new, str) and isinstance(old, str):
+                if new in made and made[new] != old:
+                    self.err(
+                        self.mp,
+                        f"{_cut(made[new], 40)} and {_cut(old, 40)} both become {_cut(new, 40)} in the copy: "
+                        f"rename one of them in {_cut(of, 40)}",
+                    )
+                made.setdefault(new, old)
             for k in _COPIED:
                 if k in g:
-                    c[k] = text(g[k]) if k in ("label", "note") else g[k]
+                    c[k] = text(g[k], k, c["id"]) if k in ("label", "note") else g[k]
             if g.get("region") is not None and (depth > 0 or "region" not in self.raw):
                 dropped.append(str(c["id"]))
             order = g.get("order")
@@ -556,6 +578,20 @@ class _Mirror:
         if dropped:
             self.sink.warn("mirror_region", f"{mid}: regions not copied to {', '.join(dropped[:5])}")
         return root
+
+
+def _rename_ok(rename: Any) -> bool:
+    return (
+        isinstance(rename, Mapping)
+        and len(rename) <= RENAME_MAX
+        and all(
+            isinstance(k, str)
+            and 0 < len(k) <= RENAME_TEXT_MAX
+            and isinstance(v, str)
+            and len(v) <= RENAME_TEXT_MAX
+            for k, v in rename.items()
+        )
+    )
 
 
 def _cut(v: Any, n: int = 60) -> str:

@@ -30,7 +30,7 @@ The spec (YAML text or the same object)::
     params: {...}                # optional, as the params op
     regions: [...]               # optional, as set_region
 
-``Authored.report`` says what the fill did, part by part (``fill.py`` pages it for a tool result).
+``Authored.report`` says what the fill did, part by part (``report.py`` pages it for a tool result).
 """
 
 from __future__ import annotations
@@ -82,7 +82,7 @@ MAX_YAML_DEPTH: Final = 64
 """Deepest YAML nesting the loader builds (groups nest at most ``model.MAX_DEPTH`` levels)."""
 QUOTE_MAX: Final = 80
 """Longest value or path an error message quotes."""
-TOKEN_MAX: Final = 200
+TOKEN_MAX: Final = model.TOKEN_MAX
 IC_CLASSES: Final = frozenset({"soic", "ssop_tssop", "qfn_dfn", "qfp", "bga"})
 _IC_REF: Final = re.compile(r"^(U|IC)\d")
 _PASSIVE_REF: Final = re.compile(r"^(R|C|L|FB)\d")
@@ -250,7 +250,10 @@ class _Builder:
             self.err(f"{path}.id", f"needs an id like blk-power (letters, digits, _.:-): {_q(gid)}")
             return
         if gid in self.groups:
-            self.err(f"{path}.id", f"duplicate group id (also {self.groups[gid].path})")
+            why = ""
+            if ".mirror(" in path:
+                why = "; a mirror names a copy by putting its id in place of the source id, or before it"
+            self.err(f"{path}.id", f"duplicate group id (also {self.groups[gid].path}){why}")
             return
         g = _G(path, gid, parent, raw)
         self.groups[gid] = g
@@ -808,8 +811,9 @@ def _report(out: Authored, rec: _Rec | None, b: _Builder, static: BoardStatic) -
         lost.sort(key=lambda d: (_natural(d["ref"]), _natural(d["master"]), d["why"]))
         cut = {x: m for x, m, _, why in rec.lost if why == "boundary"}
         loose: list[dict[str, Any]] = []
+        by_id = {c["id"]: c for c in out.doc["clusters"]}
         for g in rec.offered:
-            c = next(c for c in out.doc["clusters"] if c["id"] == g.id)
+            c = by_id[g.id]
             parts: list[dict[str, Any]] = []
             for item in c["members"]:
                 r = static.index[item["id"]]

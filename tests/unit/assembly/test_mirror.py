@@ -292,3 +292,39 @@ def test_hostile_mirrors_stop_at_the_caps_quickly() -> None:
         deep = {"id": f"g{i}", "children": [deep]}
     errs = _errors({"groups": [deep, {"id": "m", "mirror": {"of": "g399", "sheet": "CH2"}}]})
     assert any("nest at most" in e["message"] for e in errs)
+
+
+def test_rename_is_one_pass_and_cannot_grow_text_past_the_caps() -> None:
+    # one pass, longest text first: CH1 -> CH2 is not then turned into CH3
+    m = {
+        "id": "ch2",
+        "mirror": {"of": "ch1", "sheet": "CH2", "rename": {"CH1": "CH2", "CH2": "CH3", "C": "K"}},
+    }
+    by = _by(_run(_spec(m)).doc)
+    assert by["ch2_amp"]["label"] == "CH2 amp" and by["ch2"]["label"] == "CH2 channel"
+    # each side of a pair is short, so text grows by a bounded factor; past a cap it is an error
+    long = {"id": "ch2", "mirror": {"of": "ch1", "sheet": "CH2", "rename": {"a": "b" * 41}}}
+    errs = _errors(_spec(long))
+    assert any(e["path"] == "groups[1].mirror.rename" and "40 characters" in e["message"] for e in errs)
+    note = {**CH1, "children": [{**CH1["children"][0], "note": "a" * 100}, CH1["children"][1]]}
+    grow = {"id": "ch2", "mirror": {"of": "ch1", "sheet": "CH2", "rename": {"a": "b" * 40, "C": "x" * 40}}}
+    t = time.monotonic()
+    errs = _errors(_spec(grow, ch1=note))
+    assert time.monotonic() - t < 5
+    msgs = [e["message"] for e in errs if e["path"] == "groups[1].mirror.rename"]
+    assert any("note of ch2_amp grows to 4000 characters, over 1000" in x for x in msgs)
+    assert any(x.startswith("label of ch2 grows to") for x in msgs)
+
+
+def test_copied_ids_that_collide_name_both_sources() -> None:
+    ch1 = {**CH1, "order": ["ch1.logic", "logic"]}
+    ch1["children"] = [{**CH1["children"][0], "id": "ch1.logic"}, CH1["children"][1]]
+    errs = _errors(_spec({"id": "ch2", "mirror": {"of": "ch1", "sheet": "CH2"}}, ch1=ch1))
+    assert any(
+        e["path"] == "groups[1].mirror" and "ch1.logic and logic both become ch2.logic" in e["message"]
+        for e in errs
+    )
+    errs = _errors(_spec({"id": "ch1_amp", "mirror": {"of": "ch1", "sheet": "CH2"}}))
+    assert any(
+        "duplicate group id" in e["message"] and "in place of the source id" in e["message"] for e in errs
+    )
