@@ -578,3 +578,22 @@ def test_get_flow_hides_window_buttons_and_run_placer_starts_a_job(env: Env) -> 
     assert env.board.placer_calls[-1][2].startswith("agent:")
     e = c.err("apply_actions", "not_implemented", actions=[{"tool": "run_placer", "args": {}}])
     assert "tool of its own" in e["message"]
+
+
+def test_summary_and_run_placer_give_movable_and_warn_when_few_are_movable(env: Env) -> None:
+    c = env.client()
+    env.open_board(c)
+    board = c.ok("get_board_summary")["board"]
+    assert board["movable"] == board["footprints"] - board["locked"] - board["held"]
+    assert c.ok("get_board_summary")["pending_bulk_change"] is None
+    out = c.ok("run_placer", mode="scratch")
+    assert out["movable"] == board["movable"] and "warning" not in out
+    for ref, p in env.board.parts.items():
+        p["held"] = ref != "U1"
+    env.board.pending_bulk = {"count": 12, "refs": ["C1"], "at": 1.0}
+    assert c.ok("get_board_summary")["pending_bulk_change"]["count"] == 12
+    out = c.ok("run_placer", mode="scratch")
+    assert out["movable"] == 1 and out["pending_bulk_change"]["count"] == 12
+    assert "copperlint window" in out["warning"] and "at once" in out["warning"]
+    env.board.pending_bulk = None
+    assert "are held" in c.ok("run_placer", mode="scratch")["warning"]

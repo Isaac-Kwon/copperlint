@@ -943,6 +943,19 @@ class BoardSession:
             "ids": [v["id"] for v in hits],
         }
 
+    def _movable_count(self, held: frozenset[str]) -> int:
+        """Footprints that are neither locked in KiCad nor held."""
+        live = self._live
+        if live is None:
+            return 0
+        return sum(1 for p in live.poses if not p.locked and p.uuid not in held)
+
+    def _pending_bulk_view(self) -> JsonDict | None:
+        pending = self._session.pending_bulk if self._session is not None else None
+        if pending is None:
+            return None
+        return {"count": len(pending.uuids), "refs": self._refs_of(pending.uuids), "at": pending.at}
+
     def _build_info(self) -> JsonDict:
         body = self._report.get("body", {}) if self._report else {}
         summary = body.get("summary")
@@ -965,8 +978,10 @@ class BoardSession:
                 "nets": len(static.nets) if static is not None else 0,
                 "locked": sum(1 for p in live.poses if p.locked) if live is not None else 0,
                 "held": len(held),
+                "movable": self._movable_count(held),
                 "outline_bbox_mm": self._outline_bbox_mm(),
             },
+            "pending_bulk_change": self._pending_bulk_view(),
             "connection": self._connection,
             "agents": {
                 "paused": self._paused,
@@ -2187,6 +2202,37 @@ class BoardSession:
 
         return self._call(run, HUMAN_PRIORITY)
 
+    def decide_bulk_change(self, decision: str) -> JsonDict:
+        """Settle the pending bulk change: ``hold`` its parts or ``leave`` them movable. Person only."""
+        if decision not in ("hold", "leave"):
+            raise ServiceError("invalid_arguments", "decision must be 'hold' or 'leave'")
+
+        def run() -> JsonDict:
+            self._require_board()
+            assert self._session is not None
+            if self._session.pending_bulk is None:
+                raise ServiceError("unavailable", "there is no pending bulk change")
+            count = len(self._session.pending_bulk.uuids)
+            self._session.decide_bulk(decision == "hold")
+            self._publish_snapshot()
+            return {"decision": decision, "count": count}
+
+        return self._call(run, HUMAN_PRIORITY)
+
+    def release_all_holds(self) -> JsonDict:
+        """Release every session hold (never a KiCad unlock). Person only."""
+
+        def run() -> JsonDict:
+            self._require_board()
+            assert self._session is not None
+            released = self._session.release_all()
+            self._agent_locks.clear()
+            self._held_on_purpose.clear()
+            self._publish_snapshot()
+            return {"released": self._refs_of(released)}
+
+        return self._call(run, HUMAN_PRIORITY)
+
     def select(
         self, ids: Sequence[str], refs: Sequence[str], violation_id: str | None, zoom: bool
     ) -> JsonDict:
@@ -2940,9 +2986,12 @@ class BoardSession:
         if rep.revert_to is not None:
             self._on_revert(rep.revert_to)
         elif rep.user_moved:
-            newly = [u for u in rep.user_moved if u not in held_before]
+            newly = [] if rep.bulk else [u for u in rep.user_moved if u not in held_before]
             self._emit(
-                "user_changes", moved_refs=self._refs_of(rep.user_moved), newly_held_refs=self._refs_of(newly)
+                "user_changes",
+                moved_refs=self._refs_of(rep.user_moved),
+                newly_held_refs=self._refs_of(newly),
+                **({"bulk": True} if rep.bulk else {}),
             )
         current = self._session.known or live
         self._update_current(

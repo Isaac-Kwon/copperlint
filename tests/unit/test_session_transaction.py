@@ -205,3 +205,64 @@ def test_placement_hash_ignores_order_and_sees_locks() -> None:
     assert placement_hash([a, b]) == placement_hash([b, a])
     assert placement_hash([a, b]) != placement_hash([a, pose(B, 3, 4, locked=True)])
     assert LiveState.of([b, a]).poses == (a, b)
+
+
+def _many(tmp_path: Path, n: int = 40) -> tuple[Session, FakeBackend, Path]:
+    bridge, backend = fake_bridge([pose(f"p{i}", i * 10, 0) for i in range(n)])
+    path = tmp_path / "bulk.jsonl"
+    return Session(bridge, SessionLog(path), hard_by_x(10**9)), backend, path
+
+
+def test_a_bulk_user_change_is_not_held_but_kept_as_a_pending_decision(tmp_path: Path) -> None:
+    session, backend, path = _many(tmp_path)
+    session.sync()
+    for i in range(25):  # more than max(20, 10 % of 40)
+        backend.user_edit(f"p{i}", y=5)
+    report = session.sync()
+    assert report.bulk and len(report.user_moved) == 25
+    assert session.held() == frozenset()
+    assert session.pending_bulk is not None and len(session.pending_bulk.uuids) == 25
+    ev = next(e for e in SessionLog.read(path) if e["event"] == "user_changes")
+    assert ev["bulk"] is True and ev["newly_held"] == []
+
+
+def test_a_small_user_change_is_still_held(tmp_path: Path) -> None:
+    session, backend, _ = _many(tmp_path)
+    session.sync()
+    for i in range(20):  # exactly the limit is not bulk
+        backend.user_edit(f"p{i}", y=5)
+    report = session.sync()
+    assert not report.bulk and len(session.held()) == 20 and session.pending_bulk is None
+
+
+def test_the_bulk_limit_grows_with_the_board(tmp_path: Path) -> None:
+    session, _, _ = _many(tmp_path)
+    assert session.bulk_limit(40) == 20 and session.bulk_limit(640) == 64
+
+
+def test_deciding_a_bulk_change_holds_or_leaves_it(tmp_path: Path) -> None:
+    for hold in (True, False):
+        session, backend, path = _many(tmp_path / str(hold))
+        session.sync()
+        for i in range(25):
+            backend.user_edit(f"p{i}", y=5)
+        session.sync()
+        session.decide_bulk(hold)
+        assert session.pending_bulk is None
+        assert len(session.held()) == (25 if hold else 0)
+        if hold:  # a hold logged this way is restored by a later attach
+            assert any(e["event"] == "hold" and len(e["ids"]) == 25 for e in SessionLog.read(path))
+
+
+def test_release_all_drops_holds_and_the_pending_change(tmp_path: Path) -> None:
+    session, backend, _ = _many(tmp_path)
+    session.sync()
+    backend.user_edit("p0", y=5)
+    session.sync()
+    assert session.held() == {"p0"}
+    for i in range(1, 30):
+        backend.user_edit(f"p{i}", y=5)
+    session.sync()
+    assert session.pending_bulk is not None
+    assert session.release_all() == ["p0"]
+    assert session.held() == frozenset() and session.pending_bulk is None

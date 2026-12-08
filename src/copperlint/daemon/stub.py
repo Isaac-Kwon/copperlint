@@ -92,7 +92,9 @@ class StubSession:
                 "nets": 0,
                 "locked": 0,
                 "held": 0,
+                "movable": self._footprints,
             },
+            "pending_bulk_change": None,
             "connection": "offline" if self._spec.mode == "offline" else "report",
             "agents": {"paused": False, "escalated": False},
             "state_hash": body.get("state_hash"),
@@ -274,6 +276,12 @@ class StubSession:
         _nope("resume")
 
     def release_hold(self, ids: Sequence[str]) -> JsonDict:
+        _nope("holds")
+
+    def decide_bulk_change(self, decision: str) -> JsonDict:
+        _nope("holds")
+
+    def release_all_holds(self) -> JsonDict:
         _nope("holds")
 
     def decide_checkpoint(self, job: str, decision: str, note: str | None) -> JsonDict:

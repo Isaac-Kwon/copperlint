@@ -525,6 +525,9 @@ def _checkpoints(cps: Sequence[Mapping[str, Any]], txn: Mapping[str, Any] | None
     return [{"id": int(c["id"]), "label": str(c.get("label", "")), "hard": c.get("hard")} for c in keep[-5:]]
 
 
+LOW_MOVABLE_PERCENT = 10  # run_placer warns below this share of movable parts (heuristic)
+
+
 def _summary(env: ToolEnv, ms: McpSession, s: BoardSessionService, info: Mapping[str, Any]) -> JsonDict:
     b = info.get("board", {})
     ov = info.get("overlays", {})
@@ -543,9 +546,11 @@ def _summary(env: ToolEnv, ms: McpSession, s: BoardSessionService, info: Mapping
             "nets": int(b.get("nets", 0)),
             "locked": int(b.get("locked", 0)),
             "held": int(b.get("held", 0)),
+            "movable": int(b.get("movable", 0)),
             "outline_bbox_mm": b.get("outline_bbox_mm"),
             "overlay_layer": ov.get("layer"),
         },
+        "pending_bulk_change": info.get("pending_bulk_change"),
         "state_hash": info.get("state_hash"),
         "placement_hash": info.get("placement_hash"),
         "score": info.get("score"),
@@ -1457,8 +1462,29 @@ def t_get_flow(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
 
 def t_run_placer(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
     s = _session(env, ms, args)
-    _write_gate(env, ms, s.info(), step=True)
-    return {"session": s.sid, "job": s.run_placer(args["mode"], int(args.get("seed", 1)), ms.actor)}
+    info = s.info()
+    _write_gate(env, ms, info, step=True)
+    job = s.run_placer(args["mode"], int(args.get("seed", 1)), ms.actor)
+    b = info.get("board", {})
+    total, movable, held = int(b.get("footprints", 0)), int(b.get("movable", 0)), int(b.get("held", 0))
+    pending = info.get("pending_bulk_change")
+    out: JsonDict = {
+        "session": s.sid,
+        "job": job,
+        "movable": movable,
+        "held": held,
+        "pending_bulk_change": pending,
+    }
+    if total and movable * 100 < total * LOW_MOVABLE_PERCENT:
+        if pending:
+            cause = f"{pending['count']} parts changed in KiCad at once and wait for the person's decision"
+        else:
+            cause = f"{held} parts are held and {max(0, total - movable - held)} are locked"
+        out["warning"] = (
+            f"Only {movable} of {total} parts are movable, so the placer can move few parts: {cause}. "
+            "The person can release holds in the copperlint window."
+        )
+    return out
 
 
 def t_get_job(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
