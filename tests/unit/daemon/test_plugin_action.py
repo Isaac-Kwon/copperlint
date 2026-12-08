@@ -19,6 +19,7 @@ class Harness:
     def __init__(self, run: Running) -> None:
         self.run = run
         self.messages: list[str] = []
+        self.warnings: list[str] = []
         self.urls: list[str] = []
 
     def ensure(self, paths: Paths) -> DaemonInfo:
@@ -32,6 +33,7 @@ class Harness:
             ENV if env is None else env,
             Paths(Path("."), Path("."), Path(".")),
             notify=self.messages.append,
+            warn=self.warnings.append,
             opener=self.urls.append,
             ensure=self.ensure,
         )
@@ -99,3 +101,20 @@ def test_a_daemon_error_is_shown(make_server: MakeServer) -> None:
     assert h.act("start") == 2
     assert "unavailable" in h.messages[-1] and "KICAD-SECRET" not in h.messages[-1]
     assert h.urls == []
+
+
+def test_start_and_show_warn_when_markers_are_on_the_board(harness: Harness) -> None:
+    harness.act("start")
+    assert harness.warnings == []
+    session = harness.sessions()[0]
+    session.overlay_layer, session.overlay_count = "User.1", 7
+    harness.act("show")
+    assert len(harness.warnings) == 1
+    text = harness.warnings[0]
+    assert "7 marker" in text and "User.1" in text and "SAVED" in text and "clear overlays" in text
+    assert harness.messages == []  # a warning is not an error
+
+
+def test_the_warning_is_silent_without_markers() -> None:
+    assert plugin.overlay_warning({"overlays": {"layer": "User.1", "count": 0}}) is None
+    assert plugin.overlay_warning({}) is None

@@ -212,6 +212,9 @@ class StubSession:
     def set_overlay_layer(self, layer: str) -> JsonDict:
         _nope("overlay layer")
 
+    def set_overlay_auto(self, on: bool) -> JsonDict:
+        _nope("overlays")
+
     def select(
         self, ids: Sequence[str], refs: Sequence[str], violation_id: str | None, zoom: bool
     ) -> JsonDict:

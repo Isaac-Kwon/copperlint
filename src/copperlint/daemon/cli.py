@@ -4,10 +4,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import shlex
+import shutil
 import signal
 import sys
 import time
 import webbrowser
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -263,15 +267,26 @@ def open_ui(
     return EXIT_OK
 
 
-def cmd_mcp_config(http: bool) -> int:
+def mcp_stdio_command(which: Callable[[str], str | None] = shutil.which) -> list[str]:
+    """The command an MCP client runs: ``copperlint mcp-stdio`` when ``copperlint`` is on ``PATH``, else
+    the interpreter form that also works from a ``uv`` checkout, where the script is not on ``PATH``."""
+    if which("copperlint"):
+        return ["copperlint", "mcp-stdio"]
+    return [sys.executable, "-m", "copperlint", "mcp-stdio"]
+
+
+def _shell_word(word: str) -> str:
+    if os.name == "nt":
+        return f'"{word}"' if any(c in word for c in " \t&()^") else word
+    return shlex.quote(word)
+
+
+def cmd_mcp_config(http: bool, which: Callable[[str], str | None] = shutil.which) -> int:
     if not http:
-        print("Claude Code:\n  claude mcp add copperlint -- copperlint mcp-stdio\n")
+        cmd = mcp_stdio_command(which)
+        print("Claude Code:\n  claude mcp add copperlint -- " + " ".join(_shell_word(w) for w in cmd) + "\n")
         print("Generic JSON:")
-        print(
-            json.dumps(
-                {"mcpServers": {"copperlint": {"command": "copperlint", "args": ["mcp-stdio"]}}}, indent=2
-            )
-        )
+        print(json.dumps({"mcpServers": {"copperlint": {"command": cmd[0], "args": cmd[1:]}}}, indent=2))
         return EXIT_OK
     try:
         info = ensure_daemon(Paths.from_env())

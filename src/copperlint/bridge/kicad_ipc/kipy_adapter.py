@@ -13,6 +13,7 @@ undo entry (undo leaves the part flipped), so side changes are refused instead o
 
 from __future__ import annotations
 
+import hashlib
 import os
 from collections.abc import Callable, Sequence
 from typing import Any, TypeVar
@@ -42,6 +43,7 @@ from copperlint.bridge.kicad_ipc.port import (
     FULL_TURN_MDEG,
     BridgeError,
     BusyListener,
+    CopperSignature,
     Disconnected,
     FootprintPose,
     ItemInfo,
@@ -191,6 +193,35 @@ class KipyBackend:
                 int(box.size.y_nm),
             )
         return out
+
+    def copper_signature(self) -> CopperSignature:
+        """Tracks, vias, zones, the outline (shapes on Edge.Cuts) and nets, hashed from their serialised
+        protobuf, sorted per item (KiCad returns another order after an undo). Four item reads and one net
+        read; nothing is converted beyond what kipy does for any read. Zone fills are part of a zone."""
+        board = self._b()
+
+        def digest(items: Sequence[Any]) -> list[bytes]:
+            return sorted(
+                hashlib.blake2b(i.proto.SerializeToString(deterministic=True), digest_size=8).digest()
+                for i in items
+            )
+
+        parts: list[tuple[str, list[bytes]]] = [
+            ("tracks", digest(self._guard(board.get_tracks))),
+            ("vias", digest(self._guard(board.get_vias))),
+            ("zones", digest(self._guard(board.get_zones))),
+            (
+                "outline",
+                digest([s for s in self._guard(board.get_shapes) if canonical_name(s.layer) == "Edge.Cuts"]),
+            ),
+            ("nets", digest(self._guard(board.get_nets))),
+        ]
+        h = hashlib.sha256()
+        for kind, ds in parts:
+            h.update(kind.encode())
+            for d in ds:
+                h.update(d)
+        return CopperSignature(h.hexdigest()[:16], tuple((k, len(ds)) for k, ds in parts))
 
     def enabled_layers(self) -> list[str]:
         board = self._b()

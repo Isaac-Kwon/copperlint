@@ -9,6 +9,7 @@ silently not created (the bridge checks first). Use ``fake_bridge()`` to get a g
 from __future__ import annotations
 
 import copy
+import hashlib
 import itertools
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
@@ -16,6 +17,7 @@ from dataclasses import dataclass, field, replace
 from copperlint.bridge.kicad_ipc.bridge import Bridge
 from copperlint.bridge.kicad_ipc.port import (
     BusyListener,
+    CopperSignature,
     Disconnected,
     FootprintPose,
     ItemInfo,
@@ -43,6 +45,9 @@ class FakeItem:
 class _State:
     footprints: dict[str, FootprintPose] = field(default_factory=lambda: {})
     items: dict[str, FakeItem] = field(default_factory=lambda: {})
+    copper: dict[str, tuple[str, ...]] = field(default_factory=lambda: {})
+    """Board copper the footprint model has no field for: kind (``tracks``, ``vias``, ``zones``, ``outline``,
+    ``nets``) to opaque item strings. Part of the undo state, like KiCad's."""
 
 
 class FakeBackend:
@@ -85,6 +90,7 @@ class FakeBackend:
         self.board_text_calls = 0
         self.footprint_reads = 0
         self.box_reads = 0
+        self.copper_reads = 0
 
     # -------------------------------------------------------------- test helpers
 
@@ -95,6 +101,11 @@ class FakeBackend:
         """Simulate the user changing a footprint in the GUI (one undo entry)."""
         self._push_undo("user edit")
         self._state.footprints[uuid] = replace(self._state.footprints[uuid], **changes)  # type: ignore[arg-type]
+
+    def user_edit_copper(self, kind: str, items: Sequence[str]) -> None:
+        """Simulate the user adding / changing tracks, vias, zones, outline or nets (one undo entry)."""
+        self._push_undo("user copper edit")
+        self._state.copper[kind] = tuple(items)
 
     def add_foreign_item(self, kind: str, layers: tuple[str, ...], name: str = "") -> str:
         uuid = self._new_id()
@@ -177,6 +188,18 @@ class FakeBackend:
             for u in uuids
             if (p := self._state.footprints.get(u)) is not None
         }
+
+    def copper_signature(self) -> CopperSignature:
+        """Order-independent, like the real one. Counts the kinds in ``copper`` that exist."""
+        self._item_request("get_items")
+        self.copper_reads += 1
+        kinds = ("tracks", "vias", "zones", "outline", "nets")
+        counts = tuple((k, len(self._state.copper.get(k, ()))) for k in kinds)
+        h = hashlib.sha256()
+        for k in kinds:
+            for item in sorted(self._state.copper.get(k, ())):
+                h.update(f"{k}|{item}|".encode())
+        return CopperSignature(h.hexdigest()[:16], counts)
 
     def enabled_layers(self) -> list[str]:
         self._item_request("get_enabled_layers")

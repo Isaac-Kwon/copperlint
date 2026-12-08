@@ -123,12 +123,32 @@ def install_plugin(
 # ---- actions --------------------------------------------------------------------------------------------
 
 
-def _message_box(text: str) -> None:
+def _warning_box(text: str) -> None:
+    _message_box(text, warning=True)
+
+
+def overlay_warning(info: Mapping[str, Any]) -> str | None:
+    """The save warning for a session whose markers are on the board, or None."""
+    ov: Any = info.get("overlays")
+    if not isinstance(ov, dict):
+        return None
+    n = int(ov.get("count") or 0)  # pyright: ignore[reportUnknownMemberType, reportUnknownArgumentType]
+    if n <= 0:
+        return None
+    layer = ov.get("layer") or "an overlay layer"  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+    return (
+        f"copperlint has {n} marker shape(s) drawn on {layer}. They are ordinary board items and are SAVED "
+        "WITH THE BOARD. Run 'copperlint: clear overlays' (or Clear overlays in the copperlint window) "
+        "before you save."
+    )
+
+
+def _message_box(text: str, warning: bool = False) -> None:
     if os.name == "nt":
         try:
             import ctypes
 
-            ctypes.windll.user32.MessageBoxW(None, text, "copperlint", 0x10)  # type: ignore[attr-defined]  # pyright: ignore[reportAttributeAccessIssue]
+            ctypes.windll.user32.MessageBoxW(None, text, "copperlint", 0x30 if warning else 0x10)  # type: ignore[attr-defined]  # pyright: ignore[reportAttributeAccessIssue]
             return
         except Exception:
             pass
@@ -141,6 +161,7 @@ def run_action(
     paths: Paths | None = None,
     *,
     notify: Notify = _message_box,
+    warn: Notify = _warning_box,
     opener: Opener = webbrowser.open,
     ensure: Callable[[Paths], DaemonInfo] = ensure_daemon,
 ) -> int:
@@ -164,10 +185,14 @@ def run_action(
             body: dict[str, Any] = {"mode": "live", "kicad_socket": sock}
             if env.get("KICAD_API_TOKEN"):
                 body["kicad_token"] = env["KICAD_API_TOKEN"]
-            sid = client.call(info, "POST", "/api/v1/sessions", body)["session"]
+            opened = client.call(info, "POST", "/api/v1/sessions", body)
+            sid = opened["session"]
         if action in ("start", "show"):
             url = client.call(info, "POST", "/api/v1/launch-code", {"session": sid})["url"]
             opener(url)
+            text = overlay_warning(opened) if sock else None
+            if text:
+                warn(text)
         elif action == "lint":
             client.call(info, "POST", f"/api/v1/sessions/{sid}/lint", {})
         elif action == "clear":

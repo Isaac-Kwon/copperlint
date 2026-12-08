@@ -278,6 +278,13 @@ def _overlay_layer(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
     return _result(_sess(s, m).set_overlay_layer(layer))
 
 
+def _overlay_auto(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    on = req.json_object().get("on")
+    if not isinstance(on, bool):
+        raise ServiceError("invalid_arguments", "on must be true or false")
+    return _result(_sess(s, m).set_overlay_auto(on))
+
+
 def _overlay_refresh(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
     return _result(_sess(s, m).render_overlays(req.json_object(), ACTOR))
 
@@ -378,6 +385,7 @@ ROUTES: tuple[Route, ...] = (
     _r("POST", S + "/lock", _lock),
     _r("POST", S + "/holds/release", _holds_release),
     _r("POST", S + "/overlays/layer", _overlay_layer),
+    _r("POST", S + "/overlays/auto", _overlay_auto),
     _r("POST", S + "/overlays/refresh", _overlay_refresh),
     _r("POST", S + "/overlays/clear", _overlay_clear),
     _r("POST", S + "/drc", _drc),

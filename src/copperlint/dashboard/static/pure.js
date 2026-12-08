@@ -185,7 +185,7 @@ export function controlsState(info, ctx = {}) {
 
 export const EVENT_TYPES = [
   "hello", "connection", "state", "report", "selection", "user_changes", "revert_detected", "txn", "step",
-  "busy", "agents", "overlays", "job", "command", "checkpoint_request", "file_changed", "resync", "bye",
+  "busy", "agents", "overlays", "job", "command", "checkpoint_request", "file_changed", "copper_changed", "resync", "bye",
 ];
 
 export function newModel() {
@@ -229,6 +229,10 @@ export function logLine(type, d) {
       return `${d.actor || "agent"} asks for a decision: ${clip(d.message)}`;
     case "file_changed":
       return `${d.path_kind} file changed on disk`;
+    case "copper_changed": {
+      const c = d.counts || {};
+      return `you edited copper or the outline (${c.tracks ?? 0} tracks, ${c.vias ?? 0} vias, ${c.zones ?? 0} zones); linting again`;
+    }
     case "overlays":
       return `overlays on ${d.layer ?? "no layer"}: ${d.count}${d.stale ? " (stale)" : ""}`;
     case "connection":
@@ -314,7 +318,7 @@ export function reduce(model, type, d, now = "") {
       if (info) info.agents = { ...info.agents, paused: !!d.paused, escalated: !!d.escalated };
       break;
     case "overlays":
-      if (info) info.overlays = { ...info.overlays, layer: d.layer, count: d.count, stale: !!d.stale, ...(Array.isArray(d.layers) ? { layers: d.layers } : {}) };
+      if (info) info.overlays = { ...info.overlays, layer: d.layer, count: d.count, stale: !!d.stale, ...(Array.isArray(d.layers) ? { layers: d.layers } : {}), ...("suggested" in d ? { suggested: d.suggested } : {}), ...("auto" in d ? { auto: !!d.auto } : {}) };
       break;
     case "job":
       model.jobs[d.job] = { kind: d.kind, status: d.status };
@@ -401,6 +405,8 @@ export function resultText(kind, res) {
       return res?.selected?.length ? `Selected ${res.selected.length} in KiCad${res.zoomed ? " and zoomed" : ""}` : "Nothing matched in KiCad";
     case "lock":
       return "Locked";
+    case "overlays":
+      return res?.note || "Done";
     case "release":
       return `Released ${res?.released?.length ?? res?.released ?? 0} hold(s)`;
     default:

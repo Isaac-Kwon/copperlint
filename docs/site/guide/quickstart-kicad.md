@@ -10,8 +10,9 @@ The other pages describe the commands one by one; this one puts them in order.
 | --- | --- |
 | Moving, rotating or flipping a part in KiCad | **Automatic.** copperlint polls KiCad (it has no change events) and re-lints once the change has settled: about a second or two on a small board, slower on a large one. While you are dragging, KiCad refuses requests, so nothing updates until you drop the part. |
 | Adding or deleting a part, locking a part | **Automatic**, but only seen by a slower full re-read (every 10 seconds at most). |
-| Tracks, vias, zones, board outline, nets, pad changes | **Not automatic.** Press *Lint now* in the copperlint window (key `l`). The board model is also re-read in the background every 30 seconds or so while the window is visible or an agent is active, and is used by the next re-lint. |
-| Overlay markers in KiCad | **Drawn on request.** They are not redrawn when you edit; the window marks them *stale* until you press *Refresh overlays*. After an agent step they refresh by themselves if they were on. |
+| Tracks, vias, zones, board outline, nets | **Automatic**, a little slower than part moves: about 3 to 5 seconds after you stop editing on a small board (the check runs every 2 seconds and waits for the edit to settle), longer on a big one. copperlint reads the board model again and re-lints; the score is shown as *provisional* until that finishes. It checks only while the copperlint window is visible or an agent is active, never while KiCad is busy (a drag, a dialog), and it spaces its checks out in proportion to what they cost (up to 30 seconds on a very large board). |
+| Pad changes, a net renamed in a footprint | Not watched on their own. Press *Lint now* (key `l`); the board model is also re-read in the background every 30 seconds or so while the window is visible or an agent is active. |
+| Overlay markers in KiCad | **Drawn on request.** After an agent step they refresh by themselves if they were on. After *your* edits they are not redrawn: the window marks them *stale* until you press *Refresh overlays*. An option in the Controls tab, *Redraw overlays after my edits*, redraws them for you (off by default, see step 7). |
 | Selection | **Both ways.** Window to KiCad is immediate; KiCad to window is polled about four times a second while the copperlint window is visible. |
 | Design intent file | Picked up within about two seconds of being saved. |
 | Agent changes | **Immediate** and undoable: each step is one KiCad commit. |
@@ -138,11 +139,16 @@ To see markers on the board itself:
    enables, disables or renames layers, and a disabled layer silently shows nothing.
 2. In the window open the **Controls** tab, type the layer into *Overlays > Layer* (the list offers the enabled ones;
    `User.N`, `Dwgs.User`, `Cmts.User`, `Eco1.User` and `Eco2.User` are allowed) and press *Set layer*.
+   If you skip this, copperlint suggests the first enabled `User.N` (or `Eco1.User`) in that field, and uses it when you press
+   **Overlays**; the message that appears names the layer it used. If none of those is enabled it tells you to enable one in KiCad.
+   An agent never gets this default: it is told to ask you.
 3. Press **Overlays** in the board bar (or *Refresh overlays*).
 
 KiCad now shows a circle on that layer at every finding: radius 1.0 mm for a HARD finding and 0.6 mm for a SOFT one, 0.1 mm
 line, at most the first 50 findings. They are ordinary graphic items on the layer, created in one undoable KiCad commit,
-and they are **saved with the board if you save**. Use *Clear overlays* before you save a board you will share.
+and they are **saved with the board if you save**. While any markers exist, the window shows a red notice above the board picture
+saying so, and the plugin's *start session* and *show window* actions show a warning box. Use *Clear overlays* (a button in the
+Controls tab, and the **Overlays** button in the board bar when they are on) before you save a board you will share.
 
 ## 7. Fix something and watch it update
 
@@ -150,13 +156,20 @@ In KiCad drag a part that has a finding to a better place and drop it. After a m
 (tagged *provisional*, computed from the part that moved), then the exact one, the trend arrow turns and the finding
 list and the history tab update. If the overlays were on, they are marked stale: press *Refresh overlays*.
 
+Edits to tracks, vias, zones, the outline and nets are noticed the same way, a few seconds after you stop (the window log says
+"you edited copper or the outline"); you do not need *Lint now*.
+
+**Redraw overlays after my edits** (Controls tab, off by default) redraws shown overlays once you have been quiet for about 3
+seconds, at most every 10 seconds. It is off because each redraw is one more entry in KiCad's undo list: with it on, `Ctrl+Z` after
+an edit first undoes the redraw, not your edit, and the redraw clears KiCad's redo list. Turn it on only if you accept that.
+
 Things to know:
 
 - Parts you move yourself are **held** for the rest of the session: copperlint will not move them later, and an agent cannot.
   *Release holds* gives them back.
 - A modal dialog open in KiCad (for example footprint properties) makes KiCad refuse reads and writes; copperlint
   shows *busy*, waits and queues what you asked for.
-- After editing tracks or the outline press *Lint now*.
+- Pad or net-name changes inside a footprint are not watched; press *Lint now* after those.
 
 ## 8. Attach design intent and a fab profile
 
@@ -185,7 +198,9 @@ Register the MCP server once. Run it through `uv` so it finds the environment of
 claude mcp add copperlint -- uv run --directory /path/to/copperlint copperlint mcp-stdio
 ```
 
-(`copperlint mcp-config` prints the shorter `copperlint mcp-stdio`, which only works if `copperlint` is on your `PATH`.)
+`copperlint mcp-config` prints this for you: the short `copperlint mcp-stdio` when `copperlint` is on your `PATH`, otherwise the
+form with the full path of the Python that runs it (`<python> -m copperlint mcp-stdio`), for Claude Code and as generic JSON. Run it
+inside the environment of step 1 (`uv run copperlint mcp-config`) so the path is that environment's Python.
 The stdio command talks to the same daemon the toolbar button started, and starts it if needed.
 
 Start the session in KiCad first (step 5), then ask Claude Code, for example:
@@ -228,11 +243,11 @@ continues. *Revert to checkpoint* in the Controls tab goes back several steps at
 | Clicking the button does nothing | The error box (Windows) or KiCad's stderr names the problem. A common one: the checkout or its `.venv` moved or was rebuilt after `install-plugin`; run `install-plugin` again. |
 | "Cannot connect to KiCad" or *No running KiCad ... found* in the Open dialog | The API is off (step 2) or KiCad was not restarted after turning it on. A KiCad with no board open, or a still-loading one, does not answer yet. With a Flatpak KiCad the plugin folder and the socket are under `~/.var/app/org.kicad.KiCad/` (use `--dest` for the folder). |
 | Several KiCad windows | The toolbar button always uses the KiCad it was clicked in. The **Open...** dialog lists every instance it can reach. On **Windows only the first KiCad that was started has an API endpoint**; the others cannot be attached. On Linux and macOS each instance has its own socket. |
-| Findings do not change after an edit | Only part moves, rotations and flips are tracked on their own. Press *Lint now* after routing or outline edits. If the badge says *busy*, a KiCad dialog or a drag is open. |
+| Findings do not change after an edit | Part moves, rotations, flips, tracks, vias, zones, the outline and net lists are tracked on their own (copper a few seconds later). Pad changes are not: press *Lint now*. Copper is checked only while the copperlint window is visible. If the badge says *busy*, a KiCad dialog or a drag is open. |
 | Overlays are stuck, stale or missing | The overlay layer is not enabled in KiCad's board setup, no layer was set in Controls, or the markers are stale after edits: *Refresh overlays*. *Clear overlays* removes every marker copperlint made; they are normal circles, so `Ctrl+Z` also works. |
 | Window says *Login expired* or *Daemon stopped* | The daemon restarted or stopped. Click the toolbar button again or run `uv run copperlint app`. |
 | Port in use or "another process holds the daemon lock" | By default the daemon takes any free port, so a clash only happens with a fixed `--port`. Run `uv run copperlint status`; if it shows a daemon, `copperlint stop`. If it shows none but the error persists, end the stale `copperlint` Python process in the task manager. |
-| The agent opened a second session on the same KiCad | Tell it to use the session from `list_sessions` instead of `open_session`. |
+| The agent opened a second session on the same KiCad | Should not happen: `open_session` for live without a socket returns the session the plugin opened (or the one live session, when there is exactly one). If you run several KiCads, the agent must pass `kicad_socket`. |
 
 ## Differences between systems
 

@@ -101,6 +101,32 @@ def test_app_rejects_unknown_file_types(cli: Cli, tmp_path: Path) -> None:
     assert cli.run("app", str(f), "--print-url").returncode == 2
 
 
+def test_mcp_config_prints_the_interpreter_form_when_copperlint_is_not_on_path(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from copperlint.daemon.cli import cmd_mcp_config
+
+    assert cmd_mcp_config(False, which=lambda _n: None) == 0
+    out = capsys.readouterr().out
+    assert "claude mcp add copperlint --" in out and "-m copperlint mcp-stdio" in out
+    doc = json.loads(out[out.index("{") :])
+    server = doc["mcpServers"]["copperlint"]
+    assert server["command"] == sys.executable
+    assert server["args"] == ["-m", "copperlint", "mcp-stdio"]
+
+
+def test_mcp_config_prints_the_short_form_when_copperlint_is_on_path(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from copperlint.daemon.cli import cmd_mcp_config
+
+    assert cmd_mcp_config(False, which=lambda _n: "/usr/bin/copperlint") == 0
+    out = capsys.readouterr().out
+    assert "claude mcp add copperlint -- copperlint mcp-stdio" in out
+    server = json.loads(out[out.index("{") :])["mcpServers"]["copperlint"]
+    assert server == {"command": "copperlint", "args": ["mcp-stdio"]}
+
+
 def test_p5_mcp_config(cli: Cli) -> None:
     plain = cli.run("mcp-config")
     info = read_info(cli.paths)

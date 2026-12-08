@@ -23,7 +23,7 @@ from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
-__all__ = ["candidates", "discover", "probe"]
+__all__ = ["candidates", "default_socket", "discover", "normalise_socket", "probe"]
 
 PROBE_TIMEOUT_MS = 2_000
 CACHE_S = 5.0
@@ -75,6 +75,41 @@ def candidates(
     if not out:
         add("ipc:///tmp/kicad/api.sock")
     return out
+
+
+def default_socket(
+    env: Mapping[str, str] | None = None,
+    *,
+    windows: bool | None = None,
+    tempdir: str | None = None,
+    home: str | None = None,
+    exists: Callable[[str], bool] = os.path.exists,
+) -> str:
+    """The endpoint kicad-python connects to when no socket is given: ``KICAD_API_SOCKET``, else
+    ``ipc://<tempdir>/kicad/api.sock`` (backslashes) on Windows, the flatpak cache socket when it exists, else
+    ``ipc:///tmp/kicad/api.sock``. Same rule as kipy 0.9.3 (``_default_socket_path``), repeated here so
+    that two sessions on one KiCad get one identity whether or not the socket was spelled out."""
+    e = os.environ if env is None else env
+    if e.get("KICAD_API_SOCKET"):
+        return normalise_socket(e["KICAD_API_SOCKET"])
+    win = os.name == "nt" if windows is None else windows
+    if win:
+        return normalise_socket(f"ipc://{tempdir or tempfile.gettempdir()}\\kicad\\api.sock")
+    h = home if home is not None else e.get("HOME", "")
+    flatpak = f"{h}/.var/app/org.kicad.KiCad/cache/tmp/kicad/api.sock"
+    if h and exists(flatpak):
+        return f"ipc://{flatpak}"
+    return "ipc:///tmp/kicad/api.sock"
+
+
+def normalise_socket(url: str) -> str:
+    """Comparable form of an ``ipc://`` URL: trimmed, scheme in lower case, the path in the platform's
+    case and separator convention (``os.path.normcase``: lower case with backslashes on Windows, unchanged
+    elsewhere)."""
+    u = url.strip()
+    if u[:6].lower() == "ipc://":
+        return "ipc://" + os.path.normcase(u[6:])
+    return u
 
 
 def probe(url: str, token: str | None = None, timeout_ms: int = PROBE_TIMEOUT_MS) -> dict[str, Any] | None:

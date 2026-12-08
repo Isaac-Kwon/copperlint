@@ -48,6 +48,7 @@ from copperlint.bridge.kicad_ipc.port import (
     BusyEvent,
     BusyTimeout,
     CommitFailed,
+    CopperSignature,
     CreatedItem,
     Disconnected,
     FootprintTransform,
@@ -148,6 +149,20 @@ class BoardOptions:
     escalate_rollbacks: int = 3
     overlays_top: int = 50
     auto_refresh_overlays: bool = True
+    copper_poll: bool = True
+    """Watch tracks, vias, zones, the outline and nets (``CopperSignature``) and re-lint when they change."""
+    copper_min_s: float = 2.0
+    copper_max_s: float = 30.0
+    copper_cost_factor: float = 20.0
+    """The copper poll waits ``copper_cost_factor`` times the last read's duration (clamped to
+    ``copper_min_s`` .. ``copper_max_s``), so it uses about 5 % of KiCad's time on any board size."""
+    copper_debounce_s: float = 1.0
+    copper_debounce_max_s: float = 6.0
+    auto_refresh_overlays_on_edit: bool = False
+    """Opt-in: redraw shown overlays after the user's own edits. Off by default because every redraw is
+    one more undo entry that Ctrl+Z reaches before the user's edit, and a new commit drops the redo stack."""
+    overlay_edit_settle_s: float = 3.0
+    overlay_edit_min_gap_s: float = 10.0
     kicad_cli: str = ""
     project_exclusions: bool = True
     file_poll_s: float = 2.0
@@ -174,6 +189,10 @@ class BoardOptions:
             escalate_rollbacks=int(cfg.mcp_escalate_rollbacks),
             overlays_top=int(cfg.overlays_top),
             auto_refresh_overlays=bool(cfg.overlays_auto_refresh_on_step),
+            copper_poll=bool(getattr(cfg, "poll_copper", True)),
+            copper_min_s=float(getattr(cfg, "poll_copper_min_s", 2.0)),
+            copper_max_s=float(getattr(cfg, "poll_copper_max_s", 30.0)),
+            auto_refresh_overlays_on_edit=bool(getattr(cfg, "overlays_auto_refresh_on_edit", False)),
             kicad_cli=str(cfg.kicad_cli or ""),
             project_exclusions=bool(getattr(cfg, "project_exclusions", True)),
         )
@@ -318,7 +337,17 @@ class BoardSession:
         self._reports: OrderedDict[str, Mapping[str, Any]] = OrderedDict()
         self._evaluator: tuple[str, Evaluator] | None = None
         self._last_lint_s = 0.0
-        self.stats: dict[str, int] = {"lints": 0, "polls": 0, "static_reads": 0, "box_polls": 0}
+        self.stats: dict[str, int] = {
+            "lints": 0,
+            "polls": 0,
+            "static_reads": 0,
+            "box_polls": 0,
+            "copper_polls": 0,
+            "copper_changes": 0,
+            "overlay_auto_refreshes": 0,
+        }
+        self.copper_last_ms = 0.0
+        """Duration of the last copper signature read, for ``info`` and for tuning."""
         self._box_interval = self._opts.poll_min_s
         self._tx_owner: str | None = None
         self._agent_locks: set[str] = set()
@@ -340,6 +369,13 @@ class BoardSession:
         self._connection = "offline" if mode == "offline" else ("report" if mode == "report" else "connected")
         self._box_watch = BoxWatch(full_every=self._opts.full_read_s)
         self._debounce = Debouncer(self._opts.debounce_s, self._opts.debounce_max_s)
+        self._copper_deb = Debouncer(self._opts.copper_debounce_s, self._opts.copper_debounce_max_s)
+        self._copper_busy = Backoff(self._opts.copper_min_s, 2.0, self._opts.copper_max_s)
+        self._copper_retry: str | None = None
+        self._next_copper = 0.0
+        self._overlay_auto = self._opts.auto_refresh_overlays_on_edit
+        self._overlay_due: float | None = None
+        self._overlay_last_auto = -1e9
         self._busy_backoff = Backoff(self._opts.poll_min_s, 2.0, 5.0)
         self._reconnect = Backoff(self._opts.reconnect_start_s, 1.5, self._opts.reconnect_cap_s)
         self._next_poll = 0.0
@@ -514,6 +550,14 @@ class BoardSession:
             return (1, 0, n)
 
         self._overlay_layers = sorted(names, key=order)
+
+    def suggested_overlay_layer(self) -> str | None:
+        """The layer to draw on when the user has not chosen one: the first enabled ``User.N``, else
+        ``Eco1.User``. Only a suggestion: copperlint never enables or renames a layer to get one."""
+        users = [n for n in self._overlay_layers if n.startswith("User.") and n[5:].isdigit()]
+        if users:
+            return users[0]
+        return "Eco1.User" if "Eco1.User" in self._overlay_layers else None
 
     def _attach_report(self) -> None:
         assert self._report_path is not None
@@ -939,6 +983,10 @@ class BoardSession:
             "layers": list(self._overlay_layers),
             "count": count,
             "stale": bool(count) and self._overlay_state is not None and self._overlay_state != state,
+            "auto": self._overlay_auto,
+            "suggested": self.suggested_overlay_layer()
+            if bridge is not None and bridge.overlay_layer is None
+            else None,
         }
 
     def _drc_view(self) -> JsonDict:
@@ -2005,11 +2053,30 @@ class BoardSession:
         def run() -> JsonDict:
             self._check_write(actor)
             assert self._bridge is not None
+            default_note: str | None = None
             if self._bridge.overlay_layer is None:
-                raise ServiceError(
-                    "overlay_layer_not_set",
-                    "no overlay layer chosen",
-                    hint="ask the human to pick an overlay layer in the copperlint window",
+                with self._errors():
+                    self._refresh_overlay_layers()  # the user may have enabled a layer since the attach
+                suggestion = self.suggested_overlay_layer()
+                if suggestion is None or is_agent(actor):
+                    raise ServiceError(
+                        "overlay_layer_not_set",
+                        "no overlay layer chosen",
+                        hint=(
+                            "ask the human to pick an overlay layer in the copperlint window "
+                            f"(suggested: {suggestion})"
+                            if suggestion
+                            else "ask the human to enable a user layer such as User.1 in KiCad "
+                            "(File > Board Setup > Board Editor Layers) and pick it in the copperlint window"
+                        ),
+                    )
+                with self._errors():
+                    self._bridge.set_overlay_layer(suggestion)
+                if self._log is not None:
+                    self._log.append("overlay_layer", layer=suggestion, chosen="default")
+                default_note = (
+                    f"No overlay layer was chosen, so {suggestion} was used (the first enabled user layer). "
+                    "Change it in Controls > Overlays."
                 )
             with self._errors():
                 self._ensure_fresh()
@@ -2024,13 +2091,17 @@ class BoardSession:
             self._overlay_state = self._report["body"]["state_hash"]
             self._publish_snapshot()
             self._emit("overlays", **self._overlay_view())
-            return {
+            out: JsonDict = {
                 "session": self.sid,
                 "layer": self._bridge.overlay_layer,
                 "created": len(result.created),
                 "deleted": len(result.deleted),
                 "state_hash": self._report["body"]["state_hash"],
             }
+            if default_note is not None:
+                out["layer_default"] = True
+                out["note"] = default_note
+            return out
 
         return self._human_or_agent(run, actor, run)
 
@@ -2126,6 +2197,7 @@ class BoardSession:
         self._ui_visible = bool(visible)
         if visible:
             self._active_until = self._clock() + 300.0
+            self._next_copper = 0.0  # a window that was hidden may have missed edits: look now
 
     def mark_activity(self) -> None:
         """An MCP call happened: keep the static model fresh for the next 5 minutes."""
@@ -2138,6 +2210,7 @@ class BoardSession:
             self._require_board()
             with self._errors():
                 self._read_static()
+                self._refresh_overlay_layers()  # the user may have enabled a layer in KiCad
                 assert self._session is not None
                 self._reports.clear()
                 self._update_current(self._session.live(), source="human")
@@ -2345,6 +2418,10 @@ class BoardSession:
 
     def _next_due(self) -> float:
         times = [self._next_poll, self._next_file]
+        if self.mode == "live" and self._opts.copper_poll:
+            times.append(self._next_copper)
+        if self._overlay_due is not None:
+            times.append(self._overlay_due)
         if self._ui_visible and self.mode == "live":
             times.append(self._next_sel)
         if self._connection in ("disconnected", "reconnecting"):
@@ -2365,6 +2442,10 @@ class BoardSession:
             self._retry_queued(now)
         if now >= self._next_poll:
             self._poll(now)
+        if self.mode == "live" and self._opts.copper_poll and now >= self._next_copper:
+            self._poll_copper(now)
+        if self._overlay_due is not None and now >= self._overlay_due:
+            self._auto_refresh_overlays(now)
         if self._ui_visible and self.mode == "live" and now >= self._next_sel:
             self._poll_selection(now)
         if now >= self._next_file:
@@ -2399,6 +2480,9 @@ class BoardSession:
                     self.stats["box_polls"] += 1
                     self.stats["polls"] += 1
                     self._busy_backoff.reset()
+                    if self._connection == "busy":  # the boxes answered: KiCad is free again
+                        self._emit("busy", busy=False, operation="poll")
+                        self._set_connection("connected" if self.mode == "live" else "offline")
                     self._next_poll = self._clock() + self._box_interval
                     return
                 poses = self._bridge.placements()
@@ -2425,6 +2509,139 @@ class BoardSession:
         self._next_poll = self._clock() + self._debounce.next_poll(base)
         if act is not None:
             self._on_board_changed(live)
+
+    # ------------------------------------------------------------------ copper, outline and net changes
+
+    def _copper_watched(self, now: float) -> bool:
+        """The copper poll runs only while someone looks (window visible) or an agent works, like the static
+        re-read: nobody needs a fresh lint of a board nobody is using."""
+        return self._ui_visible or now < self._active_until
+
+    def _poll_copper(self, now: float) -> None:
+        """Second-stage change signal: tracks, vias, zones, outline and nets, which footprint boxes cannot
+        see. Never reads while KiCad is busy (a drag or a dialog); the wait grows with the read's cost."""
+        assert self._bridge is not None
+        if not self._copper_watched(now) or self._queued or self._session is None:
+            self._next_copper = now + self._opts.copper_min_s
+            return
+        if self._connection != "connected" or self._session.open_transaction is not None:
+            self._next_copper = now + self._copper_busy.next()
+            return
+        t0 = self._clock()
+        try:
+            with self._bridge.using_retry(NO_RETRY):
+                sig = self._bridge.copper_signature()
+        except (KiCadBusy, BusyTimeout):
+            self._next_copper = now + self._copper_busy.next()
+            return
+        except Disconnected:
+            self._on_disconnect()
+            return
+        except BridgeError:
+            self._next_copper = now + self._opts.copper_max_s  # the backend cannot give a signature
+            return
+        cost = self._clock() - t0
+        self.copper_last_ms = round(cost * 1000.0, 3)
+        self.stats["copper_polls"] += 1
+        self._copper_busy.reset()
+        base = min(
+            self._opts.copper_max_s, max(self._opts.copper_min_s, self._opts.copper_cost_factor * cost)
+        )
+        act = self._copper_deb.observe(sig.digest, self._clock())
+        self._next_copper = self._clock() + self._copper_deb.next_poll(base)
+        if act is None and self._copper_retry == sig.digest and not self._copper_deb.pending:
+            act = sig.digest  # the last attempt at this change failed: try again
+        if act is not None:
+            self._on_copper_changed(sig)
+
+    def _on_copper_changed(self, sig: CopperSignature) -> None:
+        """A settled change to tracks, vias, zones, the outline or nets: read the board model again and
+        lint. The score shown meanwhile is the old one, marked provisional."""
+        assert self._session is not None
+        self.stats["copper_changes"] += 1
+        counts = {k: n for k, n in sig.counts}
+        self._emit("copper_changed", counts=counts)
+        if self._log is not None:
+            self._log.append("copper_changed", digest=sig.digest, counts=counts)
+        if self._report:
+            body = self._report["body"]
+            self._emit(
+                "state",
+                state_hash=body["state_hash"],
+                placement_hash=self._live.hash if self._live is not None else "",
+                score=score_view(body["summary"]),
+                source="user",
+                exact=False,
+            )
+        try:
+            self._read_static()
+            self._update_current(self._live or self._session.live(), source="user")
+        except (ServiceError, BusyTimeout, KiCadBusy, Disconnected, BridgeError):
+            self._copper_retry = sig.digest
+            self._copper_deb.reset("")  # observe the same digest as a new change on the next poll
+            return
+        self._copper_retry = None
+        body = self._report["body"]
+        self._emit(  # ends the provisional mark even when the findings came out the same
+            "state",
+            state_hash=body["state_hash"],
+            placement_hash=self._live.hash if self._live is not None else "",
+            score=score_view(body["summary"]),
+            source="user",
+            exact=True,
+        )
+        self._schedule_overlay_refresh()
+
+    # ------------------------------------------------------------------ overlays after the user's edits
+
+    def set_overlay_auto(self, on: bool) -> JsonDict:
+        def run() -> JsonDict:
+            self._overlay_auto = bool(on)
+            if not on:
+                self._overlay_due = None
+            if self._log is not None:
+                self._log.append("overlay_auto", on=bool(on))
+            self._publish_snapshot()
+            self._emit("overlays", **self._overlay_view())
+            return self._snap_info
+
+        return self._call(run, HUMAN_PRIORITY)
+
+    def _schedule_overlay_refresh(self) -> None:
+        """After a user change settled: redraw the overlays once the user has been quiet for
+        ``overlay_edit_settle_s``, and never more often than every ``overlay_edit_min_gap_s``."""
+        if not (self._overlay_auto and self._overlay_shown) or self.mode != "live":
+            return
+        now = self._clock()
+        due = max(
+            now + self._opts.overlay_edit_settle_s,
+            self._overlay_last_auto + self._opts.overlay_edit_min_gap_s,
+        )
+        self._overlay_due = due
+
+    def _auto_refresh_overlays(self, now: float) -> None:
+        assert self._session is not None
+        if not (self._overlay_auto and self._overlay_shown) or self._bridge is None:
+            self._overlay_due = None
+            return
+        if (
+            self._connection != "connected"
+            or self._session.open_transaction is not None
+            or self._debounce.pending
+            or self._copper_deb.pending
+            or self._bridge.overlay_layer is None
+        ):
+            self._overlay_due = now + self._opts.overlay_edit_settle_s
+            return
+        self._overlay_due = None
+        self._overlay_last_auto = now
+        try:
+            self.render_overlays({}, "human:auto-overlays")
+        except ServiceError as exc:
+            if self._log is not None:
+                self._log.append("overlay_auto_failed", code=exc.code)
+            return
+        self.stats["overlay_auto_refreshes"] += 1
 
     def _read_boxes(self) -> dict[str, tuple[int, int, int, int]] | None:
         """Bounding boxes of the known footprints, or None when the backend cannot give them."""
@@ -2457,6 +2674,7 @@ class BoardSession:
         self._update_current(
             current, source="revert" if rep.revert_to is not None else "user", provisional_from=before
         )
+        self._schedule_overlay_refresh()
 
     def _on_revert(self, cp: Checkpoint) -> None:
         assert self._session is not None

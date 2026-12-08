@@ -58,7 +58,10 @@ class SessionSpec:
     def key(self) -> tuple[str, str]:
         """Identity for de-duplication: the same key returns the existing session."""
         if self.mode == "live":
-            return ("live", self.kicad_socket or "")
+            from copperlint.daemon.kicad_discovery import default_socket, normalise_socket
+
+            # no socket means kicad-python's default endpoint: the same KiCad as the plugin's session
+            return ("live", normalise_socket(self.kicad_socket) if self.kicad_socket else default_socket())
         if self.mode == "offline":
             return ("offline", os.path.normcase(str(self.board_path)))
         return ("report", os.path.normcase(str(self.report_path)))
@@ -149,6 +152,7 @@ class BoardSessionService(Protocol):
     # -- overlays, selection, lint, jobs
     def render_overlays(self, spec: Mapping[str, Any], actor: str) -> JsonDict: ...
     def clear_overlays(self, actor: str) -> JsonDict: ...
+    def set_overlay_auto(self, on: bool) -> JsonDict: ...
     def set_overlay_layer(self, layer: str) -> JsonDict:
         """Human only."""
         ...
@@ -273,10 +277,18 @@ class Daemon:
         return self._factory
 
     def existing_session(self, spec: SessionSpec) -> str | None:
-        """Id of the open session for the same board or socket, if any."""
+        """Id of the open session for the same board or socket, if any. A live spec without a socket (an
+        agent's ``open_session``) that matches nothing by key still finds the one live session, when
+        there is exactly one: the KiCad the user already attached from the plugin."""
         with self._lock:
             sid = self._keys.get(spec.key())
-            return sid if sid is not None and sid in self._sessions else None
+            if sid is not None and sid in self._sessions:
+                return sid
+            if spec.mode == "live" and not spec.kicad_socket:
+                live = sorted({v for k, v in self._keys.items() if k[0] == "live" and v in self._sessions})
+                if len(live) == 1:
+                    return live[0]
+            return None
 
     def open_session(self, spec: SessionSpec, *, fresh: bool = False) -> JsonDict:
         """A new board session, or the existing one for the same key. With ``fresh`` an existing one is
@@ -286,9 +298,9 @@ class Daemon:
             if old is not None:
                 self.close_session(old)
         with self._lock:
-            sid = self._keys.get(spec.key())
-            if sid is not None and sid in self._sessions:
-                return self._sessions[sid].info()
+            known = self.existing_session(spec)
+            if known is not None:
+                return self._sessions[known].info()
             sid = f"s{self._next}"
             self._next += 1
             ctx = SessionContext(sid, self.bus, self.paths, self.config, self.clock)

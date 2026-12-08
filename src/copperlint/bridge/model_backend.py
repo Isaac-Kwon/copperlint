@@ -16,6 +16,7 @@ import os
 import shutil
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 from copperlint.bridge.kicad_ipc.fake import FakeBackend
 from copperlint.bridge.kicad_ipc.port import FootprintPose, Refused, Side
@@ -65,16 +66,21 @@ class ModelBackend(FakeBackend):
             )
         layers = list(enabled_layers) if enabled_layers is not None else board_layers(self.original_text)
         super().__init__(poses, enabled_layers=layers, path=self.source_path)
-        self._text_cache: tuple[tuple[tuple[str, int, int, int], ...], str] | None = None
+        self._text_cache: tuple[tuple[Any, ...], str] | None = None
 
     # -------------------------------------------------------------- text
 
     def current_text(self) -> str:
         """The original text with the current (pushed) footprint poses; no connection checks."""
-        key = tuple(sorted((p.uuid, p.x, p.y, p.rot) for p in self._state.footprints.values()))
+        poses = tuple(sorted((p.uuid, p.x, p.y, p.rot) for p in self._state.footprints.values()))
+        extra = tuple(it for kind in sorted(self._state.copper) for it in self._state.copper[kind])
+        key = (poses, extra)
         if self._text_cache is not None and self._text_cache[0] == key:
             return self._text_cache[1]
-        text = apply_poses(self.original_text, {u: (x, y, r) for u, x, y, r in key})
+        text = apply_poses(self.original_text, {u: (x, y, r) for u, x, y, r in poses})
+        if extra:  # items added through ``user_edit_copper``: s-expression text appended to the board
+            end = text.rstrip().rfind(")")
+            text = text[:end] + "\n".join(extra) + "\n" + text[end:]
         self._text_cache = (key, text)
         return text
 

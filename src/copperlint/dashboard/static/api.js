@@ -65,6 +65,7 @@ export function createApi({ fetchImpl = (...a) => fetch(...a), getCsrf = () => n
     lock: (sid, ids) => call("POST", `${S(sid)}/lock`, { ids }),
     release: (sid, ids) => call("POST", `${S(sid)}/holds/release`, { ids }),
     overlayLayer: (sid, layer) => call("POST", `${S(sid)}/overlays/layer`, { layer }),
+    overlayAuto: (sid, on) => call("POST", `${S(sid)}/overlays/auto`, { on }),
     overlayRefresh: (sid) => call("POST", `${S(sid)}/overlays/refresh`),
     overlayClear: (sid) => call("POST", `${S(sid)}/overlays/clear`),
     drc: (sid) => call("POST", `${S(sid)}/drc`),

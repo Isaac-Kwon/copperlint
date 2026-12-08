@@ -24,6 +24,7 @@ from copperlint.bridge.kicad_ipc.port import (
     BusyTimeout,
     CommitFailed,
     ConnectionState,
+    CopperSignature,
     CreatedItem,
     Disconnected,
     FootprintPose,
@@ -200,6 +201,9 @@ class Bridge:
 
     def footprint_boxes(self, uuids: Sequence[str]) -> dict[str, tuple[int, int, int, int]]:
         return dict(self._call("footprint_boxes", lambda: self._backend.footprint_boxes(list(uuids))))
+
+    def copper_signature(self) -> CopperSignature:
+        return self._call("copper_signature", self._backend.copper_signature)
 
     def enabled_layers(self) -> frozenset[str]:
         return frozenset(self._call("enabled_layers", self._backend.enabled_layers))

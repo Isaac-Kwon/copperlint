@@ -29,6 +29,10 @@ actions in the PCB editor:
 | show window | Opens the copperlint window for the running session. |
 | clear overlays | Removes copperlint's marker shapes from the board. |
 
-Overlays are drawn through the IPC API on a layer you pick; they can be removed at any time and copperlint never
-enables, disables or renames layers. Changes to the board are KiCad commits, so Undo works as usual, and a step that
+Overlays are drawn through the IPC API on a layer you pick (without a pick, the window suggests the first enabled `User.N`, or
+`Eco1.User`, and says which one it used); they can be removed at any time and copperlint never enables, disables or renames layers.
+They are normal board items and are saved with the board: while any exist the window shows a notice, and *start session* and
+*show window* show a warning box, so clear them before you save. The window re-lints by itself after edits to parts, tracks,
+vias, zones, the outline and nets while it is visible; shown overlays are redrawn after your edits only if you turn on *Redraw
+overlays after my edits* in the Controls tab (it adds an undo entry per redraw). Changes to the board are KiCad commits, so Undo works as usual, and a step that
 would raise the number of HARD violations is rolled back.

@@ -169,6 +169,17 @@ class FootprintTransform:
         )
 
 
+@dataclass(frozen=True, slots=True)
+class CopperSignature:
+    """Cheap board-wide change signal for what footprint boxes cannot see: tracks, vias, zones, the board
+    outline and the net list. ``digest`` is an order-independent hash (KiCad returns items in a different
+    order after an undo); ``counts`` is ``(("tracks", n), ("vias", n), ("zones", n), ("outline", n),
+    ("nets", n))``, for logs and for telling the user what changed."""
+
+    digest: str
+    counts: tuple[tuple[str, int], ...] = ()
+
+
 Point: TypeAlias = tuple[int, int]
 
 
@@ -333,6 +344,11 @@ class BridgePort(Protocol):
         """Live pose and lock state of every footprint, sorted by uuid."""
         ...
 
+    def copper_signature(self) -> CopperSignature:
+        """Change signal for tracks, vias, zones, outline and nets (see ``CopperSignature``). Costs one
+        item read per kind; much more than ``footprint_boxes`` on a routed board, so poll it slowly."""
+        ...
+
     def enabled_layers(self) -> frozenset[str]: ...
 
     @property
@@ -401,6 +417,10 @@ class Backend(Protocol):
     def footprint_boxes(self, uuids: Sequence[str]) -> dict[str, tuple[int, int, int, int]]:
         """Cheap change signal: KiCad's bounding box ``(x, y, width, height)`` of each of these footprints
         that still exists (about 100 times cheaper than ``footprints`` on a real board)."""
+        ...
+
+    def copper_signature(self) -> CopperSignature:
+        """Order-independent signature of tracks, vias, zones, the outline (shapes on Edge.Cuts) and nets."""
         ...
 
     def enabled_layers(self) -> list[str]: ...

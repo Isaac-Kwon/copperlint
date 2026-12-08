@@ -557,6 +557,10 @@ function renderBoardBar() {
   ov.setAttribute("aria-pressed", String(on));
   ov.disabled = !st.overlayToggle.enabled;
   ov.title = st.overlayToggle.reason;
+  const warn = $("b-warn");
+  const n = info()?.overlays?.count ?? 0;
+  warn.hidden = n === 0;
+  warn.textContent = n === 0 ? "" : `${n} copperlint marker(s) are on the board${info().overlays.layer ? ` (${info().overlays.layer})` : ""} and are saved with it. Clear overlays before you save.`;
   const bits = [];
   if (S.model.busy) bits.push(`busy: ${S.model.busy}`);
   if (S.model.selection.refs.length) bits.push(`KiCad selection: ${S.model.selection.refs.join(", ")}`);
@@ -625,6 +629,8 @@ function buildControls() {
   };
   C.layer = el("input", { id: "c-layer", type: "text", list: "c-layers", "aria-label": "Overlay layer", autocomplete: "off", spellcheck: "false" });
   C.layers = el("datalist", { id: "c-layers" });
+  C.auto = el("input", { id: "c-auto", type: "checkbox", "aria-label": "Redraw overlays after my edits" });
+  C.auto.addEventListener("change", () => act("overlays", () => api.overlayAuto(sid(), C.auto.checked)));
   C.dest = el("input", { id: "c-dest", type: "text", "aria-label": "Export folder (optional)", placeholder: "Export folder (optional, empty = default)", autocomplete: "off", spellcheck: "false" });
   C.why = el("p", { class: "muted", id: "ctl-why" });
   C.revertSel = el("select", { "aria-label": "Checkpoint" });
@@ -644,7 +650,8 @@ function buildControls() {
       btn("release", "Release holds", () => act("release", () => api.release(sid(), selectionIds())), "release holds"),
     ), row(C.revertSel, btn("revert", "Revert to checkpoint", () => act("revert", () => api.revert(sid(), Number(C.revertSel.value))), "revert"))),
     group("Overlays", row(el("label", { class: "lbl" }, "Layer ", C.layer), C.layers, btn("overlayLayer", "Set layer", () => act("layer", () => api.overlayLayer(sid(), C.layer.value.trim())))),
-      row(btn("overlayRefresh", "Refresh overlays", () => act("overlays", () => api.overlayRefresh(sid()))), btn("overlayClear", "Clear overlays", () => act("overlays", () => api.overlayClear(sid()))))),
+      row(btn("overlayRefresh", "Refresh overlays", () => act("overlays", () => api.overlayRefresh(sid()))), btn("overlayClear", "Clear overlays", () => act("overlays", () => api.overlayClear(sid())))),
+      el("label", { class: "lbl", title: "Each redraw is one more undo entry in KiCad: Ctrl+Z then undoes the redraw before your edit. Off by default." }, C.auto, " Redraw overlays after my edits (adds undo entries)")),
     group("Offline copy", el("div", { class: "col" }, C.dest), row(
       btn("export", "Export copy", async () => {
         const r = await act("export", () => api.exportCopy(sid(), C.dest.value.trim() || undefined));
@@ -679,6 +686,9 @@ function renderControls() {
     C.reloadDiscard.title = st.reload.reason;
   }
   C.layer.disabled = !st.overlayLayer.enabled;
+  C.auto.disabled = !st.overlayLayer.enabled;
+  C.auto.checked = !!i?.overlays?.auto;
+  C.layer.placeholder = i?.overlays?.suggested ? `${i.overlays.suggested} (suggested, used if left empty)` : "";
   C.dest.disabled = !st.export.enabled;
   C.close.disabled = !i;
   if (document.activeElement !== C.layer) C.layer.value = i?.overlays?.layer ?? "";
@@ -904,9 +914,9 @@ function wire() {
     const i = info();
     if (!i) return;
     if ((i.overlays?.count ?? 0) > 0) return act("overlays", () => api.overlayClear(sid()));
-    if (!i.overlays?.layer) {
+    if (!i.overlays?.layer && !i.overlays?.suggested) {
       setTab("controls", true);
-      return toast("Choose an overlay layer first.", true);
+      return toast("No overlay layer is enabled. Enable a user layer such as User.1 in KiCad (File > Board Setup > Board Editor Layers), then choose it here.", true);
     }
     return act("overlays", () => api.overlayRefresh(sid()));
   });

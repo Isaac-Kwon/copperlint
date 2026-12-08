@@ -95,6 +95,9 @@ class Config:
     poll_placements_max_s: float = 10.0
     poll_selection_s: float = 0.25
     poll_static_min_s: float = 30.0
+    poll_copper: bool = True
+    poll_copper_min_s: float = 2.0
+    poll_copper_max_s: float = 30.0
     debounce_ms: int = 300
     mcp_calls_per_minute: int = 240
     mcp_max_steps_per_txn: int = 50
@@ -106,6 +109,7 @@ class Config:
     mcp_structured_content: bool = True
     overlays_top: int = 50
     overlays_auto_refresh_on_step: bool = True
+    overlays_auto_refresh_on_edit: bool = False
     kicad_cli: str = ""
     project_exclusions: bool = True
     ui_queue_busy_minutes: float = 5.0

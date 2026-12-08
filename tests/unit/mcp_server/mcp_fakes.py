@@ -560,6 +560,9 @@ class FakeBoard:
         self.overlay_layer = layer
         return self.info()
 
+    def set_overlay_auto(self, on: bool) -> JsonDict:
+        return self.info()
+
     def select(
         self, ids: Sequence[str], refs: Sequence[str], violation_id: str | None, zoom: bool
     ) -> JsonDict:
