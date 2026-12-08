@@ -7,6 +7,14 @@ side, vias, pads and pour pieces). A flank end that starts inside a pad of the n
 ``entry_mm`` (the pad entry, where a ring cannot close). The uncovered length per net and layer is compared
 with ``max_gap_mm``; a layer the net has tracks on and the guard has no copper near is the whole flank.
 
+``style`` (entry field or parameter) says what counts as a guard. ``hug`` (the default) is the ring above:
+guard copper right beside the flank. ``reach``: guard-net copper on that side of the track and on the
+same layer
+within ``reach_mm`` of the guarded copper edge counts (a box guard or a pour a little further out; a pour
+that surrounds the track counts on both sides). ``fence``: only guard-net vias on that side within
+``reach_mm`` count, each covering ``fence_pitch_mm`` of the flank (an edge to edge spacing of the vias at most
+that long closes the fence).
+
 Routed-only. Placement moves do not move copper, so ``delta_cost`` is zero and the placer holds the rule at
 its start value.
 """
@@ -17,7 +25,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from copperlint.copper import Capsule, CopperModel, Ring
-from copperlint.copper.kernels import isqrt_round, polyline_covered_length
+from copperlint.copper.kernels import foot_on_segment, isqrt_round, polyline_covered_length
 from copperlint.core.model import BoardStatic, Placement, Routing
 from copperlint.core.units import mm_to_nm
 from copperlint.rules.base import (
@@ -51,6 +59,32 @@ _SRC = (
 )
 
 PARAMS: Mapping[str, Param] = {
+    "style": Param(
+        "hug",
+        "text",
+        "what counts as a guard: hug (copper beside the flank, the ring of the data sheet), reach (guard "
+        "copper within reach_mm, a box or pour guard) or fence (guard vias within reach_mm at most "
+        "fence_pitch_mm apart); a declaration, not a number",
+        choices=("hug", "reach", "fence"),
+        keys=_KEYS,
+    ),
+    "reach_mm": Param(
+        5.0,
+        "mm",
+        "(heuristic) style reach / fence: guard copper or vias this close to the guarded copper edge count "
+        "as guarding it; no document gives a distance",
+        minimum=0.0,
+        keys=_KEYS,
+    ),
+    "fence_pitch_mm": Param(
+        2.0,
+        "mm",
+        "(heuristic) style fence: longest edge to edge spacing of guard vias along the guarded copper that "
+        "still closes the fence; no document gives a distance",
+        minimum=0.0,
+        keys=_KEYS,
+        stricter="lower",
+    ),
     "guard_gap_mm": Param(
         0.4,
         "mm",
@@ -93,8 +127,9 @@ def _cost(measured: int, limit: int) -> float:
 
 def _flanks(
     model: CopperModel, net: str, layer: int, offset_extra: int, entry: int, pad_rings: list[Ring]
-) -> list[list[tuple[int, int]]]:
-    out: list[list[tuple[int, int]]] = []
+) -> list[tuple[list[tuple[int, int]], int, int]]:
+    """``(line, side, track index)`` per flank: ``side`` is +1 left of the track direction, -1 right."""
+    out: list[tuple[list[tuple[int, int]], int, int]] = []
     for ti in model.net_tracks(net):
         t = model.routing.tracks[ti]
         if model.layer_of(t.layer) != layer:
@@ -119,7 +154,53 @@ def _flanks(
                     else:
                         b = (cut[0] + sx, cut[1] + sy)
             if a != b:
-                out.append([a, b])
+                out.append(([a, b], sign, ti))
+    return out
+
+
+def _side(a: tuple[int, int], b: tuple[int, int], p: tuple[int, int]) -> int:
+    """+1 when ``p`` is left of the direction a to b, -1 right, 0 on the line."""
+    c = (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])
+    return (c > 0) - (c < 0)
+
+
+def _reach_cover(
+    model: CopperModel,
+    guard: str,
+    layer: int,
+    track: tuple[tuple[int, int], tuple[int, int], int],
+    side: int,
+    style: str,
+    reach: int,
+    infl: int,
+    pitch: int,
+    tol: int,
+    line: list[tuple[int, int]],
+) -> list[hz.Shape]:
+    """Guard shapes that cover the flank ``line`` of ``track`` on ``side`` under ``style`` reach or fence."""
+    a, b, width = track
+    box = hz.grow(
+        (min(a[0], b[0]), min(a[1], b[1]), max(a[0], b[0]), max(a[1], b[1])), reach + width + pitch + tol
+    )
+    out: list[hz.Shape] = []
+    if style == "fence":
+        for vi in model.net_vias(guard):
+            v = model.routing.vias[vi]
+            if layer not in model.via_span(v) or not (
+                box[0] <= v.at[0] <= box[2] and box[1] <= v.at[1] <= box[3]
+            ):
+                continue
+            if _side(a, b, v.at) != side:
+                continue
+            foot = foot_on_segment(v.at, line[0], line[1])
+            out.append(Capsule(foot, foot, v.size + pitch))
+        return out
+    for s in hz.net_shapes(model, guard, layer, box):
+        if isinstance(s, Capsule):
+            mid = ((s.a[0] + s.b[0]) // 2, (s.a[1] + s.b[1]) // 2)
+            if _side(a, b, mid) not in (side, 0):
+                continue
+        out.extend(hz.inflated([s], infl + tol, box))  # a pour piece covers both sides
     return out
 
 
@@ -146,6 +227,9 @@ def _evaluate(
             keys: list[InstanceKey] = [group_key(f"{SECTION}/{eid}"), net_key(net)]
             gap_lim = ctx.limit_for("guard_gap_mm", PARAMS, keys)
             max_lim = ctx.limit_for("max_gap_mm", PARAMS, keys)
+            style = str(ctx.limit_for("style", PARAMS, keys).value)
+            reach = mm_to_nm(float(ctx.limit_for("reach_mm", PARAMS, keys).value))
+            pitch = mm_to_nm(float(ctx.limit_for("fence_pitch_mm", PARAMS, keys).value))
             offset = mm_to_nm(float(gap_lim.value))
             limit = mm_to_nm(float(max_lim.value))
             for layer, lname in enumerate(model.layers):
@@ -157,15 +241,23 @@ def _evaluate(
                     continue
                 checked += 1
                 shapes: list[hz.Shape] = []
-                for s in hz.net_shapes(model, guard, layer):
-                    shapes.append(Capsule(s.a, s.b, s.width + 2 * tol) if isinstance(s, Capsule) else s)
+                if style == "hug":
+                    for s in hz.net_shapes(model, guard, layer):
+                        shapes.append(Capsule(s.a, s.b, s.width + 2 * tol) if isinstance(s, Capsule) else s)
                 total = 0
                 covered = 0
                 worst: tuple[int, tuple[int, int]] | None = None
-                for line in flanks:
+                for line, side, ti in flanks:
                     (ax, ay), (bx, by) = line
                     seg = isqrt_round((bx - ax) ** 2 + (by - ay) ** 2)
-                    cov = polyline_covered_length(line, shapes)
+                    cover = shapes
+                    if style != "hug":
+                        t = model.routing.tracks[ti]
+                        cover = _reach_cover(
+                            model, guard, layer, (t.start, t.end, t.width), side, style,
+                            reach, max(reach - offset, 0), pitch, tol, line,
+                        )  # fmt: skip
+                    cov = polyline_covered_length(line, cover)
                     total += seg
                     covered += min(cov, seg)
                     miss = seg - min(cov, seg)
@@ -195,6 +287,7 @@ def _evaluate(
                             "guard": guard,
                             "layer": lname,
                             "flank_mm": total / 1e6,
+                            **({} if style == "hug" else {"style": style}),
                         },
                         limit_ref=max_lim,
                     )

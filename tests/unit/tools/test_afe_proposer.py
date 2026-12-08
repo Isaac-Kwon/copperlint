@@ -390,3 +390,86 @@ def test_the_two_sides_of_a_shunt_are_no_symmetric_pair() -> None:
     )
     sec = propose(text).sections
     assert len(sec["sensor_chains"]) == 1 and not sec["symmetric_pairs"]
+
+
+def test_no_connect_pins_tied_to_the_follower_output_are_a_guard() -> None:
+    """An electrometer follower whose NC pins sit on its own output net (the guard trick) is a driven guard."""
+    pins = [
+        ("1", "NC", "/BUF", "no_connect"),
+        ("2", "-IN", "/BUF", "input"),
+        ("3", "+IN", "/IN", "input"),
+        ("4", "V-", "GNDA", "power_in"),
+        ("6", "OUT", "/BUF", "output"),
+        ("7", "V+", "+5V", "power_in"),
+        ("8", "NC", "/BUF", "no_connect"),
+    ]
+    text = board(
+        part("U1", 20, 10, pins, value="OPA129"),
+        part("J1", 2, 10, [("1", "", "/IN"), ("2", "", "GNDA")], value="Conn", lib=CONN),
+    )
+    (g,) = propose(text).sections["guards"]
+    assert (g["guard"], g["guarded"], g["drive"], g["drivers"]) == ("/BUF", ["/IN"], "driven", ["U1.6"])
+    assert "no-connect pins" in g["provenance"]["evidence"] and g["status"] == "proposed"
+
+
+def test_no_connect_pins_on_their_own_nets_are_no_guard() -> None:
+    pins = [
+        ("1", "NC", "", "no_connect"),
+        ("3", "+IN", "/IN", "input"),
+        ("6", "OUT", "/OUT", "output"),
+        ("8", "NC", "", "no_connect"),
+    ]
+    text = board(
+        part("U1", 20, 10, pins, value="OPA129"),
+        part("J1", 2, 10, [("1", "", "/IN"), ("2", "", "GNDA")], value="Conn", lib=CONN),
+    )
+    (e,) = propose(text).sections["guards"]
+    assert "guard" not in e and e["guarded"] == ["/IN"]  # only the high-impedance entry, no guard net
+
+
+def mux_shunt_board() -> str:
+    """A shunt whose two sense nets reach the in-amp through an analog switch (sections A and B)."""
+    mux = [
+        ("1", "S1A", "/SNS_P"),
+        ("2", "S2A", "/OTHER_P"),
+        ("3", "DA", "/AMP_P"),
+        ("4", "DB", "/AMP_N"),
+        ("5", "S2B", "/OTHER_N"),
+        ("6", "S1B", "/SNS_N"),
+    ]
+    amp = [
+        ("1", "-", "/AMP_N"),
+        ("2", "Rg", "/RG1"),
+        ("3", "Rg", "/RG2"),
+        ("4", "+", "/AMP_P"),
+        ("5", "REF", "GNDA"),
+    ]
+    return board(
+        part(
+            "R9",
+            10,
+            10,
+            [("1", "", "/BUS"), ("2", "", "/SNS_P"), ("3", "", "/SNS_N"), ("4", "", "/LOAD")],
+            value="0.01",
+            lib="Resistor_SMD:R_2512",
+        ),
+        part("U2", 16, 10, mux, value="ADG1609"),
+        part("U3", 24, 10, amp, value="AD8421"),
+        part("J2", 2, 10, [("1", "", "/BUS"), ("2", "", "/LOAD")], value="Conn", lib=CONN),
+    )
+
+
+def test_a_shunt_chain_follows_the_sense_nets_through_an_analog_switch() -> None:
+    (c,) = propose(mux_shunt_board()).sections["sensor_chains"]
+    assert c["shunt"] == "R9" and c["amp"] == "U3"
+    assert [c["p"], c["n"]] == ["/SNS_P+/AMP_P", "/SNS_N+/AMP_N"]
+    assert "analog switch U2" in c["provenance"]["evidence"]
+
+
+def test_a_part_without_source_pins_is_no_analog_switch() -> None:
+    text = (
+        mux_shunt_board()
+        .replace('(pinfunction "S1A")', '(pinfunction "X1A")')
+        .replace('(pinfunction "S1B")', '(pinfunction "X1B")')
+    )
+    assert not propose(text).sections["sensor_chains"]

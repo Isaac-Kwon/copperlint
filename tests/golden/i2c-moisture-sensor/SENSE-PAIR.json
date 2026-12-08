@@ -14,6 +14,10 @@
         "source": "provisional default: fan-out at either end pad is not judged",
         "value": 1.5
       },
+      "exempt_pad_box": {
+        "source": "a sense line inside the bounding box of the shunt's own pads is not judged as uncoupled: the pad separation of a large shunt (a 2512 body is about 6 mm between its pads) forces the taps apart there; off by default so the lines are measured from the pad edge as before (a choice, not a number)",
+        "value": false
+      },
       "gap_search_mm": {
         "source": "provisional default: parallel pieces further apart than this do not enter the pair's median gap",
         "value": 1.0

@@ -1,0 +1,34 @@
+{
+  "by_rule": null,
+  "rule": "GUARD-VIA",
+  "ruleset_entry": {
+    "needs": [
+      "tracks"
+    ],
+    "params": {
+      "max_unstitched_mm": {
+        "source": "(heuristic) length of the guarded copper that may lie further than half the stitching pitch from every guard via before the net is reported",
+        "value": 2.0
+      },
+      "pad_reach_mm": {
+        "source": "(heuristic) a guarded pad of an IC has guard copper within this distance (about one package pitch and a track width); the data sheet asks the guard to surround the input pin and its neighbours",
+        "value": 1.5
+      },
+      "reach_mm": {
+        "source": "(heuristic) guard copper and guard vias this close to the guarded copper edge count as its guard; no document gives a distance",
+        "value": 5.0
+      },
+      "stitch_pitch_mm": {
+        "source": "(heuristic) longest distance along the guarded copper between guard vias; place guard rings on both the top and the bottom of the PCB (TI LMC6035/6036 data sheet, section 7.3.1.1, Printed Circuit Board Layout for High-Impedance Work); no document gives a stitching pitch",
+        "value": 5.0
+      }
+    },
+    "priority": "P2",
+    "reason": "no approved guards entry names a guard net",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": []
+}

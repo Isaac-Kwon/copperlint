@@ -325,14 +325,19 @@ def _measure(model: CopperModel, pair: _Pair, nets: frozenset[str], ctx: RuleCon
     return _Measure(pair, ep, en, gap, gap_max, unc_p, unc_n)
 
 
-def _all(route: pp.Route, escape: int) -> pp.Uncoupled:
-    """Nothing is coupled: every piece outside the escape zones counts."""
+def _all(
+    route: pp.Route, escape: int, escape_start: int | None = None, escape_end: int | None = None
+) -> pp.Uncoupled:
+    """Nothing is coupled: every piece outside the escape zones counts (``escape_start`` / ``escape_end``
+    replace ``escape`` at one end)."""
+    e0 = escape if escape_start is None else escape_start
+    e1 = escape if escape_end is None else escape_end
     total = 0
     best = 0
     at: pp.Pt | None = None
     for p in route.pieces:
-        lo = max(0, escape - p.start)
-        hi = min(p.length, route.length - escape - p.start)
+        lo = max(0, e0 - p.start)
+        hi = min(p.length, route.length - e1 - p.start)
         if hi <= lo or p.length <= 0:
             continue
         total += hi - lo

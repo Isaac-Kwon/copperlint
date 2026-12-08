@@ -55,6 +55,30 @@ def bbox_of(shapes: list[Shape]) -> tuple[int, int, int, int] | None:
     return min(xs0), min(ys0), max(xs1), max(ys1)
 
 
+def inflated(shapes: list[Shape], d: int, near: tuple[int, int, int, int] | None = None) -> list[Shape]:
+    """``shapes`` grown by ``d`` on every side: a track or via gets ``2 d`` wider; a pour piece stays as it
+    is and gains its edges (only those meeting ``near``) as tracks ``2 d`` wide, so the strip ``d`` outside
+    it counts too."""
+    out: list[Shape] = []
+    for s in shapes:
+        if isinstance(s, Capsule):
+            out.append(Capsule(s.a, s.b, s.width + 2 * d))
+            continue
+        out.append(s)
+        if d <= 0:
+            continue
+        for x0, y0, x1, y1 in s.edge_list():
+            if near is not None and (
+                max(x0, x1) < near[0]
+                or min(x0, x1) > near[2]
+                or max(y0, y1) < near[1]
+                or min(y0, y1) > near[3]
+            ):
+                continue
+            out.append(Capsule((x0, y0), (x1, y1), 2 * d))
+    return out
+
+
 def grow(box: tuple[int, int, int, int], d: int) -> tuple[int, int, int, int]:
     return box[0] - d, box[1] - d, box[2] + d, box[3] + d
 

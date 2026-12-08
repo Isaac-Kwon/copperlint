@@ -64,6 +64,8 @@ _SENSE_AMP_PART: Final = re.compile(
 )
 """Current-sense amplifier families; used only where the symbol gives no pin names."""
 _NET_TIE: Final = re.compile(r"net.?tie", _I)
+_MUX_SRC: Final = re.compile(r"^(S|NO|NC)\d*([AB])?$", _I)
+_MUX_COM: Final = re.compile(r"^(D|COM)\d?([AB])?$", _I)
 _FERRITE_VALUE: Final = re.compile(
     r"(ferrit|bead|^BLM|^MPZ|^BK\d|^MMZ|^FBMH|^FERRET|\d+R\b.*@|\d+\s?ohm.*@|100\s?MHz)", _I
 )
@@ -509,6 +511,7 @@ _OP_NONINV: Final = frozenset(
     {"+IN", "IN+", "+", "INP", "IN_P", "IN1+", "IN2+", "IN3+", "IN4+", "+IN1", "+IN2"}
 )
 _OP_INV: Final = frozenset({"-IN", "IN-", "-", "INN", "IN_N", "IN1-", "IN2-", "IN3-", "IN4-", "-IN1", "-IN2"})
+_NC_PIN: Final = re.compile(r"^(NC|N/C|DNC)\d*$", _I)
 _GUARD_PIN: Final = re.compile(r"^(GRD|GUARD|GUARD_?OUT|GRD_?OUT|DRV_?GUARD)\d?$", _I)
 ELECTROMETER_PART: Final = re.compile(
     r"(^|[^A-Z0-9])(LMP7721|ADA4530|OPA12[89]|AD549|LMC6001|LMC6041|AD515|OPA124|LMP7731)", _I
@@ -518,6 +521,14 @@ LOW_Z_OHM: Final = Decimal("1000000")
 """A resistor below this on an amplifier input net (a source or bias path) rules out the high-value-resistor evidence."""
 HIGH_Z_OHM: Final = Decimal("10000000")
 """A resistor of at least this many ohm on an amplifier input net marks the node high-impedance (classification only)."""
+
+
+def _pin_fn(pad: Pad) -> str:
+    """The pin function in upper case without the ``_<pad number>`` suffix newer KiCad adds to repeated names."""
+    fn = _fn(pad.pinfunction)
+    if pad.number and fn.endswith("_" + pad.number.upper()):
+        fn = fn[: -len(pad.number) - 1]
+    return fn
 
 
 def _op_role(pad: Pad) -> tuple[str, str] | None:
@@ -644,6 +655,33 @@ def _guard_pin_nets(a: _Afe) -> dict[str, list[tuple[int, int]]]:
     return out
 
 
+def _nc_guard_nets(a: _Afe) -> dict[str, list[tuple[int, int]]]:
+    """Nets that tie the no-connect pins of an electrometer amplifier to its own output (the guard trick: the
+    pins beside the inputs sit at the input potential). ``(row, pad)`` leads with the output pin when the part
+    has pin names; a part without names is read by shape: one signal net on three or more of its pads."""
+    out: dict[str, list[tuple[int, int]]] = {}
+    for r, fp in enumerate(a.fps):
+        if not _is_amp_part(a, r) or not (
+            ELECTROMETER_PART.search(a.value(r)) or ELECTROMETER_PART.search(fp.lib_id)
+        ):
+            continue
+        named = any(p.pinfunction for p in fp.pads)
+        by_net: dict[str, list[int]] = {}
+        for i, p in enumerate(fp.pads):
+            if p.net is not None and a.is_signal(p.net):
+                by_net.setdefault(str(p.net), []).append(i)
+        for net, idx in sorted(by_net.items()):
+            nc = [
+                i
+                for i in idx
+                if _NC_PIN.match(_fn(fp.pads[i].pinfunction)) or fp.pads[i].pintype == "no_connect"
+            ]
+            outs = [i for i in idx if _is_output(a, r, i)]
+            if (named and nc and outs) or (not named and len(idx) >= 3):
+                out.setdefault(net, []).append((r, (outs or idx)[0]))
+    return out
+
+
 def _is_output(a: _Afe, r: int, i: int) -> bool:
     pad = a.fps[r].pads[i]
     role = _op_role(pad)
@@ -692,6 +730,9 @@ def guards(a: _Afe) -> list[dict[str, Any]]:
     its driver, then one entry per remaining high-impedance net (no guard net: the clearance rule can still judge it)."""
     out: list[dict[str, Any]] = []
     pin_nets = _guard_pin_nets(a)
+    nc_nets = _nc_guard_nets(a)
+    for n, rc in nc_nets.items():
+        pin_nets.setdefault(n, []).extend(x for x in rc if x not in pin_nets.get(n, []))
     names = {
         n for n in a.b.net_names if _GUARD_NET.search(n) and not a.b.is_ground(n) and a.b.pads_by_net.get(n)
     }
@@ -739,9 +780,15 @@ def guards(a: _Afe) -> list[dict[str, Any]]:
         if not guarded and own:
             # a part's guard pin: its input nets, when the part is an electrometer amplifier
             for r2, _i2 in own:
+                unnamed = not any(p.pinfunction for p in a.fps[r2].pads)
                 for p in a.fps[r2].pads:
                     role = _op_role(p)
-                    if p.net is not None and role is not None and role[0] != "out" and a.is_signal(p.net):
+                    if (
+                        p.net is not None
+                        and (unnamed or (role is not None and role[0] != "out"))
+                        and a.is_signal(p.net)
+                        and str(p.net) != g
+                    ):
                         why = high_z_reasons(a, str(p.net))
                         if why:
                             guarded.setdefault(str(p.net), f"input of {a.fps[r2].ref} ({why[0]})")
@@ -750,7 +797,10 @@ def guards(a: _Afe) -> list[dict[str, Any]]:
         e: dict[str, Any] = {"id": a.entry_id("GUARD", g), "guarded": sorted(guarded), "guard": g}
         ignore: dict[str, str] = {}
         why_named = (
-            f"net {g} carries test point {tp_names[g]} valued like a guard"
+            f"net {g} ties no-connect pins of {a.fps[nc_nets[g][0][0]].ref} to the part's own output, the "
+            "guard trick of an electrometer amplifier"
+            if g in nc_nets and g not in names
+            else f"net {g} carries test point {tp_names[g]} valued like a guard"
             if g in tp_names and not _GUARD_NET.search(g)
             else (
                 f"net {g} is named like a guard"
@@ -764,7 +814,9 @@ def guards(a: _Afe) -> list[dict[str, Any]]:
             e["drive"] = "driven"
             e["drivers"] = [a.pin(r, i)]
             how = (
-                "a guard pin of its own part"
+                f"output pin {a.fps[r].ref}.{a.fps[r].pads[i].number}, which also feeds the part's no-connect pins"
+                if g in nc_nets and (r, i) in own and _is_output(a, r, i)
+                else "a guard pin of its own part"
                 if (r, i) in own
                 else f"output pin {a.fps[r].ref}.{a.fps[r].pads[i].number}"
             )
@@ -867,6 +919,10 @@ def sensor_chains(a: _Afe) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
             hit = _amp_pin(a, net, {srow}, 0)
             if hit is not None:
                 found.append((net, *hit))
+        if len(found) > 2:
+            # a Kelvin shunt on an analog switch: the force nets reach the switch too; the sense nets are the
+            # ones that go nowhere else (the shunt pad, the switch pin and at most one filter part)
+            found = [f for f in found if len(a.b.pads_by_net.get(f[0], ())) <= 3]
         if len(found) != 2 or found[0][1] != found[1][1]:
             continue
         arow = found[0][1]
@@ -894,6 +950,12 @@ def sensor_chains(a: _Afe) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
             f"shunt {a.desc(srow)} (value reads {o} ohm), sense nets {found[0][0]} and {found[1][0]}; both sides reach sense "
             f"inputs {', '.join(afp.ref + '.' + afp.pads[f[2]].number for f in found)} of {afp.ref}"
             + (f" through {', '.join(a.desc(r) for r in frows)}" if frows else "")
+            + "".join(
+                f", through analog switch {a.fps[r].ref}"
+                for net, _ar, _ap, amp_net, _fr in found
+                for r, far in _mux_hops(a, net)
+                if far == amp_net
+            )
             + ". Polarity follows the shunt's pad numbers; gap and length limits not proposed"
         )
         e["status"] = "proposed"
@@ -919,6 +981,30 @@ def sensor_chains(a: _Afe) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     return chains, filts
 
 
+def _mux_hops(a: _Afe, net: str) -> list[tuple[int, str]]:
+    """``(row, far net)`` for each analog multiplexer or switch whose source-side pin (S, NO, NC) is on ``net``: the
+    net of its common pin (D, COM) of the same section (``A`` / ``B`` suffix), so a sense or electrode net can be
+    followed to the amplifier behind the switch. A part counts when it has at least two source-side pins and a
+    common pin by name; parts without pin names are not followed."""
+    out: list[tuple[int, str]] = []
+    for r, i in a.b.pads_by_net.get(net, ()):
+        fp = a.fps[r]
+        m = _MUX_SRC.match(_pin_fn(fp.pads[i]))
+        if m is None or sum(1 for p in fp.pads if _MUX_SRC.match(_pin_fn(p))) < 2:
+            continue
+        section = (m.group(2) or "").upper()
+        coms = [
+            p
+            for p in fp.pads
+            if p.net is not None
+            and (c := _MUX_COM.match(_pin_fn(p))) is not None
+            and (c.group(2) or "").upper() == section
+        ]
+        if len(coms) == 1 and str(coms[0].net) != net and a.is_signal(coms[0].net):
+            out.append((r, str(coms[0].net)))
+    return sorted(set(out), key=lambda t: (a.fps[t[0]].ref, t[0], t[1]))
+
+
 def _is_net_tie(a: _Afe, row: int) -> bool:
     fp = a.fps[row]
     return len(fp.pads) == 2 and (
@@ -942,8 +1028,12 @@ def _sense_pin(a: _Afe, r: int, idx: int) -> bool:
     """Is pad ``idx`` of part ``r`` a sense input: by pin name, or (no pin names on the part) any signal pad of a
     known current-sense amplifier family."""
     fp = a.fps[r]
-    fn = _fn(fp.pads[idx].pinfunction)
+    fn = _pin_fn(fp.pads[idx])
     if fn:
+        if fn in ("+", "-"):  # an in-amp names its inputs by sign only
+            return bool(
+                _SENSE_AMP_PART.search(a.value(r)) or _SENSE_AMP_PART.search(fp.lib_id)
+            ) and a.is_signal(fp.pads[idx].net)
         return _SENSE_IN_FN.match(fn) is not None
     if not any(p.pinfunction for p in fp.pads) and (
         _SENSE_AMP_PART.search(a.value(r)) or _SENSE_AMP_PART.search(fp.lib_id)
@@ -970,6 +1060,12 @@ def _amp_pin(a: _Afe, net: str, skip: set[int], depth: int) -> tuple[int, int, s
             if got is not None:
                 return got[0], got[1], got[2], [r2, *got[3]]
         for r2, far in _series_ties(a, net):
+            if r2 in skip:
+                continue
+            got = _amp_pin(a, far, skip | {r2}, 1)
+            if got is not None:
+                return got[0], got[1], got[2], got[3]
+        for r2, far in _mux_hops(a, net):  # the sense line may reach the amplifier through an analog switch
             if r2 in skip:
                 continue
             got = _amp_pin(a, far, skip | {r2}, 1)

@@ -204,17 +204,28 @@ class Uncoupled:
     longest: int
 
 
-def uncoupled(a: Route, b: Route, gap_max: int, escape: int, sin: int) -> Uncoupled:
+def uncoupled(
+    a: Route,
+    b: Route,
+    gap_max: int,
+    escape: int,
+    sin: int,
+    escape_start: int | None = None,
+    escape_end: int | None = None,
+) -> Uncoupled:
     """Length of ``a`` that does not run alongside ``b`` (see ``coupled_interval``), leaving out the parts
-    within ``escape`` nm (along the route) of either end."""
+    within ``escape`` nm (along the route) of either end; ``escape_start`` / ``escape_end`` replace it at
+    one end."""
+    e0 = escape if escape_start is None else escape_start
+    e1 = escape if escape_end is None else escape_end
     total = Fraction(0)
     best = Fraction(0)
     at: Pt | None = None
     for p in a.pieces:
         if p.length <= 0:
             continue
-        lo = max(Fraction(0), Fraction(escape - p.start, p.length))
-        hi = min(Fraction(1), Fraction(a.length - escape - p.start, p.length))
+        lo = max(Fraction(0), Fraction(e0 - p.start, p.length))
+        hi = min(Fraction(1), Fraction(a.length - e1 - p.start, p.length))
         if lo >= hi:
             continue
         cover: list[tuple[Fraction, Fraction]] = []

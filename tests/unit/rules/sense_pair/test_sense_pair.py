@@ -125,3 +125,47 @@ def test_a_bad_row_name_falls_back_to_the_net_ends() -> None:
     a = run(RULE, _with_load().build(), intent=chain(shunt="R1", amp="R1"))
     b = run(RULE, _with_load().build(), intent=chain())
     assert [u.kind for u in a[1].unknowns] == [u.kind for u in b[1].unknowns]
+
+
+def _far_pads() -> BoardSpec:
+    """Shunt pads 6 mm apart; the N line runs down between them inside the pad box, then beside the P line."""
+    parts = [
+        PartSpec(
+            "R1",
+            [PadSpec("1", (0, 0), "SNS_P", size=(0.2, 0.2)), PadSpec("2", (0, 6), "SNS_N", size=(0.2, 0.2))],
+        ),
+        PartSpec(
+            "U1",
+            [
+                PadSpec("1", (0, 0), "SNS_P", size=(0.2, 0.2)),
+                PadSpec("2", (0, GAP), "SNS_N", size=(0.2, 0.2)),
+            ],
+            at=(20, 0),
+        ),
+    ]
+    tracks = [
+        trk(0, 0, 20, 0, net="SNS_P"),
+        trk(0, 6, 0, GAP, net="SNS_N"),
+        trk(0, GAP, 20, GAP, net="SNS_N"),
+    ]
+    return BoardSpec(parts=parts, tracks=tracks)
+
+
+def test_pad_box_exemption_is_off_by_default_and_per_entry() -> None:
+    b = _far_pads().build()
+    shunt = {"shunt": "R1", "amp": "U1", "gap_mm": GAP}
+    (v,) = [
+        x
+        for x in run(RULE, b, intent=chain(**shunt), params={"max_skew_mm": 50.0})[0]
+        if x.extra["check"] == "uncoupled"
+    ]
+    assert v.measured > nm(4.0)
+    vs, _ = run(RULE, b, intent=chain(exempt_pad_box=True, **shunt), params={"max_skew_mm": 50.0})
+    assert "uncoupled" not in checks(vs)
+
+
+def test_pad_box_exemption_needs_the_shunt_part() -> None:
+    vs, _ = run(
+        RULE, _far_pads().build(), intent=chain(exempt_pad_box=True, gap_mm=GAP), params={"max_skew_mm": 50.0}
+    )
+    assert "uncoupled" in checks(vs)

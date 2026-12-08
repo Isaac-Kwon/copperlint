@@ -154,7 +154,7 @@
       "items": {"$ref": "#/$defs/symmetricPair"}
     },
     "guards": {
-      "description": "High-impedance nets with their guard: which nets are guarded, the guard net and how it is driven (GUARD-NET, GUARD-RING, HIZ-SPACE).",
+      "description": "High-impedance nets with their guard: which nets are guarded, the guard net and how it is driven (GUARD-NET, GUARD-RING, GUARD-VIA, HIZ-SPACE, HIZ-UNDER).",
       "type": "array",
       "items": {"$ref": "#/$defs/guard"}
     },
@@ -720,7 +720,14 @@
         "min_clearance_mm": {"description": "HIZ-SPACE: smallest clearance of the guarded copper to other nets that are not its guard.", "type": "number", "exclusiveMinimum": 0},
         "ignore_nets": {"description": "HIZ-SPACE: nets at the same potential as the guarded net (not judged).", "type": "array", "items": {"type": "string", "minLength": 1}},
         "guard_gap_mm": {"description": "GUARD-RING: distance from the guarded copper edge to the guard copper.", "type": "number", "exclusiveMinimum": 0},
-        "max_gap_mm": {"description": "GUARD-RING: longest part of the guarded copper's flanks that may lack guard copper.", "type": "number", "minimum": 0}
+        "max_gap_mm": {"description": "GUARD-RING: longest part of the guarded copper's flanks that may lack guard copper.", "type": "number", "minimum": 0},
+        "style": {"description": "GUARD-RING: what counts as a guard. hug: guard copper right beside the flank (default); reach: guard copper within reach_mm (a box or pour guard); fence: guard vias within reach_mm at most fence_pitch_mm apart.", "enum": ["hug", "reach", "fence"]},
+        "reach_mm": {"description": "GUARD-RING style reach / fence, GUARD-VIA: guard copper this close to the guarded copper edge counts.", "type": "number", "exclusiveMinimum": 0},
+        "fence_pitch_mm": {"description": "GUARD-RING style fence: longest edge to edge spacing of guard vias along the guarded copper.", "type": "number", "exclusiveMinimum": 0},
+        "stitch_pitch_mm": {"description": "GUARD-VIA: longest distance along the guarded copper between guard vias that tie the guard layers together.", "type": "number", "exclusiveMinimum": 0},
+        "max_unstitched_mm": {"description": "GUARD-VIA: length of the guarded copper that may lie further than half the stitching pitch from every guard via.", "type": "number", "minimum": 0},
+        "pad_reach_mm": {"description": "GUARD-VIA: a guarded IC pad has guard copper within this distance.", "type": "number", "minimum": 0},
+        "max_under_mm": {"description": "HIZ-UNDER: length of the guarded copper that may lie over copper of another net on the next layer.", "type": "number", "minimum": 0}
       }
     },
     "sensorChain": {
@@ -738,7 +745,8 @@
         "gap_mm": {"description": "Intended edge gap of the coupled pair.", "type": "number", "exclusiveMinimum": 0},
         "max_uncoupled_mm": {"type": "number", "minimum": 0},
         "max_skew_mm": {"type": "number", "minimum": 0},
-        "max_vias": {"type": "integer", "minimum": 0}
+        "max_vias": {"type": "integer", "minimum": 0},
+        "exempt_pad_box": {"description": "SENSE-PAIR: a sense line inside the bounding box of the shunt's own pads is not judged as uncoupled (needs `shunt`).", "type": "boolean"}
       }
     },
     "clock": {

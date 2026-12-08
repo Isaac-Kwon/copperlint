@@ -10,6 +10,10 @@
         "source": "(heuristic) length of a flank at a pad entry that is not judged (the ring cannot close there)",
         "value": 1.0
       },
+      "fence_pitch_mm": {
+        "source": "(heuristic) style fence: longest edge to edge spacing of guard vias along the guarded copper that still closes the fence; no document gives a distance",
+        "value": 2.0
+      },
       "guard_gap_mm": {
         "source": "(heuristic) distance of the checked line from the guarded copper edge; place guard rings on both the top and the bottom of the PCB; a guard held within 5 mV of the inputs leaves 0.05 pA of leakage through 1e11 ohm (TI LMC6035/6036 data sheet, section 7.3.1.1, Printed Circuit Board Layout for High-Impedance Work); no document gives a distance",
         "value": 0.4
@@ -21,6 +25,14 @@
       "max_gap_mm": {
         "source": "(heuristic) uncovered flank length of a net on one layer that still counts as a closed ring; place guard rings on both the top and the bottom of the PCB; a guard held within 5 mV of the inputs leaves 0.05 pA of leakage through 1e11 ohm (TI LMC6035/6036 data sheet, section 7.3.1.1, Printed Circuit Board Layout for High-Impedance Work)",
         "value": 0.5
+      },
+      "reach_mm": {
+        "source": "(heuristic) style reach / fence: guard copper or vias this close to the guarded copper edge count as guarding it; no document gives a distance",
+        "value": 5.0
+      },
+      "style": {
+        "source": "what counts as a guard: hug (copper beside the flank, the ring of the data sheet), reach (guard copper within reach_mm, a box or pour guard) or fence (guard vias within reach_mm at most fence_pitch_mm apart); a declaration, not a number",
+        "value": "hug"
       }
     },
     "priority": "P2",

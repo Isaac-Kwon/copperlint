@@ -260,12 +260,13 @@ symmetric_pairs:                 # SYM-DIFF (nets) and SYM-PLACE (parts)
     provenance: {by: human}
     status: proposed
 
-guards:                          # GUARD-NET, GUARD-RING, HIZ-SPACE
+guards:                          # GUARD-NET, GUARD-RING, GUARD-VIA, HIZ-SPACE, HIZ-UNDER
   - id: G_INP
     guarded: [AIN_P]
     guard: GUARD
     drive: driven
     drivers: [U_ADC.2]
+    style: reach                 # GUARD-RING: a box or pour guard counts (hug, reach, fence)
     provenance: {by: human}
     status: proposed
 

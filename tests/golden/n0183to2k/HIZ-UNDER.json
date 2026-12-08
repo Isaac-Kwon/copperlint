@@ -1,0 +1,22 @@
+{
+  "by_rule": null,
+  "rule": "HIZ-UNDER",
+  "ruleset_entry": {
+    "needs": [
+      "tracks"
+    ],
+    "params": {
+      "max_under_mm": {
+        "source": "(heuristic) length of a high-impedance trace that may lie over copper of another potential on the next layer (a crossing track is its own width long); remove copper under the node (TI LMC6035/6036 data sheet, section 7.3.1.1, and the op-amp summing-node layout notes in manufacturer application notes, secondary); no document gives a length",
+        "value": 0.5
+      }
+    },
+    "priority": "P2",
+    "reason": "no approved guards entry lists a guarded net",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": []
+}

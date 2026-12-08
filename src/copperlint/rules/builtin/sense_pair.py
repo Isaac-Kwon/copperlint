@@ -19,6 +19,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from copperlint.copper import PadRef
 from copperlint.core.model import BoardStatic, Placement, Routing
 from copperlint.core.units import mm_to_nm
 from copperlint.rules.base import (
@@ -93,6 +94,15 @@ PARAMS: Mapping[str, Param] = {
     "escape_mm": Param(
         1.5, "mm", "provisional default: fan-out at either end pad is not judged", minimum=0.0
     ),
+    "exempt_pad_box": Param(
+        False,
+        "bool",
+        "a sense line inside the bounding box of the shunt's own pads is not judged as uncoupled: the pad "
+        "separation of a large shunt (a 2512 body is about 6 mm between its pads) forces the taps apart "
+        "there; off by default so the lines are measured from the pad edge as before (a choice, not a "
+        "number)",
+        keys=_KEYS,
+    ),
     "gap_search_mm": Param(
         1.0,
         "mm",
@@ -118,6 +128,34 @@ def _between(static: BoardStatic, intent: Mapping[str, Any], e: Mapping[str, Any
     res = px.Resolver(static, intent)
     a, b = res.row_of_token(str(e["shunt"])), res.row_of_token(str(e["amp"]))
     return None if a is None or b is None or a == b else (a, b)
+
+
+def _shunt_row(static: BoardStatic, intent: Mapping[str, Any], e: Mapping[str, Any]) -> int | None:
+    if e.get("shunt") is None:
+        return None
+    return px.Resolver(static, intent).row_of_token(str(e["shunt"]))
+
+
+def _box_escape(
+    model: Any, static: BoardStatic, shunt_row: int, route: pp.Route, start_on_shunt: bool
+) -> int:
+    """Route distance (nm) from the shunt end until the line leaves the bounding box of the shunt's pads."""
+    boxes = [model.pad(PadRef(shunt_row, i)).ring.bbox for i in range(len(static.footprints[shunt_row].pads))]
+    if not boxes:
+        return 0
+    x0, y0 = min(b[0] for b in boxes), min(b[1] for b in boxes)
+    x1, y1 = max(b[2] for b in boxes), max(b[3] for b in boxes)
+
+    def inside(pt: tuple[int, int]) -> bool:
+        return x0 <= pt[0] <= x1 and y0 <= pt[1] <= y1
+
+    pieces = route.pieces if start_on_shunt else tuple(reversed(route.pieces))
+    run = 0
+    for pc in pieces:
+        if not (inside(pc.a) and inside(pc.b)):
+            break
+        run += pc.length
+    return run
 
 
 def _evaluate(
@@ -149,15 +187,24 @@ def _evaluate(
             else pp.weighted_median(pp.parallel_gaps(legs.p.route, legs.n.route, sin, search))
         )
         gap_max = max(int(gap * (1 + gap_tol)), 0) if gap is not None else -1
+        esc_s: dict[str, tuple[int, int]] = {p: (escape, escape), n: (escape, escape)}
+        shunt_row = _shunt_row(static, intent, e)
+        if shunt_row is not None and bool(ctx.limit_for("exempt_pad_box", PARAMS, keys).value):
+            for name, leg in ((p, legs.p), (n, legs.n)):
+                on_shunt = leg.ends[0].fp == shunt_row
+                if not on_shunt and leg.ends[1].fp != shunt_row:
+                    continue
+                box = _box_escape(model, static, shunt_row, leg.route, on_shunt)
+                esc_s[name] = (max(escape, box), escape) if on_shunt else (escape, max(escape, box))
         unc_p = (
-            pp.uncoupled(legs.p.route, legs.n.route, gap_max, escape, sin)
+            pp.uncoupled(legs.p.route, legs.n.route, gap_max, escape, sin, *esc_s[p])
             if gap is not None
-            else _all(legs.p.route, escape)
+            else _all(legs.p.route, escape, *esc_s[p])
         )
         unc_n = (
-            pp.uncoupled(legs.n.route, legs.p.route, gap_max, escape, sin)
+            pp.uncoupled(legs.n.route, legs.p.route, gap_max, escape, sin, *esc_s[n])
             if gap is not None
-            else _all(legs.n.route, escape)
+            else _all(legs.n.route, escape, *esc_s[n])
         )
         ids, refs = _legs.end_parts(static, legs)
         pins = _legs.end_pins(static, legs)
