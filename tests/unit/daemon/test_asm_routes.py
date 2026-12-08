@@ -180,8 +180,12 @@ def test_overlays(ui: Ui) -> None:
     )
     r = ui.post(f"{base}/overlays", {"show": False})
     assert r.json()["deleted"] == 3
-    # bearer works too
+    # bearer works too, as an agent (a pause or an escalation applies to it)
     assert ui.run.request("POST", f"{base}/overlays", body={"show": False}).status == 200
+    assert [c for c in sess.asm_calls if c[0] == "clear"][-1] == ("clear", "agent:api")
+    body = {"show": True, "parts": ["bodies"]}
+    assert ui.run.request("POST", f"{base}/overlays", body=body).status == 200
+    assert [c for c in sess.asm_calls if c[0] == "overlays"][-1][1] == (["bodies"], None, "agent:api")
     for bad in (
         {},
         {"show": "yes"},
@@ -192,20 +196,52 @@ def test_overlays(ui: Ui) -> None:
         assert ui.post(f"{base}/overlays", bad).status == 400, bad
 
 
-def test_no_route_writes_a_file(ui: Ui, monkeypatch: pytest.MonkeyPatch) -> None:
-    import builtins
+def test_which_assembly_routes_write(ui: Ui) -> None:
+    """Reads never touch the plan or the board; each writing route reaches exactly one writing method of the
+    session, and the three person actions need the window's login."""
+    from copperlint.daemon.api import ROUTES
 
-    real = builtins.open
-    writes: list[Any] = []
+    sid, base, sess = live(ui)
+    routes = {r.handler.__name__: r for r in ROUTES if r.handler.__name__.startswith("_assembly_")}
+    assert {n: r.method for n, r in routes.items()} == {
+        "_assembly_get": "GET", "_assembly_shapes": "GET", "_assembly_step": "POST", "_assembly_plan": "POST",
+        "_assembly_review": "POST", "_assembly_overlays": "POST",
+    }  # fmt: skip
+    person = ("_assembly_step", "_assembly_plan", "_assembly_review")
+    assert {n: r.auth for n, r in routes.items() if n in person} == dict.fromkeys(person, "window")
 
-    def spy(file: Any, mode: str = "r", *a: Any, **k: Any) -> Any:
-        if any(c in mode for c in "wax+"):
-            writes.append(file)
-        return real(file, mode, *a, **k)
+    def kinds(since: int) -> list[str]:
+        return [c[0] for c in sess.asm_calls[since:]]
 
-    sid, base, _ = live(ui)
-    monkeypatch.setattr(builtins, "open", spy)
-    ui.get(f"{base}?kind=plan")
-    ui.get(f"{base}/shapes")
-    ui.post(f"{base}/review", {"state": "skipped", "by": "Ann"})
-    assert [w for w in writes if "assembly" in str(w)] == []
+    before_plan = (sess.plan_hash(), dict(sess.review))
+    n = len(sess.asm_calls)
+    for kind in ("card", "summary", "plan", "cluster&cluster=cl-2", "proposal"):
+        assert ui.get(f"{base}?kind={kind}").status == 200
+    assert ui.get(f"{base}/shapes").status == 200
+    assert kinds(n) == ["get"] * 5 + ["shapes"]
+    assert (sess.plan_hash(), sess.review) == before_plan  # nothing was written
+
+    card = ui.get(base).json()
+    for tail, body, kind in (
+        ("/step", {"answer": "accept", "step_id": card["step_id"]}, "step"),
+        ("/plan", {"ops": [{"op": "set", "cluster": "cl-2", "fields": {"slack_mm": 0.5}}]}, "plan"),
+        ("/review", {"state": "skipped", "by": "Ann"}, "review"),
+    ):
+        n = len(sess.asm_calls)
+        assert ui.post(f"{base}{tail}", body).status == 200
+        assert kinds(n) == [kind], tail
+    assert sess.plan_hash() != before_plan[0] and sess.review["state"] == "skipped"
+
+
+def test_summary_review_and_the_plan_result_have_the_real_shapes(ui: Ui) -> None:
+    _, base, sess = live(ui)
+    sm = ui.get(f"{base}?kind=summary").json()
+    assert sm["review"] == {"state": "none", "by": None, "at": None}
+    h = sm["plan_hash"]
+    ops = [{"op": "set", "cluster": "cl-2", "fields": {"slack_mm": 0.5}}]
+    r = ui.post(f"{base}/plan", {"ops": ops}).json()
+    assert r["plan_hash_before"] == h and r["plan_hash_after"] == sess.plan_hash() != h
+    assert "plan_hash" not in r and r["dry_run"] is False and r["written"] is True
+    more = [{"op": "set", "cluster": "cl-2", "fields": {"slack_mm": 2.0}}]
+    dry = ui.post(f"{base}/plan", {"ops": more, "dry_run": True})
+    assert dry.json()["written"] is False and sess.plan_hash() == r["plan_hash_after"]

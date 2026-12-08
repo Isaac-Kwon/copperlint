@@ -396,7 +396,7 @@ def evaluate(fi: FlowInputs) -> dict[str, Any]:
         stages["assemble"] = _Stage(
             "assemble",
             "optional",
-            f"Small board ({_n(fi.movable, 'movable part')}, the stage starts at "
+            f"Small board ({_n(fi.movable, 'unplaced movable part')}, the stage starts at "
             f"{fi.assemble_min_parts}): place it directly.",
             asm_actions,
         )

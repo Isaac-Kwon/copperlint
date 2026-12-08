@@ -333,7 +333,63 @@
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Derived facts, paged by item: crystals (with load_caps), decap_candidates, decap_serves (the supply pin each decoupling capacitor serves now, its distance and status), nets, components.",
+    "description": "Pins, paged. ref: a part's pins {pad, name, type, net}. net: pins on a net {ref, pad, name, type}.",
+    "inputSchema": {
+      "$defs": {
+        "cursor": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "ref": {
+          "maxLength": 64,
+          "minLength": 1,
+          "type": "string"
+        },
+        "session": {
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "anyOf": [
+        {
+          "required": [
+            "ref"
+          ]
+        },
+        {
+          "required": [
+            "net"
+          ]
+        }
+      ],
+      "properties": {
+        "cursor": {
+          "$ref": "#/$defs/cursor"
+        },
+        "net": {
+          "maxLength": 200,
+          "minLength": 1,
+          "type": "string"
+        },
+        "ref": {
+          "$ref": "#/$defs/ref"
+        },
+        "session": {
+          "$ref": "#/$defs/session"
+        }
+      },
+      "type": "object"
+    },
+    "name": "get_pins"
+  },
+  {
+    "annotations": {
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Derived facts, paged, compact rows (refs, not ids). kinds picks fact kinds: components, nets, sheets (name, file, id), decap_candidates, decap_serves (basis placement: pin served at the current position, misleading unplaced; schematic basis: get_assembly kind=ties), crystals, connectors, unknowns. full: raw rows with ids.",
     "inputSchema": {
       "$defs": {
         "cursor": {
@@ -350,6 +406,10 @@
       "properties": {
         "cursor": {
           "$ref": "#/$defs/cursor"
+        },
+        "full": {
+          "default": false,
+          "type": "boolean"
         },
         "kinds": {
           "items": {
@@ -883,7 +943,7 @@
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Stages from schematic to placed board: status of each, the current one, how to do it. Start here on a new board.",
+    "description": "Stages from schematic to placed board: status of each, the current one, how to do it. Start here on a new board. Long answers cut the actions of other stages (trimmed); stage: <id> gives one in full.",
     "inputSchema": {
       "$defs": {
         "session": {
@@ -895,6 +955,10 @@
       "properties": {
         "session": {
           "$ref": "#/$defs/session"
+        },
+        "stage": {
+          "maxLength": 20,
+          "type": "string"
         }
       },
       "type": "object"
@@ -1160,7 +1224,98 @@
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "What the board needs from a planner. kind: parts (part groups, stored datasheets, fetch policy); suggestions (proposer drafts not yet in the intent; refs = their full entries; sections filters); unknowns (what rules could not judge, rules that did not run); kinds (limit params and CON-* fields you may set); document (doc + pages {from,to} or find: page text); verify (citations of intent entries against the stored documents; refs filters); fetch (refused: fetching is off).",
+    "description": "Parts for grouping, paged: sheet tree on the first page, then per part {ref, sheet, value, mpn, pkg, role, pins: '1=GND 2=+5V', pins_more} (24 pins at most; get_pins has the rest). Filters sheet (name or id), role, refs; pins false drops pins.",
+    "inputSchema": {
+      "$defs": {
+        "cursor": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "ref": {
+          "maxLength": 64,
+          "minLength": 1,
+          "type": "string"
+        },
+        "session": {
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "$ref": "#/$defs/cursor"
+        },
+        "pins": {
+          "default": true,
+          "type": "boolean"
+        },
+        "refs": {
+          "items": {
+            "$ref": "#/$defs/ref"
+          },
+          "maxItems": 50,
+          "type": "array"
+        },
+        "role": {
+          "maxLength": 40,
+          "type": "string"
+        },
+        "session": {
+          "$ref": "#/$defs/session"
+        },
+        "sheet": {
+          "maxLength": 200,
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "name": "get_board_digest"
+  },
+  {
+    "annotations": {
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Project documents (md, txt, rst, adoc, html; pdf when supported). No path: the list. path (relative to the project folder; no .., links, backup or private folders): its text in chunks, paged.",
+    "inputSchema": {
+      "$defs": {
+        "cursor": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "session": {
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "$ref": "#/$defs/cursor"
+        },
+        "path": {
+          "maxLength": 300,
+          "minLength": 1,
+          "type": "string"
+        },
+        "session": {
+          "$ref": "#/$defs/session"
+        }
+      },
+      "type": "object"
+    },
+    "name": "get_project_docs"
+  },
+  {
+    "annotations": {
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "What the board needs from a planner. kind: parts (part groups with up to 12 refs each, or every ref with full_refs; stored datasheets, fetch policy); suggestions (proposer drafts not yet in the intent; refs = their full entries; sections filters); unknowns (what rules could not judge, rules that did not run); kinds (limit params and CON-* fields you may set); document (doc + pages {from,to} or find: page text); verify (citations of intent entries against the stored documents; refs filters); fetch (refused: fetching is off).",
     "inputSchema": {
       "$defs": {
         "cursor": {
@@ -1193,6 +1348,10 @@
           "maxLength": 200,
           "minLength": 3,
           "type": "string"
+        },
+        "full_refs": {
+          "default": false,
+          "type": "boolean"
         },
         "kind": {
           "enum": [
@@ -1340,7 +1499,7 @@
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "The assembly plan (staged placement for large boards). kind: card (the current step, at most 1.5 kB: what to decide and the allowed answers), summary, plan (clusters, paged), cluster (one cluster's members), proposal (the proposer's draft, not written, with a diff).",
+    "description": "The assembly plan (staged placement for large boards). kind: card (the current step, at most 1.5 kB: what to decide and the allowed answers), summary, plan (clusters with label and first members as refs, paged), cluster (members {ref, sid, tie, via, slack_mm}, paged; ids adds full ids), proposal (the draft, not written, rows as plan, with a diff), ties (schematic-based ties of the proposer, paged).",
     "inputSchema": {
       "$defs": {
         "clusterId": {
@@ -1384,6 +1543,10 @@
         "cursor": {
           "$ref": "#/$defs/cursor"
         },
+        "ids": {
+          "default": false,
+          "type": "boolean"
+        },
         "kind": {
           "default": "card",
           "enum": [
@@ -1391,7 +1554,8 @@
             "summary",
             "plan",
             "cluster",
-            "proposal"
+            "proposal",
+            "ties"
           ]
         },
         "session": {

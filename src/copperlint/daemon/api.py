@@ -433,13 +433,15 @@ def _assembly_overlays(s: DaemonServer, req: Request, m: re.Match[str]) -> Respo
     if not isinstance(show, bool):
         raise ServiceError("invalid_arguments", "show must be true or false")
     sess = _sess(s, m)
+    # the window's cookie login is the person; a bearer client is an agent: a pause or an escalation applies
+    actor = "agent:api" if req.auth == "bearer" else ACTOR
     if not show:
-        out = sess.clear_assembly_overlays(ACTOR)
+        out = sess.clear_assembly_overlays(actor)
     else:
         parts = doc.get("parts", list(ASM_PARTS))
         if not isinstance(parts, list) or not all(p in ASM_PARTS for p in parts):  # pyright: ignore[reportUnknownVariableType]
             raise ServiceError("invalid_arguments", f"parts must be a list of {', '.join(ASM_PARTS)}")
-        out = sess.render_assembly_overlays(list(parts), _opt_str(doc, "focus"), ACTOR)  # pyright: ignore[reportUnknownArgumentType]
+        out = sess.render_assembly_overlays(list(parts), _opt_str(doc, "focus"), actor)  # pyright: ignore[reportUnknownArgumentType]
     layer = sess.info().get("overlays", {}).get("layer")
     return _result({**out, "layer": layer})
 
@@ -626,9 +628,10 @@ def _chat_settings(req: Request, *, need_model: bool = True) -> ChatSettings:
 
 
 def _chat_presets(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    from copperlint.chat.manager import ROLES
     from copperlint.chat.providers import PRESETS
 
-    return Response.json({"presets": list(PRESETS)})
+    return Response.json({"presets": list(PRESETS), "roles": list(ROLES)})
 
 
 def _chat_models(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
@@ -664,7 +667,38 @@ def _chat_job_cancel(s: DaemonServer, req: Request, m: re.Match[str]) -> Respons
 
 
 def _chat_sent(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
-    return Response.json(s.chats.sent(m["cid"]))
+    step = req.q1("step") or None
+    if step is not None and len(step) > 200:
+        raise ServiceError("invalid_arguments", "step is too long")
+    return Response.json(s.chats.sent(m["cid"], step))
+
+
+CHAT_RUN_ACTIONS = ("resume", "decide", "decide_rest", "policy", "model")
+"""The buttons of an assembler run; ``decide`` and ``decide_rest`` are a person's decisions."""
+
+
+def _chat_run(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    action = req.json_object().get("action")
+    if not isinstance(action, str) or action not in CHAT_RUN_ACTIONS:
+        raise ServiceError("invalid_arguments", f"action must be one of {', '.join(CHAT_RUN_ACTIONS)}")
+    return Response.json(s.chats.run_action(m["cid"], action))
+
+
+def _chat_steps(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    from copperlint.chat.assembler import dumps_log
+
+    run = s.chats.get(m["cid"]).run
+    if run is None:
+        raise ServiceError("invalid_arguments", "this chat has no assembler run")
+    return Response(
+        200,
+        dumps_log(run).encode("utf-8"),
+        "application/x-ndjson; charset=utf-8",
+        headers=[
+            ("Content-Disposition", f'attachment; filename="steps-{m["cid"]}.jsonl"'),
+            ("Cache-Control", "no-store"),
+        ],
+    )
 
 
 def _chat_close(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
@@ -757,4 +791,6 @@ ROUTES: tuple[Route, ...] = (
     _r("POST", C + "/stop", _chat_stop),
     _r("POST", C + "/jobs/{job}/cancel", _chat_job_cancel),
     _r("GET", C + "/sent", _chat_sent),
+    _r("POST", C + "/run", _chat_run, "window"),
+    _r("GET", C + "/steps.jsonl", _chat_steps, "window"),
 )

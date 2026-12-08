@@ -59,7 +59,7 @@ class FakeAssembly:
                 return {
                     "counts": {"todo": 3, "staged": 0, "placed": 0, "skipped": 0},
                     "loose": 0,
-                    "review": "none",
+                    "review": {"state": "none", "by": None, "at": None},
                 }, False
             if kind == "plan":
                 return {"kind": "plan", "plan_hash": self.plan_hash, "clusters": [], "page": {}}, False
@@ -102,10 +102,11 @@ def test_every_role_tool_exists_and_the_assembler_is_a_role() -> None:
 
 def test_the_new_settings_are_checked() -> None:
     base: JsonDict = {"provider": "ollama", "model": "m", "role": "assembler"}
-    s = ChatSettings.parse({**base, "show_default": False, "answer_mode": "tools", "max_steps": 40})
-    assert (s.show_default, s.answer_mode, s.max_steps) == (False, "tools", 40)
+    s = ChatSettings.parse({**base, "show_default": False, "answer_mode": "choice", "max_steps": 40})
+    assert (s.show_default, s.answer_mode, s.max_steps) == (False, "choice", 40)
     for bad in (
         {"answer_mode": "x"},
+        {"answer_mode": "tools"},
         {"max_steps": 0},
         {"max_steps": 1001},
         {"show_default": "no"},

@@ -643,18 +643,26 @@ class FakeBoard:
         return {"job": job, "kind": "place", "status": "cancelled", "result": {"applied": False}}
 
     def get_assembly(
-        self, kind: str, cluster: str | None, cursor: str | None, actor: str = "cli"
+        self,
+        kind: str,
+        cluster: str | None,
+        cursor: str | None,
+        actor: str = "cli",
+        *,
+        compact: bool = False,
+        ids: bool = False,
     ) -> JsonDict:
         return {"session": self.sid, "kind": kind, "plan_hash": None, "state_hash": None,
                 "status": "blocked", "blocked": "no_plan"}  # fmt: skip
 
     def assembly_step(
-        self, args: Mapping[str, Any], actor: str, source: str | None = None, on_step: Any = None
-    ) -> JsonDict:
+        self, args: Mapping[str, Any], actor: str, source: str | None = None, on_step: Any = None,
+        should_yield: Any = None,
+    ) -> JsonDict:  # fmt: skip
         return {"session": self.sid, "step_id": args.get("step_id"), "answer": args["answer"],
                 "result": "skipped", "moved": 0}  # fmt: skip
 
-    def propose_assembly(self, args: Mapping[str, Any], actor: str) -> JsonDict:
+    def propose_assembly(self, args: Mapping[str, Any], actor: str, should_yield: Any = None) -> JsonDict:
         return {"session": self.sid, "plan_hash_after": "sha256:" + "0" * 64, "written": False}
 
     def set_assembly_review(self, state: str, by: str, actor: str) -> JsonDict:

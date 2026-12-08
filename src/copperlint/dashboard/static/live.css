@@ -116,6 +116,12 @@ input[type=text]:disabled { opacity: .5; }
 .chat-input { display: flex; gap: 6px; align-items: flex-end; }
 .chat-btns { display: flex; flex-direction: column; gap: 4px; }
 .chat-foot { display: flex; gap: 6px; align-items: center; font-size: 12px; }
+.msg.step { background: var(--surface); }
+.msg.step.needs { border-color: var(--hard); }
+.msg.step ol { margin: 4px 0; padding-left: 1.6em; }
+.msg.step li.chosen { font-weight: 600; }
+.msg.step .meta { color: var(--muted); font-size: 12px; }
+.msg.notice .meta { display: block; }
 .chat-working::after { content: " ..."; }
 dialog.wide { max-width: min(900px, 94vw); width: 94vw; }
 .sent-body { max-height: 60vh; }
@@ -157,3 +163,4 @@ dialog.wide { max-width: min(900px, 94vw); width: 94vw; }
 .asm-scroll { overflow-x: auto; max-width: 100%; }
 .asm-card table { font-size: 12px; }
 .asm-slack { max-width: 100%; }
+.msg button.link { font-size: 12px; margin-top: 4px; }

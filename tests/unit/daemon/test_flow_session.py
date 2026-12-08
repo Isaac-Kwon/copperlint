@@ -161,6 +161,41 @@ def test_parts_dragged_beside_the_board_are_placed_and_lose_their_hold(tmp_path:
         s.close()
 
 
+def test_a_parked_part_held_during_the_run_stays_put_and_keeps_its_hold(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    s, _ev, board = _unrouted_session(tmp_path)
+    try:
+        static = parse_board(board.read_text(encoding="utf-8")).static
+        fp = {f.ref: f for f in static.footprints}
+        backend: Any = s._bridge._backend  # pyright: ignore[reportPrivateUsage, reportOptionalMemberAccess]
+        for ref in OFF_BOARD:
+            uuid = fp[ref].fp_uuid
+            backend.user_edit(uuid, x=backend.pose(uuid).x + 1_000_000)
+        wait_for(lambda: all(c["held"] for c in s.components() if c["ref"] in OFF_BOARD), timeout=10.0)
+        mine = fp["C1"].fp_uuid
+        pose = backend.pose(mine)
+        real = place_mod.place
+
+        def hold_then_place(*a: Any, **k: Any) -> Any:
+            res = real(*a, **k)
+            sess = s._session  # pyright: ignore[reportPrivateUsage]
+            assert sess is not None
+            sess.session_held.add(mine)  # a person holds the parked part while the placer runs
+            s._held_on_purpose.add(mine)  # pyright: ignore[reportPrivateUsage]
+            return res
+
+        monkeypatch.setattr(place_mod, "place", hold_then_place)
+        j = _job_done(s, s.run_placer("scratch", 1, "human:ui"))
+        assert j["status"] == "done", j
+        assert "C1" not in j["result"]["moved_refs"] and "C2" in j["result"]["moved_refs"], j
+        after = backend.pose(mine)
+        assert (after.x, after.y, after.rot) == (pose.x, pose.y, pose.rot)
+        assert mine in s._session.held()  # pyright: ignore[reportPrivateUsage, reportOptionalMemberAccess]
+    finally:
+        s.close()
+
+
 def test_a_board_change_during_the_run_applies_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -5,11 +5,11 @@ import { $, clear, dl, el } from "./dom.js";
 import { initTools, openTool } from "./tools.js";
 import {
   COLUMNS, PAGE_SIZE, REPORT_PAGE, MAX_REPORT_PAGES, accountingRow, boxOnPicture, chatArgsText,
-  bulkBanner, chatExtras, chatJobTarget, chatQuick, chatResultText, flowNextText, jobLines, connectionView, controlsState, endpointKind,
+  bulkBanner, chatExtras, chatJobTarget, chatNoticeExtra, chatQuick, chatRoleOptions, chatRunButtons, chatStepView, chatResultText, flowNextText, jobLines, connectionView, controlsState, endpointKind,
   distinctRules, errorText, filterViolations, flowView, fmt, hitTest, jobLine, logEntryLine, lowMovable, newModel, overlayLayerOptions, pageOf,
   reduce, resultText, scoreView, selectedRowIds, sessionFromSearch, sessionLabel, sortViolations, trendLabel,
   trendSeries,
-  ASM_REVIEW_KEY, asmAutoBody, asmCardView, asmEscalationFocus, asmProgressText, asmRows, asmTree, reviewView, shapesOnPicture, slackOp, slackText, stepCluster,
+  ASM_REVIEW_KEY, asmAutoBody, asmCardView, asmEscalationFocus, asmProgressText, asmRows, asmTree, reviewOf, reviewView, shapesOnPicture, slackOp, slackText, stepCluster,
 } from "./pure.js";
 
 const S = {
@@ -1020,10 +1020,19 @@ const A = {
   loadedAt: 0,
   again: false,
   sig: "",
-  slackTimer: null,
+  slackTimer: null, // debounce of slack edits
+  slackPending: new Map(), // "cluster|member" -> the edit not sent yet
+  slackBusy: false, // the queue of slack edits is being sent
+  dragging: false, // a slider is being dragged: the tab is not rebuilt under it
+  error: "", // why the summary could not be read (not "no plan")
   parts: { slots: true, regions: true, bodies: true },
 };
 const ASM_BULK = ["slots", "regions", "bodies"];
+/** The `parts` key of an overlay request: left out when no part is ticked (the daemon rejects an empty list). */
+const partsKey = () => {
+  const parts = ASM_BULK.filter((p) => A.parts[p]);
+  return parts.length ? { parts } : {};
+};
 
 function asmActive() {
   const i = info();
@@ -1052,8 +1061,15 @@ async function loadAssembly(force = false) {
   }
   A.busy = true;
   try {
-    const sum = await api.assembly(id, "summary").catch((e) => (e instanceof ApiError && e.code === "no_plan" ? "none" : null));
+    let failure = "";
+    const sum = await api.assembly(id, "summary").catch((e) => {
+      if (e instanceof ApiError && e.code === "no_plan") return "none";
+      if (e instanceof ApiError && (e.status === 401 || e.status === 403)) setStream("expired");
+      failure = errorText(e);
+      return null;
+    });
     if (id !== sid()) return;
+    A.error = failure;
     if (sum === "none") {
       A.noPlan = true;
       A.summary = A.card = null;
@@ -1100,14 +1116,22 @@ async function loadShapes() {
 
 function asmAct(kind, fn, after) {
   return act(kind, fn).then(async (res) => {
-    if (res !== null) {
-      A.loadedAt = 0;
-      await loadAssembly(true);
-      if (after) after(res);
-    }
+    if (res?.job && res.result === "running") trackJob(res.job, "assembly");
+    A.loadedAt = 0;
+    await loadAssembly(true); // also after a failed step (stale_step ...): the card on screen is out of date
+    if (res !== null && after) after(res);
     renderAsm();
     return res;
   });
+}
+
+/** Show the line of a job right away (as its kind), before the first poll brings its progress. */
+function trackJob(job, kind) {
+  if (!job) return;
+  S.jobIds.add(job);
+  S.jobViews[job] ??= { job, kind, status: "running" };
+  renderJobLines();
+  pollJobs();
 }
 
 async function asmPlan(kind, body) {
@@ -1135,8 +1159,8 @@ function hashTag(h) {
 function renderAsm() {
   const root = $("p-asm");
   if (S.tab !== "asm") return;
-  if (A.slackTimer !== null) return; // do not rebuild under a slider that is being moved
-  const sig = JSON.stringify([A.summary, A.card, A.pages.map((p) => p.clusters), A.proposal, A.noPlan, A.detail, [...A.collapsed], A.selected, A.chosen, A.into, A.shapes !== null, A.editOk, A.parts, S.name, dismissedHash(), info()?.overlays?.layer ?? null, asmActive(), [...S.jobIds]]);
+  if (A.slackTimer !== null || A.slackBusy || A.dragging) return; // do not rebuild under a slider that is being moved
+  const sig = JSON.stringify([A.summary, A.card, A.pages.map((p) => p.clusters), A.proposal, A.noPlan, A.detail, [...A.collapsed], A.selected, A.chosen, A.into, A.shapes !== null, A.editOk, A.parts, S.name, dismissedHash(), info()?.overlays?.layer ?? null, asmActive(), [...S.jobIds], A.error]);
   if (sig === A.sig) return;
   A.sig = sig;
   const keep = root.scrollTop;
@@ -1150,7 +1174,14 @@ function renderAsm() {
     return;
   }
   if (!A.summary) {
-    $("asm-head").append(el("p", { class: "muted", text: "Reading the assembly plan..." }));
+    if (A.error) {
+      const retry = el("button", { type: "button", id: "asm-retry", text: "Try again" });
+      retry.addEventListener("click", () => {
+        A.loadedAt = 0;
+        loadAssembly(true).then(renderAsm);
+      });
+      $("asm-head").append(el("div", { class: "alert bad", role: "alert", id: "asm-error" }, el("span", { class: "grow", text: `The assembly plan could not be read: ${A.error}` }), retry));
+    } else $("asm-head").append(el("p", { class: "muted", text: "Reading the assembly plan..." }));
     return;
   }
   renderAsmHead();
@@ -1186,6 +1217,8 @@ function renderAsmNoPlan() {
     head.append(ul);
   }
 }
+
+const asmReviewState = () => reviewOf(A.summary?.review).state;
 
 function dismissedHash() {
   try {
@@ -1238,8 +1271,16 @@ function renderAsmProgress() {
   box.append(el("h3", { text: "Progress" }), el("p", { id: "asm-counts", text: asmProgressText(A.summary) }));
   const jobs = jobLines(S.jobIds, S.jobViews).filter((v) => /^Assembly/.test(v.text));
   for (const v of jobs) box.append(el("p", { class: "muted", text: v.text }));
-  if (A.summary.needs_person || S.model.infos[sid()]?.assembly?.needs_person) {
-    box.append(el("div", { class: "alert bad", role: "alert", id: "asm-needs" }, el("span", { class: "grow", text: "Copperlint could not decide this step after repeated failures. Decide it below, or let copperlint decide." })));
+  if (A.card?.needs_person || A.summary.needs_person || S.model.infos[sid()]?.assembly?.needs_person) {
+    const alert = el("div", { class: "alert bad", role: "alert", id: "asm-needs" }, el("span", { class: "grow", text: "Copperlint could not decide this step after repeated failures. Decide it below, or let copperlint decide." }));
+    const focus = stepCluster(A.card?.step_id);
+    if (focus) {
+      const layer = info()?.overlays?.layer;
+      const show = el("button", { type: "button", id: "asm-needs-kicad", text: "Show in KiCad", disabled: !layer, title: layer ? "Draw this cluster on the overlay layer (one undoable step)" : "Choose an overlay layer in the Controls tab first" });
+      show.addEventListener("click", () => act("asmOverlays", () => api.assemblyOverlays(sid(), { show: true, parts: ["regions", "bodies"], focus })));
+      alert.append(show);
+    }
+    box.append(alert);
   }
 }
 
@@ -1358,7 +1399,17 @@ function renderAsmTree() {
       mk("Show", () => showCluster(n.id), "Show on the board"),
       mk("Details", () => openCluster(n.id), "Details of"),
     );
-    if (n.status !== "todo") row.append(mk("Redo", () => asmPlan("asmPlan", { ops: [{ op: "reset", cluster: n.id }], expected_plan_hash: A.summary.plan_hash }), "Redo"));
+    if (n.status !== "todo") {
+      row.append(mk("Redo", () => {
+        if (asmReviewState() === "reviewed" && !A.editOk) {
+          toast("This plan is reviewed: redoing a cluster drops the review. Press Edit anyway in the details, then Redo.", true);
+          openCluster(n.id);
+          return;
+        }
+        A.editOk = false;
+        asmPlan("asmPlan", { ops: [{ op: "reset", cluster: n.id }], expected_plan_hash: A.summary.plan_hash });
+      }, "Redo"));
+    }
     root.append(row);
   }
 }
@@ -1387,12 +1438,58 @@ async function showCluster(id) {
   await loadShapes();
   A.sig = "";
   renderAsm();
-  if (info()?.overlays?.layer) act("asmOverlays", () => api.assemblyOverlays(sid(), { show: true, parts: ASM_BULK.filter((p) => A.parts[p]), focus: id }));
+  if (info()?.overlays?.layer) act("asmOverlays", () => api.assemblyOverlays(sid(), { show: true, ...partsKey(), focus: id }));
+}
+
+/**
+ * Slack edits wait 600 ms for a quiet moment, then go to the daemon one at a time: each carries the plan hash
+ * the previous save returned, so a series of edits is not refused as stale. Nothing is rebuilt meanwhile.
+ */
+function queueSlack(cluster, value, member) {
+  A.slackPending.set(`${cluster}|${member ?? ""}`, { cluster, value, member });
+  clearTimeout(A.slackTimer);
+  A.slackTimer = setTimeout(() => {
+    A.slackTimer = null;
+    drainSlack();
+  }, 600);
+}
+
+async function drainSlack() {
+  if (A.slackBusy) return;
+  A.slackBusy = true;
+  const sess = sid();
+  let hash = A.summary?.plan_hash;
+  let saved = 0;
+  let failed = false;
+  A.editOk = false;
+  try {
+    while (A.slackPending.size && sess === sid() && A.slackTimer === null) {
+      const [key, e] = A.slackPending.entries().next().value;
+      A.slackPending.delete(key);
+      try {
+        const res = await api.assemblyPlan(sess, slackOp(e.cluster, e.value, hash, e.member));
+        hash = res.plan_hash_after ?? res.plan_hash ?? hash;
+        saved += 1;
+      } catch (err) {
+        failed = true;
+        A.slackPending.clear();
+        toast(err instanceof ApiError && err.code === "stale_plan" ? "The plan changed meanwhile; check it and set it again" : errorText(err), true);
+      }
+    }
+  } finally {
+    A.slackBusy = false;
+  }
+  if (saved && !failed) toast(saved === 1 ? "Plan saved" : `Plan saved (${saved} slack changes)`);
+  A.sig = "";
+  A.loadedAt = 0;
+  await loadAssembly(true);
+  renderAsm();
+  if (A.slackPending.size && A.slackTimer === null) drainSlack();
 }
 
 function slackControl(label, current, node, member) {
   const compact = member !== null;
-  const reviewed = A.summary?.review?.state === "reviewed";
+  const reviewed = asmReviewState() === "reviewed";
   const locked = reviewed && !A.editOk;
   const def = compact ? node.slackShown : node.defaultMm;
   const isDef = current === null;
@@ -1401,14 +1498,16 @@ function slackControl(label, current, node, member) {
   const range = el("input", { type: "range", min: 0, max: 5, step: 0.1, value: Math.min(5, value), "aria-label": `${label} slack in mm`, disabled: locked });
   const num = el("input", { type: "number", min: 0, max: 50, step: 0.1, value: Number(value).toFixed(1), "aria-label": `${label} slack, number`, disabled: locked });
   const dflt = el("input", { type: "checkbox", checked: isDef, "aria-label": `${label} slack: use the plan default`, disabled: locked });
-  const send = (v) => {
-    clearTimeout(A.slackTimer);
-    A.slackTimer = setTimeout(async () => {
-      A.slackTimer = null;
-      A.editOk = false;
-      await asmPlan("asmPlan", slackOp(node.id, v, A.summary.plan_hash, member));
-    }, 600);
+  const send = (v) => queueSlack(node.id, v, member);
+  const endDrag = () => {
+    A.dragging = false;
+    renderAsm();
   };
+  range.addEventListener("pointerdown", () => {
+    A.dragging = true;
+    window.addEventListener("pointerup", endDrag, { once: true });
+    window.addEventListener("pointercancel", endDrag, { once: true });
+  });
   range.addEventListener("input", () => {
     num.value = Number(range.value).toFixed(1);
     dflt.checked = false;
@@ -1432,7 +1531,7 @@ function renderAsmDetail() {
   const c = d.cluster;
   box.append(el("h4", { text: `${c.id}${c.label ? `: ${c.label}` : ""}` }));
   box.append(el("p", { class: "muted", text: `${c.status}, ${c.kind}${c.domain ? `, ${c.domain}` : ""}${c.region ? `, region ${c.region}` : ""}${c.origin ? `, made by ${c.origin}` : ""}${c.note ? `. ${c.note}` : ""}` }));
-  const reviewed = A.summary?.review?.state === "reviewed";
+  const reviewed = asmReviewState() === "reviewed";
   if (reviewed && !A.editOk) {
     const ok = el("button", { type: "button", id: "asm-edit-ok", text: "Edit anyway" });
     ok.addEventListener("click", () => {
@@ -1449,7 +1548,7 @@ function renderAsmDetail() {
     const tb = el("tbody");
     for (const m of d.members) {
       const cell = el("td");
-      cell.append(slackControl(m.ref, m.slack_mm ?? null, node, m.ref));
+      cell.append(slackControl(m.ref, m.slack_mm ?? null, node, m.id ?? m.ref));
       tb.append(el("tr", {}, el("td", { text: m.ref }), el("td", { text: m.tie ?? "" }), el("td", { text: m.via ?? "" }), cell));
     }
     table.append(tb);
@@ -1471,7 +1570,7 @@ function renderAsmOverlays() {
     row.append(el("label", { class: "chk" }, cb, ` ${p}`));
   }
   const show = el("button", { type: "button", id: "asm-show-kicad", text: "Show in KiCad", disabled: !layer, title: layer ? "One undoable step on the overlay layer" : "Choose an overlay layer in the Controls tab first" });
-  show.addEventListener("click", () => act("asmOverlays", () => api.assemblyOverlays(sid(), { show: true, parts: ASM_BULK.filter((p) => A.parts[p]) })));
+  show.addEventListener("click", () => act("asmOverlays", () => api.assemblyOverlays(sid(), { show: true, ...partsKey() })));
   const clr = el("button", { type: "button", id: "asm-clear-kicad", text: "Clear assembly overlays", disabled: !layer });
   clr.addEventListener("click", () => act("asmOverlays", () => api.assemblyOverlays(sid(), { show: false })));
   const pic = el("button", { type: "button", id: "asm-pic", "aria-pressed": String(A.shapes !== null), text: A.shapes ? "Hide on the board picture" : "Show on the board picture" });
@@ -1509,12 +1608,19 @@ function renderShapes() {
   }
 }
 
-/** The assembly asks for a person: draw the cluster in KiCad once per step, when an overlay layer is chosen. */
+/**
+ * The assembly asks for a person: show the cluster on the board picture, once per step. Drawing in KiCad would
+ * make an undo entry nobody asked for, so that stays the "Show in KiCad" button of the alert.
+ */
 function asmEscalate(d) {
-  const e = asmEscalationFocus(d, info(), A.seen);
+  const e = asmEscalationFocus(d, A.seen);
   if (!e) return;
   A.seen = e.key;
-  api.assemblyOverlays(sid(), { show: true, parts: ["regions", "bodies"], ...(e.focus ? { focus: e.focus } : {}) }).catch(() => {});
+  A.shapesFocus = e.focus;
+  loadShapes().then(() => {
+    A.sig = "";
+    renderAsm();
+  });
 }
 
 // ---- AI chat: a model the person picked, working through the copperlint tools ---------------------------------
@@ -1533,6 +1639,7 @@ const CH = {
   sentAt: 0,
   sessionOf: null,
   presets: [], // services offered, from the daemon
+  sentStep: "", // the step whose requests the "What was sent" window lists; empty: all
   sending: false, // a message is on its way (a second Enter must not send it twice)
 };
 
@@ -1555,6 +1662,8 @@ function saveChatPrefs() {
     num_ctx: Number($("chat-ctx").value) || 16384,
     keyEnv: $("chat-keyenv").value.trim(),
     instructions: $("chat-instr").value,
+    showDefault: $("chat-showdef").checked,
+    maxSteps: $("chat-maxsteps").value,
   };
   try {
     localStorage.setItem(CHAT_KEY, JSON.stringify(p));
@@ -1584,6 +1693,7 @@ function renderChatSetup() {
   $("chat-ctxrow").hidden = p.provider !== "ollama";
   $("chat-thinkrow").hidden = p.provider !== "ollama";
   $("chat-caprow").hidden = $("chat-role").value === "ask";
+  $("chat-asmrow").hidden = $("chat-role").value !== "assembler";
   const ep = $("chat-endpoint").value.trim();
   const kind = ep ? endpointKind(ep) : "";
   $("chat-httprow").hidden = kind !== "http" && kind !== "name";
@@ -1610,7 +1720,7 @@ function chatSettings() {
     instructions: $("chat-instr").value.trim(),
   };
   if (!$("chat-httprow").hidden && $("chat-http").checked) s.allow_http = true;
-  Object.assign(s, chatExtras({ role: s.role, provider: p.provider, jobCap: $("chat-cap").value, think: $("chat-think").value }));
+  Object.assign(s, chatExtras({ role: s.role, provider: p.provider, jobCap: $("chat-cap").value, think: $("chat-think").value, showDefault: $("chat-showdef").checked, maxSteps: $("chat-maxsteps").value }));
   if (p.provider === "ollama") s.num_ctx = Math.round(Number($("chat-ctx").value) || 16384);
   if (needsKey(p)) {
     CH.key = $("chat-key").value.trim();
@@ -1707,7 +1817,13 @@ async function chatSync() {
 
 function chatItem(m) {
   if (m.role === "user") return el("div", { class: "msg user", text: m.text });
-  if (m.role === "notice") return el("div", { class: `msg notice${m.error ? " bad" : ""}`, role: m.error ? "alert" : null, text: m.text });
+  if (m.role === "step") return chatStepItem(m);
+  if (m.role === "notice") {
+    const extra = chatNoticeExtra(m);
+    const box = el("div", { class: `msg notice${m.error ? " bad" : ""}${m.kind ? ` ${m.kind}` : ""}`, role: m.error ? "alert" : null, "data-kind": m.kind ?? null, text: m.text });
+    if (extra) box.append(el("span", { class: "meta", text: extra }));
+    return box;
+  }
   if (m.role === "assistant") {
     for (const c of m.calls || []) CH.calls[c.id] = c;
     const box = el("div", { class: "msg ai" });
@@ -1732,6 +1848,56 @@ function chatItem(m) {
   );
 }
 
+/** A step of an assembler run: what was asked, who answered, and what came of it; or the step that waits for you. */
+function chatStepItem(m) {
+  const v = chatStepView(m);
+  const box = el("div", { class: `msg step${v.kind === "needs_person" ? " needs" : ""}`, "data-kind": v.kind, "data-step": v.stepId });
+  box.append(el("b", { text: v.title }));
+  if (v.kind === "needs_person") box.append(el("span", { class: "meta", text: "  waits for you" }));
+  else if (v.byText) box.append(el("span", { class: "meta", text: `  ${v.byText}` }));
+  if (v.text) box.append(el("div", { text: v.text }));
+  if (v.menu.length) {
+    const ol = el("ol", { start: String(v.menu[0].i) });
+    for (const x of v.menu) ol.append(el("li", { class: x.chosen ? "chosen" : "", value: x.i, text: `${x.text}${x.isDefault ? " (default)" : ""}${x.chosen ? " <- chosen" : ""}` }));
+    box.append(ol);
+  }
+  const facts = [v.result && `result: ${v.result}`, v.hard, v.local, v.invalid ? `${v.invalid} invalid answer(s)` : ""].filter(Boolean);
+  if (facts.length) box.append(el("div", { class: "meta", text: facts.join(" | ") }));
+  if (v.reply) box.append(el("details", {}, el("summary", { text: "The model's reply" }), el("pre", { text: v.reply })));
+  if (v.stepId && m.kind === "step") {
+    const sent = el("button", { type: "button", class: "link", text: "What was sent for this step" });
+    sent.addEventListener("click", () => showSent(0, v.stepId));
+    box.append(sent);
+  }
+  return box;
+}
+
+/** Run buttons and the step-log link of an assembler chat; rebuilt only when what they offer changes. */
+function renderRun() {
+  const box = $("chat-run");
+  const list = chatRunButtons(CH.info);
+  const link = $("chat-steps");
+  link.hidden = !(CH.id && CH.info?.role === "assembler");
+  if (!link.hidden) link.href = `/api/v1/chats/${CH.id}/steps.jsonl`;
+  box.hidden = !list.length;
+  const sig = JSON.stringify([CH.id, list.map((b) => b.action)]);
+  if (box.dataset.sig === sig) return;
+  box.dataset.sig = sig;
+  box.replaceChildren(...list.map((b) => {
+    const btn = el("button", { type: "button", text: b.label, title: b.title, "data-run": b.action });
+    btn.addEventListener("click", async () => {
+      btn.disabled = true;
+      try {
+        await api.chatRun(CH.id, b.action);
+      } catch (e) {
+        toast(errorText(e), true);
+      }
+      await chatSync();
+    });
+    return btn;
+  }));
+}
+
 function renderChat() {
   const pick = $("chat-pick");
   clear(pick);
@@ -1753,6 +1919,7 @@ function renderChat() {
   $("chat-usage").textContent = i ? `${via} | usage ${i.usage.in} in, ${i.usage.out} out, ${i.usage.requests} requests` : "";
   if (!CH.id && !$("chat-setup").open) $("chat-setup").open = true;
   renderQuick();
+  renderRun();
   for (const b of $("chat-quick").querySelectorAll("button")) b.disabled = busy || (!CH.id && !b.dataset.start);
 }
 
@@ -1816,10 +1983,11 @@ async function sendChat(text) {
   }
 }
 
-async function showSent(step = 0) {
+async function showSent(step = 0, stepId = undefined) {
   if (!CH.id) return;
+  if (stepId !== undefined) CH.sentStep = stepId;
   if (step === 0) {
-    const doc = await guarded(api.chatSent(CH.id));
+    const doc = await guarded(api.chatSent(CH.id, CH.sentStep || undefined));
     CH.sent = doc?.requests ?? [];
     CH.sentAt = CH.sent.length - 1;
   } else {
@@ -1839,6 +2007,11 @@ async function buildChat() {
   wireChat();
   const doc = await guarded(api.chatPresets());
   CH.presets = doc?.presets ?? [];
+  const roleSel = $("chat-role");
+  const keep = roleSel.value;
+  clear(roleSel);
+  for (const r of chatRoleOptions(doc?.roles)) roleSel.append(el("option", { value: r.value, text: r.label }));
+  roleSel.value = [...roleSel.options].some((o) => o.value === keep) ? keep : roleSel.options[0].value;
   const sel = $("chat-preset");
   for (const p of CH.presets) sel.append(el("option", { value: p.id, text: p.label }));
   const prefs = chatPrefs();
@@ -1851,6 +2024,8 @@ async function buildChat() {
   if (prefs.think) $("chat-think").value = prefs.think;
   if (prefs.keyEnv !== undefined && needsKey(presetOf(sel.value))) $("chat-keyenv").value = prefs.keyEnv;
   if (prefs.instructions) $("chat-instr").value = prefs.instructions;
+  if (prefs.showDefault === false) $("chat-showdef").checked = false;
+  if (prefs.maxSteps) $("chat-maxsteps").value = String(prefs.maxSteps);
   renderChatSetup();
 }
 
@@ -1897,7 +2072,7 @@ function wireChat() {
     e.preventDefault();
     sendChat();
   });
-  $("chat-sent").addEventListener("click", () => showSent(0));
+  $("chat-sent").addEventListener("click", () => showSent(0, ""));
   $("sent-prev").addEventListener("click", () => showSent(-1));
   $("sent-next").addEventListener("click", () => showSent(1));
   $("sent-close").addEventListener("click", () => $("sent-dlg").close());
@@ -2029,8 +2204,7 @@ function onEvent(type, data) {
   }
   if (type === "job" && data.session === sid()) {
     if (data.status === "running" || data.status === "queued") {
-      S.jobIds.add(data.job);
-      pollJobs();
+      trackJob(data.job, data.kind);
     } else {
       S.jobIds.delete(data.job);
       delete S.jobViews[data.job];

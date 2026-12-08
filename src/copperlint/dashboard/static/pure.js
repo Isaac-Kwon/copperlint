@@ -436,7 +436,7 @@ export function resultText(kind, res) {
     case "asmPlan":
       return res?.written === false ? (res?.diff ? "Checked: nothing was written" : "Nothing changed") : "Plan saved";
     case "asmReview":
-      return res?.review?.state === "reviewed" ? "Marked as reviewed" : "Review skipped";
+      return reviewOf(res?.review).state === "reviewed" ? "Marked as reviewed" : "Review skipped";
     case "asmOverlays":
       return res?.note || (res?.created !== undefined ? `Drew ${res.created} assembly shape(s) in KiCad` : `Cleared ${res?.deleted ?? 0} assembly shape(s)`);
     case "stop":
@@ -514,14 +514,92 @@ export function flowCopyText(a) {
  * The chat setup fields that only some chats have: `job_cap_s` for every role but ask (10 to 600), `think`
  * (false = off, true = on) for Ollama only; absent when left at the default.
  */
-export function chatExtras({ role, provider, jobCap, think }) {
+export function chatExtras({ role, provider, jobCap, think, showDefault, maxSteps }) {
   const out = {};
   if (role !== "ask") {
     const n = Math.round(Number(jobCap));
     if (Number.isFinite(n) && n > 0) out.job_cap_s = Math.min(600, Math.max(10, n));
   }
   if (provider === "ollama" && (think === "off" || think === "on")) out.think = think === "on";
+  if (role === "assembler") {
+    out.show_default = showDefault !== false;
+    out.answer_mode = "choice"; // the "tools" mode is not offered in the window
+    const k = Math.round(Number(maxSteps));
+    if (maxSteps !== "" && maxSteps !== null && maxSteps !== undefined && Number.isFinite(k) && k > 0) out.max_steps = Math.min(1000, Math.max(1, k));
+  }
   return out;
+}
+
+const CHAT_ROLE_LABELS = {
+  placer: "Placer: fix the lint report in undoable steps",
+  planner: "Planner: propose cited design intent",
+  flow: "Flow: schematic to placed board",
+  ask: "Ask only: no board changes",
+  assembler: "Assembler: answer the assembly steps one by one",
+};
+
+/** The role select's options from the daemon's role list (`[]`/missing: the five the window knows). */
+export function chatRoleOptions(roles) {
+  const list = Array.isArray(roles) && roles.length ? roles.filter((r) => typeof r === "string") : Object.keys(CHAT_ROLE_LABELS);
+  return list.map((value) => ({ value, label: CHAT_ROLE_LABELS[value] ?? value }));
+}
+
+const RUN_STOPPED = ["waiting_person", "paused", "stopped"];
+
+/**
+ * The run buttons of an assembler chat (`info` is the chat summary): only what the run's state allows. Continue
+ * and the two "decide" buttons need the chat idle and a run that stopped (or waits for a person); Resume also
+ * after a block. The policy switch shows while the model answers, "Back to model" while the policy does.
+ */
+export function chatRunButtons(info) {
+  const run = info?.run;
+  if (info?.role !== "assembler" || !run) return [];
+  const idle = info.status === "idle";
+  const out = [];
+  if (idle && (RUN_STOPPED.includes(run.state) || run.state === "blocked")) out.push({ action: "resume", label: "Resume", title: "Read the step again and go on" });
+  if (idle && run.state === "waiting_person") out.push({ action: "decide", label: "Let copperlint decide this step", title: "The default policy answers this one step as your choice" });
+  if (idle && RUN_STOPPED.includes(run.state)) {
+    out.push({ action: "decide_rest", label: "Let copperlint decide the rest", title: "The default policy answers every remaining step" });
+  }
+  if (run.state !== "done") out.push(run.policy_mode ? { action: "model", label: "Back to model", title: "The model answers the steps again" } : { action: "policy", label: "Switch to policy", title: "The default policy answers the next steps instead of the model" });
+  return out;
+}
+
+const BY_TEXT = { model: "the model", policy: "copperlint's policy", "policy:invalid": "copperlint's policy (the model's answer was not valid)", person: "you" };
+
+/**
+ * A `step` chat item (role "step") as a view: kind `step` (a decided step) or `needs_person` (waiting for you).
+ * The menu marks the choice and the default; HARD before and after when the step changed the board.
+ */
+export function chatStepView(m) {
+  const cl = m.cluster || {};
+  const where = cl.label && cl.label !== cl.id ? `${cl.label} (${cl.id})` : cl.id || cl.label || "";
+  // `n` is the chat's message number; the step number is `step_n` (left out when the item has none)
+  const prog = Number.isFinite(m.step_n) ? (Number.isFinite(m.of) ? `Step ${m.step_n} of ${m.of}` : `Step ${m.step_n}`) : "Step";
+  const menu = (m.menu || []).map((x) => ({ i: x.i, text: x.text, chosen: m.kind === "step" && x.i === m.choice, isDefault: x.i === m.default }));
+  const out = {
+    kind: m.kind, title: `${prog}${m.phase ? `, ${m.phase}` : ""}${where ? `: ${where}` : ""}`, stepId: m.step_id ?? "", menu,
+    by: "", byText: "", reply: "", result: "", hard: "", local: "", invalid: 0, text: m.text || "",
+  };
+  if (m.kind === "needs_person") return out;
+  out.by = m.by ?? "";
+  out.byText = BY_TEXT[m.by] ? `answered by ${BY_TEXT[m.by]}` : m.by ? `answered by ${m.by}` : "";
+  if (m.requested_by === "person" && out.byText) out.byText += ", requested by the person";
+  out.reply = typeof m.reply === "string" ? m.reply : "";
+  out.result = m.result ? String(m.result).replace(/_/g, " ") : "";
+  if (Number.isFinite(m.hard_before) && Number.isFinite(m.hard_after)) out.hard = `HARD ${m.hard_before} -> ${m.hard_after}`;
+  if (m.local && typeof m.local === "object") out.local = `local HARD ${m.local.hard ?? "?"}, soft ${fmt(m.local.soft ?? 0, 2)}`;
+  out.invalid = m.invalid ?? 0;
+  return out;
+}
+
+/** The extra line a notice of an assembler run carries (`kind` plan_changed ...), or "". */
+export function chatNoticeExtra(m) {
+  if (m.kind === "plan_changed") {
+    const bit = (h) => (typeof h === "string" ? h.replace(/^sha256:/, "").slice(0, 8) : "?");
+    return `plan ${bit(m.plan_hash_before)} -> ${bit(m.plan_hash_after)}${m.by ? `, by ${m.by}` : ""}${m.tool ? ` (${m.tool})` : ""}`;
+  }
+  return "";
 }
 
 /** The line already drawn for the job a closing notice (`kind: "job_end"`) is about, else null: draw it new. */
@@ -586,7 +664,7 @@ export function flowView(flow, { name = "", running = {} } = {}) {
 // ---- AI chat ---------------------------------------------------------------------------------------------------
 
 // Roles the daemon can start today; the quick-action mapping keeps the others for when they exist.
-const CHAT_ROLES_AVAILABLE = ["placer", "planner", "flow", "ask"];
+const CHAT_ROLES_AVAILABLE = ["placer", "planner", "flow", "ask", "assembler"];
 const Q_WRITES_ROLES = ["placer", "flow"];
 const QUICK = {
   missing: { label: "What is missing", text: "What does this board still need before placement? Do not change anything.", writes: false, roles: null },
@@ -877,10 +955,10 @@ export function asmCardView(card, { chosen = null, into = "" } = {}) {
   return v;
 }
 
-/** The cluster id inside a step id (`phase:cluster:n`), or `""`. */
+/** The cluster id inside a step id (`phase:cluster:n`), or `""` (the fill step has none: it places the loose parts). */
 export function stepCluster(stepId) {
   const p = typeof stepId === "string" ? stepId.split(":") : [];
-  return p.length >= 3 ? p.slice(1, -1).join(":") : "";
+  return p.length >= 3 && p[0] !== "fill" ? p.slice(1, -1).join(":") : "";
 }
 
 /** The body of the "let copperlint decide N steps" call; N is clamped to 1..1000, junk gives the default. */
@@ -902,13 +980,20 @@ export function asmStepText(res) {
   return "Done";
 }
 
+/** The review of a plan as `{state, by, at}`: the daemon sends a string (older) or an object (newer). */
+export function reviewOf(review) {
+  if (typeof review === "string") return { state: review };
+  if (review && typeof review === "object") return { ...review, state: typeof review.state === "string" ? review.state : "none" };
+  return { state: "none" };
+}
+
 /**
  * The review block. `name` is the person's name, `dismissed` the plan hash stored by "Not now".
  * The offer shows while the effective state is `none` and this plan hash was not dismissed.
  */
 export function reviewView(summary, name = "", dismissed = "") {
   if (!summary) return null;
-  const r = summary.review || { state: "none" };
+  const r = reviewOf(summary.review);
   const state = ["skipped", "reviewed"].includes(r.state) ? r.state : "none";
   const who = r.by ? ` by ${r.by}` : "";
   const when = r.at ? ` at ${r.at}` : "";
@@ -947,10 +1032,14 @@ export function shapesOnPicture(meta, shapes, width) {
   });
 }
 
-/** The cluster to draw in KiCad when the assembly asks for a person, once per plan hash and step; else null. */
-export function asmEscalationFocus(d, info, seen) {
-  if (!d?.needs_person || !d.current || !info?.overlays?.layer) return null;
+/**
+ * The cluster to show on the board picture when the assembly asks for a person, once per plan hash and step; else
+ * null. A fill step has no cluster, so there is nothing to show. Drawing in KiCad stays a click ("Show in KiCad").
+ */
+export function asmEscalationFocus(d, seen) {
+  if (!d?.needs_person || !d.current) return null;
+  const focus = stepCluster(d.current);
+  if (!focus) return null;
   const key = `${d.plan_hash}|${d.current}`;
-  if (seen === key) return null;
-  return { key, focus: stepCluster(d.current) || null };
+  return seen === key ? null : { key, focus };
 }

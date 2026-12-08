@@ -134,14 +134,15 @@ class JobWaiter:
             base = JOB_WAIT_MAX_S.get(kind, 600.0)
         return max(0.0, min(base, self.budget_left()))
 
-    def wait(self, rec: JobRecord) -> JsonDict:
+    def wait(self, rec: JobRecord, own: bool = True) -> JsonDict:
         """The job's final view, or its last running view with ``waited_s`` and a ``note`` when the wait
-        ended first (time limit, or Stop; on Stop the job is cancelled)."""
+        ended first (time limit, or Stop; on Stop the job is cancelled, unless it is not this chat's:
+        ``own`` false)."""
         limit = self.limit(rec.kind, rec.cap_s)
         waited = 0.0
         while True:
             if self.stopped():
-                return self._stop(rec, waited)
+                return self._stop(rec, waited, own)
             if waited >= limit:
                 view = dict(rec.view)
                 view["waited_s"] = round(waited, 1)
@@ -161,17 +162,34 @@ class JobWaiter:
             if is_final(out):
                 return out
 
-    def _stop(self, rec: JobRecord, waited: float) -> JsonDict:
-        """Stop pressed: cancel the job (nothing is applied) and report how it ended."""
+    def _stop(self, rec: JobRecord, waited: float, own: bool = True) -> JsonDict:
+        """Stop pressed: cancel the job (nothing is applied) and report how it ended. A job this chat did
+        not start is left running: no call is made."""
+        if not own:
+            view = dict(rec.view)
+            view["waited_s"] = round(waited, 1)
+            view["note"] = "stopped waiting; the job is not this chat's and keeps running"
+            return view
         rec.stopped = True
         view = cancel(self.call, rec)
         view["waited_s"] = round(waited, 1)
         if is_final(view) and view.get("status") == "cancelled":
-            view["note"] = "stopped by the person; the job was cancelled and nothing was applied"
+            view["note"] = f"stopped by the person; the job was cancelled; {cancelled_effect(rec.kind, view)}"
         else:
             view["note"] = "stopped by the person; the job may still be winding down"
         self.progress(rec)
         return view
+
+
+def cancelled_effect(kind: str, view: Mapping[str, Any]) -> str:
+    """What a cancelled job left behind: a placer job applies nothing, an assembly job keeps its steps."""
+    if kind != "assembly":
+        return "nothing was applied"
+    res = view.get("result")
+    n = res.get("steps") if isinstance(res, dict) else None  # pyright: ignore[reportUnknownMemberType]
+    if isinstance(n, int) and not isinstance(n, bool):
+        return f"{n} steps were already committed and stay on the board"
+    return "steps already taken stay on the board"
 
 
 def cancel(call: Caller, rec: JobRecord) -> JsonDict:

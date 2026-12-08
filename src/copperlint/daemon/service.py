@@ -200,7 +200,14 @@ class BoardSessionService(Protocol):
 
     # -- staged assembly (plan file under copperlint/, steps through the HARD gate)
     def get_assembly(
-        self, kind: str, cluster: str | None, cursor: str | None, actor: str = "cli"
+        self,
+        kind: str,
+        cluster: str | None,
+        cursor: str | None,
+        actor: str = "cli",
+        *,
+        compact: bool = False,
+        ids: bool = False,
     ) -> JsonDict: ...
     def assembly_step(
         self,
@@ -208,8 +215,11 @@ class BoardSessionService(Protocol):
         actor: str,
         source: str | None = None,
         on_step: Callable[[], None] | None = None,
+        should_yield: Callable[[], bool] | None = None,
     ) -> JsonDict: ...
-    def propose_assembly(self, args: Mapping[str, Any], actor: str) -> JsonDict: ...
+    def propose_assembly(
+        self, args: Mapping[str, Any], actor: str, should_yield: Callable[[], bool] | None = None
+    ) -> JsonDict: ...
     def set_assembly_review(self, state: str, by: str, actor: str) -> JsonDict: ...
     def assembly_shapes(self, focus: str | None = None) -> JsonDict: ...
     def render_assembly_overlays(self, parts: Sequence[str], focus: str | None, actor: str) -> JsonDict: ...

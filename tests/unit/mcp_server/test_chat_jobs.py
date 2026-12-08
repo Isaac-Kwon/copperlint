@@ -280,3 +280,43 @@ def test_every_request_is_counted_also_a_refused_one_and_one_that_failed(make_en
     sent = s.chats.sent(cid)["requests"]
     assert eg["requests"] == 2 and eg["bytes"] == 65 and len(sent) == 2
     assert [r["bytes"] for r in sent] == [40, 25] and eg["tokens_in"] == 10
+
+
+def test_a_cancelled_assembly_job_says_its_steps_stay(make_env: MakeEnv) -> None:
+    from copperlint.chat.jobs import JobRecord, cancelled_effect
+
+    assert cancelled_effect("place", {}) == "nothing was applied"
+    assert "stay on the board" in cancelled_effect("assembly", {})
+    assert cancelled_effect("assembly", {"result": {"steps": 7}}).startswith("7 steps were already committed")
+    jobs = FakeJobs(slices=99)
+    s = setup(make_env(), [], jobs)
+    cid = s.start()
+    chat = s.chats.get(cid)
+    chat.jobs["job-1"] = JobRecord(
+        "job-1", "assembly", "assembly_step", {"job": "job-1", "status": "running"}
+    )
+    s.chats.cancel_job(cid, "job-1")
+    text = s.chats.view(cid)["items"][-1]["text"]
+    assert "nothing was applied" not in text and "stay on the board" in text
+
+
+def test_stop_while_waiting_for_a_job_the_chat_does_not_own_cancels_nothing() -> None:
+    from copperlint.chat.jobs import JobRecord, JobWaiter
+
+    calls: list[str] = []
+
+    def call(tool: str, args: JsonDict) -> tuple[JsonDict, bool]:
+        calls.append(tool)
+        return {"job": args["job"], "status": "running"}, False
+
+    def waiter() -> JobWaiter:
+        return JobWaiter(
+            call, lambda: 0.0, stopped=lambda: True, progress=lambda r: None,
+            budget_left=lambda: 100.0, spent=lambda dt: None,
+        )  # fmt: skip
+
+    rec = JobRecord("job-7", "assembly", "assembly_step", {"job": "job-7", "status": "running"})
+    view = waiter().wait(rec, own=False)
+    assert calls == [] and view["status"] == "running" and not rec.stopped
+    waiter().wait(rec, own=True)
+    assert calls == ["cancel_job"] and rec.stopped

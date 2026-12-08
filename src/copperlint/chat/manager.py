@@ -31,6 +31,7 @@ from copperlint.chat.jobs import (
     JobRecord,
     JobWaiter,
     cancel,
+    cancelled_effect,
     cut_view,
     final_text,
     is_final,
@@ -107,6 +108,9 @@ ROLE_TOOLS: dict[str, tuple[str, ...]] = {
     "planner": (
         *READ_TOOLS,
         "get_planner_context",
+        "get_pins",
+        "get_board_digest",
+        "get_project_docs",
         "propose_intent",
         "get_assembly",
         "propose_assembly",
@@ -121,8 +125,9 @@ ROLE_TOOLS: dict[str, tuple[str, ...]] = {
     ),
     "flow": tuple(n for n in schemas.TOOL_NAMES if n not in ("list_sessions", "open_session")),
 }
-HIDDEN_ARGS = ("session", "allow_hard_increase")
-"""Never offered to the chat model: the session is fixed, and a chat never asks to raise HARD."""
+HIDDEN_ARGS = ("session", "allow_hard_increase", "source")
+"""Never offered to the chat model: the session is fixed, a chat never asks to raise HARD, and only the
+harness says who answered a step (``source``)."""
 
 
 @dataclass(frozen=True)
@@ -224,6 +229,10 @@ class ChatSettings:
         answer_mode = text("answer_mode", 16, "choice") or "choice"
         if answer_mode not in ANSWER_MODES:
             raise ServiceError("invalid_arguments", f"answer_mode must be one of {', '.join(ANSWER_MODES)}")
+        if answer_mode == "tools":
+            raise ServiceError(
+                "invalid_arguments", "answer_mode tools is not available yet; use choice (a numbered menu)"
+            )
         max_steps = doc.get("max_steps")
         if max_steps is not None and (
             not isinstance(max_steps, int) or isinstance(max_steps, bool) or not 1 <= max_steps <= 1000
@@ -608,7 +617,7 @@ class ChatManager:
         return chat.summary()
 
     def cancel_job(self, cid: str, job: str) -> JsonDict:
-        """The person cancels a job this chat started; nothing of it is applied."""
+        """The person cancels a job this chat started (a placer job applies nothing; assembly steps stay)."""
         chat = self.get(cid)
         rec = chat.jobs.get(job)
         if rec is None:
@@ -618,7 +627,9 @@ class ChatManager:
         self._show_job(chat, rec)
         if not was_final:
             if view.get("status") == "cancelled":
-                chat.add({"role": "notice", "text": f"You cancelled {job}; nothing was applied."})
+                chat.add(
+                    {"role": "notice", "text": f"You cancelled {job}; {cancelled_effect(rec.kind, view)}."}
+                )
             else:
                 chat.add(
                     {"role": "notice", "text": f"{job} could not be cancelled: it is {view.get('status')}."}
@@ -663,14 +674,14 @@ class ChatManager:
             self._record_sent(chat, reply, step_id)
             return reply
 
-        def wait_job(job: str) -> JsonDict:
+        def wait_job(job: str, own: bool) -> JsonDict:
             rec = chat.jobs.get(job)
             if rec is None:
                 rec = JobRecord(job, "assembly", "assembly_step", {"job": job, "status": "running"})
-                chat.jobs[job] = rec
+                if own:  # a job somebody else started is waited for, but it is not this chat's to cancel
+                    chat.jobs[job] = rec
             self._show_job(chat, rec)
-            view = self._waiter(chat).wait(rec)
-            return view
+            return self._waiter(chat).wait(rec, own)
 
         host = Host(
             call=self._caller(chat),
@@ -693,6 +704,8 @@ class ChatManager:
             max_steps_setting=s.max_steps,
             endpoint=chat.provider.endpoint,
             transport=chat.provider.transport,
+            provider_name=s.provider,
+            model_name=s.model,
             max_steps=s.max_steps,
         )
 
@@ -741,10 +754,14 @@ class ChatManager:
                 chat.status = "running"
                 chat.stop.clear()
                 chat.job_wait_s = 0.0
+            at_person = run.state == "waiting_person"
             if action == "decide_rest":
                 run.take_over()
             self._emit(chat)
-            self._spawn(chat, run.decide_step if action == "decide" else run.resume)
+            # at a step that waits for a person, "the rest" decides that step too (policy mode is on)
+            # instead of reading it again and escalating once more
+            decide = action == "decide" or (action == "decide_rest" and at_person)
+            self._spawn(chat, run.decide_step if decide else run.resume)
         self._emit(chat)
         return chat.summary()
 
@@ -871,7 +888,7 @@ class ChatManager:
                 self._show_job(chat, rec)
             if rec.stopped:
                 if rec.view.get("status") == "cancelled":
-                    notes.append(f"{rec.job} was cancelled; nothing was applied.")
+                    notes.append(f"{rec.job} was cancelled; {cancelled_effect(rec.kind, rec.view)}.")
                 elif not rec.final and rec.kind in CANCELLABLE:
                     notes.append(f"{rec.job} still runs and applies its result as one undoable step.")
                 elif not rec.final:
@@ -977,7 +994,10 @@ class ChatManager:
             args = {**args, "expected_plan_hash": chat.plan_hash}
         out, is_error = call(name, args)
         if not is_error and name in ("get_assembly", "propose_assembly"):
-            h = out.get("plan_hash") if name == "get_assembly" else out.get("plan_hash_after")
+            if name == "get_assembly":
+                h = out.get("plan_hash")
+            else:  # a dry run wrote nothing: the plan did not change
+                h = out.get("plan_hash_after") if out.get("written") is True else None
             if isinstance(h, str) and h:
                 chat.plan_hash = h
         job = None if is_error else launched_job(name, out)
