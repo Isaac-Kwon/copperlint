@@ -498,3 +498,16 @@ def test_the_egress_notice_shows_at_every_run_start() -> None:
     run.start("1 step")
     run.start("1 step")
     assert len(sim.notices("egress")) == 2
+
+
+def test_step_items_carry_the_step_number_as_step_n_and_n_stays_the_message_index() -> None:
+    sim = Sim([card_n(7), card_n(8)])
+    run = sim.run()
+    run.start("go")
+    assert [m["step_n"] for m in sim.steps()] == [7, 8]
+    assert all("n" not in m for m in sim.steps())  # the manager's Chat.add sets n
+    c = card_n(9)
+    c["needs_person"] = True
+    sim = Sim([c])
+    sim.run().start("go")
+    assert sim.notices("needs_person")[0]["step_n"] == 9
