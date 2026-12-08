@@ -53,7 +53,9 @@ def test_zip_layout_follows_the_pcm_plugin_rules() -> None:
         "start.py",
         "launcher.py",
         "requirements.txt",
+        "copperlint-requirements.txt",
         "launcher.json",
+        "progress.py",
         "icon-48.png",
     ):
         assert f"plugins/{must}" in got
@@ -77,6 +79,8 @@ def test_metadata_has_the_required_keys_and_one_ipc_version() -> None:
         assert key in meta
     assert meta["type"] == "plugin" and meta["license"] == "MIT"
     assert re.fullmatch(r"^[a-zA-Z][-a-zA-Z0-9.]{0,98}[a-zA-Z0-9]$", meta["identifier"])
+    plugin_json = json.loads((ROOT / "plugin" / "plugin.json").read_text(encoding="utf-8"))
+    assert meta["identifier"] == plugin_json["identifier"]  # one name for the package and the plugin
     assert len(meta["description"]) <= 150
     (v,) = meta["versions"]
     assert v["version"] == "1.2.3" and v["runtime"] == "ipc" and v["kicad_version"] == "10.0"
@@ -95,19 +99,33 @@ def test_metadata_and_repository_validate_against_kicads_v1_schema() -> None:
     jsonschema.validate(json.loads(files["packages.json"]), {**sub, "$ref": "#/definitions/PackageArray"})
 
 
-def test_requirements_pin_the_wheel_by_url_and_kicad_python() -> None:
-    reqs = zipfile.ZipFile(io.BytesIO(build())).read("plugins/requirements.txt").decode().splitlines()
+def test_the_packages_pin_the_wheel_by_url_and_kicad_python() -> None:
+    z = zipfile.ZipFile(io.BytesIO(build()))
+    reqs = z.read("plugins/copperlint-requirements.txt").decode().splitlines()
     assert reqs[0] == (
         "copperlint @ https://github.com/Isaac-Kwon/copperlint/releases/download/v1.2.3/copperlint-1.2.3-py3-none-any.whl"
     )
     assert any(r.startswith("kicad-python==") for r in reqs)
-    pypi = zipfile.ZipFile(io.BytesIO(build(source="pypi"))).read("plugins/requirements.txt").decode()
+    pypi = (
+        zipfile.ZipFile(io.BytesIO(build(source="pypi"))).read("plugins/copperlint-requirements.txt").decode()
+    )
     assert pypi.splitlines()[0] == "copperlint==1.2.3"
 
 
-def test_launcher_json_uses_the_interpreter_placeholder_not_a_path() -> None:
+def test_kicads_own_requirements_install_nothing() -> None:
+    """KiCad shows no progress while it runs pip and the button stays dead until pip ends, so KiCad gets a
+    file with comments only (pip accepts it) and the progress window installs the packages."""
+    text = zipfile.ZipFile(io.BytesIO(build())).read("plugins/requirements.txt").decode()
+    assert text.strip() and all(
+        not line.strip() or line.lstrip().startswith("#") for line in text.splitlines()
+    )
+    assert "copperlint-requirements.txt" in text
+
+
+def test_launcher_json_uses_the_interpreter_placeholder_and_names_the_packages() -> None:
     launcher = json.loads(zipfile.ZipFile(io.BytesIO(build())).read("plugins/launcher.json"))
     assert launcher["command"] == ["{python}", "-m", "copperlint"]
+    assert launcher["requirements"] == "copperlint-requirements.txt"
 
 
 def test_plugin_files_in_the_zip_equal_the_source_files() -> None:

@@ -19,7 +19,11 @@ from typing import Any
 from copperlint.daemon import client
 from copperlint.daemon.runtime import DaemonInfo, Paths, ensure_daemon
 
-IDENTIFIER = "copperlint"
+# KiCad skips a plugin whose identifier is not reverse-DNS (it searches for [\w\d]{2,}\.[\w\d]+\.[\w\d]+):
+# no environment, no button, no message. Same as the PCM package identifier.
+IDENTIFIER = "dev.isaack.copperlint"
+OLD_IDENTIFIERS = ("copperlint", "io.github.isaac-kwon.copperlint")  # earlier versions; still ours
+FOLDER = "copperlint"  # the folder install-plugin writes in KiCad's plugins folder
 ACTIONS = ("start", "lint", "show", "clear")
 KICAD_VERSION = "10.0"
 LAUNCHER_SCHEMA = "copperlint/plugin-launcher@0"
@@ -28,6 +32,11 @@ EXIT_ERROR = 2
 
 Notify = Callable[[str], None]
 Opener = Callable[[str], Any]
+Step = Callable[[str, str], None]
+
+
+def _no_step(key: str, text: str) -> None:
+    pass
 
 
 # ---- where the plugin lives -----------------------------------------------------------------------------
@@ -92,12 +101,12 @@ def install_plugin(
         out(f"error: {exc}")
         return EXIT_ERROR
     root = dest_root or kicad_plugins_dir(version)
-    target = root / IDENTIFIER
+    target = root / FOLDER
     if target.exists():
         try:
-            mine = (
-                json.loads((target / "plugin.json").read_text(encoding="utf-8")).get("identifier")
-                == IDENTIFIER
+            mine = json.loads((target / "plugin.json").read_text(encoding="utf-8")).get("identifier") in (
+                IDENTIFIER,
+                *OLD_IDENTIFIERS,
             )
         except (OSError, ValueError, AttributeError):
             mine = False
@@ -164,8 +173,10 @@ def run_action(
     warn: Notify = _warning_box,
     opener: Opener = webbrowser.open,
     ensure: Callable[[Paths], DaemonInfo] = ensure_daemon,
+    step: Step = _no_step,
 ) -> int:
-    """One toolbar action. Returns the exit code; problems are shown with ``notify``."""
+    """One toolbar action. Returns the exit code; problems are shown with ``notify``. ``step`` hears each
+    stage (key, sentence) before it starts, for the plugin's progress window."""
     env = os.environ if env is None else env
     if action not in ACTIONS:
         notify(f"unknown copperlint action {action!r}")
@@ -174,6 +185,7 @@ def run_action(
     if action != "show" and not sock:
         notify("copperlint must be started from KiCad (KICAD_API_SOCKET is not set).")
         return EXIT_ERROR
+    step("daemon", "Starting the copperlint background program")
     try:
         info = ensure(paths or Paths.from_env())
     except RuntimeError as exc:
@@ -182,20 +194,24 @@ def run_action(
     try:
         sid: str | None = None
         if sock:
+            step("session", "Connecting to KiCad and reading the board")
             body: dict[str, Any] = {"mode": "live", "kicad_socket": sock}
             if env.get("KICAD_API_TOKEN"):
                 body["kicad_token"] = env["KICAD_API_TOKEN"]
             opened = client.call(info, "POST", "/api/v1/sessions", body)
             sid = opened["session"]
         if action in ("start", "show"):
+            step("window", "Opening the copperlint window")
             url = client.call(info, "POST", "/api/v1/launch-code", {"session": sid})["url"]
             opener(url)
             text = overlay_warning(opened) if sock else None
             if text:
                 warn(text)
         elif action == "lint":
+            step("lint", "Linting the board")
             client.call(info, "POST", f"/api/v1/sessions/{sid}/lint", {})
         elif action == "clear":
+            step("clear", "Removing the marker shapes")
             client.call(info, "POST", f"/api/v1/sessions/{sid}/overlays/clear", {})
     except client.DaemonHttpError as exc:
         notify(f"copperlint: {exc}")
@@ -204,3 +220,30 @@ def run_action(
         notify(f"copperlint could not reach its daemon: {exc}")
         return EXIT_ERROR
     return EXIT_OK
+
+
+# ---- progress mode --------------------------------------------------------------------------------------
+
+
+def _emit(doc: Mapping[str, Any]) -> None:
+    """One JSON line on stdout for the plugin's progress window (``plugin/progress.py``)."""
+    out = sys.stdout if sys.stdout is not None else sys.__stdout__
+    if out is None:
+        return
+    out.write(json.dumps(doc, ensure_ascii=False, sort_keys=True) + "\n")
+    out.flush()
+
+
+def run_action_with_progress(action: str, env: Mapping[str, str] | None = None) -> int:
+    """``plugin-action --progress``: like :func:`run_action`, but stages, errors and the window URL are JSON
+    lines on stdout for the progress window, which opens the URL itself. The save warning stays a box."""
+    code = run_action(
+        action,
+        env,
+        notify=lambda text: _emit({"error": text}),
+        opener=lambda url: _emit({"url": url}),
+        step=lambda key, text: _emit({"step": key, "text": text}),
+    )
+    if code == EXIT_OK:
+        _emit({"done": True})
+    return code

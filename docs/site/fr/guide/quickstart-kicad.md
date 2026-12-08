@@ -1,5 +1,5 @@
 ---
-translates: b5ed3d130051
+translates: b6fa27cc16df
 ---
 
 # Démarrage rapide : utiliser copperlint dans KiCad
@@ -39,17 +39,24 @@ C'est le chemin le plus court : pas de terminal, pas de `uv`, pas de copie du d�
 3. Dans l'onglet **Plugins**, sélectionnez **copperlint**, appuyez sur **Install**, puis sur **Apply Pending Changes**.
 4. Lorsque KiCad demande *« This plugin requires the KiCad API, which is currently disabled ... Would you like to enable it? »*, répondez
    **Yes**. (Si vous avez répondu No, cochez vous-même *Preferences > Plugins > Enable KiCad API*, comme à l'étape 2 ci-dessous.)
-5. KiCad crée alors un environnement Python privé pour le plugin et y installe copperlint et `kicad-python`. La première fois,
-   cela prend une minute ou deux et télécharge environ 100 Mo de paquets Python. Le bouton de la barre d'outils n'apparaît qu'une fois cela terminé : ouvrez
-   donc l'éditeur de PCB et attendez le bouton **copperlint: start session** dans la barre d'outils du haut.
-6. Ouvrez votre carte dans l'éditeur de PCB et appuyez sur le bouton. copperlint démarre son programme d'arrière-plan, se connecte à cette instance de KiCad et
-   ouvre sa fenêtre dans votre navigateur.
+5. KiCad crée alors un environnement Python privé pour le plugin. Cela prend quelques secondes et n'affiche rien ; ensuite le bouton
+   **copperlint: start session** apparaît dans la barre d'outils du haut de l'éditeur de PCB. S'il n'est pas encore là, patientez un
+   instant et rouvrez l'éditeur de PCB.
+6. Ouvrez votre carte dans l'éditeur de PCB et appuyez sur le bouton. Une page copperlint s'ouvre aussitôt dans votre navigateur et coche
+   chaque étape à mesure qu'elle s'exécute. La première fois, elle télécharge copperlint et `kicad-python` dans l'environnement du plugin
+   (environ 100 Mo de paquets Python, une minute ou deux) et affiche la progression de pip. Elle démarre ensuite le programme
+   d'arrière-plan de copperlint et se connecte à cette instance de KiCad, puis la même page devient la fenêtre copperlint. Les appuis
+   suivants sautent le téléchargement.
 
 Si vous avez installé le plugin depuis un fichier `.zip` (*Install from File...* dans le gestionnaire), les étapes sont les mêmes à partir de l'étape 3.
 Pour mettre à jour, ouvrez le gestionnaire et appuyez sur **Update** lorsqu'il affiche une nouvelle version. Si le bouton n'apparaît pas ou ne fait rien
 après une mise à jour, faites un clic droit sur l'action copperlint dans *Preferences > PCB Editor > Plugins* et choisissez **Recreate Plugin
 Environment**. Sous Linux, KiCad utilise le premier `python3` de votre `PATH` pour cet environnement (il lui faut le module `venv`) ; sous
 Windows et macOS, KiCad utilise son propre Python.
+
+Vous aviez la version 0.1.0 ? Désinstallez-la d'abord dans le gestionnaire, puis installez la nouvelle version : l'identifiant
+du paquet a changé, KiCad y voit donc un autre paquet et ne fait pas de mise à jour sur place. La version 0.1.0 ne s'est
+jamais chargée dans KiCad, vous ne perdez donc rien.
 
 Utilisez soit cette installation, soit l'installation développeur ci-dessous, pas les deux : toutes deux enregistrent un plugin nommé `copperlint`.
 
@@ -242,9 +249,10 @@ continuer. *Revert to checkpoint* dans l'onglet Controls revient en arrière de 
 
 | Problème | Cause et solution |
 | --- | --- |
-| Aucun bouton **copperlint** après l'installation depuis le Plugin and Content Manager | KiCad construit encore l'environnement Python du plugin (première installation : une minute ou deux), le téléchargement a échoué (pas de réseau, ou un proxy), ou l'API est désactivée. Patientez, puis rouvrez l'éditeur de PCB ; si le bouton reste absent, utilisez *Recreate Plugin Environment* (voir plus haut). Sous Linux, `python3` avec le module `venv` doit être dans le `PATH`. |
+| Aucun bouton **copperlint** après l'installation depuis le Plugin and Content Manager | KiCad construit encore l'environnement Python du plugin (quelques secondes), ou l'API est désactivée. Patientez, puis rouvrez l'éditeur de PCB ; si le bouton reste absent, utilisez *Recreate Plugin Environment* (voir plus haut). Sous Linux, `python3` avec le module `venv` doit être dans le `PATH`. |
+| La page copperlint indique que l'installation a échoué | Pas de réseau, un proxy, ou GitHub injoignable. *Details* sur la page affiche la sortie de pip. Rétablissez la connexion et appuyez de nouveau sur le bouton : l'installation est relancée. |
 | Aucun bouton **copperlint** dans l'éditeur de PCB (installation développeur) | Le dossier du plugin n'est pas celui que lit KiCad (vérifiez avec `install-plugin --print-dir`), KiCad n'a pas été redémarré ou actualisé (*Tools > External Plugins > Refresh Plugins*), aucun interpréteur Python n'est choisi dans *Preferences > Plugins*, ou vous êtes dans le gestionnaire de projets et non dans l'éditeur de PCB. |
-| Le clic sur le bouton ne fait rien | La boîte d'erreur (Windows) ou la sortie stderr de KiCad nomme le problème. Cas fréquent : la copie du dépôt ou son `.venv` a été déplacée ou reconstruite après `install-plugin` ; exécutez de nouveau `install-plugin`. |
+| Le clic sur le bouton ne fait rien | Une page copperlint devrait s'ouvrir aussitôt dans le navigateur. Si aucune ne s'ouvre, la boîte d'erreur (Windows) ou la sortie stderr de KiCad nomme le problème. Cas fréquent : la copie du dépôt ou son `.venv` a été déplacée ou reconstruite après `install-plugin` ; exécutez de nouveau `install-plugin`. |
 | « Cannot connect to KiCad » ou *No running KiCad ... found* dans la boîte de dialogue Open | L'API est désactivée (étape 2) ou KiCad n'a pas été redémarré après son activation. Un KiCad sans carte ouverte, ou encore en chargement, ne répond pas encore. Avec un KiCad Flatpak, le dossier des plugins et le socket se trouvent sous `~/.var/app/org.kicad.KiCad/` (utilisez `--dest` pour le dossier). |
 | Plusieurs fenêtres KiCad | Le bouton de la barre d'outils utilise toujours le KiCad dans lequel on a cliqué. La boîte de dialogue **Open...** liste toutes les instances qu'elle peut atteindre. Sous **Windows, seul le premier KiCad démarré a un point d'accès d'API** ; les autres ne peuvent pas être rattachés. Sous Linux et macOS, chaque instance a son propre socket. |
 | Les constats ne changent pas après une modification | Les déplacements, rotations, retournements de composants, les pistes, vias, zones, le contour et les listes de nets sont suivis automatiquement (le cuivre quelques secondes plus tard). Les modifications de pastilles ne le sont pas : appuyez sur *Lint now*. Le cuivre n'est vérifié que tant que la fenêtre copperlint est visible. Si le badge indique *busy*, une boîte de dialogue KiCad ou un glisser-déposer est en cours. |

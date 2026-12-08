@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -118,3 +119,55 @@ def test_start_and_show_warn_when_markers_are_on_the_board(harness: Harness) -> 
 def test_the_warning_is_silent_without_markers() -> None:
     assert plugin.overlay_warning({"overlays": {"layer": "User.1", "count": 0}}) is None
     assert plugin.overlay_warning({}) is None
+
+
+def test_each_stage_is_announced_before_it_runs(harness: Harness) -> None:
+    steps: list[str] = []
+    code = plugin.run_action(
+        "start",
+        ENV,
+        Paths(Path("."), Path("."), Path(".")),
+        notify=harness.messages.append,
+        warn=harness.warnings.append,
+        opener=lambda url: steps.append("opened"),
+        ensure=harness.ensure,
+        step=lambda key, text: steps.append(key),
+    )
+    assert code == 0 and steps == ["daemon", "session", "window", "opened"]
+    steps.clear()
+    plugin.run_action(
+        "lint",
+        ENV,
+        Paths(Path("."), Path("."), Path(".")),
+        ensure=harness.ensure,
+        step=lambda k, t: steps.append(k),
+    )
+    assert steps == ["daemon", "session", "lint"]
+
+
+def test_progress_mode_prints_json_lines_instead_of_opening_a_browser(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def fake(action: str, env: object = None, **kw: object) -> int:
+        kw["step"]("daemon", "Starting")  # type: ignore[operator]
+        kw["opener"]("http://127.0.0.1:9/launch?code=c")  # type: ignore[operator]
+        return 0
+
+    monkeypatch.setattr(plugin, "run_action", fake)
+    assert plugin.run_action_with_progress("start") == 0
+    lines = [json.loads(x) for x in capsys.readouterr().out.splitlines()]
+    assert lines == [
+        {"step": "daemon", "text": "Starting"},
+        {"url": "http://127.0.0.1:9/launch?code=c"},
+        {"done": True},
+    ]
+
+    def failing(action: str, env: object = None, **kw: object) -> int:
+        kw["notify"]("copperlint daemon did not start: x")  # type: ignore[operator]
+        return 2
+
+    monkeypatch.setattr(plugin, "run_action", failing)
+    assert plugin.run_action_with_progress("start") == 2
+    assert [json.loads(x) for x in capsys.readouterr().out.splitlines()] == [
+        {"error": "copperlint daemon did not start: x"}
+    ]

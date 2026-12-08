@@ -35,17 +35,23 @@ This is the shortest path: no terminal, no `uv`, no checkout. You need KiCad **1
 3. On the **Plugins** tab select **copperlint**, press **Install**, then **Apply Pending Changes**.
 4. When KiCad asks *"This plugin requires the KiCad API, which is currently disabled ... Would you like to enable it?"*, answer
    **Yes**. (If you answered No, tick *Preferences > Plugins > Enable KiCad API* yourself, as in step 2 below.)
-5. KiCad now makes a private Python environment for the plugin and installs copperlint and `kicad-python` into it. The first time
-   this needs a minute or two and downloads about 100 MB of Python packages. The toolbar button appears only when this is done, so
-   open the PCB editor and wait for the **copperlint: start session** button in the top toolbar.
-6. Open your board in the PCB editor and press the button. copperlint starts its background program, attaches to this KiCad and
-   opens its window in your browser.
+5. KiCad now makes a private Python environment for the plugin. This takes a few seconds and shows nothing; then the
+   **copperlint: start session** button appears in the top toolbar of the PCB editor. If it is not there yet, wait a moment and
+   reopen the PCB editor.
+6. Open your board in the PCB editor and press the button. A copperlint page opens in your browser at once and ticks off each
+   step as it runs. The first time, it downloads copperlint and `kicad-python` into the plugin's environment (about 100 MB of
+   Python packages, a minute or two) and shows pip's progress. Then it starts copperlint's background program and attaches to
+   this KiCad, and the same page becomes the copperlint window. Later presses skip the download.
 
 If you installed from a `.zip` file instead (*Install from File...* in the manager), the steps are the same from step 3 on.
 To update, open the manager and press **Update** when it shows a new version. If the button does not appear or does nothing
 after an update, right-click the copperlint action in *Preferences > PCB Editor > Plugins* and choose **Recreate Plugin
 Environment**. On Linux KiCad uses the first `python3` on your `PATH` for that environment (it needs the `venv` module); on
 Windows and macOS KiCad uses its own Python.
+
+Coming from version 0.1.0? Uninstall it in the manager first, then install the new version: the package identifier
+changed, so KiCad sees a different package and does not update in place. Version 0.1.0 never loaded in KiCad, so
+nothing is lost.
 
 Use either this installation or the developer one below, not both: both register a plugin named `copperlint`.
 
@@ -238,9 +244,10 @@ continues. *Revert to checkpoint* in the Controls tab goes back several steps at
 
 | Problem | Cause and fix |
 | --- | --- |
-| No **copperlint** button after installing from the Plugin and Content Manager | KiCad is still building the plugin's Python environment (first install: a minute or two), the download failed (no network, or a proxy), or the API is off. Wait, then reopen the PCB editor; if it stays missing, use *Recreate Plugin Environment* (see above). On Linux, `python3` with the `venv` module must be on `PATH`. |
+| No **copperlint** button after installing from the Plugin and Content Manager | KiCad is still making the plugin's Python environment (a few seconds), or the API is off. Wait, then reopen the PCB editor; if it stays missing, use *Recreate Plugin Environment* (see above). On Linux, `python3` with the `venv` module must be on `PATH`. |
+| The copperlint page says the install failed | No network, a proxy, or GitHub could not be reached. *Details* on the page shows pip's output. Fix the connection and press the button again: it retries the install. |
 | No **copperlint** button in the PCB editor (developer install) | The plugin folder is not the one KiCad reads (check with `install-plugin --print-dir`), KiCad was not restarted or refreshed (*Tools > External Plugins > Refresh Plugins*), no Python interpreter is chosen in *Preferences > Plugins*, or you are in the project manager and not in the PCB editor. |
-| Clicking the button does nothing | The error box (Windows) or KiCad's stderr names the problem. A common one: the checkout or its `.venv` moved or was rebuilt after `install-plugin`; run `install-plugin` again. |
+| Clicking the button does nothing | A copperlint page should open in your browser at once. If none opens, the error box (Windows) or KiCad's stderr names the problem. A common one: the checkout or its `.venv` moved or was rebuilt after `install-plugin`; run `install-plugin` again. |
 | "Cannot connect to KiCad" or *No running KiCad ... found* in the Open dialog | The API is off (step 2) or KiCad was not restarted after turning it on. A KiCad with no board open, or a still-loading one, does not answer yet. With a Flatpak KiCad the plugin folder and the socket are under `~/.var/app/org.kicad.KiCad/` (use `--dest` for the folder). |
 | Several KiCad windows | The toolbar button always uses the KiCad it was clicked in. The **Open...** dialog lists every instance it can reach. On **Windows only the first KiCad that was started has an API endpoint**; the others cannot be attached. On Linux and macOS each instance has its own socket. |
 | Findings do not change after an edit | Part moves, rotations, flips, tracks, vias, zones, the outline and net lists are tracked on their own (copper a few seconds later). Pad changes are not: press *Lint now*. Copper is checked only while the copperlint window is visible. If the badge says *busy*, a KiCad dialog or a drag is open. |

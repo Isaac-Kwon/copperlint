@@ -55,6 +55,11 @@ def add_parsers(sub: Any) -> None:
     ms.add_argument("--no-start", action="store_true", help="fail instead of starting the daemon")
     pa = sub.add_parser("plugin-action", help="run one KiCad toolbar action (called by the plugin scripts)")
     pa.add_argument("action", choices=("start", "lint", "show", "clear"))
+    pa.add_argument(
+        "--progress",
+        action="store_true",
+        help="report each stage as a JSON line (the plugin's progress window)",
+    )
     ip = sub.add_parser("install-plugin", help="install the copperlint plugin into KiCad's plugin folder")
     ip.add_argument(
         "--dest", type=Path, default=None, help="plugins folder (default: KiCad's per-user folder)"
@@ -89,9 +94,9 @@ def run(ns: argparse.Namespace) -> int:
     if ns.command == "mcp-config":
         return cmd_mcp_config(ns.http)
     if ns.command == "plugin-action":
-        from copperlint.daemon.plugin import run_action
+        from copperlint.daemon.plugin import run_action, run_action_with_progress
 
-        return run_action(ns.action)
+        return run_action_with_progress(ns.action) if ns.progress else run_action(ns.action)
     if ns.command == "install-plugin":
         from copperlint.daemon.plugin import install_plugin, kicad_plugins_dir
 

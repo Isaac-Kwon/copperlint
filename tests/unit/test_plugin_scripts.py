@@ -52,12 +52,15 @@ def test_entry_scripts_are_short_and_name_their_action() -> None:
         text = (PLUGIN / f"{name}.py").read_text(encoding="utf-8")
         assert len(text.splitlines()) <= 40
         assert f'launcher.run("{name}")' in text
-    assert len((PLUGIN / "launcher.py").read_text(encoding="utf-8").splitlines()) <= 70
+    assert len((PLUGIN / "launcher.py").read_text(encoding="utf-8").splitlines()) <= 110
 
 
 def test_manifest_matches_kicad_rules() -> None:
     doc = json.loads((PLUGIN / "plugin.json").read_text(encoding="utf-8"))
     assert doc["identifier"] == plugin.IDENTIFIER
+    # KiCad's own check on top of the schema (api_plugin.cpp, also in kicommon.dll): a reverse-DNS identifier.
+    # A plain name passes the schema but KiCad silently skips the plugin: no environment and no button.
+    assert re.search(r"[\w\d]{2,}\.[\w\d]+\.[\w\d]+", doc["identifier"])
     assert re.fullmatch(r"^[a-zA-Z][-_a-zA-Z0-9.]{0,98}[a-zA-Z0-9]$", doc["identifier"])
     assert doc["runtime"]["type"] in ("python", "exec")
     ids = [a["identifier"] for a in doc["actions"]]
@@ -198,10 +201,40 @@ def test_launcher_expands_the_python_placeholder_to_its_own_interpreter(
     mod: Any = load_launcher()
     (tmp_path / "launcher.json").write_text(json.dumps({"command": ["{python}", "-m", "copperlint"]}))
     seen: dict[str, Any] = {}
-    assert mod.run("start", here=tmp_path, popen=lambda args, **kw: seen.update(args=args)) == 0
-    assert seen["args"] == [sys.executable, "-m", "copperlint", "plugin-action", "start"]
-    shown: list[str] = []
-    monkeypatch.setattr(mod, "message", shown.append)
+    assert mod.run("lint", here=tmp_path, popen=lambda args, **kw: seen.update(args=args)) == 0
+    assert seen["args"] == [sys.executable, "-m", "copperlint", "plugin-action", "lint"]
     monkeypatch.setattr(mod.importlib.util, "find_spec", lambda name: None)
-    assert mod.run("start", here=tmp_path, popen=lambda *a, **k: None) == 2
-    assert "plugin environment" in shown[0]
+    assert mod.run("lint", here=tmp_path, popen=lambda args, **kw: seen.update(args=args)) == 0
+    assert seen["args"] == [sys.executable, str(tmp_path / "progress.py"), "lint"]  # installs first
+
+
+@pytest.mark.parametrize("action", ["start", "show"])
+def test_window_actions_always_open_the_progress_window_first(tmp_path: Path, action: str) -> None:
+    mod: Any = load_launcher()
+    for command in (["{python}", "-m", "copperlint"], ["C:/py/python.exe", "-m", "copperlint"]):
+        (tmp_path / "launcher.json").write_text(json.dumps({"command": command}))
+        seen: dict[str, Any] = {}
+
+        def popen(args: list[str], seen: dict[str, Any] = seen, **kw: Any) -> None:
+            seen.update(args=args, kw=kw)
+
+        assert mod.run(action, here=tmp_path, popen=popen) == 0
+        assert seen["args"] == [sys.executable, str(tmp_path / "progress.py"), action]
+        assert seen["kw"]["stdout"] == subprocess.DEVNULL and seen["kw"]["close_fds"]
+
+
+def test_installed_follows_the_marker_written_after_the_packages_went_in(tmp_path: Path) -> None:
+    mod: Any = load_launcher()
+    prefix = tmp_path / "venv"
+    prefix.mkdir()
+    (tmp_path / "pkgs.txt").write_text("copperlint==1.2.3\n")
+    doc = {"command": ["{python}", "-m", "copperlint"], "requirements": "pkgs.txt"}
+    assert not mod.installed(tmp_path, doc, prefix)  # no marker yet
+    marker = prefix / mod.MARKER
+    marker.write_text(json.dumps({"requirements_sha256": mod.requirements_hash(tmp_path, doc)}))
+    assert mod.installed(tmp_path, doc, prefix)
+    (tmp_path / "pkgs.txt").write_text("copperlint==1.2.4\n")  # an update brings another list
+    assert not mod.installed(tmp_path, doc, prefix)
+    marker.write_text("{broken")
+    assert not mod.installed(tmp_path, doc, prefix)
+    assert mod.installed(tmp_path, {"command": ["C:/py/python.exe", "-m", "copperlint"]}, prefix)

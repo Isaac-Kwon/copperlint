@@ -3,14 +3,16 @@
 Two steps, both writing under ``build/pcm/`` by default:
 
 * ``build``: the package zip ``copperlint-pcm-<version>.zip`` (metadata.json, ``plugins/`` with the plugin
-  files, ``requirements.txt`` and ``launcher.json``, ``resources/icon.png``), then the repository files
-  ``repository.json``, ``packages.json`` and ``resources.zip`` for that zip;
+  files, ``requirements.txt``, ``copperlint-requirements.txt`` and ``launcher.json``, ``resources/icon.png``),
+  then the repository files ``repository.json``, ``packages.json`` and ``resources.zip`` for that zip;
 * ``index``: only the repository files, for a zip that already exists (for example the one attached to a
   GitHub Release), so the hash that KiCad checks is the hash of the file people download.
 
-KiCad installs the plugin's Python packages itself: it makes a virtual environment for the plugin and runs
-``pip install -r requirements.txt`` with ``--only-binary :all:`` (wheels only). requirements.txt names the
-copperlint wheel by URL (a GitHub Release asset, built with ``uv build``) and pins ``kicad-python``.
+KiCad makes a virtual environment for the plugin and runs ``pip install -r requirements.txt`` in it, with no
+progress shown and the toolbar button dead until it ends. So requirements.txt is empty, and the packages are in
+``copperlint-requirements.txt``, which the plugin's progress window (``plugin/progress.py``) installs into that
+environment on the first button press, with ``--only-binary :all:`` (wheels only), showing pip's output. It
+names the copperlint wheel by URL (a GitHub Release asset, built with ``uv build``) and pins ``kicad-python``;
 ``--source pypi`` names the package on PyPI instead.
 
 The output is a pure function of the repository files, the version and ``SOURCE_DATE_EPOCH`` (default: the
@@ -44,10 +46,15 @@ PLUGIN_DIR = ROOT / "plugin"
 
 DEFAULT_BASE_URL = "https://isaac-kwon.github.io/copperlint/"
 DEFAULT_REPO_URL = "https://github.com/Isaac-Kwon/copperlint"
-PACKAGE_ID = "io.github.isaac-kwon.copperlint"
+PACKAGE_ID = "dev.isaack.copperlint"
 KICAD_VERSION = "10.0"
 KICAD_PYTHON = "kicad-python==0.9.3"
 LAUNCHER_SCHEMA = "copperlint/plugin-launcher@0"
+PACKAGES_FILE = "copperlint-requirements.txt"
+KICAD_REQUIREMENTS = (
+    "# Empty on purpose: KiCad shows no progress while it installs these. The copperlint button installs\n"
+    f"# {PACKAGES_FILE} instead, in a window that shows what it is doing.\n"
+)
 SCHEMA_URL = "https://go.kicad.org/pcm/schemas/v1"
 PLUGIN_SUFFIXES = (".json", ".py", ".png")
 MIN_EPOCH = 315532800  # 1980-01-01, the earliest time a zip entry can carry
@@ -58,7 +65,8 @@ DESCRIPTION_FULL = (
     "loops, return paths, mixed-signal partitioning and more), shows the findings in its own window and marks "
     "them on an overlay layer you choose. Every change it makes is a KiCad commit, so Undo works. Board data "
     "never leaves your machine. After installing, enable the KiCad API (the installer offers to) and press the "
-    "copperlint button in the PCB editor toolbar. Needs KiCad 10."
+    "copperlint button in the PCB editor toolbar. The first press downloads copperlint's Python packages (about "
+    "100 MB) and shows the progress in your browser. Needs KiCad 10."
 )
 
 
@@ -103,7 +111,8 @@ def release_url(base: str, version: str) -> str:
 
 
 def requirements_text(version: str, source: str, repo_url: str) -> str:
-    """requirements.txt of the plugin. A direct URL to a wheel is allowed with ``--only-binary :all:``."""
+    """The packages the plugin installs on first use. A direct URL to a wheel is allowed with
+    ``--only-binary :all:``."""
     if source == "pypi":
         head = f"copperlint=={version}"
     elif source == "release":
@@ -228,9 +237,14 @@ def package_files(
     for f in sorted(plugin_dir.iterdir()):
         if f.is_file() and f.suffix in PLUGIN_SUFFIXES and f.name != "launcher.json":
             files[f"plugins/{f.name}"] = f.read_bytes()
-    files["plugins/requirements.txt"] = requirements_text(version, source, repo_url).encode("utf-8")
+    files["plugins/requirements.txt"] = KICAD_REQUIREMENTS.encode("utf-8")
+    files[f"plugins/{PACKAGES_FILE}"] = requirements_text(version, source, repo_url).encode("utf-8")
     files["plugins/launcher.json"] = _json_bytes(
-        {"schema": LAUNCHER_SCHEMA, "command": ["{python}", "-m", "copperlint"]}
+        {
+            "schema": LAUNCHER_SCHEMA,
+            "command": ["{python}", "-m", "copperlint"],
+            "requirements": PACKAGES_FILE,
+        }
     )
     files["resources/icon.png"] = package_icon(plugin_dir)
     files["metadata.json"] = _json_bytes(package_metadata(version, repo_url, status))

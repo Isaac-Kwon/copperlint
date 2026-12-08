@@ -1,12 +1,16 @@
 """Shared part of the copperlint KiCad actions. Standard library only.
 
-KiCad runs an action script with KICAD_API_SOCKET and KICAD_API_TOKEN in its environment. This starts
-`copperlint plugin-action <action>` detached, inheriting that environment (never argv), and returns at once.
+KiCad runs an action script with KICAD_API_SOCKET and KICAD_API_TOKEN in its environment. ``start`` and
+``show``, and every action while copperlint is not installed yet, start progress.py: it opens a progress
+window in the browser at once, installs copperlint on first use and then becomes the copperlint window.
+``lint`` and ``clear`` start `copperlint plugin-action <action>`. Both run detached and inherit that
+environment (never argv), and this returns at once.
 The command comes from launcher.json next to this file: `copperlint install-plugin` writes an absolute
 interpreter; the Plugin and Content Manager package ships "{python}", this script's own interpreter
-(KiCad's plugin venv).
+(KiCad's plugin venv), and names in "requirements" the file progress.py installs into that venv.
 """
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -15,6 +19,7 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+MARKER = "copperlint-plugin-install.json"  # in the venv, written by progress.py after a good install
 
 
 def message(text):
@@ -29,20 +34,48 @@ def message(text):
     print(text, file=sys.stderr)
 
 
+def load(here=HERE):
+    doc = json.loads((here / "launcher.json").read_text(encoding="utf-8"))
+    if not isinstance(doc.get("command"), list):
+        raise ValueError("launcher.json has no command")
+    return doc
+
+
+def requirements_hash(here, doc):
+    return hashlib.sha256((here / doc["requirements"]).read_bytes()).hexdigest()
+
+
+def installed(here, doc, prefix=None):
+    """False while the packaged requirements are not (or not fully) installed in this environment."""
+    if "{python}" not in doc["command"]:
+        return True  # install-plugin: copperlint is already installed for that interpreter
+    if importlib.util.find_spec("copperlint") is None:
+        return False
+    if not doc.get("requirements"):
+        return True
+    try:
+        marker = Path(prefix or sys.prefix) / MARKER
+        return json.loads(marker.read_text(encoding="utf-8")).get("requirements_sha256") == requirements_hash(
+            here, doc
+        )
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def command_of(doc):
+    return [sys.executable if part == "{python}" else part for part in doc["command"]]
+
+
 def run(action, here=HERE, popen=subprocess.Popen):
     try:
-        command = json.loads((here / "launcher.json").read_text(encoding="utf-8"))["command"]
-    except (OSError, ValueError, KeyError):
+        doc = load(here)
+    except (OSError, ValueError):
         message("copperlint is not set up for this plugin. Run: copperlint install-plugin")
         return 2
-    if "{python}" in command:
-        if importlib.util.find_spec("copperlint") is None:
-            message(
-                "copperlint is not installed in KiCad's plugin environment yet, or its install failed. "
-                "Wait a minute, or recreate the plugin environment in KiCad's preferences."
-            )
-            return 2
-        command = [sys.executable if part == "{python}" else part for part in command]
+    if action in ("start", "show") or not installed(here, doc):
+        args = [sys.executable, str(here / "progress.py"), action]
+    else:
+        args = [*command_of(doc), "plugin-action", action]
     flags = 0
     if os.name == "nt":
         flags = (
@@ -50,7 +83,7 @@ def run(action, here=HERE, popen=subprocess.Popen):
         )
     try:
         popen(
-            [*command, "plugin-action", action],
+            args,
             env=dict(os.environ),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,

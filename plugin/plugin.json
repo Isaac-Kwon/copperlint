@@ -1,6 +1,6 @@
 {
   "$schema": "https://go.kicad.org/api/schemas/v1",
-  "identifier": "copperlint",
+  "identifier": "dev.isaack.copperlint",
   "name": "copperlint",
   "description": "Placement lint and AI harness for PCB floorplanning. Starts or finds the copperlint daemon and opens its window.",
   "runtime": {
