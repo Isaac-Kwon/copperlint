@@ -1,0 +1,13 @@
+[
+  {"tool": "get_board_summary"},
+  {"tool": "get_lint_report", "args": {"top": 5}},
+  {"tool": "preview_actions", "args": {"actions": [
+    {"tool": "place_adjacent", "args": {"ref": "Y1", "target_ref": "U1", "target_pin": "9"}},
+    {"tool": "place_adjacent", "args": {"ref": "C1", "target_ref": "Y1"}},
+    {"tool": "place_adjacent", "args": {"ref": "C2", "target_ref": "Y1"}}]}},
+  {"tool": "apply_actions", "args": {"expected_state_hash": "$state_hash", "message": "crystal group beside U1", "actions": [
+    {"tool": "place_adjacent", "args": {"ref": "Y1", "target_ref": "U1", "target_pin": "9"}},
+    {"tool": "place_adjacent", "args": {"ref": "C1", "target_ref": "Y1"}},
+    {"tool": "place_adjacent", "args": {"ref": "C2", "target_ref": "Y1"}}]}},
+  {"tool": "get_lint_report", "args": {"tier": "HARD", "top": 5}}
+]
