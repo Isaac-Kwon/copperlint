@@ -202,6 +202,17 @@ def _lifted(pl: Placement, rows: Sequence[int]) -> Placement:
     return Placement(x, pl.y.copy(), pl.rot.copy(), pl.side, pl.locked, pl.outline)
 
 
+def _packages(facts: Mapping[str, Any]) -> dict[str, str]:
+    """Package class per footprint key from the facts (the board reader leaves the footprint field unset)."""
+    comps = facts.get("components")
+    items: list[tuple[str, Any]] = []
+    if isinstance(comps, Mapping):
+        items = [(str(k), v) for k, v in comps.items()]  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]
+    elif isinstance(comps, list):
+        items = [(str(c.get("id")), c) for c in comps if isinstance(c, Mapping)]  # pyright: ignore[reportUnknownVariableType, reportUnknownMemberType, reportUnknownArgumentType]
+    return {k: str(v["package_class"]) for k, v in items if isinstance(v, Mapping) and "package_class" in v}
+
+
 def movable_share(snap: Snapshot) -> int:
     n = len(snap.static.footprints)
     if n == 0:
@@ -692,9 +703,10 @@ class Assembler:
     ) -> dict[str, Any]:
         snap = ctx.snap
         allrows = sorted(set(rows) | {r for k in kids for r in k.rows})
+        pkg = _packages(snap.facts)
         mem = [
             [snap.static.footprints[r].ref, (snap.static.footprints[r].field("Value") or "")[:16],
-             snap.static.footprints[r].package_class[:16]]
+             pkg.get(snap.static.footprints[r].key, "unknown")[:16]]
             for r in allrows
         ]  # fmt: skip
         ext: dict[str, int] = {}

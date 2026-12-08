@@ -100,6 +100,7 @@ def test_plan_rows_carry_label_local_and_attempts(tmp_path: Path) -> None:
     asm = Assembler(be)
     asm.propose(start="proposal", replace=False, ops=[FAST_PARAMS], expected=None, dry_run=False)
     first = asm.card()
+    assert any(m[2] != "unknown" for m in first["cluster"]["members"])  # package class from the facts
     asm.auto(1)
     _, rows = asm.plan_rows()
     assert all(isinstance(r["label"], str) and isinstance(r["attempts"], int) for r in rows)
