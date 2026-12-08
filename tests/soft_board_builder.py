@@ -25,9 +25,18 @@ from copperlint.core.model import (
 )
 from copperlint.rules.base import Move, Rule, RuleContext, Violation
 
-FIRST_DEFAULTS: dict[str, dict[str, Any]] = {"SIDE": {"double_sided_share": 2.0}}
+FIRST_DEFAULTS: dict[str, dict[str, Any]] = {
+    "SIDE": {"double_sided_share": 2.0},
+    "PROX-DECAP": {
+        "max_distance_mm": 4.5,
+        "max_distance_array_mm": 4.5,
+        "max_distance_through_array_mm": 3.0,
+    },
+}
 """Small synthetic boards hold few parts, so the double-sided test is switched off for them (a share above
-1 is never reached); it has its own tests."""
+1 is never reached); it has its own tests. PROX-DECAP runs with the limits of the frozen first implementation
+(one same-side limit for every package, 3 mm through the board), so the comparison against it pins the
+assignment, deltas and shaping that the grid-package limits did not change."""
 
 MM = 1_000_000
 

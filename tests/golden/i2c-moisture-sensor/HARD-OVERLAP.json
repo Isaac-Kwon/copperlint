@@ -23,6 +23,18 @@
       "min_penetration_mm": {
         "source": "courtyards are drawn on a 0.01 mm grid; of 84 overlaps on 15 public boards 16 were 0.05 mm or less deep (largest 0.049 mm), all of them rounding and library noise",
         "value": 0.05
+      },
+      "min_penetration_tht_mm": {
+        "source": "two through-hole parts: library courtyards carry the margin of each body, so bodies that touch overlap by up to twice the margin; 16 of 16 such overlaps on the funbox board are 0.999 mm or less (15 are 0.66 mm or less) once stacked parts are set aside, and those packed parts are built and working",
+        "value": 1.0
+      },
+      "stack_free_span_mm": {
+        "source": "a through-hole footprint counts as standing over free area when some courtyard point is this far from every one of its pads; of 115 public-board through-hole footprint types 6.4 to 21.7 mm were socketed modules, a toroid, potentiometers and connectors, ordinary parts stayed below 5.6 mm",
+        "value": 6.0
+      },
+      "stack_size_ratio": {
+        "source": "a part under such a body must have at most this fraction of its courtyard area; two big bodies side by side are a real conflict",
+        "value": 0.5
       }
     },
     "status": "ran",

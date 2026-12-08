@@ -3,7 +3,11 @@
 Every footprint with a courtyard takes part, do-not-populate parts included, except markers (mechanical
 parts, fiducials, unnamed ``REF**`` placeholders, parts with no pad on a net) unless ``exempt_markers`` is
 off. A pair whose deepest penetration is below ``min_penetration_mm`` is courtyard-grid noise and is not
-reported. A footprint without a courtyard is listed as unknown and never stands in with its pads.
+reported; two through-hole parts need ``min_penetration_tht_mm`` (their courtyards carry the library margin
+of both bodies). A through-hole body that stands over free board area (pads at its rim: a socketed module,
+a toroid, a potentiometer) may have a much smaller part under it: such a pair is a height question, not a
+footprint collision, unless the small part's courtyard covers a pad of the big one. These pairs are listed
+as unknowns. A footprint without a courtyard is listed as unknown and never stands in with its pads.
 ``measured`` is the summed overlap area (nm2) on one side, ``magnitude`` the largest penetration depth (nm).
 """
 
@@ -16,6 +20,7 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
+from copperlint.core.geometry import area2
 from copperlint.core.model import BoardStatic, Placement, Routing
 from copperlint.core.units import div_round, mm_to_nm, nm2_to_mm2, nm_to_mm
 from copperlint.rules.base import (
@@ -32,7 +37,9 @@ from copperlint.rules.base import (
     Tier,
     Violation,
 )
+from copperlint.rules.builtin._canopy import free_span, is_through_hole
 from copperlint.rules.builtin._courtyard import (
+    NO_OVERLAP,
     Placed,
     ShapeCache,
     SideOverlap,
@@ -82,21 +89,71 @@ class _State(RuleState):
     boxes: NDArray[np.int64]
     adj: Adjacency
     exempt: frozenset[tuple[int, int]]
+    cfg: _Cfg
+
+
+@dataclass(frozen=True)
+class _Cfg:
+    """Pose-independent facts and limits the pair test needs."""
+
+    cache: ShapeCache
     min_area: int
     min_pen: _Pen
+    min_pen_tht: _Pen
+    tht: tuple[bool, ...]
+    canopy: tuple[bool, ...]
+    area: tuple[int, ...]
+    """Courtyard area per row (nm2, both sides), for the canopy size ratio."""
+    ratio_ppm: int
     skip: tuple[bool, ...]
     """Rows that never take part (markers)."""
 
 
-def _pair_term(min_area: int, min_pen: int, a: Placed, b: Placed) -> Term:
+def _covers_pad(cfg: _Cfg, owner: int, po: Placed, other: Placed, s: int) -> bool:
+    """True when a courtyard of ``other`` on side ``s`` covers a pad box of ``owner``."""
+    gb = other.side(s)
+    for _sides, pc in cfg.cache.pads(owner, *po.pose):
+        if groups_overlap(gb, (pc,)).area > 0:
+            return True
+    return False
+
+
+def _stacked(cfg: _Cfg, i: int, a: Placed, j: int, b: Placed, s: int) -> bool:
+    """One part stands over free area, the other is clearly smaller and clear of the first one's pads."""
+    for big, pb, small, ps in ((i, a, j, b), (j, b, i, a)):
+        if (
+            cfg.canopy[big]
+            and cfg.area[small] * 1_000_000 <= cfg.area[big] * cfg.ratio_ppm
+            and not _covers_pad(cfg, big, pb, ps, s)
+        ):
+            return True
+    return False
+
+
+def _pair_side(cfg: _Cfg, i: int, a: Placed, j: int, b: Placed, s: int) -> tuple[SideOverlap, str]:
+    """Overlap on one side and its verdict: ``hard`` is reported; ``noise``, ``tht``, ``stacked`` are not."""
+    ga, gb = a.side(s), b.side(s)
+    if not ga or not gb:
+        return NO_OVERLAP, "none"
+    o = groups_overlap(ga, gb)
+    if o.area <= cfg.min_area:
+        return o, "none"
+    pair = (i, j) if i < j else (j, i)
+    if o.pen < cfg.min_pen.of(pair):
+        return o, "noise"
+    if cfg.tht[i] and cfg.tht[j] and o.pen < cfg.min_pen_tht.of(pair):
+        return o, "tht"
+    if _stacked(cfg, i, a, j, b, s):
+        return o, "stacked"
+    return o, "hard"
+
+
+def _pair_term(cfg: _Cfg, i: int, a: Placed, j: int, b: Placed) -> Term:
     count = 0
     mag = 0
     for s in (0, 1):
-        ga, gb = a.side(s), b.side(s)
-        if not ga or not gb:
-            continue
-        o = groups_overlap(ga, gb)
-        if o.area > min_area and o.pen >= min_pen:
+        o, verdict = _pair_side(cfg, i, a, j, b, s)
+        if verdict == "hard":
             count += 1
             mag += o.pen
     return count, mag
@@ -107,15 +164,13 @@ def _terms_for(
     moved: Mapping[int, Placed],
     lookup: tuple[Placed, ...],
     exempt: frozenset[tuple[int, int]],
-    min_area: int,
-    min_pen: _Pen,
-    skip: tuple[bool, ...],
+    cfg: _Cfg,
 ) -> dict[tuple[int, int], Term]:
     """Non-zero pair terms of the rows in ``moved`` against every other row (pairs between two moved rows
     once). ``boxes`` already holds the new boxes of the moved rows."""
     out: dict[tuple[int, int], Term] = {}
     for r, p in moved.items():
-        if skip[r]:
+        if cfg.skip[r]:
             continue
         cand: set[int] = set()
         for s in (0, 1):
@@ -124,12 +179,13 @@ def _terms_for(
                 cand.update(overlapping_rows(boxes, s, gb).tolist())
         cand.discard(r)
         for j in cand:
-            if skip[j] or (j in moved and j < r):
+            if cfg.skip[j] or (j in moved and j < r):
                 continue
             pair = (r, j) if r < j else (j, r)
             if pair in exempt:
                 continue
-            t = _pair_term(min_area, min_pen.of(pair), p, moved.get(j) or lookup[j])
+            q = moved.get(j) or lookup[j]
+            t = _pair_term(cfg, pair[0], p if r < j else q, pair[1], q if r < j else p)
             if t[0]:
                 out[pair] = t
     return out
@@ -164,6 +220,32 @@ PARAMS: Mapping[str, Param] = {
         keys=_KEYS,
         stricter="lower",
     ),
+    "min_penetration_tht_mm": Param(
+        1.0,
+        "mm",
+        "two through-hole parts: library courtyards carry the margin of each body, so bodies that touch "
+        "overlap by up to twice the margin; 16 of 16 such overlaps on the funbox board are 0.999 mm or less "
+        "(15 are 0.66 mm or less) once stacked parts are set aside, and those packed parts are built and "
+        "working",
+        minimum=0.0,
+        keys=_KEYS,
+        stricter="lower",
+    ),
+    "stack_free_span_mm": Param(
+        6.0,
+        "mm",
+        "a through-hole footprint counts as standing over free area when some courtyard point is this far "
+        "from every one of its pads; of 115 public-board through-hole footprint types 6.4 to 21.7 mm were "
+        "socketed modules, a toroid, potentiometers and connectors, ordinary parts stayed below 5.6 mm",
+        minimum=0.0,
+    ),
+    "stack_size_ratio": Param(
+        0.5,
+        "none",
+        "a part under such a body must have at most this fraction of its courtyard area; two big bodies "
+        "side by side are a real conflict",
+        minimum=0.0,
+    ),
     "exempt_markers": Param(
         True,
         "none",
@@ -184,19 +266,21 @@ class HardOverlap:
     # ------------------------------------------------------------------ state
 
     @staticmethod
-    def _instance(static: BoardStatic, ctx: RuleContext) -> tuple[frozenset[tuple[int, int]], _Pen]:
-        """Exempt pairs and per-pair penetration limits from the approved per-instance values.
+    def _instance(static: BoardStatic, ctx: RuleContext) -> tuple[frozenset[tuple[int, int]], _Pen, _Pen]:
+        """Exempt pairs and per-pair penetration limits (plain and through-hole) from the approved
+        per-instance values.
 
         Only parts and pairs some override names are looked up (``limit_for`` with the pair, then each
         part), so the cost does not grow with the square of the board.
         """
         fps = static.footprints
+        names = ("exempt", "min_penetration_mm", "min_penetration_tht_mm")
         parts: set[int] = set()
         pairs: set[Pair] = set()
         index = ctx.overrides
         if index is not None:
             for rule, param, key in index.table:
-                if rule != "HARD-OVERLAP" or param not in ("exempt", "min_penetration_mm"):
+                if rule != "HARD-OVERLAP" or param not in names:
                     continue
                 if key.kind == "part":
                     row = static.index.get(key.value)
@@ -209,18 +293,22 @@ class HardOverlap:
         for r in parts:
             pairs.update((min(r, j), max(r, j)) for j in range(len(fps)) if j != r)
         exempt: set[Pair] = set()
-        over: dict[Pair, int] = {}
-        refs: dict[Pair, Limit] = {}
+        over: dict[str, dict[Pair, int]] = {n: {} for n in names[1:]}
+        refs: dict[str, dict[Pair, Limit]] = {n: {} for n in names[1:]}
         for i, j in sorted(pairs):
             keys = (pair_key(part_key(fps[i]), part_key(fps[j])), part_key(fps[i]), part_key(fps[j]))
             if ctx.limit_for("exempt", PARAMS, keys).value is True:
                 exempt.add((i, j))
-            lim = ctx.limit_for("min_penetration_mm", PARAMS, keys)
-            if lim.layer == "instance":
-                over[(i, j)] = mm_to_nm(float(lim.value))
-                refs[(i, j)] = lim
-        base = ctx.limit_for("min_penetration_mm", PARAMS)
-        return frozenset(exempt), _Pen(mm_to_nm(float(base.value)), base, over, refs)
+            for n in names[1:]:
+                lim = ctx.limit_for(n, PARAMS, keys)
+                if lim.layer == "instance":
+                    over[n][(i, j)] = mm_to_nm(float(lim.value))
+                    refs[n][(i, j)] = lim
+        pens: list[_Pen] = []
+        for n in names[1:]:
+            base = ctx.limit_for(n, PARAMS)
+            pens.append(_Pen(mm_to_nm(float(base.value)), base, over[n], refs[n]))
+        return frozenset(exempt), pens[0], pens[1]
 
     def prepare(
         self,
@@ -239,10 +327,9 @@ class HardOverlap:
         boxes = empty_box_arrays(n)
         for i, p in enumerate(placed):
             set_row_boxes(boxes, i, p)
-        exempt, min_pen = self._instance(static, ctx)
-        min_area = int(ctx.param("min_area_nm2", PARAMS))
-        skip = self._markers(static, ctx)
-        terms = _terms_for(boxes, dict(enumerate(placed)), placed, exempt, min_area, min_pen, skip)
+        exempt, pen, pen_tht = self._instance(static, ctx)
+        cfg = self._cfg(static, cache, ctx, pen, pen_tht)
+        terms = _terms_for(boxes, dict(enumerate(placed)), placed, exempt, cfg)
         return _State(
             cache,
             tuple(fp.key for fp in static.footprints),
@@ -252,9 +339,30 @@ class HardOverlap:
             boxes,
             _adjacency(terms),
             exempt,
-            min_area,
-            min_pen,
-            skip,
+            cfg,
+        )
+
+    @staticmethod
+    def _cfg(static: BoardStatic, cache: ShapeCache, ctx: RuleContext, pen: _Pen, pen_tht: _Pen) -> _Cfg:
+        fps = static.footprints
+        span = mm_to_nm(float(ctx.param("stack_free_span_mm", PARAMS)))
+        tht = tuple(is_through_hole(fp) for fp in fps)
+        canopy = tuple(
+            t and free_span(fp) >= span if span > 0 else False for fp, t in zip(fps, tht, strict=True)
+        )
+        area = tuple(
+            sum(abs(area2(c)) for c in (*fp.courtyard_mount, *fp.courtyard_opposite)) // 2 for fp in fps
+        )
+        return _Cfg(
+            cache,
+            int(ctx.param("min_area_nm2", PARAMS)),
+            pen,
+            pen_tht,
+            tht,
+            canopy,
+            area,
+            round(float(ctx.param("stack_size_ratio", PARAMS)) * 1_000_000),
+            HardOverlap._markers(static, ctx),
         )
 
     @staticmethod
@@ -284,18 +392,20 @@ class HardOverlap:
             )
         st = self.prepare(static, placement, routing, intent, ctx)
         assert isinstance(st, _State)
+        self._list_stacked(st, ctx)
         out: list[Violation] = []
         for i in sorted(st.adj):
             for j in sorted(k for k in st.adj[i] if k > i):
                 a, b = st.placed[i], st.placed[j]
                 for s in (0, 1):
-                    ga, gb = a.side(s), b.side(s)
-                    if not ga or not gb:
-                        continue
-                    o = groups_overlap(ga, gb)
-                    if o.area <= st.min_area or o.pen < st.min_pen.of((i, j)):
+                    o, verdict = _pair_side(st.cfg, i, a, j, b, s)
+                    if verdict != "hard":
                         continue
                     ids = (st.keys[i], st.keys[j])
+                    tht = st.cfg.tht[i] and st.cfg.tht[j]
+                    ref = st.cfg.min_pen.ref_of((i, j))
+                    if tht and st.cfg.min_pen_tht.of((i, j)) >= st.cfg.min_pen.of((i, j)):
+                        ref = st.cfg.min_pen_tht.ref_of((i, j))  # the through-hole limit decided
                     disc = _SIDE_NAME[s]
                     at = (div_round(o.box[0] + o.box[2], 2), div_round(o.box[1] + o.box[3], 2))
                     out.append(
@@ -310,11 +420,41 @@ class HardOverlap:
                             at,
                             magnitude=o.pen,
                             side=disc,
-                            limit_ref=st.min_pen.ref_of((i, j)),
-                            extra=self._fix_for(st, i, j, o, a_wins=st.locked[j] and not st.locked[i]),
+                            limit_ref=ref,
+                            extra={
+                                **self._fix_for(st, i, j, o, a_wins=st.locked[j] and not st.locked[i]),
+                                "tht": tht,
+                                "min_tht_nm": st.cfg.min_pen_tht.of((i, j)),
+                            },
                         )
                     )
         return out
+
+    @staticmethod
+    def _list_stacked(st: _State, ctx: RuleContext) -> None:
+        """Pairs set aside as a stack are listed, never silently dropped."""
+        cfg = st.cfg
+        for i in range(len(st.placed)):
+            if cfg.skip[i]:
+                continue
+            for s in (0, 1):
+                gb = group_box(st.placed[i].side(s))
+                if gb is None:
+                    continue
+                near: set[int] = set(overlapping_rows(st.boxes, s, gb).tolist())
+                for j in sorted(near):
+                    if j <= i or cfg.skip[j] or (i, j) in st.exempt:
+                        continue
+                    o, verdict = _pair_side(cfg, i, st.placed[i], j, st.placed[j], s)
+                    if verdict == "stacked" and o.pen >= cfg.min_pen.of((i, j)):
+                        ctx.unknown(
+                            "overlap_stacked",
+                            f"{HardOverlap.id}: {st.refs[i]} and {st.refs[j]} courtyards overlap, one part "
+                            "stands over free board area with the other clear of its pads; not reported "
+                            "(list the pair in exempt_pairs to document it, or check the heights)",
+                            refs=(st.refs[i], st.refs[j]),
+                            ids=(st.keys[i], st.keys[j]),
+                        )
 
     @staticmethod
     def _fix_for(st: _State, i: int, j: int, o: SideOverlap, a_wins: bool) -> dict[str, Any]:
@@ -338,7 +478,7 @@ class HardOverlap:
                     continue
                 old_c += c
                 old_m += m
-        new = _terms_for(boxes, moved, state.placed, state.exempt, state.min_area, state.min_pen, state.skip)
+        new = _terms_for(boxes, moved, state.placed, state.exempt, state.cfg)
         new_c = sum(t[0] for t in new.values())
         new_m = sum(t[1] for t in new.values())
         return Delta(new_c - old_c, new_m - old_m, 0.0)
@@ -346,7 +486,7 @@ class HardOverlap:
     def apply(self, state: RuleState, move: Move) -> RuleState:
         assert isinstance(state, _State)
         moved, boxes = self._moved(state, move)
-        new = _terms_for(boxes, moved, state.placed, state.exempt, state.min_area, state.min_pen, state.skip)
+        new = _terms_for(boxes, moved, state.placed, state.exempt, state.cfg)
         adj: dict[int, Mapping[int, Term]] = dict(state.adj)
         for r in move.rows:
             for j in list(adj.get(r, {})):
@@ -375,9 +515,7 @@ class HardOverlap:
             boxes if len(move.rows) > 1 else _with_boxes(state.boxes, moved),
             adj,
             state.exempt,
-            state.min_area,
-            state.min_pen,
-            state.skip,
+            state.cfg,
         )
 
     @staticmethod
@@ -414,6 +552,11 @@ class HardOverlap:
             f"{v.refs[0]} and {v.refs[1]} courtyards overlap on {v.side} by "
             f"{nm2_to_mm2(v.measured):g} mm² (needs {nm_to_mm(v.magnitude or 0):g} mm separation)."
         )
+        if v.extra.get("tht"):
+            text += (
+                f" Through-hole pair: courtyards of two through-hole parts count from "
+                f"{nm_to_mm(int(v.extra['min_tht_nm'])):g} mm, each carries the library margin of its body."
+            )
         if v.extra.get("both_locked"):
             text += " Both parts are locked."
         return text

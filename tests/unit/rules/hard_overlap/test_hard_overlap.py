@@ -6,7 +6,20 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from hard_boards import MM, Part, build, centred, move_of, pose_after, rect, row, run, totals
+from hard_boards import (
+    MM,
+    Part,
+    build,
+    centred,
+    move_of,
+    pose_after,
+    rect,
+    row,
+    run,
+    smd_pad,
+    tht_pad,
+    totals,
+)
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
@@ -392,3 +405,67 @@ def test_marker_moves_change_nothing_in_the_deltas() -> None:
     m = row(static, "REF**")
     d = RULE.delta_cost(state, Move((m,), (MM // 2,), (0,), (0,), (0,)))
     assert (d.hard_count, d.hard_magnitude) == (0, 0)
+
+
+# ------------------------------------------------------------------ through-hole tolerance and stacking
+def _tht(ref: str, x: int, w: int = 4 * MM, h: int = 2 * MM) -> Part:
+    pads = (tht_pad("1", -w // 2 + MM // 2, 0), tht_pad("2", w // 2 - MM // 2, 0))
+    return Part(ref, w, h, x, 0, pads=pads)
+
+
+def test_through_hole_pair_needs_the_larger_penetration() -> None:
+    for overlap, fires in ((MM // 2, False), (MM - 1, False), (MM + 1, True)):
+        static, placement, _ = build([_tht("A", 0), _tht("B", 4 * MM - overlap)])
+        vs, _ = run(RULE, static, placement)
+        assert bool(vs) is fires, overlap
+        if fires:
+            assert "Through-hole pair" in RULE.hint(vs[0])
+            assert vs[0].limit_ref is not None and vs[0].limit_ref.param == "min_penetration_tht_mm"
+
+
+def test_surface_mount_pair_keeps_the_small_minimum() -> None:
+    a = Part("A", 4 * MM, 2 * MM, 0, 0, pads=(smd_pad("1", 0, 0),))
+    b = Part("B", 4 * MM, 2 * MM, 4 * MM - MM // 2, 0, pads=(smd_pad("1", 0, 0),))
+    static, placement, _ = build([a, b])
+    vs, _ = run(RULE, static, placement)
+    assert len(vs) == 1 and "Through-hole" not in RULE.hint(vs[0])
+
+
+def _module(x: int = 0) -> Part:
+    """20 x 20 mm through-hole body with its pads on the left rim only: a free interior."""
+    pads = (tht_pad("1", -9 * MM, -8 * MM), tht_pad("2", -9 * MM, 8 * MM))
+    return Part("M", 20 * MM, 20 * MM, x, 0, pads=pads)
+
+
+def test_small_part_under_a_module_is_listed_not_reported() -> None:
+    small = Part("R", 4 * MM, 2 * MM, 4 * MM, 0, pads=(smd_pad("1", 3 * MM, 0),))
+    static, placement, _ = build([_module(), small])
+    vs, ctx = run(RULE, static, placement)
+    assert vs == []
+    assert [u.kind for u in ctx.unknowns] == ["overlap_stacked"]
+
+
+def test_part_covering_a_module_pad_is_reported() -> None:
+    small = Part("R", 4 * MM, 2 * MM, -8 * MM, -8 * MM, pads=(smd_pad("1", 0, 0),))
+    static, placement, _ = build([_module(), small])
+    vs, _ = run(RULE, static, placement)
+    assert len(vs) == 1
+
+
+def test_two_equal_modules_are_reported() -> None:
+    a = _module()
+    b = _module(18 * MM)
+    b.ref = "N"
+    static, placement, _ = build([a, b])
+    vs, _ = run(RULE, static, placement)
+    assert len(vs) == 1
+
+
+def test_stacked_pair_is_found_again_by_delta_after_a_move() -> None:
+    small = Part("R", 4 * MM, 2 * MM, 4 * MM, 0, pads=(smd_pad("1", 3 * MM, 0),))
+    static, placement, _ = build([_module(), small])
+    _, ctx = run(RULE, static, placement)
+    state = RULE.prepare(static, placement, Routing(), {}, ctx)
+    i = [fp.ref for fp in static.footprints].index("R")
+    d = RULE.delta_cost(state, move_of(placement, i, -8 * MM, -8 * MM))
+    assert d.hard_count == 1

@@ -1,9 +1,9 @@
 {
   "by_rule": {
-    "count": 3,
+    "count": 1,
     "instances_checked": 7,
-    "instances_fired": 4,
-    "magnitude": 1.807
+    "instances_fired": 2,
+    "magnitude": 1.14
   },
   "rule": "HARD-OVERLAP",
   "ruleset_entry": {
@@ -23,6 +23,18 @@
       "min_penetration_mm": {
         "source": "courtyards are drawn on a 0.01 mm grid; of 84 overlaps on 15 public boards 16 were 0.05 mm or less deep (largest 0.049 mm), all of them rounding and library noise",
         "value": 0.05
+      },
+      "min_penetration_tht_mm": {
+        "source": "two through-hole parts: library courtyards carry the margin of each body, so bodies that touch overlap by up to twice the margin; 16 of 16 such overlaps on the funbox board are 0.999 mm or less (15 are 0.66 mm or less) once stacked parts are set aside, and those packed parts are built and working",
+        "value": 1.0
+      },
+      "stack_free_span_mm": {
+        "source": "a through-hole footprint counts as standing over free area when some courtyard point is this far from every one of its pads; of 115 public-board through-hole footprint types 6.4 to 21.7 mm were socketed modules, a toroid, potentiometers and connectors, ordinary parts stayed below 5.6 mm",
+        "value": 6.0
+      },
+      "stack_size_ratio": {
+        "source": "a part under such a body must have at most this fraction of its courtyard area; two big bodies side by side are a real conflict",
+        "value": 0.5
       }
     },
     "status": "ran",
@@ -51,7 +63,7 @@
           "tool": "legalise"
         }
       ],
-      "hint": "U2 and U1 courtyards overlap on top by 39.2037 mm² (needs 1.14 mm separation).",
+      "hint": "U2 and U1 courtyards overlap on top by 39.2037 mm² (needs 1.14 mm separation). Through-hole pair: courtyards of two through-hole parts count from 1 mm, each carries the library margin of its body.",
       "id": "HARD-OVERLAP:4a5ae138a6a3",
       "ids": [
         "/00000000-0000-0000-0000-000059e27669",
@@ -60,99 +72,13 @@
       "limit": 0.0,
       "limit_source": {
         "layer": "default",
-        "param": "min_penetration_mm"
+        "param": "min_penetration_tht_mm"
       },
       "magnitude_mm": 1.14,
       "measured": 39.203714,
       "refs": [
         "U2",
         "U1"
-      ],
-      "rule": "HARD-OVERLAP",
-      "side": "top",
-      "tier": "HARD",
-      "unit": "mm2"
-    },
-    {
-      "at_mm": [
-        150.6515,
-        113.589
-      ],
-      "fix": [
-        {
-          "args": {
-            "dx_mm": 0.418,
-            "dy_mm": 0.0,
-            "ref": "R1"
-          },
-          "tool": "nudge"
-        },
-        {
-          "args": {
-            "ref": "R1"
-          },
-          "tool": "legalise"
-        }
-      ],
-      "hint": "U1 and R1 courtyards overlap on top by 5.11242 mm² (needs 0.417 mm separation).",
-      "id": "HARD-OVERLAP:901905fcfff9",
-      "ids": [
-        "/00000000-0000-0000-0000-000059e37a8b",
-        "/00000000-0000-0000-0000-00005c306df8"
-      ],
-      "limit": 0.0,
-      "limit_source": {
-        "layer": "default",
-        "param": "min_penetration_mm"
-      },
-      "magnitude_mm": 0.417,
-      "measured": 5.11242,
-      "refs": [
-        "U1",
-        "R1"
-      ],
-      "rule": "HARD-OVERLAP",
-      "side": "top",
-      "tier": "HARD",
-      "unit": "mm2"
-    },
-    {
-      "at_mm": [
-        150.735,
-        104.306
-      ],
-      "fix": [
-        {
-          "args": {
-            "dx_mm": 0.251,
-            "dy_mm": 0.0,
-            "ref": "Q1"
-          },
-          "tool": "nudge"
-        },
-        {
-          "args": {
-            "ref": "Q1"
-          },
-          "tool": "legalise"
-        }
-      ],
-      "hint": "U1 and Q1 courtyards overlap on top by 1.265 mm² (needs 0.25 mm separation).",
-      "id": "HARD-OVERLAP:075adeccf8fe",
-      "ids": [
-        "/00000000-0000-0000-0000-000059e37a8b",
-        "/00000000-0000-0000-0000-00005c306d5d"
-      ],
-      "limit": 0.0,
-      "limit_source": {
-        "layer": "default",
-        "param": "min_penetration_mm"
-      },
-      "magnitude_mm": 0.25,
-      "measured": 1.265,
-      "refs": [
-        "U1",
-        "Q1"
       ],
       "rule": "HARD-OVERLAP",
       "side": "top",

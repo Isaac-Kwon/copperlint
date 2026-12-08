@@ -169,6 +169,8 @@ class Placed:
 
     top: tuple[Piece, ...]
     bottom: tuple[Piece, ...]
+    pose: tuple[int, int, int, int] = (0, 0, 0, 0)
+    """``(x, y, rot, side)`` the pieces were placed at."""
 
     def side(self, s: int) -> tuple[Piece, ...]:
         return self.bottom if s else self.top
@@ -229,6 +231,7 @@ class ShapeCache:
         return Placed(
             tuple(Piece(p, x, y) for p in r.top),
             tuple(Piece(p, x, y) for p in r.bottom),
+            (x, y, rot, side),
         )
 
     def pads(self, i: int, x: int, y: int, rot: int, side: int) -> list[tuple[tuple[int, ...], Piece]]:

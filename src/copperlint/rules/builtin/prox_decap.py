@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from copperlint.core.geometry import dist, through_board
-from copperlint.core.model import BoardStatic, Footprint, Placement, Routing
+from copperlint.core.model import BoardStatic, Footprint, PadKind, Placement, Routing
 from copperlint.core.units import div_round, mm_to_nm, nm_to_mm
 from copperlint.rules.base import (
     Delta,
@@ -56,12 +56,13 @@ PARAMS: Mapping[str, Param] = {
         stricter="lower",
     ),
     "max_distance_mm": Param(
-        4.5,
+        5.0,
         "mm",
-        "95th percentile of same-side decoupling capacitor to supply pin distances (up to 100 nF, "
-        "within 6 mm) on 12 public boards, 4.54 mm, n = 120 (the 85th percentile, 3.52 mm, fires on "
-        "15 % of human placements by construction); the cited ceiling is 6 mm (Microchip "
-        "PIC16(L)F18425/45 data sheet, section 2.2.1)",
+        "99th percentile of the assigned same-side capacitor to supply pin distances of packages other than "
+        "ball or land grids: median 2.23 mm, 95th percentile 4.13 mm, 99th 4.98 mm, largest 5.76 mm, "
+        "n = 153 on 12 public boards (a lower limit fires on the tail of human placements by construction: "
+        "4.5 mm fired on 6 of 153, 4 of them within 0.5 mm of the limit and next to their IC); the cited "
+        "ceiling is 6 mm (Microchip PIC16(L)F18425/45 data sheet, section 2.2.1)",
         minimum=0.001,
         keys=_KEYS,
         stricter="lower",
@@ -74,6 +75,27 @@ PARAMS: Mapping[str, Param] = {
         "is 6 mm), and farther capacitors are bulk, input or output capacitors; a capacitor with no "
         "pin in reach is listed as unknown, not as a violation",
         minimum=0.0,
+    ),
+    "max_distance_array_mm": Param(
+        5.5,
+        "mm",
+        "same-side capacitors of ball or land grid packages (BGA, LGA, WLCSP), whose supply balls lie under "
+        "the body and are reached from outside it: median 4.11 mm, 95th percentile 4.97 mm, largest 5.35 mm, "
+        "n = 14 on 12 public boards, against a median of 2.23 mm for every other package (n = 153); "
+        "kept below the cited 6 mm ceiling (Microchip PIC16(L)F18425/45 data sheet, section 2.2.1)",
+        minimum=0.001,
+        keys=_KEYS,
+        stricter="lower",
+    ),
+    "max_distance_through_array_mm": Param(
+        5.0,
+        "mm",
+        "capacitor on the opposite side of a ball or land grid package, measured through the board: 3.79 "
+        "and 4.55 mm on the one public board with such parts (n = 2, 1.6 mm of it is the board); "
+        "provisional, must stay at or below the cited 6 mm ceiling",
+        minimum=0.001,
+        keys=_KEYS,
+        stricter="lower",
     ),
     "max_distance_through_mm": Param(
         3.0,
@@ -88,6 +110,23 @@ PARAMS: Mapping[str, Param] = {
 }
 
 _DEFAULT_CLEARANCE_MM = 0.2
+_ARRAY_MIN_INTERIOR_SHARE = 0.25
+_ARRAY_RING_MM = 1.0
+
+
+def is_grid_array(fp: Footprint) -> bool:
+    """A ball or land grid package: at least a quarter of its numbered surface pads lie inside the pad area,
+    more than 1 mm from its edge. Leadless packages with a split thermal pad or a ground grid stay below
+    0.25 (0.01 to 0.24 on 20 public footprint types); ball and land grids reach 0.28 to 0.97."""
+    pads = [p for p in fp.pads if p.kind is PadKind.SMD and p.number]
+    if len(pads) < 16:
+        return False
+    xs = [p.at[0] for p in pads]
+    ys = [p.at[1] for p in pads]
+    x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
+    ring = mm_to_nm(_ARRAY_RING_MM)
+    inner = sum(1 for p in pads if x0 + ring < p.at[0] < x1 - ring and y0 + ring < p.at[1] < y1 - ring)
+    return inner >= _ARRAY_MIN_INTERIOR_SHARE * len(pads)
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,6 +152,7 @@ class _Lims:
     default: _Lim
     hs: _Lim
     through: _Lim
+    """Each already holds the grid-array variant when the pin belongs to a grid-array package."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -121,6 +161,8 @@ class _Pin:
     pad: int
     hs: bool
     radius: int
+    array: bool = False
+    """The pin belongs to a grid-array package (balls or lands under the body)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -228,6 +270,9 @@ def _build(static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext) -> 
             return 0
         return _pad_radius_nm(min(fps[row].pads[pad].size), clearance, via)
 
+    def is_array(row: int) -> bool:
+        return is_grid_array(fps[row])
+
     def is_hs(row: int) -> bool:
         return any(p.net in hs_nets for p in fps[row].pads)
 
@@ -265,9 +310,9 @@ def _build(static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext) -> 
             return _Lim(chosen, mm_to_nm(float(chosen.value)))
 
         lims[slot] = _Lims(
-            _Lim(base, mm_to_nm(float(base.value))),
+            variant("max_distance_array_mm") if pin.array else _Lim(base, mm_to_nm(float(base.value))),
             variant("max_distance_hs_mm"),
-            variant("max_distance_through_mm"),
+            variant("max_distance_through_array_mm" if pin.array else "max_distance_through_mm"),
         )
 
     entries = px.approved_entries(intent, RULE_ID)
@@ -315,7 +360,7 @@ def _build(static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext) -> 
         fixed_by_net.setdefault(net, []).append(
             (
                 make_cap(cap_row, cap_pads[0], (), entry),
-                _Pin(t_row, pin_idx, is_hs(t_row), pad_radius(t_row, pin_idx)),
+                _Pin(t_row, pin_idx, is_hs(t_row), pad_radius(t_row, pin_idx), is_array(t_row)),
             )
         )
 
@@ -360,7 +405,7 @@ def _build(static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext) -> 
                 continue
             eligible_pins.update(idx)
             caps.append(make_cap(row, pad, idx, cap_entry.get(row)))
-        pins_out = tuple(_Pin(r, p, is_hs(r), pad_radius(r, p)) for r, p in pin_set)
+        pins_out = tuple(_Pin(r, p, is_hs(r), pad_radius(r, p), is_array(r)) for r, p in pin_set)
         nets.append(
             _Net(
                 name,

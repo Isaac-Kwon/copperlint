@@ -68,7 +68,7 @@ def test_an_instance_value_tightens_and_the_violation_names_it(kind: str, on: di
 
 
 def test_the_default_layers_are_reported_for_a_limit_nobody_overrode() -> None:
-    b, f = board(5 * MM)
+    b, f = board(11 * MM // 2)
     (v,) = run(RULE, b, f)
     assert v.limit_ref is not None and v.limit_ref.layer == "ruleset"  # the test context passes 3.5 mm
     c = ctx(RULE, f, tuned=True)

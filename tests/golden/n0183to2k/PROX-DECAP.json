@@ -12,13 +12,21 @@
         "source": "slope of the below-limit gradient, solver shaping only; provisional default",
         "value": 0.05
       },
+      "max_distance_array_mm": {
+        "source": "same-side capacitors of ball or land grid packages (BGA, LGA, WLCSP), whose supply balls lie under the body and are reached from outside it: median 4.11 mm, 95th percentile 4.97 mm, largest 5.35 mm, n = 14 on 12 public boards, against a median of 2.23 mm for every other package (n = 153); kept below the cited 6 mm ceiling (Microchip PIC16(L)F18425/45 data sheet, section 2.2.1)",
+        "value": 5.5
+      },
       "max_distance_hs_mm": {
         "source": "provisional default for parts on high-speed or clock nets; owner-set, to be replaced by a corpus percentile",
         "value": 1.5
       },
       "max_distance_mm": {
-        "source": "95th percentile of same-side decoupling capacitor to supply pin distances (up to 100 nF, within 6 mm) on 12 public boards, 4.54 mm, n = 120 (the 85th percentile, 3.52 mm, fires on 15 % of human placements by construction); the cited ceiling is 6 mm (Microchip PIC16(L)F18425/45 data sheet, section 2.2.1)",
-        "value": 4.5
+        "source": "99th percentile of the assigned same-side capacitor to supply pin distances of packages other than ball or land grids: median 2.23 mm, 95th percentile 4.13 mm, 99th 4.98 mm, largest 5.76 mm, n = 153 on 12 public boards (a lower limit fires on the tail of human placements by construction: 4.5 mm fired on 6 of 153, 4 of them within 0.5 mm of the limit and next to their IC); the cited ceiling is 6 mm (Microchip PIC16(L)F18425/45 data sheet, section 2.2.1)",
+        "value": 5.0
+      },
+      "max_distance_through_array_mm": {
+        "source": "capacitor on the opposite side of a ball or land grid package, measured through the board: 3.79 and 4.55 mm on the one public board with such parts (n = 2, 1.6 mm of it is the board); provisional, must stay at or below the cited 6 mm ceiling",
+        "value": 5.0
       },
       "max_distance_through_mm": {
         "source": "provisional default for a capacitor on the opposite side, measured through the board; must stay at or below 6 mm, the bound cited for other-layer capacitors reached through a via (Microchip PIC16(L)F18425/45 data sheet, section 2.2.1)",

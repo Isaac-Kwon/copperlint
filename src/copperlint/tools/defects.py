@@ -54,6 +54,7 @@ from copperlint.core.model import (
 )
 from copperlint.core.units import FULL_TURN_MDEG, div_round, mm_to_nm, nm_to_mm
 from copperlint.pipeline import NO_FAB, lint_model
+from copperlint.rules.builtin.prox_decap import is_grid_array
 from copperlint.rules.engine import active_rules
 from copperlint.rules.registry import RuleSet
 
@@ -607,6 +608,8 @@ def gen_decap_far(ctx: BoardCtx, variant: int) -> list[Result]:
     kind = "decap_far"
     cands = _decap_candidates(ctx)
     base = ctx.base_refs("PROX-DECAP")
+    # a grid-array package has its own, larger limit whose 1.1x already lies beyond reach_mm: not injectable
+    cands = [c for c in cands if not any(is_grid_array(ctx.static.footprints[r]) for r, _ in c[3])]
     pool = [c for c in cands if ctx.static.footprints[c[0]].ref not in base] or cands
     row = _pick(ctx.rng(kind, 0), [c[0] for c in pool], variant)
     sweep = _sweep_mm(ctx.limits, "PROX-DECAP", ("max_distance_mm",), (3.5,), control=True)

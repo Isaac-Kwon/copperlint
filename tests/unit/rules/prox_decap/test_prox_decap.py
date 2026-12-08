@@ -412,18 +412,18 @@ def test_rule_metadata() -> None:
     assert RULE.id == "PROX-DECAP" and RULE.tier == "SOFT" and RULE.needs == frozenset()
     sources = " ".join(p.source for p in RULE.params.values())
     assert "6 mm" in sources and "Microchip" in sources
-    assert {p.default for k, p in RULE.params.items() if k.startswith("max")} == {4.5, 1.5, 3.0}
+    assert {p.default for k, p in RULE.params.items() if k.startswith("max")} == {5.0, 1.5, 5.5, 3.0}
     assert RULE.params["reach_mm"].default == DECAP_REACH_MM == 6.0
     assert (
-        "n = 120" in RULE.params["max_distance_mm"].source and "95th" in RULE.params["max_distance_mm"].source
+        "n = 153" in RULE.params["max_distance_mm"].source and "99th" in RULE.params["max_distance_mm"].source
     )
 
 
 # ------------------------------------------------------------------ reach
 def test_tuned_defaults_limit_and_reach_are_exact() -> None:
     for dx, fires, unknown in (
-        (4_500_000, False, False),
-        (4_500_001, True, False),
+        (5_000_000, False, False),
+        (5_000_001, True, False),
         (6_000_000, True, False),
         (6_000_001, False, True),
     ):
@@ -433,6 +433,32 @@ def test_tuned_defaults_limit_and_reach_are_exact() -> None:
         assert bool(vs) is fires, dx
         kinds = [u.kind for u in c.unknowns]
         assert ("decap_out_of_reach" in kinds) is unknown, dx
+
+
+def _array_ic(balls: int) -> Any:
+    pads = [pad("A1", S, at=(-3 * MM, -3 * MM), pintype="power_in")]
+    pads += [
+        pad(f"{chr(65 + i)}{j + 1}", "SIG", at=((i - 2) * 3 * MM // 2, (j - 2) * 3 * MM // 2))
+        for i in range(balls)
+        for j in range(balls)
+        if (i, j) != (0, 0)
+    ]
+    return part(1, "U1", pads)
+
+
+@pytest.mark.parametrize(
+    ("balls", "dx", "fires"), [(5, 5_400_000, False), (5, 5_600_000, True), (2, 5_400_000, True)]
+)
+def test_grid_array_package_has_its_own_same_side_limit(balls: int, dx: int, fires: bool) -> None:
+    ic = _array_ic(balls)
+    cap = part(2, "C1", [pad("1", S), pad("2", "GND")])
+    b = build([(ic, (0, 0, 0, 0)), (cap, (-3 * MM + dx, -3 * MM, 0, 0))], 1_600_000)
+    f = facts(decaps=[decap(b, "C1", S, [("U1", "A1")])])
+    c = ctx(RULE, f, tuned=True)
+    vs = RULE.violations(b.static, b.placement, b.routing, {}, c)
+    assert bool(vs) is fires
+    if fires and balls == 5:
+        assert vs[0].limit_ref is not None and vs[0].limit_ref.param == "max_distance_array_mm"
 
 
 def test_a_cap_with_two_pins_keeps_the_pin_in_reach() -> None:
