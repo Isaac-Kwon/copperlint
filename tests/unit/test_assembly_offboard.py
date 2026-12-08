@@ -194,3 +194,55 @@ def test_a_placed_block_split_another_way_is_restaged_in_place_without_rollbacks
     assert not prog.get("held")
     assert [e["result"] for e in prog["log"] if e["step_id"].startswith("st:n1")] == ["committed"]
     assert be.snapshot().hard <= hard
+
+
+def test_auto_stops_on_a_card_that_needs_a_person_and_never_repeats_a_split(tmp_path: Path) -> None:
+    """A step that failed for an agent twice waits for a person: auto stops there without answering. A split
+    always changes the plan (a cluster too small to split is refused, never a no-op), so the next card is
+    another step; and a backend that escalates ends the run at once."""
+    from copperlint.assembling import AssemblyError, AssemblyHalted
+    from copperlint.intent.assembly import model
+
+    be = MemoryBackend.load(_board(tmp_path, "i2c-moisture-sensor", None), None)
+    asm = Assembler(be)
+    asm.propose(start="proposal", replace=False, ops=[FAST_PARAMS], expected=None, dry_run=False)
+
+    def members(step_id: str) -> tuple[int, bool]:
+        cs = (be.read_plan() or {})["clusters"]
+        c = next(c for c in cs if c["id"] == step_id.split(":")[1])
+        return len(c["members"]), c.get("kind") == "block" or any(k.get("parent") == c["id"] for k in cs)
+
+    card = asm.card()
+    assert card["phase"] == "stage" and members(card["step_id"]) == (3, False)
+    before = model.plan_hash(be.read_plan() or {})
+    out = asm.answer(card["step_id"], "split", source="policy")
+    assert out["result"] == "edited" and out["plan_hash"] != before
+    card = asm.card()
+    assert card["phase"] == "stage" and members(card["step_id"])[0] < 3 and not members(card["step_id"])[1]
+    before = model.plan_hash(be.read_plan() or {})
+    with pytest.raises(AssemblyError):
+        asm.answer(card["step_id"], "split", source="policy")
+    assert model.plan_hash(be.read_plan() or {}) == before
+
+    card = asm.card()
+    doc = be.read_plan() or {}
+    doc["progress"]["fails"][card["step_id"].rsplit(":", 1)[0]] = 2
+    be.write_plan(doc)
+    asm = Assembler(be)
+    assert asm.card()["needs_person"] is True
+    log = len((be.read_plan() or {})["progress"]["log"])
+    res = asm.auto(50)
+    assert res["stopped"] == "needs_person" and res["steps"] == 0
+    assert len((be.read_plan() or {})["progress"]["log"]) == log
+
+    doc = be.read_plan() or {}
+    doc["progress"]["fails"] = {}
+    be.write_plan(doc)
+
+    def halt(*_a: object, **_k: object) -> object:
+        raise AssemblyHalted("escalated", "the session escalated")
+
+    be.commit = halt  # type: ignore[method-assign]
+    asm = Assembler(be)
+    res = asm.auto(50)
+    assert res["stopped"] == "escalated" and res["steps"] == 0
