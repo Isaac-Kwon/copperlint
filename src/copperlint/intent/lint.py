@@ -471,6 +471,15 @@ class _Checker:
                 names = [(f"nets[{i}]", str(n)) for i, n in enumerate(as_list(e.entry.get("nets")))]
             elif e.kind == "diff_pairs":
                 names = [("p", str(e.entry.get("p"))), ("n", str(e.entry.get("n")))]
+            elif e.kind == "ground_domains":
+                for di, d in enumerate(as_list(e.entry.get("domains"))):
+                    names += [
+                        (f"domains[{di}].nets[{ni}]", str(n))
+                        for ni, n in enumerate(as_list(as_map(d).get("nets")))
+                    ]
+            elif e.kind == "data_converters":
+                for key in ("analog_ground_nets", "digital_ground_nets"):
+                    names += [(f"{key}[{ni}]", str(n)) for ni, n in enumerate(as_list(e.entry.get(key)))]
             for loc, n in names:
                 if self.nets_matching(n):
                     continue
@@ -490,6 +499,7 @@ class _Checker:
         self.diff_pairs()
         self.net_classes()
         self.current_paths()
+        self.ground_domains()
 
     def partitions(self) -> None:
         owner: dict[str, list[tuple[str, str, str]]] = {}
@@ -645,6 +655,41 @@ class _Checker:
                     "net_classes",
                     f"{net} has several kinds: {', '.join(sorted(ks))}",
                 )
+
+    def ground_domains(self) -> None:
+        """A net belongs to one domain; a bridge part touches two of the entry's domains."""
+        for e in self.entries:
+            if e.kind != "ground_domains":
+                continue
+            owner: dict[str, str] = {}
+            for di, d in enumerate(as_list(e.entry.get("domains"))):
+                dm = as_map(d)
+                for n in as_list(dm.get("nets")):
+                    prev = owner.setdefault(str(n), str(dm.get("name")))
+                    if prev != str(dm.get("name")):
+                        self.add(
+                            "error",
+                            "net-in-two-domains",
+                            f"{e.path}.domains[{di}]",
+                            f"{n} is in domains {prev} and {dm.get('name')}",
+                            e.ref,
+                        )
+            if self.static is None:
+                continue
+            bridge = as_map(e.entry.get("bridge"))
+            for pi, tok in enumerate(as_list(bridge.get("parts"))):
+                fp = self.footprint(str(tok))
+                if fp is None:
+                    continue  # unknown names are reported by the name checks
+                touched = {owner[p.net] for p in fp.pads if p.net in owner}
+                if len(touched) < 2:
+                    self.add(
+                        "warning",
+                        "bridge-part-not-between-domains",
+                        f"{e.path}.bridge.parts[{pi}]",
+                        f"{fp.ref} has pads on {len(touched)} of the entry's domains, a tie needs two",
+                        e.ref,
+                    )
 
     def current_paths(self) -> None:
         if self.static is None:

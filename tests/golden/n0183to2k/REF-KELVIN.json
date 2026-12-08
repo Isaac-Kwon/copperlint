@@ -1,0 +1,26 @@
+{
+  "by_rule": {
+    "cost": 0.0,
+    "count": 0,
+    "instances_checked": 0,
+    "instances_fired": 0
+  },
+  "rule": "REF-KELVIN",
+  "ruleset_entry": {
+    "needs": [
+      "tracks"
+    ],
+    "params": {
+      "max_shared_mm": {
+        "source": "(heuristic) copper a load may share with the reference's ground path; TI e2e 'SAR ADC PCB layout: the reference path': each reference ground pin has its own via to ground, keep reference signals away from noise sources",
+        "value": 0.2
+      }
+    },
+    "priority": "P2",
+    "status": "ran",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": []
+}

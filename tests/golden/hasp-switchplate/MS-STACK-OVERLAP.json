@@ -1,0 +1,22 @@
+{
+  "by_rule": null,
+  "rule": "MS-STACK-OVERLAP",
+  "ruleset_entry": {
+    "needs": [
+      "tracks"
+    ],
+    "params": {
+      "max_overlap_mm": {
+        "source": "(heuristic) overlap length allowed between analog and digital tracks on neighbouring layers; secondary sources: Cadence ('routing ... perpendicular in adjacent layers') and the Analog Dialogue article on mixed-signal layout (adjacent layers 'form a capacitor in some sense')",
+        "value": 2.0
+      }
+    },
+    "priority": "P3",
+    "reason": "needs analog and digital nets in the approved intent and at least two copper layers",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 1.0
+  },
+  "violations": []
+}

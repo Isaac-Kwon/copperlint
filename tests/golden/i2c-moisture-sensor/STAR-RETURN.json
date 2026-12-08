@@ -1,0 +1,26 @@
+{
+  "by_rule": {
+    "cost": 0.0,
+    "count": 0,
+    "instances_checked": 0,
+    "instances_fired": 0
+  },
+  "rule": "STAR-RETURN",
+  "ruleset_entry": {
+    "needs": [
+      "tracks"
+    ],
+    "params": {
+      "max_shared_mm": {
+        "source": "(heuristic) copper the load return may share with the analog sense point's path to the star point; ADI AD7170 data sheet: 'Avoid forcing digital currents to flow through the AGND sections of the layout'",
+        "value": 0.2
+      }
+    },
+    "priority": "P2",
+    "status": "ran",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": []
+}

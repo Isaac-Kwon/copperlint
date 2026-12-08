@@ -1,0 +1,22 @@
+{
+  "by_rule": null,
+  "rule": "AN-DIG-UNDER",
+  "ruleset_entry": {
+    "needs": [
+      "tracks"
+    ],
+    "params": {
+      "max_under_mm": {
+        "source": "(heuristic) zero allowed under the body; ADI AD7654 / AD7170 data sheets, application hints: 'Running digital lines under the device should be avoided because these couple noise onto the die'",
+        "value": 0.0
+      }
+    },
+    "priority": "P2",
+    "reason": "no converter, reference or analog boundary part in the intent",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": []
+}

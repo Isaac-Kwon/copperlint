@@ -1,0 +1,19 @@
+{
+  "by_rule": null,
+  "rule": "MS-PIN-GND",
+  "ruleset_entry": {
+    "params": {
+      "exempt": {
+        "source": "per-instance exemption: this ground pin is meant to differ from the policy",
+        "value": false
+      }
+    },
+    "priority": "P2",
+    "reason": "needs a data_converters entry with ground_pin_policy and ground pins on nets",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": []
+}

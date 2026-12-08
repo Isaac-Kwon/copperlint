@@ -1,0 +1,26 @@
+{
+  "by_rule": null,
+  "rule": "MS-DIG-AWAY",
+  "ruleset_entry": {
+    "needs": [
+      "tracks"
+    ],
+    "params": {
+      "max_coupled_mm": {
+        "source": "(heuristic) analog track length allowed inside the spacing before the pair is reported",
+        "value": 5.0
+      },
+      "spacing_w": {
+        "source": "(heuristic) centre-to-centre spacing in track widths, the 3W rule of thumb (secondary source: Altium crosstalk article, 'The goal is to minimize magnetic flux between traces'); ADI MT-031 and TI ADS131E0x (SBAS561C 12.1) say only 'route digital lines away from analog lines'",
+        "value": 3.0
+      }
+    },
+    "priority": "P2",
+    "reason": "needs approved data_converters or references entries and at least one digital net in the intent",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": []
+}

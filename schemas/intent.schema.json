@@ -112,6 +112,9 @@
     "diff_pairs": {"type": "array", "items": {"$ref": "#/$defs/diffPair"}},
     "current_paths": {"type": "array", "items": {"$ref": "#/$defs/currentPath"}},
     "kelvin": {"type": "array", "items": {"$ref": "#/$defs/kelvin"}},
+    "data_converters": {"description": "Analog / digital pin roles of ADC / DAC parts: what the mixed-signal rules measure against (AN-DIG-UNDER, MS-DIG-AWAY, MS-STACK-OVERLAP, MS-PIN-GND).", "type": "array", "items": {"$ref": "#/$defs/dataConverter"}},
+    "references": {"description": "Voltage references and the converter pins they feed (REF-TOPO, REF-KELVIN).", "type": "array", "items": {"$ref": "#/$defs/reference"}},
+    "ground_domains": {"description": "Ground nets that must stay apart and the one place they are tied (STAR-TIE, STAR-RETURN).", "type": "array", "items": {"$ref": "#/$defs/groundDomain"}},
     "decap": {
       "description": "Decoupling placement policy shared by the decap rules.",
       "type": "object",
@@ -468,6 +471,72 @@
       "properties": {
         "sense_pins": {"description": "Sense pins that must connect separately from the force path.", "type": "array", "minItems": 1, "items": {"$ref": "#/$defs/pinToken"}},
         "at_pins": {"description": "Pins at which the sense connection must be taken.", "type": "array", "minItems": 1, "items": {"$ref": "#/$defs/pinToken"}}
+      }
+    },
+    "dataConverter": {
+      "allOf": [{"$ref": "#/$defs/entryBase"}],
+      "type": "object",
+      "required": ["part"],
+      "unevaluatedProperties": false,
+      "properties": {
+        "part": {"$ref": "#/$defs/componentToken"},
+        "kind": {"enum": ["adc", "dac", "codec", "other"]},
+        "analog_pins": {"description": "Signal inputs / outputs (not the reference).", "type": "array", "items": {"$ref": "#/$defs/pinToken"}},
+        "reference_pins": {"type": "array", "items": {"$ref": "#/$defs/pinToken"}},
+        "digital_pins": {"type": "array", "items": {"$ref": "#/$defs/pinToken"}},
+        "clock_pins": {"type": "array", "items": {"$ref": "#/$defs/pinToken"}},
+        "ground_pins": {"description": "Ground pins the datasheet names; default is every pad whose pin function reads as a ground.", "type": "array", "items": {"$ref": "#/$defs/pinToken"}},
+        "ground_pin_policy": {"description": "`all_to_analog`: every ground pin goes to the analog ground; `split`: analog-named ground pins to the analog nets, digital-named ones to the digital nets (the datasheet decides).", "enum": ["all_to_analog", "split"]},
+        "analog_ground_nets": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "digital_ground_nets": {"type": "array", "items": {"type": "string", "minLength": 1}}
+      }
+    },
+    "reference": {
+      "allOf": [{"$ref": "#/$defs/entryBase"}],
+      "type": "object",
+      "required": ["part", "output_pin", "load_pins"],
+      "unevaluatedProperties": false,
+      "properties": {
+        "part": {"description": "The reference IC.", "$ref": "#/$defs/componentToken"},
+        "output_pin": {"$ref": "#/$defs/pinToken"},
+        "ground_pin": {"$ref": "#/$defs/pinToken"},
+        "load_pins": {"description": "Converter reference pins it feeds.", "type": "array", "minItems": 1, "items": {"$ref": "#/$defs/pinToken"}},
+        "return_pin": {"description": "Converter ground pin the reference is measured against.", "$ref": "#/$defs/pinToken"},
+        "caps": {"description": "Output / reference-pin capacitors; default is every capacitor with a pad on the reference net.", "type": "array", "items": {"$ref": "#/$defs/componentToken"}}
+      }
+    },
+    "groundDomain": {
+      "allOf": [{"$ref": "#/$defs/entryBase"}],
+      "type": "object",
+      "required": ["domains"],
+      "unevaluatedProperties": false,
+      "properties": {
+        "domains": {
+          "description": "Two or more for STAR-TIE; one is enough for STAR-RETURN on a single ground net.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["name", "nets"],
+            "additionalProperties": false,
+            "properties": {
+              "name": {"type": "string", "minLength": 1},
+              "role": {"enum": ["analog", "digital", "power", "other"]},
+              "nets": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}}
+            }
+          }
+        },
+        "bridge": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "parts": {"description": "The intended tie parts (ferrite, 0 ohm, net tie).", "type": "array", "items": {"$ref": "#/$defs/componentToken"}},
+            "kind": {"enum": ["ferrite", "zero_ohm", "net_tie", "any", "none"]}
+          }
+        },
+        "star_point": {"description": "Where the domains meet: a pin (needed by STAR-RETURN) or a part.", "anyOf": [{"$ref": "#/$defs/pinToken"}, {"$ref": "#/$defs/componentToken"}]},
+        "sense_pins": {"description": "Analog ground pins that must see no foreign return current.", "type": "array", "items": {"$ref": "#/$defs/pinToken"}},
+        "return_pins": {"description": "Ground pins of digital / high-current loads that share a net with the star point.", "type": "array", "items": {"$ref": "#/$defs/pinToken"}}
       }
     },
     "thermalPair": {

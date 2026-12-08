@@ -1,0 +1,31 @@
+{
+  "by_rule": null,
+  "rule": "REF-TOPO",
+  "ruleset_entry": {
+    "params": {
+      "exempt": {
+        "source": "per-instance exemption: this part may load the reference net although the entry does not list it",
+        "value": false
+      },
+      "max_load_cap_mm": {
+        "source": "(heuristic) reference-pin capacitor to the converter pin; TI ADS8881 data sheet (SBAS547D) 13.1: 'by placing the capacitor within 0.1-inches from the pin' (per-part example, 2 nH budget)",
+        "value": 2.54
+      },
+      "max_out_cap_mm": {
+        "source": "(heuristic) reference output capacitor to output pin; the data sheet of the reference decides (TI REF34, REF70: output capacitor value and ESR stated, no distance)",
+        "value": 5.0
+      },
+      "max_vias_between": {
+        "source": "(heuristic) vias on the copper path from the capacitor to the pin; TI e2e 'SAR ADC PCB layout: the reference path' and ADS8661 / ADS8664 data sheets: no vias between the reference pins and the capacitors",
+        "value": 0
+      }
+    },
+    "priority": "P1",
+    "reason": "no approved references entry in the intent",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 9.0
+  },
+  "violations": []
+}

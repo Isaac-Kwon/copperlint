@@ -137,6 +137,43 @@ kelvin:
     provenance: {by: human, evidence: "shunt measurement"}
     status: approved
 
+data_converters:                 # analog / digital roles of an ADC or DAC (mixed-signal rules)
+  - id: ADC_MAIN
+    part: U_ADC
+    kind: adc
+    analog_pins: [U_ADC.1, U_ADC.2]
+    reference_pins: [U_ADC.7]
+    digital_pins: [U_ADC.10, U_ADC.11, U_ADC.12]
+    clock_pins: [U_ADC.13]
+    ground_pin_policy: all_to_analog
+    analog_ground_nets: [AGND]
+    citations:
+      - ref_text: "ADC datasheet, layout section: tie AGND and DGND to the analog ground plane"
+        quote: "connect both ground pins to the analog ground plane"
+    provenance: {by: human, evidence: "datasheet layout section"}
+    status: approved
+
+references:
+  - id: VREF_MAIN
+    part: U_REF
+    output_pin: U_REF.6
+    ground_pin: U_REF.2
+    load_pins: [U_ADC.7]
+    return_pin: U_ADC.8
+    provenance: {by: human, evidence: "reference feeds the ADC REF pin"}
+    status: approved
+
+ground_domains:
+  - id: GND_SPLIT
+    domains:
+      - {name: analog, role: analog, nets: [AGND]}
+      - {name: digital, role: digital, nets: [DGND]}
+    bridge: {parts: [FB_GND], kind: ferrite}
+    star_point: U_ADC.8
+    sense_pins: [U_ADC.8]
+    provenance: {by: human, evidence: "single tie at the converter"}
+    status: approved
+
 decap:
   allow_bottom_under_ic: true
   provenance: {by: human}

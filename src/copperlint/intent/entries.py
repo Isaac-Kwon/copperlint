@@ -32,6 +32,9 @@ LIST_KINDS: Final = (
     "locks",
     "limits",
     "constraints",
+    "data_converters",
+    "references",
+    "ground_domains",
 )
 SINGLETON_KINDS: Final = ("board", "decap")
 RULES_KIND: Final = "rules"
@@ -60,6 +63,28 @@ TOKEN_SPECS: Final[dict[str, tuple[_Spec, ...]]] = {
     "thermal_pairs": ((("source",), "tok"), (("sensitive",), "tok")),
     "locks": ((("components", "*"), "tok"),),
     "limits": ((("on", "part"), "tok"), (("on", "pin"), "pin"), (("on", "pair", "*"), "any")),
+    "data_converters": (
+        (("part",), "tok"),
+        (("analog_pins", "*"), "pin"),
+        (("reference_pins", "*"), "pin"),
+        (("digital_pins", "*"), "pin"),
+        (("clock_pins", "*"), "pin"),
+        (("ground_pins", "*"), "pin"),
+    ),
+    "references": (
+        (("part",), "tok"),
+        (("output_pin",), "pin"),
+        (("ground_pin",), "pin"),
+        (("load_pins", "*"), "pin"),
+        (("return_pin",), "pin"),
+        (("caps", "*"), "tok"),
+    ),
+    "ground_domains": (
+        (("bridge", "parts", "*"), "tok"),
+        (("star_point",), "any"),
+        (("sense_pins", "*"), "pin"),
+        (("return_pins", "*"), "pin"),
+    ),
     "constraints": (
         (("a",), "any"),
         (("b",), "any"),
@@ -75,7 +100,24 @@ WILDCARD: Final = "*"
 """A ``constraints`` component list may say ``["*"]`` (every part): it names no component."""
 
 SET_FIELDS: Final = frozenset(
-    {"components", "boundary_components", "nets", "sense_pins", "at_pins", "allowed_rot_deg"}
+    {
+        "components",
+        "boundary_components",
+        "nets",
+        "sense_pins",
+        "at_pins",
+        "allowed_rot_deg",
+        "analog_pins",
+        "reference_pins",
+        "digital_pins",
+        "clock_pins",
+        "ground_pins",
+        "load_pins",
+        "caps",
+        "return_pins",
+        "analog_ground_nets",
+        "digital_ground_nets",
+    }
 )
 """List fields whose order carries no meaning (compared sorted)."""
 

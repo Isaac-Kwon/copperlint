@@ -1,0 +1,19 @@
+{
+  "by_rule": null,
+  "rule": "STAR-TIE",
+  "ruleset_entry": {
+    "params": {
+      "max_tie_dist_mm": {
+        "source": "(heuristic) pad-centre distance of the tie from the star point; ADI MT-031 and Analog Dialogue 'Staying Well Grounded' say the tie belongs at the converter / star point but give no distance",
+        "value": 5.0
+      }
+    },
+    "priority": "P2",
+    "reason": "no approved ground_domains entry with two domains on the board",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": []
+}

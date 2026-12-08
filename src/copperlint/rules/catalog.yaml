@@ -38,6 +38,14 @@ rules:
   - {id: RET-PATH, tier: SOFT, stage: routing, milestone: M2, status: implemented}
   - {id: NOISE-IR, tier: SOFT, stage: routing, milestone: M2, status: implemented}
   - {id: NOISE-3W, tier: SOFT, stage: routing, milestone: M6, status: planned}
+  - {id: AN-DIG-UNDER, tier: SOFT, stage: routing, milestone: M4, status: implemented}
+  - {id: MS-DIG-AWAY, tier: SOFT, stage: routing, milestone: M2, status: implemented}
+  - {id: MS-STACK-OVERLAP, tier: SOFT, stage: routing, milestone: M4, status: implemented}
+  - {id: STAR-TIE, tier: SOFT, stage: both, milestone: M5, status: implemented}
+  - {id: STAR-RETURN, tier: SOFT, stage: routing, milestone: M5, status: implemented}
+  - {id: MS-PIN-GND, tier: SOFT, stage: both, milestone: M5, status: implemented}
+  - {id: REF-TOPO, tier: SOFT, stage: both, milestone: M2, status: implemented}
+  - {id: REF-KELVIN, tier: SOFT, stage: routing, milestone: M4, status: implemented}
   - {id: THERM-EST, tier: SOFT, stage: routing, milestone: M6, status: planned}
   - {id: CON-DIST, tier: SOFT, stage: placement, milestone: M2, status: implemented}
   - {id: CON-REGION, tier: SOFT, stage: placement, milestone: M2, status: implemented}
