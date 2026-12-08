@@ -69,7 +69,12 @@ def run_cases(
     rows: list[dict[str, Any]] = []
     with tempfile.TemporaryDirectory(prefix="copperlint-asm-bench-") as tmp:
         for case in cases:
-            prep = prepare_board(case.path, Path(tmp) / "prepared" / case.name)
+            try:
+                prep = prepare_board(case.path, Path(tmp) / "prepared" / case.name)
+            except Exception as exc:  # an unreadable board must not end the run
+                msg = f"skipped {case.name}: {type(exc).__name__}: {str(exc)[:200]}"
+                print(msg, file=sys.stderr, flush=True)
+                continue
             bucket = bucket_of(prep.parts)
             if bucket is None or bucket not in buckets:
                 continue
