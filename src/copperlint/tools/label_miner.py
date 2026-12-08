@@ -674,8 +674,12 @@ def mine_board(
     dru_text: str | None = None,
     sch_texts: Mapping[str, str] | None = None,
     root_sch: str | None = None,
+    mixed: bool = False,
 ) -> MiningResult:
-    """Mine one board. Deterministic: same texts give the same result."""
+    """Mine one board. Deterministic: same texts give the same result.
+
+    ``mixed`` also drafts the ``data_converters``, ``references`` and ``ground_domains`` sections
+    (``tools.mixed_proposer``); off by default so existing drafts stay byte-identical."""
     rr: ReadResult = parse_board(pcb_text)
     static, placement = rr.static, rr.placement
     ox, oy = static.origin
@@ -1139,6 +1143,16 @@ def mine_board(
     if excl.unresolved:
         unmapped.append(f"KiCad DRC exclusions naming no pair of parts on this board (x{excl.unresolved})")
 
+    mixed_sections: dict[str, list[dict[str, Any]]] = {}
+    if mixed:
+        from copperlint.intent.facts import extract_facts
+        from copperlint.tools.mixed_proposer import propose_mixed
+
+        facts = extract_facts(static, rr.routing, None, {})
+        mixed_sections = {
+            k: v for k, v in propose_mixed(static, rr.routing, facts, alias).sections.items() if v
+        }
+
     # ---- assemble -----------------------------------------------------------------------------
     copper = len(static.stackup.copper_layers)
     doc: dict[str, Any] = {
@@ -1157,6 +1171,7 @@ def mine_board(
         doc["partitions"] = partitions
     if net_classes:
         doc["net_classes"] = net_classes
+    doc.update(mixed_sections)
     if matched:
         doc["matched_groups"] = matched
     if diff_pairs:
@@ -1188,6 +1203,7 @@ def mine_board(
         "connector_external": sum(1 for a in anchors if a.get("external")),
         "notes": len(notes),
     }
+    counts.update({k: len(v) for k, v in mixed_sections.items()})
     if hier.missing_files:
         unmapped.append("schematic sheet files not available: " + ", ".join(hier.missing_files))
     if not pro_text:

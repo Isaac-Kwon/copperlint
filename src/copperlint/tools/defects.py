@@ -1527,6 +1527,10 @@ def _register_second_wave() -> None:
 
     GENERATORS.update(defects_m2.GENERATORS_M2)
     RULE_OF_KIND.update(defects_m2.RULE_OF_KIND_M2)
+    from copperlint.tools import defects_mixed
+
+    GENERATORS.update(defects_mixed.GENERATORS_MIXED)
+    RULE_OF_KIND.update(defects_mixed.RULE_OF_KIND_MIXED)
 
 
 _register_second_wave()

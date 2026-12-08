@@ -93,6 +93,40 @@ def test_not_applicable_without_intent_or_digital_nets() -> None:
     assert go(b, intent=proposed)[1].not_applicable_reason
 
 
+def test_a_board_whose_only_digital_nets_are_the_converters_own_is_not_applicable() -> None:
+    own_only = {"data_converters": [entry(id="ADC1", part="U1", analog_pins=["U1.1"], digital_pins=["U1.2"])]}
+    vs, ctx = go(board(), intent=own_only)
+    assert vs == []
+    assert "foreign digital net" in str(ctx.not_applicable_reason)  # nothing to measure, and it says so
+
+
+def test_a_converter_pin_tied_to_a_ground_net_does_not_make_the_ground_analog() -> None:
+    spec = BoardSpec(
+        parts=[
+            PartSpec(
+                "U1",
+                [PadSpec("1", (0, 0), "AIN"), PadSpec("2", (1, 0), "GND"), PadSpec("3", (2, 0), "SCLK")],
+                at=(10, 10),
+            ),
+            PartSpec("U2", [PadSpec("1", (0, 0), "CLK"), PadSpec("2", (1, 0), "GND")], at=(40, 10)),
+        ],
+        tracks=[trk(5, 12, 15, 12, w=0.2, net="CLK")],
+    )
+    b = finish(spec, courtyards={"U1": 3})
+    roles = {"U1": "ic", "U2": "ic"}
+    conv = entry(
+        id="ADC1", part="U1", analog_pins=["U1.1", "U1.2"], digital_pins=["U1.3"]
+    )  # U1.2: an input tied low
+    vs, ctx = run(
+        RULE,
+        b,
+        facts=facts_of(b[0], roles),
+        intent={"data_converters": [conv], "net_classes": [entry(id="N1", nets=["CLK"], kind="clock")]},
+    )
+    assert [v.nets for v in vs] == [("CLK",)]
+    assert not [u for u in ctx.unknowns if u.kind.startswith("MIXED")]  # no analog / ground conflict reported
+
+
 def test_translation_and_an_uninvolved_part_change_nothing() -> None:
     base = go(board())[0]
     spec = BoardSpec(

@@ -85,7 +85,9 @@ def _cost(measured: int, limit: int) -> float:
 def _evaluate(
     static: BoardStatic, placement: Placement, routing: Routing, intent: Mapping[str, Any], ctx: RuleContext
 ) -> tuple[list[Violation], int, int]:
-    """Findings, subjects checked, digital nets known."""
+    """Findings, subjects checked, (subject, foreign digital net) pairs measured. A digital net that is a pin
+    net of the subject itself is not measured (it has to reach the part), so a board whose only digital nets
+    are the converter's own has nothing to measure."""
     model: CopperModel = pp.copper_of(ctx, static, placement, routing)
     ctx = with_overrides(ctx, static, intent, PARAMS)
     domains = mx.net_domains(static, intent, ctx)
@@ -94,6 +96,7 @@ def _evaluate(
     if not subjects or not domains.digital:
         return found, len(subjects), len(domains.digital)
     pose = poses(placement)
+    foreign = 0
     segs = {n: net_segments(model, n) for n in sorted(domains.digital)}
     for sub in subjects:
         fp = static.footprints[sub.row]
@@ -106,6 +109,7 @@ def _evaluate(
         for net, ss in segs.items():
             if net in own:
                 continue
+            foreign += 1
             total = 0
             first: tuple[int, int] | None = None
             layers: set[int] = set()
@@ -151,7 +155,7 @@ def _evaluate(
                     limit_ref=limit_ref,
                 )
             )
-    return found, len(subjects), len(domains.digital)
+    return found, len(subjects), foreign
 
 
 class AnDigUnder(RoutingOnly):
@@ -175,8 +179,8 @@ class AnDigUnder(RoutingOnly):
             ctx.not_applicable("no converter, reference or analog boundary part in the intent")
         elif digital == 0:
             ctx.not_applicable(
-                "no digital net known: declare net_classes of kind clock / high_speed or converter "
-                "digital pins"
+                "no foreign digital net known: every digital net is a pin net of the part itself; declare "
+                "net_classes of kind clock / high_speed or a digital partition for the other digital copper"
             )
         return found
 

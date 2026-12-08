@@ -8,7 +8,10 @@ Raw records go to bench/results/local/recall/records.json (git-ignored); recall 
 markdown. Hold-out boards are never opened.
 
 usage: recall.py [--out DIR] [--only NAME ...] [--kinds KIND ...] [--variants N] [--seed S] [--jobs N]
-                 [--render-misses N]
+                 [--render-misses N] [--intent-dir DIR]
+
+--intent-dir: use DIR/<board name>.yaml as the intent of that board (baseline and injections), for the rules
+that need approved intent entries (mixed-signal rules); boards without a file run with no intent.
 """
 
 import argparse
@@ -41,13 +44,13 @@ def mm(nm: int | None) -> float | None:
     return None if nm is None else nm_to_mm(nm)
 
 
-def run_board(job: tuple[str, str, list[str] | None, int, str, int, str | None]) -> dict:
-    name, pcb, kinds, variants, seed, render_n, out_dir, params = job
+def run_board(job: tuple) -> dict:
+    name, pcb, kinds, variants, seed, render_n, out_dir, params, intent_file = job
     try:
         read = load_board(Path(pcb))
         facts = board_facts(Path(pcb))
         rs = D.default_run_ruleset(default_ruleset()).with_param_overrides([*D.RUN_PARAMS, *params])
-        intent = load_intent(None)
+        intent = load_intent(Path(intent_file) if intent_file else None)
         base = D.lint_state(read.static, read.placement, read.routing, intent, facts, rs)
         ctx = D.BoardCtx(
             name, read.static, read.placement, read.routing, intent, facts, base,
@@ -238,6 +241,9 @@ def main() -> int:
         "--render-misses", type=int, default=0, metavar="N", help="render up to N misses per board"
     )
     ap.add_argument(
+        "--intent-dir", type=Path, default=None, help="directory of <board name>.yaml intent files"
+    )
+    ap.add_argument(
         "--param", action="append", default=[], metavar="RULE.name=value", help="rule parameter override"
     )
     ns = ap.parse_args()
@@ -250,9 +256,13 @@ def main() -> int:
             continue  # hold-out boards are never opened
         pcb = board_path(name, entry)
         if pcb is not None:
+            ifile = ns.intent_dir / f"{name}.yaml" if ns.intent_dir else None
             jobs.append(
-                (name, str(pcb), ns.kinds, ns.variants, ns.seed, ns.render_misses, str(ns.out), ns.param)
-            )
+                (
+                    name, str(pcb), ns.kinds, ns.variants, ns.seed, ns.render_misses, str(ns.out), ns.param,
+                    str(ifile) if ifile and ifile.is_file() else None,
+                )
+            )  # fmt: skip
     ns.out.mkdir(parents=True, exist_ok=True)
     records: list[dict] = []
     with ProcessPoolExecutor(max_workers=ns.jobs) as pool:

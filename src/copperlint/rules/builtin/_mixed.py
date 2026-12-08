@@ -319,12 +319,18 @@ def net_domains(static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext
         elif k in DIGITAL_KINDS:
             digital.update(nets)
     q = quiet(ctx)
+    # a converter pin tied to a ground net (an unused or single-ended input, VREFN on the analog ground) is
+    # not a signal net: it must not turn the ground net into an analog one
     for c in read_converters(static, intent, q, "MIXED"):
-        analog.update(n for r in (*c.analog, *c.reference) if (n := net_of(static, r)) is not None)
-        digital.update(n for r in (*c.digital, *c.clock) if (n := net_of(static, r)) is not None)
+        analog.update(
+            n for r in (*c.analog, *c.reference) if (n := net_of(static, r)) is not None and n not in ground
+        )
+        digital.update(
+            n for r in (*c.digital, *c.clock) if (n := net_of(static, r)) is not None and n not in ground
+        )
     for rf in read_references(static, intent, q, "MIXED"):
         for r in (rf.output, *rf.loads):
-            if r is not None and (n := net_of(static, r)) is not None:
+            if r is not None and (n := net_of(static, r)) is not None and n not in ground:
                 analog.add(n)
     part_domain: dict[int, str] = {}
     for e in approved(intent, "partitions"):
