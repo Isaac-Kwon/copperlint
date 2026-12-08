@@ -1,0 +1,112 @@
+{
+  "as_recorded": false,
+  "by_phase": {
+    "fill": {
+      "agree_default_rate": 1.0,
+      "invalid_final_rate": 0.0,
+      "no_worse_rate": 1.0,
+      "steps": 1
+    },
+    "floor": {
+      "agree_default_rate": 1.0,
+      "invalid_final_rate": 0.0,
+      "no_worse_rate": 1.0,
+      "steps": 1
+    },
+    "stage": {
+      "agree_default_rate": 1.0,
+      "invalid_final_rate": 0.0,
+      "no_worse_rate": 1.0,
+      "steps": 2
+    }
+  },
+  "created": "2026-12-08T00:00:00Z",
+  "endpoint": "http://127.0.0.1:11434",
+  "gates": {
+    "invalid_final_rate_max": 0.05,
+    "no_worse_rate_min": 0.95,
+    "passed": true
+  },
+  "metrics": {
+    "abstain_rate": 0.0,
+    "agree_default_rate": 1.0,
+    "agree_recorded_rate": 1.0,
+    "blocked_skipped": 0,
+    "invalid_final_rate": 0.0,
+    "invalid_first_rate": 0.0,
+    "latency_ms_p50": 250,
+    "latency_ms_p95": 250,
+    "no_worse_rate": 1.0,
+    "over_budget": 0,
+    "provider_errors": 0,
+    "requests": 4,
+    "steps": 4,
+    "tokens_in_max": 565,
+    "tokens_in_mean": 490.2,
+    "tokens_out_mean": 4.0
+  },
+  "model": "example-model",
+  "num_ctx": 8192,
+  "per_step": [
+    {
+      "by": "model",
+      "choice": 0,
+      "default": 0,
+      "invalid_first": false,
+      "latency_ms": 250,
+      "no_worse": true,
+      "phase": "stage",
+      "step_id": "st:cl-3f9a0c2d1e:1",
+      "tokens_in": 500,
+      "tokens_out": 4
+    },
+    {
+      "by": "model",
+      "choice": 1,
+      "default": 1,
+      "invalid_first": false,
+      "latency_ms": 250,
+      "no_worse": true,
+      "phase": "stage",
+      "step_id": "st:cl-3f9a0c2d1e:1",
+      "tokens_in": 500,
+      "tokens_out": 4
+    },
+    {
+      "by": "model",
+      "choice": 1,
+      "default": 1,
+      "invalid_first": false,
+      "latency_ms": 250,
+      "no_worse": true,
+      "phase": "floor",
+      "step_id": "fl:cl-3f9a0c2d1e:1",
+      "tokens_in": 565,
+      "tokens_out": 4
+    },
+    {
+      "by": "model",
+      "choice": 0,
+      "default": 0,
+      "invalid_first": false,
+      "latency_ms": 250,
+      "no_worse": true,
+      "phase": "fill",
+      "step_id": "fi:loose:1",
+      "tokens_in": 396,
+      "tokens_out": 4
+    }
+  ],
+  "prompt_version": 1,
+  "provider": "ollama",
+  "repeat": 1,
+  "result_hash": "8b89ee612df5cc8e65328ee44dbf2175d029b6dcf28f458be82c6a65c9a5c579",
+  "schema": "copperlint/assembly-eval@0",
+  "show_default": true,
+  "steps_file": {
+    "name": "assembly-steps.example.jsonl",
+    "sha256": "8dfd22d8dbebb408560bc82b5adc4c0adfb00296d4eb7bb73e92e72f5906076a",
+    "steps": 4
+  },
+  "transport": "local"
+}

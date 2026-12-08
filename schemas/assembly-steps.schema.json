@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://isaac-kwon.github.io/copperlint/schemas/assembly-steps@0.json",
+  "title": "copperlint assembly step log (one JSON line)",
+  "description": "One line of a step log (JSON lines): a header line first, then one line per assembly step with the card the model saw and what happened. Written by the chat (download) and by 'asm_eval record'; read by 'asm_eval replay'. The lines hold part references, values and net names of a board, so a log stays on the machine. Version @0 may change until the contracts freeze at @1.",
+  "oneOf": [{"$ref": "#/$defs/header"}, {"$ref": "#/$defs/step"}],
+  "$defs": {
+    "header": {
+      "type": "object",
+      "required": ["schema", "kind", "source", "prompt_version"],
+      "additionalProperties": false,
+      "properties": {
+        "schema": {"const": "copperlint/assembly-steps@0"},
+        "kind": {"const": "header"},
+        "source": {"enum": ["chat", "record"]},
+        "board": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {"file": {"type": "string"}, "static_hash": {"type": "string"}}
+        },
+        "plan_hash": {"type": ["string", "null"]},
+        "prompt_version": {"type": "integer", "minimum": 1},
+        "created": {"type": "string"},
+        "model": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "properties": {"provider": {"type": "string"}, "model": {"type": "string"}}
+        }
+      }
+    },
+    "menuItem": {
+      "type": "object",
+      "required": ["i", "text", "answer"],
+      "additionalProperties": false,
+      "properties": {
+        "i": {"type": "integer", "minimum": 0},
+        "text": {"type": "string"},
+        "answer": {"enum": ["accept", "choose", "retry", "split", "skip"]},
+        "index": {"type": ["integer", "null"], "minimum": 0}
+      }
+    },
+    "step": {
+      "type": "object",
+      "required": ["kind", "step_id", "phase", "card", "default", "menu"],
+      "additionalProperties": false,
+      "properties": {
+        "kind": {"const": "step"},
+        "step_id": {"type": "string"},
+        "phase": {"enum": ["stage", "floor", "fill"]},
+        "card": {"type": "object", "description": "The get_assembly card."},
+        "summary": {"type": "object", "description": "The get_assembly summary."},
+        "default": {"type": "integer", "minimum": -1, "description": "Menu position of the default policy's answer."},
+        "menu": {"type": "array", "items": {"$ref": "#/$defs/menuItem"}},
+        "sent_text": {"type": ["string", "null"]},
+        "answer": {"type": ["integer", "null"], "minimum": 0, "description": "Menu position applied, null for none."},
+        "by": {"type": "string", "description": "model, person, policy, policy:invalid, policy:abstain, policy:provider, policy:context"},
+        "invalid": {"type": "integer", "minimum": 0},
+        "result": {"type": ["string", "null"]},
+        "hard_before": {"type": ["integer", "null"]},
+        "hard_after": {"type": ["integer", "null"]},
+        "tokens": {
+          "type": ["array", "null"],
+          "items": {"type": "integer", "minimum": 0},
+          "minItems": 2,
+          "maxItems": 2
+        }
+      }
+    }
+  }
+}
