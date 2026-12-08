@@ -1705,7 +1705,7 @@
       "openWorldHint": false,
       "readOnlyHint": false
     },
-    "description": "Create or edit the assembly plan. start 'planner': your grouping (plan) in one call; fill (default true) forms small leaves (decaps, regulator, dedicated-pin parts) inside each group; parts no group names stay loose (unassigned). start 'proposal': the automatic draft. Replacing needs replace and expected_doc_hash. ops (up to 200): one all-or-nothing sequence, valid after the last op; results per op, also on failure. expected_plan_hash guards the plan part, expected_doc_hash every field. review: skipped only.",
+    "description": "Create or edit the assembly plan. start 'planner': your grouping (plan) in one call; fill (default) forms leaves of decaps, regulator and dedicated-pin parts inside each group; parts no group names stay loose (unassigned); start 'proposal': the automatic draft. Replacing needs replace and expected_doc_hash. ops (up to 200): one all-or-nothing sequence, valid after the last op; results per op, also on failure. expected_plan_hash guards the plan, expected_doc_hash every field. review: skipped only.",
     "inputSchema": {
       "$defs": {
         "asmDomain": {
@@ -1765,9 +1765,18 @@
           "required": [
             "ops"
           ]
+        },
+        {
+          "required": [
+            "cursor"
+          ]
         }
       ],
       "properties": {
+        "cursor": {
+          "maxLength": 256,
+          "type": "string"
+        },
         "dry_run": {
           "default": false,
           "type": "boolean"
@@ -1938,7 +1947,7 @@
               "type": "object"
             }
           ],
-          "description": "start planner, YAML text or object: order [root ids], groups [{id, label?, kind?, domain?, note?, region?, slack_mm?, members [ref|{ref, reason}], member_slack {ref: mm}?, order?, children?, seed?, single? + single_reason}], unassigned_ok [ref|{ref, reason}]?, params?, regions?. A dry run returns fill_preview (preview_groups)"
+          "description": "start planner, YAML or object: order [root ids], groups [{id, label?, kind?, domain?, note?, region?, slack_mm?, members [ref|{ref, reason}], member_slack {ref: mm}?, order?, children?, seed?, single? + single_reason}], unassigned_ok [ref|{ref, reason}]?, params?, regions?. {id, mirror {of, ...}} copies a group"
         },
         "preview_groups": {
           "items": {
@@ -1950,6 +1959,13 @@
         "replace": {
           "default": false,
           "type": "boolean"
+        },
+        "report": {
+          "enum": [
+            "summary",
+            "compact",
+            "full"
+          ]
         },
         "session": {
           "$ref": "#/$defs/session"

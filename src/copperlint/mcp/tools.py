@@ -31,6 +31,7 @@ from copperlint.daemon import readviews as rv
 from copperlint.daemon.errors import ServiceError
 from copperlint.daemon.security import validate_client_path, validate_export_dest
 from copperlint.daemon.service import BoardSessionService, Daemon, SessionSpec
+from copperlint.intent.assembly import report as asm_report
 from copperlint.intent.entries import LIST_KINDS
 from copperlint.mcp import schemas
 from copperlint.mcp.paging import (
@@ -2191,11 +2192,75 @@ def _forbid_reviewed(name: str, args: JsonDict) -> None:
         )
 
 
+_REPORT_HEAD: Final = ("plan_hash_after", "doc_hash_after", "written", "dry_run")
+
+
+def _report_page(sid: str, out: JsonDict, stored: Mapping[str, Any], offset: int) -> None:
+    """Add to ``out`` the page of a stored fill report from ``offset`` that fits beside what ``out`` holds
+    (``report``, with the summary on the first page, and ``page``); no rows when not even one fits."""
+    rows: list[Any] = stored["rows"]
+    view: str = stored["view"]
+    total = len(rows)
+
+    def build(chunk: Sequence[Any]) -> JsonDict:
+        end = offset + len(chunk)
+        state = stored["head"].get("doc_hash_after") or "sha256:0"
+        nxt = encode_cursor("propose_assembly", state, stored["fh"], end, sid) if end < total else None
+        return {
+            **out,
+            "report": asm_report.page(view, stored["summary"] if offset == 0 else None, chunk),
+            "page": {"total": total, "offset": offset, "returned": len(chunk), "next_cursor": nxt},
+        }
+
+    _, page, fits = fit_rows(build, rows[offset:], total)
+    out.update(page if fits else build([]))
+
+
+def _attach_report(env: ToolEnv, sid: str, out: JsonDict, report: Mapping[str, Any], args: JsonDict) -> None:
+    """Put the first page of the fill report in a ``propose_assembly`` result, in the budget the rest of the
+    result leaves; the rest is kept for ``propose_assembly {cursor}``."""
+    view = str(args.get("report", "compact"))
+    groups = args.get("preview_groups")
+    rows = asm_report.rows(report, view, groups if isinstance(groups, list) else None)
+    head = {k: out.get(k) for k in _REPORT_HEAD}
+    fh = filter_hash({"_k": "propose_assembly", "view": view, "head": head, "rows": rows})
+    stored: JsonDict = {
+        "rows": rows,
+        "view": view,
+        "summary": report.get("summary") or {},
+        "head": head,
+        "fh": fh,
+    }
+    env.filters.put(fh, stored)
+    _report_page(sid, out, stored, 0)
+
+
+def _propose_page(env: ToolEnv, s: BoardSessionService, args: JsonDict) -> JsonDict:
+    """``propose_assembly {cursor}``: the next page of the fill report of an earlier call; reads only."""
+    if any(k in args for k in ("start", "ops", "plan")):
+        raise ServiceError(
+            "invalid_arguments", "a cursor continues the report of an earlier call: send it alone"
+        )
+    d, stored, ignored = _open_cursor(env, "propose_assembly", s.sid, args["cursor"], args)
+    out: JsonDict = {"session": s.sid, **stored["head"]}
+    if ignored:
+        out["ignored_args"] = ignored
+    _report_page(s.sid, out, stored, d["o"])
+    return out
+
+
 def t_propose_assembly(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
     s = _session(env, ms, args)
+    if args.get("cursor"):
+        return _propose_page(env, s, args)
     _write_gate(env, ms, s.info())
     try:
-        return s.propose_assembly(args, ms.actor, should_yield=ms.should_yield)
+        out = s.propose_assembly(args, ms.actor, should_yield=ms.should_yield)
+        report = out.pop("report", None)
+        if isinstance(report, dict):
+            _shrink_assembly(out)  # the rest of the result first; the report pages
+            _attach_report(env, s.sid, out, report, args)  # pyright: ignore[reportUnknownArgumentType]
+        return out
     except ServiceError as exc:
         det = exc.details or {}
         if "results" not in det:

@@ -74,9 +74,12 @@ far stays judged by the lint.
    member_slack: {ref: mm}, order: [child ids], children: [groups], seed or leaf: true, single: true +
    single_reason}]`, `unassigned_ok: [{ref, reason}]`. One block per function (a channel, a converter with its
    reference and driver, a power section, a connector with its protection); nest groups under blocks. There is
-   no size cap. The answer lists every problem in the spec at once, the `unassigned` parts (no group names
-   them; they stay loose and are placed last) and what the fill did. Name every part or list it in
-   `unassigned_ok` with a reason.
+   no size cap. A second identical channel is one group `{id: ch2, mirror: {of: ch1}}`: it copies `ch1` with
+   the same symbols of the other sheet instance (or `offset`, or `map` for the exceptions); never script
+   reference arithmetic. The answer lists every problem in the spec at once, the `unassigned` parts (no group
+   names them; they stay loose and are placed last) and the `report` of what the fill did (paged: lost ties
+   and why, loose parts per block, each leaf's added parts, every warning). Name every part or list it in
+   `unassigned_ok` with a reason. Full spec, mirror rules and report fields: `references/assembly-spec.md`.
 3. **Let the fill do the small parts.** With `fill` (default true) the automation forms leaves inside each of
    your groups: decaps, regulator in/out caps and dividers, and parts on dedicated pins, tied to their IC. It
    takes only the parts on a block's own `members`: it adds them to the leaf below that block holding their
