@@ -53,6 +53,7 @@ nav:
       - Daemon and MCP: guide/daemon-mcp.md
       - Placer: guide/placer.md
       - Placer agent: guide/placer-agent.md
+      - Staged assembly: guide/assembly.md
       - AI chat in the window: guide/ai-chat.md
       - Performance: guide/performance.md
       - KiCad custom rules: guide/dru.md

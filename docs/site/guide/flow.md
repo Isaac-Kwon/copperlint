@@ -56,7 +56,8 @@ builds it in pieces instead. It sits between the approval and the first placemen
    outline and then placed on the board.
 
 The stage is done when every cluster is placed or skipped; the first placement then usually has nothing left to do.
-You can skip the stage like the optional ones.
+You can skip the stage like the optional ones. The [staged assembly page](assembly.md) explains the plan, the MCP tools
+and `copperlint assemble` for the command line.
 
 ## Where you see it
 
