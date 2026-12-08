@@ -3,6 +3,7 @@ request list. The run buttons are a person's decisions: the API bearer must not 
 
 from __future__ import annotations
 
+import json
 from collections.abc import Sequence
 from typing import Any
 
@@ -86,7 +87,10 @@ def test_the_step_log_is_a_window_download(ui: Ui) -> None:
     url = f"/api/v1/chats/{cid}/steps.jsonl"
     assert ui.run.request("GET", url).status == 403  # the bearer
     r = ui.get(url)
-    assert r.status == 200 and r.body == b'{"by": "model", "kind": "step", "step_id": "stage:cl-2:1"}\n'
+    lines = r.body.decode("utf-8").splitlines()
+    assert r.status == 200 and len(lines) == 2  # the header line, then the step
+    assert json.loads(lines[0])["schema"] == "copperlint/assembly-steps@0"
+    assert lines[1] == '{"by": "model", "kind": "step", "step_id": "stage:cl-2:1"}'
     assert "ndjson" in r.headers.get("Content-Type", "")
     assert "attachment" in r.headers.get("Content-Disposition", "")
 
