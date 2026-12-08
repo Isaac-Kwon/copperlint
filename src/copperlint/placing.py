@@ -18,7 +18,7 @@ from typing import Any, Final
 from copperlint import __version__
 from copperlint.core.model import BoardStatic, Placement, Routing
 from copperlint.core.units import nm_to_mm, round_cost
-from copperlint.io.kicad_file.writer import lock_footprints, patch_board, strip_copper
+from copperlint.io.kicad_file.writer import lock_footprints, patch_board, split_edge_tabs, strip_copper
 from copperlint.pipeline import (
     ROOT,
     PipelineError,
@@ -28,6 +28,7 @@ from copperlint.pipeline import (
     load_fab,
     load_intent,
 )
+from copperlint.rules.builtin._edge_tab import tab_points
 from copperlint.rules.engine import lint
 from copperlint.rules.report import body_hash
 from copperlint.solver.place import PlaceConfig, PlaceResult, place
@@ -186,12 +187,15 @@ def place_board(
     moves_path: Path | None = None,
     overwrite_copy: bool = False,
     keep_routing: bool = False,
+    split_edge_tabs_in_copy: bool = False,
 ) -> PlaceOutcome:
     """Place ``board`` and write the patched copy ``out``, the result file and optionally the move log.
 
     Scratch mode on a routed board moves every part and, in the copy only, removes the tracks, vias and zone
     fills of the nets whose parts moved (the old copper no longer fits the new placement); the result lists
-    what was removed. ``keep_routing`` keeps the old copper in the copy and needs ``move_routed``."""
+    what was removed. ``keep_routing`` keeps the old copper in the copy and needs ``move_routed``.
+    ``split_edge_tabs_in_copy`` cuts the board edge between the ends of every edge tab that sits on it, in the
+    copy only, so the tab closes the outline in KiCad; the result lists what was cut (``edge_splits``)."""
     cfg = config or PlaceConfig()
     check_output_path(board, out, overwrite_copy)
     if moves_path is not None and cfg.log_level != "accepted":
@@ -223,6 +227,17 @@ def place_board(
     body = build_body(static, res, cfg, before, after)
     body["routing"] = _routing_json(strip, removed)
     body["routing_rules_worsened"] = _routing_worsened(body)
+    if split_edge_tabs_in_copy:
+        patched, splits = split_edge_tabs(patched, _tab_ends(static, res.placement))
+        body["edge_splits"] = [
+            {
+                "ref": sp.ref,
+                "ends_mm": [[nm_to_mm(p[0]), nm_to_mm(p[1])] for p in sp.ends],
+                "edge": sp.edge,
+                "reason": sp.reason,
+            }
+            for sp in splits
+        ]
     doc: dict[str, Any] = {
         "schema": PLACE_SCHEMA,
         "envelope": {
@@ -242,6 +257,21 @@ def place_board(
     if moves_path is not None:
         moves_path.write_bytes(log)
     return PlaceOutcome(doc, out, rp, log, patched)
+
+
+def _tab_ends(
+    static: BoardStatic, placement: Placement
+) -> list[tuple[str, tuple[int, int], tuple[int, int]]]:
+    """``(ref, end, end)`` of every edge tab at ``placement``, KiCad board coordinates (nm)."""
+    ox, oy = static.origin
+    out: list[tuple[str, tuple[int, int], tuple[int, int]]] = []
+    for i, fp in enumerate(static.footprints):
+        pts = tab_points(
+            fp, int(placement.x[i]), int(placement.y[i]), int(placement.rot[i]), int(placement.side[i])
+        )
+        if pts:
+            out.append((fp.ref, (pts[0][0] + ox, pts[0][1] + oy), (pts[-1][0] + ox, pts[-1][1] + oy)))
+    return out
 
 
 def _without_nets(routing: Routing, nets: set[str]) -> Routing:

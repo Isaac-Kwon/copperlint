@@ -1,0 +1,21 @@
+{
+  "by_rule": {
+    "count": 0,
+    "instances_checked": 0,
+    "instances_fired": 0,
+    "magnitude": 0.0
+  },
+  "rule": "HARD-EDGE-TAB",
+  "ruleset_entry": {
+    "params": {
+      "tolerance_mm": {
+        "source": "(heuristic) same as the HARD-ANCHOR edge tolerance; KiCad joins Edge.Cuts ends within 0.01 mm, and --split-edge-tabs draws the edge to the tab ends exactly, so a small offset only leaves a short jog",
+        "value": 0.05
+      }
+    },
+    "status": "ran",
+    "tier": "HARD",
+    "version": 1
+  },
+  "violations": []
+}

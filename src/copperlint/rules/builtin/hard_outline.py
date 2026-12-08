@@ -3,7 +3,8 @@
 Every copper pad (pad bounding boxes; non-plated holes carry no copper) is checked against the outline
 region, cut-outs counting as outside. A courtyard that only overhangs the edge is not a hard finding: the
 soft rule EDGE-COURTYARD reports it. An approved anchor with an overhang allowance lets its part's pads
-extend that far beyond the edge.
+extend that far beyond the edge. Pads inside a part's own edge tab (a card-edge connector's fingers) are not
+checked: they sit on the board material the tab adds, and HARD-EDGE-TAB puts the tab on the edge.
 """
 
 from __future__ import annotations
@@ -30,6 +31,7 @@ from copperlint.rules.base import (
     Violation,
 )
 from copperlint.rules.builtin._courtyard import Piece, ShapeCache, group_box
+from copperlint.rules.builtin._edge_tab import tab_region
 from copperlint.rules.builtin._intent import approved, resolve_token
 from copperlint.rules.builtin._outline import (
     OutlineIndex,
@@ -67,6 +69,18 @@ def anchor_overhangs(static: BoardStatic, intent: Mapping[str, Any]) -> dict[int
         nm = mm_to_nm(ov) if isinstance(ov, (int, float)) and not isinstance(ov, bool) else 0
         out[row] = max(out.get(row, 0), nm)
     return out
+
+
+def outline_pieces(cache: ShapeCache, row: int, x: int, y: int, rot: int, side: int) -> tuple[Piece, ...]:
+    """The copper pieces this rule checks: every copper pad except those inside the part's own edge tab."""
+    pieces = copper_pieces(cache, row, x, y, rot, side)
+    fp = cache.static.footprints[row]
+    if fp.edge_tab is None or not pieces:
+        return pieces
+    region = tab_region(fp, x, y, rot, side)
+    if region is None:
+        return pieces
+    return tuple(pc for pc in pieces if not all(point_in(v, region) >= 0 for v in _ring(pc)))
 
 
 def evaluate(idx: OutlineIndex, pieces: Sequence[Piece], e: int, a: int) -> _Eval | None:
@@ -181,7 +195,7 @@ class HardOutline:
         terms: list[int] = []
         for i in range(n):
             ev = evaluate(
-                idx, copper_pieces(cache, i, xs[i], ys[i], rots[i], sides[i]), inset[i], overhang[i]
+                idx, outline_pieces(cache, i, xs[i], ys[i], rots[i], sides[i]), inset[i], overhang[i]
             )
             terms.append(ev.m if ev else 0)
         return _State(cache, idx, inset, refs, overhang, tuple(terms))
@@ -202,7 +216,7 @@ class HardOutline:
         for i, fp in enumerate(static.footprints):
             if st.terms[i] <= 0:
                 continue
-            pieces = copper_pieces(st.cache, i, xs[i], ys[i], rots[i], sides[i])
+            pieces = outline_pieces(st.cache, i, xs[i], ys[i], rots[i], sides[i])
             ev = evaluate(st.idx, pieces, st.e[i], st.overhang[i])
             assert ev is not None
             at, fix = self._locate(st.idx, pieces, ev, fp.ref, st.overhang[i] > 0, bool(placement.locked[i]))
@@ -264,7 +278,7 @@ class HardOutline:
     def _new_terms(self, st: _State, move: Move) -> list[int]:
         out: list[int] = []
         for r, x, y, rot, sd in zip(move.rows, move.x, move.y, move.rot, move.side, strict=True):
-            ev = evaluate(st.idx, copper_pieces(st.cache, r, x, y, rot, sd), st.e[r], st.overhang[r])
+            ev = evaluate(st.idx, outline_pieces(st.cache, r, x, y, rot, sd), st.e[r], st.overhang[r])
             out.append(ev.m if ev else 0)
         return out
 

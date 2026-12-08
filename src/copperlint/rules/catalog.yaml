@@ -6,6 +6,7 @@ rules:
   - {id: HARD-OUTLINE, tier: HARD, stage: placement, milestone: M1, status: implemented}
   - {id: HARD-ANCHOR, tier: HARD, stage: placement, milestone: M1, status: implemented}
   - {id: HARD-KEEPOUT, tier: HARD, stage: placement, milestone: M1, status: implemented}
+  - {id: HARD-EDGE-TAB, tier: HARD, stage: placement, milestone: M4, status: implemented}
   - {id: DRC-courtyards_overlap, tier: HARD, stage: placement, milestone: M1, status: planned}
   - {id: DRC-pth_inside_courtyard, tier: HARD, stage: placement, milestone: M1, status: planned}
   - {id: DRC-npth_inside_courtyard, tier: HARD, stage: placement, milestone: M1, status: planned}

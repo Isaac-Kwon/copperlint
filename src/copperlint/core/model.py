@@ -239,10 +239,18 @@ class Footprint:
     """KiCad attributes (``smd``, ``through_hole``, ``board_only``, ``dnp``, ...), sorted."""
     model_path: str | None = None
     """First 3D model path as written in the file (variables unexpanded)."""
+    edge_tab: tuple[Point, ...] | None = field(default=None, metadata={"omit_if_none": True})
+    """Open Edge.Cuts chain the footprint carries (an edge connector's finger tab), footprint frame, in
+    chain order; its two ends belong on the board edge and the chain bulges out of the board. ``None`` for
+    a part without one; left out of the canonical form then, so other boards keep their hashes."""
 
     def __post_init__(self) -> None:
         if not self.fp_uuid:
             raise ValueError("fp_uuid is required")
+        if self.edge_tab is not None:
+            if len(self.edge_tab) < 3:
+                raise ValueError("an edge tab needs at least 3 points")
+            object.__setattr__(self, "edge_tab", tuple(_point(p) for p in self.edge_tab))
         if self.symbol_path is not None and not _SYMBOL_PATH_RE.match(self.symbol_path):
             raise ValueError(f"bad symbol path {self.symbol_path!r}")
         if self.height is not None:

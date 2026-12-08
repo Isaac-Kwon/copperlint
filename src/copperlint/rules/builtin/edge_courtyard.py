@@ -2,8 +2,8 @@
 
 The hard rule HARD-OUTLINE reports copper outside the outline. What is left is a courtyard that hangs over
 the edge on its own: legal for a plug, switch, module or mounting hole (only the roles in ``check_roles`` are
-looked at, and parts with an approved anchor are not reported), a warning for a small discrete part. A
-courtyard that covers a cut-out is not an overhang. The finding is ``measured`` = deepest
+looked at, and parts with an approved anchor or an edge tab are not reported), a warning for a small
+discrete part. A courtyard that covers a cut-out is not an overhang. The finding is ``measured`` = deepest
 overhang (nm); the cost is that overhang in millimetres. Overhangs below ``min_overhang_mm`` are library
 rounding and are not reported.
 """
@@ -128,6 +128,7 @@ class EdgeCourtyard:
         exempt = tuple(
             (by_key.get(fp.key, "") not in roles and fp.key in by_key)
             or i in anchored
+            or fp.edge_tab is not None
             or ctx.limit_for("exempt", PARAMS, (part_key(fp),)).value is True
             for i, fp in enumerate(static.footprints)
         )

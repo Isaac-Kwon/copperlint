@@ -540,7 +540,8 @@ class _Ctx:
             -KERNEL_LIMIT_NM < cand[0] < KERNEL_LIMIT_NM and -KERNEL_LIMIT_NM < cand[1] < KERNEL_LIMIT_NM
         ):
             return False
-        box = self._outline_box()
+        # A part with an edge tab hangs over the edge by design: the exact HARD rules judge it.
+        box = self._outline_box() if self.static.footprints[row].edge_tab is None else None
         if box is not None:
             ext = self._extreme(row, cand[2], int(p.side[row]))
             if ext is not None:

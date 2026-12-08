@@ -1,5 +1,5 @@
 ---
-translates: 7ec2dad76064
+translates: c29d21c0f1df
 ---
 
 # Placer
@@ -7,7 +7,7 @@ translates: 7ec2dad76064
 ```bash
 copperlint place BOARD -o COPY [--mode improve|readjust|scratch] [--seed SEED] [--budget N]
                  [--fab FAB] [--intent INTENT] [--anneal] [--move-routed] [--keep-routing]
-                 [--result RESULT] [--moves MOVES] [--overwrite-copy]
+                 [--split-edge-tabs] [--result RESULT] [--moves MOVES] [--overwrite-copy]
 ```
 
 Der Placer ist für einen gegebenen Seed deterministisch. Er optimiert genau die Kenngrößen, die der Lint meldet (das HARD-Ausmaß
@@ -22,6 +22,7 @@ separate Datei `COPY` geschrieben; diese wird abgelehnt, wenn sie mit der Eingab
 | `--anneal` | Fügt eine Annealing-Stufe hinzu (standardmäßig deaktiviert). |
 | `--move-routed` | Verschiebt auch Bauteile mit angeschlossenem Kupfer. Standardmäßig deaktiviert (im Modus `scratch` implizit aktiv). |
 | `--keep-routing` | Modus `scratch` bei einem gerouteten Board: behält die alten Leiterbahnen, Vias und Zonenfüllungen in der Kopie bei. Benötigt `--move-routed`. |
+| `--split-edge-tabs` | Nur in der Kopie: trennt die Platinenkante zwischen den beiden Enden jeder Randlasche, die auf ihr sitzt, sodass die Lasche den Umriss in KiCad schließt. `body.edge_splits` listet, was getrennt wurde. |
 | `--result` | Ergebnisdatei (Standard `<COPY>.place.json`, `schema: copperlint/place@0`). |
 | `--moves` | Schreibt das Protokoll der akzeptierten Verschiebungen als JSON Lines. |
 
@@ -32,3 +33,12 @@ Der Modus `scratch` bei einem gerouteten Board macht das Routing ungültig. Dahe
 Leiterbahnen, Vias und Zonenfüllungen (Zonenumrisse bleiben erhalten) jedes Netzes mit einem verschobenen Bauteil und die
 Ergebnisdatei listet je Netz auf, was entfernt wurde (`body.routing`). Das Lint-Ergebnis der Kopie entspricht dann dem, was die
 Suche bewertet hat. `BOARD` wird nie verändert.
+
+Randsteckverbinder: Ein Footprint mit einer eigenen offenen Edge.Cuts-Kette (die Kontaktlasche eines
+Platinensteckverbinders oder eine Buchse, um die die Platinenkante eine Kerbe bildet) wird als Randlasche dieses Bauteils
+gelesen, nicht als offener Umriss. So lässt sich auch ein Board lesen, dessen Bauteile noch nicht platziert sind.
+HARD-EDGE-TAB verlangt beide Enden der Kette auf der Platinenkante und die Lasche nach außen gerichtet (eine Kerbe, also
+eine Kette ohne Pad darin, zeigt nach innen). Vor den anderen Stufen setzt der Placer jedes solche Bauteil, das nicht
+auf der Kante sitzt, auf die nächste gerade Kante, die passt, richtig gedreht, und lässt es dort. KiCad braucht außerdem
+die Platinenkante zwischen den Laschenenden getrennt: `--split-edge-tabs` erledigt das in der Kopie. In einer
+Live-Sitzung ändert copperlint den Umriss nicht; trennen Sie die Kante in KiCad.

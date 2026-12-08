@@ -12,6 +12,7 @@ from copperlint.rules.registry import RuleSet
 from copperlint.solver.place.anneal import _better, anneal  # pyright: ignore[reportPrivateUsage]
 from copperlint.solver.place.config import PlaceConfig
 from copperlint.solver.place.constraints import Constraints, build_constraints
+from copperlint.solver.place.edge_tabs import off_edge_rows, tab_site
 from copperlint.solver.place.evaluator import Key, Pose
 from copperlint.solver.place.explain import Recorder, StageRecord
 from copperlint.solver.place.geom import Shapes, outline_box
@@ -93,6 +94,34 @@ def snap_anchors(
     return done, notes
 
 
+def snap_edge_tabs(obj: Objective, cons: Constraints, rec: Recorder) -> tuple[list[int], list[str]]:
+    """Stage 0: put each edge tab that is off the edge onto the nearest straight board edge (not for parts
+    frozen by lock, intent lock or hold, nor for anchored parts: the anchor places those)."""
+    done: list[int] = []
+    notes: list[str] = []
+    fps = obj.static.footprints
+    outline = obj.base.outline
+    poses = [obj.pose(i) for i in range(obj.n)]
+    for r in off_edge_rows(fps, outline, poses):
+        ref = fps[r].ref
+        if any(why in FROZEN_BY_USER for why in cons.reasons[r]):
+            notes.append(f"{ref}: edge tab is off the board edge; not moved, part is locked or held")
+            continue
+        if "anchor" in cons.reasons[r]:
+            continue
+        x, y, rot, side = obj.pose(r)
+        site = tab_site(fps[r], outline, x, y, rot, side)
+        if site is None:
+            notes.append(f"{ref}: no straight board edge is long enough for its edge tab")
+            continue
+        from copperlint.rules.base import Move
+
+        mv = Move((r,), (site[0],), (site[1],), (site[2],), (side,))
+        rec.commit(obj, "anchor", mv, obj.evaluate(mv, exact=False))
+        done.append(r)
+    return done, notes
+
+
 def _neighbours(static: BoardStatic, rows: set[int], plane: set[str]) -> set[int]:
     nets: set[str] = set()
     for r in rows:
@@ -154,11 +183,14 @@ def place(
     def moved_since(before: tuple[Pose, ...]) -> set[int]:
         return {i for i in range(obj.n) if obj.pose(i) != before[i]}
 
-    # stage 0
-    if mode in ("readjust", "scratch") or config.snap_anchors:
+    # stage 0 (also in improve mode when an edge tab is off the edge: no later stage moves a tab part)
+    tabs_off = bool(off_edge_rows(static.footprints, obj.base.outline, [obj.pose(i) for i in range(obj.n)]))
+    if mode in ("readjust", "scratch") or config.snap_anchors or tabs_off:
         before = obj.snapshot()
         rec.begin("anchor_snap", obj)
         snapped, anchor_notes = snap_anchors(obj, cons, shapes, rec)
+        tabbed, tab_notes = snap_edge_tabs(obj, cons, rec)
+        snapped, anchor_notes = snapped + tabbed, anchor_notes + tab_notes
         close()
         touched |= moved_since(before)
     else:

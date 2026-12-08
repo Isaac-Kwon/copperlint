@@ -17,6 +17,10 @@ New tracks (``add_tracks``) are inserted as ``(segment ...)`` items after the la
 Stale copper of re-placed nets is removed by ``strip_copper`` (whole lines of its tracks, vias and zone
 fills; zone outlines stay).
 
+``split_edge_tabs`` opens the board edge where an edge connector's tab now sits: the straight Edge.Cuts item
+(``gr_line``, or a ``gr_rect`` first turned into four lines) that runs through both tab ends is cut between
+them, so the tab closes the outline the way KiCad needs. It runs only when asked (``--split-edge-tabs``).
+
 Side is never written (side changes are not supported). Locks are written only by ``lock_footprints``,
 which the placer calls when asked to lock the groups it packed; an offline session's holds stay holds.
 Coordinates are KiCad board coordinates in nm (not the board-local model frame), angles int millidegrees.
@@ -26,6 +30,7 @@ Numbers are written as exact decimals in mm / degrees with trailing zeros stripp
 from __future__ import annotations
 
 import re
+import uuid as uuidlib
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 
@@ -44,6 +49,7 @@ __all__ = [
     "format_mm",
     "lock_footprints",
     "patch_board",
+    "split_edge_tabs",
     "strip_copper",
     "zone_clearances",
 ]
@@ -518,3 +524,127 @@ def zone_clearances(text: str) -> list[int]:
             if a and _NUMBER.match(a[0].text):
                 out.append(mm_to_nm(a[0].text))
     return out
+
+
+# --------------------------------------------------------------------------- edge tabs
+
+_TAB_UUID_NS = uuidlib.UUID("6f1d9f3e-6c3a-4f53-9b2e-0c6f2f8d7a41")
+"""Namespace of the uuids of new outline lines: derived from the replaced item, so a rerun writes the same."""
+
+IPt = tuple[int, int]
+
+
+@dataclass(frozen=True, slots=True)
+class EdgeSplit:
+    """What ``split_edge_tabs`` did for one tab: ``edge`` is the uuid of the Edge.Cuts item it cut, or
+    ``None`` with the reason it left the outline alone."""
+
+    ref: str
+    ends: tuple[IPt, IPt]
+    edge: str | None
+    reason: str = ""
+
+
+def _pt(node: _List | None) -> IPt | None:
+    if node is None:
+        return None
+    a = node.atoms()
+    if len(a) < 2 or not _NUMBER.match(a[0].text) or not _NUMBER.match(a[1].text):
+        return None
+    return (mm_to_nm(a[0].text), mm_to_nm(a[1].text))
+
+
+def _edge_segments(node: _List) -> list[tuple[IPt, IPt]]:
+    """The straight sides of an Edge.Cuts ``gr_line`` / ``gr_rect``, in order (empty for anything else)."""
+    lay = node.find("layer")
+    if lay is None or not lay.atoms() or lay.atoms()[0].value != "Edge.Cuts":
+        return []
+    s, e = _pt(node.find("start")), _pt(node.find("end"))
+    if s is None or e is None:
+        return []
+    if node.head == "gr_line":
+        return [(s, e)]
+    c = [s, (e[0], s[1]), e, (s[0], e[1])]
+    return [(c[k], c[(k + 1) % 4]) for k in range(4)]
+
+
+def _on_segment(p: IPt, a: IPt, b: IPt, tol: int) -> bool:
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    dd = dx * dx + dy * dy
+    if dd == 0:
+        return False
+    wx, wy = p[0] - a[0], p[1] - a[1]
+    t = wx * dx + wy * dy
+    cr = wx * dy - wy * dx
+    return 0 <= t <= dd and cr * cr <= tol * tol * dd
+
+
+def _near(p: IPt, q: IPt, tol: int) -> bool:
+    return (p[0] - q[0]) ** 2 + (p[1] - q[1]) ** 2 <= tol * tol
+
+
+def _gr_line(a: IPt, b: IPt, stroke: str, locked: str, uid: str, nl: str) -> str:
+    lines = [
+        "(gr_line",
+        f"		(start {format_mm(a[0])} {format_mm(a[1])})",
+        f"		(end {format_mm(b[0])} {format_mm(b[1])})",
+    ]
+    if stroke:
+        lines.append("		" + stroke)
+    if locked:
+        lines.append("		" + locked)
+    lines += ['		(layer "Edge.Cuts")', f'		(uuid "{uid}")', "	)"]
+    return nl.join(lines)
+
+
+def split_edge_tabs(
+    text: str, tabs: Sequence[tuple[str, IPt, IPt]], tol: int = 50_000
+) -> tuple[str, list[EdgeSplit]]:
+    """Cut the board edge between the two ends of each tab ``(ref, end, end)`` (KiCad board coordinates, nm).
+
+    The straight Edge.Cuts item that passes within ``tol`` of both ends is replaced by lines that stop at the
+    tab ends (a ``gr_rect`` becomes four lines first). A tab whose ends already end Edge.Cuts items is left
+    as it is; so is a tab no single straight item runs through (an arc, a polygon, two different edges)."""
+    nl = "\r\n" if "\r\n" in text else "\n"
+    out: list[EdgeSplit] = []
+    for ref, a, b in tabs:
+        nodes = _top_level(text, frozenset({"gr_line", "gr_rect"}))
+        segs = [(n, _edge_segments(n)) for n in nodes]
+        ends = [p for _, ss in segs for s in ss for p in s if len(ss) == 1]
+        if any(_near(a, p, tol) for p in ends) and any(_near(b, p, tol) for p in ends):
+            out.append(EdgeSplit(ref, (a, b), None, "the board edge already ends at the tab"))
+            continue
+        hit: tuple[_List, int] | None = None
+        for n, ss in segs:
+            for k, (p, q) in enumerate(ss):
+                if _on_segment(a, p, q, tol) and _on_segment(b, p, q, tol):
+                    hit = (n, k)
+                    break
+            if hit is not None:
+                break
+        if hit is None:
+            out.append(EdgeSplit(ref, (a, b), None, "no straight Edge.Cuts item runs through both tab ends"))
+            continue
+        node, k = hit
+        ss = _edge_segments(node)
+        p, q = ss[k]
+        near, far = (a, b) if _dist2(p, a) <= _dist2(p, b) else (b, a)
+        pieces = [(s, e) for j, (s, e) in enumerate(ss) if j != k]
+        pieces[k:k] = [(p, near), (far, q)]
+        stroke_n = node.find("stroke")
+        stroke = text[stroke_n.start : stroke_n.end] if stroke_n is not None else ""
+        locked_n = node.find("locked")
+        locked = text[locked_n.start : locked_n.end] if locked_n is not None else ""
+        old = _uuid(node) or f"{node.start}"
+        new = [
+            _gr_line(s, e, stroke, locked, str(uuidlib.uuid5(_TAB_UUID_NS, f"{old}/{j}")), nl)
+            for j, (s, e) in enumerate(pieces)
+            if s != e
+        ]
+        text = text[: node.start] + (nl + "	").join(new) + text[node.end :]
+        out.append(EdgeSplit(ref, (a, b), _uuid(node) or ""))
+    return text, out
+
+
+def _dist2(p: IPt, q: IPt) -> int:
+    return (p[0] - q[0]) ** 2 + (p[1] - q[1]) ** 2

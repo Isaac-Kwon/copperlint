@@ -1,10 +1,10 @@
 """Who owns a HARD finding: the placer (a movable part is involved) or nobody it can reach.
 
-A part is *fixed* when it carries a frozen reason (lock, intent lock, hold, anchor, mechanical, routed copper,
-macro with a frozen member). A HARD finding whose every resolvable part is fixed cannot be removed by any
-move, so it is reported on its own list and is not counted against the placer. A finding that names no
-footprint at all (board level) is listed separately as unattributed and is not counted either: the placer
-has no part to move for it.
+A part is *fixed* when it carries a frozen reason (lock, intent lock, hold, anchor, edge tab, mechanical,
+routed copper, macro with a frozen member). A HARD finding whose every resolvable part is fixed cannot be
+removed by any move, so it is reported on its own list and is not counted against the placer. A finding
+that names no footprint at all (board level) is listed separately as unattributed and is not counted
+either: the placer has no part to move for it.
 
 The acceptance metric is ``movable == 0``.
 """

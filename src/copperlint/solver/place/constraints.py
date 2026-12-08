@@ -195,8 +195,8 @@ def build_constraints(
     facts: Mapping[str, Any],
     config: PlaceConfig,
 ) -> Constraints:
-    """Frozen reasons per row (spec order: lock, intent lock, held, anchor, mechanical, routed copper) and
-    macro propagation (one frozen member freezes the macro)."""
+    """Frozen reasons per row (spec order: lock, intent lock, held, anchor, edge tab, mechanical, routed
+    copper) and macro propagation (one frozen member freezes the macro)."""
     n = len(static.footprints)
     why: list[set[str]] = [set() for _ in range(n)]
     for i in range(n):
@@ -216,6 +216,9 @@ def build_constraints(
     for a in anchors:
         assert a.row is not None
         why[a.row].add("anchor")
+    for i, fp in enumerate(static.footprints):
+        if fp.edge_tab is not None:
+            why[i].add("edge_tab")  # stage 0 puts it on the edge; the later stages test sites it hangs over
     roles = {str(c["id"]): str(c.get("role", "")) for c in facts.get("components", ())}
     if not config.move_mechanical:
         for i, fp in enumerate(static.footprints):

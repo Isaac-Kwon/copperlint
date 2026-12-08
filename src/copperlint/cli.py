@@ -137,6 +137,7 @@ def _cmd_place(ns: argparse.Namespace) -> int:
             moves_path=ns.moves,
             overwrite_copy=ns.overwrite_copy,
             keep_routing=ns.keep_routing,
+            split_edge_tabs_in_copy=ns.split_edge_tabs,
         )
     except (PipelineError, ValueError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -241,6 +242,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--lock-packed-groups",
         action="store_true",
         help="write a KiCad lock on the parts of the groups a scratch run packed (in the copy only)",
+    )
+    pl.add_argument(
+        "--split-edge-tabs",
+        action="store_true",
+        help="cut the board edge between the ends of each edge connector tab that sits on it, so the tab "
+        "closes the outline (in the copy only)",
     )
     pl.add_argument("--result", type=Path, help="result file (default: <out>.place.json)")
     pl.add_argument("--moves", type=Path, help="write the accepted-move log (JSON lines) here")

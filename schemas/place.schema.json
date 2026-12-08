@@ -42,7 +42,7 @@
         "mode": {"enum": ["improve", "readjust", "scratch"]},
         "start_state_hash": {"$ref": "#/$defs/hash"},
         "result_state_hash": {"$ref": "#/$defs/hash"},
-        "frozen": {"type": "array", "items": {"type": "object", "required": ["id", "ref", "reasons"], "properties": {"id": {"type": "string"}, "ref": {"type": "string"}, "reasons": {"type": "array", "items": {"enum": ["locked", "intent_lock", "held", "anchor", "mechanical", "routed_copper", "macro"]}}}}},
+        "frozen": {"type": "array", "items": {"type": "object", "required": ["id", "ref", "reasons"], "properties": {"id": {"type": "string"}, "ref": {"type": "string"}, "reasons": {"type": "array", "items": {"enum": ["locked", "intent_lock", "held", "anchor", "edge_tab", "mechanical", "routed_copper", "macro"]}}}}},
         "groups": {"type": "array", "items": {"type": "object", "required": ["id", "kind", "lead", "members", "macro"], "properties": {"id": {"type": "string"}, "kind": {"enum": ["intent", "decap", "xtal"]}, "lead": {"type": "string"}, "members": {"type": "array", "items": {"type": "string"}}, "macro": {"type": "boolean"}}}},
         "stages": {
           "type": "array",
@@ -85,6 +85,20 @@
             "stripped": {"type": "boolean"},
             "removed_by_net": {"type": "object", "additionalProperties": {"type": "object"}},
             "removed": {"type": "object"}
+          }
+        },
+        "edge_splits": {
+          "type": "array",
+          "description": "Only with `--split-edge-tabs`: per edge tab, the Edge.Cuts item cut between its ends in the copy (`edge`, its uuid), or null with the reason the outline was left alone.",
+          "items": {
+            "type": "object",
+            "required": ["ref", "ends_mm", "edge", "reason"],
+            "properties": {
+              "ref": {"type": "string"},
+              "ends_mm": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "number"}}},
+              "edge": {"type": ["string", "null"]},
+              "reason": {"type": "string"}
+            }
           }
         },
         "deterministic": {"type": "boolean"}

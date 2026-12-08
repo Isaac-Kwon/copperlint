@@ -372,6 +372,20 @@ def _canonical_ring(ring: list[IPt]) -> list[IPt]:
     return pts[i:] + pts[:i]
 
 
+def _canonical_chain(chain: list[IPt]) -> tuple[IPt, ...]:
+    """Snap 1 nm noise and fix the direction (first point lexicographically below the last one), so a chain
+    re-saved in the other order hashes the same."""
+    pts = _dedupe([(_snap(x), _snap(y)) for x, y in chain])
+    return tuple(pts if pts[0] <= pts[-1] else pts[::-1])
+
+
+def _fp_ref(fp: list[Node]) -> str:
+    for p in lists(fp, "property"):
+        if len(p) >= 3 and p[1] == "Reference" and isinstance(p[2], str):
+            return str(p[2])
+    return arg(find(fp, "uuid")) or "?"
+
+
 def _area2(r: list[IPt]) -> int:
     return sum(r[i][0] * r[(i + 1) % len(r)][1] - r[(i + 1) % len(r)][0] * r[i][1] for i in range(len(r)))
 
@@ -541,10 +555,23 @@ class _Reader:
 
     # -- outline
 
-    def outline(self, items: list[list[Node]], footprints: list[list[Node]]) -> list[list[IPt]]:
-        """Closed Edge.Cuts rings in the file frame; graphics inside footprints count too."""
+    def outline(
+        self, items: list[list[Node]], footprints: list[list[Node]]
+    ) -> tuple[list[list[IPt]], dict[int, tuple[IPt, ...]]]:
+        """Closed Edge.Cuts rings in the file frame, and the edge tab of each footprint that has one.
+
+        Graphics inside footprints count: a ring a footprint closes on its own (a slot) is part of the
+        outline, and so is a footprint chain that closes together with the board's own Edge.Cuts (an edge
+        connector whose tab the board edge already meets). A footprint whose Edge.Cuts form exactly one open
+        chain has an edge tab (footprint frame, keyed by footprint index); when that chain closes with
+        nothing, the part is simply not on the edge yet. That is a lint finding (HARD-EDGE-TAB), not a read
+        error, so a board whose parts are not placed yet can still be read. Any other open chain is an open
+        outline."""
         rings, paths = self.raw_shapes(items)
-        for f in footprints:
+        gaps: list[int] = []
+        tabs: dict[int, tuple[IPt, ...]] = {}
+        placed_tabs: dict[tuple[IPt, ...], str] = {}
+        for k, f in enumerate(footprints):
             fitems = [
                 c
                 for c in f
@@ -556,18 +583,29 @@ class _Reader:
             fx, fy = _nm(at[1]), _nm(at[2])  # type: ignore[arg-type]
             rot = deg_to_mdeg(at[3]) if len(at) > 3 and isinstance(at[3], str) else 0
             r2, p2 = self.raw_shapes(fitems)
-            rings += [_xform(r, fx, fy, rot) for r in r2]
-            paths += [_xform(p, fx, fy, rot) for p in p2]
-        gaps: list[int] = []
+            closed2, open2 = _chain(p2, _OUTLINE_TOL_NM, gaps)
+            rings += [_xform(r, fx, fy, rot) for r in r2 + closed2]
+            if len(open2) == 1 and len(_dedupe(open2[0])) >= 3:
+                bottom = arg(find(f, "layer")) == "B.Cu"
+                tabs[k] = _canonical_chain([(x, -y) for x, y in open2[0]] if bottom else open2[0])
+                placed = _xform(open2[0], fx, fy, rot)
+                placed_tabs[tuple(placed)] = _fp_ref(f)
+                paths.append(placed)
+            else:
+                paths += [_xform(p, fx, fy, rot) for p in open2]
         closed, opens = _chain(paths, _OUTLINE_TOL_NM, gaps)
         rings = [r for r in rings + closed if len(r) >= 3]
+        opens = [o for o in opens if tuple(o) not in placed_tabs and tuple(reversed(o)) not in placed_tabs]
         if opens:
             o = opens[0]
+            ends = {o[0], o[-1]}
+            refs = sorted({ref for chain, ref in placed_tabs.items() if ends & {chain[0], chain[-1]}})
+            owner = f"; the chain includes the Edge.Cuts tab of {', '.join(refs)}" if refs else ""
             raise OutlineOpen(
                 f"Edge.Cuts outline is not closed ({len(opens)} open chains, tolerance "
                 f"{nm_to_mm(_OUTLINE_TOL_NM)} mm): gap between "
                 f"({nm_to_mm(o[0][0])}, {nm_to_mm(o[0][1])}) and "
-                f"({nm_to_mm(o[-1][0])}, {nm_to_mm(o[-1][1])}) mm"
+                f"({nm_to_mm(o[-1][0])}, {nm_to_mm(o[-1][1])}) mm{owner}"
             )
         if gaps:
             self.warn(
@@ -575,7 +613,7 @@ class _Reader:
                 f"{len(gaps)} Edge.Cuts joins bridged a gap (largest {nm_to_mm(max(gaps))} mm, "
                 f"within the {nm_to_mm(_OUTLINE_TOL_NM)} mm KiCad chaining tolerance)",
             )
-        return rings
+        return rings, tabs
 
     # -- footprints
 
@@ -720,7 +758,9 @@ class _Reader:
             return (vals[0], vals[0])
         return (vals[0], vals[1] if vals[1] > 0 else vals[0])
 
-    def footprint(self, node: list[Node]) -> tuple[Footprint, int, int, int, int, bool]:
+    def footprint(
+        self, node: list[Node], edge_tab: tuple[IPt, ...] | None = None
+    ) -> tuple[Footprint, int, int, int, int, bool]:
         self.count_unknown(node, _FP_KNOWN, "footprint")
         lib_id = str(node[1]) if len(node) > 1 and isinstance(node[1], str) else ""
         bottom = arg(find(node, "layer")) == "B.Cu"
@@ -784,6 +824,7 @@ class _Reader:
             fields=tuple(sorted(props.items())),
             attributes=tuple(attrs),
             model_path=_opt(model),
+            edge_tab=edge_tab,
         )
         return fp, fx, fy, rot, int(Side.BOTTOM if bottom else Side.TOP), locked
 
@@ -1122,7 +1163,7 @@ def parse_board(text: str) -> ReadResult:
             rd.unknown[f"board.{h}"] += 1
 
     # origin: Edge.Cuts bounding box centre snapped to whole mm, else footprint-position bounding box
-    rings = rd.outline(edge, fps)
+    rings, tabs = rd.outline(edge, fps)
     if rings:
         xs = [p[0] for r in rings for p in r]
         ys = [p[1] for r in rings for p in r]
@@ -1148,7 +1189,7 @@ def parse_board(text: str) -> ReadResult:
             box = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
             outline = Outline(rd.polygon_local(box))  # type: ignore[arg-type]
 
-        built = [rd.footprint(f) for f in fps]
+        built = [rd.footprint(f, tabs.get(k)) for k, f in enumerate(fps)]
         built.sort(key=lambda t: t[0].key)
         seen: dict[str, list[str]] = {}
         for fp, *_ in built:
