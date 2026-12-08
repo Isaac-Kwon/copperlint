@@ -33,6 +33,7 @@ from copperlint.core.model import BoardStatic, Placement, Routing
 from copperlint.rules.base import (
     DeferredRule,
     Delta,
+    LocalRule,
     Move,
     Rule,
     RuleContext,
@@ -51,6 +52,8 @@ __all__ = [
     "SLOW_HARD_RULES",
     "Eval",
     "Evaluator",
+    "Finding",
+    "HardFindings",
     "Jump",
     "Key",
     "Pose",
@@ -514,3 +517,136 @@ class Evaluator:
         """The context a running rule gets (resolved parameters), None when the rule does not run."""
         s = self._by_id.get(rule_id)
         return s.ctx if s is not None else None
+
+    def hard_states(self) -> tuple[tuple[Rule, RuleState], ...]:
+        """``(rule, state)`` of every running HARD rule, in rule order; states are in step with the poses."""
+        return tuple((s.rule, s.state) for s in self._hard)
+
+    def rule_violations(self, rule_id: str) -> list[Violation]:
+        """Full evaluation of one running rule for the current placement."""
+        s = self._by_id[rule_id]
+        ctx = rule_context(s.act, self.fab, self.facts)
+        return s.rule.violations(self.static, self.placement, self.routing, self.intent, ctx)
+
+
+Finding = tuple[str, tuple[str, ...], int | None]
+"""One HARD violation as a search loop sees it: ``(rule id, ids, magnitude)``."""
+
+
+def finding_key(f: Finding) -> tuple[str, tuple[str, ...], int]:
+    return (f[0], f[1], -1 if f[2] is None else f[2])
+
+
+class HardFindings:
+    """The HARD violations of an evaluator's current placement, kept in step without a full evaluation.
+
+    ``sync()`` looks for the rows whose pose changed since the last sync. A ``LocalRule`` is asked only for
+    the findings of those rows (from the rule state the evaluator keeps), after the findings they decided are
+    dropped; any other HARD rule is evaluated in full again. The findings always equal those of
+    ``Evaluator.hard_violations()`` as a multiset (``check`` compares; a property test holds them equal over
+    random moves). With ``verify`` every sync is checked against the full evaluation (debugging; slow)."""
+
+    verify = False
+
+    def __init__(self, ev: Evaluator) -> None:
+        self.ev = ev
+        self._poses: list[Pose] | None = None
+        self._next = 0
+        self._entries: dict[int, Finding] = {}
+        self._decided: dict[int, tuple[int, ...]] = {}
+        """Entry -> deciding rows (local rules only)."""
+        self._by_decider: dict[int, set[int]] = {}
+        self._by_member: dict[int, set[int]] = {}
+        """Row named by the entry's ids (through ``static.index``) -> entries."""
+        self._whole: dict[str, list[int]] = {}
+        """Entries of the rules evaluated in full, by rule id."""
+        self._members: dict[int, tuple[int | None, ...]] = {}
+
+    def __len__(self) -> int:
+        self.sync()
+        return len(self._entries)
+
+    def _add(
+        self, rule_id: str, ids: tuple[str, ...], magnitude: int | None, rows: tuple[int, ...] | None
+    ) -> int:
+        e = self._next
+        self._next += 1
+        self._entries[e] = (rule_id, ids, magnitude)
+        index = self.ev.static.index
+        members = tuple(index.get(k) for k in ids)
+        self._members[e] = members
+        for m in set(members):
+            if m is not None:
+                self._by_member.setdefault(m, set()).add(e)
+        if rows is None:
+            self._whole.setdefault(rule_id, []).append(e)
+        else:
+            self._decided[e] = rows
+            for r in set(rows):
+                self._by_decider.setdefault(r, set()).add(e)
+        return e
+
+    def _drop(self, e: int) -> None:
+        del self._entries[e]
+        for m in set(self._members.pop(e)):
+            if m is not None:
+                s = self._by_member[m]
+                s.discard(e)
+                if not s:
+                    del self._by_member[m]
+        rows = self._decided.pop(e, None)
+        for r in set(rows or ()):
+            s = self._by_decider[r]
+            s.discard(e)
+            if not s:
+                del self._by_decider[r]
+
+    def sync(self) -> None:
+        ev = self.ev
+        poses = [ev.pose(i) for i in range(ev.n)]
+        if self._poses is None:
+            moved: list[int] = list(range(ev.n))
+        else:
+            old = self._poses
+            moved = [i for i in range(ev.n) if poses[i] != old[i]]
+            if not moved:
+                return
+        self._poses = poses
+        for e in sorted({e for r in moved for e in self._by_decider.get(r, ())}):
+            self._drop(e)
+        placement = ev.placement
+        for rule, state in ev.hard_states():
+            if isinstance(rule, LocalRule):
+                for f in rule.row_findings(state, placement, moved):
+                    self._add(rule.id, f.ids, f.magnitude, f.rows)
+            else:
+                for e in self._whole.pop(rule.id, []):
+                    self._drop(e)
+                for v in ev.rule_violations(rule.id):
+                    self._add(rule.id, v.ids, v.magnitude, None)
+        if self.verify:
+            self._compare(ev.hard_violations())
+
+    def findings(self) -> list[Finding]:
+        """Every current HARD finding (entry order)."""
+        self.sync()
+        return list(self._entries.values())
+
+    def involving(self, row: int) -> list[tuple[Finding, tuple[int | None, ...]]]:
+        """Findings whose ids name ``row``, each with the rows its ids name (``None``: not on the board)."""
+        self.sync()
+        return [(self._entries[e], self._members[e]) for e in sorted(self._by_member.get(row, ()))]
+
+    def check(self, full: Sequence[Violation] | None = None) -> None:
+        """Raise ``SolverDriftError`` unless the findings equal the full evaluation (``full``: its result,
+        when the caller has it already)."""
+        self.sync()
+        self._compare(self.ev.hard_violations() if full is None else full)
+
+    def _compare(self, vs: Sequence[Violation]) -> None:
+        want = sorted(finding_key((v.rule, v.ids, v.magnitude)) for v in vs)
+        have = sorted(finding_key(f) for f in self._entries.values())
+        if want != have:
+            raise SolverDriftError(
+                f"HARD findings out of step with the full evaluation: {len(have)} kept, {len(want)} found"
+            )

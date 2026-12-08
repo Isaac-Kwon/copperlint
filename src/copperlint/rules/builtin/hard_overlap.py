@@ -15,7 +15,7 @@ its pads.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -33,6 +33,7 @@ from copperlint.rules.base import (
     Move,
     Param,
     Priority,
+    RowFinding,
     RuleContext,
     RuleState,
     Side,
@@ -433,6 +434,22 @@ class HardOverlap:
                             },
                         )
                     )
+        return out
+
+    def row_findings(self, state: RuleState, placement: Placement, rows: Collection[int]) -> list[RowFinding]:
+        """The reported pairs with a row of ``rows`` (``LocalRule``): a pair is decided by its two poses."""
+        assert isinstance(state, _State)
+        pairs: set[Pair] = set()
+        for r in rows:
+            for j in state.adj.get(r, {}):
+                pairs.add((r, j) if r < j else (j, r))
+        out: list[RowFinding] = []
+        for i, j in sorted(pairs):
+            a, b = state.placed[i], state.placed[j]
+            for s in (0, 1):
+                o, verdict = _pair_side(state.cfg, i, a, j, b, s)
+                if verdict == "hard":
+                    out.append(RowFinding((i, j), (state.keys[i], state.keys[j]), o.pen))
         return out
 
     @staticmethod

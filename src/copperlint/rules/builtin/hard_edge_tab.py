@@ -13,7 +13,7 @@ its opening; the second case needs the board edge split at the tab ends before K
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -26,6 +26,7 @@ from copperlint.rules.base import (
     Move,
     Param,
     Priority,
+    RowFinding,
     RuleContext,
     RuleState,
     Tier,
@@ -144,6 +145,15 @@ class HardEdgeTab:
                 )
             )
         return out
+
+    def row_findings(self, state: RuleState, placement: Placement, rows: Collection[int]) -> list[RowFinding]:
+        """``LocalRule``: one finding per tab row, decided by its own pose."""
+        assert isinstance(state, _State)
+        return [
+            RowFinding((i,), (state.fps[i].key,), state.terms[i])
+            for i in sorted(set(rows))
+            if i in state.tips and state.terms[i] > 0
+        ]
 
     # ------------------------------------------------------------------ search face
 

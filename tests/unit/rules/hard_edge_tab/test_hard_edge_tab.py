@@ -9,10 +9,12 @@ from typing import Any
 import pytest
 from jsonschema import Draft202012Validator, FormatChecker
 
-from copperlint.io.kicad_file.reader import load_board
+from copperlint.io.kicad_file.reader import load_board, parse_board
 from copperlint.io.kicad_file.writer import split_edge_tabs
-from copperlint.pipeline import lint_board
+from copperlint.pipeline import default_ruleset, lint_board, load_fab, load_intent
 from copperlint.placing import place_board
+from copperlint.rules.base import Move
+from copperlint.solver.evaluate import Evaluator, HardFindings
 from copperlint.solver.place import PlaceConfig
 
 ROOT = Path(__file__).resolve().parents[4]
@@ -102,6 +104,24 @@ def test_a_tab_a_split_outline_already_runs_around_is_clean(tmp_path: Path) -> N
         "body"
     ]
     assert not [v for v in body["violations"] if v["rule"] in ("HARD-EDGE-TAB", "HARD-OUTLINE")]
+
+
+def test_the_kept_tab_findings_follow_the_moves_of_the_tab_part() -> None:
+    """``row_findings`` (what the legaliser keeps move by move) equals the full evaluation."""
+    read = parse_board(board_text("120 115"))
+    ev = Evaluator(
+        read.static, read.placement, read.routing, load_intent(None), load_fab(None), default_ruleset()
+    )
+    found = HardFindings(ev)
+    origin = read.static.origin
+    for x, y, rot in ((120, 131, 0), (120, 129, 180000), (120, 115, 90000), (120, 131, 0)):
+        bx, by = x * MM - origin[0], y * MM - origin[1]
+        ev.apply(Move((0,), (bx,), (by,), (rot,), (0,)))
+        found.check()
+        tab = [v for v in ev.hard_violations() if v.rule == "HARD-EDGE-TAB"]
+        assert [f for f in found.findings() if f[0] == "HARD-EDGE-TAB"] == [
+            (v.rule, v.ids, v.magnitude) for v in tab
+        ]
 
 
 def _place(tmp: Path, text: str, *, split: bool) -> tuple[dict[str, Any], Path]:
