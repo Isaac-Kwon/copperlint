@@ -13,7 +13,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
-from copperlint.assembling import Assembler, AssemblyError, Commit, Pose, Snapshot
+from copperlint.assembling import Assembler, AssemblyError, AssemblyHalted, Commit, Pose, Snapshot
 from copperlint.daemon.assembly_store import PlanStore
 from copperlint.daemon.errors import ServiceError
 from copperlint.intent.assembly import model
@@ -60,7 +60,12 @@ class SessionBackend:
     def commit(
         self, poses: Mapping[int, Pose], label: str, release: Sequence[int], expected_state: str
     ) -> Commit:
-        return self.s.assembly_commit(poses, label, release, expected_state, self.actor)
+        try:
+            return self.s.assembly_commit(poses, label, release, expected_state, self.actor)
+        except ServiceError as exc:  # the session paused or escalated: no attempt, nothing saved
+            if exc.code in AssemblyHalted.CODES:
+                raise AssemblyHalted(exc.code, exc.message) from exc
+            raise
 
     def now(self) -> str | None:
         return _dt.datetime.now(_dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")

@@ -7,7 +7,13 @@ from copperlint.solver.assemble.policy import decide
 
 def test_stage_rows() -> None:
     assert decide({"phase": "stage", "local_hard": 0}).action == "accept"
-    assert decide({"phase": "stage", "local_hard": 2, "attempts": 2}).action == "retry"
+    # accepted three times and rolled back three times by the HARD gate: split, never accept again
+    assert decide({"phase": "stage", "local_hard": 0, "attempts": 3, "members": 4}).action == "split"
+    assert decide({"phase": "stage", "local_hard": 0, "attempts": 3, "members": 1}).action == "skip"
+    assert decide({"phase": "stage", "local_hard": 2, "attempts": 2, "time_capped": True}).action == "retry"
+    assert decide({"phase": "stage", "local_hard": 2, "attempts": 0, "out_of_budget": True}).action == "retry"
+    # a run that ended on its own is not retried: split (or skip) at once
+    assert decide({"phase": "stage", "local_hard": 2, "attempts": 0, "members": 3}).action == "split"
     assert (
         decide({"phase": "stage", "local_hard": 2, "attempts": 3, "members": 3, "kind": "leaf"}).action
         == "split"
@@ -27,14 +33,21 @@ def test_floor_rows() -> None:
     a = decide({"phase": "floor", "candidates": cands})
     assert (a.action, a.candidate) == ("choose", 1)
     bad = [{"index": 0, "new_hard": 0, "d_hard": 1}]
-    assert decide({"phase": "floor", "candidates": bad, "attempts": 1}).action == "retry"
-    assert (
-        decide({"phase": "floor", "candidates": bad, "attempts": 3, "has_children": True}).action == "split"
-    )
-    assert decide({"phase": "floor", "candidates": [], "attempts": 3}).action == "skip"
+    assert decide({"phase": "floor", "candidates": bad}).action == "retry"  # once, pushing parts aside
+    good = [{"index": 0, "new_hard": 0, "d_hard": 0}]
+    assert decide({"phase": "floor", "candidates": good, "attempts": 3, "evicted": True}).action == "skip"
+    ev = {"phase": "floor", "candidates": bad, "evicted": True}
+    assert decide({**ev, "attempts": 1, "time_capped": True}).action == "retry"
+    assert decide({**ev, "attempts": 1}).action == "skip"
+    assert decide({**ev, "attempts": 3, "has_children": True}).action == "split"
+    assert decide({**ev, "candidates": [], "attempts": 3}).action == "skip"
 
 
-def test_fill_and_blocked() -> None:
+def test_fill_refine_anchor_and_blocked() -> None:
     assert decide({"phase": "fill"}).action == "accept"
+    assert decide({"phase": "fill", "new_hard": 1}).action == "retry"
+    assert decide({"phase": "fill", "new_hard": 1, "with_slack": True}).action == "accept"
+    assert decide({"phase": "refine"}).action == "accept"
+    assert decide({"phase": "anchor"}).action == "accept"
     a = decide({"phase": "stage", "local_hard": 0, "blocked": "held"})
     assert (a.action, a.reason) == ("stop", "held")

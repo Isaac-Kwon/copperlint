@@ -168,3 +168,14 @@ def test_no_slot_fits_outside_the_coordinate_limits() -> None:
         stage_cluster(
             static, pl, rt, {}, FAB, RULESET, facts, StageRequest(rows, ic, slot_origin_nm=(far, far))
         )
+
+
+def test_a_child_whose_rows_are_all_frozen_is_left_where_it_is() -> None:
+    (static, pl, rt, facts), rows, ic = ic_cluster()
+    child_rows = tuple(r for r in rows if r != ic)[:2]
+    child = ChildBody("c1", child_rows[0], child_rows, make_rel(pl, child_rows[0], child_rows), {})
+    req = StageRequest(rows, ic, children=(child,), seed=1, frozen=child_rows)
+    res = stage_cluster(static, pl, rt, {}, FAB, RULESET, facts, req)
+    assert res.at == "beside" and set(child_rows) <= set(res.fixed_rows)
+    for r in child_rows:
+        assert res.poses[r] == (int(pl.x[r]), int(pl.y[r]), int(pl.rot[r]))

@@ -1,9 +1,11 @@
 """Body candidates: where a staged body may land on the board (pure).
 
 A body is a lead part plus members at fixed offsets (``rel``). ``body_candidates`` tries a deterministic list
-of sites, keeps the best by the fast evaluator, settles them (scoped legalise and polish with tethers) and
-ranks by the lint score key. Regions, the abutting list and the lattice only restrict which sites are tried
-(I-9): there is no score term for region, order or distance to neighbours.
+of sites, keeps the ``k`` best distinct frames by the fast evaluator, settles them (scoped legalise and polish
+with tethers) and ranks by the lint score key. One time cap holds for the whole call (the settles share a
+deadline; a settle that would start after it is not run and the result is flagged). Regions, the
+abutting list and the lattice only restrict which sites are tried (I-9): there is no score term for region,
+order or distance to neighbours.
 """
 
 from __future__ import annotations
@@ -21,7 +23,7 @@ from copperlint.solver.actions import dfa_base_gap
 from copperlint.solver.evaluate import Key, Pose
 from copperlint.solver.place.config import PlaceConfig
 from copperlint.solver.place.constraints import grid_of
-from copperlint.solver.place.geom import Box, Shapes, outline_box
+from copperlint.solver.place.geom import Box, Shapes, boxes_overlap, outline_box
 from copperlint.solver.place.objective import Objective
 from copperlint.solver.place.run import place
 
@@ -73,6 +75,10 @@ class BodyRequest:
     frozen: tuple[int, ...] = ()
     """Rows the session froze (held ...) besides locks and intent locks."""
     time_cap_s: float | None = None
+    """Wall-clock cap of the whole call (every settle), with the caller's clock; ``None``: no cap."""
+    evict: bool = False
+    """Each settle also releases the movable parts the body lands on (untethered), so a body that finds no
+    free floor can push placed parts aside; their new poses are part of the candidate."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -261,11 +267,34 @@ def body_candidates(
         ev = obj.evaluate(mv, exact=False)
         scored.append(((ev.dc, ev.dm, ev.dsoft), order, frame, near))
     scored.sort(key=lambda s: (s[0], s[1]))
-    pool = scored[: max(1, 3 * req.k)]
+    short = min(
+        min(b[2] - b[0], b[3] - b[1])
+        for b in [body_box(shapes, {r: int(placement.side[r]) for r in rows}, rigid_poses(lead, body.rel))]
+    )
+    # the k best distinct frames (heuristic: the fast score ranks sites well enough that settling more of
+    # them rarely changes the choice, and each settle is a full scoped placer run)
+    pool: list[tuple[tuple[int, int, float], int, Frame, str | None]] = []
+    for s in scored:
+        f = s[2]
+        if any(abs(f[0] - p[2][0]) <= short // 2 and abs(f[1] - p[2][1]) <= short // 2 for p in pool):
+            continue
+        pool.append(s)
+        if len(pool) >= max(1, req.k):
+            break
+    deadline = None if clock is None or req.time_cap_s is None else clock() + req.time_cap_s
     # settle
     results: list[tuple[Any, ...]] = []
+    cut = False
     for _score, order, frame, near in pool:
+        cap = None
+        if deadline is not None and clock is not None:
+            cap = deadline - clock()
+            if cap <= 0 and results:
+                cut = True
+                break
+            cap = max(cap, 0.001)
         poses = rigid_poses(frame, body.rel)
+        extra = _in_the_way(shapes, placement, poses, set(rows) | frozen) if req.evict else []
         moved = Placement(
             _with(placement.x, poses, 0),
             _with(placement.y, poses, 1),
@@ -287,19 +316,21 @@ def body_candidates(
             mode="improve",
             seed=req.seed,
             held=tuple(static.footprints[r].key for r in sorted(req.frozen)),
-            scope=tuple(keys),
+            scope=tuple(keys) + tuple(static.footprints[r].key for r in extra),
             tethers=tethers,
             max_candidates=req.settle_budget,
             polish_max_passes=6,
-            time_cap_s=req.time_cap_s,
+            time_cap_s=cap,
             drift_check="off",
         )
-        res = place(static, moved, routing, intent, fab, ruleset, facts, cfg, clock=clock)
+        res = place(
+            static, moved, routing, intent, fab, ruleset, facts, cfg, clock=clock if cap is not None else None
+        )
         final = res.placement
         fin = Objective.create(static, final, routing, intent, fab, ruleset, facts, cfg0)
         key_after = fin.key()
         new_hard = sum(1 for v in fin.hard_violations() if _vid(v) not in start_ids)
-        fposes = {r: (int(final.x[r]), int(final.y[r]), int(final.rot[r])) for r in rows}
+        fposes = {r: (int(final.x[r]), int(final.y[r]), int(final.rot[r])) for r in (*rows, *extra)}
         out_of_slack = sum(
             1
             for r in rows
@@ -323,11 +354,9 @@ def body_candidates(
                 not res.deterministic,
             )
         )
+    if cut:
+        results = [(*t[:9], True) for t in results]
     results.sort(key=lambda t: (t[0], t[1], t[2], t[3]))
-    short = min(
-        min(b[2] - b[0], b[3] - b[1])
-        for b in [body_box(shapes, {r: int(placement.side[r]) for r in rows}, rigid_poses(lead, body.rel))]
-    )
     kept: list[Candidate] = []
     for key_after, new_hard, fframe, _order, fposes, delta, local, oos, near, capped in results:
         if any(
@@ -341,6 +370,27 @@ def body_candidates(
         if len(kept) >= req.k:
             break
     return tuple(kept)
+
+
+def _in_the_way(
+    shapes: Shapes, placement: Placement, poses: Mapping[int, Frame], skip: set[int]
+) -> list[int]:
+    """Rows outside ``skip`` whose courtyard box overlaps the body's box at ``poses``."""
+    bb = body_box(shapes, {r: int(placement.side[r]) for r in poses}, poses)
+    out: list[int] = []
+    for r in range(placement.n):
+        if r in skip:
+            continue
+        x, y, rot, side = (
+            int(placement.x[r]),
+            int(placement.y[r]),
+            int(placement.rot[r]),
+            int(placement.side[r]),
+        )
+        b = shapes.both(r, x, y, rot, side)
+        if b is not None and boxes_overlap(b, bb):
+            out.append(r)
+    return out
 
 
 def _local(ev: Objective, keys: Sequence[str]) -> tuple[Key, dict[str, tuple[int, int, float]]]:

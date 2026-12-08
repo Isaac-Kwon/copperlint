@@ -1,11 +1,13 @@
 """``stage_cluster``: build one cluster in a slot beside the board (or in place) and judge it by the
-cluster-local lint (pure; deterministic per seed, a wall-clock cut result is flagged)."""
+cluster-local lint (pure; deterministic per seed, a wall-clock cut result is flagged).
+
+The caller passes the clock (``clock=time.monotonic``); without one ``time_cap_s`` is ignored and the run is
+deterministic. The time cap holds for the whole stage (every placer run of it shares one deadline)."""
 
 from __future__ import annotations
 
 import math
-import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -78,6 +80,8 @@ class StageResult:
     deterministic: bool
     at: str = "beside"
     notes: tuple[str, ...] = field(default=())
+    out_of_budget: bool = False
+    """A placer run of the stage stopped on its candidate budget (a retry with another seed may help)."""
 
 
 def _sides(placement: Placement, rows: Any) -> dict[int, int]:
@@ -197,8 +201,16 @@ def _run(
     tethers: tuple[tuple[str, int, int, int], ...],
     mode: Literal["improve", "scratch"],
     req: StageRequest,
-    clock: Any,
-) -> tuple[Placement, Key, dict[str, tuple[int, int, float]], bool]:
+    clock: Callable[[], float] | None,
+    deadline: float | None,
+) -> tuple[Placement, Key, dict[str, tuple[int, int, float]], bool, bool]:
+    cap = None
+    if clock is not None and deadline is not None:
+        cap = deadline - clock()
+        if cap <= 0:
+            obj = Objective.create(sb_static, sb_pl, routing, intent, fab, ruleset, facts, PlaceConfig())
+            key, by_rule = local_lint(obj, member_keys)
+            return sb_pl, key, by_rule, True, False
     cfg = PlaceConfig(
         mode=mode,
         seed=req.seed,
@@ -208,13 +220,16 @@ def _run(
         tethers=tethers,
         max_candidates=max(req.budget, 1),
         legalise_max_candidates=min(2000, max(req.budget, 1)),
-        time_cap_s=req.time_cap_s,
+        time_cap_s=cap,
         drift_check="off",
     )
-    res: PlaceResult = place(sb_static, sb_pl, routing, intent, fab, ruleset, facts, cfg, clock=clock)
+    res: PlaceResult = place(
+        sb_static, sb_pl, routing, intent, fab, ruleset, facts, cfg, clock=clock if cap is not None else None
+    )
     obj = Objective.create(sb_static, res.placement, routing, intent, fab, ruleset, facts, PlaceConfig())
     key, by_rule = local_lint(obj, member_keys)
-    return res.placement, key, by_rule, not res.deterministic
+    spent = any(st.stopped == "budget" for st in res.stages)
+    return res.placement, key, by_rule, not res.deterministic, spent
 
 
 def stage_cluster(
@@ -226,6 +241,8 @@ def stage_cluster(
     ruleset: RuleSet,
     facts: Mapping[str, Any],
     req: StageRequest,
+    *,
+    clock: Callable[[], float] | None = None,
 ) -> StageResult:
     """Stage one cluster: its seed, loose members and child bodies (see the module docstring).
 
@@ -241,7 +258,9 @@ def stage_cluster(
     at = req.at
     if at == "auto":
         at = "in_place" if seed_frozen else "beside"
-    clock = time.monotonic if req.time_cap_s is not None else None
+    if req.time_cap_s is None:
+        clock = None
+    deadline = None if clock is None or req.time_cap_s is None else clock() + req.time_cap_s
     shapes = Shapes(static)
     notes: list[str] = []
     movable = [r for r in members if r not in frozen]
@@ -249,13 +268,10 @@ def stage_cluster(
     loose = [r for r in movable if r not in child_rows]
     if at == "in_place":
         keys = [fps[r].key for r in movable]
-        children = [
-            (c.id, fps[c.lead_row].key, tuple(fps[r].key for r in c.rows if r not in frozen))
-            for c in req.children
-        ]
+        children = _child_specs(fps, req.children, frozen)
         held = tuple(fps[r].key for r in sorted(req.frozen))
         pl0 = _pre_pack(static, placement, routing, intent, fab, ruleset, facts, req, movable, frozen, notes)
-        out, key, by_rule, capped = _run(
+        out, key, by_rule, capped, spent = _run(
             static,
             pl0,
             routing,
@@ -270,6 +286,7 @@ def stage_cluster(
             "improve",
             req,
             clock,
+            deadline,
         )
         if req.tether_permille > 0 and children and key[0] > 0:
             tethers = tuple(
@@ -283,7 +300,7 @@ def stage_cluster(
                 for r in c.rows
                 if r not in frozen
             )
-            out2, key2, by2, cap2 = _run(
+            out2, key2, by2, cap2, spent2 = _run(
                 static,
                 out,
                 routing,
@@ -298,8 +315,10 @@ def stage_cluster(
                 "improve",
                 req,
                 clock,
+                deadline,
             )
             capped = capped or cap2
+            spent = spent or spent2
             if key2 < key:
                 out, key, by_rule = out2, key2, by2
         poses = {r: (int(out.x[r]), int(out.y[r]), int(out.rot[r])) for r in members}
@@ -316,6 +335,7 @@ def stage_cluster(
             not capped,
             "in_place",
             tuple(notes),
+            spent,
         )
     # beside
     body_rows = [r for r in members if r not in frozen]
@@ -324,7 +344,7 @@ def stage_cluster(
     if not body_rows:
         raise NoStagingSpace("every member is frozen")
     side = _slot_side(shapes, placement, body_rows)
-    best: tuple[Key, Placement, dict[str, tuple[int, int, float]], Box, SubBoard, bool] | None = None
+    best: tuple[Key, Placement, dict[str, tuple[int, int, float]], Box, SubBoard, bool, bool] | None = None
     for _step in range(GROW_STEPS + 1):
         slot = _find_slot(static, placement, shapes, set(members), side, req)
         # start poses: child bodies keep their relative layout, loose parts keep theirs; all go to the slot
@@ -337,20 +357,18 @@ def stage_cluster(
             )
             rows_c = [r for r in sorted(c.rows) if r not in frozen]
             rp = rigid_poses(lead, {r: c.rel[r] for r in rows_c})
-            units.append((rows_c, rp))
+            if rows_c:  # a child whose rows are all frozen adds nothing to the slot
+                units.append((rows_c, rp))
         for r in loose:
             units.append(([r], {r: (int(placement.x[r]), int(placement.y[r]), int(placement.rot[r]))}))
         units.sort(key=lambda u: (-(len(u[0])), u[0][0]))
         start = _shelf(shapes, placement, units, slot) if req.children else {}
         sb = sub_board(static, placement, facts, body_rows, slot, poses=start or None, strict=False)
         keys = [fps[r].key for r in body_rows]
-        children = [
-            (c.id, fps[c.lead_row].key, tuple(fps[r].key for r in c.rows if r not in frozen))
-            for c in req.children
-        ]
+        children = _child_specs(fps, req.children, frozen)
         mode: Literal["improve", "scratch"] = "improve" if req.children else "scratch"
         isub = strip_frozen_intent(intent)
-        out, key, by_rule, capped = _run(
+        out, key, by_rule, capped, spent = _run(
             sb.static,
             sb.placement,
             sb.routing,
@@ -365,6 +383,7 @@ def stage_cluster(
             mode,
             req,
             clock,
+            deadline,
         )
         if req.tether_permille > 0 and children and key[0] > 0:
             tethers = tuple(
@@ -374,7 +393,7 @@ def stage_cluster(
                 for r in c.rows
                 if r not in frozen
             )  # fmt: skip
-            out2, key2, by2, cap2 = _run(
+            out2, key2, by2, cap2, spent2 = _run(
                 sb.static,
                 out,
                 sb.routing,
@@ -389,18 +408,22 @@ def stage_cluster(
                 "improve",
                 req,
                 clock,
+                deadline,
             )
             capped = capped or cap2
+            spent = spent or spent2
             if key2 < key:
                 out, key, by_rule = out2, key2, by2
         if best is None or key < best[0]:
-            best = (key, out, by_rule, slot, sb, capped)
+            best = (key, out, by_rule, slot, sb, capped, spent)
         if "HARD-OUTLINE" not in by_rule or req.slot_origin_nm is not None:
+            break
+        if clock is not None and deadline is not None and clock() >= deadline:
             break
         side = side * GROW[0] // GROW[1]
         notes.append("slot grown after a HARD-OUTLINE finding")
     assert best is not None
-    key, out, by_rule, slot, sb, capped = best
+    key, out, by_rule, slot, sb, capped, spent = best
     poses: dict[int, tuple[int, int, int]] = {}
     for r in members:
         if r in frozen:
@@ -411,8 +434,23 @@ def stage_cluster(
     bb = body_box(shapes, _sides(placement, body_rows), {r: poses[r] for r in body_rows})
     return StageResult(
         poses, poses[req.seed_row] if req.seed_row in poses else poses[body_rows[0]], key, by_rule, slot, bb,
-        tuple(sorted(frozen)), capped, not capped, "beside", tuple(notes),
+        tuple(sorted(frozen)), capped, not capped, "beside", tuple(notes), spent,
     )  # fmt: skip
+
+
+def _child_specs(
+    fps: Any, children: tuple[ChildBody, ...], frozen: set[int]
+) -> list[tuple[str, str, tuple[str, ...]]]:
+    """Rigid bodies of the children's movable rows: a child with every row frozen is no body (its rows stay
+    where they are); a child whose lead is frozen moves with its first movable row as lead."""
+    out: list[tuple[str, str, tuple[str, ...]]] = []
+    for c in children:
+        rows = [r for r in sorted(c.rows) if r not in frozen]
+        if not rows:
+            continue
+        lead = c.lead_row if c.lead_row in rows else rows[0]
+        out.append((c.id, fps[lead].key, tuple(fps[r].key for r in rows)))
+    return out
 
 
 def _pre_pack(

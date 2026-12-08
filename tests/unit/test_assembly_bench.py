@@ -20,7 +20,8 @@ BOARD = ROOT / "fixtures" / "boards" / "i2c-moisture-sensor" / "i2c-moist-sensor
 def test_registry_has_the_three_arms_and_stubs_say_why() -> None:
     assert list(ARMS) == ["scratch", "assembly", "assembly-llm"]
     assert ARMS["scratch"].skip is None
-    assert ARMS["assembly"].skip and ARMS["assembly-llm"].skip and ARMS["assembly-llm"].llm
+    assert ARMS["assembly"].skip is None
+    assert ARMS["assembly-llm"].skip and ARMS["assembly-llm"].llm
 
 
 @pytest.mark.bench
@@ -34,7 +35,7 @@ def test_scratch_arm_smoke(tmp_path: Path) -> None:
             RunCfg(tmp_path, time_cap_s=60.0),
             ["small"],
         )
-    scratch, stub = rows
+    scratch, assembly = rows
     assert scratch["bucket"] == "small" and scratch["hard_movable"] == 0 and scratch["wall_s"] > 0
     assert scratch["hpwl_mm"] > 0 and scratch["candidates"] > 0 and scratch["time_capped"] is False
-    assert "skipped" in stub
+    assert assembly["hard_movable"] == 0 and assembly["stopped"] == "done" and assembly["steps"] > 0
