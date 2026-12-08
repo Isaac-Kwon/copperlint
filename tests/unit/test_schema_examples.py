@@ -13,7 +13,7 @@ from copperlint.intent.lint import loads_intent
 ROOT = Path(__file__).resolve().parents[2]
 SCHEMAS = ROOT / "schemas"
 EXAMPLES = SCHEMAS / "examples"
-KINDS = ("facts", "intent", "fab", "report", "approval-policy", "flow", "flow-state")
+KINDS = ("facts", "intent", "fab", "report", "approval-policy", "flow", "flow-state", "assembly")
 
 
 def load_schema(kind: str) -> dict[str, Any]:
@@ -168,6 +168,38 @@ INVALID = [
     ("facts", ["components", 0, "id"], "U1"),
     ("facts", ["decap_candidates", 0, "class"], "maybe"),
     ("facts", ["unknowns"], _DELETE),
+    ("assembly", ["schema"], "copperlint/assembly@1"),
+    ("assembly", ["clusters", 0, "id"], "1-starts-with-digit"),
+    ("assembly", ["clusters", 0, "id"], "x" * 49),
+    ("assembly", ["clusters", 2, "parent"], "bad id!"),
+    ("assembly", ["clusters", 2, "kind"], "teapot"),
+    ("assembly", ["clusters", 2, "domain"], "rf"),
+    ("assembly", ["clusters", 2, "status"], "done"),
+    ("assembly", ["clusters", 2, "origin"], "robot"),
+    ("assembly", ["clusters", 2, "order"], 10000),
+    ("assembly", ["clusters", 2, "order"], -1),
+    ("assembly", ["clusters", 2, "slack_mm"], 50.5),
+    ("assembly", ["clusters", 2, "slack_mm"], -0.1),
+    ("assembly", ["clusters", 2, "member_slack_mm"], {"/5d1e7c2a-0000-4000-8000-000000000041": 51}),
+    ("assembly", ["clusters", 2, "seed"], {"ref": "U4"}),
+    ("assembly", ["clusters", 2, "members", 0, "id"], "U4"),
+    ("assembly", ["clusters", 2, "members", 0, "extra"], 1),
+    ("assembly", ["clusters", 2, "members"], _DELETE),
+    ("assembly", ["clusters", 2, "region"], "bad id!"),
+    ("assembly", ["params", "stage_slack", "assemble"], 11),
+    ("assembly", ["params", "staging", "at"], "inside"),
+    ("assembly", ["params", "unknown"], 1),
+    ("assembly", ["regions", 0, "polygon_mm"], [[0, 0], [1, 1]]),
+    ("assembly", ["regions", 0, "polygon_mm"], [[0, 0], [1, 0], [2001, 5]]),
+    ("assembly", ["regions", 0, "polygon_mm"], [[i, i % 7] for i in range(65)]),
+    ("assembly", ["regions", 0, "edge_band"], {"edge": "N", "depth_mm": 8}),  # with polygon_mm: not xor
+    ("assembly", ["regions", 1, "edge_band", "depth_mm"], 0),
+    ("assembly", ["regions", 1, "edge_band", "depth_mm"], 100.5),
+    ("assembly", ["regions", 1, "edge_band", "edge"], "up"),
+    ("assembly", ["regions", 1, "polygon_mm"], [[0, 0], [1, 0], [1, 1]]),  # with edge_band: not xor
+    ("assembly", ["review", "state"], "approved"),
+    ("assembly", ["plan_hash"], "sha256:abc"),
+    ("assembly", ["board", "file"], 7),
 ]
 
 

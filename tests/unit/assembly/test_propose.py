@@ -1,0 +1,274 @@
+"""The cluster proposer: nesting, splits, ids, order and determinism (AS-6, AS-8 to AS-10)."""
+
+from __future__ import annotations
+
+import copy
+import random
+import re
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from copperlint.core.model import BoardStatic
+from copperlint.intent import facts as facts_mod
+from copperlint.intent.assembly import model
+from copperlint.intent.assembly.params import DEFAULT
+from copperlint.intent.assembly.propose import propose_plan
+from copperlint.intent.facts import extract_facts
+from copperlint.io.kicad_file.reader import parse_board
+from copperlint.solver.place.geom import outline_box
+
+from .boards import build, cap, clusters_by_seed, conn, entry, hole, ic, refs, res, xtal
+
+ROOT = Path(__file__).resolve().parents[3]
+FIXTURES = sorted((ROOT / "fixtures" / "boards").glob("*/*.kicad_pcb"))
+
+
+def _draft(parts, intent=None, params=DEFAULT, box=None):  # type: ignore[no-untyped-def]
+    static, facts, doc = build(parts, intent)
+    return static, propose_plan(static, facts, doc, params, box, board_file="b.kicad_pcb")
+
+
+def _by_id(doc: Any) -> dict[str, Any]:
+    return {c["id"]: c for c in doc["clusters"]}
+
+
+def _blocks(doc: Any) -> list[Any]:
+    return [c for c in doc["clusters"] if c["kind"] == "block"]
+
+
+def test_draft_is_a_valid_plan() -> None:
+    parts = [ic("U1", ["+3V3"], ["S"]), ic("U2", ["+3V3"], ["S"], sheet="B"), cap("C1", "+3V3", sheet="B")]
+    static, d = _draft(parts)
+    model.validate(d.doc)
+    assert d.plan.plan_hash == d.doc["plan_hash"]
+    assert d.plan.warnings == ()
+
+
+# AS-8 -------------------------------------------------------------------------------------------------
+
+
+def test_analog_channel_entry_makes_a_parent_block() -> None:
+    parts = [
+        ic("U1", ["+3V3"]),
+        ic("U2", ["+3V3"], sheet="B"),
+        cap("C1", "+3V3"),
+        cap("C2", "+3V3", sheet="B"),
+    ]
+    intent = {
+        "analog_channels": [
+            entry(
+                "ch1",
+                stages=[
+                    {"role": "driver", "parts": ["U2"]},
+                    {"role": "converter", "parts": ["U1"], "pin": "U1.1"},
+                ],
+            )
+        ]
+    }
+    _, d = _draft(parts, intent)
+    by = clusters_by_seed(d.doc)
+    block = _by_id(d.doc)["blk-analog_channels-ch1"]
+    assert block["kind"] == "block"
+    assert by["U1"]["parent"] == block["id"] == by["U2"]["parent"]
+    assert block["seed"] is None
+
+
+def test_nested_entries_nest() -> None:
+    parts = [ic("U1", ["+3V3"]), ic("U2", ["+3V3"], sheet="B"), ic("U3", ["+3V3"], sheet="C")]
+    intent = {
+        "groups": [entry("all", components=["U1", "U2", "U3"])],
+        "analog_channels": [
+            entry("ch1", stages=[{"role": "driver", "parts": ["U2"]}, {"role": "converter", "parts": ["U1"]}])
+        ],
+    }
+    _, d = _draft(parts, intent)
+    ids = _by_id(d.doc)
+    inner, outer = ids["blk-analog_channels-ch1"], ids["blk-groups-all"]
+    assert inner["parent"] == outer["id"]
+    assert clusters_by_seed(d.doc)["U3"]["parent"] == outer["id"]
+    assert clusters_by_seed(d.doc)["U1"]["parent"] == inner["id"]
+
+
+def test_single_child_block_collapses_and_loose_part_keeps_a_block() -> None:
+    parts = [ic("U1", ["+3V3"]), ic("U2", ["+3V3"], sheet="B"), hole("H1"), res("R9", "S", "GND")]
+    intent = {
+        "groups": [
+            entry("g1", components=["U1", "H1"]),  # H1 is mechanical: nothing joins; one child, collapses
+            entry("g2", components=["U2", "R9"]),  # R9 is loose: joins the block as an own member
+        ]
+    }
+    _, d = _draft(parts, intent)
+    ids = _by_id(d.doc)
+    assert "blk-groups-g1" not in ids
+    assert clusters_by_seed(d.doc)["U1"]["parent"] is None
+    g2 = ids["blk-groups-g2"]
+    assert refs(g2) == ["R9"]
+    assert clusters_by_seed(d.doc)["U2"]["parent"] == g2["id"]
+
+
+def test_sheet_blocks_follow_the_symbol_path() -> None:
+    parts = [
+        ic("U1", ["+3V3"], sheet="A/B"),
+        ic("U2", ["+3V3"], sheet="A/B"),
+        ic("U3", ["+3V3"], sheet="A/C"),
+        ic("U4", ["+3V3"], sheet="D"),
+    ]
+    _, d = _draft(parts)
+    by = clusters_by_seed(d.doc)
+    ids = _by_id(d.doc)
+    sheet_ab = ids[by["U1"]["parent"]]
+    assert sheet_ab["id"] == by["U2"]["parent"] and sheet_ab["kind"] == "block"
+    sheet_a = ids[sheet_ab["parent"]]
+    assert by["U3"]["parent"] == sheet_a["id"]  # a lone leaf of /A/C bubbles up to /A
+    assert sheet_a["parent"] is None
+    assert by["U4"]["parent"] is None  # one leaf on sheet D: no block
+
+
+# AS-9 -------------------------------------------------------------------------------------------------
+
+
+def test_big_leaf_is_split_into_a_core_and_satellite_leaves() -> None:
+    rails = ["+3V3", "+1V8", "+2V5", "+5V"]
+    parts = [ic("U1", rails)] + [cap(f"C{i}", rails[i % 4]) for i in range(40)]
+    _, d = _draft(parts)
+    blocks = _blocks(d.doc)
+    assert len(blocks) == 1
+    kids = [c for c in d.doc["clusters"] if c["parent"] == blocks[0]["id"]]
+    assert len(kids) >= 4
+    assert all(len(c["members"]) <= 12 for c in kids)
+    assert sum(len(c["members"]) for c in kids) == 41
+    core = clusters_by_seed(d.doc)["U1"]
+    assert core["id"] in {k["id"] for k in kids} and len(core["members"]) == 12
+    assert len({k["id"] for k in kids}) == len(kids)
+    assert all(re.match(r"^cl-[0-9a-f]{10}(-\d+)?$", k["id"]) for k in kids)
+
+
+def test_wide_body_splits_when_an_outline_is_known() -> None:
+    parts = [ic("U1", ["+3V3"])] + [cap(f"C{i}", "+3V3") for i in range(6)]
+    _, d = _draft(parts, box=(0, 0, 2_000_000, 2_000_000))
+    assert len(_blocks(d.doc)) == 1
+    _, d2 = _draft(parts, box=(0, 0, 200_000_000, 200_000_000))
+    assert _blocks(d2.doc) == []
+
+
+# AS-10 ------------------------------------------------------------------------------------------------
+
+
+def _ordered_board() -> tuple[BoardStatic, dict[str, Any], dict[str, Any]]:
+    parts = [
+        conn("J1", ["IN", "GND"]),
+        ic("U_ADC", ["+3V3"], ["IN", "REFO"], sheet="B"),
+        ic("U_REF", ["+3V3"], ["REFO"], sheet="C"),
+        ic("U_MCU", ["+3V3"], ["XI", "XO"], sheet="D"),
+        xtal("Y1", "XI", "XO", sheet="D"),
+        cap("C21", "XI", value="12p", sheet="D"),
+        cap("C22", "XO", value="12p", sheet="D"),
+        ic("U_BUCK", ["VIN"], ["SW"], sheet="E"),
+    ]
+    intent = {
+        "anchors": [entry("a1", component="J1", x_mm=0, y_mm=0)],
+        "data_converters": [entry("adc", part="U_ADC")],
+        "references": [entry("ref", part="U_REF", output_pin="U_REF.3", load_pins=["U_ADC.3"])],
+        "regulators": [entry("buck", ic="U_BUCK", switch_nets=["SW"])],
+    }
+    return build(parts, intent)
+
+
+def test_order_follows_the_tiers() -> None:
+    static, facts, intent = _ordered_board()
+    d = propose_plan(static, facts, intent, DEFAULT, None, board_file="b.kicad_pcb")
+    by = clusters_by_seed(d.doc)
+    block = _by_id(d.doc)["blk-references-ref"]  # the reference entry ties the reference and its converter
+    assert by["U_ADC"]["parent"] == block["id"] == by["U_REF"]["parent"]
+    order = {
+        "J1": by["J1"]["order"],
+        "ADC": block["order"],
+        "MCU": by["U_MCU"]["order"],
+        "BUCK": by["U_BUCK"]["order"],
+    }
+    assert order["J1"] < order["ADC"] < order["MCU"] < order["BUCK"]
+    assert by["U_ADC"]["order"] < by["U_REF"]["order"] or by["U_REF"]["order"] < by["U_ADC"]["order"]
+    assert by["U_ADC"]["kind"] == "converter" and by["U_REF"]["kind"] == "reference"
+    assert all(c["order"] % 10 == 0 for c in d.doc["clusters"])
+
+
+def test_ids_survive_re_annotation() -> None:
+    static, facts, intent = _ordered_board()
+    d1 = propose_plan(static, facts, intent, DEFAULT, None, board_file="b.kicad_pcb")
+    # the same board with every reference designator changed: ids come from the symbol paths
+    fps = [
+        fp.__class__(**{**{f: getattr(fp, f) for f in fp.__dataclass_fields__}, "ref": "Z" + fp.ref})
+        for fp in static.footprints
+    ]
+    static2 = BoardStatic(tuple(fps), static.nets, static.stackup)
+    intent2: dict[str, Any] = {
+        k: v for k, v in intent.items() if k not in ("anchors", "data_converters", "references", "regulators")
+    }
+    facts2 = extract_facts(static2, None, intent2, {})
+    d2 = propose_plan(static2, facts2, intent2, DEFAULT, None, board_file="b.kicad_pcb")
+    ids1 = {c["seed"]["id"]: c["id"] for c in d1.doc["clusters"] if c["seed"]}
+    ids2 = {c["seed"]["id"]: c["id"] for c in d2.doc["clusters"] if c["seed"]}
+    for seed, cid in ids2.items():
+        assert ids1[seed] == cid
+
+
+# AS-6 -------------------------------------------------------------------------------------------------
+
+
+def _fixture(path: Path) -> tuple[BoardStatic, dict[str, Any], Any]:
+    text = path.read_text(encoding="utf-8")
+    res_ = parse_board(text)
+    facts = extract_facts(res_.static, res_.routing, {}, {})
+    return res_.static, facts, res_.placement.outline
+
+
+def _shuffled(facts: dict[str, Any], seed: int) -> dict[str, Any]:
+    out = copy.deepcopy(facts)
+    rng = random.Random(seed)
+    for v in out.values():
+        if isinstance(v, list):
+            rng.shuffle(v)
+    return out
+
+
+@pytest.mark.parametrize("path", FIXTURES, ids=lambda p: p.parent.name)
+def test_fixture_draft_is_deterministic(path: Path) -> None:
+    static, facts, outline = _fixture(path)
+    box = outline_box(outline)
+    texts = [
+        model.dumps(propose_plan(static, f, {}, DEFAULT, box, board_file=path.name).doc)
+        for f in (facts, facts, _shuffled(facts, 1), _shuffled(facts, 2))
+    ]
+    assert len(set(texts)) == 1
+    model.validate(model.loads(texts[0]))
+
+
+@pytest.mark.parametrize("path", FIXTURES, ids=lambda p: p.parent.name)
+def test_draft_does_not_depend_on_where_the_parts_are(path: Path) -> None:
+    text = path.read_text(encoding="utf-8")
+    moved = re.sub(
+        r"(?m)^(\t\t\(at )(-?[0-9.]+) (-?[0-9.]+)",
+        lambda m: f"{m.group(1)}{float(m.group(2)) + 41.5:.4f} {float(m.group(3)) - 17.25:.4f}",
+        text,
+    )
+    assert moved != text
+    docs = []
+    for t in (text, moved):
+        r = parse_board(t)
+        facts = extract_facts(r.static, r.routing, {}, {})
+        docs.append(
+            model.dumps(propose_plan(r.static, facts, {}, DEFAULT, None, board_file="b.kicad_pcb").doc)
+        )
+    assert docs[0] == docs[1]
+
+
+@pytest.mark.parametrize("path", FIXTURES, ids=lambda p: p.parent.name)
+def test_fixture_draft_covers_each_part_once(path: Path) -> None:
+    static, facts, _ = _fixture(path)
+    d = propose_plan(static, facts, {}, DEFAULT, None, board_file=path.name)
+    keys = [m["id"] for c in d.doc["clusters"] for m in c["members"]]
+    assert len(keys) == len(set(keys))
+    assert len(keys) + len(d.loose) == len(static.footprints)
+    assert facts_mod is not None
