@@ -66,3 +66,14 @@ def test_no_planning_ids_or_home_paths_in_tracked_text() -> None:
             if _PLANNING_ID.search(line) or home.search(line):
                 bad.append(f"{path}:{lineno}: {line.strip()[:120]}")
     assert bad == [], "internal IDs or home paths in tracked files:\n" + "\n".join(bad)
+
+
+def test_ci_steps_never_hide_a_failure() -> None:
+    """A failing CI step must fail the run: no step may swallow its own failure."""
+    hiding = re.compile(r"continue-on-error\s*:\s*true|\|\|\s*true\b")
+    bad = []
+    for file in sorted((ROOT / ".github" / "workflows").glob("*.y*ml")):
+        for lineno, line in enumerate(file.read_text(encoding="utf-8").splitlines(), 1):
+            if hiding.search(line):
+                bad.append(f"{file.name}:{lineno}: {line.strip()}")
+    assert bad == [], "CI steps that hide failures:\n" + "\n".join(bad)

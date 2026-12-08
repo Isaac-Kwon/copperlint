@@ -418,6 +418,7 @@ class ProxDecapTopo:
     default_priority: Priority | None = Priority.P3
     params: Mapping[str, Param] = PARAMS
     needs: frozenset[str] = frozenset({"tracks"})
+    holds_routing = True  # loop and order follow the copper, which a placement move leaves in place
 
     def violations(
         self,
