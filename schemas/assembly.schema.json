@@ -1,0 +1,166 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://isaac-kwon.github.io/copperlint/schemas/assembly@0.json",
+  "title": "copperlint assembly plan: staged placement of a large board",
+  "description": "A hierarchy of clusters (leaves: a seed and the parts a placement rule ties to it; blocks above them), their order, regions and slack. It orders work and sets no limit, so it needs no approval; plan_hash covers the plan part only (not status, labels, refs, notes, review or progress). Lengths are mm in the file. Semantic rules (no parent cycle, depth <= 8, a part in one cluster only, seed is an own member, known region, member_slack_mm keys inside the cluster subtree, simple polygons) are checked by the loader. Version @0 may change until the contracts freeze at @1.",
+  "type": "object",
+  "required": ["schema", "board", "clusters"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"const": "copperlint/assembly@0"},
+    "board": {
+      "type": "object",
+      "required": ["file"],
+      "additionalProperties": false,
+      "properties": {
+        "file": {"type": "string"},
+        "static_hash": {"oneOf": [{"$ref": "#/$defs/hash"}, {"type": "null"}]}
+      }
+    },
+    "intent_hash": {"oneOf": [{"$ref": "#/$defs/hash"}, {"type": "null"}]},
+    "params": {"$ref": "#/$defs/params"},
+    "clusters": {"type": "array", "items": {"$ref": "#/$defs/cluster"}},
+    "regions": {"type": "array", "items": {"$ref": "#/$defs/region"}},
+    "review": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "state": {"enum": ["none", "skipped", "reviewed"]},
+        "by": {"type": ["string", "null"]},
+        "at": {"type": ["string", "null"]},
+        "plan_hash": {"oneOf": [{"$ref": "#/$defs/hash"}, {"type": "null"}]}
+      }
+    },
+    "changed": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "by": {"type": "string"},
+        "at": {"type": ["string", "null"]},
+        "tool": {"type": "string"}
+      }
+    },
+    "plan_hash": {"$ref": "#/$defs/hash"},
+    "progress": {"type": "object"}
+  },
+  "$defs": {
+    "hash": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "id": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.:-]{0,47}$"},
+    "key": {"description": "Footprint key: a symbol path, or fp:<uuid> for a board-only part.", "type": "string", "pattern": "^((/[0-9A-Za-z-]+)+|fp:[0-9A-Za-z-]+)$"},
+    "slack": {"type": "number", "minimum": 0, "maximum": 50},
+    "mult": {"type": "number", "minimum": 0, "maximum": 10},
+    "params": {
+      "description": "All optional; defaults live in intent/assembly/params.py. Numbers marked heuristic are fitted on the bench before they are fixed.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "slack_mm": {"$ref": "#/$defs/slack"},
+        "stage_slack": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "stage": {"$ref": "#/$defs/mult"},
+            "assemble": {"$ref": "#/$defs/mult"},
+            "floorplan": {"$ref": "#/$defs/mult"},
+            "fill": {"$ref": "#/$defs/mult"},
+            "refine": {"enum": ["none", null]}
+          }
+        },
+        "staging": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "at": {"enum": ["auto", "beside", "in_place"]},
+            "side": {"enum": ["N", "E", "S", "W"]},
+            "gap_mm": {"type": "number", "minimum": 0, "maximum": 100}
+          }
+        },
+        "split": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "start_parts": {"type": "integer", "minimum": 2, "maximum": 200},
+            "max_body_share": {"type": "number", "minimum": 0.05, "maximum": 1},
+            "stage_budget": {"type": "integer", "minimum": 1},
+            "stage_time_cap_s": {"type": "number", "minimum": 0.1, "maximum": 3600}
+          }
+        },
+        "place": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "k": {"type": "integer", "minimum": 1, "maximum": 10},
+            "sites_max": {"type": "integer", "minimum": 1},
+            "settle_budget": {"type": "integer", "minimum": 1}
+          }
+        },
+        "fill_with_slack": {"type": "boolean"},
+        "interleave": {"type": "boolean"},
+        "seed": {"type": "integer", "minimum": 0, "maximum": 2147483647},
+        "attach_netlist_glue": {"type": "boolean"}
+      }
+    },
+    "member": {
+      "type": "object",
+      "required": ["id"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/key"},
+        "ref": {"type": "string"},
+        "tie": {"type": "string"},
+        "via": {"type": "string"}
+      }
+    },
+    "cluster": {
+      "type": "object",
+      "required": ["id", "kind", "members"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "label": {"type": "string", "maxLength": 60},
+        "parent": {"oneOf": [{"$ref": "#/$defs/id"}, {"type": "null"}]},
+        "kind": {"enum": ["power", "clock", "analog_fe", "converter", "reference", "digital", "connector", "glue", "block"]},
+        "domain": {"enum": ["analog", "digital", "power", "mixed", null]},
+        "seed": {
+          "oneOf": [
+            {"type": "object", "required": ["id"], "additionalProperties": false, "properties": {"id": {"$ref": "#/$defs/key"}, "ref": {"type": "string"}}},
+            {"type": "null"}
+          ]
+        },
+        "members": {"type": "array", "items": {"$ref": "#/$defs/member"}},
+        "region": {"oneOf": [{"$ref": "#/$defs/id"}, {"type": "null"}]},
+        "order": {"type": "integer", "minimum": 0, "maximum": 9999},
+        "slack_mm": {"oneOf": [{"$ref": "#/$defs/slack"}, {"type": "null"}]},
+        "member_slack_mm": {"type": "object", "additionalProperties": {"oneOf": [{"$ref": "#/$defs/slack"}, {"type": "null"}]}},
+        "status": {"enum": ["todo", "staged", "placed", "skipped"]},
+        "origin": {"enum": ["proposer", "planner", "person"]},
+        "note": {"type": "string", "maxLength": 200}
+      }
+    },
+    "region": {
+      "type": "object",
+      "required": ["id"],
+      "additionalProperties": false,
+      "oneOf": [{"required": ["polygon_mm"]}, {"required": ["edge_band"]}],
+      "properties": {
+        "id": {"$ref": "#/$defs/id"},
+        "domain": {"enum": ["analog", "digital", "power", "mixed", null]},
+        "polygon_mm": {
+          "type": "array",
+          "minItems": 3,
+          "maxItems": 64,
+          "items": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "number", "minimum": -2000, "maximum": 2000}}
+        },
+        "edge_band": {
+          "type": "object",
+          "required": ["edge", "depth_mm"],
+          "additionalProperties": false,
+          "properties": {
+            "edge": {"enum": ["N", "E", "S", "W"]},
+            "depth_mm": {"type": "number", "exclusiveMinimum": 0, "maximum": 100}
+          }
+        }
+      }
+    }
+  }
+}

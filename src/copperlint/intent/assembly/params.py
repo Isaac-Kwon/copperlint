@@ -1,0 +1,237 @@
+# pyright: reportUnknownVariableType=false, reportUnknownMemberType=false, reportUnknownArgumentType=false, reportUnknownLambdaType=false
+"""Parameters of the assembly plan. Every default lives here; numbers without a source are (heuristic).
+
+Inside the code lengths are int nm, time int ms and multipliers int permille. The file form (``to_doc`` /
+``from_doc``) uses mm, seconds and plain multipliers.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass, field, replace
+from typing import Any, Final
+
+from copperlint.core.units import div_round, mm_to_nm, nm_to_mm
+
+STAGES: Final = ("stage", "assemble", "floorplan", "fill")
+"""Stages that have a slack multiplier; ``refine`` has no tether."""
+EDGES: Final = ("N", "E", "S", "W")
+
+PARAM_DOCS: Final[dict[str, str]] = {
+    "slack_mm": "(heuristic) default member slack, mm, 0..50",
+    "stage_slack": "(heuristic) slack multiplier per stage (stage, assemble, floorplan, fill), 0..10",
+    "staging.at": "auto: beside the outline, except a leaf whose seed is locked or held (built in place); "
+    "beside; in_place",
+    "staging.side": "side of the outline where staging slots start (E, S, W, N order)",
+    "staging.gap_mm": "(heuristic) gap around a staging slot, mm",
+    "split.start_parts": "(heuristic) proposer's starting split size of a leaf, parts",
+    "split.max_body_share": "(heuristic) widest share of the outline's shorter side a staged body may take",
+    "split.stage_budget": "(heuristic) candidates one staging may spend",
+    "split.stage_time_cap_s": "(heuristic) safety-net wall clock per staging, seconds",
+    "place.k": "(heuristic) candidate sites offered per body",
+    "place.sites_max": "(heuristic) cap on tried sites per body",
+    "place.settle_budget": "(heuristic) candidates one settle may spend",
+    "fill_with_slack": "placed bodies stay rigid during fill unless true",
+    "interleave": "stage a root's subtree, then place it, before the next root",
+    "seed": "base seed of the runner",
+    "attach_netlist_glue": "two-pin parts on one seed's signal nets join its leaf (off: they stay out)",
+}
+
+
+@dataclass(frozen=True, slots=True)
+class Params:
+    slack_nm: int = 1_000_000
+    stage_slack: tuple[tuple[str, int], ...] = (
+        ("stage", 0),
+        ("assemble", 500),
+        ("floorplan", 1000),
+        ("fill", 1000),
+    )
+    staging_at: str = "auto"
+    staging_side: str = "E"
+    staging_gap_nm: int = 2_000_000
+    split_start_parts: int = 12
+    split_max_body_share_permille: int = 500
+    split_stage_budget: int = 200_000
+    split_stage_time_cap_ms: int = 30_000
+    place_k: int = 5
+    place_sites_max: int = 2000
+    place_settle_budget: int = 50_000
+    fill_with_slack: bool = False
+    interleave: bool = True
+    seed: int = 1
+    attach_netlist_glue: bool = False
+    area_factor_permille: int = field(default=1300, repr=False)
+    """(heuristic) courtyard area times this, for the body area estimate (not a file field)."""
+
+    def permille(self, stage: str) -> int:
+        return dict(self.stage_slack)[stage]
+
+    def to_doc(self) -> dict[str, Any]:
+        """File form, every field explicit, in the order of the contract."""
+        return {
+            "slack_mm": nm_to_mm(self.slack_nm),
+            "stage_slack": {k: v / 1000 for k, v in self.stage_slack},
+            "staging": {
+                "at": self.staging_at,
+                "side": self.staging_side,
+                "gap_mm": nm_to_mm(self.staging_gap_nm),
+            },
+            "split": {
+                "start_parts": self.split_start_parts,
+                "max_body_share": self.split_max_body_share_permille / 1000,
+                "stage_budget": self.split_stage_budget,
+                "stage_time_cap_s": self.split_stage_time_cap_ms / 1000,
+            },
+            "place": {
+                "k": self.place_k,
+                "sites_max": self.place_sites_max,
+                "settle_budget": self.place_settle_budget,
+            },
+            "fill_with_slack": self.fill_with_slack,
+            "interleave": self.interleave,
+            "seed": self.seed,
+            "attach_netlist_glue": self.attach_netlist_glue,
+        }
+
+    def hash_form(self) -> dict[str, Any]:
+        """Integers only (nm, ms, permille): the form ``plan_hash`` covers."""
+        return {
+            "slack": self.slack_nm,
+            "stage_slack": dict(self.stage_slack),
+            "staging": [self.staging_at, self.staging_side, self.staging_gap_nm],
+            "split": [
+                self.split_start_parts,
+                self.split_max_body_share_permille,
+                self.split_stage_budget,
+                self.split_stage_time_cap_ms,
+            ],
+            "place": [self.place_k, self.place_sites_max, self.place_settle_budget],
+            "fill_with_slack": self.fill_with_slack,
+            "interleave": self.interleave,
+            "seed": self.seed,
+            "attach_netlist_glue": self.attach_netlist_glue,
+        }
+
+
+DEFAULT: Final = Params()
+
+
+class ParamError(ValueError):
+    """A parameter is unknown or out of range; ``path`` is the dotted name."""
+
+    def __init__(self, path: str, message: str) -> None:
+        super().__init__(f"{path}: {message}")
+        self.path = path
+        self.message = message
+
+
+def _num(v: Any, path: str, lo: float, hi: float) -> float:
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not lo <= v <= hi:
+        raise ParamError(path, f"must be a number in [{lo}, {hi}]")
+    return float(v)
+
+
+def _int(v: Any, path: str, lo: int, hi: int) -> int:
+    if isinstance(v, bool) or not isinstance(v, int) or not lo <= v <= hi:
+        raise ParamError(path, f"must be an integer in [{lo}, {hi}]")
+    return v
+
+
+def _bool(v: Any, path: str) -> bool:
+    if not isinstance(v, bool):
+        raise ParamError(path, "must be true or false")
+    return v
+
+
+def _map(v: Any, path: str, allowed: tuple[str, ...]) -> Mapping[str, Any]:
+    if not isinstance(v, Mapping):
+        raise ParamError(path, "must be an object")
+    for k in v:
+        if k not in allowed:
+            raise ParamError(f"{path}.{k}", "unknown parameter")
+    return v
+
+
+def _permille(x: float) -> int:
+    return div_round(round(x * 1_000_000), 1000)
+
+
+def from_doc(doc: Any, base: Params = DEFAULT) -> Params:
+    """Read the ``params`` mapping of the file (mm, s, plain multipliers) over ``base``; ``ParamError`` on
+    an unknown name or a value out of range."""
+    if doc is None:
+        return base
+    top = _map(
+        doc,
+        "params",
+        (
+            "slack_mm",
+            "stage_slack",
+            "staging",
+            "split",
+            "place",
+            "fill_with_slack",
+            "interleave",
+            "seed",
+            "attach_netlist_glue",
+        ),
+    )
+    p = base
+    if "slack_mm" in top:
+        p = replace(p, slack_nm=mm_to_nm(_num(top["slack_mm"], "params.slack_mm", 0, 50)))
+    if "stage_slack" in top:
+        ss = _map(top["stage_slack"], "params.stage_slack", (*STAGES, "refine"))
+        if "refine" in ss and ss["refine"] not in ("none", None):
+            raise ParamError("params.stage_slack.refine", "refine has no tether; omit it or use none")
+        cur = dict(p.stage_slack)
+        for k in STAGES:
+            if k in ss:
+                cur[k] = _permille(_num(ss[k], f"params.stage_slack.{k}", 0, 10))
+        p = replace(p, stage_slack=tuple((k, cur[k]) for k in STAGES))
+    if "staging" in top:
+        s = _map(top["staging"], "params.staging", ("at", "side", "gap_mm"))
+        if "at" in s:
+            if s["at"] not in ("auto", "beside", "in_place"):
+                raise ParamError("params.staging.at", "must be auto, beside or in_place")
+            p = replace(p, staging_at=s["at"])
+        if "side" in s:
+            if s["side"] not in EDGES:
+                raise ParamError("params.staging.side", "must be N, E, S or W")
+            p = replace(p, staging_side=s["side"])
+        if "gap_mm" in s:
+            p = replace(p, staging_gap_nm=mm_to_nm(_num(s["gap_mm"], "params.staging.gap_mm", 0, 100)))
+    if "split" in top:
+        s = _map(
+            top["split"],
+            "params.split",
+            ("start_parts", "max_body_share", "stage_budget", "stage_time_cap_s"),
+        )
+        if "start_parts" in s:
+            p = replace(p, split_start_parts=_int(s["start_parts"], "params.split.start_parts", 2, 200))
+        if "max_body_share" in s:
+            share = _num(s["max_body_share"], "params.split.max_body_share", 0.05, 1)
+            p = replace(p, split_max_body_share_permille=_permille(share))
+        if "stage_budget" in s:
+            p = replace(
+                p, split_stage_budget=_int(s["stage_budget"], "params.split.stage_budget", 1, 10_000_000)
+            )
+        if "stage_time_cap_s" in s:
+            cap = _num(s["stage_time_cap_s"], "params.split.stage_time_cap_s", 0.1, 3600)
+            p = replace(p, split_stage_time_cap_ms=round(cap * 1000))
+    if "place" in top:
+        s = _map(top["place"], "params.place", ("k", "sites_max", "settle_budget"))
+        if "k" in s:
+            p = replace(p, place_k=_int(s["k"], "params.place.k", 1, 10))
+        if "sites_max" in s:
+            p = replace(p, place_sites_max=_int(s["sites_max"], "params.place.sites_max", 1, 1_000_000))
+        if "settle_budget" in s:
+            p = replace(
+                p, place_settle_budget=_int(s["settle_budget"], "params.place.settle_budget", 1, 10_000_000)
+            )
+    for name in ("fill_with_slack", "interleave", "attach_netlist_glue"):
+        if name in top:
+            p = replace(p, **{name: _bool(top[name], f"params.{name}")})
+    if "seed" in top:
+        p = replace(p, seed=_int(top["seed"], "params.seed", 0, 2_147_483_647))
+    return p
