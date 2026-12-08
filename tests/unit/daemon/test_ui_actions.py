@@ -370,3 +370,10 @@ def test_stub_session_answers_every_action_with_a_structured_error_never_500(
     )
     assert r.status in (404, 409, 501, 503), (path, r.status, r.body)
     assert r.json()["error"]["code"] in ("not_implemented", "read_only", "unavailable", "not_found")
+
+
+@pytest.mark.parametrize("path", ["holds/release", "holds/release-all", "holds/bulk"])
+def test_hold_decisions_refuse_the_agent_token(path: str, running: Running) -> None:
+    sid = running.open_report_session()
+    r = running.request("POST", f"/api/v1/sessions/{sid}/{path}", body={"ids": ["a"], "decision": "hold"})
+    assert r.status == 403 and r.json()["error"]["code"] == "forbidden"

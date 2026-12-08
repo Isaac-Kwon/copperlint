@@ -244,3 +244,20 @@ def test_the_placer_does_not_move_parts_of_a_pending_bulk_change(
         assert not set(out["moved_refs"]) & set(moved)
     finally:
         s.close()
+
+
+def test_the_placer_leaves_an_off_board_part_of_a_pending_bulk_change_alone(tmp_path: Path) -> None:
+    from copperlint.session.transaction import BulkChange
+
+    s, _ev, _board = _unrouted_session(tmp_path)
+    try:
+        sess = s._session  # pyright: ignore[reportPrivateUsage]
+        assert sess is not None
+        uuids = tuple(sorted(s._uuids_of([c["id"] for c in s.components() if c["ref"] in OFF_BOARD])))  # pyright: ignore[reportPrivateUsage]
+        sess.pending_bulk = BulkChange(uuids, time.time())
+        out = _job_done(s, s.run_placer("improve", 1, "agent:t"))["result"]
+        assert not set(out["moved_refs"]) & set(OFF_BOARD)
+        assert set(uuids) <= sess.held()
+        assert sess.pending_bulk is not None
+    finally:
+        s.close()

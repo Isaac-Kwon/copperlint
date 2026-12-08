@@ -2452,7 +2452,8 @@ class BoardSession:
 
         Parts held by the session (moved by the user, or locked) stay where they are, and so do parts with
         copper attached (the live board keeps its routing). A held part that sits wholly off the board is only
-        parked there (dropped beside the board after an update from the schematic): the placer may place it,
+        parked there (dropped beside the board after an update from the schematic): the placer may place it
+        (unless it belongs to a pending bulk change, which stays held until the person decides),
         and once placed it is no longer held. When the board changes while the placer runs, the job fails
         with ``stale_state`` and nothing is applied."""
         from copperlint.solver.place.config import MODES
@@ -2482,10 +2483,12 @@ class BoardSession:
             static = self._read.static
             placement = self._placement_of(self._live)
             held = self._session.held()
+            pending = self._session.pending_bulk
+            undecided = frozenset(pending.uuids) if pending is not None else frozenset()
             parked = frozenset(
                 static.footprints[i].fp_uuid
                 for i in off_board_rows(static, placement)
-                if static.footprints[i].fp_uuid in held - self._held_on_purpose
+                if static.footprints[i].fp_uuid in held - self._held_on_purpose - undecided
             )
             cfg = PlaceConfig(
                 mode=mode or "improve",  # pyright: ignore[reportArgumentType]
