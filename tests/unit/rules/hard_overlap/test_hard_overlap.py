@@ -469,3 +469,37 @@ def test_stacked_pair_is_found_again_by_delta_after_a_move() -> None:
     i = [fp.ref for fp in static.footprints].index("R")
     d = RULE.delta_cost(state, move_of(placement, i, -8 * MM, -8 * MM))
     assert d.hard_count == 1
+
+
+def _shield(x: int = 0) -> Part:
+    """20 x 20 mm surface-mount frame with its pads on the left rim only."""
+    return Part(
+        "SH", 20 * MM, 20 * MM, x, 0, pads=(smd_pad("1", -9 * MM, -8 * MM), smd_pad("2", -9 * MM, 8 * MM))
+    )
+
+
+def _as_shield(static):  # type: ignore[no-untyped-def]
+    import dataclasses
+
+    fps = tuple(
+        dataclasses.replace(fp, lib_id="RF_Shielding:Laird_BMI-S-210-F") if fp.ref == "SH" else fp
+        for fp in static.footprints
+    )
+    return dataclasses.replace(static, footprints=fps)
+
+
+def test_part_inside_a_shield_frame_is_listed_not_reported() -> None:
+    small = Part("R", 4 * MM, 2 * MM, 4 * MM, 0, pads=(smd_pad("1", 3 * MM, 0),))
+    static, placement, _ = build([_shield(), small])
+    vs, _ = run(RULE, static, placement)
+    assert len(vs) == 1  # an ordinary surface-mount body of that size is a collision
+    vs, ctx = run(RULE, _as_shield(static), placement)
+    assert vs == []
+    assert [u.kind for u in ctx.unknowns] == ["overlap_stacked"]
+
+
+def test_part_on_a_shield_pad_is_reported() -> None:
+    small = Part("R", 4 * MM, 2 * MM, -8 * MM, -8 * MM, pads=(smd_pad("1", 0, 0),))
+    static, placement, _ = build([_shield(), small])
+    vs, _ = run(RULE, _as_shield(static), placement)
+    assert len(vs) == 1

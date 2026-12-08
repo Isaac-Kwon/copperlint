@@ -6,8 +6,10 @@ off. A pair whose deepest penetration is below ``min_penetration_mm`` is courtya
 reported; two through-hole parts need ``min_penetration_tht_mm`` (their courtyards carry the library margin
 of both bodies). A through-hole body that stands over free board area (pads at its rim: a socketed module,
 a toroid, a potentiometer) may have a much smaller part under it: such a pair is a height question, not a
-footprint collision, unless the small part's courtyard covers a pad of the big one. These pairs are listed
-as unknowns. A footprint without a courtyard is listed as unknown and never stands in with its pads.
+footprint collision, unless the small part's courtyard covers a pad of the big one; a shield frame
+(a footprint of a shielding library, courtyard around the shielded region) is read the same way. These pairs
+are listed as unknowns. A footprint without a courtyard is listed as unknown and never stands in with
+its pads.
 ``measured`` is the summed overlap area (nm2) on one side, ``magnitude`` the largest penetration depth (nm).
 """
 
@@ -347,8 +349,11 @@ class HardOverlap:
         fps = static.footprints
         span = mm_to_nm(float(ctx.param("stack_free_span_mm", PARAMS)))
         tht = tuple(is_through_hole(fp) for fp in fps)
+        # a through-hole body that stands over free area, or a shield frame (an SMD footprint of a shielding
+        # library whose courtyard encloses the shielded region), covers the parts under it
         canopy = tuple(
-            t and free_span(fp) >= span if span > 0 else False for fp, t in zip(fps, tht, strict=True)
+            (t or "shield" in fp.lib_id.lower()) and free_span(fp) >= span if span > 0 else False
+            for fp, t in zip(fps, tht, strict=True)
         )
         area = tuple(
             sum(abs(area2(c)) for c in (*fp.courtyard_mount, *fp.courtyard_opposite)) // 2 for fp in fps

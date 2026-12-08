@@ -47,3 +47,15 @@ def net_part(static: BoardStatic, net: str) -> int | None:
         if any(pad.net == net for pad in fp.pads):
             return row
     return None
+
+
+def joined_by_resistor(static: BoardStatic, a: str | None, b: str) -> str | None:
+    """Reference of a two-pad resistor with one pad on net ``a`` and the other on net ``b``, else ``None``."""
+    if a is None or a == b:
+        return None
+    for fp in static.footprints:
+        if len(fp.pads) != 2 or not fp.ref[:1] == "R" or not fp.ref[1:2].isdigit():
+            continue
+        if {fp.pads[0].net, fp.pads[1].net} == {a, b}:
+            return fp.ref
+    return None

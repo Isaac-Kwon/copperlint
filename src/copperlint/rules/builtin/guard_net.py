@@ -7,7 +7,8 @@ a guard, leaks as much as no guard. Per ``guards`` entry that names a guard net 
 * ``same_net``: the guard net is also a guarded net;
 * ``not_ground``: ``drive: ground`` and the guard net is not a ground net (facts);
 * ``on_rail``: ``drive: driven`` and the guard net is a ground or supply net (facts);
-* ``driver_off_net``: ``drive: driven`` and a declared driver pin is not on the guard net;
+* ``driver_off_net``: ``drive: driven`` and a declared driver pin is neither on the guard net nor joined to
+it by one two-pad series resistor (a buffer often drives its guard through a small resistor);
 * ``no_driver``: ``drive: driven`` and the guard net holds none of the declared driver pins.
 
 An entry with no ``drive`` or a driven guard with no ``drivers`` is listed as an unknown (a required input,
@@ -126,8 +127,9 @@ def _evaluate(
             if hit is None:
                 ctx.unknown(f"{RULE_ID}:pin_missing", f"guards entry {eid}: pin {tok} not found")
                 continue
-            if static.footprints[hit[0]].pads[hit[1]].net == guard:
-                on_net += 1
+            pin_net = static.footprints[hit[0]].pads[hit[1]].net
+            if pin_net == guard or nl.joined_by_resistor(static, pin_net, guard) is not None:
+                on_net += 1  # a buffer output may reach its guard through one series resistor
             else:
                 add("driver_off_net", f"{tok} is not on {guard}", pin=tok)
         if on_net == 0 and not any(

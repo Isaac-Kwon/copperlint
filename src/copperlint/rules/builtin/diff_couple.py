@@ -219,8 +219,9 @@ def _single(model: CopperModel, net: str, between: tuple[int, int] | None = None
     return _End(pp.route_of(path), (path.src, path.dst), path.length)
 
 
-def _chained(model: CopperModel, nets: Sequence[str]) -> _End | str:
-    """Two nets joined by a series part: the far pad of one to the far pad of the other through the part."""
+def _chained(model: CopperModel, nets: Sequence[str], between: tuple[int, int] | None = None) -> _End | str:
+    """Two nets joined by a series part: the far pad of one to the far pad of the other through the part.
+    ``between`` limits the far pads to two given footprint rows."""
     if len(nets) != 2:
         return "chain_unsupported"
     a, b = nets
@@ -231,7 +232,7 @@ def _chained(model: CopperModel, nets: Sequence[str]) -> _End | str:
     for net, forward in ((a, True), (b, False)):
         pads = model.net_pads(net)
         near = sorted(r for r in pads if r.fp == shared[0])
-        far = [r for r in pads if r.fp != shared[0]]
+        far = [r for r in pads if r.fp != shared[0] and (between is None or r.fp in between)]
         if not near or not far or len(pads) > MAX_PADS:
             return "chain_ambiguous"
         graph = model.net(net)
@@ -261,7 +262,7 @@ def _end(
     model: CopperModel, item: str, nets: frozenset[str], between: tuple[int, int] | None = None
 ) -> _End | str:
     parts = _split(item, nets)
-    return _single(model, parts[0], between) if len(parts) == 1 else _chained(model, parts)
+    return _single(model, parts[0], between) if len(parts) == 1 else _chained(model, parts, between)
 
 
 def _both_ends(model: CopperModel, pair: _Pair, nets: frozenset[str]) -> tuple[_End | str, _End | str]:
@@ -546,6 +547,15 @@ class DiffCouple:
 
 # Shared with the analog pair rules (SYM-DIFF, SENSE-PAIR), which measure two legs the same way.
 End = _End
+
+
+def end_between(
+    model: CopperModel, p: str, n: str, nets: frozenset[str], between: tuple[int, int]
+) -> tuple[_End | str, _End | str]:
+    """End pads of two nets, both measured between the same two footprint rows."""
+    return _end(model, p, nets, between), _end(model, n, nets, between)
+
+
 split_chain = _split
 both_ends = _both_ends
 all_uncoupled = _all

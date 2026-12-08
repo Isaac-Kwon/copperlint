@@ -132,3 +132,11 @@ def test_full_equals_sum_of_deltas(seq: list[tuple[int, int, int, int, int]]) ->
     static, pl, _ = b
     moves = [move_of(pl, r, x=x * 1_000_000, y=y * 1_000_000, rot=rot, side=sd) for r, x, y, rot, sd in seq]
     check_deltas(RULE, static, pl, moves, intent=intent(), facts=facts_of(static, ROLES))
+
+
+def test_static_findings_are_counted_as_instances() -> None:
+    for kw in ({"foreign": True}, {"vias": True}, {"foreign": True, "vias": True}):
+        b = board(**kw)
+        vs, ctx = go(b)
+        checked, fired = RULE.instance_counts(*b, intent(), ctx, vs)
+        assert 0 < len(vs) == fired <= checked, kw

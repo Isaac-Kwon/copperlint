@@ -35,14 +35,22 @@ def measure_legs(
     key: str,
     p: str,
     n: str,
+    between: tuple[int, int] | None = None,
 ) -> Legs | None:
-    """The routes of both legs, or ``None`` after listing why they cannot be measured as unknowns."""
+    """The routes of both legs, or ``None`` after listing why they cannot be measured as unknowns.
+
+    ``between`` (two footprint rows) measures both legs between those two parts, for a pair whose nets
+    reach more parts than its ends (a shunt's sense net also runs to the load); without it the legs span
+    the two parts the longer net spans."""
     nets = frozenset(x.name for x in static.nets)
     for item in (p, n):
         if not all(part in nets for part in dc.split_chain(item, nets)):
             ctx.unknown(f"{rule_id}:net_missing", f"{item} of {key} is not a net of the board")
             return None
-    ep, en = dc.both_ends(model, _Names(p, n), nets)  # type: ignore[arg-type]  # only p and n are read
+    if between is None:
+        ep, en = dc.both_ends(model, _Names(p, n), nets)  # type: ignore[arg-type]  # only p and n are read
+    else:
+        ep, en = dc.end_between(model, p, n, nets, between)
     for name, e in ((p, ep), (n, en)):
         if isinstance(e, str):
             ctx.unknown(f"{rule_id}:{e}", f"{key}: net {name} cannot be measured ({e})")

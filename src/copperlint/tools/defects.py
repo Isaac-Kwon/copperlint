@@ -1425,6 +1425,14 @@ def _value(v: Mapping[str, Any]) -> float:
     return float(v["measured"])
 
 
+LOWER_IS_WORSE: Final = frozenset({"HIZ-SPACE"})
+"""Rules whose measured value is a clearance: a smaller value is the worse finding."""
+
+
+def _worse(rule: str, new: float, old: float) -> bool:
+    return new < old if rule in LOWER_IS_WORSE else new > old
+
+
 @dataclass(frozen=True)
 class Outcome:
     detected: bool
@@ -1445,8 +1453,8 @@ def evaluate(defect: Defect, before: Mapping[str, Any], after: Mapping[str, Any]
     hit: Mapping[str, Any] | None = None
     for k in sorted(a):
         v = a[k]
-        if matches(defect, v) and (k not in b or _value(v) > _value(b[k])):
-            if hit is None or _value(v) > _value(hit):
+        if matches(defect, v) and (k not in b or _worse(defect.rule, _value(v), _value(b[k]))):
+            if hit is None or _worse(defect.rule, _value(v), _value(hit)):
                 hit = v
     cross: list[Mapping[str, Any]] = []
     for k in sorted(set(a) | set(b)):

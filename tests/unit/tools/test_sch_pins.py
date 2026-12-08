@@ -66,7 +66,7 @@ def test_legacy_library_pins_aliases_and_types() -> None:
     assert pins["3"].name == "~CS"  # the overbar marker stays as in the file
     assert pins["4"].pin_type == "no_connect"
     assert pins["21"].pin_type == "power_in"
-    assert "9" not in pins  # an unnamed pin
+    assert pins["9"] == PinDef("", "passive")  # an unnamed pin keeps its type
 
 
 def test_legacy_schematic_symbols_skip_power_symbols() -> None:
@@ -117,7 +117,7 @@ NEW = """(kicad_sch (version 20250114) (generator "eeschema") (uuid "root")
 def test_new_format_schematic_embedded_symbols() -> None:
     libs, placed = parse_new_sch(NEW)
     assert libs["Lib:ADC"]["3"] == PinDef("~{CLR}", "input")
-    assert "5" not in libs["Lib:ADC"]
+    assert libs["Lib:ADC"]["5"] == PinDef("", "passive")
     assert libs["Lib:ADC_B"] == libs["Lib:ADC"]  # a derived symbol takes the pins of its base
     assert [(p.ref, p.lib_id) for p in placed] == [("U1", "Lib:ADC")]
     rr = parse_board(

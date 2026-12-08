@@ -92,3 +92,26 @@ def test_pads_of_one_package_are_not_judged() -> None:
 
 def test_not_applicable_without_a_guards_entry() -> None:
     assert run(RULE, board().build(), intent={})[1].not_applicable_reason is not None
+
+
+def _pitch_board(neighbour_on_same_part: bool) -> BoardSpec:
+    """The HZ track leaves a pad of J1; an OTH pad sits 0.3 mm from it, on J1 or on a separate part."""
+    near = PadSpec("2", (0.5, 0.5), "OTH", size=(0.2, 0.2))
+    parts = [
+        PartSpec(
+            "J1", [PadSpec("1", (0, 0), "HZ", size=(0.2, 0.2)), *([near] if neighbour_on_same_part else [])]
+        ),
+        PartSpec("U1", [PadSpec("1", (0, 0), "HZ", size=(0.2, 0.2))], at=(20, 0)),
+        PartSpec("K1", [PadSpec("1", (0.5, 0.5), "OTH", size=(0.2, 0.2))], at=(0, 0)),
+    ]
+    if neighbour_on_same_part:
+        parts.pop()
+    return BoardSpec(parts=parts, tracks=[trk(0, 0, 20, 0, net="HZ")])
+
+
+def test_pad_of_the_package_the_track_leaves_is_not_judged() -> None:
+    assert run(RULE, _pitch_board(True).build(), intent=guards())[0] == []
+
+
+def test_the_same_pad_on_another_part_is_judged() -> None:
+    assert len(run(RULE, _pitch_board(False).build(), intent=guards())[0]) == 1

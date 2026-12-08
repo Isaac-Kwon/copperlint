@@ -77,3 +77,14 @@ def test_missing_inputs_are_unknowns_not_findings() -> None:
 
 def test_not_applicable_without_a_guard_entry() -> None:
     assert run(board(), {})[1].not_applicable_reason is not None
+
+
+def test_driver_reaching_the_guard_through_one_series_resistor_is_on_the_net() -> None:
+    u = part(1, "U1", [pad("1", "HZ"), pad("2", "GND"), pad("3", "DRV")])
+    r = part(2, "R1", [pad("1", "DRV"), pad("2", "GRD")])
+    b = build([(u, (0, 0, 0, 0)), (r, (4 * MM, 0, 0, 0))])
+    assert run(b, guards())[0] == []
+    # a capacitor between the nets is no series resistor
+    c = part(2, "C1", [pad("1", "DRV"), pad("2", "GRD")])
+    b = build([(u, (0, 0, 0, 0)), (c, (4 * MM, 0, 0, 0))])
+    assert got(run(b, guards())[0]) == {"driver_off_net"}

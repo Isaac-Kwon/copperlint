@@ -1,7 +1,8 @@
 """SENSE-PAIR: the two sense lines of a current shunt run as one coupled pair to the amplifier.
 
 For every ``sensor_chains`` entry of kind ``shunt`` the rule measures the copper of the two sense nets from
-the shunt to the amplifier, as DIFF-COUPLE measures a differential pair, and reports three checks:
+the shunt to the amplifier (when the entry names both parts, exactly between those two; else between the two
+parts the longer net spans), as DIFF-COUPLE measures a differential pair, and reports three checks:
 
 * ``uncoupled``: copper of one line that does not run alongside the other, outside the escape zones at the
   ends, longer than the limit (any pickup then differs between the lines);
@@ -35,6 +36,7 @@ from copperlint.rules.base import (
 )
 from copperlint.rules.builtin import _legs
 from copperlint.rules.builtin import _paths as pp
+from copperlint.rules.builtin import _prox as px
 from copperlint.rules.builtin._intent import approved
 from copperlint.rules.builtin._prox import fmt_mm
 from copperlint.rules.builtin.diff_couple import all_uncoupled as _all
@@ -108,6 +110,16 @@ def _cost(measured: int, limit: int) -> float:
     return (measured - limit) / (limit if limit > 0 else 1_000_000)
 
 
+def _between(static: BoardStatic, intent: Mapping[str, Any], e: Mapping[str, Any]) -> tuple[int, int] | None:
+    """The shunt and amplifier rows when the entry names both: the legs run between those two parts, whatever
+    else the sense nets reach (the load side of a shunt net, a connector)."""
+    if e.get("shunt") is None or e.get("amp") is None:
+        return None
+    res = px.Resolver(static, intent)
+    a, b = res.row_of_token(str(e["shunt"])), res.row_of_token(str(e["amp"]))
+    return None if a is None or b is None or a == b else (a, b)
+
+
 def _evaluate(
     static: BoardStatic, placement: Placement, routing: Routing, intent: Mapping[str, Any], ctx: RuleContext
 ) -> tuple[list[Violation], int, int]:
@@ -123,7 +135,9 @@ def _evaluate(
     for e in entries:
         eid = str(e.get("id", ""))
         p, n = str(e.get("p", "")), str(e.get("n", ""))
-        legs = _legs.measure_legs(model, static, ctx, RULE_ID, f"entry {eid}", p, n)
+        legs = _legs.measure_legs(
+            model, static, ctx, RULE_ID, f"entry {eid}", p, n, _between(static, intent, e)
+        )
         if legs is None:
             continue
         checked += len(CHECKS)

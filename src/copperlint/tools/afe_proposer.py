@@ -27,7 +27,7 @@ from collections.abc import Callable, Mapping, Sequence
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Final
 
-from copperlint.core.model import Footprint, Placement
+from copperlint.core.model import Footprint, Pad, Placement
 from copperlint.intent.facts import ref_prefix
 
 if TYPE_CHECKING:
@@ -52,14 +52,18 @@ _ANALOG_SUPPLY_NET: Final = re.compile(
     r"(^|[^A-Z])(AVDD|AVCC|VDDA|VCCA|AVEE|\+?\d+V\d*A|VA\+?|ANALOG|AN_?\d*V|\+?\d+(\.\d+)?V_?A(N)?)($|[^A-Z])",
     _I,
 )
-_GUARD_NET: Final = re.compile(r"(^|[^A-Z])(GUARD|GRD_?RING|DRV_?GUARD|GUARD_?RING)($|[^A-Z])", _I)
-_OPAMP_NONINV_FN: Final = re.compile(r"^(IN_?\+|\+IN|INP|IN_?P|NONINV\w*|VIN\+|\+)$|^IN\d?\+$", _I)
-_OPAMP_OUT_FN: Final = re.compile(r"^(OUT\d?|VOUT|OUTPUT|OUT[A-D])$", _I)
+_GUARD_NET: Final = re.compile(r"(^|[^A-Z])(GUARD|GRD_?RING|DRV_?GUARD|GUARD_?RING|GRD\d)($|[^A-Z])", _I)
 _SENSE_IN_FN: Final = re.compile(
     r"^(V?IN[+\-]|IS[+\-]|RS[+\-]|SENSE[+\-PN]|CS[+\-]|ISENSE[+\-]|IP|IM|SR[PN]|INP|INN|VIN[+\-]|SNS[+\-PN]|SENSE\d?[+\-]|"
     r"IN_?[+\-PM]|VS[+\-]|SHUNT[+\-PN]|CSP|CSN|ISNS[+\-PN])$",
     _I,
 )
+_SENSE_AMP_PART: Final = re.compile(
+    r"(^|[^A-Z0-9])(INA[123]\d\d|AD8(2|4)\d\d|LT610\d|LTC610\d|LMP8\d{3}|MAX4[01]\d\d|MAX9\d{3}|ZXCT\d+|NCS\d{3}|TSC\d{3})",
+    _I,
+)
+"""Current-sense amplifier families; used only where the symbol gives no pin names."""
+_NET_TIE: Final = re.compile(r"net.?tie", _I)
 _FERRITE_VALUE: Final = re.compile(
     r"(ferrit|bead|^BLM|^MPZ|^BK\d|^MMZ|^FBMH|^FERRET|\d+R\b.*@|\d+\s?ohm.*@|100\s?MHz)", _I
 )
@@ -345,6 +349,14 @@ def _complement(f: str) -> tuple[str, str] | None:
     return base.rstrip("_"), pol
 
 
+def _joined_by_shunt(a: _Afe, n1: str, n2: str) -> bool:
+    for r in a.parts_on(n1):
+        o = a.ohms(r)
+        if a.is_resistor(r) and a.other_net(r, n1) == n2 and o is not None and 0 < o <= MAX_SHUNT_OHM:
+            return True
+    return False
+
+
 def _leg_nets(a: _Afe, net: str) -> tuple[str, list[int]]:
     """Net item of a leg: the pin net, chained to the far side when exactly one series resistor sits on it."""
     rs = a.series_resistors(net)
@@ -423,8 +435,8 @@ def symmetric_pairs(a: _Afe, kinds: Mapping[int, str]) -> list[dict[str, Any]]:
                 continue
             ip, in_ = sides["P"], sides["N"]
             np_, nn = str(fp.pads[ip].net), str(fp.pads[in_].net)
-            if np_ == nn:
-                continue
+            if np_ == nn or _joined_by_shunt(a, np_, nn):
+                continue  # the two sides of a current shunt are judged as a sensor chain
             item_p, rp = _leg_nets(a, np_)
             item_n, rn = _leg_nets(a, nn)
             # chain both legs or neither, so both measure the same span
@@ -486,48 +498,347 @@ def _best_relation(a: _Afe, pairs: Sequence[tuple[int, int]]) -> str | None:
     return best
 
 
-# --------------------------------------------------------------------------- guards
+# --------------------------------------------------------------------------- guards and high-impedance nets
+
+_OP_PIN: Final = re.compile(
+    r"^(?P<base>\+IN|IN\+|-IN|IN-|\+|-|INP|INN|IN_?P|IN_?N|NONINV\w*|INV\w*|OUT|VOUT|OUTPUT|IN\d[+\-]|[+\-]IN\d)"
+    r"(?:_?(?P<unit>[A-D1-4]))?$",
+    _I,
+)
+_OP_NONINV: Final = frozenset(
+    {"+IN", "IN+", "+", "INP", "IN_P", "IN1+", "IN2+", "IN3+", "IN4+", "+IN1", "+IN2"}
+)
+_OP_INV: Final = frozenset({"-IN", "IN-", "-", "INN", "IN_N", "IN1-", "IN2-", "IN3-", "IN4-", "-IN1", "-IN2"})
+_GUARD_PIN: Final = re.compile(r"^(GRD|GUARD|GUARD_?OUT|GRD_?OUT|DRV_?GUARD)\d?$", _I)
+ELECTROMETER_PART: Final = re.compile(
+    r"(^|[^A-Z0-9])(LMP7721|ADA4530|OPA12[89]|AD549|LMC6001|LMC6041|AD515|OPA124|LMP7731)", _I
+)
+"""Amplifier families built for femto- to picoampere input currents; classification only (a part name, no value)."""
+LOW_Z_OHM: Final = Decimal("1000000")
+"""A resistor below this on an amplifier input net (a source or bias path) rules out the high-value-resistor evidence."""
+HIGH_Z_OHM: Final = Decimal("10000000")
+"""A resistor of at least this many ohm on an amplifier input net marks the node high-impedance (classification only)."""
+
+
+def _op_role(pad: Pad) -> tuple[str, str] | None:
+    """``(role, unit)`` of an op-amp pin by its name: role ``noninv`` / ``inv`` / ``out``; unit ``A``.. or ``""``.
+    A trailing ``_<pad number>`` (KiCad 9 and later add it to repeated pin names) is dropped first."""
+    fn = _fn(pad.pinfunction)
+    if pad.number and fn.endswith("_" + pad.number.upper()):
+        fn = fn[: -len(pad.number) - 1]
+    m = _OP_PIN.match(fn)
+    if m is None:
+        return None
+    base = m.group("base").upper()
+    unit = (m.group("unit") or "").upper()
+    if base in ("OUT", "VOUT", "OUTPUT"):
+        return "out", unit
+    if base in _OP_NONINV or base.startswith("NONINV"):
+        return "noninv", unit
+    if base in _OP_INV or base.startswith("INV"):
+        return "inv", unit
+    return None
+
+
+def _is_amp_part(a: _Afe, row: int) -> bool:
+    return a.b.role(a.fps[row]) in ("ic", "other", "") and ref_prefix(a.fps[row].ref) not in (
+        "R",
+        "C",
+        "L",
+        "D",
+    )
+
+
+def _amp_inputs(a: _Afe, net: str) -> list[tuple[int, int]]:
+    """Op-amp style input pins (by pin name) of IC parts on ``net``."""
+    out: list[tuple[int, int]] = []
+    for r, i in a.b.pads_by_net.get(net, ()):
+        if not _is_amp_part(a, r):
+            continue
+        role = _op_role(a.fps[r].pads[i])
+        if role is not None and role[0] in ("noninv", "inv"):
+            out.append((r, i))
+    return sorted(out, key=lambda t: (a.fps[t[0]].ref, t[0], t[1]))
+
+
+def high_z_reasons(a: _Afe, net: str) -> list[str]:
+    """Why ``net`` reads as a high-impedance node, from what the board shows (empty: no evidence)."""
+    if not a.is_signal(net):
+        return []
+    pins = _amp_inputs(a, net)
+    if not pins or any(_is_output(a, r, i) for r, i in a.b.pads_by_net.get(net, ()) if _is_amp_part(a, r)):
+        return []  # no amplifier input here, or an output drives the net (low impedance)
+    out: list[str] = []
+    resistors = [(r, a.ohms(r)) for r in a.parts_on(net) if a.is_resistor(r)]
+    # a resistor below 1 megohm on the net is a source or bias path: the node is not left floating at high impedance
+    if not any(o is not None and o < LOW_Z_OHM for _r, o in resistors):
+        for r, o in resistors:
+            if o is not None and o >= HIGH_Z_OHM:
+                out.append(f"{a.desc(r)} on the net")
+    for r, i in pins:
+        fp = a.fps[r]
+        if ELECTROMETER_PART.search(a.value(r)) or ELECTROMETER_PART.search(fp.lib_id):
+            out.append(
+                f"input pin {fp.ref}.{fp.pads[i].number} of {a.value(r) or fp.ref}, an electrometer-grade amplifier"
+            )
+            break
+    others = [(r, i) for r, i in a.b.pads_by_net.get(net, ()) if (r, i) not in pins]
+    if others and not out:
+        no_dc = all(
+            a.b.role(a.fps[r]) in ("passive", "connector", "test_point")
+            and ref_prefix(a.fps[r].ref) not in ("R", "D", "L", "FB", "F")
+            for r, _ in others
+        )
+        if no_dc:
+            out.append(
+                "no resistive path: only "
+                + ", ".join(sorted({a.fps[r].ref for r, _ in others}))
+                + " besides the amplifier input"
+            )
+    return out
+
+
+def virtual_ground(a: _Afe, net: str) -> tuple[str, str] | None:
+    """``(non-inverting input net, feedback part description)`` when ``net`` is the inverting input of an amplifier
+    unit with a resistor or capacitor from its output to ``net``: the loop holds ``net`` at the potential of the
+    non-inverting input, so copper on that net is at the same potential (``None`` when the board shows no loop)."""
+    for r, i in _amp_inputs(a, net):
+        role = _op_role(a.fps[r].pads[i])
+        if role is None or role[0] != "inv":
+            continue
+        unit = role[1]
+        plus: list[str] = []
+        outs: set[str] = set()
+        for j, p in enumerate(a.fps[r].pads):
+            pr = _op_role(p)
+            if p.net is None:
+                continue
+            if pr is None:
+                if _is_output(a, r, j):
+                    outs.add(str(p.net))
+                continue
+            if unit and pr[1] and pr[1] != unit:
+                continue
+            if pr[0] == "noninv":
+                plus.append(str(p.net))
+            elif pr[0] == "out":
+                outs.add(str(p.net))
+        if len(plus) != 1 or not outs:
+            continue
+        for f in a.parts_on(net):
+            far = a.other_net(f, net)
+            if far in outs and (a.is_resistor(f) or a.is_cap(f)):
+                return plus[0], a.desc(f)
+    return None
+
+
+def _guard_pin_nets(a: _Afe) -> dict[str, list[tuple[int, int]]]:
+    """Nets that carry a part's own guard pin (pin named GRD / GUARD) and are not ground or supply."""
+    out: dict[str, list[tuple[int, int]]] = {}
+    for r, fp in enumerate(a.fps):
+        if not _is_amp_part(a, r):
+            continue
+        for i, p in enumerate(fp.pads):
+            if p.net is not None and _GUARD_PIN.match(_fn(p.pinfunction)) and a.is_signal(p.net):
+                out.setdefault(str(p.net), []).append((r, i))
+    return out
+
+
+def _is_output(a: _Afe, r: int, i: int) -> bool:
+    pad = a.fps[r].pads[i]
+    role = _op_role(pad)
+    return (role is not None and role[0] == "out") or pad.pintype == "output"
+
+
+def _guard_driver(
+    a: _Afe, g: str, own: list[tuple[int, int]]
+) -> tuple[int, int, str | None, int | None] | None:
+    """``(row, pad, driver-side net, series resistor row)``: the pin that drives guard net ``g``, directly or through
+    one series resistor; a guard pin of a part counts as its own driver."""
+    for r, i in sorted(own, key=lambda t: (a.fps[t[0]].ref, t[1])):
+        return r, i, None, None
+    for r, i in sorted(a.b.pads_by_net.get(g, ()), key=lambda t: (a.fps[t[0]].ref, t[0], t[1])):
+        if _is_amp_part(a, r) and _is_output(a, r, i):
+            return r, i, None, None
+    for r in a.parts_on(g):
+        if not a.is_resistor(r):
+            continue
+        far = a.other_net(r, g)
+        if far is None or not a.is_signal(far):
+            continue
+        for r2, i2 in sorted(a.b.pads_by_net.get(far, ()), key=lambda t: (a.fps[t[0]].ref, t[0], t[1])):
+            if _is_amp_part(a, r2) and _is_output(a, r2, i2):
+                return r2, i2, far, r
+    return None
+
+
+def _followed_nets(a: _Afe, r: int, i: int) -> list[str]:
+    """Signal nets on the non-inverting input of the amplifier unit whose output is pad ``i`` of part ``r``."""
+    fp = a.fps[r]
+    role = _op_role(fp.pads[i])
+    unit = role[1] if role else ""
+    nets: set[str] = set()
+    for p in fp.pads:
+        pr = _op_role(p)
+        if p.net is None or pr is None or pr[0] != "noninv" or (unit and pr[1] != unit):
+            continue
+        if a.is_signal(p.net):
+            nets.add(str(p.net))
+    return sorted(nets)
 
 
 def guards(a: _Afe) -> list[dict[str, Any]]:
+    """``guards`` entries: a guard net (named like one, or carrying a part's guard pin) with the nets it guards and
+    its driver, then one entry per remaining high-impedance net (no guard net: the clearance rule can still judge it)."""
     out: list[dict[str, Any]] = []
-    for g in sorted(n for n in a.b.net_names if _GUARD_NET.search(n)):
-        if a.b.is_ground(g):
+    pin_nets = _guard_pin_nets(a)
+    names = {
+        n for n in a.b.net_names if _GUARD_NET.search(n) and not a.b.is_ground(n) and a.b.pads_by_net.get(n)
+    }
+    tp_names: dict[str, str] = {}
+    for n, pads in a.b.pads_by_net.items():
+        for r, _i in pads:
+            if a.b.role(a.fps[r]) == "test_point" and _GUARD_NET.search(a.value(r)) and not a.b.is_ground(n):
+                tp_names.setdefault(n, a.fps[r].ref)
+    names |= set(tp_names)
+    guarded_all: set[str] = set()
+    cands = [g for g in sorted(names | set(pin_nets)) if a.is_signal(g)]
+    drivers = {g: _guard_driver(a, g, pin_nets.get(g, [])) for g in cands}
+    # a guard-named net on the driver side of a series resistor is the driver's output, not a second guard
+    driver_side = {d[2] for d in drivers.values() if d is not None and d[2] is not None}
+    for g in cands:
+        if g in driver_side:
             continue
-        for row, idx in a.b.pads_by_net.get(g, ()):
-            fp = a.fps[row]
-            pad = fp.pads[idx]
-            f = _fn(pad.pinfunction)
-            if not (_OPAMP_OUT_FN.match(f) or pad.pintype == "output"):
+        own = pin_nets.get(g, [])
+        drv = drivers[g]
+        guarded: dict[str, str] = {}
+        ev: list[str] = []
+        if drv is not None:
+            r, i, far, rr = drv
+            for n in _followed_nets(a, r, i):
+                if n != g:
+                    guarded.setdefault(
+                        n,
+                        f"on the non-inverting input of {a.fps[r].ref}, whose pin {a.fps[r].pads[i].number} drives the guard",
+                    )
+        # inputs of the parts that carry the guard pins (the guard pin sits beside the input it protects)
+        for r2, _i2 in a.b.pads_by_net.get(g, ()):
+            if not _is_amp_part(a, r2) or not _op_pad_count(a, r2):
                 continue
-            guarded = sorted(
-                {
-                    str(p.net)
-                    for p in fp.pads
-                    if p.net is not None
-                    and p.net != g
-                    and _OPAMP_NONINV_FN.match(_fn(p.pinfunction))
-                    and a.is_signal(p.net)
-                }
+            for p in a.fps[r2].pads:
+                if p.net is None or str(p.net) == g or not a.is_signal(p.net):
+                    continue
+                role = _op_role(p)
+                if role is None or role[0] == "out":
+                    continue
+                why = high_z_reasons(a, str(p.net))
+                if why:
+                    guarded.setdefault(
+                        str(p.net), f"input of {a.fps[r2].ref} with a pin on the guard net ({why[0]})"
+                    )
+        if not guarded and own:
+            # a part's guard pin: its input nets, when the part is an electrometer amplifier
+            for r2, _i2 in own:
+                for p in a.fps[r2].pads:
+                    role = _op_role(p)
+                    if p.net is not None and role is not None and role[0] != "out" and a.is_signal(p.net):
+                        why = high_z_reasons(a, str(p.net))
+                        if why:
+                            guarded.setdefault(str(p.net), f"input of {a.fps[r2].ref} ({why[0]})")
+        if not guarded:
+            continue
+        e: dict[str, Any] = {"id": a.entry_id("GUARD", g), "guarded": sorted(guarded), "guard": g}
+        ignore: dict[str, str] = {}
+        why_named = (
+            f"net {g} carries test point {tp_names[g]} valued like a guard"
+            if g in tp_names and not _GUARD_NET.search(g)
+            else (
+                f"net {g} is named like a guard"
+                if g in names
+                else f"net {g} carries guard pin {_pin_desc(a, own[0])}"
             )
-            if not guarded:
-                continue
-            out.append(
-                {
-                    "id": a.entry_id("GUARD", g),
-                    "guarded": guarded,
-                    "guard": g,
-                    "drive": "driven",
-                    "drivers": [a.pin(row, idx)],
-                    "provenance": a.prov(
-                        f"net {g} is named like a guard and is driven by {fp.ref} pin {pad.number} ({f or 'output'}); "
-                        f"guarded net(s) {', '.join(guarded)} are on its non-inverting input. Clearance and gap limits not proposed"
-                    ),
-                    "status": "proposed",
-                }
+        )
+        ev.append(why_named)
+        if drv is not None:
+            r, i, far, rr = drv
+            e["drive"] = "driven"
+            e["drivers"] = [a.pin(r, i)]
+            how = (
+                "a guard pin of its own part"
+                if (r, i) in own
+                else f"output pin {a.fps[r].ref}.{a.fps[r].pads[i].number}"
             )
-            break
+            ev.append(
+                f"driven by {how}"
+                + (f" through series resistor {a.desc(rr)} (driver-side net {far})" if rr is not None else "")
+            )
+            if far is not None:
+                ignore[far] = (
+                    f"driver-side net of series resistor {a.desc(rr)}" if rr is not None else "driver side"
+                )
+        else:
+            ev.append("no driver pin found on the net or one series resistor away, so drive is left out")
+        for n in sorted(guarded):
+            vg = virtual_ground(a, n)
+            if vg is not None and vg[0] != g and vg[0] not in guarded:
+                ignore.setdefault(vg[0], f"{n} is held at {vg[0]} by the loop through {vg[1]}")
+        if ignore:
+            e["ignore_nets"] = sorted(ignore)
+            ev.append(
+                "same potential, not judged: " + "; ".join(f"{k} ({v})" for k, v in sorted(ignore.items()))
+            )
+        ev.append(
+            "guarded: "
+            + "; ".join(
+                f"{n} ({guarded[n]}" + "".join(f"; {w}" for w in high_z_reasons(a, n)[:1]) + ")"
+                for n in sorted(guarded)
+            )
+        )
+        ev.append("clearance and gap limits, source impedance and leakage budget not proposed")
+        e["provenance"] = a.prov("; ".join(ev))
+        e["status"] = "proposed"
+        out.append(e)
+        guarded_all |= set(guarded)
+    # high-impedance nets nobody guards
+    seen: set[str] = set()
+    for net in sorted(a.b.pads_by_net):
+        if net in guarded_all or net in seen:
+            continue
+        why = high_z_reasons(a, net)
+        if not why:
+            continue
+        seen.add(net)
+        pins = _amp_inputs(a, net)
+        vg = virtual_ground(a, net)
+        entry: dict[str, Any] = {"id": a.entry_id("HIZ", net), "guarded": [net]}
+        if vg is not None:
+            entry["ignore_nets"] = [vg[0]]
+        out.append(
+            {
+                **entry,
+                "provenance": a.prov(
+                    f"net {net} reads as high-impedance: {why[0]}; amplifier input pin(s) "
+                    + ", ".join(f"{a.fps[r].ref}.{a.fps[r].pads[i].number}" for r, i in pins)
+                    + (
+                        f"; {net} is held at {vg[0]} by the loop through {vg[1]}, so {vg[0]} is not judged"
+                        if vg is not None
+                        else ""
+                    )
+                    + ". No guard net is on the board by name, so none is proposed; clearance, source impedance and leakage budget not proposed"
+                ),
+                "status": "proposed",
+            }
+        )
     return out
+
+
+def _op_pad_count(a: _Afe, r: int) -> int:
+    return sum(1 for p in a.fps[r].pads if _op_role(p) is not None)
+
+
+def _pin_desc(a: _Afe, rc: tuple[int, int]) -> str:
+    r, i = rc
+    return f"{a.fps[r].ref}.{a.fps[r].pads[i].number} ({_fn(a.fps[r].pads[i].pinfunction)})"
 
 
 # --------------------------------------------------------------------------- sensor chains
@@ -608,15 +919,48 @@ def sensor_chains(a: _Afe) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     return chains, filts
 
 
+def _is_net_tie(a: _Afe, row: int) -> bool:
+    fp = a.fps[row]
+    return len(fp.pads) == 2 and (
+        _NET_TIE.search(fp.lib_id) is not None or _NET_TIE.search(a.value(row)) is not None
+    )
+
+
+def _series_ties(a: _Afe, net: str) -> list[tuple[int, str]]:
+    """Net-tie parts with one pad on ``net``: (row, far net)."""
+    out: list[tuple[int, str]] = []
+    for r in a.parts_on(net):
+        if not _is_net_tie(a, r):
+            continue
+        o = a.other_net(r, net)
+        if o is not None and a.is_signal(o):
+            out.append((r, o))
+    return sorted(out, key=lambda t: (a.fps[t[0]].ref, t[0]))
+
+
+def _sense_pin(a: _Afe, r: int, idx: int) -> bool:
+    """Is pad ``idx`` of part ``r`` a sense input: by pin name, or (no pin names on the part) any signal pad of a
+    known current-sense amplifier family."""
+    fp = a.fps[r]
+    fn = _fn(fp.pads[idx].pinfunction)
+    if fn:
+        return _SENSE_IN_FN.match(fn) is not None
+    if not any(p.pinfunction for p in fp.pads) and (
+        _SENSE_AMP_PART.search(a.value(r)) or _SENSE_AMP_PART.search(fp.lib_id)
+    ):
+        return a.is_signal(fp.pads[idx].net)
+    return False
+
+
 def _amp_pin(a: _Afe, net: str, skip: set[int], depth: int) -> tuple[int, int, str, list[int]] | None:
-    """A sense input pad on ``net``, or one resistor away: ``(amp row, pad index, amp-side net, filter rows)``."""
+    """A sense input pad on ``net``, or one resistor (or net tie) away: ``(amp row, pad index, amp-side net, filter rows)``."""
     for r, idx in a.b.pads_by_net.get(net, ()):
         if r in skip:
             continue
         fp = a.fps[r]
         if a.b.role(fp) in ("passive", "inductor", "connector", "test_point"):
             continue
-        if _SENSE_IN_FN.match(_fn(fp.pads[idx].pinfunction)):
+        if _sense_pin(a, r, idx):
             return r, idx, net, []
     if depth == 0:
         for r2, far in a.series_resistors(net):
@@ -625,6 +969,12 @@ def _amp_pin(a: _Afe, net: str, skip: set[int], depth: int) -> tuple[int, int, s
             got = _amp_pin(a, far, skip | {r2}, 1)
             if got is not None:
                 return got[0], got[1], got[2], [r2, *got[3]]
+        for r2, far in _series_ties(a, net):
+            if r2 in skip:
+                continue
+            got = _amp_pin(a, far, skip | {r2}, 1)
+            if got is not None:
+                return got[0], got[1], got[2], got[3]
     return None
 
 

@@ -370,7 +370,7 @@ class _Board:
                     pads.append(p)
                     continue
                 changed = True
-                pads.append(replace(p, pinfunction=d.name, pintype=p.pintype or d.pin_type))
+                pads.append(replace(p, pinfunction=d.name or None, pintype=p.pintype or d.pin_type))
             if changed:
                 self.from_schematic.add(fp.key)
             fps.append(replace(fp, pads=tuple(pads)) if changed else fp)

@@ -158,13 +158,15 @@ def _evaluate_static(
     intent: Mapping[str, Any],
     ctx: RuleContext,
     refs: list[mx.Reference],
-) -> list[Violation]:
-    """Findings that do not depend on part positions: foreign loads, and vias between capacitor and pin."""
+) -> tuple[list[Violation], int]:
+    """Findings that do not depend on part positions (foreign loads, vias between capacitor and pin) and the
+    number of instances examined for them."""
     ctx = with_overrides(ctx, static, intent, PARAMS)
     roles = mx.roles_of(ctx.facts)
     model = pp.copper_of(ctx, static, placement, routing)
     pose = poses(placement)
     out: list[Violation] = []
+    checked = 0
     for r in refs:
         rfp = static.footprints[r.row]
         gk = group_key(f"references/{r.id}")
@@ -177,6 +179,7 @@ def _evaluate_static(
                 fp = static.footprints[pad.fp]
                 if pad.fp in allowed or roles.get(fp.key) not in HOLDER_ROLES:
                     continue
+                checked += 1
                 if ctx.limit_for("exempt", PARAMS, (part_key(fp), gk)).value:
                     continue
                 out.append(
@@ -216,6 +219,7 @@ def _evaluate_static(
                     best = (path.length, path.via_count, pa)
             if best is None:
                 continue
+            checked += 1
             lim = ctx.limit_for("max_vias_between", PARAMS, (pin_key(lfp, load.pad), part_key(lfp), gk))
             if best[1] > int(lim.value):
                 cfp = static.footprints[best[2].fp]
@@ -241,7 +245,7 @@ def _evaluate_static(
                         limit_ref=lim,
                     )
                 )
-    return out
+    return out, checked
 
 
 class RefTopo:
@@ -297,7 +301,8 @@ class RefTopo:
                     side="both" if pose[ra][3] != pose[rb][3] else ("bottom" if pose[ra][3] else "top"),
                 )
             )
-        out.extend(_evaluate_static(static, placement, routing, intent, ctx, refs))
+        found, _ = _evaluate_static(static, placement, routing, intent, ctx, refs)
+        out.extend(found)
         return out
 
     def instance_counts(
@@ -309,9 +314,11 @@ class RefTopo:
         ctx: RuleContext,
         violations: Sequence[Violation],
     ) -> tuple[int, int]:
-        """Instances are the distance terms (output cap and one per load pin)."""
+        """Instances are the distance terms (output cap and one per load pin), the foreign pads on the
+        reference nets and the routed load pins whose via count was read."""
         refs = mx.read_references(static, intent, ctx, RULE_ID)
-        return len(_terms(static, intent, ctx, refs)), len(violations)
+        _, statics = _evaluate_static(static, placement, routing, intent, ctx, refs)
+        return len(_terms(static, intent, ctx, refs)) + statics, len(violations)
 
     def prepare(
         self,

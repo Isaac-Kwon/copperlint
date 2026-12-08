@@ -97,3 +97,31 @@ def test_chain_through_a_series_part() -> None:
     # SNS_N continues through a series resistor: the item "A+B" chains two nets
     spec = board()
     assert run(RULE, spec.build(), intent=chain(p="SNS_P+SNS_P"))[0] is not None
+
+
+def _with_load() -> BoardSpec:
+    """The sense nets also reach a third part 40 mm away; the shunt and the amplifier are R1 and U1."""
+    spec = board()
+    spec.parts.append(
+        PartSpec(
+            "J9",
+            [
+                PadSpec("1", (0, 0), "SNS_P", size=(0.2, 0.2)),
+                PadSpec("2", (0, GAP), "SNS_N", size=(0.2, 0.2)),
+            ],
+            at=(40, 0),
+        )
+    )
+    spec.tracks += [trk(20, 0, 40, 0, net="SNS_P"), trk(20, GAP, 40, GAP, net="SNS_N")]
+    return spec
+
+
+def test_legs_are_measured_between_the_named_shunt_and_amplifier() -> None:
+    vs, ctx = run(RULE, _with_load().build(), intent=chain(shunt="R1", amp="U1"))
+    assert vs == [] and [u.kind for u in ctx.unknowns] == []
+
+
+def test_a_bad_row_name_falls_back_to_the_net_ends() -> None:
+    a = run(RULE, _with_load().build(), intent=chain(shunt="R1", amp="R1"))
+    b = run(RULE, _with_load().build(), intent=chain())
+    assert [u.kind for u in a[1].unknowns] == [u.kind for u in b[1].unknowns]

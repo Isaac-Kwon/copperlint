@@ -226,3 +226,167 @@ def test_afe_sections_are_proposed_schema_valid_and_deterministic() -> None:
         "symmetric_pairs": 1,
         "guards": 1,
     }
+
+
+# ---- guards, high-impedance nets and shunt chains of the electrometer / current-sense boards
+
+CONN = "Connector:Conn_01x02"
+
+
+def electrometer(*extra: str) -> str:
+    """An electrometer amplifier whose guard pins sit on /GUARD, driven by a follower through a series resistor."""
+    return board(
+        part(
+            "U6",
+            20,
+            10,
+            [
+                ("1", "+", "/HIZ", "input"),
+                ("2", "", "/GUARD"),
+                ("3", "", "GNDA"),
+                ("4", "", "/OUT", "output"),
+                ("6", "", "+5V"),
+                ("7", "", "/GUARD"),
+                ("8", "-", "/FB", "input"),
+            ],
+            value="LMP7721",
+        ),
+        part(
+            "U5",
+            40,
+            10,
+            [
+                ("1", "", "/DRV", "output"),
+                ("2", "", "GNDA"),
+                ("3", "+", "/HIZ", "input"),
+                ("4", "-", "/DRV", "input"),
+                ("5", "", "+5V"),
+            ],
+            value="LMP7715",
+        ),
+        part("R7", 30, 10, [("1", "", "/DRV"), ("2", "", "/GUARD")], value="470", lib=RES),
+        part("R8", 30, 20, [("1", "", "/OUT"), ("2", "", "/FB")], value="100k", lib=RES),
+        part("J1", 2, 10, [("1", "", "/HIZ"), ("2", "", "GNDA")], value="Conn", lib=CONN),
+        *extra,
+    )
+
+
+def test_guard_driven_through_a_series_resistor_with_unnamed_pins() -> None:
+    (g,) = propose(electrometer()).sections["guards"]
+    assert g["guard"] == "/GUARD" and g["drive"] == "driven" and g["drivers"] == ["U5.1"]
+    # the driver-side net is the output of the guard buffer: same potential, not judged by the clearance rule
+    assert g["ignore_nets"] == ["/DRV"]
+    assert g["guarded"] == ["/FB", "/HIZ"]
+    ev = g["provenance"]["evidence"]
+    assert "series resistor R7" in ev and "electrometer-grade" in ev
+    # the board shows no number: nothing else is proposed
+    assert set(g) == {"id", "guarded", "guard", "drive", "drivers", "ignore_nets", "provenance", "status"}
+
+
+def test_a_guard_pin_of_the_part_is_its_own_driver() -> None:
+    pins = [
+        ("1", "+IN", "GNDA", "input"),
+        ("2", "GRD", "GRD1", "unspecified"),
+        ("6", "OUT", "/OUT", "output"),
+        ("8", "-IN", "/IN", "input"),
+    ]
+    text = board(
+        part("U1", 20, 10, pins, value="ADA4530-1"),
+        part("R1", 30, 10, [("1", "", "/OUT"), ("2", "", "/IN")], value="1G", lib=RES),
+        part("J1", 2, 10, [("1", "", "/IN"), ("2", "", "GNDA")], value="Conn", lib=CONN),
+    )
+    (g,) = propose(text).sections["guards"]
+    assert (g["guard"], g["guarded"], g["drivers"]) == ("GRD1", ["/IN"], ["U1.2"])
+    assert "guard pin of its own part" in g["provenance"]["evidence"]
+    # the loop through R1 holds /IN at the potential of +IN (ground): not judged
+    assert g["ignore_nets"] == ["GNDA"]
+
+
+def tia(rf: str, source: str = "") -> str:
+    extra = (
+        [part("R5", 10, 5, [("1", "", "/SRC"), ("2", "", "/IN")], value=source, lib=RES)] if source else []
+    )
+    return board(
+        part(
+            "U1",
+            20,
+            10,
+            [("1", "OUT", "/OUT", "output"), ("2", "-IN", "/IN", "input"), ("3", "+IN", "VB", "input")],
+            value="OPA2380",
+        ),
+        part("R1", 30, 10, [("1", "", "/OUT"), ("2", "", "/IN")], value=rf, lib=RES),
+        part(
+            "J1", 2, 10, [("1", "", "/SRC" if source else "/IN"), ("2", "", "GNDA")], value="Conn", lib=CONN
+        ),
+        *extra,
+    )
+
+
+def test_high_value_feedback_resistor_marks_a_high_impedance_node() -> None:
+    (e,) = propose(tia("100M")).sections["guards"]
+    assert e["guarded"] == ["/IN"] and "guard" not in e and "drive" not in e
+    assert e["ignore_nets"] == ["VB"]  # the loop holds /IN at the potential of the non-inverting input
+    assert "R1 100M" in e["provenance"]["evidence"] and "not proposed" in e["provenance"]["evidence"]
+    assert not propose(tia("1M")).sections["guards"]
+    # a source resistor below 1 megohm is a low-impedance path: the 100M feedback alone proves nothing
+    assert not propose(tia("100M", source="1k")).sections["guards"]
+
+
+def test_net_with_an_output_driving_it_is_not_high_impedance() -> None:
+    text = tia("100M").replace('(net "/OUT")', '(net "/IN")', 1)
+    assert not propose(text).sections["guards"]
+
+
+def test_input_without_a_resistive_path_is_high_impedance_only_with_polarity_pin_names() -> None:
+    def amp(fn: str, extra: str = "") -> str:
+        return board(
+            part("U1", 20, 10, [("1", fn, "/IN", "input"), ("2", "OUT", "/O", "output")], value="OPA333"),
+            part("J1", 2, 10, [("1", "", "/IN"), ("2", "", "GNDA")], value="Conn", lib=CONN),
+            part("C1", 10, 10, [("1", "", "/IN"), ("2", "", "GNDA")], value="1n", lib=CAP),
+            extra,
+        )
+
+    (e,) = propose(amp("IN+")).sections["guards"]
+    assert "no resistive path" in e["provenance"]["evidence"]
+    assert not propose(amp("IN")).sections["guards"]  # a plain IN pin (RF amplifier, regulator) says nothing
+    bias = part("R3", 12, 10, [("1", "", "/IN"), ("2", "", "GNDA")], value="1M", lib=RES)
+    assert not propose(amp("IN+", bias)).sections["guards"]
+
+
+NETTIE = "Lib:NetTie-2_SMD_Pad0.25mm"
+
+
+def test_shunt_chain_through_net_ties_to_an_amplifier_without_pin_names() -> None:
+    text = board(
+        part("R4", 10, 10, [("1", "", "/MOTOR"), ("2", "", "/INV")], value="5m", lib="Lib:R_2512_Sense"),
+        part("NT1", 14, 10, [("1", "", "/MOTOR"), ("2", "", "/SP")], value="Net-Tie_2", lib=NETTIE),
+        part("NT2", 16, 10, [("1", "", "/INV"), ("2", "", "/SN")], value="Net-Tie_2", lib=NETTIE),
+        part("C4", 18, 10, [("1", "", "/SP"), ("2", "", "/SN")], value="100n", lib=CAP),
+        part(
+            "U2",
+            24,
+            10,
+            [("1", "", "/SN"), ("2", "", "GNDA"), ("3", "", "+5V"), ("5", "", "/O"), ("8", "", "/SP")],
+            value="INA240A1D",
+        ),
+    )
+    (c,) = propose(text).sections["sensor_chains"]
+    assert (c["shunt"], c["amp"], c["filter"]) == ("R4", "U2", ["C4"])
+    assert [c["p"], c["n"]] == ["/MOTOR+/SP", "/INV+/SN"]
+    # without a known current-sense family and without pin names no pad is a sense input
+    assert not propose(text.replace("INA240A1D", "TLV9001")).sections["sensor_chains"]
+
+
+def test_the_two_sides_of_a_shunt_are_no_symmetric_pair() -> None:
+    pins = [
+        ("1", "IN-", "/SN", "input"),
+        ("8", "IN+", "/SP", "input"),
+        ("2", "GND", "GNDA"),
+        ("6", "V+", "+5V"),
+    ]
+    text = board(
+        part("R10", 10, 10, [("1", "", "/SN"), ("2", "", "/SP")], value="0.01R", lib=RES),
+        part("U6", 24, 10, pins, value="INA282"),
+    )
+    sec = propose(text).sections
+    assert len(sec["sensor_chains"]) == 1 and not sec["symmetric_pairs"]

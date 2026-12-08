@@ -57,7 +57,8 @@ def parse_legacy_lib(text: str) -> dict[str, dict[str, PinDef]]:
     """Symbols of a KiCad 4 / 5 ``.lib`` file: ``{symbol name or alias: {pin number: PinDef}}``.
 
     Pins of every unit and body style are merged (pin numbers are unique across units); a pin with the
-    name ``~`` (unnamed) is left out. Overbar markers (``~``) are kept in the name, as in the file."""
+    name ``~`` (unnamed) is kept with an empty name, so its pin type survives. Overbar markers (``~``) are
+    kept in the name, as in the file."""
     out: dict[str, dict[str, PinDef]] = {}
     names: list[str] = []
     pins: dict[str, PinDef] = {}
@@ -85,9 +86,9 @@ def parse_legacy_lib(text: str) -> dict[str, dict[str, PinDef]]:
             if len(f) < 12:
                 continue
             name, number, etype = f[1], f[2], f[11]
-            if number in pins or name == "~":
+            if number in pins:
                 continue
-            pins[number] = PinDef(name, _LEGACY_PIN_TYPE.get(etype, "unspecified"))
+            pins[number] = PinDef("" if name == "~" else name, _LEGACY_PIN_TYPE.get(etype, "unspecified"))
     return out
 
 
@@ -137,8 +138,10 @@ def parse_new_sch(text: str) -> tuple[dict[str, dict[str, PinDef]], list[PlacedS
                 for pin in lists(unit, "pin"):
                     number = str(arg(find(pin, "number")) or "")
                     name = str(arg(find(pin, "name")) or "")
-                    if number and name and name != "~" and number not in pins:
-                        pins[number] = PinDef(name, str(pin[1]) if len(pin) > 1 else "unspecified")
+                    if number and name and number not in pins:
+                        pins[number] = PinDef(
+                            "" if name == "~" else name, str(pin[1]) if len(pin) > 1 else "unspecified"
+                        )
             libs[lib_id] = pins
             base = find(sym, "extends")
             if base is not None:

@@ -4,8 +4,9 @@ Surface leakage between two conductors grows as the gap shrinks, and a node that
 no margin for it. For every net a ``guards`` entry lists as ``guarded`` the rule measures, per copper
 layer, the smallest edge-to-edge clearance from the net's copper to the copper of every other net, and
 reports each (guarded net, other net, layer) below the limit. Not judged: the entry's own guard net and its
-``ignore_nets`` (same potential), the guarded nets of the entry, and the fixed spacing between two pads of
-one package (GUARD-RING and the part's data sheet decide that).
+``ignore_nets`` (same potential), the guarded nets of the entry, and the fixed spacing inside one package: two
+pads of one part, and a stub of the guarded net that starts on a pad of a part against the other pins of that
+same part (GUARD-RING and the part's data sheet decide that).
 
 Routed-only. Placement moves do not move copper, so ``delta_cost`` is zero and the placer holds the rule at
 its start value.
@@ -65,6 +66,19 @@ class _Empty(RuleState):
     """Routed-only rules keep no placement state."""
 
 
+def _owners(
+    copper: Sequence[hz.Shape], pads: Sequence[tuple[int, Ring]]
+) -> list[tuple[frozenset[int], list[hz.Shape]]]:
+    """The shapes of one net grouped by owning parts: a pad belongs to its part, a piece of copper to every
+    part whose pad of the net it touches (none: it belongs to no part)."""
+    groups: dict[frozenset[int], list[hz.Shape]] = {}
+    for fp, ring in pads:
+        groups.setdefault(frozenset((fp,)), []).append(ring)
+    for s in copper:
+        groups.setdefault(frozenset(fp for fp, ring in pads if hz.gap(s, ring) == 0), []).append(s)
+    return sorted(groups.items(), key=lambda kv: sorted(kv[0]))
+
+
 def _cost(measured: int, limit: int) -> float:
     return (limit - measured) / limit
 
@@ -101,6 +115,10 @@ def _evaluate(
                     pc = model.pad(ref)
                     if layer in pc.layers:
                         mine_pads.append((ref.fp, pc.ring))
+                # copper that starts on a pad runs past the neighbouring pins of the same package (the escape
+                # stub): the package pitch fixes that spacing, so shapes that belong to one part are not
+                # judged against each other (a shape belongs to the parts whose pad of its net it touches)
+                mine_groups = _owners(mine_copper, mine_pads)
                 box = hz.bbox_of(mine_all)
                 assert box is not None
                 box = hz.grow(box, limit)
@@ -116,15 +134,12 @@ def _evaluate(
                     if not o_copper and not o_pads:
                         continue
                     checked += 1
-                    best = hz.min_gap(mine_copper, [*o_copper, *[r for _, r in o_pads]], limit)
-                    for fp, ring in mine_pads:
-                        cand = hz.min_gap([ring], o_copper, limit)
-                        if cand is not None and (best is None or cand[0] < best[0]):
-                            best = cand
-                        for ofp, oring in o_pads:
-                            if ofp == fp:
+                    best = None
+                    for m_own, m_shapes in mine_groups:
+                        for o_own, o_shapes in _owners(o_copper, o_pads):
+                            if m_own & o_own:
                                 continue
-                            cand = hz.min_gap([ring], [oring], limit)
+                            cand = hz.min_gap(m_shapes, o_shapes, limit)
                             if cand is not None and (best is None or cand[0] < best[0]):
                                 best = cand
                     if best is None:
