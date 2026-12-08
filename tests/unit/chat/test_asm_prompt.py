@@ -110,8 +110,9 @@ def test_build_menu_order_and_exclusions() -> None:
     for card in card_set():
         answers = {m.answer for m in ap.build_menu(card)}
         assert not answers & {"merge_into", "auto"}
-    assert "retry" not in [m.answer for m in ap.build_menu(stage_card(hard=1, attempt=3))]
-    assert "retry" in [m.answer for m in ap.build_menu(stage_card(hard=1, attempt=2))]
+    # a card's attempt counts the step asked: three failed answers are used up at attempt 4
+    assert "retry" not in [m.answer for m in ap.build_menu(stage_card(hard=1, attempt=4))]
+    assert "retry" in [m.answer for m in ap.build_menu(stage_card(hard=1, attempt=3))]
 
 
 def test_default_marker_on_and_off() -> None:
@@ -120,7 +121,7 @@ def test_default_marker_on_and_off() -> None:
     off = ap.build_menu(card, show_default=False)
     assert [m.text for m in on if m.text.endswith("(default)")] == [on[1].text]
     assert not any("(default)" in m.text for m in off)
-    assert "[1] retry: stage it again with a new seed to clear local HARD 2" in _text(card)
+    assert "[1] retry: stage it again with a new seed; the run was cut short" in _text(card)
     assert _text(card).count("(default)") == 1
     assert "(default)" not in ap.render_step(card, SUMMARY, off)
 
@@ -131,8 +132,12 @@ def test_default_index_agrees_with_policy() -> None:
         (stage_card(hard=1, attempt=1), "retry"),
         (stage_card(hard=1, attempt=1, parts=5, capped=False), "split"),
         (stage_card(hard=1, attempt=1, parts=2, capped=False), "skip"),
-        (stage_card(hard=1, attempt=3, parts=5), "split"),
-        (stage_card(hard=1, attempt=3, parts=2), "skip"),
+        (stage_card(hard=1, attempt=3, parts=5), "retry"),
+        (stage_card(hard=1, attempt=3, parts=5, capped=False), "split"),
+        (stage_card(hard=1, attempt=4, parts=5), "split"),
+        (stage_card(hard=1, attempt=4, parts=2), "skip"),
+        (stage_card(hard=0, attempt=4, parts=5), "split"),
+        (stage_card(hard=2, attempt=1, kind="block"), "split"),
         (floor_card(first_ok=2), "choose"),
         (floor_card(first_ok=5, attempt=1), "retry"),
         (floor_card(first_ok=5, attempt=2), "split"),
@@ -145,6 +150,40 @@ def test_default_index_agrees_with_policy() -> None:
         assert menu[i].answer == want == policy.decide(ap.policy_card(card)).action
     first_ok = floor_card(first_ok=2)
     assert ap.build_menu(first_ok)[ap.default_index(first_ok, ap.build_menu(first_ok))].index == 2
+
+
+def _engine_view(card: dict[str, Any]) -> dict[str, Any]:
+    """What the runner's ``auto`` hands ``policy.decide``: the failed answers are ``card.attempt - 1``."""
+    cl = card.get("cluster") or {}
+    view: dict[str, Any] = {
+        "phase": card["phase"],
+        "blocked": card.get("blocked"),
+        "attempts": card["attempt"] - 1,
+        "time_capped": card.get("time_capped", False),
+        "has_children": "split" in card["answers"],
+    }
+    if card["phase"] == "stage":
+        view |= {"local_hard": card["local"]["hard"], "members": cl["parts"], "kind": cl["kind"]}
+    if card["phase"] == "floor":
+        view["evicted"] = card["attempt"] > 1
+        view["candidates"] = [
+            {"index": c["i"], "new_hard": c["new_hard"], "d_hard": c["d"]["hard"]} for c in card["candidates"]
+        ]
+    return view
+
+
+def test_chat_default_equals_policy_for_every_eval_card(caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level("WARNING", logger="copperlint.chat.asm_prompt"):
+        for card in eval_cards() + card_set():
+            if card.get("blocked"):
+                continue
+            ans = policy.decide(_engine_view(card))
+            for style in ap.STYLES:
+                menu = ap.build_menu(card, style=style)
+                got = menu[ap.default_index(card, menu)]
+                assert (got.answer, got.index) == (ans.action, ans.candidate), (card["step_id"], style)
+            assert card["default"] == ans.action, card["step_id"]
+    assert "differs" not in caplog.text
 
 
 def test_default_index_blocked_and_card_wins(caplog: pytest.LogCaptureFixture) -> None:
@@ -246,3 +285,28 @@ def test_review_state_reads_the_object_or_a_string() -> None:
     assert ap.review_state(None) == "none" and ap.review_state({"by": "x"}) == "none"
     line = ap.render_summary({**SUMMARY, "review": {"state": "reviewed", "by": "h", "at": "t"}})
     assert "Review: reviewed." in line and "{" not in line
+
+
+def test_v3_text_states_the_current_rule() -> None:
+    system = ap.system_text(style="v3")
+    assert len(system) <= ap.SYSTEM_MAX
+    assert "retry only when the run was cut short" in system
+    assert "choose retry while retry is offered" not in system
+    assert "choose retry while retry is offered" in ap.system_text(style="v2")
+    assert ap.ASM_PROMPT_VERSION == 3 and "v3" in ap.STYLES
+
+
+def test_v3_step_says_whether_the_run_was_cut_short() -> None:
+    cut = stage_card(hard=2)
+    own = stage_card(hard=2, capped=False)
+    text_cut = ap.render_step(cut, SUMMARY, ap.build_menu(cut, style="v3"), style="v3")
+    text_own = ap.render_step(own, SUMMARY, ap.build_menu(own, style="v3"), style="v3")
+    assert "Run: cut short" in text_cut and "the run was cut short" in text_cut
+    assert "Run: ended on its own." in text_own and "a new seed rarely helps" in text_own
+    assert "Run:" not in ap.render_step(cut, SUMMARY, ap.build_menu(cut), style="v2")
+    for card in eval_cards():
+        menu = ap.build_menu(card, style="v3")
+        if menu:
+            assert ap.fit(
+                ap.system_text(style="v3"), ap.render_step(card, SUMMARY, menu, style="v3"), 8192, 512
+            )[1]
