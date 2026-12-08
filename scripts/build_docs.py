@@ -91,7 +91,29 @@ LANGUAGES: dict[str, Language] = {
     ),
     "it": Language("Italiano", "it"),
     "fr": Language("Français", "fr"),
-    "de": Language("Deutsch", "de"),
+    "de": Language(
+        "Deutsch",
+        "de",
+        "Lint und KI-Harness für das PCB-Floorplanning in KiCad.",
+        [
+            ("Start", "index.md"),
+            (
+                "Anleitung",
+                [
+                    ("Lint und Berichte", "guide/lint.md"),
+                    ("Design Intent", "guide/intent.md"),
+                    ("KiCad-Plugin und Dashboard", "guide/plugin-dashboard.md"),
+                    ("Daemon und MCP", "guide/daemon-mcp.md"),
+                    ("Placer", "guide/placer.md"),
+                    ("Benutzerdefinierte KiCad-Regeln", "guide/dru.md"),
+                ],
+            ),
+            ("Regelreferenz", "rules/index.md"),
+            ("Schemas", "schemas/index.md"),
+            ("Demo", "demo/index.md"),
+        ],
+        ("Zum Dunkelmodus wechseln", "Zum Hellmodus wechseln"),
+    ),
 }
 LANG_CODES = frozenset(LANGUAGES)
 
