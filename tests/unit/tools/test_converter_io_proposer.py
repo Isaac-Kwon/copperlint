@@ -52,8 +52,17 @@ def base(*extra: str) -> str:
     return board(part("U1", 30, 20, ADC_PADS, value="ADS1115"), decaps(), *extra)
 
 
-def test_supply_and_output_pins() -> None:
+def load() -> str:
+    return part("J1", 50, 5, [("1", "", "/D0")], value="out", lib="Connector:Pin")
+
+
+def test_unconnected_output_pin_is_not_proposed() -> None:
     (conv,) = propose(base()).sections["data_converters"]
+    assert "output_pins" not in conv  # /D0 has no other pad: nothing to damp
+
+
+def test_supply_and_output_pins() -> None:
+    (conv,) = propose(base(load())).sections["data_converters"]
     assert conv["output_pins"] == ["U1.7"]  # the serial DOUT is not proposed
     assert conv["analog_supply_pins"] == ["U1.10"] and conv["digital_supply_pins"] == ["U1.11"]
     assert (

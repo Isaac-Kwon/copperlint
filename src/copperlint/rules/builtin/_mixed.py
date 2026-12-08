@@ -194,7 +194,7 @@ def read_references(
 
 
 def is_capacitor(ref: str, role: str | None) -> bool:
-    return bool(re.match(r"^C[A-Za-z]*\d", ref)) and role in (None, "passive", "capacitor", "decap")
+    return bool(re.match(r"^C[A-Za-z_]*\d", ref)) and role in (None, "passive", "capacitor", "decap")
 
 
 # --------------------------------------------------------------------------- ground domains

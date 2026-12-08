@@ -42,7 +42,7 @@ from copperlint.rules.registry import REGISTRY
 RULE_ID = "PSU-AN-FILTER"
 SECTION = "filters"
 CHECKS = ("same_net", "element", "bypass", "load_side", "clean_cap")
-_CAP = re.compile(r"^C[A-Za-z]*\d")
+_CAP = re.compile(r"^C[A-Za-z_]*\d")
 
 PARAMS: Mapping[str, Param] = {}
 """No numbers: every judgment is a net or a pin the intent declares. The filter topology follows ADI

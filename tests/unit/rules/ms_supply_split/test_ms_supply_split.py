@@ -102,3 +102,11 @@ def test_not_applicable_without_supply_pins_and_proposed_ignored() -> None:
     prop = intent()
     prop["data_converters"][0]["status"] = "proposed"  # type: ignore[index]
     assert go(b, prop)[1].not_applicable_reason
+
+
+def test_capacitor_reference_with_underscores_counts() -> None:
+    from copperlint.rules.builtin import _mixed as mx
+
+    assert mx.is_capacitor("C_AVDD_1", "passive")
+    assert mx.is_capacitor("CFILT2", None)
+    assert not mx.is_capacitor("R_AVDD_1", "passive")

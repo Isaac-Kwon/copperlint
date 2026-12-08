@@ -58,12 +58,21 @@ def main() -> int:
     ap.add_argument(
         "--mixed", action="store_true", help="also propose data_converters, references, ground_domains"
     )
+    ap.add_argument(
+        "--manifest", type=Path, default=ROOT / "fixtures" / "manifest.toml", help="manifest to read"
+    )
+    ap.add_argument(
+        "--fetched",
+        type=Path,
+        default=ROOT / "fixtures" / "fetched",
+        help="folder holding the fetched boards",
+    )
     args = ap.parse_args()
 
-    manifest = tomllib.loads((ROOT / "fixtures" / "manifest.toml").read_text(encoding="utf-8"))
+    manifest = tomllib.loads(args.manifest.read_text(encoding="utf-8"))
     jobs: list[tuple[str, Path, list[str]]] = []
     for e in manifest["board"]:
-        pcb = ROOT / "fixtures" / "fetched" / e["name"] / Path(e["pcb"]).name
+        pcb = args.fetched / e["name"] / Path(e["pcb"]).name
         sch = [Path(f["path"]).name for f in e["files"] if f["role"] == "sch"]
         jobs.append((e["name"], pcb, sch))
     if args.include_committed:

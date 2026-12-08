@@ -104,7 +104,8 @@ def enrich_converters(
             elif fn and _DIGITAL_SUPPLY_FN.match(fn):
                 d_sup.append(i)
             elif i in conv_pins[row].digital and fn and _OUT_FN.match(fn):
-                outs.append(i)
+                if len(b.pads_by_net.get(p.net, ())) >= 2:  # a pin alone on its net drives nothing
+                    outs.append(i)
         notes: list[str] = []
         for key, items, why in (
             (

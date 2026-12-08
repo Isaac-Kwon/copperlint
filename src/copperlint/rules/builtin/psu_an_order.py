@@ -37,7 +37,7 @@ RULE_ID = "PSU-AN-ORDER"
 SECTION = "supply_chains"
 CHECKS = ("link", "sensitive_early", "sensitive_off", "noisy_late")
 PARAMS: Mapping[str, Param] = {}
-_CAP = re.compile(r"^C[A-Za-z]*\d")
+_CAP = re.compile(r"^C[A-Za-z_]*\d")
 
 
 def _joins(static: BoardStatic, a: str, b: str) -> bool:

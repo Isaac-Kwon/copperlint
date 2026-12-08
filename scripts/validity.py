@@ -11,6 +11,7 @@ the rules that need intent run; the draft file is not changed. Routing-stage rul
 "fired / checked" instance counts.
 
 usage: validity.py [--out DIR] [--only NAME ...] [--svg] [--samples N] [--intent-dir DIR]
+       [--manifest FILE] [--fetched DIR]
 """
 
 import argparse
@@ -26,9 +27,11 @@ from copperlint.cli import main as cli_main  # noqa: E402
 from copperlint.pipeline import PipelineError, lint_board  # noqa: E402
 from copperlint.tools import validity as V  # noqa: E402
 
+FETCHED = ROOT / "fixtures" / "fetched"
+
 
 def board_path(name: str, entry: dict) -> Path | None:
-    fetched = ROOT / "fixtures" / "fetched" / name / Path(entry["pcb"]).name
+    fetched = FETCHED / name / Path(entry["pcb"]).name
     if fetched.is_file():
         return fetched
     committed = ROOT / "fixtures" / "boards" / name
@@ -90,9 +93,16 @@ def main() -> int:
         default=None,
         help="folder of mined drafts <board>.intent.yaml; approved in memory for the run",
     )
+    ap.add_argument(
+        "--manifest", type=Path, default=ROOT / "fixtures" / "manifest.toml", help="manifest to read"
+    )
+    ap.add_argument("--fetched", type=Path, default=None, help="folder holding the fetched boards")
     ns = ap.parse_args()
+    global FETCHED
+    if ns.fetched is not None:
+        FETCHED = ns.fetched
 
-    manifest = tomllib.loads((ROOT / "fixtures" / "manifest.toml").read_text(encoding="utf-8"))
+    manifest = tomllib.loads(ns.manifest.read_text(encoding="utf-8"))
     out: Path = ns.out
     (out / "reports").mkdir(parents=True, exist_ok=True)
     per_board: dict[str, list] = {}

@@ -9,7 +9,7 @@ sub-sheet schematic referenced from the root schematic (and the symbol cache lib
 schematic) are fetched too (same repo and commit, not
 hash-pinned, untrusted). Safe to run repeatedly.
 
-usage: fetch_corpus.py [--only NAME ...] [--kicad-cli PATH] [--no-upgrade]
+usage: fetch_corpus.py [--only NAME ...] [--kicad-cli PATH] [--no-upgrade] [--manifest FILE] [--dest DIR]
 """
 
 import argparse
@@ -115,9 +115,14 @@ def main() -> int:
         "--kicad-cli", help="path to kicad-cli (default: PATH, then the standard KiCad 10 install)"
     )
     ap.add_argument("--no-upgrade", action="store_true", help="skip 'pcb upgrade'")
+    ap.add_argument(
+        "--manifest", type=Path, default=MANIFEST, help="manifest file (default: fixtures/manifest.toml)"
+    )
+    ap.add_argument("--dest", type=Path, default=DEST, help="download folder (default: fixtures/fetched)")
     args = ap.parse_args()
+    dest_root: Path = args.dest
 
-    boards = tomllib.loads(MANIFEST.read_text(encoding="utf-8"))["board"]
+    boards = tomllib.loads(args.manifest.read_text(encoding="utf-8"))["board"]
     if args.only:
         known = {b["name"] for b in boards}
         missing = [n for n in args.only if n not in known]
@@ -133,7 +138,7 @@ def main() -> int:
     failures = 0
     for b in boards:
         name = b["name"]
-        orig_dir = DEST / name / "orig"
+        orig_dir = dest_root / name / "orig"
         orig_dir.mkdir(parents=True, exist_ok=True)
         ok = True
         for f in b["files"]:
@@ -156,7 +161,7 @@ def main() -> int:
                     continue
                 state = "downloaded"
             print(f"ok    {name}/{fname}: {state}, sha256 verified")
-            out = DEST / name / fname
+            out = dest_root / name / fname
             if not out.exists() or out.stat().st_mtime < target.stat().st_mtime:
                 shutil.copy2(target, out)
                 if f["role"] == "pcb" and cli:
@@ -169,10 +174,10 @@ def main() -> int:
                         out.unlink()
                         ok = False
         if ok:
-            for note in fetch_extras(b, DEST / name):
+            for note in fetch_extras(b, dest_root / name):
                 print(f"extra {name}: {note}")
         failures += 0 if ok else 1
-    print(f"{len(boards) - failures}/{len(boards)} boards ready in {DEST}")
+    print(f"{len(boards) - failures}/{len(boards)} boards ready in {dest_root}")
     return 1 if failures else 0
 
 
