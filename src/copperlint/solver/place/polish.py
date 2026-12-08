@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections.abc import Collection, Sequence
 
 from copperlint.core.units import deg_to_mdeg, mm_to_nm
-from copperlint.rules.base import FixAction, Move
+from copperlint.rules.base import FixAction, Move, Rule, Violation
 from copperlint.solver.evaluate import HardFindings
 from copperlint.solver.place.constraints import Constraints
 from copperlint.solver.place.evaluator import Eval
@@ -124,11 +124,35 @@ class Polisher:
                 return True
         return False
 
+    def _actionable(self, row: int | None) -> bool:
+        return row is not None and self.cons.movable(row) and (self.rows is None or row in self.rows)
+
+    def _fix_violations(self) -> list[tuple[Rule, Violation]]:
+        """The full evaluation the fix pass walks (HARD first, then rule order; report order inside a rule).
+        A HARD rule none of whose kept findings names a row the pass may move is not evaluated: every fix
+        action of a finding names one of the finding's own parts, so its fixes would all be refused (the
+        accepted moves are the same; on a scoped run most HARD findings are other parts' and this skips the
+        slowest evaluations)."""
+        obj = self.obj
+        index = obj.static.index
+        need = {
+            rule_id
+            for rule_id, ids, _m in self.found.findings()
+            if any(self._actionable(index.get(k)) for k in ids)
+        }
+        soft = obj.config.polish_soft_fixes
+        out: list[tuple[Rule, Violation]] = []
+        for s in obj.slots:
+            if (s.tier == "HARD" and s.rule.id not in need) or (s.tier != "HARD" and not soft):
+                continue
+            out.extend((s.rule, v) for v in obj.rule_violations(s.rule.id))
+        out.sort(key=lambda rv: 0 if rv[0].tier == "HARD" else 1)  # stable: rule id order inside a tier
+        return out
+
     def fix_pass(self) -> int:
         """One pass over the lint's violations (HARD first, then rule id order); returns accepted count."""
         obj = self.obj
-        found = obj.tagged_violations()
-        found.sort(key=lambda rv: 0 if rv[0].tier == "HARD" else 1)  # stable: rule id order inside a tier
+        found = self._fix_violations()
         accepted = 0
         for rule, v in found:
             if self.rec.exhausted:

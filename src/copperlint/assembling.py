@@ -43,6 +43,7 @@ from copperlint.solver.assemble.body import (
     Region,
     body_box,
     body_candidates,
+    candidate_local,
     make_rel,
     rigid_poses,
 )
@@ -1277,7 +1278,8 @@ class Assembler:
         elif prep.phase == "floor":
             assert prep.cid is not None
             cand = prep.candidates[index or 0]
-            prog["local"][prep.cid] = {"hard": int(cand.local[0]), "soft": round(float(cand.local[2]), 2)}
+            local = candidate_local(cand)
+            prog["local"][prep.cid] = {"hard": int(local[0]), "soft": round(float(local[2]), 2)}
             body = prog["bodies"][prep.cid]
             body["frame"] = list(cand.frame)
             self._rebase(prog, snap, poses)

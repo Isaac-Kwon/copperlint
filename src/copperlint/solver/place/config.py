@@ -40,6 +40,10 @@ class PlaceConfig:
     legalise_passes: int = 8
     legalise_max_candidates: int = 2000
     polish_max_passes: int = 20
+    polish_soft_fixes: bool = True
+    """The polish fix pass also walks the SOFT findings' fix actions. Off: only the HARD findings' (a full
+    evaluation of every SOFT rule per pass is the main cost of a short scoped run on a large board, and a
+    body settle almost never accepts a SOFT fix; its probes still price every SOFT rule exactly)."""
     max_candidates: int = 2_000_000
     """Global cap on candidate evaluations over the whole run (the ``--budget`` of the command line)."""
     initial_share: float = 0.4
@@ -110,6 +114,8 @@ class PlaceConfig:
             del d["tethers"]
         else:
             d["tethers"] = sorted(list(t) for t in self.tethers)
+        if self.polish_soft_fixes:
+            del d["polish_soft_fixes"]
         if not self.bodies:
             del d["bodies"]
         else:

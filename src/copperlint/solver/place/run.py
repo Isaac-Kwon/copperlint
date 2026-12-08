@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any
 
 from copperlint.core.model import BoardStatic, Placement, Routing
@@ -174,6 +175,7 @@ def place(
     started: float | None = None,
     cancel: Callable[[], bool] | None = None,
     on_recorder: Callable[[Recorder], None] | None = None,
+    objective: Objective | None = None,
 ) -> PlaceResult:
     """Run the stages for ``config.mode`` and return the incumbent placement.
 
@@ -185,12 +187,29 @@ def place(
 
     ``cancel`` is polled at every budget check; once it returns True the run winds down at the next check
     (``result.recorder.cancelled``) and the caller drops the result. ``on_recorder`` receives the recorder as
-    soon as it exists, so a caller on another thread can read ``recorder.progress()``."""
+    soon as it exists, so a caller on another thread can read ``recorder.progress()``.
+
+    ``objective``: run on this objective (for the same board, rules and inputs) instead of building one;
+    it is first brought to ``placement`` and its config becomes ``config``. Moves are then made
+    incrementally, also the return to an earlier incumbent, so its key keeps the soft cost within float
+    rounding of a fresh one, and the objective is left at the result. A caller that runs many scoped
+    settles on a large board saves a full build per run."""
     if config.allow_side:
         raise NotImplementedError("side changes are proposals only; allow_side is not supported yet")
     t_start = started if started is not None else (clock() if clock else 0.0)
     cons = build_constraints(static, placement, routing, intent, facts, config)
-    obj = Objective.create(static, placement, routing, intent, fab, ruleset, facts, config)
+    restore: Callable[[Sequence[Pose]], None] | None = None
+    if objective is None:
+        obj = Objective.create(static, placement, routing, intent, fab, ruleset, facts, config)
+    else:
+        obj = objective
+        obj.config = config
+        start = [
+            (int(placement.x[i]), int(placement.y[i]), int(placement.rot[i]), int(placement.side[i]))
+            for i in range(placement.n)
+        ]
+        goto_poses(obj, start)
+        restore = partial(goto_poses, obj)
     shapes = Shapes(static)
     limit = mm_to_nm(obj.param("PROX-DECAP", "max_distance_mm", 2.0))
     groups, notes = derive(
@@ -202,6 +221,79 @@ def place(
     if on_recorder is not None:
         on_recorder(rec)
     rec.attach(obj)
+    out = run_stages(obj, cons, shapes, groups, mover, rec, facts, restore=restore)
+    result = obj.current_placement()
+    key_after = obj.key()
+    moved = tuple(i for i in range(obj.n) if obj.pose(i) != out.start_poses[i])
+    return PlaceResult(
+        result,
+        placement,
+        cons,
+        groups,
+        notes,
+        rec.records,
+        rec,
+        out.key_before,
+        key_after,
+        out.unplaceable,
+        tuple(out.snapped),
+        out.anchor_notes,
+        _side_proposals(obj, cons) if "SIDE" in obj.rule_ids else [],
+        dict(obj.skipped),
+        tuple(obj.frozen_cost),
+        not rec.time_capped,
+        moved,
+        tuple(
+            sorted({r for g in groups if config.mode == "scratch" for r in g.members if not cons.frozen(r)})
+        ),
+    )
+
+
+@dataclass(slots=True)
+class StagesOut:
+    """What ``run_stages`` leaves besides the objective's poses."""
+
+    start_poses: tuple[Pose, ...]
+    key_before: Key
+    unplaceable: list[tuple[int, str]]
+    snapped: list[int]
+    anchor_notes: list[str]
+
+
+def goto_poses(obj: Objective, poses: Sequence[Pose]) -> None:
+    """Bring the objective to ``poses`` by one move of the rows that differ (incremental: the rule states
+    are advanced, not rebuilt). The running key then equals that of a fresh objective at ``poses`` (HARD
+    exactly, the soft cost within float rounding)."""
+    from copperlint.rules.base import Move
+
+    rows = tuple(i for i in range(obj.n) if obj.pose(i) != poses[i])
+    if rows:
+        mv = Move(
+            rows,
+            tuple(poses[r][0] for r in rows),
+            tuple(poses[r][1] for r in rows),
+            tuple(poses[r][2] for r in rows),
+            tuple(poses[r][3] for r in rows),
+        )
+        obj.apply(mv)
+
+
+def run_stages(
+    obj: Objective,
+    cons: Constraints,
+    shapes: Shapes,
+    groups: Sequence[Group],
+    mover: Mover,
+    rec: Recorder,
+    facts: Mapping[str, Any],
+    *,
+    restore: Callable[[Sequence[Pose]], None] | None = None,
+) -> StagesOut:
+    """The stages of ``obj.config.mode`` on an objective that is set up already (``place`` builds one per
+    run; a caller that settles several candidates on one board shares one). Leaves the incumbent in ``obj``.
+    ``restore`` brings the objective back to the incumbent's poses (default ``obj.set_poses``, a rebuild)."""
+    config = obj.config
+    static = obj.static
     rng = Rng(config.seed)
     start_poses: tuple[Pose, ...] = obj.snapshot()
     key_before = obj.key()
@@ -279,30 +371,8 @@ def place(
     close(why)
     # incumbent
     if _better(inc_key, inc_shape, obj.key(), obj.shape()):
-        obj.set_poses(inc_poses)
-    result = obj.current_placement()
-    key_after = obj.key()
-    moved = tuple(i for i in range(obj.n) if obj.pose(i) != start_poses[i])
-    return PlaceResult(
-        result,
-        placement,
-        cons,
-        groups,
-        notes,
-        rec.records,
-        rec,
-        key_before,
-        key_after,
-        unplaceable,
-        tuple(snapped),
-        anchor_notes,
-        _side_proposals(obj, cons) if "SIDE" in obj.rule_ids else [],
-        dict(obj.skipped),
-        tuple(obj.frozen_cost),
-        not rec.time_capped,
-        moved,
-        tuple(sorted({r for g in groups if mode == "scratch" for r in g.members if not cons.frozen(r)})),
-    )
+        (restore or obj.set_poses)(inc_poses)
+    return StagesOut(start_poses, key_before, unplaceable, snapped, anchor_notes)
 
 
 def _side_proposals(obj: Objective, cons: Constraints) -> list[tuple[int, float]]:

@@ -6,26 +6,38 @@ with tethers) and ranks by the lint score key. One time cap holds for the whole 
 deadline; a settle that would start after it is not run and the result is flagged). Regions, the
 abutting list and the lattice only restrict which sites are tried (I-9): there is no score term for region,
 order or distance to neighbours.
+
+One objective serves the whole call: each candidate is applied to it as a move, settled there by a scoped
+placer run (only the body and the parts it evicts move), read, and moved back; the HARD findings are kept in
+step (``HardFindings``) rather than evaluated in full per candidate. The HARD rules the loop leaves out
+because they need routing (VIA-IN-PAD, ...) are evaluated per candidate too and counted in its key and its
+new findings, so the HARD gate's full lint, which counts them, does not roll back the chosen candidate. The
+cluster-local key (``local``, a full evaluation) is left to the caller for the candidate it commits
+(``candidate_local``).
 """
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any
 
 from copperlint.core.geometry import point_in, rotate
 from copperlint.core.model import BoardStatic, Placement, Polygon, Routing
 from copperlint.core.units import FULL_TURN_MDEG
-from copperlint.rules.base import Move
+from copperlint.rules.base import Move, Violation, holds_routing
+from copperlint.rules.builtin.hard_anchor import parse_anchors
+from copperlint.rules.engine import rule_context
 from copperlint.rules.registry import RuleSet
 from copperlint.solver.actions import dfa_base_gap
-from copperlint.solver.evaluate import Key, Pose
+from copperlint.solver.evaluate import HardFindings, Key, Pose, finding_key
 from copperlint.solver.place.config import PlaceConfig
 from copperlint.solver.place.constraints import grid_of
 from copperlint.solver.place.geom import Box, Shapes, boxes_overlap, outline_box
 from copperlint.solver.place.objective import Objective
-from copperlint.solver.place.run import place
+from copperlint.solver.place.run import goto_poses, place
 
 __all__ = [
     "BodyRequest",
@@ -33,6 +45,7 @@ __all__ = [
     "ChildBody",
     "body_box",
     "body_candidates",
+    "candidate_local",
     "make_rel",
     "rigid_poses",
 ]
@@ -89,10 +102,13 @@ class Candidate:
     delta: Key
     key_after: Key
     new_hard: int
-    local: Key
+    local: Key | None
+    """Cluster-local key; ``None`` until ``candidate_local`` computes it for the candidate that is used."""
     out_of_slack: int
     near: str | None
     time_capped: bool
+    local_of: Callable[[], Key] | None = field(default=None, compare=False, repr=False)
+    """Computes ``local`` on the call's objective (a full evaluation of the SOFT rules)."""
 
 
 def make_rel(placement: Placement, lead: int, rows: Sequence[int]) -> dict[int, tuple[int, int, int]]:
@@ -238,8 +254,6 @@ def body_candidates(
     cfg0 = PlaceConfig(seed=req.seed, held=(), drift_check="off")
     obj = Objective.create(static, placement, routing, intent, fab, ruleset, facts, cfg0)
     shapes = Shapes(static)
-    start_key = obj.key()
-    start_ids = {_vid(v) for v in obj.hard_violations()}
     from copperlint.solver.actions import frozen_rows
 
     frozen = set(frozen_rows(static, placement, intent)) | set(req.frozen)
@@ -282,7 +296,14 @@ def body_candidates(
         if len(pool) >= max(1, req.k):
             break
     deadline = None if clock is None or req.time_cap_s is None else clock() + req.time_cap_s
-    # settle
+    # settle each frame on the one objective, then move it back
+    settler = Settler(obj, routing, intent, fab, ruleset, facts)
+    start_key = settler.start_key
+    # stage 0 of a settle can move only an anchored part or an edge tab of the scope: without one it is
+    # skipped (it would move nothing; its stage end refreshes the deferred rules in full)
+    snapping = {a.row for a in parse_anchors(static, intent) if a.row is not None} | {
+        i for i, fp in enumerate(static.footprints) if fp.edge_tab is not None
+    }
     results: list[tuple[Any, ...]] = []
     cut = False
     for _score, order, frame, near in pool:
@@ -295,14 +316,6 @@ def body_candidates(
             cap = max(cap, 0.001)
         poses = rigid_poses(frame, body.rel)
         extra = _in_the_way(shapes, placement, poses, set(rows) | frozen) if req.evict else []
-        moved = Placement(
-            _with(placement.x, poses, 0),
-            _with(placement.y, poses, 1),
-            _with(placement.rot, poses, 2),
-            placement.side,
-            placement.locked,
-            placement.outline,
-        )
         tethers = tuple(
             (
                 static.footprints[r].key,
@@ -320,17 +333,13 @@ def body_candidates(
             tethers=tethers,
             max_candidates=req.settle_budget,
             polish_max_passes=6,
+            polish_soft_fixes=False,
+            snap_anchors=any(r in snapping for r in (*rows, *extra)),
             time_cap_s=cap,
             drift_check="off",
         )
-        res = place(
-            static, moved, routing, intent, fab, ruleset, facts, cfg, clock=clock if cap is not None else None
-        )
-        final = res.placement
-        fin = Objective.create(static, final, routing, intent, fab, ruleset, facts, cfg0)
-        key_after = fin.key()
-        new_hard = sum(1 for v in fin.hard_violations() if _vid(v) not in start_ids)
-        fposes = {r: (int(final.x[r]), int(final.y[r]), int(final.rot[r])) for r in (*rows, *extra)}
+        st = settler.settle(poses, (*rows, *extra), cfg, keys, clock=clock if cap is not None else None)
+        fposes = st.poses
         out_of_slack = sum(
             1
             for r in rows
@@ -338,38 +347,193 @@ def body_candidates(
             > body.radius_nm.get(r, 0) ** 2
         )
         fframe = fposes[body.lead_row]
-        local, _ = _local(fin, keys)
+        key_after = st.key_after
         delta: Key = (key_after[0] - start_key[0], key_after[1] - start_key[1], key_after[2] - start_key[2])
         results.append(
             (
                 key_after,
-                new_hard,
+                st.new_hard,
                 fframe,
                 order,
                 fposes,
                 delta,
-                local,
+                st.local_of,
                 out_of_slack,
                 near,
-                not res.deterministic,
+                not st.deterministic,
             )
         )
     if cut:
         results = [(*t[:9], True) for t in results]
     results.sort(key=lambda t: (t[0], t[1], t[2], t[3]))
     kept: list[Candidate] = []
-    for key_after, new_hard, fframe, _order, fposes, delta, local, oos, near, capped in results:
+    for key_after, new_hard, fframe, _order, fposes, delta, local_of, oos, near, capped in results:
         if any(
             abs(fframe[0] - c.frame[0]) <= short // 2 and abs(fframe[1] - c.frame[1]) <= short // 2
             for c in kept
         ):
             continue
         kept.append(
-            Candidate(len(kept), fframe, fposes, delta, key_after, new_hard, local, oos, near, capped)
+            Candidate(
+                len(kept), fframe, fposes, delta, key_after, new_hard, None, oos, near, capped, local_of
+            )
         )
         if len(kept) >= req.k:
             break
     return tuple(kept)
+
+
+@dataclass(frozen=True, slots=True)
+class Settled:
+    """One settled site: the final poses of the rows asked for, the lint key with the routed HARD rules,
+    the HARD findings that are new against the start, and how to compute the cluster-local key."""
+
+    poses: dict[int, Frame]
+    key_after: Key
+    new_hard: int
+    deterministic: bool
+    local_of: Callable[[], Key]
+
+
+class Settler:
+    """Settles poses of a few rows on one objective of the whole board and moves it back each time.
+
+    ``settle`` is what a scoped placer run (``place`` with ``config``) on the board with those poses gives,
+    without building an objective per run: the poses are applied as one move, the run works on the shared
+    objective, the result is read, the objective returns to the start. ``new_hard`` and ``key_after`` count
+    the HARD findings of the loop rules from the kept findings (``HardFindings``), plus those of the HARD
+    rules the loop leaves out because they need routing, evaluated per site."""
+
+    def __init__(
+        self,
+        obj: Objective,
+        routing: Routing,
+        intent: Mapping[str, Any],
+        fab: Mapping[str, Any],
+        ruleset: RuleSet,
+        facts: Mapping[str, Any],
+    ) -> None:
+        self.obj = obj
+        self.args = (routing, intent, fab, ruleset, facts)
+        self.config = obj.config
+        self.found = HardFindings(obj)
+        self.start_poses = obj.snapshot()
+        self.start_found = _counts(self.found.findings())
+        routed = _routed_hard(obj)
+        self.start_ids = {_vid(v) for v in routed}
+        self.start_key = _with_routed(obj.key(), routed)
+
+    def settle(
+        self,
+        poses: Mapping[int, Frame],
+        rows: Sequence[int],
+        config: PlaceConfig,
+        keys: Sequence[str],
+        *,
+        clock: Callable[[], float] | None = None,
+    ) -> Settled:
+        """Settle from the start poses with ``poses`` applied; ``rows``: whose final poses to return;
+        ``keys``: the members the cluster-local key is for."""
+        obj, start = self.obj, self.start_poses
+        routing, intent, fab, ruleset, facts = self.args
+        goto_poses(obj, [(*poses[i], start[i][3]) if i in poses else start[i] for i in range(obj.n)])
+        try:
+            res = place(
+                obj.static,
+                obj.placement,
+                routing,
+                intent,
+                fab,
+                ruleset,
+                facts,
+                config,
+                clock=clock,
+                objective=obj,
+            )
+            routed = _routed_hard(obj)
+            new_hard = _new(_counts(self.found.findings()), self.start_found) + sum(
+                1 for v in routed if _vid(v) not in self.start_ids
+            )
+            return Settled(
+                {r: obj.pose(r)[:3] for r in rows},
+                _with_routed(obj.key(), routed),
+                new_hard,
+                res.deterministic,
+                partial(_local_at, obj, self.found, tuple(keys), obj.snapshot(), start),
+            )
+        finally:
+            goto_poses(obj, start)
+            obj.config = self.config
+
+
+def candidate_local(cand: Candidate) -> Key:
+    """The cluster-local key of ``cand``: ``HARD`` findings that name a member, ``SOFT`` findings whose
+    parts are all members (``subboard.local_lint``). Computed on first use: only the committed candidate
+    needs it."""
+    if cand.local is not None:
+        return cand.local
+    assert cand.local_of is not None
+    return cand.local_of()
+
+
+def _local_at(
+    obj: Objective, found: HardFindings, keys: Sequence[str], poses: Sequence[Pose], back: Sequence[Pose]
+) -> Key:
+    """``local_lint(obj, keys)[0]`` with the objective at ``poses`` (then back at ``back``); the HARD part
+    from the kept findings, so only the SOFT rules are evaluated in full."""
+    goto_poses(obj, poses)
+    try:
+        ks = set(keys)
+        hard = [m or 0 for _rule, ids, m in found.findings() if any(i in ks for i in ids)]
+        weights = obj.weights
+        soft = [
+            (v.cost or 0.0) * weights.get(rule.id, 0.0)
+            for rule, v in obj.tagged_violations("SOFT")
+            if v.ids and all(i in ks for i in v.ids)
+        ]
+        return (len(hard), sum(hard), math.fsum(soft))
+    finally:
+        goto_poses(obj, back)
+
+
+def _routed_hard(obj: Objective) -> list[Violation]:
+    """Findings of the running HARD rules the placer loop leaves out because they need routing (they are
+    priced by the full lint only, e.g. VIA-IN-PAD), for the objective's current poses."""
+    out: list[Violation] = []
+    left_out = set(obj.frozen_cost)
+    for act in obj.actives:
+        rule = act.rule
+        if act.status != "ran" or rule.tier != "HARD" or rule.id not in left_out:
+            continue
+        if not (rule.needs or holds_routing(rule)):
+            continue
+        ctx = rule_context(act, obj.fab, obj.facts)
+        vs = rule.violations(obj.static, obj.placement, obj.routing, obj.intent, ctx)
+        if ctx.not_applicable_reason is None:
+            out.extend(vs)
+    return out
+
+
+def _with_routed(key: Key, routed: Sequence[Violation]) -> Key:
+    return (key[0] + len(routed), key[1] + sum(v.magnitude or 0 for v in routed), key[2])
+
+
+def _counts(
+    findings: Sequence[tuple[str, tuple[str, ...], int | None]],
+) -> dict[tuple[str, tuple[str, ...]], int]:
+    out: dict[tuple[str, tuple[str, ...]], int] = {}
+    for f in findings:
+        k = finding_key(f)[:2]
+        out[k] = out.get(k, 0) + 1
+    return out
+
+
+def _new(
+    after: Mapping[tuple[str, tuple[str, ...]], int], before: Mapping[tuple[str, tuple[str, ...]], int]
+) -> int:
+    """HARD findings of ``after`` that were not there before (per rule and parts; a finding whose magnitude
+    changed is not new)."""
+    return sum(max(0, n - before.get(k, 0)) for k, n in after.items())
 
 
 def _in_the_way(
@@ -393,18 +557,5 @@ def _in_the_way(
     return out
 
 
-def _local(ev: Objective, keys: Sequence[str]) -> tuple[Key, dict[str, tuple[int, int, float]]]:
-    from copperlint.solver.assemble.subboard import local_lint
-
-    return local_lint(ev, keys)
-
-
 def _vid(v: Any) -> tuple[str, tuple[str, ...], str]:
     return (v.rule, tuple(v.ids), v.discriminator)
-
-
-def _with(arr: Any, poses: Mapping[int, Pose | Frame], k: int) -> Any:
-    out = arr.copy()
-    for r, p in poses.items():
-        out[r] = p[k]
-    return out

@@ -21,7 +21,7 @@ from copperlint.solver.evaluate import Key
 from copperlint.solver.place.config import BodySpec, PlaceConfig
 from copperlint.solver.place.geom import Box, Shapes, boxes_overlap, outline_box
 from copperlint.solver.place.objective import Objective
-from copperlint.solver.place.run import PlaceResult, place
+from copperlint.solver.place.run import PlaceResult, goto_poses, place
 
 __all__ = [
     "DEFAULT_STAGE_BUDGET",
@@ -203,14 +203,20 @@ def _run(
     req: StageRequest,
     clock: Callable[[], float] | None,
     deadline: float | None,
-) -> tuple[Placement, Key, dict[str, tuple[int, int, float]], bool, bool]:
+    obj: Objective | None = None,
+) -> tuple[Placement, Key, dict[str, tuple[int, int, float]], bool, bool, Objective]:
+    """One placer run over the stage's frame and the cluster-local lint of its result. ``obj``: an
+    objective of the same frame to run on (the stage's earlier run leaves one); one is built otherwise.
+    Returns the objective too, at the result."""
+    if obj is None:
+        obj = Objective.create(sb_static, sb_pl, routing, intent, fab, ruleset, facts, PlaceConfig())
     cap = None
     if clock is not None and deadline is not None:
         cap = deadline - clock()
         if cap <= 0:
-            obj = Objective.create(sb_static, sb_pl, routing, intent, fab, ruleset, facts, PlaceConfig())
+            goto_poses(obj, _poses_of(sb_pl))
             key, by_rule = local_lint(obj, member_keys)
-            return sb_pl, key, by_rule, True, False
+            return sb_pl, key, by_rule, True, False, obj
     cfg = PlaceConfig(
         mode=mode,
         seed=req.seed,
@@ -224,12 +230,24 @@ def _run(
         drift_check="off",
     )
     res: PlaceResult = place(
-        sb_static, sb_pl, routing, intent, fab, ruleset, facts, cfg, clock=clock if cap is not None else None
+        sb_static,
+        sb_pl,
+        routing,
+        intent,
+        fab,
+        ruleset,
+        facts,
+        cfg,
+        clock=clock if cap is not None else None,
+        objective=obj,
     )
-    obj = Objective.create(sb_static, res.placement, routing, intent, fab, ruleset, facts, PlaceConfig())
-    key, by_rule = local_lint(obj, member_keys)
+    key, by_rule = local_lint(obj, member_keys)  # the objective is at the result
     spent = any(st.stopped == "budget" for st in res.stages)
-    return res.placement, key, by_rule, not res.deterministic, spent
+    return res.placement, key, by_rule, not res.deterministic, spent, obj
+
+
+def _poses_of(pl: Placement) -> list[tuple[int, int, int, int]]:
+    return [(int(pl.x[i]), int(pl.y[i]), int(pl.rot[i]), int(pl.side[i])) for i in range(pl.n)]
 
 
 def stage_cluster(
@@ -270,8 +288,10 @@ def stage_cluster(
         keys = [fps[r].key for r in movable]
         children = _child_specs(fps, req.children, frozen)
         held = tuple(fps[r].key for r in sorted(req.frozen))
-        pl0 = _pre_pack(static, placement, routing, intent, fab, ruleset, facts, req, movable, frozen, notes)
-        out, key, by_rule, capped, spent = _run(
+        pl0, obj = _pre_pack(
+            static, placement, routing, intent, fab, ruleset, facts, req, movable, frozen, notes
+        )
+        out, key, by_rule, capped, spent, obj = _run(
             static,
             pl0,
             routing,
@@ -287,6 +307,7 @@ def stage_cluster(
             req,
             clock,
             deadline,
+            obj,
         )
         if req.tether_permille > 0 and children and key[0] > 0:
             tethers = tuple(
@@ -300,7 +321,7 @@ def stage_cluster(
                 for r in c.rows
                 if r not in frozen
             )
-            out2, key2, by2, cap2, spent2 = _run(
+            out2, key2, by2, cap2, spent2, _ = _run(
                 static,
                 out,
                 routing,
@@ -316,6 +337,7 @@ def stage_cluster(
                 req,
                 clock,
                 deadline,
+                obj,
             )
             capped = capped or cap2
             spent = spent or spent2
@@ -368,7 +390,7 @@ def stage_cluster(
         children = _child_specs(fps, req.children, frozen)
         mode: Literal["improve", "scratch"] = "improve" if req.children else "scratch"
         isub = strip_frozen_intent(intent)
-        out, key, by_rule, capped, spent = _run(
+        out, key, by_rule, capped, spent, sobj = _run(
             sb.static,
             sb.placement,
             sb.routing,
@@ -393,7 +415,7 @@ def stage_cluster(
                 for r in c.rows
                 if r not in frozen
             )  # fmt: skip
-            out2, key2, by2, cap2, spent2 = _run(
+            out2, key2, by2, cap2, spent2, _ = _run(
                 sb.static,
                 out,
                 sb.routing,
@@ -409,6 +431,7 @@ def stage_cluster(
                 req,
                 clock,
                 deadline,
+                sobj,
             )
             capped = capped or cap2
             spent = spent or spent2
@@ -465,9 +488,10 @@ def _pre_pack(
     movable: list[int],
     frozen: set[int],
     notes: list[str],
-) -> Placement:
+) -> tuple[Placement, Objective]:
     """In place the seed may be frozen, which makes the placer skip packing: put each tied satellite next
-    to the seed (first free side, as the scratch packer does) so the improve run starts from a sane layout."""
+    to the seed (first free side, as the scratch packer does) so the improve run starts from a sane layout.
+    Returns the objective too, at the result."""
     from copperlint.solver.place.constraints import build_constraints
     from copperlint.solver.place.explain import Recorder
     from copperlint.solver.place.groups import derive
@@ -484,7 +508,7 @@ def _pre_pack(
     groups, _ = derive(static, facts, cons, [obj.pose(i) for i in range(obj.n)], 0, anywhere=True)
     mine = [g for g in groups if g.lead in req.rows or g.lead == req.seed_row]
     if not mine:
-        return placement
+        return placement, obj
     # pack_groups skips a frozen lead; a frozen seed is the very case here, so pack against a scratch
     # constraint set in which the lead counts as free and only the satellites move
     free = _unfreeze_leads(cons, [g.lead for g in mine])
@@ -494,7 +518,7 @@ def _pre_pack(
     n = pack_groups(obj, free, mover, [g for g in mine if g.kind != "body"], rec)
     if n:
         notes.append(f"{n} satellites packed next to the seed")
-    return obj.current_placement()
+    return obj.current_placement(), obj
 
 
 def _unfreeze_leads(cons: Any, leads: list[int]) -> Any:

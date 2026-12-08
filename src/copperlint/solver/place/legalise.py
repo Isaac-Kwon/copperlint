@@ -959,8 +959,13 @@ def legalise(
                 unplaceable[r] = "no free grid point accepted within the candidate limit"
         if not progress:
             break
-    full = obj.hard_violations()
     if cfg.drift_check != "off":
-        found.check(full)
-    left = {r for v in full for key in v.ids if (r := obj.static.index.get(key)) is not None}
+        found.check(obj.hard_violations())
+    # the kept findings equal the full evaluation (checked above when the run checks drift)
+    left = {
+        r
+        for _rule, ids, _m in found.findings()
+        for key in ids
+        if (r := obj.static.index.get(key)) is not None
+    }
     return LegaliseResult(moved, [(r, why) for r, why in sorted(unplaceable.items()) if r in left])
