@@ -78,7 +78,11 @@ FILL_BUDGET: Final = 400_000
 REFINE_BUDGET: Final = 1_000_000
 """Candidate evaluations of the refine step (heuristic)."""
 REFINE_CAP_FACTOR: Final = 2
-"""The refine step's wall-clock cap in stage time caps (heuristic)."""
+"""The refine step's wall-clock cap in stage time caps, at least (heuristic)."""
+PART_CAP_MS: Final = 250
+"""Fill and refine time caps grow by this much per part they handle (heuristic)."""
+PART_BUDGET: Final = 4000
+"""Fill and refine candidate budgets grow by this much per part they handle (heuristic)."""
 LIFT_GAP_NM: Final = 20_000_000
 """How far beside the outline the refine repair lifts parts before it places them again (heuristic)."""
 LARGE_PART_PERMILLE: Final = 50
@@ -235,6 +239,8 @@ class _Ctx:
 @dataclass
 class Assembler:
     backend: Backend
+    max_step_cap_s: float = 600.0
+    """Upper bound of the fill and refine time caps, which grow with the number of parts (heuristic)."""
     _prep: _Prepared | None = field(default=None, repr=False)
 
     # ------------------------------------------------------------------ loading
@@ -877,6 +883,10 @@ class Assembler:
         moved = [r for r in range(snap.placement.n) if _pose(res.placement, r) != _pose(snap.placement, r)]
         return res, self._new_hard(ctx, res.placement, moved)
 
+    def _cap(self, stage_cap_ms: int, factor: int, parts: int) -> float:
+        """A step's time cap: ``factor`` stage caps, or more for many parts, at most ``max_step_cap_s``."""
+        return min(self.max_step_cap_s, max(factor * stage_cap_ms, PART_CAP_MS * parts) / 1000.0)
+
     @staticmethod
     def _repair_rows(ctx: _Ctx, pl: Placement, pinned: set[int]) -> list[int]:
         """Movable parts in a HARD finding of ``pl``, and the movable parts whose boxes overlap theirs."""
@@ -924,7 +934,8 @@ class Assembler:
         rows = self._fill_rows(plan, ctx.doc)
         keys = [snap.static.footprints[r].key for r in rows]
         off = set(off_board_rows(snap.static, snap.placement))
-        mode = "scratch" if all(r in off for r in rows) else "improve"
+        # constructive placement when most parts are off the board; improve mode only moves parts one by one
+        mode = "scratch" if 2 * sum(1 for r in rows if r in off) >= len(rows) else "improve"
         scope = list(keys)
         tethers: tuple[tuple[str, int, int, int], ...] = ()
         # a fill that added HARD findings among its parts is retried with the placed bodies loosened
@@ -940,8 +951,8 @@ class Assembler:
                             tl.append((snap.static.footprints[r].key, x, y, plan.slack_nm(r, "fill") or 0))
             tethers = tuple(tl)
         res, new_hard = self._scoped_place(
-            ctx, mode=mode, scope=scope, tethers=tethers, budget=FILL_BUDGET,
-            cap_s=plan.params.split_stage_time_cap_ms / 1000.0, seed=seed,
+            ctx, mode=mode, scope=scope, tethers=tethers, budget=max(FILL_BUDGET, PART_BUDGET * len(scope)),
+            cap_s=self._cap(plan.params.split_stage_time_cap_ms, 1, len(scope)), seed=seed,
         )  # fmt: skip
         poses = {r: _pose(res.placement, r) for r in res.moved}
         loosened = " with loosened bodies" if with_slack else ""
@@ -963,10 +974,10 @@ class Assembler:
         snap, plan = ctx.snap, ctx.plan
         pinned = _pinned_rows(snap)
         rows = [r for r in range(len(snap.static.footprints)) if r not in pinned]
-        cap = REFINE_CAP_FACTOR * plan.params.split_stage_time_cap_ms / 1000.0
+        cap = self._cap(plan.params.split_stage_time_cap_ms, REFINE_CAP_FACTOR, len(rows))
         res, new_hard = self._scoped_place(
             ctx, mode="improve", scope=[snap.static.footprints[r].key for r in rows], tethers=(),
-            budget=REFINE_BUDGET, cap_s=cap, seed=seed,
+            budget=max(REFINE_BUDGET, PART_BUDGET * len(rows)), cap_s=cap, seed=seed,
         )  # fmt: skip
         repaired = False
         # HARD left that moving one part at a time cannot clear (a large part with no free floor): place the
@@ -982,7 +993,8 @@ class Assembler:
             # only when it beats the start, which a crowded on-board start would always win)
             res2, nh2 = self._scoped_place(
                 ctx, mode="scratch", scope=[snap.static.footprints[r].key for r in again], tethers=(),
-                budget=REFINE_BUDGET, cap_s=cap, seed=seed, start=_lifted(res.placement, again),
+                budget=max(REFINE_BUDGET, PART_BUDGET * len(again)), cap_s=cap, seed=seed,
+                start=_lifted(res.placement, again),
             )  # fmt: skip
             if res2.key_after < res.key_after:
                 res, new_hard, repaired = res2, nh2, True
