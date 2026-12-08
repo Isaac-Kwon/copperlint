@@ -289,3 +289,17 @@ def test_schemas_validate_examples_and_reject_a_step_without_card() -> None:
     with pytest.raises(jsonschema.ValidationError):
         jsonschema.validate(example, eval_schema)
     ev.load_steps(SCHEMAS / "examples" / "assembly-steps.example.jsonl")
+
+
+def test_shuffled_menu_keeps_the_default_and_is_seeded() -> None:
+    from copperlint.chat import asm_prompt as ap
+
+    card = floor_card(n_cands=4)
+    menu = ap.build_menu(card)
+    d = ap.default_index(card, menu)
+    a, da = ev.shuffled(menu, d, "s1")
+    b, db = ev.shuffled(menu, d, "s1")
+    assert (a, da) == (b, db)
+    assert [m.i for m in a] == list(range(len(menu)))
+    assert sorted(m.text for m in a) == sorted(m.text for m in menu)
+    assert a[da].text == menu[d].text

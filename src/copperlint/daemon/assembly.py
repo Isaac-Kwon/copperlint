@@ -85,8 +85,6 @@ class SessionBackend:
         self.s = session
         self.actor = actor
         self.store = store
-        self.stop_on_halt = False
-        """Set by an ``auto`` run: a pause or an escalation ends the run instead of failing the step."""
         self.halted: str | None = None
         self.last_read: dict[str, Any] | None = None
         """The plan document the engine read last (for the review the service shows)."""
@@ -615,7 +613,6 @@ class AssemblyService:
             asm = self._engine(actor)
             backend = asm.backend
             assert isinstance(backend, SessionBackend)
-            backend.stop_on_halt = True
 
             def progress(p: dict[str, Any]) -> None:
                 job.progress = p

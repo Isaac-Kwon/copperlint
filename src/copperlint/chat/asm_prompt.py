@@ -44,11 +44,12 @@ __all__ = [
 
 log = logging.getLogger(__name__)
 
-ASM_PROMPT_VERSION: Final = 2
-STYLES: Final = ("v2", "v1")
-DEFAULT_STYLE: Final = "v2"
-"""``v2`` states the decision rule and what each option does; ``v1`` is the first text, kept to compare."""
-SYSTEM_MAX: Final = 2400
+ASM_PROMPT_VERSION: Final = 3
+STYLES: Final = ("v3", "v2", "v1")
+DEFAULT_STYLE: Final = "v3"
+"""``v3`` states the retry rules of the default policy (retry only a run that was cut short; three attempts at
+most); ``v2`` states an older rule and what each option does; ``v1`` is the first text, kept to compare."""
+SYSTEM_MAX: Final = 2600
 SUMMARY_MAX: Final = 1000
 STEP_MAX: Final = 2000
 NOTE_MAX: Final = 300
@@ -106,6 +107,30 @@ _SYSTEM_V2: Final = (
     "- floor (the cluster goes on the real board at one candidate position): choose the first place option "
     "that says OK (it adds no HARD). Never choose a place option that says RAISES HARD. If no place option "
     "is OK, choose retry; when retry is gone, split; when split is not offered, skip.\n"
+    "- fill (the loose parts that belong to no cluster): choose accept.\n"
+    "Each option line says what it does and what it costs. The option marked (default) follows these rules.\n"
+    'Answer with one JSON object that holds the number of one option, such as {"choose": [2]} for '
+    'option [2]. Write nothing else. {"choose": "stop"} means you cannot decide; copperlint then picks '
+    "the default."
+)
+
+_SYSTEM_V3: Final = (
+    "You help place the parts of a printed circuit board one cluster at a time. A cluster is a small group "
+    "of parts that belong together (a chip with its capacitors, a crystal with its load caps). Each message "
+    "is one step. HARD is a count of broken must-not rules: lower is better and above 0 is a fault. SOFT is "
+    "a quality score, lower is better. A step that raises HARD is undone; the person can undo any step.\n"
+    "A step line says Attempt N and whether the run was cut short (by the time limit or the candidate "
+    "budget) or ended on its own. A new seed only helps a run that was cut short, so retry only then. "
+    "From Attempt 4 on, never choose accept or place: split if offered, else skip.\n"
+    "How to choose, by the word after the step number:\n"
+    "- stage (a cluster was packed on a scratch board): if local HARD is 0, choose accept. If local HARD is "
+    "above 0, never accept: choose retry only when the run was cut short, retry is offered and the cluster "
+    "is not a block. Otherwise choose split when the cluster is a block or has 3 or more parts and split is "
+    "offered, else skip.\n"
+    "- floor (the cluster goes on the real board at one candidate position): choose the first place option "
+    "that says OK (it adds no HARD). Never choose a place option that says RAISES HARD. If no place option "
+    "is OK: on Attempt 1 choose retry (it pushes placed parts aside); later choose retry only when the run "
+    "was cut short and retry is offered; otherwise split if offered, else skip.\n"
     "- fill (the loose parts that belong to no cluster): choose accept.\n"
     "Each option line says what it does and what it costs. The option marked (default) follows these rules.\n"
     'Answer with one JSON object that holds the number of one option, such as {"choose": [2]} for '
@@ -196,7 +221,7 @@ def _signed(x: float, nd: int) -> str:
 def system_text(instructions: str = "", *, style: str = DEFAULT_STYLE) -> str:
     """What a step is, how to choose and how to answer. ``instructions`` (the person's, cut to 600 chars)
     is appended."""
-    base = _SYSTEM_V1 if style == "v1" else _SYSTEM_V2
+    base = {"v1": _SYSTEM_V1, "v3": _SYSTEM_V3}.get(style, _SYSTEM_V2)
     text = " ".join(instructions.split())
     if not text:
         return base
@@ -214,15 +239,16 @@ def policy_card(card: Mapping[str, Any]) -> dict[str, Any]:
     The policy retries only a run the clock or the candidate budget cut short (``time_capped``,
     ``out_of_budget``), and retries a floor without a free site once by pushing placed parts aside. The card
     carries no ``evicted`` flag: the runner evicts from a floor's second attempt on, so it follows from
-    ``attempt`` unless the card says so."""
+    ``attempt`` unless the card says so. ``attempts`` is ``card.attempt - 1``, as ``auto`` passes it."""
     cluster = _map(card.get("cluster"))
     cands = [_map(c) for c in _seq(card.get("candidates"))]
     attempt = _int(card.get("attempt"))
-    evicted = card.get("evicted") if "evicted" in card else card.get("phase") == "floor" and attempt > 1
+    failed = max(0, attempt - 1)  # the card counts the step being asked; the policy counts the failed ones
+    evicted = card.get("evicted") if "evicted" in card else card.get("phase") == "floor" and failed > 0
     return {
         "phase": card.get("phase"),
         "blocked": card.get("blocked"),
-        "attempts": attempt,
+        "attempts": failed,
         "time_capped": bool(card.get("time_capped")),
         "out_of_budget": bool(card.get("out_of_budget")),
         "evicted": bool(evicted),
@@ -294,7 +320,7 @@ def _text_v2(card: Mapping[str, Any], phase: str, verb: str) -> str:
                 else f"accept: keep the staged cluster although local HARD is {hard} "
                 "(a must-not rule is still broken)"
             )
-        left = "attempts are left" if attempt < policy.MAX_ATTEMPTS else "no attempts are left"
+        left = "attempts are left" if attempt <= policy.MAX_ATTEMPTS else "no attempts are left"
         if verb == "retry":
             return (
                 "retry: stage it again with a new seed; not needed, local HARD is already 0"
@@ -324,6 +350,29 @@ def _text_v2(card: Mapping[str, Any], phase: str, verb: str) -> str:
     return _TEXT[(phase, verb)]
 
 
+def _text_v3(card: Mapping[str, Any], phase: str, verb: str) -> str:
+    hard = _int(_map(card.get("local")).get("hard"))
+    cut = bool(card.get("time_capped")) or bool(card.get("out_of_budget"))
+    block = _map(card.get("cluster")).get("kind") == "block"
+    if phase == "stage" and verb == "retry":
+        if hard == 0:
+            return "retry: stage it again with a new seed; not needed, local HARD is already 0"
+        if block:
+            return "retry: stage it again with a new seed; not for a block, split it instead"
+        if cut:
+            return (
+                f"retry: stage it again with a new seed; the run was cut short, so it may clear HARD {hard}"
+            )
+        return "retry: stage it again with a new seed; the run ended on its own, so a new seed rarely helps"
+    if phase == "floor" and verb == "retry":
+        if _int(card.get("attempt")) <= 1:
+            return "retry: search again and push placed parts aside; use when no place option is OK"
+        if cut:
+            return "retry: search again with a new seed; the run was cut short, so use it when no place is OK"
+        return "retry: search again with a new seed; the run ended on its own, so a new seed rarely helps"
+    return _text_v2(card, phase, verb)
+
+
 def _base_menu(card: Mapping[str, Any], max_attempts: int, style: str = DEFAULT_STYLE) -> list[MenuItem]:
     phase = str(card.get("phase") or "")
     order = _ORDER.get(phase)
@@ -335,7 +384,7 @@ def _base_menu(card: Mapping[str, Any], max_attempts: int, style: str = DEFAULT_
     for verb in order:
         if allowed is not None and verb not in allowed:
             continue
-        if verb == "retry" and attempt >= max_attempts:
+        if verb == "retry" and attempt > max_attempts:  # ``max_attempts`` failed answers used up
             continue
         if verb == "choose":
             cands = [_map(c) for c in _seq(card.get("candidates"))][:MAX_CANDIDATES]
@@ -344,7 +393,12 @@ def _base_menu(card: Mapping[str, Any], max_attempts: int, style: str = DEFAULT_
                 text = _candidate_text(c) if style == "v1" else _candidate_text_v2(c)
                 items.append(MenuItem(len(items), text, "choose", k))
             continue
-        text = _TEXT[(phase, verb)] if style == "v1" else _text_v2(card, phase, verb)
+        if style == "v1":
+            text = _TEXT[(phase, verb)]
+        elif style == "v3":
+            text = _text_v3(card, phase, verb)
+        else:
+            text = _text_v2(card, phase, verb)
         items.append(MenuItem(len(items), text, verb, None))
     return items
 
@@ -395,8 +449,8 @@ def build_menu(
 ) -> tuple[MenuItem, ...]:
     """The numbered options of a card in a fixed order; ``merge_into`` and ``auto`` are never offered.
 
-    ``retry`` is left out once ``card.attempt >= max_attempts``. With ``show_default`` the default
-    policy's option carries the marker ``(default)``.
+    ``retry`` is left out once ``card.attempt > max_attempts`` (``max_attempts`` failed answers are used up).
+    With ``show_default`` the default policy's option carries the marker ``(default)``.
     """
     items = _base_menu(card, max_attempts, style)
     if not show_default or not items:
@@ -482,6 +536,9 @@ def _step_body(
             )
     else:
         lines.append(f"Attempt {_int(card.get('attempt'))}.")
+    if style == "v3" and phase in ("stage", "floor"):
+        cut = bool(card.get("time_capped")) or bool(card.get("out_of_budget"))
+        lines.append("Run: cut short (time limit or candidate budget)." if cut else "Run: ended on its own.")
     held = [_clip(h, 16) for h in _seq(card.get("held_members"))]
     if held:
         lines.append(

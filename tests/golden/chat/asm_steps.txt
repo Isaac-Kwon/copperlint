@@ -3,6 +3,7 @@ Step 12 of 87, stage. Cluster cl-3f9a0c2d1e "U4 ADS8688": converter, analog, 9 p
 Parts: U4 ADS8688 TSSOP-38; C40 10uF 0402; C41 100nF 0402; C42 10uF 0402; C43 100nF 0402; C44 10uF 0402; C45 100nF 0402; C46 10uF 0402; ... +1 more
 Nets to other clusters: REFIO, SCLK, SDO, CS, AIN0, AIN1. Slack 1.0 mm.
 Staged result: local HARD 0, SOFT 0.42 (PROX-DECAP 0.30, ORDER-A 0.10, ZZ 0.02). Attempt 1. Local HARD is 0: no must-not rule is broken.
+Run: ended on its own.
 Options:
 [0] accept: keep the staged cluster; local HARD is 0, nothing to fix (default)
 [1] retry: stage it again with a new seed; not needed, local HARD is already 0
@@ -16,11 +17,12 @@ Step 12 of 87, floor. Cluster cl-3f9a0c2d1e "U4 ADS8688": converter, analog, 9 p
 Parts: U4 ADS8688 TSSOP-38; C40 10uF 0402; C41 100nF 0402; C42 10uF 0402; C43 100nF 0402; C44 10uF 0402; C45 100nF 0402; C46 10uF 0402; ... +1 more
 Nets to other clusters: REFIO, SCLK, SDO, CS, AIN0, AIN1. Slack 1.0 mm.
 Attempt 1.
+Run: ended on its own.
 Options:
 [0] place at (182.4, 20.0) mm, 0 deg: RAISES HARD (new HARD 1, HARD +1), do not choose
 [1] place at (183.4, 20.0) mm, 90 deg: OK, adds no HARD (SOFT -0.2), 1 parts at slack limit (default)
 [2] place at (184.4, 20.0) mm, 180 deg: OK, adds no HARD (SOFT +0.8), 2 parts at slack limit
-[3] retry: search the candidates again with a new seed; use when no place option is OK
+[3] retry: search again and push placed parts aside; use when no place option is OK
 [4] split: dissolve this group into its children; use when retries are gone and no place is OK
 [5] skip: leave its parts for the fill stage; the last resort when nothing else works
 Last step: accepted; HARD 512 -> 509.

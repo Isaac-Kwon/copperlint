@@ -16,6 +16,7 @@ import argparse
 import hashlib
 import json
 import math
+import random
 import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -307,6 +308,14 @@ def _menu_from(rec: Mapping[str, Any]) -> tuple[ap.MenuItem, ...]:
     return tuple(items)
 
 
+def shuffled(menu: Sequence[ap.MenuItem], default: int, seed: str) -> tuple[tuple[ap.MenuItem, ...], int]:
+    """The menu in a seeded random order (renumbered) and the new position of the default."""
+    order = list(range(len(menu)))
+    random.Random(seed).shuffle(order)
+    items = tuple(ap.MenuItem(n, menu[k].text, menu[k].answer, menu[k].index) for n, k in enumerate(order))
+    return items, (order.index(default) if default >= 0 else -1)
+
+
 def replay(
     steps: Sequence[Mapping[str, Any]],
     provider: ChatProvider,
@@ -322,6 +331,7 @@ def replay(
     steps_file: Mapping[str, Any] | None = None,
     instructions: str = "",
     style: str = ap.DEFAULT_STYLE,
+    shuffle: bool = False,
 ) -> JsonDict:
     """Replay recorded steps against a provider; returns the ``copperlint/assembly-eval@0`` result."""
     system = ap.system_text(instructions, style=style)
@@ -341,6 +351,8 @@ def replay(
         if not menu or default < 0:
             blocked += 1
             continue
+        if shuffle:
+            menu, default = shuffled(menu, default, str(rec.get("step_id")))
         if as_recorded and isinstance(rec.get("sent_text"), str):
             user = str(rec["sent_text"])
         else:
@@ -505,8 +517,9 @@ def _parser() -> argparse.ArgumentParser:
     )
     r.add_argument("--show-default", choices=("on", "off"), default="on")
     r.add_argument(
-        "--style", choices=ap.STYLES, default=ap.DEFAULT_STYLE, help="prompt text: v2 or the first (v1)"
+        "--style", choices=ap.STYLES, default=ap.DEFAULT_STYLE, help="prompt text: v3, v2 or the first (v1)"
     )
+    r.add_argument("--shuffle", action="store_true", help="send the options in a seeded random order")
     r.add_argument("--think", choices=("off", "default"), default="off", help="Ollama: send think=false")
     r.add_argument("--as-recorded", action="store_true", help="send the recorded text and menu")
     r.add_argument("--limit", type=int, default=None)
@@ -598,6 +611,7 @@ def main(argv: Sequence[str] | None = None, *, clock: Callable[[], float] = time
             sent_log=sent,
             steps_file={"name": args.steps.name, "sha256": digest, "steps": len(steps)},
             style=args.style,
+            shuffle=args.shuffle,
         )
     except Unreachable as exc:
         print(f"asm_eval: endpoint unreachable: {exc}", file=sys.stderr)
