@@ -136,6 +136,7 @@ def _cmd_place(ns: argparse.Namespace) -> int:
             result_path=ns.result,
             moves_path=ns.moves,
             overwrite_copy=ns.overwrite_copy,
+            keep_routing=ns.keep_routing,
         )
     except (PipelineError, ValueError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -224,6 +225,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     pl.add_argument("--intent", type=Path, help="design intent YAML")
     pl.add_argument("--anneal", action="store_true", help="add the annealing stage (off by default)")
     pl.add_argument("--move-routed", action="store_true", help="also move parts that have copper attached")
+    pl.add_argument(
+        "--keep-routing",
+        action="store_true",
+        help="scratch mode: keep the old tracks, vias and zone fills in the copy "
+        "(default: remove those of the nets whose parts moved; needs --move-routed)",
+    )
     pl.add_argument(
         "--time-cap",
         type=float,

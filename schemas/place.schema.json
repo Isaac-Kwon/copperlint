@@ -78,6 +78,15 @@
         "proposals": {"type": "object", "required": ["side_flips"], "properties": {"side_flips": {"type": "array", "items": {"type": "object", "required": ["id", "ref", "gain"], "properties": {"id": {"type": "string"}, "ref": {"type": "string"}, "gain": {"type": "number"}}}}}},
         "skipped_rules": {"type": "object", "additionalProperties": {"type": "string"}},
         "routing_rules_worsened": {"type": "boolean"},
+        "routing": {
+          "type": "object",
+          "required": ["stripped", "removed_by_net", "removed"],
+          "properties": {
+            "stripped": {"type": "boolean"},
+            "removed_by_net": {"type": "object", "additionalProperties": {"type": "object"}},
+            "removed": {"type": "object"}
+          }
+        },
         "deterministic": {"type": "boolean"}
       }
     }

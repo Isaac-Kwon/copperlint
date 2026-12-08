@@ -14,6 +14,9 @@ every other byte stays as it was, so ``apply_poses(text, unchanged) == text``. F
 New tracks (``add_tracks``) are inserted as ``(segment ...)`` items after the last existing track, via or arc
 (before the closing parenthesis when there is none); nothing else in the text is touched.
 
+Stale copper of re-placed nets is removed by ``strip_copper`` (whole lines of its tracks, vias and zone
+fills; zone outlines stay).
+
 Side is never written (side changes are not supported). Locks are written only by ``lock_footprints``,
 which the placer calls when asked to lock the groups it packed; an offline session's holds stay holds.
 Coordinates are KiCad board coordinates in nm (not the board-local model frame), angles int millidegrees.
@@ -41,6 +44,7 @@ __all__ = [
     "format_mm",
     "lock_footprints",
     "patch_board",
+    "strip_copper",
     "zone_clearances",
 ]
 
@@ -437,6 +441,70 @@ def add_tracks(text: str, tracks: Sequence[Track], origin: tuple[int, int] = (0,
     if close < 0:
         raise WriterError("board text has no closing parenthesis")
     return text[:close] + block + nl + text[close:]
+
+
+def _net_table(text: str) -> dict[int, str]:
+    out: dict[int, str] = {}
+    for n in _top_level(text, frozenset({"net"})):
+        a = n.atoms()
+        if len(a) >= 2 and a[0].text.isdigit():
+            out[int(a[0].text)] = a[1].value
+    return out
+
+
+def _net_of(node: _List, table: Mapping[int, str]) -> str | None:
+    """Net name of a track, via or zone: ``(net "name")`` or the older ``(net N)`` through the net table."""
+    n = node.find("net")
+    a = n.atoms() if n is not None else []
+    if not a:
+        return None
+    if len(a) >= 2:
+        return a[1].value
+    if a[0].text.startswith('"'):
+        return a[0].value
+    return table.get(int(a[0].text)) if a[0].text.lstrip("-").isdigit() else a[0].text
+
+
+def _line_span(text: str, node: _List) -> tuple[int, int]:
+    """Span of ``node`` widened to the whole lines it occupies when nothing else shares them."""
+    a = text.rfind("\n", 0, node.start) + 1
+    b = node.end
+    if text[a : node.start].strip() == "":
+        rest = text.find("\n", b)
+        tail = text[b:] if rest < 0 else text[b:rest]
+        if tail.strip() == "":
+            return a, len(text) if rest < 0 else rest + 1
+    return node.start, node.end
+
+
+def strip_copper(text: str, nets: Collection[str]) -> tuple[str, dict[str, dict[str, int]]]:
+    """``text`` without the tracks (segments and arcs), vias and zone fills (``filled_polygon`` items; the
+    zone itself and its outline stay) of the nets in ``nets``. Returns the text and, per net that lost
+    something, the counts ``{"tracks", "vias", "zone_fills"}``. Every other byte stays as it was."""
+    wanted = set(nets)
+    if not wanted:
+        return text, {}
+    table = _net_table(text)
+    edits: list[_Edit] = []
+    counts: dict[str, dict[str, int]] = {}
+
+    def bump(net: str, key: str) -> None:
+        counts.setdefault(net, {"tracks": 0, "vias": 0, "zone_fills": 0})[key] += 1
+
+    for node in _top_level(text, frozenset({"segment", "arc", "via", "zone"})):
+        net = _net_of(node, table)
+        if net is None or net not in wanted:
+            continue
+        if node.head == "zone":
+            for fill in node.lists("filled_polygon"):
+                a, b = _line_span(text, fill)
+                edits.append((a, b, ""))
+                bump(net, "zone_fills")
+        else:
+            a, b = _line_span(text, node)
+            edits.append((a, b, ""))
+            bump(net, "vias" if node.head == "via" else "tracks")
+    return _apply_edits(text, edits), {k: counts[k] for k in sorted(counts)}
 
 
 def zone_clearances(text: str) -> list[int]:

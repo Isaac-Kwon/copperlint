@@ -527,3 +527,16 @@ def test_courtyard_one_nanometre_noise_is_snapped() -> None:
     assert _hash_with([noisy]) == base
     # a real 1 um change is not noise
     assert _hash_with(["(xy -1.001 -0.5) (xy 3 -0.5) (xy 3 1.5) (xy -1 1.5)"]) != base
+
+
+def test_outline_gap_within_the_kicad_tolerance_is_closed_with_a_warning() -> None:
+    small = OUTLINE.replace(
+        '(end 100 100) (layer "Edge.Cuts") (uuid "e4")', '(end 100 100.005) (layer "Edge.Cuts") (uuid "e4")'
+    )
+    r = parse_board(board(outline=small))
+    assert [w.kind for w in r.warnings if w.kind == "outline_gap_closed"] == ["outline_gap_closed"]
+    too_big = OUTLINE.replace(
+        '(end 100 100) (layer "Edge.Cuts") (uuid "e4")', '(end 100 100.02) (layer "Edge.Cuts") (uuid "e4")'
+    )
+    with pytest.raises(OutlineOpen, match="0.01 mm"):
+        parse_board(board(outline=too_big))

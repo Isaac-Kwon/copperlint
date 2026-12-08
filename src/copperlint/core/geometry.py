@@ -588,7 +588,14 @@ def _triangulate(r: list[_Pt]) -> list[list[_Pt]]:
 
 def _pieces(poly: Polygon) -> list[list[_Pt]]:
     """Convex CCW pieces covering the polygon (empty when its area is 0)."""
-    r = _ring(poly)
+    return _pieces_of(tuple(_ring(poly)))
+
+
+@lru_cache(maxsize=1 << 15)
+def _pieces_of(ring: tuple[_Pt, ...]) -> list[list[_Pt]]:
+    """``_pieces`` for a ring, cached on its points (a search asks again and again for the unmoved
+    neighbours). The result is shared: callers must not change it."""
+    r = list(ring)
     if _area2_ring(r) == 0:
         return []
     r = _strip_collinear(_ccw(r))
@@ -803,6 +810,11 @@ def _ear_clip_ordered(r: list[_Pt], s: int) -> list[list[_Pt]]:
 
 
 def _canonical_pieces(poly: Polygon) -> list[list[_Pt]]:
+    return _canonical_pieces_of(tuple(_ring(poly)))
+
+
+@lru_cache(maxsize=1 << 15)
+def _canonical_pieces_of(ring: tuple[_Pt, ...]) -> list[list[_Pt]]:
     """Convex CCW pieces covering the polygon, the same set under any start vertex, winding, mirror,
     rotation by a multiple of 90 degrees and translation (empty when the area is 0).
 
@@ -812,7 +824,7 @@ def _canonical_pieces(poly: Polygon) -> list[list[_Pt]]:
     the pieces of all of them are united (each piece lies inside the polygon, so the depth stays a lower
     bound and the set stays invariant).
     """
-    r = _ring(poly)
+    r = list(ring)
     if _area2_ring(r) == 0:
         return []
     r = _strip_collinear(_ccw(r))

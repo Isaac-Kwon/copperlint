@@ -12,6 +12,7 @@ negated relative to the footprint).
 
 from __future__ import annotations
 
+import math
 import re
 from collections import Counter
 from collections.abc import Callable
@@ -64,6 +65,10 @@ MIN_VERSION = 20240108
 
 _ENDPOINT_TOL_NM = 1_000
 _OUTLINE_TOL_NM = 10_000
+"""Edge.Cuts endpoints this close (0.01 mm) are joined: KiCad's own default outline chaining epsilon
+(``DEFAULT_CHAINING_EPSILON_MM`` = 0.01, "the max dist between 2 end points to see them connected").
+A larger gap is a real open outline in KiCad too, and stays an error.
+Bridged gaps above 1 um are warned about."""
 _ARC_SAG_NM = 5_000
 _DEFAULT_THICKNESS_NM = 1_600_000
 _SYMBOL_PATH_RE = re.compile(r"^(/[0-9A-Za-z-]+)+$")
@@ -263,27 +268,57 @@ def _near(p: IPt, q: IPt, tol: int = _ENDPOINT_TOL_NM) -> bool:
     return dx * dx + dy * dy <= tol * tol
 
 
-def _chain(paths: list[list[IPt]], tol: int = _ENDPOINT_TOL_NM) -> tuple[list[list[IPt]], list[list[IPt]]]:
-    """Join open paths at matching endpoints. Returns (closed rings, leftover open chains)."""
+def _dist(p: IPt, q: IPt) -> int:
+    return math.isqrt((p[0] - q[0]) ** 2 + (p[1] - q[1]) ** 2)
+
+
+def _chain(
+    paths: list[list[IPt]],
+    tol: int = _ENDPOINT_TOL_NM,
+    gaps: list[int] | None = None,
+) -> tuple[list[list[IPt]], list[list[IPt]]]:
+    """Join open paths at matching endpoints. Returns (closed rings, leftover open chains).
+
+    ``gaps`` (when given) collects the distance of every join that bridged more than ``_ENDPOINT_TOL_NM``."""
     remaining = [list(p) for p in paths if len(p) >= 2]
     rings: list[list[IPt]] = []
     opens: list[list[IPt]] = []
+
+    def note(a: IPt, b: IPt) -> None:
+        if gaps is not None and (d := _dist(a, b)) > _ENDPOINT_TOL_NM:
+            gaps.append(d)
+
+    return _chain_loop(remaining, rings, opens, tol, note)
+
+
+def _chain_loop(
+    remaining: list[list[IPt]],
+    rings: list[list[IPt]],
+    opens: list[list[IPt]],
+    tol: int,
+    note: Callable[[IPt, IPt], None],
+) -> tuple[list[list[IPt]], list[list[IPt]]]:
     while remaining:
         cur = remaining.pop(0)
         while True:
             if len(cur) >= 3 and _near(cur[0], cur[-1], tol):
+                note(cur[0], cur[-1])
                 while len(cur) > 3 and _near(cur[0], cur[-1], tol):
                     cur.pop()
                 rings.append(_dedupe(cur))
                 break
             for j, other in enumerate(remaining):
                 if _near(cur[-1], other[0], tol):
+                    note(cur[-1], other[0])
                     cur.extend(other[1:])
                 elif _near(cur[-1], other[-1], tol):
+                    note(cur[-1], other[-1])
                     cur.extend(reversed(other[:-1]))
                 elif _near(cur[0], other[-1], tol):
+                    note(cur[0], other[-1])
                     cur[:0] = other[:-1]
                 elif _near(cur[0], other[0], tol):
+                    note(cur[0], other[0])
                     cur[:0] = list(reversed(other[1:]))
                 else:
                     continue
@@ -523,14 +558,22 @@ class _Reader:
             r2, p2 = self.raw_shapes(fitems)
             rings += [_xform(r, fx, fy, rot) for r in r2]
             paths += [_xform(p, fx, fy, rot) for p in p2]
-        closed, opens = _chain(paths, _OUTLINE_TOL_NM)
+        gaps: list[int] = []
+        closed, opens = _chain(paths, _OUTLINE_TOL_NM, gaps)
         rings = [r for r in rings + closed if len(r) >= 3]
         if opens:
             o = opens[0]
             raise OutlineOpen(
-                "Edge.Cuts outline is not closed: gap between "
+                f"Edge.Cuts outline is not closed ({len(opens)} open chains, tolerance "
+                f"{nm_to_mm(_OUTLINE_TOL_NM)} mm): gap between "
                 f"({nm_to_mm(o[0][0])}, {nm_to_mm(o[0][1])}) and "
                 f"({nm_to_mm(o[-1][0])}, {nm_to_mm(o[-1][1])}) mm"
+            )
+        if gaps:
+            self.warn(
+                "outline_gap_closed",
+                f"{len(gaps)} Edge.Cuts joins bridged a gap (largest {nm_to_mm(max(gaps))} mm, "
+                f"within the {nm_to_mm(_OUTLINE_TOL_NM)} mm KiCad chaining tolerance)",
             )
         return rings
 

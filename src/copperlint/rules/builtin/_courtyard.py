@@ -25,10 +25,12 @@ EMPTY_BIG = 1 << 40
 class Rel:
     """A ring around the footprint origin for one rotation and side, with its box and rectangle flag."""
 
-    __slots__ = ("pts", "rect", "x0", "x1", "y0", "y1")
+    __slots__ = ("memo", "pts", "rect", "x0", "x1", "y0", "y1")
 
     def __init__(self, pts: NDArray[np.int64]) -> None:
         self.pts = pts
+        self.memo = True
+        """Long-lived shape (cached per footprint): pair results may be memoised on its identity."""
         xs = pts[:, 0]
         ys = pts[:, 1]
         self.x0 = int(xs.min())
@@ -72,7 +74,34 @@ class Piece:
 
 def piece_of(poly: Polygon) -> Piece:
     """A piece for a polygon that is already in board coordinates."""
-    return Piece(Rel(np.asarray(poly.pts, dtype=np.int64)), 0, 0)
+    rel = Rel(np.asarray(poly.pts, dtype=np.int64))
+    rel.memo = False
+    return Piece(rel, 0, 0)
+
+
+_MEMO: dict[tuple[int, int, int, int], tuple[Rel, Rel, int, int]] = {}
+_MEMO_LIMIT = 400_000
+
+
+def _area_pen(a: Piece, b: Piece) -> tuple[int, int]:
+    """Exact ``(area, penetration)`` of two pieces. Both are invariant under moving the pair together, so
+    they are memoised on the two shapes and the offset between them (the search asks the same relative
+    poses again and again). The entry keeps the shapes alive, so their ids cannot be reused."""
+    memo = a.rel.memo and b.rel.memo
+    key = (id(a.rel), id(b.rel), b.ox - a.ox, b.oy - a.oy)
+    if memo:
+        hit = _MEMO.get(key)
+        if hit is not None:
+            return hit[2], hit[3]
+    pa, pb = a.poly(), b.poly()
+    area = overlap_area(pa, pb)
+    if not memo:
+        return area, penetration(pa, pb) if area > 0 else 0
+    pen = penetration(pa, pb) if area > 0 else 0
+    if len(_MEMO) >= _MEMO_LIMIT:
+        _MEMO.clear()
+    _MEMO[key] = (a.rel, b.rel, area, pen)
+    return area, pen
 
 
 def pair_overlap(a: Piece, b: Piece) -> tuple[int, int, bool, int]:
@@ -87,11 +116,14 @@ def pair_overlap(a: Piece, b: Piece) -> tuple[int, int, bool, int]:
     h = min(a.y1, b.y1) - max(a.y0, b.y0)
     if w <= 0 or h <= 0:
         return 0, 0, True, 1
-    pa, pb = a.poly(), b.poly()
-    area = overlap_area(pa, pb)
-    if area <= 0:
-        return 0, 0, True, 1
-    pen = penetration(pa, pb)
+    if a.rel.rect and b.rel.rect:
+        # Two axis-aligned rectangles: the kernel's own closed form, without building polygons.
+        area = w * h
+        pen = min(b.x1 - a.x0, a.x1 - b.x0, b.y1 - a.y0, a.y1 - b.y0)
+    else:
+        area, pen = _area_pen(a, b)
+        if area <= 0:
+            return 0, 0, True, 1
     if a.rel.rect and b.rel.rect:
         right, left = b.x1 - a.x0, a.x1 - b.x0
         up, down = b.y1 - a.y0, a.y1 - b.y0

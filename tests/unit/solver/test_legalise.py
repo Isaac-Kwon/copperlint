@@ -190,3 +190,39 @@ def test_overlap_the_rule_lets_through_does_not_block_a_site() -> None:
     # 0.5 mm overlap (< 1 mm margin): free; 1.5 mm overlap: not free
     assert occ.free(b, shapes.placed(b, 8_500_000, 5 * MM, 0, 0))
     assert not occ.free(b, shapes.placed(b, 7_500_000, 5 * MM, 0, 0))
+
+
+def test_reserved_big_part_keeps_its_site_and_the_small_parts_make_room() -> None:
+    # 20 mm board; B is 12 mm square and starts off the board; S1 and S2 sit where B would fit, F is locked.
+    from copperlint.solver.place.geom import outline_box
+    from copperlint.solver.place.legalise import reserve_sites
+
+    outline = Outline(rect(0, 0, 20 * MM, 20 * MM))
+    static, pl, rt = build(
+        [
+            Part("B", 12 * MM, 12 * MM, 26 * MM, 10 * MM),
+            Part("S1", 2 * MM, 2 * MM, 9 * MM, 10 * MM),
+            Part("S2", 2 * MM, 2 * MM, 12 * MM, 9 * MM),
+            Part("F", 2 * MM, 2 * MM, 3 * MM, 3 * MM, locked=True),
+        ],
+        outline,
+    )
+    config = PlaceConfig()
+    obj = Objective.create(static, pl, rt, {}, FAB, RULESET, {}, config)
+    cons = build_constraints(static, pl, rt, {}, {}, config)
+    rec = Recorder(static, config)
+    rec.attach(obj)
+    rec.begin("legalise", obj)
+    shapes = Shapes(static)
+    area = {row(static, r): a for r, a in (("B", 144), ("S1", 4), ("S2", 4), ("F", 4))}
+    held = reserve_sites(obj, cons, shapes, rec, {r: a * MM * MM for r, a in area.items()})
+    b = row(static, "B")
+    assert held == [b]
+    x, y, rot, side = obj.pose(b)
+    box = shapes.placed(b, x, y, rot, side)[0]
+    ob = outline_box(pl.outline)
+    assert box is not None and box[0] >= ob[0] and box[2] <= ob[2] and box[1] >= ob[1] and box[3] <= ob[3]
+    pose_b = obj.pose(b)
+    res = legalise(obj, cons, shapes, rec, hold=held)
+    assert obj.pose(b) == pose_b and not res.unplaceable
+    assert obj.key()[:2] == (0, 0)

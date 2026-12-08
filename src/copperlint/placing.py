@@ -16,9 +16,9 @@ from pathlib import Path
 from typing import Any, Final
 
 from copperlint import __version__
-from copperlint.core.model import BoardStatic, Placement
+from copperlint.core.model import BoardStatic, Placement, Routing
 from copperlint.core.units import nm_to_mm, round_cost
-from copperlint.io.kicad_file.writer import lock_footprints, patch_board
+from copperlint.io.kicad_file.writer import lock_footprints, patch_board, strip_copper
 from copperlint.pipeline import (
     ROOT,
     PipelineError,
@@ -185,8 +185,13 @@ def place_board(
     result_path: Path | None = None,
     moves_path: Path | None = None,
     overwrite_copy: bool = False,
+    keep_routing: bool = False,
 ) -> PlaceOutcome:
-    """Place ``board`` and write the patched copy ``out``, the result file and optionally the move log."""
+    """Place ``board`` and write the patched copy ``out``, the result file and optionally the move log.
+
+    Scratch mode on a routed board moves every part and, in the copy only, removes the tracks, vias and zone
+    fills of the nets whose parts moved (the old copper no longer fits the new placement); the result lists
+    what was removed. ``keep_routing`` keeps the old copper in the copy and needs ``move_routed``."""
     cfg = config or PlaceConfig()
     check_output_path(board, out, overwrite_copy)
     if moves_path is not None and cfg.log_level != "accepted":
@@ -194,10 +199,12 @@ def place_board(
     _, read = _load_text_and_board(board)
     raw = board.read_bytes().decode("utf-8")
     static, start, routing = read.static, read.placement, read.routing
-    if cfg.mode == "scratch" and (routing.tracks or routing.arcs or routing.vias) and not cfg.move_routed:
-        raise PipelineError(
-            "scratch mode on a routed board needs --move-routed (the old copper stays in the copy)"
-        )
+    routed = bool(routing.tracks or routing.arcs or routing.vias)
+    strip = cfg.mode == "scratch" and routed and not keep_routing
+    if strip and not cfg.move_routed:
+        cfg = replace(cfg, move_routed=True)
+    elif cfg.mode == "scratch" and routed and not cfg.move_routed:
+        raise PipelineError("--keep-routing in scratch mode on a routed board needs --move-routed")
     fab_doc, intent_doc = load_fab(fab), load_intent(intent)
     rs = default_ruleset()
     facts = _board_provider(raw, read, None)(static, start, routing, intent_doc)
@@ -206,8 +213,15 @@ def place_board(
     res = place(static, start, routing, intent_doc, fab_doc, rs, facts, cfg, clock=clock)
     wall = time.monotonic() - t0
     before = lint(static, start, routing, intent_doc, fab_doc, rs, facts=facts)
+    removed: dict[str, dict[str, int]] = {}
+    patched = patch_board(raw, static, start, res.placement)
+    if strip:
+        nets = sorted({p.net for i in res.moved for p in static.footprints[i].pads if p.net is not None})
+        patched, removed = strip_copper(patched, nets)
+        routing = _without_nets(routing, set(nets))
     after = lint(static, res.placement, routing, intent_doc, fab_doc, rs, facts=facts)
     body = build_body(static, res, cfg, before, after)
+    body["routing"] = _routing_json(strip, removed)
     body["routing_rules_worsened"] = _routing_worsened(body)
     doc: dict[str, Any] = {
         "schema": PLACE_SCHEMA,
@@ -219,7 +233,6 @@ def place_board(
         },
         "body": body,
     }
-    patched = patch_board(raw, static, start, res.placement)
     if cfg.lock_packed_groups:
         patched = lock_footprints(patched, [static.footprints[i].fp_uuid for i in res.packed])
     out.write_bytes(patched.encode("utf-8"))
@@ -229,6 +242,25 @@ def place_board(
     if moves_path is not None:
         moves_path.write_bytes(log)
     return PlaceOutcome(doc, out, rp, log, patched)
+
+
+def _without_nets(routing: Routing, nets: set[str]) -> Routing:
+    """``routing`` as the copy reads it after ``strip_copper``: no copper of ``nets``, zone fills emptied."""
+    return Routing(
+        tuple(t for t in routing.tracks if t.net not in nets),
+        tuple(a for a in routing.arcs if a.net not in nets),
+        tuple(v for v in routing.vias if v.net not in nets),
+        tuple(replace(z, filled=()) if z.net in nets else z for z in routing.zones),
+    )
+
+
+def _routing_json(stripped: bool, removed: Mapping[str, Mapping[str, int]]) -> dict[str, Any]:
+    totals = {k: sum(c[k] for c in removed.values()) for k in ("tracks", "vias", "zone_fills")}
+    return {
+        "stripped": stripped,
+        "removed_by_net": {n: dict(c) for n, c in removed.items()},
+        "removed": totals,
+    }
 
 
 def _routing_worsened(body: Mapping[str, Any]) -> bool:
@@ -255,6 +287,13 @@ def summary_text(doc: Mapping[str, Any]) -> str:
         lines.append(
             f"  {st['name']:<12} {st['status']:<8} candidates {st['candidates']:>7}"
             f"  accepted {st['accepted']:>5}  {st['stopped']}"
+        )
+    r = b.get("routing")
+    if r and r["stripped"]:
+        t = r["removed"]
+        lines.append(
+            f"  routing removed in the copy ({len(r['removed_by_net'])} nets): {t['tracks']} tracks, "
+            f"{t['vias']} vias, {t['zone_fills']} zone fills"
         )
     for u in b["unplaceable"]:
         lines.append(f"  unplaceable {u['ref']}: {u['reason']}")

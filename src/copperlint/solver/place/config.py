@@ -28,7 +28,7 @@ class PlaceConfig:
     deferred: tuple[str, ...] = ()
     """Rule ids evaluated lazily like deferred rules even if they declare no ``every_n``."""
     shaping_scale: float = 1.0
-    legalise_passes: int = 3
+    legalise_passes: int = 8
     legalise_max_candidates: int = 2000
     polish_max_passes: int = 20
     max_candidates: int = 2_000_000

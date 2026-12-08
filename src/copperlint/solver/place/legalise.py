@@ -9,7 +9,7 @@ one the lowest ``(hard change, search value)`` wins, ties by enumeration order.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -28,11 +28,20 @@ from copperlint.solver.place.explain import Recorder
 from copperlint.solver.place.geom import Box, Shapes, boxes_overlap, outline_box
 from copperlint.solver.place.objective import Objective
 
-__all__ = ["LegaliseResult", "Occupancy", "legalise", "legalise_row", "push_row", "ring_points"]
+__all__ = [
+    "LegaliseResult",
+    "Occupancy",
+    "legalise",
+    "legalise_row",
+    "push_row",
+    "reserve_sites",
+    "ring_points",
+]
 
 _FAR = 1 << 40
 PUSH_ENUM_LIMIT = 12_000
 FREE_SITE_ENUM_LIMIT = 30_000
+RESERVE_ENUM_LIMIT = 120_000
 OVERHANG_PENALTY = 1 << 60
 """Added to a push site whose courtyard leaves the board, so such sites come last."""
 """Candidate poses a push looks at before it takes the best few (a count, so runs stay reproducible)."""
@@ -443,6 +452,53 @@ def push_row(
     return []
 
 
+BIG_SHARE = 0.06
+"""A part whose courtyard box covers this share of the outline box is big enough to need a site of its own."""
+MAX_RESERVED = 4
+
+
+def reserve_sites(
+    obj: Objective, cons: Constraints, shapes: Shapes, rec: Recorder, area: Mapping[int, int]
+) -> list[int]:
+    """Give the biggest movable parts their sites before the rest is legalised.
+
+    A part that covers a large share of the board only fits where nothing else has been put, and the small
+    parts fill the board first when everything is legalised in one go. Largest first (ties by row), each
+    big part takes the nearest pose that is on the board and clear of the frozen parts and of the big parts
+    placed before it, ignoring every other movable part (those make room afterwards). A part whose pose
+    already qualifies stays. Returns the reserved rows; the search is bounded by counts only."""
+    oline = outline_box(obj.base.outline)
+    share = (oline[2] - oline[0]) * (oline[3] - oline[1]) * BIG_SHARE
+    bigs = sorted(
+        (r for r in range(obj.n) if cons.movable(r) and area.get(r, 0) >= share), key=lambda r: (-area[r], r)
+    )
+    bigs = bigs[:MAX_RESERVED]
+    if not bigs:
+        return []
+    occ = Occupancy(shapes, obj)
+    for r in range(obj.n):
+        if cons.movable(r):
+            occ.boxes[:, 0:2, r] = _FAR
+            occ.boxes[:, 2:4, r] = -_FAR
+    reserved: list[int] = []
+    for r in bigs:
+        x, y, rot, side = obj.pose(r)
+        placed = shapes.placed(r, x, y, rot, side)
+        if not (
+            _on_board(shapes, r, x, y, rot, side, oline, True)
+            and occ.free(r, placed)
+            and not occ.in_keepout(0, placed[0])
+            and not occ.in_keepout(1, placed[1])
+        ):
+            site = _free_site(obj, cons, shapes, occ, r, {}, oline, limit=RESERVE_ENUM_LIMIT)
+            if site is not None:
+                mv = Move((r,), (site[0],), (site[1],), (site[2],), (side,))
+                rec.commit(obj, "reserve", mv, obj.evaluate(mv, exact=False))
+        occ.update(r, obj.pose(r))
+        reserved.append(r)
+    return reserved
+
+
 def legalise(
     obj: Objective,
     cons: Constraints,
@@ -453,28 +509,43 @@ def legalise(
     passes: int | None = None,
     kind: str = "legalise",
     by_area: Mapping[int, int] | None = None,
+    hold: Collection[int] = (),
 ) -> LegaliseResult:
-    """Legalise ``rows`` (default: every unfrozen, non-macro row involved in a HARD violation)."""
+    """Legalise ``rows`` (default: every unfrozen, non-macro row involved in a HARD violation).
+
+    ``hold``: reserved rows (see ``reserve_sites``). A held row is not moved to resolve an overlap with
+    movable parts that are not held: they make room. It still moves for a violation that no other part can
+    resolve (the outline, a frozen part)."""
     cfg = obj.config
+    held = frozenset(hold)
     n_pass = cfg.legalise_passes if passes is None else passes
     occ = Occupancy(shapes, obj)
     moved: list[int] = []
     unplaceable: dict[int, str] = {}
 
+    solo: set[int] = set()
+
     def involvement() -> tuple[dict[int, int], dict[int, set[str]]]:
         mag: dict[int, int] = {}
         why: dict[int, set[str]] = {}
+        solo.clear()
         for v in obj.hard_violations():
-            for key in v.ids:
-                r = obj.static.index.get(key)
+            members = [obj.static.index.get(key) for key in v.ids]
+            for r in members:
                 if r is not None:
                     mag[r] = max(mag.get(r, 0), v.magnitude or 0)
                     why.setdefault(r, set()).add(v.rule)
+                    if not any(
+                        o is not None and o != r and cons.movable(o) and o not in held for o in members
+                    ):
+                        solo.add(r)
         return mag, why
 
     for _ in range(n_pass):
         mag, why = involvement()
-        targets = [r for r in mag if cons.movable(r) and (rows is None or r in rows)]
+        targets = [
+            r for r in mag if cons.movable(r) and (rows is None or r in rows) and (r not in held or r in solo)
+        ]
         if by_area is None:
             targets.sort(key=lambda r: (-mag[r], r))
         else:
@@ -489,7 +560,7 @@ def legalise(
                 # earlier moves of this pass may have cleared the row; the exact answer, not a box test
                 _, now = involvement()
                 dirty = False
-            if r not in now:
+            if r not in now or (r in held and r not in solo):
                 continue
             res = legalise_row(
                 obj, cons, shapes, occ, rec, r, max_candidates=cfg.legalise_max_candidates, kind=kind

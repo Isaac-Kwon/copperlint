@@ -14,7 +14,7 @@ from copperlint.solver.place.constraints import Constraints
 from copperlint.solver.place.explain import Recorder
 from copperlint.solver.place.geom import Box, Shapes, boxes_overlap, outline_box
 from copperlint.solver.place.groups import Group
-from copperlint.solver.place.legalise import legalise
+from copperlint.solver.place.legalise import legalise, reserve_sites
 from copperlint.solver.place.moves import Mover
 from copperlint.solver.place.objective import Objective
 
@@ -194,4 +194,5 @@ def initial_stage(
     for r in range(obj.n):
         b = mover.box_of(r)
         area[r] = 0 if b is None else (b[2] - b[0]) * (b[3] - b[1])
-    legalise(obj, cons, shapes, rec, by_area=area)
+    held = reserve_sites(obj, cons, shapes, rec, area)
+    legalise(obj, cons, shapes, rec, by_area=area, hold=held)

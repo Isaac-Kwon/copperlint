@@ -106,9 +106,26 @@ def test_cli_refuses_the_input_path(capsys: pytest.CaptureFixture[str]) -> None:
     assert "refusing" in capsys.readouterr().err
 
 
-def test_scratch_on_a_routed_board_needs_move_routed(tmp_path: Path) -> None:
+def test_keep_routing_in_scratch_needs_move_routed(tmp_path: Path) -> None:
     with pytest.raises(PipelineError, match="move-routed"):
-        place_board(BOARD, tmp_path / "o.kicad_pcb", config=PlaceConfig(mode="scratch"))
+        place_board(BOARD, tmp_path / "o.kicad_pcb", config=PlaceConfig(mode="scratch"), keep_routing=True)
+
+
+def test_scratch_strips_old_copper_of_moved_nets_in_the_copy_only(tmp_path: Path) -> None:
+    before = BOARD.read_bytes()
+    cfg = PlaceConfig(mode="scratch", max_candidates=6000, polish_max_passes=1)
+    res = place_board(BOARD, tmp_path / "s.kicad_pcb", config=cfg)
+    assert BOARD.read_bytes() == before
+    info = res.result["body"]["routing"]
+    assert info["stripped"] and info["removed_by_net"]
+    assert sum(info["removed"].values()) > 0
+    a, b = load_board(BOARD).routing, load_board(res.out).routing
+    assert len(b.tracks) + len(b.arcs) + len(b.vias) < len(a.tracks) + len(a.arcs) + len(a.vias)
+    assert len(b.zones) == len(a.zones)
+    for net, c in info["removed_by_net"].items():
+        assert not any(t.net == net for t in b.tracks)
+        assert not any(v.net == net for v in b.vias)
+        assert c["tracks"] + c["vias"] + c["zone_fills"] > 0
 
 
 def _cli(out: Path, hash_seed: str) -> tuple[bytes, bytes, str]:
