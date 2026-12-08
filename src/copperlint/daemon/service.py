@@ -246,8 +246,19 @@ class Daemon:
             self._factory = _default_factory()
         return self._factory
 
-    def open_session(self, spec: SessionSpec) -> JsonDict:
-        """A new board session, or the existing one for the same key."""
+    def existing_session(self, spec: SessionSpec) -> str | None:
+        """Id of the open session for the same board or socket, if any."""
+        with self._lock:
+            sid = self._keys.get(spec.key())
+            return sid if sid is not None and sid in self._sessions else None
+
+    def open_session(self, spec: SessionSpec, *, fresh: bool = False) -> JsonDict:
+        """A new board session, or the existing one for the same key. With ``fresh`` an existing one is
+        closed first (an open transaction is committed through the HARD gate) and the board is read again."""
+        if fresh:
+            old = self.existing_session(spec)
+            if old is not None:
+                self.close_session(old)
         with self._lock:
             sid = self._keys.get(spec.key())
             if sid is not None and sid in self._sessions:

@@ -11,6 +11,7 @@ import difflib
 import functools
 import json
 import logging
+import math
 import re
 import threading
 import time
@@ -302,6 +303,42 @@ def group_actions(fix: Mapping[str, Any], members: Sequence[str]) -> list[JsonDi
     return out
 
 
+GROUPABLE_RULES: Final = frozenset({"HARD-OUTLINE"})
+"""Rules whose findings repeat one fix shape per part, so one preview can repair all of them."""
+GROUP_ACTIONS: Final = 20
+"""preview_actions takes at most this many actions."""
+
+
+def group_fixes(rows: Sequence[Mapping[str, Any]]) -> list[JsonDict]:
+    """One suggested action set per groupable rule with at least two parts to fix: each part's first
+    executable fix entry, in report order, at most ``GROUP_ACTIONS`` (``more`` counts the rest)."""
+    by_rule: dict[str, dict[str, JsonDict]] = {}
+    for v in rows:
+        rule = str(v["rule"])
+        if rule not in GROUPABLE_RULES:
+            continue
+        for f in v.get("fix", []):
+            if f["tool"] not in schemas.EXECUTABLE_ACTIONS:
+                continue
+            ref = str(f["args"].get("ref", ""))
+            if ref:
+                by_rule.setdefault(rule, {}).setdefault(ref, {"tool": f["tool"], "args": dict(f["args"])})
+            break
+    out: list[JsonDict] = []
+    for rule in sorted(by_rule):
+        acts = list(by_rule[rule].values())
+        if len(acts) >= 2:
+            out.append(
+                {
+                    "rule": rule,
+                    "refs": [a["args"]["ref"] for a in acts[:GROUP_ACTIONS]],
+                    "actions": acts[:GROUP_ACTIONS],
+                    "more": max(0, len(acts) - GROUP_ACTIONS),
+                }
+            )
+    return out
+
+
 def compact_violation(
     v: Mapping[str, Any],
     *,
@@ -327,6 +364,8 @@ def compact_violation(
     for k in ("at_mm", "magnitude_mm", "cost", "side", "pins"):
         if v.get(k) is not None:
             out[k] = v[k]
+    if v.get("stale_routing"):
+        out["stale_routing"] = True
     src = v.get("limit_source")
     if isinstance(src, Mapping):
         out["limit_layer"] = src["layer"]
@@ -562,10 +601,29 @@ def t_open_session(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
             fab=args.get("fab"),
             project_exclusions=excl,
         )
-    info = env.daemon.open_session(spec)
+    fresh = bool(args.get("fresh", False))
+    before = env.daemon.existing_session(spec)
+    edited = False
+    if before is not None:
+        edited = bool(env.daemon.get_session(before).info().get("checkpoints"))
+    info = env.daemon.open_session(spec, fresh=fresh)
     s = env.daemon.get_session(info["session"])
     ms.touched.add(s.sid)
-    return _summary(env, ms, s, info)
+    out = _summary(env, ms, s, info)
+    out["already_open"] = before is not None and not fresh
+    out["unapplied_edits"] = edited and not fresh
+    if before is not None and fresh:
+        out["replaced"] = before
+        out["note"] = f"{before} was closed and the board read again as {s.sid}" + (
+            "; its steps are gone (only export_copy output survives)" if edited else ""
+        )
+    elif before is not None:
+        out["note"] = (
+            f"this board is already open as {s.sid}"
+            + (" and holds steps that are not exported (export_copy writes them)" if edited else "")
+            + "; pass fresh: true to close it and read the file again"
+        )
+    return out
 
 
 def t_get_board_summary(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
@@ -713,6 +771,26 @@ def _fetch_report(s: BoardSessionService, state_hash: str | None, drc: bool) -> 
     return rep
 
 
+def _stale_routing(
+    info: Mapping[str, Any], violations: Sequence[Mapping[str, Any]]
+) -> tuple[frozenset[str], JsonDict | None]:
+    """Ids of routing-derived soft findings on parts moved since the board was read, and a summary of them.
+    Their copper was routed for the old site; no placement action removes the cost. Reporting only."""
+    moved = set(info.get("moved_refs") or [])
+    rules = set(info.get("routing_rules") or [])
+    if not moved or not rules:
+        return frozenset(), None
+    hits = [v for v in violations if v["rule"] in rules and moved & set(v.get("refs", []))]
+    if not hits:
+        return frozenset(), None
+    note: JsonDict = {
+        "count": len(hits),
+        "cost": round(math.fsum(float(v.get("cost") or 0.0) for v in hits), 6),
+        "refs": sorted({r for v in hits for r in v.get("refs", []) if r in moved}, key=_natural),
+    }
+    return frozenset(v["id"] for v in hits), note
+
+
 def t_get_lint_report(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
     s = _session(env, ms, args)
     sid = s.sid
@@ -764,7 +842,9 @@ def t_get_lint_report(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
             since = _since(args["since_hash"], report, base)
 
     ctx: JsonDict = {"hint": HINT_LIMIT, "fixes": None, "summary": summary, "since": since}
+    ctx["group_fixes"] = group_fixes(rows) if first else []
     groups = _crystal_groups(s)
+    stale_ids, stale_note = _stale_routing(s.info(), body["violations"])
 
     def build(chunk: Sequence[Mapping[str, Any]]) -> JsonDict:
         end = offset + len(chunk)
@@ -773,7 +853,7 @@ def t_get_lint_report(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
             "state_hash": state_hash,
             "violations": [
                 compact_violation(
-                    v,
+                    {**v, "stale_routing": True} if v["id"] in stale_ids else v,
                     include_ids=filters["include_ids"],
                     hint_limit=ctx["hint"],
                     fix_limit=ctx["fixes"],
@@ -793,6 +873,10 @@ def t_get_lint_report(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
             out["summary"] = ctx["summary"]
         if ctx["since"] is not None:
             out["since"] = ctx["since"]
+        if ctx["group_fixes"]:
+            out["group_fixes"] = ctx["group_fixes"]
+        if first and stale_note is not None:
+            out["stale_routing"] = stale_note
         if ignored:
             out["ignored_args"] = ignored
         return out
@@ -830,6 +914,7 @@ def t_get_lint_report(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
         short_hint,
         one_fix,
         trim_notes,
+        lambda: ctx.update(group_fixes=[]),
     ]
     limit = int(filters["top"])
     out: JsonDict = {}

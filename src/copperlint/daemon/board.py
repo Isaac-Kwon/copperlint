@@ -25,6 +25,7 @@ import hashlib
 import itertools
 import json
 import logging
+import math
 import os
 import queue
 import shutil
@@ -81,7 +82,7 @@ from copperlint.daemon.views import (
 )
 from copperlint.daemon.watcher import Backoff, BoxWatch, Debouncer, placement_interval
 from copperlint.io.kicad_file.reader import ReadError, ReadResult, parse_board
-from copperlint.rules.base import Move
+from copperlint.rules.base import Move, holds_routing
 from copperlint.rules.engine import lint
 from copperlint.rules.registry import RuleSet
 from copperlint.session.transaction import (
@@ -321,6 +322,7 @@ class BoardSession:
         self._tx_owner: str | None = None
         self._agent_locks: set[str] = set()
         self._serves: tuple[str, list[JsonDict]] | None = None
+        self._home: tuple[Any, dict[str, JsonDict]] | None = None
         """Footprint uuids an agent's lock action holds (offline), for the refusal message only."""
         self._tx_auto = False
         self._tx_last = 0.0
@@ -823,6 +825,48 @@ class BoardSession:
             if self._read is not None and self._live is not None:
                 self._snap_static = (self._read.static, self._placement_of(self._live), self._read.routing)
 
+    def _routing_rules(self) -> frozenset[str]:
+        """Soft rules that read copper (tracks, vias, zones) or hold copper-dependent findings fixed."""
+        if self._ruleset is None:
+            return frozenset()
+        return frozenset(
+            r.id for r in self._ruleset.rules if r.tier == "SOFT" and (r.needs or holds_routing(r))
+        )
+
+    def _moved_refs(self, placement: Placement) -> list[str]:
+        """Refs of footprints whose pose differs from the board as it was read: their routed copper still
+        sits where the part was."""
+        if self._read is None:
+            return []
+        base = self._read.placement
+        moved = (
+            (placement.x != base.x)
+            | (placement.y != base.y)
+            | (placement.rot != base.rot)
+            | (placement.side != base.side)
+        )
+        refs = [self._read.static.footprints[int(i)].ref for i in moved.nonzero()[0]]
+        return sorted(refs, key=natural_key)
+
+    def _stale_routing(
+        self, placement: Placement, violations: Sequence[Mapping[str, Any]]
+    ) -> JsonDict | None:
+        """Routing-derived findings on moved parts: ``{refs, count, cost, ids}`` or None when there are none.
+        A reporting aid only: the findings stay in the report and in every total."""
+        moved = set(self._moved_refs(placement))
+        rules = self._routing_rules()
+        if not moved or not rules:
+            return None
+        hits = [v for v in violations if v["rule"] in rules and moved & set(v.get("refs", []))]
+        if not hits:
+            return None
+        return {
+            "count": len(hits),
+            "cost": round(math.fsum(float(v.get("cost") or 0.0) for v in hits), 6),
+            "refs": sorted({r for v in hits for r in v.get("refs", []) if r in moved}, key=natural_key),
+            "ids": [v["id"] for v in hits],
+        }
+
     def _build_info(self) -> JsonDict:
         body = self._report.get("body", {}) if self._report else {}
         summary = body.get("summary")
@@ -862,6 +906,8 @@ class BoardSession:
             "drc": self._drc_view(),
             "base_file_changed": self._base_file_changed,
             "queued_commands": len(self._queued),
+            "moved_refs": self._moved_refs(self._placement_of(live)) if live is not None else [],
+            "routing_rules": sorted(self._routing_rules()),
         }
 
     def _outline_bbox_mm(self) -> list[float] | None:
@@ -999,8 +1045,26 @@ class BoardSession:
         if ctx is None:
             return None
         rows = serving(self._static, placement, self._intent_doc, ctx)
+        home = self._home_serves(ctx)
+        for r in rows:
+            h0 = home.get(r["cap_id"])
+            if h0 is not None and h0["ic_id"] != r["ic_id"]:
+                r["home_ic"] = h0["ic"]
+                r["home_pin"] = h0["pin"]
+                r["home_distance_mm"] = h0["distance_mm"]
         self._serves = (h, rows)
         return rows
+
+    def _home_serves(self, ctx: Any) -> dict[str, JsonDict]:
+        """Capacitor id to its row in the assignment of the placement the session was opened with (the
+        layout as it was read), the best record of which IC a capacitor was placed for."""
+        from copperlint.rules.builtin.prox_decap import serving
+
+        assert self._read is not None
+        if self._home is None or self._home[0] is not self._read:
+            rows = serving(self._static, self._read.placement, self._intent_doc, ctx)
+            self._home = (self._read, {r["cap_id"]: r for r in rows})
+        return self._home[1]
 
     def history(self) -> list[JsonDict]:
         with self._snap_lock:
@@ -1556,9 +1620,11 @@ class BoardSession:
                 }
             )
         refused = res.refused
+        failed_rows = res.legalise_failed_rows()
+        failed_refs = [static.footprints[r].ref for r in failed_rows]
         sb = score_view(prep.before["body"]["summary"])
         sa = score_view(prep.after["body"]["summary"])
-        return {
+        out: JsonDict = {
             "session": self.sid,
             "state_hash_before": prep.before["body"]["state_hash"],
             "state_hash_after": prep.after["body"]["state_hash"],
@@ -1569,8 +1635,23 @@ class BoardSession:
             "delta": delta_view(sb, sa),
             "improves": score_key(sa) < score_key(sb),
             "would_raise_hard": sa["hard"] > sb["hard"],
+            "legalise_failed": bool(failed_rows),
+            "legalise_failed_refs": failed_refs,
             "violations": violation_diff(prep.before["body"]["violations"], prep.after["body"]["violations"]),
         }
+        stale = self._stale_routing(prep.final, prep.after["body"]["violations"])
+        if stale is not None:
+            ids = set(stale["ids"])
+            out["stale_routing"] = {
+                "count": stale["count"],
+                "cost": stale["cost"],
+                "refs": stale["refs"],
+                "soft_cost_without": round(float(sa["soft_cost"]) - stale["cost"], 6),
+            }
+            for v in out["violations"]["new"]:
+                if v["id"] in ids:
+                    v["stale_routing"] = True
+        return out
 
     def preview(
         self,

@@ -16,14 +16,14 @@ and footprints held by the session (``held``). Side changes are refused (``flip_
 from __future__ import annotations
 
 import math
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Final
 
 import numpy as np
 from numpy.typing import NDArray
 
-from copperlint.core.geometry import point_in, point_to_board, to_board
+from copperlint.core.geometry import point_locator, point_to_board, to_board
 from copperlint.core.model import BoardStatic, Placement, Point
 from copperlint.core.units import FULL_TURN_MDEG, KERNEL_LIMIT_NM, deg_to_mdeg, div_round, mm_to_nm
 from copperlint.rules.base import Move
@@ -58,6 +58,8 @@ MAX_LEGALISE_WORK: Final = 200_000
 """Estimated polygon work one legalise may spend: per exact check, the moved footprint's courtyard vertex
 count times that of every footprint whose courtyard box it touches (exact overlap cost grows with these
 products, about 1-4 us per unit). Deterministic, unlike a time limit."""
+SWEEP_LEGALISE_EVALS: Final = 6_000
+"""Exact HARD checks of the rotation sweep a legalise falls back to when no site works as it is turned."""
 ADJACENT_LEGALISE_EVALS: Final = 4_000
 """Budgets per ``place_adjacent`` candidate."""
 ADJACENT_LEGALISE_WORK: Final = 60_000
@@ -123,6 +125,8 @@ class ActionResult:
     legalised: bool = False
     legalise_failed: bool = False
     error: ActionError | None = None
+    row: int | None = None
+    """The part a legalise / place_adjacent action worked on."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -133,6 +137,12 @@ class Resolution:
     """At the final placement."""
     auto_legalised: tuple[int, ...] = ()
     auto_legalise_failed: tuple[int, ...] = ()
+
+    def legalise_failed_rows(self) -> tuple[int, ...]:
+        """Rows whose legalise failed and that no later automatic legalise repaired, ascending."""
+        rows = {r.row for r in self.results if r.legalise_failed and r.row is not None}
+        rows |= set(self.auto_legalise_failed)
+        return tuple(sorted(rows - set(self.auto_legalised)))
 
     @property
     def final(self) -> Placement:
@@ -368,12 +378,65 @@ class _Ctx:
         self._extremes: dict[tuple[int, int, int], tuple[Box, tuple[Point, ...]] | None] = {}
         self._boxes: tuple[Placement, NDArray[np.int64], NDArray[np.int64]] | None = None
         self.last_search_evals = 0
+        self._outline_cache: tuple[Box | None] | None = None
+        self._locators: tuple[Callable[[Point], int], tuple[Callable[[Point], int], ...]] | None = None
+        self._limits: dict[int, list[frozenset[int]] | None] = {}
+        self._admissible: dict[tuple[int, int, int, int], bool] = {}
 
     def _extreme(self, row: int, rot: int, side: int) -> tuple[Box, tuple[Point, ...]] | None:
         key = (row, rot, side)
         if key not in self._extremes:
             self._extremes[key] = _rel_extremes(self.static, row, rot, side)
         return self._extremes[key]
+
+    def _orient_limits(self, row: int) -> list[frozenset[int]] | None:
+        """Absolute rotation sets approved intent allows ``row`` (all must hold); None when intent ties it to
+        another part's rotation."""
+        if row in self._limits:
+            return self._limits[row]
+        absolute: list[frozenset[int]] | None = []
+        for section, kind in (("groups", None), ("constraints", "CON-ORIENT")):
+            for e in approved(self.intent, section):
+                if kind is not None and e.get("kind") != kind:
+                    continue
+                toks: Any = e.get("components")
+                names: list[Any] = toks if isinstance(toks, list) else []  # pyright: ignore[reportUnknownVariableType]
+                if not any(
+                    isinstance(t, str) and resolve_token(self.static, self.intent, t) == row for t in names
+                ):
+                    continue
+                if e.get("relative_to") is not None or e.get("delta_deg") is not None:
+                    absolute = None
+                    break
+                raw: Any = e.get("allowed_rot_deg")
+                if isinstance(raw, list) and raw:
+                    assert absolute is not None
+                    absolute.append(
+                        frozenset(
+                            deg_to_mdeg(a) % FULL_TURN_MDEG
+                            for a in raw  # pyright: ignore[reportUnknownVariableType]
+                            if isinstance(a, int | float) and not isinstance(a, bool)
+                        )
+                    )
+            if absolute is None:
+                break
+        self._limits[row] = absolute
+        return absolute
+
+    def rotations(self, row: int) -> tuple[int, ...]:
+        """Rotations (mdeg) a legalise of ``row`` may use: the current one first, then the quarter turns
+        (+90, +180, +270) approved orientation intent allows. Intent that ties the part to another part's
+        rotation leaves only the current rotation."""
+        rot = int(self.ev.placement.rot[row])
+        limits = self._orient_limits(row)
+        if limits is None:
+            return (rot,)
+        out = [rot]
+        for k in (1, 2, 3):
+            cand = (rot + k * 90_000) % FULL_TURN_MDEG
+            if all(cand in lim for lim in limits):
+                out.append(cand)
+        return tuple(out)
 
     def _vertices(self, row: int) -> int:
         fp = self.static.footprints[row]
@@ -444,20 +507,34 @@ class _Ctx:
     # ---------------------------------------------------------------- legalise
 
     def _outline_box(self) -> Box | None:
-        if "HARD-OUTLINE" not in self.ev.rule_ids:
-            return None
-        outer = self.ev.placement.outline.outer.pts
-        return (
-            int(outer[:, 0].min()),
-            int(outer[:, 1].min()),
-            int(outer[:, 0].max()),
-            int(outer[:, 1].max()),
-        )
+        """Bounding box of the outline when the board has an outline rule (computed once: the outline and
+        the rule set do not change while actions resolve)."""
+        if self._outline_cache is None:
+            box: Box | None = None
+            if "HARD-OUTLINE" in self.ev.rule_ids:
+                outer = self.ev.placement.outline.outer.pts
+                box = (
+                    int(outer[:, 0].min()),
+                    int(outer[:, 1].min()),
+                    int(outer[:, 0].max()),
+                    int(outer[:, 1].max()),
+                )
+            self._outline_cache = (box,)
+        return self._outline_cache[0]
 
     def admissible(self, row: int, cand: Pose) -> bool:
         """Cheap pre-check of a site: inside the supported area and, when the board has an outline rule,
         every courtyard vertex inside the outline region (the outline rule's exact geometry is the
-        slowest HARD check)."""
+        slowest HARD check). Memoised per (row, side, pose): the outline does not change while actions
+        resolve and neighbouring searches revisit the same grid points."""
+        side = int(self.ev.placement.side[row])
+        key = (row, cand[0], cand[1], cand[2] * 2 + side)
+        hit = self._admissible.get(key)
+        if hit is None:
+            hit = self._admissible[key] = self._admissible_now(row, cand)
+        return hit
+
+    def _admissible_now(self, row: int, cand: Pose) -> bool:
         p = self.ev.placement
         if not (
             -KERNEL_LIMIT_NM < cand[0] < KERNEL_LIMIT_NM and -KERNEL_LIMIT_NM < cand[1] < KERNEL_LIMIT_NM
@@ -473,10 +550,16 @@ class _Ctx:
                     and box[1] <= rel[1] + cand[1] and rel[3] + cand[1] <= box[3]
                 ):  # fmt: skip
                     return False  # a courtyard outside the outline's bounding box is outside the outline
-                outline = p.outline
+                if self._locators is None:
+                    outline = p.outline
+                    self._locators = (
+                        point_locator(outline.outer),
+                        tuple(point_locator(h) for h in outline.holes),
+                    )
+                inside, holes = self._locators
                 for vx, vy in verts:  # a courtyard vertex outside the outline region: outside the outline
                     q = (vx + cand[0], vy + cand[1])
-                    if point_in(q, outline.outer) < 0 or any(point_in(q, h) > 0 for h in outline.holes):
+                    if inside(q) < 0 or any(h(q) > 0 for h in holes):
                         return False
         return True
 
@@ -494,6 +577,7 @@ class _Ctx:
         radius: int,
         budget: int = MAX_LEGALISE_EVALS,
         work_budget: int = MAX_LEGALISE_WORK,
+        rots: Sequence[int] | None = None,
     ) -> Pose | None:
         """Nearest ring around ``centre`` holding a pose where ``row`` takes part in no HARD violation (the
         evaluator is at the state with ``row`` at its current pose). Lowest score key inside the ring wins;
@@ -503,7 +587,7 @@ class _Ctx:
             self.ev,
             row,
             centre=(centre[0], centre[1]),
-            rots=(centre[2],),
+            rots=tuple(rots) if rots is not None else (centre[2],),
             spacing=GRID_NM,
             rings=radius // GRID_NM,
             ring=lambda k: legalise_offsets(k, 1),
@@ -520,7 +604,14 @@ class _Ctx:
         """(moves, legalised, failed) for a legalise of ``row`` from its current pose."""
         if not self.involved(row):
             return (), False, False
-        found = self.search(row, _pose(self.ev.placement, row), radius)
+        here = _pose(self.ev.placement, row)
+        found = self.search(row, here, radius)
+        if found is None:
+            # No legal site at this rotation: try the other allowed ones, nearest ring first; the lowest
+            # score key inside a ring wins, ties go to the earlier turn.
+            turns = self.rotations(row)[1:]
+            if turns:
+                found = self.search(row, here, radius, SWEEP_LEGALISE_EVALS, MAX_LEGALISE_WORK, turns)
         if found is None:
             return (), False, True
         return self.apply((row,), (found,)), True, False
@@ -574,7 +665,7 @@ class _Ctx:
             if not MIN_RADIUS_NM <= radius <= MAX_RADIUS_NM:
                 raise ActionError("invalid_arguments", f"{path}.max_radius_mm must be 0.1..20")
             moves, done, failed = self.legalise(row, radius)
-            return ActionResult(index, tool, moves, legalised=done, legalise_failed=failed)
+            return ActionResult(index, tool, moves, legalised=done, legalise_failed=failed, row=row)
         if tool == "place_adjacent":
             return self.place_adjacent(index, row, args, path)
         raise ActionError("invalid_arguments", f"{path}.tool {tool!r} is not an action")  # pragma: no cover
@@ -617,13 +708,11 @@ class _Ctx:
         if edges[0] is None:
             edges = EDGES
         gap = dfa_base_gap(self.ev, self.fab)
-        _x, _y, rot = _pose(p, row)
         side = int(p.side[row])
         involved = self.involved(row)
         now = self.ev.score()
         sites: list[tuple[int, Pose, bool]] = []
-        for k in range(4):
-            crot = (rot + k * 90_000) % FULL_TURN_MDEG
+        for crot in self.rotations(row):
             b0, b1, b2, b3 = _rel_box(self.static, row, crot, side)
             for edge in edges:
                 if edge == "E":
@@ -667,7 +756,12 @@ class _Ctx:
         assert best is not None
         _key, _order, final, done, failed = best
         return ActionResult(
-            index, "place_adjacent", self.apply((row,), (final,)), legalised=done, legalise_failed=failed
+            index,
+            "place_adjacent",
+            self.apply((row,), (final,)),
+            legalised=done,
+            legalise_failed=failed,
+            row=row,
         )
 
 

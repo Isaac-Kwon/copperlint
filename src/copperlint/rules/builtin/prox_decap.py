@@ -583,7 +583,9 @@ def serving(
     One row per capacitor: ``cap`` / ``cap_id``, ``net``, ``ic`` / ``pin`` (``"U1.14"``), ``distance_mm``,
     ``limit_mm`` and ``status``: ``ok``, ``far`` (over its limit, the rule fires), ``out_of_reach`` (no
     supply pin within reach, so the rule does not judge it; ``ic`` / ``pin`` then name the nearest eligible
-    pin) or ``fixed`` (assigned by an approved intent entry). Sorted by capacitor reference."""
+    pin) or ``fixed`` (assigned by an approved intent entry). A row that is not ``ok`` also lists
+    ``net_ics``: every IC with a supply pin on the capacitor's net, nearest first, so a capacitor that
+    sits far from its IC still shows the candidates. Sorted by capacitor reference."""
     model = _build(static, intent, ctx)
     poses = px.Poses.of(placement)
     rows: list[dict[str, Any]] = []
@@ -602,11 +604,21 @@ def serving(
             "status": status,
         }
 
+    def candidates(net: Any, cap: _Cap) -> list[str]:
+        best: dict[int, int] = {}
+        for pin in net.pins:
+            d = _distance(model, cap, pin, poses.at)
+            if pin.row not in best or d < best[pin.row]:
+                best[pin.row] = d
+        return [model.fps[r].ref for r in sorted(best, key=lambda r: (best[r], r))][:4]
+
     for net, result in zip(model.nets, _evaluate(model, poses)[0], strict=True):
         fixed = {id(c) for c, _p in net.fixed}
         for pair in result.pairs:
             status = "fixed" if id(pair.cap) in fixed else ("ok" if pair.d <= pair.limit else "far")
             rows.append(row(net.name, pair.cap, pair.pin, pair.d, pair.limit, status))
+            if status == "far":
+                rows[-1]["net_ics"] = candidates(net, pair.cap)
         for cap in result.out_of_reach:
             best = min(
                 cap.eligible,
@@ -623,6 +635,7 @@ def serving(
                     "out_of_reach",
                 )
             )
+            rows[-1]["net_ics"] = candidates(net, cap)
     rows.sort(key=lambda r: (_natural_key(r["cap"]), r["cap_id"]))
     return rows
 

@@ -32,7 +32,7 @@ Pad shapes. ``pad_polygon_on_board`` turns circle, oval, roundrect and chamfered
 from __future__ import annotations
 
 import math
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from decimal import Decimal, localcontext
 from fractions import Fraction
 from functools import cmp_to_key, lru_cache
@@ -342,6 +342,12 @@ def courtyards_on_board(
 
 def _ring(poly: Polygon) -> list[_Pt]:
     return [(int(a), int(b)) for a, b in poly.pts.tolist()]
+
+
+def point_locator(poly: Polygon) -> Callable[[Point], int]:
+    """``point_in`` for many points against one polygon: the ring is converted once. Same results."""
+    ring = _ring(poly)
+    return lambda p: _point_in_ring(p, ring)
 
 
 def _orient(a: _FPt, b: _FPt, c: _FPt) -> _Num:
@@ -1058,6 +1064,7 @@ def gap_pairs(polys: Sequence[Polygon], limit: Nm) -> list[tuple[int, int, Nm]]:
 
 
 __all__ = [
+    "point_locator",
     "ARC_MAX_CHORD_ERROR_NM",
     "ARC_MAX_SEGMENTS",
     "DEC_PI",

@@ -119,6 +119,7 @@ DEFS: Final[dict[str, Schema]] = {
             "limit_entry": _S,
             "fixable": _B,
             "group": _STRS,
+            "stale_routing": _B,
             "truncated": _B,
         },
         ["id", "rule", "tier", "refs", "measured", "limit", "unit", "hint", "fix", "fixable"],
@@ -265,6 +266,9 @@ _SUMMARY_OUT = _out(
         "drc": obj({"state": _S}, ["state"]),
     }
 )
+_OPEN_OUT = copy.deepcopy(_SUMMARY_OUT)
+_OPEN_OUT["properties"].update({"already_open": _B, "unapplied_edits": _B, "replaced": _S, "note": _S})
+_OPEN_OUT["required"] = [*_OPEN_OUT["required"], "already_open", "unapplied_edits"]
 
 _VIOLATION_FULL = copy.deepcopy(DEFS["cviolation"])
 _VIOLATION_FULL["properties"]["nets"] = _STRS
@@ -294,6 +298,12 @@ _PREVIEW_PROPS: dict[str, Schema] = {
     "delta": ref("delta"),
     "improves": _B,
     "would_raise_hard": _B,
+    "legalise_failed": _B,
+    "legalise_failed_refs": _STRS,
+    "stale_routing": obj(
+        {"count": _I, "cost": _N, "refs": _STRS, "soft_cost_without": _N},
+        ["count", "cost", "refs", "soft_cost_without"],
+    ),
     "violations": obj(
         {
             "counts": _COUNTS,
@@ -310,7 +320,7 @@ _PREVIEW_PROPS: dict[str, Schema] = {
     ),
     "truncated": _B,
 }
-_PREVIEW_REQUIRED = [k for k in _PREVIEW_PROPS if k != "truncated"]
+_PREVIEW_REQUIRED = [k for k in _PREVIEW_PROPS if k not in ("truncated", "stale_routing")]
 _APPLY_PROPS: dict[str, Schema] = {
     "applied": _B,
     "txn_state": {"enum": ["none", "open", "committed", "rolled_back"]},
@@ -367,8 +377,9 @@ TOOLS: Final[tuple[ToolDef, ...]] = (
         "open_session",
         "Open a board session: live (KiCad socket) or offline (board_path, optional intent_path). "
         "project_exclusions (default true) applies the KiCad project's DRC exclusions as exempt "
-        "HARD-OVERLAP pairs; false judges every overlap. An already open session for the same board "
-        "keeps its setting. Returns the summary.",
+        "HARD-OVERLAP pairs; false judges every overlap. Returns the summary. A board that is already "
+        "open gives its session back with its settings (already_open, unapplied_edits, note); "
+        "fresh: true closes it and reads the file again.",
         _in(
             {
                 "mode": {"enum": ["live", "offline"]},
@@ -381,13 +392,14 @@ TOOLS: Final[tuple[ToolDef, ...]] = (
                     "description": "Apply the project's DRC exclusions as exempt HARD-OVERLAP limits "
                     "(default true; false lists every overlap).",
                 },
+                "fresh": {"type": "boolean", "default": False},
             },
             ["mode"],
             allOf=[
                 {"if": {"properties": {"mode": {"const": "offline"}}}, "then": {"required": ["board_path"]}}
             ],
         ),
-        _SUMMARY_OUT,
+        _OPEN_OUT,
         writes=True,
         idempotent=True,
     ),
@@ -403,7 +415,10 @@ TOOLS: Final[tuple[ToolDef, ...]] = (
         "inactive_rules could not run (reason); unjudged lists parts a rule skipped. Violations come fixable "
         "ones first (fixable = a placement action exists), at most 6000 chars per page: follow "
         "page.next_cursor. Filters: tier, rule [ids], refs [refs], priority. actionable_only drops the "
-        "unfixable; since_hash adds new/resolved/changed.",
+        "unfixable; since_hash adds new/resolved/changed. stale_routing marks routing-derived findings on "
+        "parts moved since open (copper still at the old site); they stay in every total. group_fixes "
+        "(first page) is one action set for all findings of a rule that repeat one fix, e.g. every part "
+        "off the board: pass it to preview_actions.",
         _in(
             {
                 "rule": arr(_S, maxItems=20),
@@ -485,6 +500,18 @@ TOOLS: Final[tuple[ToolDef, ...]] = (
                     ["base", "available"],
                 ),
                 "violations": arr(ref("cviolation")),
+                "stale_routing": obj({"count": _I, "cost": _N, "refs": _STRS}, ["count", "cost", "refs"]),
+                "group_fixes": arr(
+                    obj(
+                        {
+                            "rule": _S,
+                            "refs": _STRS,
+                            "actions": arr(obj({"tool": _S, "args": {"type": "object"}}, ["tool", "args"])),
+                            "more": _I,
+                        },
+                        ["rule", "refs", "actions", "more"],
+                    )
+                ),
                 "page": ref("page"),
                 "ignored_args": _STRS,
             },
@@ -580,7 +607,8 @@ TOOLS: Final[tuple[ToolDef, ...]] = (
     ),
     ToolDef(
         "preview_actions",
-        "Dry run, nothing changes: resolved moves, score before/after, would_raise_hard, violation diff. "
+        "Dry run, nothing changes: resolved moves, score before/after, would_raise_hard, legalise_failed "
+        "(+ refs), violation diff. "
         "Actions have the shape of report fix entries (fix entries with executable:false are not actions).",
         _in(_ACTION_INPUT, ["actions"]),
         _out(_PREVIEW_PROPS, _PREVIEW_REQUIRED),

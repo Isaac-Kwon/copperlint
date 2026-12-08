@@ -203,6 +203,7 @@ class FakeBoard:
             "drc": {"state": "none"},
             "base_file_changed": False,
             "queued_commands": 0,
+            **getattr(self, "extra_info", {}),
         }
 
     def report(self, *, drc: bool = False, state_hash: str | None = None) -> Mapping[str, Any]:
@@ -358,6 +359,8 @@ class FakeBoard:
             "delta": delta,
             "improves": key_a < key_b,
             "would_raise_hard": score_a["hard"] > score_b["hard"],
+            "legalise_failed": False,
+            "legalise_failed_refs": [],
             "violations": self._diff(before, after),
         }
 

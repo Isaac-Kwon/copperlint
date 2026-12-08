@@ -29,7 +29,7 @@
       "openWorldHint": false,
       "readOnlyHint": false
     },
-    "description": "Open a board session: live (KiCad socket) or offline (board_path, optional intent_path). project_exclusions (default true) applies the KiCad project's DRC exclusions as exempt HARD-OVERLAP pairs; false judges every overlap. An already open session for the same board keeps its setting. Returns the summary.",
+    "description": "Open a board session: live (KiCad socket) or offline (board_path, optional intent_path). project_exclusions (default true) applies the KiCad project's DRC exclusions as exempt HARD-OVERLAP pairs; false judges every overlap. Returns the summary. A board that is already open gives its session back with its settings (already_open, unapplied_edits, note); fresh: true closes it and reads the file again.",
     "inputSchema": {
       "$defs": {
         "session": {
@@ -62,6 +62,10 @@
         "fab": {
           "maxLength": 256,
           "type": "string"
+        },
+        "fresh": {
+          "default": false,
+          "type": "boolean"
         },
         "intent_path": {
           "maxLength": 4096,
@@ -120,7 +124,7 @@
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Lint report. Summary: by_rule has only rules with findings; clean_rules ran and found nothing; inactive_rules could not run (reason); unjudged lists parts a rule skipped. Violations come fixable ones first (fixable = a placement action exists), at most 6000 chars per page: follow page.next_cursor. Filters: tier, rule [ids], refs [refs], priority. actionable_only drops the unfixable; since_hash adds new/resolved/changed.",
+    "description": "Lint report. Summary: by_rule has only rules with findings; clean_rules ran and found nothing; inactive_rules could not run (reason); unjudged lists parts a rule skipped. Violations come fixable ones first (fixable = a placement action exists), at most 6000 chars per page: follow page.next_cursor. Filters: tier, rule [ids], refs [refs], priority. actionable_only drops the unfixable; since_hash adds new/resolved/changed. stale_routing marks routing-derived findings on parts moved since open (copper still at the old site); they stay in every total. group_fixes (first page) is one action set for all findings of a rule that repeat one fix, e.g. every part off the board: pass it to preview_actions.",
     "inputSchema": {
       "$defs": {
         "cursor": {
@@ -360,7 +364,7 @@
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Dry run, nothing changes: resolved moves, score before/after, would_raise_hard, violation diff. Actions have the shape of report fix entries (fix entries with executable:false are not actions).",
+    "description": "Dry run, nothing changes: resolved moves, score before/after, would_raise_hard, legalise_failed (+ refs), violation diff. Actions have the shape of report fix entries (fix entries with executable:false are not actions).",
     "inputSchema": {
       "$defs": {
         "action": {
