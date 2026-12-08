@@ -961,17 +961,40 @@ TOOLS: tuple[ToolDef, ...] = (
     ),
     ToolDef(
         "get_project_docs",
-        "Project documents (md, txt, rst, adoc, html; pdf when supported). No path: the list. path (relative "
-        "to the project folder; no .., links, backup or private folders): its text in chunks, paged.",
-        _in({"path": {"type": "string", "minLength": 1, "maxLength": 300}, "cursor": ref("cursor")}),
+        "Project docs. No args: list, figures hidden (kind=all shows). path: text, or glob to filter. "
+        "query: matching sections. section: hit id, or heading (with path).",
+        _in(
+            {
+                "path": {"type": "string", "minLength": 1, "maxLength": 300},
+                "kind": {"enum": ["text", "datasheet", "figure", "all"]},
+                "query": {"type": "string"},
+                "section": {"type": "string"},
+                "cursor": ref("cursor"),
+            }
+        ),
         _out(
             {
                 "root": _S,
+                "shown": _I,
+                "hidden": {"type": "object"},
+                "hint": _S,
+                "filter": {"type": "object"},
                 "path": _S,
                 "kind": _S,
                 "readable": _B,
                 "error": _S,
                 "truncated": _B,
+                "section": {"type": "object"},
+                "other_matches": arr({"type": "object"}),
+                "query": _S,
+                "terms": arr(_S),
+                "match": _S,
+                "documents_searched": _I,
+                "documents_unsearched": _I,
+                "unsearched_note": _S,
+                "hits_total": _I,
+                "hits_cut": _I,
+                "hits": arr({"type": "object"}),
                 "documents": arr({"type": "object"}),
                 "chunks": arr({"type": "object"}),
                 "page": ref("page"),

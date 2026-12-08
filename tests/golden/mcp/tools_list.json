@@ -1279,7 +1279,7 @@
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Project documents (md, txt, rst, adoc, html; pdf when supported). No path: the list. path (relative to the project folder; no .., links, backup or private folders): its text in chunks, paged.",
+    "description": "Project docs. No args: list, figures hidden (kind=all shows). path: text, or glob to filter. query: matching sections. section: hit id, or heading (with path).",
     "inputSchema": {
       "$defs": {
         "cursor": {
@@ -1297,9 +1297,23 @@
         "cursor": {
           "$ref": "#/$defs/cursor"
         },
+        "kind": {
+          "enum": [
+            "text",
+            "datasheet",
+            "figure",
+            "all"
+          ]
+        },
         "path": {
           "maxLength": 300,
           "minLength": 1,
+          "type": "string"
+        },
+        "query": {
+          "type": "string"
+        },
+        "section": {
           "type": "string"
         },
         "session": {

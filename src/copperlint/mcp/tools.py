@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import difflib
 import functools
-import hashlib
 import json
 import logging
 import math
@@ -25,7 +24,7 @@ from typing import Any, Final
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import ValidationError
 
-from copperlint.daemon import planner
+from copperlint.daemon import docsearch, planner
 from copperlint.daemon import projectdocs as pdocs
 from copperlint.daemon import readviews as rv
 from copperlint.daemon.errors import ServiceError
@@ -1316,55 +1315,29 @@ def t_get_project_docs(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict
         root = pdocs.project_root(Path(bp))
     except pdocs.DocPathError as exc:
         raise ServiceError("unavailable", str(exc)) from None
-    path = args.get("path")
-    if args.get("cursor"):  # a page after the first: the cursor remembers which document
-        _, stored, _ = _open_cursor(env, "get_project_docs", s.sid, args["cursor"], args)
-        path = stored.get("path")
-    rel_rows: list[JsonDict]
-    head: JsonDict
-    key = "documents"
-    more = False
-    if path is None:
-        rel_rows, more = pdocs.list_docs(root)
-        head = {"root": root.name}
-        state_key = hashlib.sha256(
-            json.dumps([(r["path"], r["bytes"]) for r in rel_rows]).encode()
-        ).hexdigest()
-    else:
-        try:
-            file = pdocs.resolve(root, str(path))
-        except pdocs.DocPathError as exc:
-            raise _bad_args(f"path: {exc}") from None
-        rel_rows, err = pdocs.read_chunks(file)
-        try:
-            st = file.stat()
-        except OSError:
-            raise _bad_args("path: cannot be read") from None
-        head = {"path": str(path).replace("\\", "/"), "kind": pdocs.kind_of(file)}
-        if err is not None:
-            head["readable"] = False
-            head["error"] = err
-        key = "chunks"
-        state_key = hashlib.sha256(f"{path}:{st.st_size}:{st.st_mtime_ns}".encode()).hexdigest()
-    _, offset, fh = _planner_page(env, "get_project_docs", s, args, state_key, lambda: {"path": path})
-    total = len(rel_rows)
-    page_rows = rel_rows[offset:]
+    filters = {k: args[k] for k in docsearch.ARGS if args.get(k) is not None}
+    if args.get("cursor"):  # a page after the first: the cursor remembers what was asked
+        _, filters, _ = _open_cursor(env, "get_project_docs", s.sid, args["cursor"], args)
+    try:
+        v = docsearch.view(root, filters)
+    except pdocs.DocPathError as exc:
+        raise _bad_args(str(exc)) from None
+    _, offset, fh = _planner_page(env, "get_project_docs", s, args, v.state, lambda: filters)
+    total = len(v.rows)
 
     def build(chunk: Sequence[JsonDict]) -> JsonDict:
         end = offset + len(chunk)
-        out: JsonDict = {"session": s.sid, **head, key: list(chunk)}
-        if more:
-            out["truncated"] = True
+        out: JsonDict = {"session": s.sid, **v.head, v.key: list(chunk)}
         out["page"] = {
             "total": total,
             "returned": len(chunk),
-            "next_cursor": encode_cursor("get_project_docs", state_key, fh, end, s.sid)
+            "next_cursor": encode_cursor("get_project_docs", v.state, fh, end, s.sid)
             if end < total
             else None,
         }
         return out
 
-    _, out, _ = fit_rows(build, page_rows, 200)
+    _, out, _ = fit_rows(build, v.rows[offset:], v.limit)
     return out
 
 
