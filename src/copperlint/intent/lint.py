@@ -16,6 +16,8 @@ Checks, by code:
 * parameters: ``unknown-rule``, ``rule-not-implemented``, ``unknown-param``, ``bad-param-value``
 * attestations: ``attestation-stale``, ``attestation-by-ai``, ``unknown-manual-item``
 * approval state: ``approved-without-approver``, ``priorities-missing``
+* citations and bound parts: see ``citation_lint`` (``citation-missing``, ``citation-unverified``,
+  ``citation-doc-missing``, ``entry-unbound``, ``entry-stale``)
 
 Names are resolved with the one resolver every rule uses (symbol path, footprint uuid, reference
 designator, in that order).
@@ -38,6 +40,7 @@ from jsonschema import Draft202012Validator
 from copperlint.core.geometry import point_in
 from copperlint.core.model import BoardStatic, Footprint, Placement, document_hash
 from copperlint.core.units import mm_to_nm
+from copperlint.intent.citation_lint import citation_findings
 from copperlint.intent.entries import (
     EntryRef,
     Finding,
@@ -49,6 +52,7 @@ from copperlint.intent.entries import (
     sort_findings,
     status_of,
 )
+from copperlint.intent.evidence import CitationCheck
 from copperlint.rules.base import Rule
 from copperlint.rules.params import ParamError, check_value
 from copperlint.rules.tokens import resolve
@@ -125,6 +129,9 @@ class CheckContext:
     manual_items: Collection[str] | None = None
     state_hash: str | None = None
     schema: Mapping[str, Any] | None = field(default=None, compare=False)
+    cited_checks: Mapping[str, Sequence[CitationCheck]] | None = field(default=None, compare=False)
+    """Citation check results per entry ref (from the document store); without them the citation findings
+    that need the documents are skipped."""
 
 
 # --------------------------------------------------------------------------- scoped attestations
@@ -291,6 +298,7 @@ class _Checker:
         self.params()
         self.attestations()
         self.approval_state()
+        self.out += citation_findings(self.entries, static=self.static, cited_checks=self.ctx.cited_checks)
         return sort_findings(self.out)
 
     # ---- timestamps and ids

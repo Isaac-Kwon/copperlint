@@ -16,6 +16,11 @@ dependencies = [
 [project.scripts]
 copperlint = "copperlint.cli:main"
 
+[project.optional-dependencies]
+documents = [
+    "pypdf>=7.3.0",
+]
+
 [dependency-groups]
 dev = [
     "ruff",
@@ -23,6 +28,7 @@ dev = [
     "pytest",
     "pytest-xdist",
     "hypothesis",
+    "pypdf>=7.3.0",
 ]
 live = ["kicad-python==0.9.3"]
 

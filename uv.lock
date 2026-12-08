@@ -134,9 +134,15 @@ dependencies = [
     { name = "pyyaml" },
 ]
 
+[package.optional-dependencies]
+documents = [
+    { name = "pypdf" },
+]
+
 [package.dev-dependencies]
 dev = [
     { name = "hypothesis" },
+    { name = "pypdf" },
     { name = "pyright" },
     { name = "pytest" },
     { name = "pytest-xdist" },
@@ -150,12 +156,15 @@ live = [
 requires-dist = [
     { name = "jsonschema" },
     { name = "numpy" },
+    { name = "pypdf", marker = "extra == 'documents'", specifier = ">=7.3.0" },
     { name = "pyyaml" },
 ]
+provides-extras = ["documents"]
 
 [package.metadata.requires-dev]
 dev = [
     { name = "hypothesis" },
+    { name = "pypdf", specifier = ">=7.3.0" },
     { name = "pyright" },
     { name = "pytest" },
     { name = "pytest-xdist" },
@@ -581,6 +590,15 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/e5/a2/57dcb2b25d29457cc89c323b00e651db60e3ea61eb597c7dcd8132b7b519/pynng-0.9.0-cp314-cp314t-manylinux_2_26_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:6f2d14dff98750f19f8552cb25fe5c988852cdfe2da5bc29aa224d306ba01ac4", size = 1040274, upload-time = "2026-02-04T17:12:51.002Z" },
     { url = "https://files.pythonhosted.org/packages/f2/73/b5d8870f2ed58113b44682c92323985a8234b3ec0813a33800bea8fc9c00/pynng-0.9.0-cp314-cp314t-musllinux_1_2_aarch64.whl", hash = "sha256:c7e8b0d5c2102e3f393525c991f2424e601406f4d25ebc45fded952a5e64cfbd", size = 1027454, upload-time = "2026-02-04T17:12:52.52Z" },
     { url = "https://files.pythonhosted.org/packages/2e/55/983791f771c21e6501142392521c07d2ac10cf58ef1114cb10d79b87873f/pynng-0.9.0-cp314-cp314t-musllinux_1_2_x86_64.whl", hash = "sha256:e60dc91e58727597e722b228c3031ebba530c3a92bf76f40e55764053c52512d", size = 1046397, upload-time = "2026-02-04T17:12:53.935Z" },
+]
+
+[[package]]
+name = "pypdf"
+version = "7.3.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/1c/70/6318f3d9d1319228403230a14fc7ffca5b111f33cd1d3257bbc35154b1c2/pypdf-7.3.0.tar.gz", hash = "sha256:770c1297fdaf07e9a9070f835a7342cc3baf0addca7507c2dbc7bb06fa4efd3d", size = 7287270, upload-time = "2026-12-06T14:43:20.234Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/b6/62/0194fc291a32e91697edb7634ea359dbd2bddc4dbc791e5d0259400f2518/pypdf-7.3.0-py3-none-any.whl", hash = "sha256:bbd889459bc177355eac656becfcfc17ea80f8e6f89d988326c9da360c1cd6eb", size = 436212, upload-time = "2026-12-06T14:43:18.492Z" },
 ]
 
 [[package]]

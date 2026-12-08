@@ -68,6 +68,9 @@ class AutoRule:
     by: frozenset[str]
     require_evidence: bool = True
     rules: frozenset[str] = frozenset()
+    require_verified_citation: bool = False
+    tighten_only: bool = True
+    """Only meaningful with ``require_verified_citation``: how the caller computes ``cited_ok``."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,6 +82,30 @@ class Policy:
 
 AGENT_PROPOSABLE: Final = frozenset(ENTRY_KINDS)
 BUILTIN_NONE: Final = Policy("none", AGENT_PROPOSABLE, ())
+CITED_KINDS: Final = frozenset({"limits", "constraints"})
+BUILTIN_CITED_LIMITS: Final = Policy(
+    "cited-limits",
+    AGENT_PROPOSABLE,
+    (
+        AutoRule(
+            "cited-limits",
+            CITED_KINDS,
+            frozenset({"ai"}),
+            require_evidence=False,
+            require_verified_citation=True,
+            tighten_only=True,
+        ),
+    ),
+)
+BUILTIN_POLICIES: Final = {"none": BUILTIN_NONE, "cited-limits": BUILTIN_CITED_LIMITS}
+
+
+def builtin_policy(name: str) -> Policy:
+    """``builtin:none`` (the default: nothing is approved without a person) or ``builtin:cited-limits``."""
+    key = name.removeprefix("builtin:")
+    if key not in BUILTIN_POLICIES:
+        raise ApprovalError([f"unknown builtin policy {name!r}"])
+    return BUILTIN_POLICIES[key]
 
 
 def agent_may_propose(kind: str, policy: Policy = BUILTIN_NONE) -> bool:
@@ -96,6 +123,8 @@ def parse_policy(name: str, doc: Mapping[str, Any]) -> Policy:
         by: [auto]                                   # provenance.by values
         require_evidence: true                       # default true
         rules: [PROX-DECAP]                          # optional
+        require_verified_citation: false             # true: approve only entries whose citations verify
+        tighten_only: true                           # with the above: never approve a loosening
     """
     if doc.get("schema") != "copperlint/approval-policy@0":
         raise ApprovalError(["policy file must start with schema: copperlint/approval-policy@0"])
@@ -104,8 +133,9 @@ def parse_policy(name: str, doc: Mapping[str, Any]) -> Policy:
         raise ApprovalError([f"unknown policy keys: {', '.join(sorted(extra))}"])
     agent = doc.get("agent_may_propose")
     kinds = AGENT_PROPOSABLE if agent is None else frozenset(str(k) for k in as_list(agent))
-    if not kinds <= AGENT_PROPOSABLE:
-        raise ApprovalError([f"unknown entry kinds: {', '.join(sorted(kinds - AGENT_PROPOSABLE))}"])
+    known = AGENT_PROPOSABLE | CITED_KINDS
+    if not kinds <= known:
+        raise ApprovalError([f"unknown entry kinds: {', '.join(sorted(kinds - known))}"])
     rules: list[AutoRule] = []
     for i, raw in enumerate(as_list(doc.get("auto_approve"))):
         r = as_map(raw)
@@ -113,11 +143,19 @@ def parse_policy(name: str, doc: Mapping[str, Any]) -> Policy:
         if not isinstance(name_i, str) or not name_i or ":" in name_i:
             raise ApprovalError([f"auto_approve[{i}]: name is required and must not contain ':'"])
         rk = frozenset(str(k) for k in as_list(r.get("kinds")))
-        if not rk or not rk <= AGENT_PROPOSABLE:
+        if not rk or not rk <= known:
             raise ApprovalError([f"auto_approve[{i}]: kinds must be a non-empty list of entry kinds"])
         by = frozenset(str(b) for b in as_list(r.get("by")))
         if not by or "human" in by:
             raise ApprovalError([f"auto_approve[{i}]: by must name machine provenance (ai, auto, skill)"])
+        cited = r.get("require_verified_citation", False)
+        tighten = r.get("tighten_only", True)
+        if not isinstance(cited, bool) or not isinstance(tighten, bool):
+            raise ApprovalError(
+                [f"auto_approve[{i}]: require_verified_citation and tighten_only are booleans"]
+            )
+        if rk & CITED_KINDS and not cited:
+            raise ApprovalError([f"auto_approve[{i}]: limits and constraints need require_verified_citation"])
         rules.append(
             AutoRule(
                 name_i,
@@ -125,6 +163,8 @@ def parse_policy(name: str, doc: Mapping[str, Any]) -> Policy:
                 by,
                 bool(r.get("require_evidence", True)),
                 frozenset(str(x) for x in as_list(r.get("rules"))),
+                cited,
+                tighten,
             )
         )
     names = [r.name for r in rules]
@@ -178,7 +218,10 @@ def verify_agent_change(
     for section in HUMAN_ONLY_SECTIONS:
         if section in old or section in new:
             if section == "project" and "project" not in old:
-                continue  # a new file starts with the proposer's project name
+                # a new file starts with the proposer's project name, nothing else (no fetch opt-in)
+                if "documents" in as_map(new.get("project")):
+                    reasons.append("project.documents is not agent-writable")
+                continue
             if not equal_docs(old.get(section), new.get(section)):
                 reasons.append(f"{section} is not agent-writable")
     old_c, new_c = as_map(old.get("components")), as_map(new.get("components"))
@@ -214,6 +257,8 @@ class Approval:
     ref: str
     approved_by: str
     entry_hash: str
+    checks: tuple[Mapping[str, Any], ...] = ()
+    """Citation checks made for the approval (``CitationCheck.as_log()`` rows); empty when none were run."""
 
 
 def approve(
@@ -223,6 +268,7 @@ def approve(
     by: str,
     at: str,
     blocked: Collection[str] = (),
+    checks: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
 ) -> tuple[dict[str, Any], list[Approval]]:
     """Mark the proposed entries ``refs`` approved by the person ``by`` at ``at``.
 
@@ -231,7 +277,7 @@ def approve(
     """
     if not is_human(by):
         raise ApprovalError([f"{by!r} cannot approve: only a person's name is accepted"])
-    return _stamp(doc, [(r, by) for r in refs], at, blocked)
+    return _stamp(doc, [(r, by) for r in refs], at, blocked, checks)
 
 
 def approve_by_policy(
@@ -240,11 +286,14 @@ def approve_by_policy(
     *,
     at: str,
     clean: Collection[str],
+    cited_ok: Collection[str] = (),
+    checks: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
 ) -> tuple[dict[str, Any], list[Approval]]:
     """Approve every proposed entry an auto-approval rule of ``policy`` covers.
 
-    ``clean`` lists the refs without any error or warning finding; only those qualify. With the builtin
-    policy nothing is approved.
+    ``clean`` lists the refs without any error or warning finding; only those qualify. A rule that requires
+    verified citations also needs the ref in ``cited_ok`` (the caller checks the citations against the
+    document store; see ``copperlint.intent.evidence.cited_ok``). With the builtin policy nothing is approved.
     """
     picks: list[tuple[str, str]] = []
     for ref, e in entries_by_ref(doc).items():
@@ -258,13 +307,19 @@ def approve_by_policy(
                 continue
             if rule.rules and str(e.entry.get("rule", "")) not in rule.rules:
                 continue
+            if rule.require_verified_citation and ref not in cited_ok:
+                continue
             picks.append((ref, f"policy:{rule.name}"))
             break
-    return _stamp(doc, picks, at, ())
+    return _stamp(doc, picks, at, (), checks)
 
 
 def _stamp(
-    doc: Mapping[str, Any], picks: Sequence[tuple[str, str]], at: str, blocked: Collection[str]
+    doc: Mapping[str, Any],
+    picks: Sequence[tuple[str, str]],
+    at: str,
+    blocked: Collection[str],
+    checks: Mapping[str, Sequence[Mapping[str, Any]]] | None = None,
 ) -> tuple[dict[str, Any], list[Approval]]:
     out = copy.deepcopy(dict(doc))
     index = entries_by_ref(out)
@@ -285,7 +340,7 @@ def _stamp(
         prov = entry.setdefault("provenance", {})
         prov["approved_by"] = who
         prov["approved_at"] = at
-        done.append(Approval(ref, who, approved_entry_hash(entry)))
+        done.append(Approval(ref, who, approved_entry_hash(entry), tuple((checks or {}).get(ref, ()))))
     if reasons:
         raise ApprovalError(reasons)
     return out, done
@@ -302,8 +357,13 @@ def _record_hash(rec: Mapping[str, Any]) -> str:
     )
 
 
-def log_records(prev: str, seq: int, approvals: Sequence[Approval], at: str) -> list[dict[str, Any]]:
-    """Log lines for ``approvals``, chained after the record whose hash is ``prev`` (``GENESIS`` for none)."""
+def log_records(
+    prev: str, seq: int, approvals: Sequence[Approval], at: str, checks_version: str | None = None
+) -> list[dict[str, Any]]:
+    """Log lines for ``approvals``, chained after the record whose hash is ``prev`` (``GENESIS`` for none).
+
+    An approval that carries citation checks logs them (``checks``) with ``checks_version`` (the copperlint
+    version and the text extractor); records without checks are unchanged."""
     out: list[dict[str, Any]] = []
     for i, a in enumerate(approvals):
         rec: dict[str, Any] = {
@@ -315,6 +375,9 @@ def log_records(prev: str, seq: int, approvals: Sequence[Approval], at: str) -> 
             "entry_hash": a.entry_hash,
             "prev": prev,
         }
+        if a.checks:
+            rec["checks"] = [dict(c) for c in a.checks]
+            rec["checks_version"] = checks_version or ""
         rec["hash"] = _record_hash(rec)
         prev = rec["hash"]
         out.append(rec)
