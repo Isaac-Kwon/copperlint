@@ -29,6 +29,7 @@ from copperlint.io.kicad_file.project_exclusions import (
 )
 from copperlint.io.kicad_file.reader import ReadError, ReadResult, ReadWarning, load_board
 from copperlint.rules.engine import lint
+from copperlint.rules.params import ParamError
 from copperlint.rules.registry import REGISTRY, RuleSet, load_catalog
 from copperlint.rules.report import Report
 from copperlint.rules.weights import OFF, resolve_priority
@@ -110,6 +111,10 @@ def _load_document(path: Path, kind: str) -> dict[str, Any]:
         raise PipelineError(f"cannot read {kind} file {path}: {exc}") from exc
     if not isinstance(doc, dict):
         raise PipelineError(f"{kind} file {path} must hold a mapping")
+    return _validated(doc, path, kind)  # pyright: ignore[reportUnknownArgumentType]
+
+
+def _validated(doc: dict[str, Any], path: object, kind: str) -> dict[str, Any]:
     errors = sorted(
         _load_schema(kind).iter_errors(doc),  # pyright: ignore[reportUnknownArgumentType]
         key=lambda e: [str(p) for p in e.absolute_path],
@@ -118,7 +123,7 @@ def _load_document(path: Path, kind: str) -> dict[str, Any]:
         first = errors[0]
         where = "/".join(str(p) for p in first.absolute_path) or "(root)"
         raise PipelineError(f"{kind} file {path} is invalid at {where}: {first.message}")
-    return doc  # pyright: ignore[reportUnknownVariableType]
+    return doc
 
 
 def load_fab(spec: str | Path | None) -> dict[str, Any]:
@@ -139,9 +144,12 @@ def load_fab(spec: str | Path | None) -> dict[str, Any]:
     raise PipelineError(f"unknown fab profile {spec!r}; available: {names}")
 
 
-def load_intent(path: Path | None) -> dict[str, Any]:
+def load_intent(path: Path | Mapping[str, Any] | None) -> dict[str, Any]:
+    """An intent file, or an intent document already in memory (checked against the schema)."""
     if path is None:
         return {"schema": "copperlint/intent@0", "attestations": []}
+    if isinstance(path, Mapping):
+        return _validated(dict(path), "(in memory)", "intent")
     return _load_document(path, "intent")
 
 
@@ -242,7 +250,7 @@ def lint_board(
     board: Path,
     *,
     fab: str | Path | None = None,
-    intent: Path | None = None,
+    intent: Path | Mapping[str, Any] | None = None,
     drc: bool = False,
     facts_provider: FactsProvider | None = None,
     knowledge: ComponentKnowledge | None = None,
@@ -250,18 +258,25 @@ def lint_board(
     generated_at: str | None = None,
     kicad_cli: Path | None = None,
     project_exclusions: bool = True,
+    params: Sequence[str] = (),
 ) -> LintResult:
     """Lint one board file. The file is only read; DRC runs on a temporary copy.
 
     Facts come from the extractor with ``knowledge`` (default: the local 3D-model library) unless
     ``facts_provider`` is given. With ``project_exclusions`` (default) the courtyard overlaps the board's
     author excluded in the ``.kicad_pro`` beside the board are approved as exempt pairs of HARD-OVERLAP
-    (source ``kicad_drc_exclusion``) and listed in ``notes``.
+    (source ``kicad_drc_exclusion``) and listed in ``notes``. ``params`` are ``RULE-ID.name=value``
+    overrides (the command line's ``--param``); a bad one raises ``PipelineError``.
     """
     text, read = _load_text_and_board(board)
     fab_doc = load_fab(fab)
     intent_doc = load_intent(intent)
     rs = ruleset if ruleset is not None else default_ruleset()
+    if params:
+        try:
+            rs = rs.with_param_overrides(params)
+        except ParamError as exc:
+            raise PipelineError(f"bad --param: {exc}") from exc
     result = LintResult(report={}, warnings=_read_warnings(read.warnings))
     if project_exclusions:
         result.exclusions = resolve_exclusions(read.static, load_exclusions(board))

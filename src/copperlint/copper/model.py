@@ -112,7 +112,8 @@ class CopperModel:
             if z.teardrop:
                 continue
             if not z.filled:
-                unfilled.append(zi)
+                if not z.is_filled:
+                    unfilled.append(zi)  # a zone the file calls filled but that holds no copper has none
                 continue
             for ri, fpoly in enumerate(z.filled):
                 layer = self.layer_index.get(fpoly.layer)
@@ -136,7 +137,8 @@ class CopperModel:
                 if z.net is not None:
                     self._islands_by_net.setdefault(z.net, []).append(isl)
         self.unfilled_zones: tuple[int, ...] = tuple(unfilled)
-        """Zones with an outline and no fill (never refilled by copperlint: their plane is unknown)."""
+        """Zones with an outline that the file does not call filled (never refilled by copperlint: their plane
+        is unknown). A zone marked filled that holds no polygons is no copper, not unknown."""
         self._outline_area2: int | None = None
 
     # ------------------------------------------------------------------ layers

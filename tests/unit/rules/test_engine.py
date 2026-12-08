@@ -357,6 +357,33 @@ def test_manual_attestation_states() -> None:
     assert body["summary"]["soft_cost"] == run()["body"]["summary"]["soft_cost"]  # never scored
 
 
+def test_scoped_attestation_stays_current_until_its_scope_changes() -> None:
+    from copperlint.intent.lint import make_scope
+
+    static, placement, routing = make_board(8)
+    refs = [fp.ref for fp in static.footprints]
+    scope = make_scope(static, placement, INTENT, [refs[0]], [])
+    att = {
+        "item": "MANUAL-A",
+        "by": "o",
+        "at": "2026-12-07T10:00:00Z",
+        "state_hash": STATE_A,  # not the board's state: only the scope decides
+        "verdict": "pass",
+        "scope": scope,
+    }
+    intent = {**INTENT, "attestations": [att]}
+
+    def state_of(report: dict[str, Any]) -> str:
+        return {m["item"]: m["state"] for m in report["body"]["manual"]}["MANUAL-A"]
+
+    assert state_of(run(intent=intent)) == "attested"
+    stale = {**INTENT, "attestations": [{**att, "scope": {**scope, "hash": STATE_B}}]}
+    assert state_of(run(intent=stale)) == "stale"
+    # the same attestation without a scope is a full-board one and does not match this state
+    unscoped = {**INTENT, "attestations": [{k: v for k, v in att.items() if k != "scope"}]}
+    assert state_of(run(intent=unscoped)) == "stale"
+
+
 # ---------------------------------------------------------------- paging
 def test_paging() -> None:
     report = run(12)

@@ -33,6 +33,8 @@ Decisions where the model had to choose.
   pad's own, else the zone's) is not ``none`` (nor ``tht_only`` for an SMD pad); the mode is kept as
   ``thermal`` or ``solid`` on the link. Vias and tracks join islands by overlap. Two islands never join by
   overlap alone. Hatched fills are islands for connectivity but their layer is ``ref_unknown``.
+  A zone with no fill that the file does not call filled makes its layer ``ref_unknown`` too; a zone the
+  file calls filled but that holds no polygons is no copper.
 * Teardrop zones are never islands or planes; their fills count as same-net copper for contact widths.
 * Plane nets default to ``Net.plane_net`` and can be passed in (facts decide in the rules).
 * Reference planes: adjacent copper layers in stack order (one for an outer layer, two for an inner one); a

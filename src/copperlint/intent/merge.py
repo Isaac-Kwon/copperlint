@@ -1,8 +1,9 @@
 """Merge a proposal (label-miner draft, agent result) into a project intent, and diff two intents.
 
 The merge only ever adds proposed entries or replaces entries that are still proposed. Approved entries,
-the ``project``, ``priorities``, ``approval_policy`` and ``attestations`` sections and existing component
-aliases are never touched. Entries are matched by resolved identity: two entries that name the same
+the ``project``, ``approval_policy`` and ``attestations`` sections and existing component
+aliases are never touched; ``priorities`` may be added or replaced only while they are proposed.
+Entries are matched by resolved identity: two entries that name the same
 parts the same way are one entry, however their aliases are spelled; a proposal alias that names a part
 the project already has an alias for is mapped onto the project's alias. Merging the same proposal twice
 gives the same document as merging it once.
@@ -21,6 +22,7 @@ from copperlint.intent.approval import BUILTIN_NONE, Policy, agent_may_propose, 
 from copperlint.intent.entries import (
     ENTRY_KINDS,
     HUMAN_ONLY_SECTIONS,
+    PRIORITIES,
     RULES_KIND,
     SET_FIELDS,
     EntryRef,
@@ -28,6 +30,7 @@ from copperlint.intent.entries import (
     entries_by_ref,
     equal_docs,
     iter_entries,
+    priorities_status,
     rewrite_tokens,
     status_of,
 )
@@ -132,6 +135,22 @@ def merge_proposal(
             and not equal_docs(proposal[section], base.get(section))
         ):
             res.ignored_sections.append(section)
+    if PRIORITIES in proposal and not equal_docs(proposal[PRIORITIES], base.get(PRIORITIES)):
+        if priorities_status(base) == "approved" or priorities_status(proposal) != "proposed":
+            res.ignored_sections.append(PRIORITIES)
+        elif not agent_may_propose(PRIORITIES, policy):
+            res.refused.append((PRIORITIES, "agents may not propose priorities under this policy"))
+        else:
+            prov = as_map(as_map(proposal[PRIORITIES]).get("provenance"))
+            section = copy.deepcopy(dict(as_map(proposal[PRIORITIES])))
+            if any(k in prov for k in ("approved_by", "approved_at")):
+                section["provenance"] = {
+                    k: v
+                    for k, v in as_map(section.get("provenance")).items()
+                    if not k.startswith("approved_")
+                }
+            out[PRIORITIES] = section
+            (res.updated if PRIORITIES in base else res.added).append(PRIORITIES)
 
     # ---- aliases
     table = cast("dict[str, Any]", out.setdefault("components", {}))

@@ -34,7 +34,7 @@ from copperlint.intent.approval import (
     policy_hash,
     verify_log,
 )
-from copperlint.intent.entries import Finding, entries_by_ref, status_of
+from copperlint.intent.entries import Finding, entries_by_ref, priorities_status, status_of
 from copperlint.intent.lint import (
     CheckContext,
     check,
@@ -43,6 +43,7 @@ from copperlint.intent.lint import (
     entry_findings,
     has_errors,
     loads_intent,
+    policy_schema_errors,
     schema_findings,
 )
 from copperlint.intent.merge import diff_docs, merge_proposal, render_diff
@@ -140,7 +141,20 @@ def _load_board(board: Path | None) -> tuple[BoardStatic | None, Placement | Non
     return res.static, res.placement
 
 
-def _context(board: Path | None) -> CheckContext:
+def _board_state_hash(board: Path, intent: Path, doc: dict[str, Any]) -> str | None:
+    """The state hash ``copperlint lint`` reports for the board with this intent file; computed only when
+    a full-board attestation needs it (a scoped one is judged by its own hash)."""
+    if not any(isinstance(a, dict) and not a.get("scope") for a in doc.get("attestations") or []):
+        return None
+    from copperlint.pipeline import PipelineError, lint_board
+
+    try:
+        return str(lint_board(board, intent=intent).report["body"]["state_hash"])
+    except PipelineError as exc:
+        raise CliError(str(exc)) from exc
+
+
+def _context(board: Path | None, state_hash: str | None = None) -> CheckContext:
     import copperlint.rules.builtin  # noqa: F401  (registers the built-in rules)
     from copperlint.rules.registry import REGISTRY, load_catalog
 
@@ -152,6 +166,7 @@ def _context(board: Path | None) -> CheckContext:
         rules=REGISTRY.rules(),
         catalog_ids=frozenset(e.id for e in catalog),
         manual_items=frozenset(e.id for e in catalog if e.tier == "MANUAL"),
+        state_hash=state_hash,
     )
 
 
@@ -208,8 +223,12 @@ def _policy(doc: dict[str, Any], intent: Path) -> Policy:
                 raise CliError(f"approval policy {cand} does not match the hash recorded in the intent file")
             import yaml
 
+            parsed = yaml.safe_load(text) or {}
+            problems = policy_schema_errors(parsed)
+            if problems:
+                raise CliError(f"approval policy {cand} does not validate: " + "; ".join(problems))
             try:
-                return parse_policy(cand.name, yaml.safe_load(text) or {})
+                return parse_policy(cand.name, parsed)
             except ApprovalError as exc:
                 raise CliError(f"approval policy {cand}: {exc}") from exc
     raise CliError(f"approval policy file {ref} not found next to the intent file or in its parent folder")
@@ -228,7 +247,8 @@ def _render_findings(findings: Sequence[Finding]) -> str:
 def _run_check(ns: argparse.Namespace) -> int:
     path = _target(ns)
     doc = _read_doc(path)
-    findings = check(doc, _context(ns.board))
+    state = _board_state_hash(ns.board, path, doc) if ns.board is not None else None
+    findings = check(doc, _context(ns.board, state))
     records = _read_log(path)
     if records or any(status_of(e.entry) == "approved" for e in entries_by_ref(doc).values()):
         findings = sorted(
@@ -285,6 +305,8 @@ def _run_approve(ns: argparse.Namespace) -> int:
         refs += [
             r for r, e in entries_by_ref(doc).items() if status_of(e.entry) == "proposed" and r not in blocked
         ]
+        if priorities_status(doc) == "proposed" and "priorities" not in blocked:
+            refs.append("priorities")
     done = []
     new_doc = doc
     try:

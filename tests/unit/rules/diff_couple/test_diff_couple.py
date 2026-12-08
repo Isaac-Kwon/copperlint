@@ -377,7 +377,8 @@ def test_hint_and_fix_read_only_the_violation() -> None:
     vs, _ = run(RULE, varied().build(), intent=pair_intent(), params=TIGHT)
     for v in vs:
         assert "USB_P/USB_N" in RULE.hint(v)
-        assert RULE.fix_actions(v)[0].tool == "reroute_hint"
+        expected = {"skew": "add_tuning", "via_asym": "add_via"}.get(str(v.extra["check"]), "reroute_hint")
+        assert RULE.fix_actions(v)[0].tool == expected
 
 
 @pytest.mark.parametrize("name", ["n0183to2k", "i2c-moisture-sensor", "hasp-switchplate"])

@@ -496,15 +496,17 @@ class DiffCouple:
         if check == "skew":
             return [
                 FixAction(
-                    "reroute_hint",
-                    {
-                        "net": str(e.get("shorter", "")),
-                        "pair": pair,
-                        "change": "add_length",
-                        "length_nm": v.measured,
-                    },
+                    "add_tuning",
+                    {"net": str(e.get("shorter", "")), "pair": pair, "length_nm": v.measured},
                 )
             ]
+        if check == "via_asym":
+            fewer = (
+                str(e.get("p", ""))
+                if int(e.get("p_vias", 0)) < int(e.get("n_vias", 0))
+                else str(e.get("n", ""))
+            )
+            return [FixAction("add_via", {"net": fewer, "pair": pair})]
         return [FixAction("reroute_hint", {"pair": pair, "change": check})]
 
 

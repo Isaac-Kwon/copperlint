@@ -257,8 +257,12 @@ def _policy(ctx: RuleContext) -> str:
     chosen = str(ctx.param("policy", PARAMS))
     if chosen != "fab":
         return chosen
-    raw = ctx.fab.get("via_in_pad")
-    found = raw.get("policy") if isinstance(raw, Mapping) else None  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+    found = ctx.fab_text(
+        "via_in_pad_policy",
+        "via_in_pad.policy",
+        default="forbidden",
+        default_source="no via-in-pad policy in the fab profile; treated as forbidden",
+    )
     return found if found in POLICIES[1:] else "forbidden"
 
 

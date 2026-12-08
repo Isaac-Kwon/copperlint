@@ -72,6 +72,7 @@ def _cmd_lint(ns: argparse.Namespace) -> int:
             intent=ns.intent,
             drc=ns.drc,
             project_exclusions=not ns.no_project_exclusions,
+            params=ns.param,
         )
     except PipelineError as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -168,6 +169,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--no-project-exclusions",
         action="store_true",
         help="ignore the DRC exclusions in the .kicad_pro beside the board",
+    )
+    lt.add_argument(
+        "--param",
+        action="append",
+        default=[],
+        metavar="RULE.name=value",
+        help="override a rule parameter, e.g. HARD-OVERLAP.min_gap_mm=0.1 (repeatable)",
     )
     lt.add_argument("-o", "--output", type=Path, help="write the full JSON report here")
     lt.add_argument("--summary", action="store_true", help="print the text summary instead of JSON")

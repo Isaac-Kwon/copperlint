@@ -435,3 +435,13 @@ def test_attestation_by_a_tool_and_unknown_item() -> None:
     d["attestations"][0]["item"] = "MANUAL-NOPE"
     f = codes(check(d, ctx()), "error")
     assert "attestation-by-ai" in f and "unknown-manual-item" in f
+
+
+def test_proposed_priorities_are_noted_and_approved_machine_priorities_need_an_approver() -> None:
+    d = doc()
+    d["priorities"] = {"rules": {}, "provenance": {"by": "ai"}, "status": "proposed"}
+    assert codes(check(d, ctx())) == ["priorities-proposed"]
+    d["priorities"]["status"] = "approved"
+    assert codes(check(d, ctx())) == ["approved-without-approver"]
+    d["priorities"]["provenance"]["approved_by"] = "Ada"
+    assert codes(check(d, ctx())) == []

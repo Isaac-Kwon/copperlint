@@ -124,6 +124,10 @@ def test_hatched_and_unfilled_planes_are_unknown() -> None:
     unfilled = Zone(layers=("In1.Cu",), outline=rect(-5, -10, 25, 10), net="GND")
     m = sig_board([unfilled]).model()
     assert m.ref_unknown(1) and m.unfilled_zones == (0,)
+    # a zone the file calls filled but that holds no polygons is no copper, not unknown
+    empty = Zone(layers=("In1.Cu",), outline=rect(-5, -10, 25, 10), net="GND", is_filled=True)
+    m = sig_board([empty]).model()
+    assert not m.ref_unknown(1) and m.unfilled_zones == () and m.plane_coverage(1) == 0
     # a non-plane net's unfilled zone does not matter
     other = Zone(layers=("In1.Cu",), outline=rect(-5, -10, 25, 10), net="SIG")
     assert not sig_board([other]).model().ref_unknown(1)

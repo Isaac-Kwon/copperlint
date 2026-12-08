@@ -210,3 +210,53 @@ def test_diff_command(project: Path, capsys: pytest.CaptureFixture[str]) -> None
     capsys.readouterr()
     assert run("intent", "diff", a, b) == 0
     assert capsys.readouterr().out.startswith("+ groups/G")
+
+
+def test_policy_file_that_fails_the_schema_is_refused(project: Path) -> None:
+    board = project / "board.kicad_pcb"
+    target = project / "copperlint" / "design_intent.yaml"
+    assert run("intent", "propose-merge", "--board", board, "--from", write_draft(project), "--write") == 0
+    (project / "copperlint" / "policy.yaml").write_text(
+        "schema: copperlint/approval-policy@0\n"
+        "auto_approve:\n  - {name: a, kinds: [groups], by: [auto], bogus: 1}\n",
+        encoding="utf-8",
+    )
+    doc = loads_intent(target.read_text(encoding="utf-8"))
+    doc["approval_policy"] = {"ref": "policy.yaml"}
+    target.write_text(dumps_intent(doc), encoding="utf-8")
+    assert run("intent", "approve", "--board", board, "--auto") == 2
+
+
+def test_check_with_a_board_judges_full_board_attestations_by_the_state_hash(
+    project: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from copperlint.pipeline import lint_board
+
+    board = project / "board.kicad_pcb"
+    target = project / "intent.yaml"
+    target.write_text(
+        dumps_intent({"schema": "copperlint/intent@0", "project": {"name": "t"}}), encoding="utf-8"
+    )
+    state = lint_board(board, intent=target).report["body"]["state_hash"]
+
+    def codes(sh: str) -> set[str]:
+        doc = {
+            "schema": "copperlint/intent@0",
+            "project": {"name": "t"},
+            "attestations": [
+                {
+                    "item": "MANUAL-TIDY",
+                    "by": "Ada",
+                    "at": "2026-12-07T10:00:00Z",
+                    "state_hash": sh,
+                    "verdict": "pass",
+                }
+            ],
+        }
+        target.write_text(dumps_intent(doc), encoding="utf-8")
+        capsys.readouterr()
+        run("intent", "check", "--intent", target, "--board", board, "--json")
+        return {f["code"] for f in json.loads(capsys.readouterr().out)["findings"]}
+
+    assert "attestation-stale" not in codes(state)
+    assert "attestation-stale" in codes("sha256:" + "0" * 64)

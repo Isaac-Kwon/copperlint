@@ -252,7 +252,8 @@ def test_hint_and_fix_read_only_the_violation() -> None:
     for spec in (with_branch(), via_board(0.6), clk([(5, 0, 5, 1), (5, 1, 15, 1), (15, 1, 15, 0)])):
         for v in run(RULE, spec.build())[0]:
             assert "CLK" in RULE.hint(v)
-            assert RULE.fix_actions(v)[0].tool == "reroute_hint"
+            expected = "change_layer" if v.extra["kind"] == "via" else "reroute_hint"
+            assert RULE.fix_actions(v)[0].tool == expected
 
 
 @pytest.mark.parametrize("name", ["n0183to2k", "i2c-moisture-sensor", "hasp-switchplate"])

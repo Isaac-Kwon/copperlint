@@ -162,3 +162,20 @@ def test_diff_shows_a_status_flip() -> None:
     (c,) = diff_docs(old, new)
     assert c.op == "changed" and c.ref == "groups/G1"
     assert '"proposed" -> "approved"' in c.detail and "approved_by" in c.detail
+
+
+def test_proposed_priorities_merge_only_while_nothing_is_approved() -> None:
+    proposed = {"rules": {"PROX-DECAP": "P1"}, "provenance": {"by": "ai"}, "status": "proposed"}
+    prop = draft()
+    prop["priorities"] = proposed
+    res = merge_proposal(doc(), prop)
+    assert res.doc["priorities"] == proposed and "priorities" in res.added
+    assert "priorities" not in res.ignored_sections
+    # an approved priorities section (the owner's, no status) is never replaced
+    base = doc()
+    base["priorities"] = {"rules": {"HPWL": "P2"}, "provenance": {"by": "human"}}
+    res = merge_proposal(base, prop)
+    assert res.doc["priorities"] == base["priorities"] and "priorities" in res.ignored_sections
+    # a proposal that claims approval is ignored
+    prop["priorities"] = {**proposed, "status": "approved"}
+    assert "priorities" in merge_proposal(doc(), prop).ignored_sections

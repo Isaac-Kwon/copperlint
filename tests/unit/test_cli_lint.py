@@ -77,3 +77,39 @@ def test_intent_example_loads() -> None:
 def test_facts_prints_json(capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["facts", BOARD]) == 0
     assert isinstance(json.loads(capsys.readouterr().out), dict)
+
+
+def test_param_override_changes_the_state_hash_and_is_repeatable(capsys: pytest.CaptureFixture[str]) -> None:
+    main(["lint", BOARD])
+    plain = json.loads(capsys.readouterr().out)["body"]["state_hash"]
+    args = [
+        "lint",
+        BOARD,
+        "--param",
+        "HARD-OUTLINE.edge_inset_mm=0.3",
+        "--param",
+        "HARD-OUTLINE.edge_inset_mm=0.4",
+    ]
+    main(args)
+    once = json.loads(capsys.readouterr().out)["body"]["state_hash"]
+    main(args)
+    twice = json.loads(capsys.readouterr().out)["body"]["state_hash"]
+    assert once != plain and once == twice
+
+
+@pytest.mark.parametrize(
+    ("param", "message"),
+    [
+        ("NOPE.x=1", "unknown rule"),
+        ("HARD-OUTLINE.nope=1", "no parameter"),
+        ("HARD-OUTLINE.edge_inset_mm=abc", "not a number"),
+        ("HARD-OUTLINE.edge_inset_mm=-1", "below the minimum"),
+        ("garbage", "expected RULE-ID.name=value"),
+    ],
+)
+def test_bad_param_is_exit_2_with_a_message(
+    param: str, message: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["lint", BOARD, "--param", param]) == 2
+    err = capsys.readouterr().err
+    assert "error: bad --param" in err and message in err

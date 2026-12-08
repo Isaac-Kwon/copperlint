@@ -35,8 +35,12 @@ SINGLETON_KINDS: Final = ("board", "decap")
 RULES_KIND: Final = "rules"
 ENTRY_KINDS: Final = (*LIST_KINDS, *SINGLETON_KINDS, RULES_KIND)
 
-HUMAN_ONLY_SECTIONS: Final = ("project", "approval_policy", "priorities", "attestations")
+HUMAN_ONLY_SECTIONS: Final = ("project", "approval_policy", "attestations")
 """Sections an agent never writes: they carry no proposal state (or are a person's statement)."""
+
+PRIORITIES: Final = "priorities"
+"""The priorities section. An agent may propose it (``status: proposed``, not in use until a person approves
+it); a section without a status is the owner's and counts as approved."""
 
 Mode = Literal["tok", "pin"]
 _Spec = tuple[tuple[str, ...], Mode]
@@ -140,6 +144,14 @@ def entries_by_ref(doc: Mapping[str, Any]) -> dict[str, EntryRef]:
 
 def status_of(entry: Mapping[str, Any]) -> str:
     return str(entry.get("status", ""))
+
+
+def priorities_status(doc: Mapping[str, Any]) -> str:
+    """``""`` without priorities, else ``"proposed"`` or ``"approved"`` (also when no status is given)."""
+    section = as_map(doc.get(PRIORITIES))
+    if not section:
+        return ""
+    return "proposed" if section.get("status") == "proposed" else "approved"
 
 
 def provenance_by(entry: Mapping[str, Any]) -> str:

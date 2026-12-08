@@ -11,7 +11,7 @@ from jsonschema import Draft202012Validator, FormatChecker
 ROOT = Path(__file__).resolve().parents[2]
 SCHEMAS = ROOT / "schemas"
 EXAMPLES = SCHEMAS / "examples"
-KINDS = ("facts", "intent", "fab", "report")
+KINDS = ("facts", "intent", "fab", "report", "approval-policy")
 
 
 def load_schema(kind: str) -> dict[str, Any]:
@@ -53,10 +53,31 @@ def test_report_body_hash_matches_canonical_body() -> None:
     assert report["envelope"]["body_hash"] == "sha256:" + hashlib.sha256(body.encode("utf-8")).hexdigest()
 
 
-@pytest.mark.parametrize("tool", ["run_placer", "move_via", "widen_track", "reroute_hint"])
+@pytest.mark.parametrize(
+    "tool",
+    [
+        "run_placer",
+        "move_via",
+        "widen_track",
+        "reroute_hint",
+        "add_tuning",
+        "change_layer",
+        "change_footprint",
+        "add_pour",
+        "add_via",
+        "add_part",
+    ],
+)
 def test_routing_fix_actions_accepted(tool: str) -> None:
     doc = _set(load_example("report"), ["body", "violations", 0, "fix", 0, "tool"], tool)
     assert validator("report").is_valid(doc)
+
+
+def test_fab_applied_value_accepts_text() -> None:
+    doc = _set(load_example("report"), ["body", "fab_applied", "edge_clearance", "value"], "forbidden")
+    assert validator("report").is_valid(doc)
+    doc = _set(load_example("report"), ["body", "fab_applied", "edge_clearance", "value"], [1])
+    assert not validator("report").is_valid(doc)
 
 
 def test_millivolt_unit_accepted() -> None:

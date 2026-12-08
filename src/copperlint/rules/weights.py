@@ -31,7 +31,7 @@ def resolve_priority(rule: Rule, intent: Mapping[str, Any]) -> Priority | None |
     """Intent override, else the rule's default. Returns ``"off"`` when disabled, ``None`` for HARD."""
     chosen: object = None
     priorities = intent.get("priorities")
-    if isinstance(priorities, Mapping):
+    if isinstance(priorities, Mapping) and priorities.get("status") != "proposed":  # pyright: ignore[reportUnknownMemberType]
         rules = priorities.get("rules")  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
         if isinstance(rules, Mapping):
             chosen = rules.get(rule.id)  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]

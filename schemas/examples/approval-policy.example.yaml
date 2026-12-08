@@ -1,0 +1,8 @@
+schema: copperlint/approval-policy@0
+agent_may_propose: [groups, anchors, proximity_rules, net_classes, priorities]
+auto_approve:
+  - name: decap-from-miner
+    kinds: [proximity_rules]
+    by: [auto]
+    require_evidence: true
+    rules: [PROX-DECAP]

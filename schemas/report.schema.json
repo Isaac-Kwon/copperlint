@@ -133,7 +133,7 @@
       "required": ["value", "unit", "level", "source"],
       "additionalProperties": false,
       "properties": {
-        "value": {"$ref": "#/$defs/num"},
+        "value": {"description": "A number, or text for a policy setting (e.g. a via-in-pad policy).", "type": ["number", "string"]},
         "unit": {"$ref": "#/$defs/unit"},
         "level": {"description": "Which fab profile value was applied.", "enum": ["hard_min", "preferred", "hard_max", "rule_default"]},
         "source": {"description": "Citation of the fab profile value (document, date) or the rule default's source.", "type": "string", "minLength": 1},
@@ -264,7 +264,8 @@
           "enum": [
             "place_adjacent", "nudge", "move_to", "move_inward", "move_out", "rotate", "flip", "swap",
             "legalise", "snap_to_edge", "pack_and_lock_group", "resize_outline", "adjust_region",
-            "run_placer", "move_via", "widen_track", "reroute_hint"
+            "run_placer", "move_via", "widen_track", "reroute_hint", "add_tuning", "change_layer",
+            "change_footprint", "add_pour", "add_via", "add_part"
           ]
         },
         "args": {

@@ -87,6 +87,17 @@ def test_split_between_two_nets() -> None:
     assert "between GND and +3V3" in RULE.hint(vs[0])
 
 
+def test_split_fix_is_a_stitching_part_and_a_slot_fix_is_a_reroute() -> None:
+    split, _ = lint(
+        board([zone("In1.Cu", "GND", rect(-5, -10, 4.9, 10)), zone("In1.Cu", "+3V3", rect(5.1, -10, 25, 10))])
+    )
+    fixes = RULE.fix_actions(split[0])
+    assert [f.tool for f in fixes] == ["add_part", "reroute_hint"]
+    assert fixes[0].args["net_b"] == "+3V3"
+    slot, _ = lint(board([zone("In1.Cu", "GND", rect(-5, -10, 4.9, 10), rect(5.1, -10, 25, 10))]))
+    assert [f.tool for f in RULE.fix_actions(slot[0])] == ["reroute_hint"]
+
+
 def notch(width_mm: float) -> list[Zone]:
     """One island with a notch of the given width across the track: both ends are the same island."""
     x0, x1 = 5 - width_mm / 2, 5 + width_mm / 2

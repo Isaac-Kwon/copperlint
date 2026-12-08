@@ -276,3 +276,119 @@ def test_check_log_notes_unlogged_approvals_and_tolerates_the_stamp() -> None:
     ] * 4  # G1, P_DIG, A_J1, rules/PROX-DECAP
     d["groups"][0]["provenance"]["approved_by"] = "someone else"  # the stamp is not part of what was approved
     assert all(x.code != "approved-entry-modified" for x in check_log(d, recs))
+
+
+# --------------------------------------------------------------------------- priorities and the policy file
+
+PROPOSED_PRIORITIES: dict[str, Any] = {
+    "rules": {"PROX-DECAP": "P1"},
+    "provenance": {"by": "ai", "evidence": "datasheet"},
+    "status": "proposed",
+}
+
+
+def test_agent_may_propose_priorities_but_not_approve_or_change_approved_ones() -> None:
+    old = doc()
+    new = clone(old)
+    new["priorities"] = dict(PROPOSED_PRIORITIES)
+    assert verify_agent_change(old, new) == []
+    approved = clone(new)
+    approved["priorities"]["status"] = "approved"
+    assert any("approved" in r for r in verify_agent_change(old, approved))
+    stamped = clone(new)
+    stamped["priorities"]["provenance"]["approved_by"] = "Ada"
+    assert any("approval stamp" in r for r in verify_agent_change(old, stamped))
+    # proposed priorities may be replaced or withdrawn; approved ones (also without a status) may not
+    other = clone(new)
+    other["priorities"]["rules"] = {"HPWL": "P3"}
+    assert verify_agent_change(new, other) == []
+    assert verify_agent_change(new, old) == []
+    owner = clone(old)
+    owner["priorities"] = {"rules": {"HPWL": "P2"}, "provenance": {"by": "human"}}
+    assert verify_agent_change(owner, new) != [] and verify_agent_change(owner, old) != []
+
+
+def test_policy_can_forbid_priorities_proposals_and_never_auto_approves_them() -> None:
+    policy = parse_policy("p", {"schema": "copperlint/approval-policy@0", "agent_may_propose": ["groups"]})
+    new = clone(doc())
+    new["priorities"] = dict(PROPOSED_PRIORITIES)
+    assert any("may not propose priorities" in r for r in verify_agent_change(doc(), new, policy))
+    allowed = parse_policy(
+        "p", {"schema": "copperlint/approval-policy@0", "agent_may_propose": ["priorities"]}
+    )
+    assert verify_agent_change(doc(), new, allowed) == []
+    with pytest.raises(ApprovalError):
+        parse_policy(
+            "p",
+            {
+                "schema": "copperlint/approval-policy@0",
+                "auto_approve": [{"name": "a", "kinds": ["priorities"], "by": ["ai"]}],
+            },
+        )
+
+
+def test_a_person_approves_proposed_priorities_and_the_log_tracks_them() -> None:
+    d = clone(doc())
+    d["priorities"] = dict(PROPOSED_PRIORITIES)
+    new, done = approve(d, ["priorities"], by="Ada", at=AT)
+    assert new["priorities"]["status"] == "approved"
+    assert new["priorities"]["provenance"]["approved_by"] == "Ada"
+    assert [a.ref for a in done] == ["priorities"]
+    recs = log_records(GENESIS, 0, done, AT)
+    assert [f.code for f in check_log(new, recs) if f.code != "approved-unlogged"] == []
+    new["priorities"]["rules"]["PROX-DECAP"] = "P3"
+    assert "approved-entry-modified" in {f.code for f in check_log(new, recs)}
+    with pytest.raises(ApprovalError):
+        approve(doc(), ["priorities"], by="Ada", at=AT)
+
+
+def test_proposed_priorities_are_not_used() -> None:
+    import copperlint.rules.builtin  # noqa: F401
+    from copperlint.rules.registry import REGISTRY
+    from copperlint.rules.weights import resolve_priority
+
+    rule = REGISTRY.get("PROX-DECAP")
+    default = resolve_priority(rule, {})
+    other = "P3" if str(default) != "P3" else "P2"
+    intent = {"priorities": {"rules": {"PROX-DECAP": other}, "status": "proposed"}}
+    assert resolve_priority(rule, intent) == default
+    intent["priorities"]["status"] = "approved"
+    assert str(resolve_priority(rule, intent)) == other
+
+
+def test_policy_schema_matches_the_code() -> None:
+    from copperlint.intent.lint import policy_schema_errors
+
+    good = {
+        "schema": "copperlint/approval-policy@0",
+        "agent_may_propose": ["groups", "priorities"],
+        "auto_approve": [{"name": "a", "kinds": ["groups"], "by": ["auto"], "require_evidence": False}],
+    }
+    assert policy_schema_errors(good) == []
+    parse_policy("p", good)
+    for bad in (
+        {"schema": "copperlint/approval-policy@1"},
+        {"schema": "copperlint/approval-policy@0", "surprise": 1},
+        {"schema": "copperlint/approval-policy@0", "agent_may_propose": ["nope"]},
+        {
+            "schema": "copperlint/approval-policy@0",
+            "auto_approve": [{"name": "a:b", "kinds": ["groups"], "by": ["ai"]}],
+        },
+        {
+            "schema": "copperlint/approval-policy@0",
+            "auto_approve": [{"name": "a", "kinds": ["groups"], "by": ["human"]}],
+        },
+        {
+            "schema": "copperlint/approval-policy@0",
+            "auto_approve": [{"name": "a", "kinds": [], "by": ["ai"]}],
+        },
+        {
+            "schema": "copperlint/approval-policy@0",
+            "auto_approve": [{"name": "a", "kinds": ["priorities"], "by": ["ai"]}],
+        },
+        {
+            "schema": "copperlint/approval-policy@0",
+            "auto_approve": [{"name": "a", "kinds": ["groups"], "by": ["ai"], "x": 1}],
+        },
+    ):
+        assert policy_schema_errors(bad), bad

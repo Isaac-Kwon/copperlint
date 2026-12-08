@@ -251,11 +251,36 @@ class RuleContext:
                     break
         if not entry:
             entry = {"value": default, "unit": unit, "level": "rule_default", "source": default_source}
+        self.record_fab(name, entry)
+        return float(entry["value"])
+
+    def fab_text(self, name: str, path: str, *, default: str, default_source: str) -> str:
+        """Read a text fab setting ``<section>.<key>`` (e.g. ``via_in_pad.policy``), else the rule default;
+        record it as an applied fab value (level ``preferred`` from the profile, else ``rule_default``)."""
+        section, _, key = path.partition(".")
+        raw: Any = self.fab.get(section)
+        sect: Mapping[str, Any] = raw if isinstance(raw, Mapping) else {}  # pyright: ignore[reportUnknownVariableType]
+        found = sect.get(key)
+        if isinstance(found, str):
+            entry: dict[str, Any] = {
+                "value": found,
+                "unit": "none",
+                "level": "preferred",
+                "source": _source_text(sect.get("source") or self.fab.get("source")),
+            }
+            if "name" in self.fab:
+                entry["profile"] = self.fab["name"]
+        else:
+            entry = {"value": default, "unit": "none", "level": "rule_default", "source": default_source}
+        self.record_fab(name, entry)
+        return str(entry["value"])
+
+    def record_fab(self, name: str, entry: dict[str, Any]) -> None:
+        """List a fab value as applied; reading one name twice must give the same entry."""
         previous = self.fab_applied.get(name)
         if previous is not None and previous != entry:
             raise ValueError(f"fab value {name!r} read twice with different results")
         self.fab_applied[name] = entry
-        return float(entry["value"])
 
 
 def _source_text(src: object) -> str:

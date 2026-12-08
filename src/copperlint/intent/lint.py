@@ -15,7 +15,7 @@ Checks, by code:
 * frame: ``position-outside-board``, ``position-off-outline``, ``region-outside-board``
 * parameters: ``unknown-rule``, ``rule-not-implemented``, ``unknown-param``, ``bad-param-value``
 * attestations: ``attestation-stale``, ``attestation-by-ai``, ``unknown-manual-item``
-* approval state: ``approved-without-approver``, ``priorities-missing``
+* approval state: ``approved-without-approver``, ``priorities-missing``, ``priorities-proposed``
 * citations and bound parts: see ``citation_lint`` (``citation-missing``, ``citation-unverified``,
   ``citation-doc-missing``, ``entry-unbound``, ``entry-stale``)
 
@@ -48,6 +48,7 @@ from copperlint.intent.entries import (
     as_map,
     entry_tokens,
     iter_entries,
+    priorities_status,
     provenance_by,
     sort_findings,
     status_of,
@@ -58,6 +59,7 @@ from copperlint.rules.params import ParamError, check_value
 from copperlint.rules.tokens import resolve
 
 SCHEMA_PATH: Final = Path(__file__).resolve().parents[3] / "schemas" / "intent.schema.json"
+POLICY_SCHEMA_PATH: Final = Path(__file__).resolve().parents[3] / "schemas" / "approval-policy.schema.json"
 _MACHINE_NAMES: Final = re.compile(r"^(ai|claude|gpt|gemini|llm|bot|policy|auto|skill)([:_ -]|$)", re.I)
 
 
@@ -101,6 +103,17 @@ def schema_findings(doc: Mapping[str, Any], schema: Mapping[str, Any] | None = N
         key=lambda e: ([str(p) for p in e.absolute_path], e.message),
     )
     return [Finding("error", "schema", _path(e.absolute_path), e.message) for e in errors]
+
+
+def policy_schema_errors(doc: Any) -> list[str]:
+    """Problems of an approval policy document against ``approval-policy.schema.json``, as
+    ``<path>: <message>`` lines in a fixed order; empty when it validates."""
+    schema = cast("dict[str, Any]", json.loads(POLICY_SCHEMA_PATH.read_text(encoding="utf-8")))
+    errors = sorted(
+        Draft202012Validator(schema).iter_errors(doc),  # pyright: ignore[reportUnknownMemberType]
+        key=lambda e: ([str(p) for p in e.absolute_path], e.message),
+    )
+    return [f"{_path(e.absolute_path)}: {e.message}" for e in errors]
 
 
 def _path(parts: Collection[object]) -> str:
@@ -830,7 +843,26 @@ class _Checker:
                         f"{e.ref} is approved but records no approver",
                         e.ref,
                     )
-        if not self.doc.get("priorities"):
+        pstatus = priorities_status(self.doc)
+        pprov = as_map(as_map(self.doc.get("priorities")).get("provenance"))
+        if pstatus == "approved" and str(pprov.get("by", "")) in ("ai", "auto", "skill", "policy"):
+            if not pprov.get("approved_by"):
+                self.add(
+                    "warning",
+                    "approved-without-approver",
+                    "priorities.status",
+                    "priorities are approved but record no approver",
+                    "priorities",
+                )
+        if pstatus == "proposed":
+            self.add(
+                "info",
+                "priorities-proposed",
+                "priorities",
+                "priorities are proposed and not used until a person approves them; rule defaults apply",
+                "priorities",
+            )
+        elif pstatus == "":
             self.add(
                 "info", "priorities-missing", "priorities", "no priorities set; rule default priorities apply"
             )
@@ -875,6 +907,7 @@ __all__ = [
     "load_schema",
     "loads_intent",
     "make_scope",
+    "policy_schema_errors",
     "schema_findings",
     "scope_hash",
 ]

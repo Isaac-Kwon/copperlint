@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://copperlint.dev/schemas/approval-policy@0.json",
+  "title": "copperlint approval policy",
+  "description": "The owner's approval policy for a design intent file (referenced by `approval_policy.ref` of the intent). It says which kinds of entries an agent may propose and which proposed entries may be approved without a visit. The default policy lets agents propose every kind and approves nothing. An agent never writes or approves under this file: only the owner edits it. Priorities are always approved by a person; `auto_approve` covers entry kinds only. Entries approved by a rule carry `approved_by: policy:<rule name>`.",
+  "type": "object",
+  "required": ["schema"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"const": "copperlint/approval-policy@0"},
+    "agent_may_propose": {
+      "description": "Kinds an agent may propose. Default: every entry kind and priorities.",
+      "type": "array",
+      "uniqueItems": true,
+      "items": {"enum": [
+        "groups", "anchors", "partitions", "proximity_rules", "hot_loops", "net_classes", "matched_groups",
+        "diff_pairs", "current_paths", "kelvin", "thermal_pairs", "locks", "board", "decap", "rules", "priorities"
+      ]}
+    },
+    "auto_approve": {
+      "description": "Rules that approve proposed entries without a visit. Rule names are unique.",
+      "type": "array",
+      "items": {"$ref": "#/$defs/autoRule"}
+    }
+  },
+  "$defs": {
+    "autoRule": {
+      "description": "Entries of `kinds` whose provenance `by` is listed here are approved when they have no finding and, if `require_evidence`, carry an evidence text. `rules` limits proximity_rules entries to those rule ids.",
+      "type": "object",
+      "required": ["name", "kinds", "by"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {"type": "string", "pattern": "^[^:]+$"},
+        "kinds": {
+          "type": "array",
+          "minItems": 1,
+          "items": {"enum": [
+            "groups", "anchors", "partitions", "proximity_rules", "hot_loops", "net_classes", "matched_groups",
+            "diff_pairs", "current_paths", "kelvin", "thermal_pairs", "locks", "board", "decap", "rules"
+          ]}
+        },
+        "by": {
+          "description": "Machine provenance names (ai, auto, skill); never human.",
+          "type": "array",
+          "minItems": 1,
+          "items": {"type": "string", "minLength": 1, "not": {"const": "human"}}
+        },
+        "require_evidence": {"type": "boolean", "default": true},
+        "rules": {"type": "array", "items": {"type": "string"}}
+      }
+    }
+  }
+}

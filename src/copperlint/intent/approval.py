@@ -2,9 +2,11 @@
 
 * An agent (AI planner, skill, label miner) may only *propose*: it adds entries with ``status: proposed`` and
   may replace or withdraw entries that are still proposed. It can never change, remove or create an
-  approved entry, flip a status, touch ``project``, ``priorities``, ``approval_policy`` or
-  ``attestations``, or re-point an existing component alias. ``verify_agent_change`` states that rule;
-  ``apply_agent_change`` is the one function a caller (the MCP layer) uses to install an agent's result.
+  approved entry, flip a status, touch ``project``, ``approval_policy`` or ``attestations``, or re-point
+  an existing component alias. It may propose ``priorities`` (``status: proposed``, unused until a person
+  approves) and replace priorities that are still proposed, never approved ones. ``verify_agent_change``
+  states that rule; ``apply_agent_change`` is the one function a caller (the MCP layer) uses to install
+  an agent's result.
 * A person approves (``approve``). The owner may also write a policy file that lets named kinds of
   entries be approved without a visit (``auto_approve``); the default policy approves nothing. Entries
   approved that way carry ``approved_by: policy:<rule name>``. An agent cannot approve, by policy or
@@ -28,12 +30,14 @@ from typing import Any, Final, cast
 from copperlint.intent.entries import (
     ENTRY_KINDS,
     HUMAN_ONLY_SECTIONS,
+    PRIORITIES,
     Finding,
     approved_entry_hash,
     as_list,
     as_map,
     entries_by_ref,
     equal_docs,
+    priorities_status,
     provenance_by,
     status_of,
 )
@@ -80,7 +84,9 @@ class Policy:
     auto: tuple[AutoRule, ...] = ()
 
 
-AGENT_PROPOSABLE: Final = frozenset(ENTRY_KINDS)
+AGENT_PROPOSABLE: Final = frozenset((*ENTRY_KINDS, PRIORITIES))
+"""What a policy's ``agent_may_propose`` can name. ``auto_approve`` covers only ``ENTRY_KINDS``: priorities
+are always approved by a person."""
 BUILTIN_NONE: Final = Policy("none", AGENT_PROPOSABLE, ())
 CITED_KINDS: Final = frozenset({"limits", "constraints"})
 BUILTIN_CITED_LIMITS: Final = Policy(
@@ -143,7 +149,7 @@ def parse_policy(name: str, doc: Mapping[str, Any]) -> Policy:
         if not isinstance(name_i, str) or not name_i or ":" in name_i:
             raise ApprovalError([f"auto_approve[{i}]: name is required and must not contain ':'"])
         rk = frozenset(str(k) for k in as_list(r.get("kinds")))
-        if not rk or not rk <= known:
+        if not rk or not rk <= frozenset(ENTRY_KINDS) | CITED_KINDS:  # never priorities
             raise ApprovalError([f"auto_approve[{i}]: kinds must be a non-empty list of entry kinds"])
         by = frozenset(str(b) for b in as_list(r.get("by")))
         if not by or "human" in by:
@@ -224,6 +230,7 @@ def verify_agent_change(
                 continue
             if not equal_docs(old.get(section), new.get(section)):
                 reasons.append(f"{section} is not agent-writable")
+    reasons.extend(_priorities_reasons(old, new, policy))
     old_c, new_c = as_map(old.get("components")), as_map(new.get("components"))
     for name in sorted(old_c):
         if name not in new_c:
@@ -233,6 +240,25 @@ def verify_agent_change(
     if old.get("schema") != new.get("schema") and "schema" in old:
         reasons.append("schema marker changed")
     return sorted(set(reasons))
+
+
+def _priorities_reasons(old: Mapping[str, Any], new: Mapping[str, Any], policy: Policy) -> list[str]:
+    if equal_docs(old.get(PRIORITIES), new.get(PRIORITIES)):
+        return []
+    if priorities_status(old) == "approved":
+        return ["priorities are approved and cannot be changed by an agent"]
+    if priorities_status(new) == "":
+        return []  # withdrawing proposed priorities
+    out: list[str] = []
+    if priorities_status(new) != "proposed":
+        out.append("priorities are marked approved; only a person approves")
+    if not agent_may_propose(PRIORITIES, policy):
+        out.append("agents may not propose priorities")
+    if any(
+        k in as_map(as_map(new.get(PRIORITIES)).get("provenance")) for k in ("approved_by", "approved_at")
+    ):
+        out.append("priorities carry an approval stamp the agent cannot write")
+    return out
 
 
 def apply_agent_change(
@@ -326,6 +352,19 @@ def _stamp(
     reasons: list[str] = []
     done: list[Approval] = []
     for ref, who in picks:
+        if ref == PRIORITIES:
+            if priorities_status(out) == "":
+                reasons.append(f"no entry {ref}")
+            elif ref in blocked:
+                reasons.append(f"{ref} has errors; fix them before approving")
+            elif priorities_status(out) == "proposed":
+                section = cast("dict[str, Any]", out[PRIORITIES])
+                section["status"] = "approved"
+                prov = section.setdefault("provenance", {})
+                prov["approved_by"] = who
+                prov["approved_at"] = at
+                done.append(Approval(ref, who, approved_entry_hash(section)))
+            continue
         e = index.get(ref)
         if e is None:
             reasons.append(f"no entry {ref}")
@@ -431,20 +470,21 @@ def check_log(doc: Mapping[str, Any], records: Sequence[Mapping[str, Any]]) -> l
     last: dict[str, Mapping[str, Any]] = {}
     for r in records:
         last[str(r.get("entry"))] = r
-    for ref, e in entries_by_ref(doc).items():
-        if status_of(e.entry) != "approved":
-            continue
+    approved = {
+        ref: (e.path, e.entry) for ref, e in entries_by_ref(doc).items() if status_of(e.entry) == "approved"
+    }
+    if priorities_status(doc) == "approved" and "status" in as_map(doc.get(PRIORITIES)):
+        approved[PRIORITIES] = (PRIORITIES, as_map(doc.get(PRIORITIES)))
+    for ref, (path, entry) in approved.items():
         rec = last.get(ref)
         if rec is None:
             out.append(
                 Finding(
-                    "info", "approved-unlogged", e.path, f"{ref} is approved but not in the approval log", ref
+                    "info", "approved-unlogged", path, f"{ref} is approved but not in the approval log", ref
                 )
             )
-        elif rec.get("entry_hash") != approved_entry_hash(e.entry):
+        elif rec.get("entry_hash") != approved_entry_hash(entry):
             out.append(
-                Finding(
-                    "error", "approved-entry-modified", e.path, f"{ref} changed after it was approved", ref
-                )
+                Finding("error", "approved-entry-modified", path, f"{ref} changed after it was approved", ref)
             )
     return out

@@ -337,20 +337,12 @@ class _Reference:
     """Which adjacent layers are references, and the plane copper they hold under a segment.
 
     A layer qualifies when its plane pours cover enough of the board and the fill is known. A plane zone
-    that is hatched or that the file says is not filled makes the layer unknown (never refilled here); a
-    zone the file calls filled but that holds no copper (a fill that came out empty) is simply no copper.
+    that is hatched or that the file says is not filled makes the layer unknown (never refilled here).
     """
 
     def __init__(self, cm: CopperModel, plane: frozenset[str], min_cov: Fraction) -> None:
         self.cm, self.plane, self.min_cov = cm, plane, min_cov
         self._layers: dict[int, tuple[tuple[int, ...], tuple[int, ...]]] = {}
-
-    def _unknown(self, layer: int) -> bool:
-        name = self.cm.layers[layer]
-        return any(
-            z.net in self.plane and name in z.layers and not z.teardrop and (z.hatched or not z.is_filled)
-            for z in self.cm.routing.zones
-        )
 
     def layers_for(self, layer: int) -> tuple[tuple[int, ...], tuple[int, ...]]:
         """``(qualifying, unknown)`` adjacent copper layers of ``layer``."""
@@ -359,7 +351,7 @@ class _Reference:
             qual: list[int] = []
             unk: list[int] = []
             for c in self.cm.adjacent_layers(layer):
-                if self._unknown(c):
+                if self.cm.ref_unknown(c, self.plane):
                     unk.append(c)
                 elif self.cm.plane_coverage(c, self.plane) >= self.min_cov:
                     qual.append(c)
@@ -644,7 +636,16 @@ class RetPath(RoutingOnly):
         )
 
     def fix_actions(self, v: Violation) -> list[FixAction]:
-        return [FixAction("reroute_hint", {"net": v.nets[0], "uuid": str(v.extra.get("item", ""))})]
+        item = str(v.extra.get("item", ""))
+        if v.extra.get("kind") == "split" and v.extra.get("net_b"):
+            return [
+                FixAction(
+                    "add_part",
+                    {"part": "stitching_capacitor", "net": v.nets[0], "net_b": str(v.extra["net_b"])},
+                ),
+                FixAction("reroute_hint", {"net": v.nets[0], "uuid": item}),
+            ]
+        return [FixAction("reroute_hint", {"net": v.nets[0], "uuid": item})]
 
 
 def _end_pads(cm: CopperModel, ch: _Chain) -> list[PadRef]:

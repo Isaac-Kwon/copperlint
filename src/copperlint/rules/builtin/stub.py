@@ -286,9 +286,9 @@ class Stub:
     def fix_actions(self, v: Violation) -> list[FixAction]:
         net = str(v.extra.get("net", ""))
         kind = str(v.extra.get("kind", ""))
-        change = {"via": "change_layer", "loop": "remove_route", "dead_end": "remove_stub"}.get(
-            kind, "fly_by"
-        )
+        if kind == "via":
+            return [FixAction("change_layer", {"net": net})]
+        change = {"loop": "remove_route", "dead_end": "remove_stub"}.get(kind, "fly_by")
         return [FixAction("reroute_hint", {"net": net, "change": change})]
 
 

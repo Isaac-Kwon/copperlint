@@ -21,6 +21,7 @@ from copperlint.core.model import (
     static_hash,
 )
 from copperlint.core.units import mm_to_nm, nm_to_mm, round_cost
+from copperlint.intent.lint import CheckContext, attestation_state
 from copperlint.rules.base import (
     CountingRule,
     ParamValue,
@@ -178,8 +179,15 @@ def rule_context(
 
 
 def _manual_items(
-    catalog: Sequence[CatalogEntry], intent_doc: Mapping[str, Any], current_state: str
+    catalog: Sequence[CatalogEntry],
+    intent_doc: Mapping[str, Any],
+    current_state: str,
+    static: BoardStatic,
+    placement: Placement,
 ) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """Manual rows with their attestation state. A full-board attestation is current while its state hash
+    equals the board's; a scoped one while its scope hash (named components and nets) is unchanged."""
+    ctx = CheckContext(static=static, placement=placement, state_hash=current_state)
     latest: dict[str, tuple[datetime, int, Mapping[str, Any]]] = {}
     for index, att in enumerate(intent_doc.get("attestations") or []):
         at = datetime.fromisoformat(str(att["at"]))
@@ -197,7 +205,7 @@ def _manual_items(
             out["how_to_check"] = entry.how_to_check
         if entry.id in latest:
             att = latest[entry.id][2]
-            current = att["state_hash"] == current_state
+            current = attestation_state(att, intent_doc, ctx)[0] == "current"
             out["state"] = "attested" if current else "stale"
             out["attestation"] = {
                 k: att[k] for k in ("by", "at", "state_hash", "verdict", "note") if k in att
@@ -347,7 +355,7 @@ def lint_body(
         native.hard_magnitude + ext_magnitude,
         math.fsum([native.soft, *ext_terms]),
     )
-    manual, manual_counts = _manual_items(ruleset.catalog, intent_doc, state)
+    manual, manual_counts = _manual_items(ruleset.catalog, intent_doc, state, static, placement)
     summary: dict[str, Any] = {
         "hard": score.hard_count,
         "hard_magnitude": nm_to_mm(score.hard_magnitude),

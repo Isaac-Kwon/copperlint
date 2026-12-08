@@ -17,22 +17,21 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Final
 
-M1_RULES: Final[tuple[str, ...]] = (
-    "HARD-OVERLAP",
-    "HARD-OUTLINE",
-    "HARD-ANCHOR",
-    "HARD-KEEPOUT",
-    "PROX-DECAP",
-    "PROX-CRIT",
-    "EDGE-COURTYARD",
-    "DFA-SPACE",
-    "HPWL",
-    "CROSS",
-    "SIDE",
-)
 SAMPLE_SIZE: Final = 8
 
 Violation = Mapping[str, Any]
+
+
+def implemented_rules(stage: str | None = None) -> tuple[str, ...]:
+    """Ids of every implemented rule in the catalogue, sorted; with ``stage`` only that stage
+    (``placement``, ``routing``)."""
+    from copperlint.rules.registry import load_catalog
+
+    return tuple(
+        sorted(
+            e.id for e in load_catalog() if e.status == "implemented" and (stage is None or e.stage == stage)
+        )
+    )
 
 
 def is_aggregate(v: Violation) -> bool:
@@ -50,15 +49,40 @@ class RuleStats:
     instances: int
     aggregates: int
     per_board: Mapping[str, int] = field(default_factory=lambda: {})
+    instances_checked: int | None = None
+    """Instances the rule evaluated, summed over the boards that report it (None when none does)."""
+    instances_fired: int | None = None
+    """Instances that produced a violation, as the rule counts them (None when none reports it)."""
+
+    @property
+    def fired_over_checked(self) -> str:
+        """``fired / checked`` as text; ``n/a`` when the rule reports no instance counts."""
+        if self.instances_checked is None:
+            return "n/a"
+        fired = self.instances if self.instances_fired is None else self.instances_fired
+        return f"{fired} / {self.instances_checked}"
 
 
 def aggregate(
-    per_board: Mapping[str, Sequence[Violation]], rules: Iterable[str] = M1_RULES
+    per_board: Mapping[str, Sequence[Violation]],
+    rules: Iterable[str] | None = None,
+    by_rule: Mapping[str, Mapping[str, Mapping[str, Any]]] | None = None,
 ) -> dict[str, RuleStats]:
     """Per-rule counts. ``per_board`` maps a board name to its report violations (boards that failed to
-    lint are left out by the caller and counted nowhere)."""
+    lint are left out by the caller and counted nowhere). ``rules`` defaults to every implemented rule.
+    ``by_rule`` maps a board name to its report's ``summary.by_rule``; it supplies the instance counts."""
     out: dict[str, RuleStats] = {}
-    for rule in rules:
+    for rule in implemented_rules() if rules is None else rules:
+        checked = [
+            int(r["instances_checked"])
+            for r in ((by_rule or {}).get(b, {}).get(rule) for b in sorted(per_board))
+            if r is not None and "instances_checked" in r
+        ]
+        fired = [
+            int(r["instances_fired"])
+            for r in ((by_rule or {}).get(b, {}).get(rule) for b in sorted(per_board))
+            if r is not None and "instances_fired" in r
+        ]
         counts: dict[str, int] = {}
         aggs = 0
         for board in sorted(per_board):
@@ -79,6 +103,8 @@ def aggregate(
             instances=sum(counts.values()),
             aggregates=aggs,
             per_board=counts,
+            instances_checked=sum(checked) if checked else None,
+            instances_fired=sum(fired) if fired else None,
         )
     return out
 
@@ -128,13 +154,14 @@ def fp_rate(tp: int, fp: int, inp: int) -> tuple[float | None, float | None]:
     return rule_only, (fp + inp) / n
 
 
-def holdout_line(per_board: Mapping[str, Sequence[Violation]], rules: Iterable[str] = M1_RULES) -> str:
+def holdout_line(per_board: Mapping[str, Sequence[Violation]], rules: Iterable[str] | None = None) -> str:
     """One aggregate line for the hold-out boards: counts only, no board names, no per-board detail."""
+    names = implemented_rules() if rules is None else tuple(rules)
     boards = len(per_board)
     totals = defaultdict(int)
     for vs in per_board.values():
         for v in vs:
-            if v.get("rule") in set(rules) and not is_aggregate(v):
+            if v.get("rule") in set(names) and not is_aggregate(v):
                 totals[str(v["rule"])] += 1
-    parts = ", ".join(f"{r} {totals[r]}" for r in rules)
+    parts = ", ".join(f"{r} {totals[r]}" for r in names)
     return f"hold-out ({boards} boards, instances pooled): {parts}"

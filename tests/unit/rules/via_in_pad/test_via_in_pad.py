@@ -336,3 +336,20 @@ def test_committed_boards_smoke_and_determinism(name: str) -> None:
     b = lint_board(path, generated_at="2026-01-01T00:00:00Z").report
     assert a == b
     assert a["body"]["ruleset"]["rules"]["VIA-IN-PAD"]["status"] in ("ran", "not_applicable")
+
+
+def test_policy_is_recorded_as_an_applied_fab_value() -> None:
+    spec = board(raw_via(10 * MM, 10 * MM))
+    _, ctx = run(RULE, spec, fab={"via_in_pad": {"policy": "filled_capped_only"}, "name": "p@1"})
+    got = ctx.fab_applied["via_in_pad_policy"]
+    assert (got["value"], got["unit"], got["level"], got["profile"]) == (
+        "filled_capped_only",
+        "none",
+        "preferred",
+        "p@1",
+    )
+    _, ctx = run(RULE, spec)
+    assert ctx.fab_applied["via_in_pad_policy"]["value"] == "forbidden"
+    assert ctx.fab_applied["via_in_pad_policy"]["level"] == "rule_default"
+    _, ctx = run(RULE, spec, fab=FORBID, params={"policy": "allowed"})
+    assert "via_in_pad_policy" not in ctx.fab_applied
