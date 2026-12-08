@@ -24,6 +24,8 @@ from copperlint.daemon.runtime import (
     write_info,
 )
 
+from .serve_proc import Served
+
 
 def _env(tmp_path: Path) -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if not k.startswith("COPPERLINT_")}
@@ -81,24 +83,22 @@ def paths(tmp_path: Path) -> Paths:
 
 
 def test_d1_serve_writes_daemon_json_and_answers_health(tmp_path: Path, paths: Paths) -> None:
-    p = _serve(tmp_path)
-    info = None
+    srv = Served(tmp_path)
     try:
-        info = _wait_info(paths)
+        info, first_line = srv.wait_ready()
         doc = json.loads(paths.info_path.read_text(encoding="utf-8"))
         assert set(doc) == {"schema", "instance_id", "pid", "port", "url", "token", "version", "started_at"}
         assert doc["schema"] == "copperlint/daemon@0"
         assert doc["url"] == f"http://127.0.0.1:{doc['port']}"
         if os.name != "nt":  # on Windows the venv launcher is a separate parent process
-            assert doc["pid"] == p.pid
+            assert doc["pid"] == srv.proc.pid
         h = client.call(info, "GET", "/api/v1/health")
         assert h == {"instance_id": doc["instance_id"], "sessions": 0, "version": doc["version"]}
-        first_line = p.stdout.readline()  # type: ignore[union-attr]
         printed = json.loads(first_line)
         assert printed == {"url": doc["url"], "pid": doc["pid"], "instance_id": doc["instance_id"]}
         assert "token" not in first_line
     finally:
-        _stop_or_kill(info, p)
+        srv.stop()
 
 
 def test_d2_two_serves_exactly_one_binds(tmp_path: Path, paths: Paths) -> None:
@@ -129,10 +129,9 @@ def test_d3_stale_daemon_json_replaced_and_foreign_instance_ignored(tmp_path: Pa
     stale.pid = 999999
     write_info(paths, stale)
     assert healthy_info(paths) is None
-    p = _serve(tmp_path)
-    info = None
+    srv = Served(tmp_path)
     try:
-        info = _wait_info(paths)
+        info, _ = srv.wait_ready()
         assert info.instance_id != stale.instance_id
         # a file naming another instance id for a live port is not trusted
         spoof = DaemonInfo.new(info.port, token=info.token)
@@ -141,7 +140,7 @@ def test_d3_stale_daemon_json_replaced_and_foreign_instance_ignored(tmp_path: Pa
         write_info(paths, info)
         assert healthy_info(paths) is not None
     finally:
-        _stop_or_kill(info, p)
+        srv.stop()
 
 
 def test_ensure_daemon_without_start_raises(paths: Paths) -> None:
@@ -165,15 +164,12 @@ def test_d4_modes(tmp_path: Path, paths: Paths) -> None:
 def test_d8_token_is_random_urlsafe_and_changes(tmp_path: Path, paths: Paths) -> None:
     tokens = []
     for _ in range(2):
-        p = _serve(tmp_path)
-        info = _wait_info(paths)
+        srv = Served(tmp_path)
+        info, _ = srv.wait_ready()
         tokens.append(info.token)
         assert len(info.token) >= 43 and re.fullmatch(r"[A-Za-z0-9_-]+", info.token)
-        _stop(info, p)
-        deadline = time.monotonic() + 30  # the exit removes daemon.json; slow under load
-        while paths.info_path.exists() and time.monotonic() < deadline:
-            time.sleep(0.05)
-        assert not paths.info_path.exists()
+        assert srv.stop() == 0
+        assert not paths.info_path.exists()  # removed before the process exits: no polling needed
     assert tokens[0] != tokens[1]
 
 

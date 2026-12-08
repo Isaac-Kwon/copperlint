@@ -366,7 +366,9 @@ TOOLS: Final[tuple[ToolDef, ...]] = (
     ToolDef(
         "open_session",
         "Open a board session: live (KiCad socket) or offline (board_path, optional intent_path). "
-        "Returns the summary.",
+        "project_exclusions (default true) applies the KiCad project's DRC exclusions as exempt "
+        "HARD-OVERLAP pairs; false judges every overlap. An already open session for the same board "
+        "keeps its setting. Returns the summary.",
         _in(
             {
                 "mode": {"enum": ["live", "offline"]},
@@ -374,6 +376,11 @@ TOOLS: Final[tuple[ToolDef, ...]] = (
                 "board_path": {"type": "string", "maxLength": 4096},
                 "intent_path": {"type": "string", "maxLength": 4096},
                 "fab": {"type": "string", "maxLength": 256},
+                "project_exclusions": {
+                    "type": "boolean",
+                    "description": "Apply the project's DRC exclusions as exempt HARD-OVERLAP limits "
+                    "(default true; false lists every overlap).",
+                },
             },
             ["mode"],
             allOf=[

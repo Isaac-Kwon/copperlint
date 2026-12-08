@@ -445,3 +445,59 @@ def test_proposed_priorities_are_noted_and_approved_machine_priorities_need_an_a
     assert codes(check(d, ctx())) == ["approved-without-approver"]
     d["priorities"]["provenance"]["approved_by"] = "Ada"
     assert codes(check(d, ctx())) == []
+
+
+def _with(section: str, *entries: dict[str, Any]) -> dict[str, Any]:
+    d = doc()
+    d[section] = [*d.get(section, []), *entries]
+    return d
+
+
+def test_net_class_width_and_clearance_are_schema_checked() -> None:
+    ok = _with("net_classes", entry("NC_W", nets=["VCC"], track_width_mm=0.4, clearance_mm=0.2))
+    assert "schema" not in codes(check(ok, ctx()))
+    bads: list[dict[str, Any]] = [{"track_width_mm": 0}, {"clearance_mm": -1}, {"track_width_mm": "wide"}]
+    for bad in bads:
+        found = check(_with("net_classes", entry("NC_W", nets=["VCC"], **bad)), ctx())
+        key = next(iter(bad))
+        assert any(f.code == "schema" and f.path.endswith(f".{key}") for f in found), bad
+
+
+def test_clean_keepouts_have_no_findings() -> None:
+    d = _with(
+        "keepouts",
+        entry("KO_A", rule_area="KO", forbid=["track", "via"], layers=["F.Cu"]),
+        entry("KO_B", courtyard_of="J_IN", forbid=["track", "zone"]),
+    )
+    assert codes(check(d, ctx())) == ["priorities-missing"]
+
+
+def test_keepout_needs_exactly_one_area_and_something_to_forbid() -> None:
+    cases: list[dict[str, Any]] = [
+        {"forbid": ["track"]},
+        {"rule_area": "KO", "courtyard_of": "J_IN", "forbid": ["track"]},
+        {"rule_area": "KO", "forbid": []},
+        {"rule_area": "KO", "forbid": ["copper"]},
+        {"rule_area": "it's", "forbid": ["track"]},
+        {"rule_area": "KO", "forbid": ["track"], "extra": 1},
+    ]
+    for fields in cases:
+        found = check(_with("keepouts", entry("KO_X", **fields)), ctx())
+        assert "schema" in codes(found), fields
+
+
+def test_keepout_semantic_checks() -> None:
+    d = _with(
+        "keepouts",
+        entry("KO_MISS", "approved", rule_area="NOPE", forbid=["track"]),
+        entry("KO_SELF", courtyard_of="J_IN", forbid=["pad", "track"]),
+        entry("KO_PART", courtyard_of="NOBODY", forbid=["track"]),
+        entry("KO_SAME", rule_area="KO", forbid=["footprint"]),
+    )
+    found = {(f.code, f.entry) for f in check(d, ctx())}
+    assert ("unknown-rule-area", "keepouts/KO_MISS") in found
+    assert ("keepout-forbid-self", "keepouts/KO_SELF") in found
+    assert ("unknown-name", "keepouts/KO_PART") in found
+    assert ("keepout-redundant", "keepouts/KO_SAME") in found
+    sev = {f.code: f.severity for f in check(d, ctx()) if f.entry == "keepouts/KO_MISS"}
+    assert sev["unknown-rule-area"] == "error"  # approved entries are errors, proposed ones warnings

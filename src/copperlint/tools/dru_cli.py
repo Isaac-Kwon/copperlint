@@ -151,7 +151,10 @@ def check_rules(board: Path, rules_text: str, *, cli: Any = None) -> CheckResult
         if v.get("type") in ("diff_pair_gap_out_of_range", "diff_pair_uncoupled_length_too_long"):
             hits[str(v.get("type"))] += 1
     canary = hits.pop(CANARY_NAME, 0)
-    loaded: bool | None = True if canary else (False if _has_footprint(board) else None)
+    # KiCad 10.0.4 stops reporting the canary once a rule that tests items against a board rule area fires,
+    # so a violation of any generated rule proves the file was read as well
+    read = canary or any(n.startswith("copperlint_") for n in hits)
+    loaded: bool | None = True if read else (False if _has_footprint(board) else None)
     return CheckResult(syntax, loaded, dict(sorted(hits.items())), dict(sorted(types.items())), run.stdout)
 
 

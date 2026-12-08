@@ -29,7 +29,7 @@
       "openWorldHint": false,
       "readOnlyHint": false
     },
-    "description": "Open a board session: live (KiCad socket) or offline (board_path, optional intent_path). Returns the summary.",
+    "description": "Open a board session: live (KiCad socket) or offline (board_path, optional intent_path). project_exclusions (default true) applies the KiCad project's DRC exclusions as exempt HARD-OVERLAP pairs; false judges every overlap. An already open session for the same board keeps its setting. Returns the summary.",
     "inputSchema": {
       "$defs": {
         "session": {
@@ -76,6 +76,10 @@
             "live",
             "offline"
           ]
+        },
+        "project_exclusions": {
+          "description": "Apply the project's DRC exclusions as exempt HARD-OVERLAP limits (default true; false lists every overlap).",
+          "type": "boolean"
         },
         "session": {
           "$ref": "#/$defs/session"

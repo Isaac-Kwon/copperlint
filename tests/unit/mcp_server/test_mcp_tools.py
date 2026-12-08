@@ -540,3 +540,15 @@ def test_no_tool_writes_intent_so_an_agent_cannot_touch_an_approved_entry() -> N
     for t in schemas.TOOLS:
         props = t.input.get("properties", {})
         assert [p for p in props if "intent" in p and p != "intent_path"] == []
+
+
+def test_open_session_project_exclusions_reaches_the_session_spec(env: Env, tmp_path: Any) -> None:
+    c = env.client()
+    c.err("open_session", "invalid_arguments", mode="offline", board_path=str(BOARD), project_exclusions="no")
+    c.ok("open_session", mode="offline", board_path=str(BOARD))
+    assert env.boards[-1]._spec.project_exclusions is None  # absent: the daemon config decides (default on)
+
+    sid = env.boards[-1].sid
+    env.daemon.close_session(sid)
+    c.ok("open_session", mode="offline", board_path=str(BOARD), project_exclusions=False)
+    assert env.boards[-1]._spec.project_exclusions is False

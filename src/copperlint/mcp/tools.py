@@ -540,8 +540,14 @@ def t_open_session(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
     if env.daemon.shutting_down:
         raise ServiceError("shutting_down", "the copperlint daemon is shutting down")
     mode = args["mode"]
+    excl = args.get("project_exclusions")  # None: follow the daemon config (default on)
     if mode == "live":
-        spec = SessionSpec(mode="live", kicad_socket=args.get("kicad_socket"), fab=args.get("fab"))
+        spec = SessionSpec(
+            mode="live",
+            kicad_socket=args.get("kicad_socket"),
+            fab=args.get("fab"),
+            project_exclusions=excl,
+        )
     else:
         board = validate_client_path(args["board_path"], (".kicad_pcb",), "board_path")
         intent = (
@@ -549,7 +555,13 @@ def t_open_session(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
             if "intent_path" in args
             else None
         )
-        spec = SessionSpec(mode="offline", board_path=board, intent_path=intent, fab=args.get("fab"))
+        spec = SessionSpec(
+            mode="offline",
+            board_path=board,
+            intent_path=intent,
+            fab=args.get("fab"),
+            project_exclusions=excl,
+        )
     info = env.daemon.open_session(spec)
     s = env.daemon.get_session(info["session"])
     ms.touched.add(s.sid)

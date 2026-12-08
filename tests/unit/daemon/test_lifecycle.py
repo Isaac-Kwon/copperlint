@@ -2,63 +2,45 @@
 
 from __future__ import annotations
 
-import os
 import subprocess
 import sys
 import time
 from pathlib import Path
 
 from copperlint.daemon import client
-from copperlint.daemon.runtime import Config, InstanceLock, Paths, healthy_info
+from copperlint.daemon.runtime import Config, InstanceLock
 
 from .conftest import MakeServer, Running
+from .serve_proc import HANG_BACKSTOP_S, Served
 
 
 def test_d5_stop_removes_files_releases_lock_and_new_serve_binds(tmp_path: Path) -> None:
-    env = {k: v for k, v in os.environ.items() if not k.startswith("COPPERLINT_")}
-    env.update(
-        COPPERLINT_RUN_DIR=str(tmp_path / "run"),
-        COPPERLINT_DATA_DIR=str(tmp_path / "data"),
-        COPPERLINT_CONFIG=str(tmp_path / "c.toml"),
-    )
-    paths = Paths(tmp_path / "run", tmp_path / "data", tmp_path / "c.toml")
-    first = subprocess.Popen(
-        [sys.executable, "-m", "copperlint", "serve"], env=env, stdout=subprocess.PIPE, text=True
-    )
-    deadline = time.monotonic() + 10
-    while healthy_info(paths) is None and time.monotonic() < deadline:
-        time.sleep(0.05)
-    assert healthy_info(paths) is not None
-    old = healthy_info(paths)
-    t0 = time.monotonic()
+    first = Served(tmp_path, stderr=False)
+    old, _ = first.wait_ready()
     stop = subprocess.run(
-        [sys.executable, "-m", "copperlint", "stop"], env=env, capture_output=True, text=True, timeout=30
+        [sys.executable, "-m", "copperlint", "stop"],
+        env=first.env,
+        capture_output=True,
+        text=True,
+        timeout=HANG_BACKSTOP_S,
     )
     assert stop.returncode == 0, stop.stderr
-    assert time.monotonic() - t0 < 15
-    assert first.wait(15) == 0
+    assert first.proc.wait(HANG_BACKSTOP_S) == 0
+    paths = first.paths
     assert not paths.info_path.exists()
     lock = InstanceLock(paths.lock_path)
     assert lock.acquire()
     lock.release()
-    second = subprocess.Popen(
-        [sys.executable, "-m", "copperlint", "serve"], env=env, stdout=subprocess.PIPE, text=True
-    )
+    second = Served(tmp_path, stderr=False)
     try:
-        deadline = time.monotonic() + 10
-        while healthy_info(paths) is None and time.monotonic() < deadline:
-            time.sleep(0.05)
-        new = healthy_info(paths)
-        assert new is not None and new.instance_id != old.instance_id  # type: ignore[union-attr]
+        new, _ = second.wait_ready()
+        assert new.instance_id != old.instance_id
     finally:
-        subprocess.run([sys.executable, "-m", "copperlint", "stop"], env=env, capture_output=True, timeout=30)
-        second.wait(15)
-    assert (
-        subprocess.run(
-            [sys.executable, "-m", "copperlint", "stop"], env=env, capture_output=True, text=True
-        ).returncode
-        == 0
+        second.stop()
+    stopped = subprocess.run(
+        [sys.executable, "-m", "copperlint", "stop"], env=first.env, capture_output=True, text=True
     )
+    assert stopped.returncode == 0
 
 
 def test_shutdown_closes_every_session_before_the_loop_stops(running: Running) -> None:

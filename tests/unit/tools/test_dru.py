@@ -6,6 +6,7 @@ import hashlib
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
@@ -218,6 +219,105 @@ def test_rule_names_are_unique_even_when_ids_collide(static: BoardStatic) -> Non
     res = compile_dru(_intent(matched_groups=[mk("A-B"), mk("A_B")]), None, static)
     assert len(set(res.rule_names)) == len(res.rule_names) == 2
     assert all(f"(rule {r.name} " in r.text for r in res.rules)
+
+
+def _cls(eid: str, nets: list[str], **fields: Any) -> dict[str, Any]:
+    return {"id": eid, "nets": nets, "provenance": _prov(), "status": "approved", **fields}
+
+
+def test_class_width_and_clearance_compile_per_net_class(static: BoardStatic) -> None:
+    intent = _intent(net_classes=[_cls("PWR", ["+12V", "+5V"], track_width_mm=0.5, clearance_mm=0.3)])
+    res = compile_dru(intent, load_fab(FAB2), static)
+    by = {r.name: r.text for r in res.rules}
+    w, c = by["copperlint_class_PWR_track_width"], by["copperlint_class_PWR_clearance"]
+    assert "track_width (min 0.5mm)" in w and "A.NetName == '+12V'" in w and "A.NetName == '+5V'" in w
+    assert "clearance (min 0.3mm)" in c
+    assert next(r.origin for r in res.rules if r.name.endswith("PWR_clearance")) == "net_classes/PWR"
+
+
+def test_class_values_below_the_fab_minimum_are_raised_and_noted(static: BoardStatic) -> None:
+    fab = load_fab(FAB2)
+    res = compile_dru(_intent(net_classes=[_cls("P", ["+12V"], track_width_mm=0.01)]), fab, static)
+    glob = next(r.text for r in res.rules if r.name == "copperlint_fab_track_width")
+    fab_w = glob.split("(min ")[1].split(")")[0]
+    mine = next(r.text for r in res.rules if r.name == "copperlint_class_P_track_width")
+    assert f"(min {fab_w})" in mine
+    assert any("raised to it" in n for n in res.notes)
+
+
+def test_stricter_class_value_comes_last_and_current_width_never_undercuts_it(static: BoardStatic) -> None:
+    intent = _intent(
+        net_classes=[
+            _cls("BIG", ["+12V"], track_width_mm=2.0, max_current_a=0.01),
+            _cls("SMALL", ["+12V"], track_width_mm=0.4),
+        ]
+    )
+    res = compile_dru(intent, load_fab(FAB2), static)
+    names = res.rule_names
+    assert names.index("copperlint_class_SMALL_track_width") < names.index("copperlint_class_BIG_track_width")
+    outer = next(r.text for r in res.rules if "current_outer" in r.name)
+    assert "(min 2mm)" in outer and names.index("copperlint_class_BIG_track_width") < names.index(
+        next(r.name for r in res.rules if "current_outer" in r.name)
+    )
+
+
+def test_unapproved_class_values_are_not_compiled(static: BoardStatic) -> None:
+    nc = _cls("P", ["+12V"], track_width_mm=0.5)
+    nc["status"] = "proposed"
+    res = compile_dru(_intent(net_classes=[nc]), None, static)
+    assert "class_P" not in res.block and res.ignored == ("net_classes/P",)
+
+
+def _area_board(static: BoardStatic) -> BoardStatic:
+    import dataclasses
+
+    from copperlint.core.model import Polygon, RuleArea
+
+    ring = Polygon(np.array([[0, 0], [1_000_000, 0], [1_000_000, 1_000_000], [0, 1_000_000]]))
+    area = RuleArea("kz1", ("B.Cu", "F.Cu"), ring, ("tracks",))
+    return dataclasses.replace(static, rule_areas=(area,))
+
+
+def _ko(eid: str, **fields: Any) -> dict[str, Any]:
+    return {"id": eid, "provenance": _prov(), "status": "approved", "forbid": ["via", "track"], **fields}
+
+
+def test_keepout_rule_area_and_courtyard_compile(static: BoardStatic) -> None:
+    board = _area_board(static)
+    intent = _intent(
+        keepouts=[_ko("A", rule_area="kz1", layers=["F.Cu", "B.Cu"]), _ko("C", courtyard_of="J1")]
+    )
+    res = compile_dru(intent, None, board)
+    by = {r.name: r.text for r in res.rules}
+    assert by["copperlint_keepout_A_B_Cu"] == (
+        '(rule copperlint_keepout_A_B_Cu (layer "B.Cu") (constraint disallow track via) '
+        "(condition \"(A.Type == 'Track' || A.Type == 'Via') && A.intersectsArea('kz1')\"))"
+    )
+    assert '(layer "F.Cu")' in by["copperlint_keepout_A_F_Cu"]
+    assert by["copperlint_keepout_C"].endswith("&& A.intersectsCourtyard('J1')\"))")
+    one = compile_dru(_intent(keepouts=[_ko("S", rule_area="kz1", forbid=["zone"])]), None, board)
+    assert "(condition \"A.Type == 'Zone' && A.intersectsArea('kz1')\")" in one.rules[0].text
+    assert compile_dru(intent, None, board).block == res.block  # deterministic
+
+
+def test_keepouts_that_cannot_be_judged_are_skipped_with_a_reason(static: BoardStatic) -> None:
+    board = _area_board(static)
+    intent = _intent(
+        keepouts=[
+            _ko("MISSING", rule_area="nosuch"),
+            _ko("SELF", courtyard_of="J1", forbid=["pad"]),
+            _ko("NOPART", courtyard_of="ZZ99"),
+            _ko("LAYER", rule_area="kz1", layers=["In9.Cu"]),
+            _ko("OK", rule_area="kz1"),
+        ]
+    )
+    res = compile_dru(intent, None, board)
+    assert res.rule_names == ("copperlint_keepout_OK",)
+    assert {s.origin for s in res.skipped} == {
+        f"keepouts/{x}" for x in ("MISSING", "SELF", "NOPART", "LAYER")
+    }
+    nb = compile_dru(_intent(keepouts=[_ko("A", rule_area="kz1")]), None, None)
+    assert nb.rules == () and "no board" in nb.skipped[0].reason
 
 
 # --------------------------------------------------------------------------- the managed block in a file

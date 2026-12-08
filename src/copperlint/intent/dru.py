@@ -164,6 +164,8 @@ class _Builder:
     names: set[str] = field(default_factory=lambda: set())
     fab_min_nm: dict[str, int] = field(default_factory=lambda: {})
     """Constraint type -> the global fab minimum (intent rules never go below it)."""
+    class_floor: dict[str, int] = field(default_factory=lambda: {})
+    """Net -> the largest ``track_width_mm`` a net class asks for; current widths never go below it."""
 
     # ---- helpers
     def add(self, name: str, origin: str, text: str) -> None:
@@ -309,6 +311,7 @@ class _Builder:
         cur = self.currents()
         if not cur:
             return
+        explicit = self.class_floor
         thk = self.copper_nm()
         dt = dec(self.options.delta_t_c)
         fab_w = self.fab_min_nm.get("track_width", 0)
@@ -320,7 +323,7 @@ class _Builder:
                 if side == "inner" and not inner_layers:
                     continue
                 w = ipc2221_width_nm(dec(amps), dt, thk, k)
-                w = max(-(-w // WIDTH_STEP_NM) * WIDTH_STEP_NM, fab_w)
+                w = max(-(-w // WIDTH_STEP_NM) * WIDTH_STEP_NM, fab_w, explicit.get(net, 0))
                 groups.setdefault((side, w), {})[net] = origins
         for (side, w), members in sorted(groups.items()):
             nets = sorted(members)
@@ -341,6 +344,117 @@ class _Builder:
             f"current widths: IPC-2221 at {self.options.delta_t_c:g} C rise, "
             f"{thk / 1000:g} um copper, rounded up to 0.01 mm, severity warning"
         )
+
+    # ---- intent: widths and clearances stated per net class
+    def class_rules(self) -> None:
+        """``track_width_mm`` and ``clearance_mm`` of net classes: one rule per class and value, the
+        looser values first (KiCad applies the last matching rule, so a net in two classes gets the
+        stricter). A value below the fab minimum is raised to it."""
+        for key, constraint in (("track_width_mm", "track_width"), ("clearance_mm", "clearance")):
+            rows: list[tuple[int, str, list[str], str]] = []
+            for e in self.approved("net_classes"):
+                raw = _num(e.get(key))
+                if raw is None:
+                    continue
+                eid = str(e.get("id"))
+                origin = f"net_classes/{eid}"
+                if raw <= 0:
+                    self.skip(origin, f"{key} must be positive")
+                    continue
+                nets = sorted(
+                    {n for n in (str(x) for x in e.get("nets") or ()) if self.usable_net(origin, n)}
+                )
+                if not nets:
+                    continue
+                nm = mm_to_nm(Decimal(str(raw)))
+                floor = self.fab_min_nm.get(constraint, 0)
+                if nm < floor:
+                    self.notes.append(
+                        f"{origin}: {key} {fmt_mm(nm)} is below the fab minimum {fmt_mm(floor)}: raised to it"
+                    )
+                    nm = floor
+                rows.append((nm, eid, nets, origin))
+                if constraint == "track_width":
+                    for n in nets:
+                        self.class_floor[n] = max(self.class_floor.get(n, 0), nm)
+            for nm, eid, nets, origin in sorted(rows, key=lambda r: (r[0], r[1])):
+                rname = f"copperlint_class_{_slug(eid)}_{constraint}"
+                self.add(
+                    rname,
+                    origin,
+                    _rule_text(rname, f"{constraint} (min {fmt_mm(nm)})", condition=_net_condition(nets)),
+                )
+
+    # ---- intent: keep-outs
+    def keepout_rules(self) -> None:
+        """``keepouts`` become ``disallow`` rules over a board rule area or a part's courtyard. A rule whose
+        area is not on the board is not emitted: KiCad does not reject it but never judges it,
+        so the compiler needs the board to confirm the name."""
+        for e in self.approved("keepouts"):
+            eid = str(e.get("id"))
+            origin = f"keepouts/{eid}"
+            forbid = [f for f in _FORBID_ORDER if f in {str(x) for x in e.get("forbid") or ()}]
+            if not forbid:
+                self.skip(origin, "nothing to forbid")
+                continue
+            cond = self.keepout_area(origin, e, forbid)
+            if cond is None:
+                continue
+            layers = sorted({str(x) for x in e.get("layers") or ()})
+            known = None if self.board is None else set(self.board.stackup.copper_layers)
+            if known is not None and any(x.endswith(".Cu") and x not in known for x in layers):
+                self.skip(origin, "a named copper layer is not on the board")
+                continue
+            # KiCad judges ``disallow`` per item: a rule that matches an item shadows later ``disallow`` rules
+            # for it, so the condition names the forbidden item types: a rule over a whole area must not
+            # match the footprints it does not forbid (the canary and the user's own rules would go quiet).
+            types = " || ".join(f"A.Type == '{_ITEM_TYPE[f]}'" for f in forbid)
+            cond = f"({types}) && {cond}" if len(forbid) > 1 else f"{types} && {cond}"
+            for layer in layers or [None]:
+                suffix = "" if layer is None else "_" + _slug(layer)
+                rname = f"copperlint_keepout_{_slug(eid)}{suffix}"
+                self.add(
+                    rname,
+                    origin,
+                    _rule_text(
+                        rname,
+                        "disallow " + " ".join(forbid),
+                        condition=cond,
+                        layer=None if layer is None else f'"{layer}"',
+                    ),
+                )
+
+    def keepout_area(self, origin: str, e: Mapping[str, Any], forbid: list[str]) -> str | None:
+        area, part = e.get("rule_area"), e.get("courtyard_of")
+        if isinstance(area, str):
+            if _BAD_NET_CHARS.search(area):
+                self.skip(origin, f"rule area name {area!r} has a character a rule condition cannot carry")
+                return None
+            if self.board is None:
+                self.skip(origin, "no board given to confirm the rule area exists")
+                return None
+            if area not in {a.name for a in self.board.rule_areas}:
+                self.skip(origin, f"the board has no rule area named {area!r}")
+                return None
+            return f"A.intersectsArea('{area}')"
+        if isinstance(part, str):
+            if {"pad", "footprint"} & set(forbid):
+                self.skip(origin, "the courtyard holds the part's own pads and body: only track, via, zone")
+                return None
+            if self.board is None:
+                self.skip(origin, "no board given to resolve the part")
+                return None
+            row = resolve_token(self.board, self.intent, part)
+            if row is None:
+                self.skip(origin, f"part {part!r} is not on the board")
+                return None
+            ref = self.board.footprints[row].ref
+            if _BAD_NET_CHARS.search(ref):
+                self.skip(origin, f"reference {ref!r} has a character a rule condition cannot carry")
+                return None
+            return f"A.intersectsCourtyard('{ref}')"
+        self.skip(origin, "neither rule_area nor courtyard_of")
+        return None
 
     # ---- intent: pairs and matched groups
     def pair_rules(self) -> None:
@@ -452,6 +566,10 @@ class _Builder:
             self.skip("board.height_zones", "KiCad has no height constraint (verified: rejected by 10.0.4)")
 
 
+_FORBID_ORDER: Final = ("track", "via", "zone", "pad", "footprint")
+_ITEM_TYPE: Final = {"track": "Track", "via": "Via", "zone": "Zone", "pad": "Pad", "footprint": "Footprint"}
+
+
 _FAB_SPECS: Final[tuple[tuple[str, str, tuple[str, ...], str | None], ...]] = (
     ("track_width", "track_width", ("min_track_width_{oz}oz", "min_track_width"), None),
     ("clearance", "clearance", ("min_clearance_{oz}oz", "min_clearance"), None),
@@ -556,9 +674,11 @@ def compile_dru(
     """Compile approved ``intent`` and ``fab`` into the managed block."""
     b = _Builder(intent, fab or {}, board, options or DruOptions())
     b.fab_rules()
+    b.class_rules()
     b.width_rules()
     b.pair_rules()
     b.group_rules()
+    b.keepout_rules()
     b.unmapped()
     b.rules = _ordered(b.rules)
     body = _body(b)

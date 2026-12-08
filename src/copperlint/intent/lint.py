@@ -500,6 +500,7 @@ class _Checker:
         self.net_classes()
         self.current_paths()
         self.ground_domains()
+        self.keepouts()
 
     def partitions(self) -> None:
         owner: dict[str, list[tuple[str, str, str]]] = {}
@@ -690,6 +691,53 @@ class _Checker:
                         f"{fp.ref} has pads on {len(touched)} of the entry's domains, a tie needs two",
                         e.ref,
                     )
+
+    def keepouts(self) -> None:
+        copper: set[str] = set(self.static.stackup.copper_layers) if self.static is not None else set()
+        areas = {a.name: a for a in self.static.rule_areas} if self.static is not None else {}
+        for e in self.entries:
+            if e.kind != "keepouts":
+                continue
+            d = e.entry
+            forbid = [str(x) for x in as_list(d.get("forbid"))]
+            if "courtyard_of" in d and {"pad", "footprint"} & set(forbid):
+                self.add(
+                    "error",
+                    "keepout-forbid-self",
+                    f"{e.path}.forbid",
+                    "a part's courtyard holds its own pads and body: forbid track, via or zone only",
+                    e.ref,
+                )
+            name = d.get("rule_area")
+            if isinstance(name, str) and self.static is not None and name not in areas:
+                self.add(
+                    self.soft(e),
+                    "unknown-rule-area",
+                    f"{e.path}.rule_area",
+                    f"the board has no rule area named {name!r}: the compiled rule would never fire",
+                    e.ref,
+                )
+            elif isinstance(name, str) and name in areas:
+                native = {"track": "tracks", "via": "vias", "zone": "copperpour", "pad": "pads"}
+                same = [f for f in forbid if native.get(f, f + "s") in areas[name].forbids]
+                if same and len(same) == len(forbid):
+                    self.add(
+                        "info",
+                        "keepout-redundant",
+                        e.path,
+                        f"rule area {name!r} already forbids {', '.join(forbid)} natively in KiCad",
+                        e.ref,
+                    )
+            if copper:
+                for i, layer in enumerate(as_list(d.get("layers"))):
+                    if str(layer).endswith(".Cu") and str(layer) not in copper:
+                        self.add(
+                            self.soft(e),
+                            "unknown-layer",
+                            f"{e.path}.layers[{i}]",
+                            f"the board has no copper layer {layer}",
+                            e.ref,
+                        )
 
     def current_paths(self) -> None:
         if self.static is None:

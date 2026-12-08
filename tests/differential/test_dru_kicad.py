@@ -170,3 +170,65 @@ def test_the_users_own_rules_still_run_beside_the_block(cli: KicadCli) -> None:
     static = load_board(_board("n0183to2k")).static
     merged = merge_block(user, compile_dru({}, load_fab(FAB2), static).block)
     assert remove_block(merged) == user
+
+
+def _board_with_rule_area(tmp: Path, name: str = "kz1") -> Path:
+    """A copy of n0183to2k with a rule area (every flag allowed, so only copperlint rules judge it) over the
+    whole board."""
+    text = _board("n0183to2k").read_text(encoding="utf-8")
+    zone = (
+        f'\t(zone (net 0) (net_name "") (layers "F.Cu" "B.Cu") (uuid "00000000-0000-0000-0000-00000000k001") '
+        f'(name "{name}") (hatch edge 0.5) (connect_pads (clearance 0)) (min_thickness 0.25)'
+        " (keepout (tracks allowed) (vias allowed) (pads allowed) (copperpour allowed) (footprints allowed))"
+        " (fill (thermal_gap 0.5) (thermal_bridge_width 0.5))"
+        " (polygon (pts (xy 90 70) (xy 210 70) (xy 210 170) (xy 90 170))))\n"
+    )
+    i = text.rstrip().rfind(")")
+    out = tmp / "ra.kicad_pcb"
+    out.write_text(text[:i] + zone + text[i:], encoding="utf-8")
+    return out
+
+
+def _keepout(eid: str, **kw: Any) -> dict[str, Any]:
+    return {"id": eid, "provenance": _prov(), "status": "approved", "forbid": ["track"], **kw}
+
+
+def test_net_class_width_and_clearance_report_violations(cli: KicadCli) -> None:
+    intent = _intent(
+        net_classes=[
+            {
+                "id": "PWR",
+                "nets": ["+12V"],
+                "track_width_mm": 9.0,
+                "clearance_mm": 9.0,
+                "provenance": _prov(),
+                "status": "approved",
+            }
+        ]
+    )
+    cr = _run(cli, _board("n0183to2k"), intent, load_fab(FAB2))
+    assert cr.hits.get("copperlint_class_PWR_track_width", 0) >= 1, sorted(cr.hits)
+    assert cr.hits.get("copperlint_class_PWR_clearance", 0) >= 1, sorted(cr.hits)
+
+
+def test_keepout_over_a_rule_area_and_a_courtyard_report_violations(cli: KicadCli, tmp_path: Path) -> None:
+    board = _board_with_rule_area(tmp_path)
+    intent = _intent(
+        keepouts=[
+            _keepout("AREA", rule_area="kz1", forbid=["track", "via"]),
+            _keepout("AREA_B", rule_area="kz1", layers=["B.Cu"]),
+            _keepout("COURT", courtyard_of="J1", forbid=["track", "via", "zone"]),
+        ]
+    )
+    cr = _run(cli, board, intent, load_fab(FAB2))
+    for name in ("copperlint_keepout_AREA", "copperlint_keepout_AREA_B_B_Cu", "copperlint_keepout_COURT"):
+        assert cr.hits.get(name, 0) >= 1, (name, sorted(cr.hits))
+
+
+def test_a_keepout_naming_no_rule_area_is_not_emitted(cli: KicadCli, tmp_path: Path) -> None:
+    board = _board_with_rule_area(tmp_path)
+    intent = _intent(keepouts=[_keepout("GONE", rule_area="nosuch")])
+    res = compile_dru(intent, load_fab(FAB2), load_board(board).static)
+    assert "keepout" not in res.block
+    assert [s.origin for s in res.skipped if "no rule area" in s.reason] == ["keepouts/GONE"]
+    _run(cli, board, intent, load_fab(FAB2))

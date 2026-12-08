@@ -93,6 +93,8 @@ net_classes:
     nets: ["+3V3"]
     kind: power
     max_current_a: 0.8
+    track_width_mm: 0.4          # smallest track on these nets; `copperlint dru` compiles it
+    clearance_mm: 0.25           # smallest copper clearance of these nets
     source: U_BUCK.VOUT
     loads:
       - {pin: U_MCU.14, current_a: 0.15}
@@ -219,6 +221,15 @@ constraints:                     # generic primitives for what no named rule say
     frame: part                  # polygon_mm is in the footprint frame of relative_to and moves with it
     relative_to: U_MCU
     polygon_mm: [[-8, -12], [8, -12], [8, -4], [-8, -4]]
+    provenance: {by: ai, source: planner}
+    status: proposed
+
+keepouts:                        # compiled by `copperlint dru`; the placement lint does not judge them
+  - id: KO_ANT_COPPER
+    courtyard_of: U_MCU          # or: rule_area: <name of a rule area drawn on the board>
+    forbid: [track, via, zone]   # of track, via, zone, pad, footprint (pad / footprint: rule_area only)
+    layers: [F.Cu, B.Cu]         # optional, none = every layer
+    note: "No copper under the radio module's antenna end"
     provenance: {by: ai, source: planner}
     status: proposed
 

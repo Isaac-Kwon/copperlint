@@ -35,6 +35,7 @@ LIST_KINDS: Final = (
     "data_converters",
     "references",
     "ground_domains",
+    "keepouts",
 )
 SINGLETON_KINDS: Final = ("board", "decap")
 RULES_KIND: Final = "rules"
@@ -62,6 +63,7 @@ TOKEN_SPECS: Final[dict[str, tuple[_Spec, ...]]] = {
     "current_paths": ((("from",), "pin"), (("to",), "pin")),
     "thermal_pairs": ((("source",), "tok"), (("sensitive",), "tok")),
     "locks": ((("components", "*"), "tok"),),
+    "keepouts": ((("courtyard_of",), "tok"),),
     "limits": ((("on", "part"), "tok"), (("on", "pin"), "pin"), (("on", "pair", "*"), "any")),
     "data_converters": (
         (("part",), "tok"),
@@ -117,6 +119,8 @@ SET_FIELDS: Final = frozenset(
         "return_pins",
         "analog_ground_nets",
         "digital_ground_nets",
+        "forbid",
+        "layers",
     }
 )
 """List fields whose order carries no meaning (compared sorted)."""
