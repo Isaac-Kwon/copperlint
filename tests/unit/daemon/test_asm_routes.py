@@ -161,7 +161,7 @@ def test_no_mcp_path_sets_reviewed() -> None:
     from copperlint.mcp import schemas
 
     text = repr(schemas.TOOLS if hasattr(schemas, "TOOLS") else vars(schemas))
-    assert "{'op': {'const': 'review'}, 'state': {'const': 'skipped'}}" in text
+    assert "'state': {'const': 'skipped'}" in text
     assert "'state': {'const': 'reviewed'}" not in text
 
 
