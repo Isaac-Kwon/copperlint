@@ -1,0 +1,101 @@
+"""Arm registry. An arm runs one prepared board and returns a metrics row; stubs skip with a reason.
+
+To plug in the staged assembly run: implement ``run`` of ``assembly`` (and ``assembly-llm``), return the
+same row (``hard_movable``, ``hard_mm``, ``soft``, ``hpwl_mm``, ``wall_s``, ``candidates``, ``time_capped``;
+LLM arms also ``llm`` with ``requests``, ``tokens_in``, ``tokens_out``, ``invalid``) and drop the ``skip``.
+"""
+
+from __future__ import annotations
+
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Final
+
+from copperlint.core.geometry import pad_center_on_board
+from copperlint.core.units import nm_to_mm
+from copperlint.pipeline import _load_text_and_board  # pyright: ignore[reportPrivateUsage]
+from copperlint.placing import place_board
+from copperlint.solver.place import PlaceConfig
+
+
+@dataclass(frozen=True, slots=True)
+class RunCfg:
+    work: Path
+    """Scratch folder for the arm's output copy and result file."""
+    seed: int = 1
+    time_cap_s: float = 120.0
+    max_candidates: int = 2_000_000
+    fab: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Arm:
+    name: str
+    skip: str | None
+    run: Callable[[Path, RunCfg], dict[str, Any]]
+    llm: bool = False
+
+
+def hpwl_mm(board: Path) -> float:
+    """Sum over nets (plane nets excluded) of the pad bounding box half perimeter, mm."""
+    _, read = _load_text_and_board(board)
+    static, pl = read.static, read.placement
+    planes = {n.name for n in static.nets if n.plane_net}
+    pts: dict[str, list[tuple[int, int]]] = {}
+    for i, fp in enumerate(static.footprints):
+        for pad in fp.pads:
+            if pad.net is not None and pad.net not in planes:
+                c = pad_center_on_board(pad, int(pl.x[i]), int(pl.y[i]), int(pl.rot[i]), int(pl.side[i]))
+                pts.setdefault(pad.net, []).append((int(c[0]), int(c[1])))
+    total = 0
+    for p in pts.values():
+        if len(p) > 1:
+            xs, ys = [q[0] for q in p], [q[1] for q in p]
+            total += max(xs) - min(xs) + max(ys) - min(ys)
+    return round(nm_to_mm(total), 3)
+
+
+def _default_fab(board: Path) -> str:
+    _, read = _load_text_and_board(board)
+    return "jlcpcb_4l_standard" if len(read.static.stackup.copper_layers) >= 4 else "jlcpcb_2l_standard"
+
+
+def _scratch(board: Path, cfg: RunCfg) -> dict[str, Any]:
+    cfg.work.mkdir(parents=True, exist_ok=True)
+    out = cfg.work / ("scratch-" + board.name)
+    fab = cfg.fab or _default_fab(board)
+    pc = PlaceConfig(
+        mode="scratch", seed=cfg.seed, max_candidates=cfg.max_candidates, time_cap_s=cfg.time_cap_s
+    )
+    t0 = time.monotonic()
+    oc = place_board(board, out, fab=fab, config=pc, overwrite_copy=True)
+    wall = time.monotonic() - t0
+    b = oc.result["body"]
+    s = b["score_after"]
+    return {
+        "hard_movable": len(b["hard_split"]["after"]["movable"]),
+        "hard_total": s["hard"],
+        "hard_mm": s["hard_magnitude"],
+        "soft": s["soft_cost"],
+        "hpwl_mm": hpwl_mm(out),
+        "wall_s": round(wall, 2),
+        "candidates": sum(int(st["candidates"]) for st in b["stages"]),
+        "time_capped": any(st["stopped"] == "time_cap" for st in b["stages"]),
+        "unplaceable": len(b["unplaceable"]),
+    }
+
+
+def _stub(_board: Path, _cfg: RunCfg) -> dict[str, Any]:
+    raise NotImplementedError
+
+
+ARMS: Final[dict[str, Arm]] = {
+    a.name: a
+    for a in (
+        Arm("scratch", None, _scratch),
+        Arm("assembly", "staged assembly runner not merged yet", _stub),
+        Arm("assembly-llm", "staged assembly runner not merged yet; needs an LLM endpoint", _stub, llm=True),
+    )
+}
