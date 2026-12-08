@@ -1,6 +1,8 @@
 """Frozen copy of ``copperlint.core.geometry`` from before its integer-pair rewrite (``Fraction`` everywhere).
 
-Only a test oracle for ``tests/unit/geometry/test_integer_paths.py``. Never edited.
+Only a test oracle for ``tests/unit/geometry/test_integer_paths.py``. Never edited, except where the
+specified behaviour itself changed: ``overlap_area`` and ``penetration`` report at least 1 when the interiors
+meet, so a sub-nanometre overlap cannot round to a positive area with zero depth.
 
 Original description.
 Integer geometry kernel: transforms, polygon overlap / penetration / gap, outline distance, pad shapes.
@@ -623,8 +625,10 @@ def overlap_area(a: Polygon, b: Polygon) -> Nm2:
     for pa in _pieces(a):
         for q in pb:
             total += _convex_overlap2(pa, q)
+    if total == 0:
+        return 0
     half = total / 2
-    return div_round(half.numerator, half.denominator)
+    return max(1, div_round(half.numerator, half.denominator))  # positive exactly when the interiors meet
 
 
 # --------------------------------------------------------------------------- penetration
@@ -787,7 +791,7 @@ def penetration(a: Polygon, b: Polygon) -> Nm:
             d = _pen2_pair(pa, q)
             if d is not None and (worst is None or d > worst):
                 worst = d
-    return 0 if worst is None else _round_sqrt(worst)
+    return 0 if worst is None else max(1, _round_sqrt(worst))  # positive exactly when overlap_area is
 
 
 # --------------------------------------------------------------------------- gap

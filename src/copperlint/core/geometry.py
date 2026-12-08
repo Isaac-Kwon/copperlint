@@ -711,7 +711,10 @@ def _convex_overlap2(a: list[_Pt], b: list[_Pt]) -> Fraction:
 
 
 def overlap_area_py(a: Polygon, b: Polygon) -> Nm2:
-    """Exact intersection area in nm2 (one final rounding, half to even). Contact gives 0."""
+    """Exact intersection area in nm2 (one final rounding, half to even). Contact gives 0.
+
+    A positive area below half a square nanometre reports 1, so the result is positive exactly when the
+    interiors meet, like ``penetration``."""
     ra, rb = _ring(a), _ring(b)
     ba, bb = _bbox(ra), _bbox(rb)
     if ba[0] >= bb[2] or bb[0] >= ba[2] or ba[1] >= bb[3] or bb[1] >= ba[3]:
@@ -726,8 +729,10 @@ def overlap_area_py(a: Polygon, b: Polygon) -> Nm2:
     for pa in _pieces(a):
         for q in pb:
             total += _convex_overlap2(pa, q)
+    if total == 0:
+        return 0
     half = total / 2
-    return div_round(half.numerator, half.denominator)
+    return max(1, div_round(half.numerator, half.denominator))
 
 
 # --------------------------------------------------------------------------- penetration
@@ -873,6 +878,9 @@ def _canonical_pieces_of(ring: tuple[_Pt, ...]) -> list[list[_Pt]]:
 def penetration_py(a: Polygon, b: Polygon) -> Nm:
     """Minimum translation distance that separates the overlapping polygons, 0 when ``overlap_area`` is 0.
 
+    A positive depth below half a nanometre reports 1, so the result is positive exactly when
+    ``overlap_area`` is.
+
     Convex pairs use the separating-axis test over edge normals and are exact (a polygon wholly inside the
     other reports the way out, not its own width). For non-convex polygons the depth is the maximum, over
     overlapping convex pieces of the canonical decomposition, of the pair depth. Rigid-motion invariant for
@@ -894,7 +902,7 @@ def penetration_py(a: Polygon, b: Polygon) -> Nm:
             d = _pen2_pair(pa, q)
             if d is not None and (worst is None or d[0] * worst[1] > worst[0] * d[1]):
                 worst = d
-    return 0 if worst is None else _round_sqrt_nd(*worst)
+    return 0 if worst is None else max(1, _round_sqrt_nd(*worst))
 
 
 # --------------------------------------------------------------------------- gap

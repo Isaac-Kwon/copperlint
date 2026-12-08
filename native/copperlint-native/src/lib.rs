@@ -32,7 +32,7 @@ mod copperlint_native {
 
     /// Version of the native kernels (semantic contract with the Python code).
     #[pymodule_export]
-    const KERNEL_VERSION: u32 = 2;
+    const KERNEL_VERSION: u32 = 3;
 
     /// `aabb_pairs(boxes, margin=0, strict=False)`: boxes is a C-contiguous int64 `(n, 4)` buffer. Returns
     /// a bytearray of int64 `(k, 2)` pairs, sorted.

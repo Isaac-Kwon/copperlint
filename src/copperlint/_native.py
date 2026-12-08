@@ -15,7 +15,7 @@ from typing import Any, Final
 
 __all__ = ["BAD_ARGUMENT", "KERNEL_VERSION", "NATIVE", "available", "load"]
 
-KERNEL_VERSION: Final = 2
+KERNEL_VERSION: Final = 3
 """Version of the native kernels this code expects (bumped with any change of a kernel's meaning)."""
 
 BAD_ARGUMENT: Final = (TypeError, ValueError, OverflowError, BufferError)

@@ -4,7 +4,7 @@ import math
 from fractions import Fraction
 
 import numpy as np
-from hypothesis import HealthCheck, assume, given, settings
+from hypothesis import HealthCheck, assume, example, given, settings
 from hypothesis import strategies as st
 
 from copperlint.core import geometry as g
@@ -161,6 +161,8 @@ def test_penetration_is_a_lower_bound_of_exit_along_axes(a: Polygon, b: Polygon)
 
 @SET
 @given(a=shapes, b=shapes)
+# exact area 5/6 nm2 with depth 0.28 nm: each rounds on its own, which once gave area 1 with depth 0
+@example(a=_poly([(-5, -1), (0, 0), (1, 3)]), b=_poly([(-3, 0), (0, 2), (0, 3)]))
 def test_symmetry_and_consistency(a: Polygon, b: Polygon) -> None:
     ov, pen, gp = g.overlap_area(a, b), g.penetration(a, b), g.gap(a, b)
     assert ov == g.overlap_area(b, a)

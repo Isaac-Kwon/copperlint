@@ -301,14 +301,17 @@ pub fn overlap_area(ra: &[P], rb: &[P]) -> Option<i64> {
     let pa = single_piece(ra).ok()?;
     let (Some(pa), Some(pb)) = (pa, pb) else { return Some(0) };
     let total = convex_overlap2(&pa, &pb);
-    // half = total / 2, rounded half to even
+    if total.n.is_zero() {
+        return Some(0);
+    }
+    // half = total / 2, rounded half to even; a positive area below one half reports 1
     let num = total.n;
     let den = total.d * BigInt::from(2);
     let (q, r) = num.div_mod_floor(&den);
     let twice = BigInt::from(2) * r;
     let up = twice > den || (twice == den && q.is_odd());
     let q = if up { q + BigInt::one() } else { q };
-    q.to_i64()
+    q.to_i64().map(|v| v.max(1))
 }
 
 // --------------------------------------------------------------------------- penetration
@@ -365,7 +368,7 @@ pub fn penetration(ra: &[P], rb: &[P]) -> Option<i64> {
     let (Some(pa), Some(pb)) = (pa, pb) else { return Some(0) };
     Some(match pen2_pair(&pa, &pb) {
         None => 0,
-        Some((n, d)) => round_sqrt(n, d),
+        Some((n, d)) => round_sqrt(n, d).max(1),
     })
 }
 
