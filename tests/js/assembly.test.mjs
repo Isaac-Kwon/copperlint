@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   EVENT_TYPES, asmAutoBody, asmCardView, asmEscalationFocus, asmProgressText, asmRows, asmStepText, asmTree, boxOnPicture, jobLine,
-  newModel, pictureToBoard, reduce, reviewView, shapesOnPicture, slackOp, stepCluster,
+  newModel, pictureToBoard, reduce, reviewOf, reviewView, resultText, shapesOnPicture, slackOp, stepCluster,
 } from "../../src/copperlint/dashboard/static/pure.js";
 
 const rows = [
@@ -80,7 +80,7 @@ test("the step card: merge needs a target, states without a step, needs_person",
   assert.equal(np.needsPerson, true);
   assert.match(np.needsPersonText, /cl-1/);
   assert.equal(stepCluster("floor:cl-1:2"), "cl-1");
-  assert.equal(stepCluster("fill:loose:1"), "loose");
+  assert.equal(stepCluster("fill:loose:1"), "");
   assert.equal(stepCluster("x"), "");
 });
 
@@ -161,11 +161,27 @@ test("the assembly event and job lines", () => {
 
 test("an escalation draws once per step, only with an overlay layer", () => {
   const d = { plan_hash: "h", current: "floor:cl-7:2", needs_person: true };
-  const info = { overlays: { layer: "User.1" } };
-  assert.deepEqual(asmEscalationFocus(d, info, ""), { key: "h|floor:cl-7:2", focus: "cl-7" });
-  assert.equal(asmEscalationFocus(d, info, "h|floor:cl-7:2"), null);
-  assert.equal(asmEscalationFocus(d, { overlays: { layer: null } }, ""), null);
-  assert.equal(asmEscalationFocus({ ...d, needs_person: false }, info, ""), null);
+  assert.deepEqual(asmEscalationFocus(d, ""), { key: "h|floor:cl-7:2", focus: "cl-7" });
+  assert.equal(asmEscalationFocus(d, "h|floor:cl-7:2"), null);
+  assert.equal(asmEscalationFocus({ ...d, needs_person: false }, ""), null);
+  // the fill step has no cluster: nothing to show
+  assert.equal(asmEscalationFocus({ ...d, current: "fill:loose:1" }, ""), null);
+  assert.equal(stepCluster("fill:loose:1"), "");
+  assert.equal(stepCluster("stage:cl-7:2"), "cl-7");
+});
+
+test("the review is read the same from a string and from an object", () => {
+  assert.deepEqual(reviewOf("reviewed"), { state: "reviewed" });
+  assert.deepEqual(reviewOf({ state: "skipped", by: "Ann", at: "t" }), { state: "skipped", by: "Ann", at: "t" });
+  assert.equal(reviewOf(undefined).state, "none");
+  assert.equal(reviewOf({}).state, "none");
+  assert.equal(reviewView({ plan_hash: "h", review: "reviewed" }).state, "reviewed");
+  assert.equal(reviewView({ plan_hash: "h", review: "skipped" }).badge, "Review skipped");
+  assert.equal(reviewView({ plan_hash: "h", review: "none" }).offer, true);
+  assert.equal(reviewView({ plan_hash: "h", review: { state: "none", by: null, at: null } }).badge, "Not reviewed");
+  assert.equal(resultText("asmReview", { review: "reviewed" }), "Marked as reviewed");
+  assert.equal(resultText("asmReview", { review: { state: "reviewed" } }), "Marked as reviewed");
+  assert.equal(resultText("asmReview", { review: { state: "skipped" } }), "Review skipped");
 });
 
 test("step result texts", () => {

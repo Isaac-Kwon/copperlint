@@ -144,7 +144,13 @@
             <option value="planner">Planner: propose cited design intent</option>
             <option value="flow">Flow: schematic to placed board</option>
             <option value="ask">Ask only: no board changes</option>
+            <option value="assembler">Assembler: answer the assembly steps one by one</option>
           </select></label>
+          <div id="chat-asmrow" hidden>
+            <label class="chk"><input id="chat-showdef" type="checkbox" checked> Mark the option copperlint would pick in each step menu</label>
+            <label class="col">Answer style <select id="chat-answer"><option value="choice">A numbered menu: the model answers with a number</option></select></label>
+            <label class="col">Steps per run (empty runs to the end) <input id="chat-maxsteps" type="number" min="1" max="1000" step="1" placeholder="to the end"></label>
+          </div>
           <label id="chat-ctxrow" class="col">Context length (Ollama num_ctx) <input id="chat-ctx" type="number" min="2048" max="1048576" step="1024" value="16384"></label>
           <label id="chat-thinkrow" class="col">Thinking (Ollama) <select id="chat-think">
             <option value="">Model default</option>
@@ -159,6 +165,7 @@
         </details>
         <div id="chat-log" class="chat-log" aria-label="Conversation" aria-live="polite" tabindex="0"></div>
         <div id="chat-quick" class="chat-quick"></div>
+        <div id="chat-run" class="chat-quick" role="group" aria-label="Assembler run" hidden></div>
         <div class="chat-input">
           <label class="grow"><span class="sr">Message</span><textarea id="chat-text" rows="3" maxlength="8000" placeholder="Ask, or tell the AI what to fix. Enter sends, Shift+Enter adds a line." disabled></textarea></label>
           <span class="chat-btns">
@@ -168,6 +175,7 @@
         </div>
         <div class="chat-foot muted">
           <span id="chat-usage" class="grow"></span>
+          <a id="chat-steps" href="#" download hidden>Download step log</a>
           <button id="chat-sent" type="button" disabled>What was sent</button>
         </div>
       </div>

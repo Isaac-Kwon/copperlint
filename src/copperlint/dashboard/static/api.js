@@ -105,7 +105,8 @@ export function createApi({ fetchImpl = (...a) => fetch(...a), getCsrf = () => n
     chatView: (cid, after) => call("GET", `/api/v1/chats/${cid}${q({ after })}`),
     chatSend: (cid, text) => call("POST", `/api/v1/chats/${cid}/messages`, { text }),
     chatStop: (cid) => call("POST", `/api/v1/chats/${cid}/stop`),
-    chatSent: (cid) => call("GET", `/api/v1/chats/${cid}/sent`),
+    chatSent: (cid, step) => call("GET", `/api/v1/chats/${cid}/sent${q({ step })}`),
+    chatRun: (cid, action) => call("POST", `/api/v1/chats/${cid}/run`, { action }),
     chatClose: (cid) => call("DELETE", `/api/v1/chats/${cid}`),
   };
 }
