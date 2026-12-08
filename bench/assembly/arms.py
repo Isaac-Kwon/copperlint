@@ -124,7 +124,8 @@ def _assembly(board: Path, cfg: RunCfg) -> dict[str, Any]:
         phases[card["phase"]] = phases.get(card["phase"], 0) + 1
         if card["phase"] in ("stage", "floor") and time.monotonic() - t0 > ASSEMBLY_BOX * cfg.time_cap_s:
             boxed = True
-            asm.answer(card["step_id"], "skip", source="policy")
+            _skip_open_clusters(be)  # one plan write; answering skip per step would prepare each next card
+            asm = Assembler(be)
             continue
         res = asm.auto(1)
         if res["stopped"] not in ("max_steps", "done"):
@@ -154,6 +155,19 @@ def _assembly(board: Path, cfg: RunCfg) -> dict[str, Any]:
         "stopped": stopped,
         "boxed": boxed,
     }
+
+
+def _skip_open_clusters(be: MemoryBackend) -> None:
+    """Mark every cluster still to stage or place skipped (their parts go to fill)."""
+    from copperlint.intent.assembly import model
+
+    doc = be.read_plan() or {}
+    bodies = (doc.get("progress") or {}).get("bodies") or {}
+    for c in doc.get("clusters", []):
+        if c.get("status", "todo") in ("todo", "staged"):
+            c["status"] = "skipped"
+            bodies.pop(c["id"], None)
+    be.write_plan(model.normalize(doc, be.static))
 
 
 def _stub(_board: Path, _cfg: RunCfg) -> dict[str, Any]:
