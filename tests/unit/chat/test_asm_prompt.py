@@ -129,10 +129,13 @@ def test_default_index_agrees_with_policy() -> None:
     table = [
         (stage_card(hard=0), "accept"),
         (stage_card(hard=1, attempt=1), "retry"),
+        (stage_card(hard=1, attempt=1, parts=5, capped=False), "split"),
+        (stage_card(hard=1, attempt=1, parts=2, capped=False), "skip"),
         (stage_card(hard=1, attempt=3, parts=5), "split"),
         (stage_card(hard=1, attempt=3, parts=2), "skip"),
         (floor_card(first_ok=2), "choose"),
         (floor_card(first_ok=5, attempt=1), "retry"),
+        (floor_card(first_ok=5, attempt=2), "split"),
         (floor_card(first_ok=5, attempt=3), "split"),
         (fill_card(), "accept"),
     ]

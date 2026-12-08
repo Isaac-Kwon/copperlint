@@ -30,10 +30,22 @@ def members(n: int, long: bool = False) -> list[list[str]]:
 
 
 def stage_card(
-    *, hard: int = 0, attempt: int = 1, parts: int = 9, kind: str = "converter", long: bool = False
+    *,
+    hard: int = 0,
+    attempt: int = 1,
+    parts: int = 9,
+    kind: str = "converter",
+    long: bool = False,
+    capped: bool | None = None,
 ) -> JsonDict:
+    """A stage card. ``capped``: the staging run was cut by its time cap; by default a card with local HARD
+    before its last attempt is (the case the policy retries), so ``capped=False`` gives a run that ended on
+    its own and goes on to split or skip. A block is never retried: it is split."""
     answers = ["accept", "retry", "split", "skip"]
-    default = "accept" if hard == 0 else ("retry" if attempt < 3 else ("split" if parts >= 3 else "skip"))
+    if capped is None:
+        capped = hard > 0 and attempt < 3
+    retry = attempt < 3 and capped and kind != "block"
+    default = "accept" if hard == 0 else ("retry" if retry else ("split" if parts >= 3 else "skip"))
     return {
         "step_id": "st:cl-3f9a0c2d1e:1",
         "n": 12,
@@ -58,6 +70,7 @@ def stage_card(
         "default": default,
         "attempt": attempt,
         "needs_person": False,
+        "time_capped": capped,
     }
 
 
@@ -84,7 +97,8 @@ def floor_card(*, n_cands: int = 5, attempt: int = 1, first_ok: int = 1, long: b
             "candidates": cands,
             "answers": ["choose", "retry", "split", "skip"],
             "attempt": attempt,
-            "default": "choose" if first_ok < n_cands else ("retry" if attempt < 3 else "split"),
+            # a floor without a free site is retried once, pushing placed parts aside (attempt 2 on)
+            "default": "choose" if first_ok < n_cands else ("retry" if attempt < 2 else "split"),
         }
     )
     card.pop("local", None)
@@ -192,6 +206,7 @@ def _floor_n(i: int, n_cands: int, good: tuple[int, ...], attempt: int, children
     pol = {
         "phase": "floor",
         "attempts": attempt,
+        "evicted": attempt > 1,
         "has_children": children,
         "candidates": [
             {"index": x["i"], "new_hard": x["new_hard"], "d_hard": x["d"]["hard"]} for x in c["candidates"]

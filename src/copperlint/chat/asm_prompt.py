@@ -209,13 +209,23 @@ def system_text(instructions: str = "", *, style: str = DEFAULT_STYLE) -> str:
 
 
 def policy_card(card: Mapping[str, Any]) -> dict[str, Any]:
-    """The fields ``policy.decide`` reads, taken from a ``get_assembly`` card."""
+    """The fields ``policy.decide`` reads, taken from a ``get_assembly`` card.
+
+    The policy retries only a run the clock or the candidate budget cut short (``time_capped``,
+    ``out_of_budget``), and retries a floor without a free site once by pushing placed parts aside. The card
+    carries no ``evicted`` flag: the runner evicts from a floor's second attempt on, so it follows from
+    ``attempt`` unless the card says so."""
     cluster = _map(card.get("cluster"))
     cands = [_map(c) for c in _seq(card.get("candidates"))]
+    attempt = _int(card.get("attempt"))
+    evicted = card.get("evicted") if "evicted" in card else card.get("phase") == "floor" and attempt > 1
     return {
         "phase": card.get("phase"),
         "blocked": card.get("blocked"),
-        "attempts": _int(card.get("attempt")),
+        "attempts": attempt,
+        "time_capped": bool(card.get("time_capped")),
+        "out_of_budget": bool(card.get("out_of_budget")),
+        "evicted": bool(evicted),
         "local_hard": _int(_map(card.get("local")).get("hard")),
         "members": _int(cluster.get("parts"), len(_seq(cluster.get("members")))),
         "kind": cluster.get("kind"),
