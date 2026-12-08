@@ -255,11 +255,11 @@ def test_run_placer_scope_moves_only_the_scope_and_a_cluster_needs_a_plan(
 ) -> None:
     s, backend, _p = live
     with pytest.raises(ServiceError) as exc:
-        s.run_placer("scratch", 1, ACTOR, {"cluster": "cl-x"})
+        s.run_placer("scratch", 1, ACTOR, scope={"cluster": "cl-x"})
     assert exc.value.code == "no_plan"
     refs = [c["ref"] for c in s.components() if not c["locked"]][:3]
     before = {p.ref: (p.x, p.y, p.rot) for p in backend.footprints()}
-    job = wait_job(s, s.run_placer("scratch", 1, ACTOR, {"refs": refs}, "none"))
+    job = wait_job(s, s.run_placer("scratch", 1, ACTOR, scope={"refs": refs}, slack="none"))
     assert job["status"] == "done", job
     after = {p.ref: (p.x, p.y, p.rot) for p in backend.footprints()}
     moved = {r for r in before if before[r] != after[r]}
