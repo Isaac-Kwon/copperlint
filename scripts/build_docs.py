@@ -90,7 +90,29 @@ LANGUAGES: dict[str, Language] = {
         ("다크 모드로 전환", "라이트 모드로 전환"),
     ),
     "it": Language("Italiano", "it"),
-    "fr": Language("Français", "fr"),
+    "fr": Language(
+        "Français",
+        "fr",
+        "Lint et harnais d'IA pour le floorplanning de PCB dans KiCad.",
+        [
+            ("Accueil", "index.md"),
+            (
+                "Guide",
+                [
+                    ("Lint et rapports", "guide/lint.md"),
+                    ("Intention de conception", "guide/intent.md"),
+                    ("Plugin KiCad et tableau de bord", "guide/plugin-dashboard.md"),
+                    ("Démon et MCP", "guide/daemon-mcp.md"),
+                    ("Placeur", "guide/placer.md"),
+                    ("Règles personnalisées KiCad", "guide/dru.md"),
+                ],
+            ),
+            ("Référence des règles", "rules/index.md"),
+            ("Schémas", "schemas/index.md"),
+            ("Démo", "demo/index.md"),
+        ],
+        ("Passer en mode sombre", "Passer en mode clair"),
+    ),
     "de": Language(
         "Deutsch",
         "de",
