@@ -693,42 +693,84 @@ def _part_sets(doc: Mapping[str, Any]) -> tuple[dict[str, frozenset[str]], dict[
 
 
 def carry_over(old: Mapping[str, Any] | None, new: dict[str, Any]) -> list[str]:
-    """Keep the run's work when a plan is replaced. A new cluster whose parts (members and everything below
-    it) are exactly those of an old cluster takes that cluster's ``status`` and its ``progress`` entries
-    (renamed to the new id); clusters nested with the same parts pair up from the outside in. The rest of
-    the progress is dropped. Returns the ids of old staged or placed clusters with no match: they start
-    over. Board holds are not touched. ``new`` is changed in place."""
+    """Keep the run's work when a plan is replaced. ``new`` is changed in place.
+
+    A new cluster is matched to an old one with exactly the same parts (members and everything below it);
+    clusters nested with the same parts pair up by depth, inner with inner and outer with outer. A matched
+    cluster keeps a ``todo`` or ``skipped`` status. It keeps ``staged`` or ``placed``, and its progress
+    entries (body, attempts, fails, seeds, renamed to the new id), only when it is unchanged as a whole: the
+    same seed, region, slack and per-member slack, and every cluster below it matched and unchanged the same
+    way, child for child. Otherwise it starts over at ``todo`` without its body: a placed body over parts
+    the runner would stage again would leave them beside the outline and read the runner's own moves as a
+    person's. Returns the ids of old staged or placed clusters that start over. Board holds (``held``) and
+    the run's seed and log stay."""
     if not old:
         return []
     old_parts, old_depth = _part_sets(old)
     new_parts, new_depth = _part_sets(new)
-    by_set: dict[frozenset[str], list[str]] = {}
-    for cid in sorted(old_parts, key=lambda c: (old_depth[c], c)):
-        if old_parts[cid]:
-            by_set.setdefault(old_parts[cid], []).append(cid)
-    rename: dict[str, str] = {}
-    for cid in sorted(new_parts, key=lambda c: (new_depth[c], c)):
-        olds = by_set.get(new_parts[cid])
-        if olds:
-            rename[olds.pop(0)] = cid
-    old_status = {c["id"]: c.get("status", "todo") for c in old.get("clusters") or []}
+    old_by = {c["id"]: c for c in old.get("clusters") or []}
+    new_by = {c["id"]: c for c in new.get("clusters") or []}
+
+    def by_set(
+        parts: Mapping[str, frozenset[str]], depth: Mapping[str, int]
+    ) -> dict[frozenset[str], list[str]]:
+        out: dict[frozenset[str], list[str]] = {}
+        for cid in sorted(parts, key=lambda c: (-depth[c], c)):  # inner first
+            if parts[cid]:
+                out.setdefault(parts[cid], []).append(cid)
+        return out
+
+    olds, news = by_set(old_parts, old_depth), by_set(new_parts, new_depth)
+    rename = {o: n for key, os_ in olds.items() for o, n in zip(os_, news.get(key, []), strict=False)}
     back = {n: o for o, n in rename.items()}
+
+    def kids(by: Mapping[str, Mapping[str, Any]]) -> dict[str, set[str]]:
+        out: dict[str, set[str]] = {cid: set() for cid in by}
+        for c in by.values():
+            if c.get("parent") in out:
+                out[c["parent"]].add(c["id"])
+        return out
+
+    old_kids, new_kids = kids(old_by), kids(new_by)
+    whole: dict[str, bool] = {}
+
+    def unchanged(n: str, depth: int = 0) -> bool:
+        if n not in whole:
+            o = back.get(n)
+            whole[n] = (
+                o is not None
+                and depth <= model.MAX_DEPTH
+                and all(_same(old_by[o].get(f), new_by[n].get(f)) for f in _KEPT_FIELDS)
+                and {rename.get(k) for k in old_kids[o]} == new_kids[n]
+                and all(unchanged(k, depth + 1) for k in new_kids[n])
+            )
+        return whole[n]
+
+    kept_ids: dict[str, str] = {}
     for c in new.get("clusters") or []:
-        src = back.get(c["id"])
-        if src is not None:
-            c["status"] = old_status.get(src, "todo")
+        o = back.get(c["id"])
+        if o is None:
+            if c.get("status") in ("staged", "placed"):  # nothing of the old run backs it
+                c["status"] = "todo"
+            continue
+        st = old_by[o].get("status", "todo")
+        if st in ("staged", "placed") and not unchanged(c["id"]):
+            st = "todo"
+        c["status"] = st
+        if unchanged(c["id"]):
+            kept_ids[o] = c["id"]
     prog = old.get("progress")
     if isinstance(prog, Mapping):
         kept: dict[str, Any] = {}
         for k, v in prog.items():
             if k == "bodies" and isinstance(v, Mapping):
-                kept[k] = {rename[cid]: copy.deepcopy(b) for cid, b in v.items() if cid in rename}
+                kept[k] = {kept_ids[cid]: copy.deepcopy(b) for cid, b in v.items() if cid in kept_ids}
             elif k in ("attempts", "fails", "seeds") and isinstance(v, Mapping):
                 out: dict[str, Any] = {}
                 for key, x in v.items():
                     phase, _, cid = str(key).partition(":")
-                    if cid in rename:
-                        out[f"{phase}:{rename[cid]}"] = copy.deepcopy(x)
+                    if cid in kept_ids:
+                        out[f"{phase}:{kept_ids[cid]}"] = copy.deepcopy(x)
                 kept[k] = out
             elif k == "fill":
                 old_all = frozenset().union(*old_parts.values()) if old_parts else frozenset()
@@ -738,4 +780,18 @@ def carry_over(old: Mapping[str, Any] | None, new: dict[str, Any]) -> list[str]:
             else:
                 kept[k] = copy.deepcopy(v)
         new["progress"] = kept
-    return sorted(cid for cid, st in old_status.items() if st in ("staged", "placed") and cid not in rename)
+    return sorted(
+        cid
+        for cid, c in old_by.items()
+        if c.get("status", "todo") in ("staged", "placed") and cid not in kept_ids
+    )
+
+
+_KEPT_FIELDS: Final = ("seed", "region", "slack_mm", "member_slack_mm")
+"""Fields that must not change for a staged or placed cluster to stay so across a replace."""
+
+
+def _same(a: Any, b: Any) -> bool:
+    if isinstance(a, Mapping) and "id" in a and isinstance(b, Mapping) and "id" in b:  # a seed: by its id
+        return a["id"] == b["id"]
+    return (None if a == {} else a) == (None if b == {} else b)  # (no per-member slack either way)

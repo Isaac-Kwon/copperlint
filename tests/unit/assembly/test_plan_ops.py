@@ -567,3 +567,52 @@ def test_a_replaced_plan_keeps_status_and_progress_of_unchanged_clusters() -> No
     assert prog["seed"] == 7 and prog["log"] == [{"step_id": "s1"}]
     assert "fill" not in prog  # the loose parts changed (C102 is loose now)
     assert carry_over(None, new) == []
+
+
+def _placed(doc: dict[str, Any], *ids: str) -> None:
+    for c in doc["clusters"]:
+        if c["id"] in ids:
+            c["status"] = "placed"
+    doc["progress"] = {"bodies": {cid: {"lead": cid} for cid in ids}, "held": ["/PWR/X"], "log": []}
+
+
+def test_a_placed_block_split_differently_starts_over_with_its_children() -> None:
+    static, _intent = _board()
+    old = _plan(static)
+    _placed(old, "blk-ch", "lf-u250", "lf-u305", "lf-u1503", "lf-u102")
+    new = copy.deepcopy(old)
+    new.pop("progress")
+    by = _by(new)
+    by["lf-u305"]["members"] += by["lf-u1503"]["members"]  # the same block, its parts split another way
+    new["clusters"] = [c for c in new["clusters"] if c["id"] != "lf-u1503"]
+    by["lf-u102"]["seed"] = {"id": sym("R", "C101"), "ref": "C101"}  # same parts, another seed
+    restarted = carry_over(old, new)
+    nb = _by(new)
+    assert nb["blk-ch"]["status"] == "todo"  # same parts, but not the same below it: no placed body
+    assert nb["lf-u305"]["status"] == "todo" and nb["lf-u250"]["status"] == "placed"
+    assert nb["lf-u102"]["status"] == "todo"
+    assert restarted == ["blk-ch", "lf-u102", "lf-u1503", "lf-u305"]
+    assert new["progress"]["bodies"] == {"lf-u250": {"lead": "lf-u250"}}
+    assert new["progress"]["held"] == ["/PWR/X"]  # holds stay
+
+
+def test_nested_clusters_with_the_same_parts_pair_inner_with_inner() -> None:
+    static, _intent = _board()
+    old = _plan(static)
+    old["clusters"].append(
+        {**_by(old)["lf-u312"], "id": "blk-312", "kind": "block", "seed": None, "members": [], "order": 49}
+    )
+    _by(old)["lf-u312"]["parent"] = "blk-312"
+    _placed(old, "blk-312", "lf-u312")
+    new = copy.deepcopy(old)
+    new.pop("progress")
+    _by(new)["blk-312"]["id"] = "outer"
+    _by(new)["lf-u312"]["parent"] = "outer"
+    restarted = carry_over(old, new)
+    nb = _by(new)
+    assert restarted == [] and nb["outer"]["status"] == nb["lf-u312"]["status"] == "placed"
+    assert set(new["progress"]["bodies"]) == {"outer", "lf-u312"}
+    flat = copy.deepcopy(old)  # the block dropped: the leaf with the same parts pairs with the old leaf
+    flat["clusters"] = [c for c in flat["clusters"] if c["id"] != "blk-312"]
+    _by(flat)["lf-u312"]["parent"] = None
+    assert carry_over(old, flat) == ["blk-312"] and _by(flat)["lf-u312"]["status"] == "placed"
