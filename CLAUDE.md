@@ -10,8 +10,10 @@ your brief gives. Never quote, copy or link its content in committed files or co
 
 ## Hard rules
 - **Private data**: never open, copy, hash, snapshot or log anything under `private/` or `docs/private/`
-  (except the shared agent docs you were pointed to). Never send board data to any service other than an LLM
-  endpoint the user configured. Committed test boards live in `fixtures/` with their licence recorded.
+  (except the shared agent docs you were pointed to, and `private/corpus/`, the local test-board corpus fetched
+  from public sources: read it for validation, never commit it). Never send board data to any service other than an LLM
+  endpoint the user configured. The few committed test boards in `fixtures/` stay, with their licence recorded; new
+  test boards go to `private/corpus/` only.
 - **The user's board file is never written directly.** Live changes go through KiCad IPC commits (undoable);
   offline output goes to a separate copy. Locked footprints are never moved.
 - **Core purity**: `core`, `rules`, `intent`, `solver` import no KiCad, network or file-writing modules.
