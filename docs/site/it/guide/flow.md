@@ -1,5 +1,5 @@
 ---
-translates: 8022ec7a86c6
+translates: 49476ef7a7cc
 ---
 
 # Dallo schema alla scheda piazzata
@@ -46,7 +46,7 @@ Una scheda con 80 o più componenti mobili (soglia euristica; la imposta `params
 2. **Revisione (facoltativa).** Puoi leggere il piano e segnarlo come rivisto nella finestra. Se dici all'agente di andare avanti senza revisione, registra la revisione come *saltata* con il proprio nome. Solo tu imposti *rivisto*. L'esecuzione non aspetta né l'una né l'altra.
 3. **Esecuzione.** Il prompt `assemble_board` (in Claude Code: `/mcp__copperlint__assemble_board`) percorre il piano un cluster alla volta: `get_assembly` mostra il passo corrente come una piccola scheda, `assembly_step` risponde (accettare, scegliere un candidato, riprovare, dividere, unire a un altro cluster o saltare; `auto` applica la politica predefinita). Ogni passo applicato è un passo KiCad annullabile, controllato come gli altri rispetto al conteggio HARD. I cluster vengono costruiti accanto al contorno e poi messi sulla scheda.
 
-La fase è conclusa quando ogni cluster è piazzato o saltato; il primo piazzamento di solito non ha più nulla da fare. Puoi saltare la fase come quelle facoltative.
+La fase è conclusa quando ogni cluster è piazzato o saltato; il primo piazzamento di solito non ha più nulla da fare. Puoi saltare la fase come quelle facoltative. La pagina [Assemblaggio a stadi](assembly.md) spiega il piano, gli strumenti MCP e `copperlint assemble` da riga di comando.
 
 ## Dove vederlo
 

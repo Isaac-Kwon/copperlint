@@ -1,5 +1,5 @@
 ---
-translates: 8022ec7a86c6
+translates: 49476ef7a7cc
 ---
 
 # Vom Schaltplan zur platzierten Platine
@@ -47,7 +47,7 @@ Ein Board mit 80 oder mehr beweglichen Bauteilen (ein heuristischer Schwellenwer
 2. **Prüfung (optional).** Sie können den Plan lesen und im Fenster als geprüft markieren. Sagen Sie dem Agenten, er solle ohne Prüfung weitermachen, vermerkt er die Prüfung unter seinem Namen als *übersprungen*. Nur Sie setzen *geprüft*. Der Lauf wartet auf keines von beiden.
 3. **Lauf.** Der Prompt `assemble_board` (in Claude Code: `/mcp__copperlint__assemble_board`) arbeitet den Plan Cluster für Cluster ab: `get_assembly` zeigt den aktuellen Schritt als kleine Karte, `assembly_step` beantwortet ihn (annehmen, einen Kandidaten wählen, wiederholen, teilen, in einen anderen Cluster einfügen oder überspringen; `auto` führt die Standardstrategie aus). Jeder angewendete Schritt ist ein rückgängig zu machender KiCad-Schritt und wird wie jeder andere gegen die HARD-Zahl geprüft. Die Cluster werden neben der Kontur aufgebaut und dann auf das Board gesetzt.
 
-Die Stufe ist erledigt, wenn jeder Cluster platziert oder übersprungen ist; die erste Platzierung hat dann meist nichts mehr zu tun. Sie können die Stufe wie die optionalen überspringen.
+Die Stufe ist erledigt, wenn jeder Cluster platziert oder übersprungen ist; die erste Platzierung hat dann meist nichts mehr zu tun. Sie können die Stufe wie die optionalen überspringen. Die Seite [Gestufter Zusammenbau](assembly.md) erklärt den Plan, die MCP-Werkzeuge und `copperlint assemble` für die Kommandozeile.
 
 ## Wo Sie es sehen
 

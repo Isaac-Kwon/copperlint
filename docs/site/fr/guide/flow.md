@@ -1,5 +1,5 @@
 ---
-translates: 8022ec7a86c6
+translates: 49476ef7a7cc
 ---
 
 # Du schéma à la carte placée
@@ -47,7 +47,7 @@ Une carte de 80 composants mobiles ou plus (seuil heuristique ; `params.assemble
 2. **Revue (facultative).** Vous pouvez lire le plan et le marquer comme revu dans la fenêtre. Si vous dites à l'agent de continuer sans revue, il enregistre la revue comme *ignorée* sous son propre nom. Vous seul posez *revu*. L'exécution n'attend ni l'une ni l'autre.
 3. **Exécution.** Le prompt `assemble_board` (dans Claude Code : `/mcp__copperlint__assemble_board`) déroule le plan cluster par cluster : `get_assembly` montre l'étape en cours sous forme de petite fiche, `assembly_step` y répond (accepter, choisir un candidat, réessayer, scinder, fusionner dans un autre cluster ou ignorer ; `auto` applique la politique par défaut). Chaque étape appliquée est une étape KiCad annulable, vérifiée comme les autres contre le nombre de HARD. Les clusters sont construits à côté du contour, puis posés sur la carte.
 
-L'étape est terminée quand chaque cluster est placé ou ignoré ; le premier placement n'a alors généralement plus rien à faire. Vous pouvez ignorer cette étape comme les facultatives.
+L'étape est terminée quand chaque cluster est placé ou ignoré ; le premier placement n'a alors généralement plus rien à faire. Vous pouvez ignorer cette étape comme les facultatives. La page [Assemblage par étapes](assembly.md) décrit le plan, les outils MCP et `copperlint assemble` en ligne de commande.
 
 ## Où le voir
 

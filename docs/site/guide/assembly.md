@@ -1,0 +1,84 @@
+# Staged assembly of large boards
+
+A board with many parts is too much for one placer run, and a small local model gets no foothold on it. Staged
+assembly builds the board in pieces instead: small groups of parts are placed first, then the groups are put
+together, then whatever is left.
+
+## How it works
+
+- **A plan, smallest to largest.** The plan is a list of *clusters*. The smallest are *leaves*: an IC with the parts
+  a placement rule ties to it (its decoupling capacitors, load capacitors, input capacitor, feedback network, ESD
+  parts, filters). Function builds the levels above: a regulator block, an analog channel, a power section. Parts that
+  no rule ties to anything are not forced into a leaf; they are placed last, in a fill step.
+- **Bodies are elastic.** A staged cluster moves as one piece, but its parts may drift a little from their ideal spot.
+  The slack is set per cluster and grows stage by stage. This is only a search limit: how far is too far is still
+  decided by the lint (for example the decoupling-capacitor distance). A capacitor that has to sit farther away for a
+  plane or a via gets a proposed per-part limit that you approve.
+- **Staging beside the outline.** A cluster is first built beside the board outline, where there is room, and then put
+  on the board. The only exception is a cluster whose main part is locked or held: it is built around that part where
+  it stands.
+- **Every step is checked.** Each step is one undoable change (one undo in KiCad). If it would raise the HARD count, it
+  is rolled back. Locked and held parts are never moved.
+
+The plan is a file, `copperlint/assembly.yaml`, beside the design intent. It is not design intent and needs no
+approval. The board file is never written by it.
+
+## Reviewing the plan (optional)
+
+You may read the plan and mark it *reviewed* in the copperlint window. The run never waits for this. If you tell a
+coding agent to go on without a review, it records the review as *skipped* with its own name. Only you can set
+*reviewed*. The plan shows which of the two it is.
+
+## With Claude Code over MCP
+
+Claude Code (or any MCP client) plans and runs the assembly with four pieces:
+
+- `get_assembly` reads the plan: the proposal, the plan, one cluster, the current step as a small *card*, a summary.
+- `propose_assembly` writes the plan: `start: proposal` makes the draft from the proposer, and edit operations change
+  it (order, regions, slack, splitting or merging clusters).
+- `assembly_step` answers the current card: accept, choose one of the candidates, retry, split, merge into another
+  cluster, or skip. `auto` runs the default policy for a number of steps.
+- The prompt `assemble_board` (in Claude Code: `/mcp__copperlint__assemble_board`) walks through all of it.
+
+The default policy needs no model: it accepts a stage with no HARD finding, retries up to three times, splits a large
+cluster that will not fit, and skips what it cannot place. A cluster that fails twice for a model asks you.
+
+## The chat assembler role
+
+The chat in the window will get an assembler role that uses the same tools, so a local model can work through a plan
+one small card at a time. It is not available yet.
+
+## On the command line
+
+```bash
+copperlint assemble BOARD.kicad_pcb --out build/assembled
+```
+
+The command works offline on a separate copy. It never writes the source board, and it refuses an output folder that
+is the board's own folder. It makes a plan with the proposer when there is none (or with `--propose`), runs the default
+policy, and writes into the output folder:
+
+- the placed copy of the board;
+- the plan, `copperlint/assembly.yaml`;
+- a short report, `assembly-report.md` and `assembly-report.json`: steps, skipped clusters, HARD findings before and
+  after, and time.
+
+| Option | Meaning |
+| --- | --- |
+| `--plan PATH` | use this plan (default: `copperlint/assembly.yaml` beside the board, if there is one) |
+| `--propose` | ignore any plan file and make a new proposal |
+| `--policy default` | the step policy (the only one so far) |
+| `--max-steps N` | stop after N steps |
+| `--seed N` | seed of the plan; the same seed gives the same result |
+| `--time-cap S` | stop starting new steps after S seconds (the result is then not reproducible) |
+| `--intent PATH`, `--fab NAME` | design intent and fab profile, as for `copperlint place` |
+| `--overwrite-copy` | replace an existing output copy |
+
+The exit code is 0 when no HARD finding involves a movable part, 1 when one does, and 2 for a usage or input error.
+
+## In the flow and in the window
+
+The *assemble* stage of [the flow](flow.md) sits between the approval and the first placement. It is optional below 80
+movable parts and *todo* above, until every cluster is placed or skipped. When many parts change in KiCad at once (for
+example after *Update PCB from Schematic*), the window shows a banner and copperlint does not move them until you
+choose: hold them where they are, or leave them movable.

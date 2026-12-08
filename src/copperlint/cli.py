@@ -298,6 +298,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     from copperlint.flow.cli import add_parser as add_flow_parser
 
     add_flow_parser(sub)
+    from copperlint.assemble_cli import add_parser as add_assemble_parser
+
+    add_assemble_parser(sub)
     try:
         ns = parser.parse_args(args)
     except SystemExit as exc:
@@ -318,6 +321,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         from copperlint.placer_agent.cli import run as agent_place
 
         return agent_place(ns)
+    if ns.command == "assemble":
+        from copperlint.assemble_cli import run as run_assemble
+
+        return run_assemble(ns)
     if ns.command == "render":
         from copperlint.render.cli import run as run_render
 
