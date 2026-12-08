@@ -24,6 +24,7 @@ LIST_KINDS: Final = (
     "proximity_rules",
     "hot_loops",
     "net_classes",
+    "interfaces",
     "matched_groups",
     "diff_pairs",
     "current_paths",

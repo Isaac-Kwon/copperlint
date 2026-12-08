@@ -260,3 +260,32 @@ def test_check_with_a_board_judges_full_board_attestations_by_the_state_hash(
 
     assert "attestation-stale" not in codes(state)
     assert "attestation-stale" in codes("sha256:" + "0" * 64)
+
+
+def test_expand_turns_an_approved_interface_into_a_proposed_draft(project: Path) -> None:
+    board = project / "board.kicad_pcb"
+    before = sha(board)
+    intent = project / "copperlint" / "design_intent.yaml"
+    intent.parent.mkdir()
+    doc = {
+        "schema": "copperlint/intent@1",
+        "project": {"name": "t"},
+        "interfaces": [
+            {
+                "id": "can",
+                "profile": "builtin:ethernet_mdi@1",
+                "status": "approved",
+                "provenance": {"by": "human"},
+                "bind": {"pairs": [{"p": "/CANH", "n": "/CANL"}]},
+                "params": {"max_skew_mm": 2},
+            }
+        ],
+    }
+    intent.write_text(dumps_intent(doc), encoding="utf-8")
+    out = project / "draft.yaml"
+    assert run("intent", "expand", "--board", board, "--intent", intent, "--out", out) == 0
+    draft = loads_intent(out.read_text(encoding="utf-8"))
+    entries = [e for k in ("net_classes", "diff_pairs", "limits") for e in draft.get(k, [])]
+    assert entries
+    assert all(e["status"] == "proposed" for e in entries)
+    assert sha(board) == before

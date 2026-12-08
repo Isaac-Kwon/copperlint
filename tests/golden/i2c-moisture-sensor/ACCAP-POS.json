@@ -1,0 +1,31 @@
+{
+  "by_rule": null,
+  "rule": "ACCAP-POS",
+  "ruleset_entry": {
+    "params": {
+      "max_cap_nf": {
+        "source": "off at 0; interface profiles set it: PCIe Gen 3 and later 265 nF, Gen 1 and 2 200 nF",
+        "value": 0.0
+      },
+      "max_dist_mm": {
+        "source": "(heuristic) PCIe guides place the capacitor near the transmit end (Altium, TI SNLA426) and give no number; the receiver or connector datasheet decides",
+        "value": 10.0
+      },
+      "max_package": {
+        "source": "off by default; TI SNLA426 and SN75LVPE5412: 0402 maximum body size for PCIe AC capacitors",
+        "value": "off"
+      },
+      "min_cap_nf": {
+        "source": "off at 0; interface profiles set it: PCIe Gen 3 and later 176 nF, Gen 1 and 2 75 nF",
+        "value": 0.0
+      }
+    },
+    "priority": "P2",
+    "reason": "no differential pair with a series capacitor on a fast net",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": []
+}

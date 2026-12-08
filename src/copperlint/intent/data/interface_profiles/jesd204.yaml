@@ -1,0 +1,24 @@
+schema: copperlint/profile@0
+name: jesd204
+version: 1
+title: JESD204B/C converter lanes (ADC / DAC to FPGA)
+roles:
+  pairs: {min: 1, doc: "each serial lane pair; SYSREF and device clock pairs may be bound too"}
+values:
+  diff_impedance_ohm:
+    value: 100
+    confidence: secondary
+    citations:
+      - title: "Microchip JESD204B notes"
+        url: https://onlinedocs.microchip.com/oxy/GUID-AE985A83-E181-4941-B39D-055A6746BB07-en-US-11/GUID-FA9A3365-3425-4E11-82FA-165FF02D04B9.html
+        ref_text: "Microchip JESD204B (secondary, search extract, 2026-12-08)"
+        quote: "source and load impedance is the same for all three speed grades being defined as 100"
+required:
+  impedance_tol_pct:
+    unit: percent
+    why: "no tolerance found in public sources; take the converter datasheet's layout section"
+    net_class_field: impedance_tol_pct
+  max_skew_mm:
+    unit: mm
+    why: "lane skew is set by the converter and FPGA (deterministic latency); implementation level"
+    limits: [{rule: DIFF-COUPLE, param: max_skew_mm}]

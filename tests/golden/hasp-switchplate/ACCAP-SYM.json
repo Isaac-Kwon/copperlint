@@ -1,0 +1,27 @@
+{
+  "by_rule": null,
+  "rule": "ACCAP-SYM",
+  "ruleset_entry": {
+    "params": {
+      "check_orientation": {
+        "source": "on: compare the rotations of the two capacitors",
+        "value": 1
+      },
+      "max_asym_mm": {
+        "source": "(heuristic) allowed difference of the two capacitors' distances to their end part; the sources ask for symmetric placement and give no number",
+        "value": 2.0
+      },
+      "orient_tol_deg": {
+        "source": "(heuristic) rotation difference, modulo 180 degrees, that still counts as the same orientation",
+        "value": 5.0
+      }
+    },
+    "priority": "P2",
+    "reason": "no differential pair with series capacitors on a fast net",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": []
+}

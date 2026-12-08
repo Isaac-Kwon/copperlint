@@ -1,0 +1,32 @@
+schema: copperlint/profile@0
+name: usb2
+version: 1
+title: USB 2.0 high speed data pair (D+ / D-)
+roles:
+  pairs: {min: 1, doc: "D+ / D- nets of each port"}
+values:
+  diff_impedance_ohm:
+    value: 90
+    confidence: secondary
+    citations:
+      - title: "TI SLLA414, USB 2.0 board design and layout guidelines"
+        url: https://ti.com/lit/slla414
+        ref_text: "TI SLLA414 USB layout guidelines (secondary, search extract, 2026-12-08)"
+        quote: "90 ohm +-15% differential; 45 ohm +-15% single ended"
+  impedance_tol_pct:
+    value: 15
+    confidence: secondary
+    citations:
+      - title: "TI SLLA414, USB 2.0 board design and layout guidelines"
+        url: https://ti.com/lit/slla414
+        ref_text: "TI SLLA414 USB layout guidelines (secondary, search extract, 2026-12-08)"
+        quote: "90 ohm +-15% differential; 45 ohm +-15% single ended"
+required:
+  max_skew_mm:
+    unit: mm
+    why: "intra-pair skew budget is implementation level (host / hub vendor guide)"
+    limits: [{rule: DIFF-COUPLE, param: max_skew_mm}]
+  max_esd_distance_mm:
+    unit: mm
+    why: "how close the ESD part must sit to the connector is not stated numerically by the vendors"
+    limits: [{rule: ESD-FIRST, param: max_dist_mm}]

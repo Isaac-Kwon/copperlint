@@ -1,0 +1,28 @@
+schema: copperlint/profile@0
+name: lvds
+version: 1
+title: LVDS links (serial converter outputs, clocks, FPD-Link class)
+roles:
+  pairs: {min: 1, doc: "each LVDS pair"}
+values:
+  diff_impedance_ohm:
+    value: 100
+    confidence: secondary
+    citations:
+      - title: "TI SNLA302, LVDS layout guidance"
+        url: https://www.ti.com/lit/snla302
+        ref_text: "TI SNLA302 (secondary, search extract, 2026-12-08)"
+        quote: "100-ohm (+-5%) differential impedance of differential microstrip or differential stripline"
+  impedance_tol_pct:
+    value: 5
+    confidence: secondary
+    citations:
+      - title: "TI SNLA302, LVDS layout guidance"
+        url: https://www.ti.com/lit/snla302
+        ref_text: "TI SNLA302 (secondary, search extract, 2026-12-08)"
+        quote: "100-ohm (+-5%) differential impedance of differential microstrip or differential stripline"
+required:
+  max_skew_mm:
+    unit: mm
+    why: "intra-pair skew budget is implementation level (TI SNLA302 suggests about 5 mm / 30 ps for one family)"
+    limits: [{rule: DIFF-COUPLE, param: max_skew_mm}]

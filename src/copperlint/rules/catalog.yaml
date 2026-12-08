@@ -36,6 +36,9 @@ rules:
   - {id: CONGEST, tier: SOFT, stage: placement, milestone: M4, status: planned}
   - {id: LAYER-ROUTE, tier: SOFT, stage: routing, milestone: M6, status: planned}
   - {id: RET-PATH, tier: SOFT, stage: routing, milestone: M2, status: implemented}
+  - {id: IMPEDANCE, tier: SOFT, stage: routing, milestone: M2, status: implemented}
+  - {id: ACCAP-POS, tier: SOFT, stage: placement, milestone: M2, status: implemented}
+  - {id: ACCAP-SYM, tier: SOFT, stage: placement, milestone: M2, status: implemented}
   - {id: RET-VIA, tier: SOFT, stage: routing, milestone: M2, status: implemented}
   - {id: ANTIPAD-WEB, tier: SOFT, stage: routing, milestone: M2, status: implemented}
   - {id: NOISE-IR, tier: SOFT, stage: routing, milestone: M2, status: implemented}

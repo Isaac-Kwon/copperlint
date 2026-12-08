@@ -1,0 +1,37 @@
+schema: copperlint/profile@0
+name: pcie
+version: 1
+title: PCI Express lane pairs (add-in card, CEM connector)
+params:
+  gen: {values: [1, 2, 3, 4, 5], doc: "generation of the link; picks the AC capacitor window"}
+roles:
+  pairs: {min: 1, doc: "TX and RX pairs of each lane (REFCLK pairs: bind separately or leave out)"}
+values:
+  diff_impedance_ohm:
+    value: 85
+    confidence: secondary
+    citations:
+      - title: "TI SNLA426, DS320PR810 / SN75LVPE5412 PCIe layout note"
+        url: https://www.ti.com/document-viewer/lit/html/SNLA426/GUID-687CA53B-6BCC-49D5-9881-CF68C28C6C53
+        ref_text: "TI SNLA426 (secondary, search extract, 2026-12-08)"
+        quote: "Add-In-Cards require 85 ohm differential impedance"
+ac_cap_windows_nf:
+  # window by generation: [min, max]
+  "1": {min: 75, max: 200, confidence: secondary, ref_text: "Qualcomm PCIe layout guidelines, Gen 1/2 75-200 nF (secondary, search extract, 2026-12-08)", url: "https://docs.qualcomm.com/bundle/publicresource/80-PV086-5P/topics/PCIe%20layout%20guidelines.md", quote: "75-200 nF for Gen 1 and Gen 2 links"}
+  "2": {min: 75, max: 200, confidence: secondary, ref_text: "Qualcomm PCIe layout guidelines, Gen 1/2 75-200 nF (secondary, search extract, 2026-12-08)", url: "https://docs.qualcomm.com/bundle/publicresource/80-PV086-5P/topics/PCIe%20layout%20guidelines.md", quote: "75-200 nF for Gen 1 and Gen 2 links"}
+  "3": {min: 176, max: 265, confidence: secondary, ref_text: "Altium PCIe AC coupling note and TI DS320PR810 (secondary, search extract, 2026-12-08)", url: "https://resources.altium.com/p/ac-coupling-capacitors-pcie-routing", quote: "176 to 265 nF AC coupling caps placed near the transmitter end"}
+  "4": {min: 176, max: 265, confidence: secondary, ref_text: "Altium PCIe AC coupling note and TI DS320PR810 (secondary, search extract, 2026-12-08)", url: "https://resources.altium.com/p/ac-coupling-capacitors-pcie-routing", quote: "176 to 265 nF AC coupling caps placed near the transmitter end"}
+  "5": {min: 176, max: 265, confidence: secondary, ref_text: "Altium PCIe AC coupling note and TI DS320PR810 (secondary, search extract, 2026-12-08)", url: "https://resources.altium.com/p/ac-coupling-capacitors-pcie-routing", quote: "176 to 265 nF AC coupling caps placed near the transmitter end"}
+required:
+  impedance_tol_pct:
+    unit: percent
+    why: "TI lists +-5 % for Gen 3 and 4, older guides +-15 %; take the SoC or CEM guide's"
+    net_class_field: impedance_tol_pct
+  max_skew_mm:
+    unit: mm
+    why: "intra-pair skew budget is implementation level (SoC guide)"
+    limits: [{rule: DIFF-COUPLE, param: max_skew_mm}]
+  max_accap_distance_mm:
+    unit: mm
+    why: "how close the AC capacitor sits to the transmitter is not stated numerically (placement near the TX end only)"
+    limits: [{rule: ACCAP-POS, param: max_dist_mm}]

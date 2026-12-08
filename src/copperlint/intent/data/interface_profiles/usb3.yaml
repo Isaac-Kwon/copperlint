@@ -1,0 +1,33 @@
+schema: copperlint/profile@0
+name: usb3
+version: 1
+title: USB 3.x SuperSpeed pairs (TX and RX)
+roles:
+  pairs: {min: 1, doc: "SSTX and SSRX pairs of each port; D+ / D- belong to usb2"}
+values:
+  diff_impedance_ohm:
+    value: 90
+    confidence: secondary
+    citations:
+      - title: "TI SN65LVPE502A datasheet, layout"
+        url: https://ti.com/document-viewer/SN65LVPE502A/datasheet/layout
+        ref_text: "TI SN65LVPE502A layout section (secondary, search extract, 2026-12-08)"
+        quote: "characteristic impedance of 90 ohm +-10 % for the RXP/N and TXP/N traces"
+  ac_cap_nf:
+    value: 100
+    confidence: practice
+    note: "100 nF near the connector on the TX pair is practice; the standard's own capacitor window was not found"
+    citations:
+      - title: "congatec AN37, USB 3 Gen 2 design considerations"
+        url: https://www.congatec.com/fileadmin/user_upload/Documents/Application_Notes/AN37_USB3_Gen2_Design_Considerations.pdf
+        ref_text: "congatec AN37 (secondary, search extract, 2026-12-08)"
+        quote: "minimum capacitance requirement (75 nF to 265 nF)"
+required:
+  impedance_tol_pct:
+    unit: percent
+    why: "sources conflict: +-10 % (TI SN65LVPE502A) and +-15 % (TI SLLA414, Cadence); take the SoC guide's"
+    net_class_field: impedance_tol_pct
+  max_skew_mm:
+    unit: mm
+    why: "intra-pair skew budget is implementation level"
+    limits: [{rule: DIFF-COUPLE, param: max_skew_mm}]

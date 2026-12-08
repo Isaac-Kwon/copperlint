@@ -40,6 +40,31 @@
         "extra_cost": {"type": "boolean"},
         "source": {"$ref": "#/$defs/source"}
       }
+    },
+    "impedance": {
+      "description": "Controlled impedance as the fab states it. `width_table` rows are the fab's own trace widths for a layer and target (from the fab's stack-up and impedance calculator); where one matches, the IMPEDANCE rule uses it instead of the closed-form calculation (core/impedance.py, accuracy about 5 % single, 10 % pair).",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "tolerance_pct": {"description": "Tolerance the fab guarantees on controlled impedance, in percent.", "type": "number", "exclusiveMinimum": 0},
+        "width_table": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["layer", "width_mm"],
+            "additionalProperties": false,
+            "anyOf": [{"required": ["z0_ohm"]}, {"required": ["zdiff_ohm"]}],
+            "properties": {
+              "layer": {"description": "KiCad copper layer name, for example F.Cu.", "type": "string", "minLength": 1},
+              "z0_ohm": {"description": "Single-ended target.", "type": "number", "exclusiveMinimum": 0},
+              "zdiff_ohm": {"description": "Differential target (needs gap_mm).", "type": "number", "exclusiveMinimum": 0},
+              "width_mm": {"type": "number", "exclusiveMinimum": 0},
+              "gap_mm": {"description": "Edge-to-edge gap of a differential row.", "type": "number", "exclusiveMinimum": 0}
+            }
+          }
+        },
+        "source": {"$ref": "#/$defs/source"}
+      }
     }
   },
   "$defs": {

@@ -34,7 +34,7 @@ from copperlint.intent.approval import (
     policy_hash,
     verify_log,
 )
-from copperlint.intent.entries import Finding, entries_by_ref, priorities_status, status_of
+from copperlint.intent.entries import Finding, as_list, as_map, entries_by_ref, priorities_status, status_of
 from copperlint.intent.lint import (
     CheckContext,
     check,
@@ -47,6 +47,9 @@ from copperlint.intent.lint import (
     schema_findings,
 )
 from copperlint.intent.merge import diff_docs, merge_proposal, render_diff
+from copperlint.intent.profiles import Expansion, ProfileError
+from copperlint.intent.profiles import expand as expand_interface
+from copperlint.io.profile_loader import load_profile
 
 EXIT_OK = 0
 EXIT_FINDINGS = 1
@@ -98,6 +101,13 @@ def add_parser(sub: Any) -> None:
     a.add_argument("--auto", action="store_true", help="apply the project's approval policy (needs --board)")
     a.add_argument("--at", help="approval time (default: now, UTC)")
     a.add_argument("--dry-run", action="store_true")
+
+    x = isub.add_parser(
+        "expand",
+        help="expand approved interface profile entries into a draft of proposed entries (to propose-merge)",
+    )
+    common(x)
+    x.add_argument("--out", type=Path, help="write the draft intent here (default: print it)")
 
     m = isub.add_parser("propose-merge", help="merge a draft or an agent proposal into the project intent")
     common(m)
@@ -377,8 +387,58 @@ def _run_merge(ns: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _run_expand(ns: argparse.Namespace) -> int:
+    path = _target(ns)
+    doc = _read_doc(path)
+    ctx = _context(ns.board)
+    if ctx.static is None:
+        raise CliError("expand needs --board: the bound nets are checked against it")
+    known = frozenset(n.name for n in ctx.static.nets)
+    existing = frozenset(
+        frozenset((str(as_map(e).get("p")), str(as_map(e).get("n")))) for e in as_list(doc.get("diff_pairs"))
+    )
+    merged: dict[str, list[dict[str, Any]]] = {}
+    incomplete: list[str] = []
+    notes: list[str] = []
+    count = 0
+    for entry in as_list(doc.get("interfaces")):
+        e = as_map(entry)
+        if e.get("status") != "approved":
+            continue
+        try:
+            profile = load_profile(str(e.get("profile", "")))
+            exp = expand_interface(profile, e, known_nets=known, existing_pairs=existing)
+        except ProfileError as exc:
+            raise CliError(str(exc)) from exc
+        count += 1
+        for section, items in exp.entries.items():
+            merged.setdefault(section, []).extend(items)
+        incomplete.extend(exp.incomplete)
+        notes.extend(exp.notes)
+    if count == 0:
+        raise CliError("no approved interfaces entry to expand")
+    name = str(as_map(doc.get("project")).get("name", "project"))
+    draft = Expansion(merged, tuple(incomplete), tuple(notes)).draft(name)
+    text = dumps_intent(draft)
+    for line in (*incomplete, *notes):
+        print(line, file=sys.stderr)
+    if ns.out is None:
+        sys.stdout.write(text)
+        return EXIT_OK
+    _safe_write(ns.out, text, ns.board)
+    total = sum(len(v) for v in merged.values())
+    print(f"wrote {ns.out}: {total} proposed entries; {len(incomplete)} incomplete")
+    return EXIT_OK
+
+
 def run(ns: argparse.Namespace) -> int:
-    handlers = {"check": _run_check, "diff": _run_diff, "approve": _run_approve, "propose-merge": _run_merge}
+    handlers = {
+        "check": _run_check,
+        "diff": _run_diff,
+        "approve": _run_approve,
+        "propose-merge": _run_merge,
+        "expand": _run_expand,
+    }
     try:
         return handlers[ns.intent_command](ns)
     except CliError as exc:

@@ -1,0 +1,47 @@
+{
+  "by_rule": null,
+  "rule": "IMPEDANCE",
+  "ruleset_entry": {
+    "needs": [
+      "tracks",
+      "zones"
+    ],
+    "params": {
+      "default_tol_pct": {
+        "source": "JLCPCB Rigid PCB Capabilities, PCB Specifications: impedance tolerance +-10 % is the standard (+-5 % on request); a net class sets its own with impedance_tol_pct",
+        "value": 10.0
+      },
+      "gap_search_mm": {
+        "source": "heuristic: edge gap up to which two tracks of a pair count as coupled",
+        "value": 1.0
+      },
+      "min_ref_coverage": {
+        "source": "provisional default, as RET-VIA: a layer is a reference plane if its plane pours cover at least this share of the board outline area",
+        "value": 0.5
+      },
+      "min_run_mm": {
+        "source": "heuristic: shorter runs of one width (breakouts, pad entries) are not judged for impedance",
+        "value": 2.0
+      },
+      "neck_max_mm": {
+        "source": "heuristic: total neck-down length per net and layer (BGA / connector breakout) before it is reported",
+        "value": 5.0
+      },
+      "neck_ratio": {
+        "source": "heuristic: copper narrower than this share of the nominal width counts as a neck-down",
+        "value": 0.8
+      },
+      "width_tol_pct": {
+        "source": "heuristic: allowed width deviation from a fab width table row (the fab states widths, not tolerances)",
+        "value": 10.0
+      }
+    },
+    "priority": "P2",
+    "reason": "no approved net class sets impedance_ohm or diff_impedance_ohm",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": []
+}

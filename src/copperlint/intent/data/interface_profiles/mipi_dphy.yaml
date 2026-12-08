@@ -1,0 +1,25 @@
+schema: copperlint/profile@0
+name: mipi_dphy
+version: 1
+title: MIPI D-PHY lanes (CSI-2 / DSI)
+roles:
+  pairs: {min: 1, doc: "clock and data lane pairs"}
+values:
+  diff_impedance_ohm:
+    value: 100
+    confidence: secondary
+    note: "sources differ: AMD UG863 gives 95 ohm +-10 % for stripline"
+    citations:
+      - title: "Microchip MIPI CSI-2 / DSI design requirements"
+        url: https://onlinedocs.microchip.com/oxy/GUID-65098DF5-BE35-4370-98B0-7001ABCC6086-en-US-1/GUID-82DC1CCC-DACA-4400-859B-21A49903592F.html
+        ref_text: "Microchip MIPI requirements (secondary, search extract, 2026-12-08)"
+        quote: "100 ohm +-10% differential for MIPI clock and data lines"
+required:
+  impedance_tol_pct:
+    unit: percent
+    why: "+-10 % (Microchip, Cadence) and +-20 % (Cadence CSI / DSI) are both published; take the SoC guide's"
+    net_class_field: impedance_tol_pct
+  max_skew_mm:
+    unit: mm
+    why: "intra-pair and lane-to-lane skew are implementation level (AMD UG863 gives +-2 ps in a pair)"
+    limits: [{rule: DIFF-COUPLE, param: max_skew_mm}]

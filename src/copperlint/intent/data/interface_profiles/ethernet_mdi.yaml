@@ -1,0 +1,29 @@
+schema: copperlint/profile@0
+name: ethernet_mdi
+version: 1
+title: Ethernet MDI pairs (10/100/1000BASE-T, PHY to magnetics)
+roles:
+  pairs: {min: 1, doc: "MDI pairs TXP/TXN, RXP/RXN (and the two more pairs of Gigabit)"}
+values:
+  diff_impedance_ohm:
+    value: 100
+    confidence: secondary
+    citations:
+      - title: "TI SNLA387, Ethernet PHY board design and layout checklist"
+        url: https://ti.com/lit/pdf/snla387
+        ref_text: "TI SNLA387 (secondary, search extract, 2026-12-08)"
+        quote: "typical impedance should be a 100 Ohm differential with a +/- 10% control"
+  impedance_tol_pct:
+    value: 10
+    confidence: secondary
+    note: "another PHY datasheet gives +15 %; the tighter figure is the safer default"
+    citations:
+      - title: "TI SNLA387, Ethernet PHY board design and layout checklist"
+        url: https://ti.com/lit/pdf/snla387
+        ref_text: "TI SNLA387 (secondary, search extract, 2026-12-08)"
+        quote: "typical impedance should be a 100 Ohm differential with a +/- 10% control"
+required:
+  max_skew_mm:
+    unit: mm
+    why: "intra-pair skew budget is implementation level (PHY datasheet)"
+    limits: [{rule: DIFF-COUPLE, param: max_skew_mm}]

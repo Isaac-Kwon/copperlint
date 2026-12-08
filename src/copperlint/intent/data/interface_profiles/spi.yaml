@@ -1,0 +1,12 @@
+schema: copperlint/profile@0
+name: spi
+version: 1
+title: SPI-like clocked buses (SPI, QSPI, I2S, converter serial links)
+roles:
+  nets: {min: 1, doc: "clock and data nets of one bus"}
+values: {}
+required:
+  max_length_mm:
+    unit: mm
+    why: "length budget depends on clock rate and device; no protocol value exists"
+    constraint: {kind: CON-NET-LEN, field: max_length_mm}
