@@ -44,6 +44,23 @@ GOLDEN = ROOT / "tests" / "golden"
 VIEWER = ROOT / "src" / "copperlint" / "dashboard" / "static"
 DEFAULT_OUT = ROOT / "build" / "docs-src"
 DEFAULT_SITE_URL = "https://example.invalid/copperlint/"  # as in mkdocs.yml
+IT_NAV: list[tuple[str, Any]] = [
+    ("Home", "index.md"),
+    (
+        "Guida",
+        [
+            ("Lint e report", "guide/lint.md"),
+            ("Design intent", "guide/intent.md"),
+            ("Plugin KiCad e dashboard", "guide/plugin-dashboard.md"),
+            ("Daemon e MCP", "guide/daemon-mcp.md"),
+            ("Placer", "guide/placer.md"),
+            ("Regole personalizzate KiCad", "guide/dru.md"),
+        ],
+    ),
+    ("Riferimento delle regole", "rules/index.md"),
+    ("Schemi", "schemas/index.md"),
+    ("Demo", "demo/index.md"),
+]
 KO_NAV: list[tuple[str, Any]] = [
     ("홈", "index.md"),
     ("copperlint를 만든 이유", "philosophy.md"),
@@ -89,7 +106,13 @@ LANGUAGES: dict[str, Language] = {
         KO_NAV,
         ("다크 모드로 전환", "라이트 모드로 전환"),
     ),
-    "it": Language("Italiano", "it"),
+    "it": Language(
+        "Italiano",
+        "it",
+        "Lint e harness AI per il floorplanning di PCB in KiCad.",
+        IT_NAV,
+        ("Passa alla modalità scura", "Passa alla modalità chiara"),
+    ),
     "fr": Language(
         "Français",
         "fr",
