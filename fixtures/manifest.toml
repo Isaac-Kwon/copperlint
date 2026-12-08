@@ -575,3 +575,193 @@ files = [
   { role = "pcb", path = "EDA files/KiCad/EEZ DIB AFE3.kicad_pcb", url = "https://raw.githubusercontent.com/eez-open/dib-mio-afe3/e7ef2132a4319b9318a929a6accc500be87009a8/EDA%20files/KiCad/EEZ%20DIB%20AFE3.kicad_pcb", sha256 = "eb1d4d7589be932de02c1b9dec27d5bff4518b5dba20dc8bb524136e0419f991" },
   { role = "sch", path = "EDA files/KiCad/EEZ DIB AFE3.kicad_sch", url = "https://raw.githubusercontent.com/eez-open/dib-mio-afe3/e7ef2132a4319b9318a929a6accc500be87009a8/EDA%20files/KiCad/EEZ%20DIB%20AFE3.kicad_sch", sha256 = "9537423e6758c14f7c5fd236de9ef2cb5445193186e9504d1084c08dec0790a7" },
 ]
+
+[[board]]
+name = "elf-schumann-antenna-amp"
+repo = "https://github.com/MatejGomboc/ELF-Schumann-Resonance-Receiver"
+commit = "ecfa4a8fd0902209901b1506c69b64d569a2abd5"
+pcb = "PCB/antenna_amplifier/antenna_amplifier.kicad_pcb"
+sch = "PCB/antenna_amplifier/antenna_amplifier.kicad_sch"
+license = "CERN-OHL-W-2.0"
+commit_allowed = false
+committed = false
+layers = 4
+footprints = 138
+features = ["electrometer", "guard-ring", "driven-guard", "high-impedance", "adc", "mixed-signal", "4-layer"]
+holdout = false
+notes = "ELF Schumann resonance receiver: LMP7721 electrometer front end with GUARD / GUARD_DRV nets and a guard-island SOIC footprint, PCM1804 ADC. KiCad 9+ file."
+files = [
+  { role = "pcb", path = "PCB/antenna_amplifier/antenna_amplifier.kicad_pcb", url = "https://raw.githubusercontent.com/MatejGomboc/ELF-Schumann-Resonance-Receiver/ecfa4a8fd0902209901b1506c69b64d569a2abd5/PCB/antenna_amplifier/antenna_amplifier.kicad_pcb", sha256 = "0ea1caf7912068f91dcf9070b2964041be7648a7ed3d631caa04e3d1700e79b0" },
+  { role = "sch", path = "PCB/antenna_amplifier/antenna_amplifier.kicad_sch", url = "https://raw.githubusercontent.com/MatejGomboc/ELF-Schumann-Resonance-Receiver/ecfa4a8fd0902209901b1506c69b64d569a2abd5/PCB/antenna_amplifier/antenna_amplifier.kicad_sch", sha256 = "4b211c77abd92ab20bcdfed596d050492fe1c95156aced03b3d4587a7e896e4d" },
+]
+
+[[board]]
+name = "openhardwareexg-active-electrode"
+repo = "https://github.com/OpenElectronicsLab/OpenHardwareExG_ActiveElectrode"
+commit = "888aefc51d115d16e5d55ff0dc0b7b8a7381944a"
+pcb = "OpenHardwareExG_ActiveElectrode.kicad_pcb"
+sch = "OpenHardwareExG_ActiveElectrode.sch"
+license = "CERN-OHL-1.2"
+commit_allowed = false
+committed = false
+layers = 4
+footprints = 14
+features = ["guard-ring", "driven-guard", "high-impedance", "biopotential", "electrode", "opamp", "4-layer"]
+holdout = true
+notes = "Active EEG/ECG electrode: LMP7721 buffer, driven guard ring nets (GUARD_RING, GUARD_RING_DRIVER, GUARD_RING_FILTERED_FEEDBACK). Licence CERN OHL 1.2 per LICENSE.txt (GitHub reports none). KiCad 4/5 format."
+files = [
+  { role = "pcb", path = "OpenHardwareExG_ActiveElectrode.kicad_pcb", url = "https://raw.githubusercontent.com/OpenElectronicsLab/OpenHardwareExG_ActiveElectrode/888aefc51d115d16e5d55ff0dc0b7b8a7381944a/OpenHardwareExG_ActiveElectrode.kicad_pcb", sha256 = "e8894973037d51d066decfe2ac54d516de56f0faaee81f8332c8473608234924" },
+  { role = "sch", path = "OpenHardwareExG_ActiveElectrode.sch", url = "https://raw.githubusercontent.com/OpenElectronicsLab/OpenHardwareExG_ActiveElectrode/888aefc51d115d16e5d55ff0dc0b7b8a7381944a/OpenHardwareExG_ActiveElectrode.sch", sha256 = "e0c904a1b1ba94e678d75271d36505e8e61868b6981d9ce9a83ebe42e93e2954" },
+]
+
+[[board]]
+name = "tianyun-ada4530-tia"
+repo = "https://github.com/Tianyun-Du/ADA4530-TIA"
+commit = "c96007e6a932a5a6efe0e57087a72a428c1a93d8"
+pcb = "ada4530-1/ada4530-1.kicad_pcb"
+sch = "ada4530-1/ada4530-1.kicad_sch"
+license = "MIT"
+commit_allowed = true
+committed = false
+layers = 4
+footprints = 55
+features = ["electrometer", "transimpedance", "femtoamp", "high-impedance", "opamp", "4-layer"]
+holdout = false
+notes = "ADA4530-1 femtoampere transimpedance amplifier. Guard pins of both ADA4530-1 parts run on nets GRD1 / GRD2. KiCad 9 file."
+files = [
+  { role = "pcb", path = "ada4530-1/ada4530-1.kicad_pcb", url = "https://raw.githubusercontent.com/Tianyun-Du/ADA4530-TIA/c96007e6a932a5a6efe0e57087a72a428c1a93d8/ada4530-1/ada4530-1.kicad_pcb", sha256 = "e99fc58b7fc4bd0234555f03bbcd0e64d0699d86cb963f32369eb189666bcd2b" },
+  { role = "sch", path = "ada4530-1/ada4530-1.kicad_sch", url = "https://raw.githubusercontent.com/Tianyun-Du/ADA4530-TIA/c96007e6a932a5a6efe0e57087a72a428c1a93d8/ada4530-1/ada4530-1.kicad_sch", sha256 = "0ce90b9d56444519d879542080ab5d72298cd4a031f1077ad1461069fade7b11" },
+]
+
+[[board]]
+name = "zemonkey-ph-meter"
+repo = "https://github.com/zemonkey/pH_Meter"
+commit = "f09f5ea43d6782568c9f3df7692405048f8899ed"
+pcb = "pH_Meter.kicad_pcb"
+sch = "pH_Meter.kicad_sch"
+license = "Apache-2.0"
+commit_allowed = true
+committed = false
+layers = 2
+footprints = 11
+features = ["ph", "electrometer", "femtoamp", "high-impedance", "opamp", "2-layer"]
+holdout = true
+notes = "pH meter front end with LMP7721 (fA input current) and a dual op-amp reference buffer. No guard-named net. KiCad 6 file."
+files = [
+  { role = "pcb", path = "pH_Meter.kicad_pcb", url = "https://raw.githubusercontent.com/zemonkey/pH_Meter/f09f5ea43d6782568c9f3df7692405048f8899ed/pH_Meter.kicad_pcb", sha256 = "4cd54ccfbb633d0ddc6bca7e969b4cbdad70fe5b385a16b7abe91518ce818816" },
+  { role = "sch", path = "pH_Meter.kicad_sch", url = "https://raw.githubusercontent.com/zemonkey/pH_Meter/f09f5ea43d6782568c9f3df7692405048f8899ed/pH_Meter.kicad_sch", sha256 = "9a37d55bddf1457900dc1b276915e7e2adf8b87839543b313d42a5d13f89fe1c" },
+]
+
+[[board]]
+name = "bitmorse-speckle-amp-rev2"
+repo = "https://github.com/bitmorse/specklesensor"
+commit = "979ef32d12c6b46386dcc95de04282f30aa60785"
+pcb = "hardware/speckle_amp_pcb_rev2/speckle_amp_pcb_rev2.kicad_pcb"
+sch = "hardware/speckle_amp_pcb_rev2/speckle_amp_pcb_rev2.kicad_sch"
+license = "MIT"
+commit_allowed = true
+committed = false
+layers = 2
+footprints = 55
+features = ["photodiode", "transimpedance", "high-impedance", "multi-channel", "opamp", "2-layer"]
+holdout = false
+notes = "Speckle sensor photodiode amplifier: 5x OPA2380 transimpedance stages with 100M feedback resistors, ADR130 reference. No guard-named net; Dcat1..Dcat10 are the high-impedance photodiode nodes. KiCad 8 file."
+files = [
+  { role = "pcb", path = "hardware/speckle_amp_pcb_rev2/speckle_amp_pcb_rev2.kicad_pcb", url = "https://raw.githubusercontent.com/bitmorse/specklesensor/979ef32d12c6b46386dcc95de04282f30aa60785/hardware/speckle_amp_pcb_rev2/speckle_amp_pcb_rev2.kicad_pcb", sha256 = "aa324cc24784c1331c31c2e19141d4076c305b90d195d6bd498cb1f43e09d5b3" },
+  { role = "sch", path = "hardware/speckle_amp_pcb_rev2/speckle_amp_pcb_rev2.kicad_sch", url = "https://raw.githubusercontent.com/bitmorse/specklesensor/979ef32d12c6b46386dcc95de04282f30aa60785/hardware/speckle_amp_pcb_rev2/speckle_amp_pcb_rev2.kicad_sch", sha256 = "6e5079249903429d42f410aaab1fcaa84bf393ef44f83193ce6374e8a7260c7b" },
+]
+
+[[board]]
+name = "iorodeo-potentiostat-teensy"
+repo = "https://github.com/iorodeo/potentiostat"
+commit = "86e4708fea84f8fc33bcbfc9a706b06f4b770efd"
+pcb = "hardware/pcbs/teensy_shield_v0p1/potentiostat.kicad_pcb"
+sch = "hardware/pcbs/teensy_shield_v0p1/potentiostat.sch"
+license = "CC-BY-4.0"
+commit_allowed = false
+committed = false
+layers = 2
+footprints = 99
+features = ["potentiostat", "electrochemistry", "electrometer", "high-impedance", "current-sense", "opamp", "2-layer", "legacy-kicad5"]
+holdout = false
+notes = "Rodeostat potentiostat shield for Teensy 3.1: OPA129 electrometer buffers on REF/WRK electrodes, AD8250 PGA, ADG44x range switches, ADR/MAX6176 reference. KiCad 4/5 format."
+files = [
+  { role = "pcb", path = "hardware/pcbs/teensy_shield_v0p1/potentiostat.kicad_pcb", url = "https://raw.githubusercontent.com/iorodeo/potentiostat/86e4708fea84f8fc33bcbfc9a706b06f4b770efd/hardware/pcbs/teensy_shield_v0p1/potentiostat.kicad_pcb", sha256 = "07f79218de27552dbf47ac0d365c2c883ffc43e6e5aab519e415c2ac1cb8a0ca" },
+  { role = "sch", path = "hardware/pcbs/teensy_shield_v0p1/potentiostat.sch", url = "https://raw.githubusercontent.com/iorodeo/potentiostat/86e4708fea84f8fc33bcbfc9a706b06f4b770efd/hardware/pcbs/teensy_shield_v0p1/potentiostat.sch", sha256 = "5db0e2d2e7196f4251693cf4a2d22e3a6efe76400022c07003ce801fd2291a56" },
+]
+
+[[board]]
+name = "open-power-profiler"
+repo = "https://github.com/Guiimartinho/open-power-profiler"
+commit = "75a9aeebf61dbe957233ba025204bfcfa9e884c6"
+pcb = "hardware/kicad/power-profiler-carrier.kicad_pcb"
+sch = "hardware/kicad/power-profiler-carrier.kicad_sch"
+license = "MIT"
+commit_allowed = true
+committed = false
+layers = 4
+footprints = 425
+features = ["shunt", "current-sense", "power-profiler", "source-measure", "hot-swap", "adc", "4-layer", "dense"]
+holdout = false
+notes = "Power profiler carrier (RP2350 Pico 2): shunt ladder (/Shunt Ladder/INP, INN) into AD8421 + OPA197, ADS8860 ADC, TPS259621 eFuses, guard buffer U25 (OPA197) driving /Monitors/VOUT_BUF as a guard ring around the sense nodes (schematic note). KiCad 10 file."
+files = [
+  { role = "pcb", path = "hardware/kicad/power-profiler-carrier.kicad_pcb", url = "https://raw.githubusercontent.com/Guiimartinho/open-power-profiler/75a9aeebf61dbe957233ba025204bfcfa9e884c6/hardware/kicad/power-profiler-carrier.kicad_pcb", sha256 = "0b6ae36fb627f71118f61ced74ca9ee553ac2cda0e0e6938f1e6bbdd926d20c9" },
+  { role = "sch", path = "hardware/kicad/power-profiler-carrier.kicad_sch", url = "https://raw.githubusercontent.com/Guiimartinho/open-power-profiler/75a9aeebf61dbe957233ba025204bfcfa9e884c6/hardware/kicad/power-profiler-carrier.kicad_sch", sha256 = "4ce18a707672c798a142aedc448de3a1c120dcaadb7ce2ef02f8434bda1ac1f8" },
+]
+
+[[board]]
+name = "ralim-potato-joulecounter"
+repo = "https://github.com/Ralim/potato"
+commit = "2efe6ba8240e9eb8c3a679d458663d1f7b18bc9a"
+pcb = "PCBA/JouleCounter.kicad_pcb"
+sch = "PCBA/JouleCounter.kicad_sch"
+license = "MIT"
+commit_allowed = true
+committed = false
+layers = 4
+footprints = 78
+features = ["shunt", "current-sense", "power-monitor", "usb-pd", "4-layer"]
+holdout = true
+notes = "USB-C joule counter: INA226 with a 20 mOhm shunt (nets /I Sense 1, /I Sense 2), FUSB302B PD controllers. KiCad 6 file."
+files = [
+  { role = "pcb", path = "PCBA/JouleCounter.kicad_pcb", url = "https://raw.githubusercontent.com/Ralim/potato/2efe6ba8240e9eb8c3a679d458663d1f7b18bc9a/PCBA/JouleCounter.kicad_pcb", sha256 = "d3cdc1967178461319b7e262356037f2f425efebaef51ca56380e71b23d653a2" },
+  { role = "sch", path = "PCBA/JouleCounter.kicad_sch", url = "https://raw.githubusercontent.com/Ralim/potato/2efe6ba8240e9eb8c3a679d458663d1f7b18bc9a/PCBA/JouleCounter.kicad_sch", sha256 = "e74892cc76069fe328b82c86bf9124358eb6b6a4ba79cac0c8fd6dad76cf0320" },
+]
+
+[[board]]
+name = "belbin-power-sense"
+repo = "https://github.com/mark-belbin/motor-controller"
+commit = "f2d5679f1a071e67b399c5067814610af8afba9b"
+pcb = "hardware/Power Sense PCB/Power Sense PCB.kicad_pcb"
+sch = "hardware/Power Sense PCB/Power Sense PCB.sch"
+license = "GPL-3.0"
+commit_allowed = false
+committed = false
+layers = 2
+footprints = 87
+features = ["shunt", "current-sense", "motor", "3-phase", "2-layer", "legacy-kicad5"]
+holdout = false
+notes = "Three-phase motor power sense board: 4x INA240A1D with 5 mOhm shunts, per-phase I_PHASE_x / V_PHASE_x nets. KiCad 5 format."
+files = [
+  { role = "pcb", path = "hardware/Power Sense PCB/Power Sense PCB.kicad_pcb", url = "https://raw.githubusercontent.com/mark-belbin/motor-controller/f2d5679f1a071e67b399c5067814610af8afba9b/hardware/Power%20Sense%20PCB/Power%20Sense%20PCB.kicad_pcb", sha256 = "c4fb1d265d890c955f08d8138a5b8c4f95339d026bd6a160dc0810dd001f06da" },
+  { role = "sch", path = "hardware/Power Sense PCB/Power Sense PCB.sch", url = "https://raw.githubusercontent.com/mark-belbin/motor-controller/f2d5679f1a071e67b399c5067814610af8afba9b/hardware/Power%20Sense%20PCB/Power%20Sense%20PCB.sch", sha256 = "0250369fc8b203e7e3bacb43fa87658963f7644973191f52e681a76fe54da852" },
+]
+
+[[board]]
+name = "cvra-motor-control-board"
+repo = "https://github.com/cvra/motor-control-board"
+commit = "42a55c0d57bd4412003c9e8ce9f389323d38903a"
+pcb = "Moteur.kicad_pcb"
+sch = "Moteur.sch"
+license = "CC-BY-4.0"
+commit_allowed = false
+committed = false
+layers = 4
+footprints = 54
+features = ["shunt", "current-sense", "motor", "half-bridge", "4-layer", "legacy-kicad5"]
+holdout = false
+notes = "Brushed / BLDC motor control board (rev A): INA282 high-side current sense amplifier on a 10 mOhm shunt (R 0.01R), STM32F303, LM5106 gate drivers, IRF8721 FETs. Licence CC BY 4.0 per LICENSE.md (GitHub reports none). KiCad 4/5 format."
+files = [
+  { role = "pcb", path = "Moteur.kicad_pcb", url = "https://raw.githubusercontent.com/cvra/motor-control-board/42a55c0d57bd4412003c9e8ce9f389323d38903a/Moteur.kicad_pcb", sha256 = "e206aee25aec1e11ad97fd13b6d753671c7ce8b9a666250a7d941c1b4b9f94cb" },
+  { role = "sch", path = "Moteur.sch", url = "https://raw.githubusercontent.com/cvra/motor-control-board/42a55c0d57bd4412003c9e8ce9f389323d38903a/Moteur.sch", sha256 = "c2e8dec2b8e2d557e2ed6e16eb1f964e8740a1f4600b717a14d2e6f12bf9f588" },
+]
