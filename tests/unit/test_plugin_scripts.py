@@ -52,7 +52,7 @@ def test_entry_scripts_are_short_and_name_their_action() -> None:
         text = (PLUGIN / f"{name}.py").read_text(encoding="utf-8")
         assert len(text.splitlines()) <= 40
         assert f'launcher.run("{name}")' in text
-    assert len((PLUGIN / "launcher.py").read_text(encoding="utf-8").splitlines()) <= 60
+    assert len((PLUGIN / "launcher.py").read_text(encoding="utf-8").splitlines()) <= 70
 
 
 def test_manifest_matches_kicad_rules() -> None:
@@ -190,3 +190,18 @@ def test_cli_install_plugin_and_print_dir(tmp_path: Path, capsys: pytest.Capture
     capsys.readouterr()
     assert main(["install-plugin", "--dest", str(tmp_path), "--print-dir"]) == 0
     assert capsys.readouterr().out.strip() == str(tmp_path)
+
+
+def test_launcher_expands_the_python_placeholder_to_its_own_interpreter(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mod: Any = load_launcher()
+    (tmp_path / "launcher.json").write_text(json.dumps({"command": ["{python}", "-m", "copperlint"]}))
+    seen: dict[str, Any] = {}
+    assert mod.run("start", here=tmp_path, popen=lambda args, **kw: seen.update(args=args)) == 0
+    assert seen["args"] == [sys.executable, "-m", "copperlint", "plugin-action", "start"]
+    shown: list[str] = []
+    monkeypatch.setattr(mod, "message", shown.append)
+    monkeypatch.setattr(mod.importlib.util, "find_spec", lambda name: None)
+    assert mod.run("start", here=tmp_path, popen=lambda *a, **k: None) == 2
+    assert "plugin environment" in shown[0]

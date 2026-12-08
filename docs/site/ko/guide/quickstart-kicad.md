@@ -1,5 +1,5 @@
 ---
-translates: 2cd764fb2618
+translates: 27601c452bf9
 ---
 
 # 빠른 시작: KiCad 안에서 copperlint 쓰기
@@ -21,6 +21,38 @@ translates: 2cd764fb2618
 | 에이전트의 변경 | **즉시** 반영되며 실행 취소할 수 있습니다. 한 단계가 KiCad 커밋 하나입니다. |
 
 copperlint는 디스크의 파일이 아니라 KiCad에서 열려 있는 보드를 읽으므로, 지적 사항을 보려고 저장할 필요가 없습니다.
+
+## KiCad의 플러그인 및 콘텐츠 관리자로 설치
+
+가장 짧은 방법입니다. 터미널도, `uv`도, 체크아웃도 필요 없습니다. KiCad **10.0**이 필요하고, 처음 설치할 때는 인터넷에 연결되어 있어야 합니다.
+
+1. KiCad 프로젝트 관리자에서 **Plugin and Content Manager**(상단 도구 모음의 패키지 아이콘)를 열고, 오른쪽 위의 **Manage...**를 눌러
+   저장소 목록을 편집합니다.
+2. **+**를 눌러 저장소를 추가하고 아래 주소를 붙여 넣은 다음 **Save**를 누릅니다. 그런 다음 관리자 맨 위의 저장소 드롭다운에서
+   **copperlint**를 고릅니다.
+
+    ```text
+    https://isaac-kwon.github.io/copperlint/pcm/repository.json
+    ```
+
+3. **Plugins** 탭에서 **copperlint**를 선택하고 **Install**을 누른 뒤 **Apply Pending Changes**를 누릅니다.
+4. KiCad가 *"This plugin requires the KiCad API, which is currently disabled ... Would you like to enable it?"*라고 물으면
+   **Yes**를 고릅니다. (No를 골랐다면 아래 2단계처럼 *Preferences > Plugins > Enable KiCad API*를 직접 체크하세요.)
+5. 이제 KiCad가 플러그인 전용 Python 환경을 만들고 copperlint와 `kicad-python`을 그 안에 설치합니다. 처음에는 1~2분이 걸리고
+   Python 패키지 약 100 MB를 내려받습니다. 툴바 버튼은 이 작업이 끝난 뒤에야 나타나므로, PCB 편집기를 열고 상단 도구 모음에
+   **copperlint: start session** 버튼이 나타날 때까지 기다리세요.
+6. PCB 편집기에서 보드를 열고 버튼을 누릅니다. copperlint가 백그라운드 프로그램을 시작하고, 이 KiCad에 연결한 뒤, 브라우저에 창을 엽니다.
+
+관리자의 *Install from File...*로 `.zip` 파일을 설치했다면 3단계부터는 같습니다. 업데이트하려면 관리자를 열어 새 버전이 보일 때
+**Update**를 누르세요. 업데이트 뒤 버튼이 나타나지 않거나 눌러도 반응이 없으면 *Preferences > PCB Editor > Plugins*에서 copperlint
+액션을 오른쪽 클릭하고 **Recreate Plugin Environment**를 고르세요. Linux에서는 KiCad가 `PATH`의 첫 `python3`로 그 환경을 만들므로
+(`venv` 모듈이 필요합니다), Windows와 macOS에서는 KiCad에 포함된 Python을 씁니다.
+
+이 설치와 아래의 개발자 설치 중 하나만 쓰세요. 둘 다 `copperlint`라는 이름의 플러그인을 등록합니다.
+
+## 개발자용: 체크아웃에서 설치
+
+아래 1~3단계는 저장소 체크아웃에서 `uv`로 설치하는 방법입니다. 플러그인 및 콘텐츠 관리자로 설치했다면 4단계로 건너뛰세요.
 
 ## 1. copperlint 설치
 
@@ -185,7 +217,8 @@ KiCad에서 `Ctrl+Z`를 누르면 마지막 단계(에이전트의 단계일 수
 
 | 문제 | 원인과 해결 |
 | --- | --- |
-| PCB 편집기에 **copperlint** 버튼이 없음 | 플러그인 폴더가 KiCad가 읽는 폴더가 아니거나(`install-plugin --print-dir`로 확인), KiCad를 다시 시작하거나 새로 고치지 않았거나(*Tools > External Plugins > Refresh Plugins*), *Preferences > Plugins*에 Python 인터프리터가 선택되지 않았거나, PCB 편집기가 아니라 프로젝트 관리자에 있는 경우입니다. |
+| 플러그인 및 콘텐츠 관리자로 설치한 뒤 **copperlint** 버튼이 없음 | KiCad가 아직 플러그인의 Python 환경을 만드는 중이거나(처음에는 1~2분), 내려받기가 실패했거나(네트워크, 프록시), API가 꺼져 있습니다. 기다린 뒤 PCB 편집기를 다시 여세요. 그래도 없으면 *Recreate Plugin Environment*(위 참조)를 쓰세요. Linux에서는 `venv` 모듈이 있는 `python3`가 `PATH`에 있어야 합니다. |
+| PCB 편집기에 **copperlint** 버튼이 없음(개발자 설치) | 플러그인 폴더가 KiCad가 읽는 폴더가 아니거나(`install-plugin --print-dir`로 확인), KiCad를 다시 시작하거나 새로 고치지 않았거나(*Tools > External Plugins > Refresh Plugins*), *Preferences > Plugins*에 Python 인터프리터가 선택되지 않았거나, PCB 편집기가 아니라 프로젝트 관리자에 있는 경우입니다. |
 | 버튼을 눌러도 아무 일도 일어나지 않음 | 오류 상자(Windows) 또는 KiCad의 stderr에 문제가 나옵니다. 흔한 원인은 `install-plugin` 뒤에 체크아웃이나 `.venv`를 옮기거나 다시 만든 경우입니다. `install-plugin`을 다시 실행하세요. |
 | "Cannot connect to KiCad" 또는 Open 대화상자의 *No running KiCad ... found* | API가 꺼져 있거나(2단계), 켠 뒤 KiCad를 재시작하지 않았습니다. 보드가 열려 있지 않거나 로딩 중인 KiCad는 아직 응답하지 않습니다. Flatpak KiCad는 플러그인 폴더와 소켓이 `~/.var/app/org.kicad.KiCad/` 아래에 있습니다(폴더는 `--dest` 사용). |
 | KiCad 창이 여러 개 | 툴바 버튼은 항상 클릭한 그 KiCad를 씁니다. **Open...** 대화상자에는 접근할 수 있는 모든 인스턴스가 나옵니다. **Windows에서는 가장 먼저 시작한 KiCad만 API 엔드포인트를 갖습니다.** 나머지는 연결할 수 없습니다. Linux와 macOS에서는 인스턴스마다 자체 소켓이 있습니다. |
@@ -207,5 +240,5 @@ KiCad에서 `Ctrl+Z`를 누르면 마지막 단계(에이전트의 단계일 수
 ## 검증된 범위
 
 브리지(5~7단계와 9단계: 읽기, 이동, 단계당 실행 취소 항목 하나, 사용자 이동의 보류 처리, 실행 취소 감지)는 컨테이너 안의 KiCad 10.0.8에서 테스트했습니다.
-플러그인 스크립트와 데몬의 툴바 액션 처리는 모의 KiCad를 사용하는 테스트로 검증했습니다. 툴바 버튼 자체는 실제 데스크톱 KiCad에서 아직 확인하지 못했고,
+플러그인 스크립트와 데몬의 툴바 액션 처리는 모의 KiCad를 사용하는 테스트로 검증했습니다. 툴바 버튼 자체와 플러그인 및 콘텐츠 관리자를 통한 설치는 실제 데스크톱 KiCad에서 아직 확인하지 못했고,
 macOS에서는 아무것도 실행해 보지 않았습니다(경로는 KiCad의 관례를 따릅니다). 버튼이 나타나지 않으면 `copperlint app`과 **Attach**를 쓰고, 알려 주세요.

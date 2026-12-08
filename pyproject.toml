@@ -59,6 +59,7 @@ select = ["E", "F", "I", "B", "UP"]
 [tool.ruff.lint.per-file-ignores]
 # Generated prose and HTML snippets read better on one line.
 "scripts/build_docs.py" = ["E501"]
+"scripts/build_pcm.py" = ["E501"]
 "tests/unit/test_docs_site.py" = ["E501"]
 
 [tool.pyright]

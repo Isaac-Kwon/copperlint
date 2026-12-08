@@ -7,6 +7,8 @@ name: pages
 on:
   push:
     branches: [main]
+  release:
+    types: [published]
   workflow_dispatch:
 
 permissions:
@@ -42,6 +44,21 @@ jobs:
         env:
           SITE_URL: ${{ steps.pages.outputs.base_url }}
         run: uv run --no-sync python scripts/build_docs.py
+
+      - name: Publish the KiCad package repository (only for a version that has a release)
+        # repository.json / packages.json describe the zip attached to the release, so the hash KiCad checks
+        # is the hash of the file people download. No release for the current version: nothing is listed.
+        env:
+          SITE_URL: ${{ steps.pages.outputs.base_url }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(python3 -c "import tomllib;print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")
+          mkdir -p build/pcm-in
+          if gh release download "v$version" --pattern "copperlint-pcm-$version.zip" --dir build/pcm-in; then
+            uv run --no-sync python scripts/build_pcm.py index --zip "build/pcm-in/copperlint-pcm-$version.zip"               --base-url "$SITE_URL" --out build/site/pcm
+          else
+            echo "no release v$version yet: the KiCad repository is not published"
+          fi
 
       - name: Check links and assets under the base path
         env:
