@@ -5,6 +5,7 @@ edge, and the run ends no worse than it started."""
 from __future__ import annotations
 
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -246,3 +247,42 @@ def test_auto_stops_on_a_card_that_needs_a_person_and_never_repeats_a_split(tmp_
     asm = Assembler(be)
     res = asm.auto(50)
     assert res["stopped"] == "escalated" and res["steps"] == 0
+
+
+@pytest.mark.parametrize("name", ["i2c-moisture-sensor", "n0183to2k"])
+def test_floor_candidates_rank_as_fresh_keys_rank_them(tmp_path: Path, name: str) -> None:
+    """Floor candidates are settled on one shared objective, whose running soft cost differs from a fresh
+    one in the last bits; candidates that tie exactly must still come in site order (as when each was
+    judged on a fresh objective): their order is that of their fresh keys, the soft cost rounded to
+    SOFT_TIE decimals, then the site."""
+    from copperlint.solver.assemble.body import SOFT_TIE
+    from copperlint.solver.place.config import PlaceConfig
+    from copperlint.solver.place.objective import Objective
+    from copperlint.tools.bench_prepare import prepare_board
+
+    prep = prepare_board(FIXTURES[name], tmp_path / "prepared")
+    be = MemoryBackend.load(prep.path, "jlcpcb_2l_standard")
+    asm = Assembler(be)
+    asm.propose(start="proposal", replace=False, ops=[], expected=None, dry_run=False)
+    cfg = PlaceConfig(drift_check="off")
+    floors = 0
+    for _ in range(80):
+        card = asm.card()
+        if card["status"] != "ready":
+            break
+        prep_ = asm._prep  # pyright: ignore[reportPrivateUsage]
+        if card["phase"] == "floor" and prep_ is not None and len(prep_.candidates) > 1:
+            snap = be.snapshot()
+            keys = []
+            for c in prep_.candidates:
+                x, y, rot = snap.placement.x.copy(), snap.placement.y.copy(), snap.placement.rot.copy()
+                for r, q in c.poses.items():
+                    x[r], y[r], rot[r] = q
+                pl = replace(snap.placement, x=x, y=y, rot=rot)
+                k = Objective.create(snap.static, pl, snap.routing, dict(snap.intent), snap.fab, snap.ruleset,
+                                     snap.facts, cfg).key()  # fmt: skip
+                keys.append(((k[0], k[1], round(k[2], SOFT_TIE)), c.new_hard, c.frame))
+            assert keys == sorted(keys), card["step_id"]
+            floors += 1
+        asm.auto(1)
+    assert floors >= 2

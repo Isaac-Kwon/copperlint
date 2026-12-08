@@ -22,7 +22,7 @@ import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import partial
-from typing import Any
+from typing import Any, Final
 
 from copperlint.core.geometry import point_in, rotate
 from copperlint.core.model import BoardStatic, Placement, Polygon, Routing
@@ -53,6 +53,10 @@ __all__ = [
 
 Frame = tuple[int, int, int]
 """``(x, y, rot)`` of the body's lead, board-local nm / mdeg."""
+
+
+SOFT_TIE: Final = 6
+"""Decimals of the soft cost that rank floor candidates (far above float noise, far below a real gain)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -366,7 +370,9 @@ def body_candidates(
         )
     if cut:
         results = [(*t[:9], True) for t in results]
-    results.sort(key=lambda t: (t[0], t[1], t[2], t[3]))
+    # rank on the soft cost rounded (SOFT_TIE): the shared objective's running sum differs from a fresh one in
+    # the last bits, which must not reorder candidates that tie exactly (the site order decides those)
+    results.sort(key=lambda t: ((t[0][0], t[0][1], round(t[0][2], SOFT_TIE)), t[1], t[2], t[3]))
     kept: list[Candidate] = []
     for key_after, new_hard, fframe, _order, fposes, delta, local_of, oos, near, capped in results:
         if any(
