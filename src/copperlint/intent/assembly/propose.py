@@ -4,7 +4,8 @@ approved intent. Pure; reads no placement (facts are placement-independent), so 
 stripped and a placed board.
 
 Levels: leaves (a seed and the parts a rule ties to it), function blocks (approved intent entries), sheet
-blocks (schematic hierarchy), loose parts (fill stage). Leaves too big are split predictively.
+blocks (schematic hierarchy), loose parts (fill stage). Leaves too big are split predictively. Kind and
+domain come from approved intent entries first; without one, from the facts (``domain.py``).
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ from math import isqrt
 from typing import Any, Final
 
 from copperlint.core.model import BoardStatic, Footprint, intent_hash, static_hash
+from copperlint.intent.assembly import domain as dm
 from copperlint.intent.assembly import model
 from copperlint.intent.assembly.params import Params
 from copperlint.intent.assembly.ties import Tie, derive_ties
@@ -186,6 +188,13 @@ class _Proposer:
         roles = mx.roles_of(facts)
         self.role = {r: roles.get(fp.key, "") for r, fp in enumerate(self.fps)}
         self.net_kind = {str(n["name"]): str(n["kind"]) for n in mx.as_list(facts.get("nets"))}
+        self.net_users: dict[str, set[int]] = {}
+        """Rows of the ICs and connectors with a pad on each net."""
+        for r, fp in enumerate(self.fps):
+            if self.role[r] in ("ic", "connector"):
+                for p in fp.pads:
+                    if p.net is not None:
+                        self.net_users.setdefault(p.net, set()).add(r)
         self.ids = _Ids()
         self.notes: list[str] = []
         self._ties: tuple[Tie, ...] = ()
@@ -494,6 +503,33 @@ class _Proposer:
                 self.ground_roles.append((role, set(mx.expand_nets(self.static, as_map(d).get("nets")))))
         self.crystal_seed = {t for t in self._ties if t.via == "crystal"}
 
+    def _regulator_like(self, seed: int) -> bool:
+        """A power output pin on a supply net that is not a reference and that another IC or a connector
+        also uses: the part makes a board rail (an internal regulator's capacitor pin reaches no other IC)."""
+        return any(
+            p.pintype == "power_out"
+            and p.net is not None
+            and self.net_kind.get(p.net) == "power"
+            and not dm.is_reference_rail(p.net)
+            and any(u != seed for u in self.net_users.get(p.net, ()))
+            for p in self.fps[seed].pads
+        )
+
+    def _rails(self, seed: int) -> str | None:
+        """Domain the names of the part's ground nets and of the supply nets on its supply pins give (an
+        enable or common pin tied to a rail says nothing)."""
+        fp = self.fps[seed]
+        bare = all(p.pintype is None and p.pinfunction is None for p in fp.pads)
+        return dm.rail_domain(
+            p.net
+            for p in fp.pads
+            if p.net is not None
+            and (
+                self.net_kind.get(p.net) == "ground"
+                or (self.net_kind.get(p.net) == "power" and (bare or dm.is_supply_pin(p)))
+            )
+        )
+
     def _leaf_kind(self, seed: int) -> str:
         if seed in self.conv:
             return "converter"
@@ -507,7 +543,27 @@ class _Proposer:
             return "connector"
         if seed in self.channel:
             return "analog_fe"
+        # no approved entry says what the IC is: the facts (heuristic)
+        if self.role[seed] == "ic":
+            dom = self._facts_domain(seed)
+            if dom == "power":
+                return "power"
+            if self._rails(seed) == "mixed":
+                return "converter"  # analog and digital supply pins on one part
+            if dom == "analog":
+                return "analog_fe"
         return "digital"
+
+    def _facts_domain(self, seed: int) -> str | None:
+        """Domain from the facts alone: a power output pin that feeds a rail, supply and ground net names,
+        the sheet name."""
+        if self.role[seed] == "ic" and self._regulator_like(seed):
+            return "power"
+        sheet = dm.sheet_domain(self.fps[seed])
+        if sheet == "power":
+            return sheet  # the analog or digital rails on a power sheet are the ones its parts make
+        rails = self._rails(seed)
+        return rails if rails is not None else sheet
 
     def _seed_domain(self, seed: int) -> str | None:
         kinds = self.partition_kind.get(seed)
@@ -523,14 +579,30 @@ class _Proposer:
                 )
         if roles:
             return next(iter(roles)) if len(roles) == 1 else "mixed"
-        return None
+        # approved entries that name the part's function
+        if seed in self.power:
+            return "power"
+        if seed in self.conv:
+            return "mixed"
+        if seed in self.refs or seed in self.channel:
+            return "analog"
+        dom = self._facts_domain(seed)
+        if dom is None and (self.role[seed] == "crystal" or any(t.seed == seed for t in self.crystal_seed)):
+            return "digital"
+        return dom
 
     def _node_domain(self, n: _N) -> str | None:
         if n.children:
             doms = {d for c in n.children if (d := self._node_domain(c)) is not None}
             if doms:
                 return next(iter(doms)) if len(doms) == 1 else "mixed"
-        return self._seed_domain(n.seed) if n.seed is not None else None
+        if n.seed is not None:
+            return self._seed_domain(n.seed)
+        if n.sheet is not None:
+            # a sheet block whose children say nothing: the sheet name of a part on that sheet
+            on = [r for r in n.own if sheet_path(self.fps[r].key) == n.sheet]
+            return dm.sheet_domain(self.fps[on[0]]) if on else None
+        return None
 
     # ------------------------------------------------------------------ order
 
@@ -623,7 +695,7 @@ class _Proposer:
                 "kind": self._leaf_kind(seed) if n.kind == "leaf" and seed is not None else "block",
                 "domain": self._node_domain(n)
                 if n.kind == "block"
-                else self._seed_domain(n.seed or n.own[0]),
+                else self._seed_domain(n.seed if n.seed is not None else n.own[0]),
                 "seed": None
                 if seed is None or (n.kind == "block" and n.children)
                 else {"id": self.fps[seed].key, "ref": self.fps[seed].ref},
