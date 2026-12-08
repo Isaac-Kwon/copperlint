@@ -42,6 +42,7 @@ extra:
 
 nav:
   - Home: index.md
+  - Why copperlint: philosophy.md
   - Guide:
       - Lint and reports: guide/lint.md
       - Design intent: guide/intent.md

@@ -46,6 +46,7 @@ DEFAULT_OUT = ROOT / "build" / "docs-src"
 DEFAULT_SITE_URL = "https://example.invalid/copperlint/"  # as in mkdocs.yml
 KO_NAV: list[tuple[str, Any]] = [
     ("홈", "index.md"),
+    ("copperlint를 만든 이유", "philosophy.md"),
     (
         "가이드",
         [
