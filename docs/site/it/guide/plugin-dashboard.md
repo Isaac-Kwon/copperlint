@@ -1,5 +1,5 @@
 ---
-translates: 407f30ded649
+translates: 7b8d68736b29
 ---
 
 # Plugin KiCad e dashboard
@@ -14,7 +14,7 @@ Il visualizzatore elenca le segnalazioni con filtri (tier, regola, priorità, re
 
 `copperlint app [file]` apre la finestra collegata al daemon di copperlint. Con un file `.kicad_pcb` apre quella scheda offline
 (facoltativamente con `--intent` e `--fab`); con un'istanza di KiCad in esecuzione mostra una sessione live (punteggio, segnalazioni, cronologia dei passaggi, overlay, elementi bloccati e transazioni).
-La pagina effettua il login tramite un URL di avvio monouso, così nessun segreto persistente resta in un URL;
+La pagina effettua il login tramite un URL di avvio monouso, così nessun segreto di lunga durata resta in un URL;
 `--print-url` stampa un nuovo URL invece di aprire un browser.
 
 ## Plugin KiCad
@@ -33,6 +33,10 @@ alla barra degli strumenti dell'editor PCB:
 | show window | Apre la finestra di copperlint per la sessione in corso. |
 | clear overlays | Rimuove dalla scheda i marcatori grafici di copperlint. |
 
-Gli overlay vengono disegnati tramite l'API IPC su un layer a tua scelta; possono essere rimossi in qualsiasi momento e copperlint non
-abilita, non disabilita e non rinomina mai i layer. Le modifiche alla scheda sono commit di KiCad, quindi Annulla funziona come di consueto e viene eseguito il rollback di ogni passaggio che
+Gli overlay vengono disegnati tramite l'API IPC su un layer a tua scelta (se non ne scegli uno, la finestra propone il primo `User.N` abilitato, oppure
+`Eco1.User`, e indica quale ha usato); possono essere rimossi in qualsiasi momento e copperlint non abilita, non disabilita e non rinomina mai i layer.
+Sono normali elementi della scheda e vengono salvati con essa: finché ne sono presenti, la finestra mostra un avviso e le azioni *start session* e
+*show window* mostrano una finestra di avvertimento, quindi rimuovili prima di salvare. Finché è visibile, la finestra riesegue automaticamente il lint dopo le modifiche a componenti, piste,
+via, zone, contorno e net; gli overlay mostrati vengono ridisegnati dopo le tue modifiche solo se attivi *Redraw
+overlays after my edits* nella scheda Controls (aggiunge una voce di annullamento per ogni ridisegno). Le modifiche alla scheda sono commit di KiCad, quindi Annulla funziona come di consueto e viene eseguito il rollback di ogni passaggio che
 farebbe aumentare il numero di violazioni HARD.

@@ -1,11 +1,11 @@
 ---
-translates: 31d5d0b97b11
+translates: 9046d86be5d8
 ---
 
 # Daemon e MCP per agenti di coding
 
 Il daemon è un unico processo per utente. Gestisce le sessioni delle schede (live, offline o solo report), monitora i file,
-esegue i job (DRC, checkpoint con intervento umano) e espone sia la dashboard sia il server MCP.
+esegue i job (DRC, checkpoint con intervento umano) ed espone sia la dashboard sia il server MCP.
 
 ```bash
 copperlint serve [--port PORT] [--detach] [--idle-exit MIN]
@@ -21,7 +21,7 @@ traffico in uscita consentito è verso un endpoint LLM che hai configurato tu st
 
 ## MCP
 
-`copperlint mcp-stdio` comunica in MCP su stdio e fa da proxy verso il daemon (avviandolo, salvo `--no-start`). Stampa la
+`copperlint mcp-stdio` comunica tramite MCP su stdio e fa da proxy verso il daemon (avviandolo, a meno che non sia indicato `--no-start`). Stampa la
 configurazione per il tuo client con:
 
 ```bash
@@ -31,7 +31,7 @@ copperlint mcp-config --http   # direct HTTP configuration with the current toke
 
 Per Claude Code: `claude mcp add copperlint -- copperlint mcp-stdio`.
 
-Il server offre 21 strumenti:
+Il server offre 23 strumenti:
 
 | Gruppo | Strumenti |
 | --- | --- |
@@ -40,8 +40,33 @@ Il server offre 21 strumenti:
 | Modifica | `preview_actions`, `apply_actions`, `apply_fix`, `begin`, `commit`, `rollback`, `revert_to` |
 | KiCad | `render_overlays`, `clear_overlays`, `select_in_kicad`, `export_copy` |
 | Job | `run_drc`, `get_job`, `request_human_checkpoint` |
+| Pianificazione | `get_planner_context`, `propose_intent` |
 
 Gli agenti ottimizzano solo ciò che il report misura. `preview_actions` è una simulazione (dry run) con il punteggio prima e dopo;
 `apply_actions` applica un passaggio (una voce di annullamento in KiCad) e rifiuta un insieme di azioni che farebbe aumentare il numero di violazioni HARD, salvo
 indicazione contraria; `commit` esegue il rollback dell'intera transazione se il numero di violazioni HARD è aumentato. I footprint bloccati o trattenuti non vengono mai
 spostati; una sessione offline scrive solo in una nuova cartella tramite `export_copy`.
+
+Gli strumenti di pianificazione appartengono all'[agente planner](planner.md): `get_planner_context` restituisce i componenti, i datasheet e
+le questioni aperte, mentre `propose_intent` scrive voci con citazioni come `status: proposed`, che non cambiano alcun risultato del lint finché una
+persona non le approva.
+
+## Prompt e skill
+
+Il server offre anche due prompt MCP. Un prompt è un modello di testo che indica all'agente quali strumenti chiamare e in quale
+ordine; di per sé non esegue nulla. In Claude Code compaiono come slash command del server.
+
+| Prompt | Cosa fa |
+| --- | --- |
+| `plan_board` | Planner: legge i componenti e i datasheet e propone un design intent con citazioni, da sottoporre alla tua approvazione. Vedi [agente planner](planner.md). |
+| `place_board` | Placer: corregge il report del lint con piccoli passaggi annullabili; richiede un design intent approvato. Vedi [agente placer](placer-agent.md). |
+
+Entrambi accettano gli argomenti `session_id`, `board_path` e `focus`, tutti facoltativi.
+
+Per fornire a Claude Code gli stessi flussi di lavoro come skill, copia le skill del repository nella tua cartella delle skill:
+
+```bash
+copperlint install-skills              # copies skills/* to ~/.claude/skills
+copperlint install-skills --print-dir  # shows the folder and exits
+copperlint install-skills --force      # overwrite the files of skills that already exist
+```

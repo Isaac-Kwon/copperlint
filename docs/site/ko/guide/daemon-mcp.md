@@ -1,5 +1,5 @@
 ---
-translates: 31d5d0b97b11
+translates: 9046d86be5d8
 ---
 
 # 데몬과 코딩 에이전트용 MCP
@@ -31,7 +31,7 @@ copperlint mcp-config --http   # direct HTTP configuration with the current toke
 
 Claude Code에서는 `claude mcp add copperlint -- copperlint mcp-stdio`를 실행합니다.
 
-서버는 21개의 도구를 제공합니다.
+서버는 23개의 도구를 제공합니다.
 
 | 그룹 | 도구 |
 | --- | --- |
@@ -40,8 +40,33 @@ Claude Code에서는 `claude mcp add copperlint -- copperlint mcp-stdio`를 실�
 | 변경 | `preview_actions`, `apply_actions`, `apply_fix`, `begin`, `commit`, `rollback`, `revert_to` |
 | KiCad | `render_overlays`, `clear_overlays`, `select_in_kicad`, `export_copy` |
 | 작업 | `run_drc`, `get_job`, `request_human_checkpoint` |
+| 계획 | `get_planner_context`, `propose_intent` |
 
 에이전트는 리포트가 측정하는 것만 최적화합니다. `preview_actions`는 적용 전후 점수를 보여주는 드라이런입니다.
 `apply_actions`는 한 단계(KiCad에서는 실행 취소(undo) 항목 하나)를 적용하며, 별도 지시가 없으면 HARD 개수를 늘리는 집합은
 거부합니다. `commit`은 HARD 개수가 늘었으면 트랜잭션 전체를 롤백합니다. 잠겼거나 보류(hold)된 풋프린트는 절대 이동하지
 않으며, 오프라인 세션은 `export_copy`를 통해 새 폴더에만 저장합니다.
+
+계획 도구는 [플래너 에이전트](planner.md)가 사용합니다. `get_planner_context`는 부품, 데이터시트, 아직 답이 없는 질문을
+반환하고, `propose_intent`는 인용이 붙은 항목을 `status: proposed`로 기록합니다. 사람이 승인하기 전까지는 어떤 린트 결과도
+바꾸지 않습니다.
+
+## 프롬프트와 스킬
+
+서버는 두 개의 MCP 프롬프트도 제공합니다. 프롬프트는 에이전트가 어떤 도구를 어떤 순서로 호출할지 알려 주는 텍스트 템플릿일
+뿐, 스스로 아무것도 실행하지 않습니다. Claude Code에서는 서버의 슬래시 명령으로 나타납니다.
+
+| 프롬프트 | 하는 일 |
+| --- | --- |
+| `plan_board` | 플래너: 부품과 데이터시트를 읽고, 인용이 붙은 설계 의도를 제안해 사람이 승인하게 합니다. [플래너 에이전트](planner.md) 참고. |
+| `place_board` | 플레이서: 린트 리포트를 작고 되돌릴 수 있는 단계로 고쳐 나갑니다. 승인된 설계 의도가 필요합니다. [플레이서 에이전트](placer-agent.md) 참고. |
+
+두 프롬프트 모두 `session_id`, `board_path`, `focus` 인수를 받으며 모두 선택 사항입니다.
+
+같은 작업 방식을 Claude Code에 스킬로 알려 주려면, 저장소의 스킬을 스킬 폴더로 복사하세요.
+
+```bash
+copperlint install-skills              # copies skills/* to ~/.claude/skills
+copperlint install-skills --print-dir  # shows the folder and exits
+copperlint install-skills --force      # overwrite the files of skills that already exist
+```

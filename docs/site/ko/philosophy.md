@@ -1,5 +1,5 @@
 ---
-translates: a103d24e3b8f
+translates: 61afa63023dd
 ---
 
 # copperlint를 만든 이유
@@ -77,7 +77,10 @@ MANUAL 항목으로 나타나므로, 모르는 사이에 누락되는 항목은 
               Placer (solver / agent / person) ──> undoable steps in KiCad, or a separate copy
 ```
 
-- [설계 의도](guide/intent.md)는 플래너의 결과물이며, 엔지니어가 이를 승인합니다.
+- [설계 의도](guide/intent.md)는 플래너의 결과물이며, 엔지니어가 이를 승인합니다. 이를 제안하는 쪽이
+  [플래너 에이전트](guide/planner.md)입니다.
 - [린트와 리포트](guide/lint.md)가 유일한 기준입니다.
-- [플레이서](guide/placer.md)와 [MCP 도구](guide/daemon-mcp.md)는 서로 바꿔 쓸 수 있는 플레이서입니다.
+- [플레이서](guide/placer.md), [플레이서 에이전트](guide/placer-agent.md), [MCP 도구](guide/daemon-mcp.md)는 서로 바꿔 쓸 수
+  있는 플레이서입니다.
 - [KiCad 플러그인과 대시보드](guide/plugin-dashboard.md)는 엔지니어가 지켜보고 검토하는 곳입니다.
+- 직접 보드에 써 보려면 [KiCad에서 바로 시작하기](guide/quickstart-kicad.md)부터 보세요.

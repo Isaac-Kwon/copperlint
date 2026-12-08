@@ -72,7 +72,10 @@ configured yourself.
               Placer (solver / agent / person) ──> undoable steps in KiCad, or a separate copy
 ```
 
-- [Design intent](guide/intent.md) is the planner's output and the engineer's approval.
+- [Design intent](guide/intent.md) is the planner's output and the engineer's approval; the
+  [planner agent](guide/planner.md) is the one that proposes it.
 - [Lint and reports](guide/lint.md) is the single source of truth.
-- The [placer](guide/placer.md) and the [MCP tools](guide/daemon-mcp.md) are interchangeable placers.
+- The [placer](guide/placer.md), the [placer agent](guide/placer-agent.md) and the
+  [MCP tools](guide/daemon-mcp.md) are interchangeable placers.
 - The [KiCad plugin and dashboard](guide/plugin-dashboard.md) are where the engineer watches and reviews.
+- To try it on a board, start with the [quickstart in KiCad](guide/quickstart-kicad.md).

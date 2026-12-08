@@ -1,5 +1,5 @@
 ---
-translates: 31d5d0b97b11
+translates: 9046d86be5d8
 ---
 
 # Démon et MCP pour les agents de codage
@@ -31,7 +31,7 @@ copperlint mcp-config --http   # direct HTTP configuration with the current toke
 
 Pour Claude Code : `claude mcp add copperlint -- copperlint mcp-stdio`.
 
-Le serveur propose 21 outils :
+Le serveur propose 23 outils :
 
 | Groupe | Outils |
 | --- | --- |
@@ -40,8 +40,30 @@ Le serveur propose 21 outils :
 | Modification | `preview_actions`, `apply_actions`, `apply_fix`, `begin`, `commit`, `rollback`, `revert_to` |
 | KiCad | `render_overlays`, `clear_overlays`, `select_in_kicad`, `export_copy` |
 | Tâches | `run_drc`, `get_job`, `request_human_checkpoint` |
+| Planification | `get_planner_context`, `propose_intent` |
 
 Les agents n'optimisent que ce que le rapport mesure. `preview_actions` est un essai à blanc qui donne le score avant et après ;
 `apply_actions` applique une étape (une entrée dans l'historique d'annulation de KiCad) et refuse un ensemble d'actions qui ferait augmenter le nombre de violations HARD, sauf
 instruction contraire ; `commit` annule toute la transaction si le nombre de violations HARD a augmenté. Les empreintes verrouillées ou figées ne sont jamais
 déplacées, et une session hors ligne n'écrit que dans un nouveau dossier via `export_copy`.
+
+Les outils de planification appartiennent à l'[agent planificateur](planner.md) : `get_planner_context` renvoie les composants, les fiches techniques et les questions ouvertes, et `propose_intent` écrit des entrées sourcées avec `status: proposed`, qui ne changent aucun résultat du lint tant qu'une personne ne les a pas approuvées.
+
+## Prompts et skills
+
+Le serveur propose aussi deux prompts MCP. Un prompt est un modèle de texte qui indique à l'agent quels outils appeler et dans quel ordre ; il n'exécute rien lui-même. Dans Claude Code, ils apparaissent comme des commandes slash du serveur.
+
+| Prompt | Rôle |
+| --- | --- |
+| `plan_board` | Planificateur : lit les composants et les fiches techniques et propose une intention de conception sourcée, soumise à votre approbation. Voir [agent planificateur](planner.md). |
+| `place_board` | Placeur : corrige le rapport du lint par petites étapes annulables ; il exige une intention approuvée. Voir [agent placeur](placer-agent.md). |
+
+Les deux acceptent les arguments `session_id`, `board_path` et `focus`, tous facultatifs.
+
+Pour enseigner à Claude Code les mêmes flux de travail sous forme de skills, copiez les skills du dépôt dans votre dossier de skills :
+
+```bash
+copperlint install-skills              # copies skills/* to ~/.claude/skills
+copperlint install-skills --print-dir  # shows the folder and exits
+copperlint install-skills --force      # overwrite the files of skills that already exist
+```

@@ -27,7 +27,7 @@ copperlint mcp-config --http   # direct HTTP configuration with the current toke
 
 For Claude Code: `claude mcp add copperlint -- copperlint mcp-stdio`.
 
-The server offers 21 tools:
+The server offers 23 tools:
 
 | Group | Tools |
 | --- | --- |
@@ -36,8 +36,33 @@ The server offers 21 tools:
 | Changing | `preview_actions`, `apply_actions`, `apply_fix`, `begin`, `commit`, `rollback`, `revert_to` |
 | KiCad | `render_overlays`, `clear_overlays`, `select_in_kicad`, `export_copy` |
 | Jobs | `run_drc`, `get_job`, `request_human_checkpoint` |
+| Planning | `get_planner_context`, `propose_intent` |
 
 Agents optimise only what the report measures. `preview_actions` is a dry run with score before and after;
 `apply_actions` applies one step (one undo entry in KiCad) and refuses a set that would raise the HARD count unless
 told otherwise; `commit` rolls the whole transaction back if the HARD count rose. Locked and held footprints are never
 moved, and an offline session writes only to a new folder through `export_copy`.
+
+The planning tools belong to the [planner agent](planner.md): `get_planner_context` returns the parts, datasheets and
+open questions, and `propose_intent` writes cited entries as `status: proposed`, which change no lint result until
+a person approves them.
+
+## Prompts and skills
+
+The server also offers two MCP prompts. A prompt is a text template that tells the agent which tools to call in
+which order; it runs nothing itself. In Claude Code they appear as slash commands of the server.
+
+| Prompt | Does |
+| --- | --- |
+| `plan_board` | Planner: reads the parts and datasheets and proposes cited design intent for you to approve. See [planner agent](planner.md). |
+| `place_board` | Placer: fixes the lint report in small undoable steps; it needs approved intent. See [placer agent](placer-agent.md). |
+
+Both take the arguments `session_id`, `board_path` and `focus`, all optional.
+
+To teach Claude Code the same workflows as skills, copy the skills of the repository into your skills folder:
+
+```bash
+copperlint install-skills              # copies skills/* to ~/.claude/skills
+copperlint install-skills --print-dir  # shows the folder and exits
+copperlint install-skills --force      # overwrite the files of skills that already exist
+```

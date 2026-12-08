@@ -46,14 +46,18 @@ DEFAULT_OUT = ROOT / "build" / "docs-src"
 DEFAULT_SITE_URL = "https://example.invalid/copperlint/"  # as in mkdocs.yml
 IT_NAV: list[tuple[str, Any]] = [
     ("Home", "index.md"),
+    ("Avvio rapido in KiCad", "guide/quickstart-kicad.md"),
+    ("Perché copperlint", "philosophy.md"),
     (
         "Guida",
         [
             ("Lint e report", "guide/lint.md"),
             ("Design intent", "guide/intent.md"),
+            ("Agente planner", "guide/planner.md"),
             ("Plugin KiCad e dashboard", "guide/plugin-dashboard.md"),
             ("Daemon e MCP", "guide/daemon-mcp.md"),
             ("Placer", "guide/placer.md"),
+            ("Agente placer", "guide/placer-agent.md"),
             ("Regole personalizzate KiCad", "guide/dru.md"),
         ],
     ),
@@ -70,9 +74,11 @@ KO_NAV: list[tuple[str, Any]] = [
         [
             ("린트와 리포트", "guide/lint.md"),
             ("설계 의도(Design intent)", "guide/intent.md"),
+            ("플래너 에이전트", "guide/planner.md"),
             ("KiCad 플러그인과 대시보드", "guide/plugin-dashboard.md"),
             ("데몬과 MCP", "guide/daemon-mcp.md"),
             ("플레이서(Placer)", "guide/placer.md"),
+            ("플레이서 에이전트", "guide/placer-agent.md"),
             ("KiCad 커스텀 룰", "guide/dru.md"),
         ],
     ),
@@ -120,14 +126,18 @@ LANGUAGES: dict[str, Language] = {
         "Lint et harnais d'IA pour le floorplanning de PCB dans KiCad.",
         [
             ("Accueil", "index.md"),
+            ("Démarrage rapide dans KiCad", "guide/quickstart-kicad.md"),
+            ("Pourquoi copperlint", "philosophy.md"),
             (
                 "Guide",
                 [
                     ("Lint et rapports", "guide/lint.md"),
                     ("Intention de conception", "guide/intent.md"),
+                    ("Agent planificateur", "guide/planner.md"),
                     ("Plugin KiCad et tableau de bord", "guide/plugin-dashboard.md"),
                     ("Démon et MCP", "guide/daemon-mcp.md"),
                     ("Placeur", "guide/placer.md"),
+                    ("Agent placeur", "guide/placer-agent.md"),
                     ("Règles personnalisées KiCad", "guide/dru.md"),
                 ],
             ),
@@ -143,14 +153,18 @@ LANGUAGES: dict[str, Language] = {
         "Lint und KI-Harness für das PCB-Floorplanning in KiCad.",
         [
             ("Start", "index.md"),
+            ("Schnellstart in KiCad", "guide/quickstart-kicad.md"),
+            ("Warum copperlint", "philosophy.md"),
             (
                 "Anleitung",
                 [
                     ("Lint und Berichte", "guide/lint.md"),
                     ("Design Intent", "guide/intent.md"),
+                    ("Planner-Agent", "guide/planner.md"),
                     ("KiCad-Plugin und Dashboard", "guide/plugin-dashboard.md"),
                     ("Daemon und MCP", "guide/daemon-mcp.md"),
                     ("Placer", "guide/placer.md"),
+                    ("Placer-Agent", "guide/placer-agent.md"),
                     ("Benutzerdefinierte KiCad-Regeln", "guide/dru.md"),
                 ],
             ),

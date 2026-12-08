@@ -1,5 +1,5 @@
 ---
-translates: 407f30ded649
+translates: 7b8d68736b29
 ---
 
 # Plugin KiCad et tableau de bord
@@ -33,6 +33,10 @@ actions à la barre d'outils de l'éditeur de PCB :
 | show window | Ouvre la fenêtre copperlint de la session en cours. |
 | clear overlays | Retire de la carte les formes de repérage de copperlint. |
 
-Les superpositions sont dessinées via l'API IPC sur une couche de votre choix ; elles peuvent être retirées à tout moment et copperlint n'active,
-ne désactive ni ne renomme jamais de couches. Les modifications apportées à la carte sont des commits KiCad, donc la commande Annuler fonctionne comme d'habitude, et une étape qui
+Les superpositions sont dessinées via l'API IPC sur une couche de votre choix (sans choix de votre part, la fenêtre propose la première couche `User.N` activée, ou
+`Eco1.User`, et indique laquelle elle a utilisée) ; elles peuvent être retirées à tout moment et copperlint n'active, ne désactive ni ne renomme jamais de couches.
+Ce sont des éléments ordinaires de la carte et ils sont enregistrés avec elle : tant qu'il en existe, la fenêtre affiche un avertissement, et *start session* et
+*show window* ouvrent une boîte d'avertissement ; retirez-les donc avant d'enregistrer. La fenêtre relance le lint d'elle-même après des modifications des composants, pistes,
+vias, zones, du contour et des nets tant qu'elle est visible ; les superpositions affichées ne sont redessinées après vos modifications que si vous activez *Redraw
+overlays after my edits* dans l'onglet Controls (une entrée d'annulation est ajoutée à chaque redessin). Les modifications apportées à la carte sont des commits KiCad, donc la commande Annuler fonctionne comme d'habitude, et une étape qui
 ferait augmenter le nombre de violations HARD est annulée.

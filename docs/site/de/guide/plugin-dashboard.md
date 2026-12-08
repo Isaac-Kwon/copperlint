@@ -1,5 +1,5 @@
 ---
-translates: 407f30ded649
+translates: 7b8d68736b29
 ---
 
 # KiCad-Plugin und Dashboard
@@ -35,6 +35,13 @@ Plugin fügt im PCB-Editor Aktionen zur Werkzeugleiste hinzu:
 | show window | Öffnet das copperlint-Fenster für die laufende Sitzung. |
 | clear overlays | Entfernt die copperlint-Markierungen vom Board. |
 
-Overlays werden über die IPC-API auf einer von Ihnen gewählten Lage gezeichnet; sie lassen sich jederzeit entfernen, und
-copperlint aktiviert oder deaktiviert keine Lagen und benennt sie nie um. Änderungen am Board sind KiCad-Commits, sodass Undo wie
-gewohnt funktioniert; ein Schritt, der die Anzahl der HARD-Verletzungen erhöhen würde, wird zurückgesetzt.
+Overlays werden über die IPC-API auf einer von Ihnen gewählten Lage gezeichnet (ohne Auswahl schlägt das Fenster die erste
+aktivierte `User.N`-Lage oder `Eco1.User` vor und gibt an, welche sie verwendet hat); sie lassen sich jederzeit entfernen, und
+copperlint aktiviert oder deaktiviert keine Lagen und benennt sie nie um.
+Sie sind normale Board-Elemente und werden mit dem Board gespeichert: Solange Overlays vorhanden sind, zeigt das Fenster einen
+Hinweis, und die Aktionen *start session* und *show window* zeigen ein Warnfenster; entfernen Sie die Overlays daher vor dem Speichern.
+Das Fenster führt nach Änderungen an Bauteilen, Leiterbahnen, Vias, Zonen, der Platinenkontur und Netzen selbstständig ein neues
+Lint aus, solange es sichtbar ist; angezeigte Overlays werden nach Ihren Änderungen nur dann neu gezeichnet, wenn Sie im
+Tab Controls *Redraw overlays after my edits* aktivieren (das fügt pro Neuzeichnen einen Undo-Eintrag hinzu). Änderungen am Board sind
+KiCad-Commits, sodass Undo wie gewohnt funktioniert; ein Schritt, der die Anzahl der HARD-Verletzungen erhöhen würde, wird
+zurückgesetzt.

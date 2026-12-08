@@ -1,5 +1,5 @@
 ---
-translates: 31d5d0b97b11
+translates: 9046d86be5d8
 ---
 
 # Daemon und MCP für Coding-Agenten
@@ -31,7 +31,7 @@ copperlint mcp-config --http   # direct HTTP configuration with the current toke
 
 Für Claude Code: `claude mcp add copperlint -- copperlint mcp-stdio`.
 
-Der Server bietet 21 Tools:
+Der Server bietet 23 Tools:
 
 | Gruppe | Tools |
 | --- | --- |
@@ -40,9 +40,34 @@ Der Server bietet 21 Tools:
 | Ändern | `preview_actions`, `apply_actions`, `apply_fix`, `begin`, `commit`, `rollback`, `revert_to` |
 | KiCad | `render_overlays`, `clear_overlays`, `select_in_kicad`, `export_copy` |
 | Jobs | `run_drc`, `get_job`, `request_human_checkpoint` |
+| Planung | `get_planner_context`, `propose_intent` |
 
 Agenten optimieren nur, was der Bericht misst. `preview_actions` ist ein Probelauf mit dem Score vor und nach der Änderung;
 `apply_actions` führt einen Schritt aus (ein Undo-Eintrag in KiCad) und lehnt einen Satz von Aktionen ab, der die Anzahl der HARD-Verletzungen erhöhen
 würde, sofern nicht anders angegeben; `commit` rollt die gesamte Transaktion zurück, wenn die Anzahl der HARD-Verletzungen
 gestiegen ist. Gesperrte und fixierte Footprints werden nie verschoben, und eine Offline-Sitzung schreibt ausschließlich über
 `export_copy` in einen neuen Ordner.
+
+Die Planungs-Tools gehören zum [Planner-Agenten](planner.md): `get_planner_context` liefert die Bauteile, Datenblätter und
+offenen Fragen, und `propose_intent` schreibt belegte Einträge mit `status: proposed`, die das Lint-Ergebnis nicht ändern, bis
+eine Person sie freigibt.
+
+## Prompts und Skills
+
+Der Server bietet außerdem zwei MCP-Prompts. Ein Prompt ist eine Textvorlage, die dem Agenten sagt, welche Tools er in welcher
+Reihenfolge aufrufen soll; er führt selbst nichts aus. In Claude Code erscheinen sie als Slash-Befehle des Servers.
+
+| Prompt | Funktion |
+| --- | --- |
+| `plan_board` | Planner: liest die Bauteile und Datenblätter und schlägt belegten Design Intent zur Freigabe durch Sie vor. Siehe [Planner-Agent](planner.md). |
+| `place_board` | Placer: behebt den Lint-Bericht in kleinen, rückgängig machbaren Schritten; benötigt freigegebenen Intent. Siehe [Placer-Agent](placer-agent.md). |
+
+Beide akzeptieren die Argumente `session_id`, `board_path` und `focus`, alle optional.
+
+Damit Claude Code dieselben Abläufe als Skills kennt, kopieren Sie die Skills des Repositorys in Ihren Skills-Ordner:
+
+```bash
+copperlint install-skills              # copies skills/* to ~/.claude/skills
+copperlint install-skills --print-dir  # shows the folder and exits
+copperlint install-skills --force      # overwrite the files of skills that already exist
+```
