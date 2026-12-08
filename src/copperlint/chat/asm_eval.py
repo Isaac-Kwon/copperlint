@@ -321,9 +321,10 @@ def replay(
     sent_log: TextIO | None = None,
     steps_file: Mapping[str, Any] | None = None,
     instructions: str = "",
+    style: str = ap.DEFAULT_STYLE,
 ) -> JsonDict:
     """Replay recorded steps against a provider; returns the ``copperlint/assembly-eval@0`` result."""
-    system = ap.system_text(instructions)
+    system = ap.system_text(instructions, style=style)
     todo = list(steps[:limit] if limit else steps)
     rows: list[JsonDict] = []
     outs: list[tuple[str, _Outcome, bool, bool, bool | None]] = []
@@ -335,7 +336,7 @@ def replay(
             menu = _menu_from(rec)
             default = _int(rec.get("default"), -1)
         else:
-            menu = ap.build_menu(card, show_default=show_default)
+            menu = ap.build_menu(card, show_default=show_default, style=style)
             default = ap.default_index(card, menu)
         if not menu or default < 0:
             blocked += 1
@@ -344,7 +345,7 @@ def replay(
             user = str(rec["sent_text"])
         else:
             summary = _map(rec.get("summary"))
-            user = ap.render_step(card, summary, menu)
+            user = ap.render_step(card, summary, menu, style=style)
         for _ in range(repeat):
             o = _ask(provider, system, user, menu, default, num_ctx=num_ctx, clock=clock, first_request=first)
             first = False
@@ -503,6 +504,9 @@ def _parser() -> argparse.ArgumentParser:
         "--allow-http", action="store_true", help="plain http to a host that is not local or Tailscale"
     )
     r.add_argument("--show-default", choices=("on", "off"), default="on")
+    r.add_argument(
+        "--style", choices=ap.STYLES, default=ap.DEFAULT_STYLE, help="prompt text: v2 or the first (v1)"
+    )
     r.add_argument("--think", choices=("off", "default"), default="off", help="Ollama: send think=false")
     r.add_argument("--as-recorded", action="store_true", help="send the recorded text and menu")
     r.add_argument("--limit", type=int, default=None)
@@ -564,11 +568,13 @@ def main(argv: Sequence[str] | None = None, *, clock: Callable[[], float] = time
     show_default = args.show_default == "on"
     todo = steps[: args.limit] if args.limit else steps
     approx = 0
-    system = ap.system_text()
+    system = ap.system_text(style=args.style)
     for rec in todo:
         card = _map(rec.get("card"))
-        menu = ap.build_menu(card, show_default=show_default)
-        approx += len((system + ap.render_step(card, _map(rec.get("summary")), menu)).encode("utf-8"))
+        menu = ap.build_menu(card, show_default=show_default, style=args.style)
+        approx += len(
+            (system + ap.render_step(card, _map(rec.get("summary")), menu, style=args.style)).encode("utf-8")
+        )
     n_cards = len(todo) * args.repeat
     print(
         f"Sending {n_cards} step cards (about {approx * args.repeat / 1000:.1f} kB) to "
@@ -591,6 +597,7 @@ def main(argv: Sequence[str] | None = None, *, clock: Callable[[], float] = time
             clock=clock,
             sent_log=sent,
             steps_file={"name": args.steps.name, "sha256": digest, "steps": len(steps)},
+            style=args.style,
         )
     except Unreachable as exc:
         print(f"asm_eval: endpoint unreachable: {exc}", file=sys.stderr)
