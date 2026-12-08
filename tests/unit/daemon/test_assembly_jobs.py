@@ -152,18 +152,21 @@ def test_overlay_parts_that_are_not_drawn_are_refused(live: tuple[BoardSession, 
     assert exc.value.code == "invalid_arguments"
 
 
-def _slow_first_card(monkeypatch: pytest.MonkeyPatch, delay: float) -> None:
+def _slow_first_card(monkeypatch: pytest.MonkeyPatch) -> threading.Event:
+    """The first card is held until the returned event is set (no wall-clock sleeps)."""
     real = Assembler.card
     calls: list[int] = []
+    gate = threading.Event()
 
     def slow(self: Assembler) -> dict[str, Any]:
         calls.append(1)
         if len(calls) == 1:
-            time.sleep(delay)
+            gate.wait(60)
         return real(self)
 
     monkeypatch.setattr(Assembler, "card", slow)
     monkeypatch.setattr(asm_mod, "CARD_WAIT_S", 0.0)
+    return gate
 
 
 def test_repeated_card_polls_start_at_most_one_job(
@@ -171,11 +174,12 @@ def test_repeated_card_polls_start_at_most_one_job(
 ) -> None:
     s, _b, _p = live
     start(s)
-    _slow_first_card(monkeypatch, 0.8)
+    gate = _slow_first_card(monkeypatch)
     reg = s._jobs  # pyright: ignore[reportPrivateUsage]
     before = set(reg._jobs)  # pyright: ignore[reportPrivateUsage]
     polls = [s.get_assembly("card", None, None, ACTOR) for _ in range(5)]
     assert {p["status"] for p in polls} == {"preparing"} and len({p["job"] for p in polls}) == 1
+    gate.set()
     assert wait_job(s, polls[0]["job"])["status"] == "done"
     for _ in range(5):  # the prepared card is current: answered at once, no new job
         card = s.get_assembly("card", None, None, ACTOR)
@@ -188,7 +192,7 @@ def test_a_write_waits_for_a_card_being_prepared_only_so_long(
 ) -> None:
     s, _b, _p = live
     start(s)
-    _slow_first_card(monkeypatch, 2.0)
+    gate = _slow_first_card(monkeypatch)
     monkeypatch.setattr(asm_mod, "PREPARE_WAIT_S", 0.3)
     card = s.get_assembly("card", None, None, ACTOR)
     assert card["status"] == "preparing"
@@ -200,7 +204,8 @@ def test_a_write_waits_for_a_card_being_prepared_only_so_long(
     monkeypatch.setattr(asm_mod, "PREPARE_WAIT_S", 60.0)
     with pytest.raises(ServiceError) as exc:  # the MCP call has another call queued: answer now
         s.assembly_step({"answer": "auto", "max_steps": 1}, ACTOR, should_yield=lambda: True)
-    assert exc.value.code == "assembly_busy" and time.monotonic() - t0 < 1.5
+    assert exc.value.code == "assembly_busy" and time.monotonic() - t0 < 30  # PREPARE_WAIT_S is 60
+    gate.set()
     assert wait_job(s, card["job"])["status"] == "done"
 
 
@@ -280,17 +285,18 @@ def test_a_part_held_after_the_card_stays_put_and_keeps_its_hold(tmp_path: Path)
         poses = {
             r: (int(card.placement.x[r]) + 4_000_000, int(card.placement.y[r]), 0) for r in (kept, moved)
         }
-        res = s.assembly_commit(
-            poses, "copperlint: assemble test", [kept, moved], s.assembly_snapshot().state_hash, ACTOR
-        )
-        assert res.committed and res.moved == 1
+        with pytest.raises(ServiceError) as exc:  # the card is stale: prepare it again, commit nothing
+            s.assembly_commit(
+                poses, "copperlint: assemble test", [kept, moved], s.assembly_snapshot().state_hash, ACTOR
+            )
+        assert exc.value.code == "stale_state" and exc.value.retryable
         after = s.assembly_snapshot()
-        assert (int(after.placement.x[kept]), int(after.placement.y[kept])) == (
-            int(card.placement.x[kept]), int(card.placement.y[kept]),
-        )  # fmt: skip
-        assert int(after.placement.x[moved]) == poses[moved][0]
+        for r in (kept, moved):
+            assert (int(after.placement.x[r]), int(after.placement.y[r])) == (
+                int(card.placement.x[r]), int(card.placement.y[r]),
+            )  # fmt: skip
         assert uuids[0] in sess.held() and uuids[0] in s._held_on_purpose  # pyright: ignore[reportPrivateUsage]
-        assert uuids[1] not in sess.held()  # placed: its parking hold ended
+        assert uuids[1] in sess.held()  # nothing was placed: its parking hold stays
     finally:
         s.close()
 
@@ -392,3 +398,80 @@ def test_the_plan_store_tries_the_replace_again(tmp_path: Path, monkeypatch: pyt
     src.write_text("y", encoding="utf-8")
     with pytest.raises(PermissionError):
         assembly_store.replace_retrying(src, dst, pause_s=0.0)
+
+
+def test_a_read_is_repeated_once_when_the_plan_changed_after_the_snapshot(
+    live: tuple[BoardSession, Any, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    s, _b, _p = live
+    start(s)
+    svc = s._assembly()  # pyright: ignore[reportPrivateUsage]
+    keys: list[int] = []
+
+    def key(doc: Any) -> str:  # the plan read after the snapshot differs from the one the engine used
+        keys.append(1)
+        return "a" if len(keys) == 1 else "b"
+
+    monkeypatch.setattr(asm_mod, "_plan_key", key)
+    built: list[int] = []
+    real_reader = svc._reader  # pyright: ignore[reportPrivateUsage]
+
+    def reader(actor: str) -> Any:
+        built.append(1)
+        return real_reader(actor)
+
+    monkeypatch.setattr(svc, "_reader", reader)
+    out = s.get_assembly("summary", None, None, ACTOR)
+    assert out["kind"] == "summary" and len(built) == 2 and len(keys) == 2  # the plan moved: read again, once
+
+
+def test_pending_calls_fail_at_once_when_the_session_worker_stops(tmp_path: Path) -> None:
+    from copperlint.daemon.board import _Stop  # pyright: ignore[reportPrivateUsage]
+
+    s, _b, _p = live_stripped(tmp_path, BOARD)
+    gate, queued = threading.Event(), threading.Event()
+    seen: list[Any] = []
+
+    def blocker() -> None:
+        queued.wait(30)
+        gate.wait(30)
+        s._stopping = True  # pyright: ignore[reportPrivateUsage]
+        raise _Stop
+
+    threading.Thread(target=lambda: s._call(blocker), daemon=True).start()  # pyright: ignore[reportPrivateUsage]
+
+    def late() -> None:
+        t0 = time.monotonic()
+        try:
+            s._call(lambda: 1)  # pyright: ignore[reportPrivateUsage]
+        except ServiceError as exc:
+            seen.append((exc.code, time.monotonic() - t0))
+
+    t = threading.Thread(target=late, daemon=True)
+    t.start()
+    time.sleep(0.2)  # the second call is queued behind the blocker
+    queued.set()
+    gate.set()
+    t.join(30)
+    s._closed = True  # pyright: ignore[reportPrivateUsage]
+    assert seen and seen[0][0] == "unknown_session" and seen[0][1] < 10  # not the call timeout
+
+
+def test_close_waits_for_a_single_step_outside_a_job(live: tuple[BoardSession, Any, Path]) -> None:
+    s, _b, _p = live
+    start(s)
+    svc = s._assembly()  # pyright: ignore[reportPrivateUsage]
+    held, release = threading.Event(), threading.Event()
+
+    def step() -> None:
+        with svc.lock:
+            held.set()
+            release.wait(30)
+
+    threading.Thread(target=step, daemon=True).start()
+    assert held.wait(10)
+    closed = threading.Event()
+    threading.Thread(target=lambda: (s.close(), closed.set()), daemon=True).start()
+    assert not closed.wait(0.5)  # close is waiting for the step in hand
+    release.set()
+    assert closed.wait(30)

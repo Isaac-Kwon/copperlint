@@ -326,6 +326,7 @@ class BoardSession:
         self.worker_ident: int | None = None
         self._stopping = False
         self._closed = False
+        self._worker_gone = False
         self._bridge: Bridge | None = None
         self._backend: Backend | None = None
         self._session: Session | None = None
@@ -435,6 +436,23 @@ class BoardSession:
 
     def _run(self) -> None:
         self.worker_ident = threading.get_ident()
+        try:
+            self._loop()
+        finally:
+            self._worker_gone = True
+            self._fail_pending()
+
+    def _fail_pending(self) -> None:
+        """The worker has stopped: every command still queued fails at once instead of timing out."""
+        while True:
+            try:
+                cmd = self._q.get_nowait()
+            except queue.Empty:
+                return
+            if cmd.fut.set_running_or_notify_cancel():
+                cmd.fut.set_exception(ServiceError("unknown_session", f"session {self.sid} is closed"))
+
+    def _loop(self) -> None:
         while True:
             timeout = 0.05
             if not self._stopping and self._read is not None or self.mode == "report":
@@ -468,10 +486,12 @@ class BoardSession:
     def _call(self, fn: Callable[[], Any], priority: int = AGENT_PRIORITY) -> Any:
         if threading.get_ident() == self.worker_ident:
             return fn()
-        if self._closed:
+        if self._closed or self._worker_gone:
             raise ServiceError("unknown_session", f"session {self.sid} is closed")
         fut: Future[Any] = Future()
         self._q.put(_Cmd(priority, next(self._seq), fn, fut))
+        if self._worker_gone:  # the worker stopped between the check and the put
+            self._fail_pending()
         try:
             return fut.result(timeout=self._opts.call_timeout_s)
         except TimeoutError as exc:
@@ -2671,6 +2691,9 @@ class BoardSession:
         static = self._read.static
         ox, oy = static.origin
         final = res.placement
+        # a part a person held while the placer ran is no longer parked: it stays and keeps its hold
+        assert self._live is not None
+        parked = parked & self._parked_uuids(static, self._placement_of(self._live))
         held = self._session.held() - parked
         transforms = tuple(
             FootprintTransform(
@@ -2856,6 +2879,12 @@ class BoardSession:
             # (or that a pending bulk change now covers) is no longer parked, so it stays where it is
             parked = self._parked_uuids(static, self._placement_of(self._live))
             free = {static.footprints[r].fp_uuid for r in release} & parked
+            if any(static.footprints[r].fp_uuid in held - free for r in poses):
+                raise ServiceError(
+                    "stale_state", "a part of this step was held since the card; prepare it again",
+                    retryable=True,
+                    details={"current_state_hash": self._report["body"]["state_hash"]},
+                )  # fmt: skip
             transforms = tuple(
                 FootprintTransform(static.footprints[r].fp_uuid, x=p[0] + ox, y=p[1] + oy, rot=p[2])
                 for r, p in sorted(poses.items())
@@ -3590,6 +3619,11 @@ class BoardSession:
         svc = getattr(self, "_asm_service", None)
         if svc is not None:  # an assembly run stops before its next step; the step in hand ends whole
             svc.cancel()
+            # a single step outside a job holds the lock: wait for it to end whole
+            from copperlint.daemon.assembly import CLOSE_WAIT_S
+
+            if svc.lock.acquire(timeout=CLOSE_WAIT_S):
+                svc.lock.release()
 
         def run() -> None:
             if self._session is not None and self._log is not None:

@@ -298,3 +298,25 @@ def test_a_cancelled_assembly_job_says_its_steps_stay(make_env: MakeEnv) -> None
     s.chats.cancel_job(cid, "job-1")
     text = s.chats.view(cid)["items"][-1]["text"]
     assert "nothing was applied" not in text and "stay on the board" in text
+
+
+def test_stop_while_waiting_for_a_job_the_chat_does_not_own_cancels_nothing() -> None:
+    from copperlint.chat.jobs import JobRecord, JobWaiter
+
+    calls: list[str] = []
+
+    def call(tool: str, args: JsonDict) -> tuple[JsonDict, bool]:
+        calls.append(tool)
+        return {"job": args["job"], "status": "running"}, False
+
+    def waiter() -> JobWaiter:
+        return JobWaiter(
+            call, lambda: 0.0, stopped=lambda: True, progress=lambda r: None,
+            budget_left=lambda: 100.0, spent=lambda dt: None,
+        )  # fmt: skip
+
+    rec = JobRecord("job-7", "assembly", "assembly_step", {"job": "job-7", "status": "running"})
+    view = waiter().wait(rec, own=False)
+    assert calls == [] and view["status"] == "running" and not rec.stopped
+    waiter().wait(rec, own=True)
+    assert calls == ["cancel_job"] and rec.stopped

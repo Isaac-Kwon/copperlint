@@ -557,8 +557,8 @@ export function chatRunButtons(info) {
   const idle = info.status === "idle";
   const out = [];
   if (idle && (RUN_STOPPED.includes(run.state) || run.state === "blocked")) out.push({ action: "resume", label: "Resume", title: "Read the step again and go on" });
+  if (idle && run.state === "waiting_person") out.push({ action: "decide", label: "Let copperlint decide this step", title: "The default policy answers this one step as your choice" });
   if (idle && RUN_STOPPED.includes(run.state)) {
-    out.push({ action: "decide", label: "Let copperlint decide this step", title: "The default policy answers this one step as your choice" });
     out.push({ action: "decide_rest", label: "Let copperlint decide the rest", title: "The default policy answers every remaining step" });
   }
   if (run.state !== "done") out.push(run.policy_mode ? { action: "model", label: "Back to model", title: "The model answers the steps again" } : { action: "policy", label: "Switch to policy", title: "The default policy answers the next steps instead of the model" });
@@ -584,6 +584,7 @@ export function chatStepView(m) {
   if (m.kind === "needs_person") return out;
   out.by = m.by ?? "";
   out.byText = BY_TEXT[m.by] ? `answered by ${BY_TEXT[m.by]}` : m.by ? `answered by ${m.by}` : "";
+  if (m.requested_by === "person" && out.byText) out.byText += ", requested by the person";
   out.reply = typeof m.reply === "string" ? m.reply : "";
   out.result = m.result ? String(m.result).replace(/_/g, " ") : "";
   if (Number.isFinite(m.hard_before) && Number.isFinite(m.hard_after)) out.hard = `HARD ${m.hard_before} -> ${m.hard_after}`;

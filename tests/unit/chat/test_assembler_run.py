@@ -511,3 +511,31 @@ def test_step_items_carry_the_step_number_as_step_n_and_n_stays_the_message_inde
     sim = Sim([c])
     sim.run().start("go")
     assert sim.notices("needs_person")[0]["step_n"] == 9
+
+
+def test_decide_on_a_stopped_run_with_no_waiting_step_answers_the_ready_card_by_policy() -> None:
+    sim = Sim([card_n(1), card_n(2)])
+    run = sim.run()
+    run.start("go")  # a model answers both: the run is done; add a fresh card, nobody waits for it
+    sim.cards.append(card_n(3))
+    run.state, run.waiting_step = "paused", None
+    asked = len(sim.asked)
+    run.decide_step()
+    assert len(sim.asked) == asked  # no model request
+    last = sim.steps()[-1]
+    assert last["by"] == "policy" and last["requested_by"] == "person"
+    assert run.step_log[-1]["requested_by"] == "person"
+
+
+def test_decide_the_rest_at_a_waiting_step_does_not_escalate_again() -> None:
+    cards = [card_n(1, cluster="a", hard=2), card_n(2, cluster="a", hard=2), card_n(3, cluster="a", hard=2)]
+    sim = Sim(cards)
+    sim.results = ["rolled_back", "rolled_back"]
+    run = sim.run()
+    run.start("go")
+    assert run.state == "waiting_person"
+    asked = len(sim.asked)
+    run.take_over()
+    run.decide_step()
+    assert len(sim.asked) == asked and run.state == "done"
+    assert sim.steps()[-1]["requested_by"] == "person" and len(sim.notices("needs_person")) == 1

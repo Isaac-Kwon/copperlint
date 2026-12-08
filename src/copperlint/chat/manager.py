@@ -678,8 +678,7 @@ class ChatManager:
                 if own:  # a job somebody else started is waited for, but it is not this chat's to cancel
                     chat.jobs[job] = rec
             self._show_job(chat, rec)
-            view = self._waiter(chat).wait(rec)
-            return view
+            return self._waiter(chat).wait(rec, own)
 
         host = Host(
             call=self._caller(chat),
@@ -752,10 +751,14 @@ class ChatManager:
                 chat.status = "running"
                 chat.stop.clear()
                 chat.job_wait_s = 0.0
+            at_person = run.state == "waiting_person"
             if action == "decide_rest":
                 run.take_over()
             self._emit(chat)
-            self._spawn(chat, run.decide_step if action == "decide" else run.resume)
+            # at a step that waits for a person, "the rest" decides that step too (policy mode is on)
+            # instead of reading it again and escalating once more
+            decide = action == "decide" or (action == "decide_rest" and at_person)
+            self._spawn(chat, run.decide_step if decide else run.resume)
         self._emit(chat)
         return chat.summary()
 

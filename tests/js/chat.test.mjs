@@ -61,13 +61,14 @@ test("the role list comes from the daemon, with a label for each", () => {
 test("run buttons show only what the state of the run allows", () => {
   const acts = (status, run, role = "assembler") => chatRunButtons({ role, status, run }).map((b) => b.action);
   assert.deepEqual(acts("idle", { state: "waiting_person", policy_mode: false }), ["resume", "decide", "decide_rest", "policy"]);
-  assert.deepEqual(acts("idle", { state: "paused", policy_mode: true }), ["resume", "decide", "decide_rest", "model"]);
+  assert.deepEqual(acts("idle", { state: "paused", policy_mode: true }), ["resume", "decide_rest", "model"]);
   assert.deepEqual(acts("idle", { state: "blocked", policy_mode: false }), ["resume", "policy"]);
   assert.deepEqual(acts("running", { state: "running", policy_mode: false }), ["policy"]);
   assert.deepEqual(acts("idle", { state: "done", policy_mode: false }), []);
   assert.deepEqual(acts("idle", { state: "paused" }, "placer"), []);
   assert.deepEqual(chatRunButtons(null), []);
-  assert.equal(chatRunButtons({ role: "assembler", status: "idle", run: { state: "paused" } })[1].label, "Let copperlint decide this step");
+  assert.equal(chatRunButtons({ role: "assembler", status: "idle", run: { state: "paused" } })[1].label, "Let copperlint decide the rest");
+  assert.equal(chatRunButtons({ role: "assembler", status: "idle", run: { state: "waiting_person" } })[1].label, "Let copperlint decide this step");
 });
 
 test("a decided step reads as who answered, the menu and the result", () => {
@@ -83,6 +84,8 @@ test("a decided step reads as who answered, the menu and the result", () => {
   assert.equal(v.result, "rolled back");
   assert.equal(v.hard, "HARD 12 -> 14");
   assert.equal(v.local, "local HARD 0, soft 1.25");
+  assert.match(chatStepView({ ...m, by: "policy", requested_by: "person" }).byText, /policy.*requested by the person/);
+  assert.doesNotMatch(v.byText, /requested/);
   assert.equal(chatStepView({ ...m, step_n: 2, n: 17 }).title, "Step 2 of 8, stage: Input caps (cl-2)");
   const w = chatStepView({ role: "step", kind: "needs_person", step_id: "floor:cl-3:3", n: 3, of: 8, phase: "floor", cluster: { id: "cl-3", label: "cl-3" }, menu: m.menu, default: 0, text: "Step needs you." });
   assert.equal(w.title, "Step, floor: cl-3");

@@ -39,15 +39,22 @@ PREPARE_WAIT_S: Final = 55.0
 ``assembly_busy``: the MCP tools' wait ceiling (``assembly_step`` takes ``wait_s`` up to 55 s)."""
 WAIT_SLICE_S: Final = 0.2
 """A waiting write looks at the job and at the caller's ``should_yield`` this often."""
-CLOSE_WAIT_S: Final = 10.0
-"""How long closing the session waits for a cancelled run to end the step in hand (heuristic: a stage or
-floor solve is time capped at a few seconds)."""
+CLOSE_WAIT_S: Final = 40.0
+"""How long closing the session waits for a cancelled run, or a single step, to end the step in hand
+(heuristic: a floor settle is capped at 30 s, plus a margin)."""
 CHAT_ACTOR_PREFIX: Final = "agent:chat-"
 READ_KINDS: Final = ("summary", "plan", "cluster", "proposal")
 
 
 def to_service_error(exc: AssemblyError) -> ServiceError:
     return ServiceError(exc.code, exc.message, details=exc.details, retryable=exc.retryable)
+
+
+def _plan_key(doc: Mapping[str, Any] | None) -> Any:
+    """What tells two reads of the plan file apart: its ``plan_hash``, else the whole document."""
+    if doc is None:
+        return None
+    return doc.get("plan_hash") or doc
 
 
 def _size(x: Any) -> int:
@@ -140,6 +147,17 @@ class AssemblyService:
         backend = SessionBackend(self.s, actor, self._store_for())
         return Assembler(backend), backend
 
+    def _read_consistent(self, actor: str, read: Callable[[Assembler, SessionBackend], JsonDict]) -> JsonDict:
+        """Run ``read`` on a fresh engine; the engine snapshots the board and then reads the plan, so the
+        plan is read once more afterwards and the read is repeated once when it changed meanwhile."""
+        out: JsonDict = {}
+        for attempt in (0, 1):
+            asm, backend = self._reader(actor)
+            out = read(asm, backend)
+            if attempt == 1 or _plan_key(backend.last_read) == _plan_key(self._store_for().read()):
+                break
+        return out
+
     def _running(self) -> bool:
         job, thread = self._job, self._thread
         if job is None or job.status not in ("queued", "running"):
@@ -190,27 +208,30 @@ class AssemblyService:
                 raise ServiceError(
                     "invalid_arguments", f"kind must be card or one of {', '.join(READ_KINDS)}"
                 )
-            asm, backend = self._reader(actor)
-            if kind == "summary":
-                out = asm.summary()
-                out["review"] = model.review_view(backend.last_read)
+
+            def read(asm: Assembler, backend: SessionBackend) -> JsonDict:
+                if kind == "summary":
+                    out = asm.summary()
+                    out["review"] = model.review_view(backend.last_read)
+                    return out
+                if kind == "plan":
+                    head, rows = asm.plan_rows()
+                    head["review"] = model.review_view(backend.last_read)
+                    return self._page("plan", None, head, rows, cursor, head["plan_hash"], first_only=True)
+                if kind == "cluster":
+                    assert cluster is not None
+                    return asm.cluster_view(cluster)
+                head, rows, diff = asm.proposal()
+                out = self._page("proposal", None, head, rows, cursor, head["draft_hash"], first_only=False)
+                if cursor is None:
+                    out["diff"] = {
+                        "added": diff["added"][:20],
+                        "removed": diff["removed"][:20],
+                        "changed": diff["changed"][:20],
+                    }
                 return out
-            if kind == "plan":
-                head, rows = asm.plan_rows()
-                head["review"] = model.review_view(backend.last_read)
-                return self._page("plan", None, head, rows, cursor, head["plan_hash"], first_only=True)
-            if kind == "cluster":
-                assert cluster is not None
-                return asm.cluster_view(cluster)
-            head, rows, diff = asm.proposal()
-            out = self._page("proposal", None, head, rows, cursor, head["draft_hash"], first_only=False)
-            if cursor is None:
-                out["diff"] = {
-                    "added": diff["added"][:20],
-                    "removed": diff["removed"][:20],
-                    "changed": diff["changed"][:20],
-                }
-            return out
+
+            return self._read_consistent(actor, read)
         except AssemblyError as exc:
             raise to_service_error(exc) from exc
 

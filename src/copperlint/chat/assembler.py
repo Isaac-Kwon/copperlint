@@ -246,10 +246,10 @@ class AssemblerRun:
         card, ok = self._read_card()
         if not ok:
             return
-        if (
-            card.get("status") == "ready"
-            and self.waiting_step is not None
-            and card.get("step_id") == self.waiting_step
+        # the ready card is answered by the policy when it is the step the person was asked about, or
+        # when no step is waiting (the person pressed the button on a stopped run): never by the model
+        if card.get("status") == "ready" and (
+            self.waiting_step is None or card.get("step_id") == self.waiting_step
         ):
             self.failures.pop(_cluster_of(card)["id"] or "fill", None)
             if not self._step(card, forced="person"):
@@ -640,6 +640,7 @@ class AssemblerRun:
                 "menu": [m.as_json() for m in menu],
                 "answer": choice,
                 "by": by,
+                **({"requested_by": requested} if requested else {}),
                 "invalid": invalid,
                 "result": result or None,
                 "hard_before": hb if isinstance(hb, int) and not isinstance(hb, bool) else None,

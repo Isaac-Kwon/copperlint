@@ -53,6 +53,7 @@
         "menu": {"type": "array", "items": {"$ref": "#/$defs/menuItem"}},
         "sent_text": {"type": ["string", "null"]},
         "answer": {"type": ["integer", "null"], "minimum": 0, "description": "Menu position applied, null for none."},
+        "requested_by": {"const": "person", "description": "the person pressed Let copperlint decide this step; the policy answered at that request"},
         "by": {"type": "string", "description": "model, person, policy, policy:invalid, policy:abstain, policy:provider, policy:context"},
         "invalid": {"type": "integer", "minimum": 0},
         "result": {"type": ["string", "null"]},
