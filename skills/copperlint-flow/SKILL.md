@@ -1,6 +1,6 @@
 ---
 name: copperlint-flow
-description: Take a KiCad board from a finished schematic to a placed, checked board with copperlint, stage by stage (parts, outline, datasheets, plan, approval, placement, HARD findings, edge connectors, DRC). Use when the user asks to "go from schematic to placement", "place this new board", "what is next for this board", or brings a plan made by another tool. Starts at whatever stage the board has reached. Not for routing.
+description: Take a KiCad board from a finished schematic to a placed, checked board with copperlint, stage by stage (parts, outline, datasheets, plan, approval, assembly of large boards, placement, HARD findings, edge connectors, DRC). Use when the user asks to "go from schematic to placement", "place this new board", "what is next for this board", or brings a plan made by another tool. Starts at whatever stage the board has reached. Not for routing.
 ---
 
 # copperlint flow: schematic to placed board
@@ -10,7 +10,7 @@ stage that is next, stop where a person must decide, and say what comes after.
 
 ## Where the board stands
 
-`get_flow` (MCP) or `copperlint flow BOARD` (terminal) lists ten stages with a status each: `done`, `todo`,
+`get_flow` (MCP) or `copperlint flow BOARD` (terminal) lists eleven stages with a status each: `done`, `todo`,
 `optional`, `waiting` (an earlier stage it needs is not done) or `skipped` (a person chose to go on without
 it). `current` is the first `todo` or `waiting` stage. Every status is read from the board, the intent file,
 the document store and the last lint and DRC; nothing records which tool ran. So work done elsewhere counts:
@@ -31,6 +31,7 @@ Never redo a stage that is done. Read the flow again after every stage.
 | datasheets (optional) | person | `copperlint documents add FILE --mpn PART` for the key parts |
 | plan | you (planner) or another tool | the `copperlint-planner` skill / `plan_board` prompt; a plan from elsewhere comes in with `copperlint intent propose-merge --from PLAN.yaml --write` |
 | approve | **person only** | `copperlint intent approve --by NAME ENTRY ...` |
+| assemble (large boards) | you | applies from 80 movable parts (the plan's `assemble_min_parts`, heuristic); `get_assembly {kind: "proposal"}`, `propose_assembly {start: "proposal"}` (the `copperlint-planner` skill, "Make an assembly plan"), then the `assemble_board` prompt: `get_assembly` card, `assembly_step` |
 | place | you | `run_placer {mode: "scratch"}`, wait with `get_job {wait_s: 60}` |
 | refine | you | `run_placer {mode: "improve"}`, then the `copperlint-placer` skill loop |
 | edges | person, in KiCad | cut the board edge at the tab ends the stage lists (offline: `copperlint place ... --split-edge-tabs` writes a copy) |
@@ -45,6 +46,21 @@ Never redo a stage that is done. Read the flow again after every stage.
 - Never write the board file or any project file by hand. The placer's result reaches KiCad as one undoable
   step; offline sessions write only a separate copy.
 - Locked and held parts (parts the person moved) never move; parts with copper attached stay too.
+
+## Assembling a large board
+
+The `assemble` stage sits between approve and place. Below the threshold it is `optional` ("Small board: place
+it directly"). Above it, with no plan, make one (the planner skill), then run it one cluster at a time with
+`assembly_step`; each step is one undoable KiCad step with the HARD gate. The stage is done when every cluster
+is `placed` or `skipped`; `place` then usually has nothing left. The plan review is optional and the run never
+waits on it: offered once, and when the person says to go on, `propose_assembly` with `{op: "review", state:
+"skipped"}` records that (you are the actor). Only a person marks the plan `reviewed`. The stage is skippable by
+the person like the others.
+
+## Waiting for jobs
+
+Wait, do not poll. `assembly_step` waits up to `wait_s` itself; for `run_placer` and `run_drc` call `get_job`
+at most once every 20 seconds and do nothing in between.
 
 ## Placing
 

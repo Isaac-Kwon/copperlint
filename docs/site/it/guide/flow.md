@@ -1,10 +1,10 @@
 ---
-translates: 8521f8155252
+translates: 8022ec7a86c6
 ---
 
 # Dallo schema alla scheda piazzata
 
-Lo schema è finito e vuoi una scheda piazzata. copperlint porta la scheda attraverso dieci fasi, dai componenti dello schema
+Lo schema è finito e vuoi una scheda piazzata. copperlint porta la scheda attraverso undici fasi, dai componenti dello schema
 fino a un piazzamento che supera il DRC di KiCad, e mostra in ogni momento quale fase viene dopo e come farla: in KiCad,
 nella finestra di copperlint, da riga di comando o tramite un agente di coding. Ogni fase che spetta a te ha un pulsante
 nella finestra di copperlint; non ti serve mai un terminale. I comandi ci sono per chi preferisce usarlo.
@@ -24,10 +24,11 @@ conta come il lavoro fatto qui.
 | 4 | Datasheet (facoltativo) | ogni gruppo di componenti con un IC ha un datasheet archiviato | tu: *Add datasheets* nella finestra |
 | 5 | Piano | il file di intent ha delle voci | l'[agente planner](planner.md), o un piano fatto altrove |
 | 6 | Approvare il piano | non resta nessuna voce proposta e il file non ha errori | **solo tu**: *Review and approve the plan* nella finestra |
-| 7 | Primo piazzamento | ogni componente mobile è sulla scheda, ogni connettore di bordo sul suo bordo | il [placer](placer.md) |
-| 8 | Eliminare le violazioni HARD | il report di lint non ha violazioni HARD | il placer, l'[agente placer](placer-agent.md), o tu |
-| 9 | Connettori di bordo | il contorno gira attorno a ogni linguetta dei connettori di bordo | tu, in KiCad (offline: una copia piazzata) |
-| 10 | Controllo DRC | il DRC di KiCad passa su questo piazzamento | copperlint esegue `kicad-cli` |
+| 7 | Assemblare a passi (schede grandi) | ogni cluster del piano di assemblaggio è piazzato o saltato (facoltativa sotto 80 componenti mobili) | un agente di codice, da un piano dell'[agente planner](planner.md) |
+| 8 | Primo piazzamento | ogni componente mobile è sulla scheda, ogni connettore di bordo sul suo bordo | il [placer](placer.md) |
+| 9 | Eliminare le violazioni HARD | il report di lint non ha violazioni HARD | il placer, l'[agente placer](placer-agent.md), o tu |
+| 10 | Connettori di bordo | il contorno gira attorno a ogni linguetta dei connettori di bordo | tu, in KiCad (offline: una copia piazzata) |
+| 11 | Controllo DRC | il DRC di KiCad passa su questo piazzamento | copperlint esegue `kicad-cli` |
 
 Ogni stato è uno tra: *completata*, *da fare*, *facoltativa* (utile, ma niente la aspetta), *in attesa* (una fase
 precedente di cui ha bisogno non è completata; il flusso dice quale) o *saltata*. La fase **corrente** è la prima da fare o
@@ -36,6 +37,16 @@ in attesa. Quando non ne resta nessuna, la scheda è piazzata e controllata, e p
 Dopo l'aggiornamento dallo schema, i componenti nuovi possono stare ovunque accanto alla scheda: il primo piazzamento li
 mette sopra. Un connettore di bordo la cui impronta porta una propria linguetta Edge.Cuts (un bordo di scheda PCIe o M.2)
 viene messo sul bordo della scheda con la linguetta rivolta verso l'esterno.
+
+## Schede grandi: assemblare a passi
+
+Una scheda con 80 o più componenti mobili (soglia euristica; la imposta `params.assemble_min_parts` nel piano di assemblaggio) è troppo per una sola esecuzione del placer, e un piccolo modello locale non vi trova appigli. La fase *assemblare* la costruisce invece a pezzi. Sta tra l'approvazione e il primo piazzamento ed è *facoltativa* su una scheda piccola («Small board: place it directly»).
+
+1. **Piano.** Un agente di codice crea il piano di assemblaggio con gli strumenti MCP: `get_assembly` con `kind: proposal` mostra i cluster proposti (un IC con i componenti che una regola di piazzamento gli lega, annidati sotto blocchi funzionali), e `propose_assembly` con `start: proposal` lo scrive in `copperlint/assembly.yaml` accanto al file di intent. Ordina i cluster per criticità, assegna le regioni ai blocchi analogici e digitali e stabilisce quanto un condensatore di disaccoppiamento può cedere. Il piano non è un intent di progetto e non richiede approvazione; il file della scheda non viene mai toccato.
+2. **Revisione (facoltativa).** Puoi leggere il piano e segnarlo come rivisto nella finestra. Se dici all'agente di andare avanti senza revisione, registra la revisione come *saltata* con il proprio nome. Solo tu imposti *rivisto*. L'esecuzione non aspetta né l'una né l'altra.
+3. **Esecuzione.** Il prompt `assemble_board` (in Claude Code: `/mcp__copperlint__assemble_board`) percorre il piano un cluster alla volta: `get_assembly` mostra il passo corrente come una piccola scheda, `assembly_step` risponde (accettare, scegliere un candidato, riprovare, dividere, unire a un altro cluster o saltare; `auto` applica la politica predefinita). Ogni passo applicato è un passo KiCad annullabile, controllato come gli altri rispetto al conteggio HARD. I cluster vengono costruiti accanto al contorno e poi messi sulla scheda.
+
+La fase è conclusa quando ogni cluster è piazzato o saltato; il primo piazzamento di solito non ha più nulla da fare. Puoi saltare la fase come quelle facoltative.
 
 ## Dove vederlo
 
@@ -104,7 +115,7 @@ che arriva già approvata o che cambierebbe una voce approvata. Il prompt `zero_
 **Una scheda piazzata a mano.** Il primo piazzamento è completato quando ogni componente mobile è sulla scheda; il flusso
 prosegue con le violazioni HARD.
 
-**Andare avanti senza una fase.** Profilo del fornitore, datasheet, piano, approvazione, connettori di bordo e controllo DRC
+**Andare avanti senza una fase.** Profilo del fornitore, datasheet, piano, approvazione, assemblaggio, connettori di bordo e controllo DRC
 si possono saltare; componenti, contorno, piazzamento e violazioni HARD no. Saltare è un'azione di una persona e registra chi
 e quando: premi *Skip this stage* nella finestra, oppure da terminale:
 

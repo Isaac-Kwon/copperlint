@@ -38,7 +38,7 @@ def test_prompt_texts_only_name_real_tools_and_agree_with_the_instructions() -> 
     tools = {t.name for t in schemas.TOOLS}
     for p in prompts.PROMPTS:
         text = prompts.get_prompt(p.name, {})["messages"][0]["content"]["text"]
-        assert "get_lint_report" in text or p.name == "plan_board"
+        assert "get_lint_report" in text or p.name in ("plan_board", "assemble_board")
         assert p.name in INSTRUCTIONS
         for word in ("list_sessions", "open_session"):
             assert word in text and word in tools
@@ -70,7 +70,7 @@ def test_bad_prompt_requests_are_refused(name: str, args: dict[str, Any]) -> Non
 def test_prompts_over_the_endpoint(env: Env) -> None:
     c = env.client()
     lst = c.rpc("prompts/list").json()["result"]["prompts"]
-    assert [p["name"] for p in lst] == ["zero_to_placing", "plan_board", "place_board"]
+    assert [p["name"] for p in lst] == ["zero_to_placing", "plan_board", "assemble_board", "place_board"]
     got = c.rpc("prompts/get", {"name": "plan_board", "arguments": {"session_id": "s1"}}).json()["result"]
     assert got["messages"][0]["role"] == "user"
     assert "session s1" in got["messages"][0]["content"]["text"]
@@ -78,3 +78,31 @@ def test_prompts_over_the_endpoint(env: Env) -> None:
     assert bad["error"]["code"] == -32602
     assert c.rpc("prompts/get", {"name": "nope"}).json()["error"]["code"] == -32602
     assert c.rpc("prompts/get", {"arguments": {}}).json()["error"]["code"] == -32602
+
+
+def test_assemble_board_prompt_is_short_and_names_the_assembly_tools() -> None:
+    for args in ({}, {"session_id": "s1", "focus": SAMPLE["focus"]}, {"board_path": SAMPLE["board_path"]}):
+        text = prompts.get_prompt("assemble_board", args)["messages"][0]["content"]["text"]
+        assert len(text) <= 1500
+        for name in (
+            "get_assembly",
+            "assembly_step",
+            "propose_assembly",
+            "step_id",
+            "default",
+            "needs_person",
+        ):
+            assert name in text
+        assert "Do not poll" in text
+    text = prompts.get_prompt("assemble_board", {})["messages"][0]["content"]["text"]
+    assert "split, merge_into and skip" in text
+
+
+def test_the_flow_prompts_know_the_assemble_stage_and_the_wait_rule() -> None:
+    zero = prompts.get_prompt("zero_to_placing", {})["messages"][0]["content"]["text"]
+    assert "- assemble:" in zero
+    assert zero.index("- approve:") < zero.index("- assemble:") < zero.index("- place:")
+    assert "assembly_step" in zero and "go on without a review" in zero
+    assert "Wait, do not poll" in zero
+    place = prompts.get_prompt("place_board", {})["messages"][0]["content"]["text"]
+    assert "assemble_board" in place and "Wait, do not poll" in place

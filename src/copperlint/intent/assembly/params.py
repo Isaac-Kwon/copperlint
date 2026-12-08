@@ -34,6 +34,8 @@ PARAM_DOCS: Final[dict[str, str]] = {
     "fill_with_slack": "placed bodies stay rigid during fill unless true",
     "interleave": "stage a root's subtree, then place it, before the next root",
     "seed": "base seed of the runner",
+    "assemble_min_parts": "(heuristic) movable parts from which the flow offers the assemble stage; a flow "
+    "threshold, not part of the plan hash",
     "attach_netlist_glue": "two-pin parts on one seed's signal nets join its leaf (off: they stay out)",
 }
 
@@ -61,6 +63,8 @@ class Params:
     interleave: bool = True
     seed: int = 1
     attach_netlist_glue: bool = False
+    assemble_min_parts: int = 80
+    """(heuristic) the flow applies the assemble stage from this many movable parts; not hashed."""
     area_factor_permille: int = field(default=1300, repr=False)
     """(heuristic) courtyard area times this, for the body area estimate (not a file field)."""
 
@@ -92,6 +96,7 @@ class Params:
             "interleave": self.interleave,
             "seed": self.seed,
             "attach_netlist_glue": self.attach_netlist_glue,
+            "assemble_min_parts": self.assemble_min_parts,
         }
 
     def hash_form(self) -> dict[str, Any]:
@@ -175,6 +180,7 @@ def from_doc(doc: Any, base: Params = DEFAULT) -> Params:
             "interleave",
             "seed",
             "attach_netlist_glue",
+            "assemble_min_parts",
         ),
     )
     p = base
@@ -232,6 +238,11 @@ def from_doc(doc: Any, base: Params = DEFAULT) -> Params:
     for name in ("fill_with_slack", "interleave", "attach_netlist_glue"):
         if name in top:
             p = replace(p, **{name: _bool(top[name], f"params.{name}")})
+    if "assemble_min_parts" in top:
+        p = replace(
+            p,
+            assemble_min_parts=_int(top["assemble_min_parts"], "params.assemble_min_parts", 1, 100_000),
+        )
     if "seed" in top:
         p = replace(p, seed=_int(top["seed"], "params.seed", 0, 2_147_483_647))
     return p

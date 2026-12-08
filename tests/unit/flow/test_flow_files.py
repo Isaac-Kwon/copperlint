@@ -10,7 +10,7 @@ import pytest
 from unit.io.boards import OUTLINE, board, footprint
 
 from copperlint.cli import main
-from copperlint.flow.inputs import build, edge_tabs, intent_counts, off_board
+from copperlint.flow.inputs import assembly_inputs, build, edge_tabs, intent_counts, off_board
 from copperlint.flow.model import evaluate
 from copperlint.flow.state import STATE_SCHEMA, StateError, dumps, load, parse, set_skip, state_path
 from copperlint.io.kicad_file.reader import parse_board
@@ -116,6 +116,59 @@ def test_inputs_from_a_board_without_an_outline() -> None:
     assert evaluate(fi)["current"] == "outline"
 
 
+def _inputs(body: str, **extra: object) -> object:
+    r = parse_board(board(body))
+    return build(
+        mode="file",
+        board_path="b.kicad_pcb",
+        intent_path=None,
+        static=r.static,
+        placement=r.placement,
+        warnings=[w.kind for w in r.warnings],
+        report_body={"summary": {"hard": 0, "soft_cost": 0.0, "by_rule": {}}},
+        intent_doc=None,
+        intent_errors=0,
+        records=[],
+        drc_hard=None,
+        skipped={},
+        **extra,  # type: ignore[arg-type]
+    )
+
+
+def _parts(n: int) -> str:
+    return "".join(
+        footprint(f"R{i}", f"{101 + i % 18} {101 + i // 18}", uuid=f"u{i}", path=f"/x/r{i}") for i in range(n)
+    )
+
+
+def test_a_synthetic_big_board_shows_assemble_as_the_current_stage() -> None:
+    fi = _inputs(
+        _parts(85)
+        + footprint("R999", "150 110", uuid="far").replace("(at 150 110)", "(at 150 110) (locked yes)")
+    )
+    assert fi.movable == 85  # type: ignore[attr-defined]
+    out = evaluate(fi)  # type: ignore[arg-type]
+    st = {s["id"]: s["status"] for s in out["stages"]}
+    assert st["assemble"] == "todo" and st["plan"] == "todo"
+    small = evaluate(_inputs(_parts(20)))  # type: ignore[arg-type]
+    assert {s["id"]: s["status"] for s in small["stages"]}["assemble"] == "optional"
+
+
+def test_the_plan_file_feeds_the_flow_and_its_param_sets_the_threshold() -> None:
+    from copperlint.intent.assembly.model import loads
+
+    doc = loads((ROOT / "schemas" / "examples" / "assembly.example.yaml").read_text(encoding="utf-8"))
+    doc["params"]["assemble_min_parts"] = 10
+    fi = _inputs(_parts(20), assembly_path="copperlint/assembly.yaml", assembly_doc=doc)
+    assert fi.assemble_min_parts == 10  # type: ignore[attr-defined]
+    a = fi.assembly  # type: ignore[attr-defined]
+    assert a.exists and sum(a.counts.values()) == len(doc["clusters"])
+    assert assembly_inputs(None, None) is None
+    assert not assembly_inputs("p.yaml", None).exists  # type: ignore[union-attr]
+    out = evaluate(fi)  # type: ignore[arg-type]
+    assert {s["id"]: s["status"] for s in out["stages"]}["assemble"] in ("todo", "done")
+
+
 # --------------------------------------------------------------------------- command line
 
 
@@ -138,7 +191,7 @@ def test_the_command_prints_the_flow_and_records_a_skip(
     assert out["schema"] == "copperlint/flow@0" and out["current"] == "plan"
     assert main(["flow", str(fixture_copy), "--skip", "plan", "--by", "A. Designer"]) == 0
     text = capsys.readouterr().out
-    assert "> [todo] 10. DRC check" in text
+    assert "> [todo] 11. DRC check" in text
     assert "skipped by A. Designer" in text
     assert fixture_copy.read_bytes() == before
 

@@ -27,6 +27,7 @@ params:
   interleave: true
   seed: 1
   attach_netlist_glue: false
+  assemble_min_parts: 80
 clusters:
 - id: blk-analog-ch1
   label: analog channel 1

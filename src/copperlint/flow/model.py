@@ -36,6 +36,7 @@ STAGES: Final = (
     "datasheets",
     "plan",
     "approve",
+    "assemble",
     "place",
     "refine",
     "edges",
@@ -48,15 +49,18 @@ TITLES: Final[Mapping[str, str]] = {
     "datasheets": "Datasheets of the key parts",
     "plan": "Plan (design intent)",
     "approve": "Approve the plan",
+    "assemble": "Assemble large boards in steps",
     "place": "First placement",
     "refine": "Clear the HARD findings",
     "edges": "Edge connectors",
     "check": "DRC check",
 }
-SKIPPABLE: Final = frozenset({"fab", "datasheets", "plan", "approve", "edges", "check"})
+SKIPPABLE: Final = frozenset({"fab", "datasheets", "plan", "approve", "assemble", "edges", "check"})
 """Stages a person may skip. Parts, outline and placement are the job itself."""
 
 MAX_LISTED = 12
+DEFAULT_ASSEMBLE_MIN_PARTS: Final = 80
+"""(heuristic) movable parts from which the assemble stage applies; refitted on the bench."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,6 +79,19 @@ class Skip:
     by: str
     at: str
     note: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class AssemblyInputs:
+    """The assembly plan file as the flow sees it (``copperlint.intent.assembly.model.summary``)."""
+
+    path: str | None
+    exists: bool
+    counts: Mapping[str, int] = field(default_factory=lambda: {})
+    """Clusters by status: ``todo``, ``staged``, ``placed``, ``skipped``."""
+    review_effective: str = "none"
+    """``none``, ``reviewed`` or ``skipped``; the run never waits on it."""
+    warnings: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,6 +125,11 @@ class FlowInputs:
     drc_hard: int | None = None
     """KiCad DRC errors on the current state; ``None`` when DRC has not run on it."""
     skipped: Mapping[str, Skip] = field(default_factory=lambda: {})
+    movable: int = 0
+    """Parts the placer may move (not locked, not an edge connector tab)."""
+    assembly: AssemblyInputs | None = None
+    assemble_min_parts: int = DEFAULT_ASSEMBLE_MIN_PARTS
+    """Boards with fewer movable parts are placed directly (the plan's ``params.assemble_min_parts``)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -327,6 +349,80 @@ def evaluate(fi: FlowInputs) -> dict[str, Any]:
     else:
         stages["approve"] = _Stage(
             "approve", "done", f"{_n(fi.approved, 'entry', 'entries')} approved.", (*review_ui, review)
+        )
+
+    # assemble ----------------------------------------------------------------------------------------
+    asm_agent = Action(
+        "agent",
+        "Plan and run it with a coding agent",
+        prompt="assemble_board",
+        tool="propose_assembly",
+        text="In Claude Code: /mcp__copperlint__assemble_board. The copperlint-planner skill makes the plan "
+        "(get_assembly kind proposal, then propose_assembly start proposal); assembly_step runs it one "
+        "undoable step at a time.",
+    )
+    asm_plan = Action(
+        "agent",
+        "Write the proposed assembly plan",
+        tool="propose_assembly",
+        text="propose_assembly with start proposal writes the proposer's draft to copperlint/assembly.yaml "
+        "(never the board). The review is optional; the run never waits on it.",
+    )
+    asm_review = Action(
+        "file",
+        "Review the plan",
+        text="Optional: read copperlint/assembly.yaml (the clusters, their order and regions) and mark it "
+        "reviewed in the copperlint window. Telling the agent to go on records the review as skipped.",
+    )
+    asm_actions = (asm_agent, asm_plan)
+    asm = fi.assembly
+    counts = dict(asm.counts) if asm is not None and asm.exists else {}
+    total = sum(counts.values())
+    open_n = counts.get("todo", 0) + counts.get("staged", 0)
+    if not fi.outline:
+        stages["assemble"] = _Stage(
+            "assemble", "waiting", "Assembly needs the board outline.", asm_actions, needs=("outline",)
+        )
+    elif total and not open_n:
+        stages["assemble"] = _Stage(
+            "assemble",
+            "done",
+            f"Every cluster is placed or skipped ({counts.get('placed', 0)} placed, "
+            f"{counts.get('skipped', 0)} skipped).",
+            asm_actions,
+            details={"counts": counts},
+        )
+    elif fi.movable < fi.assemble_min_parts and not total:
+        stages["assemble"] = _Stage(
+            "assemble",
+            "optional",
+            f"Small board ({_n(fi.movable, 'movable part')}, the stage starts at "
+            f"{fi.assemble_min_parts}): place it directly.",
+            asm_actions,
+        )
+    elif total:
+        done_n = counts.get("placed", 0) + counts.get("skipped", 0)
+        extra = (asm_review,) if asm is not None and asm.review_effective == "none" else ()
+        stages["assemble"] = _Stage(
+            "assemble",
+            "todo",
+            f"{done_n} of {_n(total, 'cluster')} placed or skipped.",
+            (*asm_actions, *extra),
+            needs=("outline",),
+            details={"counts": counts},
+        )
+    elif asm is not None and asm.exists:
+        stages["assemble"] = _Stage(
+            "assemble", "todo", "The assembly plan has no clusters.", asm_actions, needs=("outline",)
+        )
+    else:
+        stages["assemble"] = _Stage(
+            "assemble",
+            "todo",
+            f"{_n(fi.movable, 'movable part')}: too many to place in one run. Make an assembly plan, "
+            "then place it cluster by cluster.",
+            asm_actions,
+            needs=("outline",),
         )
 
     # place -------------------------------------------------------------------------------------------

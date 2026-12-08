@@ -55,6 +55,46 @@ its tools. Field lists and tables are in `references/`.
    `get_planner_context kind=verify`: every cited entry must be `ok`.
 8. **Hand over** (see below). Stop. Placing is not yours.
 
+## Make an assembly plan
+
+For a large board (the flow's `assemble` stage is `todo`, 80 or more movable parts by default) you also plan
+the order in which the board is built. The plan is a file (`copperlint/assembly.yaml`), not design intent: it
+needs no approval, and a person may review it, optionally. It restricts where the placer searches; what is too
+far stays judged by the lint.
+
+1. **Start from the draft.** `get_assembly {kind: "proposal"}` shows the proposer's clusters, the loose parts
+   and, when a plan exists, the diff. `propose_assembly {start: "proposal"}` writes it (with a plan already
+   there: `replace: true` and `expected_plan_hash`). Read it with `get_assembly {kind: "plan"}` and
+   `{kind: "cluster", cluster}`.
+2. **Nest functional blocks.** A leaf is an IC with the parts a lint rule ties to it (decaps, load caps, feedback
+   node, ESD, filters). Put leaves under one block per function (a converter with its reference and driver, a
+   regulator stage, a connector with its protection): `add` the block, `set_parent` the leaves. There is no size
+   cap; a block grows with the function.
+3. **Ties follow the functional lint.** Move a part into a leaf (`move_members`) only when a placement rule ties
+   it there. A part no rule ties stays loose and is filled in later; do not force it into a cluster.
+4. **Bulk capacitors** join a leaf only when its home is a regulator or a power stage (an input or output
+   capacitor tied by a PWR rule); otherwise they belong to the power block above.
+5. **Order by criticality.** `set {order}`: anchors and edge connectors first, then converters and references,
+   clocks, switcher hot loops, analog front ends, then by connectivity to what is already placed.
+6. **Regions.** `set_region` gives a block an area of the board, with a domain of `analog`, `digital` or `power`
+   and, when it belongs to an edge band, the edge. Keep analog and digital domains apart; put a converter on
+   the border between them.
+7. **Slack.** Where a decap must give way to the power or ground plane layout, `set {member_slack_mm}` on that
+   member. If the datasheet allows the larger distance, propose the matching per-instance PROX-DECAP limit with
+   `propose_intent` and its citation (a person approves that, not the plan). Never loosen a limit to make a
+   finding go away.
+8. **Staging** is beside the outline, always; only a leaf whose seed is locked or held is built where the seed
+   stands. Do not set `staging.at` to anything else without the person's say.
+9. **Dry run, then write.** `dry_run: true` first, at most 20 ops per call, read every result row. Then say, in a
+   few lines, what changed and why (clusters added, nesting, order, regions, slack) and the `warnings`.
+10. **Review.** It is optional and the run never waits on it. When the person says to go on without one, send
+    `{op: "review", state: "skipped"}`; that records you as the actor. Never mark the plan `reviewed` (only a
+    person does, in the window) and never mark it skipped on your own.
+
+The executor is the `assemble_board` prompt (`get_assembly` card, `assembly_step`); you do not run it from here.
+After a plan write, tell the person to run `assemble_board`, or continue yourself if they asked for the whole
+flow.
+
 ## What you tell the person
 
 You are the one who read the datasheets, so the person is the second pair of eyes. Close with:

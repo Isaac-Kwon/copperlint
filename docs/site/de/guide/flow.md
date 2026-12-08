@@ -1,10 +1,10 @@
 ---
-translates: 8521f8155252
+translates: 8022ec7a86c6
 ---
 
 # Vom Schaltplan zur platzierten Platine
 
-Ihr Schaltplan ist fertig, und Sie möchten ein platziertes Board. copperlint führt das Board durch zehn Stufen, von den
+Ihr Schaltplan ist fertig, und Sie möchten ein platziertes Board. copperlint führt das Board durch elf Stufen, von den
 Bauteilen des Schaltplans bis zu einer Platzierung, die KiCads DRC besteht, und zeigt jederzeit, welche Stufe als Nächstes
 kommt und wie sie geht: in KiCad, im copperlint-Fenster, auf der Kommandozeile oder über einen Coding-Agenten. Jede Stufe, die bei Ihnen liegt, hat im copperlint-Fenster einen Knopf; ein
 Terminal brauchen Sie nie. Die Befehle gibt es für alle, die lieber eines benutzen.
@@ -24,10 +24,11 @@ Kontur: All das zählt genauso wie hier geleistete Arbeit.
 | 4 | Datenblätter (optional) | jede IC-Bauteilgruppe hat ein gespeichertes Datenblatt | Sie: *Add datasheets* im Fenster |
 | 5 | Plan | die Intent-Datei hat Einträge | der [Planner-Agent](planner.md) oder ein anderswo erstellter Plan |
 | 6 | Plan freigeben | kein vorgeschlagener Eintrag ist übrig und die Datei hat keine Fehler | **nur Sie**: *Review and approve the plan* im Fenster |
-| 7 | Erste Platzierung | jedes bewegliche Bauteil liegt auf dem Board, jeder Randstecker an seinem Rand | der [Placer](placer.md) |
-| 8 | HARD-Befunde beseitigen | der Lint-Bericht hat keinen HARD-Befund | der Placer, der [Placer-Agent](placer-agent.md) oder Sie |
-| 9 | Randstecker | die Kontur läuft um jede Steckerzunge herum | Sie, in KiCad (offline: eine platzierte Kopie) |
-| 10 | DRC-Prüfung | KiCads DRC besteht für diese Platzierung | copperlint startet `kicad-cli` |
+| 7 | In Schritten zusammenbauen (große Boards) | jeder Cluster des Montageplans ist platziert oder übersprungen (unter 80 beweglichen Bauteilen optional) | ein Coding-Agent, nach einem Plan des [Planner-Agenten](planner.md) |
+| 8 | Erste Platzierung | jedes bewegliche Bauteil liegt auf dem Board, jeder Randstecker an seinem Rand | der [Placer](placer.md) |
+| 9 | HARD-Befunde beseitigen | der Lint-Bericht hat keinen HARD-Befund | der Placer, der [Placer-Agent](placer-agent.md) oder Sie |
+| 10 | Randstecker | die Kontur läuft um jede Steckerzunge herum | Sie, in KiCad (offline: eine platzierte Kopie) |
+| 11 | DRC-Prüfung | KiCads DRC besteht für diese Platzierung | copperlint startet `kicad-cli` |
 
 Jeder Status ist einer von: *erledigt*, *zu tun*, *optional* (lohnt sich, aber nichts wartet darauf), *wartend* (eine
 frühere Stufe, die sie braucht, ist nicht erledigt; der Ablauf sagt, welche) oder *übersprungen*. Die **aktuelle** Stufe
@@ -37,6 +38,16 @@ das Routing in KiCad.
 Neue Bauteile dürfen nach der Aktualisierung aus dem Schaltplan irgendwo neben dem Board liegen: Die erste Platzierung setzt
 sie darauf. Ein Randstecker, dessen Footprint eine eigene Edge.Cuts-Zunge trägt (eine PCIe- oder M.2-Kartenkante), wird mit
 nach außen zeigender Zunge an den Board-Rand gesetzt.
+
+## Große Boards: in Schritten zusammenbauen
+
+Ein Board mit 80 oder mehr beweglichen Bauteilen (ein heuristischer Schwellenwert; `params.assemble_min_parts` im Montageplan setzt ihn) ist für einen einzigen Placer-Lauf zu viel, und ein kleines lokales Modell findet darin keinen Halt. Die Stufe *Zusammenbauen* baut es stattdessen in Stücken auf. Sie liegt zwischen Freigabe und erster Platzierung und ist auf einem kleinen Board *optional* („Small board: place it directly“).
+
+1. **Plan.** Ein Coding-Agent erstellt den Montageplan über die MCP-Werkzeuge: `get_assembly` mit `kind: proposal` zeigt die Entwurfs-Cluster (ein IC mit den Bauteilen, die eine Platzierungsregel an ihn bindet, geschachtelt unter Funktionsblöcken), und `propose_assembly` mit `start: proposal` schreibt ihn nach `copperlint/assembly.yaml` neben die Intent-Datei. Er ordnet die Cluster nach Kritikalität, gibt analogen und digitalen Blöcken ihre Bereiche und legt fest, wie weit ein Entkopplungskondensator ausweichen darf. Der Plan ist kein Design-Intent und braucht keine Freigabe; die Board-Datei wird nie angefasst.
+2. **Prüfung (optional).** Sie können den Plan lesen und im Fenster als geprüft markieren. Sagen Sie dem Agenten, er solle ohne Prüfung weitermachen, vermerkt er die Prüfung unter seinem Namen als *übersprungen*. Nur Sie setzen *geprüft*. Der Lauf wartet auf keines von beiden.
+3. **Lauf.** Der Prompt `assemble_board` (in Claude Code: `/mcp__copperlint__assemble_board`) arbeitet den Plan Cluster für Cluster ab: `get_assembly` zeigt den aktuellen Schritt als kleine Karte, `assembly_step` beantwortet ihn (annehmen, einen Kandidaten wählen, wiederholen, teilen, in einen anderen Cluster einfügen oder überspringen; `auto` führt die Standardstrategie aus). Jeder angewendete Schritt ist ein rückgängig zu machender KiCad-Schritt und wird wie jeder andere gegen die HARD-Zahl geprüft. Die Cluster werden neben der Kontur aufgebaut und dann auf das Board gesetzt.
+
+Die Stufe ist erledigt, wenn jeder Cluster platziert oder übersprungen ist; die erste Platzierung hat dann meist nichts mehr zu tun. Sie können die Stufe wie die optionalen überspringen.
 
 ## Wo Sie es sehen
 
@@ -105,7 +116,7 @@ Begründung jeden Eintrag ab, der bereits freigegeben ankommt oder einen freigeg
 **Ein von Hand platziertes Board.** Die erste Platzierung ist erledigt, sobald jedes bewegliche Bauteil auf dem Board liegt;
 der Ablauf geht mit den HARD-Befunden weiter.
 
-**Ohne eine Stufe weitermachen.** Fertigerprofil, Datenblätter, Plan, Freigabe, Randstecker und DRC-Prüfung lassen sich
+**Ohne eine Stufe weitermachen.** Fertigerprofil, Datenblätter, Plan, Freigabe, Zusammenbau, Randstecker und DRC-Prüfung lassen sich
 überspringen; Bauteile, Kontur, Platzierung und HARD-Befunde nicht. Überspringen ist die Handlung einer Person und hält fest,
 wer und wann: Drücken Sie im Fenster *Skip this stage* oder gehen Sie im Terminal so vor:
 

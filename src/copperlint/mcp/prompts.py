@@ -1,5 +1,5 @@
-"""MCP prompts: ``zero_to_placing`` (the whole flow), ``plan_board`` (planner), ``place_board`` (placer
-loop).
+"""MCP prompts: ``zero_to_placing`` (the whole flow), ``plan_board`` (planner), ``assemble_board`` (staged
+assembly of a large board), ``place_board`` (placer loop).
 
 A prompt is a text template the client shows the person (a slash command in Claude Code). It only tells
 the agent which tools to call in which order; it runs nothing. The wording follows the server
@@ -64,6 +64,13 @@ PROMPTS: tuple[Prompt, ...] = (
         "Plan the board (propose design intent)",
         "Planner: read the parts and datasheets, propose cited design intent for a person to approve. "
         "Does not place parts.",
+        _COMMON_ARGS,
+    ),
+    Prompt(
+        "assemble_board",
+        "Assemble the board in steps (large boards)",
+        "Executor: run the assembly plan one cluster at a time with get_assembly and assembly_step. Makes "
+        "no plan of its own beyond split, merge and skip.",
         _COMMON_ARGS,
     ),
     Prompt(
@@ -146,9 +153,38 @@ def _plan(args: dict[str, str]) -> str:
         "converter / reference / ground roles, then structure); guesses marked (heuristic); required inputs "
         "and parts without datasheet; the commands `copperlint intent check` and `copperlint intent approve "
         '--by "NAME" section/id`. Stop.\n'
+        "9. Assembly plan (large boards: get_flow shows the assemble stage). get_assembly "
+        "kind=proposal, then "
+        "propose_assembly start=proposal; nest functional blocks, order by criticality, add regions, set "
+        "slack where a decap must give way (and propose the matching limit with propose_intent); say what "
+        "changed and why. Never set the assembly review to skipped unless the person says to go on without "
+        "a review; only a person marks it reviewed.\n"
         "Never: approve or edit an approved entry; invent a number, page or quote; set a limit without a "
         "citation (leave it as required input); move parts (no apply_actions, apply_fix, begin, commit); "
         "write any file by hand."
+    )
+
+
+def _assemble(args: dict[str, str]) -> str:
+    start, target = _target(args)
+    return (
+        f"You run the copperlint assembly of {target}, one cluster at a time. Each applied step is one "
+        "undoable KiCad step with the HARD gate; you do not change design intent.\n"
+        f"{_focus(args)}\n"
+        f"1. Session. {start}\n"
+        "2. Plan. get_assembly kind=summary. No plan yet: use the copperlint-planner skill (get_assembly "
+        "kind=proposal, propose_assembly start=proposal), or ask the person. The plan review is optional "
+        "and never blocks the run.\n"
+        "3. Loop. get_assembly kind=card, then assembly_step with the card's step_id and, normally, the "
+        "card's `default` answer. retry once when local score or new_hard looks wrong. needs_person: show "
+        "the card and ask. blocked: tell the person why (held, no_outline, no_plan).\n"
+        "4. Edits. Only split, merge_into and skip. Anything else about the plan is the planner's job.\n"
+        "5. Waiting. Do not poll. assembly_step waits up to wait_s itself; answer auto with max_steps for "
+        "the routine tail, and if the result is running, call get_job once per 20 s and nothing between. "
+        "stale_step: read the card again.\n"
+        "6. Done. The card's status is done. Say what is placed, skipped and why; place_board and the lint "
+        "loop come next.\n"
+        "Never: edit an approved entry; set the review to reviewed; write any file by hand."
     )
 
 
@@ -165,7 +201,8 @@ def _place(args: dict[str, str]) -> str:
         "count there means nothing. If the parts that matter have no approved intent (limits, groups, "
         "anchors, "
         "converter roles), say so and suggest the plan_board prompt; do not invent intent.\n"
-        "3. Loop. On a big board read get_lint_report view:summary first. For many parts at once, run_placer "
+        "3. Loop. (A board with 80 or more movable parts is placed by the assemble_board prompt first; "
+        "this loop polishes after it.) On a big board read get_lint_report view:summary first. For many parts at once, run_placer "
         "and wait with get_job wait_s 60, never a polling loop; cancel_job stops it. Take the fixable "
         "findings first, HARD before SOFT. preview_actions, apply_actions with "
         "expected_state_hash, read the new report, repeat. Without begin every apply is its own committed "
@@ -180,8 +217,9 @@ def _place(args: dict[str, str]) -> str:
         "writes a separate copy; the source board is never overwritten.\n"
         "6. Report, short: score before and after, what is left and why, what needs the person (a MANUAL "
         "item, a finding the intent should settle, a part you could not move).\n"
-        "Limits: 240 calls per minute, 50 steps per transaction, 1000 per session. mm and degrees in KiCad "
-        "board coordinates."
+        "Wait, do not poll: after run_placer or run_drc call get_job at most once every 20 s. Limits: 240 "
+        "calls per minute, 50 steps per transaction, 1000 per session. mm and degrees in KiCad board "
+        "coordinates."
     )
 
 
@@ -214,6 +252,11 @@ def _zero(args: dict[str, str]) -> str:
         "only).\n"
         "- approve: GATE. Say which proposed entries matter most and give the `copperlint intent approve` "
         "command from the stage. Never approve. Wait for the person.\n"
+        "- assemble: large boards only (the stage is optional below its part threshold, 80 by default). "
+        "Follow the assemble_board prompt: make the plan with the copperlint-planner skill, run it with "
+        "assembly_step. The plan review is optional and the run never waits on it; if the person says to "
+        "go on without a review, propose_assembly with op review state skipped records it. Done when every "
+        "cluster is placed or skipped.\n"
         "- place: run_placer (leave mode out: it picks scratch when most parts lie outside the outline), "
         "then get_job with wait_s 60 until done; never poll in a loop. cancel_job stops it. Report moved "
         "parts, frozen counts and the score. stale_state means the board changed during the run: get_flow, "
@@ -225,7 +268,10 @@ def _zero(args: dict[str, str]) -> str:
         "4. Skips. Only the person skips a stage: the Skip button in the copperlint window, or `copperlint "
         "flow BOARD --skip STAGE --by NAME`. If they want one skipped, give them that; you never write "
         "the flow file.\n"
-        "5. After each stage: get_flow, and one line to the person: what is done, what comes next.\n"
+        "5. Wait, do not poll. A job (run_placer, run_drc, an assembly auto run) is waited for, not "
+        "hammered: "
+        "call get_job at most once every 20 s and do nothing in between; assembly_step waits by itself "
+        "(wait_s). After each stage: get_flow, and one line to the person: what is done, what comes next.\n"
         "6. Done when current is null: the board is placed and checked; routing in KiCad comes next. Report "
         "short: stages done here, stages that were already done or skipped, what needs the person.\n"
         "Never: approve intent or edit approved entries; skip a stage yourself; write the board file or "
@@ -233,7 +279,12 @@ def _zero(args: dict[str, str]) -> str:
     )
 
 
-_RENDER = {"zero_to_placing": _zero, "plan_board": _plan, "place_board": _place}
+_RENDER = {
+    "zero_to_placing": _zero,
+    "plan_board": _plan,
+    "assemble_board": _assemble,
+    "place_board": _place,
+}
 
 
 def get_prompt(name: str, arguments: JsonDict | None) -> JsonDict:

@@ -13,11 +13,11 @@
     "intent": {"type": ["string", "null"]},
     "current": {"oneOf": [{"$ref": "#/$defs/stage_id"}, {"type": "null"}]},
     "next": {"type": "string"},
-    "stages": {"type": "array", "minItems": 10, "maxItems": 10, "items": {"$ref": "#/$defs/stage"}}
+    "stages": {"type": "array", "minItems": 11, "maxItems": 11, "items": {"$ref": "#/$defs/stage"}}
   },
   "$defs": {
     "stage_id": {
-      "enum": ["parts", "outline", "fab", "datasheets", "plan", "approve", "place", "refine", "edges", "check"]
+      "enum": ["parts", "outline", "fab", "datasheets", "plan", "approve", "assemble", "place", "refine", "edges", "check"]
     },
     "stage": {
       "type": "object",
@@ -48,7 +48,7 @@
         "kind": {"enum": ["kicad", "ui", "cli", "agent", "file"]},
         "label": {"type": "string"},
         "text": {"type": "string"},
-        "op": {"enum": ["place", "drc", "fab", "documents", "import_plan", "approve"]},
+        "op": {"enum": ["place", "drc", "fab", "documents", "import_plan", "approve", "assemble"]},
         "args": {"type": "object"},
         "command": {"type": "string"},
         "prompt": {"type": "string"},

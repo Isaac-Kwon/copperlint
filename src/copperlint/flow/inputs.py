@@ -14,7 +14,7 @@ import numpy as np
 from copperlint.core.geometry import point_in, to_board
 from copperlint.core.model import BoardStatic, Placement
 from copperlint.core.units import nm_to_mm
-from copperlint.flow.model import EdgeTab, FlowInputs, Mode, Skip
+from copperlint.flow.model import DEFAULT_ASSEMBLE_MIN_PARTS, AssemblyInputs, EdgeTab, FlowInputs, Mode, Skip
 from copperlint.intent.entries import as_map, entries_by_ref, priorities_status, status_of
 from copperlint.io.documents import DocInfo
 from copperlint.rules.builtin._edge_tab import bulges_out, edge_distance, measure, tab_points, tip_index
@@ -111,6 +111,40 @@ def key_part_rows(static: BoardStatic, records: Sequence[DocInfo]) -> list[dict[
     return [r for r in missing_rows(static, records, all_parts=False) if ics & set(r["refs"])]
 
 
+def movable_count(static: BoardStatic, placement: Placement) -> int:
+    """Parts the placer may move: not locked, not an edge connector tab."""
+    return sum(
+        1 for i, fp in enumerate(static.footprints) if not bool(placement.locked[i]) and fp.edge_tab is None
+    )
+
+
+def assembly_inputs(path: str | None, doc: Mapping[str, Any] | None) -> AssemblyInputs | None:
+    """``AssemblyInputs`` of a parsed assembly plan; ``None`` when the caller does not look for one."""
+    if path is None and doc is None:
+        return None
+    if doc is None:
+        return AssemblyInputs(path=path, exists=False)
+    from copperlint.intent.assembly.model import summary
+
+    s = summary(doc)
+    return AssemblyInputs(
+        path=path,
+        exists=True,
+        counts=dict(s["counts"]),
+        review_effective=str(s["review"]),
+        warnings=tuple(str(w) for w in doc.get("warnings") or () if isinstance(w, str)),
+    )
+
+
+def assemble_min_parts(doc: Mapping[str, Any] | None) -> int:
+    """The plan's ``params.assemble_min_parts``, else the default."""
+    if doc is None:
+        return DEFAULT_ASSEMBLE_MIN_PARTS
+    from copperlint.intent.assembly.params import from_doc
+
+    return from_doc(doc.get("params")).assemble_min_parts
+
+
 def hard_by_rule(body: Mapping[str, Any]) -> dict[str, int]:
     """Counts of the HARD rules in a lint report body (HARD rows carry a magnitude, SOFT rows a cost)."""
     by_rule = as_map(as_map(body.get("summary")).get("by_rule"))
@@ -135,6 +169,8 @@ def build(
     records: Sequence[DocInfo],
     drc_hard: int | None,
     skipped: Mapping[str, Skip],
+    assembly_path: str | None = None,
+    assembly_doc: Mapping[str, Any] | None = None,
 ) -> FlowInputs:
     """``warnings``: the reader's warning kinds (``outline_missing`` when there is no Edge.Cuts outline).
     ``unlinked`` lists parts with copper on a net but no schematic symbol (logos and mounting holes are not
@@ -172,4 +208,7 @@ def build(
         edge_tabs=tuple(edge_tabs(static, placement)),
         drc_hard=drc_hard,
         skipped=dict(skipped),
+        movable=movable_count(static, placement),
+        assembly=assembly_inputs(assembly_path, assembly_doc),
+        assemble_min_parts=assemble_min_parts(assembly_doc),
     )

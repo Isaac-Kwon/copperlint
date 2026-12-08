@@ -12,7 +12,7 @@
       "type": "object",
       "additionalProperties": false,
       "patternProperties": {
-        "^(fab|datasheets|plan|approve|edges|check)$": {
+        "^(fab|datasheets|plan|approve|assemble|edges|check)$": {
           "type": "object",
           "required": ["by", "at"],
           "additionalProperties": false,
