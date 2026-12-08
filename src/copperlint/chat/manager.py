@@ -25,11 +25,13 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from copperlint.chat.jobs import (
+    CANCELLABLE,
     JOB_KIND,
     JobRecord,
     JobWaiter,
     cancel,
     cut_view,
+    final_text,
     is_final,
     launched_job,
     progress_text,
@@ -593,19 +595,12 @@ class ChatManager:
                 try:
                     reply: ChatReply = chat.provider.chat(system, msgs, tools, REPLY_TOKENS)
                 except ProviderError as exc:
+                    self._record_sent(chat, None)
                     chat.add(
                         {"role": "notice", "error": True, "text": explain(chat.provider, str(exc))[:1200]}
                     )
                     return
-                with chat.lock:
-                    chat.requests += 1
-                    chat.tokens_in += reply.input_tokens
-                    chat.tokens_out += reply.output_tokens
-                    size = int(reply.request.get("bytes") or 0) or len(
-                        json.dumps(reply.request.get("body", {})).encode("utf-8")
-                    )
-                    chat.bytes_out += size
-                    chat.sent.append({"request": chat.requests, **reply.request, "bytes": size})
+                self._record_sent(chat, reply)
                 calls = [{"id": c.id, "name": c.name, "args": c.args} for c in reply.calls]
                 chat.add(
                     {"role": "assistant", "text": reply.text, "thinking": reply.thinking, "calls": calls}
@@ -648,6 +643,24 @@ class ChatManager:
                 chat.status = "idle"
             self._emit(chat)
 
+    def _record_sent(self, chat: Chat, reply: ChatReply | None) -> None:
+        """Every request the provider made for one call goes into the ledger and "what was sent": the
+        refused first try of a retry and a request that ended in a provider error count too."""
+        drain: Callable[[], list[JsonDict]] | None = getattr(chat.provider, "drain_attempts", None)
+        attempts: list[JsonDict] = drain() if callable(drain) else []
+        if not attempts and reply is not None:
+            attempts = [reply.request]
+        with chat.lock:
+            for n, req in enumerate(attempts):
+                last = n == len(attempts) - 1
+                chat.requests += 1
+                if reply is not None and last:
+                    chat.tokens_in += reply.input_tokens
+                    chat.tokens_out += reply.output_tokens
+                size = int(req.get("bytes") or 0) or len(json.dumps(req.get("body", {})).encode("utf-8"))
+                chat.bytes_out += size
+                chat.sent.append({"request": chat.requests, **req, "bytes": size})
+
     def _stopped(self, chat: Chat) -> None:
         """The turn ends because the person pressed Stop: jobs still running are cancelled."""
         call = self._caller(chat)
@@ -660,8 +673,12 @@ class ChatManager:
             if rec.stopped:
                 if rec.view.get("status") == "cancelled":
                     notes.append(f"{rec.job} was cancelled; nothing was applied.")
-                elif not rec.final:
+                elif not rec.final and rec.kind in CANCELLABLE:
                     notes.append(f"{rec.job} still runs and applies its result as one undoable step.")
+                elif not rec.final:
+                    notes.append(
+                        f"{rec.job} still runs; a {rec.kind} job cannot be cancelled and changes nothing."
+                    )
                 rec.stopped = False
         chat.add({"role": "notice", "text": " ".join(["Stopped.", *notes])})
 
@@ -719,6 +736,18 @@ class ChatManager:
                     "text": text,
                     "status": rec.view.get("status"),
                     "view": rec.view,
+                }
+            )
+        if rec.final and not rec.announced:
+            rec.announced = True
+            chat.add(
+                {
+                    "role": "notice",
+                    "kind": "job_end",
+                    "job": rec.job,
+                    "job_kind": rec.kind,
+                    "text": final_text(rec.job, rec.kind, rec.view),
+                    "status": rec.view.get("status"),
                 }
             )
         self._emit(chat)

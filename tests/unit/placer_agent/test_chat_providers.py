@@ -354,3 +354,30 @@ def test_a_tailnet_or_lan_endpoint_skips_the_system_proxy(monkeypatch: pytest.Mo
         handlers: list[object] = getattr(p._opener, "handlers")  # pyright: ignore[reportPrivateUsage]  # noqa: B009
         proxied = any(isinstance(h, urllib.request.ProxyHandler) for h in handlers)
         assert proxied is not direct, endpoint
+
+
+def test_every_attempt_is_recorded_also_the_refused_one_and_a_failure(fake: Fake) -> None:
+    p = OllamaChat(_cfg(fake, "ollama"))
+    p.think = False
+    calls: list[dict[str, Any]] = []
+
+    def send(url: str, headers: dict[str, str], data: bytes | None) -> dict[str, Any]:
+        calls.append(json.loads(data or b"{}"))
+        if "think" in calls[-1]:
+            raise ProviderError(f"{url}: HTTP 400: model does not support think")
+        return {"message": {"role": "assistant", "content": "fine"}}
+
+    p._send = send  # pyright: ignore[reportPrivateUsage]
+    p.chat("SYS", CONVO, TOOLS, 512)
+    got = p.drain_attempts()
+    assert [("think" in a["body"]) for a in got] == [True, False]
+    assert all(a["bytes"] == len(json.dumps(a["body"]).encode("utf-8")) for a in got)
+    assert p.drain_attempts() == []
+
+    def boom(url: str, headers: dict[str, str], data: bytes | None) -> dict[str, Any]:
+        raise ProviderError(f"{url}: HTTP 500: down")
+
+    p._send = boom  # pyright: ignore[reportPrivateUsage]
+    with pytest.raises(ProviderError):
+        p.chat("SYS", CONVO, TOOLS, 512)
+    assert len(p.drain_attempts()) == 1

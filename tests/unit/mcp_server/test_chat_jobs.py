@@ -220,3 +220,63 @@ def test_egress_ledger_counts_every_request_and_never_holds_the_key(make_env: Ma
     assert eg["bytes"] == sum(r["bytes"] for r in sent["requests"]) > 0
     assert sent["egress"] == eg and "sk-secret-123" not in str(sent) + str(view)
     assert s.chats.sent(cid, step="nope")["requests"] == []
+
+
+def test_the_job_line_gets_a_closing_notice_when_the_job_ends(make_env: MakeEnv) -> None:
+    jobs = FakeJobs(slices=2)
+    s = setup(make_env(), [reply("", ("run_placer", {})), reply("ok")], jobs)
+    items = s.say(s.start(), "go")
+    ends = [m for m in items if m.get("kind") == "job_end"]
+    assert len(ends) == 1 and ends[0]["job"] == "job-1" and ends[0]["status"] == "done"
+    assert ends[0]["text"] == "job-1 (place): done"
+    # the window fetches only items it has not seen: the closing notice is after the line it closes
+    line = next(m for m in items if m.get("kind") == "job")
+    assert ends[0]["n"] > line["n"]
+
+
+def test_a_cancelled_job_and_a_capped_job_are_closed_with_their_state(make_env: MakeEnv) -> None:
+    jobs = FakeJobs(slices=99)
+    s = setup(make_env(), [reply("", ("run_placer", {})), reply("ok")], jobs, job_wall_s=5.0)
+    cid = s.start()
+    s.say(cid, "go")
+    s.chats.cancel_job(cid, "job-1")
+    ends = [m for m in s.chats.view(cid)["items"] if m.get("kind") == "job_end"]
+    assert [(e["status"], e["text"]) for e in ends] == [("cancelled", "job-1 (place): cancelled")]
+    from copperlint.chat.jobs import final_text
+
+    capped = {"status": "done", "result": {"time_capped": True}}
+    assert final_text("job-2", "place", capped) == "job-2 (place): done, stopped at the time cap"
+
+
+def test_the_cancel_route_and_the_stop_text_of_a_drc_job(make_env: MakeEnv) -> None:
+    jobs = FakeJobs(slices=99)
+    s = setup(make_env(), [reply("", ("run_placer", {})), reply("ok")], jobs, job_wall_s=5.0)
+    cid = s.start()
+    s.say(cid, "go")
+    status, out = s.api("POST", f"/api/v1/chats/{cid}/jobs/job-9/cancel")
+    assert status == 404 and out["error"]["code"] == "unknown_job"
+    status, out = s.api("POST", f"/api/v1/chats/{cid}/jobs/job-1/cancel")
+    assert status == 200 and out["view"]["status"] == "cancelled"
+
+    jobs2 = FakeJobs(slices=99)
+    s2 = setup(make_env(), [reply("", ("run_drc", {})), reply("never")], jobs2)
+    cid2 = s2.start()
+    jobs2.on_poll = lambda n: s2.chats.stop(cid2) if n == 1 else None
+    items = s2.say(cid2, "go")
+    text = items[-1]["text"]
+    assert "cannot be cancelled" in text and "applies" not in text
+
+
+def test_every_request_is_counted_also_a_refused_one_and_one_that_failed(make_env: MakeEnv) -> None:
+    jobs = FakeJobs(slices=1)
+    s = setup(make_env(), [reply("hello")], jobs)
+    first = {"url": "u", "headers": [], "body": {"think": False}, "bytes": 40}
+    second = {"url": "u", "headers": [], "body": {}, "bytes": 25}
+    queue = [[first, second]]
+    s.provider.drain_attempts = lambda: queue.pop(0) if queue else []  # type: ignore[attr-defined]
+    cid = s.start()
+    s.say(cid, "hi")
+    eg = s.chats.view(cid)["egress"]
+    sent = s.chats.sent(cid)["requests"]
+    assert eg["requests"] == 2 and eg["bytes"] == 65 and len(sent) == 2
+    assert [r["bytes"] for r in sent] == [40, 25] and eg["tokens_in"] == 10

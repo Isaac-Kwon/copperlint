@@ -4,6 +4,10 @@ import {
   bulkBanner,
   chatQuick,
   jobLine,
+  chatJobTarget,
+  chatExtras,
+  flowNextText,
+  jobLines,
   lowMovable,
   boxOnPicture, connectionView, controlsState, filterViolations, flowCopyText, flowView, hitTest, logEntryLine, newModel, pictureToBoard,
   overlayLayerOptions, reduce, resultText, scoreView, selectedRowIds, sessionFromSearch, sortViolations, trendSeries,
@@ -309,6 +313,19 @@ test("quick actions follow the flow stage and the chat role", () => {
   assert.equal(chatQuick({ current: "check" }, "flow")[0].writes, false);
 });
 
+test("no start button for a role that does not exist yet", () => {
+  assert.deepEqual(chatQuick({ current: "assemble" }, "placer").map((q) => q.id), ["asmPlan", "asmAuto", "where"]);
+  assert.equal(chatQuick({ current: "assemble" }, "placer")[0].label, "Start a planner chat");
+});
+
+test("job lines come from the running ids, in id order", () => {
+  const views = { "job-2": { job: "job-2", kind: "drc", status: "running" }, "job-1": { job: "job-1", kind: "place", status: "done" } };
+  const lines = jobLines(new Set(["job-2", "job-1", "job-0"]), views);
+  assert.deepEqual(lines.map((l) => l.id), ["job-0", "job-2"]);
+  assert.equal(lines[0].text, "Placer job-0 running");
+  assert.deepEqual(jobLines(new Set(), views), []);
+});
+
 test("the job line", () => {
   assert.equal(jobLine({ job: "job-1", kind: "place", status: "done" }), null);
   const j = jobLine({ job: "job-3", kind: "place", status: "running", progress: { stage: "legalise", stage_index: 1, stages: 5, candidates_used: 20, candidates_max: 80, elapsed_s: 12.4 } });
@@ -319,4 +336,26 @@ test("the job line", () => {
   assert.equal(d.text, "KiCad DRC job-4 running");
   assert.equal(d.cancel, false);
   assert.equal(d.fraction, null);
+});
+
+test("the flow alert has text only when the flow has something to say", () => {
+  assert.equal(flowNextText(null), "");
+  assert.equal(flowNextText({ stages: [] }), "");
+  assert.equal(flowNextText({ stages: [], next: "  " }), "");
+  assert.equal(flowNextText({ stages: [], next: "Place it" }), "Place it");
+  assert.equal(flowNextText({ stages: [{ id: "a", title: "Plan", summary: "Do it", status: "todo" }], current: "a" }), "Next: Plan. Do it");
+});
+
+test("chat setup extras go into the request body only where they apply", () => {
+  assert.deepEqual(chatExtras({ role: "placer", provider: "ollama", jobCap: "300", think: "off" }), { job_cap_s: 300, think: false });
+  assert.deepEqual(chatExtras({ role: "flow", provider: "openai", jobCap: "5000", think: "on" }), { job_cap_s: 600 });
+  assert.deepEqual(chatExtras({ role: "ask", provider: "ollama", jobCap: "120", think: "" }), {});
+  assert.deepEqual(chatExtras({ role: "placer", provider: "ollama", jobCap: "x", think: "on" }), { think: true });
+});
+
+test("a closing job notice goes to the line already drawn for that job", () => {
+  const line = { id: "line" };
+  assert.equal(chatJobTarget({ kind: "job_end", job: "job-1" }, { "job-1": line }), line);
+  assert.equal(chatJobTarget({ kind: "job_end", job: "job-2" }, { "job-1": line }), null);
+  assert.equal(chatJobTarget({ kind: "job", job: "job-1" }, { "job-1": line }), null);
 });

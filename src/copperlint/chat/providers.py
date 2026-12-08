@@ -20,6 +20,7 @@ https required for a remote endpoint). The API key is a header; it is never logg
 
 from __future__ import annotations
 
+import copy
 import json
 import re
 from collections.abc import Sequence
@@ -187,7 +188,24 @@ def _refuses_think(message: str) -> bool:
     return bool(sep) and "think" in detail.lower()
 
 
-class OllamaChat(_HttpProvider):
+class _Recording(_HttpProvider):
+    """Remembers every request it sends, also one the server refused and one that ended in an error, so the
+    chat's egress ledger and "what was sent" count them all. The chat drains ``attempts`` after each call."""
+
+    def __init__(self, cfg: ProviderConfig, *, require_model: bool = True) -> None:
+        super().__init__(cfg, require_model=require_model)
+        self.attempts: list[JsonDict] = []
+
+    def _post(self, url: str, headers: dict[str, str], body: JsonDict) -> JsonDict:
+        self.attempts.append(_sent(url, headers, copy.deepcopy(body)))
+        return super()._post(url, headers, body)
+
+    def drain_attempts(self) -> list[JsonDict]:
+        out, self.attempts = self.attempts, []
+        return out
+
+
+class OllamaChat(_Recording):
     """``POST {endpoint}/api/chat`` with ``stream: false``."""
 
     name = "ollama"
@@ -287,7 +305,7 @@ class OllamaChat(_HttpProvider):
         return sorted(set(names))
 
 
-class OpenAIChat(_HttpProvider):
+class OpenAIChat(_Recording):
     """``POST {endpoint}/chat/completions`` with function tools."""
 
     name = "openai"
@@ -380,7 +398,7 @@ class OpenAIChat(_HttpProvider):
         return sorted(set(names))
 
 
-class AnthropicChat(_HttpProvider):
+class AnthropicChat(_Recording):
     """``POST {endpoint}/v1/messages`` with tools (Claude)."""
 
     name = "anthropic"

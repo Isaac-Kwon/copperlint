@@ -71,6 +71,15 @@ def progress_text(job: str, kind: str, view: Mapping[str, Any]) -> str:
     return f"{job} ({kind}): " + ", ".join(parts)
 
 
+def final_text(job: str, kind: str, view: Mapping[str, Any]) -> str:
+    """The closing line of a job: ``job-3 (place): done, stopped at the time cap``."""
+    text = progress_text(job, kind, view)
+    res = view.get("result")
+    if view.get("status") == "done" and isinstance(res, dict) and res.get("time_capped"):  # pyright: ignore[reportUnknownMemberType]
+        text += ", stopped at the time cap"
+    return text
+
+
 @dataclass
 class JobRecord:
     """A job a chat started: what the person sees and what the model may ask about."""
@@ -84,6 +93,8 @@ class JobRecord:
     cap_s: float | None = None
     stopped: bool = False
     """Cancelled because the person pressed Stop."""
+    announced: bool = False
+    """The closing notice of the job is in the chat."""
 
     @property
     def final(self) -> bool:

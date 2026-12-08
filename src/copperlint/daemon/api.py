@@ -527,6 +527,10 @@ def _chat_stop(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
     return Response.json(s.chats.stop(m["cid"]))
 
 
+def _chat_job_cancel(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    return Response.json(s.chats.cancel_job(m["cid"], m["job"]))
+
+
 def _chat_sent(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
     return Response.json(s.chats.sent(m["cid"]))
 
@@ -613,5 +617,6 @@ ROUTES: tuple[Route, ...] = (
     _r("DELETE", C, _chat_close),
     _r("POST", C + "/messages", _chat_send),
     _r("POST", C + "/stop", _chat_stop),
+    _r("POST", C + "/jobs/{job}/cancel", _chat_job_cancel),
     _r("GET", C + "/sent", _chat_sent),
 )

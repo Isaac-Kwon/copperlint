@@ -17,7 +17,7 @@ a numbered list of fixes, while the chat gives the model the tools themselves. S
 3. Under *Model and role*, choose the service. The endpoint fills in; change it if your server runs elsewhere.
 4. For a hosted service, paste the API key, or give the name of an environment variable that holds it (the daemon
    reads it; set it before the daemon starts).
-5. Press *Load models* and pick one, or type its name.
+5. Press *Load models* (nothing is requested before you do; an unreachable server shows its reason under the form) and pick one, or type its name.
 6. Choose the role and press *Start chat*.
 
 Then write. `Enter` sends, `Shift+Enter` adds a line; the Enter that ends a Korean or Japanese input composition
@@ -39,7 +39,9 @@ A placer run from a chat has a time cap: the setup field *Job time cap (s)* (10 
 asks for a longer cap gets the chat's cap, and the result says so. At the cap the best placement so far is applied
 as one undoable step.
 
-*Stop* while a job runs cancels it: nothing of it is applied, and the chat says which job was cancelled. The
+The line of a job in the chat ends with its final state (done, failed, cancelled, or stopped at the time cap).
+
+*Stop* while a job runs cancels a placer job: nothing of it is applied, and the chat says which job was cancelled. The
 model may also cancel a placer job.
 
 ## Services
@@ -61,7 +63,7 @@ context, the oldest tool results are dropped first and the model is told to call
 
 Models that think (for example Qwen3 or DeepSeek-R1 on Ollama) can spend their whole reply allowance thinking and
 write no answer. Each request leaves room for the thinking on top of the reply, and a reply that is still cut off
-is reported as an error. *Thinking: off* (setting `think: false`, off by default) asks Ollama for no thinking at all.
+is reported as an error. The setup field *Thinking: Off* (setting `think: false`; the default is the model's own) asks Ollama for no thinking at all.
 A server or model that refuses the setting (HTTP 400 naming `think`) gets the request once more without it, and
 the chat goes on without the setting.
 

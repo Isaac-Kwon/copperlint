@@ -498,6 +498,31 @@ export function flowCopyText(a) {
 }
 
 /**
+ * The chat setup fields that only some chats have: `job_cap_s` for every role but ask (10 to 600), `think`
+ * (false = off, true = on) for Ollama only; absent when left at the default.
+ */
+export function chatExtras({ role, provider, jobCap, think }) {
+  const out = {};
+  if (role !== "ask") {
+    const n = Math.round(Number(jobCap));
+    if (Number.isFinite(n) && n > 0) out.job_cap_s = Math.min(600, Math.max(10, n));
+  }
+  if (provider === "ollama" && (think === "off" || think === "on")) out.think = think === "on";
+  return out;
+}
+
+/** The line already drawn for the job a closing notice (`kind: "job_end"`) is about, else null: draw it new. */
+export function chatJobTarget(item, lines) {
+  return item?.kind === "job_end" && item.job && Object.hasOwn(lines, item.job) ? lines[item.job] : null;
+}
+
+/** The text of the flow alert; empty when the flow has nothing to say. */
+export function flowNextText(flow) {
+  const v = flowView(flow);
+  return v && typeof v.next === "string" ? v.next.trim() : "";
+}
+
+/**
  * The Flow tab from a `copperlint/flow@0` document. `name` is the person's name for skips; `running` the
  * session's running jobs ({place, drc}). Buttons of the window are `buttons`; everything done elsewhere
  * (KiCad, a terminal, a coding agent) is `steps`.
@@ -547,6 +572,8 @@ export function flowView(flow, { name = "", running = {} } = {}) {
 
 // ---- AI chat ---------------------------------------------------------------------------------------------------
 
+// Roles the daemon can start today; the quick-action mapping keeps the others for when they exist.
+const CHAT_ROLES_AVAILABLE = ["placer", "planner", "flow", "ask"];
 const Q_WRITES_ROLES = ["placer", "flow"];
 const QUICK = {
   missing: { label: "What is missing", text: "What does this board still need before placement? Do not change anything.", writes: false, roles: null },
@@ -584,7 +611,9 @@ export function chatQuick(flow, role = null, { report = false } = {}) {
     const q = QUICK[id];
     if (q.writes && (report || role === "ask")) continue;
     const start = role !== null && q.roles !== null && !q.roles.includes(role) ? q.roles[0] : null;
-    out.push({ id, label: start ? `Start a ${start} chat` : q.label, title: start ? `${q.label}: needs a ${start} chat` : q.text, text: q.text, writes: q.writes, start });
+    if (start && !CHAT_ROLES_AVAILABLE.includes(start)) continue; // the role does not exist yet: no button
+    const art = /^[aeiou]/.test(start ?? "") ? "an" : "a";
+    out.push({ id, label: start ? `Start ${art} ${start} chat` : q.label, title: start ? `${q.label}: needs a ${start} chat` : q.text, text: q.text, writes: q.writes, start });
   }
   return out;
 }
@@ -600,6 +629,16 @@ export function jobLine(job) {
   if (Number.isFinite(p.elapsed_s)) bits.push(`${Math.round(p.elapsed_s)} s`);
   const frac = p.candidates_max ? Math.min(1, (p.candidates_used ?? 0) / p.candidates_max) : null;
   return { id: job.job, text: `${what} ${job.job} ${job.status}${bits.length ? `: ${bits.join(", ")}` : ""}`, fraction: frac, cancel: job.kind === "place" };
+}
+
+/** The lines to draw for the running job ids, in id order; a job without a view yet counts as a placer job. */
+export function jobLines(ids, views) {
+  const out = [];
+  for (const id of [...ids].sort()) {
+    const v = jobLine(views[id] ?? { job: id, kind: "place", status: "running" });
+    if (v) out.push(v);
+  }
+  return out;
 }
 
 /** The low-movable alert: most parts held or locked, so the placer has little to move. */

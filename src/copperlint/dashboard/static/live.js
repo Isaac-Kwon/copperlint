@@ -5,7 +5,7 @@ import { $, clear, dl, el } from "./dom.js";
 import { initTools, openTool } from "./tools.js";
 import {
   COLUMNS, PAGE_SIZE, REPORT_PAGE, MAX_REPORT_PAGES, accountingRow, boxOnPicture, chatArgsText,
-  bulkBanner, chatQuick, chatResultText, connectionView, controlsState, endpointKind,
+  bulkBanner, chatExtras, chatJobTarget, chatQuick, chatResultText, flowNextText, jobLines, connectionView, controlsState, endpointKind,
   distinctRules, errorText, filterViolations, flowView, fmt, hitTest, jobLine, logEntryLine, lowMovable, newModel, overlayLayerOptions, pageOf,
   reduce, resultText, scoreView, selectedRowIds, sessionFromSearch, sessionLabel, sortViolations, trendLabel,
   trendSeries,
@@ -620,7 +620,7 @@ function renderAlerts() {
     armed(rel, "release all holds", () => act("releaseAll", () => api.releaseAll(sid())));
     root.append(alertBox("warn", low.text, rel));
   }
-  renderJobLines(root);
+  renderJobLines();
   for (const [n, label] of Object.entries(S.model.queued)) {
     const b = el("button", { type: "button", text: "Cancel" });
     b.addEventListener("click", () => act("cancel", () => api.cancelCommand(sid(), n)).then(() => delete S.model.queued[n]));
@@ -645,20 +645,29 @@ function renderAlerts() {
 
 // ---- running jobs: one line each, with progress and Cancel ---------------------------------------------------------
 
-function renderJobLines(root) {
-  for (const id of S.jobIds) {
-    const v = jobLine(S.jobViews[id] ?? { job: id, kind: "place", status: "running" });
-    if (!v) continue;
-    const bar = el("progress", { max: 1, "aria-label": "Progress" });
-    if (v.fraction !== null) bar.value = v.fraction;
-    const box = alertBox("info", v.text, bar);
-    box.id = `job-${id}`;
-    if (v.cancel) {
-      const cancel = el("button", { type: "button", text: "Cancel", title: "Stop this job; nothing is applied" });
-      cancel.addEventListener("click", () => act("cancelJob", () => api.cancelJob(sid(), id)).then(pollJobs));
-      box.append(cancel);
+function renderJobLines() {
+  const root = $("job-lines");
+  const lines = jobLines(S.jobIds, S.jobViews);
+  const keep = new Set(lines.map((v) => `job-${v.id}`));
+  for (const old of [...root.children]) if (!keep.has(old.id)) old.remove();
+  for (const v of lines) {
+    let box = $(`job-${v.id}`);
+    if (!box) {
+      const bar = el("progress", { max: 1, "aria-label": "Progress" });
+      box = alertBox("info", "", bar);
+      box.id = `job-${v.id}`;
+      if (v.cancel) {
+        const cancel = el("button", { type: "button", text: "Cancel", title: "Stop this job; nothing is applied" });
+        cancel.addEventListener("click", () => act("cancelJob", () => api.cancelJob(sid(), v.id)).then(pollJobs));
+        box.append(cancel);
+      }
+      root.append(box);
     }
-    root.append(box);
+    const text = box.querySelector("span.grow");
+    if (text.textContent !== v.text) text.textContent = v.text;
+    const bar = box.querySelector("progress");
+    if (v.fraction !== null) bar.value = v.fraction;
+    else bar.removeAttribute("value");
   }
   if (S.jobIds.size && S.jobTimer === null) S.jobTimer = setInterval(pollJobs, 1500);
   if (!S.jobIds.size && S.jobTimer !== null) {
@@ -677,7 +686,7 @@ async function pollJobs() {
       delete S.jobViews[job];
     } else S.jobViews[job] = v;
   }
-  renderAlerts();
+  renderJobLines();
 }
 
 function alertBox(level, text, ...controls) {
@@ -882,8 +891,9 @@ async function copyText(text) {
 function renderNext() {
   const box = $("flow-next");
   const v = flowView(S.flow);
-  box.hidden = !v || S.tab === "flow";
-  if (v) $("flow-next-text").textContent = v.next;
+  const text = flowNextText(S.flow);
+  box.hidden = !text || S.tab === "flow";
+  $("flow-next-text").textContent = text;
 }
 
 function flowStep(s) {
@@ -987,6 +997,7 @@ function renderFlow() {
 
 const CHAT_KEY = "copperlint-chat";
 const CH = {
+  jobLines: {}, // job id -> the chat line that shows it
   id: null, // chat id (c1, ...) shown in the panel
   info: null, // the chat summary from the daemon
   list: [], // chats of the active board session
@@ -1015,6 +1026,8 @@ function saveChatPrefs() {
     endpoint: $("chat-endpoint").value.trim(),
     model: $("chat-model").value.trim(),
     role: $("chat-role").value,
+    job_cap: Number($("chat-cap").value) || 120,
+    think: $("chat-think").value,
     num_ctx: Number($("chat-ctx").value) || 16384,
     keyEnv: $("chat-keyenv").value.trim(),
     instructions: $("chat-instr").value,
@@ -1037,13 +1050,16 @@ function applyPreset(id, load = true) {
   clear($("chat-models"));
   $("chat-http").checked = false;
   renderChatSetup();
-  if (load && !needsKey(p) && p.endpoint) loadModels(true);
+  $("chat-models-note").textContent = "";
+  void load; // models are fetched only when the person presses "Load models"
 }
 
 function renderChatSetup() {
   const p = presetOf($("chat-preset").value);
   $("chat-keyrow").hidden = !needsKey(p);
   $("chat-ctxrow").hidden = p.provider !== "ollama";
+  $("chat-thinkrow").hidden = p.provider !== "ollama";
+  $("chat-caprow").hidden = $("chat-role").value === "ask";
   const ep = $("chat-endpoint").value.trim();
   const kind = ep ? endpointKind(ep) : "";
   $("chat-httprow").hidden = kind !== "http" && kind !== "name";
@@ -1070,6 +1086,7 @@ function chatSettings() {
     instructions: $("chat-instr").value.trim(),
   };
   if (!$("chat-httprow").hidden && $("chat-http").checked) s.allow_http = true;
+  Object.assign(s, chatExtras({ role: s.role, provider: p.provider, jobCap: $("chat-cap").value, think: $("chat-think").value }));
   if (p.provider === "ollama") s.num_ctx = Math.round(Number($("chat-ctx").value) || 16384);
   if (needsKey(p)) {
     CH.key = $("chat-key").value.trim();
@@ -1082,6 +1099,7 @@ function chatSettings() {
 async function loadModels(quiet = false) {
   const btn = $("chat-load");
   btn.disabled = true;
+  $("chat-models-note").textContent = "";
   try {
     const doc = await api.chatModels(chatSettings());
     const list = $("chat-models");
@@ -1090,6 +1108,7 @@ async function loadModels(quiet = false) {
     if (!$("chat-model").value.trim() && doc.models.length) $("chat-model").value = doc.models[0];
     if (!quiet) toast(doc.models.length ? `${doc.models.length} models at ${doc.endpoint}` : `No models at ${doc.endpoint}`);
   } catch (e) {
+    $("chat-models-note").textContent = errorText(e);
     if (!quiet) toast(errorText(e), true);
   } finally {
     btn.disabled = false;
@@ -1099,6 +1118,7 @@ async function loadModels(quiet = false) {
 function resetChatView() {
   CH.count = 0;
   CH.calls = {};
+  CH.jobLines = {};
   clear($("chat-log"));
 }
 
@@ -1144,7 +1164,15 @@ async function chatSync() {
   const atEnd = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
   for (const item of doc.items) {
     if (item.n !== CH.count) continue;
-    log.append(chatItem(item));
+    const line = chatJobTarget(item, CH.jobLines);
+    if (line?.isConnected) {
+      line.textContent = item.text; // the latest state of that job id, in the line already drawn
+      line.dataset.status = item.status;
+    } else {
+      const node = chatItem(item);
+      if (item.kind === "job" || item.kind === "job_end") CH.jobLines[item.job] = node;
+      log.append(node);
+    }
     CH.count += 1;
   }
   if (atEnd) log.scrollTop = log.scrollHeight;
@@ -1295,10 +1323,11 @@ async function buildChat() {
   if (prefs.model) $("chat-model").value = prefs.model;
   if (prefs.role) $("chat-role").value = prefs.role;
   if (prefs.num_ctx) $("chat-ctx").value = String(prefs.num_ctx);
+  if (prefs.job_cap) $("chat-cap").value = String(prefs.job_cap);
+  if (prefs.think) $("chat-think").value = prefs.think;
   if (prefs.keyEnv !== undefined && needsKey(presetOf(sel.value))) $("chat-keyenv").value = prefs.keyEnv;
   if (prefs.instructions) $("chat-instr").value = prefs.instructions;
   renderChatSetup();
-  if (!needsKey(presetOf(sel.value)) && $("chat-endpoint").value.trim()) loadModels(true);
 }
 
 function wireChat() {
@@ -1309,6 +1338,7 @@ function wireChat() {
   $("chat-endpoint").addEventListener("input", renderChatSetup);
   $("chat-http").addEventListener("change", renderChatSetup);
   $("chat-load").addEventListener("click", () => loadModels(false));
+  $("chat-role").addEventListener("change", renderChatSetup);
   $("chat-start").addEventListener("click", startChat);
   $("chat-new").addEventListener("click", () => {
     $("chat-setup").open = true;
