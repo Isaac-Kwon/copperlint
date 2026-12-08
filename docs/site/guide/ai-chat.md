@@ -27,6 +27,21 @@ finding, run the placer and polish, or ask where the board stands in the flow.
 Each tool call shows as a row with its result: the score before and after for a step, or the error. Open a row to
 see the arguments and the full result. *Stop* ends the model's turn after the current request; *End* closes the chat.
 
+### Placer and DRC runs
+
+When the model starts the placer or the KiCad DRC, the chat itself waits for the job. The model is not asked
+again until the job is over, so a long run costs one request, not one per check. The chat shows a progress line
+(`job-3 (place): running, legalise 3/5, 42 s`) that updates while the job runs, and the model gets only the final
+result. The time spent waiting does not count against the 20 minutes of a message; a message may wait for jobs for
+up to 30 minutes in all, and a placer run is waited for its time cap plus a minute.
+
+A placer run from a chat has a time cap: the setup field *Job time cap (s)* (10 to 600, default 120). A model that
+asks for a longer cap gets the chat's cap, and the result says so. At the cap the best placement so far is applied
+as one undoable step.
+
+*Stop* while a job runs cancels it: nothing of it is applied, and the chat says which job was cancelled. The
+model may also cancel a placer job.
+
 ## Services
 
 | Service | Wire format | Endpoint | Key |
@@ -43,6 +58,12 @@ see the arguments and the full result. *Stop* ends the model's turn after the cu
 For Ollama, *Context length* sets `num_ctx` for each request (default 16384). The tool list and the system prompt
 take about 4000 of it, and tool results add up fast, so do not go below 8192. When a conversation outgrows the
 context, the oldest tool results are dropped first and the model is told to call the tool again.
+
+Models that think (for example Qwen3 or DeepSeek-R1 on Ollama) can spend their whole reply allowance thinking and
+write no answer. Each request leaves room for the thinking on top of the reply, and a reply that is still cut off
+is reported as an error. *Thinking: off* (setting `think: false`, off by default) asks Ollama for no thinking at all.
+A server or model that refuses the setting (HTTP 400 naming `think`) gets the request once more without it, and
+the chat goes on without the setting.
 
 ## A model on another machine
 
@@ -110,7 +131,9 @@ Per message, the model may make up to 30 requests and 60 tool calls within 20 mi
 | Service, endpoint, model, role, context length, instructions | your browser's local storage | so the next chat starts with them |
 
 *What was sent* shows the last 30 requests of the chat exactly as they went out: the URL, the header names (not
-their values) and the JSON body. Nothing is written to disk; the conversation ends with the chat or the daemon.
+their values), the JSON body and its size in bytes. The chat also keeps a running total of everything it has sent:
+the number of requests, the bytes, the tokens in and out, the endpoint and how it is reached (`egress` in the chat
+summary). Nothing is written to disk; the conversation ends with the chat or the daemon.
 
 ## The chat API
 
@@ -120,7 +143,7 @@ The window uses these endpoints of the [daemon](daemon-mcp.md); a script holding
 | --- | --- |
 | `POST /api/v1/chat/models` | list the models of a service (`provider`, `endpoint`, key fields) |
 | `GET /api/v1/chat/presets` | the services the window offers |
-| `POST /api/v1/sessions/{sid}/chats` | start a chat: `provider` (`ollama`, `openai`, `anthropic`), `model`, `endpoint`, `api_key` or `api_key_env`, `role`, `num_ctx`, `instructions`, `allow_http` |
+| `POST /api/v1/sessions/{sid}/chats` | start a chat: `provider` (`ollama`, `openai`, `anthropic`), `model`, `endpoint`, `api_key` or `api_key_env`, `role`, `num_ctx`, `job_cap_s`, `think` (Ollama: `false` asks for no thinking), `instructions`, `allow_http` |
 | `GET /api/v1/chats?session=s1` | the chats of a session |
 | `GET /api/v1/chats/{cid}?after=N` | the chat and its items from item N (`user`, `assistant`, `tool`, `notice`) |
 | `POST /api/v1/chats/{cid}/messages` | send `{"text": ...}`; the turn runs in the background (202) |
