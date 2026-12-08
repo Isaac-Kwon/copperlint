@@ -1,0 +1,19 @@
+{
+  "by_rule": null,
+  "rule": "PROX-GROUP",
+  "ruleset_entry": {
+    "params": {
+      "max_spread_ratio": {
+        "source": "corpus 85th percentile of hull area / sum of courtyard areas of the mined sheet groups: 10 groups on 5 public boards, p50 1.97, p85 8.06, max 13.1; an IC with its decoupling capacitors within 10 mm (36 clusters) has p50 2.09, p85 2.92, p95 4.84, so tighter groups take a lower value",
+        "value": 8.0
+      }
+    },
+    "priority": "P2",
+    "reason": "no group of two or more parts in the intent",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": []
+}

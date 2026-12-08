@@ -62,9 +62,10 @@ Report = Mapping[str, Any]
 
 Q30: Final = 1 << 30
 FIXED_TIME: Final = "2026-01-01T00:00:00Z"
-EXCLUDED_RULES: Final = frozenset({"CROSS", "HPWL"})
+EXCLUDED_RULES: Final = frozenset({"AREA", "CROSS", "HPWL"})
 """Left out of the run: HPWL is one aggregate and CROSS counts ratsnest crossings, so every move changes both
-and neither can be judged per instance. They are reported as excluded, not as cross-talk."""
+and neither can be judged per instance; AREA depends on the outline, which no part move changes. They are
+reported as excluded, not as cross-talk."""
 DIRECTIONS: Final = 16
 BAND_MARGIN_NM: Final = 300_000
 """Preferred clearance to other courtyards; a spot with less is a fallback and is recorded."""

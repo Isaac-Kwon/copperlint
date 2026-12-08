@@ -1,0 +1,15 @@
+{
+  "by_rule": null,
+  "rule": "TIMING-LEN",
+  "ruleset_entry": {
+    "needs": [
+      "tracks"
+    ],
+    "params": {},
+    "reason": "no matched group in the intent sets a length or skew limit",
+    "status": "not_applicable",
+    "tier": "HARD",
+    "version": 1
+  },
+  "violations": []
+}

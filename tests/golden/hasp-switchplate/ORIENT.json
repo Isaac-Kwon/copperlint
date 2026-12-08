@@ -1,0 +1,35 @@
+{
+  "by_rule": null,
+  "rule": "ORIENT",
+  "ruleset_entry": {
+    "params": {
+      "max_peer_mm": {
+        "source": "provisional default: a row or array spans a few centimetres at most; a part further than this from every part of the dominant orientation belongs to another circuit (corpus: the 3 groups that fired had their reversed part 14 to 30 mm from the nearest aligned one)",
+        "value": 10.0
+      },
+      "min_share": {
+        "source": "corpus: 39 groups of 2 or more polarised parts on 15 public boards, 22 mixed; with diodes and polarised capacitors 24 groups, 14 mixed; at two thirds 3 groups fire (a row of 3 with one part reversed), on 3 boards",
+        "value": 0.66
+      },
+      "roles": {
+        "source": "provisional default: ICs of one package are different functions and their pin 1 follows the routing, so they are off; add ic to judge them",
+        "value": "diode,polarised_cap"
+      },
+      "skip_pattern": {
+        "source": "provisional default: footprint names and values that mark a part without polarity (a bidirectional TVS); on the corpus 3 of 3 TVS diodes of one footprint were reported at first",
+        "value": "BIDIR|[-_ ]BI(?![A-Za-z])"
+      },
+      "step_deg": {
+        "source": "provisional default: parts sit on a quarter-turn grid; other angles compare as the nearest step",
+        "value": 90.0
+      }
+    },
+    "priority": "P3",
+    "reason": "no two polarised parts share a footprint",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 1.0
+  },
+  "violations": []
+}

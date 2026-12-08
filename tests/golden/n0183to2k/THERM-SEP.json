@@ -1,0 +1,19 @@
+{
+  "by_rule": null,
+  "rule": "THERM-SEP",
+  "ruleset_entry": {
+    "params": {
+      "min_distance_mm": {
+        "source": "provisional default (heuristic): the corpus labels no heat sources, so no percentile exists; the intent pair's own min_distance_mm is the real limit",
+        "value": 8.0
+      }
+    },
+    "priority": "P2",
+    "reason": "no thermal pairs in the intent",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": []
+}

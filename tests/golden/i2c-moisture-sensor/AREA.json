@@ -1,0 +1,50 @@
+{
+  "by_rule": {
+    "cost": 4.60802,
+    "count": 1,
+    "instances_checked": 1,
+    "instances_fired": 1
+  },
+  "rule": "AREA",
+  "ruleset_entry": {
+    "params": {
+      "max_area_ratio": {
+        "source": "corpus 85th percentile of outline area / sum of courtyard areas: 15 public boards, p50 1.60, p75 1.79, p85 1.86, p90 2.70, max 10.66, rounded up",
+        "value": 1.9
+      }
+    },
+    "priority": "P3",
+    "status": "ran",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 1.0
+  },
+  "violations": [
+    {
+      "at_mm": [
+        95.0,
+        87.5
+      ],
+      "cost": 4.60802,
+      "fix": [
+        {
+          "args": {
+            "area_mm2": 413.002
+          },
+          "tool": "resize_outline"
+        }
+      ],
+      "hint": "The board is 2316 mm2 against 413 mm2 the parts justify; shrink the outline.",
+      "id": "AREA:f7e8a4811308",
+      "ids": [],
+      "limit": 413.001639,
+      "measured": 2316.121446,
+      "priority": "P3",
+      "refs": [],
+      "rule": "AREA",
+      "side": "both",
+      "tier": "SOFT",
+      "unit": "mm2"
+    }
+  ]
+}
