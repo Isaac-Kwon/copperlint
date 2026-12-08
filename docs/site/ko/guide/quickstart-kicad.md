@@ -1,5 +1,5 @@
 ---
-translates: 2560ab31ea87
+translates: e0be8cd1f2e8
 ---
 
 # 빠른 시작: KiCad 안에서 copperlint 쓰기
@@ -210,6 +210,8 @@ claude mcp add copperlint -- uv run --directory /path/to/copperlint copperlint m
 전체 경로를 쓰는 형태(`<python> -m copperlint mcp-stdio`)를 Claude Code용과 일반 JSON 두 가지로 출력합니다. 1단계의 환경 안에서
 (`uv run copperlint mcp-config`) 실행해야 그 환경의 Python 경로가 나옵니다.
 stdio 명령은 툴바 버튼이 시작한 것과 같은 데몬에 연결하며, 데몬이 없으면 시작합니다.
+터미널에서 `claude` 명령을 찾을 수 없거나 Claude Code에 copperlint 스킬도 설치하려면 [데몬과 MCP](daemon-mcp.md)의
+*`claude` 명령을 찾을 수 없을 때*와 *프롬프트와 스킬* 절을 참고하세요.
 
 먼저 KiCad에서 세션을 시작한 뒤(5단계) Claude Code에 예를 들어 이렇게 요청하세요.
 

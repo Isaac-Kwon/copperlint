@@ -1,5 +1,5 @@
 ---
-translates: 2560ab31ea87
+translates: e0be8cd1f2e8
 ---
 
 # Schnellstart: copperlint in KiCad verwenden
@@ -222,6 +222,8 @@ claude mcp add copperlint -- uv run --directory /path/to/copperlint copperlint m
 Form mit dem vollständigen Pfad des ausführenden Python (`<python> -m copperlint mcp-stdio`), für Claude Code und als generisches JSON. Führen Sie es
 in der Umgebung aus Schritt 1 aus (`uv run copperlint mcp-config`), damit der Pfad das Python dieser Umgebung ist.
 Der stdio-Befehl spricht mit demselben Daemon, den der Werkzeugleisten-Button gestartet hat, und startet ihn bei Bedarf.
+Findet Ihr Terminal `claude` nicht, oder möchten Sie auch die copperlint-Skills in Claude Code, lesen Sie
+[Daemon und MCP](daemon-mcp.md) (Abschnitte *Wenn der Befehl `claude` nicht gefunden wird* und *Prompts und Skills*).
 
 Starten Sie zuerst die Sitzung in KiCad (Schritt 5) und fragen Sie dann Claude Code, zum Beispiel:
 

@@ -1,5 +1,5 @@
 ---
-translates: 5e1348041021
+translates: 789b11d95aa7
 ---
 
 # 데몬과 코딩 에이전트용 MCP
@@ -29,7 +29,30 @@ copperlint mcp-config          # Claude Code command and generic JSON
 copperlint mcp-config --http   # direct HTTP configuration with the current token
 ```
 
-Claude Code에서는 `claude mcp add copperlint -- copperlint mcp-stdio`를 실행합니다.
+Claude Code에서는 `claude mcp add copperlint -- copperlint mcp-stdio`를 실행합니다. `copperlint`가 `PATH`에 없으면
+그 대신 `copperlint mcp-config`가 출력하는 명령으로 서버를 등록하세요. 이 명령은 copperlint 환경에서 실행해야(예:
+`uv run copperlint mcp-config`) 그 환경의 Python 경로가 나옵니다.
+
+### `claude` 명령을 찾을 수 없을 때
+
+Claude Code의 `/mcp`는 이미 등록된 서버를 다시 연결하거나 켜고 끌 뿐, 새 서버를 추가하지는 못합니다. 터미널에서
+`claude` 명령을 찾을 수 없으면(예: VS Code 확장만 쓰는 경우) 다음 두 방법 중 하나를 쓰세요.
+
+- **VS Code 확장에 포함된 CLI.** 확장 폴더의 `resources/native-binary/` 아래에 `claude` 실행 파일이 있습니다.
+  Windows에서 최신 버전 확장 폴더를 사용하는 예는 다음과 같습니다.
+
+  ```powershell
+  & "$env:USERPROFILE\.vscode\extensions\anthropic.claude-code-<version>-win32-x64\resources\native-binary\claude.exe" mcp add copperlint -- <command printed by copperlint mcp-config>
+  ```
+
+  이렇게 하면 서버가 이 프로젝트 폴더와 현재 사용자 계정에만 등록됩니다. Claude Code의 기본 범위인 `local`입니다.
+
+- **`.mcp.json` 파일.** 프로젝트 폴더에 `copperlint mcp-config`가 출력하는 범용 JSON을 담은 `.mcp.json`을 만듭니다.
+  새 세션을 시작할 때 Claude Code가 이 서버를 허용할지 한 번 묻습니다. 이 파일에는 현재 컴퓨터에서만 유효한 경로가
+  포함되어 있으므로 커밋하지 마세요.
+
+그다음 Claude Code 세션을 새로 열거나, `/mcp`에서 copperlint를 선택해 다시 연결합니다. `/mcp`에서 등록된 서버와 연결
+상태를 확인할 수 있습니다.
 
 서버는 25개의 도구를 제공합니다.
 
@@ -75,3 +98,8 @@ copperlint install-skills              # copies skills/* to ~/.claude/skills
 copperlint install-skills --print-dir  # shows the folder and exits
 copperlint install-skills --force      # overwrite the files of skills that already exist
 ```
+
+스킬은 패키지와 함께 설치되지 않습니다. `copperlint install-skills`를 한 번 실행하고(copperlint 환경에서는
+`uv run copperlint install-skills`), 패키지를 업데이트한 뒤에는 `--force`를 붙여 다시 실행해 새 버전으로 갱신하세요. Claude Code는
+세션을 시작할 때 스킬 폴더를 읽으므로, 설치한 뒤에는 새 세션을 여세요. 그러면 `copperlint-flow`, `copperlint-planner`,
+`copperlint-placer`가 스킬 목록에 나타납니다. 스킬은 MCP 서버를 호출하므로 서버도 함께 등록해야 합니다(위 참고).

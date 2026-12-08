@@ -1,5 +1,5 @@
 ---
-translates: 5e1348041021
+translates: 789b11d95aa7
 ---
 
 # Daemon und MCP für Coding-Agenten
@@ -29,7 +29,32 @@ copperlint mcp-config          # Claude Code command and generic JSON
 copperlint mcp-config --http   # direct HTTP configuration with the current token
 ```
 
-Für Claude Code: `claude mcp add copperlint -- copperlint mcp-stdio`.
+Für Claude Code: `claude mcp add copperlint -- copperlint mcp-stdio`. Liegt `copperlint` nicht in Ihrem `PATH`,
+registrieren Sie stattdessen den Befehl, den `copperlint mcp-config` ausgibt; führen Sie ihn in der Umgebung von
+copperlint aus (zum Beispiel `uv run copperlint mcp-config`), damit er das Python dieser Umgebung nennt.
+
+### Wenn der Befehl `claude` nicht gefunden wird
+
+`/mcp` in Claude Code verbindet bereits registrierte Server neu, aktiviert oder deaktiviert sie; einen neuen Server kann es
+nicht hinzufügen. Findet Ihr Terminal `claude` nicht (zum Beispiel, wenn Sie nur die VS-Code-Erweiterung nutzen), nehmen
+Sie einen dieser beiden Wege:
+
+- **Die CLI in der VS-Code-Erweiterung.** Die Erweiterung enthält das Programm `claude` in ihrem Ordner unter
+  `resources/native-binary/`. Unter Windows, mit dem Ordner der neuesten Version der Erweiterung:
+
+  ```powershell
+  & "$env:USERPROFILE\.vscode\extensions\anthropic.claude-code-<version>-win32-x64\resources\native-binary\claude.exe" mcp add copperlint -- <command printed by copperlint mcp-config>
+  ```
+
+  Damit wird der Server nur für diesen Projektordner und Ihr Konto registriert (der Standardbereich `local` von Claude
+  Code).
+
+- **Eine Datei `.mcp.json`** im Projektordner mit dem allgemeinen JSON, das `copperlint mcp-config` ausgibt. Beim Start
+  der nächsten Sitzung fragt Claude Code einmal, ob der Server erlaubt werden soll. Die Datei enthält einen Pfad, der nur
+  auf Ihrem Rechner gilt; committen Sie sie daher nicht.
+
+Starten Sie danach eine neue Claude-Code-Sitzung, oder wählen Sie copperlint in `/mcp` und verbinden Sie es neu. `/mcp`
+listet den Server und seinen Zustand.
 
 Der Server bietet 25 Tools:
 
@@ -77,3 +102,9 @@ copperlint install-skills              # copies skills/* to ~/.claude/skills
 copperlint install-skills --print-dir  # shows the folder and exits
 copperlint install-skills --force      # overwrite the files of skills that already exist
 ```
+
+Die Skills werden nicht mit dem Paket installiert. Führen Sie `copperlint install-skills` einmal aus
+(`uv run copperlint install-skills` in der Umgebung von copperlint) und nach einem Update erneut mit `--force`, um die
+neuen Versionen zu erhalten. Claude Code liest den Skills-Ordner beim Start einer Sitzung; öffnen Sie nach der
+Installation also eine neue Sitzung. Dann erscheinen `copperlint-flow`, `copperlint-planner` und `copperlint-placer`
+unter seinen Skills. Die Skills rufen den MCP-Server auf; registrieren Sie ihn daher ebenfalls (siehe oben).
