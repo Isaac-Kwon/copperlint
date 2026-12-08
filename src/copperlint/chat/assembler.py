@@ -1,0 +1,712 @@
+"""The ``assembler`` chat role: a small local model runs the staged assembly plan one step at a time.
+
+Every step is a fresh context (system text, plan summary, step card as a numbered menu); the model answers
+one JSON choice. An answer that cannot be read is asked for once more, then copperlint's default policy
+answers that step. After several fallbacks in a row the policy runs the rest until the person hands the run
+back. Two failed steps on one cluster, or a card that needs a person, end the turn and wait for the person.
+
+The class holds no network and no KiCad code: the chat manager hands it a ``Host`` (tool calls, one model
+request, chat items, waiting for a job), so tests drive it with fakes. Numbers marked (heuristic) have no
+source.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Any, Final
+
+from copperlint.chat import asm_prompt as ap
+from copperlint.chat.providers import ChatReply
+from copperlint.placer_agent.providers import ProviderError
+
+JsonDict = dict[str, Any]
+
+PERSON_NOTE_MAX: Final = 300
+MAX_ESCALATE_REFS: Final = 40
+PLAN_PAGES: Final = 5
+STEP_LOG_KEEP: Final = 5000
+REPLY_KEEP: Final = 400
+STEPS_RE: Final = re.compile(r"\b(\d{1,3}) steps?\b")
+RUN_STATES: Final = (
+    "idle",
+    "running",
+    "waiting_job",
+    "waiting_person",
+    "paused",
+    "blocked",
+    "done",
+    "stopped",
+)
+
+
+@dataclass(frozen=True)
+class AsmBudgets:
+    reply_tokens: int = ap.ASM_REPLY_TOKENS
+    requests_per_step: int = 2
+    request_timeout_s: float = 120.0
+    run_wall_s: float = 14_400.0
+    max_steps: int | None = None
+    fallback_streak: int = 5
+    provider_error_streak: int = 3
+    busy_retries: int = 5
+    busy_wait_s: float = 2.0
+    stale_state_retries: int = 2
+    escalate_after: int = 2
+
+
+@dataclass
+class Host:
+    """What the run needs from the chat manager."""
+
+    call: Callable[[str, JsonDict], tuple[JsonDict, bool]]
+    """``(tool, args) -> (output, is_error)`` on the chat's own MCP session."""
+    ask: Callable[[str, list[JsonDict], str], ChatReply]
+    """``(system, messages, step_id) -> reply``; raises ``ProviderError``. Books the request in the ledger."""
+    add: Callable[[JsonDict], int]
+    emit: Callable[[], None]
+    wait_job: Callable[[str], JsonDict]
+    """Waits for a job of the chat (progress line, Stop) and returns its last view."""
+    stopped: Callable[[], bool]
+    clock: Callable[[], float]
+    sleep: Callable[[float], None]
+    explain: Callable[[str], str] = lambda m: m  # noqa: E731
+
+
+def _err(out: Mapping[str, Any]) -> tuple[str, str]:
+    e = out.get("error")
+    if isinstance(e, dict):
+        return str(e.get("code") or "error"), str(e.get("message") or "")  # pyright: ignore[reportUnknownMemberType, reportUnknownArgumentType]
+    return "error", ""
+
+
+def _members(card: Mapping[str, Any]) -> list[str]:
+    cl = card.get("cluster")
+    rows: Sequence[Any] = cl.get("members") or [] if isinstance(cl, dict) else []  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+    refs: list[str] = []
+    for r in rows:
+        ref = r[0] if isinstance(r, (list, tuple)) and r else (r.get("ref") if isinstance(r, dict) else r)  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+        if isinstance(ref, str) and ref:
+            refs.append(ref)
+    return refs[:MAX_ESCALATE_REFS]
+
+
+def _cluster_of(card: Mapping[str, Any]) -> dict[str, Any]:
+    cl = card.get("cluster")
+    if isinstance(cl, dict):
+        return {
+            "id": str(cl.get("id") or ""),  # pyright: ignore[reportUnknownMemberType]
+            "label": str(cl.get("label") or ""),  # pyright: ignore[reportUnknownMemberType]
+            "kind": str(cl.get("kind") or ""),  # pyright: ignore[reportUnknownMemberType]
+        }
+    return {"id": "", "label": str(card.get("phase") or ""), "kind": ""}
+
+
+def _row_key(row: Mapping[str, Any]) -> tuple[Any, Any, Any]:
+    return row.get("status"), row.get("parent"), row.get("order", row.get("n"))
+
+
+@dataclass
+class AssemblerRun:
+    """State of one assembler chat across its turns (every turn of the person continues the run)."""
+
+    host: Host
+    settings_num_ctx: int
+    ctx_local: bool
+    instructions: str = ""
+    show_default: bool = True
+    answer_mode: str = "choice"
+    max_steps_setting: int | None = None
+    endpoint: str = ""
+    transport: str = ""
+    budgets: AsmBudgets = field(default_factory=AsmBudgets)
+
+    state: str = "idle"
+    plan_hash: str | None = None
+    steps: int = 0
+    by_model: int = 0
+    by_policy: int = 0
+    by_person: int = 0
+    invalid: int = 0
+    policy_mode: bool = False
+    current_step: str | None = None
+    max_steps: int | None = None
+    person_note: str = ""
+    failures: dict[str, int] = field(default_factory=lambda: {})
+    fallback_run: int = 0
+    provider_run: int = 0
+    provider_errors: int = 0
+    last_note: str = ""
+    plan_rows: dict[str, tuple[Any, Any, Any]] | None = None
+    waiting_step: str | None = None
+    step_log: list[JsonDict] = field(default_factory=lambda: [])
+    egress_told: bool = False
+    _t0: float = 0.0
+    _run_steps: int = 0
+    _stale: dict[str, int] = field(default_factory=lambda: {})
+    _busy: int = 0
+
+    # ---- views
+
+    def summary(self) -> JsonDict:
+        return {
+            "state": self.state,
+            "steps": self.steps,
+            "by_model": self.by_model,
+            "by_policy": self.by_policy,
+            "by_person": self.by_person,
+            "invalid": self.invalid,
+            "policy_mode": self.policy_mode,
+            "current_step": self.current_step,
+            "plan_hash": self.plan_hash,
+            "max_steps": self.max_steps,
+        }
+
+    def _notice(self, kind: str, text: str, **extra: Any) -> None:
+        self.host.add({"role": "notice", "kind": kind, "text": text, **extra})
+        self.host.emit()
+
+    def _end(self, state: str) -> None:
+        self.state = state
+        self.host.emit()
+
+    # ---- entry points
+
+    def start(self, text: str) -> None:
+        """A message of the person: remember it as the note for every step, read ``N steps``, run."""
+        self.person_note = " ".join(text.split())[:PERSON_NOTE_MAX]
+        m = STEPS_RE.search(text)
+        self.max_steps = (
+            max(1, min(1000, int(m.group(1)))) if m else self.max_steps_setting
+        )  # a number in the text wins over the setting
+        self.run()
+
+    def resume(self) -> None:
+        """The person pressed Continue (after an answer in the window, or Resume agents)."""
+        if self.state == "waiting_person" and self.current_step is not None:
+            self.failures.clear()
+        self.run()
+
+    def hand_back(self) -> None:
+        """The person lets the model answer again."""
+        self.policy_mode = False
+        self.fallback_run = 0
+        self.provider_run = 0
+        self._notice("policy_mode", "The model answers the steps again.", policy_mode=False)
+
+    def take_over(self) -> None:
+        """The person lets copperlint's default policy answer the rest."""
+        self.policy_mode = True
+        self._notice(
+            "policy_mode", "copperlint's default policy answers the remaining steps.", policy_mode=True
+        )
+
+    def decide_step(self) -> None:
+        """ "Let copperlint decide this step": the card's default, as the person's choice, then go on."""
+        self._run_steps = 0
+        self._t0 = self.host.clock()
+        card, ok = self._read_card()
+        if ok and card.get("status") == "ready":
+            self.failures.pop(_cluster_of(card)["id"] or "fill", None)
+            if not self._step(card, forced="person"):
+                return
+        self.run()
+
+    # ---- the loop
+
+    def run(self) -> None:
+        h = self.host
+        self._run_steps = 0
+        self._t0 = h.clock()
+        self._stale = {}
+        self._busy = 0
+        self.state = "running"
+        self._announce_egress()
+        h.emit()
+        while True:
+            if h.stopped():
+                self._notice("stopped", "Stopped.")
+                return self._end("stopped")
+            if self.max_steps is not None and self._run_steps >= self.max_steps:
+                self._notice("paused", f"Paused after {self._run_steps} steps. Say go on to continue.")
+                return self._end("paused")
+            if h.clock() - self._t0 > self.budgets.run_wall_s:
+                self._notice("paused", "Paused after four hours (time budget). Say go on to continue.")
+                return self._end("paused")
+            card, ok = self._read_card()
+            if not ok:
+                return
+            status = card.get("status")
+            if status == "preparing":
+                job = card.get("job")
+                if not isinstance(job, str) or not job:
+                    if not self._busy_wait():
+                        return
+                    continue
+                self.state = "waiting_job"
+                h.emit()
+                view = h.wait_job(job)
+                self.state = "running"
+                if view.get("status") not in ("done", "failed", "cancelled", "unknown"):
+                    self._notice("paused", f"{job} is still running. Say go on to continue.")
+                    return self._end("paused")
+                continue
+            if status == "blocked":
+                return self._blocked(card)
+            if status == "done":
+                return self._done()
+            self._track_plan(card)
+            cid = _cluster_of(card)["id"] or "fill"
+            if card.get("needs_person") or self.failures.get(cid, 0) >= self.budgets.escalate_after:
+                return self._escalate(card)
+            if not self._step(card):
+                return
+
+    def _read_card(self) -> tuple[JsonDict, bool]:
+        while True:
+            out, err = self.host.call("get_assembly", {"kind": "card"})
+            if not err:
+                return out, True
+            if _err(out)[0] in ("assembly_busy", "busy") and self._busy_wait():
+                continue
+            if self.state != "paused":
+                self._tool_error("get_assembly", out)
+            return {}, False
+
+    # ---- one step
+
+    def _step(self, card: JsonDict, forced: str | None = None) -> bool:
+        """Answer one card. ``False`` ends the turn (state set). ``forced='person'`` applies the default."""
+        h = self.host
+        step_id = str(card.get("step_id") or "")
+        self.current_step = step_id
+        sout, serr = h.call("get_assembly", {"kind": "summary"})
+        summary: JsonDict = {} if serr else sout
+        menu = ap.build_menu(card, show_default=self.show_default)
+        if not menu:
+            self._notice("error", f"Step {step_id} has no answers; stopping.", error=True)
+            self._end("stopped")
+            return False
+        plain = menu if not self.show_default else ap.build_menu(card, show_default=False)
+        d = ap.default_index(card, plain)
+        if d < 0:
+            d = _skip_or_first(plain)
+        by, choice, reply_text, invalid, tokens, model_ms = "policy", d, "", 0, None, None
+        if forced == "person":
+            by = "person"
+        elif self.policy_mode or self._stale.get(step_id, 0) > self.budgets.stale_state_retries:
+            by = "policy"
+        else:
+            by, choice, reply_text, invalid, tokens, model_ms = self._ask_model(
+                card, summary, menu, d, step_id
+            )
+        item = menu[choice]
+        args = {**ap.step_args(card, item), "source": "model" if by == "model" else "policy"}
+        out, err = h.call("assembly_step", args)
+        if err:
+            return self._after_error(card, out, step_id)
+        result = str(out.get("result") or "")
+        job = out.get("job")
+        if result == "running" and isinstance(job, str):
+            self.state = "waiting_job"
+            h.emit()
+            view = h.wait_job(job)
+            self.state = "running"
+            res = view.get("result")
+            result = str(res.get("result") or "") if isinstance(res, dict) else ""  # pyright: ignore[reportUnknownMemberType]
+            result = result or ("committed" if view.get("status") == "done" else str(view.get("status")))
+        self._record(card, summary, menu, d, choice, by, reply_text, invalid, tokens, model_ms, out, result)
+        cid = _cluster_of(card)["id"] or "fill"
+        if by == "person":
+            self.failures.pop(cid, None)
+        elif result == "rolled_back" or by == "policy:invalid":
+            self.failures[cid] = self.failures.get(cid, 0) + 1
+        self.last_note = _result_note(result, out)
+        self._busy = 0
+        self._run_steps += 1
+        return True
+
+    def _ask_model(
+        self, card: JsonDict, summary: JsonDict, menu: Sequence[ap.MenuItem], d: int, step_id: str
+    ) -> tuple[str, int, str, int, list[int] | None, int | None]:
+        """``(by, choice, reply, invalid, tokens, ms)`` after at most two requests."""
+        h = self.host
+        b = self.budgets
+        system = ap.system_text(self.instructions)
+        user = ap.render_step(card, summary, menu, note=self.last_note, person_note=self.person_note)
+        num_ctx = self.settings_num_ctx if self.ctx_local else max(self.settings_num_ctx, 100_000)
+        user, ok = ap.fit(system, user, num_ctx, b.reply_tokens)
+        if not ok:
+            self._fallback("policy:context")
+            return "policy:context", d, "", 0, None, None
+        messages: list[JsonDict] = [{"role": "user", "text": user}]
+        tin = tout = 0
+        t0 = h.clock()
+        text = ""
+        invalid = 0
+        for attempt in range(b.requests_per_step):
+            try:
+                reply = h.ask(system, messages, step_id)
+            except ProviderError as exc:
+                return self._provider_error(str(exc), d, tin, tout, t0)
+            tin += reply.input_tokens
+            tout += reply.output_tokens
+            text = reply.text.strip()
+            if not text:
+                return self._provider_error("the model sent an empty reply", d, tin, tout, t0)
+            self.provider_run = 0
+            try:
+                pick = ap.parse_step_answer(text, menu)
+            except ap.ChoiceError as exc:
+                invalid += 1
+                self.invalid += 1
+                if attempt + 1 >= b.requests_per_step:
+                    break
+                messages = [
+                    {"role": "user", "text": user},
+                    {"role": "assistant", "text": text[:REPLY_KEEP]},
+                    {"role": "user", "text": ap.reask_note(str(exc))},
+                ]
+                continue
+            ms = int((h.clock() - t0) * 1000)
+            if pick is None:
+                self._fallback("policy:abstain")
+                return "policy:abstain", d, text[:REPLY_KEEP], invalid, [tin, tout], ms
+            self.fallback_run = 0
+            return "model", pick, text[:REPLY_KEEP], invalid, [tin, tout], ms
+        self._fallback("policy:invalid")
+        return "policy:invalid", d, text[:REPLY_KEEP], invalid, [tin, tout], int((h.clock() - t0) * 1000)
+
+    def _provider_error(
+        self, message: str, d: int, tin: int, tout: int, t0: float
+    ) -> tuple[str, int, str, int, list[int] | None, int | None]:
+        self.provider_run += 1
+        self.provider_errors += 1
+        if self.provider_errors % 5 == 1:
+            self._notice("error", self.host.explain(message)[:600], error=True)
+        self._fallback("policy:provider")
+        ms = int((self.host.clock() - t0) * 1000)
+        return "policy:provider", d, "", 0, [tin, tout] if tin or tout else None, ms
+
+    def _fallback(self, why: str) -> None:
+        self.fallback_run += 1
+        b = self.budgets
+        if not self.policy_mode and (
+            self.fallback_run >= b.fallback_streak or self.provider_run >= b.provider_error_streak
+        ):
+            self.policy_mode = True
+            self._notice(
+                "policy_mode",
+                "The model is not answering usefully; copperlint's default policy runs the remaining "
+                "steps. Use Let the model answer again to hand the run back.",
+                policy_mode=True,
+                why=why,
+            )
+
+    # ---- results of a step
+
+    def _after_error(self, card: JsonDict, out: JsonDict, step_id: str) -> bool:
+        code, message = _err(out)
+        if code == "stale_step":
+            last = out.get("error", {}).get("details", {}) if isinstance(out.get("error"), dict) else {}  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+            by = last.get("by") if isinstance(last, dict) else None  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+            self._notice(
+                "stale_step", f"Step {step_id} was answered elsewhere" + (f" (by {by})." if by else ".")
+            )
+            return True
+        if code == "stale_state":
+            n = self._stale.get(step_id, 0) + 1
+            self._stale[step_id] = n
+            if n > self.budgets.stale_state_retries:
+                self._notice("paused", f"The board kept changing under step {step_id}; paused.", error=True)
+                self._end("paused")
+                return False
+            return True
+        if code == "invalid_answer":
+            self.invalid += 1
+            self._notice("error", f"Step {step_id}: the answer was refused ({message}).", error=True)
+            self._end("stopped")
+            return False
+        if code in ("assembly_busy", "busy"):
+            return self._busy_wait()
+        if code in ("paused", "escalated"):
+            self._notice("paused", "Agents are paused in the window. Resume agents, then press Continue.")
+            self._end("paused")
+            return False
+        if code == "transaction_open":
+            self._notice(
+                "paused",
+                f"A transaction is open ({message}); commit or roll it back in the window.",
+            )
+            self._end("paused")
+            return False
+        if code == "budget_exhausted":
+            self._notice(
+                "stopped",
+                "This chat used its MCP step budget (1000 per session). End it and start a new one; the "
+                "plan keeps the progress.",
+                error=True,
+            )
+            self._end("stopped")
+            return False
+        self._tool_error("assembly_step", out)
+        return False
+
+    def _tool_error(self, tool: str, out: JsonDict) -> None:
+        code, message = _err(out)
+        if tool == "get_assembly" and code in ("paused", "escalated"):
+            self._notice("paused", "Agents are paused in the window. Resume agents, then press Continue.")
+            self._end("paused")
+            return
+        if code == "budget_exhausted":
+            self._notice(
+                "stopped",
+                "This chat used its MCP step budget (1000 per session). End it and start a new one; the "
+                "plan keeps the progress.",
+                error=True,
+            )
+            self._end("stopped")
+            return
+        text = {
+            "no_plan": "The plan file is gone; make a plan in the Assembly tab, or ask Claude Code to plan.",
+        }.get(code, f"{tool}: {code}: {message}"[:600])
+        self._notice("error", text, error=True, code=code)
+        self._end("stopped")
+
+    def _busy_wait(self) -> bool:
+        """Wait a little for a busy assembly; ``False`` (state paused) after ``busy_retries`` tries."""
+        self._busy += 1
+        if self._busy > self.budgets.busy_retries:
+            self._notice("paused", "The assembly stayed busy; paused. Press Continue when it is free.")
+            self._end("paused")
+            return False
+        self.host.sleep(self.budgets.busy_wait_s)
+        return True
+
+    def _record(
+        self,
+        card: JsonDict,
+        summary: JsonDict,
+        menu: Sequence[ap.MenuItem],
+        d: int,
+        choice: int,
+        by: str,
+        reply: str,
+        invalid: int,
+        tokens: list[int] | None,
+        model_ms: int | None,
+        out: JsonDict,
+        result: str,
+    ) -> None:
+        self.steps += 1
+        if by == "model":
+            self.by_model += 1
+        elif by == "person":
+            self.by_person += 1
+        else:
+            self.by_policy += 1
+        local = card.get("local")
+        item: JsonDict = {
+            "role": "step",
+            "kind": "step",
+            "step_id": card.get("step_id"),
+            "n": card.get("n"),
+            "of": card.get("of"),
+            "phase": card.get("phase"),
+            "cluster": _cluster_of(card),
+            "menu": [m.as_json() for m in menu],
+            "default": d,
+            "choice": choice,
+            "reply": reply,
+            "by": by,
+            "invalid": invalid,
+            "result": result or None,
+            "tokens": tokens,
+            "model_ms": model_ms,
+            "plan_hash": card.get("plan_hash"),
+        }
+        for k in ("hard_before", "hard_after"):
+            if out.get(k) is not None:
+                item[k] = out[k]
+        if isinstance(local, dict):
+            item["local"] = {"hard": local.get("hard"), "soft": local.get("soft")}  # pyright: ignore[reportUnknownMemberType]
+        self.host.add(item)
+        self.host.emit()
+        self.step_log.append(
+            {
+                "kind": "step",
+                "step_id": card.get("step_id"),
+                "phase": card.get("phase"),
+                "card": card,
+                "summary": summary,
+                "default": d,
+                "menu": [m.as_json() for m in menu],
+                "choice": choice,
+                "by": by,
+                "reply": reply,
+                "result": result,
+            }
+        )
+        del self.step_log[: max(0, len(self.step_log) - STEP_LOG_KEEP)]
+
+    # ---- escalation, blocked, done
+
+    def _escalate(self, card: JsonDict) -> None:
+        step_id = str(card.get("step_id") or "")
+        refs = _members(card)
+        if refs:
+            self.host.call("select_in_kicad", {"refs": refs})
+        menu = ap.build_menu(card, show_default=True)
+        cl = _cluster_of(card)
+        if self.waiting_step != step_id:
+            self.waiting_step = step_id
+            self.host.add(
+                {
+                    "role": "step",
+                    "kind": "needs_person",
+                    "step_id": step_id,
+                    "n": card.get("n"),
+                    "of": card.get("of"),
+                    "phase": card.get("phase"),
+                    "cluster": cl,
+                    "menu": [m.as_json() for m in menu],
+                    "default": ap.default_index(card, ap.build_menu(card, show_default=False)),
+                    "text": f"Step {step_id} on {cl['label'] or cl['id']} needs you. The parts are selected "
+                    "in KiCad. Answer in the Assembly tab, or let copperlint decide.",
+                    "plan_hash": card.get("plan_hash"),
+                }
+            )
+        self.current_step = step_id
+        self._end("waiting_person")
+
+    def _blocked(self, card: JsonDict) -> None:
+        reason = str(card.get("blocked") or "")
+        note = str(card.get("note") or "")
+        text = {
+            "held": "Only some parts can move; see the banner at the top of the window (hold or leave the "
+            "bulk change, or Release all holds). " + note,
+            "no_outline": "Draw the outline in KiCad, then press Continue.",
+            "no_plan": "Make a plan in the Assembly tab, or ask Claude Code to plan; then press Continue.",
+        }.get(reason, f"The assembly is blocked ({reason or 'unknown'}). {note}")
+        self._notice("blocked", text.strip(), reason=reason)
+        self._end("blocked")
+
+    def _done(self) -> None:
+        sout, serr = self.host.call("get_assembly", {"kind": "summary"})
+        c = sout.get("counts", {}) if not serr and isinstance(sout.get("counts"), dict) else {}  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+        self._notice(
+            "done",
+            f"The assembly is done: {c.get('placed', 0)} placed, {c.get('skipped', 0)} skipped; "
+            f"{self.steps} steps by you in this chat ({self.by_model} model, {self.by_policy} policy, "
+            f"{self.by_person} person).",
+        )
+        self._end("done")
+
+    # ---- plan changes
+
+    def _track_plan(self, card: JsonDict) -> None:
+        h = str(card.get("plan_hash") or "")
+        if self.plan_hash is None:
+            self.plan_hash = h or None
+            self.plan_rows = self._read_rows()[0]
+            return
+        if h and h != self.plan_hash:
+            self._plan_changed(card, h)
+
+    def _read_rows(self) -> tuple[dict[str, tuple[Any, Any, Any]], JsonDict]:
+        rows: dict[str, tuple[Any, Any, Any]] = {}
+        head: JsonDict = {}
+        cursor: str | None = None
+        for page in range(PLAN_PAGES):
+            args: JsonDict = {"kind": "plan"}
+            if cursor:
+                args["cursor"] = cursor
+            out, err = self.host.call("get_assembly", args)
+            if err:
+                break
+            if page == 0:
+                head = out
+            for r in out.get("clusters") or []:
+                if isinstance(r, dict) and r.get("id"):
+                    rows[str(r["id"])] = _row_key(r)  # pyright: ignore[reportUnknownArgumentType]
+            pg = out.get("page")
+            cursor = pg.get("next_cursor") if isinstance(pg, dict) else None  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+            if not cursor:
+                break
+        return rows, head
+
+    def _plan_changed(self, card: JsonDict, new_hash: str) -> None:
+        before = self.plan_hash
+        rows, head = self._read_rows()
+        old = self.plan_rows or {}
+        added = [k for k in rows if k not in old]
+        removed = [k for k in old if k not in rows]
+        changed = [k for k in rows if k in old and rows[k] != old[k]]
+        who = head.get("changed") if isinstance(head.get("changed"), dict) else {}
+        by, at, tool = (who.get("by"), who.get("at"), who.get("tool")) if who else (None, None, None)  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+        review = head.get("review")
+        for k in removed:
+            self.failures.pop(k, None)
+        src = " ".join(
+            x
+            for x in (f"by {by}" if by else "", f"at {at}" if at else "", f"with {tool}" if tool else "")
+            if x
+        )
+        text = (
+            "The assembly plan changed" + (f" ({src})" if src else "") + f": {len(added)} clusters added, "
+            f"{len(removed)} removed, {len(changed)} changed."
+            + (f" Review is now {review}." if review else "")
+            + f" Continuing from step {card.get('step_id')}."
+        )
+        self._notice(
+            "plan_changed",
+            text,
+            plan_hash_before=before,
+            plan_hash_after=new_hash,
+            by=by,
+            at=at,
+            tool=tool,
+            added=len(added),
+            removed=len(removed),
+            changed=len(changed),
+            review=review,
+        )
+        self.plan_hash = new_hash
+        self.plan_rows = rows
+
+    # ---- egress disclosure
+
+    def _announce_egress(self) -> None:
+        if self.egress_told:
+            return
+        self.egress_told = True
+        self._notice(
+            "egress",
+            f"Each step sends about 2 kB to {self.endpoint} ({self.transport}): part references, values, "
+            "packages, up to 6 net names, scores and candidate positions of one cluster, and a plan summary.",
+        )
+
+
+def _skip_or_first(menu: Sequence[ap.MenuItem]) -> int:
+    for m in menu:
+        if m.answer == "skip":
+            return m.i
+    return 0
+
+
+def _result_note(result: str, out: Mapping[str, Any]) -> str:
+    """``Last step: accepted; HARD 512 -> 509.`` for the next step's text (<= 300 chars)."""
+    if not result:
+        return ""
+    text = f"Last step: {result}"
+    hb, ha = out.get("hard_before"), out.get("hard_after")
+    if isinstance(hb, int) and isinstance(ha, int):
+        text += f"; HARD {hb} -> {ha}"
+    return text + "."
+
+
+def dumps_log(run: AssemblerRun) -> str:
+    """The in-memory step log as JSON lines (what the window's download will serve)."""
+    return "\n".join(json.dumps(r, sort_keys=True) for r in run.step_log) + ("\n" if run.step_log else "")

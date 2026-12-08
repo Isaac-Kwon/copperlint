@@ -123,3 +123,37 @@ dialog.wide { max-width: min(900px, 94vw); width: 94vw; }
 .alert.warn { border-color: var(--soft); }
 .alert progress { width: 10em; }
 .bulk-refs { flex-basis: 100%; }
+
+/* assembly tab */
+#p-asm section { border-bottom: 1px solid var(--border); padding: 6px 0 8px; }
+#p-asm h3 { margin: 0 0 6px; font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
+#p-asm h4 { margin: 6px 0 3px; }
+#p-asm p { margin: 3px 0; overflow-wrap: anywhere; }
+.asm-hash { font-family: var(--mono); }
+.asm-card table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+.asm-card th, .asm-card td { text-align: left; padding: 1px 6px; border-bottom: 1px solid var(--border); }
+.asm-card tr.chosen td { background: var(--surface-2); }
+.asm-card button.default { border-color: var(--accent); }
+.asm-auto input[type=number], .asm-slack input[type=number] { width: 5em; font: inherit; color: var(--text); background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius); padding: 2px 6px; min-height: var(--row); }
+.asm-slack input[type=range] { width: 10em; }
+#asm-tree { font-size: 12px; }
+.asm-row { display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: baseline; padding: 2px 0; border-bottom: 1px solid var(--border); }
+.asm-row:focus-within { outline: 1px solid var(--accent); }
+.asm-row .asm-id { font-family: var(--mono); font-weight: 600; background: transparent; border: 0; padding: 0; cursor: pointer; color: var(--text); }
+.asm-row .asm-meta { color: var(--muted); }
+.asm-row.selected { background: var(--surface-2); }
+.asm-status { font-size: 11px; border: 1px solid var(--border); border-radius: 8px; padding: 0 6px; }
+.asm-status.staged { border-color: var(--accent); color: var(--accent); }
+.asm-status.placed { border-color: var(--ok); color: var(--ok); }
+.asm-status.skipped { border-color: var(--soft); color: var(--soft); }
+.asm-hint { color: var(--soft); }
+#pic-shapes { position: absolute; left: 0; top: 0; pointer-events: none; }
+#pic-shapes polygon { fill: none; stroke-width: 1.5; vector-effect: non-scaling-stroke; }
+#pic-shapes polygon.region, #pic-shapes polygon.band { stroke: var(--manual); stroke-dasharray: 6 3; }
+#pic-shapes polygon.slot { stroke: var(--accent); }
+#pic-shapes polygon.body { stroke: var(--ok); fill: rgba(80, 200, 120, 0.12); }
+#pic-shapes polygon.focus { stroke: var(--hard); stroke-width: 2.5; }
+#p-asm { overflow-x: hidden; }
+.asm-scroll { overflow-x: auto; max-width: 100%; }
+.asm-card table { font-size: 12px; }
+.asm-slack { max-width: 100%; }

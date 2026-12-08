@@ -1,0 +1,109 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://isaac-kwon.github.io/copperlint/schemas/assembly-eval@0.json",
+  "title": "copperlint assembly evaluation result",
+  "description": "What 'python -m copperlint.chat.asm_eval replay' measured for one model on a recorded step log: invalid answers, agreement with the default policy, tokens and latency. Rates are over steps x repeat; a step that fell back to the default (invalid, abstain, provider error, over budget) counts as the default answer. result_hash covers everything except created and the latency fields. Version @0 may change until the contracts freeze at @1.",
+  "type": "object",
+  "required": ["schema", "created", "steps_file", "endpoint", "transport", "model", "num_ctx", "prompt_version", "show_default", "repeat", "metrics", "by_phase", "gates", "result_hash"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"const": "copperlint/assembly-eval@0"},
+    "created": {"type": "string"},
+    "steps_file": {
+      "type": "object",
+      "required": ["name", "sha256", "steps"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {"type": "string"},
+        "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "steps": {"type": "integer", "minimum": 0}
+      }
+    },
+    "endpoint": {"type": "string"},
+    "transport": {"enum": ["local", "tailnet", "https", "http", "mock"]},
+    "model": {"type": "string"},
+    "provider": {"type": "string"},
+    "num_ctx": {"type": "integer", "minimum": 1},
+    "prompt_version": {"type": "integer", "minimum": 1},
+    "show_default": {"type": "boolean"},
+    "as_recorded": {"type": "boolean"},
+    "repeat": {"type": "integer", "minimum": 1},
+    "metrics": {"$ref": "#/$defs/metrics"},
+    "by_phase": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "stage": {"$ref": "#/$defs/phase"},
+        "floor": {"$ref": "#/$defs/phase"},
+        "fill": {"$ref": "#/$defs/phase"}
+      }
+    },
+    "gates": {
+      "type": "object",
+      "required": ["invalid_final_rate_max", "no_worse_rate_min", "passed"],
+      "additionalProperties": false,
+      "properties": {
+        "invalid_final_rate_max": {"type": "number"},
+        "no_worse_rate_min": {"type": "number"},
+        "passed": {"type": "boolean"}
+      }
+    },
+    "per_step": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["step_id", "phase", "choice", "default", "by"],
+        "additionalProperties": false,
+        "properties": {
+          "step_id": {"type": "string"},
+          "phase": {"type": "string"},
+          "choice": {"type": "integer"},
+          "default": {"type": "integer"},
+          "by": {"type": "string"},
+          "invalid_first": {"type": "boolean"},
+          "no_worse": {"type": "boolean"},
+          "tokens_in": {"type": "integer"},
+          "tokens_out": {"type": "integer"},
+          "latency_ms": {"type": "integer"}
+        }
+      }
+    },
+    "result_hash": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+  },
+  "$defs": {
+    "phase": {
+      "type": "object",
+      "required": ["steps", "invalid_final_rate", "agree_default_rate", "no_worse_rate"],
+      "additionalProperties": false,
+      "properties": {
+        "steps": {"type": "integer", "minimum": 0},
+        "invalid_final_rate": {"type": "number"},
+        "agree_default_rate": {"type": "number"},
+        "no_worse_rate": {"type": "number"}
+      }
+    },
+    "metrics": {
+      "type": "object",
+      "required": ["steps", "requests", "invalid_first_rate", "invalid_final_rate", "abstain_rate", "agree_default_rate", "no_worse_rate", "tokens_in_mean", "tokens_in_max", "tokens_out_mean", "over_budget", "provider_errors", "latency_ms_p50", "latency_ms_p95"],
+      "additionalProperties": false,
+      "properties": {
+        "steps": {"type": "integer", "minimum": 0},
+        "blocked_skipped": {"type": "integer", "minimum": 0},
+        "requests": {"type": "integer", "minimum": 0},
+        "invalid_first_rate": {"type": "number"},
+        "invalid_final_rate": {"type": "number"},
+        "abstain_rate": {"type": "number"},
+        "agree_default_rate": {"type": "number"},
+        "no_worse_rate": {"type": "number"},
+        "agree_recorded_rate": {"type": ["number", "null"]},
+        "tokens_in_mean": {"type": "number"},
+        "tokens_in_max": {"type": "integer"},
+        "tokens_out_mean": {"type": "number"},
+        "over_budget": {"type": "integer", "minimum": 0},
+        "provider_errors": {"type": "integer", "minimum": 0},
+        "latency_ms_p50": {"type": "integer"},
+        "latency_ms_p95": {"type": "integer"}
+      }
+    }
+  }
+}
