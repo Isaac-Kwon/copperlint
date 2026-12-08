@@ -14,6 +14,7 @@ import pytest
 from copperlint.chat.providers import (
     CHAT_PROVIDERS,
     PRESETS,
+    THINK_HEADROOM,
     AnthropicChat,
     OllamaChat,
     OpenAIChat,
@@ -103,7 +104,11 @@ def test_ollama_native_chat_sends_tools_and_context_and_reads_tool_calls(fake: F
     req = fake.requests[-1]
     assert req["path"] == "/api/chat"
     body = req["body"]
-    assert body["stream"] is False and body["options"] == {"num_ctx": 8192, "num_predict": 512}
+    assert body["stream"] is False and body["options"] == {
+        "num_ctx": 8192,
+        "num_predict": 512 + THINK_HEADROOM,
+    }
+    assert "think" not in body
     assert body["tools"][0]["function"]["name"] == "get_board_summary"
     roles = [m["role"] for m in body["messages"]]
     assert roles == ["system", "user", "assistant", "tool", "assistant", "user"]
@@ -117,6 +122,73 @@ def test_ollama_native_chat_sends_tools_and_context_and_reads_tool_calls(fake: F
     assert [(c.name, c.args) for c in r.calls] == [("get_lint_report", {"top": 5})]
     assert r.calls[0].id and (r.input_tokens, r.output_tokens) == (900, 40)
     assert r.request["url"].endswith("/api/chat") and "Authorization" not in r.request["headers"]
+
+
+def test_ollama_think_off_is_sent_and_leaves_room_only_for_the_reply(fake: Fake) -> None:
+    fake.reply = {"message": {"role": "assistant", "content": "ok"}}
+    p = OllamaChat(_cfg(fake, "ollama"))
+    p.think = False
+    r = p.chat("SYS", CONVO, TOOLS, 512)
+    body = fake.requests[-1]["body"]
+    assert body["think"] is False and body["options"]["num_predict"] == 512
+    assert r.request["bytes"] == len(json.dumps(body).encode("utf-8"))
+
+
+def _scripted_post(p: OllamaChat, answer: Any) -> list[dict[str, Any]]:
+    sent: list[dict[str, Any]] = []
+
+    def post(url: str, headers: dict[str, str], body: dict[str, Any]) -> dict[str, Any]:
+        sent.append(json.loads(json.dumps(body)))
+        return answer(url, body)
+
+    p._post = post  # pyright: ignore[reportPrivateUsage]
+    return sent
+
+
+def test_ollama_retries_once_without_think_when_the_server_refuses_it(fake: Fake) -> None:
+    p = OllamaChat(_cfg(fake, "ollama"))
+    p.think = False
+
+    def answer(url: str, body: dict[str, Any]) -> dict[str, Any]:
+        if "think" in body:
+            raise ProviderError(f"{url}: HTTP 400: model does not support think")
+        return {"message": {"role": "assistant", "content": "fine"}}
+
+    sent = _scripted_post(p, answer)
+    r = p.chat("SYS", CONVO, TOOLS, 512)
+    assert r.text == "fine" and [("think" in b) for b in sent] == [True, False]
+    assert "think" not in r.request["body"] and p.think is None
+    assert sent[1]["options"]["num_predict"] == 512 + THINK_HEADROOM
+    p.chat("SYS", CONVO, TOOLS, 512)
+    assert len(sent) == 3 and "think" not in sent[-1]
+
+
+def test_ollama_think_retry_needs_a_400_that_names_think(fake: Fake) -> None:
+    p = OllamaChat(ProviderConfig(provider="ollama", endpoint=fake.url, model="think-model"))
+    p.think = False
+
+    def answer(url: str, body: dict[str, Any]) -> dict[str, Any]:
+        raise ProviderError(f"{url}: HTTP 400: unknown option")
+
+    sent = _scripted_post(p, answer)
+    with pytest.raises(ProviderError, match="unknown option"):
+        p.chat("SYS", CONVO, TOOLS, 512)
+    assert len(sent) == 1 and p.think is False
+
+    def answer500(url: str, body: dict[str, Any]) -> dict[str, Any]:
+        raise ProviderError(f"{url}: HTTP 500: think failed")
+
+    sent = _scripted_post(p, answer500)
+    with pytest.raises(ProviderError, match="HTTP 500"):
+        p.chat("SYS", CONVO, TOOLS, 512)
+    assert len(sent) == 1
+
+
+def test_ollama_reply_cut_off_by_thinking_is_an_error_not_an_empty_answer(fake: Fake) -> None:
+    fake.reply = {"message": {"role": "assistant", "content": "", "thinking": "hmm"}, "done_reason": "length"}
+    p = OllamaChat(_cfg(fake, "ollama"))
+    with pytest.raises(ProviderError, match="thinking"):
+        p.chat("SYS", CONVO, TOOLS, 512)
 
 
 def test_ollama_endpoint_given_as_v1_still_uses_the_native_api(fake: Fake) -> None:

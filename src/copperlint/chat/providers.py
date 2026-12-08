@@ -37,6 +37,9 @@ from copperlint.placer_agent.providers import (
 JsonDict = dict[str, Any]
 CHAT_PROVIDERS = ("ollama", "openai", "anthropic")
 DEFAULT_NUM_CTX = 16384
+THINK_HEADROOM = 8192
+"""Tokens added to Ollama's ``num_predict`` when the model may think: thinking tokens count against it, and a
+long think must not leave no room for the reply."""
 PRESETS: tuple[JsonDict, ...] = (
     {
         "id": "ollama",
@@ -160,7 +163,12 @@ def _int(v: Any) -> int:
 
 
 def _sent(url: str, headers: dict[str, str], body: JsonDict) -> JsonDict:
-    return {"url": url, "headers": sorted(["Content-Type", "Accept", *headers]), "body": body}
+    return {
+        "url": url,
+        "headers": sorted(["Content-Type", "Accept", *headers]),
+        "body": body,
+        "bytes": len(json.dumps(body).encode("utf-8")),
+    }
 
 
 def _wire_tools_openai(tools: Sequence[JsonDict]) -> list[JsonDict]:
@@ -173,6 +181,12 @@ def _wire_tools_openai(tools: Sequence[JsonDict]) -> list[JsonDict]:
     ]
 
 
+def _refuses_think(message: str) -> bool:
+    """An HTTP 400 whose body (not the URL or the model name) names ``think``."""
+    head, sep, detail = message.partition("HTTP 400")
+    return bool(sep) and "think" in detail.lower()
+
+
 class OllamaChat(_HttpProvider):
     """``POST {endpoint}/api/chat`` with ``stream: false``."""
 
@@ -183,6 +197,9 @@ class OllamaChat(_HttpProvider):
         if self.endpoint.endswith("/v1"):
             self.endpoint = self.endpoint[: -len("/v1")]
         self.num_ctx = num_ctx
+        self.think: bool | None = None
+        """``None``: the model's own default. ``False``: ask Ollama for no thinking (``think: false``); one
+        retry without it when the server answers HTTP 400 naming ``think``, and it stays off from then on."""
 
     def _headers(self) -> dict[str, str]:
         return {"Authorization": f"Bearer {self._key}"} if self._key else {}
@@ -213,12 +230,25 @@ class OllamaChat(_HttpProvider):
             "model": self.model,
             "messages": self.wire_messages(system, messages),
             "stream": False,
-            "options": {"num_ctx": self.num_ctx, "num_predict": max_tokens},
+            "options": {
+                "num_ctx": self.num_ctx,
+                "num_predict": max_tokens + (0 if self.think is False else THINK_HEADROOM),
+            },
         }
+        if self.think is not None:
+            body["think"] = self.think
         if tools:
             body["tools"] = _wire_tools_openai(tools)
         headers = self._headers()
-        doc = self._post(url, headers, body)
+        try:
+            doc = self._post(url, headers, body)
+        except ProviderError as exc:
+            if "think" not in body or not _refuses_think(str(exc)):
+                raise
+            self.think = None
+            del body["think"]
+            body["options"]["num_predict"] = max_tokens + THINK_HEADROOM
+            doc = self._post(url, headers, body)
         msg = doc.get("message")
         if not isinstance(msg, dict):
             raise ProviderError(f"{url}: the reply has no message")
@@ -232,6 +262,11 @@ class OllamaChat(_HttpProvider):
             args, bad = _args(fn.get("arguments"))  # pyright: ignore[reportUnknownMemberType]
             cid = str(c.get("id") or f"call_{len(messages)}_{n}")  # pyright: ignore[reportUnknownMemberType]
             calls.append(ToolCall(cid, str(fn.get("name", "")), args, bad))  # pyright: ignore[reportUnknownMemberType, reportUnknownArgumentType]
+        if doc.get("done_reason") == "length" and not text.strip() and not calls:
+            raise ProviderError(
+                f"{url}: the model used its whole token limit thinking and wrote no reply; "
+                "turn thinking off for this chat or use a model that thinks less"
+            )
         return ChatReply(
             text,
             thinking,
