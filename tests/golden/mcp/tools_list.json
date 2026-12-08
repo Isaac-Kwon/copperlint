@@ -970,5 +970,185 @@
       "type": "object"
     },
     "name": "export_copy"
+  },
+  {
+    "annotations": {
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "What the board needs from a planner. kind: parts (part groups, stored datasheets, fetch policy); suggestions (proposer drafts not yet in the intent; refs = their full entries; sections filters); unknowns (what rules could not judge, rules that did not run); kinds (limit params and CON-* fields you may set); document (doc + pages {from,to} or find: page text); verify (citations of intent entries against the stored documents; refs filters); fetch (refused: fetching is off).",
+    "inputSchema": {
+      "$defs": {
+        "cursor": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "hash": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "session": {
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "properties": {
+        "all_parts": {
+          "default": false,
+          "type": "boolean"
+        },
+        "cursor": {
+          "$ref": "#/$defs/cursor"
+        },
+        "doc": {
+          "$ref": "#/$defs/hash"
+        },
+        "find": {
+          "maxLength": 200,
+          "minLength": 3,
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "parts",
+            "suggestions",
+            "unknowns",
+            "kinds",
+            "document",
+            "verify",
+            "fetch"
+          ]
+        },
+        "pages": {
+          "additionalProperties": false,
+          "properties": {
+            "from": {
+              "minimum": 1,
+              "type": "integer"
+            },
+            "to": {
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "from"
+          ],
+          "type": "object"
+        },
+        "refs": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 20,
+          "type": "array"
+        },
+        "sections": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 25,
+          "type": "array"
+        },
+        "session": {
+          "$ref": "#/$defs/session"
+        }
+      },
+      "required": [
+        "kind"
+      ],
+      "type": "object"
+    },
+    "name": "get_planner_context"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Propose board-specific intent (writes the intent file, status proposed only; never the board; a person approves, approved entries are never changed). entries: {section, entry}; limits and constraints need citations [{doc, page, quote}] with the quote verbatim from the stored document (see kinds, then document). accept: suggestion refs. withdraw: proposed refs. dry_run checks only. At most 20 items in all.",
+    "inputSchema": {
+      "$defs": {
+        "hash": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "session": {
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "anyOf": [
+        {
+          "required": [
+            "entries"
+          ]
+        },
+        {
+          "required": [
+            "accept"
+          ]
+        },
+        {
+          "required": [
+            "withdraw"
+          ]
+        }
+      ],
+      "properties": {
+        "accept": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 20,
+          "type": "array"
+        },
+        "dry_run": {
+          "default": false,
+          "type": "boolean"
+        },
+        "entries": {
+          "items": {
+            "additionalProperties": false,
+            "properties": {
+              "entry": {
+                "type": "object"
+              },
+              "section": {
+                "maxLength": 30,
+                "type": "string"
+              }
+            },
+            "required": [
+              "section",
+              "entry"
+            ],
+            "type": "object"
+          },
+          "maxItems": 20,
+          "type": "array"
+        },
+        "expected_intent_hash": {
+          "$ref": "#/$defs/hash"
+        },
+        "session": {
+          "$ref": "#/$defs/session"
+        },
+        "withdraw": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 20,
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "name": "propose_intent"
   }
 ]

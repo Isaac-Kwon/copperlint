@@ -48,6 +48,9 @@ _FIELDS: Final[Mapping[str, frozenset[str]]] = {
     "CON-NET-VIAS": frozenset({"net", "max_vias"}),
 }
 
+CONSTRAINT_FIELDS: Final = _FIELDS
+"""Fields each constraint kind takes besides the common entry fields (public view of the table above)."""
+
 
 class Names:
     """What the linter can tell about tokens and the board; supplied by the caller."""

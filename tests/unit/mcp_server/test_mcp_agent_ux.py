@@ -146,7 +146,7 @@ def test_checkpoint_list_leaves_out_step_and_automatic_begin_entries() -> None:
 
 
 def test_instructions_cover_opening_a_session_an_example_and_done() -> None:
-    assert len(INSTRUCTIONS) <= 1500
+    assert len(INSTRUCTIONS) <= 1800
     for needle in (
         "open_session",
         "place_adjacent",

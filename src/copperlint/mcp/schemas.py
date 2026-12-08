@@ -761,6 +761,81 @@ TOOLS: Final[tuple[ToolDef, ...]] = (
         _out({"path": _S, "moved_refs": _STRS}),
         writes=True,
     ),
+    ToolDef(
+        "get_planner_context",
+        "What the board needs from a planner. kind: parts (part groups, stored datasheets, fetch policy); "
+        "suggestions (proposer drafts not yet in the intent; refs = their full entries; sections filters); "
+        "unknowns (what rules could not judge, rules that did not run); kinds (limit params and CON-* fields "
+        "you may set); document (doc + pages {from,to} or find: page text); verify (citations of intent "
+        "entries against the stored documents; refs filters); fetch (refused: fetching is off).",
+        _in(
+            {
+                "kind": {
+                    "enum": ["parts", "suggestions", "unknowns", "kinds", "document", "verify", "fetch"]
+                },
+                "refs": arr(_S, maxItems=20),
+                "sections": arr(_S, maxItems=25),
+                "doc": ref("hash"),
+                "pages": obj(
+                    {"from": {"type": "integer", "minimum": 1}, "to": {"type": "integer", "minimum": 1}},
+                    ["from"],
+                ),
+                "find": {"type": "string", "minLength": 3, "maxLength": 200},
+                "all_parts": {"type": "boolean", "default": False},
+                "cursor": ref("cursor"),
+            },
+            ["kind"],
+        ),
+        _out(
+            {
+                "kind": _S,
+                "state_hash": ref("hash"),
+                "intent_hash": ref("hash"),
+                "items": arr({"type": "object"}),
+                "page": obj({"total": _I, "returned": _I, "next_cursor": nullable(ref("cursor"))}),
+                "fetch": {"type": "object"},
+                "doc": obj({"id": ref("hash"), "pages": _I, "extractor": _S}),
+            },
+            ["kind", "items", "page"],
+        ),
+    ),
+    ToolDef(
+        "propose_intent",
+        "Propose board-specific intent (writes the intent file, status proposed only; never the board; a "
+        "person approves, approved entries are never changed). entries: {section, entry}; limits and "
+        "constraints need citations [{doc, page, quote}] with the quote verbatim from the stored document "
+        "(see kinds, then document). accept: suggestion refs. withdraw: proposed refs. dry_run checks "
+        "only. At most 20 items in all.",
+        _in(
+            {
+                "entries": arr(
+                    obj(
+                        {"section": {"type": "string", "maxLength": 30}, "entry": {"type": "object"}},
+                        ["section", "entry"],
+                    ),
+                    maxItems=20,
+                ),
+                "accept": arr(_S, maxItems=20),
+                "withdraw": arr(_S, maxItems=20),
+                "expected_intent_hash": ref("hash"),
+                "dry_run": {"type": "boolean", "default": False},
+            },
+            anyOf=[{"required": ["entries"]}, {"required": ["accept"]}, {"required": ["withdraw"]}],
+        ),
+        _out(
+            {
+                "intent_hash_before": ref("hash"),
+                "intent_hash_after": ref("hash"),
+                "written": _B,
+                "intent_path": _S,
+                "state_hash": ref("hash"),
+                "results": arr({"type": "object"}),
+                "truncated": _B,
+            },
+            ["intent_hash_before", "intent_hash_after", "written", "results"],
+        ),
+        writes=True,
+    ),
 )
 
 

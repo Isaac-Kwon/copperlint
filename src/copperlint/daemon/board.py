@@ -72,6 +72,7 @@ from copperlint.core.model import (
 from copperlint.core.units import mm_to_nm, nm_to_mm
 from copperlint.daemon.errors import ServiceError
 from copperlint.daemon.jobs import JobRegistry
+from copperlint.daemon.service import PlannerInputs
 from copperlint.daemon.views import (
     delta_view,
     natural_key,
@@ -2481,19 +2482,54 @@ class BoardSession:
             sig = _file_sig(self._intent_path)
             if sig != self._intent_sig:
                 self._intent_sig = sig
-                try:
-                    self._load_documents()
-                except ServiceError as exc:
-                    if self._log is not None:
-                        self._log.append("intent_invalid", message=exc.message)
-                    return
-                self._reports.clear()
-                assert self._read is not None
-                self._facts_key = None
-                self._read_static()
-                self._emit("file_changed", path_kind="intent")
-                if self._live is not None:
-                    self._update_current(self._live, source="human")
+                self._reload_intent()
+
+    def _reload_intent(self) -> None:
+        """The intent file changed on disk: read it again, re-lint, tell the viewers."""
+        try:
+            self._load_documents()
+        except ServiceError as exc:
+            if self._log is not None:
+                self._log.append("intent_invalid", message=exc.message)
+            return
+        self._reports.clear()
+        assert self._read is not None
+        self._facts_key = None
+        self._read_static()
+        self._emit("file_changed", path_kind="intent")
+        if self._live is not None:
+            self._update_current(self._live, source="human")
+
+    def planner_inputs(self) -> PlannerInputs:
+        self._require_board()
+
+        def run() -> PlannerInputs:
+            assert self._read is not None
+            path = self._intent_path
+            if path is None and self._board_path is not None:
+                path = self._board_path.parent / "copperlint" / "design_intent.yaml"
+            body = self._report.get("body", {}) if self._report else {}
+            return PlannerInputs(
+                static=self._read.static,
+                board_text=self._text,
+                board_path=self._board_path,
+                intent_doc=self._intent_doc,
+                intent_path=path,
+                facts=self._facts,
+                report_body=body,
+                state_hash=str(body.get("state_hash", "")),
+            )
+
+        return self._call(run)
+
+    def intent_written(self, path: Path) -> None:
+        def run() -> None:
+            if self._intent_path is None:
+                self._intent_path = Path(path)
+            self._intent_sig = _file_sig(self._intent_path)
+            self._reload_intent()
+
+        self._call(run)
 
     def _on_busy(self, event: BusyEvent) -> None:
         self._emit("busy", busy=event.busy, operation=event.operation)

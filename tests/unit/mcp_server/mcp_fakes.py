@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from copperlint.daemon.errors import ServiceError
-from copperlint.daemon.service import SessionContext, SessionSpec
+from copperlint.daemon.service import PlannerInputs, SessionContext, SessionSpec
 
 JsonDict = dict[str, Any]
 ROOT = Path(__file__).resolve().parents[3]
@@ -580,6 +580,24 @@ class FakeBoard:
 
     def reload(self, discard: bool) -> JsonDict:
         return self.info()
+
+    def planner_inputs(self) -> PlannerInputs:
+        from copperlint.io.kicad_file.reader import parse_board
+
+        text = BOARD.read_text(encoding="utf-8")
+        return PlannerInputs(
+            static=parse_board(text).static,
+            board_text=text,
+            board_path=BOARD,
+            intent_doc={"schema": "copperlint/intent@0"},
+            intent_path=self._ctx.paths.data_dir / "fake-intent" / "design_intent.yaml",
+            facts={},
+            report_body={},
+            state_hash=self.state_hash(),
+        )
+
+    def intent_written(self, path: Path) -> None:
+        self.log_calls.append(f"intent_written {path.name}")
 
     def pause_agents(self) -> JsonDict:
         self.paused = True

@@ -24,7 +24,7 @@ def test_initialize(env: Env) -> None:
     assert result["protocolVersion"] == LATEST
     assert result["capabilities"] == {"tools": {"listChanged": False}}
     assert result["serverInfo"]["name"] == "copperlint"
-    assert result["instructions"] == INSTRUCTIONS and len(INSTRUCTIONS) <= 1500
+    assert result["instructions"] == INSTRUCTIONS and len(INSTRUCTIONS) <= 1800
     assert r.headers["content-type"].startswith("application/json")
 
 
@@ -80,7 +80,7 @@ def test_framing_and_methods(env: Env) -> None:
 def test_tools_list_matches_catalogue(env: Env) -> None:
     c = env.client()
     tools = c.rpc("tools/list").json()["result"]["tools"]
-    assert [t["name"] for t in tools] == list(schemas.TOOL_NAMES) and len(tools) == 21
+    assert [t["name"] for t in tools] == list(schemas.TOOL_NAMES) and len(tools) == 23
     assert tools == json.loads(json.dumps(schemas.tool_list()))
     for t in tools:
         assert t["inputSchema"]["type"] == "object" and "outputSchema" not in t

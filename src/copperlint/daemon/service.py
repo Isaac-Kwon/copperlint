@@ -29,6 +29,7 @@ from copperlint.daemon.runtime import Config, Paths
 
 __all__ = [
     "BoardSessionService",
+    "PlannerInputs",
     "Daemon",
     "ServiceError",
     "SessionContext",
@@ -61,6 +62,24 @@ class SessionSpec:
         if self.mode == "offline":
             return ("offline", os.path.normcase(str(self.board_path)))
         return ("report", os.path.normcase(str(self.report_path)))
+
+
+@dataclass(frozen=True)
+class PlannerInputs:
+    """What the planner tools read from a board session: the board as the session holds it, the intent
+    document it loaded, where the intent file lives (or would be created), the facts and the lint body."""
+
+    static: Any
+    """``BoardStatic``."""
+    board_text: str
+    board_path: Path | None
+    intent_doc: Mapping[str, Any]
+    intent_path: Path | None
+    """The session's intent file, or the default ``<board dir>/copperlint/design_intent.yaml`` when it has
+    none yet; ``None`` when the session has no project folder."""
+    facts: Mapping[str, Any]
+    report_body: Mapping[str, Any]
+    state_hash: str
 
 
 @dataclass
@@ -148,6 +167,13 @@ class BoardSessionService(Protocol):
         ...
 
     def reload(self, discard: bool) -> JsonDict: ...
+
+    # -- planner tools (intent proposals; never the board)
+    def planner_inputs(self) -> PlannerInputs: ...
+    def intent_written(self, path: Path) -> None:
+        """The intent file ``path`` was written by the planner tools: adopt it as the session's intent
+        file when it had none, read it again and re-lint."""
+        ...
 
     # -- human-only operations
     def pause_agents(self) -> JsonDict: ...

@@ -51,6 +51,8 @@ def valid_calls(env: Env, client: McpClient) -> dict[str, dict[str, Any]]:
         "get_job": {"job": "job-1"},
         "request_human_checkpoint": {"kind": "review", "message": "look"},
         "export_copy": {},
+        "get_planner_context": {"kind": "kinds", "refs": ["PROX-DECAP"]},
+        "propose_intent": {"withdraw": ["limits/NOPE"], "dry_run": True},
     }
 
 
@@ -76,16 +78,18 @@ INVALID: dict[str, dict[str, Any]] = {
     "get_job": {"job": "abc"},
     "request_human_checkpoint": {"kind": "CP9", "message": "x"},
     "export_copy": {"dest_dir": 5},
+    "get_planner_context": {"kind": "nope"},
+    "propose_intent": {"entries": "x"},
 }
 
 
-def test_all_21_tools_valid_and_invalid(env: Env) -> None:
+def test_all_23_tools_valid_and_invalid(env: Env) -> None:
     c = env.client()
     env.open_board(c)
     env.board.overlay_layer = "User.1"
     env.board.mode = "live"  # select_in_kicad needs live
     calls = valid_calls(env, c)
-    assert set(calls) == set(schemas.TOOL_NAMES) == set(INVALID) and len(calls) == 21
+    assert set(calls) == set(schemas.TOOL_NAMES) == set(INVALID) and len(calls) == 23
     # export_copy is offline-only, so exercise it first in offline mode
     env.board.mode = "offline"
     c.ok("export_copy")
@@ -532,14 +536,17 @@ def test_compact_violation_cuts_long_hints() -> None:
     assert len(c["hint"]) == 200 and c["hint"].endswith("…") and c["truncated"] is True and len(c["fix"]) == 1
 
 
-def test_no_tool_writes_intent_so_an_agent_cannot_touch_an_approved_entry() -> None:
-    """Agents only propose, and no MCP tool writes intent at all today. If one is added it must go through
-    ``intent.approval.apply_agent_change``: this test then needs a case that it refuses an approved entry."""
+def test_only_propose_intent_writes_intent_and_nothing_approves() -> None:
+    """The one tool that writes intent installs an agent's result through ``apply_agent_change`` (tests in
+    ``test_planner_tools.py`` show it refuses an approved entry); no tool approves, exempts or locks."""
     words = ("intent", "approve", "approval", "propose", "exempt")
-    assert [n for n in schemas.TOOL_NAMES if any(w in n for w in words)] == []
+    assert [n for n in schemas.TOOL_NAMES if any(w in n for w in words)] == ["propose_intent"]
     for t in schemas.TOOLS:
         props = t.input.get("properties", {})
-        assert [p for p in props if "intent" in p and p != "intent_path"] == []
+        assert [p for p in props if "intent" in p and p not in ("intent_path", "expected_intent_hash")] == []
+        assert [
+            p for p in props if any(w in p for w in ("approve", "approval", "status", "provenance"))
+        ] == []
 
 
 def test_open_session_project_exclusions_reaches_the_session_spec(env: Env, tmp_path: Any) -> None:

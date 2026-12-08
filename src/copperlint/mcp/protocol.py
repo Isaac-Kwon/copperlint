@@ -55,7 +55,12 @@ INSTRUCTIONS = (
     "remains above 1.0 cost, or two previews in a row show improves:false.\n"
     "mm and degrees, KiCad board coordinates (vias too). Ambiguous refs fail (use id). Locked and held "
     "parts never move. A refused apply (would_raise_hard, bad action) changed nothing. No flips or "
-    "routing. Limits: 240 calls/min, 50 steps/transaction, 1000/session."
+    "routing. Limits: 240 calls/min, 50 steps/transaction, 1000/session.\n"
+    "Planner (datasheet limits): get_planner_context kind=parts (parts and stored datasheets; fetching is "
+    "off, a person runs `copperlint documents add FILE --mpn PART`), suggestions (proposer drafts), "
+    "unknowns, kinds, document (pages or find), verify. propose_intent writes only status:proposed "
+    "entries; limits and constraints must cite {doc, page, quote}: the quote verbatim from that page, "
+    "holding the number. Approved entries never change; a person approves."
 )
 
 

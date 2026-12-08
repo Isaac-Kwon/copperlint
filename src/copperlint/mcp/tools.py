@@ -1,4 +1,4 @@
-"""The 21 MCP tools: argument validation, calls into the board session service, result shaping.
+"""The 23 MCP tools: argument validation, calls into the board session service, result shaping.
 
 Every handler takes ``(env, ms, args)`` and returns the output object of its schema, or raises
 ``ServiceError``. Nothing here touches KiCad, the network or files except path validation; all board work
@@ -23,9 +23,11 @@ from typing import Any, Final
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import ValidationError
 
+from copperlint.daemon import planner
 from copperlint.daemon.errors import ServiceError
 from copperlint.daemon.security import validate_client_path, validate_export_dest
 from copperlint.daemon.service import BoardSessionService, Daemon, SessionSpec
+from copperlint.intent.entries import LIST_KINDS
 from copperlint.mcp import schemas
 from copperlint.mcp.paging import (
     BUDGET,
@@ -1454,6 +1456,187 @@ def t_export_copy(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
     return {"session": s.sid, "path": str(raw["path"]), "moved_refs": list(raw.get("moved_refs", []))}
 
 
+# ---- tools: planner ---------------------------------------------------------------------------------
+
+PLANNER_ITEMS = 20
+
+
+def _planner_page(
+    env: ToolEnv,
+    tool: str,
+    s: BoardSessionService,
+    args: JsonDict,
+    state_key: str,
+    make_filters: Callable[[], JsonDict],
+) -> tuple[JsonDict, int, str]:
+    """Cursor handling for the planner context pages: ``(filters, offset, filters hash)``."""
+    offset = 0
+    if args.get("cursor"):
+        d, filters, _ = _open_cursor(env, tool, s.sid, args["cursor"], args)
+        if d["s"] != state_prefix(state_key):
+            raise ServiceError(
+                "cursor_expired", "the board, intent or document changed; ask for the first page"
+            )
+        offset = d["o"]
+    else:
+        filters = make_filters()
+    fh = filter_hash({"_k": tool, **filters})
+    env.filters.put(fh, filters)
+    return filters, offset, fh
+
+
+def t_get_planner_context(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
+    s = _session(env, ms, args)
+    kind: str = args["kind"]
+    inputs = s.planner_inputs()
+    if kind == "fetch":
+        raise planner.refuse_fetch(env.config.documents_fetch, inputs)
+    store = planner.doc_store(env.daemon.paths.data_dir)
+    extra: JsonDict = {}
+    state_key = inputs.state_hash or planner.intent_hash_of(inputs.intent_doc)
+
+    def mk() -> JsonDict:
+        return {
+            "kind": kind,
+            "refs": list(args.get("refs", [])),
+            "sections": list(args.get("sections", [])),
+            "doc": args.get("doc"),
+            "pages": args.get("pages"),
+            "find": args.get("find"),
+            "all_parts": bool(args.get("all_parts", False)),
+        }
+
+    rows: list[JsonDict]
+    if kind == "document":
+        doc = args.get("doc")
+        if doc is None:
+            raise _bad_args("doc: is required for kind=document")
+        text = store.text(doc)
+        if text is None:
+            raise ServiceError(
+                "unknown_document",
+                f"{doc} is not in the document store",
+                hint="register a local file: copperlint documents add FILE --mpn PART (fetching is off)",
+            )
+        if text.error is not None:
+            raise ServiceError("unavailable", f"{doc} cannot be read: {text.error} {text.extractor}".strip())
+        state_key = doc
+        n = len(text.pages)
+        extra["doc"] = {"id": doc, "pages": n, "extractor": text.extractor}
+        find = args.get("find")
+        if find is not None:
+            rows = planner.find_rows(text.pages, find)
+        else:
+            rng = args.get("pages")
+            lo = int(rng["from"]) if rng else 1
+            hi = int(rng.get("to", lo)) if rng else min(n, lo + 9)
+            if hi < lo:
+                raise _bad_args("pages: to must not be below from")
+            if hi - lo >= 10:
+                raise _bad_args("pages: at most 10 pages per call")
+            rows = planner.document_units(text.pages, lo, hi)
+    elif kind == "parts":
+        rows = planner.part_rows(
+            inputs, store, all_parts=bool(args.get("all_parts")), refs=list(args.get("refs", []))
+        )
+        extra["fetch"] = planner.fetch_policy(env.config.documents_fetch, inputs)
+    elif kind == "suggestions":
+        unknown = [x for x in args.get("sections", []) if x not in LIST_KINDS]
+        if unknown:
+            raise _bad_args(f"sections: unknown section {unknown[0]!r}; known: {', '.join(LIST_KINDS)}")
+        rows = planner.suggestion_rows(
+            inputs, list(args.get("sections", [])), list(args.get("refs", [])), full=bool(args.get("refs"))
+        )
+    elif kind == "unknowns":
+        rows = planner.unknown_rows(inputs.report_body)
+    elif kind == "kinds":
+        rows = planner.kind_rows()
+        wanted = set(args.get("refs", []))
+        if wanted:
+            rows = [r for r in rows if r["rule"] in wanted]
+    else:  # verify
+        rows = planner.verify_rows(inputs, store, list(args.get("refs", [])))
+
+    _, offset, fh = _planner_page(env, "get_planner_context", s, args, state_key, mk)
+    total = len(rows)
+    page_rows = rows[offset:]
+
+    def build(chunk: Sequence[JsonDict]) -> JsonDict:
+        end = offset + len(chunk)
+        return {
+            "session": s.sid,
+            "kind": kind,
+            "state_hash": inputs.state_hash,
+            "intent_hash": planner.current_intent_hash(inputs),
+            "items": list(chunk),
+            "page": {
+                "total": total,
+                "returned": len(chunk),
+                "next_cursor": encode_cursor("get_planner_context", state_key, fh, end, s.sid)
+                if end < total
+                else None,
+            },
+            **extra,
+        }
+
+    _, out, _ = fit_rows(build, page_rows, 200)
+    if not inputs.state_hash:
+        out.pop("state_hash")
+    return out
+
+
+def _shrink_proposal(out: JsonDict) -> None:
+    """Drop the detail of the result rows (checks, findings, then reasons) until the result fits."""
+    for key in ("checks", "findings", "reasons"):
+        if size(out) <= BUDGET:
+            return
+        for r in out["results"]:
+            r.pop(key, None)
+        out["truncated"] = True
+
+
+def t_propose_intent(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
+    s = _session(env, ms, args)
+    entries = [(str(e["section"]), dict(e["entry"])) for e in args.get("entries", [])]
+    accept = list(args.get("accept", []))
+    withdraw = list(args.get("withdraw", []))
+    for i, (section, _) in enumerate(entries):
+        if section not in LIST_KINDS:
+            raise _bad_args(
+                f"entries[{i}].section: {section!r} is not a list section; one of {', '.join(LIST_KINDS)}"
+            )
+    if len(entries) + len(accept) + len(withdraw) > PLANNER_ITEMS:
+        raise _bad_args(f"at most {PLANNER_ITEMS} items in entries, accept and withdraw together")
+    _write_gate(env, ms, s.info())
+    inputs = s.planner_inputs()
+    store = planner.doc_store(env.daemon.paths.data_dir)
+    res = planner.propose(
+        inputs,
+        store,
+        entries=entries,
+        accept=accept,
+        withdraw=withdraw,
+        expected_hash=args.get("expected_intent_hash"),
+        dry_run=bool(args.get("dry_run", False)),
+    )
+    if res.written:
+        s.intent_written(res.path)
+    out: JsonDict = {
+        "session": s.sid,
+        "intent_hash_before": res.before,
+        "intent_hash_after": res.after,
+        "written": res.written,
+        "intent_path": str(res.path),
+        "results": res.results,
+    }
+    state = s.info().get("state_hash")
+    if state:
+        out["state_hash"] = state
+        env.note_state(s.sid, state)
+    _shrink_proposal(out)
+    return out
+
+
 HANDLERS: dict[str, Handler] = {
     "list_sessions": t_list_sessions,
     "open_session": t_open_session,
@@ -1476,6 +1659,8 @@ HANDLERS: dict[str, Handler] = {
     "get_job": t_get_job,
     "request_human_checkpoint": t_request_human_checkpoint,
     "export_copy": t_export_copy,
+    "get_planner_context": t_get_planner_context,
+    "propose_intent": t_propose_intent,
 }
 
 

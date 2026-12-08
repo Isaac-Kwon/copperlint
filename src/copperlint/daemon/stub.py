@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, NoReturn
 
 from copperlint.daemon.errors import ServiceError
-from copperlint.daemon.service import BoardSessionService, SessionContext, SessionSpec
+from copperlint.daemon.service import BoardSessionService, PlannerInputs, SessionContext, SessionSpec
 
 JsonDict = dict[str, Any]
 
@@ -248,6 +248,12 @@ class StubSession:
 
     def reload(self, discard: bool) -> JsonDict:
         _nope("reload")
+
+    def planner_inputs(self) -> PlannerInputs:
+        _nope("planner tools")
+
+    def intent_written(self, path: Path) -> None:
+        _nope("planner tools")
 
     def pause_agents(self) -> JsonDict:
         _nope("pause")
