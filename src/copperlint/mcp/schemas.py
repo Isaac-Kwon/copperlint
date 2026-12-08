@@ -234,6 +234,7 @@ def _out(props: dict[str, Schema], required: list[str] | None = None) -> Schema:
     return obj(p, req)
 
 
+_BULK_OUT = obj({"count": _I, "refs": arr(_S), "at": _N}, ["count", "refs", "at"])
 _SCORE_STATE = {"state_hash": ref("hash"), "score": ref("score")}
 _SUMMARY_OUT = _out(
     {
@@ -246,11 +247,13 @@ _SUMMARY_OUT = _out(
                 "nets": _I,
                 "locked": _I,
                 "held": _I,
+                "movable": _I,
                 "outline_bbox_mm": nullable(arr(_N, minItems=4, maxItems=4)),
                 "overlay_layer": {"type": ["string", "null"]},
             },
-            ["name", "footprints", "nets", "locked", "held", "outline_bbox_mm", "overlay_layer"],
+            ["name", "footprints", "nets", "locked", "held", "movable", "outline_bbox_mm", "overlay_layer"],
         ),
+        "pending_bulk_change": nullable(_BULK_OUT),
         "state_hash": ref("hash"),
         "placement_hash": ref("hash"),
         "score": ref("score"),
@@ -765,7 +768,16 @@ TOOLS: Final[tuple[ToolDef, ...]] = (
             },
             ["mode"],
         ),
-        _out({"job": {"type": "string", "pattern": "^job-[1-9][0-9]*$"}}),
+        _out(
+            {
+                "job": {"type": "string", "pattern": "^job-[1-9][0-9]*$"},
+                "movable": _I,
+                "held": _I,
+                "pending_bulk_change": nullable(_BULK_OUT),
+                "warning": _S,
+            },
+            ["job", "movable", "held"],
+        ),
         writes=True,
     ),
     ToolDef(

@@ -60,6 +60,7 @@ class FakeBoard:
         self._spec = spec
         self.parts = parts if parts is not None else default_parts()
         self.mode = spec.mode
+        self.pending_bulk: JsonDict | None = None
         self.placer_calls: list[tuple[str, int, str]] = []
         self.txn: JsonDict | None = None
         self.txn_start: dict[str, JsonDict] | None = None
@@ -192,7 +193,9 @@ class FakeBoard:
                 "nets": 4,
                 "locked": sum(1 for p in self.parts.values() if p["locked"]),
                 "held": sum(1 for p in self.parts.values() if p["held"]),
+                "movable": sum(1 for p in self.parts.values() if not p["held"] and not p["locked"]),
             },
+            "pending_bulk_change": copy.deepcopy(self.pending_bulk),
             "connection": "offline",
             "agents": {"paused": self.paused, "escalated": self.escalated},
             "state_hash": self.state_hash(),
@@ -645,6 +648,12 @@ class FakeBoard:
         return self.info()
 
     def release_hold(self, ids: Sequence[str]) -> JsonDict:
+        return {}
+
+    def decide_bulk_change(self, decision: str) -> JsonDict:
+        return {}
+
+    def release_all_holds(self) -> JsonDict:
         return {}
 
     def decide_checkpoint(self, job: str, decision: str, note: str | None) -> JsonDict:

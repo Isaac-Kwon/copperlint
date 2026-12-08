@@ -20,6 +20,7 @@ import datetime as _dt
 import hashlib
 import json
 import os
+import time
 from collections.abc import Callable, Collection, Iterator, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
@@ -195,6 +196,16 @@ class TxState(Enum):
 class SyncReport:
     revert_to: Checkpoint | None = None
     user_moved: tuple[str, ...] = ()
+    bulk: bool = False  # the change was too large to hold automatically; see Session.pending_bulk
+
+
+@dataclass(frozen=True, slots=True)
+class BulkChange:
+    """Parts changed at once in KiCad (an Update PCB from Schematic, a select-all move) that were not held
+    automatically; the person decides whether to hold them."""
+
+    uuids: tuple[str, ...]
+    at: float
 
 
 @dataclass(frozen=True, slots=True)
@@ -223,7 +234,14 @@ class RevertOutcome:
 
 
 class Session:
-    """One live session on one board. At most one transaction is open at a time."""
+    """One live session on one board. At most one transaction is open at a time.
+
+    A user change touching more than ``max(BULK_MIN_PARTS, BULK_FRACTION of the footprints)`` parts at once is
+    a bulk change and is not held automatically. Both numbers are heuristics (a person rarely drags more than
+    a few parts by hand; a bulk update touches most of the board), not derived from KiCad."""
+
+    BULK_MIN_PARTS = 20
+    BULK_FRACTION = 0.10
 
     def __init__(
         self,
@@ -238,6 +256,7 @@ class Session:
         self.hard_count = hard_count
         self._extra_held = extra_held
         self.session_held: set[str] = set()
+        self.pending_bulk: BulkChange | None = None
         self.checkpoints: list[Checkpoint] = []
         self._known: LiveState | None = None
         self._open: Transaction | None = None
@@ -269,6 +288,32 @@ class Session:
             self.log.append("txn_reverted", txn=tx.id, checkpoint=checkpoint.id)
         return tx
 
+    def bulk_limit(self, footprints: int) -> int:
+        """A change touching more parts than this is a bulk change."""
+        return max(self.BULK_MIN_PARTS, int(footprints * self.BULK_FRACTION))
+
+    def decide_bulk(self, hold: bool) -> tuple[str, ...]:
+        """Settle the pending bulk change: hold its parts, or leave them movable. Returns the parts held."""
+        pending = self.pending_bulk
+        if pending is None:
+            return ()
+        self.pending_bulk = None
+        if hold:
+            fresh = tuple(u for u in pending.uuids if u not in self.session_held)
+            self.session_held.update(pending.uuids)
+            self.log.append("hold", ids=list(pending.uuids), source="bulk_change")
+            return fresh
+        self.log.append("bulk_change_decided", decision="leave", count=len(pending.uuids))
+        return ()
+
+    def release_all(self) -> list[str]:
+        """Drop every session hold and any pending bulk change. Never unlocks anything in KiCad."""
+        released = sorted(self.session_held)
+        self.session_held.clear()
+        self.pending_bulk = None
+        self.log.append("hold_released", ids=released, all=True)
+        return released
+
     def held(self) -> frozenset[str]:
         extra = frozenset(self._extra_held()) if self._extra_held is not None else frozenset()
         return frozenset(self.session_held) | extra
@@ -295,9 +340,14 @@ class Session:
                 return SyncReport(revert_to=cp)
         before = known.by_uuid()
         moved = tuple(sorted(p.uuid for p in live.poses if p.uuid in before and before[p.uuid] != p))
+        self._known = live
+        if len(moved) > self.bulk_limit(len(live.poses)):
+            old = self.pending_bulk.uuids if self.pending_bulk is not None else ()
+            self.pending_bulk = BulkChange(tuple(sorted(set(old) | set(moved))), time.time())
+            self.log.append("user_changes", moved=list(moved), newly_held=[], bulk=True, hash=live.hash)
+            return SyncReport(user_moved=moved, bulk=True)
         new_held = [u for u in moved if u not in self.session_held]
         self.session_held.update(moved)
-        self._known = live
         self.log.append("user_changes", moved=list(moved), newly_held=new_held, hash=live.hash)
         return SyncReport(user_moved=moved)
 
