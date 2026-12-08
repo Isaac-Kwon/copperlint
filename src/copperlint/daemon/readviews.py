@@ -260,17 +260,26 @@ def sheet_names_of(fp: Footprint, names: Mapping[str, str]) -> str:
 # ---- board digest ----------------------------------------------------------------------------------------
 
 
+TREE_ROWS: Final = 30
+"""Sheets listed on the first page of the digest; ``sheets_more`` counts the rest."""
+PINS_MAX: Final = 24
+"""Pins listed per digest row; ``pins_more`` counts the rest (``get_pins`` lists them)."""
+PINS_CHARS: Final = 700
+
+
 def sheet_tree(static: BoardStatic) -> list[JsonDict]:
-    """The sheets as a tree: ``{id, name, parent (id), parts}``; the root sheet has id ``root``."""
+    """The sheets as a tree: ``{id, name, parent (id), parts}``; the root sheet has id ``root``. A sheet
+    without parts of its own is not listed; its children hang from the nearest listed ancestor."""
     rows = {r["path"]: r for r in sheet_rows(static)}
     out: list[JsonDict] = []
     for path in sorted(rows):
         r = rows[path]
-        parent = path.rsplit("/", 1)[0] if path else None
         row: JsonDict = {"id": r["id"] or "root", "name": r["name"], "parts": r["parts"]}
         if path:
-            pr = rows.get(parent or "")
-            row["parent"] = (pr["id"] or "root") if pr else "root"
+            anc = path.rsplit("/", 1)[0]
+            while anc and anc not in rows:
+                anc = anc.rsplit("/", 1)[0]
+            row["parent"] = rows[anc]["id"] if anc and anc in rows else "root"
         out.append(row)
     return out
 
@@ -279,13 +288,14 @@ def digest_rows(
     static: BoardStatic, facts: Mapping[str, Any], *, pins: bool = True, sheet: str | None = None,
     role: str | None = None, refs: Sequence[str] = (),
 ) -> list[JsonDict]:  # fmt: skip
-    """One row per part, grouped by sheet then reference: ``{ref, sheet, value, mpn, pkg, role, pins}`` where
-    ``pins`` is ``"1=GND 2=VCC"`` (``"8(AVDD)=+5V"`` with the pin name for parts that have more than two
-    pins). Only what the board and the facts say."""
+    """One row per part, grouped by sheet then reference (then id, for repeated references): ``{ref, sheet,
+    value, mpn, pkg, role, pins}``. ``pins`` is ``"1=GND 2=VCC"`` (``"8(AVDD)=+5V"`` with the pin name for
+    parts of more than two pins), at most ``PINS_MAX`` pins and ``PINS_CHARS`` characters, with
+    ``pins_more`` counting the pins left out. Only what the board and the facts say."""
     names = sheet_names(static)
     comp = {str(c.get("id")): c for c in facts.get("components", ()) if isinstance(c, Mapping)}  # pyright: ignore[reportUnknownVariableType,reportUnknownMemberType]
     wanted = set(refs)
-    out: list[tuple[str, tuple[str, int, str], JsonDict]] = []
+    out: list[tuple[str, tuple[str, int, str], str, JsonDict]] = []
     for fp in static.footprints:
         sp = sheet_path(fp)
         name = names.get(sp, "")
@@ -303,13 +313,20 @@ def digest_rows(
             if c.get(src):
                 row[dst] = c[src]
         if pins:
-            numbered = [p for p in fp.pads if p.number]
+            numbered = sorted((p for p in fp.pads if p.number), key=lambda p: (_pad_sort(p.number), p.number))
             named = len(numbered) > 2
             parts: list[str] = []
-            for p in sorted(numbered, key=lambda p: (_pad_sort(p.number), p.number)):
+            used = 0
+            for p in numbered:
                 label = p.number + (f"({p.pinfunction})" if named and p.pinfunction else "")
-                parts.append(f"{label}={p.net or ''}")
+                item = f"{label}={p.net or ''}"
+                if len(parts) >= PINS_MAX or used + len(item) + 1 > PINS_CHARS:
+                    break
+                parts.append(item)
+                used += len(item) + 1
             row["pins"] = " ".join(parts)
-        out.append((sp, _ref_key(fp.ref), row))
-    out.sort(key=lambda t: (t[0], t[1]))
-    return [t[2] for t in out]
+            if len(parts) < len(numbered):
+                row["pins_more"] = len(numbered) - len(parts)
+        out.append((sp, _ref_key(fp.ref), fp.key, row))
+    out.sort(key=lambda t: t[:3])
+    return [t[3] for t in out]

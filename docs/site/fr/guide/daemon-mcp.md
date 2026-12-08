@@ -1,5 +1,5 @@
 ---
-translates: f300a845e36c
+translates: 13944acbad0d
 ---
 
 # Démon et MCP pour les agents de codage
@@ -56,16 +56,16 @@ méthodes :
 Ouvrez ensuite une nouvelle session Claude Code, ou choisissez copperlint dans `/mcp` et reconnectez-le. `/mcp` liste le
 serveur et son état.
 
-Le serveur propose 25 outils :
+Le serveur propose 32 outils :
 
 | Groupe | Outils |
 | --- | --- |
 | Sessions | `list_sessions`, `open_session`, `get_board_summary` |
-| Lecture | `get_lint_report`, `get_violation`, `get_components`, `get_facts` |
+| Lecture | `get_lint_report`, `get_violation`, `get_components`, `get_pins`, `get_facts`, `get_board_digest`, `get_project_docs` |
 | Modification | `preview_actions`, `apply_actions`, `apply_fix`, `begin`, `commit`, `rollback`, `revert_to` |
 | KiCad | `render_overlays`, `clear_overlays`, `select_in_kicad`, `export_copy` |
 | Parcours et tâches | `get_flow`, `run_placer`, `run_drc`, `get_job`, `cancel_job`, `request_human_checkpoint` |
-| Planification | `get_planner_context`, `propose_intent` |
+| Planification | `get_planner_context`, `propose_intent`, `get_assembly`, `assembly_step`, `propose_assembly` |
 
 Les agents n'optimisent que ce que le rapport mesure. `preview_actions` est un essai à blanc qui donne le score avant et après ;
 `apply_actions` applique une étape (une entrée dans l'historique d'annulation de KiCad) et refuse un ensemble d'actions qui ferait augmenter le nombre de violations HARD, sauf

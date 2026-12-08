@@ -113,7 +113,10 @@ def main(argv: list[str]) -> int:
     except Exception as exc:  # corrupt input: any parser failure is "unreadable"
         print(json.dumps({"error": "unreadable", "message": f"{type(exc).__name__}: {exc}"[:300]}))
         return 7
-    sys.stdout.write(json.dumps(out, ensure_ascii=False))
+    # bytes, not text: under ``-I`` on Windows stdout is the console code page, which cannot hold every
+    # character of a document; the parent reads UTF-8
+    sys.stdout.buffer.write(json.dumps(out, ensure_ascii=False).encode("utf-8"))
+    sys.stdout.flush()
     return 0
 
 

@@ -101,7 +101,9 @@ INVALID: dict[str, dict[str, Any]] = {
 }
 
 
-def test_all_32_tools_valid_and_invalid(env: Env) -> None:
+def test_all_32_tools_valid_and_invalid(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    # the committed fixture board has no .kicad_pro, which the project documents tool requires
+    monkeypatch.setattr("copperlint.daemon.projectdocs.project_root", lambda board: board.parent)
     c = env.client()
     env.open_board(c)
     env.board.overlay_layer = "User.1"

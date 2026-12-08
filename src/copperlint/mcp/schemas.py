@@ -942,8 +942,8 @@ TOOLS: tuple[ToolDef, ...] = (
     ToolDef(
         "get_board_digest",
         "Parts for grouping, paged: sheet tree on the first page, then per part {ref, sheet, value, mpn, "
-        "pkg, role, pins: '1=GND 2=+5V'} (pin names when over two pins). Filters sheet (name or id), role, "
-        "refs; pins false drops pins.",
+        "pkg, role, pins: '1=GND 2=+5V', pins_more} (24 pins at most; get_pins has the rest). Filters sheet "
+        "(name or id), role, refs; pins false drops pins.",
         _in(
             {
                 "sheet": {"type": "string", "maxLength": 200},
@@ -957,6 +957,7 @@ TOOLS: tuple[ToolDef, ...] = (
             {
                 "state_hash": ref("hash"),
                 "sheets": arr({"type": "object"}),
+                "sheets_more": _I,
                 "parts": arr({"type": "object"}),
                 "page": ref("page"),
             },

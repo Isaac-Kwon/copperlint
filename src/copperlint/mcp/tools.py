@@ -54,6 +54,8 @@ MAX_ACTIONS = 20
 
 # ---- MCP session state and shared environment -------------------------------------------------------
 
+_LOG = logging.getLogger(__name__)
+
 
 @dataclass
 class McpSession:
@@ -1265,18 +1267,21 @@ def t_get_board_digest(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict
     rows = rv.digest_rows(
         inputs.static, inputs.facts, pins=f["pins"], sheet=f["sheet"], role=f["role"], refs=f["refs"]
     )
-    if f["sheet"] and not rows and f["sheet"] not in {r["name"] for r in rv.sheet_tree(inputs.static)}:
-        known = ", ".join(r["name"] for r in rv.sheet_tree(inputs.static))[:300]
+    full_tree = rv.sheet_tree(inputs.static)
+    if f["sheet"] and f["sheet"] not in {x for r in full_tree for x in (r["name"], r["id"])}:
+        known = ", ".join(r["name"] for r in full_tree)[:300]
         raise _bad_args(f"sheet: no sheet {f['sheet']!r}; sheets: {known}")
     total = len(rows)
     page_rows = rows[offset:]
-    tree = rv.sheet_tree(inputs.static) if offset == 0 else None
+    tree_n = min(len(full_tree), rv.TREE_ROWS) if offset == 0 else 0
 
     def build(chunk: Sequence[JsonDict]) -> JsonDict:
         end = offset + len(chunk)
         out: JsonDict = {"session": s.sid, "state_hash": state_hash}
-        if tree is not None:
-            out["sheets"] = tree
+        if offset == 0:
+            out["sheets"] = full_tree[:tree_n]
+            if tree_n < len(full_tree):
+                out["sheets_more"] = len(full_tree) - tree_n  # get_facts kinds=["sheets"] lists them all
         out["parts"] = list(chunk)
         out["page"] = {
             "total": total,
@@ -1289,7 +1294,10 @@ def t_get_board_digest(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict
             out["ignored_args"] = ignored
         return out
 
-    _, out, _ = fit_rows(build, page_rows, 500)
+    n, out, fits = fit_rows(build, page_rows, 500)
+    while not fits and tree_n > 0:  # the sheet tree and one row must fit together: cut the tree
+        tree_n //= 2
+        n, out, fits = fit_rows(build, page_rows, 500)
     return out
 
 
@@ -1298,7 +1306,10 @@ def t_get_project_docs(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict
     bp = s.planner_inputs().board_path
     if bp is None:
         raise ServiceError("unavailable", "this session has no project folder")
-    root = Path(bp).parent
+    try:
+        root = pdocs.project_root(Path(bp))
+    except pdocs.DocPathError as exc:
+        raise ServiceError("unavailable", str(exc)) from None
     path = args.get("path")
     if args.get("cursor"):  # a page after the first: the cursor remembers which document
         _, stored, _ = _open_cursor(env, "get_project_docs", s.sid, args["cursor"], args)
@@ -1319,7 +1330,10 @@ def t_get_project_docs(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict
         except pdocs.DocPathError as exc:
             raise _bad_args(f"path: {exc}") from None
         rel_rows, err = pdocs.read_chunks(file)
-        st = file.stat()
+        try:
+            st = file.stat()
+        except OSError:
+            raise _bad_args("path: cannot be read") from None
         head = {"path": str(path).replace("\\", "/"), "kind": pdocs.kind_of(file)}
         if err is not None:
             head["readable"] = False
@@ -1377,6 +1391,7 @@ def _planner_static(s: BoardSessionService) -> Any:
     try:
         return s.planner_inputs().static
     except Exception:  # noqa: BLE001 - a view without sheet names is still a view
+        _LOG.warning("no static board for the compact views of session %s", s.sid, exc_info=True)
         return None
 
 
@@ -1389,8 +1404,7 @@ def t_get_facts(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
     filters, state_hash, offset, fh, ignored = _paged_current(env, "get_facts", s, args, mk)
     facts = dict(s.facts())
     static = _planner_static(s)
-    if static is not None:
-        facts["sheets"] = rv.sheet_rows(static)
+    facts["sheets"] = rv.sheet_rows(static) if static is not None else []  # the kind list stays the same
     available = sorted(facts)
     unknown = [k for k in filters["kinds"] if k not in facts]
     if unknown:

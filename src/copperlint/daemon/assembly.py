@@ -32,6 +32,8 @@ if TYPE_CHECKING:
 JsonDict = dict[str, Any]
 PAGE_ROWS: Final = 20
 PAGE_CHARS: Final = 5500
+CARD_BYTES: Final = 1500
+"""The card's size budget (``copperlint.assembling.CARD_BUDGET``)."""
 JOIN_GRACE_S: Final = 0.05
 CARD_WAIT_S: Final = 2.0
 """How long ``get_assembly`` waits for a card to be prepared before answering ``preparing`` (heuristic)."""
@@ -263,7 +265,10 @@ class AssemblyService:
         tag = version[7:15] if version.startswith("sha256:") else version[:8]
         offset = 0
         if cursor:
-            parts = cursor.split(".")
+            # a1.<kind>.<tag>.<offset>; a cluster kind carries the cluster id, which may hold dots
+            pre, _, rest = cursor.partition(".")
+            mid = rest.rsplit(".", 2)
+            parts = [pre, *mid]
             if len(parts) != 4 or parts[0] != "a1" or parts[1] != kind or not parts[3].isdigit():
                 raise ServiceError("cursor_invalid", "not a cursor of this tool and kind")
             if parts[2] != tag:
@@ -329,7 +334,8 @@ class AssemblyService:
             board_file=snap.board_file, at=backend.now(),
         )  # fmt: skip
         doc = model.normalize(draft.doc, snap.static)
-        self._draft = (draft_hash, doc)
+        if doc.get("plan_hash") == draft_hash:  # a draft of another state is used once, never kept
+            self._draft = (draft_hash, doc)
         return doc
 
     def _cluster_page(self, view: JsonDict, cid: str, cursor: str | None, ids: bool) -> JsonDict:
@@ -387,19 +393,35 @@ class AssemblyService:
 
     def fill_card_packages(self, out: JsonDict) -> JsonDict:
         """The card builder reads the package of a member from the footprint, which has none; the facts
-        know it. Fill ``unknown`` from the facts (the card is built in ``copperlint.assembling``)."""
+        know it. Fill ``unknown`` from the facts (the card is built in ``copperlint.assembling``). A
+        failure here (the board busy, the session gone) leaves the card as it is: the step it reports has
+        already happened. The card stays within its size budget."""
+        try:
+            return self._fill_card_packages(out)
+        except Exception:  # noqa: BLE001 - never lose a committed step's card over a label
+            return out
+
+    def _fill_card_packages(self, out: JsonDict) -> JsonDict:
         card = out.get("card") if out.get("kind") == "step" else out
         cl = card.get("cluster") if isinstance(card, dict) else None
         if not isinstance(cl, dict) or not cl.get("members"):
             return out
+        inputs = self.s.planner_inputs()
+        key_of: dict[str, list[str]] = {}
+        for fp in inputs.static.footprints:
+            key_of.setdefault(fp.ref, []).append(fp.key)
         pkg = {
-            str(c["ref"]): str(c.get("package_class", ""))
-            for c in self.s.planner_inputs().facts.get("components", ())
-            if isinstance(c, Mapping)
+            str(c["id"]): str(c.get("package_class", ""))
+            for c in inputs.facts.get("components", ())
+            if isinstance(c, Mapping) and c.get("id")
         }
         for m in cl["members"]:
-            if len(m) >= 3 and m[2] == "unknown" and pkg.get(str(m[0])):
-                m[2] = pkg[str(m[0])][:16]
+            keys = key_of.get(str(m[0]), [])
+            if len(m) >= 3 and m[2] == "unknown" and len(keys) == 1 and pkg.get(keys[0]):
+                m[2] = pkg[keys[0]][:12]
+        while _size(card) > CARD_BYTES and cl["members"]:
+            cl["members"].pop()
+            cl["more"] = int(cl.get("more", 0)) + 1
         return out
 
     # ------------------------------------------------------------------ waiting

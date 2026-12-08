@@ -1,5 +1,5 @@
 ---
-translates: f300a845e36c
+translates: 13944acbad0d
 ---
 
 # 데몬과 코딩 에이전트용 MCP
@@ -54,16 +54,16 @@ Claude Code의 `/mcp`는 이미 등록된 서버를 다시 연결하거나 켜�
 그다음 Claude Code 세션을 새로 열거나, `/mcp`에서 copperlint를 선택해 다시 연결합니다. `/mcp`에서 등록된 서버와 연결
 상태를 확인할 수 있습니다.
 
-서버는 25개의 도구를 제공합니다.
+서버는 32개의 도구를 제공합니다.
 
 | 그룹 | 도구 |
 | --- | --- |
 | 세션 | `list_sessions`, `open_session`, `get_board_summary` |
-| 읽기 | `get_lint_report`, `get_violation`, `get_components`, `get_facts` |
+| 읽기 | `get_lint_report`, `get_violation`, `get_components`, `get_pins`, `get_facts`, `get_board_digest`, `get_project_docs` |
 | 변경 | `preview_actions`, `apply_actions`, `apply_fix`, `begin`, `commit`, `rollback`, `revert_to` |
 | KiCad | `render_overlays`, `clear_overlays`, `select_in_kicad`, `export_copy` |
 | 흐름과 작업 | `get_flow`, `run_placer`, `run_drc`, `get_job`, `cancel_job`, `request_human_checkpoint` |
-| 계획 | `get_planner_context`, `propose_intent` |
+| 계획 | `get_planner_context`, `propose_intent`, `get_assembly`, `assembly_step`, `propose_assembly` |
 
 에이전트는 리포트가 측정하는 것만 최적화합니다. `preview_actions`는 적용 전후 점수를 보여주는 드라이런입니다.
 `apply_actions`는 한 단계(KiCad에서는 실행 취소(undo) 항목 하나)를 적용하며, 별도 지시가 없으면 HARD 개수를 늘리는 집합은

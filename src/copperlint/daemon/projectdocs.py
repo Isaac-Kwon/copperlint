@@ -13,6 +13,8 @@ import os
 import re
 import subprocess
 import sys
+import time
+from collections import OrderedDict
 from collections.abc import Iterator
 from pathlib import Path, PurePosixPath
 from typing import Any, Final
@@ -27,6 +29,11 @@ PDF_EXT: Final = frozenset({".pdf"})
 MAX_TEXT_BYTES: Final = 5 * 1024 * 1024
 MAX_PDF_BYTES: Final = 25 * 1024 * 1024
 MAX_FILES: Final = 400
+MAX_SCANNED: Final = 5000
+"""Directory entries looked at per listing, documents or not."""
+SCAN_BUDGET_S: Final = 2.0
+LIST_TTL_S: Final = 10.0
+_HIDDEN_SYSTEM: Final = 0x2 | 0x4
 MAX_DEPTH: Final = 4
 CHUNK_CHARS: Final = 2000
 PDF_TIMEOUT_S: Final = 60.0
@@ -42,7 +49,8 @@ def skipped_name(name: str) -> bool:
     """A folder or file that is never listed or read: hidden, backups, autosaves, ``private``, tool state."""
     low = name.lower()
     return (
-        low.startswith((".", "_autosave", "~"))
+        low != name.rstrip(". ").lower()
+        or low.startswith((".", "_autosave", "~"))
         or low in _SKIP_DIRS
         or "backup" in low
         or low.endswith((".bak", ".tmp"))
@@ -52,6 +60,29 @@ def skipped_name(name: str) -> bool:
 def _is_link(p: Path) -> bool:
     isj = getattr(os.path, "isjunction", None)
     return p.is_symlink() or bool(isj and isj(p))
+
+
+def _hidden_attr(p: Path) -> bool:
+    """A Windows file or folder with the HIDDEN or SYSTEM attribute (never true elsewhere)."""
+    try:
+        return bool(getattr(p.lstat(), "st_file_attributes", 0) & _HIDDEN_SYSTEM)
+    except OSError:
+        return True
+
+
+def project_root(board: Path) -> Path:
+    """The folder the documents are read from: the board's own folder, when it is a KiCad project (a
+    ``.kicad_pro`` next to the board) and not a home, drive-root or shell folder that merely holds a board."""
+    folder = board.parent
+    real = Path(os.path.realpath(folder))
+    if not any(p.suffix.lower() == ".kicad_pro" for p in folder.glob("*.kicad_pro")):
+        raise DocPathError("the board folder is not a KiCad project (no .kicad_pro next to the board)")
+    home = Path(os.path.realpath(Path.home()))
+    banned = {home, *home.parents, Path(real.anchor)}
+    banned |= {home / n for n in ("Desktop", "Documents", "Downloads", "Public", "OneDrive")}
+    if os.path.normcase(str(real)) in {os.path.normcase(str(b)) for b in banned}:
+        raise DocPathError("the board folder is a home, drive or shell folder, not a project folder")
+    return folder
 
 
 def kind_of(path: Path) -> str | None:
@@ -65,70 +96,107 @@ def kind_of(path: Path) -> str | None:
     return None
 
 
-def _walk(root: Path, rel: PurePosixPath, depth: int) -> Iterator[tuple[PurePosixPath, Path]]:
+class _Scan:
+    def __init__(self) -> None:
+        self.seen = 0
+        self.deadline = time.monotonic() + SCAN_BUDGET_S
+        self.cut = False
+
+    def spent(self) -> bool:
+        self.seen += 1
+        if self.seen > MAX_SCANNED or time.monotonic() > self.deadline:
+            self.cut = True
+        return self.cut
+
+
+def _walk(root: Path, rel: PurePosixPath, depth: int, scan: _Scan) -> Iterator[tuple[PurePosixPath, Path]]:
     try:
         entries = sorted(os.scandir(root / rel), key=lambda e: e.name.casefold())
     except OSError:
         return
     for e in entries:
+        if scan.spent():
+            return
         if skipped_name(e.name):
             continue
         p = Path(e.path)
-        if _is_link(p):
+        if _is_link(p) or _hidden_attr(p):
             continue
         sub = rel / e.name
         if e.is_dir(follow_symlinks=False):
             if depth < MAX_DEPTH:
-                yield from _walk(root, sub, depth + 1)
+                yield from _walk(root, sub, depth + 1, scan)
         elif e.is_file(follow_symlinks=False) and kind_of(p) is not None:
             yield sub, p
 
 
+_LISTINGS: dict[str, tuple[float, list[JsonDict], bool]] = {}
+
+
 def list_docs(root: Path) -> tuple[list[JsonDict], bool]:
     """``(rows, truncated)``: each document as ``{path, kind, bytes, readable}`` (and ``note`` when it cannot
-    be read). Sorted by path."""
+    be read). Sorted by path. A scan is bounded (entries and time) and its result kept for ``LIST_TTL_S``."""
+    key = os.path.normcase(str(root))
+    hit = _LISTINGS.get(key)
+    now = time.monotonic()
+    if hit is not None and now - hit[0] < LIST_TTL_S:
+        return hit[1], hit[2]
     rows: list[JsonDict] = []
-    more = False
-    for rel, p in _walk(root, PurePosixPath(), 0):
+    scan = _Scan()
+    for rel, p in _walk(root, PurePosixPath(), 0, scan):
         if len(rows) >= MAX_FILES:
-            more = True
+            scan.cut = True
             break
         kind = kind_of(p) or "text"
         try:
-            size = p.stat().st_size
+            st = p.stat()
         except OSError:
             continue
-        row: JsonDict = {"path": rel.as_posix(), "kind": kind, "bytes": size, "readable": True}
+        if st.st_nlink > 1:
+            continue
+        row: JsonDict = {"path": rel.as_posix(), "kind": kind, "bytes": st.st_size, "readable": True}
         if kind == "pdf" and not pdf_support_installed():
             row.update(readable=False, note=PDF_NOT_INSTALLED)
-        elif size > (MAX_PDF_BYTES if kind == "pdf" else MAX_TEXT_BYTES):
+        elif st.st_size > (MAX_PDF_BYTES if kind == "pdf" else MAX_TEXT_BYTES):
             row.update(readable=False, note="too large to read")
         rows.append(row)
-    return rows, more
+    _LISTINGS.clear()
+    _LISTINGS[key] = (now, rows, scan.cut)
+    return rows, scan.cut
 
 
 def resolve(root: Path, raw: str) -> Path:
-    """The file for a relative path of the project, or ``DocPathError``."""
-    if not raw or "\x00" in raw or "\\" in raw and ":" in raw:
+    """The file for a relative path of the project, or ``DocPathError``. Refused: ``..``, absolute and drive
+    paths, ``:`` (streams), names ending in a dot or a space, links and junctions, hard-linked files, hidden
+    or system entries, and anything whose real path (8.3 names expanded) is in a skipped folder."""
+    if not raw or "\x00" in raw or ":" in raw:
         raise DocPathError("path is not valid")
     pure = PurePosixPath(raw.replace("\\", "/"))
-    if pure.is_absolute() or re.match(r"^[A-Za-z]:", raw) or ".." in pure.parts or not pure.parts:
+    if pure.is_absolute() or ".." in pure.parts or not pure.parts:
         raise DocPathError("path must be relative to the project folder, without ..")
     cur = root
     for part in pure.parts:
         if part == "." or skipped_name(part):
             raise DocPathError("path is not a project document")
         cur = cur / part
-        if _is_link(cur):
-            raise DocPathError("symbolic links are not followed")
+        if _is_link(cur) or (cur.exists() and _hidden_attr(cur)):
+            raise DocPathError("links and hidden entries are not read")
+    realroot = Path(os.path.realpath(root))
     real = Path(os.path.realpath(cur))
     try:
-        real.relative_to(Path(os.path.realpath(root)))
+        parts = real.relative_to(realroot).parts
     except ValueError:
         raise DocPathError("path leaves the project folder") from None
-    if not cur.is_file() or kind_of(cur) is None:
+    if not parts or any(skipped_name(x) for x in parts):
+        raise DocPathError("path is not a project document")
+    if not real.is_file() or kind_of(real) is None:
         raise DocPathError("not a document of the project (list them first)")
-    return cur
+    try:
+        if real.stat().st_nlink > 1:
+            raise DocPathError("hard-linked files are not read")
+    except OSError as exc:
+        raise DocPathError(f"cannot be read: {exc.strerror or 'error'}") from None
+    return real
 
 
 def _chunks(text: str, page: int | None) -> list[JsonDict]:
@@ -159,13 +227,34 @@ def _chunks(text: str, page: int | None) -> list[JsonDict]:
     return [c for c in out if c["text"].strip()]
 
 
+_TEXTS: OrderedDict[tuple[str, int, int], tuple[list[JsonDict], str | None]] = OrderedDict()
+_TEXTS_KEPT: Final = 8
+
+
 def read_chunks(path: Path) -> tuple[list[JsonDict], str | None]:
-    """The text of a document as ``(chunks, error)``; each chunk is ``{text}`` (PDF: ``{page, text}``)."""
-    kind = kind_of(path)
+    """The text of a document as ``(chunks, error)``; each chunk is ``{text}`` (PDF: ``{page, text}``).
+    Kept by ``(path, size, mtime)`` so the pages of one document extract it once."""
     try:
-        size = path.stat().st_size
+        st = path.stat()
     except OSError as exc:
-        return [], f"cannot be read: {exc}"
+        return [], f"cannot be read: {exc.strerror or 'error'}"
+    key = (os.path.normcase(str(path)), st.st_size, st.st_mtime_ns)
+    hit = _TEXTS.get(key)
+    if hit is not None:
+        _TEXTS.move_to_end(key)
+        return hit
+    try:
+        out = _read_chunks(path, st.st_size)
+    except OSError as exc:
+        return [], f"cannot be read: {exc.strerror or 'error'}"
+    _TEXTS[key] = out
+    while len(_TEXTS) > _TEXTS_KEPT:
+        _TEXTS.popitem(last=False)
+    return out
+
+
+def _read_chunks(path: Path, size: int) -> tuple[list[JsonDict], str | None]:
+    kind = kind_of(path)
     if kind == "pdf":
         if not pdf_support_installed():
             return [], PDF_NOT_INSTALLED
@@ -173,7 +262,7 @@ def read_chunks(path: Path) -> tuple[list[JsonDict], str | None]:
             return [], "too large to read"
         try:
             proc = subprocess.run(
-                [sys.executable, "-I", "-m", "copperlint.io.doc_extract", str(path)],
+                [sys.executable, "-X", "utf8", "-I", "-m", "copperlint.io.doc_extract", str(path)],
                 capture_output=True,
                 timeout=PDF_TIMEOUT_S,
                 check=False,
