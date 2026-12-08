@@ -1,5 +1,5 @@
 ---
-translates: 4a241c1e5300
+translates: eec151c5d451
 ---
 
 # Du schéma à la carte placée
@@ -120,6 +120,8 @@ mobile (le premier placement) ; *improve* garde le placement et en réduit le co
 - Les composants verrouillés, les composants retenus (ceux que vous avez déplacés dans cette session) et les composants
   reliés à du cuivre restent où ils sont. Une carte routée a donc peu à déplacer ; le résultat de la tâche compte les
   composants gardés et la raison (`frozen`).
+- Les composants que vous avez déposés à côté de la carte (comme après une mise à jour depuis le schéma) sont garés,
+  pas retenus : le placeur les place, et ensuite un agent peut aussi les déplacer.
 - L'étape est vérifiée comme toute autre : si elle augmentait le nombre de violations HARD, elle est annulée.
 - Si la carte change pendant que le placeur tourne, rien n'est appliqué et la tâche le signale ; relancez-la.
 

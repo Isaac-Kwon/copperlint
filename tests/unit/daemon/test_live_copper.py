@@ -66,12 +66,15 @@ def test_nothing_is_read_while_nobody_looks(tmp_path: Path) -> None:
     s, backend, ev, _b = live_session(tmp_path, OPTS)
     try:
         time.sleep(0.5)
-        assert backend.copper_reads == 0
+        # no polling: only the baseline taken with the first read of the board
+        assert backend.copper_reads == 1
         backend.user_edit_copper("tracks", [TRACK])
         time.sleep(0.4)
         assert not ev.of("copper_changed")
+        assert backend.copper_reads == 1
         s.set_ui_visible(True)  # opening the window looks at once
-        wait_for(lambda: ev.of("copper_changed") or s.stats["copper_polls"] >= 1, timeout=3.0)
+        # an edit made while nobody looked is a change against the board as read, not the starting point
+        wait_for(lambda: ev.of("copper_changed"), timeout=3.0)
     finally:
         s.close()
 

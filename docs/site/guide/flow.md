@@ -113,6 +113,8 @@ first placement); *improve* keeps the placement and lowers its cost.
 
 - Locked parts, held parts (parts you moved in this session) and parts with copper attached stay where they are. A
   routed board therefore has little to move; the job result counts the parts kept and why (`frozen`).
+- Parts you dropped beside the board (as after an update from the schematic) are parked, not held: the placer
+  places them, and from then on an agent may move them too.
 - The step is checked like any other: if it would raise the HARD count it is rolled back.
 - If the board changes while the placer runs, nothing is applied and the job says so; run it again.
 

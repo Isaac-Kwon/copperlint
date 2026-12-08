@@ -35,8 +35,13 @@ def off_board(static: BoardStatic, placement: Placement) -> list[str]:
     """Movable parts that sit wholly off the board: origin and every pad centre outside the outline region.
 
     Edge connectors with a tab are judged by the tab instead (their origin often lies past the edge)."""
+    return sorted(static.footprints[i].ref for i in off_board_rows(static, placement))
+
+
+def off_board_rows(static: BoardStatic, placement: Placement) -> list[int]:
+    """Rows of ``off_board``: parts parked beside the board rather than placed on it."""
     idx = OutlineIndex(placement.outline)
-    out: list[str] = []
+    out: list[int] = []
     for i, fp in enumerate(static.footprints):
         if bool(placement.locked[i]) or fp.edge_tab is not None:
             continue
@@ -52,8 +57,8 @@ def off_board(static: BoardStatic, placement: Placement) -> list[str]:
             centres = to_board(np.array([p.at for p in fp.pads], dtype=np.int64), x, y, rot, side)
             if any(_inside(idx, (int(a), int(b))) for a, b in centres.tolist()):
                 continue
-        out.append(fp.ref)
-    return sorted(out)
+        out.append(i)
+    return out
 
 
 def edge_tabs(static: BoardStatic, placement: Placement, tol: int = EDGE_TOL_NM) -> list[EdgeTab]:

@@ -134,6 +134,33 @@ def test_the_placer_job_applies_one_undoable_step(tmp_path: Path) -> None:
         s.close()
 
 
+def test_parts_dragged_beside_the_board_are_placed_and_lose_their_hold(tmp_path: Path) -> None:
+    """After an update from the schematic the user drops the new parts beside the board: that drag holds
+    them, but a part off the board is parked, not placed. The placer places it and its hold ends; a part
+    locked in KiCad stays where it is."""
+    s, _ev, board = _unrouted_session(tmp_path)
+    try:
+        static = parse_board(board.read_text(encoding="utf-8")).static
+        fp = {f.ref: f for f in static.footprints}
+        backend: Any = s._bridge._backend  # pyright: ignore[reportPrivateUsage, reportOptionalMemberAccess]
+        for ref in OFF_BOARD:  # the drop: each parked part moves a little and stays off the board
+            uuid = fp[ref].fp_uuid
+            backend.user_edit(uuid, x=backend.pose(uuid).x + 1_000_000)
+        wait_for(lambda: all(c["held"] for c in s.components() if c["ref"] in OFF_BOARD), timeout=10.0)
+        s.lock([fp["C3"].key], "human:ui")
+        c3 = backend.pose(fp["C3"].fp_uuid)
+        j = _job_done(s, s.run_placer("scratch", 1, "human:ui"))
+        assert j["status"] == "done", j
+        r = j["result"]
+        assert r["applied"] and {"C1", "C2"} <= set(r["moved_refs"]) and "C3" not in r["moved_refs"], r
+        held = {c["ref"]: c["held"] for c in s.components()}
+        assert not held["C1"] and not held["C2"]
+        after = backend.pose(fp["C3"].fp_uuid)
+        assert (after.x, after.y, after.rot) == (c3.x, c3.y, c3.rot)  # locked: left where the user put it
+    finally:
+        s.close()
+
+
 def test_a_board_change_during_the_run_applies_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

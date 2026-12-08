@@ -1,5 +1,5 @@
 ---
-translates: 4a241c1e5300
+translates: eec151c5d451
 ---
 
 # Dallo schema alla scheda piazzata
@@ -118,6 +118,8 @@ componente mobile (il primo piazzamento); *improve* mantiene il piazzamento e ne
 - I componenti bloccati, quelli trattenuti (che hai spostato in questa sessione) e quelli con rame collegato restano dove
   sono. Una scheda sbrogliata ha quindi poco da spostare; il risultato del job conta i componenti tenuti fermi e il motivo
   (`frozen`).
+- I componenti lasciati accanto alla scheda (come dopo un aggiornamento dallo schema) sono solo parcheggiati, non
+  trattenuti: il placer li piazza, e da quel momento anche un agente può spostarli.
 - Il passaggio è controllato come ogni altro: se aumentasse il numero di violazioni HARD, viene annullato.
 - Se la scheda cambia mentre il placer lavora, non viene applicato nulla e il job lo segnala; eseguilo di nuovo.
 

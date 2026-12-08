@@ -1,5 +1,5 @@
 ---
-translates: 4a241c1e5300
+translates: eec151c5d451
 ---
 
 # Vom Schaltplan zur platzierten Platine
@@ -119,6 +119,8 @@ jedes bewegliche Bauteil neu (die erste Platzierung); *improve* behält die Plat
 - Gesperrte Bauteile, gehaltene Bauteile (die Sie in dieser Sitzung verschoben haben) und Bauteile mit angeschlossenem Kupfer
   bleiben, wo sie sind. Ein geroutetes Board hat daher wenig zu bewegen; das Job-Ergebnis zählt die festgehaltenen Bauteile
   und den Grund (`frozen`).
+- Bauteile, die Sie neben dem Board abgelegt haben (wie nach einer Aktualisierung aus dem Schaltplan), sind nur geparkt,
+  nicht gehalten: Der Platzierer platziert sie, und danach darf auch ein Agent sie bewegen.
 - Der Schritt wird wie jeder andere geprüft: Würde er die Zahl der HARD-Befunde erhöhen, wird er zurückgesetzt.
 - Ändert sich das Board, während der Placer läuft, wird nichts angewendet, und der Job sagt das; starten Sie ihn erneut.
 

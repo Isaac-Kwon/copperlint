@@ -360,6 +360,7 @@ class BoardSession:
         self._box_interval = self._opts.poll_min_s
         self._tx_owner: str | None = None
         self._agent_locks: set[str] = set()
+        self._held_on_purpose: set[str] = set()  # held through the hold action, not by a drag
         self._serves: tuple[str, list[JsonDict]] | None = None
         self._home: tuple[Any, dict[str, JsonDict]] | None = None
         """Footprint uuids an agent's lock action holds (offline), for the refusal message only."""
@@ -628,6 +629,7 @@ class BoardSession:
 
         assert self._bridge is not None and self._ruleset is not None
         t0 = self._clock()
+        sig = self._copper_baseline()
         text = self._bridge.board_text()
         try:
             read = parse_board(text)
@@ -635,6 +637,10 @@ class BoardSession:
             raise ServiceError("unavailable", f"cannot read the board: {exc}") from exc
         self._static_read_s = self._clock() - t0
         self._text, self._read = text, read
+        if sig is not None:
+            # the copper watch compares with the board as first read, not with whatever it first polls: an
+            # outline drawn while the window was hidden is a change, not the starting point
+            self._copper_deb.reset(sig)
         self._static_at = self._clock()
         self.stats["static_reads"] += 1
         sh, rh = static_hash(read.static), routing_hash(read.routing)
@@ -651,6 +657,21 @@ class BoardSession:
             self._log.append(
                 "static_read", seconds=round(self._static_read_s, 3), footprints=len(read.static.footprints)
             )
+
+    def _copper_baseline(self) -> str | None:
+        """The copper signature just before the first static read of a live session that watches copper.
+
+        Only the first: later reads (the periodic one) do not lint, so the watch must still see their
+        changes as changes."""
+        if self.mode != "live" or not self._opts.copper_poll or self._bridge is None:
+            return None
+        if self._copper_deb.known is not None:
+            return None
+        try:
+            with self._bridge.using_retry(NO_RETRY):
+                return self._bridge.copper_signature().digest
+        except BridgeError:  # busy or no signature: keep the old baseline; the board read decides the rest
+            return None
 
     def _apply_project_exclusions(self, static: BoardStatic) -> None:
         """Same as ``pipeline.lint_board``: courtyard overlaps the author excluded in the ``.kicad_pro``
@@ -1964,6 +1985,7 @@ class BoardSession:
         assert self._session is not None and self._log is not None
         uuids = [self._static.footprints[r].fp_uuid for r in rows]
         self._session.session_held.update(uuids)
+        self._held_on_purpose.update(uuids)
         if is_agent(actor):
             self._agent_locks.update(uuids)
         self._log.append("hold", ids=uuids, actor=actor)
@@ -2158,6 +2180,7 @@ class BoardSession:
             released = [u for u in uuids if u in self._session.session_held]
             self._session.session_held.difference_update(released)
             self._agent_locks.difference_update(released)
+            self._held_on_purpose.difference_update(released)
             self._log.append("hold_released", ids=released)
             self._publish_snapshot()
             return {"released": self._refs_of(released)}
@@ -2374,8 +2397,10 @@ class BoardSession:
         """Start a placer job on the board as it is now; the result is applied as one undoable step.
 
         Parts held by the session (moved by the user, or locked) stay where they are, and so do parts with
-        copper attached (the live board keeps its routing). When the board changes while the placer runs, the
-        job fails with ``stale_state`` and nothing is applied."""
+        copper attached (the live board keeps its routing). A held part that sits wholly off the board is only
+        parked there (dropped beside the board after an update from the schematic): the placer may place it,
+        and once placed it is no longer held. When the board changes while the placer runs, the job fails
+        with ``stale_state`` and nothing is applied."""
         from copperlint.solver.place.config import MODES
 
         if mode not in MODES:
@@ -2393,18 +2418,24 @@ class BoardSession:
             with self._errors():
                 self._ensure_fresh()
             assert self._read is not None and self._live is not None and self._session is not None
+            from copperlint.flow.inputs import off_board_rows
             from copperlint.placing import DEFAULT_BUDGET
             from copperlint.solver.place import PlaceConfig
 
             static = self._read.static
+            placement = self._placement_of(self._live)
             held = self._session.held()
+            parked = frozenset(
+                static.footprints[i].fp_uuid
+                for i in off_board_rows(static, placement)
+                if static.footprints[i].fp_uuid in held - self._held_on_purpose
+            )
             cfg = PlaceConfig(
                 mode=mode,  # pyright: ignore[reportArgumentType]
                 seed=seed,
-                held=tuple(sorted(fp.key for fp in static.footprints if fp.fp_uuid in held)),
+                held=tuple(sorted(fp.key for fp in static.footprints if fp.fp_uuid in held - parked)),
                 max_candidates=DEFAULT_BUDGET,
             )
-            placement = self._placement_of(self._live)
             start = str(self._report["body"]["state_hash"])
             job = self._jobs.new("place", self.sid, mode=mode, seed=seed, actor=actor)
             self._place_running = job.id
@@ -2412,7 +2443,7 @@ class BoardSession:
             self._emit("job", job=job.id, kind="place", status="running")
             threading.Thread(
                 target=self._place_job,
-                args=(job, cfg, static, placement, self._read.routing, start, actor),
+                args=(job, cfg, static, placement, self._read.routing, start, actor, parked),
                 daemon=True,
                 name=f"copperlint-place-{job.id}",
             ).start()
@@ -2429,6 +2460,7 @@ class BoardSession:
         routing: Any,
         start: str,
         actor: str,
+        parked: frozenset[str] = frozenset(),
     ) -> None:
         from copperlint.solver.place import place
 
@@ -2439,7 +2471,7 @@ class BoardSession:
                 static, placement, routing, self._lint_intent, self._fab_doc, self._ruleset, self._facts, cfg
             )
             result = self._call(
-                lambda: self._apply_placed(res, cfg, start, actor),
+                lambda: self._apply_placed(res, cfg, start, actor, parked),
                 AGENT_PRIORITY if is_agent(actor) else HUMAN_PRIORITY,
             )
             self._jobs.update(job, "done", result=result)
@@ -2458,8 +2490,12 @@ class BoardSession:
             except ServiceError:
                 pass
 
-    def _apply_placed(self, res: Any, cfg: Any, start: str, actor: str) -> JsonDict:
-        """Worker thread: send the placer's poses to KiCad as one step, if the board is still as it was."""
+    def _apply_placed(
+        self, res: Any, cfg: Any, start: str, actor: str, parked: frozenset[str] = frozenset()
+    ) -> JsonDict:
+        """Worker thread: send the placer's poses to KiCad as one step, if the board is still as it was.
+
+        ``parked``: held parts that sat off the board; the placer may move them, and their hold ends."""
         assert self._session is not None and self._read is not None
         self._check_write(actor)
         with self._errors():
@@ -2474,7 +2510,7 @@ class BoardSession:
         static = self._read.static
         ox, oy = static.origin
         final = res.placement
-        held = self._session.held()
+        held = self._session.held() - parked
         transforms = tuple(
             FootprintTransform(
                 static.footprints[i].fp_uuid,
@@ -2504,7 +2540,16 @@ class BoardSession:
                 "txn_state": "none",
             }
         text = f"copperlint: placer {cfg.mode}, {len(transforms)} parts"[:80]
-        result, tx, outcome = self._run_step(Step(transforms=transforms, message=text), actor, text)
+        placed = sorted(u for u in (t.uuid for t in transforms) if u in parked)
+        result, tx, outcome = self._run_step(
+            Step(transforms=transforms, message=text), actor, text, release=placed
+        )
+        if placed and (outcome is None or outcome.committed):
+            # placed by the placer now, not by the user: an agent may move them from here
+            self._session.session_held.difference_update(placed)
+            if self._log is not None:
+                self._log.append("hold_released", ids=placed, reason="parked_part_placed")
+            self._publish_snapshot()
         now = self._report["body"]
         txn_state = "open" if outcome is None else ("committed" if outcome.committed else "rolled_back")
         return {
