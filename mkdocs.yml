@@ -51,6 +51,7 @@ nav:
       - KiCad plugin and dashboard: guide/plugin-dashboard.md
       - Daemon and MCP: guide/daemon-mcp.md
       - Placer: guide/placer.md
+      - Placer agent: guide/placer-agent.md
       - KiCad custom rules: guide/dru.md
   - Rules: rules/index.md
   - Schemas: schemas/index.md

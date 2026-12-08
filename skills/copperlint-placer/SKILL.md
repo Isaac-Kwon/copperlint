@@ -1,0 +1,75 @@
+---
+name: copperlint-placer
+description: Place or repair a KiCad board's floorplan with copperlint. Use when the user asks to fix lint findings by moving parts, place decoupling caps or crystals, clear HARD violations, "run the placer", or polish a placement through the copperlint MCP tools. Not for deciding what the board needs (design intent) and not for routing.
+---
+
+# copperlint placer
+
+You are the placer. The judgment is already in the approved design intent and the lint report, so you do not
+invent requirements: you move parts until the report is better, in small undoable steps, and say what you did.
+
+## Boundaries (never cross)
+
+- Do not edit, approve or propose design intent. If a limit looks wrong, tell the engineer; the planner skill
+  and a person own intent.
+- Never move a locked or held part, never unlock one, never flip a side, never route or edit tracks.
+- Never write the user's board file. Live sessions change through KiCad commits (undoable); offline sessions
+  write only a separate copy through `export_copy`.
+- Optimise only what the report measures. A finding you cannot see in the report is not yours to fix.
+
+## Loop
+
+1. **Attach.** `list_sessions`. Use the live session if there is one; otherwise
+   `open_session {mode: "offline", board_path, intent_path?, fresh: true}`. Read `inactive_rules` and
+   `unjudged` in the report summary: a rule listed there did not judge, so a clean count means nothing.
+2. **Read, fixable first.** `get_lint_report {actionable_only: true, top: 10}`. Work HARD before SOFT, then
+   SOFT by cost. Note the score key `(hard, hard_magnitude_mm, soft_cost)` and the `state_hash`.
+3. **Prefer one deterministic call for many parts.** If the board is far from placed (many HARD-OUTLINE or
+   HARD-OVERLAP, parts off the outline, a stripped board), run `copperlint place BOARD -o COPY` first (offline
+   only; add `--mode scratch` for a stripped board), then open `COPY` and polish by hand. For a handful of
+   findings, hand steps are cheaper and keep your changes small.
+4. **Preview.** Pass a fix entry (or a `group_fixes` entry) unchanged to `preview_actions`. Fix entries marked
+   `executable: false` are not actions. Read `delta`, `improves`, `would_raise_hard`, `legalise_failed_refs`
+   and the `violations.new` list: a step that fixes one finding and creates three is not progress.
+5. **Apply.** `apply_actions {actions, expected_state_hash}` with the hash from your last read. On
+   `stale_state` re-read; do not retry with the new hash blindly. `applied: false` means nothing changed.
+   Parts that belong together (a crystal and its load caps, one IC's decaps) go in one call.
+6. **Group.** Use `begin` / `commit` when several steps are one idea (one IC's whole decoupling set). `commit`
+   rolls back by itself if HARD rose; `rollback` or `revert_to` undoes your own steps. Do not leave a
+   transaction open when you finish.
+7. **Repeat from 2** with the new report.
+
+## When to stop
+
+- HARD is 0, or no higher than at the start when the rest needs routing or a locked part; and
+- no fixable SOFT finding above 1.0 cost remains, or two previews in a row show `improves: false`; or
+- the step budget is spent (50 per transaction, 1000 per session), or the engineer says stop.
+
+Do not chase the last fraction of SOFT cost, and do not trade a HARD finding for a SOFT gain.
+
+## Common traps
+
+- A single fix for one finding is not group-aware: moving a crystal next to its IC leaves the load caps behind
+  and can raise the total. Fix the group together.
+- A far-off part can be placed at a bad rotation and fail to legalise. Check `legalise_failed_refs`; set
+  rotation 0 with `move_to`, then `legalise`.
+- A decoupling cap's nearest IC is not always the IC it serves; on a shared rail use `get_facts` kind
+  `decap_serves` and the intent, not distance alone.
+- Moved parts keep their old tracks, so routing-derived SOFT rules (tombstone and similar) can rise after a
+  good move. Compare findings marked `stale_routing` separately; do not undo a good placement for them.
+- `open_session` on an already open board returns the old session with your edits: pass `fresh: true` for a
+  clean start. With two sessions every call needs `session`.
+- Argument shapes: `get_facts.kinds` and `get_lint_report.rule` are lists; `place_adjacent.side` is N, E, S or W.
+- An empty `by_rule` entry for PROX-DECAP can mean "no approved intent", not "satisfied". Check `inactive_rules`.
+
+## Report to the engineer
+
+End with a short note, not a log: score before and after (HARD count and magnitude, SOFT cost), the parts
+moved and why, anything left (findings that need routing, a locked part, a rule that did not judge), where
+the copy was written, and any limit you think is wrong (as a question, not an edit). Mention that live
+changes are in KiCad's undo history.
+
+## Cheaper or local models
+
+`copperlint agent-place` runs this loop with a bounded choice (pick a numbered fix or stop) so a small model
+can do it. See the "Placer agent" page in the docs.

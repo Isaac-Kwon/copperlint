@@ -273,6 +273,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     from copperlint.daemon.cli import add_parsers as add_daemon_parsers
 
     add_daemon_parsers(sub)
+    from copperlint.placer_agent.cli import add_parser as add_agent_place_parser
+
+    add_agent_place_parser(sub)
     from copperlint.tools.intent_cli import add_parser as add_intent_parser
 
     add_intent_parser(sub)
@@ -301,6 +304,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _cmd_place(ns)
     if ns.command == "wire":
         return _cmd_wire(ns)
+    if ns.command == "agent-place":
+        from copperlint.placer_agent.cli import run as agent_place
+
+        return agent_place(ns)
     if ns.command == "render":
         from copperlint.render.cli import run as run_render
 
