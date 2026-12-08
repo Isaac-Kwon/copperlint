@@ -1,0 +1,37 @@
+Plan: 11 placed, 1 staged, 0 skipped, 75 to do, 23 loose. Review: none. Last: st:cl-0a1b2c3d4e:1 accept committed.
+Step 12 of 87, stage. Cluster cl-3f9a0c2d1e "U4 ADS8688": converter, analog, 9 parts, in blk-analog-ch1.
+Parts: U4 ADS8688 TSSOP-38; C40 10uF 0402; C41 100nF 0402; C42 10uF 0402; C43 100nF 0402; C44 10uF 0402; C45 100nF 0402; C46 10uF 0402; ... +1 more
+Nets to other clusters: REFIO, SCLK, SDO, CS, AIN0, AIN1. Slack 1.0 mm.
+Staged result: local HARD 0, SOFT 0.42 (PROX-DECAP 0.30, ORDER-A 0.10, ZZ 0.02). Attempt 1.
+Options:
+[0] accept: keep the staged cluster (default)
+[1] retry: stage it again with a new seed
+[2] split: make smaller clusters
+[3] skip: leave its parts for the fill stage
+Last step: accepted; HARD 512 -> 509.
+Reply with one JSON object: {"choose": [0]}
+=====
+Plan: 11 placed, 1 staged, 0 skipped, 75 to do, 23 loose. Review: none. Last: st:cl-0a1b2c3d4e:1 accept committed.
+Step 12 of 87, floor. Cluster cl-3f9a0c2d1e "U4 ADS8688": converter, analog, 9 parts, in blk-analog-ch1.
+Parts: U4 ADS8688 TSSOP-38; C40 10uF 0402; C41 100nF 0402; C42 10uF 0402; C43 100nF 0402; C44 10uF 0402; C45 100nF 0402; C46 10uF 0402; ... +1 more
+Nets to other clusters: REFIO, SCLK, SDO, CS, AIN0, AIN1. Slack 1.0 mm.
+Attempt 1.
+Options:
+[0] place at (182.4, 20.0) mm, 0 deg: HARD +1, SOFT -1.2, new HARD 1, 0 parts at slack limit, next to cl-ab12cd34ef
+[1] place at (183.4, 20.0) mm, 90 deg: HARD +0, SOFT -0.2, new HARD 0, 1 parts at slack limit, next to cl-ab12cd34ef (default)
+[2] place at (184.4, 20.0) mm, 180 deg: HARD +0, SOFT +0.8, new HARD 0, 2 parts at slack limit, next to cl-ab12cd34ef
+[3] retry: search the candidates again with a new seed
+[4] split: dissolve this group into its children
+[5] skip: leave its parts for the fill stage
+Last step: accepted; HARD 512 -> 509.
+Reply with one JSON object: {"choose": [0]}
+=====
+Plan: 11 placed, 1 staged, 0 skipped, 75 to do, 23 loose. Review: none. Last: st:cl-0a1b2c3d4e:1 accept committed.
+Step 80 of 87, fill.
+Attempt 1.
+Options:
+[0] accept: apply the fill result (default)
+[1] retry: run the fill again with a new seed
+[2] skip: leave the loose parts where they are
+Last step: accepted; HARD 512 -> 509.
+Reply with one JSON object: {"choose": [0]}
