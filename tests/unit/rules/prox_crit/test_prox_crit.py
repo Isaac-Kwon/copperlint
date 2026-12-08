@@ -257,6 +257,7 @@ def test_rule_metadata() -> None:
     assert "12 mm" in sources and "Microchip" in sources
     assert {k: p.default for k, p in RULE.params.items() if k != "epsilon"} == {
         "load_cap_max_distance_mm": 5.0,
+        "filter_max_distance_mm": 5.0,
         "max_distance_mm": 7.5,
         "opposite_side_penalty_mm": 2.0,
     }

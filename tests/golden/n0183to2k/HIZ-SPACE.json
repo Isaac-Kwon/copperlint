@@ -1,0 +1,22 @@
+{
+  "by_rule": null,
+  "rule": "HIZ-SPACE",
+  "ruleset_entry": {
+    "needs": [
+      "tracks"
+    ],
+    "params": {
+      "min_clearance_mm": {
+        "source": "(heuristic) smallest clearance of a high-impedance net to copper of another potential where no guard sits between; leakage falls with the gap (clean FR-4 surface resistivity is 1e10 to 1e12 ohm per square, lower with contamination and humidity: a guard rings-versus-traces knowledge-base article, secondary) and a guard ring is the cure (TI LMC6035/6036 data sheet, section 7.3.1.1, Printed Circuit Board Layout for High-Impedance Work); no document gives a distance, derive it from the entry's leakage budget and set min_clearance_mm",
+        "value": 0.5
+      }
+    },
+    "priority": "P2",
+    "reason": "no approved guards entry lists a guarded net",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": []
+}

@@ -99,6 +99,15 @@ _FIELD_ROWS: Final = (
     ("thermal_pairs", "min_distance_mm", "THERM-SEP", "min_distance_mm", "pair"),
     ("net_classes", "max_ir_drop_mv", "NOISE-IR", "max_ir_drop_mv", "nets"),
     ("net_classes", "max_current_a", "CURRENT-WIDTH", "max_current_a", "nets"),
+    ("filters", "max_distance_mm", "PROX-CRIT", "filter_max_distance_mm", "group"),
+    ("symmetric_pairs", "max_length_diff_mm", "SYM-DIFF", "max_length_diff_mm", "group"),
+    ("symmetric_pairs", "max_offset_mm", "SYM-PLACE", "max_offset_mm", "group"),
+    ("guards", "min_clearance_mm", "HIZ-SPACE", "min_clearance_mm", "group"),
+    ("guards", "max_gap_mm", "GUARD-RING", "max_gap_mm", "group"),
+    ("guards", "guard_gap_mm", "GUARD-RING", "guard_gap_mm", "group"),
+    ("sensor_chains", "max_uncoupled_mm", "SENSE-PAIR", "max_uncoupled_mm", "group"),
+    ("sensor_chains", "max_skew_mm", "SENSE-PAIR", "max_skew_mm", "group"),
+    ("sensor_chains", "max_vias", "SENSE-PAIR", "max_vias", "group"),
 )
 """Entry fields of the intent that are limits, and where each is read as an instance value. A matched group
 keeps its length limit under TIMING-PROXY-MAX (the hard rule) and TIMING-LEN, its skew limit under the soft

@@ -142,6 +142,26 @@
       "type": "array",
       "items": {"$ref": "#/$defs/keepout"}
     },
+    "filters": {
+      "description": "Analog filter and driver parts that must sit next to the pin they serve (an ADC input RC, a sense filter at the amplifier). Judged by PROX-CRIT as one distance term per part.",
+      "type": "array",
+      "items": {"$ref": "#/$defs/filter"}
+    },
+    "symmetric_pairs": {
+      "description": "Two analog legs that must be built alike: the nets of a differential input (SYM-DIFF) and the parts that mirror each other (SYM-PLACE).",
+      "type": "array",
+      "items": {"$ref": "#/$defs/symmetricPair"}
+    },
+    "guards": {
+      "description": "High-impedance nets with their guard: which nets are guarded, the guard net and how it is driven (GUARD-NET, GUARD-RING, HIZ-SPACE).",
+      "type": "array",
+      "items": {"$ref": "#/$defs/guard"}
+    },
+    "sensor_chains": {
+      "description": "A sensor and the nets that carry its signal to the amplifier (SENSE-PAIR for a current shunt).",
+      "type": "array",
+      "items": {"$ref": "#/$defs/sensorChain"}
+    },
     "attestations": {"type": "array", "items": {"$ref": "#/$defs/attestation"}}
   },
   "$defs": {
@@ -568,6 +588,76 @@
         "source": {"$ref": "#/$defs/componentToken"},
         "sensitive": {"$ref": "#/$defs/componentToken"},
         "min_distance_mm": {"type": "number", "minimum": 0}
+      }
+    },
+    "filter": {
+      "allOf": [
+        {"$ref": "#/$defs/entryBase"},
+        {"if": {"properties": {"kind": {"const": "psu_filter"}}, "required": ["kind"]},
+         "then": {"required": ["element", "raw_net", "clean_net"]},
+         "else": {"required": ["components", "target"]}}
+      ],
+      "type": "object",
+      "required": ["kind"],
+      "unevaluatedProperties": false,
+      "properties": {
+        "kind": {"enum": ["adc_input_rc", "adc_driver", "input_rc", "sense_rc", "psu_filter"]},
+        "components": {"description": "The filter or driver parts (resistor, capacitor, amplifier); not for psu_filter.", "type": "array", "minItems": 1, "items": {"$ref": "#/$defs/componentToken"}},
+        "target": {"description": "The pin the parts serve (ADC input, amplifier input).", "$ref": "#/$defs/pinToken"},
+        "max_distance_mm": {"description": "Largest pad distance of a part to the target pin. Required for kind adc_driver; the other kinds fall back to the rule's filter limit.", "type": "number", "exclusiveMinimum": 0},
+        "element": {"description": "psu_filter: the series part (bead, resistor, inductor) between the raw and the clean rail.", "$ref": "#/$defs/componentToken"},
+        "raw_net": {"description": "psu_filter: the noisy rail.", "type": "string", "minLength": 1},
+        "clean_net": {"description": "psu_filter: the filtered rail.", "type": "string", "minLength": 1},
+        "loads": {"description": "psu_filter: supply pins that must sit on the clean rail.", "type": "array", "items": {"$ref": "#/$defs/pinToken"}}
+      }
+    },
+    "symmetricPair": {
+      "allOf": [{"$ref": "#/$defs/entryBase"}],
+      "type": "object",
+      "anyOf": [{"required": ["nets"]}, {"required": ["parts"]}],
+      "unevaluatedProperties": false,
+      "properties": {
+        "nets": {"description": "The two legs of a differential analog path. An item `A+B` is a chain through a series part, like a matched group.", "type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "string", "minLength": 1}},
+        "parts": {"description": "Pairs of parts that mirror each other (the RC on both legs).", "type": "array", "minItems": 1, "items": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"$ref": "#/$defs/componentToken"}}},
+        "relation": {"description": "How the second part of each pair relates to the first: same pose shifted (translate), or mirrored about a vertical (mirror_x) or horizontal (mirror_y) axis. Default translate.", "enum": ["translate", "mirror_x", "mirror_y"]},
+        "max_length_diff_mm": {"description": "SYM-DIFF: largest copper length difference between the legs, also used for the per-layer length difference.", "type": "number", "minimum": 0},
+        "max_offset_mm": {"description": "SYM-PLACE: largest deviation of a pair from the pose relation the first pair sets.", "type": "number", "minimum": 0}
+      }
+    },
+    "guard": {
+      "allOf": [{"$ref": "#/$defs/entryBase"}],
+      "type": "object",
+      "required": ["guarded"],
+      "unevaluatedProperties": false,
+      "properties": {
+        "guarded": {"description": "The high-impedance nets.", "type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
+        "guard": {"description": "The guard net.", "type": "string", "minLength": 1},
+        "drive": {"description": "ground: the guard sits on a ground net; driven: a buffer holds it at the guarded potential.", "enum": ["ground", "driven"]},
+        "drivers": {"description": "Pins that drive the guard net (driven guard).", "type": "array", "items": {"$ref": "#/$defs/pinToken"}},
+        "source_impedance_ohm": {"type": "number", "exclusiveMinimum": 0},
+        "leakage_budget_pa": {"type": "number", "exclusiveMinimum": 0},
+        "min_clearance_mm": {"description": "HIZ-SPACE: smallest clearance of the guarded copper to other nets that are not its guard.", "type": "number", "exclusiveMinimum": 0},
+        "ignore_nets": {"description": "HIZ-SPACE: nets at the same potential as the guarded net (not judged).", "type": "array", "items": {"type": "string", "minLength": 1}},
+        "guard_gap_mm": {"description": "GUARD-RING: distance from the guarded copper edge to the guard copper.", "type": "number", "exclusiveMinimum": 0},
+        "max_gap_mm": {"description": "GUARD-RING: longest part of the guarded copper's flanks that may lack guard copper.", "type": "number", "minimum": 0}
+      }
+    },
+    "sensorChain": {
+      "allOf": [{"$ref": "#/$defs/entryBase"}],
+      "type": "object",
+      "required": ["kind", "p", "n"],
+      "unevaluatedProperties": false,
+      "properties": {
+        "kind": {"enum": ["shunt"]},
+        "p": {"description": "Sense net from the positive side of the shunt (an `A+B` item chains through a series part).", "type": "string", "minLength": 1},
+        "n": {"description": "Sense net from the negative side.", "type": "string", "minLength": 1},
+        "shunt": {"$ref": "#/$defs/componentToken"},
+        "amp": {"$ref": "#/$defs/componentToken"},
+        "filter": {"description": "The sense filter parts; declare them in `filters` to judge their distance.", "type": "array", "items": {"$ref": "#/$defs/componentToken"}},
+        "gap_mm": {"description": "Intended edge gap of the coupled pair.", "type": "number", "exclusiveMinimum": 0},
+        "max_uncoupled_mm": {"type": "number", "minimum": 0},
+        "max_skew_mm": {"type": "number", "minimum": 0},
+        "max_vias": {"type": "integer", "minimum": 0}
       }
     },
     "lock": {

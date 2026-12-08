@@ -529,4 +529,10 @@ class DiffCouple:
         return [FixAction("reroute_hint", {"pair": pair, "change": check})]
 
 
+# Shared with the analog pair rules (SYM-DIFF, SENSE-PAIR), which measure two legs the same way.
+End = _End
+split_chain = _split
+both_ends = _both_ends
+all_uncoupled = _all
+
 REGISTRY.register(DiffCouple())

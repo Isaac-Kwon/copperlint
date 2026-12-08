@@ -480,10 +480,26 @@ class _Checker:
             elif e.kind == "data_converters":
                 for key in ("analog_ground_nets", "digital_ground_nets"):
                     names += [(f"{key}[{ni}]", str(n)) for ni, n in enumerate(as_list(e.entry.get(key)))]
+            elif e.kind == "symmetric_pairs":
+                names = [(f"nets[{i}]", str(n)) for i, n in enumerate(as_list(e.entry.get("nets")))]
+            elif e.kind == "guards":
+                names = [(f"guarded[{i}]", str(n)) for i, n in enumerate(as_list(e.entry.get("guarded")))]
+                names += [
+                    (f"ignore_nets[{i}]", str(n)) for i, n in enumerate(as_list(e.entry.get("ignore_nets")))
+                ]
+                if e.entry.get("guard") is not None:
+                    names.append(("guard", str(e.entry.get("guard"))))
+            elif e.kind == "filters" and e.entry.get("kind") == "psu_filter":
+                names = [
+                    ("raw_net", str(e.entry.get("raw_net"))),
+                    ("clean_net", str(e.entry.get("clean_net"))),
+                ]
+            elif e.kind == "sensor_chains":
+                names = [("p", str(e.entry.get("p"))), ("n", str(e.entry.get("n")))]
             for loc, n in names:
                 if self.nets_matching(n):
                     continue
-                if e.kind == "matched_groups" and "+" in n:
+                if e.kind in ("matched_groups", "symmetric_pairs", "sensor_chains") and "+" in n:
                     parts = n.split("+")
                     if all(self.nets_matching(p) for p in parts):
                         continue

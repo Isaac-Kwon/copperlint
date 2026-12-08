@@ -1,0 +1,30 @@
+{
+  "by_rule": null,
+  "rule": "SYM-DIFF",
+  "ruleset_entry": {
+    "needs": [
+      "tracks"
+    ],
+    "params": {
+      "max_layer_diff_mm": {
+        "source": "(heuristic) largest difference of the copper length the two legs carry on one layer, summed over the layers and halved; same qualitative sources as max_length_diff_mm",
+        "value": 1.0
+      },
+      "max_length_diff_mm": {
+        "source": "(heuristic) no document gives a number; keep the differential analog input network symmetrical so that parasitics are balanced equally (Analog Devices, Schematic and Layout Guidelines for High-Speed Data Converters); maintain symmetry between positive and negative input with matched trace length to minimise phase imbalance (TI ADC32RF5x data sheet, layout example); set the pair's own max_length_diff_mm from the converter or amplifier data sheet",
+        "value": 1.0
+      },
+      "max_width_diff_mm": {
+        "source": "legs of one pair use the same track width (the definition of a symmetric pair); the dominant width is the one that carries most of a leg's length",
+        "value": 0.0
+      }
+    },
+    "priority": "P2",
+    "reason": "no approved symmetric_pairs entry names two nets",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": []
+}

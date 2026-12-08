@@ -1045,6 +1045,43 @@ def gen_diff_skew(ctx: D.BoardCtx, variant: int) -> list[Result]:
     return out
 
 
+def gen_sym_skew(ctx: D.BoardCtx, variant: int) -> list[Result]:
+    """Declare a routed differential pair as symmetric analog legs and lengthen the longer leg by a detour so
+    the length difference is 1.1x, 2x, 5x the SYM-DIFF limit (control 0.9x)."""
+    kind = "sym_skew"
+    limit = ctx.limits.mm("SYM-DIFF", "max_length_diff_mm") or 0
+    model = copper_of(ctx)
+    cands = [c for c in _pair_cands(ctx, model) if c[5] and c[4]]
+    cand = pick(ctx, kind, cands, variant)
+    if cand is None:
+        return skips(kind, variant, "no fully routed differential pair between two parts")
+    p, n, lp, ln, tp, tn = cand
+    longer, other, tracks = (p, n, tp) if lp >= ln else (n, p, tn)
+    s0 = abs(lp - ln)
+    ti = max(tracks, key=lambda i: seg_len(ctx.routing.tracks[i].start, ctx.routing.tracks[i].end))
+    t = ctx.routing.tracks[ti]
+    partner = [pt for tr in ctx.routing.tracks if tr.net == other for pt in (tr.start, tr.end)]
+    intent = with_entries(ctx, "symmetric_pairs", [{"id": f"sym_{variant}", "nets": [p, n]}])
+    out: list[Result] = []
+    for label, f in labels():
+        extra = round(limit * f) - s0
+        if extra <= 0:
+            out.append(Skip(kind, variant, label, "the pair already is at or above this length difference"))
+            continue
+        off = extra // 2
+        sign = _pick_sign(partner, t, 0.35, 0.65, off)
+        pieces = _detour(t, 0.35, 0.65, off, sign, [stable_uuid(kind, variant, k) for k in range(4)])
+        routing = with_tracks(ctx.routing, replace_index={ti: pieces})
+        out.append(
+            D._base_defect(
+                ctx, kind, variant, label, f, "SYM-DIFF", "SOFT", (), (), s0 + 2 * off, limit, "mm",
+                routing=routing, intent=intent, reference_intent=intent, nets=(p, n), hint_has="legs differ",
+                note=f"{longer} lengthened by {nm_to_mm(2 * off):g} mm (start difference {nm_to_mm(s0):g} mm)",
+            )
+        )  # fmt: skip
+    return out
+
+
 def gen_diff_uncoupled(ctx: D.BoardCtx, variant: int) -> list[Result]:
     """Pull a stretch of one leg of a differential pair 0.8 mm away from its partner so the uncoupled length is
     1.1x, 2x, 5x the limit (control 0.9x)."""
@@ -1561,6 +1598,7 @@ GENERATORS_M2: Final[Mapping[str, Callable[[D.BoardCtx, int], list[Result]]]] = 
     "plane_slot": gen_plane_slot,
     "diff_skew": gen_diff_skew,
     "diff_uncoupled": gen_diff_uncoupled,
+    "sym_skew": gen_sym_skew,
     "tombstone_asym": gen_tombstone_asym,
     "kelvin_merge": gen_kelvin_merge,
     "decap_loop": gen_decap_loop,
@@ -1577,6 +1615,7 @@ RULE_OF_KIND_M2: Final[Mapping[str, str]] = {
     "plane_slot": "RET-PATH",
     "diff_skew": "DIFF-COUPLE",
     "diff_uncoupled": "DIFF-COUPLE",
+    "sym_skew": "SYM-DIFF",
     "tombstone_asym": "TOMBSTONE",
     "kelvin_merge": "KELVIN",
     "decap_loop": "PROX-DECAP-TOPO",

@@ -30,7 +30,8 @@ from copperlint.rules.base import (
     Violation,
 )
 from copperlint.rules.builtin import _prox as px
-from copperlint.rules.params import pair_key, part_key, pin_key, with_overrides
+from copperlint.rules.builtin._intent import approved
+from copperlint.rules.params import group_key, pair_key, part_key, pin_key, with_overrides
 from copperlint.rules.registry import REGISTRY
 
 RULE_ID = "PROX-CRIT"
@@ -65,6 +66,18 @@ PARAMS: Mapping[str, Param] = {
         keys=_KEYS,
         stricter="lower",
     ),
+    "filter_max_distance_mm": Param(
+        5.0,
+        "mm",
+        "(heuristic) largest pad distance of an analog filter part to the pin it serves; qualitative sources "
+        "only: the fly-wheel RC filters are placed immediately next to the input pins (TI ADS8353-Q1 data "
+        "sheet, section 8.4.1, Layout Guidelines), place the low pass filter as close as possible to the "
+        "analog input signals (Intel MAX 10 ADC user guide, board design for analog input); no document "
+        "states a number, so a part's own data sheet value belongs in the filter entry's max_distance_mm",
+        minimum=0.001,
+        keys=frozenset({"group", "pair", "part", "pin"}),
+        stricter="lower",
+    ),
     "opposite_side_penalty_mm": Param(
         2.0,
         "mm",
@@ -77,6 +90,7 @@ PARAMS: Mapping[str, Param] = {
 CRYSTAL = "xtal"
 LOAD = "load"
 INTENT = "intent"
+FILTER = "filter"
 
 
 @dataclass(frozen=True, slots=True)
@@ -251,6 +265,11 @@ def _build(static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext) -> 
         limit = ctx.limit_for("max_distance_mm", PARAMS, (pair_key(part_key(fps[part]), t_key),))
         terms.append(_Term(INTENT, f"{INTENT}/{eid}", part, t_row, pairs or ((None, None),), limit, 0))
 
+    for entry in approved(intent, "filters"):
+        if entry.get("kind") == "psu_filter":
+            continue  # judged by PSU-AN-FILTER
+        terms.extend(_filter_terms(static, intent, ctx, resolver, entry, penalty))
+
     row_terms: dict[int, set[int]] = {}
     for i, t in enumerate(terms):
         row_terms.setdefault(t.part, set()).add(i)
@@ -262,6 +281,61 @@ def _build(static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext) -> 
         tuple(terms),
         {r: tuple(sorted(s)) for r, s in row_terms.items()},
     )
+
+
+def _filter_terms(
+    static: BoardStatic,
+    intent: Mapping[str, Any],
+    ctx: RuleContext,
+    resolver: px.Resolver,
+    entry: Mapping[str, Any],
+    penalty: int,
+) -> list[_Term]:
+    """One term per part of an approved ``filters`` entry: its pad on the target net (else any pad) to the
+    target pin. A driver entry has no default distance: without a limit of its own it is listed as unknown."""
+    fps = static.footprints
+    eid = str(entry.get("id", ""))
+    ref, number = px.split_pin(str(entry.get("target", "")))
+    t_row = resolver.row_of_token(ref)
+    t_pad = px.pad_by_number(fps[t_row], number) if t_row is not None else None
+    if t_row is None or t_pad is None:
+        ctx.unknown("other", f"filter entry {eid}: target pin {entry.get('target')} not found")
+        return []
+    net = fps[t_row].pads[t_pad].net
+    out: list[_Term] = []
+    for token in px.as_list(entry.get("components")):
+        row = resolver.row_of_token(str(token))
+        if row is None:
+            ctx.unknown("other", f"filter entry {eid}: component {token} not found")
+            continue
+        if row == t_row:
+            ctx.unknown("other", f"filter entry {eid}: component {token} is the target part")
+            continue
+        own = px.pads_on_net(fps[row], net) if net is not None else ()
+        own = own or tuple(range(len(fps[row].pads)))
+        lim = ctx.limit_for(
+            "filter_max_distance_mm",
+            PARAMS,
+            (group_key(f"filters/{eid}"), pair_key(part_key(fps[row]), pin_key(fps[t_row], t_pad))),
+        )
+        if entry.get("kind") == "adc_driver" and lim.layer != "instance":
+            ctx.unknown(
+                "filters:limit_required",
+                f"filter entry {eid}: a driver has no default distance; set max_distance_mm",
+            )
+            continue
+        out.append(
+            _Term(
+                FILTER,
+                f"{FILTER}/{eid}/{fps[row].key}",
+                row,
+                t_row,
+                tuple((p, t_pad) for p in own),
+                lim,
+                penalty,
+            )
+        )
+    return out
 
 
 def _through_resistor(
@@ -442,6 +516,10 @@ class ProxCrit:
         if v.discriminator.startswith(LOAD + "/"):
             same = "" if v.side == "both" else " on the same side"
             return f"Put load cap {part} beside {target}{same}: {d} mm, limit {limit} mm."
+        if v.discriminator.startswith(FILTER + "/"):
+            entry = v.discriminator.split("/")[1]
+            where = f"{target}.{pad}" if pad else target
+            return f"Filter part {part} should be within {limit} mm of {where} (filter {entry}): {d} mm."
         entry = v.discriminator.partition("/")[2]
         where = f"{target}.{pad}" if pad else target
         return f"{part} should be within {limit} mm of {where} (intent {entry}): {d} mm."

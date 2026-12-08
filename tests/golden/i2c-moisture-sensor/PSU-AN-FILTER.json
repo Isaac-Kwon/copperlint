@@ -1,0 +1,14 @@
+{
+  "by_rule": null,
+  "rule": "PSU-AN-FILTER",
+  "ruleset_entry": {
+    "params": {},
+    "priority": "P2",
+    "reason": "no approved filters entry of kind psu_filter",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": []
+}

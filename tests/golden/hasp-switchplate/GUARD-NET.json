@@ -1,0 +1,14 @@
+{
+  "by_rule": null,
+  "rule": "GUARD-NET",
+  "ruleset_entry": {
+    "params": {},
+    "priority": "P2",
+    "reason": "no approved guards entry declares a guard net and how it is driven",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": []
+}

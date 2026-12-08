@@ -1,0 +1,23 @@
+{
+  "by_rule": null,
+  "rule": "SYM-PLACE",
+  "ruleset_entry": {
+    "params": {
+      "max_offset_mm": {
+        "source": "(heuristic) largest deviation of a pair from the pose relation the entry's first pair sets; no document gives a number, the qualitative source is that a matched pair keeps both legs' parasitics balanced (Analog Devices, Schematic and Layout Guidelines for High-Speed Data Converters)",
+        "value": 0.2
+      },
+      "rot_tol_deg": {
+        "source": "matched parts follow the rotation relation exactly (the definition of a mirrored pair)",
+        "value": 0.0
+      }
+    },
+    "priority": "P2",
+    "reason": "no approved symmetric_pairs entry lists part pairs",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": []
+}

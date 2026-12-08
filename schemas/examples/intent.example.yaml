@@ -233,6 +233,39 @@ keepouts:                        # compiled by `copperlint dru`; the placement l
     provenance: {by: ai, source: planner}
     status: proposed
 
+filters:                         # analog filter parts next to the pin they serve (judged by PROX-CRIT)
+  - id: F_ADC_IN
+    kind: adc_input_rc
+    components: [R_SHUNT]
+    target: U_ADC.2
+    provenance: {by: human, evidence: "anti-alias RC at the converter input"}
+    status: proposed
+
+symmetric_pairs:                 # SYM-DIFF (nets) and SYM-PLACE (parts)
+  - id: SYM_IN
+    nets: [AIN_P, AIN_N]
+    parts: [[R_SHUNT, R_SHUNT]]
+    relation: translate
+    provenance: {by: human}
+    status: proposed
+
+guards:                          # GUARD-NET, GUARD-RING, HIZ-SPACE
+  - id: G_INP
+    guarded: [AIN_P]
+    guard: GUARD
+    drive: driven
+    drivers: [U_ADC.2]
+    provenance: {by: human}
+    status: proposed
+
+sensor_chains:                   # SENSE-PAIR
+  - id: SC_SHUNT
+    kind: shunt
+    p: SENSE_P
+    n: SENSE_N
+    provenance: {by: human}
+    status: proposed
+
 locks:
   - id: LOCK_HOLES
     components: [MH1]

@@ -54,6 +54,13 @@ rules:
   - {id: CON-SPREAD, tier: SOFT, stage: placement, milestone: M2, status: implemented}
   - {id: CON-NET-LEN, tier: SOFT, stage: both, milestone: M2, status: implemented}
   - {id: CON-NET-VIAS, tier: SOFT, stage: routing, milestone: M2, status: implemented}
+  - {id: SYM-DIFF, tier: SOFT, stage: routing, milestone: M4, status: implemented}
+  - {id: SYM-PLACE, tier: SOFT, stage: placement, milestone: M4, status: implemented}
+  - {id: SENSE-PAIR, tier: SOFT, stage: routing, milestone: M4, status: implemented}
+  - {id: GUARD-NET, tier: SOFT, stage: both, milestone: M4, status: implemented}
+  - {id: GUARD-RING, tier: SOFT, stage: routing, milestone: M4, status: implemented}
+  - {id: HIZ-SPACE, tier: SOFT, stage: routing, milestone: M4, status: implemented}
+  - {id: PSU-AN-FILTER, tier: SOFT, stage: both, milestone: M4, status: implemented}
   - id: MANUAL-TIDY
     tier: MANUAL
     stage: placement

@@ -18,6 +18,7 @@ M2_KINDS = (
     "stub_branch",
     "diff_skew",
     "diff_uncoupled",
+    "sym_skew",
     "neck_width",
     "tombstone_asym",
     "kelvin_merge",

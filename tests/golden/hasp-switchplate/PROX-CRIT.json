@@ -12,6 +12,10 @@
         "source": "slope of the below-limit gradient, solver shaping only; provisional default",
         "value": 0.05
       },
+      "filter_max_distance_mm": {
+        "source": "(heuristic) largest pad distance of an analog filter part to the pin it serves; qualitative sources only: the fly-wheel RC filters are placed immediately next to the input pins (TI ADS8353-Q1 data sheet, section 8.4.1, Layout Guidelines), place the low pass filter as close as possible to the analog input signals (Intel MAX 10 ADC user guide, board design for analog input); no document states a number, so a part's own data sheet value belongs in the filter entry's max_distance_mm",
+        "value": 5.0
+      },
       "load_cap_max_distance_mm": {
         "source": "85th percentile of load capacitor to crystal pad distances on public boards, 4.99 mm, n = 28; through-hole crystals have a pad pitch of 4.9 mm, so the capacitors sit beside the pads at 4.6 to 5.0 mm",
         "value": 5.0

@@ -1,0 +1,46 @@
+{
+  "by_rule": null,
+  "rule": "SENSE-PAIR",
+  "ruleset_entry": {
+    "needs": [
+      "tracks"
+    ],
+    "params": {
+      "angle_tol_deg": {
+        "source": "provisional default: pieces closer to parallel than this are parallel",
+        "value": 1.0
+      },
+      "escape_mm": {
+        "source": "provisional default: fan-out at either end pad is not judged",
+        "value": 1.5
+      },
+      "gap_search_mm": {
+        "source": "provisional default: parallel pieces further apart than this do not enter the pair's median gap",
+        "value": 1.0
+      },
+      "gap_tol": {
+        "source": "provisional default: edge gap up to (1 + tol) times the pair's own gap still counts as coupled",
+        "value": 0.5
+      },
+      "max_skew_mm": {
+        "source": "(heuristic) largest difference of the two sense lines' copper length; same qualitative sources as max_uncoupled_mm",
+        "value": 1.0
+      },
+      "max_uncoupled_mm": {
+        "source": "(heuristic) no document gives a number; the sense traces must be treated as a differential signal pair and routed tightly together with a direct path to the input pins (TI current-sense amplifier layout guidance); the traces must be one continuous piece of copper from the sense resistor pad to the amplifier input pad, ideally on one layer with minimal vias (TI LMP8480 data sheet, Layout Guidelines)",
+        "value": 2.0
+      },
+      "max_vias": {
+        "source": "(heuristic) vias in the two sense lines together; the sources ask for minimal vias on one layer",
+        "value": 0
+      }
+    },
+    "priority": "P2",
+    "reason": "no approved sensor_chains entry of kind shunt",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": []
+}

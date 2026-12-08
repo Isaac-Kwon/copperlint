@@ -1,0 +1,34 @@
+{
+  "by_rule": null,
+  "rule": "GUARD-RING",
+  "ruleset_entry": {
+    "needs": [
+      "tracks"
+    ],
+    "params": {
+      "entry_mm": {
+        "source": "(heuristic) length of a flank at a pad entry that is not judged (the ring cannot close there)",
+        "value": 1.0
+      },
+      "guard_gap_mm": {
+        "source": "(heuristic) distance of the checked line from the guarded copper edge; place guard rings on both the top and the bottom of the PCB; a guard held within 5 mV of the inputs leaves 0.05 pA of leakage through 1e11 ohm (TI LMC6035/6036 data sheet, section 7.3.1.1, Printed Circuit Board Layout for High-Impedance Work); no document gives a distance",
+        "value": 0.4
+      },
+      "guard_tol_mm": {
+        "source": "(heuristic) guard tracks count as covering the line when within this distance of it",
+        "value": 0.1
+      },
+      "max_gap_mm": {
+        "source": "(heuristic) uncovered flank length of a net on one layer that still counts as a closed ring; place guard rings on both the top and the bottom of the PCB; a guard held within 5 mV of the inputs leaves 0.05 pA of leakage through 1e11 ohm (TI LMC6035/6036 data sheet, section 7.3.1.1, Printed Circuit Board Layout for High-Impedance Work)",
+        "value": 0.5
+      }
+    },
+    "priority": "P2",
+    "reason": "no approved guards entry names a guard net",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": []
+}
