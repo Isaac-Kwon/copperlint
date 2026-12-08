@@ -65,6 +65,8 @@ CLUSTERS: list[JsonDict] = [
         "label": "Connector",
     },  # noqa: E501
 ]
+NO_REVIEW: JsonDict = {"state": "none", "by": None, "at": None}
+"""The plan summary's ``review`` is an object ``{state, by, at}`` (``state``: none, reviewed or skipped)."""
 MEMBERS = {
     "cl-1": ["U1"],
     "cl-2": ["C1", "C2", "C3"],
@@ -78,7 +80,7 @@ class AsmFakeSession(LiveFakeSession):
         super().__init__(spec, ctx)
         self.plan: JsonDict | None = None
         self.asm_calls: list[tuple[str, Any]] = []
-        self.review: JsonDict = {"state": "none"}
+        self.review: JsonDict = dict(NO_REVIEW)
         self.status: dict[str, str] = {}
         self.slack: dict[str, float | None] = {}
         self.member_slack: dict[str, dict[str, float | None]] = {}
@@ -96,7 +98,7 @@ class AsmFakeSession(LiveFakeSession):
         }
         self.status = {c["id"]: "todo" for c in CLUSTERS}
         self.slack = {c["id"]: None for c in CLUSTERS}
-        self.review = {"state": "none"}
+        self.review = dict(NO_REVIEW)
         self.version = 1
 
     def plan_hash(self) -> str:
@@ -170,7 +172,7 @@ class AsmFakeSession(LiveFakeSession):
             if c is None:
                 raise ServiceError("unknown_cluster", f"no cluster {cluster}")
             ms = self.member_slack.get(c["id"], {})
-            members = [{"ref": r, "id": f"k-{r}", "tie": "PWR" if i else "seed", "via": None, "slack_mm": ms.get(r)}
+            members = [{"ref": r, "id": f"k-{r}", "tie": "PWR" if i else "seed", "via": None, "slack_mm": ms.get(f"k-{r}")}
                        for i, r in enumerate(MEMBERS[c["id"]])]  # fmt: skip
             return {"kind": "cluster", "plan_hash": self.plan_hash(), "cluster": {**{k: c[k] for k in ("id", "label", "kind", "domain", "parent", "order", "region")}, "status": self.status[c["id"]], "note": "", "origin": "agent"}, "members": members, "ties_lost": [], "body": None}  # fmt: skip
         return self._card(nxt)
@@ -246,7 +248,10 @@ class AsmFakeSession(LiveFakeSession):
 
             if args.get("wait_s", 25) and self.auto_hold.is_set():
                 work()
-                return {"kind": "step", "answer": "auto", "result": "skipped", "job": job, "moved": 0, "auto": {"steps": n, "committed": n, "rolled_back": 0, "skipped": 0}}  # fmt: skip
+                nxt = self._next()
+                card = self._card(nxt)
+                return {"kind": "step", "step_id": None, "answer": "auto", "result": "committed", "job": job, "moved": 0,
+                        "auto": {"steps": n, "committed": n, "rolled_back": 0, "skipped": 0}, "card": card, "plan_hash": card["plan_hash"]}  # fmt: skip
             threading.Thread(target=work, daemon=True).start()
             return {
                 "kind": "step",
@@ -281,64 +286,68 @@ class AsmFakeSession(LiveFakeSession):
             "job": None,
         }
 
-    def propose_assembly(self, args: Mapping[str, Any], actor: str) -> JsonDict:
-        self.asm_calls.append(("plan", (dict(args), actor)))
-        if args.get("start") == "proposal":
-            if self.plan is not None and not args.get("replace"):
-                raise ServiceError("plan_exists", "a plan exists; pass replace with expected_plan_hash")
-            self.make_plan()
-            self._emit_asm()
-            return {
-                "written": True,
-                "plan_hash": self.plan_hash(),
-                "results": [],
-                "diff": {},
-                "warnings": [],
-                "review": self.review,
-            }
-        self._require()
-        exp = args.get("expected_plan_hash")
-        if exp is not None and exp != self.plan_hash():
-            raise ServiceError("stale_plan", "the plan changed since you read it")
-        for op in args.get("ops", []):
-            if op.get("op") == "set":
-                fields = op["fields"]
-                if "slack_mm" in fields:
-                    self.slack[op["cluster"]] = fields["slack_mm"]
-                if "member_slack_mm" in fields:
-                    self.member_slack.setdefault(op["cluster"], {}).update(fields["member_slack_mm"])
-            elif op.get("op") == "reset":
-                self.status[op["cluster"]] = "todo"
-            elif op.get("op") == "review" and op.get("state") == "reviewed":
-                raise ServiceError("forbidden_review", "only a person sets the review to reviewed")
-        if args.get("dry_run"):
-            return {
-                "written": False,
-                "plan_hash": self.plan_hash(),
-                "results": [],
-                "diff": {},
-                "warnings": [],
-                "review": self.review,
-            }
-        if self.review.get("state") == "reviewed":
-            self.review = {"state": "none"}
-        self.version += 1
-        self._emit_asm()
+    def _plan_result(self, before: str, written: bool, dry_run: bool) -> JsonDict:
+        """What ``propose_assembly`` returns: the hashes before and after, not a single ``plan_hash``."""
         return {
-            "written": True,
-            "plan_hash": self.plan_hash(),
+            "plan_path": "copperlint/assembly.yaml",
+            "plan_hash_before": before,
+            "plan_hash_after": self.plan_hash(),
+            "written": written,
+            "dry_run": dry_run,
             "results": [],
             "diff": {},
             "warnings": [],
             "review": self.review,
         }
 
+    def propose_assembly(self, args: Mapping[str, Any], actor: str) -> JsonDict:
+        self.asm_calls.append(("plan", (dict(args), actor)))
+        before = self.plan_hash() if self.plan is not None else ""
+        if args.get("start") == "proposal":
+            if self.plan is not None and not args.get("replace"):
+                raise ServiceError("plan_exists", "a plan exists; pass replace with expected_plan_hash")
+            self.make_plan()
+            self._emit_asm()
+            return self._plan_result(before, True, False)
+        self._require()
+        exp = args.get("expected_plan_hash")
+        if exp is not None and exp != before:
+            raise ServiceError("stale_plan", "the plan changed since you read it")
+        dry = bool(args.get("dry_run"))
+        saved = (dict(self.status), dict(self.slack), {k: dict(v) for k, v in self.member_slack.items()})
+        for op in args.get("ops", []):
+            if op.get("op") == "set":
+                fields = op["fields"]
+                if "slack_mm" in fields:
+                    self.slack[op["cluster"]] = fields["slack_mm"]
+                if "member_slack_mm" in fields:
+                    ms = self.member_slack.setdefault(op["cluster"], {})
+                    for tok, mm in fields["member_slack_mm"].items():  # an id or a ref, kept by id
+                        key = tok if tok.startswith("k-") else f"k-{tok}"
+                        if mm is None:
+                            ms.pop(key, None)
+                        else:
+                            ms[key] = mm
+            elif op.get("op") == "reset":
+                self.status[op["cluster"]] = "todo"
+            elif op.get("op") == "review" and op.get("state") == "reviewed":
+                raise ServiceError("forbidden_review", "only a person sets the review to reviewed")
+        if dry:
+            out = self._plan_result(before, False, True)
+            self.status, self.slack, self.member_slack = saved
+            return out
+        if self.review.get("state") == "reviewed":
+            self.review = dict(NO_REVIEW)
+        self.version += 1
+        self._emit_asm()
+        return self._plan_result(before, True, False)
+
     def set_assembly_review(self, state: str, by: str, actor: str) -> JsonDict:
         self.asm_calls.append(("review", (state, by, actor)))
         self._require()
         if state == "reviewed" and not actor.startswith("human:"):
             raise ServiceError("forbidden_review", "only a person sets the review to reviewed")
-        self.review = {"state": state, "by": by, "at": "2026-12-08T11:00:00Z", "plan_hash": self.plan_hash()}
+        self.review = {"state": state, "by": by, "at": "2026-12-08T11:00:00Z"}
         self._emit_asm()
         return {"review": self.review, "plan_hash": self.plan_hash()}
 

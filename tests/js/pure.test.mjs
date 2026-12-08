@@ -313,9 +313,10 @@ test("quick actions follow the flow stage and the chat role", () => {
   assert.equal(chatQuick({ current: "check" }, "flow")[0].writes, false);
 });
 
-test("no start button for a role that does not exist yet", () => {
-  assert.deepEqual(chatQuick({ current: "assemble" }, "placer").map((q) => q.id), ["asmPlan", "asmAuto", "where"]);
-  assert.equal(chatQuick({ current: "assemble" }, "placer")[0].label, "Start a planner chat");
+test("the assemble buttons start the assembler role from another chat", () => {
+  assert.deepEqual(chatQuick({ current: "assemble" }, "placer").map((q) => q.id), ["assemble", "assemble10", "asmPlan", "asmAuto", "where"]);
+  assert.equal(chatQuick({ current: "assemble" }, "placer")[0].label, "Start an assembler chat");
+  assert.equal(chatQuick({ current: "assemble" }, "placer")[2].label, "Start a planner chat");
 });
 
 test("job lines come from the running ids, in id order", () => {
