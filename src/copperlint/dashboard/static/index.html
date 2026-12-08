@@ -46,6 +46,7 @@
     <button id="help-btn" type="button" aria-haspopup="dialog">Keys</button>
   </header>
   <div id="alerts"></div>
+  <div id="job-lines"></div>
   <div id="flow-next" class="alert info flow-next" role="status" aria-live="polite" hidden>
     <span id="flow-next-text" class="grow"></span>
     <button id="flow-open" type="button">Open the flow</button>
@@ -132,8 +133,15 @@
             <option value="ask">Ask only: no board changes</option>
           </select></label>
           <label id="chat-ctxrow" class="col">Context length (Ollama num_ctx) <input id="chat-ctx" type="number" min="2048" max="1048576" step="1024" value="16384"></label>
+          <label id="chat-thinkrow" class="col">Thinking (Ollama) <select id="chat-think">
+            <option value="">Model default</option>
+            <option value="off">Off: ask for no thinking</option>
+            <option value="on">On</option>
+          </select></label>
+          <label id="chat-caprow" class="col">Job time cap (s) <input id="chat-cap" type="number" min="10" max="600" step="10" value="120"></label>
           <label class="col">Standing instructions (optional) <textarea id="chat-instr" rows="2" maxlength="4000" spellcheck="false"></textarea></label>
           <p id="chat-where" class="muted"></p>
+          <p id="chat-models-note" class="muted" role="status"></p>
           <p class="end"><button id="chat-start" type="button">Start chat</button></p>
         </details>
         <div id="chat-log" class="chat-log" aria-label="Conversation" aria-live="polite" tabindex="0"></div>

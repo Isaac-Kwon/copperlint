@@ -24,11 +24,24 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from copperlint.chat.jobs import (
+    CANCELLABLE,
+    JOB_KIND,
+    JobRecord,
+    JobWaiter,
+    cancel,
+    cut_view,
+    final_text,
+    is_final,
+    launched_job,
+    progress_text,
+)
 from copperlint.chat.providers import (
     CHAT_PROVIDERS,
     DEFAULT_NUM_CTX,
     ChatProvider,
     ChatReply,
+    OllamaChat,
     build_chat_provider,
 )
 from copperlint.daemon.errors import ServiceError
@@ -40,11 +53,14 @@ from copperlint.placer_agent.providers import ProviderConfig, ProviderError, est
 
 JsonDict = dict[str, Any]
 ProviderFactory = Callable[[ProviderConfig, int, bool], ChatProvider]
+ToolCaller = Callable[[ToolEnv, McpSession, str, JsonDict], tuple[JsonDict, bool]]
 
 MAX_CHATS = 16
 MAX_TEXT = 8000
 MAX_INSTRUCTIONS = 4000
 SENT_KEEP = 30
+JOB_CAP_RANGE = (10, 600)
+DEFAULT_JOB_CAP_S = 120
 REPLY_TOKENS = 4096
 LIST_TIMEOUT_S = 15.0
 ROLES = ("placer", "planner", "flow", "ask")
@@ -91,6 +107,8 @@ class Budgets:
     wall_s: float = 1200.0
     context_tokens: int = 0
     """Estimated tokens the conversation may take; 0 = from the provider (Ollama: num_ctx)."""
+    job_wall_s: float = 1800.0
+    """Seconds one message may spend waiting for jobs (heuristic). Waiting does not count in ``wall_s``."""
 
 
 @dataclass
@@ -105,6 +123,11 @@ class ChatSettings:
     num_ctx: int = DEFAULT_NUM_CTX
     timeout_s: float = 300.0
     allow_http: bool = False
+    job_cap_s: int = DEFAULT_JOB_CAP_S
+    """Time cap of a placer run started from this chat (10..600 s)."""
+    think: bool | None = None
+    """Ollama only. ``False`` asks for no thinking (a thinking model then spends its tokens on the reply);
+    ``None`` leaves it to the model."""
 
     def provider_config(self) -> ProviderConfig:
         return ProviderConfig(
@@ -146,6 +169,21 @@ class ChatSettings:
         allow_http = doc.get("allow_http", False)
         if not isinstance(allow_http, bool):
             raise ServiceError("invalid_arguments", "allow_http must be true or false")
+        job_cap = doc.get("job_cap_s", DEFAULT_JOB_CAP_S)
+        if job_cap is None:
+            job_cap = DEFAULT_JOB_CAP_S
+        if (
+            not isinstance(job_cap, int)
+            or isinstance(job_cap, bool)
+            or not JOB_CAP_RANGE[0] <= job_cap <= JOB_CAP_RANGE[1]
+        ):
+            raise ServiceError(
+                "invalid_arguments",
+                f"job_cap_s must be an integer from {JOB_CAP_RANGE[0]} to {JOB_CAP_RANGE[1]}",
+            )
+        think = doc.get("think")
+        if think is not None and not isinstance(think, bool):
+            raise ServiceError("invalid_arguments", "think must be true, false or null")
         key_env = text("api_key_env", 128)
         if key_env and not key_env.replace("_", "").isalnum():
             raise ServiceError("invalid_arguments", "api_key_env must be an environment variable name")
@@ -159,6 +197,8 @@ class ChatSettings:
             instructions=text("instructions", MAX_INSTRUCTIONS),
             num_ctx=num_ctx,
             allow_http=allow_http,
+            job_cap_s=job_cap,
+            think=think,
         )
 
 
@@ -249,6 +289,11 @@ class Chat:
     tokens_in: int = 0
     tokens_out: int = 0
     requests: int = 0
+    bytes_out: int = 0
+    jobs: dict[str, JobRecord] = field(default_factory=lambda: {})
+    """Jobs this chat started, by id."""
+    job_wait_s: float = 0.0
+    """Seconds the running message has spent waiting for jobs."""
     stop: threading.Event = field(default_factory=threading.Event)
     lock: threading.Lock = field(default_factory=threading.Lock)
     thread: threading.Thread | None = None
@@ -258,6 +303,17 @@ class Chat:
             msg["n"] = len(self.messages)
             self.messages.append(msg)
             return msg["n"]
+
+    def egress(self) -> JsonDict:
+        """What this chat has sent to its endpoint so far (every request, not only the last ``SENT_KEEP``)."""
+        return {
+            "requests": self.requests,
+            "bytes": self.bytes_out,
+            "tokens_in": self.tokens_in,
+            "tokens_out": self.tokens_out,
+            "endpoint": self.provider.endpoint,
+            "transport": self.provider.transport,
+        }
 
     def title(self) -> str:
         for m in self.messages:
@@ -281,6 +337,13 @@ class Chat:
             "status": self.status,
             "messages": len(self.messages),
             "usage": {"in": self.tokens_in, "out": self.tokens_out, "requests": self.requests},
+            "egress": self.egress(),
+            "job_cap_s": s.job_cap_s,
+            "think": s.think if s.provider == "ollama" else None,
+            "jobs": [
+                {"job": r.job, "kind": r.kind, "status": r.view.get("status", "running")}
+                for r in list(self.jobs.values())
+            ],
             "tools": list(ROLE_TOOLS[s.role]),
         }
 
@@ -332,9 +395,11 @@ class ChatManager:
         provider_factory: ProviderFactory | None = None,
         budgets: Budgets | None = None,
         clock: Callable[[], float] = time.monotonic,
+        tool_caller: ToolCaller = call_tool,
     ) -> None:
         self.daemon = daemon
         self.env = ToolEnv(daemon)
+        self._tool_caller = tool_caller
         self.budgets = budgets or Budgets()
         self.clock = clock
         self._factory: ProviderFactory = provider_factory or (
@@ -363,17 +428,21 @@ class ChatManager:
             msgs = [dict(m) for m in chat.messages[after:]]
         return {**chat.summary(), "after": after, "items": msgs}
 
-    def sent(self, cid: str) -> JsonDict:
+    def sent(self, cid: str, step: str | None = None) -> JsonDict:
         chat = self.get(cid)
         with chat.lock:
-            return {"chat": cid, "requests": list(chat.sent)}
+            rows = [r for r in chat.sent if step is None or r.get("step_id") == step]
+            return {"chat": cid, "requests": rows, "egress": chat.egress()}
 
     # ---- provider helpers
     def _provider(self, settings: ChatSettings, need_model: bool) -> ChatProvider:
         try:
-            return self._factory(settings.provider_config(), settings.num_ctx, need_model)
+            p = self._factory(settings.provider_config(), settings.num_ctx, need_model)
         except ProviderError as exc:
             raise ServiceError("provider_error", str(exc)) from None
+        if settings.think is not None and isinstance(p, OllamaChat):
+            p.think = settings.think
+        return p
 
     def models(self, settings: ChatSettings) -> JsonDict:
         # a listing is quick when the server is there; do not hang the button on a machine that is off
@@ -446,6 +515,25 @@ class ChatManager:
             self._emit(chat)
         return chat.summary()
 
+    def cancel_job(self, cid: str, job: str) -> JsonDict:
+        """The person cancels a job this chat started; nothing of it is applied."""
+        chat = self.get(cid)
+        rec = chat.jobs.get(job)
+        if rec is None:
+            raise ServiceError("unknown_job", f"{job} is not a job of chat {cid}", http_status=404)
+        was_final = rec.final
+        view = cancel(self._caller(chat), rec)
+        self._show_job(chat, rec)
+        if not was_final:
+            if view.get("status") == "cancelled":
+                chat.add({"role": "notice", "text": f"You cancelled {job}; nothing was applied."})
+            else:
+                chat.add(
+                    {"role": "notice", "text": f"{job} could not be cancelled: it is {view.get('status')}."}
+                )
+            self._emit(chat)
+        return {"chat": cid, "job": job, "view": view}
+
     def send(self, cid: str, text: str) -> JsonDict:
         chat = self.get(cid)
         text = text.strip()
@@ -458,6 +546,7 @@ class ChatManager:
                 raise ServiceError("chat_busy", "the model is still working; wait or stop it")
             chat.status = "running"
             chat.stop.clear()
+            chat.job_wait_s = 0.0
         chat.add({"role": "user", "text": text})
         self._emit(chat)
         chat.thread = threading.Thread(
@@ -497,24 +586,21 @@ class ChatManager:
             tools = tool_specs(chat.settings.role)
             for _ in range(b.rounds):
                 if chat.stop.is_set():
-                    chat.add({"role": "notice", "text": "Stopped."})
+                    self._stopped(chat)
                     return
-                if self.clock() - t0 > b.wall_s:
+                if self.clock() - t0 - chat.job_wait_s > b.wall_s:
                     chat.add({"role": "notice", "text": f"Stopped after {b.wall_s:.0f} s (time budget)."})
                     return
                 msgs = fit_context(chat.messages, self._budget_tokens(chat))
                 try:
                     reply: ChatReply = chat.provider.chat(system, msgs, tools, REPLY_TOKENS)
                 except ProviderError as exc:
+                    self._record_sent(chat, None)
                     chat.add(
                         {"role": "notice", "error": True, "text": explain(chat.provider, str(exc))[:1200]}
                     )
                     return
-                with chat.lock:
-                    chat.requests += 1
-                    chat.tokens_in += reply.input_tokens
-                    chat.tokens_out += reply.output_tokens
-                    chat.sent.append({"request": chat.requests, **reply.request})
+                self._record_sent(chat, reply)
                 calls = [{"id": c.id, "name": c.name, "args": c.args} for c in reply.calls]
                 chat.add(
                     {"role": "assistant", "text": reply.text, "thinking": reply.thinking, "calls": calls}
@@ -557,21 +643,165 @@ class ChatManager:
                 chat.status = "idle"
             self._emit(chat)
 
+    def _record_sent(self, chat: Chat, reply: ChatReply | None) -> None:
+        """Every request the provider made for one call goes into the ledger and "what was sent": the
+        refused first try of a retry and a request that ended in a provider error count too."""
+        drain: Callable[[], list[JsonDict]] | None = getattr(chat.provider, "drain_attempts", None)
+        attempts: list[JsonDict] = drain() if callable(drain) else []
+        if not attempts and reply is not None:
+            attempts = [reply.request]
+        with chat.lock:
+            for n, req in enumerate(attempts):
+                last = n == len(attempts) - 1
+                chat.requests += 1
+                if reply is not None and last:
+                    chat.tokens_in += reply.input_tokens
+                    chat.tokens_out += reply.output_tokens
+                size = int(req.get("bytes") or 0) or len(json.dumps(req.get("body", {})).encode("utf-8"))
+                chat.bytes_out += size
+                chat.sent.append({"request": chat.requests, **req, "bytes": size})
+
+    def _stopped(self, chat: Chat) -> None:
+        """The turn ends because the person pressed Stop: jobs still running are cancelled."""
+        call = self._caller(chat)
+        notes: list[str] = []
+        for rec in list(chat.jobs.values()):
+            if not rec.final:
+                rec.stopped = True
+                cancel(call, rec)
+                self._show_job(chat, rec)
+            if rec.stopped:
+                if rec.view.get("status") == "cancelled":
+                    notes.append(f"{rec.job} was cancelled; nothing was applied.")
+                elif not rec.final and rec.kind in CANCELLABLE:
+                    notes.append(f"{rec.job} still runs and applies its result as one undoable step.")
+                elif not rec.final:
+                    notes.append(
+                        f"{rec.job} still runs; a {rec.kind} job cannot be cancelled and changes nothing."
+                    )
+                rec.stopped = False
+        chat.add({"role": "notice", "text": " ".join(["Stopped.", *notes])})
+
+    def _caller(self, chat: Chat) -> Callable[[str, JsonDict], tuple[JsonDict, bool]]:
+        """Tool calls on the chat's own MCP session, as ``_call`` makes them (accounted the same way)."""
+
+        def call(name: str, args: JsonDict) -> tuple[JsonDict, bool]:
+            args = dict(args)
+            if "session" in schemas.input_schema(name).get("properties", {}):
+                args["session"] = chat.session
+            ms = chat.ms
+            ms.last_used = self.clock()
+            out, is_error = self._tool_caller(self.env, ms, name, args)
+            with ms.lock:
+                ms.tool_calls[name] = ms.tool_calls.get(name, 0) + 1
+                ms.chars_in[name] = ms.chars_in.get(name, 0) + len(_short(args))
+                ms.chars_out[name] = ms.chars_out.get(name, 0) + len(_short(out))
+            self.daemon.mcp_sessions.update(ms.id, ms.accounting(self.clock()))
+            return out, is_error
+
+        return call
+
+    def _waiter(self, chat: Chat) -> JobWaiter:
+        def left() -> float:
+            return self.budgets.job_wall_s - chat.job_wait_s
+
+        def spent(dt: float) -> None:
+            chat.job_wait_s += dt
+
+        return JobWaiter(
+            self._caller(chat),
+            self.clock,
+            stopped=chat.stop.is_set,
+            progress=lambda rec: self._show_job(chat, rec),
+            budget_left=left,
+            spent=spent,
+        )
+
+    def _show_job(self, chat: Chat, rec: JobRecord) -> None:
+        """The person's progress line of a job: one chat item, updated in place after every slice."""
+        text = progress_text(rec.job, rec.kind, rec.view)
+        with chat.lock:
+            if rec.item is not None and rec.item < len(chat.messages):
+                chat.messages[rec.item].update(text=text, status=rec.view.get("status"), view=rec.view)
+                done = True
+            else:
+                done = False
+        if not done:
+            rec.item = chat.add(
+                {
+                    "role": "notice",
+                    "kind": "job",
+                    "job": rec.job,
+                    "job_kind": rec.kind,
+                    "text": text,
+                    "status": rec.view.get("status"),
+                    "view": rec.view,
+                }
+            )
+        if rec.final and not rec.announced:
+            rec.announced = True
+            chat.add(
+                {
+                    "role": "notice",
+                    "kind": "job_end",
+                    "job": rec.job,
+                    "job_kind": rec.kind,
+                    "text": final_text(rec.job, rec.kind, rec.view),
+                    "status": rec.view.get("status"),
+                }
+            )
+        self._emit(chat)
+
+    def _launch_cap(self, chat: Chat, args: JsonDict) -> tuple[JsonDict, str]:
+        """``run_placer`` from a chat: ``time_cap_s`` absent is the chat's cap; above it is lowered to it."""
+        cap = chat.settings.job_cap_s
+        given = args.get("time_cap_s")
+        if given is None:
+            return {**args, "time_cap_s": cap}, ""
+        if isinstance(given, int) and not isinstance(given, bool) and given > cap:
+            return {**args, "time_cap_s": cap}, f"time_cap_s lowered to {cap} by the chat setting"
+        return args, ""
+
     def _call(self, chat: Chat, name: str, args: JsonDict) -> tuple[str, bool]:
         if name not in ROLE_TOOLS[chat.settings.role]:
             allowed = ", ".join(ROLE_TOOLS[chat.settings.role])
             err = ServiceError("invalid_arguments", f"no tool {name!r} here; tools: {allowed}")
             return _short(err.to_dict()), True
         args = {k: v for k, v in args.items() if k not in HIDDEN_ARGS}
-        if "session" in schemas.input_schema(name).get("properties", {}):
-            args["session"] = chat.session
-        ms = chat.ms
-        ms.last_used = self.clock()
-        out, is_error = call_tool(self.env, ms, name, args)
-        text = _short(out)
-        with ms.lock:
-            ms.tool_calls[name] = ms.tool_calls.get(name, 0) + 1
-            ms.chars_in[name] = ms.chars_in.get(name, 0) + len(_short(args))
-            ms.chars_out[name] = ms.chars_out.get(name, 0) + len(text)
-        self.daemon.mcp_sessions.update(ms.id, ms.accounting(self.clock()))
-        return text, is_error
+        call = self._caller(chat)
+        if name == "get_job" and isinstance(args.get("job"), str) and args["job"] in chat.jobs:
+            return self._model_get_job(chat, chat.jobs[args["job"]]), False
+        note = ""
+        if name == "run_placer":
+            args, note = self._launch_cap(chat, args)
+        out, is_error = call(name, args)
+        job = None if is_error else launched_job(name, out)
+        if job is not None:
+            out = self._wait_launched(chat, name, job, args, out)
+        if note:
+            out["note"] = note
+        return _short(out), is_error
+
+    def _wait_launched(self, chat: Chat, tool: str, job: str, args: JsonDict, out: JsonDict) -> JsonDict:
+        cap = args.get("time_cap_s")
+        rec = JobRecord(
+            job,
+            JOB_KIND[tool],
+            tool,
+            {"job": job, "status": "running"},
+            cap_s=float(cap) if isinstance(cap, (int, float)) and not isinstance(cap, bool) else None,
+        )
+        chat.jobs[job] = rec
+        self._show_job(chat, rec)
+        view = self._waiter(chat).wait(rec)
+        if is_final(view):
+            return {**out, "job_final": cut_view(view)}
+        return {**out, "job_running": cut_view(view)}
+
+    def _model_get_job(self, chat: Chat, rec: JobRecord) -> str:
+        """The model asks about a job of this chat: final at once, or the harness waits (no polling)."""
+        if rec.final:
+            out = {**cut_view(rec.view), "note": "final; the chat already waited for it"}
+        else:
+            out = cut_view(self._waiter(chat).wait(rec))
+        return _short(out)

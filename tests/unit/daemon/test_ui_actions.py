@@ -182,6 +182,22 @@ def test_decide_a_bulk_change_and_release_all_holds(ui: Ui) -> None:
     assert ui.send("POST", f"{base}/release-all", {}, csrf=None).status in (401, 403)
 
 
+def test_a_person_cancels_a_job_from_the_window(ui: Ui) -> None:
+    sid, sess = live(ui)
+    seen: list[tuple[str, str]] = []
+
+    def cancel_job(job: str, actor: str = "human") -> dict[str, Any]:
+        seen.append((job, actor))
+        return {"job": job, "kind": "place", "status": "cancelled"}
+
+    sess.cancel_job = cancel_job  # type: ignore[method-assign]
+    out = ui.post(f"/api/v1/sessions/{sid}/jobs/job-9/cancel")
+    assert out.status == 200 and out.json()["status"] == "cancelled"
+    assert seen == [("job-9", "human:ui")]
+    # window only: the CSRF header is needed
+    assert ui.send("POST", f"/api/v1/sessions/{sid}/jobs/job-9/cancel", {}, csrf=None).status in (401, 403)
+
+
 def test_overlay_layer_refresh_and_clear(ui: Ui) -> None:
     sid, sess = live(ui)
     err = ui.post(f"/api/v1/sessions/{sid}/overlays/refresh")
@@ -372,7 +388,7 @@ def test_stub_session_answers_every_action_with_a_structured_error_never_500(
     assert r.json()["error"]["code"] in ("not_implemented", "read_only", "unavailable", "not_found")
 
 
-@pytest.mark.parametrize("path", ["holds/release", "holds/release-all", "holds/bulk"])
+@pytest.mark.parametrize("path", ["holds/release", "holds/release-all", "holds/bulk", "jobs/job-1/cancel"])
 def test_hold_decisions_refuse_the_agent_token(path: str, running: Running) -> None:
     sid = running.open_report_session()
     r = running.request("POST", f"/api/v1/sessions/{sid}/{path}", body={"ids": ["a"], "decision": "hold"})

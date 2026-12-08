@@ -420,6 +420,8 @@ export function resultText(kind, res) {
       return `Released all holds (${res?.released?.length ?? 0} part(s))`;
     case "bulk":
       return res?.decision === "hold" ? `Holding ${res.count} part(s)` : `${res?.count ?? 0} part(s) left movable`;
+    case "cancelJob":
+      return res?.status === "cancelled" ? `Cancelled ${res.job}; nothing was applied` : `${res?.job ?? "The job"} is ${res?.status ?? "not running"}`;
     case "place":
       return res?.job ? `Placer started (${res.job}); the result arrives as one undoable step` : "Done";
     case "skip":
@@ -432,9 +434,18 @@ export function resultText(kind, res) {
 }
 
 /** The card for a bulk change in KiCad that waits for the person; null when none is pending. */
-export function bulkCardText(info) {
-  const p = info?.pending_bulk_change;
-  return p ? `${p.count} parts changed in KiCad at once (Update PCB?). They stay held until you decide.` : null;
+export function bulkBanner(info) {
+  const pb = info?.pending_bulk_change;
+  if (!pb) return null;
+  const refs = Array.isArray(pb.refs) ? pb.refs : [];
+  const count = pb.count ?? refs.length;
+  const when = pb.at ? ` (${String(pb.at).slice(11, 19) || pb.at})` : "";
+  return {
+    count,
+    text: `${count} part${count === 1 ? "" : "s"} changed in KiCad at once${when}: Update PCB from Schematic, or a move of many parts. copperlint will not move them until you decide. Hold them so they stay where they are, or leave them movable?`,
+    refs: refs.slice(0, 20),
+    more: Math.max(0, refs.length - 20),
+  };
 }
 
 export function sessionFromSearch(search) {
@@ -487,6 +498,31 @@ export function flowCopyText(a) {
 }
 
 /**
+ * The chat setup fields that only some chats have: `job_cap_s` for every role but ask (10 to 600), `think`
+ * (false = off, true = on) for Ollama only; absent when left at the default.
+ */
+export function chatExtras({ role, provider, jobCap, think }) {
+  const out = {};
+  if (role !== "ask") {
+    const n = Math.round(Number(jobCap));
+    if (Number.isFinite(n) && n > 0) out.job_cap_s = Math.min(600, Math.max(10, n));
+  }
+  if (provider === "ollama" && (think === "off" || think === "on")) out.think = think === "on";
+  return out;
+}
+
+/** The line already drawn for the job a closing notice (`kind: "job_end"`) is about, else null: draw it new. */
+export function chatJobTarget(item, lines) {
+  return item?.kind === "job_end" && item.job && Object.hasOwn(lines, item.job) ? lines[item.job] : null;
+}
+
+/** The text of the flow alert; empty when the flow has nothing to say. */
+export function flowNextText(flow) {
+  const v = flowView(flow);
+  return v && typeof v.next === "string" ? v.next.trim() : "";
+}
+
+/**
  * The Flow tab from a `copperlint/flow@0` document. `name` is the person's name for skips; `running` the
  * session's running jobs ({place, drc}). Buttons of the window are `buttons`; everything done elsewhere
  * (KiCad, a terminal, a coding agent) is `steps`.
@@ -536,12 +572,85 @@ export function flowView(flow, { name = "", running = {} } = {}) {
 
 // ---- AI chat ---------------------------------------------------------------------------------------------------
 
-export const CHAT_QUICK = [
-  ["Fix HARD", "Fix the HARD findings first, one small step at a time. Tell me the score before and after."],
-  ["Worst finding", "Which finding matters most on this board right now, and why? Do not change anything yet."],
-  ["Place, then polish", "Run the placer in improve mode, wait for it, then fix what the lint report still shows."],
-  ["Where are we", "Where does this board stand in the flow, and what is the next step for me?"],
-];
+// Roles the daemon can start today; the quick-action mapping keeps the others for when they exist.
+const CHAT_ROLES_AVAILABLE = ["placer", "planner", "flow", "ask"];
+const Q_WRITES_ROLES = ["placer", "flow"];
+const QUICK = {
+  missing: { label: "What is missing", text: "What does this board still need before placement? Do not change anything.", writes: false, roles: null },
+  datasheets: { label: "Which datasheets", text: "Which parts need a datasheet for layout limits, and which are stored? Do not change anything.", writes: false, roles: null },
+  plan: { label: "Plan this board", text: "Propose cited design intent for the key parts, one section at a time.", writes: true, roles: ["planner", "flow"] },
+  approve: { label: "What needs my approval", text: "List the proposed intent entries I still need to approve, most important first. Do not change anything.", writes: false, roles: null },
+  assemble: { label: "Assemble", text: "Assemble the board from the plan, step by step.", writes: true, roles: ["assembler"] },
+  assemble10: { label: "Assemble 10 steps", text: "Assemble 10 steps from the plan, then stop.", writes: true, roles: ["assembler"] },
+  asmPlan: { label: "Make an assembly plan", text: "Make an assembly plan: start from the proposal, nest functional blocks, order by criticality, add regions; say what you changed and why. Do not mark the review skipped unless I say so.", writes: true, roles: ["planner"] },
+  asmAuto: { label: "Assemble with the default policy", text: "Run the assembly with the default policy (assembly_step auto), wait for it, then tell me what was skipped and why.", writes: true, roles: Q_WRITES_ROLES },
+  place: { label: "Place the board", text: "Run the placer and let copperlint choose the mode, wait for it, then tell me the score and which parts are still off the board.", writes: true, roles: Q_WRITES_ROLES },
+  fixHard: { label: "Fix HARD", text: "Fix the HARD findings first, one small step at a time. Tell me the score before and after.", writes: true, roles: null },
+  polish: { label: "Place, then polish", text: "Run the placer and let copperlint choose the mode, wait for it, then fix what the lint report still shows.", writes: true, roles: Q_WRITES_ROLES },
+  edges: { label: "Edge connectors", text: "Which edge connectors are not on their edge yet, and what would fix them? Do not change anything.", writes: false, roles: null },
+  drc: { label: "Run DRC", text: "Run the KiCad DRC, wait for it, and summarise the errors that need me.", writes: false, roles: Q_WRITES_ROLES },
+  worst: { label: "Worst finding", text: "Which finding matters most on this board right now, and why? Do not change anything yet.", writes: false, roles: null },
+  where: { label: "Where are we", text: "Where does this board stand in the flow, and what is the next step for me?", writes: false, roles: null },
+};
+const QUICK_BY_STAGE = {
+  parts: ["missing"], outline: ["missing"], fab: ["datasheets"], datasheets: ["datasheets"], plan: ["plan"], approve: ["approve"],
+  assemble: ["assemble", "assemble10", "asmPlan", "asmAuto"], place: ["place"], refine: ["fixHard", "polish"], edges: ["edges"], check: ["drc"],
+};
+
+/**
+ * Chat quick-action buttons for the flow's current stage (`flow.current`), then "Where are we". `role` is the
+ * open chat's role (null before one starts); a button for another role is "Start a <role> chat" and only opens
+ * the setup (`start`). The role `ask` and a report session get no writing button. A stage the window does not
+ * know (the flow has not reported it yet) falls back to the general buttons.
+ */
+export function chatQuick(flow, role = null, { report = false } = {}) {
+  const known = QUICK_BY_STAGE[flow?.current ?? ""];
+  const ids = [...(known ?? ["worst", "fixHard"]).slice(0, 4), "where"];
+  const out = [];
+  for (const id of ids) {
+    const q = QUICK[id];
+    if (q.writes && (report || role === "ask")) continue;
+    const start = role !== null && q.roles !== null && !q.roles.includes(role) ? q.roles[0] : null;
+    if (start && !CHAT_ROLES_AVAILABLE.includes(start)) continue; // the role does not exist yet: no button
+    const art = /^[aeiou]/.test(start ?? "") ? "an" : "a";
+    out.push({ id, label: start ? `Start ${art} ${start} chat` : q.label, title: start ? `${q.label}: needs a ${start} chat` : q.text, text: q.text, writes: q.writes, start });
+  }
+  return out;
+}
+
+/** A running job as one line: `{text, cancel}`; Cancel only for a placer job (the daemon stops nothing else). */
+export function jobLine(job) {
+  if (!job || (job.status !== "running" && job.status !== "queued")) return null;
+  const p = job.progress || {};
+  const what = job.kind === "place" ? "Placer" : job.kind === "drc" ? "KiCad DRC" : job.kind;
+  const bits = [];
+  if (p.stage) bits.push(p.stages ? `${p.stage} (${(p.stage_index ?? 0) + 1} of ${p.stages})` : p.stage);
+  if (p.candidates_max) bits.push(`${p.candidates_used ?? 0} of ${p.candidates_max} candidates`);
+  if (Number.isFinite(p.elapsed_s)) bits.push(`${Math.round(p.elapsed_s)} s`);
+  const frac = p.candidates_max ? Math.min(1, (p.candidates_used ?? 0) / p.candidates_max) : null;
+  return { id: job.job, text: `${what} ${job.job} ${job.status}${bits.length ? `: ${bits.join(", ")}` : ""}`, fraction: frac, cancel: job.kind === "place" };
+}
+
+/** The lines to draw for the running job ids, in id order; a job without a view yet counts as a placer job. */
+export function jobLines(ids, views) {
+  const out = [];
+  for (const id of [...ids].sort()) {
+    const v = jobLine(views[id] ?? { job: id, kind: "place", status: "running" });
+    if (v) out.push(v);
+  }
+  return out;
+}
+
+/** The low-movable alert: most parts held or locked, so the placer has little to move. */
+export function lowMovable(info) {
+  const b = info?.board;
+  if (!b || info.pending_bulk_change || !(b.footprints > 0) || info.mode === "report") return null;
+  if (b.movable * 100 >= b.footprints * 10) return null;
+  return {
+    held: b.held ?? 0,
+    text: `Only ${b.movable} of ${b.footprints} parts can move: ${b.held ?? 0} held, ${b.locked ?? 0} locked in KiCad. Holds keep parts you moved by hand.`,
+  };
+}
 
 /** Is the endpoint on this machine (loopback)? */
 export function isLocalEndpoint(url) {

@@ -275,6 +275,10 @@ def _holds_release(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
     return _result(_sess(s, m).release_hold(_str_list(req.json_object(), "ids")))
 
 
+def _job_cancel(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    return _result(_sess(s, m).cancel_job(m["job"], ACTOR))
+
+
 def _holds_bulk(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
     decision = req.json_object().get("decision")
     if decision not in ("hold", "leave"):
@@ -523,6 +527,10 @@ def _chat_stop(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
     return Response.json(s.chats.stop(m["cid"]))
 
 
+def _chat_job_cancel(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    return Response.json(s.chats.cancel_job(m["cid"], m["job"]))
+
+
 def _chat_sent(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
     return Response.json(s.chats.sent(m["cid"]))
 
@@ -567,6 +575,7 @@ ROUTES: tuple[Route, ...] = (
     _r("GET", S + "/log", _log),
     _r("GET", S + "/jobs/{job}", _job),
     _r("GET", "/api/v1/mcp-sessions", _mcp_sessions),
+    _r("POST", S + "/jobs/{job}/cancel", _job_cancel, "window"),
     _r("POST", S + "/lint", _lint),
     _r("POST", S + "/select", _select),
     _r("POST", S + "/agents/pause", _pause),
@@ -608,5 +617,6 @@ ROUTES: tuple[Route, ...] = (
     _r("DELETE", C, _chat_close),
     _r("POST", C + "/messages", _chat_send),
     _r("POST", C + "/stop", _chat_stop),
+    _r("POST", C + "/jobs/{job}/cancel", _chat_job_cancel),
     _r("GET", C + "/sent", _chat_sent),
 )
