@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://copperlint.dev/schemas/wire@0.json",
+  "$id": "https://isaac-kwon.github.io/copperlint/schemas/wire@0.json",
   "title": "copperlint local wiring result",
   "description": "Result of one `copperlint wire` run. Version @0 may change until the contracts freeze at @1. Split like the report: `envelope` (time, wall clock, tool, body hash; never compared) and `body` (byte-identical for the same board, groups and options, except the optional `drc` block which carries the KiCad version). Positions are KiCad board coordinates (y down), mm.",
   "type": "object",

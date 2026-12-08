@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://copperlint.dev/schemas/intent@0.json",
+  "$id": "https://isaac-kwon.github.io/copperlint/schemas/intent@0.json",
   "title": "copperlint design intent",
   "description": "Design intent (design_intent.yaml): what the engineer wants, beyond the netlist. Written by the planner AI, skills and humans; approved by a human. AI never edits an entry whose status is approved; it proposes a new entry. Components are named by aliases resolved through the `components` table (symbol path first, footprint uuid for board-only items, reference designator last with a warning). A token that is not an alias is read as a reference designator. Pin token: <alias or ref>.<pad number or pin function>, split at the first dot. Lengths in mm, angles in degrees. YAML timestamps must be quoted (or loaded as strings). The intent hash covers the document except `attestations`, which are hashed separately because they record a state hash. Top-level keys starting with x- are extensions and are ignored by rules.",
   "type": "object",

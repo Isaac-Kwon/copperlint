@@ -312,6 +312,11 @@ def stage(out: Path) -> None:
     (out / "schemas").mkdir()
     for f in sorted(SCHEMAS.glob("*.json")):
         shutil.copyfile(f, out / "schemas" / f.name)
+        # Also serve each schema at the versioned name its $id gives (``<kind>@<n>.json``).
+        sid = json.loads(f.read_text(encoding="utf-8")).get("$id", "")
+        alias = sid.rsplit("/", 1)[-1] if isinstance(sid, str) else ""
+        if alias.endswith(".json") and alias != f.name:
+            shutil.copyfile(f, out / "schemas" / alias)
     if (SCHEMAS / "examples").is_dir():
         (out / "schemas" / "examples").mkdir()
         for f in sorted((SCHEMAS / "examples").glob("*")):

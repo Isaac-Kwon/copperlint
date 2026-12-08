@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://copperlint.dev/schemas/approval-policy@0.json",
+  "$id": "https://isaac-kwon.github.io/copperlint/schemas/approval-policy@0.json",
   "title": "copperlint approval policy",
   "description": "The owner's approval policy for a design intent file (referenced by `approval_policy.ref` of the intent). It says which kinds of entries an agent may propose and which proposed entries may be approved without a visit. The default policy lets agents propose every kind and approves nothing. An agent never writes or approves under this file: only the owner edits it. Priorities are always approved by a person; `auto_approve` covers entry kinds only. Entries approved by a rule carry `approved_by: policy:<rule name>`.",
   "type": "object",

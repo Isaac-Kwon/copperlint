@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://copperlint.dev/schemas/place@0.json",
+  "$id": "https://isaac-kwon.github.io/copperlint/schemas/place@0.json",
   "title": "copperlint placer result",
   "description": "Result of one placer run. Version @0 may change until the contracts freeze at @1. Split like the report: `envelope` (time, wall clock, tool, body hash; never compared) and `body` (byte-identical for the same inputs, config and seed on one platform when `deterministic` is true). Positions are KiCad board coordinates (y down), mm; angles in degrees; costs rounded half to even to 6 decimals.",
   "type": "object",

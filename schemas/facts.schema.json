@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://copperlint.dev/schemas/facts@0.json",
+  "$id": "https://isaac-kwon.github.io/copperlint/schemas/facts@0.json",
   "title": "copperlint board facts",
   "description": "Facts extracted deterministically from the static board (netlist, pads, fields). Depends on the static board only, never on placement, so static_hash identifies it. Regenerated, never edited. Candidates are evidence for intent proposals, not decisions. Lists are sorted by id (components) or name (nets). Anything the extractor cannot classify goes to `unknowns` instead of being guessed.",
   "type": "object",

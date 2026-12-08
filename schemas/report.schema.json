@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://copperlint.dev/schemas/report@0.json",
+  "$id": "https://isaac-kwon.github.io/copperlint/schemas/report@0.json",
   "title": "copperlint lint report",
   "description": "Deterministic lint report. Version @0 may change until the contracts freeze at @1. Split: `envelope` (run metadata: timestamp, iteration, tool, body hash; never hashed, never compared) and `body` (byte-identical for the same `state_hash` and attestations, on every OS). Body serialisation: UTF-8 JSON, keys sorted, separators (',', ':'), no NaN/Infinity. ROUNDING RULE: every reported quantity is computed in integers (nm, nm2, millidegrees) up to one final division. Lengths in mm are exact at 6 decimals (1 nm). Angles in degrees are exact at 3 decimals. Areas in mm2 are rounded half to even to 6 decimals (1 um2) from the exact integer nm2. Dimensionless costs are summed with math.fsum over unrounded terms, then rounded half to even to 6 decimals on the exact binary value (Python round(x, 6)); rounded values are never summed again. Numbers are written in Python's shortest round-trip repr; -0 is written as 0. Coordinates (`at_mm`) are KiCad board coordinates (y down), mm.",
   "type": "object",

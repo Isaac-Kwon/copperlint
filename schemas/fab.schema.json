@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://copperlint.dev/schemas/fab@0.json",
+  "$id": "https://isaac-kwon.github.io/copperlint/schemas/fab@0.json",
   "title": "copperlint fab profile",
   "description": "Manufacturing capability profile (fab_profile.yaml). Every value carries its source and retrieval date. hard_min / hard_max: the fab rejects or charges extra beyond it (HARD rules use it). preferred: the value rules use by default (standard process, better yield). Units are explicit per value; lengths in mm. YAML dates must be quoted.",
   "type": "object",
