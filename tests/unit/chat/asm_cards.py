@@ -40,12 +40,16 @@ def stage_card(
 ) -> JsonDict:
     """A stage card. ``capped``: the staging run was cut by its time cap; by default a card with local HARD
     before its last attempt is (the case the policy retries), so ``capped=False`` gives a run that ended on
-    its own and goes on to split or skip. A block is never retried: it is split."""
+    its own and goes on to split or skip. A block is never retried: it is split. ``attempt`` counts the step
+    being asked, so the policy has seen ``attempt - 1`` failed answers and caps at three of them."""
     answers = ["accept", "retry", "split", "skip"]
     if capped is None:
-        capped = hard > 0 and attempt < 3
-    retry = attempt < 3 and capped and kind != "block"
-    default = "accept" if hard == 0 else ("retry" if retry else ("split" if parts >= 3 else "skip"))
+        capped = hard > 0 and attempt <= 3
+    retry = attempt <= 3 and capped and kind != "block"
+    if hard == 0 and attempt <= 3:
+        default = "accept"
+    else:
+        default = "retry" if retry and hard > 0 else ("split" if parts >= 3 or kind == "block" else "skip")
     return {
         "step_id": "st:cl-3f9a0c2d1e:1",
         "n": 12,
@@ -74,7 +78,9 @@ def stage_card(
     }
 
 
-def floor_card(*, n_cands: int = 5, attempt: int = 1, first_ok: int = 1, long: bool = False) -> JsonDict:
+def floor_card(
+    *, n_cands: int = 5, attempt: int = 1, first_ok: int = 1, long: bool = False, capped: bool = False
+) -> JsonDict:
     cands: list[JsonDict] = []
     for i in range(n_cands):
         bad = i < first_ok
@@ -98,7 +104,12 @@ def floor_card(*, n_cands: int = 5, attempt: int = 1, first_ok: int = 1, long: b
             "answers": ["choose", "retry", "split", "skip"],
             "attempt": attempt,
             # a floor without a free site is retried once, pushing placed parts aside (attempt 2 on)
-            "default": "choose" if first_ok < n_cands else ("retry" if attempt < 2 else "split"),
+            "default": (
+                "choose"
+                if first_ok < n_cands and attempt <= 3
+                else ("retry" if attempt == 1 or (capped and attempt <= 3) else "split")
+            ),
+            "time_capped": capped,
         }
     )
     card.pop("local", None)
@@ -165,7 +176,7 @@ def steps_lines(cards: Sequence[JsonDict], *, summary: JsonDict | None = None) -
 
 
 def _stage_n(i: int, hard: int, attempt: int, parts: int, kind: str, blocked: str = "") -> JsonDict:
-    c = stage_card(hard=hard, attempt=attempt, parts=parts, kind=kind)
+    c = stage_card(hard=hard, attempt=attempt, parts=parts, kind=kind, capped=hard > 0 and i % 3 != 0)
     c["step_id"] = f"st:cl-{i:04x}c0de:{attempt}"
     c["n"] = 3 + i
     cl = c["cluster"]
@@ -183,9 +194,11 @@ def _stage_n(i: int, hard: int, attempt: int, parts: int, kind: str, blocked: st
     return c
 
 
-def _floor_n(i: int, n_cands: int, good: tuple[int, ...], attempt: int, children: bool) -> JsonDict:
+def _floor_n(
+    i: int, n_cands: int, good: tuple[int, ...], attempt: int, children: bool, capped: bool = False
+) -> JsonDict:
     """Candidates in ``good`` add no HARD; the others add one (new HARD 1) or raise the HARD count."""
-    c = floor_card(n_cands=n_cands, attempt=attempt)
+    c = floor_card(n_cands=n_cands, attempt=attempt, capped=capped)
     c["step_id"] = f"fl:cl-{i:04x}f100:{attempt}"
     c["n"] = 30 + i
     c["cluster"]["id"] = f"cl-{i:04x}f100"
@@ -205,8 +218,9 @@ def _floor_n(i: int, n_cands: int, good: tuple[int, ...], attempt: int, children
     c["answers"] = [a for a in ("choose", "retry", "split", "skip") if a in answers]
     pol = {
         "phase": "floor",
-        "attempts": attempt,
+        "attempts": attempt - 1,
         "evicted": attempt > 1,
+        "time_capped": capped,
         "has_children": children,
         "candidates": [
             {"index": x["i"], "new_hard": x["new_hard"], "d_hard": x["d"]["hard"]} for x in c["candidates"]
@@ -244,6 +258,8 @@ def eval_cards() -> list[JsonDict]:
         (3, 3, 8, "block"),
         (1, 3, 3, "leaf"),
         (5, 3, 1, "leaf"),
+        (0, 4, 5, "leaf"),
+        (2, 4, 2, "leaf"),
         (2, 1, 1, "leaf"),
         (1, 1, 8, "leaf"),
     ):
@@ -275,9 +291,14 @@ def eval_cards() -> list[JsonDict]:
         (5, (), 1, False),
         (3, (1,), 3, False),
         (4, (0, 3), 2, True),
+        (4, (), 2, True),
+        (3, (), 3, True),
+        (5, (), 2, False),
+        (3, (2,), 4, True),
     ):
         i += 1
-        out.append(_floor_n(i, n_cands, good, attempt, children))
+        # a floor with no free site that is cut short is retried again (cut cards: every third one)
+        out.append(_floor_n(i, n_cands, good, attempt, children, capped=not good and i % 3 == 0))
     for a in (1, 1, 1, 2, 2, 3, 1, 2, 3, 1, 1, 2):
         i += 1
         f = fill_card(attempt=a)

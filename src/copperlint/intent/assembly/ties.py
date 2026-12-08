@@ -8,16 +8,17 @@ seeds goes to the first by precedence; the losing ties are kept (``Tie.lost``) f
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any, Final, cast
 
-from copperlint.core.model import BoardStatic
+from copperlint.core.model import BoardStatic, Footprint, Pad
 from copperlint.intent.assembly import domain as dm
 from copperlint.intent.assembly.params import Params
 from copperlint.rules.base import RuleContext
 from copperlint.rules.builtin import _decap_home as dh
 from copperlint.rules.builtin import _esd_lines as esd
+from copperlint.rules.builtin import _mixed as mx
 from copperlint.rules.builtin import _prox as px
 from copperlint.rules.builtin._intent import approved, as_map
 from copperlint.rules.tokens import resolve_token
@@ -27,12 +28,18 @@ RANK_POWER: Final = 1
 RANK_HOT_LOOP: Final = 2
 RANK_CRYSTAL: Final = 3
 RANK_ESD: Final = 4
-RANK_SOLE_IC: Final = 5
-RANK_SHEET: Final = 6
-RANK_OTHER: Final = 7
-RANK_SHARED: Final = 8
+RANK_DEDICATED: Final = 5
+"""A part on a net that only one IC pin (and passives) uses: the strongest functional tie of the netlist."""
+RANK_REGPIN: Final = 6
+"""An input or output capacitor of a regulator, on a net other parts share (``via: regulator_pin:<pin>``)."""
+RANK_REGPIN_ALT: Final = 7
+"""The other regulators such a capacitor could serve: always lost ties."""
+RANK_SOLE_IC: Final = 8
+RANK_SHEET: Final = 9
+RANK_OTHER: Final = 10
+RANK_SHARED: Final = 11
 """A decoupling capacitor of a rail shared by several ICs, given to one of them (``via: shared_rail``)."""
-RANK_SHARED_ALT: Final = 9
+RANK_SHARED_ALT: Final = 12
 """The other ICs that capacitor could serve: always lost ties, kept as the record of the ambiguity."""
 
 SHARED_RAIL: Final = "shared_rail"
@@ -61,8 +68,8 @@ class Tie:
     """Footprint row of the seed."""
     rule: str
     via: str
-    """``declared``, ``sole_ic``, ``sheet``, ``shared_rail``, ``section:<name>``, ``crystal`` or
-    ``esd_line``."""
+    """``declared``, ``sole_ic``, ``sheet``, ``shared_rail``, ``section:<name>``, ``crystal``, ``esd_line``,
+    ``regulator_pin:<pin>`` or ``dedicated_pin:<pin>``."""
     rank: int
     pads: tuple[int, ...] = ()
     """Pads of the seed the satellite serves (packing targets), may be empty."""
@@ -114,9 +121,14 @@ def _facts_row(static: BoardStatic, ref: Any) -> int | None:
 
 
 def derive_ties(
-    static: BoardStatic, facts: Mapping[str, Any], intent: Mapping[str, Any], params: Params
+    static: BoardStatic,
+    facts: Mapping[str, Any],
+    intent: Mapping[str, Any],
+    params: Params,
+    allow: Callable[[int, int], bool] | None = None,
 ) -> TieSet:
-    """All ties of the board, resolved by precedence."""
+    """All ties of the board, resolved by precedence. ``allow(sat, seed)`` drops a candidate tie before the
+    resolution, so a part whose best home is not allowed falls back to the next one."""
     notes: list[str] = []
     cands: list[Tie] = []
     fps = static.footprints
@@ -144,6 +156,9 @@ def derive_ties(
     shared, left, snotes = _shared_rail(static, facts, ambiguous)
     cands.extend(shared)
     notes.extend(snotes)
+    pin_ties, pnotes = _pin_ties(static, facts, klass)
+    cands.extend(pin_ties)
+    notes.extend(pnotes)
     for a in left:
         notes.append(f"{fps[a.cap].ref}: decap of {a.net} is ambiguous between {len(a.ics)} ICs; left loose")
 
@@ -261,6 +276,8 @@ def derive_ties(
             pads = tuple(i for i, pad in enumerate(fps[seed].pads) if pad.net in nets)
             add(p, seed, "ESD-FIRST", "esd_line", RANK_ESD, pads)
 
+    if allow is not None:
+        cands = [t for t in cands if allow(t.sat, t.seed)]
     ties, lost = _resolve(cands)
     return TieSet(tuple(ties), tuple(lost), tuple(sorted(set(notes))))
 
@@ -372,6 +389,276 @@ def _shared_rail(
     return out, left, notes
 
 
+# --------------------------------------------------------------------------- ties from pins and nets
+
+_IGNORE: Final = frozenset({"passive", "inductor", "diode", "test_point"})
+"""Roles of parts a net may touch besides the one IC pin that makes it dedicated."""
+
+
+class _Netlist:
+    """Connectivity of the board, schematic only: no position is read."""
+
+    def __init__(self, static: BoardStatic, facts: Mapping[str, Any]) -> None:
+        self.fps = static.footprints
+        roles = mx.roles_of(facts)
+        self.role = [roles.get(fp.key, "") for fp in self.fps]
+        self.kinds = px.facts_nets(facts)
+        self.pads: dict[str, list[tuple[int, int]]] = {}
+        for r, fp in enumerate(self.fps):
+            for i, pad in enumerate(fp.pads):
+                if pad.net is not None:
+                    self.pads.setdefault(pad.net, []).append((r, i))
+        self.part: dict[int, str] = {}
+        for r, fp in enumerate(self.fps):
+            k = _part_kind(fp, self.role[r])
+            if k is not None:
+                self.part[r] = k
+        self.reg: dict[int, str] = {}
+        for r, fp in enumerate(self.fps):
+            if self.role[r] == "ic":
+                kind = dm.regulator_kind(fp.pads)
+                if kind is not None:
+                    self.reg[r] = kind
+
+    def kind(self, net: str) -> str:
+        return self.kinds.get(net, "signal")
+
+    def owners(self, net: str) -> list[int]:
+        """Rows of the parts on the net that are not passives, diodes or test points."""
+        return sorted({r for r, _ in self.pads.get(net, []) if self.role[r] not in _IGNORE})
+
+    def passives(self, net: str) -> list[int]:
+        return sorted({r for r, _ in self.pads.get(net, []) if r in self.part})
+
+    def far(self, row: int, net: str) -> str:
+        """The net on the other side of a two-pad part."""
+        a, b = (p.net for p in self.fps[row].pads)
+        return cast(str, b if a == net else a)
+
+    def consumes(self, row: int, net: str) -> bool:
+        """An IC on the net that is a load of it: a part of three pads or more with the role ``ic`` (a
+        two-pad fuse named ``U`` or a header is not)."""
+        return self.role[row] == "ic" and len(self.fps[row].pads) >= 3
+
+    def touches(self, row: int, net: str) -> bool:
+        return any(r == row for r, _ in self.pads.get(net, []))
+
+
+def _part_kind(fp: Footprint, role: str) -> str | None:
+    """``cap``, ``res`` or ``ind`` for a two-terminal part on two different nets, else ``None``."""
+    if len(fp.pads) != 2 or fp.pads[0].net is None or fp.pads[1].net is None:
+        return None
+    if fp.pads[0].net == fp.pads[1].net:
+        return None
+    m = re.match(r"[A-Za-z]+", fp.ref)
+    prefix = m.group(0).upper() if m else ""
+    lib = fp.lib_id.lower()
+    if role == "inductor":
+        return "ind"
+    if role != "passive":
+        return None
+    if prefix == "C" or lib.startswith("capacitor"):
+        return "cap"
+    if prefix == "R" or lib.startswith("resistor"):
+        return "res"
+    return None
+
+
+_RESERVOIR: Final = re.compile(r"(^|[_:])CP\d*_|elec|polari[sz]ed|tantalum", re.IGNORECASE)
+
+
+def _reservoir(fp: Footprint) -> bool:
+    """An electrolytic or tantalum capacitor: a rail's reservoir at its entry, which stays in the power block
+    (heuristic, by the footprint and the value)."""
+    return _RESERVOIR.search(fp.lib_id) is not None or "elec" in (fp.field("Value") or "").lower()
+
+
+def _supply_input(pad: Pad) -> bool:
+    """A supply input pin: by type, or by function name when the type is missing (heuristic)."""
+    if pad.pintype == "power_in":
+        return True
+    return pad.pintype != "power_out" and dm.is_supply_pin(pad)
+
+
+def _pin_name(fp: Footprint, pads: tuple[int, ...]) -> str:
+    names = sorted({re.sub(r"[~{}]", "", dm.pin_function(fp.pads[i]) or fp.pads[i].number) for i in pads})
+    return names[0] if names else ""
+
+
+def _pin_ties(
+    static: BoardStatic, facts: Mapping[str, Any], klass: Mapping[int, str]
+) -> tuple[list[Tie], list[str]]:
+    """Ties from the netlist and the pin names, no positions.
+
+    Dedicated nets: a net that touches one IC (or connector) and otherwise only passives, diodes and test
+    points. A capacitor or resistor on it whose other side is ground, another net of the same IC, or a net of
+    passives only (then also the passives of that net, one step: a compensation network) belongs to that IC
+    (``dedicated_pin:<pin>``; ``regulator_pin:<pin>`` when the IC is a regulator and the pin a regulator pin,
+    which covers soft-start, feedback dividers, enable dividers, bootstrap and the inductor on the switch
+    node). A resistor on the pin of a plain IC (series, pull-up, pull-down) is not tied: it may belong to the
+    net's other side. Resistors join only through a regulator pin (dividers, compensation).
+    A bulk capacitor joins only through a regulator pin; the rest stays in the power block.
+
+    Regulator rails: the capacitors from a regulator's input or output net to ground (and the output net of
+    an inductor on its switch node). On a net other parts load, only those on the capacitor's own schematic
+    sheet count, and only when no load shares that sheet. Several regulators on the net take the capacitors in
+    annotation order, like the decoupling capacitors of a shared rail.
+    """
+    nl = _Netlist(static, facts)
+    fps = nl.fps
+    out: list[Tie] = []
+    notes: list[str] = []
+    switch_out: list[tuple[int, str, tuple[int, ...]]] = []
+
+    for net in sorted(nl.pads):
+        if nl.kind(net) == "ground":
+            continue
+        owners = nl.owners(net)
+        if len(owners) != 1:
+            continue
+        x = owners[0]
+        if nl.role[x] not in ("ic", "connector"):
+            continue
+        xpads = tuple(i for r, i in nl.pads[net] if r == x)
+        if nl.role[x] == "ic" and any(_supply_input(fps[x].pads[i]) for i in xpads):
+            continue
+        roles: set[str] = set()
+        for i in xpads:
+            roles |= dm.pin_roles(fps[x].pads[i])
+        pin = _pin_name(fps[x], xpads)
+        reg_pin = x in nl.reg and bool(roles)
+
+        def emit(
+            p: int,
+            kind: str,
+            x: int = x,
+            xpads: tuple[int, ...] = xpads,
+            pin: str = pin,
+            reg_pin: bool = reg_pin,
+        ) -> None:
+            if reg_pin:
+                out.append(Tie(p, x, "PWR-CIN-ORDER", f"regulator_pin:{pin}", RANK_DEDICATED, xpads))
+            else:
+                rule = "PROX-DECAP" if kind == "cap" else "PROX-CRIT"
+                out.append(Tie(p, x, rule, f"dedicated_pin:{pin}", RANK_DEDICATED, xpads))
+
+        def allowed(p: int, reg_pin: bool = reg_pin, x: int = x) -> bool:
+            kind = nl.part[p]
+            if nl.role[x] != "ic":
+                return False  # a connector pin takes only a series resistor, below
+            if kind == "res":
+                return reg_pin  # a resistor of a plain IC pin (series, pull) is not tied: not clear enough
+            return not (kind == "cap" and klass.get(p) == "bulk" and not reg_pin)
+
+        for p in nl.passives(net):
+            if p == x:
+                continue
+            kind = nl.part[p]
+            m = nl.far(p, net)
+            if kind == "ind":
+                if nl.reg.get(x) == "switcher" and "SW" in roles:
+                    emit(p, kind)
+                    switch_out.append((x, m, xpads))
+                continue
+            mk = nl.kind(m)
+            # a pull-up or pull-down of a plain IC pin is not tied: it may serve the net's other side
+            pull = kind == "res" and mk in ("power", "ground") and not reg_pin
+            divider = kind == "res" and reg_pin and bool(roles & {"FB", "EN"})
+            if allowed(p) and not pull and (mk == "ground" or divider or nl.touches(x, m)):
+                emit(p, kind)
+            elif allowed(p) and mk != "power" and not nl.owners(m):
+                # the first part of a network of passives, if the network ends at ground or at the pin's part
+                tail = [
+                    q
+                    for q in nl.passives(m)
+                    if q != p
+                    and allowed(q)
+                    and (
+                        nl.kind(nl.far(q, m)) == "ground"
+                        or nl.touches(x, nl.far(q, m))
+                        or nl.far(q, m) == net
+                    )
+                ]
+                if tail:
+                    emit(p, kind)
+                    for q in tail:
+                        emit(q, nl.part[q])
+
+    # regulator rails: (net, role) -> regulators with that pin on it
+    rails: dict[tuple[str, str], dict[int, tuple[int, ...]]] = {}
+    pin_of: dict[tuple[str, str], str] = {}
+    for x in sorted(nl.reg):
+        has_out = False
+        for i, pad in enumerate(fps[x].pads):
+            for role in sorted(dm.pin_roles(pad) & {"VIN", "VOUT"}):
+                has_out = has_out or role == "VOUT"
+                if pad.net is not None and nl.kind(pad.net) != "ground":
+                    key = (pad.net, role)
+                    rails.setdefault(key, {}).setdefault(x, ())
+                    rails[key][x] = (*rails[key][x], i)
+                    pin_of.setdefault(key, re.sub(r"[~{}]", "", dm.pin_function(pad) or pad.number))
+        if not has_out:
+            for sx, m, spads in switch_out:
+                if sx == x:
+                    key = (m, "VOUT")
+                    rails.setdefault(key, {})[x] = spads
+                    pin_of.setdefault(key, "SW")
+
+    groups: dict[tuple[str, str, tuple[int, ...]], list[int]] = {}
+    for key in sorted(rails):
+        net, _role = key
+        cands = sorted(rails[key])
+        # a regulator on the net is no load: its input pin makes the capacitors of the net another regulator's
+        # output capacitors, and its output pin makes them input capacitors only where no output pin shares
+        # the capacitor's sheet
+        loads = [r for r in nl.owners(net) if r not in cands and r not in nl.reg and nl.consumes(r, net)]
+        makers = sorted(rails.get((net, "VOUT"), {})) if key[1] == "VIN" else []
+        for cap in nl.passives(net):
+            if nl.part[cap] != "cap" or nl.kind(nl.far(cap, net)) != "ground" or _reservoir(fps[cap]):
+                continue
+            mine = _sheet_segments(static, cap)
+            if mine is not None and any(_sheet_segments(static, mk) == mine for mk in makers):
+                continue
+            pool = cands
+            if loads:
+                if mine is None or any(_sheet_segments(static, ld) == mine for ld in loads):
+                    continue  # a load on the capacitor's sheet is as likely its home
+                pool = [c for c in cands if _sheet_segments(static, c) == mine]
+            if len(pool) > 1:
+                if mine is None:
+                    notes.append(f"{fps[cap].ref}: {net} has several regulators; left to the rail rule")
+                    continue
+                score = {c: _common_depth(mine, t) if (t := _sheet_segments(static, c)) else 0 for c in pool}
+                top = max(score.values())
+                if top == 0:
+                    continue
+                pool = [c for c in pool if score[c] == top]
+            if pool:
+                groups.setdefault(
+                    (net, key[1], tuple(sorted(pool, key=lambda r: (_natural(fps[r].ref), fps[r].key)))), []
+                ).append(cap)
+
+    for gkey in sorted(groups, key=lambda k: (k[0], k[1], [fps[r].key for r in k[2]])):
+        net, role, near = gkey
+        caps = sorted(groups[gkey], key=lambda r: (_natural(fps[r].ref), fps[r].key))
+        n, m = len(caps), len(near)
+        for i, cap in enumerate(caps):
+            home = near[((2 * i + 1) * m - 1) // (2 * n)]
+            label = f"regulator_pin:{pin_of[(net, role)]}"
+            out.append(Tie(cap, home, "PWR-CIN-ORDER", label, RANK_REGPIN, rails[(net, role)][home]))
+            sheet = _sheet_segments(static, cap)
+            rest = {*rails[(net, role)], *rails.get((net, "VIN" if role == "VOUT" else "VOUT"), {})}
+            for other in sorted(rest):
+                if other != home and (other in rails[(net, role)] or _sheet_segments(static, other) == sheet):
+                    out.append(Tie(cap, other, "PWR-CIN-ORDER", label, RANK_REGPIN_ALT))
+        if m > 1:
+            notes.append(
+                f"{', '.join(fps[r].ref for r in caps)}: {role.lower()} capacitors of {net} shared by "
+                f"{', '.join(fps[r].ref for r in near)}; given by sheet and annotation order"
+            )
+    return out, notes
+
+
 def _resolve(cands: list[Tie]) -> tuple[list[Tie], list[Tie]]:
     best: dict[int, Tie] = {}
     for t in sorted(cands, key=lambda t: (t.rank, t.seed, t.sat, t.rule)):
@@ -396,3 +683,83 @@ def _resolve(cands: list[Tie]) -> tuple[list[Tie], list[Tie]]:
     final.sort(key=lambda t: (t.seed, t.sat))
     lost.sort(key=lambda t: (t.sat, t.seed, t.rule))
     return final, lost
+
+
+# --------------------------------------------------------------------------- leaves inside given groups
+
+
+@dataclass(frozen=True, slots=True)
+class Group:
+    """A group of the plan (a block or a function group) as far as the leaf filling needs it."""
+
+    id: str
+    members: frozenset[int]
+    """Footprint rows placed directly in this group (not in a child group)."""
+    pinned: frozenset[int] = frozenset()
+    """Members the planner placed explicitly: they are never gathered into a leaf (a pinned member may still
+    be a seed that other, plain members join)."""
+    children: tuple[Group, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class Leaf:
+    group: str
+    """Id of the group the leaf lies in."""
+    seed: int
+    ties: tuple[Tie, ...]
+    """Winning ties of the seed's satellites, sorted by satellite row; each has ``rule``, ``via`` and the
+    seed's ``pads``."""
+
+
+@dataclass(frozen=True, slots=True)
+class Fill:
+    leaves: tuple[Leaf, ...]
+    """Depth-first in the order of the groups, then by seed key; only seeds with at least one satellite."""
+    lost: tuple[Tie, ...]
+    notes: tuple[str, ...]
+    tieset: TieSet
+
+
+def fill_leaves(
+    static: BoardStatic,
+    facts: Mapping[str, Any],
+    intent: Mapping[str, Any],
+    params: Params,
+    groups: Sequence[Group] | None = None,
+) -> Fill:
+    """Leaves inside the given groups: an IC (or connector, crystal) seed and the parts tied to it by a
+    placement rule or by the netlist (decoupling rail rule, regulator pins, dedicated pins; each tie says why
+    in ``via``). Pure and deterministic.
+
+    A tie never crosses a group boundary: seed and satellite must be members of the same group (not of a
+    child). A pinned member is never a satellite. ``groups=None`` means one group with every part, which is
+    what the automatic proposal uses.
+    """
+    where: dict[int, tuple[int, str, bool]] = {}
+    order: dict[str, int] = {}
+
+    def walk(g: Group) -> None:
+        order[g.id] = len(order)
+        for r in g.members:
+            where.setdefault(r, (order[g.id], g.id, r in g.pinned))
+        for c in g.children:
+            walk(c)
+
+    def same_group(sat: int, seed: int) -> bool:
+        a, b = where.get(sat), where.get(seed)
+        return a is not None and b is not None and a[0] == b[0] and not a[2]
+
+    if groups is not None:
+        for g in groups:
+            walk(g)
+    tieset = derive_ties(static, facts, intent, params, None if groups is None else same_group)
+    by_seed: dict[int, list[Tie]] = {}
+    for t in tieset.ties:
+        by_seed.setdefault(t.seed, []).append(t)
+    fps = static.footprints
+    leaves = [
+        Leaf(where[seed][1] if seed in where else "", seed, tuple(sorted(ts, key=lambda t: t.sat)))
+        for seed, ts in by_seed.items()
+    ]
+    leaves.sort(key=lambda lf: (order.get(lf.group, -1), fps[lf.seed].key))
+    return Fill(tuple(leaves), tieset.lost, tieset.notes, tieset)

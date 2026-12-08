@@ -8,12 +8,13 @@ negotiation, per-session serialisation and rate limits, and dispatches ``tools/c
 from __future__ import annotations
 
 import json
+import re
 import secrets
 import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Final
 
 from copperlint.daemon.errors import ServiceError
 from copperlint.daemon.service import Daemon
@@ -157,6 +158,29 @@ class _Gate:
             return ticket.cancelled or len(self.queue) > 1
 
 
+ACTOR_PREFIX_MAX: Final = 24
+"""Longest readable part of an agent actor taken from the client's name."""
+_ACTOR_CHARS: Final = frozenset("abcdefghijklmnopqrstuvwxyz0123456789")
+_RESERVED_PREFIXES: Final = ("chat",)
+"""``agent:chat-*`` is the daemon's own chat sessions (they may answer with the default policy)."""
+
+
+def agent_actor(client_name: Any, suffix: str | None = None) -> str:
+    """The actor of one MCP connection: ``agent:<name>-<random>`` with ``<name>`` from the client's
+    ``clientInfo.name`` (lower case, only ``[a-z0-9-]``, at most ``ACTOR_PREFIX_MAX`` characters), or
+    ``agent:<random>`` when the name gives nothing usable. The random part keeps two connections of one
+    client apart, and the session id (a credential) stays out of plan files and logs. It never starts with
+    ``agent:chat-`` (reserved) and never with ``human:``."""
+    rand = suffix if suffix is not None else secrets.token_hex(4)
+    prefix = ""
+    if isinstance(client_name, str):
+        text = "".join(c if c in _ACTOR_CHARS else "-" for c in client_name[:200].lower())
+        prefix = re.sub(r"-+", "-", text).strip("-")[:ACTOR_PREFIX_MAX].strip("-")
+    if any(prefix == p or prefix.startswith(f"{p}-") for p in _RESERVED_PREFIXES):
+        prefix = ""
+    return f"agent:{prefix}-{rand}" if prefix else f"agent:{rand}"
+
+
 class _Cancelled(Exception):
     pass
 
@@ -184,6 +208,8 @@ class McpEndpoint:
         self._lock = threading.RLock()
         self._sessions: dict[str, McpSession] = {}
         self._gates: dict[str, _Gate] = {}
+        self.actor_suffix: Callable[[], str] = lambda: secrets.token_hex(4)
+        """The random part of a connection's actor (tests replace it)."""
 
     # ---- HTTP entry
     def __call__(self, req: Request) -> Response:
@@ -280,7 +306,17 @@ class McpEndpoint:
                     return self._rpc(503, rpc_error(req_id, TOO_MANY_SESSIONS, "too many MCP sessions"))
                 self._end(victim)
             sid = secrets.token_urlsafe(24)
-            ms = McpSession(sid, version, created=now, last_used=now)
+            client = params.get("clientInfo")
+            name = client.get("name") if isinstance(client, dict) else None  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+            live = {m.actor_name for m in self._sessions.values()}
+            actor = agent_actor(name, self.actor_suffix())
+            for _ in range(8):  # two live connections never share an actor
+                if actor not in live:
+                    break
+                actor = agent_actor(name, self.actor_suffix())
+            else:
+                actor = agent_actor(name, secrets.token_hex(8))  # (never the session id: a credential)
+            ms = McpSession(sid, version, created=now, last_used=now, actor_name=actor)
             self._sessions[sid] = ms
             self._gates[sid] = _Gate(self.max_queued, self.queue_wait_s)
         self._publish(ms)

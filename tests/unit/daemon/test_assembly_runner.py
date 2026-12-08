@@ -336,3 +336,66 @@ def test_unknown_plan_errors_map_to_service_errors(live: tuple[BoardSession, Any
     assert exc.value.code == "unknown_cluster"
     with pytest.raises(AssemblyError):
         s._assembly()._engine(ACTOR).set_review("reviewed", "x", False)  # pyright: ignore[reportPrivateUsage]
+
+
+def _run_auto(s: BoardSession) -> dict[str, Any]:
+    res = s.assembly_step({"answer": "auto", "max_steps": 60, "wait_s": 0}, ACTOR)
+    return wait_job(s, res["job"]) if res.get("job") else res
+
+
+def _placed_but_off_board(s: BoardSession) -> list[str]:
+    """Parts below a placed cluster that sit outside the board outline (the runner's staging area)."""
+    svc = s._assembly()  # pyright: ignore[reportPrivateUsage]
+    doc = svc._store_for().read() or {}  # pyright: ignore[reportPrivateUsage]
+    snap = svc._engine(ACTOR).backend.snapshot()  # pyright: ignore[reportPrivateUsage]
+    pts = snap.placement.outline.outer.pts
+    x0, x1, y0, y1 = int(pts[:, 0].min()), int(pts[:, 0].max()), int(pts[:, 1].min()), int(pts[:, 1].max())
+    by = {c["id"]: c for c in doc.get("clusters") or []}
+    out: list[str] = []
+    for c in by.values():
+        up: Any = c
+        while up is not None and up.get("status") != "placed":
+            up = by.get(up.get("parent"))
+        if up is None:
+            continue
+        for m in c["members"]:
+            r = snap.static.index[m["id"]]
+            if not (x0 <= snap.placement.x[r] <= x1 and y0 <= snap.placement.y[r] <= y1):
+                out.append(f"{m['ref']} under {up['id']}")
+    return out
+
+
+def test_a_placed_block_split_another_way_is_restaged_never_left_off_board(tmp_path: Path) -> None:
+    s, _board = offline(tmp_path, BOARD)
+    params = {**FAST_PARAMS["params"], "place": {**FAST_PARAMS["params"]["place"], "settle_budget": 1}}
+
+    def block(*leaves: tuple[str, list[str]]) -> dict[str, Any]:
+        kids = [{"id": i, "members": m} for i, m in leaves]
+        return {"params": params, "groups": [{"id": "blk", "children": kids}]}
+
+    spec = block(("l1", ["IC1", "C1"]), ("l2", ["R1", "R2"]))
+    try:
+        s.propose_assembly({"start": "planner", "plan": spec}, ACTOR)
+        assert _run_auto(s)["status"] == "done"
+        plan = s.get_assembly("plan", None, None, ACTOR)
+        assert {c["id"]: c["status"] for c in plan["clusters"]} == {
+            "blk": "placed",
+            "l1": "placed",
+            "l2": "placed",
+        }
+        svc = s._assembly()  # pyright: ignore[reportPrivateUsage]
+        assert not (svc._store_for().read() or {}).get("progress", {}).get("held")  # pyright: ignore[reportPrivateUsage]
+        split = block(("n1", ["IC1", "C1", "R1"]), ("n2", ["R2"]))
+        doc_hash = s.get_assembly("summary", None, None, ACTOR)["doc_hash"]
+        out = s.propose_assembly(
+            {"start": "planner", "plan": split, "replace": True, "expected_doc_hash": doc_hash}, ACTOR
+        )
+        assert out["restarted"] == ["blk", "l1", "l2"]  # same parts, split another way: no placed body
+        plan = s.get_assembly("plan", None, None, ACTOR)
+        assert {c["id"]: c["status"] for c in plan["clusters"]} == {"blk": "todo", "n1": "todo", "n2": "todo"}
+        assert _run_auto(s)["status"] == "done"
+        assert _placed_but_off_board(s) == []  # never a placed ancestor over parts beside the outline
+        doc = svc._store_for().read() or {}  # pyright: ignore[reportPrivateUsage]
+        assert not doc.get("progress", {}).get("held")  # the runner's own moves are not a person's
+    finally:
+        s.close()

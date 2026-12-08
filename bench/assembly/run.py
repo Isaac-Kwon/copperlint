@@ -111,41 +111,85 @@ def _cfg_kwargs(cfg: RunCfg) -> dict[str, Any]:
     }
 
 
+QUALITY_COLS: Final = (
+    "SOFT",
+    "top SOFT rules",
+    "decap find mean/max mm",
+    "decap pad mean/max mm",
+    "group spread mean/max",
+    "crit spread mean/max",
+    "cluster area total/median mm2",
+)
+
+
+def _mm(st: dict[str, Any]) -> str:
+    return "-" if not st["n"] else f"{st['mean']}/{st['max']} (n={st['n']})"
+
+
+def quality_cells(q: dict[str, Any]) -> list[str]:
+    """The quality columns of one row, in ``QUALITY_COLS`` order."""
+    top = sorted(q["soft_by_rule"].items(), key=lambda kv: -kv[1])[:3]
+    return [
+        str(q["soft_total"]),
+        ", ".join(f"{k} {v}" for k, v in top) or "-",
+        _mm(q["decap_finding_mm"]),
+        _mm(q["decap_pad_mm"]),
+        _mm(q["group_spread"]),
+        _mm(q["crit_spread"]),
+        f"{q['cluster_area_total_mm2']}/{q['cluster_area_median_mm2']} ({q['clusters']})",
+    ]
+
+
 def markdown(rows: Sequence[dict[str, Any]]) -> str:
+    n = 11 + len(QUALITY_COLS)
     head = (
         "| bucket | board | arm | parts | movable | HARD | HARD mm | SOFT | HPWL mm "
-        "| wall s | candidates | capped |\n"
+        "| wall s | candidates | capped | " + " | ".join(QUALITY_COLS[1:]) + " |\n"
     )
-    lines = [head + "|" + " --- |" * 12]
+    lines = [head + "|" + " --- |" * n]
     for r in rows:
         if "skipped" in r or "error" in r:
             note = f"skipped: {r['skipped']}" if "skipped" in r else f"error: {r['error']}"
             lines.append(
                 f"| {r['bucket']} | {r['board']} | {r['arm']} | {r['parts']} | {r['movable']} "
-                f"| {note} |||||||"
+                f"| {note} |" + "|" * (n - 6)
             )
             continue
+        q = quality_cells(r["quality"]) if "quality" in r else ["-"] * len(QUALITY_COLS)
         lines.append(
             f"| {r['bucket']} | {r['board']} | {r['arm']} | {r['parts']} | {r['movable']} "
             f"| {r['hard_movable']} | "
             f"{r['hard_mm']} | {r['soft']} | {r['hpwl_mm']} | {r['wall_s']} | {r['candidates']} | "
-            f"{'yes' if r['time_capped'] else 'no'} |"
+            f"{'yes' if r['time_capped'] else 'no'} | " + " | ".join(q[1:]) + " |"
         )
     return "\n".join(lines) + "\n"
 
 
 def bucket_summary(rows: Sequence[dict[str, Any]]) -> str:
     out = [
-        "| bucket | arm | boards | median HARD | median wall s | time-capped |",
-        "| --- | --- | --- | --- | --- | --- |",
+        "| bucket | arm | boards | median HARD | median wall s | time-capped | median SOFT "
+        "| median decap pad mean mm | median decap find mean mm | median group spread mean "
+        "| median cluster area total mm2 |",
+        "|" + " --- |" * 11,
     ]
+
+    def med(ok: Sequence[dict[str, Any]], pick: Any) -> str:
+        v = [pick(r["quality"]) for r in ok if "quality" in r]
+        v = [x for x in v if x is not None]
+        return str(round(statistics.median(v), 3)) if v else "-"
+
     for b in BUCKETS:
         for arm in ARMS:
             ok = [r for r in rows if r["bucket"] == b and r["arm"] == arm and "hard_movable" in r]
             if ok:
                 out.append(
                     f"| {b} | {arm} | {len(ok)} | {statistics.median(r['hard_movable'] for r in ok)} | "
-                    f"{statistics.median(r['wall_s'] for r in ok)} | {sum(r['time_capped'] for r in ok)} |"
+                    f"{statistics.median(r['wall_s'] for r in ok)} | {sum(r['time_capped'] for r in ok)} | "
+                    f"{med(ok, lambda q: q['soft_total'])} | "
+                    f"{med(ok, lambda q: q['decap_pad_mm']['mean'])} | "
+                    f"{med(ok, lambda q: q['decap_finding_mm']['mean'])} | "
+                    f"{med(ok, lambda q: q['group_spread']['mean'])} | "
+                    f"{med(ok, lambda q: q['cluster_area_total_mm2'])} |"
                 )
     return "\n".join(out) + "\n"
 

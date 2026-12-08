@@ -1545,6 +1545,8 @@ class Assembler:
         for c in doc["clusters"]:
             rows.append({"id": c["id"], "parent": c.get("parent"), "kind": c["kind"], "domain": c.get("domain"),  # noqa: E501
                          "seed_ref": (c.get("seed") or {}).get("ref"), "own": len(c["members"]),
+                         "members": [m.get("ref", m["id"]) for m in c["members"]],
+                         "member_ids": [m["id"] for m in c["members"]],
                          "order": c.get("order", 0), "status": "todo"})  # fmt: skip
         d = edits.diff(old, doc)
         head = {"kind": "proposal", "plan_hash": model.plan_hash(old) if old else None,
