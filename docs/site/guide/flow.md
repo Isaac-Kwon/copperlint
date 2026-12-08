@@ -2,7 +2,8 @@
 
 Your schematic is done and you want a placed board. copperlint takes the board through ten stages, from the parts
 of the schematic to a placement that passes KiCad's DRC, and shows at each moment which stage is next and how to do
-it: in KiCad, in the copperlint window, on the command line or through a coding agent.
+it: in KiCad, in the copperlint window, on the command line or through a coding agent. Every stage that is yours
+has a button in the copperlint window; you never need a terminal. The commands are there for those who prefer one.
 
 You can start at any stage. A stage's status is read from what is there (the board, the
 [intent file](intent.md), the document store, the last lint and DRC), never from a record of what ran. A plan that
@@ -15,10 +16,10 @@ done here.
 | --- | --- | --- | --- |
 | 1 | Parts from the schematic | the board has parts and nets | you, in KiCad: Tools > Update PCB from Schematic (F8) |
 | 2 | Board outline | there is one closed Edge.Cuts outline | you, in KiCad |
-| 3 | Fab profile (optional) | the intent file names `project.fab_profile` | you |
-| 4 | Datasheets (optional) | every IC part group has a stored datasheet | you: `copperlint documents add` |
+| 3 | Fab profile (optional) | the intent file names `project.fab_profile` | you: *Choose a fab profile* in the window |
+| 4 | Datasheets (optional) | every IC part group has a stored datasheet | you: *Add datasheets* in the window |
 | 5 | Plan | the intent file has entries | the [planner agent](planner.md), or a plan from elsewhere |
-| 6 | Approve the plan | no proposed entry is left and the file has no errors | **you only**: `copperlint intent approve` |
+| 6 | Approve the plan | no proposed entry is left and the file has no errors | **you only**: *Review and approve the plan* in the window |
 | 7 | First placement | every movable part is on the board, every edge connector on its edge | the [placer](placer.md) |
 | 8 | Clear the HARD findings | the lint report has no HARD finding | the placer, the [placer agent](placer-agent.md), or you |
 | 9 | Edge connectors | the outline runs around each edge connector tab | you, in KiCad (offline: a placed copy) |
@@ -35,9 +36,10 @@ board edge with the tab facing out.
 ## Where you see it
 
 **In the copperlint window.** The **Flow** tab lists the stages with their status; the current one is open. A line
-under the header says what is next, on every tab. Buttons run what the window can do itself (the placer, DRC);
-everything else comes with its command or prompt and a Copy button. Type your name once above the list to enable
-**Skip this stage**.
+under the header says what is next, on every tab. Buttons do the work of each stage that the window can do: choose
+a fab profile, add datasheets, import a plan, review and approve the plan, run the placer and run DRC. Steps in KiCad
+and in a coding agent are described in words (a prompt has a Copy button); the terminal commands are folded under
+*Other ways*. Type your name once above the list: it is recorded with each skip and each approval.
 
 **On the command line.**
 
@@ -73,12 +75,16 @@ Next: Plan (design intent)
 **Through a coding agent.** The MCP tool `get_flow` returns the same stages (without the window's buttons), and
 `run_placer` runs the placer. The prompt `zero_to_placing` (in Claude Code: `/mcp__copperlint__zero_to_placing`)
 walks an agent through the stages from wherever the board stands, and stops where you decide: it never approves
-intent and never skips a stage. The skill `copperlint-flow` teaches the same; `copperlint install-skills` copies it.
+intent and never skips a stage. The skill `copperlint-flow` teaches the same. To connect Claude Code, open the
+window's **Agents** tab and press *Connect a coding agent*: one button adds copperlint to Claude Code, another installs
+the skills (from a terminal: `claude mcp add` and `copperlint install-skills`, see [planner](planner.md)).
 
 ## Starting in the middle
 
 **A plan from another planner.** Any tool that writes a `copperlint/intent@0` file can make the plan. Bring it in as
-proposed entries, then approve what you agree with:
+proposed entries, then approve what you agree with. In the window: the Plan stage's *Import a plan file* asks for the
+YAML file, shows what would change, and writes it when you press *Bring the plan in*; then *Review and approve the
+plan*. From a terminal:
 
 ```bash
 copperlint intent propose-merge --board BOARD.kicad_pcb --from PLAN.yaml          # show what changes
@@ -95,7 +101,7 @@ on with the HARD findings.
 
 **Going on without a stage.** Fab profile, datasheets, plan, approval, edge connectors and the DRC check can be
 skipped; parts, outline, placement and the HARD findings cannot. A skip is a person's action and records who and
-when:
+when: press *Skip this stage* in the window, or from a terminal:
 
 ```bash
 copperlint flow BOARD.kicad_pcb --skip plan --by "YOUR NAME" --note "rule defaults are enough here"
@@ -104,6 +110,22 @@ copperlint flow BOARD.kicad_pcb --unskip plan
 
 Skips are kept in `copperlint/flow.yaml` beside the board (schema `copperlint/flow-state@0`). An agent session
 cannot write it. A stage that is done stays done whatever the file says.
+
+## Review and approve in the window
+
+*Review and approve the plan* (stage 6) lists every proposed entry with the reason its author gave, the datasheet
+pages it cites (with the quoted text) and what the check of the file found. Tick the entries you agree with and
+press *Approve selected*, or press *Approve all without errors* twice. An entry with an error cannot be approved
+until it is fixed; one you do not agree with can stay proposed, where it has no effect. Each approval records your
+name and is appended to the approval log beside the intent file (`design_intent.approvals.jsonl`), exactly as
+`copperlint intent approve` does.
+
+Approving, choosing the fab profile, importing a plan and adding datasheets are accepted only from the window's
+own login. A coding agent, which reaches the daemon with its token, is refused.
+
+*Add datasheets* lists the key parts with and without a stored datasheet. Download the PDF in your browser, press
+*Add its PDF* beside the part and pick the file: the part number is filled in. copperlint never downloads anything
+itself.
 
 ## The placer from the window or an agent
 

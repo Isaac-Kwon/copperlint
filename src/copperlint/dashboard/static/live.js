@@ -2,6 +2,7 @@
 // what is enabled, how events fold into state and how a picture maps to the board live in pure.js.
 import { ApiError, createApi, openEvents } from "./api.js";
 import { $, clear, dl, el } from "./dom.js";
+import { initTools, openTool } from "./tools.js";
 import {
   COLUMNS, PAGE_SIZE, REPORT_PAGE, MAX_REPORT_PAGES, accountingRow, boxOnPicture, connectionView, controlsState,
   distinctRules, errorText, filterViolations, flowView, fmt, hitTest, logEntryLine, newModel, overlayLayerOptions, pageOf,
@@ -667,7 +668,8 @@ function buildControls() {
       btn("reload", "Reload from disk", () => act("reload", () => api.reload(sid(), false))),
       btn("reloadDiscard", "Reload, discard my moves", () => act("reload", () => api.reload(sid(), true)), "discard session moves"),
     )),
-    group("Session", row(btn("close", "Close session", () => closeSession(), "close session")), C.why),
+    group("Session", row(btn("close", "Close session", () => closeSession(), "close session"),
+      btn("stop", "Stop copperlint", () => act("stop", () => api.shutdown()), "stop copperlint")), C.why),
   );
 }
 
@@ -765,6 +767,9 @@ async function renderAgents() {
   const root = $("p-agents");
   const doc = await guarded(api.mcpSessions());
   clear(root);
+  const connect = el("button", { type: "button", text: "Connect a coding agent..." });
+  connect.addEventListener("click", () => openTool("agent_setup"));
+  root.append(el("div", { class: "row-actions" }, connect));
   const i = info();
   root.append(el("p", { text: i?.agents?.paused ? "Agents are paused." : i?.agents?.escalated ? "An agent is escalated; resume to clear." : "Agents may act." }));
   const list = doc?.mcp_sessions ?? [];
@@ -813,6 +818,11 @@ function flowStep(s) {
   const kind = { kicad: "In KiCad", cli: "Command line", agent: "Coding agent", file: "Project file" }[s.kind] ?? s.kind;
   const box = el("div", { class: "flow-step" }, el("p", {}, el("strong", { text: s.label }), el("span", { class: "muted", text: ` (${kind})` })));
   if (s.text) box.append(el("p", { text: s.text }));
+  if (s.kind === "agent") {
+    const b = el("button", { type: "button", text: "Connect a coding agent..." });
+    b.addEventListener("click", () => openTool("agent_setup"));
+    box.append(el("div", { class: "row-actions" }, b));
+  }
   if (s.copy) {
     const b = el("button", { type: "button", text: "Copy", "aria-label": `Copy: ${s.label}` });
     b.addEventListener("click", () => copyText(s.copy));
@@ -827,6 +837,7 @@ function flowButton(b) {
   btn.addEventListener("click", () => {
     if (b.op === "place") act("place", () => api.place(sid(), b.args.mode || "improve", b.args.seed ?? 1)).then(() => schedule("flow"));
     else if (b.op === "drc") act("drc", () => api.drc(sid()));
+    else openTool(b.op);
   });
   return btn;
 }
@@ -856,7 +867,7 @@ function renderFlow() {
     } catch { /* storage may be disabled */ }
     renderFlow();
   });
-  root.append(el("label", { class: "flow-name lbl" }, "Your name (for skips) ", name));
+  root.append(el("label", { class: "flow-name lbl" }, "Your name (recorded with skips and approvals) ", name));
   for (const s of v.stages) {
     const det = el("details", { class: `flow-stage ${s.level}${s.current ? " current" : ""}` },
       el("summary", {}, el("span", { class: `badge ${s.level}`, text: s.label }), el("span", { class: "flow-title", text: `${s.n}. ${s.title}` }),
@@ -886,7 +897,15 @@ function renderFlow() {
       row.append(un);
     }
     if (row.childElementCount) det.append(row);
-    for (const st of s.steps) det.append(flowStep(st));
+    // With a button in the window, editing the file or typing a command is the other way, kept folded.
+    const byHand = (st) => st.kind === "cli" || (st.kind === "file" && s.buttons.length > 0);
+    for (const st of s.steps) if (!byHand(st)) det.append(flowStep(st));
+    const cli = s.steps.filter(byHand);
+    if (cli.length) {
+      const more = el("details", { class: "flow-cli" }, el("summary", { text: s.buttons.length ? "Other ways (a terminal or the file)" : "From a terminal" }));
+      for (const st of cli) more.append(flowStep(st));
+      det.append(more);
+    }
     root.append(det);
   }
   root.scrollTop = keep;
@@ -1109,6 +1128,21 @@ export async function start(boot, { fetchImpl } = {}) {
   $("drop").hidden = true;
   $("live").hidden = false;
   buildControls();
+  initTools({
+    api,
+    sid,
+    name: () => S.name,
+    setName: (n) => {
+      S.name = n;
+      try {
+        localStorage.setItem(NAME_KEY, n);
+      } catch { /* storage may be disabled */ }
+    },
+    toast,
+    errorText,
+    copyText,
+    refresh: () => schedule("flow", "state"),
+  });
   renderHead();
   wire();
   const fromHash = location.hash.slice(1);

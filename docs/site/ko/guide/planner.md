@@ -1,5 +1,5 @@
 ---
-translates: e94b7c6fb347
+translates: 79b0aea37b24
 ---
 
 # 플래너 에이전트
@@ -25,7 +25,8 @@ copperlint는 레이아웃 작업을 *계획*과 *배치*로 나눕니다([coppe
 
 ## 스킬 설치
 
-저장소에는 Claude Code용 스킬이 들어 있습니다(다른 에이전트도 같은 파일을 읽을 수 있습니다). 스킬 폴더에 설치하세요.
+저장소에는 Claude Code용 스킬이 들어 있습니다(다른 에이전트도 같은 파일을 읽을 수 있습니다). 가장 쉬운 방법은 copperlint 창의 **Agents** 탭에서 *Connect a coding agent*를 누른 뒤 *Install the skills*와
+*Add copperlint to Claude Code*를 누르는 것입니다. 터미널에서는 스킬 폴더에 설치하세요.
 
 ```bash
 copperlint install-skills            # copies skills/* to ~/.claude/skills
@@ -37,6 +38,8 @@ copperlint install-skills --dest DIR --force   # --force overwrites the files of
 intent", "read the datasheet for layout limits" 같은 요청에 반응합니다.
 
 ## Claude Code 연결
+
+창의 Agents 탭에서 버튼 하나로 할 수 있습니다(위 참고). 터미널에서는 다음과 같이 합니다.
 
 ```bash
 claude mcp add copperlint -- copperlint mcp-stdio
@@ -55,7 +58,8 @@ Plan this board with copperlint: board.kicad_pcb. Start with the ADC and its ref
 List the critical parts and which datasheets you need; I will add them.
 ```
 
-또는 프롬프트 `/mcp__copperlint__plan_board`에 `board_path`와 `focus`를 주어도 됩니다. 요청받을 때마다 데이터시트를 추가합니다.
+또는 프롬프트 `/mcp__copperlint__plan_board`에 `board_path`와 `focus`를 주어도 됩니다. 요청이 있을 때마다 데이터시트를 추가합니다. 창의 Flow 탭에서 *Add datasheets*를 누르고, 부품 옆의 *Add its PDF*를 눌러 내려받은
+파일을 고르면 됩니다. 터미널에서는 다음과 같이 합니다.
 
 ```bash
 copperlint documents add ads1115.pdf --mpn ADS1115
@@ -71,7 +75,8 @@ copperlint documents add ads1115.pdf --mpn ADS1115
 
 ## 검토와 승인
 
-제안은 파일이며, 기본 경로는 보드 파일과 같은 폴더의 `copperlint/design_intent.yaml`입니다. `proposed` 항목은 린트 결과를 바꾸지 않습니다.
+제안은 파일이며, 기본 경로는 보드 파일과 같은 폴더의 `copperlint/design_intent.yaml`입니다. `proposed` 항목은 린트 결과를 바꾸지 않습니다. 창의 Flow 탭의 *Review and approve the plan*에서는 제안 항목마다 이유,
+인용한 페이지, 검사 결과를 보여 줍니다. 동의하는 항목을 체크한 뒤 *Approve selected*를 누르면 됩니다. 터미널에서는 다음과 같이 합니다.
 
 ```bash
 copperlint intent check   --intent copperlint/design_intent.yaml --board board.kicad_pcb

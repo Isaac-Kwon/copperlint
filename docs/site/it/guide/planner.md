@@ -1,5 +1,5 @@
 ---
-translates: e94b7c6fb347
+translates: 79b0aea37b24
 ---
 
 # Agente planner
@@ -27,8 +27,9 @@ strutturale; nel frattempo restano in vigore i valori predefiniti delle regole.
 
 ## Installare la skill
 
-Il repository include una skill per Claude Code (altri agenti possono leggere gli stessi file). Installala nella tua
-cartella delle skill:
+Il repository include una skill per Claude Code (altri agenti possono leggere gli stessi file). Il modo più semplice: nella
+finestra di copperlint apri la scheda **Agents**, premi *Connect a coding agent* e poi *Install the skills* e *Add
+copperlint to Claude Code*. Da terminale, installala nella tua cartella delle skill:
 
 ```bash
 copperlint install-skills            # copies skills/* to ~/.claude/skills
@@ -41,6 +42,8 @@ Una skill già presente viene saltata, a meno che tu non passi `--force`. La ski
 datasheet for layout limits".
 
 ## Collegare Claude Code
+
+La scheda Agents della finestra lo fa con un pulsante (vedi sopra). Da terminale:
 
 ```bash
 claude mcp add copperlint -- copperlint mcp-stdio
@@ -60,7 +63,8 @@ Plan this board with copperlint: board.kicad_pcb. Start with the ADC and its ref
 List the critical parts and which datasheets you need; I will add them.
 ```
 
-oppure usa il prompt: `/mcp__copperlint__plan_board` con `board_path` e `focus`. Aggiungi ogni datasheet quando richiesto:
+oppure usa il prompt: `/mcp__copperlint__plan_board` con `board_path` e `focus`. Aggiungi ogni datasheet quando richiesto: nella scheda Flow della
+finestra premi *Add datasheets*, poi *Add its PDF* accanto al componente e scegli il file che hai scaricato. Da terminale:
 
 ```bash
 copperlint documents add ads1115.pdf --mpn ADS1115
@@ -78,7 +82,9 @@ copperlint documents add ads1115.pdf --mpn ADS1115
 ## Revisione e approvazione
 
 La proposta è un file, per impostazione predefinita `copperlint/design_intent.yaml` accanto alla scheda. Le voci proposte non cambiano alcun
-risultato del lint.
+risultato del lint. Nella scheda Flow della finestra, *Review and approve the plan* mostra ogni voce proposta con il suo
+motivo, le pagine che cita e ciò che il controllo ha trovato; spunta ciò su cui sei d'accordo e premi *Approve selected*.
+Da terminale:
 
 ```bash
 copperlint intent check   --intent copperlint/design_intent.yaml --board board.kicad_pcb

@@ -1,5 +1,5 @@
 ---
-translates: e94b7c6fb347
+translates: 79b0aea37b24
 ---
 
 # Agent planificateur
@@ -27,8 +27,9 @@ structurel ; les valeurs par défaut des règles restent en vigueur entre-temps.
 
 ## Installer le skill
 
-Le dépôt fournit un skill pour Claude Code (d'autres agents peuvent lire les mêmes fichiers). Installez-le dans votre
-dossier de skills :
+Le dépôt fournit un skill pour Claude Code (d'autres agents peuvent lire les mêmes fichiers). Le plus simple : dans la
+fenêtre copperlint, ouvrez l'onglet **Agents**, appuyez sur *Connect a coding agent*, puis sur *Install the skills* et *Add
+copperlint to Claude Code*. Depuis un terminal, installez-le dans votre dossier de skills :
 
 ```bash
 copperlint install-skills            # copies skills/* to ~/.claude/skills
@@ -41,6 +42,8 @@ Un skill existant est ignoré, sauf avec `--force`. Le skill s'appelle
 datasheet for layout limits ».
 
 ## Connecter Claude Code
+
+L'onglet Agents de la fenêtre le fait avec un bouton (voir plus haut). Depuis un terminal :
 
 ```bash
 claude mcp add copperlint -- copperlint mcp-stdio
@@ -60,7 +63,8 @@ Plan this board with copperlint: board.kicad_pcb. Start with the ADC and its ref
 List the critical parts and which datasheets you need; I will add them.
 ```
 
-ou utilisez le prompt : `/mcp__copperlint__plan_board` avec `board_path` et `focus`. Ajoutez chaque fiche technique lorsqu'on vous la demande :
+ou utilisez le prompt : `/mcp__copperlint__plan_board` avec `board_path` et `focus`. Ajoutez chaque fiche technique lorsqu'on vous la demande : dans l'onglet Flow de la
+fenêtre, appuyez sur *Add datasheets*, puis sur *Add its PDF* à côté du composant et choisissez le fichier téléchargé. Depuis un terminal :
 
 ```bash
 copperlint documents add ads1115.pdf --mpn ADS1115
@@ -78,7 +82,9 @@ copperlint documents add ads1115.pdf --mpn ADS1115
 ## Relire et approuver
 
 La proposition est un fichier, par défaut `copperlint/design_intent.yaml` à côté de la carte. Les entrées proposées ne changent aucun
-résultat du lint.
+résultat du lint. Dans l'onglet Flow de la fenêtre, *Review and approve the plan* montre chaque entrée proposée avec sa
+raison, les pages qu'elle cite et ce que la vérification a trouvé ; cochez ce qui vous convient et appuyez sur *Approve
+selected*. Depuis un terminal :
 
 ```bash
 copperlint intent check   --intent copperlint/design_intent.yaml --board board.kicad_pcb

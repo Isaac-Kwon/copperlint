@@ -1,5 +1,5 @@
 ---
-translates: d345133e0092
+translates: 448d8a375923
 ---
 
 # Plugin KiCad et tableau de bord
@@ -38,5 +38,5 @@ Les superpositions sont dessinées via l'API IPC sur une couche de votre choix (
 Ce sont des éléments ordinaires de la carte et ils sont enregistrés avec elle : tant qu'il en existe, la fenêtre affiche un avertissement, et *start session* et
 *show window* ouvrent une boîte d'avertissement ; retirez-les donc avant d'enregistrer. La fenêtre relance le lint d'elle-même après des modifications des composants, pistes,
 vias, zones, du contour et des nets tant qu'elle est visible ; les superpositions affichées ne sont redessinées après vos modifications que si vous activez *Redraw
-overlays after my edits* dans l'onglet Controls (une entrée d'annulation est ajoutée à chaque redessin). L'onglet Flow montre où en est la carte entre le schéma et la carte placée ([du schéma à la carte placée](flow.md)), et une ligne sous l'en-tête nomme l'étape suivante. Les modifications apportées à la carte sont des commits KiCad, donc la commande Annuler fonctionne comme d'habitude, et une étape qui
+overlays after my edits* dans l'onglet Controls (une entrée d'annulation est ajoutée à chaque redessin). L'onglet Flow montre où en est la carte entre le schéma et la carte placée ([du schéma à la carte placée](flow.md)), et une ligne sous l'en-tête nomme l'étape suivante. Ses boutons font sans terminal les étapes qui vous reviennent : choisir un profil de fabricant, ajouter des fiches techniques, importer un plan, puis le relire et l'approuver. L'onglet Agents connecte Claude Code à copperlint et installe les skills. Les modifications apportées à la carte sont des commits KiCad, donc la commande Annuler fonctionne comme d'habitude, et une étape qui
 ferait augmenter le nombre de violations HARD est annulée.

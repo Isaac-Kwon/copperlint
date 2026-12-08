@@ -1,12 +1,13 @@
 ---
-translates: eec151c5d451
+translates: 8521f8155252
 ---
 
 # Du schéma à la carte placée
 
 Votre schéma est terminé et vous voulez une carte placée. copperlint fait passer la carte par dix étapes, des composants du
 schéma jusqu'à un placement qui passe le DRC de KiCad, et indique à chaque instant quelle étape vient ensuite et comment la
-faire : dans KiCad, dans la fenêtre copperlint, en ligne de commande ou par un agent de codage.
+faire : dans KiCad, dans la fenêtre copperlint, en ligne de commande ou par un agent de codage. Chaque étape qui vous revient a un bouton dans la fenêtre copperlint : vous
+n'avez jamais besoin d'un terminal. Les commandes sont là pour ceux qui en préfèrent un.
 
 Vous pouvez commencer à n'importe quelle étape. Le statut d'une étape se lit dans ce qui existe (la carte, le
 [fichier d'intention](intent.md), le magasin de documents, le dernier lint et le dernier DRC), jamais dans un journal de ce
@@ -19,10 +20,10 @@ dernière : tout cela compte autant qu'un travail fait ici.
 | --- | --- | --- | --- |
 | 1 | Composants du schéma | la carte a des composants et des nets | vous, dans KiCad : Tools > Update PCB from Schematic (F8) |
 | 2 | Contour de la carte | il y a un contour Edge.Cuts fermé | vous, dans KiCad |
-| 3 | Profil de fabricant (facultatif) | le fichier d'intention indique `project.fab_profile` | vous |
-| 4 | Fiches techniques (facultatif) | chaque groupe de composants à CI a une fiche technique enregistrée | vous : `copperlint documents add` |
+| 3 | Profil de fabricant (facultatif) | le fichier d'intention indique `project.fab_profile` | vous : *Choose a fab profile* dans la fenêtre |
+| 4 | Fiches techniques (facultatif) | chaque groupe de composants à CI a une fiche technique enregistrée | vous : *Add datasheets* dans la fenêtre |
 | 5 | Plan | le fichier d'intention a des entrées | l'[agent planificateur](planner.md), ou un plan fait ailleurs |
-| 6 | Approuver le plan | il ne reste aucune entrée proposée et le fichier n'a pas d'erreur | **vous seul** : `copperlint intent approve` |
+| 6 | Approuver le plan | il ne reste aucune entrée proposée et le fichier n'a pas d'erreur | **vous seul** : *Review and approve the plan* dans la fenêtre |
 | 7 | Premier placement | chaque composant mobile est sur la carte, chaque connecteur de bord sur son bord | le [placeur](placer.md) |
 | 8 | Éliminer les violations HARD | le rapport de lint n'a aucune violation HARD | le placeur, l'[agent placeur](placer-agent.md), ou vous |
 | 9 | Connecteurs de bord | le contour fait le tour de chaque languette de connecteur de bord | vous, dans KiCad (hors ligne : une copie placée) |
@@ -40,9 +41,11 @@ PCIe ou M.2) est placé au bord de la carte, languette vers l'extérieur.
 ## Où le voir
 
 **Dans la fenêtre copperlint.** L'onglet **Flow** liste les étapes avec leur statut ; l'étape courante est dépliée. Une
-ligne sous l'en-tête indique l'étape suivante, quel que soit l'onglet. Des boutons exécutent ce que la fenêtre sait faire
-elle-même (le placeur, le DRC) ; le reste est donné avec sa commande ou son prompt et un bouton Copier. Saisissez une fois
-votre nom au-dessus de la liste pour activer **Skip this stage** (passer cette étape).
+ligne sous l'en-tête indique l'étape suivante, quel que soit l'onglet. Des boutons font le travail de chaque étape que la
+fenêtre sait faire : choisir un profil de fabricant, ajouter des fiches techniques, importer un plan, relire et approuver le
+plan, lancer le placeur et lancer le DRC. Les étapes dans KiCad et dans un agent de codage sont décrites en mots (un prompt a
+un bouton Copier) ; les commandes du terminal sont repliées sous *Other ways*. Saisissez une fois votre nom au-dessus de la
+liste : il est enregistré avec chaque étape passée et chaque approbation.
 
 **En ligne de commande.**
 
@@ -78,13 +81,16 @@ Next: Plan (design intent)
 **Par un agent de codage.** L'outil MCP `get_flow` renvoie les mêmes étapes (sans les boutons de la fenêtre), et
 `run_placer` lance le placeur. Le prompt `zero_to_placing` (dans Claude Code : `/mcp__copperlint__zero_to_placing`) mène un
 agent à travers les étapes à partir de là où en est la carte, et s'arrête là où vous décidez : il n'approuve jamais
-d'intention et ne passe jamais d'étape. Le skill `copperlint-flow` enseigne la même chose ; `copperlint install-skills` le
-copie.
+d'intention et ne passe jamais d'étape. Le skill `copperlint-flow` enseigne la même chose. Pour connecter Claude Code, ouvrez
+l'onglet **Agents** de la fenêtre et appuyez sur *Connect a coding agent* : un bouton ajoute copperlint à Claude Code, un
+autre installe les skills (depuis un terminal : `claude mcp add` et `copperlint install-skills`, voir [planificateur](planner.md)).
 
 ## Commencer en cours de route
 
 **Un plan venu d'un autre planificateur.** Tout outil qui écrit un fichier `copperlint/intent@0` peut faire le plan.
-Importez-le sous forme d'entrées proposées, puis approuvez ce qui vous convient :
+Importez-le sous forme d'entrées proposées, puis approuvez ce qui vous convient. Dans la fenêtre : *Import a plan file*, à
+l'étape du plan, demande le fichier YAML, montre ce qui changerait et l'écrit quand vous appuyez sur *Bring the plan in* ;
+ensuite *Review and approve the plan*. Depuis un terminal :
 
 ```bash
 copperlint intent propose-merge --board BOARD.kicad_pcb --from PLAN.yaml          # voir ce qui change
@@ -101,7 +107,7 @@ parcours continue avec les violations HARD.
 
 **Continuer sans une étape.** Le profil de fabricant, les fiches techniques, le plan, l'approbation, les connecteurs de bord
 et la vérification DRC peuvent être passés ; les composants, le contour, le placement et les violations HARD ne le peuvent
-pas. Passer une étape est l'action d'une personne et enregistre qui et quand :
+pas. Passer une étape est l'action d'une personne et enregistre qui et quand : appuyez sur *Skip this stage* dans la fenêtre, ou depuis un terminal :
 
 ```bash
 copperlint flow BOARD.kicad_pcb --skip plan --by "VOTRE NOM" --note "les valeurs par défaut des règles suffisent ici"
@@ -110,6 +116,22 @@ copperlint flow BOARD.kicad_pcb --unskip plan
 
 Les étapes passées sont gardées dans `copperlint/flow.yaml` à côté de la carte (schéma `copperlint/flow-state@0`). Une
 session d'agent ne peut pas écrire ce fichier. Une étape terminée reste terminée, quoi que dise le fichier.
+
+## Revoir et approuver dans la fenêtre
+
+*Review and approve the plan* (étape 6) liste chaque entrée proposée avec la raison donnée par son auteur, les pages de
+fiche technique qu'elle cite (avec le texte cité) et ce que la vérification du fichier a trouvé. Cochez les entrées qui vous
+conviennent et appuyez sur *Approve selected*, ou appuyez deux fois sur *Approve all without errors*. Une entrée avec une
+erreur ne peut pas être approuvée avant d'être corrigée ; une entrée qui ne vous convient pas peut rester proposée, où elle
+n'a aucun effet. Chaque approbation enregistre votre nom et est ajoutée au journal des approbations à côté du fichier
+d'intention (`design_intent.approvals.jsonl`), exactement comme le fait `copperlint intent approve`.
+
+Approuver, choisir le profil de fabricant, importer un plan et ajouter des fiches techniques ne sont acceptés que depuis la
+connexion propre à la fenêtre. Un agent de codage, qui atteint le démon avec son jeton, est refusé.
+
+*Add datasheets* liste les composants clés avec et sans fiche technique enregistrée. Téléchargez le PDF dans votre
+navigateur, appuyez sur *Add its PDF* à côté du composant et choisissez le fichier : la référence du composant est
+remplie. copperlint ne télécharge jamais rien lui-même.
 
 ## Le placeur depuis la fenêtre ou un agent
 

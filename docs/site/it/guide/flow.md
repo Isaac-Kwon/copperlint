@@ -1,12 +1,13 @@
 ---
-translates: eec151c5d451
+translates: 8521f8155252
 ---
 
 # Dallo schema alla scheda piazzata
 
 Lo schema è finito e vuoi una scheda piazzata. copperlint porta la scheda attraverso dieci fasi, dai componenti dello schema
 fino a un piazzamento che supera il DRC di KiCad, e mostra in ogni momento quale fase viene dopo e come farla: in KiCad,
-nella finestra di copperlint, da riga di comando o tramite un agente di coding.
+nella finestra di copperlint, da riga di comando o tramite un agente di coding. Ogni fase che spetta a te ha un pulsante
+nella finestra di copperlint; non ti serve mai un terminale. I comandi ci sono per chi preferisce usarlo.
 
 Puoi iniziare da qualsiasi fase. Lo stato di una fase si legge da ciò che c'è (la scheda, il
 [file di intent](intent.md), l'archivio dei documenti, l'ultimo lint e l'ultimo DRC), mai da un registro di ciò che è stato
@@ -19,10 +20,10 @@ conta come il lavoro fatto qui.
 | --- | --- | --- | --- |
 | 1 | Componenti dallo schema | la scheda ha componenti e net | tu, in KiCad: Tools > Update PCB from Schematic (F8) |
 | 2 | Contorno della scheda | c'è un contorno Edge.Cuts chiuso | tu, in KiCad |
-| 3 | Profilo del fornitore (facoltativo) | il file di intent indica `project.fab_profile` | tu |
-| 4 | Datasheet (facoltativo) | ogni gruppo di componenti con un IC ha un datasheet archiviato | tu: `copperlint documents add` |
+| 3 | Profilo del fornitore (facoltativo) | il file di intent indica `project.fab_profile` | tu: *Choose a fab profile* nella finestra |
+| 4 | Datasheet (facoltativo) | ogni gruppo di componenti con un IC ha un datasheet archiviato | tu: *Add datasheets* nella finestra |
 | 5 | Piano | il file di intent ha delle voci | l'[agente planner](planner.md), o un piano fatto altrove |
-| 6 | Approvare il piano | non resta nessuna voce proposta e il file non ha errori | **solo tu**: `copperlint intent approve` |
+| 6 | Approvare il piano | non resta nessuna voce proposta e il file non ha errori | **solo tu**: *Review and approve the plan* nella finestra |
 | 7 | Primo piazzamento | ogni componente mobile è sulla scheda, ogni connettore di bordo sul suo bordo | il [placer](placer.md) |
 | 8 | Eliminare le violazioni HARD | il report di lint non ha violazioni HARD | il placer, l'[agente placer](placer-agent.md), o tu |
 | 9 | Connettori di bordo | il contorno gira attorno a ogni linguetta dei connettori di bordo | tu, in KiCad (offline: una copia piazzata) |
@@ -39,9 +40,11 @@ viene messo sul bordo della scheda con la linguetta rivolta verso l'esterno.
 ## Dove vederlo
 
 **Nella finestra di copperlint.** La scheda **Flow** elenca le fasi con il loro stato; quella corrente è aperta. Una riga
-sotto l'intestazione indica la fase successiva, in qualsiasi scheda. I pulsanti eseguono ciò che la finestra sa fare da sola
-(il placer, il DRC); tutto il resto arriva con il suo comando o prompt e un pulsante Copia. Scrivi una volta il tuo nome
-sopra l'elenco per abilitare **Skip this stage** (salta questa fase).
+sotto l'intestazione indica la fase successiva, in qualsiasi scheda. I pulsanti fanno il lavoro di ogni fase che la finestra
+sa fare: scegliere un profilo del fornitore, aggiungere datasheet, importare un piano, rivedere e approvare il piano,
+eseguire il placer e il DRC. I passaggi in KiCad e in un agente di coding sono descritti a parole (un prompt ha un
+pulsante Copia); i comandi da terminale sono raccolti sotto *Other ways*. Scrivi una volta il tuo nome sopra l'elenco:
+viene registrato con ogni salto e con ogni approvazione.
 
 **Da riga di comando.**
 
@@ -77,12 +80,16 @@ Next: Plan (design intent)
 **Tramite un agente di coding.** Lo strumento MCP `get_flow` restituisce le stesse fasi (senza i pulsanti della finestra), e
 `run_placer` esegue il placer. Il prompt `zero_to_placing` (in Claude Code: `/mcp__copperlint__zero_to_placing`) guida un
 agente attraverso le fasi a partire dal punto in cui si trova la scheda, e si ferma dove decidi tu: non approva mai l'intent
-e non salta mai una fase. La skill `copperlint-flow` insegna lo stesso; `copperlint install-skills` la copia.
+e non salta mai una fase. La skill `copperlint-flow` insegna lo stesso. Per collegare Claude Code apri la scheda **Agents**
+della finestra e premi *Connect a coding agent*: un pulsante aggiunge copperlint a Claude Code, un altro installa le
+skill (da terminale: `claude mcp add` e `copperlint install-skills`, vedi [planner](planner.md)).
 
 ## Iniziare a metà
 
 **Un piano da un altro planner.** Qualsiasi strumento che scrive un file `copperlint/intent@0` può fare il piano. Importalo
-come voci proposte, poi approva ciò su cui sei d'accordo:
+come voci proposte, poi approva ciò su cui sei d'accordo. Nella finestra: *Import a plan file* della fase Piano chiede il
+file YAML, mostra cosa cambierebbe e lo scrive quando premi *Bring the plan in*; poi *Review and approve the plan*. Da
+terminale:
 
 ```bash
 copperlint intent propose-merge --board BOARD.kicad_pcb --from PLAN.yaml          # vedere cosa cambia
@@ -99,7 +106,7 @@ prosegue con le violazioni HARD.
 
 **Andare avanti senza una fase.** Profilo del fornitore, datasheet, piano, approvazione, connettori di bordo e controllo DRC
 si possono saltare; componenti, contorno, piazzamento e violazioni HARD no. Saltare è un'azione di una persona e registra chi
-e quando:
+e quando: premi *Skip this stage* nella finestra, oppure da terminale:
 
 ```bash
 copperlint flow BOARD.kicad_pcb --skip plan --by "IL TUO NOME" --note "qui bastano i valori predefiniti delle regole"
@@ -108,6 +115,21 @@ copperlint flow BOARD.kicad_pcb --unskip plan
 
 Le fasi saltate sono conservate in `copperlint/flow.yaml` accanto alla scheda (schema `copperlint/flow-state@0`). Una sessione
 di agente non può scrivere questo file. Una fase completata resta completata qualunque cosa dica il file.
+
+## Rivedere e approvare nella finestra
+
+*Review and approve the plan* (fase 6) elenca ogni voce proposta con il motivo indicato dal suo autore, le pagine del
+datasheet che cita (con il testo citato) e ciò che il controllo del file ha trovato. Spunta le voci su cui sei d'accordo e
+premi *Approve selected*, oppure premi due volte *Approve all without errors*. Una voce con un errore non si può approvare
+finché non è corretta; una voce su cui non sei d'accordo può restare proposta, dove non ha alcun effetto. Ogni
+approvazione registra il tuo nome ed è aggiunta al registro delle approvazioni accanto al file di intent
+(`design_intent.approvals.jsonl`), esattamente come fa `copperlint intent approve`.
+
+Approvare, scegliere il profilo del fornitore, importare un piano e aggiungere datasheet sono accettati solo dall'accesso
+della finestra stessa. Un agente di coding, che raggiunge il daemon con il suo token, viene rifiutato.
+
+*Add datasheets* elenca i componenti chiave con e senza datasheet archiviato. Scarica il PDF nel browser, premi *Add its
+PDF* accanto al componente e scegli il file: il numero di parte viene compilato. copperlint non scarica mai nulla da solo.
 
 ## Il placer dalla finestra o da un agente
 
