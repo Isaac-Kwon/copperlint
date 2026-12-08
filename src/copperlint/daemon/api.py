@@ -312,6 +312,138 @@ def _overlay_clear(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
     return _result(_sess(s, m).clear_overlays(ACTOR))
 
 
+# ---- staged assembly ---------------------------------------------------------------------------------
+
+ASM_KINDS = ("card", "summary", "plan", "cluster", "proposal")
+ASM_ANSWERS = ("accept", "choose", "retry", "split", "skip", "merge_into", "auto")
+ASM_PARTS = ("slots", "regions", "bodies")
+ASM_OPS_MAX = 200
+
+
+def _opt_str(doc: dict[str, Any], key: str, limit: int = 200) -> str | None:
+    v = doc.get(key)
+    if v is None:
+        return None
+    if not isinstance(v, str) or not v or len(v) > limit:
+        raise ServiceError("invalid_arguments", f"{key} must be a string of 1 to {limit} characters")
+    return v
+
+
+def _opt_int(doc: dict[str, Any], key: str, lo: int, hi: int) -> int | None:
+    v = doc.get(key)
+    if v is None:
+        return None
+    if not isinstance(v, int) or isinstance(v, bool) or not lo <= v <= hi:
+        raise ServiceError("invalid_arguments", f"{key} must be an integer between {lo} and {hi}")
+    return v
+
+
+def _opt_bool(doc: dict[str, Any], key: str) -> bool | None:
+    v = doc.get(key)
+    if v is not None and not isinstance(v, bool):
+        raise ServiceError("invalid_arguments", f"{key} must be true or false")
+    return v
+
+
+def _assembly_get(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    kind = req.q1("kind") or "card"
+    if kind not in ASM_KINDS:
+        raise ServiceError("invalid_arguments", f"kind must be one of {', '.join(ASM_KINDS)}")
+    cluster, cursor = req.q1("cluster") or None, req.q1("cursor") or None
+    for name, val in (("cluster", cluster), ("cursor", cursor)):
+        if val is not None and len(val) > 200:
+            raise ServiceError("invalid_arguments", f"{name} is too long")
+    if kind == "cluster" and cluster is None:
+        raise ServiceError("invalid_arguments", "kind cluster needs a cluster id")
+    return Response.json(_sess(s, m).get_assembly(kind, cluster, cursor, ACTOR))
+
+
+def _assembly_step(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    doc = req.json_object()
+    answer = doc.get("answer")
+    if answer not in ASM_ANSWERS:
+        raise ServiceError("invalid_arguments", f"answer must be one of {', '.join(ASM_ANSWERS)}")
+    args: dict[str, Any] = {"answer": answer}
+    step_id = _opt_str(doc, "step_id")
+    if step_id is None and answer != "auto":
+        raise ServiceError("invalid_arguments", "step_id is required")
+    for key, val in (
+        ("step_id", step_id),
+        ("index", _opt_int(doc, "index", 0, 1000)),
+        ("seed", _opt_int(doc, "seed", 0, 2**31 - 1)),
+        ("into", _opt_str(doc, "into")),
+        ("max_steps", _opt_int(doc, "max_steps", 1, 1000)),
+    ):
+        if val is not None:
+            args[key] = val
+    wait = doc.get("wait_s")
+    if wait is not None:
+        if not isinstance(wait, (int, float)) or isinstance(wait, bool) or not 0 <= wait <= 120:
+            raise ServiceError("invalid_arguments", "wait_s must be a number between 0 and 120")
+        args["wait_s"] = wait
+    return Response.json(_sess(s, m).assembly_step(args, ACTOR, "person"))
+
+
+def _assembly_plan(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    doc = req.json_object()
+    args: dict[str, Any] = {}
+    start = doc.get("start")
+    if start is not None:
+        if start != "proposal":
+            raise ServiceError("invalid_arguments", "start must be 'proposal'")
+        args["start"] = start
+    for key in ("replace", "dry_run"):
+        v = _opt_bool(doc, key)
+        if v is not None:
+            args[key] = v
+    ops = doc.get("ops")
+    if ops is not None:
+        if not isinstance(ops, list) or len(ops) > ASM_OPS_MAX or not all(isinstance(o, dict) for o in ops):  # pyright: ignore[reportUnknownVariableType]
+            raise ServiceError("invalid_arguments", f"ops must be a list of at most {ASM_OPS_MAX} objects")
+        args["ops"] = ops
+    expected = _opt_str(doc, "expected_plan_hash", 100)
+    if expected is not None:
+        args["expected_plan_hash"] = expected
+    if not args.get("start") and not args.get("ops"):
+        raise ServiceError("invalid_arguments", "give start or ops")
+    return Response.json(_sess(s, m).propose_assembly(args, ACTOR))
+
+
+def _assembly_review(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    doc = req.json_object()
+    state = doc.get("state")
+    if state not in ("reviewed", "skipped"):
+        raise ServiceError("invalid_arguments", "state must be 'reviewed' or 'skipped'")
+    by = doc.get("by")
+    if not isinstance(by, str) or not by.strip() or len(by) > 200:
+        raise ServiceError("invalid_arguments", "by must be a name of 1 to 200 characters")
+    return Response.json(_sess(s, m).set_assembly_review(state, by.strip(), ACTOR))
+
+
+def _assembly_shapes(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    focus = req.q1("focus") or None
+    if focus is not None and len(focus) > 200:
+        raise ServiceError("invalid_arguments", "focus is too long")
+    return Response.json(_sess(s, m).assembly_shapes(focus))
+
+
+def _assembly_overlays(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    doc = req.json_object()
+    show = doc.get("show")
+    if not isinstance(show, bool):
+        raise ServiceError("invalid_arguments", "show must be true or false")
+    sess = _sess(s, m)
+    if not show:
+        out = sess.clear_assembly_overlays(ACTOR)
+    else:
+        parts = doc.get("parts", list(ASM_PARTS))
+        if not isinstance(parts, list) or not all(p in ASM_PARTS for p in parts):  # pyright: ignore[reportUnknownVariableType]
+            raise ServiceError("invalid_arguments", f"parts must be a list of {', '.join(ASM_PARTS)}")
+        out = sess.render_assembly_overlays(list(parts), _opt_str(doc, "focus"), ACTOR)  # pyright: ignore[reportUnknownArgumentType]
+    layer = sess.info().get("overlays", {}).get("layer")
+    return _result({**out, "layer": layer})
+
+
 def _drc(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
     return Response.json({"job": _sess(s, m).run_drc()})
 
@@ -591,6 +723,12 @@ ROUTES: tuple[Route, ...] = (
     _r("POST", S + "/overlays/auto", _overlay_auto),
     _r("POST", S + "/overlays/refresh", _overlay_refresh),
     _r("POST", S + "/overlays/clear", _overlay_clear),
+    _r("GET", S + "/assembly", _assembly_get),
+    _r("POST", S + "/assembly/step", _assembly_step, "window"),
+    _r("POST", S + "/assembly/plan", _assembly_plan, "window"),
+    _r("POST", S + "/assembly/review", _assembly_review, "window"),
+    _r("GET", S + "/assembly/shapes", _assembly_shapes),
+    _r("POST", S + "/assembly/overlays", _assembly_overlays),
     _r("POST", S + "/drc", _drc),
     _r("GET", S + "/flow", _flow),
     _r("POST", S + "/flow/skip", _flow_skip),

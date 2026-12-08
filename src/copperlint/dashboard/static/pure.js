@@ -187,7 +187,7 @@ export function controlsState(info, ctx = {}) {
 export const EVENT_TYPES = [
   "hello", "connection", "state", "report", "selection", "user_changes", "revert_detected", "txn", "step",
   "busy", "agents", "overlays", "job", "command", "checkpoint_request", "file_changed", "copper_changed", "flow", "resync",
-  "bye", "chat",
+  "bye", "chat", "assembly",
 ];
 
 export function newModel() {
@@ -326,10 +326,15 @@ export function reduce(model, type, d, now = "") {
       model.jobs[d.job] = { kind: d.kind, status: d.status };
       if (d.kind === "drc" && d.status === "done" && mine) effects.push("state", "report", "flow");
       if (d.kind === "place" && mine && d.status !== "running") effects.push("state", "report", "board", "history", "flow");
+      if (d.kind === "assembly" && mine) effects.push("assembly");
       if (d.kind === "place" && mine && d.status === "failed") effects.push(`toast:The placer failed; open the Flow tab or the log for the reason`);
       break;
     case "flow":
       if (mine) effects.push("flow");
+      break;
+    case "assembly":
+      if (info) info.assembly = { plan_hash: d.plan_hash ?? null, current: d.current ?? null, counts: d.counts || {}, needs_person: !!d.needs_person };
+      if (mine) effects.push("assembly");
       break;
     case "command": {
       const label = model.queued[d.n];
@@ -426,6 +431,14 @@ export function resultText(kind, res) {
       return res?.job ? `Placer started (${res.job}); the result arrives as one undoable step` : "Done";
     case "skip":
       return "Flow updated";
+    case "asmStep":
+      return asmStepText(res);
+    case "asmPlan":
+      return res?.written === false ? (res?.diff ? "Checked: nothing was written" : "Nothing changed") : "Plan saved";
+    case "asmReview":
+      return res?.review?.state === "reviewed" ? "Marked as reviewed" : "Review skipped";
+    case "asmOverlays":
+      return res?.note || (res?.created !== undefined ? `Drew ${res.created} assembly shape(s) in KiCad` : `Cleared ${res?.deleted ?? 0} assembly shape(s)`);
     case "stop":
       return "copperlint is stopping. Start it again with the copperlint button in KiCad.";
     default:
@@ -618,17 +631,22 @@ export function chatQuick(flow, role = null, { report = false } = {}) {
   return out;
 }
 
-/** A running job as one line: `{text, cancel}`; Cancel only for a placer job (the daemon stops nothing else). */
+/** A running job as one line: `{text, cancel}`; Cancel for a placer or an assembly job (the daemon stops nothing else). */
 export function jobLine(job) {
   if (!job || (job.status !== "running" && job.status !== "queued")) return null;
   const p = job.progress || {};
-  const what = job.kind === "place" ? "Placer" : job.kind === "drc" ? "KiCad DRC" : job.kind;
+  const what = job.kind === "place" ? "Placer" : job.kind === "drc" ? "KiCad DRC" : job.kind === "assembly" ? "Assembly" : job.kind;
   const bits = [];
   if (p.stage) bits.push(p.stages ? `${p.stage} (${(p.stage_index ?? 0) + 1} of ${p.stages})` : p.stage);
   if (p.candidates_max) bits.push(`${p.candidates_used ?? 0} of ${p.candidates_max} candidates`);
+  if (job.kind === "assembly") {
+    if (Number.isFinite(p.steps)) bits.push(`${p.steps} step${p.steps === 1 ? "" : "s"} done`);
+    if (Number.isFinite(p.n) && Number.isFinite(p.of) && p.of > 0) bits.push(`step ${p.n} of ${p.of}`);
+  }
   if (Number.isFinite(p.elapsed_s)) bits.push(`${Math.round(p.elapsed_s)} s`);
-  const frac = p.candidates_max ? Math.min(1, (p.candidates_used ?? 0) / p.candidates_max) : null;
-  return { id: job.job, text: `${what} ${job.job} ${job.status}${bits.length ? `: ${bits.join(", ")}` : ""}`, fraction: frac, cancel: job.kind === "place" };
+  let frac = p.candidates_max ? Math.min(1, (p.candidates_used ?? 0) / p.candidates_max) : null;
+  if (frac === null && job.kind === "assembly" && Number.isFinite(p.n) && p.of > 0) frac = Math.min(1, p.n / p.of);
+  return { id: job.job, text: `${what} ${job.job} ${job.status}${bits.length ? `: ${bits.join(", ")}` : ""}`, fraction: frac, cancel: job.kind === "place" || job.kind === "assembly" };
 }
 
 /** The lines to draw for the running job ids, in id order; a job without a view yet counts as a placer job. */
@@ -719,4 +737,220 @@ export function chatResultText(text, error) {
   if (out.job) return `job ${out.job}${out.status ? ` ${out.status}` : ""}`;
   if (out.current !== undefined) return `flow: ${out.current ?? "done"}`;
   return "done";
+}
+
+// ---- assembly tab -------------------------------------------------------------------------------------------
+
+const ASM_STATUS = { todo: "todo", staged: "staged", placed: "placed", skipped: "skipped" };
+export const SLACK_MAX_MM = 50;
+export const ASM_AUTO_MAX = 1000;
+export const ASM_REVIEW_KEY = "copperlint-asm-review-dismissed";
+
+/** `1.0 mm`: one decimal, the way slack is shown. */
+export const slackText = (v) => `${Number(v).toFixed(1)} mm`;
+
+/**
+ * The cluster tree from the plan pages (`GET .../assembly?kind=plan`, first page first) and the summary: nested
+ * as the plan, children in `order` then plan order. A row's own slack is `null` for the plan default.
+ */
+export function asmTree(pages, summary) {
+  const list = (Array.isArray(pages) ? pages : [pages]).filter(Boolean);
+  const head = list[0] || {};
+  const def = Number(head.params?.slack_mm ?? summary?.params?.slack_mm ?? 1.0);
+  const nodes = new Map();
+  list.flatMap((p) => p.clusters || []).forEach((r, seq) => {
+    const own = r.slack_mm ?? null;
+    const local = r.local && typeof r.local === "object" ? { hard: r.local.hard ?? 0, soft: r.local.soft ?? 0 } : null;
+    nodes.set(r.id, {
+      id: r.id, parent: r.parent ?? null, depth: 0, seq, order: r.order ?? 0, children: [],
+      status: ASM_STATUS[r.status] ?? "todo", label: r.label || r.seed_ref || r.id, kind: r.kind ?? "", domain: r.domain ?? "", region: r.region ?? "",
+      own: r.own ?? 0, total: r.total ?? r.own ?? 0, attempts: r.attempts ?? 0,
+      slackMm: own, slackDefault: own === null, defaultMm: def, slackShown: own === null ? def : own,
+      slackText: own === null ? `default ${slackText(def)}` : slackText(own),
+      local, localText: local ? `HARD ${local.hard}, soft ${fmt(local.soft, 2)}` : "",
+    });
+  });
+  const roots = [];
+  for (const n of nodes.values()) {
+    const parent = n.parent !== null ? nodes.get(n.parent) : undefined;
+    (parent ? parent.children : roots).push(n);
+  }
+  const byPlan = (a, b) => a.order - b.order || a.seq - b.seq;
+  const walk = (list2, depth) => {
+    list2.sort(byPlan);
+    for (const n of list2) {
+      n.depth = depth;
+      walk(n.children, depth + 1);
+    }
+  };
+  walk(roots, 0);
+  return roots;
+}
+
+/** The tree as rows in display order (depth first); the children of an id in `collapsed` are left out. */
+export function asmRows(roots, collapsed = new Set()) {
+  const out = [];
+  const walk = (list) => {
+    for (const n of list) {
+      out.push(n);
+      if (!collapsed.has(n.id)) walk(n.children);
+    }
+  };
+  walk(roots);
+  return out;
+}
+
+export function asmProgressText(summary) {
+  if (!summary) return "";
+  const c = summary.counts || {};
+  const bits = ["todo", "staged", "placed", "skipped"].map((k) => `${k} ${c[k] ?? 0}`);
+  bits.push(`loose ${summary.loose ?? 0}`);
+  return `${bits.join(", ")}${summary.current ? `; next step ${summary.current}` : "; no step left"}`;
+}
+
+const PHASES = { stage: "Stage the cluster beside the board", floor: "Place the staged cluster on the board", fill: "Place the loose parts" };
+const BLOCKED = {
+  no_plan: "There is no plan yet. Make one from the proposal first.",
+  no_outline: "The board has no outline, so there is nowhere to stage clusters.",
+  held: "Most parts are held or locked, so there is little to move. Release holds first.",
+};
+const BUTTONS = { accept: "Accept", choose: "Place at the chosen candidate", retry: "Retry", split: "Split", skip: "Skip", merge_into: "Merge into..." };
+
+const signed = (v) => (v > 0 ? `+${fmt(v, 2)}` : fmt(v, 2));
+
+/**
+ * The current step card as a view: buttons only for `card.answers`; "Place" needs a chosen candidate, "Merge
+ * into" a target. `chosen` is the picked candidate index, `into` the picked cluster id.
+ */
+export function asmCardView(card, { chosen = null, into = "" } = {}) {
+  if (!card) return null;
+  const v = { status: card.status ?? "", stepId: card.step_id ?? null, needsPerson: !!card.needs_person, buttons: [], candidates: [], text: "", auto: null, timeCapped: !!card.time_capped };
+  if (card.status === "preparing") {
+    v.text = `Preparing the next step${card.job ? ` (job ${card.job})` : ""}...`;
+    return v;
+  }
+  if (card.status === "blocked") {
+    v.text = BLOCKED[card.blocked] ?? `The next step is blocked: ${card.blocked ?? "unknown reason"}.`;
+    return v;
+  }
+  if (card.status === "done") {
+    v.text = "Every step is done.";
+    return v;
+  }
+  v.phase = card.phase ?? "";
+  v.title = PHASES[card.phase] ?? card.phase ?? "";
+  v.progress = Number.isFinite(card.n) && Number.isFinite(card.of) ? `step ${card.n} of ${card.of}` : "";
+  v.attempt = card.attempt ?? 1;
+  v.note = card.note || "";
+  const cl = card.cluster;
+  v.cluster = cl ? {
+    id: cl.id, label: cl.label || cl.id, kind: cl.kind ?? "", domain: cl.domain ?? "", parts: cl.parts ?? 0,
+    members: (cl.members || []).map((m) => ({ ref: m[0], value: m[1] ?? "", pkg: m[2] ?? "" })), more: cl.more ?? 0,
+    extNets: cl.ext_nets || [], slackText: Number.isFinite(cl.slack_mm) ? slackText(cl.slack_mm) : "",
+  } : null;
+  const loc = card.local;
+  v.local = loc ? { hard: loc.hard ?? 0, soft: loc.soft ?? 0, byRule: Object.entries(loc.by_rule || {}).map(([rule, n]) => ({ rule, n })) } : null;
+  v.held = card.held_members || [];
+  v.candidates = (card.candidates || []).map((c) => ({
+    i: c.i, at: `${fmt(c.at_mm?.[0], 2)}, ${fmt(c.at_mm?.[1], 2)}`, rot: `${fmt(c.rot_deg, 1)} deg`,
+    dHard: signed(c.d?.hard ?? 0), dSoft: signed(c.d?.soft ?? 0), newHard: c.new_hard ?? 0, outOfSlack: c.out_of_slack ?? 0, near: c.near || "-",
+    chosen: chosen === c.i, isDefault: card.default_index === c.i,
+  }));
+  const picked = v.candidates.some((c) => c.i === chosen);
+  for (const answer of card.answers || []) {
+    if (!BUTTONS[answer]) continue;
+    const b = { answer, label: BUTTONS[answer], isDefault: card.default === answer, enabled: true, reason: "", body: { answer, step_id: card.step_id } };
+    if (answer === "choose") {
+      b.enabled = picked;
+      b.reason = picked ? "" : "Pick a candidate first";
+      if (picked) b.body.index = chosen;
+    }
+    if (answer === "merge_into") {
+      b.enabled = !!into;
+      b.reason = into ? "" : "Pick the cluster to merge into";
+      if (into) b.body.into = into;
+    }
+    v.buttons.push(b);
+  }
+  v.auto = { min: 1, max: ASM_AUTO_MAX, def: 10 };
+  v.needsPersonText = v.needsPerson ? `Copperlint stopped after repeated failures on ${stepCluster(card.step_id) || "this cluster"}; decide this step yourself, or let copperlint decide.` : "";
+  return v;
+}
+
+/** The cluster id inside a step id (`phase:cluster:n`), or `""`. */
+export function stepCluster(stepId) {
+  const p = typeof stepId === "string" ? stepId.split(":") : [];
+  return p.length >= 3 ? p.slice(1, -1).join(":") : "";
+}
+
+/** The body of the "let copperlint decide N steps" call; N is clamped to 1..1000, junk gives the default. */
+export function asmAutoBody(n, wait = 2) {
+  const k = Math.trunc(Number(n));
+  return { answer: "auto", max_steps: Number.isFinite(k) ? Math.min(ASM_AUTO_MAX, Math.max(1, k)) : 10, wait_s: wait };
+}
+
+export function asmStepText(res) {
+  if (!res) return "Done";
+  if (res.result === "running") return `Copperlint is deciding the steps (job ${res.job}); the line above shows how far it is`;
+  if (res.answer === "auto") {
+    const a = res.auto || {};
+    return `Copperlint decided ${a.steps ?? 0} step(s): ${a.committed ?? 0} committed, ${a.rolled_back ?? 0} rolled back, ${a.skipped ?? 0} skipped`;
+  }
+  if (res.result === "committed") return `Step ${res.step_id ?? ""} committed${res.moved ? ` (${res.moved} part(s) moved)` : ""}`.replace("  ", " ");
+  if (res.result === "rolled_back") return `Step ${res.step_id ?? ""} rolled back: the HARD count would have risen`.replace("  ", " ");
+  if (res.result === "skipped") return `Step ${res.step_id ?? ""} skipped`.replace("  ", " ");
+  return "Done";
+}
+
+/**
+ * The review block. `name` is the person's name, `dismissed` the plan hash stored by "Not now".
+ * The offer shows while the effective state is `none` and this plan hash was not dismissed.
+ */
+export function reviewView(summary, name = "", dismissed = "") {
+  if (!summary) return null;
+  const r = summary.review || { state: "none" };
+  const state = ["skipped", "reviewed"].includes(r.state) ? r.state : "none";
+  const who = r.by ? ` by ${r.by}` : "";
+  const when = r.at ? ` at ${r.at}` : "";
+  const badge = state === "reviewed" ? `Reviewed${who}${when}` : state === "skipped" ? `Review skipped${who}${when}` : "Not reviewed";
+  const hasName = !!String(name).trim();
+  const why = hasName ? "" : "Type your name first";
+  return {
+    state, badge, level: state === "reviewed" ? "ok" : state === "skipped" ? "warn" : "info", hash: summary.plan_hash ?? "",
+    offer: state === "none" && dismissed !== summary.plan_hash,
+    offerText: "Review the plan? It is optional; the run does not wait for it.",
+    mark: { enabled: hasName, reason: why }, skip: { enabled: hasName, reason: why },
+  };
+}
+
+/** The `propose_assembly` body that sets one cluster's slack (or one member's); `null`, "" or "default" mean the plan default. */
+export function slackOp(cluster, value, planHash, member = null) {
+  let v = null;
+  if (value !== null && value !== undefined && value !== "" && value !== "default") {
+    const n = Number(value);
+    v = Number.isFinite(n) ? Math.round(Math.min(SLACK_MAX_MM, Math.max(0, n)) * 1000) / 1000 : null;
+  }
+  const fields = member ? { member_slack_mm: { [member]: v } } : { slack_mm: v };
+  const out = { ops: [{ op: "set", cluster, fields }] };
+  if (planHash) out.expected_plan_hash = planHash;
+  return out;
+}
+
+/** Overlay shapes in mm to polygons in pixels on the picture (the transform of `boxOnPicture`). */
+export function shapesOnPicture(meta, shapes, width) {
+  const [vx, vy, vw] = meta.frame.view_box;
+  const k = width / vw;
+  return (shapes || []).filter((s) => Array.isArray(s.points_mm) && s.points_mm.length >= 3).map((s) => {
+    const pts = s.points_mm.map(([x, y]) => [((meta.frame.mirror ? 2 * vx + vw - x : x) - vx) * k, (y - vy) * k]);
+    const cluster = s.cluster ?? s.id ?? "";
+    return { kind: s.kind, cluster, focus: !!s.focus, label: s.label || `${s.kind} ${cluster}`.trim(), points: pts, attr: pts.map(([x, y]) => `${x.toFixed(2)},${y.toFixed(2)}`).join(" ") };
+  });
+}
+
+/** The cluster to draw in KiCad when the assembly asks for a person, once per plan hash and step; else null. */
+export function asmEscalationFocus(d, info, seen) {
+  if (!d?.needs_person || !d.current || !info?.overlays?.layer) return null;
+  const key = `${d.plan_hash}|${d.current}`;
+  if (seen === key) return null;
+  return { key, focus: stepCluster(d.current) || null };
 }
