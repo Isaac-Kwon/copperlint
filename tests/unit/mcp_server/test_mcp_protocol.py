@@ -80,12 +80,13 @@ def test_framing_and_methods(env: Env) -> None:
 def test_tools_list_matches_catalogue(env: Env) -> None:
     c = env.client()
     tools = c.rpc("tools/list").json()["result"]["tools"]
-    assert [t["name"] for t in tools] == list(schemas.TOOL_NAMES) and len(tools) == 32
+    assert [t["name"] for t in tools] == list(schemas.TOOL_NAMES) and len(tools) == 33
     assert tools == json.loads(json.dumps(schemas.tool_list()))
     for t in tools:
         assert t["inputSchema"]["type"] == "object" and "outputSchema" not in t
     # the list is a fixed per-session cost: keep it small (it was 56 kB with output schemas)
-    assert len(json.dumps(tools, separators=(",", ":"))) < 29_500
+    # raised from 29 500 for get_netgraph, the planner's netlist graph and plan check (planning harness)
+    assert len(json.dumps(tools, separators=(",", ":"))) < 31_000
 
 
 def test_structured_content_flag_drops_structured_results(make_env: MakeEnv) -> None:

@@ -1,5 +1,5 @@
 ---
-translates: 13944acbad0d
+translates: adfcf486a421
 ---
 
 # Daemon e MCP per agenti di coding
@@ -55,12 +55,12 @@ non trova `claude` (per esempio quando usi solo l'estensione di VS Code), usa un
 Poi avvia una nuova sessione di Claude Code, oppure scegli copperlint in `/mcp` e ricollegalo. `/mcp` elenca il server e
 il suo stato.
 
-Il server offre 32 strumenti:
+Il server offre 33 strumenti:
 
 | Gruppo | Strumenti |
 | --- | --- |
 | Sessioni | `list_sessions`, `open_session`, `get_board_summary` |
-| Lettura | `get_lint_report`, `get_violation`, `get_components`, `get_pins`, `get_facts`, `get_board_digest`, `get_project_docs` |
+| Lettura | `get_lint_report`, `get_violation`, `get_components`, `get_pins`, `get_facts`, `get_board_digest`, `get_project_docs`, `get_netgraph` |
 | Modifica | `preview_actions`, `apply_actions`, `apply_fix`, `begin`, `commit`, `rollback`, `revert_to` |
 | KiCad | `render_overlays`, `clear_overlays`, `select_in_kicad`, `export_copy` |
 | Flusso e job | `get_flow`, `run_placer`, `run_drc`, `get_job`, `cancel_job`, `request_human_checkpoint` |

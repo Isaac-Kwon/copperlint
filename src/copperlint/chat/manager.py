@@ -111,6 +111,7 @@ ROLE_TOOLS: dict[str, tuple[str, ...]] = {
         "get_pins",
         "get_board_digest",
         "get_project_docs",
+        "get_netgraph",
         "propose_intent",
         "get_assembly",
         "propose_assembly",

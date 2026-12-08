@@ -328,3 +328,17 @@ def test_copied_ids_that_collide_name_both_sources() -> None:
     assert any(
         "duplicate group id" in e["message"] and "in place of the source id" in e["message"] for e in errs
     )
+
+
+def test_the_plan_check_expands_mirrors_of_a_spec_with_errors() -> None:
+    from copperlint.intent.assembly import plancheck
+
+    static, facts, intent = _board()
+    spec = _spec({"id": "ch2", "mirror": {"of": "ch1", "sheet": "CH2"}}, {"id": "bad", "members": ["Q99"]})
+    plan = plancheck.read_plan(static, facts, intent, DEFAULT, spec=spec, fill=False)
+    assert plan.errors and "Q99" in json.dumps(plan.errors)
+    refs = {
+        g: sorted(static.footprints[r].ref for r in plan.groups[g].own)
+        for g in ("ch2", "ch2_amp", "ch2.logic")
+    }
+    assert refs == {"ch2": ["R101"], "ch2_amp": ["C101", "U101"], "ch2.logic": ["C102", "U102"]}

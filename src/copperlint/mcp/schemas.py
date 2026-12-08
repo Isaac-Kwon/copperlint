@@ -980,6 +980,36 @@ TOOLS: tuple[ToolDef, ...] = (
         ),
     ),
     ToolDef(
+        "get_netgraph",
+        "Netlist graph for grouping, paged; no view reads part positions. text: per sheet, each master "
+        "(IC, connector) with the parts serving it (value, size, tag, why, ~medium/~low, alt) and its links "
+        "(signal nets; * control). summary: counts, sheets, rails, limits; forest; edges; clusters "
+        "(suggestions); blocks: group-to-group weights; check: per group size, area, in/cut, wide, "
+        "misplaced by cause, apart. plan: start=planner spec; none: the stored plan.",
+        _in(
+            {
+                "view": {"enum": ["summary", "text", "forest", "edges", "clusters", "blocks", "check"]},
+                "refs": arr(ref("ref"), maxItems=50),
+                "sheet": {"type": "string", "maxLength": 200},
+                "plan": {"anyOf": [{"type": "string", "maxLength": 262144}, {"type": "object"}]},
+                "fill": {"type": "boolean", "default": True},
+                "cursor": ref("cursor"),
+            }
+        ),
+        _out(
+            {
+                "graph_state": ref("hash"),
+                "view": _S,
+                "head": {"type": "object"},
+                "rows": arr({"type": "object"}),
+                "lines": arr(_S),
+                "page": ref("page"),
+                "ignored_args": _STRS,
+            },
+            ["view", "page"],
+        ),
+    ),
+    ToolDef(
         "get_planner_context",
         "What the board needs from a planner. kind: parts (groups of up to 12 refs, or all with full_refs; "
         "stored datasheets, fetch policy); suggestions (proposer drafts not in the intent; refs: full "
