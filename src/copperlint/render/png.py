@@ -9,6 +9,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -56,12 +57,21 @@ def svg_to_png(svg_text: str, out: Path, browser: Path | None = None, timeout_s:
             f"--window-size={width},{height}",
             src.as_uri(),
         ]
-        try:
-            subprocess.run(cmd, capture_output=True, timeout=timeout_s, stdin=subprocess.DEVNULL, check=False)
-        except (OSError, subprocess.TimeoutExpired):
-            return False
-        if not shot.is_file() or shot.stat().st_size == 0:
-            return False
+        if not _run_browser(cmd, shot, timeout_s):
+            # Some Linux hosts (e.g. Ubuntu 24.04 with restricted user namespaces) cannot start the
+            # browser sandbox. The page is our own escaped SVG with no scripts, so retry without it.
+            if not sys.platform.startswith("linux") or not _run_browser(
+                [*cmd[:1], "--no-sandbox", *cmd[1:]], shot, timeout_s
+            ):
+                return False
         out.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(shot, out)
     return True
+
+
+def _run_browser(cmd: list[str], shot: Path, timeout_s: float) -> bool:
+    try:
+        subprocess.run(cmd, capture_output=True, timeout=timeout_s, stdin=subprocess.DEVNULL, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return shot.is_file() and shot.stat().st_size > 0
