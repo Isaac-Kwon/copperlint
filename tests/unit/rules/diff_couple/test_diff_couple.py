@@ -392,3 +392,15 @@ def test_smoke_committed_boards(name: str) -> None:
     first, _ = run(RULE, b, facts=facts)
     second, _ = run(RULE, b, facts=facts)
     assert first == second
+
+
+def test_chain_item_accepts_net_names_that_contain_a_plus() -> None:
+    from copperlint.rules.builtin.diff_couple import split_chain
+
+    nets = frozenset({"Net-(R1-Pad1)", "/IN2+", "/IN2-", "A", "B", "A+B"})
+    assert split_chain("Net-(R1-Pad1)+/IN2+", nets) == ["Net-(R1-Pad1)", "/IN2+"]
+    assert split_chain("/IN2++Net-(R1-Pad1)", nets) == ["/IN2+", "Net-(R1-Pad1)"]
+    assert split_chain("A+B", nets) == ["A+B"]  # the whole text is a net
+    assert split_chain("A+/IN2+", nets) == ["A", "/IN2+"]
+    assert split_chain("A+missing", nets) == ["A+missing"]  # not a chain: every part must be a net
+    assert split_chain("/IN2+", nets) == ["/IN2+"]

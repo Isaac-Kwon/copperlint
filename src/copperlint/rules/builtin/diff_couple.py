@@ -135,11 +135,26 @@ class _Empty(RuleState):
 
 
 def _split(item: str, nets: frozenset[str]) -> list[str]:
-    """``"A+B"`` is a chain when every part is a net and the whole text is not a net itself."""
+    """``"A+B"`` is a chain when every part is a net and the whole text is not a net itself; a net whose name
+    contains ``+`` is kept whole (``"Net-(R1-Pad1)+/IN2+"`` is the nets ``Net-(R1-Pad1)`` and ``/IN2+``)."""
     if item in nets or "+" not in item:
         return [item]
-    parts = item.split("+")
-    return parts if all(p in nets for p in parts) else [item]
+    tokens = item.split("+")
+
+    def cover(i: int) -> list[str] | None:
+        """Nets joining the tokens from ``i`` on (a net name may contain ``+``: ``/IN2+``); longest first."""
+        if i == len(tokens):
+            return []
+        for j in range(len(tokens), i, -1):
+            cand = "+".join(tokens[i:j])
+            if cand in nets:
+                rest = cover(j)
+                if rest is not None:
+                    return [cand, *rest]
+        return None
+
+    parts = cover(0)
+    return parts if parts is not None and len(parts) > 1 else [item]
 
 
 def _pairs(static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext) -> list[_Pair]:

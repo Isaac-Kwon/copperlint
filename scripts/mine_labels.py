@@ -36,10 +36,15 @@ def collect(pcb: Path, sch_names: list[str]) -> dict:
     d = pcb.parent
     sch = {p.name: p.read_text(encoding="utf-8", errors="replace") for p in sorted(d.glob("*.kicad_sch"))}
     root = next((n for n in sch_names if n in sch), pcb.with_suffix(".kicad_sch").name)
+    # KiCad 4 / 5 schematics and their symbol cache libraries: only the mixed proposer reads them (pin names)
+    legacy = {
+        p.name: p.read_text(encoding="utf-8", errors="replace")
+        for p in sorted([*d.glob("*.sch"), *d.glob("*.lib")])
+    }
     return {
         "pro_text": read_optional(pcb.with_suffix(".kicad_pro")),
         "dru_text": read_optional(pcb.with_suffix(".kicad_dru")),
-        "sch_texts": sch,
+        "sch_texts": {**sch, **legacy},
         "root_sch": root if root in sch else None,
     }
 

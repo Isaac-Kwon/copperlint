@@ -19,16 +19,25 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from typing import Any, Final
 
-from copperlint.core.model import BoardStatic, Footprint, Pad, Routing
+from copperlint.core.model import BoardStatic, Footprint, Pad, Placement, Routing
 from copperlint.intent.facts import extract_facts, ref_prefix, strip_path
+from copperlint.rules.builtin._mixed import GROUND_FUNCTION
 
-PROPOSER_VERSION: Final = 1
+PROPOSER_VERSION: Final = 2
 SOURCE: Final = f"mixed-proposer@{PROPOSER_VERSION}"
-SECTIONS: Final = ("data_converters", "references", "ground_domains")
+SECTIONS: Final = (
+    "data_converters",
+    "references",
+    "ground_domains",
+    "filters",
+    "symmetric_pairs",
+    "guards",
+    "sensor_chains",
+)
 MIN_CONVERTER_PADS: Final = 6
 """A converter part has at least this many pads (rules out single-gate and 3-pin parts)."""
 MIN_DOMAIN_PARTS: Final = 3
@@ -81,8 +90,8 @@ _EXCLUDE_PARTS: Final = re.compile(
 
 # --------------------------------------------------------------------------- pin function / net name tables
 
-_GROUND_FN: Final = re.compile(r"^[A-Z]{0,4}(GND|VSS)\d*[A-Z0-9_]*$|^(GND|VSS)[ADP]$", _I)
-_ANALOG_GROUND_FN: Final = re.compile(r"^(A|REF|S|SIG)(GND|VSS)|^(GND|VSS)A|^AIN_?GND", _I)
+_GROUND_FN: Final = re.compile(r"^([A-Z0-9]+_)*[A-Z]{0,4}(GND|VSS)\d*[A-Z0-9_]*$|^(GND|VSS)[ADP]$", _I)
+_ANALOG_GROUND_FN: Final = re.compile(r"^(A|REF|S|SIG)_?(GND|VSS)|^(GND|VSS)A|^AIN_?GND", _I)
 _DIGITAL_GROUND_FN: Final = re.compile(r"^(D|IO)(GND|VSS)|^(GND|VSS)D|^DIG_?GND", _I)
 _REFERENCE_FN: Final = re.compile(
     r"^(V?REF[PN+\-]?\d*|REFIN[PN+\-]?\d*|VREFIN\w*|REFOUT\w*|VREF[A-Z]*|REF[A-Z]*\d?|VCM|VMID|VCOM|REFCAP\w*)$",
@@ -104,7 +113,7 @@ _ANALOG_FN: Final = re.compile(
     r"^(AIN\w*|AIN?[+\-PN]\d*|IN\d*[+\-PNLRM]?\d*|INP\d*|INN\d*|VIN\w*|CH\d+\w*|AI\d+\w*|ANALOG\w*|MIC\w*|LINE\w*|"
     r"LIN\w*|RIN\w*|VOUT\w*|OUT\d*[A-Z]?|AOUT\w*|DACOUT\w*|LOUT\w*|ROUT\w*|LHPOUT|RHPOUT|HP\w*|IOUT\w*|"
     r"AO\d*|SIG\w*|SENSE\w*|AINCOM|COM|VINP|VINN|DAC\d*[A-Z]?|AOUT[A-D]|VOUT[A-D]|L[RO]\w*P|L[RO]\w*M|"
-    r"HPL\w*|HPR\w*|ML\d\w*|MBIAS|IN[LR]\w*|OUT[LR]\w*|(LEFT|RIGHT)_\w+)$",
+    r"HPL\w*|HPR\w*|ML\d\w*|MBIAS|IN[LR]\w*|OUT[LR]\w*|(LEFT|RIGHT)_\w+)[+\-]?$",
     _I,
 )
 
@@ -126,6 +135,12 @@ _NET_DIGITAL: Final = re.compile(
     r"LDAC|CLR|I2S\w*|PCM\w*|BCLK|LRCK|DATA|ADC_(MISO|MOSI|SCK|START|CS)|PK\d|PP\d|CLK|CLR|DIAG)",
     _I,
 )
+_SUPPLY_FN: Final = re.compile(
+    r"^[A-Z]{0,4}(VDD|VCC|VEE|VBAT|VIO|VPP|VSUP|VBUS)[A-Z0-9_+\-]*$|^V[SD]+[+\-]$", _I
+)
+"""A supply pin (``AVDD``, ``HPVDD``, ``DVCC``, ``VEE``): never an analog / digital signal pin."""
+_REFERENCE_OUT_FN: Final = re.compile(r"^(V?REFOUT\w*|VREF_?OUT)$", _I)
+"""The converter's own internal reference output: it drives the reference net, it is not a load on it."""
 _THERMAL_FN: Final = re.compile(r"^(EP|PAD|EPAD|THERMAL|TAB|PowerPAD)$", _I)
 _SLASH_RE: Final = re.compile(r"\{slash\}|[~{}]")
 
@@ -253,6 +268,28 @@ def _by_pin_names(fp: Footprint) -> tuple[str, str] | None:
     return kind, f"pin functions ({n_in} analog in, {n_out} analog out, {n_ser} serial)"
 
 
+_VENDOR_TI: Final = re.compile(
+    r"^(ADS\d|DAC\d{3,}|PCM\d|TLV\d|TLC\d|TAS\d|TAC\d|AIC\d|TPA\d|ADC\d{3,}|TL\d|PGA\d|REF\d)", _I
+)
+_VENDOR_ADI: Final = re.compile(r"^(AD(?!S)[A-Z]{0,3}\d|LTC\d|LT\d|MAX\d|ADAU\d)", _I)
+
+
+def _vendor_policy(fp: Footprint) -> tuple[str, str, str] | None:
+    """``(vendor, ground_pin_policy, note)`` from the part name, or ``None`` for other vendors.
+
+    Vendor guidance, not a measurement: the analog devices application note on grounding data converters
+    joins every converter ground pin to the analog ground plane (``all_to_analog``); texas instruments data
+    sheets keep the analog and digital grounds apart and join them at the converter (``split``). Only ever
+    proposed; the owner has not chosen a default."""
+    for ident in _identity(fp):
+        token = ident.replace(" ", "")
+        if _VENDOR_TI.match(token):
+            return "TI", "split", "analog and digital grounds joined at the converter"
+        if _VENDOR_ADI.match(token):
+            return "ADI", "all_to_analog", "all converter ground pins to the analog ground plane"
+    return None
+
+
 def _excluded(fp: Footprint) -> bool:
     """The part is named like something that is not a converter (opamp, regulator, ...)."""
     return any(_EXCLUDE_PARTS.match(i.replace(" ", "")) for i in _identity(fp))
@@ -286,7 +323,19 @@ def _parse_ohms(text: str) -> Decimal | None:
 class _Board:
     """Indexes shared by the three proposers."""
 
-    def __init__(self, static: BoardStatic, routing: Routing | None, facts: Mapping[str, Any]) -> None:
+    def __init__(
+        self,
+        static: BoardStatic,
+        routing: Routing | None,
+        facts: Mapping[str, Any],
+        pin_names: Mapping[str, Mapping[str, Any]] | None = None,
+    ) -> None:
+        self.from_schematic: set[str] = set()
+        """Keys of the footprints that got pin names from the schematic symbol."""
+        self.original = static
+        """The board as read (pin functions only where the file has them)."""
+        if pin_names:
+            static = self._with_pin_names(static, pin_names)
         self.static = static
         self.facts = facts
         self.kinds: dict[str, str] = {str(n["name"]): str(n["kind"]) for n in facts.get("nets", ())}
@@ -304,6 +353,28 @@ class _Board:
                 if p.net is not None:
                     self.pads_by_net.setdefault(p.net, []).append((row, i))
         self.net_names = [n.name for n in static.nets]
+
+    def _with_pin_names(self, static: BoardStatic, pin_names: Mapping[str, Mapping[str, Any]]) -> BoardStatic:
+        """Fill pin function / type from the schematic symbol on pads that carry none."""
+        fps: list[Footprint] = []
+        for fp in static.footprints:
+            names = pin_names.get(fp.key)
+            if not names or all(p.pinfunction for p in fp.pads if p.number):
+                fps.append(fp)
+                continue
+            pads: list[Pad] = []
+            changed = False
+            for p in fp.pads:
+                d = names.get(p.number) if p.pinfunction is None else None
+                if d is None:
+                    pads.append(p)
+                    continue
+                changed = True
+                pads.append(replace(p, pinfunction=d.name, pintype=p.pintype or d.pin_type))
+            if changed:
+                self.from_schematic.add(fp.key)
+            fps.append(replace(fp, pads=tuple(pads)) if changed else fp)
+        return replace(static, footprints=tuple(fps))
 
     def role(self, fp: Footprint) -> str:
         return self.roles.get(fp.key, "")
@@ -352,6 +423,10 @@ def _classify_pad(b: _Board, row: int, idx: int, hop: bool = True) -> tuple[str,
     if net is None or not pad.number:
         return None
     fn = _clean_fn(pad.pinfunction)
+    if fn and _SUPPLY_FN.match(fn):
+        return None
+    if fn and _GROUND_FN.match(fn) and b.kinds.get(net) == "power" and not b.is_ground(net):
+        return None  # a negative supply pin (AVSS on -12 V), not a ground return
     if fn:
         if _GROUND_FN.match(fn) and b.is_ground(net):
             return "ground", f"pin function {fn}"
@@ -363,6 +438,8 @@ def _classify_pad(b: _Board, row: int, idx: int, hop: bool = True) -> tuple[str,
             return "clock", f"pin function {fn}"
         if _DIGITAL_FN.match(fn):
             return "digital", f"pin function {fn}"
+        if _REFERENCE_OUT_FN.match(fn):
+            return None
         if _REFERENCE_FN.match(fn):
             return "reference", f"pin function {fn}"
         if _ANALOG_FN.match(fn):
@@ -478,7 +555,13 @@ def _converter_pins(b: _Board, row: int) -> _Pins:
         seen_numbers.add(pad.number)
         got = _classify_pad(b, row, idx)
         if got is None:
-            if b.kinds.get(pad.net) not in ("power", "no_connect") and pad.pintype != "power_in":
+            quiet = (
+                b.kinds.get(pad.net) in ("power", "no_connect")
+                or pad.pintype in ("power_in", "power_out")
+                or b.is_ground(pad.net)
+                or _REFERENCE_OUT_FN.match(_clean_fn(pad.pinfunction))
+            )
+            if not quiet:
                 pins.unclassified.append(idx)
             continue
         role, _ev = got
@@ -499,14 +582,19 @@ def propose_mixed(
     routing: Routing | None = None,
     facts: Mapping[str, Any] | None = None,
     alias: Callable[[Footprint], str] | None = None,
+    pin_names: Mapping[str, Mapping[str, Any]] | None = None,
+    placement: Placement | None = None,
 ) -> MixedProposal:
     """Draft ``data_converters``, ``references`` and ``ground_domains`` entries (all ``proposed``).
 
     ``facts`` default to the facts extractor on the same board; ``alias`` maps a footprint to the token the
-    entries use (the label miner passes its own alias table); the default makes one from the reference."""
+    entries use (the label miner passes its own alias table); the default makes one from the reference.
+    ``pin_names`` (``tools.sch_pins.schematic_pin_names``) supplies pin names for footprints whose pads have
+    none (KiCad 4 / 5 boards); a pad's own pin function always wins."""
     if facts is None:
         facts = extract_facts(static, routing, None, {})
-    b = _Board(static, routing, facts)
+    b = _Board(static, routing, facts, pin_names)
+    static = b.static
     table: dict[str, dict[str, str]] = {}
     used: set[str] = set()
     cache: dict[str, str] = {}
@@ -573,8 +661,15 @@ def propose_mixed(
         ):
             if items:
                 e[key] = [_pin(al, fp, fp.pads[i]) for i in sorted(items, key=lambda i: _pad_sort(fp, i))]
-        has_fn_ground = any(_GROUND_FN.match(_clean_fn(fp.pads[i].pinfunction)) for i in pins.ground)
-        if pins.ground and not has_fn_ground:
+        # the rules derive the ground pins from the board's own pin functions when the entry lists none; list them
+        # whenever that derivation would differ (legacy boards, names such as SIG_GND)
+        orig = b.original.footprints[row]
+        derived = {
+            p.number
+            for p in orig.pads
+            if p.net is not None and p.pinfunction and GROUND_FUNCTION.match(p.pinfunction)
+        }
+        if pins.ground and derived != {fp.pads[i].number for i in pins.ground}:
             e["ground_pins"] = [
                 _pin(al, fp, fp.pads[i]) for i in sorted(pins.ground, key=lambda i: _pad_sort(fp, i))
             ]
@@ -583,6 +678,8 @@ def propose_mixed(
             e["analog_ground_nets"] = a_nets
             e["digital_ground_nets"] = d_nets
         ev = [f"{kind} by part name {ident}"]
+        if fp.key in b.from_schematic:
+            ev.append("pin names read from the schematic symbol")
         ev.append(
             "pins: "
             + ", ".join(
@@ -600,7 +697,16 @@ def propose_mixed(
         if pins.unclassified:
             unclassified[fp.ref] = sorted(fp.pads[i].number for i in pins.unclassified)
             ev.append(f"{len(pins.unclassified)} connected pins unclassified")
-        ev.append("ground_pin_policy not proposed: the data sheet decides")
+        vendor = _vendor_policy(fp)
+        if vendor is None:
+            ev.append("ground_pin_policy not proposed: the data sheet decides")
+        else:
+            name, policy, note = vendor
+            e["ground_pin_policy"] = policy
+            ev.append(
+                f"ground_pin_policy {policy} proposed from vendor guidance ({name}: {note}), confirm in the data "
+                "sheet; the owner has not chosen a default"
+            )
         e["provenance"] = {"by": "auto", "source": SOURCE, "evidence": "; ".join(ev)}
         e["status"] = "proposed"
         sections["data_converters"].append(e)
@@ -660,14 +766,24 @@ def propose_mixed(
     if gd is not None:
         sections["ground_domains"].append(gd)
 
+    # ---- analog front end sections
+    from copperlint.tools.afe_proposer import propose_afe
+
+    kinds = {row: _kind_of(sections["data_converters"], static.footprints[row], al) for row in conv_rows}
+    sections.update(propose_afe(b, al, conv_rows, conv_pins, kinds, entry_id, SOURCE, placement))
+
     summary = {
         "version": PROPOSER_VERSION,
-        "data_converters": len(sections["data_converters"]),
-        "references": len(sections["references"]),
-        "ground_domains": len(sections["ground_domains"]),
+        **{s: len(sections[s]) for s in SECTIONS},
+        "pin_names_from_schematic": len(b.from_schematic),
         "unclassified_pins": {k: v for k, v in sorted(unclassified.items())},
     }
     return MixedProposal(sections, dict(sorted(table.items())), summary)
+
+
+def _kind_of(entries: Sequence[Mapping[str, Any]], fp: Footprint, al: Callable[[Footprint], str]) -> str:
+    token = al(fp)
+    return next((str(e["kind"]) for e in entries if e["part"] == token), "")
 
 
 def _pad_sort(fp: Footprint, idx: int) -> tuple[int, str]:

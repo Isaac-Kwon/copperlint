@@ -680,6 +680,10 @@ def mine_board(
 
     ``mixed`` also drafts the ``data_converters``, ``references`` and ``ground_domains`` sections
     (``tools.mixed_proposer``); off by default so existing drafts stay byte-identical."""
+    # legacy (KiCad 4 / 5) schematics and symbol libraries only feed the pin names of the mixed proposer
+    legacy_sch = {k: v for k, v in (sch_texts or {}).items() if k.lower().endswith(".sch")}
+    legacy_lib = {k: v for k, v in (sch_texts or {}).items() if k.lower().endswith(".lib")}
+    sch_texts = {k: v for k, v in (sch_texts or {}).items() if k not in legacy_sch and k not in legacy_lib}
     rr: ReadResult = parse_board(pcb_text)
     static, placement = rr.static, rr.placement
     ox, oy = static.origin
@@ -1147,10 +1151,17 @@ def mine_board(
     if mixed:
         from copperlint.intent.facts import extract_facts
         from copperlint.tools.mixed_proposer import propose_mixed
+        from copperlint.tools.sch_pins import schematic_pin_names
 
         facts = extract_facts(static, rr.routing, None, {})
+        all_sch = {**sch_texts, **legacy_sch}
+        pin_names = schematic_pin_names(static.footprints, all_sch, legacy_lib) if all_sch else None
         mixed_sections = {
-            k: v for k, v in propose_mixed(static, rr.routing, facts, alias).sections.items() if v
+            k: v
+            for k, v in propose_mixed(
+                static, rr.routing, facts, alias, pin_names=pin_names, placement=placement
+            ).sections.items()
+            if v
         }
 
     # ---- assemble -----------------------------------------------------------------------------

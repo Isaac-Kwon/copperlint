@@ -5,7 +5,8 @@ Every file is fetched from its pinned raw URL, checked against its sha256 and
 stored under fixtures/fetched/<name>/orig/. The .kicad_pcb is then copied one
 level up and upgraded to the installed KiCad file format with
 `kicad-cli pcb upgrade` (when kicad-cli is found). The board's .kicad_pro, .kicad_dru and every
-sub-sheet schematic referenced from the root schematic are fetched too (same repo and commit, not
+sub-sheet schematic referenced from the root schematic (and the symbol cache library of a KiCad 4/5
+schematic) are fetched too (same repo and commit, not
 hash-pinned, untrusted). Safe to run repeatedly.
 
 usage: fetch_corpus.py [--only NAME ...] [--kicad-cli PATH] [--no-upgrade]
@@ -99,6 +100,9 @@ def fetch_extras(board: dict, board_dir: Path) -> list[str]:
         path = get(name)
         if path is None:
             continue
+        if name.endswith(".sch"):
+            # KiCad 4/5 schematic: its symbol cache library carries the pin names the board file lacks
+            get(name[: -len(".sch")] + "-cache.lib")
         for ref in SHEET_FILE_RE.findall(path.read_text(encoding="utf-8", errors="replace")):
             queue.append(ref)
     return notes

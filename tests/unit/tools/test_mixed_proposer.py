@@ -4,61 +4,24 @@
 from __future__ import annotations
 
 import json
-import zlib
 from pathlib import Path
 from typing import Any
 
 import yaml
+from board_support import board, part
 from jsonschema import Draft202012Validator, FormatChecker
 
 from copperlint.intent.facts import extract_facts
 from copperlint.io.kicad_file.reader import parse_board
 from copperlint.tools.label_miner import dump_yaml, mine_board
 from copperlint.tools.mixed_proposer import SECTIONS, propose_mixed
+from copperlint.tools.sch_pins import PinDef
 
 ROOT = Path(__file__).resolve().parents[3]
 VALIDATOR = Draft202012Validator(
     json.loads((ROOT / "schemas" / "intent.schema.json").read_text(encoding="utf-8")),
     format_checker=FormatChecker(),
 )
-OUTLINE = '(gr_rect (start 0 0) (end 60 40) (stroke (width 0.1) (type default)) (fill no) (layer "Edge.Cuts") (uuid "e1"))\n'
-
-
-def part(
-    ref: str,
-    x: float,
-    y: float,
-    pads: list[tuple[str, str, str]],
-    *,
-    value: str = "x",
-    lib: str = "Lib:Part",
-    extra: str = "",
-) -> str:
-    """``pads``: (number, pin function or "", net or "")."""
-    out = ""
-    for i, (num, fn, net) in enumerate(pads):
-        f = f'(pinfunction "{fn}")' if fn else ""
-        n = f'(net "{net}")' if net else ""
-        out += f'(pad "{num}" smd rect (at {i * 1.5} 0) (size 1 1) (layers "F.Cu" "F.Paste" "F.Mask") {f} {n} (uuid "{ref}-p{num}"))\n'
-    return f"""(footprint "{lib}" (layer "F.Cu") (uuid "00000000-0000-0000-0000-{zlib.crc32(ref.encode()):012d}")
- (at {x} {y})
- (property "Reference" "{ref}" (at 0 0 0) (layer "F.SilkS"))
- (property "Value" "{value}" (at 0 0 0) (layer "F.Fab"))
- {extra}
- (attr smd)
- {out}
- (fp_rect (start -1 -1) (end 12 1) (stroke (width 0.05) (type solid)) (fill no) (layer "F.CrtYd") (uuid "{ref}-c"))
-)
-"""
-
-
-def board(*parts: str) -> str:
-    return (
-        '(kicad_pcb (version 20260206) (generator "pcbnew") (general (thickness 1.6)) (paper "A4")\n'
-        '(layers (0 "F.Cu" signal) (2 "B.Cu" signal))\n(setup)\n' + OUTLINE + "".join(parts) + ")\n"
-    )
-
-
 ADC_PADS = [
     ("1", "AIN0", "/AIN0"),
     ("2", "AIN1", "/AIN1"),
@@ -112,7 +75,12 @@ def test_converter_pins_from_pin_functions() -> None:
     assert conv["digital_pins"] == ["U1.6", "U1.7", "U1.8"]
     assert conv["clock_pins"] == ["U1.9"]
     assert conv["analog_ground_nets"] == ["GNDA"] and conv["digital_ground_nets"] == ["GNDD"]
-    assert "ground_pin_policy" not in conv  # the data sheet decides, never the proposer
+    # vendor default (TI part), proposed only, with the evidence that says so
+    assert conv["ground_pin_policy"] == "split" and conv["status"] == "proposed"
+    assert (
+        "vendor guidance" in conv["provenance"]["evidence"]
+        and "confirm in the data sheet" in conv["provenance"]["evidence"]
+    )
     assert "ground_pins" not in conv  # pin functions already say which pins are grounds
 
 
@@ -140,7 +108,7 @@ def test_everything_is_proposed_with_evidence_and_schema_valid() -> None:
     doc = prop.document("t")
     assert not sorted(VALIDATOR.iter_errors(doc), key=str)
     for s in SECTIONS:
-        for e in doc[s]:
+        for e in doc.get(s, []):
             assert e["status"] == "proposed"
             assert e["provenance"]["by"] == "auto" and e["provenance"]["evidence"]
 
@@ -265,3 +233,75 @@ def test_board_without_converters_gives_empty_sections() -> None:
     prop = propose(text)
     assert all(not v for v in prop.sections.values())
     assert prop.document("t").get("data_converters") is None
+
+
+def test_vendor_ground_policy_is_a_proposal_per_vendor() -> None:
+    def policy(value: str) -> tuple[str | None, str]:
+        (conv,) = propose(board(part("U1", 10, 10, ADC_PADS, value=value), decaps())).sections[
+            "data_converters"
+        ]
+        return conv.get("ground_pin_policy"), conv["provenance"]["evidence"]
+
+    assert policy("AD7794BRUZ")[0] == "all_to_analog"
+    assert policy("ADS1262")[0] == "split"
+    none, ev = policy("MCP3208")
+    assert none is None and "the data sheet decides" in ev
+    # a proposal, never an approval
+    (conv,) = propose(board(part("U1", 10, 10, ADC_PADS, value="AD7794"), decaps())).sections[
+        "data_converters"
+    ]
+    assert conv["status"] == "proposed" and conv["provenance"]["by"] == "auto"
+
+
+def test_supply_pins_and_internal_reference_output_are_not_signal_pins() -> None:
+    pads = [
+        ("1", "AIN0", "/AIN0"),
+        ("2", "AIN1", "/AIN1"),
+        ("3", "HPVDD", "/AVDD"),
+        ("4", "AVSS", "-12V"),
+        ("5", "REFOUT", "/REFOUT"),
+        ("6", "SCLK", "/SCLK"),
+        ("7", "DOUT", "/DOUT"),
+        ("8", "~{CS}", "/CS"),
+        ("9", "AGND", "GNDA"),
+        ("10", "SIG_GND", "GNDA"),
+    ]
+    text = board(
+        part("U1", 10, 10, pads, value="ADS1115"),
+        part("C1", 20, 20, [("1", "", "/AVDD"), ("2", "", "GNDA")], value="1u", lib="Capacitor_SMD:C_0603"),
+        part("C2", 24, 20, [("1", "", "/REFOUT"), ("2", "", "GNDA")], value="1u", lib="Capacitor_SMD:C_0603"),
+        part("C3", 28, 20, [("1", "", "-12V"), ("2", "", "GNDA")], value="1u", lib="Capacitor_SMD:C_0603"),
+    )
+    (conv,) = propose(text).sections["data_converters"]
+    assert conv["analog_pins"] == ["U1.1", "U1.2"]  # HPVDD is a supply, not an analog signal
+    assert "reference_pins" not in conv  # REFOUT drives the reference net, it is no load on it
+    # SIG_GND is a ground the rules' own pin-function match would not find: listed explicitly
+    assert conv["ground_pins"] == ["U1.9", "U1.10"]
+
+
+def test_pin_names_from_the_schematic_fill_pads_without_pin_functions() -> None:
+    # nets that say nothing about the pin: only the schematic symbol knows what each pin is
+    pads = [(n, "", f"/N{n}") for n, _f, _net in ADC_PADS]
+    pads[3], pads[4], pads[9] = ("4", "", "GNDA"), ("5", "", "GNDD"), ("10", "", "+5V")
+    rr = parse_board(board(part("U1", 10, 10, pads, value="ADS1115"), decaps()))
+    names = {
+        fp.key: {n: PinDef(f, "unspecified") for n, f, _net in ADC_PADS}
+        for fp in rr.static.footprints
+        if fp.ref == "U1"
+    }
+    facts = extract_facts(rr.static, rr.routing, None, {})
+    bare = propose_mixed(rr.static, rr.routing, facts)
+    named = propose_mixed(rr.static, rr.routing, facts, pin_names=names)
+    assert not bare.sections["data_converters"][0].get("analog_pins")
+    (conv,) = named.sections["data_converters"]
+    assert conv["analog_pins"] == ["U1.1", "U1.2"] and conv["reference_pins"] == ["U1.3"]
+    assert conv["digital_pins"] == ["U1.6", "U1.7", "U1.8"]
+    assert "pin names read from the schematic symbol" in conv["provenance"]["evidence"]
+    assert named.summary["pin_names_from_schematic"] == 1 and bare.summary["pin_names_from_schematic"] == 0
+    # a pad's own pin function wins over the schematic name
+    own = [(n, "SCLK" if n == "1" else "", net) for n, _f, net in pads]
+    rr2 = parse_board(board(part("U1", 10, 10, own, value="ADS1115"), decaps()))
+    names2 = {fp.key: names[next(iter(names))] for fp in rr2.static.footprints if fp.ref == "U1"}
+    facts2 = extract_facts(rr2.static, rr2.routing, None, {})
+    (conv2,) = propose_mixed(rr2.static, rr2.routing, facts2, pin_names=names2).sections["data_converters"]
+    assert "U1.1" in conv2["digital_pins"] and "U1.1" not in conv2.get("analog_pins", [])
