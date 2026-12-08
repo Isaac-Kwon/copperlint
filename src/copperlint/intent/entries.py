@@ -92,6 +92,7 @@ TOKEN_SPECS: Final[dict[str, tuple[_Spec, ...]]] = {
         (("load_pins", "*"), "pin"),
         (("return_pin",), "pin"),
         (("caps", "*"), "tok"),
+        (("heat_sources", "*"), "tok"),
     ),
     "ground_domains": (
         (("bridge", "parts", "*"), "tok"),
@@ -151,6 +152,7 @@ SET_FIELDS: Final = frozenset(
         "ground_pins",
         "load_pins",
         "caps",
+        "heat_sources",
         "return_pins",
         "analog_ground_nets",
         "digital_ground_nets",

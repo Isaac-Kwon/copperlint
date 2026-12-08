@@ -27,7 +27,7 @@ from copperlint.core.model import BoardStatic, Footprint, Pad, Placement, Routin
 from copperlint.intent.facts import extract_facts, ref_prefix, strip_path
 from copperlint.rules.builtin._mixed import GROUND_FUNCTION
 
-PROPOSER_VERSION: Final = 3
+PROPOSER_VERSION: Final = 4
 SOURCE: Final = f"mixed-proposer@{PROPOSER_VERSION}"
 SECTIONS: Final = (
     "data_converters",
@@ -717,6 +717,7 @@ def propose_mixed(
         sections["data_converters"].append(e)
 
     # ---- references
+    external_nets: set[str] = set()
     ref_pin_nets: dict[str, list[tuple[int, int]]] = {}
     for row in conv_rows:
         for idx in conv_pins[row].reference:
@@ -765,6 +766,16 @@ def propose_mixed(
         }
         e["status"] = "proposed"
         sections["references"].append(e)
+        external_nets.add(out_net)
+
+    # ---- internal references (converters that make their own reference)
+    from copperlint.tools.internal_ref_proposer import propose_internal_references
+
+    sections["references"].extend(
+        propose_internal_references(
+            b, al, conv_rows, conv_pins, external_nets, entry_id, SOURCE, _clean_fn, _pin, _decoupling_caps
+        )
+    )
 
     # ---- ground domains
     gd = _ground_domain_entry(b, al, conv_rows, conv_pins, ground_info, entry_id)

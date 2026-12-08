@@ -7,6 +7,10 @@
         "source": "per-instance exemption: this part may load the reference net although the entry does not list it",
         "value": false
       },
+      "max_internal_cap_mm": {
+        "source": "(heuristic) bypass capacitor of a converter's internal reference to its reference pin (REFOUT, VREF, REFCAP); the same hundred-mil practice as the load pin, no data sheet gives it for every part; the converter's data sheet decides",
+        "value": 2.54
+      },
       "max_load_cap_mm": {
         "source": "(heuristic) reference-pin capacitor to the converter pin; TI ADS8881 data sheet (SBAS547D) 13.1: 'by placing the capacitor within 0.1-inches from the pin' (per-part example, 2 nH budget)",
         "value": 2.54

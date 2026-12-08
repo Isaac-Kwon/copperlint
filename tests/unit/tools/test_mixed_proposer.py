@@ -305,3 +305,99 @@ def test_pin_names_from_the_schematic_fill_pads_without_pin_functions() -> None:
     facts2 = extract_facts(rr2.static, rr2.routing, None, {})
     (conv2,) = propose_mixed(rr2.static, rr2.routing, facts2, pin_names=names2).sections["data_converters"]
     assert "U1.1" in conv2["digital_pins"] and "U1.1" not in conv2.get("analog_pins", [])
+
+
+# --------------------------------------------------------------------------- internal references
+
+DAC_PADS = [
+    ("1", "VOUTA", "/OUTA"),
+    ("2", "VOUTB", "/OUTB"),
+    ("3", "REFOUT", "/REFOUT"),
+    ("4", "AGND", "GNDA"),
+    ("5", "DGND", "GNDD"),
+    ("6", "SCLK", "/SCLK"),
+    ("7", "SDIN", "/SDIN"),
+    ("8", "~{SYNC}", "/SYNC"),
+    ("9", "LDAC", "/LDAC"),
+    ("10", "AVDD", "+5V"),
+]
+
+
+def dac_board(refout_cap: bool = True, extra: str = "") -> str:
+    parts = [
+        part("U1", 10, 10, DAC_PADS, value="AD5764"),
+        part("C7", 40, 5, [("1", "", "+5V"), ("2", "", "GNDA")], value="1u", lib="Capacitor_SMD:C_0603"),
+        part("C8", 44, 5, [("1", "", "+5V"), ("2", "", "GNDD")], value="1u", lib="Capacitor_SMD:C_0603"),
+    ]
+    if refout_cap:
+        parts.append(
+            part(
+                "C1",
+                14,
+                20,
+                [("1", "", "/REFOUT"), ("2", "", "GNDA")],
+                value="100n",
+                lib="Capacitor_SMD:C_0603",
+            )
+        )
+    return board(*parts, extra) if extra else board(*parts)
+
+
+def test_refout_pin_makes_an_internal_reference_entry() -> None:
+    (ref,) = propose(dac_board()).sections["references"]
+    assert ref["internal"] is True and ref["part"] == "U1"
+    assert ref["output_pin"] == "U1.3" and ref["load_pins"] == ["U1.3"]
+    assert ref["caps"] == ["C1"] and ref["status"] == "proposed"
+    assert ref["provenance"]["by"] == "auto" and "REFOUT" in ref["provenance"]["evidence"]
+    assert not sorted(VALIDATOR.iter_errors(propose(dac_board()).document("t")), key=str)
+
+
+def test_refout_without_a_capacitor_is_still_proposed_with_a_note() -> None:
+    (ref,) = propose(dac_board(refout_cap=False)).sections["references"]
+    assert "caps" not in ref and "no capacitor" in ref["provenance"]["evidence"]
+
+
+def test_bare_reference_pin_with_only_capacitors_is_internal() -> None:
+    pads = [("3", "VREF", "/VREFA") if n == "3" else (n, f, net) for n, f, net in ADC_PADS]
+    text = board(
+        part("U1", 10, 10, pads, value="ADS1115"),
+        part("C1", 14, 20, [("1", "", "/VREFA"), ("2", "", "GNDA")], value="10u", lib="Capacitor_SMD:C_0603"),
+        decaps(),
+    )
+    (ref,) = propose(text).sections["references"]
+    assert ref["internal"] is True and ref["output_pin"] == "U1.3" and ref["caps"] == ["C1"]
+
+
+def test_reference_pin_fed_through_a_resistor_is_not_called_internal() -> None:
+    text = board(
+        part("U1", 10, 10, ADC_PADS, value="ADS1115"),
+        part("R1", 20, 20, [("1", "", "/VREF"), ("2", "", "/VIN")], value="10k", lib="Resistor_SMD:R_0603"),
+        part("C1", 14, 20, [("1", "", "/VREF"), ("2", "", "GNDA")], value="10u", lib="Capacitor_SMD:C_0603"),
+        decaps(),
+    )
+    assert propose(text).sections["references"] == []
+
+
+def test_external_reference_net_is_not_also_internal() -> None:
+    refs = propose(full_board()).sections["references"]
+    assert [r.get("internal") for r in refs] == [None]
+
+
+def test_internal_reference_from_schematic_pin_names() -> None:
+    # nets say nothing about the pin; only the schematic symbol knows pin 3 is REFOUT
+    pads = [(n, "", f"/N{n}") for n, _f, _net in DAC_PADS]
+    pads[3], pads[4], pads[9] = ("4", "", "GNDA"), ("5", "", "GNDD"), ("10", "", "+5V")
+    text = board(
+        part("U1", 10, 10, pads, value="AD5764"),
+        part("C1", 14, 20, [("1", "", "/N3"), ("2", "", "GNDA")], value="100n", lib="Capacitor_SMD:C_0603"),
+        decaps(),
+    )
+    rr = parse_board(text)
+    facts = extract_facts(rr.static, rr.routing, None, {})
+    fp = next(f for f in rr.static.footprints if f.ref == "U1")
+    names = {
+        fp.key: {n: PinDef(f.replace("~{", "").replace("}", ""), "unspecified") for n, f, _net in DAC_PADS}
+    }
+    assert propose_mixed(rr.static, rr.routing, facts).sections["references"] == []
+    (ref,) = propose_mixed(rr.static, rr.routing, facts, pin_names=names).sections["references"]
+    assert ref["internal"] is True and ref["output_pin"] == "U1.3" and ref["caps"] == ["C1"]

@@ -1,3 +1,4 @@
+# ruff: noqa: E501
 from __future__ import annotations
 
 from typing import Any
@@ -140,3 +141,91 @@ def test_static_findings_are_counted_as_instances() -> None:
         vs, ctx = go(b)
         checked, fired = RULE.instance_counts(*b, intent(), ctx, vs)
         assert 0 < len(vs) == fired <= checked, kw
+
+
+# --------------------------------------------------------------------------- internal reference
+
+
+def internal_board(cap_x: float = 1.0, load_cap_x: float = 11.0):  # noqa: ANN201
+    """Converter U1 with its reference output pin 1 (cap C1) and a separate reference input pin 2 (cap C2)."""
+    spec = BoardSpec(
+        parts=[
+            PartSpec(
+                "U1",
+                [
+                    PadSpec("1", (0, 0), "VREFOUT"),
+                    PadSpec("2", (10, 0), "VREFOUT"),
+                    PadSpec("3", (5, 5), "GND"),
+                ],
+                at=(0, 0),
+            ),
+            PartSpec("C1", [PadSpec("1", (0, 0), "VREFOUT"), PadSpec("2", (0, 1), "GND")], at=(cap_x, 0)),
+            PartSpec(
+                "C2", [PadSpec("1", (0, 0), "VREFOUT"), PadSpec("2", (0, 1), "GND")], at=(load_cap_x, 0)
+            ),
+        ]
+    )
+    return finish(spec)
+
+
+def internal_intent(load_pins: list[str], **more: Any) -> dict[str, Any]:
+    return {
+        "references": [
+            entry(id="RI", part="U1", internal=True, output_pin="U1.1", load_pins=load_pins, **more)
+        ]
+    }
+
+
+def test_internal_output_cap_uses_its_own_limit() -> None:
+    b = internal_board(cap_x=2.54 + 1e-6)
+    vs, _ = go(b, internal_intent(["U1.1"]))
+    (v,) = vs
+    assert (v.extra["problem"], v.limit, v.refs[0]) == ("out_cap", nm(2.54), "C1")
+    # the same distance is fine for an external reference (5 mm output limit)
+    ext = {"references": [entry(id="RI", part="U1", output_pin="U1.1", load_pins=["U1.2"], caps=["C1"])]}
+    assert [v.extra["problem"] for v in go(b, ext)[0]] == [
+        "load_cap"
+    ]  # only the 2.54 mm load term, not the output
+
+
+def test_internal_output_and_load_terms_are_kept_apart() -> None:
+    b = internal_board(cap_x=3.0, load_cap_x=14.0)
+    vs, _ = go(b, internal_intent(["U1.1", "U1.2"]))
+    assert probs(vs) == ["load_cap", "out_cap"]
+    by = {v.extra["problem"]: v for v in vs}
+    assert by["out_cap"].limit == nm(2.54) and by["load_cap"].limit == nm(2.54)
+
+
+def test_internal_load_that_is_the_output_is_judged_once() -> None:
+    b = internal_board(cap_x=3.0)
+    vs, _ = go(b, internal_intent(["U1.1"]))
+    assert probs(vs) == ["out_cap"]
+
+
+def test_internal_converter_pads_are_not_foreign_loads() -> None:
+    b = internal_board(cap_x=1.0, load_cap_x=11.0)
+    assert go(b, internal_intent(["U1.1"]))[0] == []
+
+
+def test_internal_via_check_covers_the_output_pin() -> None:
+    spec = BoardSpec(
+        parts=[
+            PartSpec("U1", [PadSpec("1", (0, 0), "VREFOUT"), PadSpec("3", (5, 5), "GND")], at=(0, 0)),
+            PartSpec("C1", [PadSpec("1", (0, 0), "VREFOUT"), PadSpec("2", (0, 1), "GND")], at=(8, 0)),
+        ],
+        tracks=[
+            trk(8, 0, 6, 0, net="VREFOUT"),
+            trk(6, 0, 4, 0, net="VREFOUT", layer="B.Cu"),
+            trk(4, 0, 0, 0, net="VREFOUT"),
+        ],
+        vias=[via(6, 0, net="VREFOUT"), via(4, 0, net="VREFOUT")],
+    )
+    vs, _ = go(finish(spec), internal_intent(["U1.1"]))
+    assert [(v.extra["problem"], v.measured) for v in vs if v.extra["problem"] == "via_between"] == [
+        ("via_between", 2)
+    ]
+
+
+def test_internal_flag_changes_the_report_only_for_internal_entries() -> None:
+    b = board()
+    assert go(b, {"references": [entry(id="R1", part="UR", output_pin="UR.1", load_pins=["U1.1"])]})[0] == []

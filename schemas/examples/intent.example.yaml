@@ -165,7 +165,15 @@ references:
     ground_pin: U_REF.2
     load_pins: [U_ADC.7]
     return_pin: U_ADC.8
-    provenance: {by: human, evidence: "reference feeds the ADC REF pin"}
+    min_hole_mm: 5.0
+    provenance: {by: human, evidence: "reference feeds the ADC REF pin; 5 mm from mounting holes is the owner's number"}
+    status: approved
+  - id: VREF_INTERNAL
+    part: U_ADC
+    internal: true
+    output_pin: U_ADC.14
+    load_pins: [U_ADC.14]
+    provenance: {by: human, evidence: "converter uses its internal reference; pin 14 is the reference output with its bypass capacitor"}
     status: approved
 
 ground_domains:

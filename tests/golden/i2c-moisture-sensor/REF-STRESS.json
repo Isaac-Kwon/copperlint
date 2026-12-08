@@ -1,0 +1,35 @@
+{
+  "by_rule": null,
+  "rule": "REF-STRESS",
+  "ruleset_entry": {
+    "params": {
+      "max_edge_mm": {
+        "source": "largest distance of the reference from the board edge; required input, no default: the data sheet or the owner gives the distance (LTC6652 says to mount the reference near a short board edge or corner and cut slots, with no distance); not judged without it",
+        "value": 0.0
+      },
+      "min_connector_mm": {
+        "source": "smallest distance of the reference from a connector; required input, no default: the data sheet or the owner gives the distance (LTC6652 says to mount the reference near a short board edge or corner and cut slots, with no distance); not judged without it",
+        "value": 0.0
+      },
+      "min_edge_mm": {
+        "source": "smallest distance of the reference from the board edge; required input, no default: the data sheet or the owner gives the distance (LTC6652 says to mount the reference near a short board edge or corner and cut slots, with no distance); not judged without it",
+        "value": 0.0
+      },
+      "min_heat_mm": {
+        "source": "smallest distance of the reference from a heat source; required input, no default: the data sheet or the owner gives the distance (LTC6652 says to mount the reference near a short board edge or corner and cut slots, with no distance); not judged without it",
+        "value": 0.0
+      },
+      "min_hole_mm": {
+        "source": "smallest distance of the reference from a mounting hole; required input, no default: the data sheet or the owner gives the distance (LTC6652 says to mount the reference near a short board edge or corner and cut slots, with no distance); not judged without it",
+        "value": 0.0
+      }
+    },
+    "priority": "P2",
+    "reason": "no approved references entry for a reference part in the intent",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": []
+}

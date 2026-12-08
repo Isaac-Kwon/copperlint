@@ -13,6 +13,12 @@ For each ``references`` entry:
 * ``foreign_load``: an active pad (facts role ``ic`` or ``connector``) of another part on the reference nets
   that the entry does not declare, a branch off the reference tree.
 
+An entry with ``internal: true`` names a converter that makes its own reference. Its ``output_pin`` (REFOUT,
+VREF, REFCAP) carries the bypass capacitor: that term uses ``max_internal_cap_mm`` instead of
+``max_out_cap_mm``, and the capacitor on a separate load pin keeps the load-pin term, so the two stay apart.
+A load pin that is the output pin is judged once (as the output). The converter's own pads on the net are
+not foreign loads; the via check also covers the output pin.
+
 Distances are pad-centre distances (through the board when the parts are on opposite sides). Whether digital
 copper runs between the reference and the pin is MS-DIG-AWAY and AN-DIG-UNDER (the reference nets are
 victims there), and the shared return is REF-KELVIN.
@@ -56,6 +62,16 @@ PARAMS: Mapping[str, Param] = {
         "mm",
         "(heuristic) reference output capacitor to output pin; the data sheet of the reference decides "
         "(TI REF34, REF70: output capacitor value and ESR stated, no distance)",
+        minimum=0.0,
+        keys=frozenset({"pin", "part", "group"}),
+        stricter="lower",
+    ),
+    "max_internal_cap_mm": Param(
+        2.54,
+        "mm",
+        "(heuristic) bypass capacitor of a converter's internal reference to its reference pin (REFOUT, "
+        "VREF, REFCAP); the same hundred-mil practice as the load pin, no data sheet gives it for every "
+        "part; the converter's data sheet decides",
         minimum=0.0,
         keys=frozenset({"pin", "part", "group"}),
         stricter="lower",
@@ -115,7 +131,11 @@ def _terms(
         if r.output is not None and (net := mx.net_of(static, r.output)) is not None:
             caps = _caps_on(static, r, roles, net)
             if caps:
-                lim = ctx.limit_for("max_out_cap_mm", PARAMS, (pin_key(rfp, r.output.pad), part_key(rfp), gk))
+                lim = ctx.limit_for(
+                    "max_internal_cap_mm" if r.internal else "max_out_cap_mm",
+                    PARAMS,
+                    (pin_key(rfp, r.output.pad), part_key(rfp), gk),
+                )
                 opts = tuple((row, i, r.output.fp, r.output.pad) for row, i in caps)
                 terms.append(
                     mp.Term(
@@ -129,6 +149,8 @@ def _terms(
             else:
                 ctx.unknown(f"{RULE_ID}:no_cap", f"{r.id}: no capacitor on the output net {net}", (rfp.ref,))
         for load in r.loads:
+            if r.internal and load == r.output:
+                continue  # judged as the output
             net = mx.net_of(static, load)
             if net is None:
                 continue
@@ -205,7 +227,10 @@ def _evaluate_static(
                 )
         if not (routing.tracks or routing.zones or routing.vias):
             continue
-        for load in r.loads:
+        checked_pins = list(r.loads)
+        if r.internal and r.output is not None and r.output not in checked_pins:
+            checked_pins.insert(0, r.output)
+        for load in checked_pins:
             net = mx.net_of(static, load)
             if net is None or model.net(net).routing_state() == "unrouted":
                 continue

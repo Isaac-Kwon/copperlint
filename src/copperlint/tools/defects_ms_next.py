@@ -13,6 +13,11 @@ reason: run the recall harness with ``--intent-dir`` to supply them.
   declared in ``output_pins`` of the copy of the entry) (MS-OUT-DAMP);
 * ``chain_far``: the filter or driver stage next to the converter pin of an approved ``analog_channels``
   entry is moved away from the pin (MS-INPUT-CHAIN);
+* ``intref_cap_far``: the bypass capacitor of an approved internal-reference ``references`` entry is moved away from
+  the converter's reference output pin (REF-TOPO);
+* ``refstress_near``: the reference part of an approved ``references`` entry is moved toward a connector (else a
+  mounting hole) until it is 0.9x / 0.5x / 0.2x of the clearance the generated copy of the entry asks for
+  (``STRESS_DIST_MM``, a test value, not a rule default), control 1.1x (REF-STRESS);
 * ``orient_turn``: a converter is turned about its origin until the angle between its pin axis and the region
   axis is 1.1x / 2x / 5x the limit (capped at 180 degrees), control 0.9x (MS-IC-ORIENT).
 
@@ -40,6 +45,8 @@ from copperlint.rules.tokens import resolve_token
 from copperlint.tools import defects as D
 from copperlint.tools.defects_m2 import net_kind, pick
 
+STRESS_DIST_MM: Final = 10.0
+"""Clearance the generated ``references`` entry asks for in the ``refstress_near`` test; the rule has no default."""
 Result = D.Result
 Skip = D.Skip
 ACNET_DIST_MM: Final = 5.0
@@ -110,15 +117,17 @@ def _move_part(
     note: str,
     hint_has: str = "",
     ordered: bool = True,
+    check_base: bool = True,
+    any_pad: bool = False,
 ) -> list[Result]:
     fp = ctx.static.footprints[row]
-    pads = _signal_pads(ctx, row)
+    pads = [i for i, p in enumerate(fp.pads) if p.net is not None] if any_pad else _signal_pads(ctx, row)
     if not pads or bool(ctx.placement.locked[row]):
         return _skips(kind, variant, f"{fp.ref} is locked or has no signal pad", sweep)
     targets = D._pad_centres(ctx.static.footprints[target_row], [target_pad], ctx.pose(target_row))
     out: list[Result] = []
     for label, d, factor in sweep:
-        if ctx.base_max(rule, fp.ref) >= nm_to_mm(d):
+        if check_base and ctx.base_max(rule, fp.ref) >= nm_to_mm(d):
             out.append(Skip(kind, variant, label, "baseline already violates at or above this distance"))
             continue
         res = D._place_at_distance(ctx, [row], row, [{p: targets for p in pads}], d, ctx.rng(kind, variant))
@@ -227,6 +236,114 @@ def gen_outdamp_far(ctx: D.BoardCtx, variant: int) -> list[Result]:
     return _move_part(
         ctx, kind, variant, "MS-OUT-DAMP", r, prow, ppad, sweep, limit, intent,
         f"series resistor of {tok} ({eid}) moved from the pin", hint_has=tok,
+    )  # fmt: skip
+
+
+# --------------------------------------------------------------------------- REF-TOPO (internal reference)
+
+
+def _cap_on_net(ctx: D.BoardCtx, net: str, skip: int, listed: Sequence[int]) -> int | None:
+    """The one capacitor of the entry's ``caps`` (or the only capacitor) with a pad on ``net``."""
+    rows = [
+        r
+        for r, fp in enumerate(ctx.static.footprints)
+        if r != skip
+        and re.match(r"^C[A-Za-z]*\d", fp.ref)
+        and any(p.net == net for p in fp.pads)
+        and (not listed or r in listed)
+    ]
+    return rows[0] if len(rows) == 1 else None
+
+
+def gen_intref_cap_far(ctx: D.BoardCtx, variant: int) -> list[Result]:
+    kind = "intref_cap_far"
+    sweep = _sweep(ctx, "REF-TOPO", "max_internal_cap_mm", 2.54)
+    limit = ctx.limits.mm("REF-TOPO", "max_internal_cap_mm") or round(2.54 * 1e6)
+    cands: list[tuple[str, int, int, int]] = []
+    quiet = ctx.base_refs("REF-TOPO")
+    for n, e in enumerate(approved(ctx.intent, "references")):
+        eid = str(e.get("id", f"reference{n}"))
+        if e.get("internal") is not True or not e.get("output_pin"):
+            continue
+        out, _ = pad_ref_of_pin(ctx.static, ctx.intent, str(e["output_pin"]))
+        if out is None:
+            continue
+        net = ctx.static.footprints[out.fp].pads[out.pad].net
+        listed = [
+            r for t in e.get("caps") or [] if (r := resolve_token(ctx.static, ctx.intent, str(t))) is not None
+        ]
+        cap = _cap_on_net(ctx, net, out.fp, listed) if net is not None else None
+        if cap is not None and ctx.static.footprints[cap].ref not in quiet:
+            cands.append((eid, cap, out.fp, out.pad))
+    if not cands:
+        return _skips(
+            kind,
+            variant,
+            "no approved internal-reference references entry with one capacitor (supply one with --intent-dir)",
+            sweep,
+        )
+    got = _choose(
+        ctx, kind, variant, "REF-TOPO", sorted(cands), lambda c: (ctx.intent, ctx.static.footprints[c[1]].ref)
+    )  # fmt: skip
+    if got is None:
+        return _skips(kind, variant, "no reference capacitor that is quiet on the unmodified board", sweep)
+    (eid, cap, orow, opad), _ = got
+    return _move_part(
+        ctx, kind, variant, "REF-TOPO", cap, orow, opad, sweep, limit, ctx.intent,
+        f"bypass capacitor of the internal reference {eid} moved from its pin", hint_has="from",
+    )  # fmt: skip
+
+
+# --------------------------------------------------------------------------- REF-STRESS
+
+
+def gen_refstress_near(ctx: D.BoardCtx, variant: int) -> list[Result]:
+    from copperlint.rules.builtin import ref_stress as rs
+
+    kind = "refstress_near"
+    limit = round(STRESS_DIST_MM * 1e6)
+    factors = (("1.1x control", 1.1), ("0.9x", 0.9), ("0.5x", 0.5), ("0.2x", 0.2))
+    sweep = [(m, round(limit * f), f) for m, f in factors]
+    roles = {str(c.get("id")): str(c.get("role", "")) for c in ctx.facts.get("components", ())}
+    st = ctx.static
+    quiet = ctx.base_refs("REF-STRESS")
+    targets: list[tuple[str, int]] = [
+        ("min_connector_mm", r)
+        for r, fp in enumerate(st.footprints)
+        if roles.get(fp.key) == "connector" and fp.pads
+    ] + [
+        ("min_hole_mm", r)
+        for r in rs._hole_rows(st, {fp.key: roles.get(fp.key, "") for fp in st.footprints})
+        if st.footprints[r].pads
+    ]
+    cands: list[tuple[str, int, str, int]] = []
+    for n, e in enumerate(approved(ctx.intent, "references")):
+        eid = str(e.get("id", f"reference{n}"))
+        row = resolve_token(st, ctx.intent, str(e.get("part", "")))
+        if row is None or e.get("internal") is True or st.footprints[row].ref in quiet:
+            continue
+        for field, trow in targets:
+            if trow != row:
+                cands.append((eid, row, field, trow))
+                break
+    if not cands:
+        return _skips(
+            kind,
+            variant,
+            "no approved references entry with a connector or mounting hole on the board (supply one with --intent-dir)",
+            sweep,
+        )
+    got = _choose(
+        ctx, kind, variant, "REF-STRESS", sorted(cands),
+        lambda c: (_with_fields(ctx, "references", c[0], {c[2]: STRESS_DIST_MM}), st.footprints[c[1]].ref),
+    )  # fmt: skip
+    if got is None:
+        return _skips(kind, variant, "no reference whose entry is quiet on the unmodified board", sweep)
+    (eid, row, field, trow), intent = got
+    return _move_part(
+        ctx, kind, variant, "REF-STRESS", row, trow, 0, sweep, limit, intent,
+        f"reference of {eid} moved toward {st.footprints[trow].ref} ({field} {STRESS_DIST_MM:g} mm is a test value)",
+        hint_has="asks for", check_base=False, any_pad=True,
     )  # fmt: skip
 
 
@@ -344,6 +461,8 @@ GENERATORS_MS_NEXT: Final[Mapping[str, Callable[[D.BoardCtx, int], list[Result]]
     "outdamp_far": gen_outdamp_far,
     "chain_far": gen_chain_far,
     "orient_turn": gen_orient_turn,
+    "intref_cap_far": gen_intref_cap_far,
+    "refstress_near": gen_refstress_near,
 }
 
 RULE_OF_KIND_MS_NEXT: Final[Mapping[str, str]] = {
@@ -351,4 +470,6 @@ RULE_OF_KIND_MS_NEXT: Final[Mapping[str, str]] = {
     "outdamp_far": "MS-OUT-DAMP",
     "chain_far": "MS-INPUT-CHAIN",
     "orient_turn": "MS-IC-ORIENT",
+    "intref_cap_far": "REF-TOPO",
+    "refstress_near": "REF-STRESS",
 }

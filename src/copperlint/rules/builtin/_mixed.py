@@ -156,6 +156,9 @@ class Reference:
     returns: PadRef | None
     caps: tuple[int, ...]
     """Rows of the declared capacitors; empty = every capacitor on the reference net."""
+    internal: bool = False
+    """``part`` is a converter that makes its own reference: ``output_pin`` is its reference output (or the
+    bypass pin of the internal reference) and ``load_pins`` are its reference inputs."""
 
 
 def read_references(
@@ -184,6 +187,7 @@ def read_references(
                 tuple(pins(static, intent, e, "load_pins", ctx, rule_id, eid)),
                 one_pin(static, intent, e, "return_pin", ctx, rule_id, eid),
                 tuple(caps),
+                e.get("internal") is True,
             )
         )
     return out

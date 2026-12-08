@@ -122,6 +122,11 @@ _FIELD_ROWS: Final = (
     ("ac_couplings", "max_dist_mm", "ACNET-CHECK", "max_dist_mm", "group"),
     ("ac_couplings", "corner_ratio", "ACNET-CHECK", "corner_ratio", "group"),
     ("data_converters", "max_output_resistor_mm", "MS-OUT-DAMP", "max_dist_mm", "group"),
+    ("references", "min_edge_mm", "REF-STRESS", "min_edge_mm", "group"),
+    ("references", "max_edge_mm", "REF-STRESS", "max_edge_mm", "group"),
+    ("references", "min_hole_mm", "REF-STRESS", "min_hole_mm", "group"),
+    ("references", "min_connector_mm", "REF-STRESS", "min_connector_mm", "group"),
+    ("references", "min_heat_mm", "REF-STRESS", "min_heat_mm", "group"),
 )
 """Entry fields of the intent that are limits, and where each is read as an instance value. A matched group
 keeps its length limit under TIMING-PROXY-MAX (the hard rule) and TIMING-LEN, its skew limit under the soft

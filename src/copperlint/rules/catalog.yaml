@@ -53,6 +53,7 @@ rules:
   - {id: MS-PIN-GND, tier: SOFT, stage: both, milestone: M5, status: implemented}
   - {id: REF-TOPO, tier: SOFT, stage: both, milestone: M2, status: implemented}
   - {id: REF-KELVIN, tier: SOFT, stage: routing, milestone: M4, status: implemented}
+  - {id: REF-STRESS, tier: SOFT, stage: placement, milestone: M4, status: implemented}
   - {id: THERM-EST, tier: SOFT, stage: routing, milestone: M6, status: planned}
   - {id: CON-DIST, tier: SOFT, stage: placement, milestone: M2, status: implemented}
   - {id: CON-REGION, tier: SOFT, stage: placement, milestone: M2, status: implemented}

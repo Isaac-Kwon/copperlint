@@ -114,7 +114,7 @@
     "current_paths": {"type": "array", "items": {"$ref": "#/$defs/currentPath"}},
     "kelvin": {"type": "array", "items": {"$ref": "#/$defs/kelvin"}},
     "data_converters": {"description": "Analog / digital pin roles of ADC / DAC parts: what the mixed-signal rules measure against (AN-DIG-UNDER, MS-DIG-AWAY, MS-STACK-OVERLAP, MS-PIN-GND).", "type": "array", "items": {"$ref": "#/$defs/dataConverter"}},
-    "references": {"description": "Voltage references and the converter pins they feed (REF-TOPO, REF-KELVIN).", "type": "array", "items": {"$ref": "#/$defs/reference"}},
+    "references": {"description": "Voltage references and the converter pins they feed (REF-TOPO, REF-KELVIN, REF-STRESS).", "type": "array", "items": {"$ref": "#/$defs/reference"}},
     "ground_domains": {"description": "Ground nets that must stay apart and the one place they are tied (STAR-TIE, STAR-RETURN).", "type": "array", "items": {"$ref": "#/$defs/groundDomain"}},
     "decap": {
       "description": "Decoupling placement policy shared by the decap rules.",
@@ -588,12 +588,19 @@
       "required": ["part", "output_pin", "load_pins"],
       "unevaluatedProperties": false,
       "properties": {
-        "part": {"description": "The reference IC.", "$ref": "#/$defs/componentToken"},
+        "part": {"description": "The reference IC; with `internal` the converter that makes its own reference.", "$ref": "#/$defs/componentToken"},
+        "internal": {"description": "True when `part` is a converter using its internal reference: `output_pin` is its reference output or bypass pin (REFOUT, VREF, REFCAP), `load_pins` its reference input pins. REF-TOPO judges the output capacitor and the load capacitors apart; REF-STRESS skips it.", "type": "boolean"},
         "output_pin": {"$ref": "#/$defs/pinToken"},
         "ground_pin": {"$ref": "#/$defs/pinToken"},
         "load_pins": {"description": "Converter reference pins it feeds.", "type": "array", "minItems": 1, "items": {"$ref": "#/$defs/pinToken"}},
         "return_pin": {"description": "Converter ground pin the reference is measured against.", "$ref": "#/$defs/pinToken"},
-        "caps": {"description": "Output / reference-pin capacitors; default is every capacitor with a pad on the reference net.", "type": "array", "items": {"$ref": "#/$defs/componentToken"}}
+        "caps": {"description": "Output / reference-pin capacitors; default is every capacitor with a pad on the reference net.", "type": "array", "items": {"$ref": "#/$defs/componentToken"}},
+        "min_edge_mm": {"description": "REF-STRESS: smallest distance of the reference from the board edge. No default; datasheets of stress-sensitive references (LTC6652) ask for a position near a short edge or corner, so set this or `max_edge_mm` only when the data sheet or the owner gives a number.", "type": "number", "minimum": 0},
+        "max_edge_mm": {"description": "REF-STRESS: largest distance of the reference from the board edge (a position near an edge or corner). No default.", "type": "number", "minimum": 0},
+        "min_hole_mm": {"description": "REF-STRESS: smallest distance of the reference from a mounting hole (a part with the role mechanical named like a mounting hole). No default.", "type": "number", "minimum": 0},
+        "min_connector_mm": {"description": "REF-STRESS: smallest distance of the reference from any connector. No default.", "type": "number", "minimum": 0},
+        "min_heat_mm": {"description": "REF-STRESS: smallest distance of the reference from each part in `heat_sources`. No default.", "type": "number", "minimum": 0},
+        "heat_sources": {"description": "Parts that heat the reference (regulators, power resistors); the distances of `min_heat_mm` are measured to them.", "type": "array", "items": {"$ref": "#/$defs/componentToken"}}
       }
     },
     "groundDomain": {
