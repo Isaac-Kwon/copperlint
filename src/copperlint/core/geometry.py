@@ -1,8 +1,10 @@
 """Integer geometry kernel: transforms, polygon overlap / penetration / gap, outline distance, pad shapes.
 
-Everything reported is an exact integer in nm / nm2 / mdeg. Rational intermediates use ``Fraction`` and
-are rounded once, half to even, at the end. No ``sin`` / ``cos`` / ``atan2`` / ``hypot`` from libm is used:
-rotations go through ``sincos_q30`` (Decimal series, 30 fractional bits) and roots through ``math.isqrt``.
+Everything reported is an exact integer in nm / nm2 / mdeg. Rational intermediates are integer numerator /
+denominator pairs compared by cross-multiplication (distance, penetration, outline) or ``Fraction`` (the
+overlap area clipping), and are rounded once, half to even, at the end. No ``sin`` / ``cos`` / ``atan2`` /
+``hypot`` from libm is used: rotations go through ``sincos_q30`` (Decimal series, 30 fractional bits) and
+roots through ``math.isqrt``.
 
 Polygons are simple rings in either winding. Non-convex rings are split into triangles by ear clipping;
 self-intersecting rings are not supported (``ValueError`` when no ear can be found).
@@ -33,7 +35,7 @@ import math
 from collections.abc import Sequence
 from decimal import Decimal, localcontext
 from fractions import Fraction
-from functools import lru_cache
+from functools import cmp_to_key, lru_cache
 from typing import TypeAlias
 
 import numpy as np
@@ -367,7 +369,7 @@ def segments_cross(a0: Point, a1: Point, b0: Point, b1: Point) -> bool:
     return ((o1 > 0 and o2 < 0) or (o1 < 0 and o2 > 0)) and ((o3 > 0 and o4 < 0) or (o3 < 0 and o4 > 0))
 
 
-def _point_in_ring(p: _FPt, r: Sequence[_Pt]) -> int:
+def _point_in_ring(p: _Pt, r: Sequence[_Pt]) -> int:
     inside = False
     ax, ay = r[-1]
     for bx, by in r:
@@ -380,6 +382,24 @@ def _point_in_ring(p: _FPt, r: Sequence[_Pt]) -> int:
     return 1 if inside else -1
 
 
+def _point_in_ring_h(px: int, py: int, pw: int, r: Sequence[_Pt]) -> int:
+    """``_point_in_ring`` for the rational point ``(px / pw, py / pw)`` (``pw > 0``), in integers only."""
+    inside = False
+    ax, ay = r[-1]
+    for bx, by in r:
+        o = (bx - ax) * (py - ay * pw) - (by - ay) * (px - ax * pw)  # sign of the orientation (pw > 0)
+        if (
+            o == 0
+            and min(ax, bx) * pw <= px <= max(ax, bx) * pw
+            and min(ay, by) * pw <= py <= max(ay, by) * pw
+        ):
+            return 0
+        if (ay * pw > py) != (by * pw > py) and (o > 0) == (by > ay):
+            inside = not inside
+        ax, ay = bx, by
+    return 1 if inside else -1
+
+
 def point_in(p: Point, poly: Polygon) -> int:
     """-1 outside, 0 on the boundary, 1 inside (exact)."""
     return _point_in_ring(p, _ring(poly))
@@ -387,9 +407,13 @@ def point_in(p: Point, poly: Polygon) -> int:
 
 def _round_sqrt(x: Fraction) -> int:
     """``sqrt(x)`` rounded half to even, exact (x >= 0)."""
-    if x < 0:
+    return _round_sqrt_nd(x.numerator, x.denominator)
+
+
+def _round_sqrt_nd(n: int, d: int) -> int:
+    """``sqrt(n / d)`` rounded half to even, exact (``n >= 0``, ``d > 0``; the pair need not be reduced)."""
+    if n < 0:
         raise ValueError("negative radicand")
-    n, d = x.numerator, x.denominator
     k = math.isqrt(n // d)
     lhs, rhs = 4 * n, (2 * k + 1) ** 2 * d
     if lhs > rhs or (lhs == rhs and k & 1):
@@ -400,7 +424,7 @@ def _round_sqrt(x: Fraction) -> int:
 def dist(p: Point, q: Point) -> Nm:
     """Euclidean distance rounded half to even, exact."""
     dx, dy = p[0] - q[0], p[1] - q[1]
-    return _round_sqrt(Fraction(dx * dx + dy * dy))
+    return _round_sqrt_nd(dx * dx + dy * dy, 1)
 
 
 def through_board(p: Point, side_p: int, q: Point, side_q: int, thickness: Nm) -> Nm:
@@ -409,7 +433,7 @@ def through_board(p: Point, side_p: int, q: Point, side_q: int, thickness: Nm) -
     d2 = dx * dx + dy * dy
     if int(side_p) != int(side_q):
         d2 += thickness * thickness
-    return _round_sqrt(Fraction(d2))
+    return _round_sqrt_nd(d2, 1)
 
 
 def _pt_seg_d2(p: _FPt, a: _FPt, b: _FPt) -> tuple[_Num, _Num]:
@@ -425,6 +449,33 @@ def _pt_seg_d2(p: _FPt, a: _FPt, b: _FPt) -> tuple[_Num, _Num]:
         return ex * ex + ey * ey, 1
     cr = wx * dy - wy * dx
     return cr * cr, dd
+
+
+def _pt_seg_d2_h(px: int, py: int, pw: int, a: _Pt, b: _Pt) -> tuple[int, int]:
+    """``_pt_seg_d2`` for the point ``(px / pw, py / pw)``: an exact ``(num, den)`` pair, ``den > 0``."""
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    dd = dx * dx + dy * dy
+    wx, wy = px - a[0] * pw, py - a[1] * pw  # the offsets to ``a``, times pw
+    t = wx * dx + wy * dy
+    if dd == 0 or t <= 0:
+        return wx * wx + wy * wy, pw * pw
+    if t >= dd * pw:
+        ex, ey = px - b[0] * pw, py - b[1] * pw
+        return ex * ex + ey * ey, pw * pw
+    cr = wx * dy - wy * dx
+    return cr * cr, dd * pw * pw
+
+
+def _min_d2_to_ring_h(px: int, py: int, pw: int, r: Sequence[_Pt]) -> tuple[int, int]:
+    best: tuple[int, int] | None = None
+    ax, ay = r[-1]
+    for bx, by in r:
+        cand = _pt_seg_d2_h(px, py, pw, (ax, ay), (bx, by))
+        if best is None or cand[0] * best[1] < best[0] * cand[1]:
+            best = cand
+        ax, ay = bx, by
+    assert best is not None
+    return best
 
 
 def _less(a: tuple[_Num, _Num], b: tuple[_Num, _Num]) -> bool:
@@ -625,14 +676,14 @@ def overlap_area(a: Polygon, b: Polygon) -> Nm2:
 # --------------------------------------------------------------------------- penetration
 
 
-def _pen2_pair(a: list[_Pt], b: list[_Pt]) -> Fraction | None:
+def _pen2_pair(a: list[_Pt], b: list[_Pt]) -> tuple[int, int] | None:
     """Squared translation depth of two convex CCW pieces, or None when their interiors do not meet.
 
     Along an edge normal ``n`` the projections are ``[a0, a1]`` and ``[b0, b1]``; clearing ``b`` takes a
     shift of ``min(b1 - a0, a1 - b0)`` (along ``n``, in units of ``|n|``), which is the whole way out also
     when one piece contains the other.
     """
-    best: Fraction | None = None
+    best: tuple[int, int] | None = None
     for ring in (a, b):
         n = len(ring)
         for i in range(n):
@@ -646,9 +697,8 @@ def _pen2_pair(a: list[_Pt], b: list[_Pt]) -> Fraction | None:
             o = min(max(db) - min(da), max(da) - min(db))
             if o <= 0:
                 return None
-            cand = Fraction(o * o, n2)
-            if best is None or cand < best:
-                best = cand
+            if best is None or o * o * best[1] < best[0] * n2:
+                best = (o * o, n2)
     return best
 
 
@@ -775,14 +825,14 @@ def penetration(a: Polygon, b: Polygon) -> Nm:
         px = min(qb[2] - qa[0], qa[2] - qb[0])
         py = min(qb[3] - qa[1], qa[3] - qb[1])
         return min(px, py)
-    worst: Fraction | None = None
+    worst: tuple[int, int] | None = None
     pb = _canonical_pieces(b)
     for pa in _canonical_pieces(a):
         for q in pb:
             d = _pen2_pair(pa, q)
-            if d is not None and (worst is None or d > worst):
+            if d is not None and (worst is None or d[0] * worst[1] > worst[0] * d[1]):
                 worst = d
-    return 0 if worst is None else _round_sqrt(worst)
+    return 0 if worst is None else _round_sqrt_nd(*worst)
 
 
 # --------------------------------------------------------------------------- gap
@@ -842,21 +892,26 @@ def boundary_distance(a: Polygon, b: Polygon) -> Nm:
 # --------------------------------------------------------------------------- outline
 
 
-def _boundary_d2(p: _FPt, rings: Sequence[Sequence[_Pt]]) -> Fraction:
-    best: tuple[_Num, _Num] | None = None
+def _boundary_d2(px: int, py: int, pw: int, rings: Sequence[Sequence[_Pt]]) -> tuple[int, int]:
+    """Squared distance of the rational point ``(px / pw, py / pw)`` to the rings, as ``(num, den)``."""
+    best: tuple[int, int] | None = None
     for r in rings:
-        cand = _min_d2_to_ring(p, r)
-        if best is None or _less(cand, best):
+        cand = _min_d2_to_ring_h(px, py, pw, r)
+        if best is None or cand[0] * best[1] < best[0] * cand[1]:
             best = cand
     assert best is not None
-    return _frac(best)
+    return best
 
 
-def _in_region(p: _FPt, outer: Sequence[_Pt], holes: Sequence[Sequence[_Pt]]) -> bool:
+def _in_region(px: int, py: int, pw: int, outer: Sequence[_Pt], holes: Sequence[Sequence[_Pt]]) -> bool:
     """Inside the outline region: in (or on) the outer ring and not in the interior of a hole."""
-    if _point_in_ring(p, outer) < 0:
+    if _point_in_ring_h(px, py, pw, outer) < 0:
         return False
-    return all(_point_in_ring(p, h) <= 0 for h in holes)
+    return all(_point_in_ring_h(px, py, pw, h) <= 0 for h in holes)
+
+
+def _cmp_t(a: tuple[int, int], b: tuple[int, int]) -> int:
+    return a[0] * b[1] - b[0] * a[1]
 
 
 def outside_distance(poly: Polygon, outline: Outline) -> Nm:
@@ -867,58 +922,76 @@ def outside_distance(poly: Polygon, outline: Outline) -> Nm:
     vertex is outside but an edge leaves the region (or a hole lies wholly inside the polygon), a
     witness point (edge sub-interval midpoint / hole vertex mean) is measured instead, so the result is
     positive exactly when part of the polygon is outside, and a lower bound of the true maximum there.
+
+    Rational witness points are kept as ``(x, y, w)`` integer triples (the point is ``(x / w, y / w)``) and
+    distances as ``(num, den)`` pairs compared by cross-multiplication: no ``Fraction`` on this path.
     """
     r = _ring(poly)
     outer = _ring(outline.outer)
     holes = [_ring(h) for h in outline.holes]
     rings = [outer, *holes]
-    worst = Fraction(0)
+    worst = (0, 1)
     flagged = False
-    for v in r:
-        if not _in_region(v, outer, holes):
-            worst = max(worst, _boundary_d2(v, rings))
+    for vx, vy in r:
+        if not _in_region(vx, vy, 1, outer, holes):
+            cand = _boundary_d2(vx, vy, 1, rings)
+            if cand[0] * worst[1] > worst[0] * cand[1]:
+                worst = cand
             flagged = True
     if flagged:
-        return _round_sqrt(worst)
+        return _round_sqrt_nd(*worst)
     n = len(r)
     for i in range(n):
         p, q = r[i], r[(i + 1) % n]
-        ts = {Fraction(0), Fraction(1)}
+        ts = {(0, 1), (1, 1)}
         for br in rings:
             bx, by = br[-1]
             for cx, cy in br:
-                for t in _edge_hits(p, q, (bx, by), (cx, cy)):
-                    ts.add(t)
+                ts.update(_edge_hits(p, q, (bx, by), (cx, cy)))
                 bx, by = cx, cy
-        order = sorted(ts)
-        for t0, t1 in zip(order, order[1:], strict=False):
-            tm = (t0 + t1) / 2
-            m: _FPt = (p[0] + tm * (q[0] - p[0]), p[1] + tm * (q[1] - p[1]))
-            if not _in_region(m, outer, holes):
-                worst = max(worst, _boundary_d2(m, rings))
+        order = sorted(ts, key=cmp_to_key(_cmp_t))
+        for (n0, d0), (n1, d1) in zip(order, order[1:], strict=False):
+            w = 2 * d0 * d1  # the midpoint parameter is (n0 d1 + n1 d0) / w
+            tn = n0 * d1 + n1 * d0
+            mx, my = p[0] * w + tn * (q[0] - p[0]), p[1] * w + tn * (q[1] - p[1])
+            if not _in_region(mx, my, w, outer, holes):
+                cand = _boundary_d2(mx, my, w, rings)
+                if cand[0] * worst[1] > worst[0] * cand[1]:
+                    worst = cand
                 flagged = True
     if flagged:
-        return max(1, _round_sqrt(worst))
+        return max(1, _round_sqrt_nd(*worst))
     for h in holes:  # a hole wholly inside the polygon
         if _point_in_ring(h[0], r) >= 0 and all(_point_in_ring(v, r) >= 0 for v in h):
-            sx = sum((Fraction(v[0]) for v in h), Fraction(0)) / len(h)
-            sy = sum((Fraction(v[1]) for v in h), Fraction(0)) / len(h)
-            c: _FPt = (sx, sy)
-            if _point_in_ring(c, h) > 0:
-                worst = max(worst, _boundary_d2(c, [h]))
+            cw = len(h)
+            cx, cy = sum(v[0] for v in h), sum(v[1] for v in h)
+            if _point_in_ring_h(cx, cy, cw, h) > 0:
+                cand = _boundary_d2(cx, cy, cw, [h])
+                if cand[0] * worst[1] > worst[0] * cand[1]:
+                    worst = cand
                 flagged = True
-    return max(1, _round_sqrt(worst)) if flagged else 0
+    return max(1, _round_sqrt_nd(*worst)) if flagged else 0
 
 
-def _edge_hits(p: _Pt, q: _Pt, b0: _Pt, b1: _Pt) -> list[Fraction]:
-    """Parameters t in (0, 1) where segment p->q meets segment b0-b1 (proper crossing only)."""
-    if not segments_cross(p, q, b0, b1):
+def _edge_hits(p: _Pt, q: _Pt, b0: _Pt, b1: _Pt) -> list[tuple[int, int]]:
+    """Parameters t in (0, 1) where segment p->q meets segment b0-b1 (proper crossing only), as reduced
+    ``(num, den)`` pairs with ``den > 0``."""
+    if (  # a proper crossing needs overlapping boxes: skip the four orientation tests otherwise
+        max(p[0], q[0]) < min(b0[0], b1[0])
+        or min(p[0], q[0]) > max(b0[0], b1[0])
+        or max(p[1], q[1]) < min(b0[1], b1[1])
+        or min(p[1], q[1]) > max(b0[1], b1[1])
+        or not segments_cross(p, q, b0, b1)
+    ):
         return []
     dx, dy = q[0] - p[0], q[1] - p[1]
     ex, ey = b1[0] - b0[0], b1[1] - b0[1]
     den = dx * ey - dy * ex
     num = (b0[0] - p[0]) * ey - (b0[1] - p[1]) * ex
-    return [Fraction(num, den)]
+    if den < 0:
+        num, den = -num, -den
+    g = math.gcd(num, den)
+    return [(num // g, den // g)]
 
 
 # --------------------------------------------------------------------------- broad phase and batches

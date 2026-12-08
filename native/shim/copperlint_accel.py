@@ -155,4 +155,4 @@ def hungarian(cost: Sequence[Sequence[int]]) -> list[int]:
             r = None
         if r is not None:
             return r
-    return _p.hungarian(cost)
+    return _p.hungarian_py(cost)

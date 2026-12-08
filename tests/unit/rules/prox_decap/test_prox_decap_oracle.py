@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import importlib.util
 import random
 from dataclasses import replace
 from typing import Any
 
+import pytest
 from hypothesis import given
 from hypothesis import strategies as st
 from place_boards import MM, synth
@@ -16,7 +18,8 @@ from soft_board_builder import prepared, run
 import copperlint.rules.builtin  # noqa: F401
 from copperlint.core.model import Placement
 from copperlint.rules.base import Move
-from copperlint.rules.builtin._prox import hungarian
+from copperlint.rules.builtin import _prox
+from copperlint.rules.builtin._prox import hungarian, hungarian_py
 from copperlint.rules.builtin.prox_decap import ProxDecap
 
 NEW, OLD = ProxDecap(), OldProx()
@@ -103,3 +106,67 @@ def test_hungarian_trace_equals_the_reference(n: int, extra: int, seed: int, spa
     rng = random.Random(seed)
     cost = [[rng.randrange(span) for _ in range(n + extra)] for _ in range(n)]
     assert hungarian(cost) == hungarian_reference(cost)
+
+
+SPANS = [2, 5, 1 << 40, 1 << 90, (1 << 100) - 1, 1 << 101, 1 << 150]
+"""Cost ranges: ties, assign_cost-sized, at the native limit (2**100), beyond it (Python fallback)."""
+
+
+def _matrix(n: int, extra: int, seed: int, span: int, signed: bool) -> list[list[int]]:
+    rng = random.Random(seed)
+    lo = -span + 1 if signed else 0
+    return [[rng.randrange(lo, span) for _ in range(n + extra)] for _ in range(n)]
+
+
+@given(
+    st.integers(1, 14),
+    st.integers(0, 8),
+    st.integers(0, 10_000),
+    st.sampled_from(SPANS),
+    st.booleans(),
+)
+def test_every_range_equals_the_reference_and_the_python_kernel(
+    n: int, extra: int, seed: int, span: int, signed: bool
+) -> None:
+    """Native inside its range, Python outside: whichever side ran, the result is the same."""
+    cost = _matrix(n, extra, seed, span, signed)
+    want = hungarian_reference(cost)
+    assert hungarian(cost) == want
+    assert hungarian_py(cost) == want
+
+
+@given(st.integers(1, 12), st.integers(0, 6), st.integers(0, 10_000), st.sampled_from(SPANS), st.booleans())
+def test_native_kernel_equals_the_reference(n: int, extra: int, seed: int, span: int, signed: bool) -> None:
+    """The native function itself (not only the dispatcher): same columns, or a refusal outside its range."""
+    native = pytest.importorskip("copperlint_native")
+    cost = _matrix(n, extra, seed, span, signed)
+    try:
+        got = native.hungarian(cost)
+    except OverflowError:
+        assert span >= 1 << 101
+        return
+    if span <= 1 << 100:
+        assert got == hungarian_reference(cost)
+    elif got is not None:
+        assert got == hungarian_reference(cost)
+
+
+def test_native_ties_and_edge_shapes() -> None:
+    for cost in ([], [[7]], [[0, 0, 0]], [[5, 5, 5], [5, 5, 5]], [[1, 1], [1, 1]], [[3, 1, 2], [3, 1, 2]]):
+        assert hungarian(cost) == hungarian_reference(cost) == hungarian_py(cost)
+    with pytest.raises(ValueError):
+        hungarian([[1], [2]])
+
+
+def test_more_rows_than_the_native_limit_falls_back() -> None:
+    n = _prox._NATIVE_MAX_ROWS + 3  # pyright: ignore[reportPrivateUsage]
+    cost = _matrix(n, 2, 3, 1000, False)
+    assert hungarian(cost) == hungarian_py(cost)
+
+
+def test_env_switch_forces_python(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("COPPERLINT_NO_NATIVE", "1")
+    assert _prox._load_native() is None  # pyright: ignore[reportPrivateUsage]
+    monkeypatch.delenv("COPPERLINT_NO_NATIVE")
+    built = importlib.util.find_spec("copperlint_native") is not None
+    assert (_prox._load_native() is not None) == built  # pyright: ignore[reportPrivateUsage]
