@@ -9,7 +9,7 @@ one the lowest ``(hard change, search value)`` wins, ties by enumeration order.
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -19,10 +19,13 @@ from copperlint.core.geometry import overlap_area
 from copperlint.core.model import Polygon
 from copperlint.rules.base import Move
 from copperlint.rules.builtin.hard_keepout import area_sides
+from copperlint.solver.legalise import ring_points, search_site
 from copperlint.solver.place.constraints import Constraints
 from copperlint.solver.place.explain import Recorder
 from copperlint.solver.place.geom import Box, Shapes, boxes_overlap, outline_box
 from copperlint.solver.place.objective import Objective
+
+__all__ = ["LegaliseResult", "Occupancy", "legalise", "legalise_row", "ring_points"]
 
 _FAR = 1 << 40
 
@@ -107,21 +110,6 @@ class Occupancy:
         return not self.free(row, (out[0], out[1]))
 
 
-def ring_points(k: int) -> Iterator[tuple[int, int]]:
-    """Integer points on the square ring of radius ``k`` from the north-west corner, clockwise (y down)."""
-    if k == 0:
-        yield (0, 0)
-        return
-    for i in range(-k, k):
-        yield (i, -k)
-    for j in range(-k, k):
-        yield (k, j)
-    for i in range(k, -k, -1):
-        yield (i, k)
-    for j in range(k, -k, -1):
-        yield (-k, j)
-
-
 @dataclass(slots=True)
 class LegaliseResult:
     moved: list[int]
@@ -153,50 +141,41 @@ def legalise_row(
     else:
         min_side = cons.grid * 4
     spacing = max(cons.grid, -(-(min_side // 4) // cons.grid) * cons.grid)
-    cx, cy = cons.snap_x(x0), cons.snap_y(y0)
     rots = [rot0, *[r for r in cons.rot_sets[row] if r != rot0]]
     reach = max(oline[2] - oline[0], oline[3] - oline[1]) // spacing + 2
-    evaluated = 0
-    enumerated = 0
-    limit_enum = max_candidates * 40
-    for k in range(reach + 1):
-        best: tuple[tuple[int, int, float], int, Move] | None = None
-        order = 0
-        for i, j in ring_points(k):
-            x, y = cx + i * spacing, cy + j * spacing
-            for rot in rots:
-                enumerated += 1
-                if enumerated > limit_enum:
-                    return False
-                if (x, y, rot) == (x0, y0, rot0):
-                    continue
-                placed = shapes.placed(row, x, y, rot, side)
-                if not (_inside(placed[0], oline) and _inside(placed[1], oline)):
-                    continue
-                if not occ.free(row, placed):
-                    continue
-                if occ.in_keepout(0, placed[0]) or occ.in_keepout(1, placed[1]):
-                    continue
-                if evaluated >= max_candidates:
-                    return False
-                if not rec.spend():
-                    return None
-                evaluated += 1
-                move = Move((row,), (x,), (y,), (rot,), (side,))
-                if obj.hard_delta(move) >= (0, 0):
-                    continue
-                ev = obj.evaluate(move, exact=False)
-                cost = (ev.dc, ev.dm, ev.dsoft + obj.config.shaping_scale * ev.dshape)
-                order += 1
-                if best is None or cost < best[0]:
-                    best = (cost, order, move)
-        if best is not None:
-            move = best[2]
-            ev = obj.evaluate(move, exact=False)
-            rec.commit(obj, kind, move, ev)
-            occ.update(row, obj.pose(row))
-            return True
-    return False
+
+    def prefilter(x: int, y: int, rot: int) -> bool:
+        placed = shapes.placed(row, x, y, rot, side)
+        return (
+            _inside(placed[0], oline)
+            and _inside(placed[1], oline)
+            and occ.free(row, placed)
+            and not occ.in_keepout(0, placed[0])
+            and not occ.in_keepout(1, placed[1])
+        )
+
+    site = search_site(
+        obj,
+        row,
+        centre=(cons.snap_x(x0), cons.snap_y(y0)),
+        rots=rots,
+        spacing=spacing,
+        rings=reach,
+        prefilter=prefilter,
+        max_checks=max_candidates,
+        max_enum=max_candidates * 40,
+        spend=rec.spend,
+        shaping_scale=obj.config.shaping_scale,
+    )
+    if site.status == "spent":
+        return None
+    if site.pose is None:
+        return False
+    x, y, rot = site.pose
+    move = Move((row,), (x,), (y,), (rot,), (side,))
+    rec.commit(obj, kind, move, obj.evaluate(move, exact=False))
+    occ.update(row, obj.pose(row))
+    return True
 
 
 def legalise(

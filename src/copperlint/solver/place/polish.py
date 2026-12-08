@@ -124,7 +124,7 @@ class Polisher:
     def fix_pass(self) -> int:
         """One pass over the lint's violations (HARD first, then rule id order); returns accepted count."""
         obj = self.obj
-        found = obj.violations()
+        found = obj.tagged_violations()
         found.sort(key=lambda rv: 0 if rv[0].tier == "HARD" else 1)  # stable: rule id order inside a tier
         accepted = 0
         for rule, v in found:

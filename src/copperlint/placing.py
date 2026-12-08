@@ -18,7 +18,7 @@ from typing import Any, Final
 from copperlint import __version__
 from copperlint.core.model import BoardStatic, Placement
 from copperlint.core.units import nm_to_mm, round_cost
-from copperlint.io.kicad_file.pose_patch import patch_poses
+from copperlint.io.kicad_file.writer import patch_board
 from copperlint.pipeline import (
     ROOT,
     PipelineError,
@@ -199,7 +199,7 @@ def place_board(
         },
         "body": body,
     }
-    patched = patch_poses(raw, static, start, res.placement)
+    patched = patch_board(raw, static, start, res.placement)
     out.write_bytes(patched.encode("utf-8"))
     rp = result_path if result_path is not None else out.with_name(out.name + ".place.json")
     rp.write_text(json.dumps(doc, sort_keys=True, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")

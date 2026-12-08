@@ -16,7 +16,6 @@ and footprints held by the session (``held``). Side changes are refused (``flip_
 from __future__ import annotations
 
 import math
-import time
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Final
@@ -33,6 +32,7 @@ from copperlint.rules.builtin.dfa_space import FAB_VALUE as DFA_FAB_VALUE
 from copperlint.rules.builtin.dfa_space import PARAMS as DFA_PARAMS
 from copperlint.rules.tokens import resolve_token
 from copperlint.solver.evaluate import Evaluator
+from copperlint.solver.legalise import clears, search_site
 
 __all__ = [
     "MOVE_TOOLS",
@@ -58,9 +58,6 @@ MAX_LEGALISE_WORK: Final = 200_000
 """Estimated polygon work one legalise may spend: per exact check, the moved footprint's courtyard vertex
 count times that of every footprint whose courtyard box it touches (exact overlap cost grows with these
 products, about 1-4 us per unit). Deterministic, unlike a time limit."""
-LEGALISE_TIME_CAP_S: Final = 3.0
-"""Safety net for boards whose checks cost far more than estimated: a search still running after this long
-gives up (``legalise_failed``). Only such pathological searches can depend on machine speed."""
 ADJACENT_LEGALISE_EVALS: Final = 4_000
 """Budgets per ``place_adjacent`` candidate."""
 ADJACENT_LEGALISE_WORK: Final = 60_000
@@ -457,10 +454,10 @@ class _Ctx:
             int(outer[:, 1].max()),
         )
 
-    def feasible(self, row: int, cand: Pose, involved: Mapping[str, int], budget: list[int]) -> bool:
-        """True when ``row`` at ``cand`` takes part in no HARD violation. Uses locality: moving one row
-        changes only the violations it takes part in, so per rule ``after = now + delta``. Rules are
-        checked cheapest first and the first failing rule ends the check."""
+    def admissible(self, row: int, cand: Pose) -> bool:
+        """Cheap pre-check of a site: inside the supported area and, when the board has an outline rule,
+        every courtyard vertex inside the outline region (the outline rule's exact geometry is the
+        slowest HARD check)."""
         p = self.ev.placement
         if not (
             -KERNEL_LIMIT_NM < cand[0] < KERNEL_LIMIT_NM and -KERNEL_LIMIT_NM < cand[1] < KERNEL_LIMIT_NM
@@ -481,13 +478,14 @@ class _Ctx:
                     q = (vx + cand[0], vy + cand[1])
                     if point_in(q, outline.outer) < 0 or any(point_in(q, h) > 0 for h in outline.holes):
                         return False
-        budget[0] -= 1
-        budget[1] -= self.work(row, cand)
-        mv = _move(p, (row,), (cand,))
-        for rid in self.ev.hard_rule_ids():
-            if involved.get(rid, 0) + self.ev.rule_delta(rid, mv).hard_count != 0:
-                return False
         return True
+
+    def feasible(self, row: int, cand: Pose, involved: Mapping[str, int]) -> bool:
+        """True when ``row`` at ``cand`` takes part in no HARD violation."""
+        if not self.admissible(row, cand):
+            return False
+        mv = _move(self.ev.placement, (row,), (cand,))
+        return clears(self.ev, self.ev.hard_rule_ids(), mv, involved)
 
     def search(
         self,
@@ -496,51 +494,27 @@ class _Ctx:
         radius: int,
         budget: int = MAX_LEGALISE_EVALS,
         work_budget: int = MAX_LEGALISE_WORK,
-        deadline: float | None = None,
     ) -> Pose | None:
         """Nearest ring around ``centre`` holding a pose where ``row`` takes part in no HARD violation (the
         evaluator is at the state with ``row`` at its current pose). Lowest score key inside the ring wins;
-        ties by ring order. ``None`` when no ring up to ``radius`` has one or the budget of exact checks
-        runs out."""
-        p = self.ev.placement
-        involved = self.involved(row)
-        left = [budget, work_budget]
-        if deadline is None:
-            deadline = time.perf_counter() + LEGALISE_TIME_CAP_S
-        try:
-            return self._ring_search(row, centre, radius, p, involved, left, deadline)
-        finally:
-            self.last_search_evals = budget - left[0]
-
-    def _ring_search(
-        self,
-        row: int,
-        centre: Pose,
-        radius: int,
-        p: Placement,
-        involved: Mapping[str, int],
-        left: list[int],
-        deadline: float,
-    ) -> Pose | None:
-        for k in range(0, radius // GRID_NM + 1):
-            best: tuple[int, float, int, Pose] | None = None
-            for order, (dx, dy) in enumerate(legalise_offsets(k)):
-                cand = (centre[0] + dx, centre[1] + dy, centre[2])
-                if cand == _pose(p, row):
-                    if not involved:
-                        return cand
-                    continue
-                if left[0] <= 0 or left[1] <= 0 or time.perf_counter() > deadline:
-                    return None
-                if not self.feasible(row, cand, involved, left):
-                    continue
-                d = self.ev.delta(_move(p, (row,), (cand,)))
-                key = (d.hard_magnitude, d.soft, order, cand)
-                if best is None or key[:3] < best[:3]:
-                    best = key
-            if best is not None:
-                return best[3]
-        return None
+        ties by ring order. ``None`` when no ring up to ``radius`` has one or a budget of exact checks runs
+        out. The shared site search does the work (``solver.legalise``)."""
+        site = search_site(
+            self.ev,
+            row,
+            centre=(centre[0], centre[1]),
+            rots=(centre[2],),
+            spacing=GRID_NM,
+            rings=radius // GRID_NM,
+            ring=lambda k: legalise_offsets(k, 1),
+            prefilter=lambda x, y, rot: self.admissible(row, (x, y, rot)),
+            charge=lambda x, y, rot: self.work(row, (x, y, rot)),
+            max_checks=budget,
+            work_budget=work_budget,
+            clear=self.involved(row),
+        )
+        self.last_search_evals = site.checks
+        return site.pose
 
     def legalise(self, row: int, radius: int) -> tuple[tuple[RowMove, ...], bool, bool]:
         """(moves, legalised, failed) for a legalise of ``row`` from its current pose."""
@@ -661,13 +635,12 @@ class _Ctx:
                 else:
                     cand = (cx - div_round(b0 + b2, 2), t3 + gap - b1, crot)
                 _check_bounds(cand, self.ref(row))
-                sites.append((len(sites), cand, self.feasible(row, cand, involved, [1, MAX_LEGALISE_WORK])))
+                sites.append((len(sites), cand, self.feasible(row, cand, involved)))
         # A site that is free as it stands beats a displaced one, so the (costly) legalise search only runs
-        # when no site is free. Searches share one eval budget and the time cap.
+        # when no site is free. Searches share one eval budget.
         some_free = any(free for _o, _c, free in sites)
         pool = [(o, c, False, False) for o, c, free in sites if free] if some_free else []
         if not some_free:
-            deadline = time.perf_counter() + LEGALISE_TIME_CAP_S  # for all candidates together
             left = ADJACENT_TOTAL_EVALS
             for order, cand, _free in sites:
                 found = None
@@ -678,7 +651,6 @@ class _Ctx:
                         DEFAULT_RADIUS_NM,
                         min(ADJACENT_LEGALISE_EVALS, left),
                         ADJACENT_LEGALISE_WORK,
-                        deadline,
                     )
                     left -= self.last_search_evals
                 pool.append((order, cand if found is None else found, found is not None, found is None))
