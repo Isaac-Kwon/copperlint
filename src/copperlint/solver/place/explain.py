@@ -122,6 +122,20 @@ class Recorder:
         k = obj.key()
         self.records.append(StageRecord(name, status, key_before=k, key_after=k))
 
+    def halted(self) -> bool:
+        """The run was cancelled or its time cap is over (flags set); counts nothing. Long searches that
+        spend no candidates for a while poll this so the cap holds."""
+        if self.cancelled or (self.cancel is not None and self.cancel()):
+            self.cancelled = True
+            return True
+        if (
+            self.config.time_cap_s is not None
+            and self.clock is not None
+            and self.clock() - self.started >= self.config.time_cap_s
+        ):
+            self.time_capped = True
+        return self.time_capped
+
     def spend(self, k: int = 1) -> bool:
         """Count ``k`` candidate evaluations; False when the global budget or the time cap is reached."""
         if self.cancelled or (self.cancel is not None and self.cancel()):

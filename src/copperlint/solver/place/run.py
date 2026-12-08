@@ -148,16 +148,24 @@ def place(
     config: PlaceConfig,
     *,
     clock: Callable[[], float] | None = None,
+    started: float | None = None,
     cancel: Callable[[], bool] | None = None,
     on_recorder: Callable[[Recorder], None] | None = None,
 ) -> PlaceResult:
     """Run the stages for ``config.mode`` and return the incumbent placement.
+
+    ``started`` is the clock reading the time cap counts from (default: now, after the set-up below has
+    not yet run, so loading the constraints and the objective is inside the cap). With a cap the run stops
+    at the next poll after it: a poll is at most ``STOP_POLL`` enumerated sites or one stage step, so the
+    run ends within about a second of the cap, plus the stage-end bookkeeping. A capped run skips the
+    full-evaluation drift check (it is the single biggest post-cap cost) and is not deterministic.
 
     ``cancel`` is polled at every budget check; once it returns True the run winds down at the next check
     (``result.recorder.cancelled``) and the caller drops the result. ``on_recorder`` receives the recorder as
     soon as it exists, so a caller on another thread can read ``recorder.progress()``."""
     if config.allow_side:
         raise NotImplementedError("side changes are proposals only; allow_side is not supported yet")
+    t_start = started if started is not None else (clock() if clock else 0.0)
     cons = build_constraints(static, placement, routing, intent, facts, config)
     obj = Objective.create(static, placement, routing, intent, fab, ruleset, facts, config)
     shapes = Shapes(static)
@@ -166,7 +174,7 @@ def place(
         static, facts, cons, [obj.pose(i) for i in range(obj.n)], limit, anywhere=config.mode == "scratch"
     )
     mover = Mover(obj, cons, shapes, groups)
-    rec = Recorder(static, config, clock, clock() if clock else 0.0)
+    rec = Recorder(static, config, clock, t_start)
     rec.cancel = cancel
     if on_recorder is not None:
         on_recorder(rec)
@@ -184,7 +192,9 @@ def place(
     def close(stopped: str = "converged") -> None:
         nonlocal inc_key, inc_shape, inc_poses
         name = rec.current.name if rec.current else ""
-        if config.drift_check == "stage" or (config.drift_check == "final" and name == "polish"):
+        if rec.halted():
+            obj.refresh_deferred()  # past the cap or cancelled: no full re-evaluation
+        elif config.drift_check == "stage" or (config.drift_check == "final" and name == "polish"):
             obj.check_drift(name)
         else:
             obj.refresh_deferred()
