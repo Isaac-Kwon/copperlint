@@ -35,7 +35,7 @@ FAST = BoardOptions(
 
 
 def stripped_text(text: str) -> str:
-    """The board with every unlocked footprint on a grid 20 mm right of the outline."""
+    """The board with every unlocked footprint (edge connectors too) on a grid 20 mm right of the outline."""
     rb = parse_board(text)
     static, pl = rb.static, rb.placement
     ox, oy = static.origin
@@ -47,7 +47,7 @@ def stripped_text(text: str) -> str:
     pitch = 8_000_000
     k = 0
     for i, fp in enumerate(static.footprints):
-        if bool(pl.locked[i]) or fp.edge_tab is not None:
+        if bool(pl.locked[i]):
             continue
         poses[fp.fp_uuid] = (x0 + (k % cols) * pitch, y0 + (k // cols) * pitch, 0)
         k += 1

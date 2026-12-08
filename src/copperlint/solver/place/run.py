@@ -126,6 +126,29 @@ def snap_edge_tabs(obj: Objective, cons: Constraints, rec: Recorder) -> tuple[li
     return done, notes
 
 
+def snap_sites(
+    static: BoardStatic,
+    placement: Placement,
+    routing: Routing,
+    intent: Mapping[str, Any],
+    fab: Mapping[str, Any],
+    ruleset: RuleSet,
+    facts: Mapping[str, Any],
+    config: PlaceConfig,
+) -> tuple[dict[int, tuple[int, int, int]], list[str]]:
+    """Stage 0 alone: the poses that put anchored parts on their anchors and edge tabs on the board edge
+    (rows frozen by lock, intent lock, hold or scope are left alone), and the notes of what was not done."""
+    cons = build_constraints(static, placement, routing, intent, facts, config)
+    obj = Objective.create(static, placement, routing, intent, fab, ruleset, facts, config)
+    rec = Recorder(static, config, None, 0.0)
+    rec.attach(obj)
+    rec.begin("anchor_snap", obj)
+    snapped, notes = snap_anchors(obj, cons, Shapes(static), rec)
+    tabbed, tab_notes = snap_edge_tabs(obj, cons, rec)
+    out = {r: obj.pose(r)[:3] for r in sorted({*snapped, *tabbed})}
+    return out, notes + tab_notes
+
+
 def _neighbours(static: BoardStatic, rows: set[int], plane: set[str]) -> set[int]:
     nets: set[str] = set()
     for r in rows:

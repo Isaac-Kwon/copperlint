@@ -19,7 +19,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
-from copperlint.assembling import Assembler, AssemblyError, Commit, Pose, Snapshot
+from copperlint.assembling import Assembler, AssemblyError, AssemblyHalted, Commit, Pose, Snapshot
 from copperlint.daemon import readviews as rv
 from copperlint.daemon.assembly_store import PlanStore
 from copperlint.daemon.errors import ServiceError
@@ -101,11 +101,11 @@ class SessionBackend:
     ) -> Commit:
         try:
             return self.s.assembly_commit(poses, label, release, expected_state, self.actor)
-        except ServiceError as exc:
-            if not self.stop_on_halt or exc.code not in ("escalated", "paused"):
+        except ServiceError as exc:  # the session paused or escalated: no attempt, nothing saved
+            if exc.code not in AssemblyHalted.CODES:
                 raise
-            self.halted = exc.code  # the run sees it before its next step and stops; nothing was applied
-            return Commit(False, None, None, 0)
+            self.halted = exc.code  # the auto job reports it and hands over to a person
+            raise AssemblyHalted(exc.code, exc.message) from exc
 
     def now(self) -> str | None:
         return _dt.datetime.now(_dt.UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -609,9 +609,7 @@ class AssemblyService:
                     raise
                 holder["card"] = {}  # cancelled as the session closes: the run's result stands without it
             if backend.halted is not None:  # the write guard stopped the run: hand over to a person
-                res["stopped"] = backend.halted
-                res["steps"] = max(0, int(res["steps"]) - 1)  # the refused step did not run
-                res["rolled_back"] = max(0, int(res["rolled_back"]) - 1)
+                res["stopped"] = backend.halted  # the refused step raised AssemblyHalted: not counted
                 res["needs_person"] = True
                 holder["card"]["needs_person"] = True
                 return "done", res
@@ -687,7 +685,7 @@ class AssemblyService:
         if ctx is None:
             return asm.card()
         if asm._blocked(ctx) is None:  # pyright: ignore[reportPrivateUsage]
-            nxt = asm._next(ctx.plan, ctx.doc)  # pyright: ignore[reportPrivateUsage]
+            nxt = asm._next(ctx.plan, ctx.doc, ctx.snap)  # pyright: ignore[reportPrivateUsage]
             if nxt is not None:
                 prep = asm._prep  # pyright: ignore[reportPrivateUsage]
                 if prep is None:

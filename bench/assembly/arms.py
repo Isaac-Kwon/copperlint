@@ -1,8 +1,9 @@
 """Arm registry. An arm runs one prepared board and returns a metrics row; stubs skip with a reason.
 
-To plug in the staged assembly run: implement ``run`` of ``assembly`` (and ``assembly-llm``), return the
-same row (``hard_movable``, ``hard_mm``, ``soft``, ``hpwl_mm``, ``wall_s``, ``candidates``, ``time_capped``;
-LLM arms also ``llm`` with ``requests``, ``tokens_in``, ``tokens_out``, ``invalid``) and drop the ``skip``.
+``assembly`` runs the staged assembly with the default policy over an in-memory backend (``memory.py``) and
+returns the scratch row (``hard_movable``, ``hard_mm``, ``soft``, ``hpwl_mm``, ``wall_s``, ``candidates``,
+``time_capped``) plus the step counts. To plug in ``assembly-llm``: return the same row and ``llm`` with
+``requests``, ``tokens_in``, ``tokens_out``, ``invalid``, and drop the ``skip``.
 """
 
 from __future__ import annotations
@@ -15,9 +16,19 @@ from typing import Any, Final
 
 from copperlint.core.geometry import pad_center_on_board
 from copperlint.core.units import nm_to_mm
+from copperlint.io.kicad_file.writer import patch_board
 from copperlint.pipeline import _load_text_and_board  # pyright: ignore[reportPrivateUsage]
 from copperlint.placing import place_board
 from copperlint.solver.place import PlaceConfig
+from copperlint.solver.place.classify import split_hard
+from copperlint.solver.place.constraints import build_constraints
+
+from .memory import MemoryBackend
+
+MAX_STEPS: Final = 2000
+ASSEMBLY_BOX: Final = 10
+"""The assembly arm's wall-clock box in scratch time caps: past it the remaining stage and floor steps are
+skipped (their parts go to fill), then fill and refine run as usual."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,6 +98,78 @@ def _scratch(board: Path, cfg: RunCfg) -> dict[str, Any]:
     }
 
 
+def _assembly(board: Path, cfg: RunCfg) -> dict[str, Any]:
+    """The staged assembly run with the default policy (plan proposal, review skipped, ``auto`` to the end).
+    The plan's own caps apply per step (default parameters); the whole run is boxed at ``ASSEMBLY_BOX`` times
+    ``cfg.time_cap_s`` (then the clusters left are skipped, flagged ``boxed``)."""
+    from copperlint.assembling import Assembler
+
+    cfg.work.mkdir(parents=True, exist_ok=True)
+    out = cfg.work / ("assembly-" + board.name)
+    t0 = time.monotonic()
+    be = MemoryBackend.load(board, cfg.fab or _default_fab(board))
+    asm = Assembler(be)
+    ops: list[dict[str, Any]] = [] if cfg.seed == 1 else [{"op": "params", "params": {"seed": cfg.seed}}]
+    asm.propose(start="proposal", replace=False, ops=ops, expected=None, dry_run=False)
+    phases: dict[str, int] = {}
+    capped = False
+    boxed = False
+    stopped = "max_steps"
+    for _ in range(MAX_STEPS):
+        card = asm.card()
+        if card["status"] != "ready":
+            stopped = str(card.get("blocked") or card["status"])
+            break
+        capped = capped or bool(card.get("time_capped"))
+        phases[card["phase"]] = phases.get(card["phase"], 0) + 1
+        if card["phase"] in ("stage", "floor") and time.monotonic() - t0 > ASSEMBLY_BOX * cfg.time_cap_s:
+            boxed = True
+            _skip_open_clusters(be)  # one plan write; answering skip per step would prepare each next card
+            asm = Assembler(be)
+            continue
+        res = asm.auto(1)
+        if res["stopped"] not in ("max_steps", "done"):
+            stopped = str(res["stopped"])
+            break
+    wall = time.monotonic() - t0
+    after = be.report()
+    scratch = PlaceConfig(mode="scratch")
+    cons = build_constraints(be.static, be.start, be.routing, be.intent, be.facts, scratch)
+    out.write_bytes(patch_board(be.raw, be.static, be.start, be.placement).encode("utf-8"))
+    s = after["body"]["summary"]
+    log = (be.read_plan() or {}).get("progress", {}).get("log", [])
+    return {
+        "hard_movable": len(split_hard(be.static, cons, after["body"]).movable),
+        "hard_total": s["hard"],
+        "hard_mm": s["hard_magnitude"],
+        "soft": s["soft_cost"],
+        "hpwl_mm": hpwl_mm(out),
+        "wall_s": round(wall, 2),
+        "candidates": 0,
+        "time_capped": capped,
+        "unplaceable": 0,
+        "steps": sum(phases.values()),
+        "phases": dict(sorted(phases.items())),
+        "commits": be.commits,
+        "skipped_steps": sum(1 for e in log if e.get("result") == "skipped"),
+        "stopped": stopped,
+        "boxed": boxed,
+    }
+
+
+def _skip_open_clusters(be: MemoryBackend) -> None:
+    """Mark every cluster still to stage or place skipped (their parts go to fill)."""
+    from copperlint.intent.assembly import model
+
+    doc = be.read_plan() or {}
+    bodies = (doc.get("progress") or {}).get("bodies") or {}
+    for c in doc.get("clusters", []):
+        if c.get("status", "todo") in ("todo", "staged"):
+            c["status"] = "skipped"
+            bodies.pop(c["id"], None)
+    be.write_plan(model.normalize(doc, be.static))
+
+
 def _stub(_board: Path, _cfg: RunCfg) -> dict[str, Any]:
     raise NotImplementedError
 
@@ -95,7 +178,7 @@ ARMS: Final[dict[str, Arm]] = {
     a.name: a
     for a in (
         Arm("scratch", None, _scratch),
-        Arm("assembly", "staged assembly runner not merged yet", _stub),
+        Arm("assembly", None, _assembly),
         Arm("assembly-llm", "staged assembly runner not merged yet; needs an LLM endpoint", _stub, llm=True),
     )
 }
