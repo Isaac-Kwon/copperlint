@@ -25,7 +25,29 @@ copperlint mcp-config          # Claude Code command and generic JSON
 copperlint mcp-config --http   # direct HTTP configuration with the current token
 ```
 
-For Claude Code: `claude mcp add copperlint -- copperlint mcp-stdio`.
+For Claude Code: `claude mcp add copperlint -- copperlint mcp-stdio`. When `copperlint` is not on your `PATH`, register
+the command that `copperlint mcp-config` prints instead; run it inside copperlint's environment (for example
+`uv run copperlint mcp-config`) so it names that environment's Python.
+
+### When the `claude` command is not found
+
+`/mcp` inside Claude Code reconnects, enables or disables servers that are already registered; it cannot add one. If your
+terminal does not find `claude` (for example when you use only the VS Code extension), use either of these:
+
+- **The CLI inside the VS Code extension.** The extension keeps the `claude` program in its folder under
+  `resources/native-binary/`. On Windows, with the newest version folder of the extension:
+
+  ```powershell
+  & "$env:USERPROFILE\.vscode\extensions\anthropic.claude-code-<version>-win32-x64\resources\native-binary\claude.exe" mcp add copperlint -- <command printed by copperlint mcp-config>
+  ```
+
+  This registers the server for this project folder and your account only (Claude Code's default `local` scope).
+
+- **A `.mcp.json` file** in the project folder, holding the generic JSON that `copperlint mcp-config` prints. Claude Code
+  asks once whether to allow the server when the next session starts. The file holds a path that is valid only on your
+  machine, so do not commit it.
+
+Then start a new Claude Code session, or pick copperlint in `/mcp` and reconnect. `/mcp` lists the server and its state.
 
 The server offers 25 tools:
 
@@ -71,3 +93,8 @@ copperlint install-skills              # copies skills/* to ~/.claude/skills
 copperlint install-skills --print-dir  # shows the folder and exits
 copperlint install-skills --force      # overwrite the files of skills that already exist
 ```
+
+The skills are not installed with the package. Run `copperlint install-skills` once (`uv run copperlint install-skills`
+inside copperlint's environment), and again with `--force` after an update to get the new versions. Claude Code reads the
+skills folder when a session starts, so open a new session afterwards; `copperlint-flow`, `copperlint-planner` and
+`copperlint-placer` then appear among its skills. The skills call the MCP server, so register it as well (see above).
