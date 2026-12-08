@@ -42,6 +42,8 @@ SECTIONS: Final = (
     "clocks",
     "analog_channels",
     "ac_couplings",
+    "supply_chains",
+    "ldos",
 )
 MIN_CONVERTER_PADS: Final = 6
 """A converter part has at least this many pads (rules out single-gate and 3-pin parts)."""
@@ -806,6 +808,15 @@ def propose_mixed(
     sections["clocks"], clock_summary = propose_clocks(b, al, conv_rows, conv_pins, entry_id, SOURCE)
     sections["analog_channels"] = propose_channels(b, al, conv_rows, conv_pins, entry_id, SOURCE)
     sections["ac_couplings"], ac_summary = propose_ac_couplings(b, al, conv_rows, conv_pins, entry_id, SOURCE)
+
+    from copperlint.tools.psu_analog_proposer import propose_ldos, propose_supply_chains
+
+    taken = {str(e.get("ic")) for e in sections["regulators"]} | {
+        str(e.get("part")) for e in sections["references"]
+    }
+    skip_ldo = set(conv_rows) | {r for r, fp in enumerate(static.footprints) if al(fp) in taken}
+    sections["supply_chains"] = propose_supply_chains(b, al, sections["filters"], entry_id, SOURCE)
+    sections["ldos"] = propose_ldos(b, al, skip_ldo, entry_id, SOURCE)
 
     summary = {
         "version": PROPOSER_VERSION,

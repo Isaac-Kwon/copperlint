@@ -188,6 +188,21 @@
       "type": "array",
       "items": {"$ref": "#/$defs/acCoupling"}
     },
+    "supply_chains": {
+      "description": "Analog supply chains in order, raw rail first: which loads must sit behind the last stage and which must stay in front of it (PSU-AN-ORDER).",
+      "type": "array",
+      "items": {"$ref": "#/$defs/supplyChain"}
+    },
+    "ldos": {
+      "description": "Linear regulators that feed analog loads: capacitors at the pins, ground return, remote sense and place between source and load (PSU-AN-LDO).",
+      "type": "array",
+      "items": {"$ref": "#/$defs/ldo"}
+    },
+    "decap_requirements": {
+      "description": "Decoupling capacitor sets a vendor asks for per IC and rail: count per value, optionally within a distance (PDN-CAPSET).",
+      "type": "array",
+      "items": {"$ref": "#/$defs/decapRequirement"}
+    },
     "attestations": {"type": "array", "items": {"$ref": "#/$defs/attestation"}}
   },
   "$defs": {
@@ -785,6 +800,62 @@
         "min_signal_hz": {"description": "Lowest signal frequency that must pass; ACNET-CHECK compares the corner 1/(2 pi R C) with it. Required to judge the corner.", "type": "number", "exclusiveMinimum": 0},
         "corner_ratio": {"description": "The corner must lie at least this many times below `min_signal_hz` (default 3, heuristic).", "type": "number", "exclusiveMinimum": 1},
         "max_dist_mm": {"description": "Largest distance of the capacitor from `end_pin`.", "type": "number", "exclusiveMinimum": 0}
+      }
+    },
+    "supplyChain": {
+      "allOf": [{"$ref": "#/$defs/entryBase"}],
+      "type": "object",
+      "required": ["rails"],
+      "unevaluatedProperties": false,
+      "properties": {
+        "rails": {"description": "Net names in supply order, the noisy source first and the cleanest rail last. Neighbouring rails are joined by a series part (ferrite, resistor, inductor or regulator).", "type": "array", "minItems": 2, "uniqueItems": true, "items": {"type": "string", "minLength": 1}},
+        "sensitive_loads": {"description": "Supply pins that must sit on the last rail.", "type": "array", "items": {"$ref": "#/$defs/pinToken"}},
+        "noisy_loads": {"description": "Supply pins that must not sit on the last rail.", "type": "array", "items": {"$ref": "#/$defs/pinToken"}}
+      }
+    },
+    "ldo": {
+      "allOf": [{"$ref": "#/$defs/entryBase"}],
+      "type": "object",
+      "required": ["ic", "input_pin", "output_pin"],
+      "unevaluatedProperties": false,
+      "properties": {
+        "ic": {"$ref": "#/$defs/componentToken"},
+        "input_pin": {"$ref": "#/$defs/pinToken"},
+        "output_pin": {"$ref": "#/$defs/pinToken"},
+        "ground_pin": {"description": "The regulator's ground pin. Default with `ground_nets`: every pad whose pin function reads as a ground.", "$ref": "#/$defs/pinToken"},
+        "ground_nets": {"description": "Ground nets the regulator's ground may sit on (the analog ground). Absent: not judged.", "type": "array", "items": {"type": "string", "minLength": 1}},
+        "loads": {"description": "Supply pins of the loads the regulator feeds.", "type": "array", "items": {"$ref": "#/$defs/pinToken"}},
+        "source": {"description": "A pin of the noisy supply that feeds the input; with `loads`, the regulator must be nearer to a load than to this pin.", "$ref": "#/$defs/pinToken"},
+        "feedback_pin": {"$ref": "#/$defs/pinToken"},
+        "sense": {"description": "`remote`: the feedback (or sense) pin must reach a load pin, directly or through the divider. Absent or `local`: not judged.", "enum": ["local", "remote"]},
+        "max_cap_dist_mm": {"description": "Largest pad distance of the nearest input / output capacitor from the pin.", "type": "number", "exclusiveMinimum": 0}
+      }
+    },
+    "decapRequirement": {
+      "allOf": [{"$ref": "#/$defs/entryBase"}],
+      "type": "object",
+      "required": ["ic", "rail", "items"],
+      "unevaluatedProperties": false,
+      "properties": {
+        "ic": {"$ref": "#/$defs/componentToken"},
+        "rail": {"description": "The supply net the capacitors decouple.", "type": "string", "minLength": 1},
+        "items": {
+          "description": "One row of the vendor's table.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["value_f", "min_count"],
+            "additionalProperties": false,
+            "properties": {
+              "value_f": {"description": "Capacitance in farads.", "type": "number", "exclusiveMinimum": 0},
+              "min_count": {"type": "integer", "minimum": 1},
+              "max_dist_mm": {"description": "Largest pad distance from the IC's nearest pad on the rail; overrides the entry's.", "type": "number", "exclusiveMinimum": 0}
+            }
+          }
+        },
+        "max_dist_mm": {"description": "Distance for every item without its own. Absent: distance is not judged.", "type": "number", "exclusiveMinimum": 0},
+        "value_tolerance": {"description": "Fraction around `value_f` a capacitor value may differ and still count (default 0.2, heuristic).", "type": "number", "minimum": 0}
       }
     },
     "regulator": {

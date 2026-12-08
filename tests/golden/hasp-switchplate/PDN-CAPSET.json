@@ -1,0 +1,19 @@
+{
+  "by_rule": null,
+  "rule": "PDN-CAPSET",
+  "ruleset_entry": {
+    "params": {
+      "value_tolerance": {
+        "source": "(heuristic) a capacitor counts for an item when its value is within this fraction of the item's value",
+        "value": 0.2
+      }
+    },
+    "priority": "P2",
+    "reason": "no approved decap_requirements entry with a usable ic, rail and item",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": []
+}

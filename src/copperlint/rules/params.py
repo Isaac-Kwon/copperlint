@@ -131,6 +131,8 @@ _FIELD_ROWS: Final = (
     ("analog_channels", "order_tol_mm", "MS-INPUT-CHAIN", "order_tol_mm", "group"),
     ("ac_couplings", "max_dist_mm", "ACNET-CHECK", "max_dist_mm", "group"),
     ("ac_couplings", "corner_ratio", "ACNET-CHECK", "corner_ratio", "group"),
+    ("ldos", "max_cap_dist_mm", "PSU-AN-LDO", "max_cap_dist_mm", "group"),
+    ("decap_requirements", "value_tolerance", "PDN-CAPSET", "value_tolerance", "group"),
     ("data_converters", "max_output_resistor_mm", "MS-OUT-DAMP", "max_dist_mm", "group"),
     ("references", "min_edge_mm", "REF-STRESS", "min_edge_mm", "group"),
     ("references", "max_edge_mm", "REF-STRESS", "max_edge_mm", "group"),

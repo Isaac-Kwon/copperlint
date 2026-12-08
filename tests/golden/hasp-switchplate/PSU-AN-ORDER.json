@@ -1,0 +1,14 @@
+{
+  "by_rule": null,
+  "rule": "PSU-AN-ORDER",
+  "ruleset_entry": {
+    "params": {},
+    "priority": "P2",
+    "reason": "no approved supply_chains entry with two or more board rails",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": []
+}

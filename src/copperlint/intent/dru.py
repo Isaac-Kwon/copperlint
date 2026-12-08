@@ -569,6 +569,9 @@ class _Builder:
             "clocks",
             "analog_channels",
             "ac_couplings",
+            "supply_chains",
+            "ldos",
+            "decap_requirements",
         ):
             n = len(self.approved(section))
             if n:

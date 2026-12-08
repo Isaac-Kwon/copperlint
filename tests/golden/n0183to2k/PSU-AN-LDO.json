@@ -1,0 +1,19 @@
+{
+  "by_rule": null,
+  "rule": "PSU-AN-LDO",
+  "ruleset_entry": {
+    "params": {
+      "max_cap_dist_mm": {
+        "source": "(heuristic) largest pad distance of the nearest input / output capacitor from the regulator pin; regulator data sheets say 'close to the pin' and give no number (TI SLVA072 wording not fetched)",
+        "value": 5.0
+      }
+    },
+    "priority": "P2",
+    "reason": "no approved ldos entry whose input and output pins sit on nets",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": []
+}

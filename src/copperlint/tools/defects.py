@@ -1572,5 +1572,10 @@ def _register_second_wave() -> None:
     GENERATORS.update(defects_psu_next.GENERATORS_PSU_NEXT)
     RULE_OF_KIND.update(defects_psu_next.RULE_OF_KIND_PSU_NEXT)
 
+    from copperlint.tools import defects_psu_analog
+
+    GENERATORS.update(defects_psu_analog.GENERATORS_PSU_ANALOG)
+    RULE_OF_KIND.update(defects_psu_analog.RULE_OF_KIND_PSU_ANALOG)
+
 
 _register_second_wave()

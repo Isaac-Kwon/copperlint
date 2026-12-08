@@ -327,6 +327,38 @@ ac_couplings:                    # ACNET-CHECK
     provenance: {by: human}
     status: proposed
 
+supply_chains:                   # PSU-AN-ORDER
+  - id: AVDD_CHAIN
+    rails: [VDD_3V3, AVDD_3V3]
+    sensitive_loads: [U_ADC.5]
+    noisy_loads: [U_MCU.1]
+    provenance: {by: human}
+    status: proposed
+
+ldos:                            # PSU-AN-LDO
+  - id: LDO_AN
+    ic: U_LDO
+    input_pin: U_LDO.1
+    output_pin: U_LDO.5
+    ground_nets: [AGND]
+    loads: [U_ADC.5]
+    source: U_MCU.1
+    provenance: {by: human}
+    status: proposed
+
+decap_requirements:              # PDN-CAPSET
+  - id: ADC_AVDD_SET
+    ic: U_ADC
+    rail: AVDD_3V3
+    items:
+      - {value_f: 1.0e-7, min_count: 2, max_dist_mm: 3}
+      - {value_f: 1.0e-5, min_count: 1}
+    citations:
+      - ref_text: "ADC datasheet, supply decoupling table for AVDD"
+        quote: "two 100 nF capacitors within 3 mm of the AVDD pin and one 10 uF"
+    provenance: {by: human}
+    status: proposed
+
 locks:
   - id: LOCK_HOLES
     components: [MH1]

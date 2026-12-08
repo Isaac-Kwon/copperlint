@@ -46,6 +46,9 @@ LIST_KINDS: Final = (
     "clocks",
     "analog_channels",
     "ac_couplings",
+    "supply_chains",
+    "ldos",
+    "decap_requirements",
 )
 SINGLETON_KINDS: Final = ("board", "decap")
 RULES_KIND: Final = "rules"
@@ -127,6 +130,17 @@ TOKEN_SPECS: Final[dict[str, tuple[_Spec, ...]]] = {
     "clocks": ((("source",), "pin"), (("sources", "*"), "pin"), (("loads", "*"), "pin")),
     "analog_channels": ((("stages", "*", "parts", "*"), "tok"), (("stages", "*", "pin"), "pin")),
     "ac_couplings": ((("cap",), "tok"), (("bias_parts", "*"), "tok"), (("end_pin",), "pin")),
+    "supply_chains": ((("sensitive_loads", "*"), "pin"), (("noisy_loads", "*"), "pin")),
+    "ldos": (
+        (("ic",), "tok"),
+        (("input_pin",), "pin"),
+        (("output_pin",), "pin"),
+        (("ground_pin",), "pin"),
+        (("source",), "pin"),
+        (("feedback_pin",), "pin"),
+        (("loads", "*"), "pin"),
+    ),
+    "decap_requirements": ((("ic",), "tok"),),
     "constraints": (
         (("a",), "any"),
         (("b",), "any"),
@@ -157,6 +171,8 @@ SET_FIELDS: Final = frozenset(
         "analog_supply_pins",
         "digital_supply_pins",
         "ground_pins",
+        "sensitive_loads",
+        "noisy_loads",
         "load_pins",
         "caps",
         "heat_sources",

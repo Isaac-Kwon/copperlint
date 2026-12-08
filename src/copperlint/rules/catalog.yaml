@@ -83,6 +83,9 @@ rules:
   - {id: MS-INPUT-CHAIN, tier: SOFT, stage: placement, milestone: M4, status: implemented}
   - {id: ACNET-CHECK, tier: SOFT, stage: placement, milestone: M4, status: implemented}
   - {id: MS-OUT-DAMP, tier: SOFT, stage: placement, milestone: M4, status: implemented}
+  - {id: PSU-AN-ORDER, tier: SOFT, stage: placement, milestone: M4, status: implemented}
+  - {id: PSU-AN-LDO, tier: SOFT, stage: placement, milestone: M4, status: implemented}
+  - {id: PDN-CAPSET, tier: SOFT, stage: placement, milestone: M4, status: implemented}
 
   - {id: PWR-LOOP-VIA, tier: SOFT, stage: routing, milestone: M4, status: implemented}
   - {id: PWR-LOOP-IMAGE, tier: SOFT, stage: routing, milestone: M4, status: implemented}

@@ -114,7 +114,7 @@ def _move_part(
     rule: str,
     row: int,
     target_row: int,
-    target_pad: int,
+    target_pad: int | Sequence[int],
     sweep: Sequence[tuple[str, int, float | None]],
     limit: int,
     intent: Mapping[str, Any],
@@ -125,12 +125,18 @@ def _move_part(
     any_pad: bool = False,
     pads: list[int] | None = None,
 ) -> list[Result]:
+    """Move part ``row`` away from the target pad at each sweep distance. ``pads`` (default the part's signal
+    pads) are the pads whose distance to the target is set."""
     fp = ctx.static.footprints[row]
     if pads is None:
         pads = [i for i, p in enumerate(fp.pads) if p.net is not None] if any_pad else _signal_pads(ctx, row)
     if not pads or bool(ctx.placement.locked[row]):
         return _skips(kind, variant, f"{fp.ref} is locked or has no signal pad", sweep)
-    targets = D._pad_centres(ctx.static.footprints[target_row], [target_pad], ctx.pose(target_row))
+    targets = D._pad_centres(
+        ctx.static.footprints[target_row],
+        [target_pad] if isinstance(target_pad, int) else list(target_pad),
+        ctx.pose(target_row),
+    )
     out: list[Result] = []
     for label, d, factor in sweep:
         if check_base and ctx.base_max(rule, fp.ref) >= nm_to_mm(d):
