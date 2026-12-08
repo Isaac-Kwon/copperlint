@@ -203,6 +203,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     from copperlint.tools.intent_cli import add_parser as add_intent_parser
 
     add_intent_parser(sub)
+    from copperlint.tools.dru_cli import add_parser as add_dru_parser
+
+    add_dru_parser(sub)
     try:
         ns = parser.parse_args(args)
     except SystemExit as exc:
@@ -238,6 +241,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         from copperlint.tools.intent_cli import run as run_intent
 
         return run_intent(ns)
+    if ns.command == "dru":
+        from copperlint.tools.dru_cli import run as run_dru
+
+        return run_dru(ns)
     return EXIT_CLEAN
 
 
