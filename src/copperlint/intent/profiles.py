@@ -14,6 +14,11 @@ Two kinds of value, kept apart:
   from the interface entry's ``params``. A missing one is listed as "profile incomplete"; it is never
   replaced by a guess. Inputs under ``optional`` are used when given and are not reported when absent.
 
+A ``limit_values`` list sets a rule parameter on every bound net with its own citations (the return-via
+radius of a multi-gigabit class, for example). A required or optional input with a ``matched_group`` field
+proposes one ``matched_groups`` entry over the positive nets of the bound pairs (the lane group whose delay
+skew TIMING-DELAY judges).
+
 An ``esd`` section marks the bound nets as lines that leave the board: the expansion proposes a per-net
 ``ESD-FIRST.check_unprotected`` limit for each, so a connector pad on such a net with no protection part on
 its net is reported. Bind the nets as they are at the connector (before a series part or a choke).
@@ -207,12 +212,37 @@ def expand(
                 "the line leaves the board: it needs a protection part on its net at the connector",
                 _list(esd.get("citations")),
             )
+    # protocol-class limit values (a rule parameter the interface class sets, with its citations)
+    for lv in _list(profile.get("limit_values")):
+        lvm = _map(lv)
+        for net in nets:
+            limit(
+                str(lvm["rule"]),
+                str(lvm["param"]),
+                lvm["value"],
+                net,
+                str(lvm.get("why", "interface class value")),
+                _list(lvm.get("citations")),
+            )
     optional = _map(profile.get("optional"))
     for key, req in [*required.items(), *optional.items()]:
         spec = _map(req)
         given = params.get(key)
         if given is None:
             continue
+        grp = _map(spec.get("matched_group"))
+        if grp:
+            members = sorted({p for p, _ in pairs}) if pairs else nets
+            add(
+                "matched_groups",
+                {
+                    "id": _id(iid, "delay"),
+                    "provenance": _prov(profile, iid, f"{key} given by the interface entry"),
+                    "status": "proposed",
+                    "nets": members,
+                    str(grp["field"]): given,
+                },
+            )
         for target in _list(spec.get("limits")):
             t = _map(target)
             for net in nets:

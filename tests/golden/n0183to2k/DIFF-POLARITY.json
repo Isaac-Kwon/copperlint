@@ -1,0 +1,19 @@
+{
+  "by_rule": null,
+  "rule": "DIFF-POLARITY",
+  "ruleset_entry": {
+    "params": {
+      "allow_inversion": {
+        "source": "off by default: a crossed link is reported. Set it on a net (per-instance limit) whose receiver supports polarity inversion for that lane (PCIe, SATA, USB 3 and many JESD204 / LVDS receivers do; the part's data sheet says); the rule cannot read the capability",
+        "value": false
+      }
+    },
+    "priority": "P2",
+    "reason": "no two differential pairs are joined by series parts",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": []
+}

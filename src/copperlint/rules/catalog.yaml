@@ -31,6 +31,9 @@ rules:
   - {id: AREA, tier: SOFT, stage: placement, milestone: M2, status: implemented}
   - {id: ORIENT, tier: SOFT, stage: placement, milestone: M2, status: implemented}
   - {id: TIMING-LEN, tier: HARD, stage: routing, milestone: M2, status: implemented}
+  - {id: TIMING-DELAY, tier: SOFT, stage: routing, milestone: M4, status: implemented}
+  - {id: DIFF-POLARITY, tier: SOFT, stage: placement, milestone: M4, status: implemented}
+  - {id: STACK-REF, tier: SOFT, stage: routing, milestone: M4, status: implemented}
   - {id: PROX-DECAP-TOPO, tier: SOFT, stage: both, milestone: M5, status: implemented}
   - {id: PROX-DECAP-HOME, tier: SOFT, stage: placement, milestone: M4, status: implemented}
   - {id: DIFF-COUPLE, tier: SOFT, stage: routing, milestone: M2, status: implemented}

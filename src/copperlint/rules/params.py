@@ -82,7 +82,7 @@ ParamOverrides = Mapping[str, Mapping[str, ParamValue]]
 INTENT_KEY: Final = "rules"
 DRC_SOURCE: Final = "kicad_drc_exclusion"
 """Provenance source of the entries derived from a KiCad project's DRC exclusions."""
-_REAL_UNITS: Final = frozenset({"mm", "mm2", "ratio", "deg"})
+_REAL_UNITS: Final = frozenset({"mm", "mm2", "ratio", "deg", "ps"})
 """Parameters in these units take fractions even when their default is a whole number."""
 TOPO: Final = "PROX-DECAP-TOPO"
 _PARAMS_SECTIONS: Final = frozenset({"proximity_rules", "hot_loops"})
@@ -94,6 +94,8 @@ _FIELD_ROWS: Final = (
     ("matched_groups", "max_length_mm", "TIMING-PROXY-MAX", "max_length_mm", "group"),
     ("matched_groups", "max_skew_mm", "TIMING-LEN", "max_skew_mm", "group"),
     ("matched_groups", "max_length_mm", "TIMING-LEN", "max_length_mm", "group"),
+    ("matched_groups", "max_delay_skew_ps", "TIMING-DELAY", "max_delay_skew_ps", "group"),
+    ("matched_groups", "max_delay_ps", "TIMING-DELAY", "max_delay_ps", "group"),
     ("diff_pairs", "max_skew_mm", "DIFF-COUPLE", "max_skew_mm", "group"),
     ("diff_pairs", "max_uncoupled_mm", "DIFF-COUPLE", "max_uncoupled_mm", "group"),
     ("thermal_pairs", "min_distance_mm", "THERM-SEP", "min_distance_mm", "pair"),

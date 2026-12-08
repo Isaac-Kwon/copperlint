@@ -521,7 +521,10 @@
           "items": {"type": "string", "minLength": 1}
         },
         "max_length_mm": {"type": "number", "exclusiveMinimum": 0},
-        "max_skew_mm": {"type": "number", "minimum": 0}
+        "max_skew_mm": {"type": "number", "minimum": 0},
+        "max_delay_ps": {"description": "Longest propagation delay of any item (TIMING-DELAY), ps; layer-specific effective permittivity, via barrels and package delays included.", "type": "number", "exclusiveMinimum": 0},
+        "max_delay_skew_ps": {"description": "Largest allowed difference between the longest and shortest item delay (TIMING-DELAY), ps.", "type": "number", "minimum": 0},
+        "package_delay_ps": {"description": "Package pin-to-pad delay per item (net name or chain text as in `nets`), ps: added to the routed delay. Required input from the converter / FPGA datasheet; an item without one is judged on copper alone and the finding says so.", "type": "object", "additionalProperties": {"type": "number", "minimum": 0}}
       }
     },
     "diffPair": {

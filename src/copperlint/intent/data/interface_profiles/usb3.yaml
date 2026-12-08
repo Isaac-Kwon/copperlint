@@ -39,3 +39,16 @@ optional:
     unit: pF
     why: "SuperSpeed ESD arrays are 0.2 to 0.5 pF parts in vendor datasheets; the budget is the SoC vendor's"
     limits: [{rule: ESD-CAP, param: max_cap_pf}]
+limit_values:
+  - rule: RET-VIA
+    param: max_return_via_mm
+    value: 1.27
+    why: "multi-gigabit class: ground return via within 50 mil (1.27 mm) of a layer-changing signal via; the general fast-net default stays 5.08 mm"
+    citations:
+      - title: "TI SNLA426, High-Speed PCB Layout for PCIe Gen 5"
+        url: https://ti.com/lit/pdf/snla426
+        ref_text: "TI SNLA426 (secondary, search extract paraphrase, 2026-12-08)"
+        quote: "stitching vias symmetrically within 50 mils center-to-center of the signal transition vias"
+      - title: "AMD UG863, Required Memory Routing Guidelines for All Interfaces, items 9 and 10"
+        ref_text: "AMD UG863 (secondary, as recorded in the return-path review; not re-fetched)"
+        quote: "ground via within 50 mil of a signal via"

@@ -26,3 +26,8 @@ required:
     unit: mm
     why: "intra-pair skew budget is implementation level (TI SNLA302 suggests about 5 mm / 30 ps for one family)"
     limits: [{rule: DIFF-COUPLE, param: max_skew_mm}]
+optional:
+  max_lane_skew_ps:
+    unit: ps
+    why: "lane-to-lane (and lane-to-clock) delay window is set by the receiver; implementation level"
+    matched_group: {field: max_delay_skew_ps}

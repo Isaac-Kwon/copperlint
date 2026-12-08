@@ -38,7 +38,7 @@ def violation_id(rule: str, ids: Sequence[str], discriminator: str) -> str:
 
 
 def convert_measure(value: int, unit: Unit) -> float | int:
-    """Base units to report units: nm to mm, nm2 to mm2, mdeg to deg, ppm to ratio, uV to mV."""
+    """Base units to report units: nm to mm, nm2 to mm2, mdeg to deg, ppm to ratio, uV to mV, fs to ps."""
     if unit == "mm":
         return nm_to_mm(value)
     if unit == "mm2":
@@ -48,6 +48,8 @@ def convert_measure(value: int, unit: Unit) -> float | int:
     if unit == "ratio":
         return value / 1_000_000
     if unit == "mV":  # base unit is the microvolt (one correctly rounded division)
+        return value / 1_000
+    if unit == "ps":  # base unit is the femtosecond
         return value / 1_000
     return int(value)
 

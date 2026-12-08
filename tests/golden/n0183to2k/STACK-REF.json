@@ -1,0 +1,39 @@
+{
+  "by_rule": null,
+  "rule": "STACK-REF",
+  "ruleset_entry": {
+    "needs": [
+      "tracks",
+      "zones"
+    ],
+    "params": {
+      "min_ref_coverage": {
+        "source": "provisional default, as RET-VIA: a layer is a reference plane if its plane pours cover at least this share of the board outline area",
+        "value": 0.5
+      },
+      "min_run_mm": {
+        "source": "heuristic: a layer carrying less of the judged nets than this (breakouts, pad entries) is not judged",
+        "value": 2.0
+      },
+      "orthogonal_share": {
+        "source": "heuristic: two adjacent signal layers count as orthogonal when this share of the copper length of one runs horizontally and this share of the other runs vertically",
+        "value": 0.7
+      },
+      "power_reference": {
+        "source": "heuristic: flag judged copper whose only adjacent plane is a supply plane (return current then goes through the decoupling capacitors); allow turns the check off for boards that reference supply planes by design",
+        "value": "flag"
+      },
+      "scope": {
+        "source": "provisional default: controlled = nets of an approved net class with an impedance target or the kind high_speed; classified = also the fast-signal, pair and clock nets RET-VIA judges",
+        "value": "controlled"
+      }
+    },
+    "priority": "P2",
+    "reason": "no approved net class sets an impedance target or kind high_speed",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": []
+}

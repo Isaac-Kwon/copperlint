@@ -192,3 +192,45 @@ def test_hdmi_profile_ships_impedance_and_asks_for_the_disputed_tolerance() -> N
     (nc,) = e.entries["net_classes"]
     assert nc["diff_impedance_ohm"] == 100 and "impedance_tol_pct" not in nc and nc["citations"]
     assert len(e.incomplete) == 2
+
+
+def test_multi_gigabit_profiles_propose_the_tight_return_via_radius() -> None:
+    for name in ("pcie", "usb3", "jesd204"):
+        ref = f"builtin:{name}@1"
+        e = expand(
+            load_profile(ref),
+            iface(ref, bind={"pairs": [{"p": "TXP", "n": "TXN"}]}, params={"gen": 3}),
+            known_nets=NETS,
+        )
+        rv = [x for x in e.entries["limits"] if x["rule"] == "RET-VIA"]
+        assert {(x["param"], x["value"], x["on"]["net"]) for x in rv} == {
+            ("max_return_via_mm", 1.27, "TXP"),
+            ("max_return_via_mm", 1.27, "TXN"),
+        }
+        assert all(x["status"] == "proposed" and x["citations"] for x in rv)
+        assert schema_findings(e.draft("t")) == []
+
+
+def test_other_classes_keep_the_default_radius() -> None:
+    for name in ("usb2", "lvds", "spi"):
+        ref = f"builtin:{name}@1"
+        body = load_profile(ref)
+        assert "limit_values" not in body
+
+
+def test_lane_skew_input_proposes_a_delay_group_over_the_positive_nets() -> None:
+    ref = "builtin:jesd204@1"
+    e = expand(
+        load_profile(ref),
+        iface(
+            ref,
+            bind={"pairs": [{"p": "DP", "n": "DM"}, {"p": "TXP", "n": "TXN"}]},
+            params={"max_lane_skew_ps": 12.5},
+        ),
+        known_nets=NETS,
+    )
+    (g,) = e.entries["matched_groups"]
+    assert g["nets"] == ["DP", "TXP"] and g["max_delay_skew_ps"] == 12.5 and g["status"] == "proposed"
+    assert schema_findings(e.draft("t")) == []
+    none = expand(load_profile(ref), iface(ref, bind={"pairs": [{"p": "DP", "n": "DM"}]}), known_nets=NETS)
+    assert "matched_groups" not in none.entries

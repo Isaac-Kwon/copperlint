@@ -1,0 +1,40 @@
+{
+  "by_rule": null,
+  "rule": "TIMING-DELAY",
+  "ruleset_entry": {
+    "needs": [
+      "tracks",
+      "vias",
+      "zones"
+    ],
+    "params": {
+      "default_mask_dk": {
+        "source": "heuristic: relative permittivity of the solder mask when the stack-up does not list it (commonly quoted 3.2 to 4.0)",
+        "value": 3.5
+      },
+      "default_mask_um": {
+        "source": "heuristic: solder mask thickness over an outer-layer trace when the stack-up does not list the mask (liquid photoimageable mask is commonly 12 to 25 um); 0 turns the mask correction off for such boards",
+        "value": 20.0
+      },
+      "max_delay_ps": {
+        "source": "no default: 0 means the group states no maximum delay; a group's own max_delay_ps (or a limits entry on the group) sets it",
+        "value": 0.0
+      },
+      "max_delay_skew_ps": {
+        "source": "no default: -1 means the group states no delay skew limit; a group's own max_delay_skew_ps (or a limits entry on the group) sets it; lane-to-lane windows are set by the converter and FPGA datasheets (implementation level)",
+        "value": -1.0
+      },
+      "min_ref_coverage": {
+        "source": "provisional default, as RET-VIA: a layer is a reference plane if its plane pours cover at least this share of the board outline area",
+        "value": 0.5
+      }
+    },
+    "priority": "P2",
+    "reason": "no matched group in the intent sets a delay or delay skew limit",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": []
+}
