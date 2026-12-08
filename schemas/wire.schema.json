@@ -1,0 +1,170 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://copperlint.dev/schemas/wire@0.json",
+  "title": "copperlint local wiring result",
+  "description": "Result of one `copperlint wire` run. Version @0 may change until the contracts freeze at @1. Split like the report: `envelope` (time, wall clock, tool, body hash; never compared) and `body` (byte-identical for the same board, groups and options, except the optional `drc` block which carries the KiCad version). Positions are KiCad board coordinates (y down), mm.",
+  "type": "object",
+  "required": ["schema", "envelope", "body"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"const": "copperlint/wire@0"},
+    "envelope": {
+      "type": "object",
+      "required": ["generated_at", "tool", "body_hash"],
+      "additionalProperties": false,
+      "properties": {
+        "generated_at": {"type": "string", "format": "date-time"},
+        "wall_s": {"type": "number", "minimum": 0},
+        "tool": {
+          "type": "object",
+          "required": ["name", "version"],
+          "additionalProperties": false,
+          "properties": {"name": {"const": "copperlint"}, "version": {"type": "string"}}
+        },
+        "body_hash": {"$ref": "#/$defs/hash"}
+      }
+    },
+    "body": {
+      "type": "object",
+      "required": ["input_hash", "groups", "counts", "routed", "unrouted", "already_connected", "rules", "notes"],
+      "additionalProperties": false,
+      "properties": {
+        "input_hash": {"$ref": "#/$defs/hash"},
+        "groups": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "kind", "lead", "members", "routed", "unrouted", "connected"],
+            "additionalProperties": false,
+            "properties": {
+              "id": {"type": "string"},
+              "kind": {"enum": ["decap", "xtal", "intent"]},
+              "lead": {"type": "string"},
+              "members": {"type": "array", "items": {"type": "string"}},
+              "routed": {"type": "integer", "minimum": 0},
+              "unrouted": {"type": "integer", "minimum": 0},
+              "connected": {"type": "integer", "minimum": 0}
+            }
+          }
+        },
+        "counts": {
+          "type": "object",
+          "required": ["routed", "unrouted", "connected", "tracks"],
+          "additionalProperties": false,
+          "properties": {
+            "routed": {"type": "integer", "minimum": 0},
+            "unrouted": {"type": "integer", "minimum": 0},
+            "connected": {"type": "integer", "minimum": 0},
+            "tracks": {"type": "integer", "minimum": 0}
+          }
+        },
+        "routed": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["group", "net", "from", "to", "layer", "shape", "width_mm", "length_mm", "tracks"],
+            "additionalProperties": false,
+            "properties": {
+              "group": {"type": "string"},
+              "net": {"type": "string"},
+              "from": {"type": "string", "description": "REF.pad"},
+              "to": {"type": "string"},
+              "layer": {"type": "string"},
+              "shape": {"enum": ["straight", "L-h", "L-v"]},
+              "width_mm": {"type": "number"},
+              "length_mm": {"type": "number"},
+              "tracks": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "object",
+                  "required": ["uuid", "start_mm", "end_mm"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "uuid": {"type": "string"},
+                    "start_mm": {"$ref": "#/$defs/point"},
+                    "end_mm": {"$ref": "#/$defs/point"}
+                  }
+                }
+              }
+            }
+          }
+        },
+        "unrouted": {"type": "array", "items": {"$ref": "#/$defs/pair_without_copper"}},
+        "already_connected": {"type": "array", "items": {"$ref": "#/$defs/pair_without_copper"}},
+        "rules": {
+          "type": "object",
+          "required": ["default", "hole_clearance_mm", "edge_clearance_mm", "zone_clearance_mm", "margin_mm", "width_sources"],
+          "additionalProperties": false,
+          "properties": {
+            "default": {
+              "type": "object",
+              "required": ["width_mm", "clearance_mm"],
+              "additionalProperties": false,
+              "properties": {"width_mm": {"type": "number"}, "clearance_mm": {"type": "number"}}
+            },
+            "hole_clearance_mm": {"type": "number"},
+            "edge_clearance_mm": {"type": "number"},
+            "zone_clearance_mm": {"type": "number"},
+            "margin_mm": {"type": "number"},
+            "width_sources": {"type": "object", "additionalProperties": {"type": "integer"}}
+          }
+        },
+        "notes": {"type": "array", "items": {"type": "string"}},
+        "lint_before": {"$ref": "#/$defs/lint"},
+        "lint_after": {"$ref": "#/$defs/lint"},
+        "drc": {
+          "type": "object",
+          "required": ["before", "after", "changed_types", "findings_on_new_tracks", "worse_types", "clean"],
+          "properties": {
+            "before": {"type": "object", "additionalProperties": {"type": "integer"}},
+            "after": {"type": "object", "additionalProperties": {"type": "integer"}},
+            "changed_types": {"type": "object"},
+            "findings_on_new_tracks": {"type": "array"},
+            "worse_types": {"type": "array", "items": {"type": "string"}},
+            "clean": {"type": "boolean"},
+            "kicad_version": {"type": "string"}
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "hash": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "point": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+    "pair_without_copper": {
+      "type": "object",
+      "required": ["group", "net", "from", "to", "reason"],
+      "additionalProperties": false,
+      "properties": {
+        "group": {"type": "string"},
+        "net": {"type": "string"},
+        "from": {"type": "string"},
+        "to": {"type": "string"},
+        "reason": {"type": "string"}
+      }
+    },
+    "lint": {
+      "type": "object",
+      "required": ["hard", "soft_cost", "prox_decap_topo", "state_hash"],
+      "additionalProperties": false,
+      "properties": {
+        "hard": {"type": "integer"},
+        "soft_cost": {"type": "number"},
+        "state_hash": {"$ref": "#/$defs/hash"},
+        "prox_decap_topo": {
+          "type": "object",
+          "required": ["status", "findings", "instances_checked", "instances_fired", "unknown_unrouted"],
+          "additionalProperties": false,
+          "properties": {
+            "status": {"type": "string"},
+            "findings": {"type": "integer"},
+            "instances_checked": {"type": "integer"},
+            "instances_fired": {"type": "integer"},
+            "unknown_unrouted": {"type": "integer"}
+          }
+        }
+      }
+    }
+  }
+}

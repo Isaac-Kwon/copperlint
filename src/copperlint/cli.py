@@ -143,6 +143,33 @@ def _cmd_place(ns: argparse.Namespace) -> int:
     return EXIT_HARD if outcome.result["body"]["score_after"]["hard"] else EXIT_CLEAN
 
 
+def _cmd_wire(ns: argparse.Namespace) -> int:
+    from copperlint.pipeline import PipelineError
+    from copperlint.wiring import summary_text as wire_summary
+    from copperlint.wiring import wire_board
+
+    groups = [g for item in ns.groups for g in item.split(",") if g]
+    try:
+        outcome = wire_board(
+            ns.board,
+            ns.out,
+            groups=groups,
+            fab=ns.fab,
+            intent=ns.intent,
+            result_path=ns.result,
+            overwrite_copy=ns.overwrite_copy,
+            lint_after=ns.lint,
+            verify_drc=ns.verify_drc,
+        )
+    except (PipelineError, ValueError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    sys.stdout.write(wire_summary(outcome.result))
+    sys.stdout.write(f"wrote {outcome.out} and {outcome.result_path}\n")
+    drc = outcome.result["body"].get("drc")
+    return EXIT_HARD if drc is not None and not drc["clean"] else EXIT_CLEAN
+
+
 class _Parser(argparse.ArgumentParser):
     def error(self, message: str) -> Any:  # argparse exits 2 by default; keep that, say it plainly
         self.print_usage(sys.stderr)
@@ -197,6 +224,31 @@ def main(argv: Sequence[str] | None = None) -> int:
     pl.add_argument("--result", type=Path, help="result file (default: <out>.place.json)")
     pl.add_argument("--moves", type=Path, help="write the accepted-move log (JSON lines) here")
     pl.add_argument("--overwrite-copy", action="store_true", help="replace an existing output copy")
+    wi = sub.add_parser(
+        "wire",
+        help="join pad pairs inside placement groups with straight or L tracks; writes a separate copy",
+    )
+    wi.add_argument("board", type=Path)
+    wi.add_argument("-o", "--out", type=Path, required=True, help="path of the new .kicad_pcb copy")
+    wi.add_argument(
+        "--groups",
+        action="append",
+        required=True,
+        metavar="ID[,ID...]",
+        help="groups to wire: 'all', exact ids (decap:<key>, xtal:<key>, intent ids) or a prefix ending in *",
+    )
+    wi.add_argument("--fab", help="fab profile name or path")
+    wi.add_argument("--intent", type=Path, help="design intent YAML (approved groups)")
+    wi.add_argument("--result", type=Path, help="result file (default: <out>.wire.json)")
+    wi.add_argument(
+        "--lint", action="store_true", help="also lint before and after and report PROX-DECAP-TOPO"
+    )
+    wi.add_argument(
+        "--verify-drc",
+        action="store_true",
+        help="run kicad-cli DRC on input and copy; exit 1 on new findings",
+    )
+    wi.add_argument("--overwrite-copy", action="store_true", help="replace an existing output copy")
     from copperlint.daemon.cli import add_parsers as add_daemon_parsers
 
     add_daemon_parsers(sub)
@@ -223,6 +275,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _cmd_facts(ns)
     if ns.command == "place":
         return _cmd_place(ns)
+    if ns.command == "wire":
+        return _cmd_wire(ns)
     if ns.command == "render":
         from copperlint.render.cli import run as run_render
 

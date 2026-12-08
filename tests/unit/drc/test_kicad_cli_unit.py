@@ -41,3 +41,16 @@ def test_parse_pos_csv_and_version() -> None:
     assert kc.parse_version("10.0.4\n") == (10, 0, 4) and kc.parse_version("x") is None
     with pytest.raises(kc.KicadCliError):
         kc.parse_pos_csv("Ref,Val\nC1,2\n")
+
+
+def test_minimal_project_keeps_the_given_net_classes_and_drops_exclusions() -> None:
+    base = {
+        "net_settings": {"classes": [{"name": "Default", "clearance": 0.3}]},
+        "board": {"design_settings": {"drc_exclusions": ["x"], "rules": {"min_clearance": 0.1}}},
+    }
+    doc = json.loads(kc.minimal_project_json(base))
+    assert doc["net_settings"] == base["net_settings"]
+    ds = doc["board"]["design_settings"]
+    assert ds["rules"] == {"min_clearance": 0.1} and "drc_exclusions" not in ds
+    assert set(ds["rule_severities"].values()) == {"error"}
+    assert "drc_exclusions" in base["board"]["design_settings"]  # the input is not modified

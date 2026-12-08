@@ -11,6 +11,9 @@ every other byte stays as it was, so ``apply_poses(text, unchanged) == text``. F
 * points of zones inside the footprint (stored in board coordinates) are rotated about the old origin and
   moved with it.
 
+New tracks (``add_tracks``) are inserted as ``(segment ...)`` items after the last existing track, via or arc
+(before the closing parenthesis when there is none); nothing else in the text is touched.
+
 Side and lock are never written (side changes are not supported; locks of an offline session are session
 holds). Coordinates are KiCad board coordinates in nm (not the board-local model frame), angles int
 millidegrees. Numbers are written as exact decimals in mm / degrees with trailing zeros stripped.
@@ -23,18 +26,20 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 
 from copperlint.core.geometry import rotate
-from copperlint.core.model import BoardStatic, Placement
+from copperlint.core.model import BoardStatic, Placement, Track
 from copperlint.core.units import FULL_TURN_MDEG, deg_to_mdeg, mm_to_nm
 
 __all__ = [
     "FilePose",
     "WriterError",
+    "add_tracks",
     "apply_poses",
     "board_layers",
     "file_poses",
     "format_deg",
     "format_mm",
     "patch_board",
+    "zone_clearances",
 ]
 
 _TOKEN = re.compile(r'\(|\)|"(?:[^"\\]|\\.)*"|[^\s()"]+', re.DOTALL)
@@ -353,3 +358,58 @@ def patch_board(text: str, static: BoardStatic, start: Placement, result: Placem
         if before != after:
             poses[fp.fp_uuid] = (after[0] + ox, after[1] + oy, after[2])
     return apply_poses(text, poses)
+
+
+# --------------------------------------------------------------------------- tracks
+
+
+def _quote(name: str) -> str:
+    return '"' + name.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def add_tracks(text: str, tracks: Sequence[Track], origin: tuple[int, int] = (0, 0)) -> str:
+    """``text`` with ``tracks`` (board-local frame, ``origin`` added back) appended as segments.
+
+    Every other byte stays as it was. A track needs a net and a uuid. The new items use the file's
+    line ending and one tab of indentation, like KiCad writes them."""
+    if not tracks:
+        return text
+    nl = "\r\n" if "\r\n" in text else "\n"
+    ox, oy = origin
+    items: list[str] = []
+    for t in tracks:
+        if t.net is None or t.uuid is None:
+            raise WriterError("a new track needs a net and a uuid")
+        lines = (
+            "\t(segment",
+            f"\t\t(start {format_mm(t.start[0] + ox)} {format_mm(t.start[1] + oy)})",
+            f"\t\t(end {format_mm(t.end[0] + ox)} {format_mm(t.end[1] + oy)})",
+            f"\t\t(width {format_mm(t.width)})",
+            f"\t\t(layer {_quote(t.layer)})",
+            f"\t\t(net {_quote(t.net)})",
+            f'\t\t(uuid "{t.uuid}")',
+            "\t)",
+        )
+        items.append(nl.join(lines))
+    block = nl.join(items)
+    last = _top_level(text, frozenset({"segment", "via", "arc"}))
+    if last:
+        at = max(n.end for n in last)
+        return text[:at] + nl + block + text[at:]
+    close = text.rstrip().rfind(")")
+    if close < 0:
+        raise WriterError("board text has no closing parenthesis")
+    return text[:close] + block + nl + text[close:]
+
+
+def zone_clearances(text: str) -> list[int]:
+    """The local clearance (nm) of every zone that sets one (``(connect_pads (clearance ..))``)."""
+    out: list[int] = []
+    for zone in _top_level(text, frozenset({"zone"})):
+        cp = zone.find("connect_pads")
+        node = cp.find("clearance") if cp is not None else None
+        if node is not None:
+            a = node.atoms()
+            if a and _NUMBER.match(a[0].text):
+                out.append(mm_to_nm(a[0].text))
+    return out

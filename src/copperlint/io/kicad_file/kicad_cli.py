@@ -114,12 +114,16 @@ def locate_kicad_cli(env: dict[str, str] | None = None) -> Path | None:
     return None
 
 
-def minimal_project_json() -> str:
-    """A project file copperlint controls: every check is pinned to ``error``."""
-    doc = {
-        "meta": {"filename": "board.kicad_pro", "version": 3},
-        "board": {"design_settings": {"rule_severities": {k: "error" for k in DRC_CHECK_KEYS}}},
-    }
+def minimal_project_json(base: dict[str, Any] | None = None) -> str:
+    """A project file copperlint controls: every check is pinned to ``error``. ``base`` is a parsed project
+    whose other settings (net classes, design rules) are kept."""
+    doc: dict[str, Any] = dict(base) if base else {"meta": {"filename": "board.kicad_pro", "version": 3}}
+    board: dict[str, Any] = dict(doc.get("board") or {})
+    ds: dict[str, Any] = dict(board.get("design_settings") or {})
+    ds["rule_severities"] = {k: "error" for k in DRC_CHECK_KEYS}
+    ds.pop("drc_exclusions", None)
+    board["design_settings"] = ds
+    doc["board"] = board
     return json.dumps(doc, indent=2, sort_keys=True) + "\n"
 
 
@@ -152,14 +156,15 @@ class KicadCli:
         return CliResult(proc.returncode, proc.stdout, proc.stderr)
 
     @staticmethod
-    def _stage(board: Path, workdir: Path, *, with_project: bool) -> Path:
+    def _stage(board: Path, workdir: Path, *, with_project: bool, project_json: str | None = None) -> Path:
         """Copy the board (and optionally a copperlint-written project) into ``workdir``."""
         if not board.is_file():
             raise KicadCliError(f"board file not found: {board}")
         copy = workdir / "board.kicad_pcb"
         shutil.copyfile(board, copy)
         if with_project:
-            (workdir / "board.kicad_pro").write_text(minimal_project_json(), encoding="utf-8")
+            text = project_json if project_json is not None else minimal_project_json()
+            (workdir / "board.kicad_pro").write_text(text, encoding="utf-8")
         return copy
 
     # -- commands ------------------------------------------------------------------------------------
@@ -175,13 +180,15 @@ class KicadCli:
         *,
         extra_rules: str | None = None,
         timeout_s: float | None = None,
+        project_json: str | None = None,
     ) -> DrcRun:
-        """DRC on a temporary copy with a copperlint project. ``extra_rules`` is written as ``.kicad_dru``."""
+        """DRC on a temporary copy with a copperlint project (``project_json`` replaces the minimal one, e.g.
+        to carry the net classes the check should use). ``extra_rules`` is written as ``.kicad_dru``."""
         size_mb = board.stat().st_size / 1e6 if board.is_file() else 0.0
         limit = timeout_s if timeout_s is not None else DRC_BASE_TIMEOUT_S + DRC_PER_MB_TIMEOUT_S * size_mb
         with tempfile.TemporaryDirectory(prefix="copperlint-drc-") as tmp:
             work = Path(tmp)
-            copy = self._stage(board, work, with_project=True)
+            copy = self._stage(board, work, with_project=True, project_json=project_json)
             if extra_rules:
                 (work / "board.kicad_dru").write_text(extra_rules, encoding="utf-8")
             out = work / "drc.json"
