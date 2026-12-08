@@ -97,7 +97,8 @@
         "fill_with_slack": {"type": "boolean"},
         "interleave": {"type": "boolean"},
         "seed": {"type": "integer", "minimum": 0, "maximum": 2147483647},
-        "attach_netlist_glue": {"type": "boolean"}
+        "attach_netlist_glue": {"type": "boolean"},
+        "assemble_min_parts": {"type": "integer", "minimum": 1, "maximum": 100000}
       }
     },
     "member": {

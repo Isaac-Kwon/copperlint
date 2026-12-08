@@ -48,20 +48,21 @@ INSTRUCTIONS = (
     "there means nothing), preview_actions, apply_actions with expected_state_hash, repeat. Without begin "
     "every apply is its own committed transaction; begin/commit only groups steps.\n"
     'Example: apply_actions {"expected_state_hash":"sha256:..","actions":[{"tool":"place_adjacent","args":'
-    '{"ref":"C3","target_ref":"U1","target_pin":"20"}}]}. Fix entries without executable:false can be '
-    "passed unchanged, or use apply_fix. A crystal moves with its load caps (group) in one call; "
+    '{"ref":"C3","target_ref":"U1","target_pin":"20"}}]}. Fix entries without executable:false pass '
+    "unchanged, or use apply_fix. A crystal moves with its load caps in one call; "
     "get_facts decap_serves says which IC pin each decap serves.\n"
     "Done: HARD is 0 (or not above the start when the rest needs routing) and no fixable SOFT finding "
-    "remains above 1.0 cost, or two previews in a row show improves:false.\n"
-    "mm and degrees, KiCad board coordinates (vias too). Ambiguous refs fail (use id). Locked and held "
-    "parts never move. A refused apply (would_raise_hard, bad action) changed nothing. No flips or "
-    "routing. Limits: 240 calls/min, 50 steps/transaction, 1000/session.\n"
-    "Planner (datasheet limits): get_planner_context kind=parts (parts and stored datasheets; fetching is "
-    "off, a person runs `copperlint documents add FILE --mpn PART`), suggestions (proposer drafts), "
-    "unknowns, kinds, document (pages or find), verify. propose_intent writes only status:proposed "
-    "entries; limits and constraints must cite {doc, page, quote}: the quote verbatim from that page, "
-    "holding the number. Approved entries never change; a person approves.\n"
-    "Prompts: zero_to_placing (get_flow, run_placer), plan_board, place_board."
+    "above 1.0 cost, or two previews in a row show improves:false.\n"
+    "mm and degrees, KiCad board coordinates. Ambiguous refs fail (use id). Locked and held parts never "
+    "move. A refused apply (would_raise_hard) changed nothing. No flips or routing. Limits: 240 "
+    "calls/min, 50 steps/transaction, 1000/session.\n"
+    "Planner: get_planner_context kind=parts (stored datasheets; a person adds them with `copperlint "
+    "documents add FILE --mpn PART`), suggestions, unknowns, kinds, document, verify. propose_intent "
+    "writes only status:proposed entries; limits and constraints must cite {doc, page, quote}, the quote "
+    "verbatim. Approved entries never change; a person approves.\n"
+    "Large boards: get_flow says assemble; plan with propose_assembly, run with assembly_step "
+    "(assemble_board prompt). Jobs: wait, no polling.\n"
+    "Prompts: zero_to_placing (get_flow, run_placer), plan_board, assemble_board, place_board."
 )
 
 

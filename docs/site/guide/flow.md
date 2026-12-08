@@ -1,6 +1,6 @@
 # From schematic to placed board
 
-Your schematic is done and you want a placed board. copperlint takes the board through ten stages, from the parts
+Your schematic is done and you want a placed board. copperlint takes the board through eleven stages, from the parts
 of the schematic to a placement that passes KiCad's DRC, and shows at each moment which stage is next and how to do
 it: in KiCad, in the copperlint window, on the command line or through a coding agent. Every stage that is yours
 has a button in the copperlint window; you never need a terminal. The commands are there for those who prefer one.
@@ -20,10 +20,11 @@ done here.
 | 4 | Datasheets (optional) | every IC part group has a stored datasheet | you: *Add datasheets* in the window |
 | 5 | Plan | the intent file has entries | the [planner agent](planner.md), or a plan from elsewhere |
 | 6 | Approve the plan | no proposed entry is left and the file has no errors | **you only**: *Review and approve the plan* in the window |
-| 7 | First placement | every movable part is on the board, every edge connector on its edge | the [placer](placer.md) |
-| 8 | Clear the HARD findings | the lint report has no HARD finding | the placer, the [placer agent](placer-agent.md), or you |
-| 9 | Edge connectors | the outline runs around each edge connector tab | you, in KiCad (offline: a placed copy) |
-| 10 | DRC check | KiCad's DRC passes on this placement | copperlint runs `kicad-cli` |
+| 7 | Assemble large boards in steps | every cluster of the assembly plan is placed or skipped (optional below 80 movable parts) | a coding agent, from a plan made by the [planner agent](planner.md) |
+| 8 | First placement | every movable part is on the board, every edge connector on its edge | the [placer](placer.md) |
+| 9 | Clear the HARD findings | the lint report has no HARD finding | the placer, the [placer agent](placer-agent.md), or you |
+| 10 | Edge connectors | the outline runs around each edge connector tab | you, in KiCad (offline: a placed copy) |
+| 11 | DRC check | KiCad's DRC passes on this placement | copperlint runs `kicad-cli` |
 
 Each status is one of: *done*, *to do*, *optional* (worth doing, nothing waits for it), *waiting* (an earlier
 stage it needs is not done; the flow says which) or *skipped*. The **current** stage is the first one that is to do
@@ -32,6 +33,30 @@ or waiting. When none is left, the board is placed and checked, and routing in K
 New parts may sit anywhere beside the board after the update from the schematic: the first placement puts them on
 it. An edge connector whose footprint carries its own Edge.Cuts tab (a PCIe or M.2 card edge) is placed on the
 board edge with the tab facing out.
+
+## Large boards: assemble in steps
+
+A board with 80 or more movable parts (a heuristic threshold; `params.assemble_min_parts` in the assembly plan sets
+it) is too much for one placer run to get right, and a small local model gets no foothold on it. The *assemble* stage
+builds it in pieces instead. It sits between the approval and the first placement, and is *optional* on a small board
+("Small board: place it directly").
+
+1. **Plan.** A coding agent makes the assembly plan through the MCP tools: `get_assembly` with `kind: proposal` shows
+   the draft clusters (an IC with the parts a placement rule ties to it, nested under functional blocks), and
+   `propose_assembly` with `start: proposal` writes it to `copperlint/assembly.yaml` beside the intent file. It
+   orders the clusters by criticality, gives analog and digital blocks their regions, and sets how far a decoupling
+   capacitor may give way. The plan is not design intent and needs no approval; the board file is never touched.
+2. **Review (optional).** You may read the plan and mark it reviewed in the window. If you tell the agent to go on
+   without a review, it records the review as *skipped* with its own name. Only you set *reviewed*. The run never
+   waits for either.
+3. **Run.** The prompt `assemble_board` (in Claude Code: `/mcp__copperlint__assemble_board`) takes the plan one
+   cluster at a time: `get_assembly` shows the current step as a small card, `assembly_step` answers it (accept,
+   choose a candidate, retry, split, merge into another cluster or skip; `auto` runs the default policy). Each applied
+   step is one undoable KiCad step, checked like any other against the HARD count. Clusters are built beside the
+   outline and then placed on the board.
+
+The stage is done when every cluster is placed or skipped; the first placement then usually has nothing left to do.
+You can skip the stage like the optional ones.
 
 ## Where you see it
 
@@ -99,7 +124,7 @@ as `plan_path` and does the merge at the plan stage.
 **A board placed by hand.** The first placement is done once every movable part sits on the board; the flow goes
 on with the HARD findings.
 
-**Going on without a stage.** Fab profile, datasheets, plan, approval, edge connectors and the DRC check can be
+**Going on without a stage.** Fab profile, datasheets, plan, approval, assembly, edge connectors and the DRC check can be
 skipped; parts, outline, placement and the HARD findings cannot. A skip is a person's action and records who and
 when: press *Skip this stage* in the window, or from a terminal:
 

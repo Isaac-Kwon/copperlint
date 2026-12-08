@@ -1,10 +1,10 @@
 ---
-translates: 8521f8155252
+translates: 8022ec7a86c6
 ---
 
 # Du schéma à la carte placée
 
-Votre schéma est terminé et vous voulez une carte placée. copperlint fait passer la carte par dix étapes, des composants du
+Votre schéma est terminé et vous voulez une carte placée. copperlint fait passer la carte par onze étapes, des composants du
 schéma jusqu'à un placement qui passe le DRC de KiCad, et indique à chaque instant quelle étape vient ensuite et comment la
 faire : dans KiCad, dans la fenêtre copperlint, en ligne de commande ou par un agent de codage. Chaque étape qui vous revient a un bouton dans la fenêtre copperlint : vous
 n'avez jamais besoin d'un terminal. Les commandes sont là pour ceux qui en préfèrent un.
@@ -24,10 +24,11 @@ dernière : tout cela compte autant qu'un travail fait ici.
 | 4 | Fiches techniques (facultatif) | chaque groupe de composants à CI a une fiche technique enregistrée | vous : *Add datasheets* dans la fenêtre |
 | 5 | Plan | le fichier d'intention a des entrées | l'[agent planificateur](planner.md), ou un plan fait ailleurs |
 | 6 | Approuver le plan | il ne reste aucune entrée proposée et le fichier n'a pas d'erreur | **vous seul** : *Review and approve the plan* dans la fenêtre |
-| 7 | Premier placement | chaque composant mobile est sur la carte, chaque connecteur de bord sur son bord | le [placeur](placer.md) |
-| 8 | Éliminer les violations HARD | le rapport de lint n'a aucune violation HARD | le placeur, l'[agent placeur](placer-agent.md), ou vous |
-| 9 | Connecteurs de bord | le contour fait le tour de chaque languette de connecteur de bord | vous, dans KiCad (hors ligne : une copie placée) |
-| 10 | Vérification DRC | le DRC de KiCad passe sur ce placement | copperlint lance `kicad-cli` |
+| 7 | Assembler par étapes (grandes cartes) | chaque cluster du plan d'assemblage est placé ou ignoré (facultatif sous 80 composants mobiles) | un agent de code, à partir d'un plan de l'[agent planificateur](planner.md) |
+| 8 | Premier placement | chaque composant mobile est sur la carte, chaque connecteur de bord sur son bord | le [placeur](placer.md) |
+| 9 | Éliminer les violations HARD | le rapport de lint n'a aucune violation HARD | le placeur, l'[agent placeur](placer-agent.md), ou vous |
+| 10 | Connecteurs de bord | le contour fait le tour de chaque languette de connecteur de bord | vous, dans KiCad (hors ligne : une copie placée) |
+| 11 | Vérification DRC | le DRC de KiCad passe sur ce placement | copperlint lance `kicad-cli` |
 
 Chaque statut est l'un de : *terminée*, *à faire*, *facultative* (utile, mais rien ne l'attend), *en attente* (une étape
 antérieure dont elle a besoin n'est pas terminée ; le parcours dit laquelle) ou *passée*. L'étape **courante** est la
@@ -37,6 +38,16 @@ KiCad vient ensuite.
 Après la mise à jour depuis le schéma, les nouveaux composants peuvent se trouver n'importe où à côté de la carte : le
 premier placement les y met. Un connecteur de bord dont l'empreinte porte sa propre languette Edge.Cuts (un bord de carte
 PCIe ou M.2) est placé au bord de la carte, languette vers l'extérieur.
+
+## Grandes cartes : assembler par étapes
+
+Une carte de 80 composants mobiles ou plus (seuil heuristique ; `params.assemble_min_parts` dans le plan d'assemblage le fixe) est trop pour un seul passage du placeur, et un petit modèle local n'y trouve aucune prise. L'étape *assembler* la construit donc par morceaux. Elle se place entre l'approbation et le premier placement, et reste *facultative* sur une petite carte (« Small board: place it directly »).
+
+1. **Plan.** Un agent de code établit le plan d'assemblage par les outils MCP : `get_assembly` avec `kind: proposal` montre les clusters proposés (un CI avec les composants qu'une règle de placement lui lie, imbriqués sous des blocs fonctionnels), et `propose_assembly` avec `start: proposal` l'écrit dans `copperlint/assembly.yaml`, à côté du fichier d'intention. Il ordonne les clusters par criticité, donne leurs régions aux blocs analogiques et numériques et fixe de combien un condensateur de découplage peut s'écarter. Le plan n'est pas une intention de conception et n'a pas besoin d'approbation ; le fichier de la carte n'est jamais touché.
+2. **Revue (facultative).** Vous pouvez lire le plan et le marquer comme revu dans la fenêtre. Si vous dites à l'agent de continuer sans revue, il enregistre la revue comme *ignorée* sous son propre nom. Vous seul posez *revu*. L'exécution n'attend ni l'une ni l'autre.
+3. **Exécution.** Le prompt `assemble_board` (dans Claude Code : `/mcp__copperlint__assemble_board`) déroule le plan cluster par cluster : `get_assembly` montre l'étape en cours sous forme de petite fiche, `assembly_step` y répond (accepter, choisir un candidat, réessayer, scinder, fusionner dans un autre cluster ou ignorer ; `auto` applique la politique par défaut). Chaque étape appliquée est une étape KiCad annulable, vérifiée comme les autres contre le nombre de HARD. Les clusters sont construits à côté du contour, puis posés sur la carte.
+
+L'étape est terminée quand chaque cluster est placé ou ignoré ; le premier placement n'a alors généralement plus rien à faire. Vous pouvez ignorer cette étape comme les facultatives.
 
 ## Où le voir
 
@@ -105,7 +116,7 @@ dans `plan_path` et fait la fusion à l'étape du plan.
 **Une carte placée à la main.** Le premier placement est terminé dès que chaque composant mobile est sur la carte ; le
 parcours continue avec les violations HARD.
 
-**Continuer sans une étape.** Le profil de fabricant, les fiches techniques, le plan, l'approbation, les connecteurs de bord
+**Continuer sans une étape.** Le profil de fabricant, les fiches techniques, le plan, l'approbation, l'assemblage, les connecteurs de bord
 et la vérification DRC peuvent être passés ; les composants, le contour, le placement et les violations HARD ne le peuvent
 pas. Passer une étape est l'action d'une personne et enregistre qui et quand : appuyez sur *Skip this stage* dans la fenêtre, ou depuis un terminal :
 

@@ -117,6 +117,28 @@
       "actions": [
         {
           "kind": "agent",
+          "label": "Plan and run it with a coding agent",
+          "prompt": "assemble_board",
+          "text": "In Claude Code: /mcp__copperlint__assemble_board. The copperlint-planner skill makes the plan (get_assembly kind proposal, then propose_assembly start proposal); assembly_step runs it one undoable step at a time.",
+          "tool": "propose_assembly"
+        },
+        {
+          "kind": "agent",
+          "label": "Write the proposed assembly plan",
+          "text": "propose_assembly with start proposal writes the proposer's draft to copperlint/assembly.yaml (never the board). The review is optional; the run never waits on it.",
+          "tool": "propose_assembly"
+        }
+      ],
+      "id": "assemble",
+      "skippable": true,
+      "status": "optional",
+      "summary": "Small board (41 movable parts, the stage starts at 80): place it directly.",
+      "title": "Assemble large boards in steps"
+    },
+    {
+      "actions": [
+        {
+          "kind": "agent",
           "label": "Ask the agent to run the placer",
           "text": "run_placer with mode scratch: one undoable step.",
           "tool": "run_placer"

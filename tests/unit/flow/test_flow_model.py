@@ -9,7 +9,7 @@ from typing import Any
 
 from jsonschema import Draft202012Validator
 
-from copperlint.flow.model import STAGES, EdgeTab, FlowInputs, Skip, evaluate
+from copperlint.flow.model import STAGES, AssemblyInputs, EdgeTab, FlowInputs, Skip, evaluate
 
 SCHEMA = json.loads((Path(__file__).resolve().parents[3] / "schemas" / "flow.schema.json").read_text("utf-8"))
 
@@ -55,7 +55,10 @@ def stage(out: dict[str, Any], sid: str) -> dict[str, Any]:
 def test_a_placed_and_checked_board_has_nothing_left() -> None:
     out = flow(DONE)
     assert out["current"] is None
-    assert set(status(out).values()) == {"done"}
+    assert {k: v for k, v in status(out).items() if k != "assemble"} == dict.fromkeys(
+        [k for k in status(out) if k != "assemble"], "done"
+    )
+    assert status(out)["assemble"] == "optional"
     assert [s["id"] for s in out["stages"]] == list(STAGES)
     assert "route it in KiCad" in out["next"]
 
@@ -177,3 +180,66 @@ def test_paths_with_spaces_are_quoted_in_commands() -> None:
     out = flow(replace(DONE, board_path="C:/My Boards/psu.kicad_pcb", off_board=("U1",)))
     cmd = next(a["command"] for a in stage(out, "place")["actions"] if a["kind"] == "cli")
     assert '"C:/My Boards/psu.kicad_pcb"' in cmd
+
+
+# --------------------------------------------------------------------------- assemble
+
+BIG = replace(DONE, footprints=300, movable=300, off_board=("U1",))
+
+
+def plan_of(**counts: int) -> AssemblyInputs:
+    return AssemblyInputs(
+        path="copperlint/assembly.yaml",
+        exists=True,
+        counts={"todo": 0, "staged": 0, "placed": 0, "skipped": 0, **counts},
+    )
+
+
+def test_the_assemble_stage_sits_between_approve_and_place() -> None:
+    ids = [s["id"] for s in flow(DONE)["stages"]]
+    assert ids.index("approve") + 1 == ids.index("assemble") == ids.index("place") - 1
+    assert "assemble" in [s["id"] for s in flow(DONE)["stages"] if s["skippable"]]
+
+
+def test_a_small_board_places_directly() -> None:
+    out = flow(replace(DONE, movable=79, off_board=("U1",)))
+    assert stage(out, "assemble")["status"] == "optional"
+    assert out["current"] == "place"
+    assert "Small board" in stage(out, "assemble")["summary"]
+
+
+def test_a_big_board_without_a_plan_needs_one() -> None:
+    out = flow(replace(BIG, assembly=AssemblyInputs(path=None, exists=False)))
+    st = stage(out, "assemble")
+    assert st["status"] == "todo" and out["current"] == "assemble"
+    tools = {a.get("tool") for a in st["actions"]}
+    assert "propose_assembly" in tools
+    assert any(a.get("prompt") == "assemble_board" for a in st["actions"])
+    assert replace(BIG, movable=80).assemble_min_parts == 80
+    assert stage(flow(replace(BIG, movable=80)), "assemble")["status"] == "todo"
+
+
+def test_a_plan_in_progress_counts_clusters_and_offers_the_review_once() -> None:
+    out = flow(replace(BIG, assembly=plan_of(todo=3, staged=1, placed=6, skipped=2)))
+    st = stage(out, "assemble")
+    assert st["status"] == "todo" and "8 of 12 clusters" in st["summary"]
+    assert any(a["label"] == "Review the plan" for a in st["actions"])
+    reviewed = replace(plan_of(todo=3, placed=1), review_effective="reviewed")
+    st = stage(flow(replace(BIG, assembly=reviewed)), "assemble")
+    assert not any(a["label"] == "Review the plan" for a in st["actions"])
+    skipped = replace(plan_of(todo=3, placed=1), review_effective="skipped")
+    assert stage(flow(replace(BIG, assembly=skipped)), "assemble")["status"] == "todo"
+
+
+def test_all_clusters_placed_or_skipped_is_done_and_never_waits_on_the_review() -> None:
+    out = flow(replace(BIG, assembly=plan_of(placed=9, skipped=1)))
+    assert status(out)["assemble"] == "done"
+    assert out["current"] == "place"
+
+
+def test_the_assemble_stage_waits_for_the_outline_and_can_be_skipped() -> None:
+    out = flow(replace(BIG, outline=False))
+    assert stage(out, "assemble")["needs"] == ["outline"]
+    assert status(out)["assemble"] == "waiting"
+    out = flow(replace(BIG, skipped={"assemble": SKIP}))
+    assert status(out)["assemble"] == "skipped" and out["current"] == "place"
