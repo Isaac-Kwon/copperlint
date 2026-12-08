@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import math
 import numbers
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, Literal, Protocol, cast, runtime_checkable
@@ -519,6 +519,31 @@ class DeferredRule(Protocol):
     def total_cost(self, state: RuleState) -> float:
         """Weighted cost of ``state`` by full evaluation."""
         ...
+
+
+@dataclass(frozen=True, slots=True)
+class RowFinding:
+    """What a search loop needs of one violation: the rows whose poses decide it, and the violation's
+    ``ids`` and ``magnitude``."""
+
+    rows: tuple[int, ...]
+    ids: tuple[str, ...]
+    magnitude: Nm | None
+
+
+@runtime_checkable
+class LocalRule(Protocol):
+    """Optional: every violation of the rule is decided by the poses of a few rows and by pose-independent
+    data, so a move changes only the violations whose deciding rows it moves.
+
+    ``row_findings(state, placement, rows)``, with ``state`` in step with ``placement`` (prepared from it or
+    brought to it by ``apply``), lists the violations ``violations()`` reports for ``placement`` that have a
+    row of ``rows`` among their deciding rows, each once, in report order. A property test holds it to the
+    full evaluation."""
+
+    def row_findings(
+        self, state: RuleState, placement: Placement, rows: Collection[int]
+    ) -> list[RowFinding]: ...
 
 
 @runtime_checkable

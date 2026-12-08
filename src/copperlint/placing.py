@@ -206,6 +206,7 @@ def place_board(
     what was removed. ``keep_routing`` keeps the old copper in the copy and needs ``move_routed``.
     ``split_edge_tabs_in_copy`` cuts the board edge between the ends of every edge tab that sits on it, in the
     copy only, so the tab closes the outline in KiCad; the result lists what was cut (``edge_splits``)."""
+    t_begin = time.monotonic()
     cfg = config or PlaceConfig()
     check_output_path(board, out, overwrite_copy)
     if moves_path is not None and cfg.log_level != "accepted":
@@ -224,7 +225,7 @@ def place_board(
     facts = _board_provider(raw, read, None)(static, start, routing, intent_doc)
     t0 = time.monotonic()
     clock = time.monotonic if cfg.time_cap_s is not None else None
-    res = place(static, start, routing, intent_doc, fab_doc, rs, facts, cfg, clock=clock)
+    res = place(static, start, routing, intent_doc, fab_doc, rs, facts, cfg, clock=clock, started=t_begin)
     wall = time.monotonic() - t0
     before = lint(static, start, routing, intent_doc, fab_doc, rs, facts=facts)
     removed: dict[str, dict[str, int]] = {}
