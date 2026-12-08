@@ -1,5 +1,5 @@
 ---
-translates: 6d47c4bc1c12
+translates: e0be8cd1f2e8
 ---
 
 # Avvio rapido: usare copperlint dentro KiCad
@@ -189,22 +189,30 @@ L'intent e il profilo di fabbricazione vengono collegati **alla creazione della 
 
 - **Intent:** copperlint legge `<cartella della scheda>/copperlint/design_intent.yaml`. Controlla le modifiche ogni due secondi, quindi
   salvare il file riesegue il lint; viene rilevato anche un file creato dopo l'avvio della sessione. Solo le voci con `status: approved`
-  cambiano il risultato; un agente scrive solo voci `proposed`, e sei tu ad approvarle (un'azione di una persona):
+  cambiano il risultato; un agente scrive solo voci `proposed`, e sei tu ad approvarle (un'azione di una persona). Nella finestra
+  apri la scheda **Flow** e premi *Review and approve the plan*: spunta le voci su cui sei d'accordo e premi *Approve
+  selected* (vedi [rivedere e approvare nella finestra](flow.md#rivedere-e-approvare-nella-finestra)). Da terminale:
 
   ```bash
   uv run copperlint intent check   --intent path/to/copperlint/design_intent.yaml --board path/to/board.kicad_pcb
   uv run copperlint intent approve --intent path/to/copperlint/design_intent.yaml --board path/to/board.kicad_pcb --by "Your Name" --all-proposed
   ```
 
-- **Profilo di fabbricazione:** indicalo nel file di intent come `project.fab_profile`, usando un profilo della cartella `fab_profiles/`
-  (per esempio `jlcpcb_4l_standard`). Un agente può anche passare `fab` a `open_session` per una sessione live non ancora aperta. Nella finestra non esiste un selettore
-  per questo.
+- **Profilo di fabbricazione:** nella scheda **Flow** premi *Choose a fab profile* e scegli il processo del tuo produttore di
+  schede; copperlint lo scrive nel file di intent come `project.fab_profile`. A mano, indica lì un profilo della cartella
+  `fab_profiles/` (per esempio `jlcpcb_4l_standard`). Un agente può anche passare `fab` a `open_session` per una sessione live non ancora aperta.
 
 Vedi [Design intent](intent.md) per il file stesso.
 
 ## 9. Lasciare che Claude Code lavori sulla scheda aperta
 
-Registra il server MCP una sola volta. Eseguilo tramite `uv` in modo che trovi l'ambiente del passo 1 (usa il tuo percorso):
+Registra il server MCP una sola volta. Senza terminale: nella finestra di copperlint apri la scheda **Agents** e premi
+*Connect a coding agent*. *Add copperlint to Claude Code* esegue per te il `claude mcp add` di Claude Code (per ogni
+progetto, con il percorso completo del Python che esegue copperlint) e *Install the skills* copia le skill di copperlint in
+`~/.claude/skills`. Poi avvia una nuova sessione di Claude Code. Claude Code deve essere installato; per un altro client MCP
+la finestra mostra la configurazione da copiare.
+
+Da terminale, invece, eseguilo tramite `uv` in modo che trovi l'ambiente del passo 1 (usa il tuo percorso):
 
 ```bash
 claude mcp add copperlint -- uv run --directory /path/to/copperlint copperlint mcp-stdio
@@ -244,7 +252,7 @@ proseguire. *Revert to checkpoint* nel tab Controls torna indietro di più passa
 
 - *Clear overlays* (nella finestra, oppure l'azione della barra degli strumenti se l'hai aggiunta) rimuove i marcatori dalla scheda.
 - Chiudere il tab del browser non ferma nulla. *Close session* nel tab Controls termina la sessione; la scheda resta com'è.
-- `uv run copperlint stop` ferma il daemon. Altrimenti termina da solo dopo 60 minuti senza una finestra aperta, un job in esecuzione
+- *Stop copperlint* nel tab Controls (premilo due volte) ferma il daemon, come `uv run copperlint stop`. Altrimenti termina da solo dopo 60 minuti senza una finestra aperta, un job in esecuzione
   o una transazione aperta. Se KiCad si chiude per primo, la sessione si riconnette quando KiCad è di nuovo attivo (attendendo da 2 a 10 secondi tra un tentativo e l'altro).
 - `uv run copperlint status` mostra se un daemon è in esecuzione e le sue sessioni.
 

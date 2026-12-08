@@ -184,22 +184,30 @@ Intent and the fab profile are attached **when the session is created**, by file
 
 - **Intent:** copperlint reads `<board folder>/copperlint/design_intent.yaml`. It is checked for changes every two seconds, so
   saving the file re-lints; a file created after the session started is picked up too. Only entries with `status: approved`
-  change the result; an agent only ever writes `proposed` entries, and you approve them (a person's action):
+  change the result; an agent only ever writes `proposed` entries, and you approve them (a person's action). In the window
+  open the **Flow** tab and press *Review and approve the plan*: tick the entries you agree with and press *Approve
+  selected* (see [review and approve in the window](flow.md#review-and-approve-in-the-window)). From a terminal:
 
   ```bash
   uv run copperlint intent check   --intent path/to/copperlint/design_intent.yaml --board path/to/board.kicad_pcb
   uv run copperlint intent approve --intent path/to/copperlint/design_intent.yaml --board path/to/board.kicad_pcb --by "Your Name" --all-proposed
   ```
 
-- **Fab profile:** name it in the intent file as `project.fab_profile`, using a profile from the `fab_profiles/` folder
-  (for example `jlcpcb_4l_standard`). An agent can also pass `fab` to `open_session` for a live session that is not open yet. There is no picker for
-  it in the window.
+- **Fab profile:** in the **Flow** tab press *Choose a fab profile* and pick your board maker's process; copperlint
+  writes it into the intent file as `project.fab_profile`. By hand, name a profile from the `fab_profiles/` folder
+  there (for example `jlcpcb_4l_standard`). An agent can also pass `fab` to `open_session` for a live session that is not open yet.
 
 See [Design intent](intent.md) for the file itself.
 
 ## 9. Let Claude Code work on the open board
 
-Register the MCP server once. Run it through `uv` so it finds the environment of step 1 (use your own path):
+Register the MCP server once. Without a terminal: in the copperlint window open the **Agents** tab and press
+*Connect a coding agent*. *Add copperlint to Claude Code* runs Claude Code's own `claude mcp add` for you (for every
+project, with the full path of the Python that runs copperlint), and *Install the skills* copies the copperlint skills
+into `~/.claude/skills`. Then start a new Claude Code session. Claude Code itself must be installed; for another MCP
+client the dialog shows the configuration to copy.
+
+From a terminal instead, run it through `uv` so it finds the environment of step 1 (use your own path):
 
 ```bash
 claude mcp add copperlint -- uv run --directory /path/to/copperlint copperlint mcp-stdio
@@ -239,7 +247,7 @@ continues. *Revert to checkpoint* in the Controls tab goes back several steps at
 
 - *Clear overlays* (window, or the toolbar action if you added it) removes the markers from the board.
 - Closing the browser tab does not stop anything. *Close session* in the Controls tab ends the session; the board stays as it is.
-- `uv run copperlint stop` stops the daemon. Otherwise it exits by itself after 60 minutes without an open window, running
+- *Stop copperlint* in the Controls tab (press it twice) stops the daemon, as does `uv run copperlint stop`. Otherwise it exits by itself after 60 minutes without an open window, running
   job or open transaction. If KiCad closes first, the session reconnects when KiCad is back (waiting 2 to 10 seconds between tries).
 - `uv run copperlint status` shows whether a daemon is running and its sessions.
 

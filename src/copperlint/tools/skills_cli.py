@@ -60,17 +60,37 @@ def _copy(src: Path, dst: Path) -> None:
             shutil.copyfile(item, target)
 
 
+def available() -> list[Path]:
+    """The skill folders copperlint ships (each holds a ``SKILL.md``)."""
+    return sorted(d for d in skills_source().iterdir() if (d / "SKILL.md").is_file())
+
+
+def install(dest: Path, skills: list[Path], *, force: bool) -> list[tuple[str, str, Path]]:
+    """Copy ``skills`` into ``dest``: one ``(name, "installed" | "updated" | "skipped", target)`` per skill.
+    An existing skill is skipped unless ``force``. Raises ``OSError`` when the folder cannot be written."""
+    dest.mkdir(parents=True, exist_ok=True)
+    out: list[tuple[str, str, Path]] = []
+    for d in skills:
+        target = dest / d.name
+        existed = target.exists()
+        if existed and not force:
+            out.append((d.name, "skipped", target))
+            continue
+        _copy(d, target)
+        out.append((d.name, "updated" if existed else "installed", target))
+    return out
+
+
 def run(ns: argparse.Namespace) -> int:
     dest: Path = ns.dest or default_dest()
     if ns.print_dir:
         print(dest)
         return EXIT_OK
     try:
-        source = skills_source()
+        skills = available()
     except FileNotFoundError as exc:
         print(f"copperlint: {exc}")
         return EXIT_ERROR
-    skills = sorted(d for d in source.iterdir() if (d / "SKILL.md").is_file())
     if ns.only:
         missing = sorted(set(ns.only) - {d.name for d in skills})
         if missing:
@@ -81,29 +101,25 @@ def run(ns: argparse.Namespace) -> int:
         print("copperlint: no skills found")
         return EXIT_ERROR
     try:
-        dest.mkdir(parents=True, exist_ok=True)
+        done = install(dest, skills, force=ns.force)
     except OSError as exc:
-        print(f"copperlint: cannot create {dest}: {exc}")
+        print(f"copperlint: cannot write {dest}: {exc}")
         return EXIT_ERROR
     skipped = 0
-    for d in skills:
-        target = dest / d.name
-        existed = target.exists()
-        if existed and not ns.force:
-            print(f"skipped   {d.name}: {target} exists (use --force to overwrite its files)")
+    for name, what, target in done:
+        if what == "skipped":
+            print(f"skipped   {name}: {target} exists (use --force to overwrite its files)")
             skipped += 1
-            continue
-        try:
-            _copy(d, target)
-        except OSError as exc:
-            print(f"copperlint: cannot write {target}: {exc}")
-            return EXIT_ERROR
-        print(f"{'updated  ' if existed else 'installed'} {d.name} -> {target}")
+        else:
+            print(f"{what:<9} {name} -> {target}")
     print()
     print("Next: connect Claude Code to copperlint once with")
     print("  claude mcp add copperlint -- copperlint mcp-stdio")
-    print("(`copperlint mcp-config` prints the same for other clients.) The server also offers the prompts")
-    print('plan_board and place_board. Then ask: "plan this board" with the board open.')
+    print(
+        "(`copperlint mcp-config` prints the same for other clients; the copperlint window's Agents tab does"
+    )
+    print("both with a button.) The server also offers the prompts plan_board and place_board. Then ask:")
+    print('"plan this board" with the board open.')
     if skipped:
         print(f"{skipped} skill(s) skipped because they exist.")
     return EXIT_OK

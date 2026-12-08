@@ -15,6 +15,7 @@ import os
 import sys
 import tempfile
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -22,6 +23,7 @@ from typing import Any
 from copperlint.core.model import BoardStatic, Placement
 from copperlint.intent.approval import (
     BUILTIN_NONE,
+    Approval,
     ApprovalError,
     Policy,
     approve,
@@ -46,7 +48,7 @@ from copperlint.intent.lint import (
     policy_schema_errors,
     schema_findings,
 )
-from copperlint.intent.merge import diff_docs, merge_proposal, render_diff
+from copperlint.intent.merge import Change, MergeResult, diff_docs, merge_proposal, render_diff
 from copperlint.intent.profiles import Expansion, ProfileError
 from copperlint.intent.profiles import expand as expand_interface
 from copperlint.io.profile_loader import load_profile
@@ -290,16 +292,28 @@ def _run_diff(ns: argparse.Namespace) -> int:
     return EXIT_OK
 
 
-def _run_approve(ns: argparse.Namespace) -> int:
-    if os.environ.get("COPPERLINT_AGENT"):
-        raise CliError("approval is a person's action; this session is marked as an agent session")
-    if not (ns.refs or ns.all_proposed or ns.auto):
+def approve_file(
+    path: Path,
+    ctx: CheckContext,
+    *,
+    refs: Sequence[str] = (),
+    by: str | None = None,
+    all_proposed: bool = False,
+    auto: bool = False,
+    at: str | None = None,
+    board: Path | None = None,
+    dry_run: bool = False,
+) -> list[Approval]:
+    """Approve entries of the intent file ``path`` (a person's action) and append them to its approval log.
+
+    Shared by ``copperlint intent approve`` and the copperlint window. ``refs`` names entries; with
+    ``all_proposed`` every proposed entry without errors; with ``auto`` the project's approval policy. Raises
+    ``CliError`` with the reason when nothing may be written; returns what was approved (empty: nothing)."""
+    if not (refs or all_proposed or auto):
         raise CliError("name the entries to approve, or use --all-proposed or --auto")
-    if (ns.refs or ns.all_proposed) and not ns.by:
+    if (refs or all_proposed) and not by:
         raise CliError("--by NAME is required: approvals record who approved")
-    path = _target(ns)
     doc = _read_doc(path)
-    ctx = _context(ns.board)
     findings = check(doc, ctx)
     if any(f.code == "schema" for f in findings):
         raise CliError("the intent file does not validate; run `intent check` and fix it first")
@@ -309,44 +323,101 @@ def _run_approve(ns: argparse.Namespace) -> int:
         raise CliError("the approval log is damaged, refusing to append: " + "; ".join(problems))
     by_entry = entry_findings(findings)
     blocked = {r for r, fs in by_entry.items() if any(f.severity == "error" for f in fs)}
-    at = ns.at or _now()
-    refs = list(ns.refs)
-    if ns.all_proposed:
-        refs += [
+    stamp = at or _now()
+    wanted = list(refs)
+    if all_proposed:
+        wanted += [
             r for r, e in entries_by_ref(doc).items() if status_of(e.entry) == "proposed" and r not in blocked
         ]
         if priorities_status(doc) == "proposed" and "priorities" not in blocked:
-            refs.append("priorities")
-    done = []
+            wanted.append("priorities")
+    done: list[Approval] = []
     new_doc = doc
     try:
-        if refs:
-            new_doc, got = approve(new_doc, sorted(set(refs)), by=ns.by, at=at, blocked=blocked)
+        if wanted:
+            new_doc, got = approve(new_doc, sorted(set(wanted)), by=str(by), at=stamp, blocked=blocked)
             done += got
-        if ns.auto:
-            if ns.board is None:
+        if auto:
+            if ctx.static is None:
                 raise CliError("--auto needs --board, to confirm that every name resolves")
             clean = {r for r in entries_by_ref(new_doc) if not by_entry.get(r)}
-            new_doc, got = approve_by_policy(new_doc, _policy(doc, path), at=at, clean=clean)
+            new_doc, got = approve_by_policy(new_doc, _policy(doc, path), at=stamp, clean=clean)
             done += got
     except ApprovalError as exc:
         raise CliError("; ".join(exc.reasons)) from exc
+    if not done or dry_run:
+        return done
+    prev, seq = log_tail(records)
+    lines = "".join(
+        json.dumps(r, sort_keys=True, separators=(",", ":")) + "\n"
+        for r in log_records(prev, seq, done, stamp)
+    )
+    lp = _log_path(path)
+    old = lp.read_text(encoding="utf-8") if lp.is_file() else ""
+    _safe_write(lp, old + lines, board)  # the log first: a log line without a changed file is harmless
+    _safe_write(path, dumps_intent(new_doc), board)
+    return done
+
+
+def _run_approve(ns: argparse.Namespace) -> int:
+    if os.environ.get("COPPERLINT_AGENT"):
+        raise CliError("approval is a person's action; this session is marked as an agent session")
+    if not (ns.refs or ns.all_proposed or ns.auto):
+        raise CliError("name the entries to approve, or use --all-proposed or --auto")
+    if (ns.refs or ns.all_proposed) and not ns.by:
+        raise CliError("--by NAME is required: approvals record who approved")
+    path = _target(ns)
+    done = approve_file(
+        path,
+        _context(ns.board),
+        refs=ns.refs,
+        by=ns.by,
+        all_proposed=ns.all_proposed,
+        auto=ns.auto,
+        at=ns.at,
+        board=ns.board,
+        dry_run=ns.dry_run,
+    )
     for a in done:
         print(f"approved {a.ref} by {a.approved_by}")
     if not done:
         print("nothing to approve")
-        return EXIT_OK
-    if ns.dry_run:
-        return EXIT_OK
-    prev, seq = log_tail(records)
-    lines = "".join(
-        json.dumps(r, sort_keys=True, separators=(",", ":")) + "\n" for r in log_records(prev, seq, done, at)
-    )
-    lp = _log_path(path)
-    old = lp.read_text(encoding="utf-8") if lp.is_file() else ""
-    _safe_write(lp, old + lines, ns.board)  # the log first: a log line without a changed file is harmless
-    _safe_write(path, dumps_intent(new_doc), ns.board)
     return EXIT_OK
+
+
+@dataclass(frozen=True, slots=True)
+class MergeOutcome:
+    """What merging a plan into the project intent did (``written``) or would do."""
+
+    path: Path
+    result: MergeResult
+    changes: list[Change]
+    findings: list[Finding]
+    valid: bool
+    """The merged file validates against the schema (an invalid one is never written)."""
+    written: bool
+
+
+def merge_file(
+    path: Path, draft: dict[str, Any], ctx: CheckContext, *, write: bool, board: Path | None = None
+) -> MergeOutcome:
+    """Merge the plan ``draft`` into the intent file ``path`` as proposed entries (written only with
+    ``write`` and when something changed). Shared by ``copperlint intent propose-merge`` and the window."""
+    bad = schema_findings(draft)
+    if bad:
+        raise CliError(f"the plan does not validate: {bad[0].path}: {bad[0].message}")
+    base = _read_doc(path) if path.is_file() else {"schema": "copperlint/intent@0"}
+    try:
+        res = merge_proposal(base, draft, static=ctx.static)
+    except ApprovalError as exc:
+        raise CliError("merge refused: " + "; ".join(exc.reasons)) from exc
+    findings = check(res.doc, ctx)
+    changes = diff_docs(base, res.doc)
+    valid = not any(f.code == "schema" for f in findings)
+    written = bool(write and valid and res.changed)
+    if written:
+        _safe_write(path, dumps_intent(res.doc), board)
+    return MergeOutcome(path, res, changes, findings, valid, written)
 
 
 def _run_merge(ns: argparse.Namespace) -> int:
@@ -355,14 +426,9 @@ def _run_merge(ns: argparse.Namespace) -> int:
     bad = schema_findings(draft)
     if bad:
         raise CliError(f"draft {ns.draft} does not validate: {bad[0].path}: {bad[0].message}")
-    base = _read_doc(path) if path.is_file() else {"schema": "copperlint/intent@0"}
-    ctx = _context(ns.board)
-    try:
-        res = merge_proposal(base, draft, static=ctx.static)
-    except ApprovalError as exc:
-        raise CliError("merge refused: " + "; ".join(exc.reasons)) from exc
-    findings = check(res.doc, ctx)
-    sys.stdout.write(render_diff(diff_docs(base, res.doc)))
+    out = merge_file(path, draft, _context(ns.board), write=ns.write, board=ns.board)
+    res = out.result
+    sys.stdout.write(render_diff(out.changes))
     print(
         f"added {len(res.added)}, updated {len(res.updated)}, already present {len(res.duplicates)}, "
         f"refused {len(res.refused)}; aliases added {len(res.aliases_added)}, "
@@ -372,9 +438,9 @@ def _run_merge(ns: argparse.Namespace) -> int:
         print(f"refused {ref}: {why}")
     for s in res.ignored_sections:
         print(f"ignored section {s}: not agent-writable")
-    c = counts(findings)
+    c = counts(out.findings)
     print(f"merged file: {c['error']} errors, {c['warning']} warnings")
-    if any(f.code == "schema" for f in findings):
+    if not out.valid:
         raise CliError("the merged file does not validate; nothing written")
     if not ns.write:
         print(f"dry run; use --write to write {path}")
@@ -382,7 +448,6 @@ def _run_merge(ns: argparse.Namespace) -> int:
     if not res.changed:
         print("no change; nothing written")
         return EXIT_OK
-    _safe_write(path, dumps_intent(res.doc), ns.board)
     print(f"wrote {path}")
     return EXIT_OK
 

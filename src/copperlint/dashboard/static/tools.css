@@ -1,0 +1,18 @@
+/* The window's tool dialogs: plan review, fab profile, plan import, datasheets, coding agent setup. */
+dialog.tool-dlg { width: min(760px, 94vw); max-width: min(760px, 94vw); max-height: 88vh; overflow: auto; }
+.tool-dlg h2 { margin-top: 0; }
+.tool-dlg .small { font-size: 12px; }
+.tool-dlg ul.plain li { align-items: flex-start; }
+.tool-dlg .review-list li input[type=checkbox] { margin-top: 4px; }
+.tool-dlg .grow { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.tool-dlg .mono { font-family: var(--mono); }
+.tool-dlg .cite { color: var(--muted); font-style: italic; margin-top: 2px; }
+.tool-dlg .finding { margin: 2px 0; padding-left: 6px; border-left: 3px solid var(--border); }
+.tool-dlg .finding.error { border-left-color: var(--hard); color: var(--hard); }
+.tool-dlg .finding.warning { border-left-color: var(--soft); }
+.tool-dlg .ok-text { color: var(--ok); }
+.tool-dlg pre.entry-text { font: 12px var(--mono); background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius); padding: 6px 8px; overflow: auto; max-height: 18em; white-space: pre-wrap; }
+.tool-dlg .fab-choice { display: flex; gap: 8px; align-items: baseline; }
+.tool-dlg button.primary { border-color: var(--accent); }
+.flow-cli { margin-top: 6px; }
+.flow-cli > summary { color: var(--muted); cursor: pointer; }

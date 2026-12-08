@@ -419,6 +419,8 @@ export function resultText(kind, res) {
       return res?.job ? `Placer started (${res.job}); the result arrives as one undoable step` : "Done";
     case "skip":
       return "Flow updated";
+    case "stop":
+      return "copperlint is stopping. Start it again with the copperlint button in KiCad.";
     default:
       return "Done";
   }

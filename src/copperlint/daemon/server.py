@@ -331,6 +331,8 @@ class _Handler(BaseHTTPRequestHandler):
         # 3 auth
         bearer_only = kind == "mcp" or (route is not None and route.auth == "bearer")
         auth_kind, login = self._authenticate(bearer_only)
+        if route is not None and route.auth == "window" and auth_kind != "cookie":
+            raise ServiceError("forbidden", "only the copperlint window may do this: it is a person's action")
         srv.daemon.touch()
         if kind == "events":
             return self._events(query, login)
@@ -345,7 +347,8 @@ class _Handler(BaseHTTPRequestHandler):
 
         body = b""
         if has_body or method == "POST":
-            body = self._read_body(require_json=kind == "api" and mutating)
+            limit = route.max_body if route is not None else MAX_BODY
+            body = self._read_body(require_json=kind == "api" and mutating, limit=limit)
         req = Request(
             method=method,
             path=raw_path,
@@ -384,7 +387,7 @@ class _Handler(BaseHTTPRequestHandler):
             "unauthorized", "authentication required", headers=[("WWW-Authenticate", "Bearer")]
         )
 
-    def _read_body(self, require_json: bool) -> bytes:
+    def _read_body(self, require_json: bool, limit: int = MAX_BODY) -> bytes:
         if "Transfer-Encoding" in self.headers:
             self.close_connection = True
             raise ServiceError("bad_request", "chunked request bodies are not supported")
@@ -398,9 +401,9 @@ class _Handler(BaseHTTPRequestHandler):
             raise ServiceError("bad_request", "bad Content-Length")
         if require_json and not _JSON_CT.match(self.headers.get("Content-Type", "")):
             raise ServiceError("unsupported_media_type", "Content-Type must be application/json")
-        if length > MAX_BODY:
+        if length > limit:
             self.close_connection = True
-            raise ServiceError("payload_too_large", f"body is larger than {MAX_BODY} bytes")
+            raise ServiceError("payload_too_large", f"body is larger than {limit} bytes")
         data = self.rfile.read(length) if length else b""
         self._unread = False
         return data

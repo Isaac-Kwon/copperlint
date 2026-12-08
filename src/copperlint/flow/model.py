@@ -211,11 +211,13 @@ def evaluate(fi: FlowInputs) -> dict[str, Any]:
         "Name a fab profile",
         text=f"In {intent}, set project.fab_profile to a profile name (for example jlcpcb_4l_standard).",
     )
+    fab_ui = Action("ui", "Choose a fab profile", op="fab")
+    fab_actions = ((fab_ui,) if window else ()) + (fab_edit,)
     if fi.fab_profile:
-        stages["fab"] = _Stage("fab", "done", f"Fab profile {fi.fab_profile}.", (fab_edit,))
+        stages["fab"] = _Stage("fab", "done", f"Fab profile {fi.fab_profile}.", fab_actions)
     else:
         stages["fab"] = _Stage(
-            "fab", "optional", "No fab profile: the rule defaults are used for clearances.", (fab_edit,)
+            "fab", "optional", "No fab profile: the rule defaults are used for clearances.", fab_actions
         )
 
     # datasheets --------------------------------------------------------------------------------------
@@ -227,6 +229,7 @@ def evaluate(fi: FlowInputs) -> dict[str, Any]:
     missing = Action(
         "cli", "List the parts without one", command=f"copperlint documents missing --board {board}"
     )
+    docs_ui = (Action("ui", "Add datasheets", op="documents"),) if window else ()
     if fi.footprints == 0:
         stages["datasheets"] = _Stage(
             "datasheets", "waiting", "Datasheets are matched to the parts on the board.", needs=("parts",)
@@ -238,7 +241,7 @@ def evaluate(fi: FlowInputs) -> dict[str, Any]:
             "datasheets",
             "done",
             f"Every key part has a stored datasheet ({_n(fi.key_parts, 'part group')}).",
-            (add_doc,),
+            (*docs_ui, add_doc),
         )
     else:
         stages["datasheets"] = _Stage(
@@ -246,7 +249,7 @@ def evaluate(fi: FlowInputs) -> dict[str, Any]:
             "optional",
             f"{len(fi.missing_docs)} of {_n(fi.key_parts, 'key part')} without a stored datasheet "
             f"({_listed(fi.missing_docs)}). The planner cites limits only from stored datasheets.",
-            (add_doc, missing),
+            (*docs_ui, add_doc, missing),
             details={"missing": list(fi.missing_docs)},
         )
 
@@ -265,6 +268,7 @@ def evaluate(fi: FlowInputs) -> dict[str, Any]:
         text="A plan from another planner (any tool that writes copperlint/intent@0) comes in as proposed "
         "entries; entries that arrive approved are refused. Without --write it only shows the changes.",
     )
+    import_ui = (Action("ui", "Import a plan file", op="import_plan"),) if window else ()
     entries = fi.proposed + fi.approved
     if entries:
         stages["plan"] = _Stage(
@@ -272,14 +276,14 @@ def evaluate(fi: FlowInputs) -> dict[str, Any]:
             "done",
             f"{_n(entries, 'intent entry', 'intent entries')} "
             f"({fi.approved} approved, {fi.proposed} proposed).",
-            (plan_here, plan_import),
+            (plan_here, *import_ui, plan_import),
         )
     else:
         stages["plan"] = _Stage(
             "plan",
             "todo",
             "No design intent yet: the placer would follow the rule defaults only.",
-            (plan_here, plan_import),
+            (plan_here, *import_ui, plan_import),
         )
 
     # approve -----------------------------------------------------------------------------------------
@@ -296,6 +300,7 @@ def evaluate(fi: FlowInputs) -> dict[str, Any]:
         text="Approve the entries you agree with; edit or delete the rest in the file. --all-proposed "
         "approves every proposed entry without errors.",
     )
+    review_ui = (Action("ui", "Review and approve the plan", op="approve"),) if window else ()
     if entries == 0 and "plan" in fi.skipped:
         stages["approve"] = _Stage("approve", "skipped", "Nothing to approve: the plan stage was skipped.")
     elif entries == 0:
@@ -306,20 +311,22 @@ def evaluate(fi: FlowInputs) -> dict[str, Any]:
         stages["approve"] = _Stage(
             "approve",
             "todo",
-            f"The intent file has {_n(fi.intent_errors, 'error')}; fix them first (intent check lists them).",
-            (review, approve),
+            f"The intent file has {_n(fi.intent_errors, 'error')}; fix them first (the plan review in the "
+            "window and intent check list them).",
+            (*review_ui, review, approve),
         )
     elif fi.proposed:
         stages["approve"] = _Stage(
             "approve",
             "todo",
-            f"{_n(fi.proposed, 'proposed entry', 'proposed entries')} wait for a person; only approved "
+            f"{_n(fi.proposed, 'proposed entry', 'proposed entries')} "
+            f"{'waits' if fi.proposed == 1 else 'wait'} for a person; only approved "
             "entries change the result.",
-            (review, cited, approve),
+            (*review_ui, review, cited, approve),
         )
     else:
         stages["approve"] = _Stage(
-            "approve", "done", f"{_n(fi.approved, 'entry', 'entries')} approved.", (review,)
+            "approve", "done", f"{_n(fi.approved, 'entry', 'entries')} approved.", (*review_ui, review)
         )
 
     # place -------------------------------------------------------------------------------------------

@@ -178,10 +178,25 @@ class DocStore:
         """Copy a local PDF or HTML file into the store (once per distinct content) and extract its text."""
         if path.stat().st_size > MAX_BYTES:
             raise DocumentError(f"{path.name}: larger than {MAX_BYTES // (1024 * 1024)} MB")
-        data = path.read_bytes()
+        return self.register_bytes(path.read_bytes(), path.name, url=url, mpn=mpn, title=title, now=now)
+
+    def register_bytes(
+        self,
+        data: bytes,
+        name: str,
+        *,
+        url: str | None = None,
+        mpn: str | None = None,
+        title: str | None = None,
+        now: datetime | None = None,
+    ) -> DocInfo:
+        """``register_file`` for bytes already read (a file picked in the copperlint window); ``name`` is
+        only used in messages."""
+        if len(data) > MAX_BYTES:
+            raise DocumentError(f"{name}: larger than {MAX_BYTES // (1024 * 1024)} MB")
         kind = sniff(data)
         if kind is None:
-            raise DocumentError(f"{path.name}: not a PDF or HTML document")
+            raise DocumentError(f"{name}: not a PDF or HTML document")
         doc = "sha256:" + hashlib.sha256(data).hexdigest()
         existing = self.info(doc)
         h = cast("str", self._hex(doc))

@@ -36,5 +36,7 @@ They are normal board items and are saved with the board: while any exist the wi
 vias, zones, the outline and nets while it is visible; shown overlays are redrawn after your edits only if you turn on *Redraw
 overlays after my edits* in the Controls tab (it adds an undo entry per redraw). The Flow tab shows where the board
 stands between schematic and placed board ([from schematic to placed board](flow.md)), and a line under the header
-names the next stage. Changes to the board are KiCad commits, so Undo works as usual, and a step that
+names the next stage. Its buttons do the stages that are yours without a terminal: choose a fab profile, add
+datasheets, import a plan, and review and approve it. The Agents tab connects Claude Code to copperlint and installs
+the skills. Changes to the board are KiCad commits, so Undo works as usual, and a step that
 would raise the number of HARD violations is rolled back.

@@ -1,5 +1,5 @@
 ---
-translates: d345133e0092
+translates: 448d8a375923
 ---
 
 # Plugin KiCad e dashboard
@@ -38,5 +38,5 @@ Gli overlay vengono disegnati tramite l'API IPC su un layer a tua scelta (se non
 Sono normali elementi della scheda e vengono salvati con essa: finché ne sono presenti, la finestra mostra un avviso e le azioni *start session* e
 *show window* mostrano una finestra di avvertimento, quindi rimuovili prima di salvare. Finché è visibile, la finestra riesegue automaticamente il lint dopo le modifiche a componenti, piste,
 via, zone, contorno e net; gli overlay mostrati vengono ridisegnati dopo le tue modifiche solo se attivi *Redraw
-overlays after my edits* nella scheda Controls (aggiunge una voce di annullamento per ogni ridisegno). La scheda Flow mostra a che punto è la scheda tra lo schema e la scheda piazzata ([dallo schema alla scheda piazzata](flow.md)) e una riga sotto l'intestazione indica la fase successiva. Le modifiche alla scheda sono commit di KiCad, quindi Annulla funziona come di consueto e viene eseguito il rollback di ogni passaggio che
+overlays after my edits* nella scheda Controls (aggiunge una voce di annullamento per ogni ridisegno). La scheda Flow mostra a che punto è la scheda tra lo schema e la scheda piazzata ([dallo schema alla scheda piazzata](flow.md)) e una riga sotto l'intestazione indica la fase successiva. I suoi pulsanti fanno senza terminale le fasi che spettano a te: scegliere un profilo del fornitore, aggiungere datasheet, importare un piano, rivederlo e approvarlo. La scheda Agents collega Claude Code a copperlint e installa le skill. Le modifiche alla scheda sono commit di KiCad, quindi Annulla funziona come di consueto e viene eseguito il rollback di ogni passaggio che
 farebbe aumentare il numero di violazioni HARD.

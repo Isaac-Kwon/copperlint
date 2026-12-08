@@ -1,5 +1,5 @@
 ---
-translates: 6d47c4bc1c12
+translates: e0be8cd1f2e8
 ---
 
 # Démarrage rapide : utiliser copperlint dans KiCad
@@ -190,22 +190,30 @@ L'intention et le profil de fabrication sont joints **à la création de la sess
 
 - **Intention :** copperlint lit `<dossier de la carte>/copperlint/design_intent.yaml`. Les changements sont vérifiés toutes les deux secondes : enregistrer
   le fichier relance donc le lint, et un fichier créé après le début de la session est lui aussi pris en compte. Seules les entrées avec `status: approved`
-  changent le résultat ; un agent n'écrit jamais que des entrées `proposed`, et vous les approuvez (action d'une personne) :
+  changent le résultat ; un agent n'écrit jamais que des entrées `proposed`, et vous les approuvez (action d'une personne). Dans la fenêtre, ouvrez l'onglet **Flow** et appuyez sur *Review and
+  approve the plan* : cochez les entrées qui vous conviennent et appuyez sur *Approve selected* (voir [relire et approuver
+  dans la fenêtre](flow.md#revoir-et-approuver-dans-la-fenetre)). Depuis un terminal :
 
   ```bash
   uv run copperlint intent check   --intent path/to/copperlint/design_intent.yaml --board path/to/board.kicad_pcb
   uv run copperlint intent approve --intent path/to/copperlint/design_intent.yaml --board path/to/board.kicad_pcb --by "Your Name" --all-proposed
   ```
 
-- **Profil de fabrication :** nommez-le dans le fichier d'intention sous `project.fab_profile`, avec un profil du dossier `fab_profiles/`
-  (par exemple `jlcpcb_4l_standard`). Un agent peut aussi passer `fab` à `open_session` pour une session en direct qui n'est pas encore ouverte. Il n'existe pas de sélecteur
-  dans la fenêtre.
+- **Profil de fabrication :** dans l'onglet **Flow**, appuyez sur *Choose a fab profile* et choisissez le procédé de votre
+  fabricant de cartes ; copperlint l'écrit dans le fichier d'intention sous `project.fab_profile`. À la main, nommez-y un profil du
+  dossier `fab_profiles/` (par exemple `jlcpcb_4l_standard`). Un agent peut aussi passer `fab` à `open_session` pour une session en direct qui n'est pas encore ouverte.
 
 Voir [Intention de conception](intent.md) pour le fichier lui-même.
 
 ## 9. Laisser Claude Code travailler sur la carte ouverte
 
-Enregistrez le serveur MCP une fois. Lancez-le via `uv` pour qu'il trouve l'environnement de l'étape 1 (utilisez votre propre chemin) :
+Enregistrez le serveur MCP une fois. Sans terminal : dans la fenêtre copperlint, ouvrez l'onglet **Agents** et appuyez sur
+*Connect a coding agent*. *Add copperlint to Claude Code* lance pour vous le `claude mcp add` de Claude Code (pour tous les
+projets, avec le chemin complet du Python qui exécute copperlint), et *Install the skills* copie les skills copperlint dans
+`~/.claude/skills`. Démarrez ensuite une nouvelle session Claude Code. Claude Code doit être installé ; pour un autre client
+MCP, la boîte de dialogue affiche la configuration à copier.
+
+Depuis un terminal, lancez-le plutôt via `uv` pour qu'il trouve l'environnement de l'étape 1 (utilisez votre propre chemin) :
 
 ```bash
 claude mcp add copperlint -- uv run --directory /path/to/copperlint copperlint mcp-stdio
@@ -245,7 +253,7 @@ continuer. *Revert to checkpoint* dans l'onglet Controls revient en arrière de 
 
 - *Clear overlays* (fenêtre, ou action de la barre d'outils si vous l'avez ajoutée) retire les marqueurs de la carte.
 - Fermer l'onglet du navigateur n'arrête rien. *Close session* dans l'onglet Controls termine la session ; la carte reste telle quelle.
-- `uv run copperlint stop` arrête le démon. Sinon, il se termine de lui-même après 60 minutes sans fenêtre ouverte, sans tâche en cours
+- *Stop copperlint* dans l'onglet Controls (appuyez deux fois) arrête le démon, tout comme `uv run copperlint stop`. Sinon, il se termine de lui-même après 60 minutes sans fenêtre ouverte, sans tâche en cours
   ni transaction ouverte. Si KiCad se ferme en premier, la session se reconnecte quand KiCad revient (avec 2 à 10 secondes d'attente entre les tentatives).
 - `uv run copperlint status` indique si un démon tourne et quelles sont ses sessions.
 

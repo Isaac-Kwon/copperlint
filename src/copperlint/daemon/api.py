@@ -11,6 +11,7 @@ from copperlint.daemon.errors import ServiceError
 from copperlint.daemon.security import MAX_BODY, validate_client_path, validate_export_dest
 from copperlint.daemon.service import SessionSpec
 from copperlint.daemon.wire import Request, Response
+from copperlint.io.documents import MAX_BYTES as MAX_DOCUMENT_BYTES
 
 if TYPE_CHECKING:
     from copperlint.chat.manager import ChatSettings
@@ -30,7 +31,9 @@ class Route:
     pattern: re.Pattern[str]
     handler: Handler
     auth: str
-    """``api`` (cookie or bearer) or ``bearer`` (bearer only)."""
+    """``api`` (cookie or bearer), ``bearer`` (bearer only) or ``window`` (the window's cookie login only:
+    a person's action that an agent holding the bearer token must not take)."""
+    max_body: int = MAX_BODY
 
 
 def _int_param(req: Request, name: str, default: int, lo: int, hi: int) -> int:
@@ -316,6 +319,94 @@ def _flow_skip(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
     return Response.json(_sess(s, m).skip_stage(stage, by, note, skip))
 
 
+def _store(s: DaemonServer):  # noqa: ANN202
+    from copperlint.daemon.planner import doc_store
+
+    return doc_store(s.daemon.paths.data_dir)
+
+
+def _intent_review(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    from copperlint.daemon import intent_ui
+
+    return Response.json(intent_ui.review(_sess(s, m).planner_inputs(), _store(s)))
+
+
+def _wrote_intent(s: DaemonServer, m: re.Match[str], path: str) -> None:
+    from pathlib import Path
+
+    _sess(s, m).intent_written(Path(path))
+
+
+def _intent_approve(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    from copperlint.daemon import intent_ui
+
+    doc = req.json_object()
+    every = doc.get("all_proposed", False)
+    if not isinstance(every, bool):
+        raise ServiceError("invalid_arguments", "all_proposed must be true or false")
+    out = intent_ui.approve(_sess(s, m).planner_inputs(), _str_list(doc, "refs"), every, doc.get("by"))
+    if out["approved"]:
+        _wrote_intent(s, m, out["path"])
+    return Response.json(out)
+
+
+def _intent_fab(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    from copperlint.daemon import intent_ui
+
+    out = intent_ui.set_fab_profile(_sess(s, m).planner_inputs(), req.json_object().get("profile"))
+    _wrote_intent(s, m, out["path"])
+    return Response.json(out)
+
+
+def _intent_merge(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    from copperlint.daemon import intent_ui
+
+    doc = req.json_object()
+    write = doc.get("write", False)
+    if not isinstance(write, bool):
+        raise ServiceError("invalid_arguments", "write must be true or false")
+    out = intent_ui.merge_plan(_sess(s, m).planner_inputs(), doc.get("text"), write)
+    if out["written"]:
+        _wrote_intent(s, m, out["path"])
+    return Response.json(out)
+
+
+def _documents(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    from copperlint.daemon import intent_ui
+
+    return Response.json(intent_ui.documents(_sess(s, m).planner_inputs(), _store(s)))
+
+
+def _documents_add(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    from copperlint.daemon import intent_ui
+
+    sess = _sess(s, m)
+    out = intent_ui.add_document(_store(s), req.json_object())
+    sess.lint_now()  # the flow's datasheet stage reads the store
+    return Response.json(out)
+
+
+def _agent_setup(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    from copperlint.daemon import agent_setup
+
+    return Response.json(agent_setup.status())
+
+
+def _agent_setup_claude(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    from copperlint.daemon import agent_setup
+
+    return Response.json(agent_setup.register_claude())
+
+
+def _agent_setup_skills(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    from copperlint.daemon import agent_setup
+
+    force = req.json_object().get("force", False)
+    if not isinstance(force, bool):
+        raise ServiceError("invalid_arguments", "force must be true or false")
+    return Response.json(agent_setup.install_skills(force))
+
+
 def _place(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
     doc = req.json_object()
     mode, seed = doc.get("mode", "improve"), doc.get("seed", 1)
@@ -429,9 +520,13 @@ def _chat_close(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
     return Response.json(s.chats.close(m["cid"]))
 
 
-def _r(method: str, path: str, handler: Handler, auth: str = "api") -> Route:
+def _r(method: str, path: str, handler: Handler, auth: str = "api", max_body: int = MAX_BODY) -> Route:
     pattern = re.sub(r"\{(\w+)\}", lambda mm: _PARAMS[mm.group(1)], path)
-    return Route(method, re.compile(pattern + r"\Z"), handler, auth)
+    return Route(method, re.compile(pattern + r"\Z"), handler, auth, max_body)
+
+
+DOCUMENT_BODY = (MAX_DOCUMENT_BYTES * 4) // 3 + 64 * 1024
+"""A datasheet travels as base64 inside JSON: a third larger than the file, plus the other fields."""
 
 
 _PARAMS = {
@@ -477,6 +572,15 @@ ROUTES: tuple[Route, ...] = (
     _r("POST", S + "/drc", _drc),
     _r("GET", S + "/flow", _flow),
     _r("POST", S + "/flow/skip", _flow_skip),
+    _r("GET", S + "/intent/review", _intent_review),
+    _r("POST", S + "/intent/approve", _intent_approve, "window"),
+    _r("POST", S + "/intent/fab", _intent_fab, "window"),
+    _r("POST", S + "/intent/merge", _intent_merge, "window"),
+    _r("GET", S + "/documents", _documents),
+    _r("POST", S + "/documents", _documents_add, "window", DOCUMENT_BODY),
+    _r("GET", "/api/v1/agent-setup", _agent_setup, "window"),
+    _r("POST", "/api/v1/agent-setup/claude", _agent_setup_claude, "window"),
+    _r("POST", "/api/v1/agent-setup/skills", _agent_setup_skills, "window"),
     _r("POST", S + "/place", _place),
     _r("POST", S + "/checkpoints/{job}", _checkpoint),
     _r("POST", S + "/export", _export),

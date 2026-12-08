@@ -1,5 +1,5 @@
 ---
-translates: e94b7c6fb347
+translates: 79b0aea37b24
 ---
 
 # Planner-Agent
@@ -27,8 +27,9 @@ Entscheidung ist; die Standardwerte der Regeln bleiben in der Zwischenzeit in Kr
 
 ## Den Skill installieren
 
-Das Repository liefert einen Skill für Claude Code mit (andere Agenten können dieselben Dateien lesen). Installieren Sie ihn in
-Ihrem Skills-Ordner:
+Das Repository liefert einen Skill für Claude Code mit (andere Agenten können dieselben Dateien lesen). Am einfachsten: Öffnen Sie im
+copperlint-Fenster den Tab **Agents**, drücken Sie *Connect a coding agent* und dann *Install the skills* und *Add copperlint
+to Claude Code*. Im Terminal installieren Sie ihn in Ihrem Skills-Ordner:
 
 ```bash
 copperlint install-skills            # copies skills/* to ~/.claude/skills
@@ -41,6 +42,8 @@ Ein vorhandener Skill wird übersprungen, außer Sie geben `--force` an. Der Ski
 datasheet for layout limits“ ausgelöst.
 
 ## Claude Code verbinden
+
+Der Tab Agents des Fensters erledigt das mit einem Knopf (siehe oben). Im Terminal:
 
 ```bash
 claude mcp add copperlint -- copperlint mcp-stdio
@@ -61,7 +64,8 @@ List the critical parts and which datasheets you need; I will add them.
 ```
 
 oder verwenden Sie den Prompt: `/mcp__copperlint__plan_board` mit `board_path` und `focus`. Fügen Sie jedes Datenblatt hinzu, wenn
-danach gefragt wird:
+danach gefragt wird: Drücken Sie im Tab Flow des Fensters *Add datasheets*, dann neben dem Bauteil *Add its PDF*, und wählen Sie die
+heruntergeladene Datei. Im Terminal:
 
 ```bash
 copperlint documents add ads1115.pdf --mpn ADS1115
@@ -79,7 +83,9 @@ copperlint documents add ads1115.pdf --mpn ADS1115
 ## Prüfen und freigeben
 
 Der Vorschlag ist eine Datei, standardmäßig `copperlint/design_intent.yaml` neben dem Board. Vorgeschlagene Einträge ändern kein
-Lint-Ergebnis.
+Lint-Ergebnis. Im Tab Flow des Fensters zeigt *Review and approve the plan* jeden vorgeschlagenen Eintrag mit seiner Begründung,
+den zitierten Seiten und dem, was die Prüfung gefunden hat; haken Sie an, womit Sie einverstanden sind, und drücken Sie *Approve
+selected*. Im Terminal:
 
 ```bash
 copperlint intent check   --intent copperlint/design_intent.yaml --board board.kicad_pcb

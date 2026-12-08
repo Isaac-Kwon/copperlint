@@ -1,5 +1,5 @@
 ---
-translates: 6d47c4bc1c12
+translates: e0be8cd1f2e8
 ---
 
 # 빠른 시작: KiCad 안에서 copperlint 쓰기
@@ -179,21 +179,28 @@ Controls 탭의 **Redraw overlays after my edits**(기본값 꺼짐)를 켜면, 
 
 - **설계 의도(intent):** copperlint는 `<보드 폴더>/copperlint/design_intent.yaml`을 읽습니다. 2초마다 변경을 확인하므로 파일을 저장하면 다시 린트되며,
   세션을 시작한 뒤에 만든 파일도 반영됩니다. 결과를 바꾸는 것은 `status: approved` 항목뿐입니다. 에이전트는 `proposed` 항목만 쓰고,
-  승인은 사람이 합니다.
+  승인은 사람이 합니다. 창에서는 **Flow** 탭을 열고 *Review and approve the plan*을 누른 뒤, 동의하는 항목을 체크하고 *Approve
+  selected*를 누릅니다([창에서 검토하고 승인하기](flow.md#review-and-approve-in-the-window) 참고). 터미널에서는 다음과 같습니다.
 
   ```bash
   uv run copperlint intent check   --intent path/to/copperlint/design_intent.yaml --board path/to/board.kicad_pcb
   uv run copperlint intent approve --intent path/to/copperlint/design_intent.yaml --board path/to/board.kicad_pcb --by "Your Name" --all-proposed
   ```
 
-- **제조사 프로파일:** intent 파일의 `project.fab_profile`에 `fab_profiles/` 폴더의 프로파일 이름(예: `jlcpcb_4l_standard`)을 적습니다.
-  에이전트가 아직 열려 있지 않은 라이브 세션을 `open_session`으로 열 때 `fab`을 넘길 수도 있습니다. 창에는 이를 고르는 기능이 없습니다.
+- **제조사 프로파일:** **Flow** 탭에서 *Choose a fab profile*을 누르고 보드 제조사의 공정을 고르면, copperlint가 intent 파일의
+  `project.fab_profile`에 적어 줍니다. 직접 하려면 그 파일에 `fab_profiles/` 폴더의 프로파일 이름(예: `jlcpcb_4l_standard`)을 적습니다.
+  에이전트가 아직 열려 있지 않은 라이브 세션을 `open_session`으로 열 때 `fab`을 넘길 수도 있습니다.
 
 파일 자체는 [설계 의도](intent.md)를 참고하세요.
 
 ## 9. Claude Code가 열려 있는 보드에서 작업하게 하기
 
-MCP 서버를 한 번만 등록하면 됩니다. 1단계의 환경을 찾도록 `uv`로 실행합니다(경로는 본인 것으로 바꾸세요).
+MCP 서버를 한 번만 등록하면 됩니다. 터미널 없이 하려면 copperlint 창의 **Agents** 탭에서 *Connect a coding agent*를 누르세요.
+*Add copperlint to Claude Code*는 Claude Code의 `claude mcp add`를 대신 실행하고(모든 프로젝트에 적용되며, copperlint를 실행하는
+Python의 전체 경로를 사용합니다), *Install the skills*는 copperlint 스킬을 `~/.claude/skills`에 복사합니다. 그다음 새 Claude Code 세션을
+시작하세요. Claude Code 자체는 설치되어 있어야 하며, 다른 MCP 클라이언트라면 복사해 쓸 수 있는 설정이 창에 표시됩니다.
+
+터미널에서 하려면 1단계의 환경을 찾도록 `uv`로 실행합니다(경로는 본인 것으로 바꾸세요).
 
 ```bash
 claude mcp add copperlint -- uv run --directory /path/to/copperlint copperlint mcp-stdio
@@ -231,7 +238,7 @@ KiCad에서 `Ctrl+Z`를 누르면 마지막 단계(에이전트의 단계일 수
 
 - *Clear overlays*(창에서, 또는 툴바에 추가했다면 툴바 액션)로 보드에서 마커를 지웁니다.
 - 브라우저 탭을 닫아도 아무것도 멈추지 않습니다. Controls 탭의 *Close session*이 세션을 끝내며, 보드는 그대로 남습니다.
-- `uv run copperlint stop`으로 데몬을 멈춥니다. 직접 멈추지 않더라도 열린 창, 실행 중인 작업, 열린 트랜잭션이 없는 상태로 60분이 지나면 자동으로 종료됩니다.
+- Controls 탭에서 *Stop copperlint*를 두 번 누르거나 `uv run copperlint stop`으로 데몬을 멈춥니다. 직접 멈추지 않더라도 열린 창, 실행 중인 작업, 열린 트랜잭션이 없는 상태로 60분이 지나면 자동으로 종료됩니다.
   KiCad가 먼저 닫히면 KiCad가 다시 실행될 때 세션이 다시 연결됩니다(재시도 간격은 2~10초).
 - `uv run copperlint status`로 데몬의 실행 여부와 세션 목록을 확인합니다.
 

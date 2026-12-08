@@ -23,8 +23,9 @@ choice; the rule defaults stay in force meanwhile.
 
 ## Install the skill
 
-The repository ships a skill for Claude Code (other agents can read the same files). Install it into your
-skills folder:
+The repository ships a skill for Claude Code (other agents can read the same files). The easiest way: in the
+copperlint window open the **Agents** tab, press *Connect a coding agent* and then *Install the skills* and *Add
+copperlint to Claude Code*. From a terminal, install it into your skills folder:
 
 ```bash
 copperlint install-skills            # copies skills/* to ~/.claude/skills
@@ -37,6 +38,8 @@ An existing skill is skipped unless you pass `--force`. The skill is
 datasheet for layout limits".
 
 ## Connect Claude Code
+
+The Agents tab of the window does this with one button (see above). From a terminal:
 
 ```bash
 claude mcp add copperlint -- copperlint mcp-stdio
@@ -56,7 +59,9 @@ Plan this board with copperlint: board.kicad_pcb. Start with the ADC and its ref
 List the critical parts and which datasheets you need; I will add them.
 ```
 
-or use the prompt: `/mcp__copperlint__plan_board` with `board_path` and `focus`. Add each datasheet when asked:
+or use the prompt: `/mcp__copperlint__plan_board` with `board_path` and `focus`. Add each datasheet when asked: in
+the window's Flow tab press *Add datasheets*, then *Add its PDF* beside the part and pick the file you downloaded.
+From a terminal:
 
 ```bash
 copperlint documents add ads1115.pdf --mpn ADS1115
@@ -74,7 +79,8 @@ copperlint documents add ads1115.pdf --mpn ADS1115
 ## Review and approve
 
 The proposal is a file, by default `copperlint/design_intent.yaml` beside the board. Proposed entries change no
-lint result.
+lint result. In the window's Flow tab, *Review and approve the plan* shows each proposed entry with its reason, the
+pages it cites and what the check found; tick what you agree with and press *Approve selected*. From a terminal:
 
 ```bash
 copperlint intent check   --intent copperlint/design_intent.yaml --board board.kicad_pcb

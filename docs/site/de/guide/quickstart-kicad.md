@@ -1,5 +1,5 @@
 ---
-translates: 6d47c4bc1c12
+translates: e0be8cd1f2e8
 ---
 
 # Schnellstart: copperlint in KiCad verwenden
@@ -189,22 +189,30 @@ Intent und Fab-Profil werden **beim Erstellen der Sitzung** anhand des Dateipfad
 
 - **Intent:** copperlint liest `<board folder>/copperlint/design_intent.yaml`. Die Datei wird alle zwei Sekunden auf Änderungen geprüft, sodass
   das Speichern ein neues Lint auslöst; auch eine nach Sitzungsbeginn erstellte Datei wird übernommen. Nur Einträge mit `status: approved`
-  ändern das Ergebnis; ein Agent schreibt nur `proposed`-Einträge, und Sie geben sie frei (eine Handlung einer Person):
+  ändern das Ergebnis; ein Agent schreibt nur `proposed`-Einträge, und Sie geben sie frei (eine Handlung einer Person). Öffnen Sie im Fenster den Tab **Flow** und drücken Sie *Review and approve the plan*: Haken Sie
+  die Einträge an, mit denen Sie einverstanden sind, und drücken Sie *Approve selected* (siehe [Im Fenster prüfen und
+  freigeben](flow.md#review-and-approve-in-the-window)). Im Terminal:
 
   ```bash
   uv run copperlint intent check   --intent path/to/copperlint/design_intent.yaml --board path/to/board.kicad_pcb
   uv run copperlint intent approve --intent path/to/copperlint/design_intent.yaml --board path/to/board.kicad_pcb --by "Your Name" --all-proposed
   ```
 
-- **Fab-Profil:** Nennen Sie es in der Intent-Datei als `project.fab_profile` und verwenden Sie ein Profil aus dem Ordner `fab_profiles/`
-  (zum Beispiel `jlcpcb_4l_standard`). Ein Agent kann für eine noch nicht geöffnete Live-Sitzung auch `fab` an `open_session` übergeben. Im Fenster gibt es dafür keine
-  Auswahl.
+- **Fab-Profil:** Drücken Sie im Tab **Flow** *Choose a fab profile* und wählen Sie den Prozess Ihres Board-Herstellers;
+  copperlint schreibt ihn als `project.fab_profile` in die Intent-Datei. Von Hand nennen Sie dort ein Profil aus dem Ordner
+  `fab_profiles/` (zum Beispiel `jlcpcb_4l_standard`). Ein Agent kann für eine noch nicht geöffnete Live-Sitzung auch `fab` an `open_session` übergeben.
 
 Die Datei selbst beschreibt [Design Intent](intent.md).
 
 ## 9. Claude Code am geöffneten Board arbeiten lassen
 
-Registrieren Sie den MCP-Server einmalig. Führen Sie ihn über `uv` aus, damit er die Umgebung aus Schritt 1 findet (verwenden Sie Ihren eigenen Pfad):
+Registrieren Sie den MCP-Server einmalig. Ohne Terminal: Öffnen Sie im copperlint-Fenster den Tab **Agents** und drücken Sie
+*Connect a coding agent*. *Add copperlint to Claude Code* führt Claude Codes eigenes `claude mcp add` für Sie aus (für jedes
+Projekt, mit dem vollen Pfad des Python, das copperlint ausführt), und *Install the skills* kopiert die copperlint-Skills nach
+`~/.claude/skills`. Starten Sie danach eine neue Claude-Code-Sitzung. Claude Code selbst muss installiert sein; für einen
+anderen MCP-Client zeigt der Dialog die Konfiguration zum Kopieren.
+
+Stattdessen im Terminal führen Sie ihn über `uv` aus, damit er die Umgebung aus Schritt 1 findet (verwenden Sie Ihren eigenen Pfad):
 
 ```bash
 claude mcp add copperlint -- uv run --directory /path/to/copperlint copperlint mcp-stdio
@@ -244,7 +252,7 @@ fortfährt. *Revert to checkpoint* im Tab Controls geht mehrere Schritte auf ein
 
 - *Clear overlays* (Fenster oder, falls hinzugefügt, die Werkzeugleisten-Aktion) entfernt die Markierungen vom Board.
 - Das Schließen des Browser-Tabs beendet nichts. *Close session* im Tab Controls beendet die Sitzung; das Board bleibt, wie es ist.
-- `uv run copperlint stop` beendet den Daemon. Andernfalls beendet er sich nach 60 Minuten ohne geöffnetes Fenster, laufenden
+- *Stop copperlint* im Tab Controls (zweimal drücken) beendet den Daemon, ebenso `uv run copperlint stop`. Andernfalls beendet er sich nach 60 Minuten ohne geöffnetes Fenster, laufenden
   Job oder offene Transaktion selbst. Wird KiCad zuerst geschlossen, verbindet sich die Sitzung neu, sobald KiCad wieder läuft (mit 2 bis 10 Sekunden Wartezeit zwischen den Versuchen).
 - `uv run copperlint status` zeigt, ob ein Daemon läuft, und seine Sitzungen.
 
