@@ -20,7 +20,7 @@ from copperlint.core.model import BoardStatic, Footprint, intent_hash, static_ha
 from copperlint.intent.assembly import domain as dm
 from copperlint.intent.assembly import model
 from copperlint.intent.assembly.params import Params
-from copperlint.intent.assembly.ties import Tie, derive_ties
+from copperlint.intent.assembly.ties import Tie, fill_leaves
 from copperlint.intent.entries import entry_tokens
 from copperlint.rules.builtin import _mixed as mx
 from copperlint.rules.builtin._intent import approved, as_map
@@ -202,7 +202,7 @@ class _Proposer:
     # ------------------------------------------------------------------ pipeline
 
     def run(self, board_file: str, at: str | None) -> Draft:
-        tieset = derive_ties(self.static, self.facts, self.intent, self.params)
+        tieset = fill_leaves(self.static, self.facts, self.intent, self.params).tieset
         self.notes.extend(tieset.notes)
         units = self._leaves(tieset.ties)
         blocks = self._entry_blocks(units)

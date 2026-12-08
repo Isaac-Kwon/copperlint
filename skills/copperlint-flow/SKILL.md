@@ -31,7 +31,7 @@ Never redo a stage that is done. Read the flow again after every stage.
 | datasheets (optional) | person | `copperlint documents add FILE --mpn PART` for the key parts |
 | plan | you (planner) or another tool | the `copperlint-planner` skill / `plan_board` prompt; a plan from elsewhere comes in with `copperlint intent propose-merge --from PLAN.yaml --write` |
 | approve | **person only** | `copperlint intent approve --by NAME ENTRY ...` |
-| assemble (large boards) | you | applies from 80 movable parts (the plan's `assemble_min_parts`, heuristic); `get_assembly {kind: "proposal"}`, `propose_assembly {start: "proposal"}` (the `copperlint-planner` skill, "Make an assembly plan"), then the `assemble_board` prompt: `get_assembly` card, `assembly_step` |
+| assemble (large boards) | you | applies from 80 movable parts (the plan's `assemble_min_parts`, heuristic); read the project documentation, datasheets and schematic, then author the grouping with `propose_assembly {start: "planner", plan}` (the `copperlint-planner` skill, "Make an assembly plan"; `fill` forms the small leaves); `start: "proposal"` only when there is no planner; then the `assemble_board` prompt: `get_assembly` card, `assembly_step` |
 | place | you | `run_placer {mode: "scratch"}`, wait with `get_job {wait_s: 60}` |
 | refine | you | `run_placer {mode: "improve"}`, then the `copperlint-placer` skill loop |
 | edges | person, in KiCad | cut the board edge at the tab ends the stage lists (offline: `copperlint place ... --split-edge-tabs` writes a copy) |
@@ -50,7 +50,9 @@ Never redo a stage that is done. Read the flow again after every stage.
 ## Assembling a large board
 
 The `assemble` stage sits between approve and place. Below the threshold it is `optional` ("Small board: place
-it directly"). Above it, with no plan, make one (the planner skill), then run it one cluster at a time with
+it directly"). Above it, with no plan, make one (the planner skill: you read the project documentation,
+datasheets and schematic first, then author the whole grouping with `start: "planner"` and let `fill` handle the
+small parts), then run it one cluster at a time with
 `assembly_step`; each step is one undoable KiCad step with the HARD gate. The stage is done when every cluster
 is `placed` or `skipped`; `place` then usually has nothing left. The plan review is optional and the run never
 waits on it: offered once, and when the person says to go on, `propose_assembly` with `{op: "review", state:

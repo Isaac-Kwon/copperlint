@@ -69,6 +69,12 @@ DEFS: Final[dict[str, Schema]] = {
             "connector",
             "glue",
             "block",
+            "protection",
+            "switch",
+            "relay",
+            "driver",
+            "indicator",
+            "passive_network",
         ]
     },
     "asmDomain": {"enum": ["analog", "digital", "power", "mixed", None]},
@@ -187,11 +193,10 @@ DEFS: Final[dict[str, Schema]] = {
             "args": {"type": "object"},
         },
         "description": (
-            "Same shape as a fix entry. args: move_to {x_mm,y_mm,rot_deg?}; nudge|move_inward|move_out "
-            "{dx_mm,dy_mm}; rotate {rot_deg}; place_adjacent "
-            "{target_ref|target_id,target_pin?,side? N|E|S|W}; swap "
-            "{target_ref|target_id}; snap_to_edge {side N|E|S|W}; legalise {max_radius_mm?}; lock {}. "
-            "Name the part with ref or id."
+            "Like a fix entry; part by ref or id. args: move_to {x_mm,y_mm,rot_deg?}; "
+            "nudge|move_inward|move_out {dx_mm,dy_mm}; rotate {rot_deg}; place_adjacent "
+            "{target_ref|target_id,target_pin?,side?}; swap {target_ref|target_id}; snap_to_edge {side}; "
+            "legalise {max_radius_mm?}; lock {}."
         ),
     },
 }
@@ -428,11 +433,10 @@ TOOLS: tuple[ToolDef, ...] = (
     ),
     ToolDef(
         "open_session",
-        "Open a board session: live (KiCad socket) or offline (board_path, optional intent_path). "
-        "project_exclusions (default true) applies the KiCad project's DRC exclusions as exempt "
-        "HARD-OVERLAP pairs; false judges every overlap. Returns the summary. A board that is already "
-        "open gives its session back with its settings (already_open, unapplied_edits, note); "
-        "fresh: true closes it and reads the file again.",
+        "Open a board session: live (KiCad socket) or offline (board_path, intent_path?). "
+        "project_exclusions (default true) applies the project's DRC exclusions as exempt HARD-OVERLAP "
+        "pairs. Returns the summary. An open board gives its session back (already_open, unapplied_edits, "
+        "note); fresh: true closes it and reads the file again.",
         _in(
             {
                 "mode": {"enum": ["live", "offline"]},
@@ -464,17 +468,13 @@ TOOLS: tuple[ToolDef, ...] = (
     ),
     ToolDef(
         "get_lint_report",
-        "Lint report. Summary: by_rule has only rules with findings; clean_rules ran and found nothing; "
-        "inactive_rules could not run (reason); unjudged lists parts a rule skipped. Violations come fixable "
-        "ones first (fixable = a placement action exists), at most 6000 chars per page: follow "
-        "page.next_cursor. Filters: tier, rule [ids], refs [refs], priority. actionable_only drops the "
-        "unfixable; since_hash adds new/resolved/changed. stale_routing marks routing-derived findings on "
-        "parts moved since open (copper still at the old site); they stay in every total. group_fixes "
-        "(first page) is one action set for all findings of a rule that repeat one fix, e.g. every part "
-        'off the board: pass it to preview_actions. view="summary" answers in under 1 kB instead of '
-        "violations: counts by tier and rule, parts with an outline finding, the 10 parts with most "
-        "findings; "
-        "use it first on a big board. A cursor takes no other argument.",
+        "Lint report. Summary: by_rule (rules with findings), clean_rules (found nothing), inactive_rules "
+        "(could not run), unjudged (parts a rule skipped). Violations fixable first, 6000 chars a page: "
+        "follow page.next_cursor. Filters: tier, rule, refs, priority, actionable_only; since_hash adds "
+        "new/resolved/changed. stale_routing: routing findings on parts moved since open (still counted). "
+        "group_fixes (first page): one action set per rule whose findings repeat one fix, for "
+        'preview_actions. view="summary": under 1 kB (counts by tier and rule, outline-finding parts, top '
+        "10 parts); use it first on a big board. A cursor takes no other argument.",
         _in(
             {
                 "view": {"enum": ["full", "summary"], "default": "full"},
@@ -684,10 +684,9 @@ TOOLS: tuple[ToolDef, ...] = (
     ),
     ToolDef(
         "get_facts",
-        "Derived facts, paged, compact rows (refs, not ids). kinds picks fact kinds: components, nets, "
-        "sheets (name, file, id), decap_candidates, decap_serves (basis placement: pin served at the "
-        "current position, misleading unplaced; schematic basis: get_assembly kind=ties), crystals, "
-        "connectors, unknowns. full: raw rows with ids.",
+        "Derived facts, paged, compact rows (refs). kinds: components, nets, sheets (name, file, id), "
+        "decap_candidates, decap_serves (by the current placement; on an unplaced board use get_assembly "
+        "kind=ties), crystals, connectors, unknowns. full: raw rows with ids.",
         _in(
             {
                 "kinds": arr(_S, maxItems=20),
@@ -707,18 +706,16 @@ TOOLS: tuple[ToolDef, ...] = (
     ToolDef(
         "preview_actions",
         "Dry run, nothing changes: resolved moves, score before/after, would_raise_hard, legalise_failed "
-        "(+ refs), violation diff. "
-        "Actions have the shape of report fix entries (fix entries with executable:false are not actions).",
+        "(+ refs), violation diff. Actions are report fix entries (not those with executable:false).",
         _in(_ACTION_INPUT, ["actions"]),
         _out(_PREVIEW_PROPS, _PREVIEW_REQUIRED),
     ),
     ToolDef(
         "apply_actions",
-        "Apply actions as ONE step (one undo entry in KiCad). Checked first: a bad action, or one that would "
-        "raise HARD without allow_hard_increase, is refused and nothing runs. Without begin it is its own "
-        "transaction, committed through the HARD gate. Result: applied; txn_state none|open|committed|"
-        "rolled_back; state_hash_after and score_after are the board now; predicted is the preview. Pass "
-        "expected_state_hash from your last read.",
+        "Apply actions as ONE step (one KiCad undo entry). A bad action, or one raising HARD without "
+        "allow_hard_increase, is refused and nothing runs. Without begin it is its own transaction through "
+        "the HARD gate. Result: applied, txn_state, state_hash_after and score_after (the board now), "
+        "predicted. Pass expected_state_hash from your last read.",
         _in({**_ACTION_INPUT, **_ALLOW_RAISE, "message": {"type": "string", "maxLength": 80}}, ["actions"]),
         _out(
             {**_PREVIEW_PROPS, **_APPLY_PROPS},
@@ -860,12 +857,11 @@ TOOLS: tuple[ToolDef, ...] = (
     ),
     ToolDef(
         "run_placer",
-        "Placer job (wait with get_job wait_s, stop with cancel_job), applied as one undoable step. scratch: "
-        "first placement; improve: lower the cost. Omit mode to let copperlint choose: scratch when more "
-        "than half of the movable parts lie outside the board outline, else improve (mode and mode_reason "
-        "say which and why). time_cap_s (default 120): at the cap the best placement so far is applied "
-        "and the result says time_capped. scope (refs, cluster ids or one cluster) places only those parts, "
-        "slack plan keeps the plan's room for them. Locked, held and routed parts stay.",
+        "Placer job (wait: get_job wait_s; stop: cancel_job), one undoable step. scratch: first placement; "
+        "improve: lower the cost; no mode: scratch when over half the movable parts lie off the outline, "
+        "else improve (mode_reason). time_cap_s (default 120): the best so far is applied (time_capped). "
+        "scope (refs, cluster ids or one cluster) places only those; slack plan keeps the plan's room. "
+        "Locked, held and routed parts stay.",
         _in(
             {
                 "mode": {"enum": ["scratch", "improve", "readjust"]},
@@ -912,9 +908,8 @@ TOOLS: tuple[ToolDef, ...] = (
     ),
     ToolDef(
         "cancel_job",
-        "Stop a running placer job at its next budget check: status cancelled, nothing applied. An assembly "
-        "auto job stops before its next step (steps already taken stay, each one undoable). A job that "
-        "has finished is returned as it is.",
+        "Stop a running job: a placer job at its next budget check (nothing applied), an assembly auto job "
+        "before its next step (steps taken stay). A finished job is returned as it is.",
         _in({"job": _JOB}, ["job"]),
         _JOB_OUT,
         writes=True,
@@ -986,12 +981,11 @@ TOOLS: tuple[ToolDef, ...] = (
     ),
     ToolDef(
         "get_planner_context",
-        "What the board needs from a planner. kind: parts (part groups with up to 12 refs each, or every "
-        "ref with full_refs; stored datasheets, fetch policy); "
-        "suggestions (proposer drafts not yet in the intent; refs = their full entries; sections filters); "
-        "unknowns (what rules could not judge, rules that did not run); kinds (limit params and CON-* fields "
-        "you may set); document (doc + pages {from,to} or find: page text); verify (citations of intent "
-        "entries against the stored documents; refs filters); fetch (refused: fetching is off).",
+        "What the board needs from a planner. kind: parts (groups of up to 12 refs, or all with full_refs; "
+        "stored datasheets, fetch policy); suggestions (proposer drafts not in the intent; refs: full "
+        "entries; sections filters); unknowns (what rules could not judge or did not run); kinds (limit "
+        "params and CON-* fields you may set); document (doc + pages {from,to} or find); verify (intent "
+        "citations against stored documents; refs filters); fetch (refused: off).",
         _in(
             {
                 "kind": {
@@ -1026,11 +1020,10 @@ TOOLS: tuple[ToolDef, ...] = (
     ),
     ToolDef(
         "propose_intent",
-        "Propose board-specific intent (writes the intent file, status proposed only; never the board; a "
-        "person approves, approved entries are never changed). entries: {section, entry}; limits and "
-        "constraints need citations [{doc, page, quote}] with the quote verbatim from the stored document "
-        "(see kinds, then document). accept: suggestion refs. withdraw: proposed refs. dry_run checks "
-        "only. At most 20 items in all.",
+        "Propose board-specific intent (the intent file, status proposed; never the board; a person "
+        "approves; approved entries never change). entries: {section, entry}; limits and constraints need "
+        "citations [{doc, page, quote}], the quote verbatim from the stored document. accept: suggestion "
+        "refs. withdraw: proposed refs. dry_run checks only. At most 20 items.",
         _in(
             {
                 "entries": arr(
@@ -1105,6 +1098,8 @@ _ASM_CARD_KEYS = (
     "ties",
     "basis",
     "notes",
+    "doc_hash",
+    "single_part_leaves",
 )
 _ASM_OUT_COMMON: dict[str, Schema] = {
     "kind": _S,
@@ -1119,6 +1114,7 @@ _ASM_OP = obj(
                 "add",
                 "remove",
                 "move_members",
+                "merge_into",
                 "set_parent",
                 "set_region",
                 "remove_region",
@@ -1135,11 +1131,22 @@ _ASM_OP = obj(
         "order": {"type": "integer", "minimum": 0, "maximum": 9999},
         "members": arr(ref("ref"), maxItems=60),
         "to": nullable(ref("clusterId")),
+        "into": ref("clusterId"),
+        "children": arr(ref("clusterId"), maxItems=60),
+        "new_seed": {"anyOf": [ref("ref"), arr(ref("ref"), maxItems=20)]},
+        "members_to": {"enum": ["parent", "loose"], "default": "parent"},
+        "reason": {"type": "string", "maxLength": 200},
         "fields": {
             "type": "object",
-            "properties": {"kind": ref("asmKind"), "domain": ref("asmDomain")},
-            "maxProperties": 12,
-            "description": "set: kind, domain, region, order, slack_mm, member_slack_mm, seed, label, note",
+            "properties": {
+                "kind": ref("asmKind"),
+                "domain": ref("asmDomain"),
+                "single": _B,
+                "single_reason": {"type": "string", "maxLength": 200},
+            },
+            "maxProperties": 13,
+            "description": "set: kind, domain, region, order, slack_mm, member_slack_mm, seed (null: a "
+            "block), label, note, single (+ single_reason)",
         },
         "region": {
             "type": "object",
@@ -1153,17 +1160,17 @@ _ASM_OP = obj(
 )
 """One op object; which fields an op needs is checked on the server (``intent.assembly.edits.apply_ops``,
 which reports each failing op in ``results``): set: cluster, fields. add: id, kind, parent?, seed?, members?,
-order?. remove / reset: cluster. move_members: members, to. set_parent: cluster, parent. set_region: region.
-remove_region: id. params: params. review: state."""
+children?, order?, reason?. remove: cluster, members_to? (parent by default). reset: cluster. move_members:
+members, to, new_seed?, reason?. merge_into: cluster, into, reason?. set_parent: cluster, parent. set_region:
+region. remove_region: id. params: params. review: state."""
 
 TOOLS = TOOLS + (
     ToolDef(
         "get_assembly",
-        "The assembly plan (staged placement for large boards). kind: card (the current step, at most "
-        "1.5 kB: what to decide and the allowed answers), summary, plan (clusters with label and first "
-        "members as refs, paged), cluster (members {ref, sid, tie, via, slack_mm}, paged; ids adds full "
-        "ids), proposal (the draft, not written, rows as plan, with a diff), ties (schematic-based ties of "
-        "the proposer, paged).",
+        "The assembly plan (staged placement for large boards). kind: card (the current step and its "
+        "answers, at most 1.5 kB), summary, plan (clusters with label and first member refs, paged), "
+        "cluster (members {ref, sid, tie, via, slack_mm}, paged; ids: full ids), proposal (the unwritten "
+        "draft as plan rows, with a diff), ties (the proposer's schematic ties, paged).",
         _in(
             {
                 "kind": {
@@ -1188,9 +1195,9 @@ TOOLS = TOOLS + (
     ),
     ToolDef(
         "assembly_step",
-        "Answer the current assembly step. accept (stage), choose index (floor), retry (new seed), split, "
+        "Answer the current assembly step: accept (stage), choose index (floor), retry (new seed), split, "
         "merge_into a cluster, skip; auto runs the default policy for up to max_steps steps. Each applied "
-        "step is one undoable KiCad step with the HARD gate. Returns the result and the next card.",
+        "step is one undoable, HARD-gated KiCad step. Returns the result and the next card.",
         _in(
             {
                 "answer": {"enum": ["accept", "choose", "retry", "split", "merge_into", "skip", "auto"]},
@@ -1234,16 +1241,29 @@ TOOLS = TOOLS + (
     ),
     ToolDef(
         "propose_assembly",
-        "Create or edit the assembly plan. start: 'proposal' writes the proposer's draft (no plan yet, or "
-        "replace with expected_plan_hash). ops edit clusters, nesting, order, regions, slack and params; at "
-        "most 20. dry_run returns the diff only. No approval is needed; a person may review it in the "
-        "window.",
+        "Create or edit the assembly plan. start 'planner': your grouping (plan) in one call; fill (default "
+        "true) forms small leaves (decaps, regulator, dedicated-pin parts) inside each group; parts no group "
+        "names stay loose (unassigned). start 'proposal': the automatic draft. Replacing needs replace and "
+        "expected_doc_hash. ops (up to 200): one all-or-nothing sequence, valid after the last op; results "
+        "per op, also on failure. expected_plan_hash guards the plan part, expected_doc_hash every field. "
+        "review: skipped only.",
         _in(
             {
-                "start": {"enum": ["proposal"]},
+                "start": {"enum": ["proposal", "planner"]},
+                "plan": {
+                    "anyOf": [{"type": "string", "maxLength": 262144}, {"type": "object"}],
+                    "description": "start planner, YAML text or object: order [root ids], groups [{id, "
+                    "label?, kind?, domain?, note?, region?, slack_mm?, members [ref|{ref, reason}], "
+                    "member_slack {ref: mm}?, order?, children?, seed?, single? + single_reason}], "
+                    "unassigned_ok [ref|{ref, reason}]?, params?, regions?. A dry run returns fill_preview "
+                    "(preview_groups)",
+                },
+                "fill": {"type": "boolean", "default": True},
+                "preview_groups": arr(ref("clusterId"), maxItems=50),
                 "replace": {"type": "boolean", "default": False},
-                "ops": arr(_ASM_OP, maxItems=20),
+                "ops": arr(_ASM_OP, maxItems=200),
                 "expected_plan_hash": ref("hash"),
+                "expected_doc_hash": ref("hash"),
                 "dry_run": {"type": "boolean", "default": False},
             },
             anyOf=[{"required": ["start"]}, {"required": ["ops"]}],
@@ -1253,8 +1273,16 @@ TOOLS = TOOLS + (
                 "session": ref("session"),
                 **{k: _ANY for k in ("results", "diff", "warnings", "review", "dry_run", "plan_path")},
                 "plan_hash_before": {"type": ["string", "null"]},
-                "plan_hash_after": {"type": "string"},
+                "plan_hash_after": {"type": ["string", "null"]},
+                "doc_hash_before": {"type": ["string", "null"]},
+                "doc_hash_after": {"type": ["string", "null"]},
+                "results_omitted": _I,
+                **{k: _ANY for k in ("unassigned", "filled", "fill_preview", "restarted")},
                 "written": _B,
+                "error": obj(
+                    {"code": _S, "message": _S, "retryable": _B, "hint": _S, "details": {"type": "object"}},
+                    ["code", "message", "retryable"],
+                ),
             },
             ["session", "plan_hash_after", "written"],
         ),

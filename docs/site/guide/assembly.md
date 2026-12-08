@@ -23,6 +23,17 @@ together, then whatever is left.
 The plan is a file, `copperlint/assembly.yaml`, beside the design intent. It is not design intent and needs no
 approval. The board file is never written by it.
 
+## Who makes the plan
+
+The grouping comes from a planner, usually a coding agent such as Claude Code. If an agent helped design the circuit,
+it already knows what each part is for. The planner first reads the project documentation, the datasheets and the
+schematic. Then it writes the whole grouping in one call: blocks, function groups, their members, the order, slack and
+notes. The automation does only the small parts inside the planner's groups. It gathers decoupling capacitors,
+regulator parts and parts on dedicated pins under their IC. It never moves a part out of the group the planner put it
+in. Parts that no group names stay loose and are listed as *unassigned*, so nothing is dropped silently.
+
+When no planner is at hand (the command line, tests), the automatic proposal makes the whole plan instead.
+
 ## Reviewing the plan (optional)
 
 You may read the plan and mark it *reviewed* in the copperlint window. The run never waits for this. If you tell a
@@ -34,8 +45,13 @@ coding agent to go on without a review, it records the review as *skipped* with 
 Claude Code (or any MCP client) plans and runs the assembly with four pieces:
 
 - `get_assembly` reads the plan: the proposal, the plan, one cluster, the current step as a small *card*, a summary.
-- `propose_assembly` writes the plan: `start: proposal` makes the draft from the proposer, and edit operations change
-  it (order, regions, slack, splitting or merging clusters).
+- `propose_assembly` writes the plan. `start: planner` with `plan` takes the planner's whole grouping in one call
+  (YAML text or an object; members by reference). `fill` (on by default) lets the automation form the small leaves
+  inside each group. The answer lists the unassigned parts. `start: proposal` writes the automatic draft instead.
+  Edit operations change a plan later, up to 200 in one call, checked as one sequence: add, remove (the members go to
+  the parent block), move members, merge into another cluster, nesting, order, regions, slack, and a note on why. Use
+  `dry_run` to check without writing. Pass `expected_doc_hash` so that an edit made in the meantime is not
+  overwritten.
 - `assembly_step` answers the current card: accept, choose one of the candidates, retry, split, merge into another
   cluster, or skip. `auto` runs the default policy for a number of steps.
 - The prompt `assemble_board` (in Claude Code: `/mcp__copperlint__assemble_board`) walks through all of it.

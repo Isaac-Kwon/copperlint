@@ -101,3 +101,70 @@ def sheet_domain(fp: Footprint) -> str | None:
             if pat.search(seg):
                 return dom if dom in DOMAINS else None
     return None
+
+
+_PIN_ROLE_NAMES: Final[tuple[tuple[str, frozenset[str]], ...]] = (
+    ("VIN", frozenset({"VIN", "PVIN", "AVIN", "VINP", "VIN1", "VIN2", "VIN3", "PVIN1", "PVIN2"})),
+    ("VOUT", frozenset({"VOUT", "PVOUT", "VOUT1", "VOUT2", "VOUT3", "VREG"})),
+    ("EN", frozenset({"EN", "ENABLE", "SHDN", "SHUTDOWN", "ON", "UV", "RUN", "ONOFF", "EN1", "EN2", "EN3"})),
+    (
+        "SS",
+        frozenset({"SS", "NR", "SSNR", "SOFTSTART", "TRACK", "TRACKSS", "BYP", "BYPASS", "REFBYP", "CNR"}),
+    ),
+    ("FB", frozenset({"FB", "VFB", "ADJ", "ADJUST", "VADJ", "SET", "FBK", "FB1", "FB2", "FB3"})),
+    ("PG", frozenset({"PG", "PGOOD", "PWRGD", "POWERGOOD", "PGFB"})),
+    ("COMP", frozenset({"COMP", "VC", "ITH", "CMP", "COMP1", "COMP2"})),
+    ("BST", frozenset({"BST", "BOOT", "BOOTSTRAP", "CBOOT", "BST1", "BST2", "BOOT1", "BOOT2"})),
+    ("SW", frozenset({"SW", "LX", "PHASE", "VSW", "SWITCH", "SWX", "SW1", "SW2", "SW3", "LX1", "LX2"})),
+)
+"""``(role, names)`` of a regulator pin by its function name, upper case, spaces, underscores and markup
+removed; ``/`` separates alternatives (``SS/NR``). Digits are only allowed where listed, so that ``IN1`` of a
+multiplexer says nothing (heuristic)."""
+
+_GENERIC_PIN: Final = {"IN": ("VIN", "power_in"), "OUT": ("VOUT", "power_out")}
+"""Generic names that name a regulator pin only with this pin type."""
+
+
+def pin_function(pad: Pad) -> str | None:
+    """Function name of a pin without the ``_<pad number>`` suffix KiCad appends to it, or ``None``."""
+    fn = pad.pinfunction
+    if not fn:
+        return None
+    suffix = f"_{pad.number}"
+    return fn[: -len(suffix)] if pad.number and fn.endswith(suffix) and len(fn) > len(suffix) else fn
+
+
+def pin_roles(pad: Pad) -> frozenset[str]:
+    """Regulator roles of a pin from its function name and type: ``VIN``, ``VOUT``, ``EN``, ``SS`` (soft
+    start, noise reduction, bypass), ``FB`` (feedback, adjust), ``PG``, ``COMP``, ``BST``, ``SW``. Empty when
+    the name says none."""
+    fn = pin_function(pad)
+    if not fn:
+        return frozenset()
+    out: set[str] = set()
+    for alt in re.sub(r"[\s_#~{}]", "", fn).upper().split("/"):
+        generic = _GENERIC_PIN.get(alt)
+        if generic is not None and pad.pintype == generic[1]:
+            out.add(generic[0])
+        for role, names in _PIN_ROLE_NAMES:
+            if alt in names:
+                out.add(role)
+    return frozenset(out)
+
+
+def regulator_kind(pads: Iterable[Pad]) -> str | None:
+    """``switcher`` for a part with a switch node, an input and a feedback, compensation, bootstrap or enable
+    pin; ``ldo`` for one with an input, an output and a control pin or a power-typed pair; else ``None``
+    (heuristic)."""
+    roles: set[str] = set()
+    typed_in = typed_out = False
+    for pad in pads:
+        r = pin_roles(pad)
+        roles |= r
+        typed_in |= "VIN" in r and pad.pintype == "power_in"
+        typed_out |= "VOUT" in r and pad.pintype == "power_out"
+    if "SW" in roles and "VIN" in roles and roles & {"FB", "COMP", "BST", "EN"}:
+        return "switcher"
+    if "VIN" in roles and "VOUT" in roles and (roles & {"EN", "SS", "FB", "PG"} or (typed_in and typed_out)):
+        return "ldo"
+    return None
