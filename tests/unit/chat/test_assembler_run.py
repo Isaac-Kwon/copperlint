@@ -3,9 +3,14 @@
 from __future__ import annotations
 
 import copy
+import json
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
+import jsonschema
+
+from copperlint.chat import asm_eval
 from copperlint.chat import asm_prompt as ap
 from copperlint.chat.assembler import AssemblerRun, Host, dumps_log
 from copperlint.chat.providers import ChatReply
@@ -14,6 +19,7 @@ from copperlint.placer_agent.providers import ProviderError
 from .asm_cards import SUMMARY, card_set, stage_card
 
 JsonDict = dict[str, Any]
+SCHEMAS = Path(__file__).resolve().parents[3] / "schemas"
 
 
 def card_n(n: int, *, cluster: str | None = None, plan_hash: str = "ph1", **kw: Any) -> JsonDict:
@@ -47,6 +53,7 @@ class Sim:
         self.stop = False
         self.jobs_waited: list[str] = []
         self.on_ask: Callable[[], None] | None = None
+        self.step_plan_hash: str | None = None
 
     # ---- host
     def call(self, name: str, args: JsonDict) -> tuple[JsonDict, bool]:
@@ -75,6 +82,7 @@ class Sim:
                 "result": res,
                 "hard_before": 5,
                 "hard_after": 4,
+                **({"plan_hash": self.step_plan_hash} if self.step_plan_hash else {}),
             }, False
         return {"ok": True}, False
 
@@ -91,7 +99,7 @@ class Sim:
         self.items.append(item)
         return len(self.items) - 1
 
-    def wait_job(self, job: str) -> JsonDict:
+    def wait_job(self, job: str, own: bool) -> JsonDict:
         self.jobs_waited.append(job)
         self.cards[self.i] = {**self.cards[self.i], "status": "ready"}
         return {"job": job, "status": "done"}
@@ -230,8 +238,12 @@ def test_two_rolled_back_steps_on_a_cluster_escalate_and_wait_for_the_person() -
     item = sim.notices("needs_person")
     assert len(item) == 1 and item[0]["menu"] and item[0]["role"] == "step"
     asked = len(sim.asked)
-    run.resume()  # the person answered in the window; the cluster's count starts again
-    assert len(sim.asked) == asked + 1 and run.state == "done"
+    run.resume()  # the person did not answer: it waits again, no model request
+    assert len(sim.asked) == asked and run.state == "waiting_person" and run.failures == {"cl-a": 2}
+    sim.cards.append(card_n(4, cluster="b"))
+    sim.i += 1  # the person answered in the window; the cluster's count starts again
+    run.resume()
+    assert len(sim.asked) == asked + 1 and run.state == "done" and run.failures == {}
     # the person lets copperlint decide this step
     sim2 = Sim([card_n(1, cluster="a"), card_n(2, cluster="a"), card_n(3, cluster="a")])
     sim2.results = ["rolled_back", "rolled_back"]
@@ -239,7 +251,9 @@ def test_two_rolled_back_steps_on_a_cluster_escalate_and_wait_for_the_person() -
     r2.start("go")
     assert r2.state == "waiting_person"
     r2.decide_step()
-    assert sim2.steps()[-1]["by"] == "person" and r2.by_person == 1
+    last = sim2.steps()[-1]
+    assert last["by"] == "policy" and last["requested_by"] == "person" and r2.by_person == 1
+    assert sim2.answers()[-1]["source"] == "policy"
     assert r2.state == "done"
 
 
@@ -303,10 +317,10 @@ def test_a_plan_change_between_steps_gives_one_notice_with_counts() -> None:
 
 def test_a_stale_step_is_discarded_and_is_no_failure() -> None:
     sim = Sim([card_n(1), card_n(2)])
-    sim.step_errors = [error("stale_step", "answered", by="human:ui")]
+    sim.step_errors = [error("stale_step", "answered", current_step_id="st:cl-2:1")]
     run = sim.run()
     run.start("go")
-    assert sim.notices("stale_step") and "human:ui" in sim.notices("stale_step")[0]["text"]
+    assert sim.notices("stale_step") and "st:cl-2:1" in sim.notices("stale_step")[0]["text"]
     assert run.failures == {} and run.steps >= 1
 
 
@@ -343,17 +357,157 @@ def test_n_steps_in_the_message_pauses_the_run_after_n() -> None:
     assert run.state == "done" and run.steps == 7
 
 
-def test_stop_ends_the_run() -> None:
+def test_stop_during_a_request_throws_the_answer_away_and_writes_nothing() -> None:
     sim = Sim([card_n(1), card_n(2)])
     run = sim.run()
     sim.on_ask = lambda: setattr(sim, "stop", True)
     run.start("go")
-    assert run.state == "stopped" and run.steps == 1
+    assert run.state == "stopped" and run.steps == 0
+    assert sim.answers() == [] and sim.steps() == [] and len(sim.asked) == 1
+    n = len(sim.calls)
+    run.resume()  # still stopped: not one more call
+    assert len(sim.calls) == n and run.state == "stopped"
 
 
-def test_the_step_log_is_a_json_line_per_step_with_the_card() -> None:
+def test_stop_between_the_two_requests_of_a_step_asks_no_more() -> None:
+    sim = Sim([card_n(1)], ["nonsense"])
+    run = sim.run()
+    sim.on_ask = lambda: setattr(sim, "stop", True)
+    run.start("go")
+    assert len(sim.asked) == 1 and sim.answers() == [] and run.state == "stopped"
+
+
+def test_stop_before_a_policy_write_makes_no_mcp_call() -> None:
     sim = Sim([card_n(1), card_n(2)])
     run = sim.run()
+    run.policy_mode = True
+    orig = sim.call
+
+    def call(name: str, args: JsonDict) -> tuple[JsonDict, bool]:
+        if name == "get_assembly" and args.get("kind") == "summary":
+            sim.stop = True
+        return orig(name, args)
+
+    run.host.call = call
     run.start("go")
-    lines = dumps_log(run).splitlines()
-    assert len(lines) == 2 and '"card"' in lines[0]
+    assert sim.answers() == [] and run.state == "stopped"
+
+
+def test_decide_step_acts_only_on_the_step_the_person_was_asked_about() -> None:
+    cards = [card_n(1, cluster="a", hard=2), card_n(2, cluster="a", hard=2), card_n(3, cluster="a", hard=2)]
+    sim = Sim(cards + [card_n(4, cluster="z")])
+    sim.results = ["rolled_back", "rolled_back"]
+    run = sim.run()
+    run.start("go")
+    assert run.state == "waiting_person"
+    sim.i += 1  # somebody answered it, the plan moved on to cluster z
+    n = len(sim.answers())
+    run.decide_step()
+    assert run.by_person == 0 and run.state == "done"
+    assert len(sim.answers()) == n + 1 and sim.answers()[-1]["source"] == "model"
+
+
+def test_a_step_that_ends_in_another_plan_hash_is_no_plan_change() -> None:
+    sim = Sim([card_n(1), card_n(2, plan_hash="ph2")])
+    sim.step_plan_hash = "ph2"
+    run = sim.run()
+    run.start("go")
+    assert sim.notices("plan_changed") == [] and run.plan_hash == "ph2"
+
+
+def test_the_step_log_is_a_valid_assembly_steps_file_that_load_steps_reads(tmp_path: Path) -> None:
+    sim = Sim([card_n(1), card_n(2, hard=2)], ['{"choose": [0]}', "no", "no"])
+    run = sim.run()
+    run.provider_name, run.model_name = "ollama", "qwen"
+    run.start("go")
+    text = dumps_log(run)
+    docs = [json.loads(ln) for ln in text.splitlines()]
+    assert docs[0]["kind"] == "header" and docs[0]["prompt_version"] == ap.ASM_PROMPT_VERSION
+    assert docs[0]["model"] == {"provider": "ollama", "model": "qwen"} and len(docs) == 3
+    schema = json.loads((SCHEMAS / "assembly-steps.schema.json").read_text(encoding="utf-8"))
+    for d in docs:
+        jsonschema.validate(d, schema)
+    assert docs[1]["answer"] == 0 and docs[1]["by"] == "model" and "card" in docs[1]
+    assert docs[2]["by"] == "policy:invalid" and docs[2]["invalid"] == 2
+    path = tmp_path / "steps.jsonl"
+    path.write_text(text, encoding="utf-8")
+    header, steps, _ = asm_eval.load_steps(path)
+    assert header["source"] == "chat" and [x["step_id"] for x in steps] == [d["step_id"] for d in docs[1:]]
+
+
+def test_stale_step_is_capped_per_run_and_pauses() -> None:
+    sim = Sim([card_n(1)])
+    sim.step_errors = [error("stale_step", "x", current_step_id="st:cl-9:1") for _ in range(9)]
+    run = sim.run()
+    run.start("go")
+    assert run.state == "paused" and len(sim.notices("stale_step")) == 5 and len(sim.answers()) == 5
+
+
+def test_stale_state_goes_to_the_default_policy_after_two_retries_then_pauses() -> None:
+    sim = Sim([card_n(1, hard=2)])
+    sim.step_errors = [error("stale_state", "changed")] * 2
+    run = sim.run()
+    run.start("go")
+    assert [a["source"] for a in sim.answers()] == ["model", "model", "policy"] and run.state == "done"
+    sim = Sim([card_n(1)])
+    sim.step_errors = [error("stale_state", "changed")] * 4
+    run = sim.run()
+    run.start("go")
+    assert run.state == "paused" and len(sim.answers()) == 4
+
+
+def test_engine_errors_map_to_run_outcomes() -> None:
+    sim = Sim([card_n(1)])
+    sim.step_errors = [error("held", "12 of 40 parts can move")]
+    run = sim.run()
+    run.start("go")
+    assert run.state == "blocked" and "Release all holds" in sim.notices("blocked")[0]["text"]
+    sim = Sim([card_n(1)])
+    sim.step_errors = [error("assembly_done", "every step is done")]
+    run = sim.run()
+    run.start("go")
+    assert run.state == "done" and sim.notices("done")
+    sim = Sim([card_n(1)])
+    sim.step_errors = [error("invalid_answer", "the run is blocked: no_outline")]
+    run = sim.run()
+    run.start("go")
+    assert run.state == "blocked" and "outline" in sim.notices("blocked")[0]["text"]
+    sim = Sim([card_n(1)])
+    sim.step_errors = [error("invalid_answer", "retry is not allowed here; one of accept, skip")]
+    run = sim.run()
+    run.start("go")
+    assert run.state == "stopped"
+
+
+def test_budget_exhausted_names_the_real_limit() -> None:
+    sim = Sim([card_n(1)])
+    sim.step_errors = [error("budget_exhausted", "used", limit=250)]
+    run = sim.run()
+    run.start("go")
+    assert run.state == "stopped" and "(250 per session)" in sim.notices("stopped")[0]["text"]
+    sim = Sim([card_n(1)])
+    sim.step_errors = [error("budget_exhausted", "txn", limit=40, steps=40)]
+    run = sim.run()
+    run.start("go")
+    assert run.state == "paused" and "40 steps" in sim.notices("paused")[0]["text"]
+
+
+def test_the_egress_notice_shows_at_every_run_start() -> None:
+    sim = Sim([card_n(1), card_n(2), card_n(3)])
+    run = sim.run()
+    run.start("1 step")
+    run.start("1 step")
+    assert len(sim.notices("egress")) == 2
+
+
+def test_step_items_carry_the_step_number_as_step_n_and_n_stays_the_message_index() -> None:
+    sim = Sim([card_n(7), card_n(8)])
+    run = sim.run()
+    run.start("go")
+    assert [m["step_n"] for m in sim.steps()] == [7, 8]
+    assert all("n" not in m for m in sim.steps())  # the manager's Chat.add sets n
+    c = card_n(9)
+    c["needs_person"] = True
+    sim = Sim([c])
+    sim.run().start("go")
+    assert sim.notices("needs_person")[0]["step_n"] == 9

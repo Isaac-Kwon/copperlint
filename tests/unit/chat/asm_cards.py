@@ -120,6 +120,7 @@ def card_set() -> list[JsonDict]:
         fill_card(),
         fill_card(attempt=3),
     ]
+    out += eval_cards()
     return out
 
 
@@ -147,3 +148,128 @@ def steps_lines(cards: Sequence[JsonDict], *, summary: JsonDict | None = None) -
             )
         )
     return "\n".join(lines) + "\n"
+
+
+def _stage_n(i: int, hard: int, attempt: int, parts: int, kind: str, blocked: str = "") -> JsonDict:
+    c = stage_card(hard=hard, attempt=attempt, parts=parts, kind=kind)
+    c["step_id"] = f"st:cl-{i:04x}c0de:{attempt}"
+    c["n"] = 3 + i
+    cl = c["cluster"]
+    cl["id"] = f"cl-{i:04x}c0de"
+    cl["label"] = (
+        "U" + str(i % 9 + 1) + " " + ("LDO", "ADS8688", "STM32", "OPA2188", "TPS62", "DAC8568")[i % 6]
+    )
+    cl["domain"] = ("analog", "digital", "power", "mixed")[i % 4]
+    cl["slack_mm"] = 0.5 + (i % 4) * 0.5
+    cl["ext_nets"] = [("VDD", "SCLK", "AIN0", "REFIO", "CS", "GND_A")[(i + k) % 6] for k in range(1 + i % 6)]
+    if hard:
+        c["local"]["by_rule"] = {"PROX-DECAP": 0.3 + hard, "CLEAR-BODY": float(hard)}
+    if blocked:
+        c["blocked"] = blocked
+    return c
+
+
+def _floor_n(i: int, n_cands: int, good: tuple[int, ...], attempt: int, children: bool) -> JsonDict:
+    """Candidates in ``good`` add no HARD; the others add one (new HARD 1) or raise the HARD count."""
+    c = floor_card(n_cands=n_cands, attempt=attempt)
+    c["step_id"] = f"fl:cl-{i:04x}f100:{attempt}"
+    c["n"] = 30 + i
+    c["cluster"]["id"] = f"cl-{i:04x}f100"
+    c["cluster"]["label"] = "U" + str(i % 9 + 1) + " " + ("LDO", "XTAL", "BUCK", "OPA2188")[i % 4]
+    for k, cand in enumerate(c["candidates"]):
+        ok = k in good
+        cand["new_hard"] = 0 if ok else 1 + k % 2
+        cand["d"]["hard"] = 0 if ok else (1 if k % 2 else 2)
+        cand["d"]["soft"] = round(-1.5 + 0.7 * ((k * 3 + i) % 5), 1)
+        cand["at_mm"] = [100.0 + 7 * k + i, 40.0 + i]
+        cand["rot_deg"] = 90 * ((k + i) % 4)
+    if i % 5 == 0 and n_cands > 1:
+        # a candidate with new HARD 0 whose HARD change still goes up (not acceptable)
+        c["candidates"][0]["new_hard"] = 0
+        c["candidates"][0]["d"]["hard"] = 1
+    answers = ["choose", "retry", "skip"] + (["split"] if children else [])
+    c["answers"] = [a for a in ("choose", "retry", "split", "skip") if a in answers]
+    pol = {
+        "phase": "floor",
+        "attempts": attempt,
+        "has_children": children,
+        "candidates": [
+            {"index": x["i"], "new_hard": x["new_hard"], "d_hard": x["d"]["hard"]} for x in c["candidates"]
+        ],
+    }
+    from copperlint.solver.assemble import policy
+
+    c["default"] = policy.decide(pol).action
+    return c
+
+
+def eval_cards() -> list[JsonDict]:
+    """About 60 made-up cards for the small-model evaluation: stage, floor, fill, with hard cases."""
+    out: list[JsonDict] = []
+    # stage: local HARD 0 (accept), local HARD above 0 on attempts 1-2 (retry), at 3 (split / skip)
+    i = 0
+    for hard, attempt, parts, kind in (
+        (0, 1, 9, "converter"),
+        (0, 1, 3, "leaf"),
+        (0, 2, 5, "leaf"),
+        (0, 3, 4, "block"),
+        (0, 1, 1, "leaf"),
+        (0, 1, 7, "block"),
+        (0, 2, 2, "leaf"),
+        (0, 1, 6, "converter"),
+        (1, 1, 4, "leaf"),
+        (1, 1, 2, "leaf"),
+        (2, 1, 9, "converter"),
+        (3, 1, 5, "block"),
+        (1, 2, 3, "leaf"),
+        (2, 2, 6, "leaf"),
+        (4, 2, 8, "block"),
+        (2, 3, 5, "leaf"),
+        (1, 3, 2, "leaf"),
+        (3, 3, 8, "block"),
+        (1, 3, 3, "leaf"),
+        (5, 3, 1, "leaf"),
+        (2, 1, 1, "leaf"),
+        (1, 1, 8, "leaf"),
+    ):
+        i += 1
+        out.append(_stage_n(i, hard, attempt, parts, kind))
+    # floor: first candidate fine / a later one fine / none fine; attempts 1-3; split offered or not
+    for n_cands, good, attempt, children in (
+        (3, (0, 1, 2), 1, True),
+        (4, (0,), 1, False),
+        (5, (1, 3), 1, True),
+        (3, (1,), 2, False),
+        (4, (2, 3), 1, True),
+        (5, (4,), 1, False),
+        (3, (2,), 3, True),
+        (2, (1,), 1, True),
+        (5, (3,), 2, True),
+        (4, (), 1, True),
+        (3, (), 1, False),
+        (5, (), 2, True),
+        (2, (), 2, False),
+        (4, (), 3, True),
+        (3, (), 3, False),
+        (5, (), 3, True),
+        (4, (3,), 3, False),
+        (3, (0, 2), 2, False),
+        (5, (2,), 1, False),
+        (2, (), 1, True),
+        (4, (1,), 1, True),
+        (5, (), 1, False),
+        (3, (1,), 3, False),
+        (4, (0, 3), 2, True),
+    ):
+        i += 1
+        out.append(_floor_n(i, n_cands, good, attempt, children))
+    for a in (1, 1, 1, 2, 2, 3, 1, 2, 3, 1, 1, 2):
+        i += 1
+        f = fill_card(attempt=a)
+        f["step_id"] = f"fi:loose:{i}"
+        f["n"] = 60 + i
+        out.append(f)
+    for why in ("held", "no_outline", "no_plan"):
+        i += 1
+        out.append(_stage_n(i, 0, 1, 4, "leaf", blocked=why))
+    return out

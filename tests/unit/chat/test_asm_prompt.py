@@ -12,7 +12,7 @@ import pytest
 from copperlint.chat import asm_prompt as ap
 from copperlint.solver.assemble import policy
 
-from .asm_cards import SUMMARY, card_set, fill_card, floor_card, stage_card
+from .asm_cards import SUMMARY, card_set, eval_cards, fill_card, floor_card, stage_card
 
 GOLDEN = Path(__file__).resolve().parents[2] / "golden" / "chat" / "asm_steps.txt"
 
@@ -28,7 +28,7 @@ def test_texts_are_byte_identical_and_within_limits() -> None:
         b = ap.render_step(card, SUMMARY, menu, note="n" * 500, person_note="p" * 500)
         assert a == b
         body = ap.render_step(card, {}, menu)
-        assert len(body) - len(ap._ANSWER_LINE) - 1 <= ap.STEP_MAX  # pyright: ignore[reportPrivateUsage]
+        assert len(body) - len(ap._ANSWER_LINE_V2) - 1 <= ap.STEP_MAX  # pyright: ignore[reportPrivateUsage]
         assert len(ap.render_summary(SUMMARY)) <= ap.SUMMARY_MAX
         assert len(a) <= ap.SUMMARY_MAX + ap.STEP_MAX + 2 * ap.NOTE_MAX + 200
         assert ap.fit(ap.system_text(), a, 8192, ap.ASM_REPLY_TOKENS)[1]
@@ -120,7 +120,8 @@ def test_default_marker_on_and_off() -> None:
     off = ap.build_menu(card, show_default=False)
     assert [m.text for m in on if m.text.endswith("(default)")] == [on[1].text]
     assert not any("(default)" in m.text for m in off)
-    assert "[1] retry: stage it again with a new seed (default)" in _text(card)
+    assert "[1] retry: stage it again with a new seed to clear local HARD 2" in _text(card)
+    assert _text(card).count("(default)") == 1
     assert "(default)" not in ap.render_step(card, SUMMARY, off)
 
 
@@ -184,3 +185,53 @@ def test_import_has_no_side_effects() -> None:
     out = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, check=True)
     assert out.stdout.strip() == "[]"
     assert out.stderr == ""
+
+
+def test_eval_cards_cover_the_hard_cases() -> None:
+    cards = eval_cards()
+    assert len(cards) >= 60
+    seen: set[tuple[str, str]] = set()
+    for card in cards:
+        menu = ap.build_menu(card)
+        d = ap.default_index(card, menu)
+        if card.get("blocked"):
+            assert d == -1
+            seen.add((card["phase"], "blocked"))
+            continue
+        assert menu[d].answer == card["default"], card["step_id"]
+        seen.add((card["phase"], menu[d].answer))
+        assert ap.fit(ap.system_text(), ap.render_step(card, SUMMARY, menu), 8192, ap.ASM_REPLY_TOKENS)[1]
+    for want in (
+        ("stage", "accept"),
+        ("stage", "retry"),
+        ("stage", "split"),
+        ("stage", "skip"),
+        ("stage", "blocked"),
+        ("floor", "choose"),
+        ("floor", "retry"),
+        ("floor", "split"),
+        ("floor", "skip"),
+        ("fill", "accept"),
+    ):
+        assert want in seen
+
+
+def test_v2_text_states_the_rule_and_consequences() -> None:
+    system = ap.system_text()
+    assert len(system) <= ap.SYSTEM_MAX
+    assert "local HARD is 0, choose accept" in system and "RAISES HARD" in system
+    bad = floor_card(first_ok=2)
+    text = _text(bad)
+    assert text.count("RAISES HARD") == 2 and text.count("OK, adds no HARD") == 3
+    assert "although local HARD is 2" in _text(stage_card(hard=2))
+    assert "local HARD is 0, nothing to fix" in _text(stage_card())
+
+
+def test_v1_style_is_kept_as_an_option() -> None:
+    card = stage_card(hard=2)
+    menu = ap.build_menu(card, style="v1")
+    assert [m.text for m in menu][1] == "retry: stage it again with a new seed (default)"
+    assert ap.system_text(style="v1") != ap.system_text()
+    text = ap.render_step(card, SUMMARY, menu, style="v1")
+    assert text.endswith(ap._ANSWER_LINE)  # pyright: ignore[reportPrivateUsage]
+    assert "must-not rule" not in text
