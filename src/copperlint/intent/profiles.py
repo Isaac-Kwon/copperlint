@@ -12,7 +12,11 @@ Two kinds of value, kept apart:
   label (``primary`` / ``secondary`` / ``practice``);
 * implementation values (skew windows, distances, tolerances the sources disagree on) are required inputs
   from the interface entry's ``params``. A missing one is listed as "profile incomplete"; it is never
-  replaced by a guess.
+  replaced by a guess. Inputs under ``optional`` are used when given and are not reported when absent.
+
+An ``esd`` section marks the bound nets as lines that leave the board: the expansion proposes a per-net
+``ESD-FIRST.check_unprotected`` limit for each, so a connector pad on such a net with no protection part on
+its net is reported. Bind the nets as they are at the connector (before a series part or a choke).
 
 Pure: the parsed profile data is passed in (``copperlint.io.profile_loader`` reads the packaged files).
 """
@@ -192,7 +196,19 @@ def expand(
             e["citations"] = _cites(cites_)
         add("limits", e)
 
-    for key, req in required.items():
+    esd = _map(profile.get("esd"))
+    if esd.get("unprotected") is True:
+        for net in nets:
+            limit(
+                "ESD-FIRST",
+                "check_unprotected",
+                True,
+                net,
+                "the line leaves the board: it needs a protection part on its net at the connector",
+                _list(esd.get("citations")),
+            )
+    optional = _map(profile.get("optional"))
+    for key, req in [*required.items(), *optional.items()]:
         spec = _map(req)
         given = params.get(key)
         if given is None:

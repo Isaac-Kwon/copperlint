@@ -30,3 +30,11 @@ required:
     unit: mm
     why: "how close the ESD part must sit to the connector is not stated numerically by the vendors"
     limits: [{rule: ESD-FIRST, param: max_dist_mm}]
+esd:
+  unprotected: true
+  note: "data lines of a USB port leave the board; bind D+ / D- as they are at the connector"
+optional:
+  max_esd_cap_pf:
+    unit: pF
+    why: "line capacitance budget of the ESD part; sources differ (one application note accepts up to 5 pF on USB 2.0 lines, others ask for about 1 pF), take the PHY or hub vendor's"
+    limits: [{rule: ESD-CAP, param: max_cap_pf}]

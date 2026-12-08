@@ -31,3 +31,11 @@ required:
     unit: mm
     why: "intra-pair skew budget is implementation level"
     limits: [{rule: DIFF-COUPLE, param: max_skew_mm}]
+esd:
+  unprotected: true
+  note: "SuperSpeed pairs leave the board; most USB 3 designs use a low-capacitance array, and some vendors advise none on these pairs unless proven necessary, so waive the line when that is the design's choice"
+optional:
+  max_esd_cap_pf:
+    unit: pF
+    why: "SuperSpeed ESD arrays are 0.2 to 0.5 pF parts in vendor datasheets; the budget is the SoC vendor's"
+    limits: [{rule: ESD-CAP, param: max_cap_pf}]

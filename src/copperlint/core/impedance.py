@@ -24,10 +24,24 @@ Models (all quasi-static, lossless, no dispersion):
   Empirical fits; they ignore the pair's own thickness effect on the gap.
 
 Accuracy against a built board is bounded by the inputs, not by the formulas: dielectric constant tolerance,
-laminate thickness tolerance, etch factor, solder mask (bare copper is assumed; mask on top lowers the
-impedance a little) and glass weave. ``Impedance.accuracy_pct`` is the figure a report should state:
+laminate thickness tolerance, etch factor, solder mask and glass weave. Solder mask over an outer-layer
+trace is modelled by ``coating_rise`` below when the caller gives a ``Coat``; without one bare copper is
+assumed. ``Impedance.accuracy_pct`` is the figure a report should state:
 5 % for a single line and 10 % for a pair, the usual range of IPC-2141A style closed forms. A fab-supplied
 width table (fab profile) beats this calculation where it applies.
+
+Solder mask (coated microstrip). The quasi-static definition of the effective permittivity is the ratio of
+the line capacitance with its dielectrics to the capacitance with all of them replaced by air, and
+``Z0 = Z0_uncoated * sqrt(er_eff / er_eff_coated)`` (Pozar, Microwave Engineering, microstrip section;
+Hammerstad and Jensen 1980). No closed form for the capacitance rise caused by a thin coating could be
+retrieved from a primary source (Wadell, Transmission Line Design Handbook 1991, and the IPC-2141A
+embedded-microstrip form were looked for and not found in readable form), so ``coating_rise`` is a power-law
+fit of the relative rise ``er_eff_coated / er_eff - 1`` to a two-dimensional finite-difference solution of
+Laplace's equation (conformal coating of thickness c over copper and laminate, strip thickness 18 to
+70 um, substrate er 3.3 to 10.2, coating er 2.5 to 4.5, w 0.1 to 1.2 mm, c 10 to 40 um, w/h 0.5 to 6):
+``rise = 0.338 (c/w)^0.693 (er_c - 1)^0.648 er^-0.202``. Residual of the fit against that solution: below
+0.6 percentage points of impedance. Published rules of thumb agree in size (mask lowers a 50 ohm line by
+1 to 3 ohm, 2 to 5 % rise of er_eff). Heuristic: the fit is a stated approximation, not a published formula.
 """
 
 from __future__ import annotations
@@ -46,9 +60,18 @@ C_MM_PER_FS: Final = 299_792_458.0e3 / 1e15
 ACCURACY_SINGLE_PCT: Final = 5.0
 ACCURACY_PAIR_PCT: Final = 10.0
 ACCURACY_OFFSET_PCT: Final = 8.0
-MODEL_VERSION: Final = "copperlint/impedance@1"
+MODEL_VERSION: Final = "copperlint/impedance@2"
 
 Kind = Literal["microstrip", "stripline", "offset_stripline"]
+
+
+@dataclass(frozen=True, slots=True)
+class Coat:
+    """A solder-mask coating over the outer-layer trace: thickness (nm) over the laminate and relative
+    permittivity x 1000."""
+
+    thickness: Nm
+    er_milli: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,6 +85,8 @@ class Impedance:
     model: str
     z_single_mohm: int = 0
     """Single-ended impedance of one line of a pair (0 for single lines)."""
+    coat_rise_ppm: int = 0
+    """Relative rise of the effective permittivity caused by the coating x 1e6 (0: bare copper)."""
 
     @property
     def z0_ohm(self) -> float:
@@ -76,7 +101,9 @@ def _delay_fs_per_mm(er_eff: float) -> int:
     return round(math.sqrt(er_eff) / C_MM_PER_FS)
 
 
-def _pack(z: float, er_eff: float, accuracy: float, model: str, z_single: float = 0.0) -> Impedance:
+def _pack(
+    z: float, er_eff: float, accuracy: float, model: str, z_single: float = 0.0, rise: float = 0.0
+) -> Impedance:
     return Impedance(
         round(z * 1000),
         round(er_eff * 1e6),
@@ -84,6 +111,7 @@ def _pack(z: float, er_eff: float, accuracy: float, model: str, z_single: float 
         accuracy,
         model,
         round(z_single * 1000),
+        round(rise * 1e6),
     )
 
 
@@ -129,21 +157,55 @@ def _microstrip(w: float, h: float, t: float, er: float) -> tuple[float, float]:
     return _zl1(u) / math.sqrt(eeff), eeff
 
 
-def microstrip(width: Nm, height: Nm, thickness: Nm, er_milli: int) -> Impedance:
+def coating_rise(width: Nm, er_milli: int, coat: Coat) -> float:
+    """Relative rise ``er_eff_coated / er_eff - 1`` of a microstrip of ``width`` under ``coat`` (see the
+    module text: a fit, valid for 0.1 <= w <= 1.2 mm and 10 <= c <= 40 um; outside it the same form is
+    extrapolated and the result is only indicative). Zero for a coating of no thickness or of er <= 1."""
+    _check(width=width, er_milli=er_milli)
+    if coat.thickness <= 0 or coat.er_milli <= 1000:
+        return 0.0
+    return (
+        0.338
+        * (coat.thickness / width) ** 0.693
+        * ((coat.er_milli - 1000) / 1000.0) ** 0.648
+        * (er_milli / 1000.0) ** -0.202
+    )
+
+
+def _coated(z: float, e: float, width: Nm, er_milli: int, coat: Coat | None) -> tuple[float, float, float]:
+    """``(Z0, er_eff, rise)`` after the coating: Z0 falls with the square root of the permittivity rise."""
+    if coat is None:
+        return z, e, 0.0
+    rise = coating_rise(width, er_milli, coat)
+    return z / math.sqrt(1.0 + rise), e * (1.0 + rise), rise
+
+
+def microstrip(width: Nm, height: Nm, thickness: Nm, er_milli: int, coat: Coat | None = None) -> Impedance:
     """Single microstrip: trace ``width`` and ``thickness`` over a plane at dielectric ``height``;
-    ``er_milli`` is the relative permittivity x 1000."""
+    ``er_milli`` is the relative permittivity x 1000; ``coat`` is the solder mask over the trace (None:
+    bare copper)."""
     _check(width=width, height=height, er_milli=er_milli)
     z, e = _microstrip(width, height, max(thickness, 0), er_milli / 1000.0)
-    return _pack(z, e, ACCURACY_SINGLE_PCT, "microstrip: Hammerstad-Jensen with thickness")
+    z, e, rise = _coated(z, e, width, er_milli, coat)
+    model = "microstrip: Hammerstad-Jensen with thickness"
+    if coat is not None:
+        model += ", solder mask fit"
+    return _pack(z, e, ACCURACY_SINGLE_PCT, model, rise=rise)
 
 
-def diff_microstrip(width: Nm, gap: Nm, height: Nm, thickness: Nm, er_milli: int) -> Impedance:
+def diff_microstrip(
+    width: Nm, gap: Nm, height: Nm, thickness: Nm, er_milli: int, coat: Coat | None = None
+) -> Impedance:
     """Edge-coupled microstrip pair: ``gap`` is the edge-to-edge spacing. ``z0_mohm`` is the differential
-    impedance, ``z_single_mohm`` that of one line alone."""
+    impedance, ``z_single_mohm`` that of one line alone. The coating scales both by the same factor."""
     _check(width=width, gap=gap, height=height, er_milli=er_milli)
     z, e = _microstrip(width, height, max(thickness, 0), er_milli / 1000.0)
+    z, e, rise = _coated(z, e, width, er_milli, coat)
     zd = 2.0 * z * (1.0 - 0.48 * math.exp(-0.96 * gap / height))
-    return _pack(zd, e, ACCURACY_PAIR_PCT, "diff microstrip: Hammerstad-Jensen, IPC-2141 coupling", z)
+    model = "diff microstrip: Hammerstad-Jensen, IPC-2141 coupling"
+    if coat is not None:
+        model += ", solder mask fit"
+    return _pack(zd, e, ACCURACY_PAIR_PCT, model, z, rise)
 
 
 # --------------------------------------------------------------------------- stripline

@@ -1,0 +1,32 @@
+schema: copperlint/profile@0
+name: hdmi
+version: 1
+title: HDMI TMDS data and clock pairs (source or sink connector)
+roles:
+  pairs: {min: 1, doc: "TMDS data lanes and the clock pair of each connector"}
+values:
+  diff_impedance_ohm:
+    value: 100
+    confidence: secondary
+    citations:
+      - title: "TI SLLA324, TPD12S016 PCB layout guidelines for HDMI ESD"
+        url: https://www.ti.com/lit/pdf/slla324
+        ref_text: "TI SLLA324 (secondary, search extract paraphrase, 2026-12-08)"
+        quote: "differential impedance on the TMDS traces is fixed at 100 ohm"
+required:
+  impedance_tol_pct:
+    unit: percent
+    why: "the compliance interconnect figure is +-15 %, layout guides ask +-5 to +-10 %; take the SoC or transmitter vendor's"
+    net_class_field: impedance_tol_pct
+  max_skew_mm:
+    unit: mm
+    why: "intra-pair skew budget is implementation level (transmitter / receiver datasheet)"
+    limits: [{rule: DIFF-COUPLE, param: max_skew_mm}]
+esd:
+  unprotected: true
+  note: "bind the TMDS pairs as they are at the connector; HDMI level-shifter / ESD ICs that integrate the clamp are waived per line"
+optional:
+  max_esd_cap_pf:
+    unit: pF
+    why: "no verified HDMI budget; low-capacitance HDMI arrays in vendor datasheets are about 0.25 to 0.5 pF per line, take the interface chip vendor's"
+    limits: [{rule: ESD-CAP, param: max_cap_pf}]

@@ -1,0 +1,23 @@
+{
+  "by_rule": null,
+  "rule": "ESD-CAP",
+  "ruleset_entry": {
+    "params": {
+      "max_cap_pf": {
+        "source": "off by default: no budget ships; vendors and interface guides disagree (an interface profile writes the value its interface entry gives, per line)",
+        "value": 0.0
+      },
+      "part_cap_pf": {
+        "source": "instance only: the line capacitance of one protection part from its datasheet; overrides the part field. 0 = not stated",
+        "value": 0.0
+      }
+    },
+    "priority": "P2",
+    "reason": "the board has no protection part",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": []
+}

@@ -297,3 +297,40 @@ def test_full_evaluation_equals_the_sum_of_deltas(steps: list[tuple[str, int, in
         state = RULE.apply(state, mv)
         xs[row], ys[row] = mv.x[0], mv.y[0]
     assert total(placement_from(placement, xs, ys)) - before == pytest.approx(summed, rel=1e-9, abs=1e-9)
+
+
+def test_a_per_net_value_names_the_line_external_without_an_anchor() -> None:
+    """An interface profile writes ``check_unprotected`` on the nets it binds: those lines are judged on any
+    connector, the connector's other lines are not."""
+    spec = BoardSpec(
+        parts=[
+            PartSpec(
+                "J1", [PadSpec("1", (0, 0), "DP"), PadSpec("2", (0, 2), "SIG"), PadSpec("3", (0, 4), "GND")]
+            )
+        ]
+    )
+    static, _, _ = spec.build()
+    facts = facts_for(
+        static, kinds={"GND": "ground"}, comps={"J1": ("connector", "Connector:X", "")}, connectors=["J1"]
+    )
+    lim = {
+        "id": "L1", "rule": "ESD-FIRST", "param": "check_unprotected", "value": True,
+        "on": {"net": "DP"}, "provenance": {"by": "policy"}, "status": "approved",
+    }  # fmt: skip
+    vs, _ = run(RULE, spec.build(), facts, {"limits": [lim]})
+    (v,) = vs
+    assert v.discriminator == "1#0|DP|unprotected" and v.limit_ref is not None
+    assert v.limit_ref.layer == "instance"
+    # a value of False on the line, and a board-level value on an unmarked connector, change nothing
+    assert run(RULE, spec.build(), facts, {"limits": [{**lim, "value": False}]})[0] == []
+    assert run(RULE, spec.build(), facts, {}, {"check_unprotected": True})[0] == []
+    # a protection part on the same net clears the instance
+    spec2 = BoardSpec(
+        parts=[
+            PartSpec("J1", [PadSpec("1", (0, 0), "DP")]),
+            PartSpec("D1", [PadSpec("1", (0, 0), "DP")], at=(2.0, 0)),
+        ]
+    )
+    static2, _, _ = spec2.build()
+    facts2 = facts_for(static2, comps={"J1": ("connector", "Connector:X", ""), "D1": TVS}, connectors=["J1"])
+    assert [x for x in run(RULE, spec2.build(), facts2, {"limits": [lim]})[0] if x.unit == "count"] == []

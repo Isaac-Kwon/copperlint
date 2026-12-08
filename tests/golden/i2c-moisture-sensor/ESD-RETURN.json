@@ -1,0 +1,34 @@
+{
+  "by_rule": null,
+  "rule": "ESD-RETURN",
+  "ruleset_entry": {
+    "needs": [
+      "vias"
+    ],
+    "params": {
+      "max_ground_mm": {
+        "source": "heuristic: ground pad of the protection part within 10 mm of the connector's ground or shield pad (TI SLVA680A: near the connector and a chassis connection near the part; no number given)",
+        "value": 10.0
+      },
+      "max_via_mm": {
+        "source": "heuristic: nearest ground via within 1 mm of the ground pad centre (TI SLVA680A: minimise the inductance between the protection part and ground; no number given)",
+        "value": 1.0
+      },
+      "min_vias": {
+        "source": "heuristic: two ground vias per protection part (secondary layout guides: at least two per array)",
+        "value": 2
+      },
+      "via_search_mm": {
+        "source": "heuristic: radius around the ground pad in which a via counts toward min_vias",
+        "value": 2.0
+      }
+    },
+    "priority": "P2",
+    "reason": "the board has no connector with a protection part on a net of it",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": []
+}

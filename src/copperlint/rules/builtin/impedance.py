@@ -94,6 +94,21 @@ PARAMS: Mapping[str, Param] = {
         "this share of the board outline area",
         minimum=0.0,
     ),
+    "default_mask_um": Param(
+        20.0,
+        "um",
+        "heuristic: solder mask thickness over an outer-layer trace when the stack-up does not list the mask "
+        "(liquid photoimageable mask is commonly 12 to 25 um); 0 turns the mask correction off for "
+        "such boards",
+        minimum=0.0,
+    ),
+    "default_mask_dk": Param(
+        3.5,
+        "ratio",
+        "heuristic: relative permittivity of the solder mask when the stack-up does not list it "
+        "(commonly quoted 3.2 to 4.0)",
+        minimum=1.0,
+    ),
     "gap_search_mm": Param(
         1.0,
         "mm",
@@ -198,10 +213,10 @@ def _z_single(g: LayerGeom, kind: str, w: int) -> imp.Impedance:
     assert g.below is not None or g.above is not None
     if kind == "microstrip_below":
         assert g.below is not None
-        return imp.microstrip(w, g.below.height, g.thickness, g.below.er_milli)
+        return imp.microstrip(w, g.below.height, g.thickness, g.below.er_milli, g.mask)
     if kind == "microstrip_above":
         assert g.above is not None
-        return imp.microstrip(w, g.above.height, g.thickness, g.above.er_milli)
+        return imp.microstrip(w, g.above.height, g.thickness, g.above.er_milli, g.mask)
     assert g.above is not None and g.below is not None
     er = round(
         (g.above.er_milli * g.above.height + g.below.er_milli * g.below.height)
@@ -213,10 +228,10 @@ def _z_single(g: LayerGeom, kind: str, w: int) -> imp.Impedance:
 def _z_pair(g: LayerGeom, kind: str, w: int, gap: int) -> imp.Impedance:
     if kind == "microstrip_below":
         assert g.below is not None
-        return imp.diff_microstrip(w, gap, g.below.height, g.thickness, g.below.er_milli)
+        return imp.diff_microstrip(w, gap, g.below.height, g.thickness, g.below.er_milli, g.mask)
     if kind == "microstrip_above":
         assert g.above is not None
-        return imp.diff_microstrip(w, gap, g.above.height, g.thickness, g.above.er_milli)
+        return imp.diff_microstrip(w, gap, g.above.height, g.thickness, g.above.er_milli, g.mask)
     assert g.above is not None and g.below is not None
     er = round(
         (g.above.er_milli * g.above.height + g.below.er_milli * g.below.height)
@@ -235,6 +250,16 @@ def _section_kind(g: LayerGeom, qual: tuple[int, ...], n_layers: int) -> str | N
     if i - 1 in qual and i + 1 in qual and g.above is not None and g.below is not None:
         return "stripline"
     return None
+
+
+def _mask_extra(g: LayerGeom) -> dict[str, Any]:
+    if g.mask is None:
+        return {"mask": "none"}
+    return {
+        "mask": g.mask_source,
+        "mask_um": g.mask.thickness / 1000.0,
+        "mask_dk": g.mask.er_milli / 1000.0,
+    }
 
 
 @dataclass(frozen=True, slots=True)
@@ -286,7 +311,13 @@ def _analyse(
         outer.not_applicable("no approved net class sets impedance_ohm or diff_impedance_ohm")
         return None
     rows = _fab_rows(ctx)
-    geoms = layer_geometry(static.stackup)
+    mask_um = float(ctx.param("default_mask_um", PARAMS))
+    default_mask = (
+        imp.Coat(mm_to_nm(mask_um / 1000.0), round(float(ctx.param("default_mask_dk", PARAMS)) * 1000))
+        if mask_um > 0
+        else None
+    )
+    geoms = layer_geometry(static.stackup, default_mask)
     if geoms is None and not rows:
         outer.not_applicable("the board file has no stack-up and the fab profile has no width table")
         return None
@@ -452,6 +483,7 @@ def _analyse(
                                     "accuracy_pct": z.accuracy_pct,
                                     "model": z.model,
                                     "sign": "high" if dev > 0 else "low",
+                                    **_mask_extra(g),
                                 },
                             )
                         )
@@ -553,11 +585,18 @@ def _analyse(
                                 "accuracy_pct": z.accuracy_pct,
                                 "model": z.model,
                                 "sign": "high" if dev > 0 else "low",
+                                **_mask_extra(g),
                             },
                         )
                     )
     findings.sort(key=lambda f: (f.net, f.layer, f.key))
     return _Analysis(tuple(findings), judged)
+
+
+def _mask_text(x: Mapping[str, Any]) -> str:
+    if x.get("mask", "none") == "none":
+        return ", bare copper"
+    return f", solder mask {x['mask_um']:g} um er {x['mask_dk']:g} from {x['mask']}"
 
 
 class Impedance(RoutingOnly):
@@ -632,7 +671,7 @@ class Impedance(RoutingOnly):
         return (
             f"{who} on {layer}: {x['width_mm']:.3f} mm gives {x['z_ohm']:.1f} ohm{gap} against "
             f"{x['target_ohm']:g} ohm "
-            f"(closed form, accuracy about {x['accuracy_pct']:g} %); a width of "
+            f"(closed form{_mask_text(x)}, accuracy about {x['accuracy_pct']:g} %); a width of "
             f"{x.get('want_mm', 0.0):.3f} mm "
             f"hits the target."
         )

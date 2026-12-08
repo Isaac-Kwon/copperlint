@@ -7,6 +7,14 @@
       "zones"
     ],
     "params": {
+      "default_mask_dk": {
+        "source": "heuristic: relative permittivity of the solder mask when the stack-up does not list it (commonly quoted 3.2 to 4.0)",
+        "value": 3.5
+      },
+      "default_mask_um": {
+        "source": "heuristic: solder mask thickness over an outer-layer trace when the stack-up does not list the mask (liquid photoimageable mask is commonly 12 to 25 um); 0 turns the mask correction off for such boards",
+        "value": 20.0
+      },
       "default_tol_pct": {
         "source": "JLCPCB Rigid PCB Capabilities, PCB Specifications: impedance tolerance +-10 % is the standard (+-5 % on request); a net class sets its own with impedance_tol_pct",
         "value": 10.0

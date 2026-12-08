@@ -27,3 +27,11 @@ required:
     unit: mm
     why: "intra-pair skew budget is implementation level (PHY datasheet)"
     limits: [{rule: DIFF-COUPLE, param: max_skew_mm}]
+esd:
+  unprotected: true
+  note: "bind the pairs as they are at the connector or magnetics on the cable side; a design that protects only on the PHY side or uses an integrated-ESD jack waives the line"
+optional:
+  max_esd_cap_pf:
+    unit: pF
+    why: "no source for a Gigabit budget was found; take the PHY vendor's"
+    limits: [{rule: ESD-CAP, param: max_cap_pf}]

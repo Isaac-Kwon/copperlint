@@ -59,7 +59,7 @@ def test_missing_implementation_values_are_listed_not_guessed() -> None:
         known_nets=NETS,
     )
     assert len(e.incomplete) == 2 and "max_skew_mm" in e.incomplete[0]
-    assert "limits" not in e.entries
+    assert {x["param"] for x in e.entries.get("limits", [])} <= {"check_unprotected"}  # nothing guessed
 
 
 def test_disputed_tolerance_is_a_required_input_not_shipped() -> None:
@@ -144,3 +144,51 @@ def test_existing_pair_is_not_proposed_again_and_merge_keeps_proposed() -> None:
     res = merge_proposal(base, e.draft("t"))
     assert res.refused == [] and res.added
     assert all(x["status"] == "proposed" for sec in ("net_classes", "limits") for x in res.doc[sec])
+
+
+def test_esd_section_proposes_the_unprotected_check_per_bound_net() -> None:
+    e = expand(
+        load_profile("builtin:usb2@1"),
+        iface("builtin:usb2@1", bind={"pairs": [{"p": "DP", "n": "DM"}]}, params={"max_skew_mm": 1.0}),
+        known_nets=NETS,
+    )
+    lims = {
+        (x["rule"], x["param"], x["on"]["net"]): x for x in e.entries["limits"] if x["rule"] == "ESD-FIRST"
+    }
+    assert set(lims) == {("ESD-FIRST", "check_unprotected", "DP"), ("ESD-FIRST", "check_unprotected", "DM")}
+    assert all(x["value"] is True and x["status"] == "proposed" for x in lims.values())
+    assert schema_findings(e.draft("t")) == []
+    # profiles of internal buses do not mark anything external
+    e2 = expand(
+        load_profile("builtin:spi@1"),
+        iface("builtin:spi@1", bind={"nets": ["SCK", "MOSI"]}),
+        known_nets=NETS,
+    )
+    assert not [x for x in e2.entries.get("limits", []) if x["param"] == "check_unprotected"]
+
+
+def test_optional_esd_capacitance_budget_is_used_when_given_and_never_demanded() -> None:
+    p = {"pairs": [{"p": "DP", "n": "DM"}]}
+    plain = expand(load_profile("builtin:usb2@1"), iface("builtin:usb2@1", bind=p), known_nets=NETS)
+    assert not any("max_esd_cap_pf" in line for line in plain.incomplete)
+    given = expand(
+        load_profile("builtin:usb2@1"),
+        iface("builtin:usb2@1", bind=p, params={"max_skew_mm": 1.0, "max_esd_cap_pf": 3.5}),
+        known_nets=NETS,
+    )
+    caps = [x for x in given.entries["limits"] if x["rule"] == "ESD-CAP"]
+    assert {(x["param"], x["value"], x["on"]["net"]) for x in caps} == {
+        ("max_cap_pf", 3.5, "DP"),
+        ("max_cap_pf", 3.5, "DM"),
+    }
+
+
+def test_hdmi_profile_ships_impedance_and_asks_for_the_disputed_tolerance() -> None:
+    e = expand(
+        load_profile("builtin:hdmi@1"),
+        iface("builtin:hdmi@1", bind={"pairs": [{"p": "TXP", "n": "TXN"}]}),
+        known_nets=NETS,
+    )
+    (nc,) = e.entries["net_classes"]
+    assert nc["diff_impedance_ohm"] == 100 and "impedance_tol_pct" not in nc and nc["citations"]
+    assert len(e.incomplete) == 2

@@ -13,7 +13,7 @@
         "value": "fuse,ferrite,cmc"
       },
       "check_unprotected": {
-        "source": "off by default: a line may be protected by a part on the far side of a series element, which this rule cannot see; applies to connectors the intent marks external",
+        "source": "off by default: a line may be protected by a part on the far side of a series element, which this rule cannot see; applies to connectors the intent marks external, and, as a per-net or per-pin value (an interface profile writes it for the lines it binds), to that line on any connector",
         "value": false
       },
       "max_dist_mm": {

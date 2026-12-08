@@ -104,3 +104,64 @@ def test_bad_inputs() -> None:
         imp.microstrip(0, 200 * UM, 0, 4000)
     with pytest.raises(ValueError):
         imp.stripline(100 * UM, 30 * UM, 35 * UM, 4000)
+
+
+# Points of the two-dimensional finite-difference solution the coating fit was made against
+# (h, w, er, t, c, er_c, impedance change in percent), conformal coating over copper and laminate.
+_FD_POINTS = [
+    (200, 100, 4200, 35, 20, 3500, -6.21),
+    (200, 350, 4200, 35, 20, 3500, -3.09),
+    (200, 1200, 4200, 35, 20, 3500, -1.29),
+    (200, 350, 4200, 35, 40, 3500, -4.76),
+    (200, 350, 4200, 35, 10, 3500, -1.87),
+    (200, 350, 4200, 35, 20, 4500, -3.79),
+    (200, 350, 10200, 35, 20, 3500, -2.57),
+    (100, 100, 4200, 35, 20, 3500, -6.86),
+    (400, 800, 4200, 35, 40, 3500, -2.72),
+]
+
+
+@pytest.mark.parametrize(("h", "w", "er", "t", "c", "erc", "pct"), _FD_POINTS)
+def test_solder_mask_fit_matches_the_field_solution(
+    h: int, w: int, er: int, t: int, c: int, erc: int, pct: float
+) -> None:
+    bare = imp.microstrip(w * UM, h * UM, t * UM, er)
+    coated = imp.microstrip(w * UM, h * UM, t * UM, er, imp.Coat(c * UM, erc))
+    got = (coated.z0_mohm / bare.z0_mohm - 1.0) * 100.0
+    assert abs(got - pct) < 0.65  # stated residual of the fit
+    assert coated.er_eff_micro > bare.er_eff_micro and coated.delay_fs_per_mm > bare.delay_fs_per_mm
+
+
+def test_solder_mask_order_of_magnitude_matches_published_rules_of_thumb() -> None:
+    """A mask lowers a 50 ohm outer-layer line by 1 to 3 ohm (published rule of thumb, search extract)."""
+    w = imp.width_for(50_000, lambda x: imp.microstrip(x, 200 * UM, 35 * UM, 4300))
+    assert w is not None
+    drop = 50.0 - imp.microstrip(w, 200 * UM, 35 * UM, 4300, imp.Coat(20 * UM, 3500)).z0_ohm
+    assert 1.0 <= drop <= 3.5
+
+
+def test_solder_mask_monotone_and_neutral_limits() -> None:
+    base = imp.microstrip(300 * UM, 200 * UM, 35 * UM, 4300)
+    zs = [
+        imp.microstrip(300 * UM, 200 * UM, 35 * UM, 4300, imp.Coat(c * UM, 3500)).z0_mohm
+        for c in (0, 10, 20, 40)
+    ]
+    assert zs[0] == base.z0_mohm and zs == sorted(zs, reverse=True)
+    zk = [
+        imp.microstrip(300 * UM, 200 * UM, 35 * UM, 4300, imp.Coat(20 * UM, k)).z0_mohm
+        for k in (1000, 2500, 3500, 4500)
+    ]
+    assert zk[0] == base.z0_mohm and zk == sorted(zk, reverse=True)
+    assert imp.coating_rise(300 * UM, 4300, imp.Coat(0, 3500)) == 0.0
+    assert base.coat_rise_ppm == 0
+
+
+def test_solder_mask_scales_a_pair_like_a_single_line() -> None:
+    coat = imp.Coat(20 * UM, 3500)
+    a = imp.diff_microstrip(150 * UM, 200 * UM, 200 * UM, 35 * UM, 4300)
+    b = imp.diff_microstrip(150 * UM, 200 * UM, 200 * UM, 35 * UM, 4300, coat)
+    s = (
+        imp.microstrip(150 * UM, 200 * UM, 35 * UM, 4300, coat).z0_mohm
+        / imp.microstrip(150 * UM, 200 * UM, 35 * UM, 4300).z0_mohm
+    )
+    assert abs(b.z0_mohm / a.z0_mohm - s) < 1e-4

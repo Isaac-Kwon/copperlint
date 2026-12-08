@@ -20,6 +20,8 @@ rules:
   - {id: PART-AD, tier: SOFT, stage: placement, milestone: M2, status: implemented}
   - {id: LOOP-AREA, tier: SOFT, stage: both, milestone: M2, status: implemented}
   - {id: ESD-FIRST, tier: SOFT, stage: both, milestone: M2, status: implemented}
+  - {id: ESD-RETURN, tier: SOFT, stage: routing, milestone: M2, status: implemented}
+  - {id: ESD-CAP, tier: SOFT, stage: placement, milestone: M4, status: implemented}
   - {id: TIMING-PROXY, tier: SOFT, stage: placement, milestone: M2, status: implemented}
   - {id: TIMING-PROXY-MAX, tier: HARD, stage: placement, milestone: M2, status: implemented}
   - {id: VIA-IN-PAD, tier: HARD, stage: both, milestone: M2, status: implemented}

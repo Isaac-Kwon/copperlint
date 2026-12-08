@@ -84,7 +84,9 @@ PARAMS: Mapping[str, Param] = {
         False,
         "flag",
         "off by default: a line may be protected by a part on the far side of a series element, which this "
-        "rule cannot see; applies to connectors the intent marks external",
+        "rule cannot see; applies to connectors the intent marks external, and, as a per-net or per-pin "
+        "value (an interface profile writes it for the lines it binds), to that line on any connector",
+        keys=_KEYS,
     ),
     "allowed_before_power": Param(
         "fuse,ferrite,cmc",
@@ -122,6 +124,7 @@ class _Inst:
 class _Unprotected:
     k: Cell
     net: str
+    limit_ref: Limit | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -168,7 +171,6 @@ def _build(
     pads_by_net = net_pad_index(static)
     has_copper = bool(routing.tracks or routing.arcs or routing.zones)
     mode = str(ctx.param("mode", PARAMS))
-    check_unprotected = bool(ctx.param("check_unprotected", PARAMS))
     allowed = {s.strip() for s in str(ctx.param("allowed_before_power", PARAMS)).split(",") if s.strip()}
 
     def info(row: int) -> tuple[str, str, str, str]:
@@ -245,8 +247,14 @@ def _build(
                             (fps[r].ref,),
                         )
             if not t_pads:
-                if check_unprotected and krow in marked:
-                    unprotected.append(_Unprotected((krow, kpi), net))
+                cu = ctx.limit_for(
+                    "check_unprotected",
+                    PARAMS,
+                    [pin_key(fps[krow], kpi), part_key(fps[krow]), net_key(net)],
+                )
+                # an approved value on this very line (an interface binding) names it an external line
+                if bool(cu.value) and (krow in marked or cu.layer == "instance"):
+                    unprotected.append(_Unprotected((krow, kpi), net, cu))
                 continue
             routed = False
             r_t = r_x = None
@@ -458,6 +466,7 @@ def _all(model: _Model, poses: px.Poses) -> list[Violation]:
                 nets=(u.net,),
                 pins=(px.pin_token(k_fp, u.k[1]),),
                 extra={"connector": k_fp.ref, "connector_pin": k_fp.pads[u.k[1]].number, "net": u.net},
+                limit_ref=u.limit_ref,
             )
         )
     return out

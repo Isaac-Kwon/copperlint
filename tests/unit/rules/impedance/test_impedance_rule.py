@@ -31,17 +31,28 @@ H = 200_000  # nm, F.Cu to In1.Cu
 ER = 4300
 
 
-def stack() -> StackUp:
+MASK = imp.Coat(20_000, 3500)
+
+
+def stack(mask: imp.Coat | None = MASK) -> StackUp:
     rows: list[StackLayer] = []
+    if mask is not None:
+        rows.append(
+            StackLayer("F.Mask", "soldermask", thickness=mask.thickness, epsilon_r_milli=mask.er_milli)
+        )
     for i, n in enumerate(FOUR):
         rows.append(StackLayer(n, "copper", thickness=35_000))
         if i < 3:
             rows.append(StackLayer(f"d{i}", "core", thickness=H if i != 1 else 1_000_000, epsilon_r_milli=ER))
+    if mask is not None:
+        rows.append(
+            StackLayer("B.Mask", "soldermask", thickness=mask.thickness, epsilon_r_milli=mask.er_milli)
+        )
     return StackUp(tuple(rows), 1_600_000, from_file=True)
 
 
 def w50() -> int:
-    w = imp.width_for(50_000, lambda w: imp.microstrip(w, H, 35_000, ER))
+    w = imp.width_for(50_000, lambda w: imp.microstrip(w, H, 35_000, ER, MASK))
     assert w is not None
     return w
 
@@ -109,7 +120,7 @@ def test_class_tolerance_decides(tol: float, fires: bool) -> None:
 
 def test_tolerance_limit_boundary() -> None:
     w = int(w50() * 0.85)
-    z = imp.microstrip(w, H, 35_000, ER).z0_mohm
+    z = imp.microstrip(w, H, 35_000, ER, MASK).z0_mohm
     dev_pct = abs(z - 50_000) / 500.0
     assert lint(board(w), cls(impedance_tol_pct=dev_pct + 0.01))[0] == []
     assert len(lint(board(w), cls(impedance_tol_pct=dev_pct - 0.01))[0]) == 1
@@ -211,7 +222,7 @@ def pair_intent(zd: float = 90, **kw: Any) -> dict[str, Any]:
 
 
 def test_pair_impedance_from_width_and_measured_gap() -> None:
-    z = imp.diff_microstrip(nm(0.15), nm(0.2), H, 35_000, ER).z0_ohm
+    z = imp.diff_microstrip(nm(0.15), nm(0.2), H, 35_000, ER, MASK).z0_ohm
     vs, _ = lint(pair_board(0.2), pair_intent(z))
     assert vs == []
     (v,) = lint(pair_board(0.2), pair_intent(z * 1.3))[0]
@@ -249,3 +260,57 @@ def test_committed_boards_report_not_applicable_without_targets(name: str) -> No
     pcb = next((ROOT / "fixtures" / "boards" / name).glob("*.kicad_pcb"))
     a = lint_board(pcb).report["body"]
     assert a["ruleset"]["rules"]["IMPEDANCE"]["status"] == "not_applicable"
+
+
+def _model(stack_up: StackUp, w: int) -> tuple[Any, Any, Any]:
+    static, pl, routing = board(w)
+    return dataclasses.replace(static, stackup=stack_up), pl, routing
+
+
+def test_mask_from_the_stackup_is_used_and_reported() -> None:
+    w = int(w50() * 0.7)
+    (v,) = lint(_model(stack(), w))[0]
+    assert v.extra["mask"] == "stackup" and v.extra["mask_um"] == 20.0 and v.extra["mask_dk"] == 3.5
+    assert "solder mask 20 um" in RULE.hint(v)
+
+
+def test_mask_changes_the_result_by_the_modelled_amount() -> None:
+    w = w50()
+    bare = imp.microstrip(w, H, 35_000, ER).z0_ohm
+    masked = imp.microstrip(w, H, 35_000, ER, MASK).z0_ohm
+    assert bare - masked > 1.0
+    # a width on target for the masked line is flagged when the stack-up says there is no mask (bare: ~53 ohm)
+    nomask = stack(None)
+    assert lint(_model(nomask, w), params={"default_mask_um": 0.0})[0] == []  # +-10 % still holds
+    vs, _ = lint(_model(nomask, w), cls(impedance_tol_pct=1.0), {"default_mask_um": 0.0})
+    assert (
+        len(vs) == 1
+        and vs[0].extra["mask"] == "none"
+        and vs[0].extra["z_ohm"] == pytest.approx(bare, abs=0.01)
+    )
+
+
+def test_default_mask_is_used_when_the_stackup_lists_none() -> None:
+    (v,) = lint(_model(stack(None), int(w50() * 0.7)))[0]
+    assert v.extra["mask"] == "default" and v.extra["mask_um"] == 20.0 and v.extra["mask_dk"] == 3.5
+    (u,) = lint(
+        _model(stack(None), int(w50() * 0.7)), params={"default_mask_um": 30.0, "default_mask_dk": 4.0}
+    )[0]
+    assert u.extra["mask_um"] == 30.0 and u.extra["mask_dk"] == 4.0 and u.extra["z_ohm"] < v.extra["z_ohm"]
+
+
+def test_partial_mask_layer_is_completed_from_the_default() -> None:
+    rows = list(stack().layers)
+    rows[0] = StackLayer("F.Mask", "soldermask", thickness=15_000)  # no permittivity listed
+    su = StackUp(tuple(rows), 1_600_000, from_file=True)
+    (v,) = lint(_model(su, int(w50() * 0.7)))[0]
+    assert v.extra["mask"] == "stackup+default" and v.extra["mask_um"] == 15.0 and v.extra["mask_dk"] == 3.5
+
+
+def test_inner_layers_never_get_a_mask() -> None:
+    from copperlint.rules.builtin._stack import layer_geometry
+
+    geoms = layer_geometry(stack(), imp.Coat(20_000, 3500))
+    assert geoms is not None
+    assert [g.mask is not None for g in geoms] == [True, False, False, True]
+    assert geoms[0].mask_source == "stackup" and geoms[3].mask_source == "stackup"
