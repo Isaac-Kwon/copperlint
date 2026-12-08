@@ -83,6 +83,7 @@ test("a decided step reads as who answered, the menu and the result", () => {
   assert.equal(v.result, "rolled back");
   assert.equal(v.hard, "HARD 12 -> 14");
   assert.equal(v.local, "local HARD 0, soft 1.25");
+  assert.equal(chatStepView({ ...m, step_n: 2, n: 17 }).title, "Step 2 of 8, stage: Input caps (cl-2)");
   const w = chatStepView({ role: "step", kind: "needs_person", step_id: "floor:cl-3:3", n: 3, of: 8, phase: "floor", cluster: { id: "cl-3", label: "cl-3" }, menu: m.menu, default: 0, text: "Step needs you." });
   assert.equal(w.title, "Step, floor: cl-3");
   assert.equal(w.menu.some((x) => x.chosen), false);

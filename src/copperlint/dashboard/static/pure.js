@@ -574,7 +574,8 @@ const BY_TEXT = { model: "the model", policy: "copperlint's policy", "policy:inv
 export function chatStepView(m) {
   const cl = m.cluster || {};
   const where = cl.label && cl.label !== cl.id ? `${cl.label} (${cl.id})` : cl.id || cl.label || "";
-  const prog = "Step"; // the item's `n` is the chat's message number (the daemon overwrites the step number), so none is shown
+  // `n` is the chat's message number; the step number is `step_n` (left out when the item has none)
+  const prog = Number.isFinite(m.step_n) ? (Number.isFinite(m.of) ? `Step ${m.step_n} of ${m.of}` : `Step ${m.step_n}`) : "Step";
   const menu = (m.menu || []).map((x) => ({ i: x.i, text: x.text, chosen: m.kind === "step" && x.i === m.choice, isDefault: x.i === m.default }));
   const out = {
     kind: m.kind, title: `${prog}${m.phase ? `, ${m.phase}` : ""}${where ? `: ${where}` : ""}`, stepId: m.step_id ?? "", menu,
