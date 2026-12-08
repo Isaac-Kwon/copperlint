@@ -147,6 +147,9 @@ data_converters:                 # analog / digital roles of an ADC or DAC (mixe
     reference_pins: [U_ADC.7]
     digital_pins: [U_ADC.10, U_ADC.11, U_ADC.12]
     clock_pins: [U_ADC.13]
+    output_pins: [U_ADC.10]
+    analog_supply_pins: [U_ADC.5]
+    digital_supply_pins: [U_ADC.6]
     ground_pin_policy: all_to_analog
     analog_ground_nets: [AGND]
     citations:
@@ -274,6 +277,34 @@ regulators:                      # PWR-FB-ROUTE, PWR-SW-CLEAR, PWR-SW-SHIELD
     inductor: R_SHUNT
     output_net: VOUT
     feedback_pin: U_ADC.3
+    provenance: {by: human}
+    status: proposed
+
+clocks:                          # MS-CLK-ADC, CLK-FANOUT
+  - id: CLK_SAMPLE
+    source: U_MCU.20
+    loads: [U_ADC.13]
+    kind: sample
+    max_length_mm: 25
+    provenance: {by: human}
+    status: proposed
+
+analog_channels:                 # MS-INPUT-CHAIN
+  - id: CH1
+    stages:
+      - {role: connector, parts: [J_USB]}
+      - {role: series_r, parts: [R1]}
+      - {role: filter, parts: [C1]}
+      - {role: converter, pin: U_ADC.1}
+    provenance: {by: human}
+    status: proposed
+
+ac_couplings:                    # ACNET-CHECK
+  - id: AC1
+    cap: C2
+    bias_parts: [R2]
+    bias_net: VMID
+    end_pin: U_ADC.2
     provenance: {by: human}
     status: proposed
 

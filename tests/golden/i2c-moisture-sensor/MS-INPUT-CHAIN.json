@@ -1,0 +1,27 @@
+{
+  "by_rule": null,
+  "rule": "MS-INPUT-CHAIN",
+  "ruleset_entry": {
+    "params": {
+      "max_filter_mm": {
+        "source": "(heuristic) largest distance of a filter or driver stage from the converter input pin",
+        "value": 5.0
+      },
+      "max_stage_mm": {
+        "source": "largest distance of a stage from the previous stage of the chain; required input, not judged without it",
+        "value": 15.0
+      },
+      "order_tol_mm": {
+        "source": "(heuristic) a stage may be this much nearer the connector than the stage before it",
+        "value": 1.0
+      }
+    },
+    "priority": "P2",
+    "reason": "no approved analog_channels entry with two resolvable stages",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": []
+}

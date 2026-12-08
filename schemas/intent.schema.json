@@ -168,6 +168,21 @@
       "type": "array",
       "items": {"$ref": "#/$defs/regulator"}
     },
+    "clocks": {
+      "description": "Clock distribution: the source pin(s) and the receiver pins, among them converter sample-clock pins (MS-CLK-ADC, CLK-FANOUT).",
+      "type": "array",
+      "items": {"$ref": "#/$defs/clock"}
+    },
+    "analog_channels": {
+      "description": "An analog signal chain from the connector to the converter, in signal order (MS-INPUT-CHAIN).",
+      "type": "array",
+      "items": {"$ref": "#/$defs/analogChannel"}
+    },
+    "ac_couplings": {
+      "description": "AC-coupling networks (series capacitor with a bias resistor to a reference), judged by ACNET-CHECK and not as input filters.",
+      "type": "array",
+      "items": {"$ref": "#/$defs/acCoupling"}
+    },
     "attestations": {"type": "array", "items": {"$ref": "#/$defs/attestation"}}
   },
   "$defs": {
@@ -555,6 +570,12 @@
         "reference_pins": {"type": "array", "items": {"$ref": "#/$defs/pinToken"}},
         "digital_pins": {"type": "array", "items": {"$ref": "#/$defs/pinToken"}},
         "clock_pins": {"type": "array", "items": {"$ref": "#/$defs/pinToken"}},
+        "output_pins": {"description": "Digital data outputs of the converter (MS-OUT-DAMP: a series damping resistor at each).", "type": "array", "items": {"$ref": "#/$defs/pinToken"}},
+        "analog_supply_pins": {"description": "Analog supply pins (AVDD, VA, AVCC) for MS-SUPPLY-SPLIT.", "type": "array", "items": {"$ref": "#/$defs/pinToken"}},
+        "digital_supply_pins": {"description": "Digital core and interface supply pins (DVDD, VD, IOVDD) for MS-SUPPLY-SPLIT.", "type": "array", "items": {"$ref": "#/$defs/pinToken"}},
+        "supply": {"description": "`single`: the data sheet allows one supply for the analog and digital pins (MS-SUPPLY-SPLIT does not require separate rails); `split` (default): separate rails.", "enum": ["single", "split"]},
+        "analog_supply_filter": {"description": "How the analog rail is cut off from the digital supply: `bead` (ferrite, inductor or resistor between rails), `ldo` (its own regulator), `either`. Absent: not judged.", "enum": ["bead", "ldo", "either"]},
+        "max_output_resistor_mm": {"description": "MS-OUT-DAMP: largest pad distance of the damping resistor from the converter output pin.", "type": "number", "exclusiveMinimum": 0},
         "ground_pins": {"description": "Ground pins the datasheet names; default is every pad whose pin function reads as a ground.", "type": "array", "items": {"$ref": "#/$defs/pinToken"}},
         "ground_pin_policy": {"description": "`all_to_analog`: every ground pin goes to the analog ground; `split`: analog-named ground pins to the analog nets, digital-named ones to the digital nets (the datasheet decides).", "enum": ["all_to_analog", "split"]},
         "analog_ground_nets": {"type": "array", "items": {"type": "string", "minLength": 1}},
@@ -688,6 +709,67 @@
         "max_uncoupled_mm": {"type": "number", "minimum": 0},
         "max_skew_mm": {"type": "number", "minimum": 0},
         "max_vias": {"type": "integer", "minimum": 0}
+      }
+    },
+    "clock": {
+      "allOf": [{"$ref": "#/$defs/entryBase"}],
+      "type": "object",
+      "required": ["loads"],
+      "anyOf": [{"required": ["source"]}, {"required": ["sources"]}],
+      "unevaluatedProperties": false,
+      "properties": {
+        "source": {"description": "Output pin of the oscillator, PLL or clock buffer.", "$ref": "#/$defs/pinToken"},
+        "sources": {"description": "Several output pins: a clock buffer with one output per receiver.", "type": "array", "minItems": 1, "items": {"$ref": "#/$defs/pinToken"}},
+        "loads": {"description": "Receiver pins (clock inputs).", "type": "array", "minItems": 1, "items": {"$ref": "#/$defs/pinToken"}},
+        "kind": {"description": "`sample`: converter sample clock (default when a load is a converter clock pin); `other`.", "enum": ["sample", "other"]},
+        "topology": {"description": "Declared fan-out topology of a net with several loads: `star` (default) or `daisy` (receivers in series along one line, on purpose).", "enum": ["star", "daisy", "p2p"]},
+        "matched": {"description": "The loads are sampled synchronously: their copper lengths from the source are matched (CLK-FANOUT).", "type": "boolean"},
+        "rise_time_ns": {"description": "Clock edge rise time. CLK-FANOUT asks for a series source termination when the path is longer than 50 mm per ns of rise time.", "type": "number", "exclusiveMinimum": 0},
+        "max_length_mm": {"description": "MS-CLK-ADC: longest copper path from the source to a converter clock pin.", "type": "number", "exclusiveMinimum": 0},
+        "max_vias": {"description": "MS-CLK-ADC: vias allowed on that path.", "type": "integer", "minimum": 0},
+        "min_gap_mm": {"description": "MS-CLK-ADC: edge gap the clock keeps from analog and other digital copper on its layer.", "type": "number", "exclusiveMinimum": 0},
+        "max_skew_mm": {"description": "CLK-FANOUT: largest difference of the copper lengths to the loads (60 ps per cm of microstrip).", "type": "number", "minimum": 0}
+      }
+    },
+    "analogChannel": {
+      "allOf": [{"$ref": "#/$defs/entryBase"}],
+      "type": "object",
+      "required": ["stages"],
+      "unevaluatedProperties": false,
+      "properties": {
+        "stages": {
+          "description": "Signal order from the connector to the converter.",
+          "type": "array",
+          "minItems": 2,
+          "items": {
+            "type": "object",
+            "required": ["role"],
+            "additionalProperties": false,
+            "properties": {
+              "role": {"enum": ["connector", "series_r", "protection", "filter", "driver", "converter"]},
+              "parts": {"description": "Parts of the stage.", "type": "array", "items": {"$ref": "#/$defs/componentToken"}},
+              "pin": {"description": "Converter stage: the analog input pin.", "$ref": "#/$defs/pinToken"}
+            }
+          }
+        },
+        "max_stage_mm": {"description": "Largest distance of a stage from the previous one.", "type": "number", "exclusiveMinimum": 0},
+        "max_filter_mm": {"description": "Largest distance of a filter or driver stage from the converter pin.", "type": "number", "exclusiveMinimum": 0},
+        "order_tol_mm": {"type": "number", "minimum": 0}
+      }
+    },
+    "acCoupling": {
+      "allOf": [{"$ref": "#/$defs/entryBase"}],
+      "type": "object",
+      "required": ["cap", "bias_parts", "bias_net"],
+      "unevaluatedProperties": false,
+      "properties": {
+        "cap": {"description": "The series coupling capacitor.", "$ref": "#/$defs/componentToken"},
+        "bias_parts": {"description": "Bias resistors from the converter side of the capacitor to the reference.", "type": "array", "minItems": 1, "items": {"$ref": "#/$defs/componentToken"}},
+        "bias_net": {"description": "The reference net the bias resistors return to (ground, mid-supply, reference output).", "type": "string", "minLength": 1},
+        "end_pin": {"description": "Pin the capacitor should sit at (converter input, or the connector pin).", "$ref": "#/$defs/pinToken"},
+        "min_signal_hz": {"description": "Lowest signal frequency that must pass; ACNET-CHECK compares the corner 1/(2 pi R C) with it. Required to judge the corner.", "type": "number", "exclusiveMinimum": 0},
+        "corner_ratio": {"description": "The corner must lie at least this many times below `min_signal_hz` (default 3, heuristic).", "type": "number", "exclusiveMinimum": 1},
+        "max_dist_mm": {"description": "Largest distance of the capacitor from `end_pin`.", "type": "number", "exclusiveMinimum": 0}
       }
     },
     "regulator": {

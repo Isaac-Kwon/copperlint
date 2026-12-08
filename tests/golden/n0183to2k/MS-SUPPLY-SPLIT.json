@@ -1,0 +1,14 @@
+{
+  "by_rule": null,
+  "rule": "MS-SUPPLY-SPLIT",
+  "ruleset_entry": {
+    "params": {},
+    "priority": "P2",
+    "reason": "no approved data_converters entry names both analog_supply_pins and digital_supply_pins",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": []
+}

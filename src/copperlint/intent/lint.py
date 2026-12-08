@@ -496,6 +496,8 @@ class _Checker:
                 ]
             elif e.kind == "sensor_chains":
                 names = [("p", str(e.entry.get("p"))), ("n", str(e.entry.get("n")))]
+            elif e.kind == "ac_couplings":
+                names = [("bias_net", str(e.entry.get("bias_net")))]
             elif e.kind == "regulators":
                 for key in ("switch_nets", "sensitive_nets", "ignore_nets"):
                     names += [(f"{key}[{i}]", str(n)) for i, n in enumerate(as_list(e.entry.get(key)))]

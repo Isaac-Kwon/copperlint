@@ -1,0 +1,23 @@
+{
+  "by_rule": null,
+  "rule": "ACNET-CHECK",
+  "ruleset_entry": {
+    "params": {
+      "corner_ratio": {
+        "source": "(heuristic) the corner must lie at least this many times below the lowest signal frequency",
+        "value": 3.0
+      },
+      "max_dist_mm": {
+        "source": "largest pad distance of the coupling capacitor from its declared end pin; required input (5 mm suggested), not judged without it",
+        "value": 5.0
+      }
+    },
+    "priority": "P2",
+    "reason": "no approved ac_couplings entry whose capacitor joins two nets",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": []
+}

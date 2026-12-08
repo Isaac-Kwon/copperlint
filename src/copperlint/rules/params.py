@@ -112,6 +112,16 @@ _FIELD_ROWS: Final = (
     ("regulators", "fb_min_clearance_mm", "PWR-FB-ROUTE", "min_clearance_mm", "group"),
     ("regulators", "sw_min_clearance_mm", "PWR-SW-CLEAR", "min_clearance_mm", "group"),
     ("regulators", "shield_margin_mm", "PWR-SW-SHIELD", "margin_mm", "group"),
+    ("clocks", "max_length_mm", "MS-CLK-ADC", "max_length_mm", "group"),
+    ("clocks", "max_vias", "MS-CLK-ADC", "max_vias", "group"),
+    ("clocks", "min_gap_mm", "MS-CLK-ADC", "min_gap_mm", "group"),
+    ("clocks", "max_skew_mm", "CLK-FANOUT", "max_skew_mm", "group"),
+    ("analog_channels", "max_stage_mm", "MS-INPUT-CHAIN", "max_stage_mm", "group"),
+    ("analog_channels", "max_filter_mm", "MS-INPUT-CHAIN", "max_filter_mm", "group"),
+    ("analog_channels", "order_tol_mm", "MS-INPUT-CHAIN", "order_tol_mm", "group"),
+    ("ac_couplings", "max_dist_mm", "ACNET-CHECK", "max_dist_mm", "group"),
+    ("ac_couplings", "corner_ratio", "ACNET-CHECK", "corner_ratio", "group"),
+    ("data_converters", "max_output_resistor_mm", "MS-OUT-DAMP", "max_dist_mm", "group"),
 )
 """Entry fields of the intent that are limits, and where each is read as an instance value. A matched group
 keeps its length limit under TIMING-PROXY-MAX (the hard rule) and TIMING-LEN, its skew limit under the soft

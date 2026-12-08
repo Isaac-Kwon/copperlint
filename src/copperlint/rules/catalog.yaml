@@ -71,6 +71,14 @@ rules:
   - {id: PWR-FB-ROUTE, tier: SOFT, stage: routing, milestone: M4, status: implemented}
   - {id: PWR-SW-CLEAR, tier: SOFT, stage: routing, milestone: M4, status: implemented}
   - {id: PWR-SW-SHIELD, tier: SOFT, stage: routing, milestone: M4, status: implemented}
+  - {id: MS-CLK-ADC, tier: SOFT, stage: routing, milestone: M4, status: implemented}
+  - {id: CLK-FANOUT, tier: SOFT, stage: routing, milestone: M4, status: implemented}
+  - {id: MS-SUPPLY-SPLIT, tier: SOFT, stage: placement, milestone: M4, status: implemented}
+  - {id: MS-IC-ORIENT, tier: SOFT, stage: placement, milestone: M4, status: implemented}
+  - {id: MS-INPUT-CHAIN, tier: SOFT, stage: placement, milestone: M4, status: implemented}
+  - {id: ACNET-CHECK, tier: SOFT, stage: placement, milestone: M4, status: implemented}
+  - {id: MS-OUT-DAMP, tier: SOFT, stage: placement, milestone: M4, status: implemented}
+
   - {id: PWR-LOOP-VIA, tier: SOFT, stage: routing, milestone: M4, status: implemented}
   - {id: PWR-LOOP-IMAGE, tier: SOFT, stage: routing, milestone: M4, status: implemented}
   - id: MANUAL-TIDY

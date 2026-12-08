@@ -3,13 +3,37 @@ no-move state. The module name starts with an underscore, so the rule loader doe
 
 from __future__ import annotations
 
-from copperlint.core.model import BoardStatic, Placement, Point
-from copperlint.rules.base import RuleState
+from collections.abc import Mapping
+from typing import Any
+
+from copperlint.core.model import BoardStatic, Placement, Point, Routing
+from copperlint.rules.base import Delta, Move, RuleContext, RuleState
 from copperlint.rules.builtin import _prox as px
 
 
 class NoState(RuleState):
     """Findings of a netlist rule do not depend on any pose: nothing to keep."""
+
+
+class NetlistOnly:
+    """``prepare`` / ``delta_cost`` / ``apply`` of a rule whose findings read the netlist."""
+
+    def prepare(
+        self,
+        static: BoardStatic,
+        placement: Placement,
+        routing: Routing,
+        intent: Mapping[str, Any],
+        ctx: RuleContext,
+    ) -> RuleState:
+        return NoState()
+
+    def delta_cost(self, state: RuleState, move: Move) -> Delta:
+        """Zero: the findings read the netlist, which a move does not change."""
+        return Delta()
+
+    def apply(self, state: RuleState, move: Move) -> RuleState:
+        return state
 
 
 def pin_pad(static: BoardStatic, resolver: px.Resolver, token: str) -> tuple[int, int] | None:

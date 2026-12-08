@@ -1,0 +1,34 @@
+{
+  "by_rule": null,
+  "rule": "MS-CLK-ADC",
+  "ruleset_entry": {
+    "needs": [
+      "tracks"
+    ],
+    "params": {
+      "max_coupled_mm": {
+        "source": "(heuristic) clock length allowed inside the gap before the pair is reported (a pin fan-out or a short crossing)",
+        "value": 1.0
+      },
+      "max_length_mm": {
+        "source": "(heuristic) copper length from the clock source to the converter clock pin; the data sheets say 'as short as possible' (TI SBAS886A layout guidelines) and give no number; set the converter's own",
+        "value": 25.0
+      },
+      "max_vias": {
+        "source": "(heuristic) vias on the clock link; TI SBAS886A: 'vias should be avoided where possible'",
+        "value": 0
+      },
+      "min_gap_mm": {
+        "source": "(heuristic) edge gap the clock keeps from analog and other digital copper on its layer; TI ADC3421 / ADC34J2x put the clock pin perpendicular to the analog inputs for the same reason, without a number",
+        "value": 0.5
+      }
+    },
+    "priority": "P1",
+    "reason": "no approved clocks entry of kind sample (an entry with a converter clock pin)",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 9.0
+  },
+  "violations": []
+}

@@ -1,0 +1,27 @@
+{
+  "by_rule": null,
+  "rule": "MS-OUT-DAMP",
+  "ruleset_entry": {
+    "params": {
+      "max_dist_mm": {
+        "source": "(heuristic) largest pad distance of the series resistor from the converter output pin; the data sheet says 'placed close' (TI SBAS886A) and gives no distance",
+        "value": 3.0
+      },
+      "max_ohm": {
+        "source": "(heuristic) largest series value before the resistor and the line capacitance slow the edge too much",
+        "value": 100.0
+      },
+      "min_ohm": {
+        "source": "(heuristic) smallest series value; TI SBAS886A names 20 ohm for CMOS outputs",
+        "value": 10.0
+      }
+    },
+    "priority": "P3",
+    "reason": "no approved data_converters entry names output_pins that sit on a net",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 1.0
+  },
+  "violations": []
+}

@@ -94,6 +94,11 @@ class Converter:
     policy: str | None
     analog_ground_nets: tuple[str, ...]
     digital_ground_nets: tuple[str, ...]
+    output: tuple[PadRef, ...] = ()
+    analog_supply: tuple[PadRef, ...] = ()
+    digital_supply: tuple[PadRef, ...] = ()
+    supply: str | None = None
+    analog_supply_filter: str | None = None
 
 
 def read_converters(
@@ -128,6 +133,11 @@ def read_converters(
                 str(policy) if isinstance(policy, str) else None,
                 tuple(str(x) for x in as_list(e.get("analog_ground_nets"))),
                 tuple(str(x) for x in as_list(e.get("digital_ground_nets"))),
+                tuple(pins(static, intent, e, "output_pins", ctx, rule_id, eid)),
+                tuple(pins(static, intent, e, "analog_supply_pins", ctx, rule_id, eid)),
+                tuple(pins(static, intent, e, "digital_supply_pins", ctx, rule_id, eid)),
+                str(e["supply"]) if isinstance(e.get("supply"), str) else None,
+                str(e["analog_supply_filter"]) if isinstance(e.get("analog_supply_filter"), str) else None,
             )
         )
     return out

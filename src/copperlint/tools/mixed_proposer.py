@@ -27,7 +27,7 @@ from copperlint.core.model import BoardStatic, Footprint, Pad, Placement, Routin
 from copperlint.intent.facts import extract_facts, ref_prefix, strip_path
 from copperlint.rules.builtin._mixed import GROUND_FUNCTION
 
-PROPOSER_VERSION: Final = 2
+PROPOSER_VERSION: Final = 3
 SOURCE: Final = f"mixed-proposer@{PROPOSER_VERSION}"
 SECTIONS: Final = (
     "data_converters",
@@ -39,6 +39,9 @@ SECTIONS: Final = (
     "sensor_chains",
     "regulators",
     "hot_loops",
+    "clocks",
+    "analog_channels",
+    "ac_couplings",
 )
 MIN_CONVERTER_PADS: Final = 6
 """A converter part has at least this many pads (rules out single-gate and 3-pin parts)."""
@@ -781,10 +784,25 @@ def propose_mixed(
     )
     sections["hot_loops"] = loops
 
+    from copperlint.tools.converter_io_proposer import (
+        enrich_converters,
+        propose_ac_couplings,
+        propose_channels,
+        propose_clocks,
+    )
+
+    pin_counts = enrich_converters(b, al, conv_rows, conv_pins, sections["data_converters"])
+    sections["clocks"], clock_summary = propose_clocks(b, al, conv_rows, conv_pins, entry_id, SOURCE)
+    sections["analog_channels"] = propose_channels(b, al, conv_rows, conv_pins, entry_id, SOURCE)
+    sections["ac_couplings"], ac_summary = propose_ac_couplings(b, al, conv_rows, conv_pins, entry_id, SOURCE)
+
     summary = {
         "version": PROPOSER_VERSION,
         **{s: len(sections[s]) for s in SECTIONS},
         "regulator_inductors_ambiguous": reg_summary["regulator_inductors_ambiguous"],
+        **{f"converter_{k}": v for k, v in pin_counts.items()},
+        **clock_summary,
+        **ac_summary,
         "pin_names_from_schematic": len(b.from_schematic),
         "unclassified_pins": {k: v for k, v in sorted(unclassified.items())},
     }

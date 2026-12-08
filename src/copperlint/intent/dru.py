@@ -565,6 +565,9 @@ class _Builder:
             "guards",
             "sensor_chains",
             "regulators",
+            "clocks",
+            "analog_channels",
+            "ac_couplings",
         ):
             n = len(self.approved(section))
             if n:

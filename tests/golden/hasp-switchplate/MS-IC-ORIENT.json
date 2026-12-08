@@ -1,0 +1,23 @@
+{
+  "by_rule": null,
+  "rule": "MS-IC-ORIENT",
+  "ruleset_entry": {
+    "params": {
+      "max_angle_deg": {
+        "source": "(heuristic) largest angle between the converter's analog-to-digital pin axis and the axis between the analog and digital regions; ADI MT-031 gives the practice (analog pins toward the analog section), no angle",
+        "value": 45.0
+      },
+      "min_separation_mm": {
+        "source": "(heuristic) pin centres or region centres closer than this do not define an axis; not judged",
+        "value": 2.0
+      }
+    },
+    "priority": "P2",
+    "reason": "needs an approved data_converters entry with analog and digital pins and approved analog and digital partitions with components",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": []
+}

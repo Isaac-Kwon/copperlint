@@ -1,0 +1,26 @@
+{
+  "by_rule": null,
+  "rule": "CLK-FANOUT",
+  "ruleset_entry": {
+    "needs": [
+      "tracks"
+    ],
+    "params": {
+      "max_skew_mm": {
+        "source": "(heuristic) largest difference of the copper lengths from the source to the loads of a matched entry: 5 ps at 6 ps/mm (ADI rule of thumb; TI SBAA520A gives 60 ps/cm on microstrip); the converter's own sampling-skew budget replaces it",
+        "value": 0.8
+      },
+      "term_mm_per_ns": {
+        "source": "TI SBAA520A section 2: a clock trace of no more than 5 cm per ns of rise time needs no source termination series resistor; longer ones do",
+        "value": 50.0
+      }
+    },
+    "priority": "P2",
+    "reason": "no approved clocks entry",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": []
+}

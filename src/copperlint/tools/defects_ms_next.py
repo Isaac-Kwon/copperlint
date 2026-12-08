@@ -1,0 +1,354 @@
+# ruff: noqa: E501
+"""Known-defect generators for the converter-interface placement rules (ACNET-CHECK, MS-OUT-DAMP,
+MS-INPUT-CHAIN, MS-IC-ORIENT).
+
+Same contract as ``defects``: a generator edits a copy of the in-memory model (never a file), names the rule
+that must fire, and sweeps the magnitude against the rule's resolved limit (1.1x, 2x, 5x, plus a 0.9x control
+that must stay quiet). The rules read approved intent entries, so a board with none yields skips with the
+reason: run the recall harness with ``--intent-dir`` to supply them.
+
+* ``acnet_far``: the coupling capacitor of an approved ``ac_couplings`` entry is moved away from its end pin
+  (the entry gets ``max_dist_mm`` 5 so that the rule judges the position) (ACNET-CHECK);
+* ``outdamp_far``: the series resistor of a converter digital pin is moved away from the pin (the pin is
+  declared in ``output_pins`` of the copy of the entry) (MS-OUT-DAMP);
+* ``chain_far``: the filter or driver stage next to the converter pin of an approved ``analog_channels``
+  entry is moved away from the pin (MS-INPUT-CHAIN);
+* ``orient_turn``: a converter is turned about its origin until the angle between its pin axis and the region
+  axis is 1.1x / 2x / 5x the limit (capped at 180 degrees), control 0.9x (MS-IC-ORIENT).
+
+The routing rules MS-CLK-ADC and CLK-FANOUT and the netlist rule MS-SUPPLY-SPLIT have no generator here: an
+injection needs a re-routed clock path or a changed net, which the model copy cannot express without a
+second router; they are covered by their metamorphic unit tests.
+
+Registered into ``defects.GENERATORS`` by ``defects`` itself; import ``copperlint.tools.defects``, not this module.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable, Mapping, Sequence
+from typing import Any, Final
+
+from copperlint.core.model import Placement
+from copperlint.core.units import nm_to_mm
+from copperlint.rules.base import RuleContext
+from copperlint.rules.builtin import _pose_terms as pt
+from copperlint.rules.builtin._intent import approved
+from copperlint.rules.builtin._routed import pad_ref_of_pin
+from copperlint.rules.builtin._soft_common import poses
+from copperlint.rules.tokens import resolve_token
+from copperlint.tools import defects as D
+from copperlint.tools.defects_m2 import net_kind, pick
+
+Result = D.Result
+Skip = D.Skip
+ACNET_DIST_MM: Final = 5.0
+"""Value the generated ``ac_couplings`` entry gives ``max_dist_mm`` (the rule judges the position only when it is given)."""
+
+
+def _sweep(ctx: D.BoardCtx, rule: str, param: str, fallback_mm: float) -> list[tuple[str, int, float | None]]:
+    return D._sweep_mm(ctx.limits, rule, (param,), (), control=True) or [
+        (m, round(fallback_mm * 1e6 * f), f)
+        for m, f in (("0.9x (control)", 0.9), ("1.1x", 1.1), ("2x", 2.0), ("5x", 5.0))
+    ]
+
+
+def _skips(kind: str, variant: int, why: str, sweep: Sequence[tuple[str, int, float | None]]) -> list[Result]:
+    return [Skip(kind, variant, m, why) for m, _, _ in sweep]
+
+
+def _with_fields(ctx: D.BoardCtx, section: str, eid: str, fields: Mapping[str, Any]) -> dict[str, Any]:
+    intent: dict[str, Any] = {k: v for k, v in ctx.intent.items()}
+    intent[section] = [
+        {**e, **fields} if str(e.get("id")) == eid else e for e in (ctx.intent.get(section) or [])
+    ]
+    return intent
+
+
+def _choose(
+    ctx: D.BoardCtx,
+    kind: str,
+    variant: int,
+    rule: str,
+    cands: Sequence[Any],
+    make: Callable[[Any], tuple[Mapping[str, Any], str]],
+) -> tuple[Any, Mapping[str, Any]] | None:
+    """The candidate for ``variant`` whose entry, added to the unmodified board, leaves ``rule`` quiet on the
+    part that will move (otherwise the reference lint already holds the violation and nothing is injected)."""
+    first = pick(ctx, kind, cands, variant)
+    if first is None:
+        return None
+    for cand in [first, *(c for c in cands if c is not first)]:
+        intent, ref = make(cand)
+        assert ctx.ruleset is not None
+        body = D.lint_state(ctx.static, ctx.placement, ctx.routing, intent, ctx.facts, ctx.ruleset)
+        if not any(v["rule"] == rule and ref in v["refs"] for v in body["violations"]):
+            return cand, intent
+    return None
+
+
+def _signal_pads(ctx: D.BoardCtx, row: int) -> list[int]:
+    kinds = {n["name"]: n["kind"] for n in ctx.facts.get("nets", ())}
+    return [
+        i
+        for i, p in enumerate(ctx.static.footprints[row].pads)
+        if p.net is not None and kinds.get(p.net) not in ("ground", "power")
+    ]
+
+
+def _move_part(
+    ctx: D.BoardCtx,
+    kind: str,
+    variant: int,
+    rule: str,
+    row: int,
+    target_row: int,
+    target_pad: int,
+    sweep: Sequence[tuple[str, int, float | None]],
+    limit: int,
+    intent: Mapping[str, Any],
+    note: str,
+    hint_has: str = "",
+    ordered: bool = True,
+) -> list[Result]:
+    fp = ctx.static.footprints[row]
+    pads = _signal_pads(ctx, row)
+    if not pads or bool(ctx.placement.locked[row]):
+        return _skips(kind, variant, f"{fp.ref} is locked or has no signal pad", sweep)
+    targets = D._pad_centres(ctx.static.footprints[target_row], [target_pad], ctx.pose(target_row))
+    out: list[Result] = []
+    for label, d, factor in sweep:
+        if ctx.base_max(rule, fp.ref) >= nm_to_mm(d):
+            out.append(Skip(kind, variant, label, "baseline already violates at or above this distance"))
+            continue
+        res = D._place_at_distance(ctx, [row], row, [{p: targets for p in pads}], d, ctx.rng(kind, variant))
+        if res is None:
+            out.append(Skip(kind, variant, label, "no direction reaches the distance"))
+            continue
+        moves, dm, names = res
+        out.append(
+            D._base_defect(
+                ctx, kind, variant, label, factor, rule, "SOFT", (fp.ref,), (fp.ref,), dm, limit, "mm",
+                placement=D._apply(ctx.placement, moves), side_effects=D._effects(names), intent=intent,
+                reference_intent=intent, note=note, ordered=ordered, hint_has=hint_has,
+            )
+        )  # fmt: skip
+    return out
+
+
+# --------------------------------------------------------------------------- ACNET-CHECK
+
+
+def gen_acnet_far(ctx: D.BoardCtx, variant: int) -> list[Result]:
+    kind = "acnet_far"
+    sweep = _sweep(ctx, "ACNET-CHECK", "max_dist_mm", ACNET_DIST_MM)
+    cands: list[tuple[str, int, int, int]] = []
+    quiet = ctx.base_refs("ACNET-CHECK")
+    for n, e in enumerate(approved(ctx.intent, "ac_couplings")):
+        eid = str(e.get("id", f"ac{n}"))
+        cap = resolve_token(ctx.static, ctx.intent, str(e.get("cap", "")))
+        end, _ = (
+            pad_ref_of_pin(ctx.static, ctx.intent, str(e["end_pin"])) if e.get("end_pin") else (None, None)
+        )
+        if cap is None or end is None or ctx.static.footprints[cap].ref in quiet:
+            continue
+        cands.append((eid, cap, end.fp, end.pad))
+    if not cands:
+        return _skips(kind, variant, "no approved ac_couplings entry (supply one with --intent-dir)", sweep)
+    got = _choose(
+        ctx, kind, variant, "ACNET-CHECK", sorted(cands),
+        lambda c: (_with_fields(ctx, "ac_couplings", c[0], {"max_dist_mm": ACNET_DIST_MM}), ctx.static.footprints[c[1]].ref),
+    )  # fmt: skip
+    if got is None:
+        return _skips(kind, variant, "no coupling whose entry is quiet on the unmodified board", sweep)
+    (eid, cap, erow, epad), intent = got
+    return _move_part(
+        ctx, kind, variant, "ACNET-CHECK", cap, erow, epad, sweep, round(ACNET_DIST_MM * 1e6), intent,
+        f"coupling capacitor of {eid} moved from its end pin", hint_has="coupling capacitor",
+    )  # fmt: skip
+
+
+# --------------------------------------------------------------------------- MS-OUT-DAMP
+
+
+def _series_resistor(ctx: D.BoardCtx, row: int, pad: int) -> int | None:
+    st = ctx.static
+    net = st.footprints[row].pads[pad].net
+    if net is None:
+        return None
+    found: list[int] = []
+    for r, fp in enumerate(st.footprints):
+        if r == row or not re.match(r"^R[A-Za-z]*\d", fp.ref):
+            continue
+        nets = [p.net for p in fp.pads if p.net is not None]
+        if len(fp.pads) == 2 and len(set(nets)) == 2 and net in nets:
+            other = next(n for n in nets if n != net)
+            if net_kind(ctx, other) not in (
+                "ground",
+                "power",
+            ):  # a pull-up or pull-down is no series resistor
+                found.append(r)
+    return found[0] if len(found) == 1 else None
+
+
+def gen_outdamp_far(ctx: D.BoardCtx, variant: int) -> list[Result]:
+    kind = "outdamp_far"
+    sweep = _sweep(ctx, "MS-OUT-DAMP", "max_dist_mm", 3.0)
+    limit = ctx.limits.mm("MS-OUT-DAMP", "max_dist_mm") or round(3.0 * 1e6)
+    cands: list[tuple[str, int, int, int, str]] = []
+    quiet = ctx.base_refs("MS-OUT-DAMP")
+    for n, e in enumerate(approved(ctx.intent, "data_converters")):
+        eid = str(e.get("id", f"converter{n}"))
+        for tok in e.get("digital_pins") or []:
+            ref, _ = pad_ref_of_pin(ctx.static, ctx.intent, str(tok))
+            if ref is None:
+                continue
+            r = _series_resistor(ctx, ref.fp, ref.pad)
+            if (
+                r is not None
+                and ctx.static.footprints[r].ref not in quiet
+                and ctx.static.footprints[ref.fp].ref not in quiet
+            ):
+                cands.append((eid, r, ref.fp, ref.pad, str(tok)))
+    if not cands:
+        return _skips(
+            kind,
+            variant,
+            "no converter digital pin with a single series resistor (supply intent with --intent-dir)",
+            sweep,
+        )
+    got = _choose(
+        ctx, kind, variant, "MS-OUT-DAMP", sorted(cands),
+        lambda c: (_with_fields(ctx, "data_converters", c[0], {"output_pins": [c[4]]}), ctx.static.footprints[c[1]].ref),
+    )  # fmt: skip
+    if got is None:
+        return _skips(kind, variant, "no output pin whose resistor is quiet on the unmodified board", sweep)
+    (eid, r, prow, ppad, tok), intent = got
+    return _move_part(
+        ctx, kind, variant, "MS-OUT-DAMP", r, prow, ppad, sweep, limit, intent,
+        f"series resistor of {tok} ({eid}) moved from the pin", hint_has=tok,
+    )  # fmt: skip
+
+
+# --------------------------------------------------------------------------- MS-INPUT-CHAIN
+
+
+def gen_chain_far(ctx: D.BoardCtx, variant: int) -> list[Result]:
+    kind = "chain_far"
+    sweep = _sweep(ctx, "MS-INPUT-CHAIN", "max_filter_mm", 5.0)
+    limit = ctx.limits.mm("MS-INPUT-CHAIN", "max_filter_mm") or round(5.0 * 1e6)
+    cands: list[tuple[str, int, int, int]] = []
+    quiet = ctx.base_refs("MS-INPUT-CHAIN")
+    for n, e in enumerate(approved(ctx.intent, "analog_channels")):
+        eid = str(e.get("id", f"channel{n}"))
+        stages = [s for s in (e.get("stages") or []) if isinstance(s, Mapping)]
+        if (
+            len(stages) < 2
+            or stages[-1].get("role") != "converter"
+            or stages[-2].get("role") not in ("filter", "driver")
+        ):
+            continue
+        parts = stages[-2].get("parts") or []
+        conv, _ = pad_ref_of_pin(ctx.static, ctx.intent, str(stages[-1].get("pin")))
+        row = resolve_token(ctx.static, ctx.intent, str(parts[0])) if len(parts) == 1 else None
+        if row is None or conv is None or ctx.static.footprints[row].ref in quiet:
+            continue
+        cands.append((eid, row, conv.fp, conv.pad))
+    if not cands:
+        return _skips(
+            kind,
+            variant,
+            "no approved analog_channels entry with a filter or driver stage next to the converter (supply one with --intent-dir)",
+            sweep,
+        )
+    got = _choose(
+        ctx, kind, variant, "MS-INPUT-CHAIN", sorted(cands), lambda c: (ctx.intent, ctx.static.footprints[c[1]].ref)
+    )  # fmt: skip
+    if got is None:
+        return _skips(kind, variant, "no channel whose filter stage is quiet on the unmodified board", sweep)
+    (eid, row, crow, cpad), _ = got
+    return _move_part(
+        ctx, kind, variant, "MS-INPUT-CHAIN", row, crow, cpad, sweep, limit, ctx.intent,
+        f"filter stage of {eid} moved from the converter pin", hint_has="stage is", ordered=False,
+    )  # fmt: skip
+
+
+# --------------------------------------------------------------------------- MS-IC-ORIENT
+
+
+def gen_orient_turn(ctx: D.BoardCtx, variant: int) -> list[Result]:
+    from copperlint.rules.builtin import ms_ic_orient as oi
+
+    kind = "orient_turn"
+    limit_deg = ctx.limits.get("MS-IC-ORIENT", "max_angle_deg")
+    limit = float(limit_deg) if limit_deg is not None else 45.0
+    factors = [(m, f) for m, f in (("0.9x (control)", 0.9), ("1.1x", 1.1), ("2x", 2.0), ("5x", 5.0))]
+    sweep = [(m, round(limit * f * 1000), f) for m, f in factors]
+    rctx = RuleContext("MS-IC-ORIENT", 1.0, {}, facts=ctx.facts, params={})
+    all_items = oi._items(ctx.static, ctx.intent, rctx)
+    quiet = ctx.base_refs("MS-IC-ORIENT")
+    items = [
+        it
+        for it in all_items
+        if ctx.static.footprints[it.row].ref not in quiet and not bool(ctx.placement.locked[it.row])
+    ]
+    if all_items and not items:
+        return _skips(kind, variant, "every judged converter already violates, or is locked", sweep)
+    if not items:
+        return _skips(
+            kind,
+            variant,
+            "no approved converter with analog and digital pins and both an analog and a digital partition (supply intent with --intent-dir)",
+            sweep,
+        )
+    it = pick(ctx, kind, sorted(items, key=lambda i: i.cid), variant)
+    if it is None:
+        return _skips(kind, variant, "no further converter for this variant", sweep)
+    base = poses(ctx.placement)
+    fp = ctx.static.footprints[it.row]
+    x, y, rot, side = base[it.row]
+    out: list[Result] = []
+    for label, target, factor in sweep:
+        want = min(target, 180_000)
+        best: tuple[int, int] | None = None
+        for step in range(0, 360_000, 500):
+            turned = pt.PoseOf(base, {it.row: (x, y, (rot + step) % 360_000, side)})
+            angle, _, _ = oi._measure(ctx.static, it, turned)
+            if angle < 0:
+                continue
+            err = abs(angle - want)
+            if best is None or err < best[0]:
+                best = (err, step)
+        if best is None or best[0] > 1500:
+            out.append(Skip(kind, variant, label, "no turn of the converter reaches this angle"))
+            continue
+        step = best[1]
+        pl = ctx.placement
+        rotv = pl.rot.copy()
+        rotv[it.row] = (rot + step) % 360_000
+        placement = Placement(
+            x=pl.x.copy(), y=pl.y.copy(), rot=rotv, side=pl.side.copy(), locked=pl.locked, outline=pl.outline
+        )
+        got, _, _ = oi._measure(ctx.static, it, pt.PoseOf(poses(placement)))
+        out.append(
+            D._base_defect(
+                ctx, kind, variant, label, factor, "MS-IC-ORIENT", "SOFT", (fp.ref,), (fp.ref,), got, round(limit * 1000), "deg",
+                placement=placement, note=f"{fp.ref} turned by {step / 1000:g} degrees ({it.cid})", ordered=True,
+            )
+        )  # fmt: skip
+    return out
+
+
+GENERATORS_MS_NEXT: Final[Mapping[str, Callable[[D.BoardCtx, int], list[Result]]]] = {
+    "acnet_far": gen_acnet_far,
+    "outdamp_far": gen_outdamp_far,
+    "chain_far": gen_chain_far,
+    "orient_turn": gen_orient_turn,
+}
+
+RULE_OF_KIND_MS_NEXT: Final[Mapping[str, str]] = {
+    "acnet_far": "ACNET-CHECK",
+    "outdamp_far": "MS-OUT-DAMP",
+    "chain_far": "MS-INPUT-CHAIN",
+    "orient_turn": "MS-IC-ORIENT",
+}

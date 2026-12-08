@@ -32,8 +32,9 @@ def finish(
     spec: BoardSpec,
     courtyards: dict[str, float] | None = None,
     functions: dict[str, str] | None = None,
+    values: dict[str, str] | None = None,
 ) -> BoardTuple:
-    """Build; give parts a square courtyard (``ref -> half size in mm``) and pins a function (``REF.pad``)."""
+    """Build; give parts a square courtyard (``ref -> half size in mm``), pins a function and a value."""
     static, pl, routing = spec.build()
     fps = []
     for fp in static.footprints:
@@ -46,5 +47,7 @@ def finish(
         if half is not None:
             h = nm(half)
             court = (Polygon(np.array([[-h, -h], [h, -h], [h, h], [-h, h]], dtype=np.int64)),)
-        fps.append(dataclasses.replace(fp, pads=pads, courtyard_mount=court))
+        value = (values or {}).get(fp.ref)
+        fields = (("Value", value),) if value is not None else fp.fields
+        fps.append(dataclasses.replace(fp, pads=pads, courtyard_mount=court, fields=fields))
     return dataclasses.replace(static, footprints=tuple(fps)), pl, routing
