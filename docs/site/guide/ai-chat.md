@@ -100,13 +100,40 @@ A firewall on that machine must allow port 11434 from the tailnet. Check from th
 | Role | Tools | Use it to |
 | --- | --- | --- |
 | Placer | read, preview, apply, transactions, revert, run the placer and DRC, overlays | fix the lint report in small steps |
-| Planner | read, preview, planner context, propose intent | turn datasheets into proposed, cited intent |
+| Planner | read, preview, planner context, propose intent, read and propose the assembly plan | turn datasheets into proposed, cited intent, or draft an assembly plan |
+| Assembler | read the assembly plan, answer its steps, select in KiCad | build a large board step by step with a small local model |
 | Flow | every tool | take a board from schematic to placed board, stage by stage |
 | Ask only | read, preview, select in KiCad | ask about the board; nothing changes |
 
 Each role starts from the matching MCP prompt (`place_board`, `plan_board`, `zero_to_placing`) and the server's
 tool notes. *Standing instructions* are added to it, for example "Keep the analog front end left of U4". A chat on
 a saved report is always *Ask only*.
+
+### Assembler
+
+The assembler role runs the staged assembly plan of a large board one step at a time, so a small
+local model (an 8-16 k context is enough) can do it. Every step is a fresh message: a short summary of the plan,
+the step (the cluster, its parts, its nets, the staged result) and a numbered list of options such as accept,
+retry, split or skip. The model answers with one number, for example `{"choose": [0]}`. The option marked
+`(default)` is what copperlint's own policy would pick; turn that marker off with *show default* to measure the
+model alone.
+
+- A reply that cannot be read is asked for once more; after that the default policy answers the step.
+- After five unusable replies in a row, or three provider errors in a row, copperlint's default policy runs the
+  remaining steps. *Let the model answer again* hands the run back.
+- A step that raises the HARD count is undone like any step. After two failed steps on one cluster, or when the
+  plan asks for a person, the chat selects the parts in KiCad and waits. Answer in the Assembly tab, or press
+  *Let copperlint decide*, then *Continue*.
+- If the plan changes during a run (Claude Code edited it, or you did), the chat says what changed and goes on
+  with the new plan.
+- Write "20 steps" in your message to stop after that many steps. The plan keeps its progress.
+- Each step sends about 2 kB to the model's endpoint: part references, values, packages, up to 6 net names,
+  scores and candidate positions of one cluster, and the plan summary. The chat says so when a run starts, and
+  *What was sent* lists every request with its step.
+
+A chat in the *Planner* role may draft and edit the assembly plan, but a big board's plan needs a long context
+(32 k or more); Claude Code, or the Claude API here, is the usual planner. A planner never marks the review as
+skipped unless you tell it to go on without a review; only you mark it reviewed.
 
 ## What the model can and cannot do
 
@@ -145,7 +172,7 @@ The window uses these endpoints of the [daemon](daemon-mcp.md); a script holding
 | --- | --- |
 | `POST /api/v1/chat/models` | list the models of a service (`provider`, `endpoint`, key fields) |
 | `GET /api/v1/chat/presets` | the services the window offers |
-| `POST /api/v1/sessions/{sid}/chats` | start a chat: `provider` (`ollama`, `openai`, `anthropic`), `model`, `endpoint`, `api_key` or `api_key_env`, `role`, `num_ctx`, `job_cap_s`, `think` (Ollama: `false` asks for no thinking), `instructions`, `allow_http` |
+| `POST /api/v1/sessions/{sid}/chats` | start a chat: `provider` (`ollama`, `openai`, `anthropic`), `model`, `endpoint`, `api_key` or `api_key_env`, `role`, `num_ctx`, `job_cap_s`, `think` (Ollama: `false` asks for no thinking; the assembler role sends `false` unless you say otherwise), `instructions`, `allow_http`; assembler: `show_default`, `answer_mode`, `max_steps` |
 | `GET /api/v1/chats?session=s1` | the chats of a session |
 | `GET /api/v1/chats/{cid}?after=N` | the chat and its items from item N (`user`, `assistant`, `tool`, `notice`) |
 | `POST /api/v1/chats/{cid}/messages` | send `{"text": ...}`; the turn runs in the background (202) |

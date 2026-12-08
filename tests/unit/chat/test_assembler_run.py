@@ -1,0 +1,359 @@
+"""The assembler run with a fake host: a scripted plan, scripted model replies, no network, no board."""
+
+from __future__ import annotations
+
+import copy
+from collections.abc import Callable
+from typing import Any
+
+from copperlint.chat import asm_prompt as ap
+from copperlint.chat.assembler import AssemblerRun, Host, dumps_log
+from copperlint.chat.providers import ChatReply
+from copperlint.placer_agent.providers import ProviderError
+
+from .asm_cards import SUMMARY, card_set, stage_card
+
+JsonDict = dict[str, Any]
+
+
+def card_n(n: int, *, cluster: str | None = None, plan_hash: str = "ph1", **kw: Any) -> JsonDict:
+    c = stage_card(**kw)
+    c["step_id"] = f"st:cl-{cluster or n}:1"
+    c["n"] = n
+    c["plan_hash"] = plan_hash
+    c["cluster"] = {**c["cluster"], "id": f"cl-{cluster or n}"}
+    return c
+
+
+def error(code: str, message: str = "", **details: Any) -> JsonDict:
+    return {"error": {"code": code, "message": message, "retryable": False, "details": details}}
+
+
+class Sim:
+    """A plan of cards served in order; ``assembly_step`` advances to the next one."""
+
+    def __init__(self, cards: list[JsonDict], replies: list[Any] | None = None) -> None:
+        self.cards = cards
+        self.i = 0
+        self.replies = list(replies or [])
+        self.items: list[JsonDict] = []
+        self.calls: list[tuple[str, JsonDict]] = []
+        self.asked: list[tuple[str, list[JsonDict], str]] = []
+        self.results: list[str] = []
+        self.step_errors: list[JsonDict] = []
+        self.plan_rows: list[JsonDict] = []
+        self.plan_head: JsonDict = {}
+        self.now = 0.0
+        self.stop = False
+        self.jobs_waited: list[str] = []
+        self.on_ask: Callable[[], None] | None = None
+
+    # ---- host
+    def call(self, name: str, args: JsonDict) -> tuple[JsonDict, bool]:
+        self.calls.append((name, dict(args)))
+        if name == "get_assembly":
+            kind = args.get("kind")
+            if kind == "summary":
+                return copy.deepcopy(SUMMARY), False
+            if kind == "plan":
+                return {**self.plan_head, "kind": "plan", "clusters": self.plan_rows, "page": {}}, False
+            if self.i >= len(self.cards):
+                return {"status": "done", "plan_hash": "ph1"}, False
+            c = self.cards[self.i]
+            if isinstance(c.get("_error"), dict):
+                self.cards.pop(self.i)
+                return c["_error"], True
+            return copy.deepcopy(c), False
+        if name == "assembly_step":
+            if self.step_errors:
+                return self.step_errors.pop(0), True
+            self.i += 1
+            res = self.results.pop(0) if self.results else "committed"
+            return {
+                "kind": "step",
+                "answer": args["answer"],
+                "result": res,
+                "hard_before": 5,
+                "hard_after": 4,
+            }, False
+        return {"ok": True}, False
+
+    def ask(self, system: str, messages: list[JsonDict], step_id: str) -> ChatReply:
+        self.asked.append((system, [dict(m) for m in messages], step_id))
+        if self.on_ask:
+            self.on_ask()
+        r = self.replies.pop(0) if self.replies else '{"choose": [0]}'
+        if isinstance(r, Exception):
+            raise r
+        return ChatReply(r, "", [], 100, 10, {})
+
+    def add(self, item: JsonDict) -> int:
+        self.items.append(item)
+        return len(self.items) - 1
+
+    def wait_job(self, job: str) -> JsonDict:
+        self.jobs_waited.append(job)
+        self.cards[self.i] = {**self.cards[self.i], "status": "ready"}
+        return {"job": job, "status": "done"}
+
+    def host(self) -> Host:
+        return Host(
+            call=self.call,
+            ask=self.ask,
+            add=self.add,
+            emit=lambda: None,
+            wait_job=self.wait_job,
+            stopped=lambda: self.stop,
+            clock=lambda: self.now,
+            sleep=lambda s: None,
+        )
+
+    def run(self, **kw: Any) -> AssemblerRun:
+        return AssemblerRun(
+            self.host(), kw.pop("num_ctx", 8192), True, endpoint="http://x:11434", transport="tailnet", **kw
+        )
+
+    # ---- views
+    def steps(self) -> list[JsonDict]:
+        return [m for m in self.items if m["role"] == "step" and m["kind"] == "step"]
+
+    def notices(self, kind: str) -> list[JsonDict]:
+        return [m for m in self.items if m.get("kind") == kind]
+
+    def answers(self) -> list[JsonDict]:
+        return [a for n, a in self.calls if n == "assembly_step"]
+
+
+def test_every_request_is_one_fresh_system_and_user_message_and_fits() -> None:
+    sim = Sim([card_n(1), card_n(2)])
+    run = sim.run()
+    run.start("go")
+    assert run.state == "done" and run.steps == 2
+    assert len(sim.asked) == 2
+    for system, messages, step_id in sim.asked:
+        assert len(messages) == 1 and messages[0]["role"] == "user" and system
+        assert step_id.startswith("st:")
+    # the person's note goes into every step; the conversation does not grow
+    assert "The person says: go" in sim.asked[1][1][0]["text"]
+    assert [a["source"] for a in sim.answers()] == ["model", "model"]
+    for card in card_set():
+        menu = ap.build_menu(card)
+        system = ap.system_text("keep analog left")
+        user = ap.render_step(
+            card, SUMMARY, menu, note="Last step: accepted; HARD 512 -> 509.", person_note="x" * 300
+        )
+        assert ap.fit(system, user, 8192, ap.ASM_REPLY_TOKENS)[1], card["step_id"]
+
+
+def test_the_egress_notice_comes_first_also_for_a_local_endpoint() -> None:
+    sim = Sim([card_n(1)])
+    sim.run().start("go")
+    first = sim.items[0]
+    assert first["kind"] == "egress" and "http://x:11434" in first["text"] and "2 kB" in first["text"]
+    assert len(sim.notices("egress")) == 1
+
+
+def test_an_invalid_answer_is_asked_again_once() -> None:
+    sim = Sim([card_n(1)], ["I think we should accept", '{"choose": [0]}'])
+    run = sim.run()
+    run.start("go")
+    assert len(sim.asked) == 2 and len(sim.asked[1][1]) == 3
+    assert "not usable" in sim.asked[1][1][2]["text"]
+    step = sim.steps()[0]
+    assert step["by"] == "model" and step["invalid"] == 1 and run.by_model == 1
+
+
+def test_two_invalid_answers_give_the_default_with_policy_invalid() -> None:
+    sim = Sim([card_n(1, hard=2)], ["no", "still no"])
+    run = sim.run()
+    run.start("go")
+    step = sim.steps()[0]
+    assert step["by"] == "policy:invalid" and step["invalid"] == 2
+    assert sim.answers()[0]["answer"] == "retry" and sim.answers()[0]["source"] == "policy"
+    assert run.failures == {"cl-1": 1}
+
+
+def test_stop_in_the_reply_is_an_abstain_and_no_failure() -> None:
+    sim = Sim([card_n(1)], ['{"choose": "stop"}'])
+    run = sim.run()
+    run.start("go")
+    assert sim.steps()[0]["by"] == "policy:abstain" and run.failures == {}
+
+
+def test_five_fallbacks_in_a_row_hand_the_run_to_the_policy_and_it_can_be_given_back() -> None:
+    sim = Sim([card_n(i) for i in range(1, 9)], ["x"] * 20)
+    run = sim.run()
+    run.start("go")
+    assert run.policy_mode and run.state == "done"
+    n_asked = len(sim.asked)
+    assert n_asked == 10  # five steps, two requests each; the rest ran without the model
+    assert [m["by"] for m in sim.steps()][5:] == ["policy"] * 3
+    assert len(sim.notices("policy_mode")) == 1
+    run.hand_back()
+    assert not run.policy_mode and sim.notices("policy_mode")[-1]["policy_mode"] is False
+
+
+def test_three_provider_errors_in_a_row_hand_the_run_to_the_policy() -> None:
+    err = ProviderError("connection refused")
+    sim = Sim([card_n(i) for i in range(1, 6)], [err, err, err])
+    run = sim.run()
+    run.start("go")
+    assert run.policy_mode and len(sim.asked) == 3
+    assert [m["by"] for m in sim.steps()] == ["policy:provider"] * 3 + ["policy"] * 2
+    assert len(sim.notices("error")) == 1  # at most one notice per 5 errors
+
+
+def test_a_good_answer_resets_the_fallback_streak() -> None:
+    replies = ["x", "x", '{"choose": [0]}', "x", "x"] * 3
+    sim = Sim([card_n(i) for i in range(1, 7)], replies)
+    run = sim.run()
+    run.start("go")
+    assert not run.policy_mode
+
+
+def test_a_step_over_the_context_budget_goes_to_the_policy() -> None:
+    sim = Sim([card_n(1)])
+    run = sim.run(num_ctx=2048, instructions="i" * 600)
+    run.start("go")
+    assert sim.asked == [] and sim.steps()[0]["by"] == "policy:context"
+
+
+def test_two_rolled_back_steps_on_a_cluster_escalate_and_wait_for_the_person() -> None:
+    cards = [card_n(1, cluster="a", hard=2), card_n(2, cluster="a", hard=2), card_n(3, cluster="a", hard=2)]
+    sim = Sim(cards)
+    sim.results = ["rolled_back", "rolled_back"]
+    run = sim.run()
+    run.start("go")
+    assert run.state == "waiting_person" and len(sim.answers()) == 2
+    sel = [a for n, a in sim.calls if n == "select_in_kicad"]
+    assert sel and sel[0]["refs"][0] == "U4"
+    item = sim.notices("needs_person")
+    assert len(item) == 1 and item[0]["menu"] and item[0]["role"] == "step"
+    asked = len(sim.asked)
+    run.resume()  # the person answered in the window; the cluster's count starts again
+    assert len(sim.asked) == asked + 1 and run.state == "done"
+    # the person lets copperlint decide this step
+    sim2 = Sim([card_n(1, cluster="a"), card_n(2, cluster="a"), card_n(3, cluster="a")])
+    sim2.results = ["rolled_back", "rolled_back"]
+    r2 = sim2.run()
+    r2.start("go")
+    assert r2.state == "waiting_person"
+    r2.decide_step()
+    assert sim2.steps()[-1]["by"] == "person" and r2.by_person == 1
+    assert r2.state == "done"
+
+
+def test_a_card_that_needs_a_person_asks_no_model() -> None:
+    c = card_n(1)
+    c["needs_person"] = True
+    sim = Sim([c])
+    run = sim.run()
+    run.start("go")
+    assert sim.asked == [] and run.state == "waiting_person" and sim.answers() == []
+
+
+def test_a_preparing_card_waits_for_its_job_without_a_model_request() -> None:
+    c = card_n(1)
+    c.update(status="preparing", job="job-7")
+    sim = Sim([c])
+    run = sim.run()
+    run.start("go")
+    assert sim.jobs_waited == ["job-7"] and len(sim.asked) == 1 and run.state == "done"
+
+
+def test_a_blocked_card_gives_the_banner_notice_and_asks_no_model() -> None:
+    c = {"status": "blocked", "blocked": "held", "note": "12 of 640 parts can move"}
+    sim = Sim([c])
+    run = sim.run()
+    run.start("go")
+    assert sim.asked == [] and run.state == "blocked"
+    text = sim.notices("blocked")[0]["text"]
+    assert "banner" in text and "Release all holds" in text
+    sim = Sim([{"status": "blocked", "blocked": "no_outline"}])
+    sim.run().start("go")
+    assert "outline" in sim.notices("blocked")[0]["text"]
+
+
+def test_a_plan_change_between_steps_gives_one_notice_with_counts() -> None:
+    sim = Sim([card_n(1), card_n(2, plan_hash="ph2"), card_n(3, plan_hash="ph2")])
+    sim.plan_rows = [{"id": "a", "status": "todo"}, {"id": "b", "status": "todo"}]
+    run = sim.run()
+    orig = sim.call
+
+    def call(name: str, args: JsonDict) -> tuple[JsonDict, bool]:
+        if name == "assembly_step" and sim.i == 0:
+            sim.plan_rows = [{"id": "b", "status": "placed"}, {"id": "c", "status": "todo"}]
+            sim.plan_head = {
+                "changed": {"by": "mcp:claude-code", "at": "15:30", "tool": "propose_assembly"},
+                "review": "none",
+            }
+        return orig(name, args)
+
+    sim.call = call  # type: ignore[method-assign]
+    run.host.call = call
+    run.start("go")
+    notes = sim.notices("plan_changed")
+    assert len(notes) == 1
+    n = notes[0]
+    assert (n["added"], n["removed"], n["changed"]) == (1, 1, 1)
+    assert n["by"] == "mcp:claude-code" and n["tool"] == "propose_assembly"
+    assert n["plan_hash_before"] == "ph1" and n["plan_hash_after"] == "ph2"
+    assert "claude-code" in n["text"] and run.plan_hash == "ph2"
+
+
+def test_a_stale_step_is_discarded_and_is_no_failure() -> None:
+    sim = Sim([card_n(1), card_n(2)])
+    sim.step_errors = [error("stale_step", "answered", by="human:ui")]
+    run = sim.run()
+    run.start("go")
+    assert sim.notices("stale_step") and "human:ui" in sim.notices("stale_step")[0]["text"]
+    assert run.failures == {} and run.steps >= 1
+
+
+def test_no_plan_stops_the_run() -> None:
+    sim = Sim([{"_error": error("no_plan", "gone")}])
+    run = sim.run()
+    run.start("go")
+    assert run.state == "stopped" and "plan file is gone" in sim.items[-1]["text"]
+
+
+def test_paused_agents_pause_the_run_and_no_step_follows() -> None:
+    sim = Sim([card_n(1), card_n(2)])
+    sim.step_errors = [error("paused", "agents are paused")]
+    run = sim.run()
+    run.start("go")
+    assert run.state == "paused" and sim.answers() == [sim.answers()[0]]
+    assert "Resume agents" in sim.notices("paused")[0]["text"]
+
+
+def test_an_exhausted_mcp_budget_stops_the_run() -> None:
+    sim = Sim([card_n(1)])
+    sim.step_errors = [error("budget_exhausted", "")]
+    run = sim.run()
+    run.start("go")
+    assert run.state == "stopped" and "MCP step budget" in sim.notices("stopped")[0]["text"]
+
+
+def test_n_steps_in_the_message_pauses_the_run_after_n() -> None:
+    sim = Sim([card_n(i) for i in range(1, 8)])
+    run = sim.run()
+    run.start("do 3 steps please")
+    assert run.steps == 3 and run.state == "paused"
+    run.start("go on")  # the note without a number: the setting (none) applies
+    assert run.state == "done" and run.steps == 7
+
+
+def test_stop_ends_the_run() -> None:
+    sim = Sim([card_n(1), card_n(2)])
+    run = sim.run()
+    sim.on_ask = lambda: setattr(sim, "stop", True)
+    run.start("go")
+    assert run.state == "stopped" and run.steps == 1
+
+
+def test_the_step_log_is_a_json_line_per_step_with_the_card() -> None:
+    sim = Sim([card_n(1), card_n(2)])
+    run = sim.run()
+    run.start("go")
+    lines = dumps_log(run).splitlines()
+    assert len(lines) == 2 and '"card"' in lines[0]

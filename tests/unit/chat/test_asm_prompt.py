@@ -1,0 +1,186 @@
+"""The assembler's text: system text, summary, step card, menu, answer parsing (pure, byte-identical)."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from copperlint.chat import asm_prompt as ap
+from copperlint.solver.assemble import policy
+
+from .asm_cards import SUMMARY, card_set, fill_card, floor_card, stage_card
+
+GOLDEN = Path(__file__).resolve().parents[2] / "golden" / "chat" / "asm_steps.txt"
+
+
+def _text(card: dict[str, Any], **kw: Any) -> str:
+    return ap.render_step(card, SUMMARY, ap.build_menu(card), **kw)
+
+
+def test_texts_are_byte_identical_and_within_limits() -> None:
+    for card in card_set():
+        menu = ap.build_menu(card)
+        a = ap.render_step(card, SUMMARY, menu, note="n" * 500, person_note="p" * 500)
+        b = ap.render_step(card, SUMMARY, menu, note="n" * 500, person_note="p" * 500)
+        assert a == b
+        body = ap.render_step(card, {}, menu)
+        assert len(body) - len(ap._ANSWER_LINE) - 1 <= ap.STEP_MAX  # pyright: ignore[reportPrivateUsage]
+        assert len(ap.render_summary(SUMMARY)) <= ap.SUMMARY_MAX
+        assert len(a) <= ap.SUMMARY_MAX + ap.STEP_MAX + 2 * ap.NOTE_MAX + 200
+        assert ap.fit(ap.system_text(), a, 8192, ap.ASM_REPLY_TOKENS)[1]
+    assert len(ap.system_text("x" * 5000)) <= ap.SYSTEM_MAX
+    assert ap.system_text() == ap.system_text("")
+    assert "[cut]" in ap.system_text("x" * 5000)
+
+
+def test_golden_cards() -> None:
+    cards = [stage_card(hard=0), floor_card(n_cands=3), fill_card()]
+    got = "\n=====\n".join(_text(c, note="Last step: accepted; HARD 512 -> 509.") for c in cards) + "\n"
+    if not GOLDEN.exists():  # first run writes it; review the diff before committing
+        GOLDEN.write_text(got, encoding="utf-8", newline="\n")
+    assert got == GOLDEN.read_text(encoding="utf-8").replace("\r\n", "\n")
+
+
+def test_summary_line() -> None:
+    line = ap.render_summary(SUMMARY)
+    assert line.startswith("Plan: 11 placed, 1 staged, 0 skipped, 75 to do, 23 loose. Review: none. Last: ")
+    many = {**SUMMARY, "warnings": ["a", "b", "c", "d", "e", "f", "g"], "last": SUMMARY["last"] * 6}
+    assert line.count("committed") == 1
+    assert ap.render_summary(many).count("committed") == 3
+    assert ap.render_summary(many).count(",") < 30
+
+
+@pytest.mark.parametrize(
+    ("text", "want"),
+    [
+        ('{"choose": [2]}', 2),
+        ("2", 2),
+        ("[2]", 2),
+        ('{"answer": "skip"}', 3),
+        ("skip", 3),
+        ('{"answer": "choose", "index": 0}', None),  # no choose option in a stage menu: error below
+        ("stop", None),
+        ('{"choose": "stop"}', None),
+        ('```json\n{"choose": [1]}\n```', 1),
+    ],
+)
+def test_parse_step_answer_stage(text: str, want: int | None) -> None:
+    menu = ap.build_menu(stage_card())
+    if text.startswith('{"answer": "choose"'):
+        with pytest.raises(ap.ChoiceError):
+            ap.parse_step_answer(text, menu)
+    else:
+        assert ap.parse_step_answer(text, menu) == want
+
+
+def test_parse_step_answer_errors_and_floor() -> None:
+    menu = ap.build_menu(stage_card())
+    for bad, needle in [
+        ("9", "does not exist"),
+        ("1, 2", "at most 1"),
+        ("I would accept it", "reply with one JSON"),
+    ]:
+        with pytest.raises(ap.ChoiceError, match=needle):
+            ap.parse_step_answer(bad, menu)
+    floor = ap.build_menu(floor_card(n_cands=3))
+    assert ap.parse_step_answer('{"answer": "choose", "index": 2}', floor) == 2
+    with pytest.raises(ap.ChoiceError):  # "choose" without an index names several items
+        ap.parse_step_answer('{"answer": "choose"}', floor)
+    assert ap.parse_step_answer("retry", floor) == 3
+
+
+def test_build_menu_order_and_exclusions() -> None:
+    stage = ap.build_menu(stage_card())
+    assert [m.answer for m in stage] == ["accept", "retry", "split", "skip"]
+    assert [m.i for m in stage] == [0, 1, 2, 3]
+    floor = ap.build_menu(floor_card(n_cands=3))
+    assert [(m.answer, m.index) for m in floor] == [
+        ("choose", 0),
+        ("choose", 1),
+        ("choose", 2),
+        ("retry", None),
+        ("split", None),
+        ("skip", None),
+    ]
+    assert [m.answer for m in ap.build_menu(fill_card())] == ["accept", "retry", "skip"]
+    for card in card_set():
+        answers = {m.answer for m in ap.build_menu(card)}
+        assert not answers & {"merge_into", "auto"}
+    assert "retry" not in [m.answer for m in ap.build_menu(stage_card(hard=1, attempt=3))]
+    assert "retry" in [m.answer for m in ap.build_menu(stage_card(hard=1, attempt=2))]
+
+
+def test_default_marker_on_and_off() -> None:
+    card = stage_card(hard=2)
+    on = ap.build_menu(card)
+    off = ap.build_menu(card, show_default=False)
+    assert [m.text for m in on if m.text.endswith("(default)")] == [on[1].text]
+    assert not any("(default)" in m.text for m in off)
+    assert "[1] retry: stage it again with a new seed (default)" in _text(card)
+    assert "(default)" not in ap.render_step(card, SUMMARY, off)
+
+
+def test_default_index_agrees_with_policy() -> None:
+    table = [
+        (stage_card(hard=0), "accept"),
+        (stage_card(hard=1, attempt=1), "retry"),
+        (stage_card(hard=1, attempt=3, parts=5), "split"),
+        (stage_card(hard=1, attempt=3, parts=2), "skip"),
+        (floor_card(first_ok=2), "choose"),
+        (floor_card(first_ok=5, attempt=1), "retry"),
+        (floor_card(first_ok=5, attempt=3), "split"),
+        (fill_card(), "accept"),
+    ]
+    for card, want in table:
+        menu = ap.build_menu(card)
+        i = ap.default_index(card, menu)
+        assert menu[i].answer == want == policy.decide(ap.policy_card(card)).action
+    first_ok = floor_card(first_ok=2)
+    assert ap.build_menu(first_ok)[ap.default_index(first_ok, ap.build_menu(first_ok))].index == 2
+
+
+def test_default_index_blocked_and_card_wins(caplog: pytest.LogCaptureFixture) -> None:
+    blocked = {**stage_card(), "blocked": "held"}
+    assert ap.default_index(blocked, ap.build_menu(blocked)) == -1
+    card = {**stage_card(), "default": "skip"}
+    menu = ap.build_menu(card)
+    with caplog.at_level("WARNING"):
+        assert menu[ap.default_index(card, menu)].answer == "skip"
+    assert "differs" in caplog.text
+
+
+def test_step_args_and_reask() -> None:
+    card = floor_card(n_cands=3)
+    menu = ap.build_menu(card)
+    assert ap.step_args(card, menu[2]) == {"answer": "choose", "step_id": card["step_id"], "index": 2}
+    assert ap.step_args(card, menu[3]) == {"answer": "retry", "step_id": card["step_id"]}
+    assert ap.reask_note("bad").startswith("Your reply was not usable: bad. Reply with one JSON object")
+
+
+def test_fit_shrinks_then_reports() -> None:
+    card = stage_card()
+    user = ap.render_step(card, SUMMARY, ap.build_menu(card), note="Last step: ok.", person_note="x" * 300)
+    system = ap.system_text()
+    assert ap.fit(system, user, 8192, 512) == (user, True)
+    small, ok = ap.fit(system, user, 1800, 512)  # budget 1.5 * tokens must be <= 0.7 * 1800 - 512 = 748
+    assert len(small) < len(user)
+    assert "The person says" not in small
+    assert isinstance(ok, bool)
+    _, none_fit = ap.fit(system, user, 1000, 512)
+    assert none_fit is False
+
+
+def test_import_has_no_side_effects() -> None:
+    code = (
+        "import sys, copperlint.chat.asm_prompt\n"
+        "bad = [m for m in sys.modules if m.startswith(('kipy', 'copperlint.bridge', 'copperlint.mcp', "
+        "'copperlint.chat.manager', 'copperlint.daemon.service', 'copperlint.dashboard'))]\n"
+        "print(bad)\n"
+    )
+    out = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, check=True)
+    assert out.stdout.strip() == "[]"
+    assert out.stderr == ""
