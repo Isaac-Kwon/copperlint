@@ -980,6 +980,35 @@ TOOLS: tuple[ToolDef, ...] = (
         ),
     ),
     ToolDef(
+        "get_netgraph",
+        "Netlist graph for grouping, paged. view text: per sheet, each master (IC, connector) with the "
+        "parts serving it (why, ~medium/~low, alt) and its links to other masters (signal nets). summary: "
+        "counts, sheets, rails; forest; edges; clusters (suggestions); check: plan (start=planner spec; "
+        "none: the stored plan) per group: size, area, in/cut, likely split, misplaced, apart.",
+        _in(
+            {
+                "view": {"enum": ["summary", "text", "forest", "edges", "clusters", "check"]},
+                "refs": arr(ref("ref"), maxItems=50),
+                "sheet": {"type": "string", "maxLength": 200},
+                "plan": {"anyOf": [{"type": "string", "maxLength": 262144}, {"type": "object"}]},
+                "fill": {"type": "boolean", "default": True},
+                "cursor": ref("cursor"),
+            }
+        ),
+        _out(
+            {
+                "state_hash": ref("hash"),
+                "view": _S,
+                "head": {},
+                "rows": {},
+                "lines": {},
+                "page": ref("page"),
+                "ignored_args": _STRS,
+            },
+            ["view", "page"],
+        ),
+    ),
+    ToolDef(
         "get_planner_context",
         "What the board needs from a planner. kind: parts (groups of up to 12 refs, or all with full_refs; "
         "stored datasheets, fetch policy); suggestions (proposer drafts not in the intent; refs: full "

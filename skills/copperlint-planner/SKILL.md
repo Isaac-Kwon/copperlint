@@ -65,9 +65,24 @@ the order in which the board is built. The plan is a file (`copperlint/assembly.
 needs no approval, and a person may review it, optionally. It restricts where the placer searches; what is too
 far stays judged by the lint.
 
-1. **Read first.** The grouping is yours, not the proposer's. Read the project documentation (design notes,
-   README, the schematic's sheet names and notes) and the datasheets of the main parts before you group
-   anything. If you helped design the circuit, you already know what each part is for: use that.
+The procedure: read the documents, read the graph, group by function, check, fix, propose with fill.
+
+1. **Read first.** The grouping is yours, not the proposer's. Read the project documentation
+   (`get_project_docs`: design notes, README, the schematic's sheet names and notes) and the datasheets of the
+   main parts before you group anything. If you helped design the circuit, you already know what each part is
+   for: use that.
+   **Then read the graph**, instead of parsing the board file: `get_netgraph view=summary` (sheet tree, rails
+   with fan-out), then `view=text` (paged): per sheet, each master (IC, connector) with the parts that serve it
+   (decap by rail and pin, regulator pins, crystal, pull-ups, series parts, LEDs, clamps; `~medium`/`~low` mark
+   a guess, `alt` the other candidates) and its links to other masters (shared signal nets, each net 1/(k-1)
+   per pair). `view=clusters` suggests groups of strongly linked masters; name and edit them, they are not a
+   plan. Rules of thumb (heuristic): a leaf is an IC with its dependents; keep the hierarchy shallow (two or
+   three levels) unless the function needs more; a group's area must fit its region or the board.
+   **Check before you propose**: `get_netgraph view=check plan=<your spec>` reports per group the size, area
+   (`pct` of the board or region), internal and cut net weight, `split:*` (staging will likely split it),
+   `lone`, `deep`, `misplaced` (a part tied more strongly to another group) and `apart` (a dependent away from
+   its master), and plan-wide the unassigned parts and the cut. Fix what you did not mean, check again. It is
+   advice, not a gate: keep a choice the documents support and say why in `note`.
 2. **Author the whole grouping in one call.** `propose_assembly {start: "planner", plan, dry_run: true}`, then
    the same call without `dry_run`. `plan` is YAML text or an object:
    `order: [root ids]`, `groups: [{id, label, kind, domain, note, members: [refs or {ref, reason}],

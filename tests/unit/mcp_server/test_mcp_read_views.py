@@ -366,4 +366,27 @@ def synthetic_footprint(i: int) -> Any:
 
 
 def test_planner_role_reads_the_new_tools() -> None:
-    assert {"get_pins", "get_board_digest", "get_project_docs"} <= set(ROLE_TOOLS["planner"])
+    assert {"get_pins", "get_board_digest", "get_project_docs", "get_netgraph"} <= set(ROLE_TOOLS["planner"])
+
+
+def test_netgraph_views_page_and_repeat(ctx: Ctx) -> None:
+    first = ctx.c.ok("get_netgraph", session=ctx.sid, view="summary")
+    head = first["head"]
+    assert head["schema"] == "copperlint/netgraph@0" and "1/(k-1)" in head["weighting"] and head["sheets"]
+    lines: list[Any] = pages(ctx, "get_netgraph", "lines", view="text")
+    assert lines == pages(ctx, "get_netgraph", "lines", view="text")  # same board, same text
+    assert lines[0].startswith("# ") and any(x.startswith("  ") for x in lines)
+    forest = pages(ctx, "get_netgraph", "rows", view="forest")
+    assert sum(1 for r in forest if "m" in r) == head["masters"]
+    u1 = pages(ctx, "get_netgraph", "rows", view="edges", refs=["U1"])
+    assert u1 and all("U1" in (e["a"], e["b"]) for e in u1)
+    assert ctx.c.ok("get_netgraph", session=ctx.sid, view="clusters")["head"]["method"]
+    ctx.c.err("get_netgraph", "no_plan", session=ctx.sid, view="check")
+    spec = {"groups": [{"id": "all", "children": [{"id": "u1", "members": ["U1"]}]}]}
+    chk = ctx.c.ok("get_netgraph", session=ctx.sid, view="check", plan=spec)
+    assert chk["head"]["schema"] == "copperlint/plancheck@0" and chk["head"]["totals"]["unassigned"] > 0
+    assert [r["id"] for r in chk["rows"]] == ["all", "u1"]
+    ctx.c.ok("propose_assembly", session=ctx.sid, start="proposal")
+    stored = ctx.c.ok("get_netgraph", session=ctx.sid, view="check")
+    rows = pages(ctx, "get_netgraph", "rows", view="check")
+    assert stored["head"]["totals"]["groups"] == len(rows)

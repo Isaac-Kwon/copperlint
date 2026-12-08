@@ -1,4 +1,4 @@
-"""The 23 MCP tools: argument validation, calls into the board session service, result shaping.
+"""The MCP tools: argument validation, calls into the board session service, result shaping.
 
 Every handler takes ``(env, ms, args)`` and returns the output object of its schema, or raises
 ``ServiceError``. Nothing here touches KiCad, the network or files except path validation; all board work
@@ -112,6 +112,8 @@ class ToolEnv:
         self.daemon = daemon
         self.config = daemon.config
         self.filters: LruMap[JsonDict] = LruMap(64)
+        self.graphs: LruMap[Any] = LruMap(8)
+        """Netlist graphs and plan checks by session, board state and query (``get_netgraph`` pages)."""
         self._states: dict[str, LruMap[str]] = {}
         self._lock = threading.Lock()
         self.logger = logging.getLogger(f"copperlint.daemon.{daemon.instance_id}")
@@ -1307,6 +1309,123 @@ def t_get_board_digest(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict
     return out
 
 
+GRAPH_LIMITS: Final = {"text": 400, "forest": 200, "edges": 500, "clusters": 200, "check": 300}
+"""Rows one ``get_netgraph`` page may hold before the size budget cuts it."""
+
+
+def _netgraph(env: ToolEnv, s: BoardSessionService, inputs: Any) -> tuple[Any, Any]:
+    """The netlist graph and the plan params of the session's board state, cached per state and intent."""
+    from copperlint.core.model import intent_hash
+    from copperlint.intent.assembly import graph as ng
+    from copperlint.intent.assembly.params import DEFAULT, ParamError, from_doc
+
+    key = f"g:{s.sid}:{inputs.state_hash}:{intent_hash(inputs.intent_doc)}"
+    hit = env.graphs.get(key)
+    if hit is None:
+        stored = s.assembly_plan_doc() if inputs.board_path is not None else None
+        try:
+            params = from_doc((stored or {}).get("params")) if stored else DEFAULT
+        except ParamError:
+            params = DEFAULT
+        hit = (ng.build_graph(inputs.static, inputs.facts, inputs.intent_doc, params), params)
+        env.graphs.put(key, hit)
+    return hit
+
+
+def _shrink_head(head: JsonDict) -> None:
+    """A check head that does not fit one page beside a row: fewer examples per warning."""
+    for w in head.get("warnings", ()):
+        w["first"] = w["first"][:3]
+    for k, n in (("spec_errors", 3), ("unassigned", 10), ("deepest", 1)):
+        if isinstance(head.get(k), list):
+            head[k] = head[k][:n]
+
+
+def t_get_netgraph(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
+    from copperlint.intent.assembly import graph as ng
+    from copperlint.intent.assembly import plancheck as pc
+
+    s = _session(env, ms, args)
+
+    def mk() -> JsonDict:
+        return {
+            "view": str(args.get("view", "text")),
+            "refs": list(args.get("refs", [])),
+            "sheet": args.get("sheet"),
+            "plan": args.get("plan"),
+            "fill": bool(args.get("fill", True)),
+        }
+
+    f, state_hash, offset, fh, ignored = _paged_current(env, "get_netgraph", s, args, mk)
+    inputs = s.planner_inputs()
+    static = inputs.static
+    g, params = _netgraph(env, s, inputs)
+    view = f["view"]
+    head: JsonDict | None = None
+    key = "rows"
+    rows: list[Any]
+    if view == "summary":
+        head, rows = ng.summary(g, static), []
+        head["sheets"] = head["sheets"][:40]
+    elif view == "text":
+        key, rows = "lines", ng.text_lines(g, static, f["refs"], f["sheet"])
+    elif view == "forest":
+        rows = ng.forest_rows(g, static, f["refs"], f["sheet"])
+    elif view == "edges":
+        rows = ng.edge_rows(g, static, f["refs"])
+    elif view == "clusters":
+        ck = f"c:{s.sid}:{state_hash}"
+        cached = env.graphs.get(ck)
+        if cached is None:
+            cached = ng.cluster_rows(g, static, ng.candidate_clusters(g, static, params, inputs.outline_box))
+            env.graphs.put(ck, cached)
+        rows = list(cached)
+        head = {"method": ng.CLUSTERING, "note": "suggestions to name and edit; not a plan"}
+    else:
+        ck = f"k:{s.sid}:{state_hash}:{fh}"
+        res = env.graphs.get(ck)
+        if res is None:
+            doc = None
+            if f["plan"] is None:
+                doc = s.assembly_plan_doc() if inputs.board_path is not None else None
+                if doc is None:
+                    raise ServiceError(
+                        "no_plan", "no stored plan: pass plan (the start=planner spec) to check"
+                    )
+            plan = pc.read_plan(
+                static, inputs.facts, inputs.intent_doc, params, spec=f["plan"], doc=doc, fill=f["fill"]
+            )
+            res = pc.check_plan(g, static, plan.params or params, plan, inputs.outline_box)
+            env.graphs.put(ck, res)
+        head = {k: v for k, v in res.items() if k != "groups"}
+        rows = res["groups"]
+    total = len(rows)
+    page_rows = rows[offset:]
+    if head is not None:
+        head = json.loads(json.dumps(head))
+
+    def build(chunk: Sequence[Any]) -> JsonDict:
+        end = offset + len(chunk)
+        out: JsonDict = {"session": s.sid, "state_hash": state_hash, "view": view}
+        if head is not None and offset == 0:
+            out["head"] = head
+        out[key] = list(chunk)
+        out["page"] = {
+            "total": total,
+            "returned": len(chunk),
+            "next_cursor": encode_cursor("get_netgraph", state_hash, fh, end, s.sid) if end < total else None,
+        }
+        if ignored:
+            out["ignored_args"] = ignored
+        return out
+
+    _, out, fits = fit_rows(build, page_rows, GRAPH_LIMITS.get(view, 200))
+    if not fits and head is not None:
+        _shrink_head(head)
+        _, out, _ = fit_rows(build, page_rows, GRAPH_LIMITS.get(view, 200))
+    return out
+
+
 def t_get_project_docs(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
     s = _session(env, ms, args)
     bp = s.planner_inputs().board_path
@@ -2247,6 +2366,7 @@ HANDLERS: dict[str, Handler] = {
     "get_pins": t_get_pins,
     "get_board_digest": t_get_board_digest,
     "get_project_docs": t_get_project_docs,
+    "get_netgraph": t_get_netgraph,
     "assembly_step": t_assembly_step,
     "propose_assembly": t_propose_assembly,
 }

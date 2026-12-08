@@ -3480,9 +3480,21 @@ class BoardSession:
                 facts=self._facts,
                 report_body=body,
                 state_hash=str(body.get("state_hash", "")),
+                outline_box=self._outline_box(),
             )
 
         return self._call(run)
+
+    def _outline_box(self) -> tuple[int, int, int, int] | None:
+        assert self._read is not None
+        pts = self._read.placement.outline.outer.pts
+        if len(pts) == 0:
+            return None
+        return (int(pts[:, 0].min()), int(pts[:, 1].min()), int(pts[:, 0].max()), int(pts[:, 1].max()))
+
+    def assembly_plan_doc(self) -> JsonDict | None:
+        self._require_board()
+        return self._assembly_doc_or_none()
 
     def intent_written(self, path: Path) -> None:
         def run() -> None:

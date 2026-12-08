@@ -83,6 +83,8 @@ class PlannerInputs:
     facts: Mapping[str, Any]
     report_body: Mapping[str, Any]
     state_hash: str
+    outline_box: tuple[int, int, int, int] | None = None
+    """The board outline's box, board-local nm; ``None`` without an outline."""
 
 
 @dataclass
@@ -227,6 +229,10 @@ class BoardSessionService(Protocol):
 
     # -- planner tools (intent proposals; never the board)
     def planner_inputs(self) -> PlannerInputs: ...
+    def assembly_plan_doc(self) -> JsonDict | None:
+        """The stored assembly plan document, or ``None`` when there is none (read only)."""
+        ...
+
     def intent_written(self, path: Path) -> None:
         """The intent file ``path`` was written by the planner tools: adopt it as the session's intent
         file when it had none, read it again and re-lint."""

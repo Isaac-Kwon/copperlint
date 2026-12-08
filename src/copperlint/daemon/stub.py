@@ -313,6 +313,9 @@ class StubSession:
     def clear_assembly_overlays(self, actor: str) -> JsonDict:
         _nope("the assembly plan")
 
+    def assembly_plan_doc(self) -> JsonDict | None:
+        _nope("the assembly plan")
+
     def planner_inputs(self) -> PlannerInputs:
         _nope("planner tools")
 

@@ -50,7 +50,7 @@ def test_golden_matches_what_the_server_sends_and_has_no_human_only_tools(env: E
     names = [t["name"] for t in tools]
     for n in names:
         assert not any(h in n for h in HUMAN_ONLY if h != "lock"), n
-    assert len(names) == len(set(names)) == 32
+    assert len(names) == len(set(names)) == 33
 
 
 def test_schema_properties_are_closed() -> None:
