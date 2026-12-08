@@ -30,6 +30,7 @@ All thresholds are heuristics.
 
 from __future__ import annotations
 
+import heapq
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -332,38 +333,45 @@ def _dependencies(
     on_net: Mapping[str, Sequence[int]],
 ) -> tuple[dict[int, Dep], tuple[int, ...], dict[int, str], tuple[int, ...]]:
     fps = static.footprints
+    mech = {r for r, role in enumerate(roles) if role == "mechanical"}
     ts = tz.derive_ties(static, facts, intent, params)
-    seeds = {t.seed for t in ts.ties}
+    ties = [t for t in ts.ties if t.sat not in mech and t.seed not in mech]  # the categories stay disjoint
     alts: dict[int, set[int]] = {}
     for t in ts.lost:
-        if t.lost and t.to is not None:
+        if t.lost and t.to is not None and t.seed not in mech:
             alts.setdefault(t.sat, set()).add(t.seed)
     deps: dict[int, Dep] = {}
-    for t in ts.ties:
+    for t in ties:
         conf = "high" if t.rank in _HIGH_RANKS else "medium"
         deps[t.sat] = Dep(t.sat, t.seed, f"{t.rule}:{t.via}", conf, ())
-    mech = tuple(r for r, role in enumerate(roles) if role == "mechanical")
-    masters = sorted(
-        {r for r, role in enumerate(roles) if role in MASTER_ROLES and r not in deps}
-        | {r for r, fp in enumerate(fps) if roles[r] == "" and len(fp.pads) >= 3 and r not in deps}
-        | (seeds - set(deps)),
-        key=lambda r: fps[r].key,
-    )
-    mset = set(masters)
-    # a tie may hang a part under a part another tie hangs elsewhere: follow to the top
-    for s, d in list(deps.items()):
+    # a tie may hang a part under a part another tie hangs elsewhere: follow to the top; a chain that
+    # comes back (no top) drops the tie and the part is placed like an untied one below
+    for s in sorted(deps, key=lambda r: fps[r].key):
+        d = deps[s]
         top, seen = d.master, {s}
         while top in deps and top not in seen:
             seen.add(top)
             top = deps[top].master
-        if top != d.master:
+        if top == s or top in deps:
+            del deps[s]
+        elif top != d.master:
             deps[s] = Dep(s, top, d.why, d.conf, ())
-        if top not in mset:
-            mset.add(top)
+    mset = (
+        (
+            {r for r, role in enumerate(roles) if role in MASTER_ROLES}
+            | {r for r, fp in enumerate(fps) if roles[r] == "" and len(fp.pads) >= 3}
+            | {d.master for d in deps.values()}
+        )
+        - set(deps)
+        - mech
+    )
     masters = sorted(mset, key=lambda r: fps[r].key)
     for s, d in list(deps.items()):
         others = tuple(
-            sorted({_top_of(deps, a) for a in alts.get(s, ())} - {d.master}, key=lambda r: fps[r].key)
+            sorted(
+                {m for a in alts.get(s, ()) if (m := _top_of(deps, a)) in mset} - {d.master},
+                key=lambda r: fps[r].key,
+            )
         )
         if others:
             deps[s] = Dep(s, d.master, d.why, d.conf, others)
@@ -372,7 +380,7 @@ def _dependencies(
     loose: dict[int, str] = {}
     guessed: set[int] = set()
     for r in range(len(fps)):
-        if r in deps or r in mset or roles[r] == "mechanical":
+        if r in deps or r in mset or r in mech:
             continue
         got = h.place(r)
         if isinstance(got, Dep):
@@ -384,7 +392,7 @@ def _dependencies(
         if r in loose or r in guessed:
             loose.pop(r, None)
             deps[r] = d
-    return deps, tuple(masters), loose, mech
+    return deps, tuple(masters), loose, tuple(sorted(mech))
 
 
 def _top_of(deps: Mapping[int, Dep], r: int) -> int:
@@ -569,35 +577,40 @@ def candidate_clusters(
         links[a][b] = w
         links[b][a] = w
     short = min(box[2] - box[0], box[3] - box[1]) if box is not None else None
+    area = {m: sum(g.nodes[r].area_nm2 for r in rows[m]) for m in g.masters}
+    """Running body area of each cluster: the width test is one square root per candidate pair."""
+    ver = dict.fromkeys(g.masters, 0)
+    heap: list[tuple[int, str, str, int, int, int, int]] = []
 
-    def score(a: int, b: int) -> int:
-        return links[a][b] // min(len(members[a]), len(members[b]))
+    def push(a: int, b: int) -> None:
+        if fps[b].key < fps[a].key:
+            a, b = b, a
+        s = links[a][b] // min(len(members[a]), len(members[b]))
+        heapq.heappush(heap, (-s, fps[a].key, fps[b].key, a, b, ver[a], ver[b]))
 
-    while True:
-        best: tuple[int, str, str, int, int] | None = None
-        for a in links:
-            for b, _w in links[a].items():
-                if not fps[a].key < fps[b].key:
-                    continue
-                s = score(a, b)
-                cross = sheets[a] != sheets[b]
-                if s < (CROSS_SHEET_MIN if cross else MERGE_MIN):
-                    continue
-                if len(rows[a]) + len(rows[b]) > CLUSTER_MAX_PARTS:
-                    continue
-                if short is not None:
-                    width = body_width(static, rows[a] | rows[b], params)
-                    if width * 1000 > params.split_max_body_share_permille * short:
-                        continue
-                cand = (-s, fps[a].key, fps[b].key, a, b)
-                if best is None or cand < best:
-                    best = cand
-        if best is None:
-            break
-        _, _, _, a, b = best
+    for a in links:
+        for b in links[a]:
+            if fps[a].key < fps[b].key:
+                push(a, b)
+    # the greedy merge of the best eligible pair, by a heap: an entry is stale once either cluster changed
+    # (its newer entry is in the heap); a pair found ineligible stays so until one of them changes
+    while heap:
+        neg, _, _, a, b, va, vb = heapq.heappop(heap)
+        if a not in members or b not in members or ver[a] != va or ver[b] != vb:
+            continue
+        if -neg < (CROSS_SHEET_MIN if sheets[a] != sheets[b] else MERGE_MIN):
+            continue
+        if len(rows[a]) + len(rows[b]) > CLUSTER_MAX_PARTS:
+            continue
+        if short is not None:
+            width = isqrt((area[a] + area[b]) * params.area_factor_permille // 1000)
+            if width * 1000 > params.split_max_body_share_permille * short:
+                continue
         members[a].extend(members.pop(b))
         rows[a] |= rows.pop(b)
         sheets[a] |= sheets.pop(b)
+        area[a] += area.pop(b)
+        ver[a] += 1
         for c, w in links.pop(b).items():
             if c == a:
                 continue
@@ -605,6 +618,8 @@ def candidate_clusters(
             links[a][c] = links[a].get(c, 0) + w
             links[c][a] = links[a][c]
         links[a].pop(b, None)
+        for c in sorted(links[a], key=lambda r: fps[r].key):
+            push(a, c)
 
     def seed_of(ms: list[int]) -> int:
         return min(ms, key=lambda m: (_ROLE_RANK.get(g.nodes[m].role, 3), -len(fps[m].pads), fps[m].key))

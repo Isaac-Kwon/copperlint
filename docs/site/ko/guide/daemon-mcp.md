@@ -1,5 +1,5 @@
 ---
-translates: 13944acbad0d
+translates: adfcf486a421
 ---
 
 # 데몬과 코딩 에이전트용 MCP
@@ -54,12 +54,12 @@ Claude Code의 `/mcp`는 이미 등록된 서버를 다시 연결하거나 켜�
 그다음 Claude Code 세션을 새로 열거나, `/mcp`에서 copperlint를 선택해 다시 연결합니다. `/mcp`에서 등록된 서버와 연결
 상태를 확인할 수 있습니다.
 
-서버는 32개의 도구를 제공합니다.
+서버는 33개의 도구를 제공합니다.
 
 | 그룹 | 도구 |
 | --- | --- |
 | 세션 | `list_sessions`, `open_session`, `get_board_summary` |
-| 읽기 | `get_lint_report`, `get_violation`, `get_components`, `get_pins`, `get_facts`, `get_board_digest`, `get_project_docs` |
+| 읽기 | `get_lint_report`, `get_violation`, `get_components`, `get_pins`, `get_facts`, `get_board_digest`, `get_project_docs`, `get_netgraph` |
 | 변경 | `preview_actions`, `apply_actions`, `apply_fix`, `begin`, `commit`, `rollback`, `revert_to` |
 | KiCad | `render_overlays`, `clear_overlays`, `select_in_kicad`, `export_copy` |
 | 흐름과 작업 | `get_flow`, `run_placer`, `run_drc`, `get_job`, `cancel_job`, `request_human_checkpoint` |

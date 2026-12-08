@@ -997,11 +997,11 @@ TOOLS: tuple[ToolDef, ...] = (
         ),
         _out(
             {
-                "state_hash": ref("hash"),
+                "graph_state": ref("hash"),
                 "view": _S,
-                "head": {},
-                "rows": {},
-                "lines": {},
+                "head": {"type": "object"},
+                "rows": arr({"type": "object"}),
+                "lines": arr(_S),
                 "page": ref("page"),
                 "ignored_args": _STRS,
             },

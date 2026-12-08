@@ -13,14 +13,18 @@ parts, the total cut, the deepest chains. All thresholds are heuristics.
 
 from __future__ import annotations
 
+import json
+import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from math import isqrt
 from typing import Any, Final, cast
 
 from copperlint.core.model import BoardStatic
 from copperlint.core.units import mm_to_nm
 from copperlint.intent.assembly import author as au
-from copperlint.intent.assembly.graph import Graph, body_width, mm2, natural, w_out
+from copperlint.intent.assembly import model
+from copperlint.intent.assembly.graph import Graph, mm2, natural, w_out
 from copperlint.intent.assembly.params import ParamError, Params, from_doc
 from copperlint.rules.tokens import resolve
 
@@ -112,15 +116,30 @@ def _dfs(groups: Mapping[str, _Grp], roots: Sequence[str]) -> list[str]:
     return out
 
 
+def _list(v: Any) -> list[Any]:
+    return cast(list[Any], v) if isinstance(v, list) else []
+
+
 def _lenient(spec: Mapping[str, Any], static: BoardStatic, intent: Mapping[str, Any]) -> _Plan:
-    """A spec with errors read as far as it goes: unknown names and second claims are skipped."""
+    """A spec with errors read as far as it goes: unknown names, second claims, values of the wrong type
+    and bad ids are skipped (a bad id gets a generated one); the author's limits on groups, part names and
+    depth hold here too."""
     groups: dict[str, _Grp] = {}
     claimed: set[int] = set()
+    tokens = 0
+
+    class _Stop(Exception):
+        pass
 
     def row(tok: Any) -> int | None:
+        nonlocal tokens
+        tokens += 1
+        if tokens > au.MAX_TOKENS:
+            raise _Stop
         if isinstance(tok, Mapping):
-            tok = cast(Mapping[str, Any], tok).get("ref") or cast(Mapping[str, Any], tok).get("id")
-        if not isinstance(tok, str) or not tok:
+            m = cast(Mapping[str, Any], tok)
+            tok = m.get("ref") or m.get("id")
+        if not isinstance(tok, str) or not tok or len(tok) > au.TOKEN_MAX:
             return None
         r = resolve(static, intent, tok).row
         if r is None or r in claimed:
@@ -128,31 +147,56 @@ def _lenient(spec: Mapping[str, Any], static: BoardStatic, intent: Mapping[str, 
         claimed.add(r)
         return r
 
-    def walk(raw: Any, parent: str | None, n: int) -> str | None:
-        if not isinstance(raw, Mapping):
+    def walk(raw: Any, parent: str | None, n: int, depth: int) -> str | None:
+        if not isinstance(raw, Mapping) or depth > model.MAX_DEPTH:
             return None
+        if len(groups) >= au.MAX_GROUPS:
+            raise _Stop
         m = cast(Mapping[str, Any], raw)
         gid = m.get("id")
-        if not isinstance(gid, str) or gid in groups:
-            gid = f"{parent or 'group'}#{n}"
-        g = _Grp(gid, parent, single=bool(m.get("single")), region=m.get("region"))
+        if not isinstance(gid, str) or not model.ID_RE.match(gid) or gid in groups:
+            gid, k = f"{parent or 'group'}.{n}"[:40], 2
+            while gid in groups:
+                gid, k = f"{parent or 'group'}.{n}-{k}"[:44], k + 1
+        region = m.get("region")
+        g = _Grp(
+            gid, parent, single=bool(m.get("single")), region=region if isinstance(region, str) else None
+        )
         groups[gid] = g
-        for t in m.get("members") or ():
+        for t in _list(m.get("members")):
             r = row(t)
             if r is not None:
                 g.own.append(r)
-        for j, k in enumerate(m.get("children") or ()):
-            cid = walk(k, gid, j)
+        for j, k in enumerate(_list(m.get("children"))):
+            cid = walk(k, gid, j, depth + 1)
             if cid is not None:
                 g.children.append(cid)
         return gid
 
-    roots = [x for i, raw in enumerate(spec.get("groups") or ()) if (x := walk(raw, None, i)) is not None]
-    ok_raw = spec.get("unassigned_ok") or []
-    if isinstance(ok_raw, Mapping):
-        ok_raw = list(cast(Mapping[str, Any], ok_raw))
-    ok = {r for u in cast(list[Any], ok_raw) if (r := row(u)) is not None}
-    return _Plan(groups, _dfs(groups, roots), ok, list(spec.get("regions") or []))
+    roots: list[str] = []
+    ok: set[int] = set()
+    try:
+        for i, raw in enumerate(_list(spec.get("groups"))):
+            x = walk(raw, None, i, 0)
+            if x is not None:
+                roots.append(x)
+        ok_raw = spec.get("unassigned_ok")
+        if isinstance(ok_raw, Mapping):
+            ok_raw = list(cast(Mapping[str, Any], ok_raw))
+        ok = {r for u in _list(ok_raw) if (r := row(u)) is not None}
+    except _Stop:
+        pass
+    return _Plan(groups, _dfs(groups, roots), ok, _list(spec.get("regions")))
+
+
+def _too_big(spec: Any) -> bool:
+    """An object spec larger than the text limit (the same bound as a YAML spec)."""
+    if isinstance(spec, str):
+        return False
+    try:
+        return len(json.dumps(spec, default=str)) > au.SPEC_TEXT_MAX
+    except (TypeError, ValueError, RecursionError):
+        return True
 
 
 def read_plan(
@@ -164,18 +208,27 @@ def read_plan(
     spec: Any = None,
     doc: Mapping[str, Any] | None = None,
     fill: bool = True,
+    held: frozenset[int] = frozenset(),
 ) -> _Plan:
-    """The groups of a spec (checked and, with ``fill``, filled as ``propose_assembly`` would; a spec with
-    errors is read leniently and its errors kept) or of a plan document."""
+    """The groups of a spec (checked and, with ``fill``, filled as ``propose_assembly`` would, with the
+    held rows it passes; a spec with errors is read leniently and its errors kept, unless the check stopped
+    at a limit) or of a plan document."""
     if doc is not None:
         return _from_doc(doc, static)
+    if _too_big(spec):
+        msg = f"the plan spec is larger than {au.SPEC_TEXT_MAX} characters"
+        return _Plan({}, [], set(), [], errors=[{"path": "plan", "code": "invalid_plan", "message": msg}])
     try:
         sp = au.parse(spec)
     except au.SpecError as exc:
         return _Plan({}, [], set(), [], errors=exc.errors)
     try:
-        res = au.author(sp, static, facts, intent, params, board_file="check", actor="check", fill=fill)
+        res = au.author(
+            sp, static, facts, intent, params, board_file="check", actor="check", fill=fill, held=held
+        )
     except au.SpecError as exc:
+        if exc.stopped:  # a spec past the limits: its errors only
+            return _Plan({}, [], set(), [], errors=exc.errors)
         plan = _lenient(sp, static, intent)
         plan.errors = exc.errors
         return plan
@@ -184,24 +237,45 @@ def read_plan(
     return plan
 
 
-# --------------------------------------------------------------------------- the check
+def _num(v: Any) -> int | None:
+    """Millimetres as nanometres, or ``None`` for a value that is not a finite number."""
+    if isinstance(v, bool) or not isinstance(v, int | float) or not math.isfinite(v) or abs(v) > 1e6:
+        return None
+    return mm_to_nm(float(v))
 
 
-def _region_area(r: Mapping[str, Any], box: Box | None) -> int | None:
-    if "polygon_mm" in r:
-        pts = [(mm_to_nm(float(x)), mm_to_nm(float(y))) for x, y in r["polygon_mm"]]
+def _region_area(r: Any, box: Box | None) -> int | None:
+    """Area of a region (polygon or edge band); ``None`` when its shape is not well formed."""
+    if not isinstance(r, Mapping):
+        return None
+    reg = cast(Mapping[str, Any], r)
+    if "polygon_mm" in reg:
+        pts: list[tuple[int, int]] = []
+        for p in _list(reg["polygon_mm"]):
+            xy = _list(p)
+            x, y = (_num(xy[0]), _num(xy[1])) if len(xy) == 2 else (None, None)
+            if x is None or y is None:
+                return None
+            pts.append((x, y))
+        if len(pts) < 3:
+            return None
         s = sum(
             pts[i][0] * pts[(i + 1) % len(pts)][1] - pts[(i + 1) % len(pts)][0] * pts[i][1]
             for i in range(len(pts))
         )
-        return abs(s) // 2
-    band = r.get("edge_band")
+        return abs(s) // 2 or None
+    band = reg.get("edge_band")
     if isinstance(band, Mapping) and box is not None:
         b = cast(Mapping[str, Any], band)
-        d = mm_to_nm(float(b.get("depth_mm", 0)))
+        d = _num(b.get("depth_mm"))
+        if d is None or d <= 0 or b.get("edge") not in ("N", "S", "E", "W"):
+            return None
         side = box[2] - box[0] if b.get("edge") in ("N", "S") else box[3] - box[1]
         return d * side
     return None
+
+
+# --------------------------------------------------------------------------- the check
 
 
 def check_plan(
@@ -247,10 +321,12 @@ def check_plan(
             internal[x] += w
         for x in set(ca) ^ set(cb):
             cut[x] += w
-        if ha != hb or ha is None:
+        if ha is None and hb is None:  # two loose parts: no group boundary is cut
+            pass
+        elif ha != hb:
             cut_leaf += w
-        if (ca[-1] if ca else None) != (cb[-1] if cb else None) or not ca:
-            cut_root += w
+            if (ca[-1] if ca else None) != (cb[-1] if cb else None):
+                cut_root += w
         nbr.setdefault(a, {})[hb] = nbr.get(a, {}).get(hb, 0) + w
         nbr.setdefault(b, {})[ha] = nbr.get(b, {}).get(ha, 0) + w
 
@@ -313,7 +389,7 @@ def check_plan(
             "all": len(rows_all),
             "mm2": mm2(area),
         }
-        reg = regions.get(grp.region) if grp.region else None
+        reg = regions.get(grp.region) if isinstance(grp.region, str) else None
         ref_area = _region_area(reg, box) if reg is not None else box_area
         if ref_area:
             row["pct"] = round(100 * body / ref_area, 1)
@@ -324,7 +400,7 @@ def check_plan(
         if leaf and len(rows_all) > params.split_start_parts:
             f.append(f"split:parts>{params.split_start_parts}")
         if short is not None and len(rows_all) >= 2:
-            width = body_width(static, rows_all, params)
+            width = isqrt(body)
             if width * 1000 > params.split_max_body_share_permille * short:
                 f.append("split:wide")
         if reg is not None and ref_area and body > ref_area:
@@ -346,9 +422,7 @@ def check_plan(
         rows.append(row)
 
     named = set(home) | plan.ok
-    unassigned = sorted(
-        (fps[r].ref for r in range(len(fps)) if r not in named and r not in g.mechanical), key=natural
-    )
+    unassigned = sorted((fps[r].ref for r in range(len(fps)) if r not in named), key=natural)
     if unassigned:
         warn["unassigned"] = unassigned
     chains = sorted((chain[gid] for gid in plan.order if not G[gid].children), key=lambda c: (-len(c), c))[:3]

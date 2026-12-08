@@ -671,6 +671,9 @@ class FakeBoard:
     def assembly_plan_doc(self) -> JsonDict | None:
         return None
 
+    def assembly_held_rows(self) -> frozenset[int]:
+        return frozenset()
+
     def assembly_shapes(self, focus: str | None = None) -> JsonDict:
         raise ServiceError("no_plan", "the fake board has no assembly plan")
 

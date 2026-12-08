@@ -6,6 +6,7 @@ from __future__ import annotations
 import copy
 import json
 import random
+import time
 from pathlib import Path
 from typing import Any
 
@@ -18,7 +19,7 @@ from copperlint.intent.facts import extract_facts
 from copperlint.io.kicad_file.reader import parse_board
 from copperlint.solver.place.geom import outline_box
 
-from .boards import build, cap, conn, ic, part, res, xtal
+from .boards import build, cap, conn, entry, hole, ic, part, res, xtal
 
 ROOT = Path(__file__).resolve().parents[3]
 FIXTURES = sorted((ROOT / "fixtures" / "boards").glob("*/*.kicad_pcb"))
@@ -184,3 +185,41 @@ def test_fixture_graph_is_deterministic_and_covers_every_part(path: Path) -> Non
     covered = set(g.masters) | set(g.deps) | set(g.loose) | set(g.mechanical)
     assert covered == set(range(len(r.static.footprints)))
     assert set(g.masters).isdisjoint(g.deps) and set(g.loose).isdisjoint(g.deps)
+
+
+def test_categories_are_disjoint_even_with_a_tie_to_a_hole() -> None:
+    parts = [*mcu_board(), hole("MH1"), hole("MH2")]
+    intent = {
+        "proximity_rules": [
+            entry("p1", rule="PROX-CRIT", component="C3", target={"ref": "MH1"}),
+            entry("p2", rule="PROX-CRIT", component="MH2", target={"ref": "U1"}),
+        ]
+    }
+    static, facts, doc = build(parts, intent)
+    g = ng.build_graph(static, facts, doc, DEFAULT)
+    mech = set(g.mechanical)
+    assert {static.footprints[r].ref for r in mech} == {"MH1", "MH2"}
+    deps, masters, loose = set(g.deps), set(g.masters), set(g.loose)
+    sets = [mech, deps, masters, loose]
+    assert sum(len(s) for s in sets) == len(static.footprints) == len(mech | deps | masters | loose)
+    assert not any(g.deps[s].master in mech for s in g.deps)
+    s = ng.summary(g, static)
+    assert s["masters"] + s["dependents"] + s["loose"] + s["mechanical"] == s["parts"]
+
+
+def test_clustering_a_dense_board_is_fast() -> None:
+    rnd = random.Random(7)
+    n = 640
+    nets = [f"N{i}" for i in range(n * 8)]
+    parts: list[Footprint] = []
+    for i in range(n):
+        own = [nets[(i * 8 + j) % len(nets)] for j in range(8)]
+        far = [nets[rnd.randrange(len(nets))] for _ in range(8)]
+        parts.append(ic(f"U{i + 1}", ["+3V3"], own + far, sheet=f"S{i % 8}"))
+    static, facts, doc = build(parts)
+    g = ng.build_graph(static, facts, doc, DEFAULT)
+    t0 = time.perf_counter()
+    cl = ng.candidate_clusters(g, static, DEFAULT, (0, 0, 300_000_000, 200_000_000))
+    assert time.perf_counter() - t0 < 5.0
+    seen = [m for c in cl for m in c.masters]
+    assert len(seen) == len(set(seen))

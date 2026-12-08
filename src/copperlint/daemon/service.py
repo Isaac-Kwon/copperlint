@@ -233,6 +233,11 @@ class BoardSessionService(Protocol):
         """The stored assembly plan document, or ``None`` when there is none (read only)."""
         ...
 
+    def assembly_held_rows(self) -> frozenset[int]:
+        """Rows ``propose_assembly`` passes to the author as held: locked, intent-locked or anchored parts
+        and the session's held parts on the board."""
+        ...
+
     def intent_written(self, path: Path) -> None:
         """The intent file ``path`` was written by the planner tools: adopt it as the session's intent
         file when it had none, read it again and re-lint."""

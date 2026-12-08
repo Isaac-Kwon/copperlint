@@ -1,5 +1,5 @@
 ---
-translates: 13944acbad0d
+translates: adfcf486a421
 ---
 
 # Démon et MCP pour les agents de codage
@@ -56,12 +56,12 @@ méthodes :
 Ouvrez ensuite une nouvelle session Claude Code, ou choisissez copperlint dans `/mcp` et reconnectez-le. `/mcp` liste le
 serveur et son état.
 
-Le serveur propose 32 outils :
+Le serveur propose 33 outils :
 
 | Groupe | Outils |
 | --- | --- |
 | Sessions | `list_sessions`, `open_session`, `get_board_summary` |
-| Lecture | `get_lint_report`, `get_violation`, `get_components`, `get_pins`, `get_facts`, `get_board_digest`, `get_project_docs` |
+| Lecture | `get_lint_report`, `get_violation`, `get_components`, `get_pins`, `get_facts`, `get_board_digest`, `get_project_docs`, `get_netgraph` |
 | Modification | `preview_actions`, `apply_actions`, `apply_fix`, `begin`, `commit`, `rollback`, `revert_to` |
 | KiCad | `render_overlays`, `clear_overlays`, `select_in_kicad`, `export_copy` |
 | Parcours et tâches | `get_flow`, `run_placer`, `run_drc`, `get_job`, `cancel_job`, `request_human_checkpoint` |

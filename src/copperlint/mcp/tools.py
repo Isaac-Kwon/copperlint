@@ -1311,25 +1311,14 @@ def t_get_board_digest(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict
 
 GRAPH_LIMITS: Final = {"text": 400, "forest": 200, "edges": 500, "clusters": 200, "check": 300}
 """Rows one ``get_netgraph`` page may hold before the size budget cuts it."""
+GRAPH_VIEWS: Final = ("summary", "text", "forest", "edges")
+"""Views of the graph alone (no plan, no params, no outline)."""
+GRAPH_CACHE_ROWS: Final = 2000
+"""A plan check with more group rows than this is not kept between pages (it is computed again)."""
 
 
-def _netgraph(env: ToolEnv, s: BoardSessionService, inputs: Any) -> tuple[Any, Any]:
-    """The netlist graph and the plan params of the session's board state, cached per state and intent."""
-    from copperlint.core.model import intent_hash
-    from copperlint.intent.assembly import graph as ng
-    from copperlint.intent.assembly.params import DEFAULT, ParamError, from_doc
-
-    key = f"g:{s.sid}:{inputs.state_hash}:{intent_hash(inputs.intent_doc)}"
-    hit = env.graphs.get(key)
-    if hit is None:
-        stored = s.assembly_plan_doc() if inputs.board_path is not None else None
-        try:
-            params = from_doc((stored or {}).get("params")) if stored else DEFAULT
-        except ParamError:
-            params = DEFAULT
-        hit = (ng.build_graph(inputs.static, inputs.facts, inputs.intent_doc, params), params)
-        env.graphs.put(key, hit)
-    return hit
+def _sha(*parts: Any) -> str:
+    return hashlib.sha256(json.dumps(parts, sort_keys=True, default=str).encode()).hexdigest()
 
 
 def _shrink_head(head: JsonDict) -> None:
@@ -1342,25 +1331,52 @@ def _shrink_head(head: JsonDict) -> None:
 
 
 def t_get_netgraph(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
+    """The graph depends on the board's static part, its facts and the intent; the clusters also on the
+    outline and the plan's params; the check also on the stored plan (read on every call), the held parts
+    and the query. Every cache key and the cursor's state key cover exactly that, so a move does not expire
+    a cursor and a plan write does."""
+    from copperlint.core.model import intent_hash
+    from copperlint.intent.assembly import author as au
     from copperlint.intent.assembly import graph as ng
+    from copperlint.intent.assembly import model as am
     from copperlint.intent.assembly import plancheck as pc
+    from copperlint.intent.assembly.params import DEFAULT, ParamError, from_doc
 
     s = _session(env, ms, args)
+    plan_arg = args.get("plan")
+    if isinstance(plan_arg, dict) and size(plan_arg) > au.SPEC_TEXT_MAX:
+        raise _bad_args(f"plan: larger than {au.SPEC_TEXT_MAX} characters")
+    inputs = s.planner_inputs()
+    static = inputs.static
+    stored = s.assembly_plan_doc() if inputs.board_path is not None else None
+    try:
+        params = from_doc(stored.get("params")) if stored else DEFAULT
+    except ParamError:
+        params = DEFAULT
+    gkey = _sha("graph", s.sid, inputs.facts, intent_hash(inputs.intent_doc))
+    pkey = _sha(gkey, am.doc_hash(stored) if stored else None, inputs.outline_box)
 
     def mk() -> JsonDict:
         return {
             "view": str(args.get("view", "text")),
             "refs": list(args.get("refs", [])),
             "sheet": args.get("sheet"),
-            "plan": args.get("plan"),
+            "plan": plan_arg,
             "fill": bool(args.get("fill", True)),
         }
 
-    f, state_hash, offset, fh, ignored = _paged_current(env, "get_netgraph", s, args, mk)
-    inputs = s.planner_inputs()
-    static = inputs.static
-    g, params = _netgraph(env, s, inputs)
+    query = mk()
+    if args.get("cursor"):  # the query of the first page decides the state the cursor must match
+        query = env.filters.get(decode_cursor(args["cursor"], "get_netgraph", s.sid)["f"]) or query
+    held = frozenset(s.assembly_held_rows()) if query["view"] == "check" and query["plan"] else frozenset()
+    state = "sha256:" + (gkey if query["view"] in GRAPH_VIEWS else _sha(pkey, sorted(held)))
+    f, offset, fh = _planner_page(env, "get_netgraph", s, args, state, mk)
+    ignored = sorted(k for k in args if k not in ("cursor", "session")) if args.get("cursor") else []
     view = f["view"]
+    g = env.graphs.get("g:" + gkey)
+    if g is None:
+        g = ng.build_graph(static, inputs.facts, inputs.intent_doc, DEFAULT)
+        env.graphs.put("g:" + gkey, g)
     head: JsonDict | None = None
     key = "rows"
     rows: list[Any]
@@ -1374,7 +1390,7 @@ def t_get_netgraph(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
     elif view == "edges":
         rows = ng.edge_rows(g, static, f["refs"])
     elif view == "clusters":
-        ck = f"c:{s.sid}:{state_hash}"
+        ck = "c:" + _sha(pkey, params.to_doc())
         cached = env.graphs.get(ck)
         if cached is None:
             cached = ng.cluster_rows(g, static, ng.candidate_clusters(g, static, params, inputs.outline_box))
@@ -1382,21 +1398,23 @@ def t_get_netgraph(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
         rows = list(cached)
         head = {"method": ng.CLUSTERING, "note": "suggestions to name and edit; not a plan"}
     else:
-        ck = f"k:{s.sid}:{state_hash}:{fh}"
+        ck = "k:" + _sha(state, f)
         res = env.graphs.get(ck)
         if res is None:
             doc = None
             if f["plan"] is None:
-                doc = s.assembly_plan_doc() if inputs.board_path is not None else None
+                doc = stored
                 if doc is None:
                     raise ServiceError(
                         "no_plan", "no stored plan: pass plan (the start=planner spec) to check"
                     )
             plan = pc.read_plan(
-                static, inputs.facts, inputs.intent_doc, params, spec=f["plan"], doc=doc, fill=f["fill"]
-            )
+                static, inputs.facts, inputs.intent_doc, params, spec=f["plan"], doc=doc, fill=f["fill"],
+                held=held,
+            )  # fmt: skip
             res = pc.check_plan(g, static, plan.params or params, plan, inputs.outline_box)
-            env.graphs.put(ck, res)
+            if len(res["groups"]) <= GRAPH_CACHE_ROWS:
+                env.graphs.put(ck, res)
         head = {k: v for k, v in res.items() if k != "groups"}
         rows = res["groups"]
     total = len(rows)
@@ -1406,14 +1424,14 @@ def t_get_netgraph(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
 
     def build(chunk: Sequence[Any]) -> JsonDict:
         end = offset + len(chunk)
-        out: JsonDict = {"session": s.sid, "state_hash": state_hash, "view": view}
+        out: JsonDict = {"session": s.sid, "graph_state": state, "view": view}
         if head is not None and offset == 0:
             out["head"] = head
         out[key] = list(chunk)
         out["page"] = {
             "total": total,
             "returned": len(chunk),
-            "next_cursor": encode_cursor("get_netgraph", state_hash, fh, end, s.sid) if end < total else None,
+            "next_cursor": encode_cursor("get_netgraph", state, fh, end, s.sid) if end < total else None,
         }
         if ignored:
             out["ignored_args"] = ignored

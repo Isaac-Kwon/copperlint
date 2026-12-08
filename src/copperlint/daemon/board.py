@@ -3496,6 +3496,12 @@ class BoardSession:
         self._require_board()
         return self._assembly_doc_or_none()
 
+    def assembly_held_rows(self) -> frozenset[int]:
+        from copperlint.solver.actions import frozen_rows
+
+        snap = self.assembly_snapshot()
+        return frozenset(frozen_rows(snap.static, snap.placement, snap.intent)) | snap.frozen
+
     def intent_written(self, path: Path) -> None:
         def run() -> None:
             if self._intent_path is None:

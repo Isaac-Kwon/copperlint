@@ -390,3 +390,54 @@ def test_netgraph_views_page_and_repeat(ctx: Ctx) -> None:
     stored = ctx.c.ok("get_netgraph", session=ctx.sid, view="check")
     rows = pages(ctx, "get_netgraph", "rows", view="check")
     assert stored["head"]["totals"]["groups"] == len(rows)
+
+
+def test_netgraph_check_follows_the_stored_plan_and_its_params(ctx: Ctx) -> None:
+    first = ctx.c.ok("propose_assembly", session=ctx.sid, start="proposal")
+    a = ctx.c.ok("get_netgraph", session=ctx.sid, view="check")
+    spec = {"groups": [{"id": "all", "children": [{"id": "u1", "members": ["U1"]}]}]}
+    ctx.c.ok(
+        "propose_assembly",
+        session=ctx.sid,
+        start="planner",
+        plan=spec,
+        fill=False,
+        replace=True,
+        expected_doc_hash=first["doc_hash_after"],
+    )
+    b = ctx.c.ok("get_netgraph", session=ctx.sid, view="check")
+    assert b["head"]["totals"]["groups"] == 2 != a["head"]["totals"]["groups"]
+    refs = [x["data"]["ref"] for x in ctx.c.ok("get_facts", session=ctx.sid, kinds=["components"])["items"]]
+    big = {"groups": [{"id": "big", "members": refs[:10]}]}
+    before = ctx.c.ok("get_netgraph", session=ctx.sid, view="check", plan=big)["rows"][0]
+    assert "split:parts>3" not in before.get("flags", [])
+    ctx.c.ok(
+        "propose_assembly", session=ctx.sid, ops=[{"op": "params", "params": {"split": {"start_parts": 3}}}]
+    )
+    after = ctx.c.ok("get_netgraph", session=ctx.sid, view="check", plan=big)["rows"][0]
+    assert "split:parts>3" in after["flags"]
+
+
+@pytest.mark.parametrize(
+    "plan",
+    [
+        "a: &x {id: g, members: [U1]}\ngroups: [*x, *x, *x]\n",
+        "groups:\n" + "".join("  " * i + f"- id: d{i}\n" + "  " * i + "  children:\n" for i in range(30)),
+        {"groups": [{"id": "g", "members": 5, "children": 7, "region": ["x"]}], "regions": 5},
+        {"groups": 5, "unassigned_ok": 7},
+        {
+            "groups": [{"id": "g", "region": "r", "members": ["U1"]}],
+            "regions": [{"id": "r", "polygon_mm": "abc"}],
+        },
+        "[" * 5000 + "]" * 5000,
+    ],
+)
+def test_netgraph_check_survives_hostile_plans(ctx: Ctx, plan: Any) -> None:
+    out = ctx.c.ok("get_netgraph", session=ctx.sid, view="check", plan=plan)
+    assert out["head"]["spec_errors_n"] >= 1
+    assert size(out) <= BUDGET + 2000
+
+
+def test_netgraph_refuses_an_oversized_plan(ctx: Ctx) -> None:
+    huge = {"groups": [{"id": f"g{i}", "members": ["U1"] * 20} for i in range(4000)]}
+    ctx.c.err("get_netgraph", "invalid_arguments", session=ctx.sid, view="check", plan=huge)

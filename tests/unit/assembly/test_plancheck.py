@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from copperlint.intent.assembly import graph as ng
+from copperlint.intent.assembly import model
 from copperlint.intent.assembly import plancheck as pc
 from copperlint.intent.assembly.params import DEFAULT
 from copperlint.intent.assembly.propose import propose_plan
@@ -17,7 +18,7 @@ from copperlint.intent.facts import extract_facts
 from copperlint.io.kicad_file.reader import parse_board
 from copperlint.solver.place.geom import outline_box
 
-from .boards import build, cap
+from .boards import build, cap, hole
 from .test_graph import FIXTURES, mcu_board
 
 SPEC = """
@@ -138,3 +139,93 @@ def test_check_of_a_proposed_plan_on_the_fixtures(path: Path) -> None:
     out = json.loads(outs[0])
     assert out["totals"]["groups"] == len(doc["clusters"])
     assert out["totals"]["named"] + out["totals"]["unassigned"] <= len(r.static.footprints)
+
+
+# ---- hostile or malformed specs: never an exception, always a report ------------------------------------
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        {"groups": [{"id": "g", "members": 5}]},
+        {"groups": [{"id": "g", "members": ["Q999"], "children": 7}]},
+        {"groups": 5},
+        {"groups": [{"id": "g", "members": ["Q999"]}], "regions": 5},
+        {"groups": [{"id": "g", "members": ["Q999"]}], "unassigned_ok": 7},
+        {"groups": [{"id": "g", "members": ["Q999"], "region": ["x"]}]},
+        {
+            "groups": [{"id": "g", "members": ["U1"], "region": "r"}],
+            "regions": [{"id": "r", "polygon_mm": "abc"}],
+        },
+        {
+            "groups": [{"id": "g", "members": ["Q9"], "region": "r"}],
+            "regions": [{"id": "r", "polygon_mm": "abc"}],
+        },
+        {
+            "groups": [{"id": "g", "members": ["Q9"], "region": "r"}],
+            "regions": [{"id": "r", "polygon_mm": [[0, 0], [float("inf"), 0], [0, 1]]}],
+        },
+        {
+            "groups": [{"id": "g", "members": ["Q9"], "region": "r"}],
+            "regions": [{"id": "r", "edge_band": {"edge": "N", "depth_mm": "x"}}],
+        },
+        {"groups": [{"id": "bad id!", "members": ["U1", "Q9"]}, {"id": 5, "members": ["U2"]}]},
+        "a: &x [1, 2]\nb: *x\n",
+        "[" * 200 + "]" * 200,
+    ],
+)
+def test_malformed_specs_give_a_report_not_an_exception(spec: Any) -> None:
+    out = _check(spec, box=(0, 0, 50_000_000, 50_000_000))
+    assert out["spec_errors_n"] >= 1
+    json.dumps(out)
+
+
+def test_lenient_ids_are_valid_and_unique() -> None:
+    out = _check({"groups": [{"id": "bad id!", "members": ["U1", "Q9"]}, {"id": 5, "members": ["U2"]}]})
+    ids = [r["id"] for r in out["groups"]]
+    assert len(ids) == len(set(ids)) == 2 and all(" " not in i for i in ids)
+
+
+def test_region_area_refuses_bad_shapes() -> None:
+    box = (0, 0, 10_000_000, 10_000_000)
+    for r in (
+        5,
+        {"polygon_mm": "abc"},
+        {"polygon_mm": [[0, 0], [float("nan"), 0], [0, 1]]},
+        {"polygon_mm": [[0, 0], [1, 0]]},
+        {"polygon_mm": [[0, 0], [1, "x"], [0, 1]]},
+        {"edge_band": {"edge": "N", "depth_mm": "x"}},
+        {"edge_band": {"edge": "Q", "depth_mm": 2}},
+        {"edge_band": {"edge": "N", "depth_mm": float("inf")}},
+    ):
+        assert pc._region_area(r, box) is None, r  # pyright: ignore[reportPrivateUsage]
+    assert pc._region_area({"polygon_mm": [[0, 0], [2, 0], [2, 3], [0, 3]]}, box) == 6 * 10**12  # pyright: ignore[reportPrivateUsage]
+    assert pc._region_area({"edge_band": {"edge": "W", "depth_mm": 2}}, box) == 2_000_000 * 10_000_000  # pyright: ignore[reportPrivateUsage]
+
+
+def test_a_spec_past_the_limits_gives_its_errors_only() -> None:
+    many = {"groups": [{"id": f"g{i}", "members": []} for i in range(3000)]}
+    assert len(json.dumps(many)) < 262_144
+    out = _check(many)
+    assert out["groups"] == [] and out["spec_errors_n"] >= 1
+    huge = {"groups": [{} for _ in range(100_000)]}
+    out = _check(huge)
+    assert out["groups"] == [] and "larger than" in out["spec_errors"][0]["message"]
+    deep: Any = {"id": "d0", "members": ["U1"]}
+    for i in range(1, 40):
+        deep = {"id": f"d{i}", "children": [deep]}
+    out = _check({"groups": [deep, {"id": "x", "members": ["Q9"]}]})
+    assert out["spec_errors_n"] >= 1 and out["totals"]["max_depth"] == model.MAX_DEPTH + 1
+
+
+def test_unassigned_counts_mechanical_parts_and_loose_pairs_cut_nothing() -> None:
+    parts = [*mcu_board(), hole("MH1")]
+    out = _check({"groups": [{"id": "g", "members": ["U3"]}]}, parts)
+    assert "MH1" in out["unassigned"]
+    static, facts, doc = build(parts)
+    g = ng.build_graph(static, facts, doc, DEFAULT)
+    plan = pc.read_plan(static, facts, doc, DEFAULT, spec={"groups": [{"id": "g", "members": ["U3"]}]})
+    out = pc.check_plan(g, static, DEFAULT, plan)
+    u3 = next(i for i, fp in enumerate(static.footprints) if fp.ref == "U3")
+    touching = sum(w for (a, b), w in g.edges.items() if u3 in (a, b))
+    assert out["totals"]["cut_leaf"] == ng.w_out(touching) == out["totals"]["cut_root"]
