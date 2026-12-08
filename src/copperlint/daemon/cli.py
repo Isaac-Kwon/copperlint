@@ -165,8 +165,9 @@ def cmd_serve(port: int | None, detach: bool, idle_exit: float | None) -> int:
 
         signal.signal(signal.SIGINT, on_signal)
         signal.signal(signal.SIGTERM, on_signal)
-        if hasattr(signal, "SIGBREAK"):
-            signal.signal(signal.SIGBREAK, on_signal)
+        sigbreak = getattr(signal, "SIGBREAK", None)  # Windows only
+        if sigbreak is not None:
+            signal.signal(sigbreak, on_signal)
         _print(info.public())
         server.run()
     except OSError as exc:
