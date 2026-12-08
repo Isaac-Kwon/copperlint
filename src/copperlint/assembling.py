@@ -46,6 +46,7 @@ from copperlint.solver.assemble.body import (
     candidate_local,
     make_rel,
     rigid_poses,
+    routed_hard,
 )
 from copperlint.solver.assemble.stage import NoStagingSpace, StageRequest, stage_cluster
 from copperlint.solver.assemble.subboard import local_lint
@@ -915,7 +916,8 @@ class Assembler:
         obj = Objective.create(snap.static, pl, snap.routing, dict(snap.intent), snap.fab, snap.ruleset,
                                snap.facts, PlaceConfig(drift_check="off"))  # fmt: skip
         idx = snap.static.index
-        bad = {idx[k] for v in obj.hard_violations() for k in v.ids if k in idx} - pinned
+        found = [*obj.hard_violations(), *routed_hard(obj)]
+        bad = {idx[k] for v in found for k in v.ids if k in idx} - pinned
         shapes = Shapes(snap.static)
 
         def box(r: int) -> Any:
@@ -940,13 +942,25 @@ class Assembler:
         args = (snap.routing, dict(snap.intent), snap.fab, snap.ruleset, snap.facts, cfg)
         start = Objective.create(snap.static, snap.placement, *args)
         end = Objective.create(snap.static, after, *args)
-        before = {(v.rule, tuple(v.ids), v.discriminator) for v in start.hard_violations()}
+        # the routing-tier HARD rules (VIA-IN-PAD) count too: the placer loop does not see them, the gate does
+        before = {
+            (v.rule, tuple(v.ids), v.discriminator) for v in (*start.hard_violations(), *routed_hard(start))
+        }
         keys = {snap.static.footprints[r].key for r in moved}
         return sum(
             1
-            for v in end.hard_violations()
+            for v in (*end.hard_violations(), *routed_hard(end))
             if (v.rule, tuple(v.ids), v.discriminator) not in before and keys & set(v.ids)
         )
+
+    @staticmethod
+    def _gate_key(ctx: _Ctx, res: Any) -> tuple[Any, ...]:
+        """A placer result's score key with the routing-tier HARD findings (which the loop leaves out) added
+        to its HARD count, as the commit gate counts them."""
+        snap = ctx.snap
+        obj = Objective.create(snap.static, res.placement, snap.routing, dict(snap.intent), snap.fab,
+                               snap.ruleset, snap.facts, PlaceConfig(drift_check="off"))  # fmt: skip
+        return (res.key_after[0] + len(routed_hard(obj)), *res.key_after[1:])
 
     def _prepare_fill(self, ctx: _Ctx, step_id: str, n: int, seed: int) -> _Prepared:
         from copperlint.flow.inputs import off_board_rows
@@ -1001,11 +1015,12 @@ class Assembler:
             budget=max(REFINE_BUDGET, PART_BUDGET * len(rows)), cap_s=cap, seed=seed,
         )  # fmt: skip
         repaired = False
+        key = self._gate_key(ctx, res)
         # HARD left that moving one part at a time cannot clear (a large part with no free floor): place the
         # parts in those findings and the parts their boxes overlap again, constructively; if HARD is still
         # left, every movable part (the whole-board scratch run). The better result by the score key wins.
         for level in ("local", "all"):
-            if res.key_after[0] == 0:
+            if key[0] == 0:
                 break
             again = self._repair_rows(ctx, res.placement, pinned) if level == "local" else rows
             if not again:
@@ -1017,8 +1032,9 @@ class Assembler:
                 budget=max(REFINE_BUDGET, PART_BUDGET * len(again)), cap_s=cap, seed=seed,
                 start=_lifted(res.placement, again),
             )  # fmt: skip
-            if res2.key_after < res.key_after:
-                res, new_hard, repaired = res2, nh2, True
+            key2 = self._gate_key(ctx, res2)
+            if key2 < key:
+                res, key, new_hard, repaired = res2, key2, nh2, True
         poses = {
             r: _pose(res.placement, r)
             for r in range(snap.placement.n)
@@ -1028,7 +1044,7 @@ class Assembler:
             "cluster": {"id": "board", "label": "whole board", "kind": "refine", "domain": None,
                         "parent": None, "parts": len(rows), "members": [], "more": len(rows), "ext_nets": [],
                         "slack_mm": 0.0},
-            "local": {"hard": int(res.key_after[0]), "soft": round(float(res.key_after[2]), 2),
+            "local": {"hard": int(key[0]), "soft": round(float(key[2]), 2),
                       "by_rule": {}},
             "note": f"improve placement of {len(rows)} parts, bodies released; {len(poses)} moved"
                     + ("; HARD parts placed again" if repaired else ""),
