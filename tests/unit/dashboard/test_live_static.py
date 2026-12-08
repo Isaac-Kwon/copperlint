@@ -100,3 +100,29 @@ def test_pure_modules_pass_node_tests() -> None:
         [NODE, "--test", *map(str, tests)], capture_output=True, text=True, cwd=ROOT, timeout=120
     )
     assert res.returncode == 0, res.stdout[-3000:] + res.stderr[-1000:]
+
+
+def test_assembly_tab_has_its_ids_roles_and_no_inline_script() -> None:
+    html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    for ident in (
+        "tab-asm",
+        "p-asm",
+        "asm-head",
+        "asm-progress",
+        "asm-step",
+        "asm-tree",
+        "asm-overlays",
+        "pic-shapes",
+    ):
+        assert f'id="{ident}"' in html, ident
+    assert re.search(r'id="tab-asm"[^>]*role="tab"|role="tab" id="tab-asm"', html)
+    assert re.search(r'id="p-asm" role="tabpanel"', html)
+    assert re.search(r'id="asm-tree" role="tree"', html)
+    assert not re.search(r"<script(?![^>]*\bsrc=)[^>]*>", html)
+    assert not re.search(r"\son[a-z]+=", html)
+    assert (
+        "assembly"
+        in (STATIC_DIR / "pure.js").read_text(encoding="utf-8").split("EVENT_TYPES = [")[1].split("]")[0]
+    )
+    live = (STATIC_DIR / "live.js").read_text(encoding="utf-8")
+    assert "innerHTML" not in live and "insertAdjacentHTML" not in live

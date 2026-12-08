@@ -86,12 +86,14 @@
       <div id="pic" class="pic">
         <img id="board-img" alt="Board view with violation markers">
         <div id="pic-hits" aria-hidden="true"></div>
+        <svg id="pic-shapes" aria-hidden="true" focusable="false"></svg>
         <p id="pic-note" class="muted pad" hidden></p>
       </div>
     </section>
     <aside id="sidepane">
       <div id="tabs" role="tablist" aria-label="Details">
         <button role="tab" id="tab-flow" aria-controls="p-flow" aria-selected="false" tabindex="-1" type="button">Flow</button>
+        <button role="tab" id="tab-asm" aria-controls="p-asm" aria-selected="false" tabindex="-1" type="button">Assembly</button>
         <button role="tab" id="tab-detail" aria-controls="p-detail" aria-selected="true" type="button">Detail</button>
         <button role="tab" id="tab-log" aria-controls="p-log" aria-selected="false" tabindex="-1" type="button">Action log</button>
         <button role="tab" id="tab-history" aria-controls="p-history" aria-selected="false" tabindex="-1" type="button">History</button>
@@ -100,6 +102,17 @@
         <button role="tab" id="tab-chat" aria-controls="p-chat" aria-selected="false" tabindex="-1" type="button">AI chat</button>
       </div>
       <div id="p-flow" role="tabpanel" aria-labelledby="tab-flow" tabindex="0" hidden></div>
+      <div id="p-asm" role="tabpanel" aria-labelledby="tab-asm" tabindex="0" hidden>
+        <section id="asm-head" aria-label="Plan"></section>
+        <section id="asm-progress" aria-label="Progress"></section>
+        <section id="asm-step" aria-label="Current step"></section>
+        <section aria-label="Clusters">
+          <h3 id="asm-tree-title">Clusters</h3>
+          <div id="asm-tree" role="tree" aria-labelledby="asm-tree-title"></div>
+          <div id="asm-detail" aria-live="polite"></div>
+        </section>
+        <section id="asm-overlays" aria-label="Overlays"></section>
+      </div>
       <div id="p-detail" role="tabpanel" aria-labelledby="tab-detail" tabindex="0"></div>
       <div id="p-log" role="tabpanel" aria-labelledby="tab-log" tabindex="0" hidden></div>
       <div id="p-history" role="tabpanel" aria-labelledby="tab-history" tabindex="0" hidden></div>

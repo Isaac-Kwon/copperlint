@@ -9,6 +9,7 @@ import {
   distinctRules, errorText, filterViolations, flowView, fmt, hitTest, jobLine, logEntryLine, lowMovable, newModel, overlayLayerOptions, pageOf,
   reduce, resultText, scoreView, selectedRowIds, sessionFromSearch, sessionLabel, sortViolations, trendLabel,
   trendSeries,
+  ASM_REVIEW_KEY, asmAutoBody, asmCardView, asmEscalationFocus, asmProgressText, asmRows, asmTree, reviewView, shapesOnPicture, slackOp, slackText, stepCluster,
 } from "./pure.js";
 
 const S = {
@@ -140,6 +141,7 @@ async function flush() {
   if (todo.includes("report")) tasks.push(loadReport());
   if (todo.includes("history")) tasks.push(loadHistory());
   if (todo.includes("flow") || todo.includes("report")) tasks.push(loadFlow());
+  if (todo.includes("assembly") || todo.includes("flow")) tasks.push(loadAssembly());
   await Promise.all(tasks);
   if (todo.includes("board")) updatePictures();
   renderAll();
@@ -214,6 +216,7 @@ async function refreshAll() {
   S.flow = null;
   S.jobIds.clear();
   S.jobViews = {};
+  Object.assign(A, { summary: null, card: null, pages: [], tree: [], proposal: null, noPlan: false, selected: "", detail: null, chosen: null, into: "", shapes: null, seen: "", editOk: false, sig: "", loadedAt: 0 });
   if (id) await Promise.all([loadState(), loadReport(), loadHistory(), loadLog()]);
   const list = await guarded(api.sessions());
   if (list) for (const s of list.sessions) S.model.infos[s.session] = id === s.session && S.model.infos[id] ? S.model.infos[id] : s;
@@ -241,6 +244,7 @@ function renderAll() {
   renderBoardBar();
   renderFlow();
   renderQuick();
+  renderAsm();
 }
 
 function renderSessions() {
@@ -521,6 +525,7 @@ function renderHits() {
   const layer = $("pic-hits");
   const img = $("board-img");
   clear(layer);
+  renderShapes();
   const pic = $("pic");
   pic.classList.toggle("pickable", !!S.meta);
   if (!S.meta || !img.clientWidth) return;
@@ -993,6 +998,525 @@ function renderFlow() {
   root.scrollTop = keep;
 }
 
+// ---- assembly: clusters staged beside the board, then placed step by step ------------------------------------------
+
+const A = {
+  summary: null, // copperlint get_assembly kind summary; null before the first read
+  card: null,
+  pages: [], // plan pages, first page first
+  proposal: null, // preview of the proposal while there is no plan
+  noPlan: false,
+  tree: [],
+  collapsed: new Set(),
+  selected: "", // cluster id shown in the details block
+  detail: null, // kind cluster view of the selected cluster
+  chosen: null, // candidate index
+  into: "",
+  shapes: null, // {plan_hash, shapes} while the picture shows them
+  shapesFocus: "",
+  seen: "", // last escalation drawn in KiCad
+  editOk: false, // the person accepted that a slack change drops the review
+  busy: false,
+  loadedAt: 0,
+  again: false,
+  sig: "",
+  slackTimer: null,
+  parts: { slots: true, regions: true, bodies: true },
+};
+const ASM_BULK = ["slots", "regions", "bodies"];
+
+function asmActive() {
+  const i = info();
+  return !!i && i.mode !== "report";
+}
+
+/** Read the plan state. At most one reload per 500 ms; a call during a reload runs once more after it. */
+async function loadAssembly(force = false) {
+  const id = sid();
+  if (!id || !asmActive()) {
+    A.summary = A.card = null;
+    A.pages = [];
+    A.tree = [];
+    return;
+  }
+  if (S.tab !== "asm" && !force) return;
+  if (A.busy || Date.now() - A.loadedAt < 500) {
+    if (!A.again) {
+      A.again = true;
+      setTimeout(() => {
+        A.again = false;
+        loadAssembly(force).then(renderAsm);
+      }, 500);
+    }
+    return;
+  }
+  A.busy = true;
+  try {
+    const sum = await api.assembly(id, "summary").catch((e) => (e instanceof ApiError && e.code === "no_plan" ? "none" : null));
+    if (id !== sid()) return;
+    if (sum === "none") {
+      A.noPlan = true;
+      A.summary = A.card = null;
+      A.pages = [];
+      A.tree = [];
+      A.detail = null;
+      return;
+    }
+    if (!sum) return;
+    A.noPlan = false;
+    A.proposal = null;
+    A.summary = sum;
+    A.card = await guarded(api.assembly(id, "card"));
+    const pages = [];
+    let cursor;
+    for (let n = 0; n < 20; n++) {
+      const p = await guarded(api.assembly(id, "plan", { cursor }));
+      if (!p) break;
+      pages.push(p);
+      cursor = p.page?.next_cursor;
+      if (!cursor) break;
+    }
+    if (id !== sid()) return;
+    if (pages.length) {
+      A.pages = pages;
+      A.tree = asmTree(pages, A.summary);
+    }
+    if (A.selected) A.detail = await guarded(api.assembly(id, "cluster", { cluster: A.selected }));
+    if (A.shapes) await loadShapes();
+  } catch (e) {
+    toast(errorText(e), true);
+  } finally {
+    A.busy = false;
+    A.loadedAt = Date.now();
+  }
+}
+
+async function loadShapes() {
+  const id = sid();
+  const doc = await guarded(api.assemblyShapes(id, A.shapesFocus));
+  if (doc && id === sid()) A.shapes = doc;
+  renderHits();
+}
+
+function asmAct(kind, fn, after) {
+  return act(kind, fn).then(async (res) => {
+    if (res !== null) {
+      A.loadedAt = 0;
+      await loadAssembly(true);
+      if (after) after(res);
+    }
+    renderAsm();
+    return res;
+  });
+}
+
+async function asmPlan(kind, body) {
+  try {
+    const res = await api.assemblyPlan(sid(), body);
+    toast(resultText(kind, res));
+    A.loadedAt = 0;
+    await loadAssembly(true);
+    renderAsm();
+    return res;
+  } catch (e) {
+    if (e instanceof ApiError && e.code === "stale_plan") toast("The plan changed meanwhile; check it and set it again", true);
+    else toast(errorText(e), true);
+    A.loadedAt = 0;
+    await loadAssembly(true);
+    renderAsm();
+    return null;
+  }
+}
+
+function hashTag(h) {
+  return typeof h === "string" ? h.replace(/^sha256:/, "").slice(0, 8) : "";
+}
+
+function renderAsm() {
+  const root = $("p-asm");
+  if (S.tab !== "asm") return;
+  if (A.slackTimer !== null) return; // do not rebuild under a slider that is being moved
+  const sig = JSON.stringify([A.summary, A.card, A.pages.map((p) => p.clusters), A.proposal, A.noPlan, A.detail, [...A.collapsed], A.selected, A.chosen, A.into, A.shapes !== null, A.editOk, A.parts, S.name, dismissedHash(), info()?.overlays?.layer ?? null, asmActive(), [...S.jobIds]]);
+  if (sig === A.sig) return;
+  A.sig = sig;
+  const keep = root.scrollTop;
+  for (const id of ["asm-head", "asm-progress", "asm-step", "asm-tree", "asm-detail", "asm-overlays"]) clear($(id));
+  if (!asmActive()) {
+    $("asm-head").append(el("p", { class: "muted", text: "The assembly plan needs a board session: open a board live from KiCad or offline." }));
+    return;
+  }
+  if (A.noPlan) {
+    renderAsmNoPlan();
+    return;
+  }
+  if (!A.summary) {
+    $("asm-head").append(el("p", { class: "muted", text: "Reading the assembly plan..." }));
+    return;
+  }
+  renderAsmHead();
+  renderAsmProgress();
+  renderAsmStep();
+  renderAsmTree();
+  renderAsmDetail();
+  renderAsmOverlays();
+  root.scrollTop = keep;
+}
+
+function renderAsmNoPlan() {
+  const head = $("asm-head");
+  head.append(el("p", { text: "There is no assembly plan for this board yet. A plan groups parts into clusters that are built beside the board and then placed one by one." }));
+  const prev = el("button", { type: "button", id: "asm-preview", text: "Preview the proposal" });
+  prev.addEventListener("click", async () => {
+    const doc = await guarded(api.assembly(sid(), "proposal"));
+    if (doc) {
+      A.proposal = doc;
+      A.sig = "";
+      renderAsm();
+    }
+  });
+  const make = el("button", { type: "button", id: "asm-make", text: "Make a plan from the proposal" });
+  make.addEventListener("click", () => asmPlan("asmPlan", { start: "proposal" }));
+  head.append(el("div", { class: "row-actions" }, prev, make));
+  const pr = A.proposal;
+  if (pr) {
+    const rows = pr.clusters || [];
+    head.append(el("p", { id: "asm-proposal", text: `The proposal has ${pr.page?.total ?? rows.length} cluster(s) and ${pr.loose ?? 0} loose part(s). The first ${rows.length}:` }));
+    const ul = el("ul", { class: "plain" });
+    for (const r of rows.slice(0, 40)) ul.append(el("li", { text: `${r.id}: ${r.kind}${r.domain ? `, ${r.domain}` : ""}, ${r.own} part(s)${r.seed_ref ? `, seed ${r.seed_ref}` : ""}` }));
+    head.append(ul);
+  }
+}
+
+function dismissedHash() {
+  try {
+    return localStorage.getItem(ASM_REVIEW_KEY) || "";
+  } catch {
+    return "";
+  }
+}
+
+function renderAsmHead() {
+  const head = $("asm-head");
+  const h = A.pages[0] || {};
+  const sm = A.summary;
+  head.append(el("h3", { text: "Plan" }));
+  head.append(el("p", {}, el("span", { class: "muted", text: "Plan " }), el("code", { text: h.plan_path || "" }), " ", el("span", { class: "asm-hash", id: "asm-hash", title: sm.plan_hash, text: hashTag(sm.plan_hash) })));
+  const ch = h.changed;
+  if (ch) head.append(el("p", { class: "muted", id: "asm-changed", text: `Changed by ${ch.by ?? "?"} at ${ch.at ?? "?"}${ch.tool ? ` (${ch.tool})` : ""}` }));
+  for (const w of h.warnings || []) head.append(el("p", { class: "asm-hint", text: `${w.code}: ${w.detail}` }));
+  const rv = reviewView(sm, S.name, dismissedHash());
+  head.append(el("p", {}, el("span", { class: `badge ${rv.level}`, id: "asm-review" }, el("span", { class: "dot", "aria-hidden": "true" }), el("span", { text: rv.badge }))));
+  if (rv.offer) {
+    const name = el("input", { id: "asm-name", type: "text", value: S.name, placeholder: "Your name", autocomplete: "name", spellcheck: "false", "aria-label": "Your name, recorded with the review" });
+    const mark = el("button", { type: "button", id: "asm-mark", text: "Mark reviewed", disabled: !rv.mark.enabled, title: rv.mark.reason });
+    const skip = el("button", { type: "button", id: "asm-skip-review", text: "Skip the review", disabled: !rv.skip.enabled, title: rv.skip.reason });
+    const later = el("button", { type: "button", id: "asm-later", text: "Not now" });
+    name.addEventListener("input", () => {
+      S.name = name.value.trim();
+      try {
+        localStorage.setItem(NAME_KEY, S.name);
+      } catch { /* storage may be disabled */ }
+      mark.disabled = skip.disabled = !S.name;
+      mark.title = skip.title = S.name ? "" : "Type your name first";
+    });
+    const decide = (state) => () => asmAct("asmReview", () => api.assemblyReview(sid(), state, S.name));
+    mark.addEventListener("click", decide("reviewed"));
+    skip.addEventListener("click", decide("skipped"));
+    later.addEventListener("click", () => {
+      try {
+        localStorage.setItem(ASM_REVIEW_KEY, rv.hash);
+      } catch { /* storage may be disabled */ }
+      A.sig = "";
+      renderAsm();
+    });
+    head.append(el("div", { class: "alert info", id: "asm-offer" }, el("span", { class: "grow", text: rv.offerText }), name, mark, skip, later));
+  }
+}
+
+function renderAsmProgress() {
+  const box = $("asm-progress");
+  box.append(el("h3", { text: "Progress" }), el("p", { id: "asm-counts", text: asmProgressText(A.summary) }));
+  const jobs = jobLines(S.jobIds, S.jobViews).filter((v) => /^Assembly/.test(v.text));
+  for (const v of jobs) box.append(el("p", { class: "muted", text: v.text }));
+  if (A.summary.needs_person || S.model.infos[sid()]?.assembly?.needs_person) {
+    box.append(el("div", { class: "alert bad", role: "alert", id: "asm-needs" }, el("span", { class: "grow", text: "Copperlint could not decide this step after repeated failures. Decide it below, or let copperlint decide." })));
+  }
+}
+
+function renderAsmStep() {
+  const box = $("asm-step");
+  box.className = "asm-card";
+  box.append(el("h3", { text: "Current step" }));
+  const v = asmCardView(A.card, { chosen: A.chosen, into: A.into });
+  if (!v) {
+    box.append(el("p", { class: "muted", text: "No step to show." }));
+    return;
+  }
+  if (!v.cluster && !v.phase) {
+    box.append(el("p", { id: "asm-card-text", text: v.text }));
+    return;
+  }
+  box.append(el("p", {}, el("b", { text: v.title }), el("span", { class: "muted", text: v.progress ? `  (${v.progress}, try ${v.attempt})` : "" })));
+  if (v.needsPerson) box.append(el("div", { class: "alert bad", role: "alert", id: "asm-person", text: v.needsPersonText }));
+  if (v.cluster) {
+    const c = v.cluster;
+    box.append(el("p", { text: `${c.label} (${c.id}): ${c.kind}${c.domain ? `, ${c.domain}` : ""}, ${c.parts} part(s)${c.slackText ? `, slack ${c.slackText}` : ""}` }));
+    const mem = c.members.map((m) => `${m.ref}${m.value ? ` ${m.value}` : ""}`).join(", ");
+    if (mem) box.append(el("p", { class: "muted", text: `${mem}${c.more ? ` and ${c.more} more` : ""}` }));
+    if (c.extNets.length) box.append(el("p", { class: "muted", text: `Connects out through: ${c.extNets.join(", ")}` }));
+  }
+  if (v.local) box.append(el("p", { id: "asm-local", text: `Local score: HARD ${v.local.hard}, soft ${fmt(v.local.soft, 2)}${v.local.byRule.length ? ` (${v.local.byRule.map((r) => `${r.rule} ${r.n}`).join(", ")})` : ""}` }));
+  if (v.held.length) box.append(el("p", { class: "asm-hint", text: `Held members that stay: ${v.held.join(", ")}` }));
+  if (v.note) box.append(el("p", { class: "muted", text: v.note }));
+  if (v.timeCapped) box.append(el("p", { class: "asm-hint", text: "The search stopped at its time cap; the result may improve with a retry." }));
+  if (v.candidates.length) {
+    const table = el("table", { id: "asm-cands" }, el("thead", {}, el("tr", {}, ...["", "#", "At (mm)", "Rot", "dHARD", "dSoft", "New HARD", "Over slack", "Near"].map((t) => el("th", { text: t, scope: "col" })))));
+    const tb = el("tbody");
+    for (const c of v.candidates) {
+      const radio = el("input", { type: "radio", name: "asm-cand", value: c.i, "aria-label": `Candidate ${c.i}`, checked: c.chosen });
+      radio.addEventListener("change", () => {
+        A.chosen = c.i;
+        A.sig = "";
+        renderAsm();
+      });
+      tb.append(el("tr", { class: c.chosen ? "chosen" : "" }, el("td", {}, radio), el("td", { text: `${c.i}${c.isDefault ? " *" : ""}` }), el("td", { text: c.at }), el("td", { text: c.rot }), el("td", { text: c.dHard }), el("td", { text: c.dSoft }), el("td", { text: String(c.newHard) }), el("td", { text: String(c.outOfSlack) }), el("td", { text: c.near })));
+    }
+    table.append(tb);
+    box.append(el("div", { class: "asm-scroll" }, table), el("p", { class: "muted", text: "* the pick copperlint would make" }));
+  }
+  const row = el("div", { class: "row-actions" });
+  if (v.buttons.some((b) => b.answer === "merge_into")) {
+    const sel = el("select", { id: "asm-into", "aria-label": "Merge into" }, el("option", { value: "", text: "Merge into..." }));
+    const self = v.cluster?.id;
+    for (const n of asmRows(A.tree)) if (n.id !== self && (n.status === "todo" || n.status === "staged")) sel.append(el("option", { value: n.id, text: `${n.id} ${n.label}`, selected: n.id === A.into }));
+    sel.addEventListener("change", () => {
+      A.into = sel.value;
+      A.sig = "";
+      renderAsm();
+    });
+    row.append(sel);
+  }
+  for (const b of v.buttons) {
+    const btn = el("button", { type: "button", id: `asm-${b.answer}`, class: b.isDefault ? "default" : "", text: b.label, disabled: !b.enabled, title: b.reason || (b.isDefault ? "What copperlint would pick" : "") });
+    btn.addEventListener("click", () => {
+      A.chosen = null;
+      A.into = "";
+      asmAct("asmStep", () => api.assemblyStep(sid(), b.body)).catch(() => {});
+    });
+    row.append(btn);
+  }
+  box.append(row);
+  if (v.auto) {
+    const n = el("input", { id: "asm-auto-n", type: "number", min: v.auto.min, max: v.auto.max, step: 1, value: v.auto.def, "aria-label": "Number of steps" });
+    const go = el("button", { type: "button", id: "asm-auto", text: "Let copperlint decide" });
+    go.addEventListener("click", () => asmAct("asmStep", () => api.assemblyStep(sid(), asmAutoBody(n.value))));
+    box.append(el("div", { class: "row-actions asm-auto" }, go, n, el("span", { class: "muted", text: "steps (1 to 1000), each committed through the HARD gate" })));
+  }
+}
+
+function asmNode(id) {
+  return asmRows(A.tree).find((n) => n.id === id);
+}
+
+function renderAsmTree() {
+  const root = $("asm-tree");
+  const rows = asmRows(A.tree, A.collapsed);
+  if (!rows.length) {
+    root.append(el("p", { class: "muted", text: "The plan has no clusters." }));
+    return;
+  }
+  for (const n of rows) {
+    const row = el("div", {
+      class: `asm-row${A.selected === n.id ? " selected" : ""}`, role: "treeitem", id: `asm-c-${n.id}`, "aria-level": n.depth + 1,
+      "aria-selected": String(A.selected === n.id), ...(n.children.length ? { "aria-expanded": String(!A.collapsed.has(n.id)) } : {}),
+    });
+    row.style.paddingLeft = `${n.depth * 14}px`;
+    if (n.children.length) {
+      const t = el("button", { type: "button", text: A.collapsed.has(n.id) ? "+" : "-", "aria-label": `${A.collapsed.has(n.id) ? "Expand" : "Collapse"} ${n.id}` });
+      t.addEventListener("click", () => {
+        if (!A.collapsed.delete(n.id)) A.collapsed.add(n.id);
+        A.sig = "";
+        renderAsm();
+      });
+      row.append(t);
+    }
+    const idb = el("button", { type: "button", class: "asm-id", text: n.id, "aria-label": `Details of ${n.id}` });
+    idb.addEventListener("click", () => openCluster(n.id));
+    row.append(el("span", { class: `asm-status ${n.status}`, text: n.status }), idb, el("span", { text: n.label }));
+    const bits = [n.kind, n.domain, n.region, `${n.own}/${n.total} parts`, n.localText, n.attempts ? `${n.attempts} attempt(s)` : "", `slack ${n.slackText}`].filter(Boolean);
+    row.append(el("span", { class: "asm-meta", text: bits.join(" | ") }));
+    const out = A.card?.candidates?.some((c) => c.out_of_slack) && stepOfCluster(n.id) ? "loosen?" : "";
+    if (out) row.append(el("span", { class: "asm-hint", text: out }));
+    const mk = (text, run, label) => {
+      const b = el("button", { type: "button", text, "aria-label": `${label} ${n.id}` });
+      if (label === "Redo") armed(b, `redo ${n.id}`, run);
+      else b.addEventListener("click", run);
+      return b;
+    };
+    row.append(
+      mk("Select", () => selectCluster(n.id), "Select in KiCad"),
+      mk("Show", () => showCluster(n.id), "Show on the board"),
+      mk("Details", () => openCluster(n.id), "Details of"),
+    );
+    if (n.status !== "todo") row.append(mk("Redo", () => asmPlan("asmPlan", { ops: [{ op: "reset", cluster: n.id }], expected_plan_hash: A.summary.plan_hash }), "Redo"));
+    root.append(row);
+  }
+}
+
+const stepOfCluster = (id) => stepCluster(A.card?.step_id) === id;
+
+async function openCluster(id) {
+  A.selected = id;
+  A.detail = await guarded(api.assembly(sid(), "cluster", { cluster: id }));
+  A.sig = "";
+  renderAsm();
+}
+
+async function selectCluster(id) {
+  const doc = await guarded(api.assembly(sid(), "cluster", { cluster: id }));
+  const refs = (doc?.members || []).map((m) => m.ref);
+  if (!refs.length) {
+    toast("This cluster has no parts to select", true);
+    return;
+  }
+  act("select", () => api.select(sid(), { ids: [], refs, zoom: true }));
+}
+
+async function showCluster(id) {
+  A.shapesFocus = id;
+  await loadShapes();
+  A.sig = "";
+  renderAsm();
+  if (info()?.overlays?.layer) act("asmOverlays", () => api.assemblyOverlays(sid(), { show: true, parts: ASM_BULK.filter((p) => A.parts[p]), focus: id }));
+}
+
+function slackControl(label, current, node, member) {
+  const compact = member !== null;
+  const reviewed = A.summary?.review?.state === "reviewed";
+  const locked = reviewed && !A.editOk;
+  const def = compact ? node.slackShown : node.defaultMm;
+  const isDef = current === null;
+  const shown = isDef ? (compact ? node.slackShown : node.slackShown) : current;
+  const value = shown;
+  const range = el("input", { type: "range", min: 0, max: 5, step: 0.1, value: Math.min(5, value), "aria-label": `${label} slack in mm`, disabled: locked });
+  const num = el("input", { type: "number", min: 0, max: 50, step: 0.1, value: Number(value).toFixed(1), "aria-label": `${label} slack, number`, disabled: locked });
+  const dflt = el("input", { type: "checkbox", checked: isDef, "aria-label": `${label} slack: use the plan default`, disabled: locked });
+  const send = (v) => {
+    clearTimeout(A.slackTimer);
+    A.slackTimer = setTimeout(async () => {
+      A.slackTimer = null;
+      A.editOk = false;
+      await asmPlan("asmPlan", slackOp(node.id, v, A.summary.plan_hash, member));
+    }, 600);
+  };
+  range.addEventListener("input", () => {
+    num.value = Number(range.value).toFixed(1);
+    dflt.checked = false;
+    send(range.value);
+  });
+  num.addEventListener("input", () => {
+    if (num.value === "") return;
+    dflt.checked = false;
+    if (Number(num.value) <= 5) range.value = num.value;
+    send(num.value);
+  });
+  dflt.addEventListener("change", () => send(dflt.checked ? null : num.value));
+  return el("div", { class: "row-actions asm-slack" }, el("span", { text: label }), ...(compact ? [] : [range]), num, el("span", { class: "muted", text: "mm" }), el("label", { class: "chk" }, dflt, ` default (${slackText(def)})`));
+}
+
+function renderAsmDetail() {
+  const box = $("asm-detail");
+  const d = A.detail;
+  const node = A.selected ? asmNode(A.selected) : null;
+  if (!d || !node || d.cluster?.id !== A.selected) return;
+  const c = d.cluster;
+  box.append(el("h4", { text: `${c.id}${c.label ? `: ${c.label}` : ""}` }));
+  box.append(el("p", { class: "muted", text: `${c.status}, ${c.kind}${c.domain ? `, ${c.domain}` : ""}${c.region ? `, region ${c.region}` : ""}${c.origin ? `, made by ${c.origin}` : ""}${c.note ? `. ${c.note}` : ""}` }));
+  const reviewed = A.summary?.review?.state === "reviewed";
+  if (reviewed && !A.editOk) {
+    const ok = el("button", { type: "button", id: "asm-edit-ok", text: "Edit anyway" });
+    ok.addEventListener("click", () => {
+      A.editOk = true;
+      A.sig = "";
+      renderAsm();
+    });
+    box.append(el("div", { class: "alert warn" }, el("span", { class: "grow", text: "Changing slack changes the plan and drops the review." }), ok));
+  }
+  box.append(el("p", { class: "muted", id: "asm-slack-help", text: "Slack: how far this cluster's parts may drift from their staged places in later stages" }));
+  box.append(slackControl("Cluster", node.slackMm, node, null));
+  if (d.members?.length) {
+    const table = el("table", { class: "mini" }, el("thead", {}, el("tr", {}, ...["Part", "Tie", "Via", "Slack"].map((t) => el("th", { text: t, scope: "col" })))));
+    const tb = el("tbody");
+    for (const m of d.members) {
+      const cell = el("td");
+      cell.append(slackControl(m.ref, m.slack_mm ?? null, node, m.ref));
+      tb.append(el("tr", {}, el("td", { text: m.ref }), el("td", { text: m.tie ?? "" }), el("td", { text: m.via ?? "" }), cell));
+    }
+    table.append(tb);
+    box.append(table);
+  }
+  if (d.ties_lost?.length) box.append(el("p", { class: "asm-hint", text: `Ties lost: ${d.ties_lost.join(", ")}` }));
+}
+
+function renderAsmOverlays() {
+  const box = $("asm-overlays");
+  const layer = info()?.overlays?.layer;
+  box.append(el("h3", { text: "Overlays" }));
+  const row = el("div", { class: "row-actions" });
+  for (const p of ASM_BULK) {
+    const cb = el("input", { type: "checkbox", id: `asm-part-${p}`, checked: A.parts[p] });
+    cb.addEventListener("change", () => {
+      A.parts[p] = cb.checked;
+    });
+    row.append(el("label", { class: "chk" }, cb, ` ${p}`));
+  }
+  const show = el("button", { type: "button", id: "asm-show-kicad", text: "Show in KiCad", disabled: !layer, title: layer ? "One undoable step on the overlay layer" : "Choose an overlay layer in the Controls tab first" });
+  show.addEventListener("click", () => act("asmOverlays", () => api.assemblyOverlays(sid(), { show: true, parts: ASM_BULK.filter((p) => A.parts[p]) })));
+  const clr = el("button", { type: "button", id: "asm-clear-kicad", text: "Clear assembly overlays", disabled: !layer });
+  clr.addEventListener("click", () => act("asmOverlays", () => api.assemblyOverlays(sid(), { show: false })));
+  const pic = el("button", { type: "button", id: "asm-pic", "aria-pressed": String(A.shapes !== null), text: A.shapes ? "Hide on the board picture" : "Show on the board picture" });
+  pic.addEventListener("click", async () => {
+    if (A.shapes) {
+      A.shapes = null;
+      renderHits();
+    } else {
+      A.shapesFocus = "";
+      await loadShapes();
+    }
+    A.sig = "";
+    renderAsm();
+  });
+  box.append(row, el("div", { class: "row-actions" }, show, clr, pic));
+  if (!layer) box.append(el("p", { class: "muted", text: "Drawing in KiCad needs an overlay layer; the picture works without." }));
+}
+
+function renderShapes() {
+  const svg = $("pic-shapes");
+  const img = $("board-img");
+  clear(svg);
+  if (!A.shapes || !S.meta || !img.clientWidth) return;
+  const w = img.clientWidth;
+  svg.setAttribute("width", String(w));
+  svg.setAttribute("height", String(img.clientHeight));
+  for (const s of shapesOnPicture(S.meta, A.shapes.shapes, w)) {
+    const poly = document.createElementNS(svg.namespaceURI, "polygon");
+    poly.setAttribute("points", s.attr);
+    poly.setAttribute("class", `${s.kind}${s.focus || (A.shapesFocus && s.cluster === A.shapesFocus) ? " focus" : ""}`);
+    const t = document.createElementNS(svg.namespaceURI, "title");
+    t.textContent = s.label;
+    poly.append(t);
+    svg.append(poly);
+  }
+}
+
+/** The assembly asks for a person: draw the cluster in KiCad once per step, when an overlay layer is chosen. */
+function asmEscalate(d) {
+  const e = asmEscalationFocus(d, info(), A.seen);
+  if (!e) return;
+  A.seen = e.key;
+  api.assemblyOverlays(sid(), { show: true, parts: ["regions", "bodies"], ...(e.focus ? { focus: e.focus } : {}) }).catch(() => {});
+}
+
 // ---- AI chat: a model the person picked, working through the copperlint tools ---------------------------------
 
 const CHAT_KEY = "copperlint-chat";
@@ -1381,7 +1905,7 @@ function wireChat() {
 
 // ---- tabs ----------------------------------------------------------------------------------------------------
 
-const TABS = ["flow", "detail", "log", "history", "controls", "agents", "chat"];
+const TABS = ["flow", "asm", "detail", "log", "history", "controls", "agents", "chat"];
 
 function setTab(name, focus = false) {
   S.tab = name;
@@ -1398,6 +1922,7 @@ function setTab(name, focus = false) {
     S.accountingTimer = setInterval(renderAgents, 10000);
   }
   if (name === "chat") refreshChats();
+  if (name === "asm") loadAssembly(true).then(renderAsm);
   renderLog();
   renderHistory();
   renderFlow();
@@ -1493,6 +2018,7 @@ function onEvent(type, data) {
     return;
   }
   const effects = reduce(S.model, type, data, new Date().toISOString());
+  if (type === "assembly" && data.session === sid()) asmEscalate(data);
   if (type === "selection" && data.session === sid()) {
     applyFilters(S.shown[S.selected]?.id);
   }
@@ -1560,7 +2086,7 @@ function wire() {
   $("l-prev").addEventListener("click", () => selectRow((S.page - 1) * PAGE_SIZE));
   $("l-next").addEventListener("click", () => selectRow((S.page + 1) * PAGE_SIZE));
   $("theme-btn2").addEventListener("click", () => $("theme-btn").click());
-  const keys = [["/", "Focus the ref filter"], ["j / k", "Next / previous violation"], ["Enter or s", "Select the violation in KiCad and zoom"], ["l", "Lint now"], ["p", "Pause or resume agents"], ["1 - 7", "Flow, Detail, Action log, History, Controls, Agents, AI chat"], ["?", "This list"], ["Esc", "Close a dialog"]];
+  const keys = [["/", "Focus the ref filter"], ["j / k", "Next / previous violation"], ["Enter or s", "Select the violation in KiCad and zoom"], ["l", "Lint now"], ["p", "Pause or resume agents"], ["1 - 8", "Flow, Assembly, Detail, Action log, History, Controls, Agents, AI chat"], ["?", "This list"], ["Esc", "Close a dialog"]];
   $("help-list").append(...keys.flatMap(([k, d]) => [el("dt", { text: k }), el("dd", { text: d })]));
   $("flow-open").addEventListener("click", () => setTab("flow", true));
   $("help-btn").addEventListener("click", () => $("help-dlg").showModal());
@@ -1588,7 +2114,7 @@ function wire() {
     else if (k === "l") C.lint.click();
     else if (k === "p") (info()?.agents?.paused ? $("b-resume") : $("b-pause")).click();
     else if (k === "?") $("help-dlg").showModal();
-    else if (/^[1-7]$/.test(k)) setTab(TABS[Number(k) - 1]);
+    else if (/^[1-8]$/.test(k)) setTab(TABS[Number(k) - 1]);
     else return;
     e.preventDefault();
   });
