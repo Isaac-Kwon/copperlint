@@ -13,7 +13,7 @@ from copperlint.rules.report import page
 
 from .conftest import BOARD, EXAMPLE_REPORT, Running
 
-PARAMS = {"sid": "s1", "job": "job-1", "n": "1"}
+PARAMS = {"sid": "s1", "job": "job-1", "n": "1", "cid": "c1"}
 
 
 def _concrete(pattern: str) -> str:

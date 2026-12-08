@@ -95,6 +95,7 @@
         <button role="tab" id="tab-history" aria-controls="p-history" aria-selected="false" tabindex="-1" type="button">History</button>
         <button role="tab" id="tab-controls" aria-controls="p-controls" aria-selected="false" tabindex="-1" type="button">Controls</button>
         <button role="tab" id="tab-agents" aria-controls="p-agents" aria-selected="false" tabindex="-1" type="button">Agents</button>
+        <button role="tab" id="tab-chat" aria-controls="p-chat" aria-selected="false" tabindex="-1" type="button">AI chat</button>
       </div>
       <div id="p-flow" role="tabpanel" aria-labelledby="tab-flow" tabindex="0" hidden></div>
       <div id="p-detail" role="tabpanel" aria-labelledby="tab-detail" tabindex="0"></div>
@@ -102,6 +103,52 @@
       <div id="p-history" role="tabpanel" aria-labelledby="tab-history" tabindex="0" hidden></div>
       <div id="p-controls" role="tabpanel" aria-labelledby="tab-controls" tabindex="0" hidden></div>
       <div id="p-agents" role="tabpanel" aria-labelledby="tab-agents" tabindex="0" hidden></div>
+      <div id="p-chat" role="tabpanel" aria-labelledby="tab-chat" hidden>
+        <div class="chat-head">
+          <label class="lbl">Chat <select id="chat-pick" aria-label="Chat"></select></label>
+          <button id="chat-new" type="button" title="Start another chat on this board">New</button>
+          <button id="chat-close" type="button" title="End this chat (an open transaction is committed through the HARD gate)">End</button>
+          <span id="chat-status" class="muted" role="status" aria-live="polite"></span>
+        </div>
+        <details id="chat-setup" class="chat-setup">
+          <summary>Model and role</summary>
+          <label class="col">Service <select id="chat-preset"></select></label>
+          <label class="col">Endpoint <input id="chat-endpoint" type="text" autocomplete="off" spellcheck="false" placeholder="base URL of the server"></label>
+          <label id="chat-httprow" class="chk"><input id="chat-http" type="checkbox"> Allow plain http to this server (unencrypted: only on a network you trust)</label>
+          <div id="chat-keyrow">
+            <label class="col">API key <input id="chat-key" type="password" autocomplete="off" spellcheck="false" data-lpignore="true" data-1p-ignore placeholder="kept in daemon memory only"></label>
+            <label class="col">or the name of an environment variable holding it <input id="chat-keyenv" type="text" autocomplete="off" spellcheck="false" placeholder="ANTHROPIC_API_KEY"></label>
+          </div>
+          <div class="chat-model">
+            <label class="col grow">Model <input id="chat-model" type="text" list="chat-models" autocomplete="off" spellcheck="false" placeholder="qwen3:14b"></label>
+            <datalist id="chat-models"></datalist>
+            <button id="chat-load" type="button">Load models</button>
+          </div>
+          <label class="col">Role <select id="chat-role">
+            <option value="placer">Placer: fix the lint report in undoable steps</option>
+            <option value="planner">Planner: propose cited design intent</option>
+            <option value="flow">Flow: schematic to placed board</option>
+            <option value="ask">Ask only: no board changes</option>
+          </select></label>
+          <label id="chat-ctxrow" class="col">Context length (Ollama num_ctx) <input id="chat-ctx" type="number" min="2048" max="1048576" step="1024" value="16384"></label>
+          <label class="col">Standing instructions (optional) <textarea id="chat-instr" rows="2" maxlength="4000" spellcheck="false"></textarea></label>
+          <p id="chat-where" class="muted"></p>
+          <p class="end"><button id="chat-start" type="button">Start chat</button></p>
+        </details>
+        <div id="chat-log" class="chat-log" aria-label="Conversation" aria-live="polite" tabindex="0"></div>
+        <div id="chat-quick" class="chat-quick"></div>
+        <div class="chat-input">
+          <label class="grow"><span class="sr">Message</span><textarea id="chat-text" rows="3" maxlength="8000" placeholder="Ask, or tell the AI what to fix. Enter sends, Shift+Enter adds a line." disabled></textarea></label>
+          <span class="chat-btns">
+            <button id="chat-send" type="button" disabled>Send</button>
+            <button id="chat-stop" type="button" hidden>Stop</button>
+          </span>
+        </div>
+        <div class="chat-foot muted">
+          <span id="chat-usage" class="grow"></span>
+          <button id="chat-sent" type="button" disabled>What was sent</button>
+        </div>
+      </div>
     </aside>
   </div>
   <div id="toasts" role="status" aria-live="polite"></div>
@@ -128,6 +175,12 @@
       <button id="ask-rollback" type="button">Roll back agent work</button>
       <button id="ask-cancel" type="button">Cancel</button>
     </p>
+  </dialog>
+  <dialog id="sent-dlg" aria-labelledby="sent-title" class="wide">
+    <h2 id="sent-title">What was sent to the model</h2>
+    <p id="sent-note" class="muted"></p>
+    <pre id="sent-body" class="sent-body"></pre>
+    <p class="end"><button id="sent-prev" type="button">Older</button> <button id="sent-next" type="button">Newer</button> <button id="sent-close" type="button">Close</button></p>
   </dialog>
   <dialog id="help-dlg" aria-labelledby="help-title">
     <h2 id="help-title">Keyboard</h2>

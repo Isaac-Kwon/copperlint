@@ -13,6 +13,7 @@ import traceback
 from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import TYPE_CHECKING
 from urllib.parse import parse_qs
 
 from copperlint.daemon import api
@@ -30,6 +31,9 @@ from copperlint.daemon.security import (
 )
 from copperlint.daemon.service import Daemon
 from copperlint.daemon.wire import Request, Response
+
+if TYPE_CHECKING:
+    from copperlint.chat.manager import ChatManager
 
 LOOPBACK = "127.0.0.1"
 _LINGER_MAX = 8 * 1024 * 1024  # most unread request body drained before closing
@@ -104,6 +108,23 @@ class DaemonServer(ThreadingHTTPServer):
         self.logger.addHandler(self._log_handler)
         daemon.on_shutdown = self._stop_serving
         self._idle_stop = threading.Event()
+        self._chats: ChatManager | None = None
+        self._chats_lock = threading.Lock()
+
+    @property
+    def chats(self) -> ChatManager:
+        """The chat panel's chats, made on first use (tests may set their own)."""
+        with self._chats_lock:
+            if self._chats is None:
+                from copperlint.chat.manager import ChatManager
+
+                self._chats = ChatManager(self.daemon)
+            return self._chats
+
+    @chats.setter
+    def chats(self, manager: ChatManager) -> None:
+        with self._chats_lock:
+            self._chats = manager
 
     # ---- lifecycle
     def _stop_serving(self) -> None:

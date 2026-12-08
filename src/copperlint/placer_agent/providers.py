@@ -7,8 +7,10 @@ never written to a log or a file.
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
+import socket
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -18,7 +20,11 @@ from typing import Any, Protocol
 
 JsonDict = dict[str, Any]
 
-DEFAULT_ENDPOINTS = {"openai": "http://127.0.0.1:11434/v1", "anthropic": "https://api.anthropic.com"}
+DEFAULT_ENDPOINTS = {
+    "openai": "http://127.0.0.1:11434/v1",
+    "anthropic": "https://api.anthropic.com",
+    "ollama": "http://127.0.0.1:11434",
+}
 DEFAULT_KEY_ENV = {"anthropic": "ANTHROPIC_API_KEY"}
 ANTHROPIC_VERSION = "2023-06-01"
 LOCAL_HOSTS = ("127.0.0.1", "localhost", "::1", "[::1]")
@@ -57,6 +63,11 @@ class ProviderConfig:
     model: str | None = None
     api_key_env: str | None = None
     timeout_s: float = 120.0
+    allow_http: bool = False
+    """Allow plain http to a host that is neither this machine nor a Tailscale address (the person
+    trusts the network, e.g. a LAN). Off by default."""
+    api_key: str = field(default="", repr=False)
+    """A key held in memory only (the chat panel); wins over ``api_key_env``. Never logged or written."""
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None, **flags: Any) -> ProviderConfig:
@@ -74,6 +85,7 @@ class ProviderConfig:
             model=pick("model", "COPPERLINT_AGENT_MODEL"),
             api_key_env=pick("api_key_env", "COPPERLINT_AGENT_API_KEY_ENV"),
             timeout_s=float(timeout) if timeout is not None else 120.0,
+            allow_http=bool(flags.get("allow_http")),
         )
 
 
@@ -82,14 +94,78 @@ def is_local(endpoint: str) -> bool:
     return host in ("127.0.0.1", "localhost", "::1")
 
 
-def check_endpoint(endpoint: str) -> None:
+TAILNET_NETS = (ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48"))
+"""Tailscale's address ranges: traffic to them runs inside WireGuard, so plain http is encrypted."""
+
+
+def _ip(text: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    try:
+        return ipaddress.ip_address(text.split("%", 1)[0])
+    except ValueError:
+        return None
+
+
+def _in_tailnet(addr: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    return any(addr.version == n.version and addr in n for n in TAILNET_NETS)
+
+
+def is_tailnet(endpoint: str, resolve: Callable[[str], list[str]] | None = None) -> bool:
+    """A Tailscale peer: an address in the tailnet ranges, a MagicDNS name (``*.ts.net``), or a short
+    MagicDNS name (one label, e.g. ``gpu-box``) that resolves only to tailnet addresses. Dotted names
+    other than ``*.ts.net`` are not looked up."""
+    host = (urllib.parse.urlsplit(endpoint).hostname or "").rstrip(".").lower()
+    if not host:
+        return False
+    if host.endswith(".ts.net"):
+        return True
+    addr = _ip(host)
+    if addr is not None:
+        return _in_tailnet(addr)
+    if "." in host:
+        return False
+
+    def lookup(name: str) -> list[str]:
+        try:
+            return [str(i[4][0]) for i in socket.getaddrinfo(name, None)]
+        except OSError:
+            return []
+
+    addrs = [a for a in (_ip(x) for x in (resolve or lookup)(host)) if a is not None]
+    return bool(addrs) and all(_in_tailnet(a) for a in addrs)
+
+
+def is_private(endpoint: str) -> bool:
+    """A literal private address (LAN, link-local, unique local)."""
+    addr = _ip(urllib.parse.urlsplit(endpoint).hostname or "")
+    return addr is not None and (addr.is_private or addr.is_link_local) and not addr.is_loopback
+
+
+def transport(endpoint: str, allow_http: bool = False) -> str:
+    """How board data travels: ``local``, ``tailnet``, ``https`` or ``http`` (plain, allowed by the person).
+    Raises ``ProviderError`` for an endpoint that may not be used."""
     parts = urllib.parse.urlsplit(endpoint)
     if parts.scheme not in ("http", "https") or not parts.hostname:
         raise ProviderError(f"endpoint must be an http(s) URL, got {endpoint!r}")
     if parts.username or parts.password:
         raise ProviderError("put no credentials in the endpoint URL; name an environment variable instead")
-    if parts.scheme == "http" and not is_local(endpoint):
-        raise ProviderError("a remote endpoint must use https (board data would travel unencrypted)")
+    if is_local(endpoint):
+        return "local"
+    if is_tailnet(endpoint):
+        return "tailnet"
+    if parts.scheme == "https":
+        return "https"
+    if allow_http:
+        return "http"
+    raise ProviderError(
+        f"{parts.hostname} is another machine and the endpoint uses plain http, so board data would travel "
+        "unencrypted. Use https, a Tailscale address (100.x.y.z or a *.ts.net name; Tailscale encrypts "
+        "it), or allow plain http for this server (the chat's 'Allow plain http' box, agent-place "
+        "--allow-http)."
+    )
+
+
+def check_endpoint(endpoint: str, allow_http: bool = False) -> None:
+    transport(endpoint, allow_http)
 
 
 class MockProvider:
@@ -120,16 +196,16 @@ class MockProvider:
 class _HttpProvider:
     name = ""
 
-    def __init__(self, cfg: ProviderConfig) -> None:
-        if not cfg.model:
+    def __init__(self, cfg: ProviderConfig, *, require_model: bool = True) -> None:
+        if not cfg.model and require_model:
             raise ProviderError(f"--model is required for provider {self.name}")
-        self.model = cfg.model
+        self.model = cfg.model or ""
         self.endpoint = (cfg.endpoint or DEFAULT_ENDPOINTS[self.name]).rstrip("/")
-        check_endpoint(self.endpoint)
+        self.transport = transport(self.endpoint, cfg.allow_http)
         self.timeout_s = cfg.timeout_s
         key_env = cfg.api_key_env or DEFAULT_KEY_ENV.get(self.name)
-        self._key = ""
-        if key_env:
+        self._key = cfg.api_key
+        if key_env and not self._key:
             self._key = os.environ.get(key_env, "")
             if not self._key and cfg.api_key_env:
                 raise ProviderError(f"environment variable {key_env} (named by --api-key-env) is not set")
@@ -138,14 +214,21 @@ class _HttpProvider:
                 "the anthropic provider needs an API key: set ANTHROPIC_API_KEY or --api-key-env"
             )
         handlers: list[urllib.request.BaseHandler] = []
-        if is_local(self.endpoint):
-            handlers.append(urllib.request.ProxyHandler({}))  # never route loopback through a proxy
+        if self.transport in ("local", "tailnet") or is_private(self.endpoint):
+            # loopback, a tailnet peer or a LAN address: a system proxy cannot reach them
+            handlers.append(urllib.request.ProxyHandler({}))
         self._opener = urllib.request.build_opener(*handlers)
 
     def _post(self, url: str, headers: dict[str, str], body: JsonDict) -> JsonDict:
-        data = json.dumps(body).encode("utf-8")
-        req = urllib.request.Request(url, data=data, method="POST")
-        req.add_header("Content-Type", "application/json")
+        return self._send(url, headers, json.dumps(body).encode("utf-8"))
+
+    def _get(self, url: str, headers: dict[str, str]) -> JsonDict:
+        return self._send(url, headers, None)
+
+    def _send(self, url: str, headers: dict[str, str], data: bytes | None) -> JsonDict:
+        req = urllib.request.Request(url, data=data, method="GET" if data is None else "POST")
+        if data is not None:
+            req.add_header("Content-Type", "application/json")
         req.add_header("Accept", "application/json")
         for k, v in headers.items():
             req.add_header(k, v)

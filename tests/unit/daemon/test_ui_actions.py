@@ -293,6 +293,7 @@ def test_every_cookie_write_needs_the_csrf_header_and_a_same_origin(ui: Ui, rout
         .replace("(?P<sid>s[1-9][0-9]*)", sid)
         .replace("(?P<job>[A-Za-z0-9_-]{1,64})", "job-1")
         .replace("(?P<n>[0-9]{1,9})", "1")
+        .replace("(?P<cid>c[1-9][0-9]{0,8})", "c1")
         .replace("\\", "")
     )
     for csrf in (None, "wrong"):

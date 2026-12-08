@@ -68,6 +68,12 @@ def add_parser(sub: Any) -> None:
     g.add_argument(
         "--request-timeout", type=float, dest="timeout_s", help="seconds per model request (default 120)"
     )
+    g.add_argument(
+        "--allow-http",
+        action="store_true",
+        help="allow plain http to another machine (a LAN you trust); this machine and Tailscale addresses "
+        "never need it",
+    )
     b = p.add_argument_group("budgets")
     b.add_argument("--max-turns", type=int, default=_D.max_turns)
     b.add_argument("--max-tokens", type=int, default=_D.max_tokens, help="input plus output tokens")
@@ -165,6 +171,7 @@ def run(ns: argparse.Namespace) -> int:
         model=ns.model,
         api_key_env=ns.api_key_env,
         timeout_s=ns.timeout_s,
+        allow_http=ns.allow_http,
     )
     board: Path | None = ns.board
     out: Path | None = ns.out
@@ -196,6 +203,8 @@ def run(ns: argparse.Namespace) -> int:
         return EXIT_ERROR
     if provider.endpoint:
         where = "this machine" if is_local(provider.endpoint) else provider.endpoint
+        how = {"tailnet": " over Tailscale", "http": " over plain http, unencrypted"}
+        where += how.get(getattr(provider, "transport", ""), "")
         print(
             f"board data will be sent to {where} ({provider.name}, model {provider.model})", file=sys.stderr
         )

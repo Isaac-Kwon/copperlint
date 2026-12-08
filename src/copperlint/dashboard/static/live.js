@@ -3,7 +3,8 @@
 import { ApiError, createApi, openEvents } from "./api.js";
 import { $, clear, dl, el } from "./dom.js";
 import {
-  COLUMNS, PAGE_SIZE, REPORT_PAGE, MAX_REPORT_PAGES, accountingRow, boxOnPicture, connectionView, controlsState,
+  CHAT_QUICK, COLUMNS, PAGE_SIZE, REPORT_PAGE, MAX_REPORT_PAGES, accountingRow, boxOnPicture, chatArgsText,
+  chatResultText, connectionView, controlsState, endpointKind,
   distinctRules, errorText, filterViolations, flowView, fmt, hitTest, logEntryLine, newModel, overlayLayerOptions, pageOf,
   reduce, resultText, scoreView, selectedRowIds, sessionFromSearch, sessionLabel, sortViolations, trendLabel,
   trendSeries,
@@ -215,6 +216,7 @@ async function refreshAll() {
   await loadFlow();
   updatePictures();
   renderAll();
+  if (S.tab === "chat" || CH.sessionOf !== null) refreshChats();
   if (!S.model.active) openNewDialog();
 }
 
@@ -892,9 +894,357 @@ function renderFlow() {
   root.scrollTop = keep;
 }
 
+// ---- AI chat: a model the person picked, working through the copperlint tools ---------------------------------
+
+const CHAT_KEY = "copperlint-chat";
+const CH = {
+  id: null, // chat id (c1, ...) shown in the panel
+  info: null, // the chat summary from the daemon
+  list: [], // chats of the active board session
+  count: 0, // items rendered
+  calls: {}, // tool call id -> {name, args}
+  poll: null,
+  key: "", // API key typed in this page; never stored in the browser
+  sent: [],
+  sentAt: 0,
+  sessionOf: null,
+  presets: [], // services offered, from the daemon
+  sending: false, // a message is on its way (a second Enter must not send it twice)
+};
+
+function chatPrefs() {
+  try {
+    return JSON.parse(localStorage.getItem(CHAT_KEY) || "{}") || {};
+  } catch {
+    return {};
+  }
+}
+
+function saveChatPrefs() {
+  const p = {
+    preset: $("chat-preset").value,
+    endpoint: $("chat-endpoint").value.trim(),
+    model: $("chat-model").value.trim(),
+    role: $("chat-role").value,
+    num_ctx: Number($("chat-ctx").value) || 16384,
+    keyEnv: $("chat-keyenv").value.trim(),
+    instructions: $("chat-instr").value,
+  };
+  try {
+    localStorage.setItem(CHAT_KEY, JSON.stringify(p));
+  } catch { /* storage may be disabled */ }
+}
+
+const NO_PRESET = { id: "custom", label: "OpenAI-compatible server", provider: "openai", endpoint: "", key_env: "" };
+const presetOf = (id) => CH.presets.find((p) => p.id === id) ?? CH.presets[0] ?? NO_PRESET;
+const needsKey = (p) => p.key_env !== undefined;
+
+function applyPreset(id, load = true) {
+  const p = presetOf(id);
+  $("chat-preset").value = p.id;
+  $("chat-endpoint").value = p.endpoint;
+  $("chat-keyenv").value = p.key_env ?? "";
+  $("chat-model").value = p.model ?? "";
+  clear($("chat-models"));
+  $("chat-http").checked = false;
+  renderChatSetup();
+  if (load && !needsKey(p) && p.endpoint) loadModels(true);
+}
+
+function renderChatSetup() {
+  const p = presetOf($("chat-preset").value);
+  $("chat-keyrow").hidden = !needsKey(p);
+  $("chat-ctxrow").hidden = p.provider !== "ollama";
+  const ep = $("chat-endpoint").value.trim();
+  const kind = ep ? endpointKind(ep) : "";
+  $("chat-httprow").hidden = kind !== "http" && kind !== "name";
+  const ollamaNote = p.provider === "ollama" && kind && kind !== "local" ? " On that machine Ollama must listen beyond itself: set OLLAMA_HOST=0.0.0.0 and restart it." : "";
+  const where = {
+    "": p.provider === "ollama" ? "Enter the base URL of the Ollama server, for example its Tailscale address 100.x.y.z with port 11434." : "Enter the server's base URL.",
+    bad: "The endpoint must be an http or https URL.",
+    local: "The model runs on this machine; board data stays here.",
+    tailnet: `Tailscale address: board data goes to ${ep} inside your tailnet, which Tailscale encrypts, so http is fine.`,
+    name: `${ep}: a Tailscale MagicDNS name works over http (the daemon checks it resolves to a tailnet address). Any other host needs https or the box above.`,
+    https: `Board data (parts, positions, lint findings) is sent to ${ep} over https.`,
+    http: $("chat-http").checked ? `Board data is sent to ${ep} over plain http, unencrypted.` : `Plain http to another machine is refused unless you allow it above. Prefer https or the machine's Tailscale address.`,
+  }[kind];
+  $("chat-where").textContent = where + ollamaNote;
+}
+
+function chatSettings() {
+  const p = presetOf($("chat-preset").value);
+  const s = {
+    provider: p.provider,
+    endpoint: $("chat-endpoint").value.trim(),
+    model: $("chat-model").value.trim(),
+    role: $("chat-role").value,
+    instructions: $("chat-instr").value.trim(),
+  };
+  if (!$("chat-httprow").hidden && $("chat-http").checked) s.allow_http = true;
+  if (p.provider === "ollama") s.num_ctx = Math.round(Number($("chat-ctx").value) || 16384);
+  if (needsKey(p)) {
+    CH.key = $("chat-key").value.trim();
+    if (CH.key) s.api_key = CH.key;
+    else if ($("chat-keyenv").value.trim()) s.api_key_env = $("chat-keyenv").value.trim();
+  }
+  return s;
+}
+
+async function loadModels(quiet = false) {
+  const btn = $("chat-load");
+  btn.disabled = true;
+  try {
+    const doc = await api.chatModels(chatSettings());
+    const list = $("chat-models");
+    clear(list);
+    for (const m of doc.models) list.append(el("option", { value: m }));
+    if (!$("chat-model").value.trim() && doc.models.length) $("chat-model").value = doc.models[0];
+    if (!quiet) toast(doc.models.length ? `${doc.models.length} models at ${doc.endpoint}` : `No models at ${doc.endpoint}`);
+  } catch (e) {
+    if (!quiet) toast(errorText(e), true);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function resetChatView() {
+  CH.count = 0;
+  CH.calls = {};
+  clear($("chat-log"));
+}
+
+async function refreshChats() {
+  const id = sid();
+  if (CH.sessionOf !== id) {
+    CH.sessionOf = id;
+    CH.id = null;
+    CH.info = null;
+    resetChatView();
+  }
+  const doc = id ? await guarded(api.chats(id)) : null;
+  CH.list = doc?.chats ?? [];
+  if (CH.id && !CH.list.some((c) => c.chat === CH.id)) {
+    CH.id = null;
+    CH.info = null;
+    resetChatView();
+  }
+  if (!CH.id && CH.list.length) CH.id = CH.list.at(-1).chat;
+  if (CH.id) await chatSync();
+  renderChat();
+}
+
+async function chatSync() {
+  const cid = CH.id;
+  if (!cid) return;
+  let doc;
+  try {
+    doc = await api.chatView(cid, CH.count);
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 404) {
+      CH.id = null;
+      CH.info = null;
+      resetChatView();
+      renderChat();
+      return;
+    }
+    return;
+  }
+  if (cid !== CH.id) return;
+  CH.info = doc;
+  const log = $("chat-log");
+  const atEnd = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
+  for (const item of doc.items) {
+    if (item.n !== CH.count) continue;
+    log.append(chatItem(item));
+    CH.count += 1;
+  }
+  if (atEnd) log.scrollTop = log.scrollHeight;
+  clearTimeout(CH.poll);
+  CH.poll = doc.status !== "idle" ? setTimeout(chatSync, 1000) : null;
+  renderChat();
+}
+
+function chatItem(m) {
+  if (m.role === "user") return el("div", { class: "msg user", text: m.text });
+  if (m.role === "notice") return el("div", { class: `msg notice${m.error ? " bad" : ""}`, role: m.error ? "alert" : null, text: m.text });
+  if (m.role === "assistant") {
+    for (const c of m.calls || []) CH.calls[c.id] = c;
+    const box = el("div", { class: "msg ai" });
+    if (m.text) box.append(m.text);
+    else if (!m.calls?.length) box.append(el("span", { class: "muted", text: "(no reply)" }));
+    else box.append(el("span", { class: "muted", text: `calls ${m.calls.map((c) => c.name).join(", ")}` }));
+    if (m.thinking) box.append(el("details", {}, el("summary", { text: "Reasoning" }), el("pre", { text: m.thinking })));
+    return box;
+  }
+  const call = CH.calls[m.id] ?? { name: m.name, args: {} };
+  let pretty = m.text;
+  try {
+    pretty = JSON.stringify(JSON.parse(m.text), null, 1);
+  } catch { /* keep the raw text */ }
+  const args = chatArgsText(call.args);
+  return el(
+    "details",
+    { class: `tool${m.error ? " bad" : ""}` },
+    el("summary", {}, el("span", { class: "tname", text: m.name }), args ? ` ${args}` : "", ` : ${chatResultText(m.text, m.error)}`),
+    el("pre", { text: `arguments ${JSON.stringify(call.args, null, 1)}` }),
+    el("pre", { text: pretty.length > 6000 ? `${pretty.slice(0, 6000)}\n...` : pretty }),
+  );
+}
+
+function renderChat() {
+  const pick = $("chat-pick");
+  clear(pick);
+  if (!CH.list.length) pick.append(el("option", { value: "", text: "(none yet)" }));
+  for (const c of CH.list) pick.append(el("option", { value: c.chat, text: `${c.chat}: ${c.title} (${c.model})` }));
+  pick.value = CH.id ?? "";
+  const i = CH.info;
+  const busy = !!i && i.status !== "idle";
+  const report = info()?.mode === "report";
+  $("chat-close").disabled = !CH.id;
+  $("chat-text").disabled = !CH.id || busy;
+  $("chat-send").disabled = !CH.id || busy;
+  $("chat-stop").hidden = !busy;
+  $("chat-sent").disabled = !CH.id || !i?.usage?.requests;
+  $("chat-start").disabled = !sid();
+  const st = $("chat-status");
+  st.textContent = !sid() ? "Open a board first." : !i ? "" : busy ? (i.status === "stopping" ? "stopping" : "working") : `${i.role}, ${i.model}`;
+  st.classList.toggle("chat-working", busy);
+  const via = { local: "on this machine", tailnet: `${i?.endpoint} (Tailscale)`, http: `${i?.endpoint} (plain http)` }[i?.transport] ?? i?.endpoint;
+  $("chat-usage").textContent = i ? `${via} | usage ${i.usage.in} in, ${i.usage.out} out, ${i.usage.requests} requests` : "";
+  if (!CH.id && !$("chat-setup").open) $("chat-setup").open = true;
+  for (const b of $("chat-quick").querySelectorAll("button")) b.disabled = !CH.id || busy || (report && b.dataset.writes === "1");
+}
+
+async function startChat() {
+  const id = sid();
+  if (!id) return toast("Open a board first.", true);
+  const s = chatSettings();
+  if (!s.model) return toast("Choose a model first (Load models lists what the server has).", true);
+  saveChatPrefs();
+  $("chat-start").disabled = true;
+  try {
+    const doc = await api.chatCreate(id, s);
+    CH.id = doc.chat;
+    CH.info = doc;
+    resetChatView();
+    $("chat-setup").open = false;
+    await refreshChats();
+    $("chat-text").focus();
+  } catch (e) {
+    toast(errorText(e), true);
+  } finally {
+    renderChat();
+  }
+}
+
+async function sendChat(text) {
+  const t = (text ?? $("chat-text").value).trim();
+  if (!t || !CH.id || CH.sending || (CH.info && CH.info.status !== "idle")) return;
+  CH.sending = true;
+  if (text === undefined) $("chat-text").value = "";
+  try {
+    await api.chatSend(CH.id, t);
+    await chatSync();
+  } catch (e) {
+    if (text === undefined && !$("chat-text").value) $("chat-text").value = t;
+    toast(errorText(e), true);
+  } finally {
+    CH.sending = false;
+  }
+}
+
+async function showSent(step = 0) {
+  if (!CH.id) return;
+  if (step === 0) {
+    const doc = await guarded(api.chatSent(CH.id));
+    CH.sent = doc?.requests ?? [];
+    CH.sentAt = CH.sent.length - 1;
+  } else {
+    CH.sentAt = Math.max(0, Math.min(CH.sent.length - 1, CH.sentAt + step));
+  }
+  const r = CH.sent[CH.sentAt];
+  $("sent-note").textContent = r
+    ? `Request ${r.request} of this chat (${CH.sentAt + 1} of the last ${CH.sent.length} kept) to ${r.url}. Headers sent: ${r.headers.join(", ")} (values not shown).`
+    : "Nothing was sent yet.";
+  $("sent-body").textContent = r ? JSON.stringify(r.body, null, 1) : "";
+  $("sent-prev").disabled = CH.sentAt <= 0;
+  $("sent-next").disabled = CH.sentAt >= CH.sent.length - 1;
+  if (!$("sent-dlg").open) $("sent-dlg").showModal();
+}
+
+async function buildChat() {
+  wireChat();
+  const doc = await guarded(api.chatPresets());
+  CH.presets = doc?.presets ?? [];
+  const sel = $("chat-preset");
+  for (const p of CH.presets) sel.append(el("option", { value: p.id, text: p.label }));
+  const prefs = chatPrefs();
+  applyPreset(prefs.preset ?? "ollama", false);
+  if (prefs.endpoint) $("chat-endpoint").value = prefs.endpoint;
+  if (prefs.model) $("chat-model").value = prefs.model;
+  if (prefs.role) $("chat-role").value = prefs.role;
+  if (prefs.num_ctx) $("chat-ctx").value = String(prefs.num_ctx);
+  if (prefs.keyEnv !== undefined && needsKey(presetOf(sel.value))) $("chat-keyenv").value = prefs.keyEnv;
+  if (prefs.instructions) $("chat-instr").value = prefs.instructions;
+  renderChatSetup();
+  if (!needsKey(presetOf(sel.value)) && $("chat-endpoint").value.trim()) loadModels(true);
+}
+
+function wireChat() {
+  const sel = $("chat-preset");
+  const quick = $("chat-quick");
+  for (const [label, text] of CHAT_QUICK) {
+    const b = el("button", { type: "button", title: text, text: label, "data-writes": label === "Fix HARD" || label === "Place, then polish" ? "1" : null });
+    b.addEventListener("click", () => sendChat(text));
+    quick.append(b);
+  }
+  sel.addEventListener("change", () => applyPreset(sel.value));
+  $("chat-endpoint").addEventListener("input", renderChatSetup);
+  $("chat-http").addEventListener("change", renderChatSetup);
+  $("chat-load").addEventListener("click", () => loadModels(false));
+  $("chat-start").addEventListener("click", startChat);
+  $("chat-new").addEventListener("click", () => {
+    $("chat-setup").open = true;
+    $("chat-model").focus();
+  });
+  $("chat-close").addEventListener("click", async () => {
+    if (!CH.id) return;
+    try {
+      await api.chatClose(CH.id);
+    } catch (e) {
+      toast(errorText(e), true);
+    }
+    CH.id = null;
+    CH.info = null;
+    resetChatView();
+    refreshChats();
+  });
+  $("chat-pick").addEventListener("change", (e) => {
+    CH.id = e.target.value || null;
+    CH.info = null;
+    resetChatView();
+    refreshChats();
+  });
+  $("chat-send").addEventListener("click", () => sendChat());
+  $("chat-stop").addEventListener("click", async () => {
+    if (CH.id) await api.chatStop(CH.id).catch((e) => toast(errorText(e), true));
+    chatSync();
+  });
+  $("chat-text").addEventListener("keydown", (e) => {
+    // isComposing / 229: the Enter that ends a Korean or Japanese IME composition must not send
+    if (e.key !== "Enter" || e.shiftKey || e.isComposing || e.keyCode === 229) return;
+    e.preventDefault();
+    sendChat();
+  });
+  $("chat-sent").addEventListener("click", () => showSent(0));
+  $("sent-prev").addEventListener("click", () => showSent(-1));
+  $("sent-next").addEventListener("click", () => showSent(1));
+  $("sent-close").addEventListener("click", () => $("sent-dlg").close());
+}
+
 // ---- tabs ----------------------------------------------------------------------------------------------------
 
-const TABS = ["flow", "detail", "log", "history", "controls", "agents"];
+const TABS = ["flow", "detail", "log", "history", "controls", "agents", "chat"];
 
 function setTab(name, focus = false) {
   S.tab = name;
@@ -910,6 +1260,7 @@ function setTab(name, focus = false) {
     renderAgents();
     S.accountingTimer = setInterval(renderAgents, 10000);
   }
+  if (name === "chat") refreshChats();
   renderLog();
   renderHistory();
   renderFlow();
@@ -997,6 +1348,13 @@ function stopProbe() {
 }
 
 function onEvent(type, data) {
+  if (type === "chat") {
+    if (data.session === sid() && (data.chat === CH.id || !CH.list.some((c) => c.chat === data.chat))) {
+      if (data.chat === CH.id) chatSync();
+      else if (S.tab === "chat") refreshChats();
+    }
+    return;
+  }
   const effects = reduce(S.model, type, data, new Date().toISOString());
   if (type === "selection" && data.session === sid()) {
     applyFilters(S.shown[S.selected]?.id);
@@ -1056,7 +1414,7 @@ function wire() {
   $("l-prev").addEventListener("click", () => selectRow((S.page - 1) * PAGE_SIZE));
   $("l-next").addEventListener("click", () => selectRow((S.page + 1) * PAGE_SIZE));
   $("theme-btn2").addEventListener("click", () => $("theme-btn").click());
-  const keys = [["/", "Focus the ref filter"], ["j / k", "Next / previous violation"], ["Enter or s", "Select the violation in KiCad and zoom"], ["l", "Lint now"], ["p", "Pause or resume agents"], ["1 - 6", "Flow, Detail, Action log, History, Controls, Agents"], ["?", "This list"], ["Esc", "Close a dialog"]];
+  const keys = [["/", "Focus the ref filter"], ["j / k", "Next / previous violation"], ["Enter or s", "Select the violation in KiCad and zoom"], ["l", "Lint now"], ["p", "Pause or resume agents"], ["1 - 7", "Flow, Detail, Action log, History, Controls, Agents, AI chat"], ["?", "This list"], ["Esc", "Close a dialog"]];
   $("help-list").append(...keys.flatMap(([k, d]) => [el("dt", { text: k }), el("dd", { text: d })]));
   $("flow-open").addEventListener("click", () => setTab("flow", true));
   $("help-btn").addEventListener("click", () => $("help-dlg").showModal());
@@ -1084,7 +1442,7 @@ function wire() {
     else if (k === "l") C.lint.click();
     else if (k === "p") (info()?.agents?.paused ? $("b-resume") : $("b-pause")).click();
     else if (k === "?") $("help-dlg").showModal();
-    else if (/^[1-6]$/.test(k)) setTab(TABS[Number(k) - 1]);
+    else if (/^[1-7]$/.test(k)) setTab(TABS[Number(k) - 1]);
     else return;
     e.preventDefault();
   });
@@ -1109,6 +1467,7 @@ export async function start(boot, { fetchImpl } = {}) {
   $("drop").hidden = true;
   $("live").hidden = false;
   buildControls();
+  buildChat();
   renderHead();
   wire();
   const fromHash = location.hash.slice(1);

@@ -186,7 +186,7 @@ export function controlsState(info, ctx = {}) {
 export const EVENT_TYPES = [
   "hello", "connection", "state", "report", "selection", "user_changes", "revert_detected", "txn", "step",
   "busy", "agents", "overlays", "job", "command", "checkpoint_request", "file_changed", "copper_changed", "flow", "resync",
-  "bye",
+  "bye", "chat",
 ];
 
 export function newModel() {
@@ -519,4 +519,82 @@ export function flowView(flow, { name = "", running = {} } = {}) {
       };
     }),
   };
+}
+
+// ---- AI chat ---------------------------------------------------------------------------------------------------
+
+export const CHAT_QUICK = [
+  ["Fix HARD", "Fix the HARD findings first, one small step at a time. Tell me the score before and after."],
+  ["Worst finding", "Which finding matters most on this board right now, and why? Do not change anything yet."],
+  ["Place, then polish", "Run the placer in improve mode, wait for it, then fix what the lint report still shows."],
+  ["Where are we", "Where does this board stand in the flow, and what is the next step for me?"],
+];
+
+/** Is the endpoint on this machine (loopback)? */
+export function isLocalEndpoint(url) {
+  return endpointKind(url) === "local";
+}
+
+/**
+ * How board data would travel to an endpoint, as far as the page can tell: `local`, `tailnet` (a Tailscale
+ * address or *.ts.net name), `name` (a one-word host: the daemon checks whether it is a MagicDNS name),
+ * `https`, `http` (plain, to another machine) or `bad`. The daemon decides; this only words the hint.
+ */
+export function endpointKind(url) {
+  let u;
+  try {
+    u = new URL(url);
+  } catch {
+    return "bad";
+  }
+  if (u.protocol !== "http:" && u.protocol !== "https:") return "bad";
+  const h = u.hostname.toLowerCase().replace(/\.$/, "");
+  if (h === "127.0.0.1" || h === "localhost" || h === "[::1]" || h === "::1") return "local";
+  const v4 = h.match(/^(\d+)\.(\d+)\.\d+\.\d+$/);
+  if (h.endsWith(".ts.net") || (v4 && Number(v4[1]) === 100 && Number(v4[2]) >= 64 && Number(v4[2]) <= 127) || h.startsWith("[fd7a:115c:a1e0:")) return "tailnet";
+  if (u.protocol === "https:") return "https";
+  return h.includes(".") || h.startsWith("[") ? "http" : "name";
+}
+
+function scoreText(s) {
+  return s ? `HARD ${s.hard ?? "?"}${s.hard_magnitude_mm ? ` (${fmt(s.hard_magnitude_mm)} mm)` : ""}, SOFT ${fmt(s.soft_cost ?? 0)}` : "";
+}
+
+/** Short argument text of a chat tool call: the parts and actions it names. */
+export function chatArgsText(args) {
+  if (!args || typeof args !== "object") return "";
+  if (Array.isArray(args.actions)) {
+    const parts = args.actions.slice(0, 3).map((a) => `${a?.tool ?? "?"}${a?.args?.ref ? ` ${a.args.ref}` : ""}`);
+    return parts.join("; ") + (args.actions.length > 3 ? `; +${args.actions.length - 3}` : "");
+  }
+  const keys = Object.keys(args);
+  if (!keys.length) return "";
+  const s = keys.map((k) => `${k}=${typeof args[k] === "object" ? JSON.stringify(args[k]) : args[k]}`).join(" ");
+  return s.length > 80 ? `${s.slice(0, 79)}...` : s;
+}
+
+/** One line for a tool result in the chat: the error, the score change, or what came back. */
+export function chatResultText(text, error) {
+  let out;
+  try {
+    out = JSON.parse(text);
+  } catch {
+    return error ? "failed" : "done";
+  }
+  if (!out || typeof out !== "object") return "done";
+  if (out.error) return `${out.error.code}: ${out.error.message}`;
+  if (out.dropped) return "(older result dropped to fit the context)";
+  const before = out.score_before;
+  const after = out.score_after;
+  if (before && after) {
+    const tag = out.applied === false ? " (not applied)" : out.committed === false ? " (rolled back)" : "";
+    return `${scoreText(before)} -> ${scoreText(after)}${out.would_raise_hard ? ", would raise HARD" : ""}${tag}`;
+  }
+  if (out.summary && typeof out.summary === "object" && "hard" in out.summary) {
+    return `${scoreText(out.summary)}; ${(out.violations || []).length} findings shown`;
+  }
+  if (out.score) return scoreText(out.score);
+  if (out.job) return `job ${out.job}${out.status ? ` ${out.status}` : ""}`;
+  if (out.current !== undefined) return `flow: ${out.current ?? "done"}`;
+  return "done";
 }

@@ -45,6 +45,9 @@ CODES: dict[str, tuple[bool, int]] = {
     "unsafe_path": (False, 400),
     "not_implemented": (False, 501),
     "shutting_down": (True, 503),
+    "provider_error": (True, 502),
+    "chat_busy": (True, 409),
+    "unknown_chat": (False, 404),
     "internal": (False, 500),
     # transport level, only produced by the HTTP server
     "bad_request": (False, 400),

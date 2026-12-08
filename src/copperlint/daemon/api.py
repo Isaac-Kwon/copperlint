@@ -13,6 +13,7 @@ from copperlint.daemon.service import SessionSpec
 from copperlint.daemon.wire import Request, Response
 
 if TYPE_CHECKING:
+    from copperlint.chat.manager import ChatSettings
     from copperlint.daemon.server import DaemonServer
 
 ACTOR = "human:ui"
@@ -377,13 +378,70 @@ def _visibility(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
     return Response.json({"ok": True})
 
 
+# ---- chat panel --------------------------------------------------------------------------------------
+
+
+def _chat_settings(req: Request, *, need_model: bool = True) -> ChatSettings:
+    from copperlint.chat.manager import ChatSettings
+
+    return ChatSettings.parse(req.json_object(), need_model=need_model)
+
+
+def _chat_presets(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    from copperlint.chat.providers import PRESETS
+
+    return Response.json({"presets": list(PRESETS)})
+
+
+def _chat_models(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    return Response.json(s.chats.models(_chat_settings(req, need_model=False)))
+
+
+def _chat_list(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    sid = req.q1("session")
+    return Response.json({"chats": s.chats.list(sid or None)})
+
+
+def _chat_create(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    return Response.json(s.chats.create(m["sid"], _chat_settings(req)))
+
+
+def _chat_view(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    return Response.json(s.chats.view(m["cid"], _int_param(req, "after", 0, 0, 10**9)))
+
+
+def _chat_send(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    text = req.json_object().get("text")
+    if not isinstance(text, str):
+        raise ServiceError("invalid_arguments", "text must be a string")
+    return Response.json(s.chats.send(m["cid"], text), 202)
+
+
+def _chat_stop(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    return Response.json(s.chats.stop(m["cid"]))
+
+
+def _chat_sent(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    return Response.json(s.chats.sent(m["cid"]))
+
+
+def _chat_close(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    return Response.json(s.chats.close(m["cid"]))
+
+
 def _r(method: str, path: str, handler: Handler, auth: str = "api") -> Route:
     pattern = re.sub(r"\{(\w+)\}", lambda mm: _PARAMS[mm.group(1)], path)
     return Route(method, re.compile(pattern + r"\Z"), handler, auth)
 
 
-_PARAMS = {"sid": r"(?P<sid>s[1-9][0-9]*)", "job": r"(?P<job>[A-Za-z0-9_-]{1,64})", "n": r"(?P<n>[0-9]{1,9})"}
+_PARAMS = {
+    "sid": r"(?P<sid>s[1-9][0-9]*)",
+    "job": r"(?P<job>[A-Za-z0-9_-]{1,64})",
+    "n": r"(?P<n>[0-9]{1,9})",
+    "cid": r"(?P<cid>c[1-9][0-9]{0,8})",
+}
 S = "/api/v1/sessions/{sid}"
+C = "/api/v1/chats/{cid}"
 
 ROUTES: tuple[Route, ...] = (
     _r("GET", "/api/v1/health", _health),
@@ -425,4 +483,13 @@ ROUTES: tuple[Route, ...] = (
     _r("POST", S + "/reload", _reload),
     _r("DELETE", S + "/commands/{n}", _cancel_command),
     _r("POST", "/api/v1/ui/visibility", _visibility),
+    _r("GET", "/api/v1/chat/presets", _chat_presets),
+    _r("POST", "/api/v1/chat/models", _chat_models),
+    _r("GET", "/api/v1/chats", _chat_list),
+    _r("POST", S + "/chats", _chat_create),
+    _r("GET", C, _chat_view),
+    _r("DELETE", C, _chat_close),
+    _r("POST", C + "/messages", _chat_send),
+    _r("POST", C + "/stop", _chat_stop),
+    _r("GET", C + "/sent", _chat_sent),
 )

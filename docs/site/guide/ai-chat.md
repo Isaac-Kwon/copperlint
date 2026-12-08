@@ -1,0 +1,131 @@
+# AI chat in the window
+
+The copperlint window has an **AI chat** tab in its sidebar. You pick a model, Ollama on your machine, LM Studio,
+the Claude API, OpenAI, Gemini, OpenRouter or any OpenAI-compatible server, and talk with it about the open board.
+The model works on the board through the same [MCP tools](daemon-mcp.md) Claude Code uses, so it can read the lint
+report, preview and apply fixes, run the [placer](placer.md), plan intent or walk the [flow](flow.md), depending on
+the role you give it.
+
+It is the conversational sibling of [`copperlint agent-place`](placer-agent.md): `agent-place` lets a model pick from
+a numbered list of fixes, while the chat gives the model the tools themselves. Small local models do better with
+`agent-place`; models that call tools well (Qwen 3, Llama 3.1 and newer, Claude, GPT) work well in the chat.
+
+## Start a chat
+
+1. Open a board in the window (the copperlint toolbar button in KiCad, or *Open...*).
+2. Open the **AI chat** tab (key `7`).
+3. Under *Model and role*, choose the service. The endpoint fills in; change it if your server runs elsewhere.
+4. For a hosted service, paste the API key, or give the name of an environment variable that holds it (the daemon
+   reads it; set it before the daemon starts).
+5. Press *Load models* and pick one, or type its name.
+6. Choose the role and press *Start chat*.
+
+Then write. `Enter` sends, `Shift+Enter` adds a line; the Enter that ends a Korean or Japanese input composition
+does not send. The buttons above the box send common requests: fix the HARD findings, explain the worst
+finding, run the placer and polish, or ask where the board stands in the flow.
+
+Each tool call shows as a row with its result: the score before and after for a step, or the error. Open a row to
+see the arguments and the full result. *Stop* ends the model's turn after the current request; *End* closes the chat.
+
+## Services
+
+| Service | Wire format | Endpoint | Key |
+| --- | --- | --- | --- |
+| Ollama | Ollama's own `/api/chat` | `http://127.0.0.1:11434` | none |
+| Ollama on another machine | Ollama's own `/api/chat` | its Tailscale or LAN address, port 11434 | none |
+| LM Studio | OpenAI-compatible | `http://127.0.0.1:1234/v1` | none |
+| Claude API | Anthropic Messages | `https://api.anthropic.com` | `ANTHROPIC_API_KEY` |
+| OpenAI | OpenAI-compatible | `https://api.openai.com/v1` | `OPENAI_API_KEY` |
+| Gemini | OpenAI-compatible | `https://generativelanguage.googleapis.com/v1beta/openai` | `GEMINI_API_KEY` |
+| OpenRouter | OpenAI-compatible | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY` |
+| Other | OpenAI-compatible | vLLM, llama.cpp server, a second Ollama on another machine (`/v1`) | optional |
+
+For Ollama, *Context length* sets `num_ctx` for each request (default 16384). The tool list and the system prompt
+take about 4000 of it, and tool results add up fast, so do not go below 8192. When a conversation outgrows the
+context, the oldest tool results are dropped first and the model is told to call the tool again.
+
+## A model on another machine
+
+Board data to another machine must be encrypted on the way, or you must say that the network is trusted:
+
+| Endpoint | Accepted | Why |
+| --- | --- | --- |
+| this machine (`127.0.0.1`, `localhost`) | always | nothing leaves the machine |
+| a Tailscale peer: `100.64.0.0/10`, `fd7a:115c:a1e0::/48`, a `*.ts.net` name, or a short MagicDNS name (`gpu-box`) that resolves only to tailnet addresses | over http too | Tailscale encrypts the traffic (WireGuard) |
+| any host over https | always | |
+| any other host over plain http (a LAN address, a public name) | only with *Allow plain http to this server* ticked | the data would travel unencrypted |
+
+`copperlint agent-place` follows the same rules; its opt-in is `--allow-http`. Tailscale, LAN and loopback
+requests never go through a system proxy, which could not reach them.
+
+To use Ollama on another machine of your tailnet:
+
+1. On that machine, make Ollama listen beyond itself: set `OLLAMA_HOST=0.0.0.0` (Windows: a user environment
+   variable, then quit and restart Ollama from the tray; Linux service: `systemctl edit ollama`, add
+   `Environment="OLLAMA_HOST=0.0.0.0"`, restart). By default Ollama answers only on `127.0.0.1`, and the
+   chat then reports a refused connection.
+2. In the chat, choose *Ollama on another machine* and enter `http://100.x.y.z:11434` (the machine's Tailscale
+   address, `tailscale ip -4`) or `http://gpu-box.your-tailnet.ts.net:11434`.
+3. *Load models*, pick one, start the chat. The first line of the chat says that board data goes over your
+   tailnet.
+
+A firewall on that machine must allow port 11434 from the tailnet. Check from this machine with
+`curl http://100.x.y.z:11434/api/tags`.
+
+## Roles
+
+| Role | Tools | Use it to |
+| --- | --- | --- |
+| Placer | read, preview, apply, transactions, revert, run the placer and DRC, overlays | fix the lint report in small steps |
+| Planner | read, preview, planner context, propose intent | turn datasheets into proposed, cited intent |
+| Flow | every tool | take a board from schematic to placed board, stage by stage |
+| Ask only | read, preview, select in KiCad | ask about the board; nothing changes |
+
+Each role starts from the matching MCP prompt (`place_board`, `plan_board`, `zero_to_placing`) and the server's
+tool notes. *Standing instructions* are added to it, for example "Keep the analog front end left of U4". A chat on
+a saved report is always *Ask only*.
+
+## What the model can and cannot do
+
+The chat is an MCP agent like any other. It appears in the **Agents** tab as `chat-c1`, `chat-c2`, ..., and every
+agent rule holds:
+
+- It works only on the board session the chat was started on; it cannot open or switch boards.
+- A step that would raise the HARD count is refused before anything moves. The chat cannot ask for an exception
+  (`allow_hard_increase` is never offered).
+- Locked footprints and parts you moved by hand never move.
+- Every step is one KiCad undo entry. *Pause agents* stops its writes at once; the step budgets and the escalation
+  after repeated bad steps apply.
+- Proposed intent stays proposed; a person approves it.
+- *End* commits a transaction the chat left open, through the same HARD gate as any commit.
+
+Per message, the model may make up to 30 requests and 60 tool calls within 20 minutes; then the turn stops and says so.
+
+## What gets sent where
+
+| Data | Goes to | Notes |
+| --- | --- | --- |
+| Your messages, the tool results (part references, positions, findings, hints, datasheet quotes the planner reads) | **only** the endpoint you chose | the setup says when that is not this machine, and the chat starts with a notice that says how (Tailscale, https or plain http) |
+| API key | the endpoint, as a request header | kept in the daemon's memory until the chat ends, or read from the variable you named; never shown, logged or written; the browser does not store it |
+| Service, endpoint, model, role, context length, instructions | your browser's local storage | so the next chat starts with them |
+
+*What was sent* shows the last 30 requests of the chat exactly as they went out: the URL, the header names (not
+their values) and the JSON body. Nothing is written to disk; the conversation ends with the chat or the daemon.
+
+## The chat API
+
+The window uses these endpoints of the [daemon](daemon-mcp.md); a script holding the daemon's bearer token can too.
+
+| Method and path | Does |
+| --- | --- |
+| `POST /api/v1/chat/models` | list the models of a service (`provider`, `endpoint`, key fields) |
+| `GET /api/v1/chat/presets` | the services the window offers |
+| `POST /api/v1/sessions/{sid}/chats` | start a chat: `provider` (`ollama`, `openai`, `anthropic`), `model`, `endpoint`, `api_key` or `api_key_env`, `role`, `num_ctx`, `instructions`, `allow_http` |
+| `GET /api/v1/chats?session=s1` | the chats of a session |
+| `GET /api/v1/chats/{cid}?after=N` | the chat and its items from item N (`user`, `assistant`, `tool`, `notice`) |
+| `POST /api/v1/chats/{cid}/messages` | send `{"text": ...}`; the turn runs in the background (202) |
+| `POST /api/v1/chats/{cid}/stop` | stop the running turn |
+| `GET /api/v1/chats/{cid}/sent` | the last requests as sent |
+| `DELETE /api/v1/chats/{cid}` | end the chat |
+
+The event stream sends a `chat` event whenever a chat's items or status change.

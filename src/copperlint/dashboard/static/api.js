@@ -79,6 +79,15 @@ export function createApi({ fetchImpl = (...a) => fetch(...a), getCsrf = () => n
     reload: (sid, discard) => call("POST", `${S(sid)}/reload`, { discard: !!discard }),
     cancelCommand: (sid, n) => call("DELETE", `${S(sid)}/commands/${n}`),
     visibility: (visible, sid) => call("POST", "/api/v1/ui/visibility", sid ? { visible, session: sid } : { visible }),
+    chatPresets: () => call("GET", "/api/v1/chat/presets"),
+    chatModels: (settings) => call("POST", "/api/v1/chat/models", settings),
+    chats: (sid) => call("GET", `/api/v1/chats${q({ session: sid })}`),
+    chatCreate: (sid, settings) => call("POST", `${S(sid)}/chats`, settings),
+    chatView: (cid, after) => call("GET", `/api/v1/chats/${cid}${q({ after })}`),
+    chatSend: (cid, text) => call("POST", `/api/v1/chats/${cid}/messages`, { text }),
+    chatStop: (cid) => call("POST", `/api/v1/chats/${cid}/stop`),
+    chatSent: (cid) => call("GET", `/api/v1/chats/${cid}/sent`),
+    chatClose: (cid) => call("DELETE", `/api/v1/chats/${cid}`),
   };
 }
 
