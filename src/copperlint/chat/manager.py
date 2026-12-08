@@ -24,6 +24,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from copperlint.chat.assembler import AssemblerRun, Host
 from copperlint.chat.jobs import (
     CANCELLABLE,
     JOB_KIND,
@@ -62,8 +63,19 @@ SENT_KEEP = 30
 JOB_CAP_RANGE = (10, 600)
 DEFAULT_JOB_CAP_S = 120
 REPLY_TOKENS = 4096
+ASM_REPLY_TOKENS = 512
 LIST_TIMEOUT_S = 15.0
-ROLES = ("placer", "planner", "flow", "ask")
+ROLES = ("placer", "planner", "flow", "ask", "assembler")
+ASM_MIN_NUM_CTX = 4096
+ASM_WARN_NUM_CTX = 8192
+PLANNER_WARN_NUM_CTX = 32_768
+"""Setup warnings (heuristic): below these an assembler step, or an assembly plan, may not fit."""
+ASM_TIMEOUT_S = 120.0
+ANSWER_MODES = ("choice", "tools")
+PLANNER_REVIEW_NOTE = (
+    "Never set the assembly review to skipped unless the person says to go on without a review; only a "
+    "person marks it reviewed."
+)
 
 READ_TOOLS = (
     "get_board_summary",
@@ -92,7 +104,21 @@ ROLE_TOOLS: dict[str, tuple[str, ...]] = {
         "render_overlays",
         "clear_overlays",
     ),
-    "planner": (*READ_TOOLS, "get_planner_context", "propose_intent"),
+    "planner": (
+        *READ_TOOLS,
+        "get_planner_context",
+        "propose_intent",
+        "get_assembly",
+        "propose_assembly",
+    ),
+    "assembler": (
+        "get_assembly",
+        "assembly_step",
+        "get_job",
+        "cancel_job",
+        "select_in_kicad",
+        "get_board_summary",
+    ),
     "flow": tuple(n for n in schemas.TOOL_NAMES if n not in ("list_sessions", "open_session")),
 }
 HIDDEN_ARGS = ("session", "allow_hard_increase")
@@ -128,6 +154,12 @@ class ChatSettings:
     think: bool | None = None
     """Ollama only. ``False`` asks for no thinking (a thinking model then spends its tokens on the reply);
     ``None`` leaves it to the model."""
+    show_default: bool = True
+    """Assembler: the step menu marks the default policy's option."""
+    answer_mode: str = "choice"
+    """Assembler: ``choice`` (a numbered menu, no tool list) or ``tools``."""
+    max_steps: int | None = None
+    """Assembler: steps per run (1..1000); ``None`` runs to the end."""
 
     def provider_config(self) -> ProviderConfig:
         return ProviderConfig(
@@ -184,6 +216,23 @@ class ChatSettings:
         think = doc.get("think")
         if think is not None and not isinstance(think, bool):
             raise ServiceError("invalid_arguments", "think must be true, false or null")
+        show_default = doc.get("show_default", True)
+        if show_default is None:
+            show_default = True
+        if not isinstance(show_default, bool):
+            raise ServiceError("invalid_arguments", "show_default must be true or false")
+        answer_mode = text("answer_mode", 16, "choice") or "choice"
+        if answer_mode not in ANSWER_MODES:
+            raise ServiceError("invalid_arguments", f"answer_mode must be one of {', '.join(ANSWER_MODES)}")
+        max_steps = doc.get("max_steps")
+        if max_steps is not None and (
+            not isinstance(max_steps, int) or isinstance(max_steps, bool) or not 1 <= max_steps <= 1000
+        ):
+            raise ServiceError("invalid_arguments", "max_steps must be an integer from 1 to 1000")
+        if role == "assembler" and num_ctx < ASM_MIN_NUM_CTX:
+            raise ServiceError(
+                "invalid_arguments", f"num_ctx must be at least {ASM_MIN_NUM_CTX} for the assembler role"
+            )
         key_env = text("api_key_env", 128)
         if key_env and not key_env.replace("_", "").isalnum():
             raise ServiceError("invalid_arguments", "api_key_env must be an environment variable name")
@@ -199,6 +248,9 @@ class ChatSettings:
             allow_http=allow_http,
             job_cap_s=job_cap,
             think=think,
+            show_default=show_default,
+            answer_mode=answer_mode,
+            max_steps=max_steps,
         )
 
 
@@ -262,10 +314,14 @@ def system_prompt(role: str, sid: str, info: Mapping[str, Any], instructions: st
             "You answer questions about the board, its lint report and its parts. You may read, preview "
             "and select parts in KiCad, but you have no tools that change the board."
         )
+    elif role == "assembler":
+        body = "You answer the steps of the staged assembly plan one at a time; each step is its own message."
     else:
         name_of = {"placer": "place_board", "planner": "plan_board", "flow": "zero_to_placing"}[role]
         msgs = prompts.get_prompt(name_of, {"session_id": sid})["messages"]
         body = str(msgs[0]["content"]["text"])
+        if role == "planner":
+            body += "\n\n" + PLANNER_REVIEW_NOTE
     tail = f"\n\nTool notes (from the copperlint MCP server):\n{INSTRUCTIONS}"
     extra = f"\n\nThe person's standing instructions:\n{instructions}" if instructions else ""
     return head + "\n" + body + tail + extra
@@ -294,6 +350,10 @@ class Chat:
     """Jobs this chat started, by id."""
     job_wait_s: float = 0.0
     """Seconds the running message has spent waiting for jobs."""
+    run: AssemblerRun | None = None
+    """The assembler role's run state (``None`` in the other roles)."""
+    plan_hash: str | None = None
+    """Planner role: the last assembly plan hash this chat read."""
     stop: threading.Event = field(default_factory=threading.Event)
     lock: threading.Lock = field(default_factory=threading.Lock)
     thread: threading.Thread | None = None
@@ -344,6 +404,13 @@ class Chat:
                 {"job": r.job, "kind": r.kind, "status": r.view.get("status", "running")}
                 for r in list(self.jobs.values())
             ],
+            "run": self.run.summary() if self.run is not None else None,
+            "settings": {
+                "job_cap_s": s.job_cap_s,
+                "show_default": s.show_default,
+                "answer_mode": s.answer_mode,
+                "max_steps": s.max_steps,
+            },
             "tools": list(ROLE_TOOLS[s.role]),
         }
 
@@ -440,8 +507,11 @@ class ChatManager:
             p = self._factory(settings.provider_config(), settings.num_ctx, need_model)
         except ProviderError as exc:
             raise ServiceError("provider_error", str(exc)) from None
-        if settings.think is not None and isinstance(p, OllamaChat):
-            p.think = settings.think
+        if isinstance(p, OllamaChat):
+            if settings.think is not None:
+                p.think = settings.think
+            elif settings.role == "assembler":
+                p.think = False  # a step answer is short; thinking tokens would eat the reply budget
         return p
 
     def models(self, settings: ChatSettings) -> JsonDict:
@@ -460,6 +530,8 @@ class ChatManager:
         info = self.daemon.get_session(sid).info()
         if info.get("mode") == "report" and settings.role != "ask":
             settings.role = "ask"  # a saved report cannot change; only questions make sense
+        if settings.role == "assembler":
+            settings.timeout_s = min(settings.timeout_s, ASM_TIMEOUT_S)
         provider = self._provider(settings, True)
         now = self.clock()
         with self._lock:
@@ -473,6 +545,8 @@ class ChatManager:
             ms = McpSession(f"chat-{cid}", "chat", created=now, last_used=now, initialized=True)
             ms.touched.add(sid)
             chat = Chat(cid, sid, settings, provider, ms, now)
+            if settings.role == "assembler":
+                chat.run = self._new_run(chat)
             self._chats[cid] = chat
         self.daemon.mcp_sessions.update(ms.id, ms.accounting(now))
         how = {
@@ -483,6 +557,24 @@ class ChatManager:
         if how is not None:
             text = f"Board data in this chat is sent to {provider.endpoint}{how} ({provider.model})."
             chat.add({"role": "notice", "text": text})
+        low = settings.provider == "ollama"
+        if settings.role == "assembler" and low and settings.num_ctx < ASM_WARN_NUM_CTX:
+            chat.add(
+                {
+                    "role": "notice",
+                    "kind": "warning",
+                    "text": f"num_ctx {settings.num_ctx} is small; use {ASM_WARN_NUM_CTX} or more.",
+                }
+            )
+        if settings.role == "planner" and low and settings.num_ctx < PLANNER_WARN_NUM_CTX:
+            chat.add(
+                {
+                    "role": "notice",
+                    "kind": "warning",
+                    "text": "An assembly plan for a big board needs a long context. Claude Code, or the "
+                    "Claude API here, is the usual planner.",
+                }
+            )
         self._emit(chat)
         return self.view(cid)
 
@@ -549,10 +641,111 @@ class ChatManager:
             chat.job_wait_s = 0.0
         chat.add({"role": "user", "text": text})
         self._emit(chat)
-        chat.thread = threading.Thread(
-            target=self._turn, args=(chat,), name=f"copperlint-chat-{cid}", daemon=True
+        if chat.run is not None:
+            self._spawn(chat, lambda: chat.run.start(text) if chat.run else None)
+        else:
+            chat.thread = threading.Thread(
+                target=self._turn, args=(chat,), name=f"copperlint-chat-{cid}", daemon=True
+            )
+            chat.thread.start()
+        return chat.summary()
+
+    # ---- the assembler run
+    def _new_run(self, chat: Chat) -> AssemblerRun:
+        s = chat.settings
+
+        def ask(system: str, messages: list[JsonDict], step_id: str) -> ChatReply:
+            try:
+                reply = chat.provider.chat(system, messages, [], ASM_REPLY_TOKENS)
+            except ProviderError as exc:
+                self._record_sent(chat, None, step_id)
+                raise ProviderError(str(exc)) from None
+            self._record_sent(chat, reply, step_id)
+            return reply
+
+        def wait_job(job: str) -> JsonDict:
+            rec = chat.jobs.get(job)
+            if rec is None:
+                rec = JobRecord(job, "assembly", "assembly_step", {"job": job, "status": "running"})
+                chat.jobs[job] = rec
+            self._show_job(chat, rec)
+            view = self._waiter(chat).wait(rec)
+            return view
+
+        host = Host(
+            call=self._caller(chat),
+            ask=ask,
+            add=chat.add,
+            emit=lambda: self._emit(chat),
+            wait_job=wait_job,
+            stopped=chat.stop.is_set,
+            clock=self.clock,
+            sleep=self._sleep,
+            explain=lambda m: explain(chat.provider, m),
         )
+        return AssemblerRun(
+            host,
+            s.num_ctx,
+            s.provider == "ollama",
+            instructions=s.instructions,
+            show_default=s.show_default,
+            answer_mode=s.answer_mode,
+            max_steps_setting=s.max_steps,
+            endpoint=chat.provider.endpoint,
+            transport=chat.provider.transport,
+            max_steps=s.max_steps,
+        )
+
+    def _spawn(self, chat: Chat, work: Callable[[], None]) -> None:
+        run = chat.run
+        assert run is not None
+
+        def body() -> None:
+            try:
+                work()
+            except ServiceError as exc:
+                chat.add({"role": "notice", "error": True, "text": exc.message})
+                run.state = "stopped"
+            except Exception:  # noqa: BLE001 - a chat must never take the daemon down
+                self.env.logger.error("chat %s failed", chat.id, exc_info=True)
+                chat.add({"role": "notice", "error": True, "text": "internal error; see the daemon log"})
+                run.state = "stopped"
+            finally:
+                with chat.lock:
+                    chat.status = "idle"
+                self._emit(chat)
+
+        chat.thread = threading.Thread(target=body, name=f"copperlint-chat-{chat.id}", daemon=True)
         chat.thread.start()
+
+    def run_action(self, cid: str, action: str) -> JsonDict:
+        """The person's button on an assembler run: ``resume`` (Continue), ``decide`` (let copperlint decide
+        this step), ``decide_rest`` (the default policy answers the rest), ``policy`` / ``model`` (hand
+        the run to the policy, or give it back to the model)."""
+        chat = self.get(cid)
+        run = chat.run
+        if run is None:
+            raise ServiceError("invalid_arguments", "this chat has no assembler run")
+        if action not in ("resume", "decide", "decide_rest", "policy", "model"):
+            raise ServiceError(
+                "invalid_arguments", "action must be resume, decide, decide_rest, policy or model"
+            )
+        if action == "policy":
+            run.take_over()
+        elif action == "model":
+            run.hand_back()
+        else:
+            with chat.lock:
+                if chat.status != "idle":
+                    raise ServiceError("chat_busy", "the run is still working; wait or stop it")
+                chat.status = "running"
+                chat.stop.clear()
+                chat.job_wait_s = 0.0
+            if action == "decide_rest":
+                run.take_over()
+            self._emit(chat)
+            self._spawn(chat, run.decide_step if action == "decide" else run.resume)
+        self._emit(chat)
         return chat.summary()
 
     def wait(self, cid: str, timeout: float = 10.0) -> None:
@@ -643,7 +836,10 @@ class ChatManager:
                 chat.status = "idle"
             self._emit(chat)
 
-    def _record_sent(self, chat: Chat, reply: ChatReply | None) -> None:
+    def _sleep(self, seconds: float) -> None:
+        time.sleep(seconds)
+
+    def _record_sent(self, chat: Chat, reply: ChatReply | None, step_id: str | None = None) -> None:
         """Every request the provider made for one call goes into the ledger and "what was sent": the
         refused first try of a retry and a request that ended in a provider error count too."""
         drain: Callable[[], list[JsonDict]] | None = getattr(chat.provider, "drain_attempts", None)
@@ -659,7 +855,10 @@ class ChatManager:
                     chat.tokens_out += reply.output_tokens
                 size = int(req.get("bytes") or 0) or len(json.dumps(req.get("body", {})).encode("utf-8"))
                 chat.bytes_out += size
-                chat.sent.append({"request": chat.requests, **req, "bytes": size})
+                row: JsonDict = {"request": chat.requests, **req, "bytes": size}
+                if step_id is not None:
+                    row["step_id"] = step_id
+                chat.sent.append(row)
 
     def _stopped(self, chat: Chat) -> None:
         """The turn ends because the person pressed Stop: jobs still running are cancelled."""
@@ -774,7 +973,13 @@ class ChatManager:
         note = ""
         if name == "run_placer":
             args, note = self._launch_cap(chat, args)
+        if name == "propose_assembly" and not args.get("expected_plan_hash") and chat.plan_hash:
+            args = {**args, "expected_plan_hash": chat.plan_hash}
         out, is_error = call(name, args)
+        if not is_error and name in ("get_assembly", "propose_assembly"):
+            h = out.get("plan_hash") if name == "get_assembly" else out.get("plan_hash_after")
+            if isinstance(h, str) and h:
+                chat.plan_hash = h
         job = None if is_error else launched_job(name, out)
         if job is not None:
             out = self._wait_launched(chat, name, job, args, out)
