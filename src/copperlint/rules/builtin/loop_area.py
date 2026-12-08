@@ -488,7 +488,10 @@ class LoopArea:
         out: list[FixAction] = []
         if "anchor_ref" in e:
             out.append(px.place_adjacent(str(e["far_ref"]), str(e["anchor_ref"]), str(e["anchor_pin"])))
-        out.append(FixAction("pack_and_lock_group", {"group": str(e.get("loop", ""))}))
+        lead = str(e.get("anchor_ref") or (v.refs[0] if v.refs else ""))
+        members = [r for r in v.refs if r != lead][:40]
+        args: dict[str, Any] = {"who": lead, "members": members}
+        out.append(FixAction("pack_and_lock_group", args))
         if "reroute_net" in e:
             out.append(FixAction("reroute_hint", {"net": str(e["reroute_net"])}))
         return out

@@ -143,6 +143,9 @@ DEFS: Final[dict[str, Schema]] = {
         {"total": _I, "returned": _I, "next_cursor": {"type": ["string", "null"]}},
         ["total", "returned", "next_cursor"],
     ),
+    "clusterId": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_.:-]{0,47}$"},
+    "stepId": {"type": "string", "pattern": "^(st|fl|fi):[A-Za-z0-9_.:-]{1,48}:[1-9][0-9]{0,2}$"},
+    "slackMm": {"type": "number", "minimum": 0, "maximum": 50},
     "action": {
         "type": "object",
         "required": ["tool", "args"],
@@ -197,11 +200,19 @@ ACTION_ARGS: Final[dict[str, Schema]] = {
     "snap_to_edge": obj({**_WHO, "side": ref("edge")}, ["side"]),
     "legalise": obj({**_WHO, "max_radius_mm": {"type": "number", "minimum": 0.1, "maximum": 20}}),
     "lock": obj({**_WHO}),
+    "pack_and_lock_group": obj(
+        {
+            "who": {"type": "string", "minLength": 1, "maxLength": 512},
+            "members": arr({"type": "string", "minLength": 1, "maxLength": 512}, minItems=1, maxItems=40),
+            "lock": {"type": "boolean", "default": False},
+        },
+        ["who", "members"],
+    ),
     "flip": obj({**_WHO, "side": {"enum": ["top", "bottom"]}}),
 }
 """Branches with a known shape. The ``not_implemented`` tools take any object."""
 
-NOT_IMPLEMENTED_ACTIONS: Final = ("pack_and_lock_group", "resize_outline", "adjust_region", "run_placer")
+NOT_IMPLEMENTED_ACTIONS: Final = ("resize_outline", "adjust_region", "run_placer")
 UNSUPPORTED_ACTIONS: Final = ("flip",)
 EXECUTABLE_ACTIONS: Final = tuple(
     t for t in ACTION_ARGS if t not in UNSUPPORTED_ACTIONS
@@ -241,10 +252,11 @@ _JOB: Schema = {"type": "string", "pattern": "^job-[1-9][0-9]*$"}
 _JOB_OUT = _out(
     {
         "job": _S,
-        "kind": {"enum": ["drc", "place", "checkpoint"]},
+        "kind": {"enum": ["drc", "place", "checkpoint", "assembly"]},
         "status": {"enum": ["queued", "running", "done", "failed", "cancelled"]},
-        "progress": obj(
-            {
+        "progress": {  # placer: the listed keys; an assembly job adds its own (n, of, step_id, steps)
+            "type": "object",
+            "properties": {
                 "stage": _S,
                 "stage_index": _I,
                 "stages": _I,
@@ -252,8 +264,7 @@ _JOB_OUT = _out(
                 "candidates_max": _I,
                 "elapsed_s": _N,
             },
-            ["stage", "stage_index", "stages", "candidates_used", "candidates_max", "elapsed_s"],
-        ),
+        },
         "result": {"type": "object"},
         "error": obj({"code": _S, "message": _S}, ["code", "message"]),
     },
@@ -394,7 +405,7 @@ _BY_RULE = {
     "additionalProperties": obj({"count": _I, "cost": _N, "magnitude_mm": _N}, ["count"]),
 }
 
-TOOLS: Final[tuple[ToolDef, ...]] = (
+TOOLS: tuple[ToolDef, ...] = (
     ToolDef(
         "list_sessions",
         "List open board sessions (id, mode, board, connection, score, txn_open).",
@@ -808,12 +819,21 @@ TOOLS: Final[tuple[ToolDef, ...]] = (
         "first placement; improve: lower the cost. Omit mode to let copperlint choose: scratch when more "
         "than half of the movable parts lie outside the board outline, else improve (mode and mode_reason "
         "say which and why). time_cap_s (default 120): at the cap the best placement so far is applied "
-        "and the result says time_capped. Locked, held and routed parts stay.",
+        "and the result says time_capped. scope (refs, cluster ids or one cluster) places only those parts, "
+        "slack plan keeps the plan's room for them. Locked, held and routed parts stay.",
         _in(
             {
                 "mode": {"enum": ["scratch", "improve", "readjust"]},
                 "seed": {"type": "integer", "minimum": 0, "maximum": 2147483647, "default": 1},
                 "time_cap_s": {"type": "integer", "minimum": 1, "maximum": 600, "default": 120},
+                "scope": {
+                    "oneOf": [
+                        obj({"refs": arr(ref("ref"), minItems=1, maxItems=200)}, ["refs"]),
+                        obj({"ids": arr(ref("cid"), minItems=1, maxItems=200)}, ["ids"]),
+                        obj({"cluster": ref("clusterId")}, ["cluster"]),
+                    ]
+                },
+                "slack": {"enum": ["plan", "none"], "default": "plan"},
             }
         ),
         _out(
@@ -945,6 +965,260 @@ TOOLS: Final[tuple[ToolDef, ...]] = (
                 "truncated": _B,
             },
             ["intent_hash_before", "intent_hash_after", "written", "results"],
+        ),
+        writes=True,
+    ),
+)
+
+
+_ANY: Schema = {}
+_ASM_CARD: Schema = {"type": "object"}
+_ASM_CARD_KEYS = (
+    "step_id",
+    "n",
+    "of",
+    "phase",
+    "status",
+    "job",
+    "blocked",
+    "cluster",
+    "local",
+    "candidates",
+    "held_members",
+    "answers",
+    "default",
+    "default_index",
+    "attempt",
+    "needs_person",
+    "time_capped",
+    "note",
+    "counts",
+    "loose",
+    "current",
+    "last",
+    "review",
+    "warnings",
+    "plan_path",
+    "changed",
+    "params",
+    "regions",
+    "clusters",
+    "page",
+    "members",
+    "ties_lost",
+    "body",
+    "draft_hash",
+    "diff",
+)
+_ASM_OUT_COMMON: dict[str, Schema] = {
+    "kind": _S,
+    "plan_hash": {"type": ["string", "null"]},
+    "state_hash": {"type": ["string", "null"]},
+}
+_ASM_OP = {
+    "oneOf": [
+        obj(
+            {
+                "op": {"const": "set"},
+                "cluster": ref("clusterId"),
+                "fields": obj(
+                    {
+                        "kind": {
+                            "enum": [
+                                "power",
+                                "clock",
+                                "analog_fe",
+                                "converter",
+                                "reference",
+                                "digital",
+                                "connector",
+                                "glue",
+                                "block",
+                            ]
+                        },
+                        "domain": {"enum": ["analog", "digital", "power", "mixed", None]},
+                        "region": nullable(ref("clusterId")),
+                        "order": {"type": "integer", "minimum": 0, "maximum": 9999},
+                        "slack_mm": nullable(ref("slackMm")),
+                        "member_slack_mm": {
+                            "type": "object",
+                            "additionalProperties": nullable(ref("slackMm")),
+                            "maxProperties": 40,
+                        },
+                        "seed": ref("ref"),
+                        "label": {"type": "string", "maxLength": 60},
+                        "note": {"type": "string", "maxLength": 200},
+                    },
+                    minProperties=1,
+                ),
+            },
+            ["op", "cluster", "fields"],
+        ),
+        obj(
+            {
+                "op": {"const": "add"},
+                "id": ref("clusterId"),
+                "parent": nullable(ref("clusterId")),
+                "kind": {
+                    "enum": [
+                        "power",
+                        "clock",
+                        "analog_fe",
+                        "converter",
+                        "reference",
+                        "digital",
+                        "connector",
+                        "glue",
+                        "block",
+                    ]
+                },
+                "seed": ref("ref"),
+                "members": arr(ref("ref"), maxItems=60),
+                "order": {"type": "integer", "minimum": 0, "maximum": 9999},
+            },
+            ["op", "id", "kind"],
+        ),
+        obj({"op": {"const": "remove"}, "cluster": ref("clusterId")}, ["op", "cluster"]),
+        obj(
+            {
+                "op": {"const": "move_members"},
+                "members": arr(ref("ref"), minItems=1, maxItems=60),
+                "to": nullable(ref("clusterId")),
+            },
+            ["op", "members", "to"],
+        ),
+        obj(
+            {
+                "op": {"const": "set_parent"},
+                "cluster": ref("clusterId"),
+                "parent": nullable(ref("clusterId")),
+            },
+            ["op", "cluster", "parent"],
+        ),
+        obj(
+            {
+                "op": {"const": "set_region"},
+                "region": obj(
+                    {
+                        "id": ref("clusterId"),
+                        "domain": {"enum": ["analog", "digital", "power", "mixed", None]},
+                        "polygon_mm": arr(arr(ref("mm"), minItems=2, maxItems=2), minItems=3, maxItems=64),
+                        "edge_band": obj(
+                            {
+                                "edge": ref("edge"),
+                                "depth_mm": {"type": "number", "exclusiveMinimum": 0, "maximum": 100},
+                            },
+                            ["edge", "depth_mm"],
+                        ),
+                    },
+                    ["id"],
+                    oneOf=[{"required": ["polygon_mm"]}, {"required": ["edge_band"]}],
+                ),
+            },
+            ["op", "region"],
+        ),
+        obj({"op": {"const": "remove_region"}, "id": ref("clusterId")}, ["op", "id"]),
+        obj({"op": {"const": "reset"}, "cluster": ref("clusterId")}, ["op", "cluster"]),
+        obj({"op": {"const": "params"}, "params": {"type": "object", "maxProperties": 12}}, ["op", "params"]),
+        obj({"op": {"const": "review"}, "state": {"const": "skipped"}}, ["op", "state"]),
+    ]
+}
+
+TOOLS = TOOLS + (
+    ToolDef(
+        "get_assembly",
+        "The assembly plan (staged placement for large boards). kind: card (the current step, at most "
+        "1.5 kB: what to decide and the allowed answers), summary, plan (clusters, paged), cluster (one "
+        "cluster's members), proposal (the proposer's draft, not written, with a diff).",
+        _in(
+            {
+                "kind": {"enum": ["card", "summary", "plan", "cluster", "proposal"], "default": "card"},
+                "cluster": ref("clusterId"),
+                "cursor": ref("cursor"),
+            },
+            allOf=[
+                {
+                    "if": {"properties": {"kind": {"const": "cluster"}}, "required": ["kind"]},
+                    "then": {"required": ["cluster"]},
+                }
+            ],
+        ),
+        obj(
+            {"session": ref("session"), **{k: _ANY for k in _ASM_CARD_KEYS}, **_ASM_OUT_COMMON},
+            ["session", "kind"],
+        ),
+    ),
+    ToolDef(
+        "assembly_step",
+        "Answer the current assembly step. accept (stage), choose index (floor), retry (new seed), split, "
+        "merge_into a cluster, skip; auto runs the default policy for up to max_steps steps. Each applied "
+        "step is one undoable KiCad step with the HARD gate. Returns the result and the next card.",
+        _in(
+            {
+                "answer": {"enum": ["accept", "choose", "retry", "split", "merge_into", "skip", "auto"]},
+                "step_id": ref("stepId"),
+                "index": {"type": "integer", "minimum": 0, "maximum": 9},
+                "seed": {"type": "integer", "minimum": 0, "maximum": 2147483647},
+                "into": ref("clusterId"),
+                "max_steps": {"type": "integer", "minimum": 1, "maximum": 1000, "default": 1},
+                "wait_s": {"type": "number", "minimum": 0, "maximum": 55, "default": 25},
+                "source": {"enum": ["model", "policy"]},
+            },
+            ["answer"],
+            allOf=[
+                {
+                    "if": {"properties": {"answer": {"const": "choose"}}},
+                    "then": {"required": ["index", "step_id"]},
+                },
+                {
+                    "if": {"properties": {"answer": {"const": "merge_into"}}},
+                    "then": {"required": ["into", "step_id"]},
+                },
+                {
+                    "if": {"properties": {"answer": {"enum": ["accept", "retry", "split", "skip"]}}},
+                    "then": {"required": ["step_id"]},
+                },
+            ],
+        ),
+        obj(
+            {
+                "session": ref("session"),
+                **{k: _ANY for k in ("step_id", "job", "txn", "auto", "hard_before", "hard_after", "kind")},
+                "answer": _S,
+                "result": {"enum": ["committed", "rolled_back", "edited", "skipped", "running"]},
+                "moved": _I,
+                "plan_hash": {"type": ["string", "null"]},
+                "card": _ASM_CARD,
+            },
+            ["session", "answer", "result"],
+        ),
+        writes=True,
+    ),
+    ToolDef(
+        "propose_assembly",
+        "Create or edit the assembly plan. start: 'proposal' writes the proposer's draft (no plan yet, or "
+        "replace with expected_plan_hash). ops edit clusters, nesting, order, regions, slack and params; at "
+        "most 20. dry_run returns the diff only. No approval is needed; a person may review it in the "
+        "window.",
+        _in(
+            {
+                "start": {"enum": ["proposal"]},
+                "replace": {"type": "boolean", "default": False},
+                "ops": arr(_ASM_OP, maxItems=20),
+                "expected_plan_hash": ref("hash"),
+                "dry_run": {"type": "boolean", "default": False},
+            },
+            anyOf=[{"required": ["start"]}, {"required": ["ops"]}],
+        ),
+        obj(
+            {
+                "session": ref("session"),
+                **{k: _ANY for k in ("results", "diff", "warnings", "review", "dry_run", "plan_path")},
+                "plan_hash_before": {"type": ["string", "null"]},
+                "plan_hash_after": {"type": "string"},
+                "written": _B,
+            },
+            ["session", "plan_hash_after", "written"],
         ),
         writes=True,
     ),

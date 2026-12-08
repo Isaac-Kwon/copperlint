@@ -1,0 +1,468 @@
+"""``stage_cluster``: build one cluster in a slot beside the board (or in place) and judge it by the
+cluster-local lint (pure; deterministic per seed, a wall-clock cut result is flagged)."""
+
+from __future__ import annotations
+
+import math
+import time
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from typing import Any, Literal
+
+from copperlint.core.model import BoardStatic, Placement, Routing
+from copperlint.core.units import COORD_LIMIT_NM
+from copperlint.rules.registry import RuleSet
+from copperlint.solver.actions import frozen_rows
+from copperlint.solver.assemble.body import ChildBody, body_box, rigid_poses
+from copperlint.solver.assemble.subboard import SubBoard, local_lint, strip_frozen_intent, sub_board
+from copperlint.solver.evaluate import Key
+from copperlint.solver.place.config import BodySpec, PlaceConfig
+from copperlint.solver.place.geom import Box, Shapes, boxes_overlap, outline_box
+from copperlint.solver.place.objective import Objective
+from copperlint.solver.place.run import PlaceResult, place
+
+__all__ = [
+    "DEFAULT_STAGE_BUDGET",
+    "ChildBody",
+    "NoStagingSpace",
+    "StageRequest",
+    "StageResult",
+    "stage_cluster",
+]
+
+DEFAULT_STAGE_BUDGET = 40_000
+"""Candidate evaluations one stage may spend (heuristic; the plan's ``split.stage_budget`` overrides)."""
+SLOT_GAP_NM = 1_000_000
+"""Gap inside a slot and between slots (heuristic)."""
+GROW = (5, 4)
+"""Slot growth step 1.25 (heuristic) when the slot's HARD-OUTLINE fails."""
+GROW_STEPS = 2
+SIDES = "ESWN"
+FRAME_LIMIT_NM = COORD_LIMIT_NM // 2
+
+
+class NoStagingSpace(Exception):
+    """No slot fits inside the coordinate limits (error code ``no_staging_space``)."""
+
+    code = "no_staging_space"
+
+
+@dataclass(frozen=True, slots=True)
+class StageRequest:
+    rows: tuple[int, ...]
+    seed_row: int
+    children: tuple[ChildBody, ...] = ()
+    at: Literal["beside", "in_place", "auto"] = "auto"
+    slot_origin_nm: tuple[int, int] | None = None
+    seed: int = 1
+    budget: int = DEFAULT_STAGE_BUDGET
+    time_cap_s: float | None = None
+    tether_permille: int = 0
+    """Slack multiplier (permille of each child member's radius) for the settle after the rigid phase."""
+    frozen: tuple[int, ...] = ()
+    """Rows the session froze (held parts) besides locks, intent locks and anchors."""
+    other_slots: tuple[Box, ...] = ()
+    """Boxes of live slots of other clusters."""
+
+
+@dataclass(frozen=True, slots=True)
+class StageResult:
+    poses: Mapping[int, tuple[int, int, int]]
+    frame: tuple[int, int, int]
+    local_key: Key
+    local_by_rule: Mapping[str, tuple[int, int, float]]
+    slot_box: Box | None
+    body_box: Box
+    fixed_rows: tuple[int, ...]
+    time_capped: bool
+    deterministic: bool
+    at: str = "beside"
+    notes: tuple[str, ...] = field(default=())
+
+
+def _sides(placement: Placement, rows: Any) -> dict[int, int]:
+    return {int(r): int(placement.side[r]) for r in rows}
+
+
+def _box_of(shapes: Shapes, placement: Placement, r: int) -> Box:
+    b = shapes.both(
+        r, int(placement.x[r]), int(placement.y[r]), int(placement.rot[r]), int(placement.side[r])
+    )
+    if b is None:
+        x, y = int(placement.x[r]), int(placement.y[r])
+        return (x - 500_000, y - 500_000, x + 500_000, y + 500_000)
+    return b
+
+
+def _slot_side(shapes: Shapes, placement: Placement, rows: list[int]) -> int:
+    area = 0
+    longest = 0
+    for r in rows:
+        b = _box_of(shapes, placement, r)
+        w, h = b[2] - b[0], b[3] - b[1]
+        area += w * h
+        longest = max(longest, w, h)
+    return max(math.isqrt(area), longest) + 2 * SLOT_GAP_NM
+
+
+def _find_slot(
+    static: BoardStatic,
+    placement: Placement,
+    shapes: Shapes,
+    members: set[int],
+    side: int,
+    req: StageRequest,
+) -> Box:
+    if req.slot_origin_nm is not None:
+        x0, y0 = req.slot_origin_nm
+        return _checked((x0, y0, x0 + side, y0 + side))
+    ob = outline_box(placement.outline)
+    obstacles: list[Box] = list(req.other_slots)
+    for r in range(len(static.footprints)):
+        if r not in members:
+            obstacles.append(_box_of(shapes, placement, r))
+    step = side + SLOT_GAP_NM
+    for d in SIDES:
+        for k in range(4):
+            reach = SLOT_GAP_NM + k * step
+            span = (ob[3] - ob[1]) if d in "EW" else (ob[2] - ob[0])
+            for j in range(max(1, -(-span // step)) + 3):
+                off = j * step
+                if d == "E":
+                    box = (ob[2] + reach, ob[1] + off, ob[2] + reach + side, ob[1] + off + side)
+                elif d == "W":
+                    box = (ob[0] - reach - side, ob[1] + off, ob[0] - reach, ob[1] + off + side)
+                elif d == "S":
+                    box = (ob[0] + off, ob[3] + reach, ob[0] + off + side, ob[3] + reach + side)
+                else:
+                    box = (ob[0] + off, ob[1] - reach - side, ob[0] + off + side, ob[1] - reach)
+                if not all(abs(v) < FRAME_LIMIT_NM for v in box):
+                    continue
+                grown = (
+                    box[0] - SLOT_GAP_NM,
+                    box[1] - SLOT_GAP_NM,
+                    box[2] + SLOT_GAP_NM,
+                    box[3] + SLOT_GAP_NM,
+                )
+                if not any(boxes_overlap(grown, o) for o in obstacles):
+                    return box
+    raise NoStagingSpace("no free area for the staging slot")
+
+
+def _checked(box: Box) -> Box:
+    if not all(abs(v) < FRAME_LIMIT_NM for v in box):
+        raise NoStagingSpace("slot outside the coordinate limits")
+    return box
+
+
+def _shelf(
+    shapes: Shapes,
+    placement: Placement,
+    units: list[tuple[list[int], dict[int, tuple[int, int, int]]]],
+    slot: Box,
+) -> dict[int, tuple[int, int, int]]:
+    """Rigidly move each unit (rows with poses) into the slot, left to right, wrapping rows (shelf pack)."""
+    out: dict[int, tuple[int, int, int]] = {}
+    x = slot[0] + SLOT_GAP_NM
+    y = slot[1] + SLOT_GAP_NM
+    shelf_h = 0
+    sides = {r: int(placement.side[r]) for u in units for r in u[0]}
+    for rows, poses in units:
+        b = body_box(shapes, sides, poses)
+        w, h = b[2] - b[0], b[3] - b[1]
+        if x + w > slot[2] - SLOT_GAP_NM and shelf_h:
+            x = slot[0] + SLOT_GAP_NM
+            y += shelf_h + SLOT_GAP_NM // 2
+            shelf_h = 0
+        dx, dy = x - b[0], y - b[1]
+        for r in rows:
+            p = poses[r]
+            out[r] = (p[0] + dx, p[1] + dy, p[2])
+        x += w + SLOT_GAP_NM // 2
+        shelf_h = max(shelf_h, h)
+    return out
+
+
+def _run(
+    sb_static: BoardStatic,
+    sb_pl: Placement,
+    routing: Routing,
+    intent: dict[str, Any],
+    fab: Mapping[str, Any],
+    ruleset: RuleSet,
+    facts: Mapping[str, Any],
+    member_keys: list[str],
+    held: tuple[str, ...],
+    children: list[tuple[str, str, tuple[str, ...]]],
+    tethers: tuple[tuple[str, int, int, int], ...],
+    mode: Literal["improve", "scratch"],
+    req: StageRequest,
+    clock: Any,
+) -> tuple[Placement, Key, dict[str, tuple[int, int, float]], bool]:
+    cfg = PlaceConfig(
+        mode=mode,
+        seed=req.seed,
+        held=held,
+        scope=tuple(member_keys),
+        bodies=tuple(BodySpec(i, lead, mem) for i, lead, mem in children),
+        tethers=tethers,
+        max_candidates=max(req.budget, 1),
+        legalise_max_candidates=min(2000, max(req.budget, 1)),
+        time_cap_s=req.time_cap_s,
+        drift_check="off",
+    )
+    res: PlaceResult = place(sb_static, sb_pl, routing, intent, fab, ruleset, facts, cfg, clock=clock)
+    obj = Objective.create(sb_static, res.placement, routing, intent, fab, ruleset, facts, PlaceConfig())
+    key, by_rule = local_lint(obj, member_keys)
+    return res.placement, key, by_rule, not res.deterministic
+
+
+def stage_cluster(
+    static: BoardStatic,
+    placement: Placement,
+    routing: Routing,
+    intent: Mapping[str, Any],
+    fab: Mapping[str, Any],
+    ruleset: RuleSet,
+    facts: Mapping[str, Any],
+    req: StageRequest,
+) -> StageResult:
+    """Stage one cluster: its seed, loose members and child bodies (see the module docstring).
+
+    ``beside``: the members are cut into a sub-board whose outline is a slot next to the board; frozen
+    members stay where they are and are left out of the body. ``in_place``: the board is the frame, only the
+    unfrozen members move, the rest of the board is scenery. ``auto``: in place when the seed cannot move
+    (locked in KiCad or by intent, anchored, held, an edge tab), else beside."""
+    fps = static.footprints
+    members = sorted({*req.rows, req.seed_row, *(r for c in req.children for r in c.rows)})
+    why = frozen_rows(static, placement, intent)
+    frozen = {r for r in members if r in why or r in req.frozen or fps[r].edge_tab is not None}
+    seed_frozen = req.seed_row in frozen
+    at = req.at
+    if at == "auto":
+        at = "in_place" if seed_frozen else "beside"
+    clock = time.monotonic if req.time_cap_s is not None else None
+    shapes = Shapes(static)
+    notes: list[str] = []
+    movable = [r for r in members if r not in frozen]
+    child_rows = {r for c in req.children for r in c.rows}
+    loose = [r for r in movable if r not in child_rows]
+    if at == "in_place":
+        keys = [fps[r].key for r in movable]
+        children = [
+            (c.id, fps[c.lead_row].key, tuple(fps[r].key for r in c.rows if r not in frozen))
+            for c in req.children
+        ]
+        held = tuple(fps[r].key for r in sorted(req.frozen))
+        pl0 = _pre_pack(static, placement, routing, intent, fab, ruleset, facts, req, movable, frozen, notes)
+        out, key, by_rule, capped = _run(
+            static,
+            pl0,
+            routing,
+            dict(intent),
+            fab,
+            ruleset,
+            facts,
+            keys,
+            held,
+            children,
+            (),
+            "improve",
+            req,
+            clock,
+        )
+        if req.tether_permille > 0 and children and key[0] > 0:
+            tethers = tuple(
+                (
+                    fps[r].key,
+                    int(out.x[r]),
+                    int(out.y[r]),
+                    c.radius_nm.get(r, 0) * req.tether_permille // 1000,
+                )
+                for c in req.children
+                for r in c.rows
+                if r not in frozen
+            )
+            out2, key2, by2, cap2 = _run(
+                static,
+                out,
+                routing,
+                dict(intent),
+                fab,
+                ruleset,
+                facts,
+                keys,
+                held,
+                [],
+                tethers,
+                "improve",
+                req,
+                clock,
+            )
+            capped = capped or cap2
+            if key2 < key:
+                out, key, by_rule = out2, key2, by2
+        poses = {r: (int(out.x[r]), int(out.y[r]), int(out.rot[r])) for r in members}
+        bb = body_box(shapes, _sides(placement, members), poses)
+        return StageResult(
+            poses,
+            poses[req.seed_row],
+            key,
+            by_rule,
+            None,
+            bb,
+            tuple(sorted(frozen)),
+            capped,
+            not capped,
+            "in_place",
+            tuple(notes),
+        )
+    # beside
+    body_rows = [r for r in members if r not in frozen]
+    if frozen:
+        notes.append("frozen members left out of the body: " + ", ".join(fps[r].ref for r in sorted(frozen)))
+    if not body_rows:
+        raise NoStagingSpace("every member is frozen")
+    side = _slot_side(shapes, placement, body_rows)
+    best: tuple[Key, Placement, dict[str, tuple[int, int, float]], Box, SubBoard, bool] | None = None
+    for _step in range(GROW_STEPS + 1):
+        slot = _find_slot(static, placement, shapes, set(members), side, req)
+        # start poses: child bodies keep their relative layout, loose parts keep theirs; all go to the slot
+        units: list[tuple[list[int], dict[int, tuple[int, int, int]]]] = []
+        for c in sorted(req.children, key=lambda c: c.id):
+            lead = (
+                int(placement.x[c.lead_row]),
+                int(placement.y[c.lead_row]),
+                int(placement.rot[c.lead_row]),
+            )
+            rows_c = [r for r in sorted(c.rows) if r not in frozen]
+            rp = rigid_poses(lead, {r: c.rel[r] for r in rows_c})
+            units.append((rows_c, rp))
+        for r in loose:
+            units.append(([r], {r: (int(placement.x[r]), int(placement.y[r]), int(placement.rot[r]))}))
+        units.sort(key=lambda u: (-(len(u[0])), u[0][0]))
+        start = _shelf(shapes, placement, units, slot) if req.children else {}
+        sb = sub_board(static, placement, facts, body_rows, slot, poses=start or None, strict=False)
+        keys = [fps[r].key for r in body_rows]
+        children = [
+            (c.id, fps[c.lead_row].key, tuple(fps[r].key for r in c.rows if r not in frozen))
+            for c in req.children
+        ]
+        mode: Literal["improve", "scratch"] = "improve" if req.children else "scratch"
+        isub = strip_frozen_intent(intent)
+        out, key, by_rule, capped = _run(
+            sb.static,
+            sb.placement,
+            sb.routing,
+            isub,
+            fab,
+            ruleset,
+            sb.facts,
+            keys,
+            (),
+            children,
+            (),
+            mode,
+            req,
+            clock,
+        )
+        if req.tether_permille > 0 and children and key[0] > 0:
+            tethers = tuple(
+                (fps[r].key, int(out.x[sb.sub_row(r)]), int(out.y[sb.sub_row(r)]),
+                 c.radius_nm.get(r, 0) * req.tether_permille // 1000)
+                for c in req.children
+                for r in c.rows
+                if r not in frozen
+            )  # fmt: skip
+            out2, key2, by2, cap2 = _run(
+                sb.static,
+                out,
+                sb.routing,
+                isub,
+                fab,
+                ruleset,
+                sb.facts,
+                keys,
+                (),
+                [],
+                tethers,
+                "improve",
+                req,
+                clock,
+            )
+            capped = capped or cap2
+            if key2 < key:
+                out, key, by_rule = out2, key2, by2
+        if best is None or key < best[0]:
+            best = (key, out, by_rule, slot, sb, capped)
+        if "HARD-OUTLINE" not in by_rule or req.slot_origin_nm is not None:
+            break
+        side = side * GROW[0] // GROW[1]
+        notes.append("slot grown after a HARD-OUTLINE finding")
+    assert best is not None
+    key, out, by_rule, slot, sb, capped = best
+    poses: dict[int, tuple[int, int, int]] = {}
+    for r in members:
+        if r in frozen:
+            poses[r] = (int(placement.x[r]), int(placement.y[r]), int(placement.rot[r]))
+        else:
+            i = sb.sub_row(r)
+            poses[r] = (int(out.x[i]), int(out.y[i]), int(out.rot[i]))
+    bb = body_box(shapes, _sides(placement, body_rows), {r: poses[r] for r in body_rows})
+    return StageResult(
+        poses, poses[req.seed_row] if req.seed_row in poses else poses[body_rows[0]], key, by_rule, slot, bb,
+        tuple(sorted(frozen)), capped, not capped, "beside", tuple(notes),
+    )  # fmt: skip
+
+
+def _pre_pack(
+    static: BoardStatic,
+    placement: Placement,
+    routing: Routing,
+    intent: Mapping[str, Any],
+    fab: Mapping[str, Any],
+    ruleset: RuleSet,
+    facts: Mapping[str, Any],
+    req: StageRequest,
+    movable: list[int],
+    frozen: set[int],
+    notes: list[str],
+) -> Placement:
+    """In place the seed may be frozen, which makes the placer skip packing: put each tied satellite next
+    to the seed (first free side, as the scratch packer does) so the improve run starts from a sane layout."""
+    from copperlint.solver.place.constraints import build_constraints
+    from copperlint.solver.place.explain import Recorder
+    from copperlint.solver.place.groups import derive
+    from copperlint.solver.place.initial import pack_groups
+    from copperlint.solver.place.moves import Mover
+
+    cfg = PlaceConfig(
+        scope=tuple(static.footprints[r].key for r in movable),
+        held=tuple(static.footprints[r].key for r in sorted(req.frozen)),
+        drift_check="off",
+    )
+    cons = build_constraints(static, placement, routing, dict(intent), facts, cfg)
+    obj = Objective.create(static, placement, routing, dict(intent), fab, ruleset, facts, cfg)
+    groups, _ = derive(static, facts, cons, [obj.pose(i) for i in range(obj.n)], 0, anywhere=True)
+    mine = [g for g in groups if g.lead in req.rows or g.lead == req.seed_row]
+    if not mine:
+        return placement
+    # pack_groups skips a frozen lead; a frozen seed is the very case here, so pack against a scratch
+    # constraint set in which the lead counts as free and only the satellites move
+    free = _unfreeze_leads(cons, [g.lead for g in mine])
+    mover = Mover(obj, free, Shapes(static), mine)
+    rec = Recorder(static, cfg, None, 0.0)
+    rec.attach(obj)
+    n = pack_groups(obj, free, mover, [g for g in mine if g.kind != "body"], rec)
+    if n:
+        notes.append(f"{n} satellites packed next to the seed")
+    return obj.current_placement()
+
+
+def _unfreeze_leads(cons: Any, leads: list[int]) -> Any:
+    from dataclasses import replace
+
+    reasons = list(cons.reasons)
+    for lead in leads:
+        reasons[lead] = ()
+    return replace(cons, reasons=tuple(reasons))

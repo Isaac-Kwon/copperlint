@@ -23,13 +23,16 @@ class Job:
     meta: dict[str, Any] = field(default_factory=lambda: {})
     cancel: threading.Event = field(default_factory=threading.Event)
     """Set by a cancel request; a placer job polls it at every budget check."""
-    progress: Callable[[], dict[str, Any]] | None = None
-    """While the job runs: where it is (stage, candidates, elapsed); set by the thread that runs it."""
+    progress: Callable[[], dict[str, Any]] | dict[str, Any] | None = None
+    """Where the job is: a callable read while it runs (placer), or the last dict it stored (assembly)."""
 
     def view(self) -> dict[str, Any]:
         out: dict[str, Any] = {"job": self.id, "kind": self.kind, "status": self.status}
-        if self.status == "running" and self.progress is not None:
-            out["progress"] = self.progress()
+        if callable(self.progress):
+            if self.status == "running":
+                out["progress"] = self.progress()
+        elif self.progress is not None:
+            out["progress"] = self.progress
         if self.meta.get("launch") is not None:
             out["launch"] = self.meta["launch"]
         if self.result is not None:

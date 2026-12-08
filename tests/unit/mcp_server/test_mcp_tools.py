@@ -56,6 +56,9 @@ def valid_calls(env: Env, client: McpClient) -> dict[str, dict[str, Any]]:
         "export_copy": {},
         "get_planner_context": {"kind": "kinds", "refs": ["PROX-DECAP"]},
         "propose_intent": {"withdraw": ["limits/NOPE"], "dry_run": True},
+        "get_assembly": {"kind": "summary"},
+        "assembly_step": {"answer": "skip", "step_id": "st:x:1"},
+        "propose_assembly": {"start": "proposal", "dry_run": True},
     }
 
 
@@ -86,6 +89,9 @@ INVALID: dict[str, dict[str, Any]] = {
     "export_copy": {"dest_dir": 5},
     "get_planner_context": {"kind": "nope"},
     "propose_intent": {"entries": "x"},
+    "get_assembly": {"kind": "cluster"},
+    "assembly_step": {"answer": "accept"},
+    "propose_assembly": {"ops": "x"},
 }
 
 
@@ -95,7 +101,7 @@ def test_all_25_tools_valid_and_invalid(env: Env) -> None:
     env.board.overlay_layer = "User.1"
     env.board.mode = "live"  # select_in_kicad needs live
     calls = valid_calls(env, c)
-    assert set(calls) == set(schemas.TOOL_NAMES) == set(INVALID) and len(calls) == 26
+    assert set(calls) == set(schemas.TOOL_NAMES) == set(INVALID) and len(calls) == 29
     # export_copy is offline-only, so exercise it first in offline mode
     env.board.mode = "offline"
     c.ok("export_copy")
@@ -398,9 +404,7 @@ def test_flip_and_placer_actions_are_refused(client: McpClient, env: Env) -> Non
     before = poses(env)
     e = client.err("apply_actions", "flip_unsupported", actions=[{"tool": "flip", "args": {"ref": "C3"}}])
     assert e["details"]["per_action"] == [{"index": 0, "tool": "flip", "code": "flip_unsupported"}]
-    client.err(
-        "apply_actions", "not_implemented", actions=[{"tool": "pack_and_lock_group", "args": {"group": "x"}}]
-    )
+    client.err("apply_actions", "not_implemented", actions=[{"tool": "resize_outline", "args": {"x": 1}}])
     client.err("preview_actions", "not_implemented", actions=[{"tool": "run_placer", "args": {"seed": 1}}])
     assert poses(env) == before and env.board.commits_pushed == 0
 
@@ -546,7 +550,10 @@ def test_only_propose_intent_writes_intent_and_nothing_approves() -> None:
     """The one tool that writes intent installs an agent's result through ``apply_agent_change`` (tests in
     ``test_planner_tools.py`` show it refuses an approved entry); no tool approves, exempts or locks."""
     words = ("intent", "approve", "approval", "propose", "exempt")
-    assert [n for n in schemas.TOOL_NAMES if any(w in n for w in words)] == ["propose_intent"]
+    assert [n for n in schemas.TOOL_NAMES if any(w in n for w in words)] == [
+        "propose_intent",
+        "propose_assembly",
+    ]
     for t in schemas.TOOLS:
         props = t.input.get("properties", {})
         assert [p for p in props if "intent" in p and p not in ("intent_path", "expected_intent_hash")] == []

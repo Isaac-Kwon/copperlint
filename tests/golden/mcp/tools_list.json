@@ -908,9 +908,24 @@
       "openWorldHint": false,
       "readOnlyHint": false
     },
-    "description": "Placer job (wait with get_job wait_s, stop with cancel_job), applied as one undoable step. scratch: first placement; improve: lower the cost. Omit mode to let copperlint choose: scratch when more than half of the movable parts lie outside the board outline, else improve (mode and mode_reason say which and why). time_cap_s (default 120): at the cap the best placement so far is applied and the result says time_capped. Locked, held and routed parts stay.",
+    "description": "Placer job (wait with get_job wait_s, stop with cancel_job), applied as one undoable step. scratch: first placement; improve: lower the cost. Omit mode to let copperlint choose: scratch when more than half of the movable parts lie outside the board outline, else improve (mode and mode_reason say which and why). time_cap_s (default 120): at the cap the best placement so far is applied and the result says time_capped. scope (refs, cluster ids or one cluster) places only those parts, slack plan keeps the plan's room for them. Locked, held and routed parts stay.",
     "inputSchema": {
       "$defs": {
+        "cid": {
+          "description": "component id: symbol path or fp:<uuid>",
+          "maxLength": 512,
+          "minLength": 1,
+          "type": "string"
+        },
+        "clusterId": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_.:-]{0,47}$",
+          "type": "string"
+        },
+        "ref": {
+          "maxLength": 64,
+          "minLength": 1,
+          "type": "string"
+        },
         "session": {
           "pattern": "^s[1-9][0-9]{0,5}$",
           "type": "string"
@@ -925,6 +940,56 @@
             "readjust"
           ]
         },
+        "scope": {
+          "oneOf": [
+            {
+              "additionalProperties": false,
+              "properties": {
+                "refs": {
+                  "items": {
+                    "$ref": "#/$defs/ref"
+                  },
+                  "maxItems": 200,
+                  "minItems": 1,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "refs"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "ids": {
+                  "items": {
+                    "$ref": "#/$defs/cid"
+                  },
+                  "maxItems": 200,
+                  "minItems": 1,
+                  "type": "array"
+                }
+              },
+              "required": [
+                "ids"
+              ],
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "properties": {
+                "cluster": {
+                  "$ref": "#/$defs/clusterId"
+                }
+              },
+              "required": [
+                "cluster"
+              ],
+              "type": "object"
+            }
+          ]
+        },
         "seed": {
           "default": 1,
           "maximum": 2147483647,
@@ -933,6 +998,13 @@
         },
         "session": {
           "$ref": "#/$defs/session"
+        },
+        "slack": {
+          "default": "plan",
+          "enum": [
+            "plan",
+            "none"
+          ]
         },
         "time_cap_s": {
           "default": 120,
@@ -1262,5 +1334,664 @@
       "type": "object"
     },
     "name": "propose_intent"
+  },
+  {
+    "annotations": {
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "The assembly plan (staged placement for large boards). kind: card (the current step, at most 1.5 kB: what to decide and the allowed answers), summary, plan (clusters, paged), cluster (one cluster's members), proposal (the proposer's draft, not written, with a diff).",
+    "inputSchema": {
+      "$defs": {
+        "clusterId": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_.:-]{0,47}$",
+          "type": "string"
+        },
+        "cursor": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "session": {
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "cluster"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          },
+          "then": {
+            "required": [
+              "cluster"
+            ]
+          }
+        }
+      ],
+      "properties": {
+        "cluster": {
+          "$ref": "#/$defs/clusterId"
+        },
+        "cursor": {
+          "$ref": "#/$defs/cursor"
+        },
+        "kind": {
+          "default": "card",
+          "enum": [
+            "card",
+            "summary",
+            "plan",
+            "cluster",
+            "proposal"
+          ]
+        },
+        "session": {
+          "$ref": "#/$defs/session"
+        }
+      },
+      "type": "object"
+    },
+    "name": "get_assembly"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Answer the current assembly step. accept (stage), choose index (floor), retry (new seed), split, merge_into a cluster, skip; auto runs the default policy for up to max_steps steps. Each applied step is one undoable KiCad step with the HARD gate. Returns the result and the next card.",
+    "inputSchema": {
+      "$defs": {
+        "clusterId": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_.:-]{0,47}$",
+          "type": "string"
+        },
+        "session": {
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
+        },
+        "stepId": {
+          "pattern": "^(st|fl|fi):[A-Za-z0-9_.:-]{1,48}:[1-9][0-9]{0,2}$",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "answer": {
+                "const": "choose"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "index",
+              "step_id"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "answer": {
+                "const": "merge_into"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "into",
+              "step_id"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "answer": {
+                "enum": [
+                  "accept",
+                  "retry",
+                  "split",
+                  "skip"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "step_id"
+            ]
+          }
+        }
+      ],
+      "properties": {
+        "answer": {
+          "enum": [
+            "accept",
+            "choose",
+            "retry",
+            "split",
+            "merge_into",
+            "skip",
+            "auto"
+          ]
+        },
+        "index": {
+          "maximum": 9,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "into": {
+          "$ref": "#/$defs/clusterId"
+        },
+        "max_steps": {
+          "default": 1,
+          "maximum": 1000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "seed": {
+          "maximum": 2147483647,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "session": {
+          "$ref": "#/$defs/session"
+        },
+        "source": {
+          "enum": [
+            "model",
+            "policy"
+          ]
+        },
+        "step_id": {
+          "$ref": "#/$defs/stepId"
+        },
+        "wait_s": {
+          "default": 25,
+          "maximum": 55,
+          "minimum": 0,
+          "type": "number"
+        }
+      },
+      "required": [
+        "answer"
+      ],
+      "type": "object"
+    },
+    "name": "assembly_step"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Create or edit the assembly plan. start: 'proposal' writes the proposer's draft (no plan yet, or replace with expected_plan_hash). ops edit clusters, nesting, order, regions, slack and params; at most 20. dry_run returns the diff only. No approval is needed; a person may review it in the window.",
+    "inputSchema": {
+      "$defs": {
+        "clusterId": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_.:-]{0,47}$",
+          "type": "string"
+        },
+        "edge": {
+          "enum": [
+            "N",
+            "E",
+            "S",
+            "W"
+          ]
+        },
+        "hash": {
+          "pattern": "^sha256:[0-9a-f]{64}$",
+          "type": "string"
+        },
+        "mm": {
+          "maximum": 2000,
+          "minimum": -2000,
+          "type": "number"
+        },
+        "ref": {
+          "maxLength": 64,
+          "minLength": 1,
+          "type": "string"
+        },
+        "session": {
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
+        },
+        "slackMm": {
+          "maximum": 50,
+          "minimum": 0,
+          "type": "number"
+        }
+      },
+      "additionalProperties": false,
+      "anyOf": [
+        {
+          "required": [
+            "start"
+          ]
+        },
+        {
+          "required": [
+            "ops"
+          ]
+        }
+      ],
+      "properties": {
+        "dry_run": {
+          "default": false,
+          "type": "boolean"
+        },
+        "expected_plan_hash": {
+          "$ref": "#/$defs/hash"
+        },
+        "ops": {
+          "items": {
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "cluster": {
+                    "$ref": "#/$defs/clusterId"
+                  },
+                  "fields": {
+                    "additionalProperties": false,
+                    "minProperties": 1,
+                    "properties": {
+                      "domain": {
+                        "enum": [
+                          "analog",
+                          "digital",
+                          "power",
+                          "mixed",
+                          null
+                        ]
+                      },
+                      "kind": {
+                        "enum": [
+                          "power",
+                          "clock",
+                          "analog_fe",
+                          "converter",
+                          "reference",
+                          "digital",
+                          "connector",
+                          "glue",
+                          "block"
+                        ]
+                      },
+                      "label": {
+                        "maxLength": 60,
+                        "type": "string"
+                      },
+                      "member_slack_mm": {
+                        "additionalProperties": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/$defs/slackMm"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "maxProperties": 40,
+                        "type": "object"
+                      },
+                      "note": {
+                        "maxLength": 200,
+                        "type": "string"
+                      },
+                      "order": {
+                        "maximum": 9999,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "region": {
+                        "anyOf": [
+                          {
+                            "$ref": "#/$defs/clusterId"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "seed": {
+                        "$ref": "#/$defs/ref"
+                      },
+                      "slack_mm": {
+                        "anyOf": [
+                          {
+                            "$ref": "#/$defs/slackMm"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "op": {
+                    "const": "set"
+                  }
+                },
+                "required": [
+                  "op",
+                  "cluster",
+                  "fields"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "id": {
+                    "$ref": "#/$defs/clusterId"
+                  },
+                  "kind": {
+                    "enum": [
+                      "power",
+                      "clock",
+                      "analog_fe",
+                      "converter",
+                      "reference",
+                      "digital",
+                      "connector",
+                      "glue",
+                      "block"
+                    ]
+                  },
+                  "members": {
+                    "items": {
+                      "$ref": "#/$defs/ref"
+                    },
+                    "maxItems": 60,
+                    "type": "array"
+                  },
+                  "op": {
+                    "const": "add"
+                  },
+                  "order": {
+                    "maximum": 9999,
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "parent": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/clusterId"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "seed": {
+                    "$ref": "#/$defs/ref"
+                  }
+                },
+                "required": [
+                  "op",
+                  "id",
+                  "kind"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "cluster": {
+                    "$ref": "#/$defs/clusterId"
+                  },
+                  "op": {
+                    "const": "remove"
+                  }
+                },
+                "required": [
+                  "op",
+                  "cluster"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "members": {
+                    "items": {
+                      "$ref": "#/$defs/ref"
+                    },
+                    "maxItems": 60,
+                    "minItems": 1,
+                    "type": "array"
+                  },
+                  "op": {
+                    "const": "move_members"
+                  },
+                  "to": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/clusterId"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "op",
+                  "members",
+                  "to"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "cluster": {
+                    "$ref": "#/$defs/clusterId"
+                  },
+                  "op": {
+                    "const": "set_parent"
+                  },
+                  "parent": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/$defs/clusterId"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "op",
+                  "cluster",
+                  "parent"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "op": {
+                    "const": "set_region"
+                  },
+                  "region": {
+                    "additionalProperties": false,
+                    "oneOf": [
+                      {
+                        "required": [
+                          "polygon_mm"
+                        ]
+                      },
+                      {
+                        "required": [
+                          "edge_band"
+                        ]
+                      }
+                    ],
+                    "properties": {
+                      "domain": {
+                        "enum": [
+                          "analog",
+                          "digital",
+                          "power",
+                          "mixed",
+                          null
+                        ]
+                      },
+                      "edge_band": {
+                        "additionalProperties": false,
+                        "properties": {
+                          "depth_mm": {
+                            "exclusiveMinimum": 0,
+                            "maximum": 100,
+                            "type": "number"
+                          },
+                          "edge": {
+                            "$ref": "#/$defs/edge"
+                          }
+                        },
+                        "required": [
+                          "edge",
+                          "depth_mm"
+                        ],
+                        "type": "object"
+                      },
+                      "id": {
+                        "$ref": "#/$defs/clusterId"
+                      },
+                      "polygon_mm": {
+                        "items": {
+                          "items": {
+                            "$ref": "#/$defs/mm"
+                          },
+                          "maxItems": 2,
+                          "minItems": 2,
+                          "type": "array"
+                        },
+                        "maxItems": 64,
+                        "minItems": 3,
+                        "type": "array"
+                      }
+                    },
+                    "required": [
+                      "id"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "op",
+                  "region"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "id": {
+                    "$ref": "#/$defs/clusterId"
+                  },
+                  "op": {
+                    "const": "remove_region"
+                  }
+                },
+                "required": [
+                  "op",
+                  "id"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "cluster": {
+                    "$ref": "#/$defs/clusterId"
+                  },
+                  "op": {
+                    "const": "reset"
+                  }
+                },
+                "required": [
+                  "op",
+                  "cluster"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "op": {
+                    "const": "params"
+                  },
+                  "params": {
+                    "maxProperties": 12,
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "op",
+                  "params"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "op": {
+                    "const": "review"
+                  },
+                  "state": {
+                    "const": "skipped"
+                  }
+                },
+                "required": [
+                  "op",
+                  "state"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "maxItems": 20,
+          "type": "array"
+        },
+        "replace": {
+          "default": false,
+          "type": "boolean"
+        },
+        "session": {
+          "$ref": "#/$defs/session"
+        },
+        "start": {
+          "enum": [
+            "proposal"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "name": "propose_assembly"
   }
 ]

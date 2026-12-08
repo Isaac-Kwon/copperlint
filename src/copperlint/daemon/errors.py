@@ -61,6 +61,19 @@ CODES: dict[str, tuple[bool, int]] = {
     "unsupported_media_type": (False, 415),
     "bad_host": (False, 421),
     "too_many_streams": (True, 503),
+    # staged assembly (contract copperlint/assembly@0)
+    "no_plan": (False, 404),
+    "invalid_plan": (False, 400),
+    "stale_plan": (False, 409),
+    "plan_exists": (False, 409),
+    "plan_board_mismatch": (False, 409),
+    "forbidden_review": (False, 403),
+    "unknown_cluster": (False, 404),
+    "stale_step": (False, 409),
+    "invalid_answer": (False, 400),
+    "assembly_busy": (True, 503),
+    "assembly_done": (False, 409),
+    "no_staging_space": (False, 409),
 }
 
 

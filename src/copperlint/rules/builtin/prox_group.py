@@ -251,7 +251,12 @@ class ProxGroup:
         )
 
     def fix_actions(self, v: Violation) -> list[FixAction]:
-        return [FixAction("pack_and_lock_group", {"group": str(v.extra.get("group", ""))})]
+        far = str(v.extra.get("farthest", ""))
+        rest = [r for r in v.refs if r != far]
+        lead = rest[0] if rest else far  # the part the others are packed beside; the farthest moves in
+        members = [r for r in v.refs if r != lead][:40]
+        args: dict[str, Any] = {"who": lead, "members": members}
+        return [FixAction("pack_and_lock_group", args)]
 
 
 REGISTRY.register(ProxGroup())

@@ -626,13 +626,46 @@ class FakeBoard:
     def skip_stage(self, stage: str, by: str | None, note: str, skip: bool) -> JsonDict:
         return self.flow()
 
-    def run_placer(self, mode: str | None, seed: int, actor: str, time_cap_s: float | None = None) -> str:
+    def run_placer(
+        self,
+        mode: str | None,
+        seed: int,
+        actor: str,
+        time_cap_s: float | None = None,
+        scope: Mapping[str, Any] | None = None,
+        slack: str = "plan",
+    ) -> str:
         self.placer_calls.append((mode, seed, actor, time_cap_s))
         return "job-1"
 
     def cancel_job(self, job: str, actor: str = "human") -> JsonDict:
         self.cancelled.append(job)
         return {"job": job, "kind": "place", "status": "cancelled", "result": {"applied": False}}
+
+    def get_assembly(
+        self, kind: str, cluster: str | None, cursor: str | None, actor: str = "cli"
+    ) -> JsonDict:
+        return {"session": self.sid, "kind": kind, "plan_hash": None, "state_hash": None,
+                "status": "blocked", "blocked": "no_plan"}  # fmt: skip
+
+    def assembly_step(self, args: Mapping[str, Any], actor: str, source: str | None = None) -> JsonDict:
+        return {"session": self.sid, "step_id": args.get("step_id"), "answer": args["answer"],
+                "result": "skipped", "moved": 0}  # fmt: skip
+
+    def propose_assembly(self, args: Mapping[str, Any], actor: str) -> JsonDict:
+        return {"session": self.sid, "plan_hash_after": "sha256:" + "0" * 64, "written": False}
+
+    def set_assembly_review(self, state: str, by: str, actor: str) -> JsonDict:
+        raise ServiceError("no_plan", "the fake board has no assembly plan")
+
+    def assembly_shapes(self, focus: str | None = None) -> JsonDict:
+        raise ServiceError("no_plan", "the fake board has no assembly plan")
+
+    def render_assembly_overlays(self, parts: Sequence[str], focus: str | None, actor: str) -> JsonDict:
+        raise ServiceError("no_plan", "the fake board has no assembly plan")
+
+    def clear_assembly_overlays(self, actor: str) -> JsonDict:
+        raise ServiceError("no_plan", "the fake board has no assembly plan")
 
     def export_copy(self, dest: Path | None) -> JsonDict:
         return {"path": str(dest or "out"), "moved_refs": sorted(self.parts)[:2]}

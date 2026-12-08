@@ -193,7 +193,11 @@ def test_hint_far_corner_and_fixes() -> None:
     assert v.extra["anchor_ref"] == "U1"
     fixes = RULE.fix_actions(v)
     assert fixes[0].tool == "place_adjacent" and fixes[0].args["ref"] == "C1"
-    assert fixes[1].tool == "pack_and_lock_group" and fixes[1].args["group"] == "HL"
+    assert (
+        fixes[1].tool == "pack_and_lock_group"
+        and fixes[1].args["who"] == "U1"
+        and "C1" in str(fixes[1].args["members"])
+    )
     assert "C1 pin" in RULE.hint(v)
 
 
