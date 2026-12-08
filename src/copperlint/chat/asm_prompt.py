@@ -22,9 +22,11 @@ from copperlint.solver.assemble import policy
 __all__ = [
     "ASM_PROMPT_VERSION",
     "ASM_REPLY_TOKENS",
+    "DEFAULT_STYLE",
     "NOTE_MAX",
     "STEP_MAX",
     "SUMMARY_MAX",
+    "STYLES",
     "SYSTEM_MAX",
     "ChoiceError",
     "MenuItem",
@@ -42,7 +44,10 @@ __all__ = [
 
 log = logging.getLogger(__name__)
 
-ASM_PROMPT_VERSION: Final = 1
+ASM_PROMPT_VERSION: Final = 2
+STYLES: Final = ("v2", "v1")
+DEFAULT_STYLE: Final = "v2"
+"""``v2`` states the decision rule and what each option does; ``v1`` is the first text, kept to compare."""
 SYSTEM_MAX: Final = 2400
 SUMMARY_MAX: Final = 1000
 STEP_MAX: Final = 2000
@@ -67,8 +72,11 @@ _ID_MAX: Final = 48
 
 _VERBS: Final = ("accept", "choose", "retry", "split", "skip")
 _ANSWER_LINE: Final = 'Reply with one JSON object: {"choose": [0]}'
+_ANSWER_LINE_V2: Final = (
+    'Reply with one JSON object that names one option, such as {"choose": [1]} for option [1].'
+)
 
-_SYSTEM: Final = (
+_SYSTEM_V1: Final = (
     "You help place the parts of a printed circuit board one cluster at a time. A cluster is a small group "
     "of parts that belong together (a chip with its capacitors, a crystal with its load caps). The plan "
     "works through the clusters in three phases:\n"
@@ -84,6 +92,25 @@ _SYSTEM: Final = (
     "reason.\n"
     'Answer with one JSON object that holds the number of one option, for example {"choose": [0]}. Write '
     'nothing else. {"choose": "stop"} means you cannot decide; copperlint then picks the default.'
+)
+
+_SYSTEM_V2: Final = (
+    "You help place the parts of a printed circuit board one cluster at a time. A cluster is a small group "
+    "of parts that belong together (a chip with its capacitors, a crystal with its load caps). Each message "
+    "is one step. HARD is a count of broken must-not rules: lower is better and above 0 is a fault. SOFT is "
+    "a quality score, lower is better. A step that raises HARD is undone; the person can undo any step.\n"
+    "How to choose, by the word after the step number:\n"
+    "- stage (a cluster was packed on a scratch board): if local HARD is 0, choose accept. If local HARD is "
+    "above 0, do not choose accept: choose retry while retry is offered; when retry is gone, choose split if "
+    "split is offered, else skip.\n"
+    "- floor (the cluster goes on the real board at one candidate position): choose the first place option "
+    "that says OK (it adds no HARD). Never choose a place option that says RAISES HARD. If no place option "
+    "is OK, choose retry; when retry is gone, split; when split is not offered, skip.\n"
+    "- fill (the loose parts that belong to no cluster): choose accept.\n"
+    "Each option line says what it does and what it costs. The option marked (default) follows these rules.\n"
+    'Answer with one JSON object that holds the number of one option, such as {"choose": [2]} for '
+    'option [2]. Write nothing else. {"choose": "stop"} means you cannot decide; copperlint then picks '
+    "the default."
 )
 
 _TEXT: Final[dict[tuple[str, str], str]] = {
@@ -160,14 +187,16 @@ def _signed(x: float, nd: int) -> str:
     return s.replace("-0.0", "+0.0") if s in ("-0.0",) else s
 
 
-def system_text(instructions: str = "") -> str:
-    """What a step is and how to answer. ``instructions`` (the person's, cut to 600 chars) is appended."""
+def system_text(instructions: str = "", *, style: str = DEFAULT_STYLE) -> str:
+    """What a step is, how to choose and how to answer. ``instructions`` (the person's, cut to 600 chars)
+    is appended."""
+    base = _SYSTEM_V1 if style == "v1" else _SYSTEM_V2
     text = " ".join(instructions.split())
     if not text:
-        return _SYSTEM
+        return base
     if len(text) > INSTRUCTIONS_MAX:
         text = text[: INSTRUCTIONS_MAX - 1] + "… [cut]"
-    return f"{_SYSTEM}\nThe person's instructions: {text}"[:SYSTEM_MAX]
+    return f"{base}\nThe person's instructions: {text}"[:SYSTEM_MAX]
 
 
 # --- default and menu ----------------------------------------------------------
@@ -218,7 +247,68 @@ def _candidate_text(c: Mapping[str, Any]) -> str:
     return ", ".join(parts)
 
 
-def _base_menu(card: Mapping[str, Any], max_attempts: int) -> list[MenuItem]:
+def _ok_candidate(c: Mapping[str, Any]) -> bool:
+    return _int(c.get("new_hard")) == 0 and _int(_map(c.get("d")).get("hard")) <= 0
+
+
+def _candidate_text_v2(c: Mapping[str, Any]) -> str:
+    at = _seq(c.get("at_mm"))
+    x, y = (_num(at[0]), _num(at[1])) if len(at) >= 2 else (0.0, 0.0)
+    d = _map(c.get("d"))
+    soft = _signed(_num(d.get("soft")), 1)
+    if _ok_candidate(c):
+        verdict = f"OK, adds no HARD (SOFT {soft})"
+    else:
+        verdict = (
+            f"RAISES HARD (new HARD {_int(c.get('new_hard'))}, HARD {_int(d.get('hard')):+d}), do not choose"
+        )
+    text = f"place at ({x:.1f}, {y:.1f}) mm, {_g(_num(c.get('rot_deg')))} deg: {verdict}"
+    slack = _int(c.get("out_of_slack"))
+    return text + (f", {slack} parts at slack limit" if slack else "")
+
+
+def _text_v2(card: Mapping[str, Any], phase: str, verb: str) -> str:
+    hard = _int(_map(card.get("local")).get("hard"))
+    attempt = _int(card.get("attempt"))
+    if phase == "stage":
+        if verb == "accept":
+            return (
+                "accept: keep the staged cluster; local HARD is 0, nothing to fix"
+                if hard == 0
+                else f"accept: keep the staged cluster although local HARD is {hard} "
+                "(a must-not rule is still broken)"
+            )
+        left = "attempts are left" if attempt < policy.MAX_ATTEMPTS else "no attempts are left"
+        if verb == "retry":
+            return (
+                "retry: stage it again with a new seed; not needed, local HARD is already 0"
+                if hard == 0
+                else f"retry: stage it again with a new seed to clear local HARD {hard} ({left})"
+            )
+        if verb == "split":
+            return (
+                "split: make smaller clusters; not needed, local HARD is 0"
+                if hard == 0
+                else f"split: make smaller clusters when local HARD {hard} stays after the retries"
+            )
+        return (
+            "skip: leave its parts for the fill stage; gives up on this cluster"
+            if hard == 0
+            else f"skip: leave its parts for the fill stage when local HARD {hard} stays "
+            "and a split is no use"
+        )
+    if phase == "floor":
+        if verb == "retry":
+            return "retry: search the candidates again with a new seed; use when no place option is OK"
+        if verb == "split":
+            return (
+                "split: dissolve this group into its children; use when retries are gone and no place is OK"
+            )
+        return "skip: leave its parts for the fill stage; the last resort when nothing else works"
+    return _TEXT[(phase, verb)]
+
+
+def _base_menu(card: Mapping[str, Any], max_attempts: int, style: str = DEFAULT_STYLE) -> list[MenuItem]:
     phase = str(card.get("phase") or "")
     order = _ORDER.get(phase)
     if order is None:
@@ -235,9 +325,11 @@ def _base_menu(card: Mapping[str, Any], max_attempts: int) -> list[MenuItem]:
             cands = [_map(c) for c in _seq(card.get("candidates"))][:MAX_CANDIDATES]
             for c in cands:
                 k = _int(c.get("i"))
-                items.append(MenuItem(len(items), _candidate_text(c), "choose", k))
+                text = _candidate_text(c) if style == "v1" else _candidate_text_v2(c)
+                items.append(MenuItem(len(items), text, "choose", k))
             continue
-        items.append(MenuItem(len(items), _TEXT[(phase, verb)], verb, None))
+        text = _TEXT[(phase, verb)] if style == "v1" else _text_v2(card, phase, verb)
+        items.append(MenuItem(len(items), text, verb, None))
     return items
 
 
@@ -279,14 +371,18 @@ def default_index(card: Mapping[str, Any], menu: Sequence[MenuItem]) -> int:
 
 
 def build_menu(
-    card: Mapping[str, Any], *, show_default: bool = True, max_attempts: int = policy.MAX_ATTEMPTS
+    card: Mapping[str, Any],
+    *,
+    show_default: bool = True,
+    max_attempts: int = policy.MAX_ATTEMPTS,
+    style: str = DEFAULT_STYLE,
 ) -> tuple[MenuItem, ...]:
     """The numbered options of a card in a fixed order; ``merge_into`` and ``auto`` are never offered.
 
     ``retry`` is left out once ``card.attempt >= max_attempts``. With ``show_default`` the default
     policy's option carries the marker ``(default)``.
     """
-    items = _base_menu(card, max_attempts)
+    items = _base_menu(card, max_attempts, style)
     if not show_default or not items:
         return tuple(items)
     d = default_index(card, items)
@@ -321,7 +417,9 @@ def render_summary(summary: Mapping[str, Any]) -> str:
     return line[:SUMMARY_MAX]
 
 
-def _step_body(card: Mapping[str, Any], menu: Sequence[MenuItem], n_members: int, n_nets: int) -> str:
+def _step_body(
+    card: Mapping[str, Any], menu: Sequence[MenuItem], n_members: int, n_nets: int, style: str = DEFAULT_STYLE
+) -> str:
     phase = str(card.get("phase") or "?")
     cl = _map(card.get("cluster"))
     head = f"Step {_int(card.get('n'))} of {_int(card.get('of'))}, {phase}."
@@ -361,6 +459,12 @@ def _step_body(card: Mapping[str, Any], menu: Sequence[MenuItem], n_members: int
             f"{label}: local HARD {_int(local.get('hard'))}, SOFT {_num(local.get('soft')):.2f}{by}. "
             f"Attempt {_int(card.get('attempt'))}."
         )
+        if style != "v1" and phase == "stage":
+            lines[-1] += (
+                " Local HARD is above 0: a must-not rule is still broken."
+                if _int(local.get("hard")) > 0
+                else " Local HARD is 0: no must-not rule is broken."
+            )
     else:
         lines.append(f"Attempt {_int(card.get('attempt'))}.")
     held = [_clip(h, 16) for h in _seq(card.get("held_members"))]
@@ -385,6 +489,7 @@ def render_step(
     *,
     note: str = "",
     person_note: str = "",
+    style: str = DEFAULT_STYLE,
 ) -> str:
     """The user message of one step: plan summary, card with numbered menu, notes, answer line.
 
@@ -392,13 +497,13 @@ def render_step(
     ``SUMMARY_MAX + STEP_MAX + 2 * NOTE_MAX`` plus the answer line.
     """
     n_members, n_nets = MAX_MEMBERS, MAX_NETS
-    body = _step_body(card, menu, n_members, n_nets)
+    body = _step_body(card, menu, n_members, n_nets, style)
     while len(body) > STEP_MAX and (n_members > 1 or n_nets > 0):
         if n_members > 1:
             n_members -= 1
         else:
             n_nets -= 1
-        body = _step_body(card, menu, n_members, n_nets)
+        body = _step_body(card, menu, n_members, n_nets, style)
     if len(body) > STEP_MAX:
         body = body[: STEP_MAX - 1] + "…"
     parts = [render_summary(summary), body] if summary else [body]
@@ -406,7 +511,7 @@ def render_step(
         parts.append(_clip(note, NOTE_MAX))
     if person_note:
         parts.append("The person says: " + _clip(person_note, NOTE_MAX))
-    parts.append(_ANSWER_LINE)
+    parts.append(_ANSWER_LINE if style == "v1" else _ANSWER_LINE_V2)
     return "\n".join(parts)
 
 
