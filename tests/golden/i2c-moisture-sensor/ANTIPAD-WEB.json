@@ -1,0 +1,47 @@
+{
+  "by_rule": {
+    "cost": 0.0,
+    "count": 0,
+    "instances_checked": 14,
+    "instances_fired": 0
+  },
+  "rule": "ANTIPAD-WEB",
+  "ruleset_entry": {
+    "needs": [
+      "vias",
+      "zones"
+    ],
+    "params": {
+      "max_merged_holes": {
+        "source": "(heuristic) candidate note: no void line longer than 3 vias in a row; holes whose webs are below the minimum form a slot, reported once when it joins more holes than this (a single merged pair is not reported, a thin but open web always is)",
+        "value": 3
+      },
+      "min_ref_coverage": {
+        "source": "provisional default, as RET-PATH: a layer is a plane only if its plane pours cover at least this share of the board outline area",
+        "value": 0.5
+      },
+      "min_web_mm": {
+        "source": "(heuristic) no authoritative number found; 0.10 to 0.15 mm is the width a fab can still bridge, the owner or the fab sets the real value per net",
+        "value": 0.15
+      },
+      "pair_max_mm": {
+        "source": "(heuristic) holes further apart than this centre to centre are not neighbours",
+        "value": 4.0
+      },
+      "reach_mm": {
+        "source": "(heuristic) a web counts for the return path of a scope net when a track of it on an adjacent layer passes within this distance of the middle of the line between the two holes (a track that only ends at a hole does not)",
+        "value": 0.5
+      },
+      "scope": {
+        "source": "provisional default: classified = nets of kind high-speed, clock or sensitive, differential pair candidates and nets with a clock / SPI / serial-converter name; all_signals adds every signal net",
+        "value": "classified"
+      }
+    },
+    "priority": "P3",
+    "status": "ran",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 1.0
+  },
+  "violations": []
+}

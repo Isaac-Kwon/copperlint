@@ -1,0 +1,40 @@
+{
+  "by_rule": null,
+  "rule": "RET-VIA",
+  "ruleset_entry": {
+    "needs": [
+      "tracks",
+      "vias",
+      "zones"
+    ],
+    "params": {
+      "common_reference": {
+        "source": "heuristic: a via whose two ends share a reference plane layer keeps the return on it and is not judged; require judges every layer change (the AMD UG863 reading)",
+        "value": "exempt"
+      },
+      "max_return_via_mm": {
+        "source": "TI SPRAAR7J 2.4: stitching vias within 200 mils (center-to-center, closer is better) of the signal transition vias; tighter vendor values are per-net limits: AMD UG863 one ground via within 50 mil (1.27 mm), TI SNLA426 within 50 mils",
+        "value": 5.08
+      },
+      "min_ref_coverage": {
+        "source": "provisional default, as RET-PATH: a layer is a reference if its plane pours cover at least this share of the board outline area",
+        "value": 0.5
+      },
+      "min_return_vias": {
+        "source": "AMD UG863: any signal layer switching via needs one ground via within the radius",
+        "value": 1
+      },
+      "scope": {
+        "source": "provisional default: classified = nets of kind high-speed, clock or sensitive, differential pair candidates and nets with a clock / SPI / serial-converter name; all_signals adds every signal net",
+        "value": "classified"
+      }
+    },
+    "priority": "P2",
+    "reason": "no high-speed, clock or converter signal nets to judge",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": []
+}
