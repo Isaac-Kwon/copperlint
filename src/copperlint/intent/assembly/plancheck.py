@@ -591,7 +591,8 @@ def check_plan(
 def block_view(g: Graph, static: BoardStatic, plan: _Plan, limit: int = 400) -> dict[str, Any]:
     """The graph at the plan's block level: leaf-to-leaf weights (each part counts in the group that names
     it) as rows, and root-to-root weights in the head, heaviest first, with the heaviest nets (``*``: a
-    control net)."""
+    control net). The head counts unassigned parts as the check does (``unassigned_ok`` excluded) and
+    carries the spec's errors when it was read leniently."""
     home: dict[int, str] = {}
     for gid in plan.order:
         for r in plan.groups[gid].own:
@@ -601,11 +602,12 @@ def block_view(g: Graph, static: BoardStatic, plan: _Plan, limit: int = 400) -> 
         p = plan.groups[gid].parent
         root[gid] = root[p] if p is not None and p in root else gid
     roots = block_rows(g, static, {r: root[h] for r, h in home.items()}, 30)
-    return {
-        "head": {
-            "level": "group that names the part",
-            "roots": roots,
-            "unassigned": len(static.footprints) - len(home),
-        },
-        "rows": block_rows(g, static, home, limit),
+    head: dict[str, Any] = {
+        "level": "group that names the part",
+        "roots": roots,
+        "unassigned": sum(1 for r in range(len(static.footprints)) if r not in home and r not in plan.ok),
     }
+    if plan.errors:  # a spec read leniently: say so, as the check does
+        head["spec_errors"] = plan.errors[:3]
+        head["spec_errors_n"] = len(plan.errors)
+    return {"head": head, "rows": block_rows(g, static, home, limit)}

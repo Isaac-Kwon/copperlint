@@ -325,3 +325,17 @@ def test_block_view_sums_the_graph_per_group() -> None:
     assert view["rows"][0]["a"] == "a1" and view["rows"][0]["b"] == "b1" and view["rows"][0]["w"] >= 2.0
     assert view["head"]["roots"][0]["a"] == "a" and view["head"]["roots"][0]["b"] == "b"
     assert view["head"]["unassigned"] == len(static.footprints) - 7
+
+
+def test_block_view_counts_unassigned_as_the_check_and_names_spec_errors() -> None:
+    static, facts, doc = build(mcu_board())
+    g = ng.build_graph(static, facts, doc, DEFAULT)
+    spec = TWO + "unassigned_ok: [J1]\n"
+    plan = pc.read_plan(static, facts, doc, DEFAULT, spec=spec, fill=False)
+    view = pc.block_view(g, static, plan)
+    check = pc.check_plan(g, static, DEFAULT, plan)
+    assert view["head"]["unassigned"] == check["totals"]["unassigned"] == len(static.footprints) - 8
+    assert "spec_errors_n" not in view["head"]
+    bad = pc.read_plan(static, facts, doc, DEFAULT, spec=TWO.replace("R1]", "R1, Q999]"), fill=False)
+    head = pc.block_view(g, static, bad)["head"]
+    assert head["spec_errors_n"] == 1 and head["spec_errors"][0]["code"] == "unknown_component"
