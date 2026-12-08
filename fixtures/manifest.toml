@@ -347,3 +347,231 @@ files = [
   { role = "pcb", path = "pcb/CN105.kicad_pcb", url = "https://raw.githubusercontent.com/Qeteshpony/CN105/2eefe48db27c6ea3b33acda81e4beac8c2f5110d/pcb/CN105.kicad_pcb", sha256 = "efe5f66f8b0ea589d7642d7393e3baa760bf4b3936f22125b167b9f0f490ddb4" },
   { role = "sch", path = "pcb/CN105.kicad_sch", url = "https://raw.githubusercontent.com/Qeteshpony/CN105/2eefe48db27c6ea3b33acda81e4beac8c2f5110d/pcb/CN105.kicad_sch", sha256 = "b18afd19cc0da97ce61f00e1b88cad2db6b6cb32ab3a2f66dadadfee48f34dc5" },
 ]
+
+[[board]]
+name = "fgallud-adc-ads1262"
+repo = "https://github.com/fgallud/kicad"
+commit = "de0a13375f428ba2b3d30bd1eee2d2a010840af0"
+pcb = "adc_ads1262/adc_ads1262.kicad_pcb"
+sch = "adc_ads1262/adc_ads1262.sch"
+license = "MIT"
+commit_allowed = true
+committed = false
+layers = 2
+footprints = 30
+features = ["2-layer", "adc", "delta-sigma", "analog-input", "legacy-kicad5", "mixed-signal"]
+holdout = false
+notes = "ADS1262 32-bit delta-sigma ADC board for a Tiva C LaunchPad. Solid GND pours, separate /AIN_GND input return. KiCad 5 format."
+files = [
+  { role = "pcb", path = "adc_ads1262/adc_ads1262.kicad_pcb", url = "https://raw.githubusercontent.com/fgallud/kicad/de0a13375f428ba2b3d30bd1eee2d2a010840af0/adc_ads1262/adc_ads1262.kicad_pcb", sha256 = "cb183bf96bb1e7088f5e5dd2978bf7632d66ac1110c96da081b565e0d78bed12" },
+  { role = "sch", path = "adc_ads1262/adc_ads1262.sch", url = "https://raw.githubusercontent.com/fgallud/kicad/de0a13375f428ba2b3d30bd1eee2d2a010840af0/adc_ads1262/adc_ads1262.sch", sha256 = "7ce71100785ed2e1efca83c12d8566f6dde58d722499ccb0967d608d73e8bbfc" },
+]
+
+[[board]]
+name = "fgallud-adc-ad7794"
+repo = "https://github.com/fgallud/kicad"
+commit = "de0a13375f428ba2b3d30bd1eee2d2a010840af0"
+pcb = "adc_ad7794/adc_ad7794.kicad_pcb"
+sch = "adc_ad7794/adc_ad7794.sch"
+license = "MIT"
+commit_allowed = true
+committed = false
+layers = 2
+footprints = 35
+features = ["2-layer", "adc", "delta-sigma", "split-ground", "legacy-kicad5", "mixed-signal"]
+holdout = false
+notes = "AD7794 24-bit delta-sigma ADC board. Split GNDA / GNDD pours on both layers. KiCad 5 format."
+files = [
+  { role = "pcb", path = "adc_ad7794/adc_ad7794.kicad_pcb", url = "https://raw.githubusercontent.com/fgallud/kicad/de0a13375f428ba2b3d30bd1eee2d2a010840af0/adc_ad7794/adc_ad7794.kicad_pcb", sha256 = "84f3f041b3dbd2d0aa4d7e37c03b8606bd95bba9b68870c5478db9227c126e17" },
+  { role = "sch", path = "adc_ad7794/adc_ad7794.sch", url = "https://raw.githubusercontent.com/fgallud/kicad/de0a13375f428ba2b3d30bd1eee2d2a010840af0/adc_ad7794/adc_ad7794.sch", sha256 = "3a2f4aacc27fb5358c90bc31787ff73dd7b590d7575cd878eadb33079f03406d" },
+]
+
+[[board]]
+name = "fgallud-dac-ad5764"
+repo = "https://github.com/fgallud/kicad"
+commit = "de0a13375f428ba2b3d30bd1eee2d2a010840af0"
+pcb = "tiva_dac_ad5764/tiva_dac_ad5764.kicad_pcb"
+sch = "tiva_dac_ad5764/tiva_dac_ad5764.sch"
+license = "MIT"
+commit_allowed = true
+committed = false
+layers = 2
+footprints = 18
+features = ["2-layer", "dac", "quad-dac", "legacy-kicad5", "mixed-signal"]
+holdout = false
+notes = "AD5764 quad 16-bit voltage-output DAC board for a Tiva C LaunchPad. Single GND pours both layers. KiCad 4/5 format."
+files = [
+  { role = "pcb", path = "tiva_dac_ad5764/tiva_dac_ad5764.kicad_pcb", url = "https://raw.githubusercontent.com/fgallud/kicad/de0a13375f428ba2b3d30bd1eee2d2a010840af0/tiva_dac_ad5764/tiva_dac_ad5764.kicad_pcb", sha256 = "61302da2f9d84d7cafe4ca4da2ef29c97cda0d3ff1d9fb7998e0e3973fa1cd3a" },
+  { role = "sch", path = "tiva_dac_ad5764/tiva_dac_ad5764.sch", url = "https://raw.githubusercontent.com/fgallud/kicad/de0a13375f428ba2b3d30bd1eee2d2a010840af0/tiva_dac_ad5764/tiva_dac_ad5764.sch", sha256 = "0502b6dea6eab7cfbb9ff355ae137ef58d6a0112ef23d1877926795592118d80" },
+]
+
+[[board]]
+name = "olimex-bb-ads1262"
+repo = "https://github.com/OLIMEX/BB-ADS1262"
+commit = "9f6355028bd39f561dc8089305e6606508a35c3a"
+pcb = "HARDWARE/BB-ADS1262_Rev.A1/BB-ADS1262-Rev.A.kicad_pcb"
+sch = "HARDWARE/BB-ADS1262_Rev.A1/BB-ADS1262-Rev.A.sch"
+license = "GPL-3.0"
+commit_allowed = false
+committed = false
+layers = 2
+footprints = 66
+features = ["2-layer", "adc", "delta-sigma", "split-ground", "breakout", "legacy-kicad5", "mixed-signal"]
+holdout = true
+notes = "Olimex BB-ADS1262 Rev.A1: 10-channel 32-bit ADC breakout, OSHW. Split GNDA / GNDD pours. KiCad 5 format. Repo licence GPL-3.0 per GitHub."
+files = [
+  { role = "pcb", path = "HARDWARE/BB-ADS1262_Rev.A1/BB-ADS1262-Rev.A.kicad_pcb", url = "https://raw.githubusercontent.com/OLIMEX/BB-ADS1262/9f6355028bd39f561dc8089305e6606508a35c3a/HARDWARE/BB-ADS1262_Rev.A1/BB-ADS1262-Rev.A.kicad_pcb", sha256 = "812c9ad20dabed9be3b428b46b531bf088dbc793acb160d985d7813d59488d71" },
+  { role = "sch", path = "HARDWARE/BB-ADS1262_Rev.A1/BB-ADS1262-Rev.A.sch", url = "https://raw.githubusercontent.com/OLIMEX/BB-ADS1262/9f6355028bd39f561dc8089305e6606508a35c3a/HARDWARE/BB-ADS1262_Rev.A1/BB-ADS1262-Rev.A.sch", sha256 = "0d0acba5489c8a1355192ffac4c92ee4686fc55178f6fc61da4f7492748a0604" },
+]
+
+[[board]]
+name = "skunkforce-ads131m02"
+repo = "https://github.com/skunkforce/b091_2-4channel_24bit_ADC_ADS131M02-4"
+commit = "5f361b8fee6b5c79adda7270d9e5b27bb455b62a"
+pcb = "board/board.kicad_pcb"
+sch = "board/board.kicad_sch"
+license = "MIT"
+commit_allowed = true
+committed = false
+layers = 2
+footprints = 10
+features = ["2-layer", "adc", "simultaneous-sampling", "small", "mixed-signal"]
+holdout = false
+notes = "4-channel 24-bit ADC breakout (ADS131M04 in the board file; repo name says M02-4). Single GND, F&B zones."
+files = [
+  { role = "pcb", path = "board/board.kicad_pcb", url = "https://raw.githubusercontent.com/skunkforce/b091_2-4channel_24bit_ADC_ADS131M02-4/5f361b8fee6b5c79adda7270d9e5b27bb455b62a/board/board.kicad_pcb", sha256 = "f4670efd19e9b175124f8afe8c3357d58e0e11c0718f66d751f4806864a5e6d9" },
+  { role = "sch", path = "board/board.kicad_sch", url = "https://raw.githubusercontent.com/skunkforce/b091_2-4channel_24bit_ADC_ADS131M02-4/5f361b8fee6b5c79adda7270d9e5b27bb455b62a/board/board.kicad_sch", sha256 = "fdbca558c1fd26e1293f586cba1e79c0a5c41f97a1e9cda6ba8313439d5fe31d" },
+]
+
+[[board]]
+name = "convey-ads1299"
+repo = "https://github.com/kennito2035/convey"
+commit = "7210c40d6c3b8e03e8e13d0dc3f53442acd236e0"
+pcb = "hardware/kicad/CONVEY.kicad_pcb"
+sch = "hardware/kicad/CONVEY.kicad_sch"
+license = "CERN-OHL-S-2.0"
+commit_allowed = false
+committed = false
+layers = 4
+footprints = 146
+features = ["4-layer", "adc", "biopotential", "isolation", "split-ground", "mixed-signal", "dense"]
+holdout = true
+notes = "8-channel patient-isolated EEG / sEMG / ECG board with ADS1299 and ISO776x isolators. Separate AVSS / DGND / GND_HOST domains. KiCad 10 format. Licence LICENSE is CERN-OHL-S-2.0 (LICENSE-MIT also present for non-hardware files)."
+files = [
+  { role = "pcb", path = "hardware/kicad/CONVEY.kicad_pcb", url = "https://raw.githubusercontent.com/kennito2035/convey/7210c40d6c3b8e03e8e13d0dc3f53442acd236e0/hardware/kicad/CONVEY.kicad_pcb", sha256 = "4cd6efc74e375eecb0fb63a17b6c50a5fed94d6ff5fb1eeb4dade1d19b48e732" },
+  { role = "sch", path = "hardware/kicad/CONVEY.kicad_sch", url = "https://raw.githubusercontent.com/kennito2035/convey/7210c40d6c3b8e03e8e13d0dc3f53442acd236e0/hardware/kicad/CONVEY.kicad_sch", sha256 = "43945d0e8c60bec9b5f42aeb7e5681b9c0c498f7c5fa28e7db5943533507fe38" },
+]
+
+[[board]]
+name = "emeb-tlv320aic3101-pmod"
+repo = "https://github.com/emeb/i2s_codecs"
+commit = "ab4f69628c61db65872682ac0a984652cb393ef6"
+pcb = "codec_pmods/tlv320aic3101_pmod/tlv320aic3101_pmod.kicad_pcb"
+sch = "codec_pmods/tlv320aic3101_pmod/tlv320aic3101_pmod.kicad_sch"
+license = "MIT"
+commit_allowed = true
+committed = false
+layers = 2
+footprints = 22
+features = ["2-layer", "audio-codec", "pmod", "mixed-signal"]
+holdout = false
+notes = "TLV320AIC3101 stereo audio codec PMOD. GND pour on bottom."
+files = [
+  { role = "pcb", path = "codec_pmods/tlv320aic3101_pmod/tlv320aic3101_pmod.kicad_pcb", url = "https://raw.githubusercontent.com/emeb/i2s_codecs/ab4f69628c61db65872682ac0a984652cb393ef6/codec_pmods/tlv320aic3101_pmod/tlv320aic3101_pmod.kicad_pcb", sha256 = "f5104ace9f8d11cee8715aec895fd793c6befdba03ec3770c85660f1d2c2cd5a" },
+  { role = "sch", path = "codec_pmods/tlv320aic3101_pmod/tlv320aic3101_pmod.kicad_sch", url = "https://raw.githubusercontent.com/emeb/i2s_codecs/ab4f69628c61db65872682ac0a984652cb393ef6/codec_pmods/tlv320aic3101_pmod/tlv320aic3101_pmod.kicad_sch", sha256 = "064db5f40181da52f69d1726313f7284edb58bd1368cbdb302672e31802eb669" },
+]
+
+[[board]]
+name = "musicbrain-ad5754r"
+repo = "https://github.com/MarkWestbroek/MusicBrain"
+commit = "506cb4f1edb63b9cb09d2f2e761adb005bea71ed"
+pcb = "hardware/schematics/ad5754r-breakout/ad5754r-breakout.kicad_pcb"
+sch = "hardware/schematics/ad5754r-breakout/ad5754r-breakout.kicad_sch"
+license = "MIT"
+commit_allowed = true
+committed = false
+layers = 2
+footprints = 17
+features = ["2-layer", "dac", "quad-dac", "voltage-reference", "mixed-signal"]
+holdout = false
+notes = "AD5754R quad 16-bit DAC breakout with ADR421 reference. GND pours both layers."
+files = [
+  { role = "pcb", path = "hardware/schematics/ad5754r-breakout/ad5754r-breakout.kicad_pcb", url = "https://raw.githubusercontent.com/MarkWestbroek/MusicBrain/506cb4f1edb63b9cb09d2f2e761adb005bea71ed/hardware/schematics/ad5754r-breakout/ad5754r-breakout.kicad_pcb", sha256 = "9de60093df765f452b0e7d87a5db1b870a5359663938858924183350e4bcea7f" },
+  { role = "sch", path = "hardware/schematics/ad5754r-breakout/ad5754r-breakout.kicad_sch", url = "https://raw.githubusercontent.com/MarkWestbroek/MusicBrain/506cb4f1edb63b9cb09d2f2e761adb005bea71ed/hardware/schematics/ad5754r-breakout/ad5754r-breakout.kicad_sch", sha256 = "2f8bc2ab6057d24576ca0fc65e28e4153bd5461e02559acedcf98f07c57a223d" },
+]
+
+[[board]]
+name = "jbush-guitar-amp-logic"
+repo = "https://github.com/jbush001/HeadphoneGuitarPracticeAmp"
+commit = "115392974da97a69ad7811a4b3e89b6aaafea93e"
+pcb = "logic_board/logic_board.kicad_pcb"
+sch = "logic_board/logic_board.sch"
+license = "Apache-2.0"
+commit_allowed = true
+committed = false
+layers = 4
+footprints = 55
+features = ["4-layer", "audio-codec", "opamp", "mcu", "mixed-signal"]
+holdout = true
+notes = "Guitar practice amp logic board: WM8731 codec, OPA340, MCU. GND pours on F, In2, B; +3V3 plane on In1. KiCad 5 format."
+files = [
+  { role = "pcb", path = "logic_board/logic_board.kicad_pcb", url = "https://raw.githubusercontent.com/jbush001/HeadphoneGuitarPracticeAmp/115392974da97a69ad7811a4b3e89b6aaafea93e/logic_board/logic_board.kicad_pcb", sha256 = "fdd597e58117d599e648aee61516dd2bb4c5716bc3533c265dbd30014d5fe16d" },
+  { role = "sch", path = "logic_board/logic_board.sch", url = "https://raw.githubusercontent.com/jbush001/HeadphoneGuitarPracticeAmp/115392974da97a69ad7811a4b3e89b6aaafea93e/logic_board/logic_board.sch", sha256 = "939e8a3b910e4d8c8396f35126dcbb927dd169ae07da43a685925346d999af21" },
+]
+
+[[board]]
+name = "dgaddy-emg-v2"
+repo = "https://github.com/dgaddy/biosensing_circuit_board"
+commit = "fb404c714fe210668188f37c1d569dccc718c33c"
+pcb = "kicad_files/emg_v2.kicad_pcb"
+sch = "kicad_files/emg_v2.sch"
+license = "MIT"
+commit_allowed = true
+committed = false
+layers = 4
+footprints = 52
+features = ["4-layer", "adc", "simultaneous-sampling", "biopotential", "opamp", "mixed-signal"]
+holdout = false
+notes = "EMG / EEG board with ADS131M08 8-channel ADC and LMV604 front end. GND on In1, +5V on In2. KiCad 5 format."
+files = [
+  { role = "pcb", path = "kicad_files/emg_v2.kicad_pcb", url = "https://raw.githubusercontent.com/dgaddy/biosensing_circuit_board/fb404c714fe210668188f37c1d569dccc718c33c/kicad_files/emg_v2.kicad_pcb", sha256 = "b2a66b21720954647fe2edce9a58b1f28320222352510dce9c50123baf95e91f" },
+  { role = "sch", path = "kicad_files/emg_v2.sch", url = "https://raw.githubusercontent.com/dgaddy/biosensing_circuit_board/fb404c714fe210668188f37c1d569dccc718c33c/kicad_files/emg_v2.sch", sha256 = "3475f0aa1d9fcfc7ef24d81460ce71cafa0b77020c962c4a59c3d4106bcf31f4" },
+]
+
+[[board]]
+name = "skiselev-i2s-audio-phat"
+repo = "https://github.com/skiselev/i2s_audio_phat"
+commit = "e404771e9ee4fcee3d2b632b78c7fa3143427a97"
+pcb = "KiCad/i2s_codec.kicad_pcb"
+sch = "KiCad/i2s_codec.sch"
+license = "GPL-3.0"
+commit_allowed = false
+committed = false
+layers = 2
+footprints = 60
+features = ["2-layer", "audio-codec", "hat", "mixed-signal", "legacy-kicad5"]
+holdout = false
+notes = "I2S audio pHAT with WM8731 codec. GND pours both layers. KiCad 4/5 format."
+files = [
+  { role = "pcb", path = "KiCad/i2s_codec.kicad_pcb", url = "https://raw.githubusercontent.com/skiselev/i2s_audio_phat/e404771e9ee4fcee3d2b632b78c7fa3143427a97/KiCad/i2s_codec.kicad_pcb", sha256 = "ba3ecf3124510af15da9f16f6a5d257fa30673c458195d3a00dc1637375ff320" },
+  { role = "sch", path = "KiCad/i2s_codec.sch", url = "https://raw.githubusercontent.com/skiselev/i2s_audio_phat/e404771e9ee4fcee3d2b632b78c7fa3143427a97/KiCad/i2s_codec.sch", sha256 = "f21e71e26c7d6d1c17c8aab67176aa16f228e665dcc20108e7561f5447fd90bf" },
+]
+
+[[board]]
+name = "eez-dib-mio-afe3"
+repo = "https://github.com/eez-open/dib-mio-afe3"
+commit = "e7ef2132a4319b9318a929a6accc500be87009a8"
+pcb = "EDA files/KiCad/EEZ DIB AFE3.kicad_pcb"
+sch = "EDA files/KiCad/EEZ DIB AFE3.kicad_sch"
+license = "TAPR-OHL-1.0"
+commit_allowed = false
+committed = false
+layers = 4
+footprints = 148
+features = ["4-layer", "adc", "simultaneous-sampling", "isolation", "differential-input", "opamp", "high-voltage", "mixed-signal", "dense"]
+holdout = false
+notes = "EEZ DIB AFE3: isolated multirange analog front end with ADS131E04, AMC3301 / AMC3330 isolated amplifiers, relays. GND on In2 plus per-input floating nets. Licence TAPR OHL 1.0 per LICENSE.TXT (OSHWA certified). Project is KiCad 7+."
+files = [
+  { role = "pcb", path = "EDA files/KiCad/EEZ DIB AFE3.kicad_pcb", url = "https://raw.githubusercontent.com/eez-open/dib-mio-afe3/e7ef2132a4319b9318a929a6accc500be87009a8/EDA%20files/KiCad/EEZ%20DIB%20AFE3.kicad_pcb", sha256 = "eb1d4d7589be932de02c1b9dec27d5bff4518b5dba20dc8bb524136e0419f991" },
+  { role = "sch", path = "EDA files/KiCad/EEZ DIB AFE3.kicad_sch", url = "https://raw.githubusercontent.com/eez-open/dib-mio-afe3/e7ef2132a4319b9318a929a6accc500be87009a8/EDA%20files/KiCad/EEZ%20DIB%20AFE3.kicad_sch", sha256 = "9537423e6758c14f7c5fd236de9ef2cb5445193186e9504d1084c08dec0790a7" },
+]
