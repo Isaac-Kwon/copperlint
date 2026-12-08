@@ -80,8 +80,9 @@ MOVE_TOOLS: Final = frozenset(
         "legalise",
     }
 )
-LATER_TOOLS: Final = frozenset({"pack_and_lock_group", "resize_outline", "adjust_region", "run_placer"})
-ALL_TOOLS: Final = MOVE_TOOLS | LATER_TOOLS | {"lock", "flip"}
+LATER_TOOLS: Final = frozenset({"resize_outline", "adjust_region", "run_placer"})
+ALL_TOOLS: Final = MOVE_TOOLS | LATER_TOOLS | {"lock", "flip", "pack_and_lock_group"}
+MAX_GROUP_MEMBERS: Final = 40
 
 Pose = tuple[int, int, int]
 """(x, y, rot) board-local nm / mdeg."""
@@ -626,6 +627,8 @@ class _Ctx:
             raise ActionError(
                 "flip_unsupported", "side changes are not available; flip it in KiCad", refs=(self.ref(row),)
             )
+        if tool == "pack_and_lock_group":
+            return self.pack_group(index, args, path)
         if tool in LATER_TOOLS:
             raise ActionError("not_implemented", f"{tool} is not available yet")
         if tool not in ALL_TOOLS:
@@ -670,6 +673,71 @@ class _Ctx:
         if tool == "place_adjacent":
             return self.place_adjacent(index, row, args, path)
         raise ActionError("invalid_arguments", f"{path}.tool {tool!r} is not an action")  # pragma: no cover
+
+    def named(self, token: Any, path: str) -> int:
+        """Row named by a component id (symbol path or ``fp:<uuid>``) or a reference."""
+        if not isinstance(token, str) or not token:
+            raise ActionError("invalid_arguments", f"{path} must be a non-empty string")
+        if token in self.static.index or token.startswith("fp:"):
+            try:
+                return resolve_component(self.static, {"id": token})
+            except ActionError:
+                pass
+        return resolve_component(self.static, {"ref": token})
+
+    def tie_pad(self, lead: int, row: int) -> str | None:
+        """Pad of ``lead`` the facts tie ``row`` to as a decoupling capacitor, if any."""
+        lead_key, key = self.static.footprints[lead].key, self.static.footprints[row].key
+        for d in self.ev.facts.get("decap_candidates", ()):
+            if d.get("component", {}).get("id") != key:
+                continue
+            for pin in d.get("pins", ()):
+                if pin.get("id") == lead_key and pin.get("pad"):
+                    pad = str(pin["pad"])
+                    if any(p.number == pad for p in self.static.footprints[lead].pads):
+                        return pad
+        return None
+
+    def pack_group(self, index: int, args: Mapping[str, Any], path: str) -> ActionResult:
+        """``pack_and_lock_group``: in place, put each member next to the lead (the pad the facts tie it
+        to, else the lead's courtyard), one ``place_adjacent`` search each; ``lock`` also locks them."""
+        members_raw = args.get("members")
+        if not isinstance(members_raw, list) or not 1 <= len(members_raw) <= MAX_GROUP_MEMBERS:  # pyright: ignore[reportUnknownArgumentType]
+            raise ActionError("invalid_arguments", f"{path}.members must list 1..{MAX_GROUP_MEMBERS} parts")
+        lock = args.get("lock", False)
+        if not isinstance(lock, bool):
+            raise ActionError("invalid_arguments", f"{path}.lock must be a boolean")
+        lead = self.named(args.get("who"), f"{path}.who")
+        rows: list[int] = []
+        for m in members_raw:  # pyright: ignore[reportUnknownVariableType]
+            r = self.named(m, f"{path}.members")
+            if r != lead and r not in rows:
+                rows.append(r)
+        for r in rows:
+            self.movable(r)
+        moves: list[RowMove] = []
+        failed = False
+        done = False
+        lead_key = self.static.footprints[lead].key
+        for r in rows:
+            sub: dict[str, Any] = {"target_id": lead_key}
+            pad = self.tie_pad(lead, r)
+            if pad is not None:
+                sub["target_pin"] = pad
+            res = self.place_adjacent(index, r, sub, path)
+            moves += res.moves
+            failed = failed or res.legalise_failed
+            done = done or res.legalised
+        locks = tuple(sorted({lead, *rows})) if lock else ()
+        return ActionResult(
+            index,
+            "pack_and_lock_group",
+            tuple(moves),
+            locks,
+            legalised=done,
+            legalise_failed=failed,
+            row=lead,
+        )
 
     def snap(self, row: int, edge: str) -> Pose:
         p = self.ev.placement
@@ -793,7 +861,8 @@ def resolve_actions(
     done: list[int] = []
     failed: list[int] = []
     if auto_legalise:
-        moved = {m.row for r in results for m in r.moves}
+        packed = {m.row for r in results if r.tool == "pack_and_lock_group" for m in r.moves}
+        moved = {m.row for r in results for m in r.moves} - packed
         for row in sorted(moved, key=lambda r: (ctx.ref(r), r)):
             if not ctx.involved(row):
                 continue

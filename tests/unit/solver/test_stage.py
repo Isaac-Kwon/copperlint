@@ -1,0 +1,170 @@
+"""Sub-board frame and cluster staging (AS-15, AS-16, AS-17)."""
+
+from __future__ import annotations
+
+import random
+from dataclasses import replace
+
+import numpy as np
+import pytest
+from assemble_helpers import FAB, RULESET, fixture_board, ic_cluster
+from hard_boards import MM
+from place_boards import synth
+
+from copperlint.pipeline import load_intent
+from copperlint.rules.engine import lint
+from copperlint.solver.assemble.body import ChildBody, make_rel
+from copperlint.solver.assemble.stage import NoStagingSpace, StageRequest, stage_cluster
+from copperlint.solver.assemble.subboard import local_lint, strip_frozen_intent, sub_board
+from copperlint.solver.place import PlaceConfig, place
+from copperlint.solver.place.geom import Shapes, boxes_overlap, outline_box
+from copperlint.solver.place.objective import Objective
+
+GLOBAL_RULES = {"AREA", "CROSS", "HPWL", "SIDE", "VIA-IN-PAD", "ESD-RETURN", "ESD-FIRST"}
+"""Board-wide, net-wide or routing rules: their findings depend on parts or copper outside the cluster."""
+
+
+def _ids(body: dict, keys: set[str], skip: set[str]) -> set[tuple[str, tuple[str, ...], str | None]]:  # type: ignore[type-arg]
+    return {
+        (v["rule"], tuple(v["ids"]), v.get("discriminator"))
+        for v in body["violations"]
+        if v["rule"] not in skip and v["ids"] and set(v["ids"]) <= keys
+    }
+
+
+@pytest.mark.parametrize("name", ["n0183to2k/n0183to2k", "i2c-moisture-sensor/i2c-moist-sensor", None])
+def test_cluster_local_lint_equals_full_findings_of_members(name: str | None) -> None:
+    if name is None:
+        static, pl, rt, facts = synth(30, 7)
+    else:
+        static, pl, rt, facts = fixture_board(name)
+    intent = load_intent(None)
+    full = lint(static, pl, rt, intent, FAB, RULESET, facts=facts)["body"]
+    n = len(static.footprints)
+    rng = random.Random(11)
+    box = outline_box(pl.outline)
+    compared = 0
+    for _ in range(20):
+        rows = sorted(rng.sample(range(n), min(n, rng.randint(3, 10))))
+        keys = {static.footprints[r].key for r in rows}
+        sb = sub_board(static, pl, facts, rows, box)
+        sub = lint(
+            sb.static, sb.placement, sb.routing, strip_frozen_intent(intent), FAB, RULESET, facts=sb.facts
+        )["body"]
+        skip = GLOBAL_RULES | {"HARD-ANCHOR", "HARD-EDGE-TAB", "HARD-KEEPOUT"}
+        want = _ids(full, keys, skip)
+        assert _ids(sub, keys, skip) == want
+        compared += len(want)
+    if name is None:
+        assert compared > 0
+
+
+def test_sub_board_cuts_nets_and_keeps_net_kinds() -> None:
+    static, pl, rt, facts = synth(20, 2)
+    rows = [0, 1, 2]
+    sb = sub_board(static, pl, facts, rows, (0, 0, 10 * MM, 10 * MM))
+    assert [fp.key for fp in sb.static.footprints] == [static.footprints[r].key for r in rows]
+    count: dict[str, int] = {}
+    for fp in sb.static.footprints:
+        for p in fp.pads:
+            if p.net:
+                count[p.net] = count.get(p.net, 0) + 1
+    assert all(c >= 2 for c in count.values())
+    assert sb.static.nets == static.nets
+    assert not sb.static.rule_areas
+    assert {c["id"] for c in sb.facts["components"]} == {fp.key for fp in sb.static.footprints}
+
+
+def test_stage_ic_decaps_and_crystal_beside_a_50mm_board() -> None:
+    (static, pl, rt, facts), rows, ic = ic_cluster()
+    req = StageRequest(rows, ic, seed=1)
+    res = stage_cluster(static, pl, rt, {}, FAB, RULESET, facts, req)
+    assert res.at == "beside"
+    assert res.local_key[0] == 0 and res.local_key[1] == 0
+    ob = outline_box(pl.outline)
+    slot = res.slot_box
+    assert slot is not None
+    assert not boxes_overlap(slot, ob)
+    shapes = Shapes(static)
+    for r in range(len(static.footprints)):
+        if r in rows:
+            continue
+        b = shapes.both(r, int(pl.x[r]), int(pl.y[r]), int(pl.rot[r]), int(pl.side[r]))
+        assert b is None or not boxes_overlap(slot, b)
+    for r in rows:
+        b = shapes.pads_placed(r, *res.poses[r], int(pl.side[r]))  # the outline rule judges pads
+        assert b is not None and slot[0] <= b[0] and b[2] <= slot[2] and slot[1] <= b[1] and b[3] <= slot[3]
+    # the same sub-board through the plain scratch placer: local PROX cost no worse
+    sb = sub_board(static, pl, facts, rows, slot, strict=False)
+    cfg = PlaceConfig(mode="scratch", seed=1, max_candidates=req.budget, drift_check="off")
+    base = place(sb.static, sb.placement, sb.routing, strip_frozen_intent({}), FAB, RULESET, sb.facts, cfg)
+    obj = Objective.create(sb.static, base.placement, sb.routing, {}, FAB, RULESET, sb.facts, PlaceConfig())
+    _, by_rule = local_lint(obj, [static.footprints[r].key for r in rows])
+    for rule in ("PROX-DECAP", "PROX-CRIT"):
+        assert res.local_by_rule.get(rule, (0, 0, 0.0))[2] <= by_rule.get(rule, (0, 0, 0.0))[2] + 1e-9
+    # deterministic per seed
+    again = stage_cluster(static, pl, rt, {}, FAB, RULESET, facts, req)
+    assert dict(again.poses) == dict(res.poses) and again.local_key == res.local_key
+    other = stage_cluster(static, pl, rt, {}, FAB, RULESET, facts, replace(req, seed=2))
+    assert other.local_key[0] == 0
+
+
+def test_in_place_keeps_a_locked_seed_and_frozen_satellites() -> None:
+    (static, pl, rt, facts), rows, ic = ic_cluster()
+    sat = [r for r in rows if r != ic]
+    frozen_sat = sat[0]
+    locked = np.zeros(pl.n, dtype=np.bool_)
+    locked[ic] = True
+    locked[frozen_sat] = True
+    pl = replace(pl, locked=locked)
+    res = stage_cluster(static, pl, rt, {}, FAB, RULESET, facts, StageRequest(rows, ic, seed=1))
+    assert res.at == "in_place" and res.slot_box is None
+    for r in (ic, frozen_sat):
+        assert res.poses[r] == (int(pl.x[r]), int(pl.y[r]), int(pl.rot[r]))
+    assert set(res.fixed_rows) == {ic, frozen_sat}
+    moved = [r for r in sat if res.poses[r] != (int(pl.x[r]), int(pl.y[r]), int(pl.rot[r]))]
+    assert moved
+    # nothing outside the cluster moved: poses cover members only
+    assert set(res.poses) == set(rows)
+
+
+def test_held_seed_is_in_place_and_movable_seed_on_the_board_is_beside() -> None:
+    (static, pl, rt, facts), rows, ic = ic_cluster()
+    held = stage_cluster(static, pl, rt, {}, FAB, RULESET, facts, StageRequest(rows, ic, frozen=(ic,)))
+    assert held.at == "in_place" and held.poses[ic] == (int(pl.x[ic]), int(pl.y[ic]), int(pl.rot[ic]))
+    on_board = stage_cluster(static, pl, rt, {}, FAB, RULESET, facts, StageRequest(rows, ic))
+    assert on_board.at == "beside"
+
+
+def test_beside_leaves_frozen_members_out_of_the_body() -> None:
+    (static, pl, rt, facts), rows, ic = ic_cluster()
+    sat = [r for r in rows if r != ic]
+    res = stage_cluster(static, pl, rt, {}, FAB, RULESET, facts, StageRequest(rows, ic, frozen=(sat[0],)))
+    assert res.at == "beside" and res.fixed_rows == (sat[0],)
+    assert res.poses[sat[0]] == (int(pl.x[sat[0]]), int(pl.y[sat[0]]), int(pl.rot[sat[0]]))
+
+
+def test_parent_stage_with_a_child_body_keeps_the_child_rigid() -> None:
+    (static, pl, rt, facts), rows, ic = ic_cluster()
+    child_rows = tuple(r for r in rows if r != ic)[:3]
+    lead = child_rows[0]
+    child = ChildBody(
+        "c1", lead, child_rows, make_rel(pl, lead, child_rows), {r: 500_000 for r in child_rows}
+    )
+    req = StageRequest(rows, ic, children=(child,), seed=1, tether_permille=0)
+    res = stage_cluster(static, pl, rt, {}, FAB, RULESET, facts, req)
+    d = [
+        (res.poses[a][0] - res.poses[lead][0]) ** 2 + (res.poses[a][1] - res.poses[lead][1]) ** 2
+        for a in child_rows
+    ]
+    d0 = [(int(pl.x[a]) - int(pl.x[lead])) ** 2 + (int(pl.y[a]) - int(pl.y[lead])) ** 2 for a in child_rows]
+    assert d == d0
+
+
+def test_no_slot_fits_outside_the_coordinate_limits() -> None:
+    (static, pl, rt, facts), rows, ic = ic_cluster()
+    far = 1 << 40
+    with pytest.raises(NoStagingSpace):
+        stage_cluster(
+            static, pl, rt, {}, FAB, RULESET, facts, StageRequest(rows, ic, slot_origin_nm=(far, far))
+        )
