@@ -199,7 +199,10 @@ def test_the_fill_places_a_blocks_own_parts_only_inside_that_block() -> None:
             Leaf("blk-ch", r("U1604"), (_tie(st, "R1", "U1604"),)),  # U1604 is not in blk-ch
             Leaf("blk-ch", r("U250"), (_tie(st, "U305", "U250", "PROX-DECAP", "dedicated_pin:VREF"),)),
         ]
-        lost = [Tie(r("C1622"), r("U1604"), "PROX-DECAP", "sheet", 1, lost=True, to=r("U1602"))]
+        lost = [
+            Tie(r("C1622"), r("U1604"), "PROX-DECAP", "sheet", 1, lost=True, to=r("U1602")),
+            Tie(r("C1602"), r("U1602"), "PROX-DECAP", "shared_rail", 2, lost=True, to=r("U1604")),
+        ]
         return leaves, lost
 
     fill = _Fill(make)
@@ -231,12 +234,16 @@ def test_the_fill_places_a_blocks_own_parts_only_inside_that_block() -> None:
     ]
     assert out.filled == {"leaves": 1, "parts": 4}
     codes = [w["code"] for w in out.warnings]
-    assert codes == ["ties_lost", "fill_rejected", "fill_rejected", "fill_note"]
+    assert codes == ["ties_lost", "fill_note", "fill_rejected", "fill_rejected", "fill_note"]
+    assert "ties_lost" not in leaf  # a shared-rail loss is a note and a preview line, not a lost tie
+    assert out.warnings[1]["detail"].startswith("1 shared-rail decap tie(s)")
     preview = {(p["ref"], bool(p.get("lost"))): p for p in out.preview}
     assert preview["C1602", False]["to"] == "ldo1"
     assert preview["C1602", False]["why"] == "PWR-LDO-CAP, regulator_pin:OUT"
     assert preview["R1", False]["why"] == "stays" and preview["U312", False]["to"] == "blk-shared"
     assert preview["C1622", True]["seed"] == "U1604" and preview["C1622", True]["to"] == "blk-pwr.U1602"
+    assert preview["C1602", True]["seed"] == "U1602" and preview["C1602", True]["to"] == "ldo1"
+    assert preview["C1602", True]["why"] == "PROX-DECAP, shared_rail"
     model.load_plan(out.doc, static, intent, board_file="b.kicad_pcb")
     schema = json.loads(SCHEMA.read_text(encoding="utf-8"))
     Draft202012Validator(schema).validate(json.loads(model.dumps_json(out.doc)))

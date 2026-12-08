@@ -258,7 +258,8 @@ def _apply_fill(
     """Apply what the fill returned, checked: a part moves only from a block's own members to a new leaf
     under that block (``origin: fill``) or to the planner leaf below it that holds its seed, at most once;
     anything else is rejected with a warning. Lost ties go to ``ties_lost`` of the cluster holding the seed
-    that lost the part. ``out.preview`` says where each part went and why."""
+    that lost the part, except shared-rail decap ties (any IC on the rail could take the part), which are
+    only counted in a note and listed in the preview. ``out.preview`` says where each part went and why."""
     fps = static.footprints
     by_id = {g.id: g for g in offered}
     block_of = {r: g.id for g in offered for r in g.members}
@@ -343,7 +344,7 @@ def _apply_fill(
     for g in offered:
         for r in sorted(g.members - g.pinned - used, key=lambda r: fps[r].key):
             out.preview.append({"ref": fps[r].ref, "group": g.id, "to": g.id, "seed": None, "why": "stays"})
-    lost = 0
+    lost = shared = 0
     seen: set[tuple[str, int]] = set()
     for t in res.lost:
         gid = block_of.get(t.sat)
@@ -354,14 +355,20 @@ def _apply_fill(
         if dst == src or (src, t.sat) in seen:
             continue
         seen.add((src, t.sat))
-        c = clusters[src]
-        entry = {"id": fps[t.sat].key, "ref": fps[t.sat].ref, "tie": t.rule, "via": t.via, "to": dst}
-        c["ties_lost"] = [*(c.get("ties_lost") or []), entry]
+        if t.via == "shared_rail":  # a decap any IC on the rail could take: a note and a preview line only
+            shared += 1
+        else:
+            c = clusters[src]
+            entry = {"id": fps[t.sat].key, "ref": fps[t.sat].ref, "tie": t.rule, "via": t.via, "to": dst}
+            c["ties_lost"] = [*(c.get("ties_lost") or []), entry]
+            lost += 1
         out.preview.append(
             {"ref": fps[t.sat].ref, "group": gid, "to": dst, "seed": fps[t.seed].ref,
              "why": f"{t.rule}, {t.via}", "lost": True}
         )  # fmt: skip
-        lost += 1
+    if shared:
+        detail = f"{shared} shared-rail decap tie(s) went to another IC on the rail"
+        out.warnings.insert(0, {"code": "fill_note", "detail": detail})
     if lost:
         out.warnings.insert(0, {"code": "ties_lost", "detail": f"{lost} tie(s) lost to another seed"})
     for n in dict.fromkeys(res.notes):
