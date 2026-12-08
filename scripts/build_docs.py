@@ -63,6 +63,7 @@ IT_NAV: list[tuple[str, Any]] = [
 ]
 KO_NAV: list[tuple[str, Any]] = [
     ("홈", "index.md"),
+    ("KiCad에서 바로 시작하기", "guide/quickstart-kicad.md"),
     ("copperlint를 만든 이유", "philosophy.md"),
     (
         "가이드",

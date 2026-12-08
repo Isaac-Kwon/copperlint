@@ -1,5 +1,5 @@
 ---
-translates: 9bdfb008461c
+translates: 17465eb4cf6b
 ---
 
 # copperlint
@@ -53,5 +53,7 @@ uv run copperlint lint path/to/board.kicad_pcb --summary
 점수, 룰별 지적 건수, 상위 지적 사항을 출력합니다. HARD 위반이 없으면 종료 코드 `0`, 있으면 `1`, 사용법 또는 입력
 오류면 `2`입니다. `--summary` 없이 실행하면 전체 JSON 리포트가 출력되며, `-o report.json`으로 파일에 저장해
 [리포트 뷰어](demo/index.md)에서 열 수 있습니다.
+
+KiCad 안에서 쓰는 방법(실시간 지적 사항, 오버레이, 열어 둔 보드에서 일하는 코딩 에이전트)은 [빠른 시작: KiCad 안에서 copperlint 쓰기](guide/quickstart-kicad.md)를 참고하세요.
 
 다음 단계: [린트와 리포트](guide/lint.md), 그다음 [설계 의도](guide/intent.md).

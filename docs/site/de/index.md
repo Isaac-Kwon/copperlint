@@ -1,5 +1,5 @@
 ---
-translates: 9bdfb008461c
+translates: 17465eb4cf6b
 ---
 
 # copperlint
@@ -55,5 +55,7 @@ uv run copperlint lint path/to/board.kicad_pcb --summary
 Der Befehl gibt den Score, die Befunde je Regel und die wichtigsten Befunde aus. Der Exit-Code ist `0`, wenn keine HARD-Verletzung
 vorliegt, `1` bei mindestens einer und `2` bei einem Aufruf- oder Eingabefehler. Ohne `--summary` wird der vollständige
 JSON-Bericht ausgegeben; mit `-o report.json` wird er in eine Datei geschrieben, die Sie im [Berichts-Viewer](demo/index.md) öffnen können.
+
+Verwendung direkt in KiCad (Befunde live, Overlays, ein Coding-Agent an der geöffneten Platine): [Schnellstart: copperlint in KiCad verwenden](guide/quickstart-kicad.md).
 
 Nächste Schritte: [Lint und Berichte](guide/lint.md), danach [Design Intent](guide/intent.md).

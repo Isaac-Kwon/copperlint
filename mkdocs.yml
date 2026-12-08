@@ -42,6 +42,7 @@ extra:
 
 nav:
   - Home: index.md
+  - Quickstart in KiCad: guide/quickstart-kicad.md
   - Why copperlint: philosophy.md
   - Guide:
       - Lint and reports: guide/lint.md

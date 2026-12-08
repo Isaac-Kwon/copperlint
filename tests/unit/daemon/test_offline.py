@@ -157,3 +157,16 @@ def test_agent_steps_never_rewrite_an_approved_intent_file(tmp_path: Path) -> No
         assert _sha(intent) == before
     finally:
         s.close()
+
+
+def test_an_intent_file_created_after_the_session_started_is_adopted(tmp_path: Path) -> None:
+    s, ev, board = offline_session(tmp_path)
+    intent = board.parent / "copperlint" / "design_intent.yaml"
+    try:
+        assert not ev.of("file_changed")
+        intent.parent.mkdir()
+        doc = "schema: copperlint/intent@0\nproject: {name: t}\nattestations: []\n"
+        intent.write_text(doc, encoding="utf-8")
+        wait_for(lambda: [e for e in ev.of("file_changed") if e.get("path_kind") == "intent"], timeout=3.0)
+    finally:
+        s.close()

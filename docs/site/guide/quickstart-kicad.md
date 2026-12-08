@@ -1,0 +1,216 @@
+# Quickstart: using copperlint inside KiCad
+
+This page walks one path from a fresh install to this: you drag a part in KiCad and watch the copperlint score
+change, then let a coding agent move parts on the same open board while you can undo every step.
+The other pages describe the commands one by one; this one puts them in order.
+
+## What is live and what needs a button
+
+| What | How it behaves |
+| --- | --- |
+| Moving, rotating or flipping a part in KiCad | **Automatic.** copperlint polls KiCad (it has no change events) and re-lints once the change has settled: about a second or two on a small board, slower on a large one. While you are dragging, KiCad refuses requests, so nothing updates until you drop the part. |
+| Adding or deleting a part, locking a part | **Automatic**, but only seen by a slower full re-read (every 10 seconds at most). |
+| Tracks, vias, zones, board outline, nets, pad changes | **Not automatic.** Press *Lint now* in the copperlint window (key `l`). The board model is also re-read in the background every 30 seconds or so while the window is visible or an agent is active, and is used by the next re-lint. |
+| Overlay markers in KiCad | **Drawn on request.** They are not redrawn when you edit; the window marks them *stale* until you press *Refresh overlays*. After an agent step they refresh by themselves if they were on. |
+| Selection | **Both ways.** Window to KiCad is immediate; KiCad to window is polled about four times a second while the copperlint window is visible. |
+| Design intent file | Picked up within about two seconds of being saved. |
+| Agent changes | **Immediate** and undoable: each step is one KiCad commit. |
+
+copperlint reads the board that is open in KiCad, not the file on disk, so you do not need to save to see findings.
+
+## 1. Install copperlint
+
+You need Python 3.11 or newer and [uv](https://docs.astral.sh/uv/). From a checkout of the repository:
+
+```bash
+uv sync
+uv run copperlint --help
+```
+
+`uv sync` also installs `kicad-python`, the client for KiCad's IPC API. Keep the checkout where it is: step 3 records
+the path of this Python environment so KiCad can start copperlint later.
+
+## 2. Enable the API in KiCad
+
+You need KiCad **10.0**. copperlint is tested against 10.0.4 (Windows) and 10.0.8 (Linux container); KiCad 9 is not supported.
+
+1. In KiCad open *Preferences > Preferences...* and select the **Plugins** page.
+2. Tick **Enable KiCad API**.
+3. On the same page, make sure a **Python interpreter** is chosen (*Detect Automatically* finds one). Without it KiCad
+   says "external Python plugins will not be available" and the copperlint toolbar button never appears.
+4. Restart KiCad. We have not checked whether KiCad starts its API server without a restart, so restart to be safe.
+
+The setting is stored as `api.enable_server` in `kicad_common.json` (on Windows under `%APPDATA%\kicad\10.0\`).
+
+## 3. Install the plugin
+
+```bash
+uv run copperlint install-plugin
+```
+
+It copies the plugin into KiCad's per-user plugin folder (only a folder named `copperlint`, and only if it is ours),
+writes a `launcher.json` that records how to start copperlint, and prints the folder. To see the folder without installing:
+`uv run copperlint install-plugin --print-dir`.
+
+| System | Plugin folder |
+| --- | --- |
+| Windows | `Documents\KiCad\10.0\plugins` (follows a moved Documents folder) |
+| macOS | `~/Documents/KiCad/10.0/plugins` |
+| Linux | `$XDG_DATA_HOME/kicad/10.0/plugins`, else `~/.local/share/kicad/10.0/plugins` |
+
+For another folder (a Flatpak install, a portable KiCad) use `--dest FOLDER`; for another KiCad version use `--kicad-version`.
+
+KiCad scans the folder when it starts. If KiCad was already running, restart it, or use *Tools > External Plugins >
+Refresh Plugins*. In the **PCB editor** (not the project manager) a **copperlint: start session** button then appears in the
+top toolbar. The plugin also registers *lint now*, *show window* and *clear overlays*, but without toolbar buttons; the same
+functions are in the copperlint window.
+
+## 4. Open your board
+
+Open the project and then the PCB editor (`.kicad_pcb`). Nothing else is needed: no save, no export. Leave
+the board open for the rest of the walkthrough.
+
+## 5. Start the session
+
+Click **copperlint: start session**. Behind the button:
+
+1. KiCad starts a small script with the address of its own API socket in the environment.
+2. The script starts the copperlint daemon in the background if it is not running (loopback only, a random port, a token
+   that never leaves your machine), and asks it for a live session on that KiCad.
+3. The daemon connects, reads the board, runs the full lint and opens the copperlint window in your browser through a
+   one-time link.
+
+The first lint takes a few seconds (longer on boards with hundreds of parts). The header of the window shows the
+connection (*Connected*), the score (HARD count, total HARD magnitude, SOFT cost) and a trend.
+
+!!! note "No button, or you prefer a terminal"
+    Run `uv run copperlint app`. In the window click **Open...**: it lists the running KiCad windows with the board name;
+    click **Attach**. This does not need the plugin.
+
+## 6. Read the findings and the overlays
+
+The window has the finding list on the left (filters for tier, rule, priority and reference), the board picture in the middle
+and, on the right, tabs for the detail of a finding, the action log, history, controls and agents.
+
+- Press `Enter` or `s` on a finding, click *Select in KiCad*, or click a part in the board picture: the parts of the finding are
+  **selected in KiCad and the view zooms to them**. The checkbox *Follow row in KiCad* selects as you move through the list
+  without zooming.
+- In the other direction, select parts in KiCad and the list marks the findings that involve them; *Only parts selected in KiCad*
+  filters the list to them.
+
+To see markers on the board itself:
+
+1. In KiCad enable a user layer: *File > Board Setup > Board Editor Layers*, tick for example `User.1`. copperlint never
+   enables, disables or renames layers, and a disabled layer silently shows nothing.
+2. In the window open the **Controls** tab, type the layer into *Overlays > Layer* (the list offers the enabled ones;
+   `User.N`, `Dwgs.User`, `Cmts.User`, `Eco1.User` and `Eco2.User` are allowed) and press *Set layer*.
+3. Press **Overlays** in the board bar (or *Refresh overlays*).
+
+KiCad now shows a circle on that layer at every finding: radius 1.0 mm for a HARD finding and 0.6 mm for a SOFT one, 0.1 mm
+line, at most the first 50 findings. They are ordinary graphic items on the layer, created in one undoable KiCad commit,
+and they are **saved with the board if you save**. Use *Clear overlays* before you save a board you will share.
+
+## 7. Fix something and watch it update
+
+In KiCad drag a part that has a finding to a better place and drop it. After a moment the header shows a provisional score
+(tagged *provisional*, computed from the part that moved), then the exact one, the trend arrow turns and the finding
+list and the history tab update. If the overlays were on, they are marked stale: press *Refresh overlays*.
+
+Things to know:
+
+- Parts you move yourself are **held** for the rest of the session: copperlint will not move them later, and an agent cannot.
+  *Release holds* gives them back.
+- A modal dialog open in KiCad (for example footprint properties) makes KiCad refuse reads and writes; copperlint
+  shows *busy*, waits and queues what you asked for.
+- After editing tracks or the outline press *Lint now*.
+
+## 8. Attach design intent and a fab profile
+
+Intent and the fab profile are attached **when the session is created**, by file location, not through the toolbar.
+
+- **Intent:** copperlint reads `<board folder>/copperlint/design_intent.yaml`. It is checked for changes every two seconds, so
+  saving the file re-lints; a file created after the session started is picked up too. Only entries with `status: approved`
+  change the result; an agent only ever writes `proposed` entries, and you approve them (a person's action):
+
+  ```bash
+  uv run copperlint intent check   --intent path/to/copperlint/design_intent.yaml --board path/to/board.kicad_pcb
+  uv run copperlint intent approve --intent path/to/copperlint/design_intent.yaml --board path/to/board.kicad_pcb --by "Your Name" --all-proposed
+  ```
+
+- **Fab profile:** name it in the intent file as `project.fab_profile`, using a profile from the `fab_profiles/` folder
+  (for example `jlcpcb_4l_standard`). An agent can also pass `fab` to `open_session` for a live session that is not open yet. There is no picker for
+  it in the window.
+
+See [Design intent](intent.md) for the file itself.
+
+## 9. Let Claude Code work on the open board
+
+Register the MCP server once. Run it through `uv` so it finds the environment of step 1 (use your own path):
+
+```bash
+claude mcp add copperlint -- uv run --directory /path/to/copperlint copperlint mcp-stdio
+```
+
+(`copperlint mcp-config` prints the shorter `copperlint mcp-stdio`, which only works if `copperlint` is on your `PATH`.)
+The stdio command talks to the same daemon the toolbar button started, and starts it if needed.
+
+Start the session in KiCad first (step 5), then ask Claude Code, for example:
+
+> Use copperlint. Call `list_sessions` and work in the live session that is listed (do not open a new one). Get the lint
+> report, fix the HARD findings first with `preview_actions` and `apply_actions`, and tell me what you changed.
+
+What you see:
+
+- Every `apply_actions` is **one KiCad commit named `copperlint: ...`**: parts move on your screen and Edit > Undo has one
+  entry per step. The window's action log and history tabs list each step with the score after it.
+- A step that would raise the number of HARD findings is **refused before anything moves**. If an agent groups steps with
+  `begin` and `commit` and the HARD count is higher at the end, copperlint rolls the whole group back with one more
+  compensating commit (so that rollback is itself an undo entry).
+- Locked footprints (locked in KiCad or by intent) and parts you moved by hand are never moved.
+- Limits: 50 steps per transaction and 1000 per agent session; after 5 non-improving steps or 3 rollbacks the agent's writes
+  stop until you press *Resume agents*.
+- The **Controls** tab has *Pause agents*, *Commit agent work* and *Roll back agent work*; the Agents tab shows its calls.
+
+## 10. Undo
+
+Press `Ctrl+Z` in KiCad (undoes the last step, which may be the agent's). copperlint notices that the board went back to an
+earlier state and tells the agent on its next write ("revert detected"), which then has to re-read the board before it
+continues. *Revert to checkpoint* in the Controls tab goes back several steps at once.
+
+## 11. Stop
+
+- *Clear overlays* (window, or the toolbar action if you added it) removes the markers from the board.
+- Closing the browser tab does not stop anything. *Close session* in the Controls tab ends the session; the board stays as it is.
+- `uv run copperlint stop` stops the daemon. Otherwise it exits by itself after 60 minutes without an open window, running
+  job or open transaction. If KiCad closes first, the session reconnects when KiCad is back (waiting 2 to 10 seconds between tries).
+- `uv run copperlint status` shows whether a daemon is running and its sessions.
+
+## Troubleshooting
+
+| Problem | Cause and fix |
+| --- | --- |
+| No **copperlint** button in the PCB editor | The plugin folder is not the one KiCad reads (check with `install-plugin --print-dir`), KiCad was not restarted or refreshed (*Tools > External Plugins > Refresh Plugins*), no Python interpreter is chosen in *Preferences > Plugins*, or you are in the project manager and not in the PCB editor. |
+| Clicking the button does nothing | The error box (Windows) or KiCad's stderr names the problem. A common one: the checkout or its `.venv` moved or was rebuilt after `install-plugin`; run `install-plugin` again. |
+| "Cannot connect to KiCad" or *No running KiCad ... found* in the Open dialog | The API is off (step 2) or KiCad was not restarted after turning it on. A KiCad with no board open, or a still-loading one, does not answer yet. With a Flatpak KiCad the plugin folder and the socket are under `~/.var/app/org.kicad.KiCad/` (use `--dest` for the folder). |
+| Several KiCad windows | The toolbar button always uses the KiCad it was clicked in. The **Open...** dialog lists every instance it can reach. On **Windows only the first KiCad that was started has an API endpoint**; the others cannot be attached. On Linux and macOS each instance has its own socket. |
+| Findings do not change after an edit | Only part moves, rotations and flips are tracked on their own. Press *Lint now* after routing or outline edits. If the badge says *busy*, a KiCad dialog or a drag is open. |
+| Overlays are stuck, stale or missing | The overlay layer is not enabled in KiCad's board setup, no layer was set in Controls, or the markers are stale after edits: *Refresh overlays*. *Clear overlays* removes every marker copperlint made; they are normal circles, so `Ctrl+Z` also works. |
+| Window says *Login expired* or *Daemon stopped* | The daemon restarted or stopped. Click the toolbar button again or run `uv run copperlint app`. |
+| Port in use or "another process holds the daemon lock" | By default the daemon takes any free port, so a clash only happens with a fixed `--port`. Run `uv run copperlint status`; if it shows a daemon, `copperlint stop`. If it shows none but the error persists, end the stale `copperlint` Python process in the task manager. |
+| The agent opened a second session on the same KiCad | Tell it to use the session from `list_sessions` instead of `open_session`. |
+
+## Differences between systems
+
+| | Windows | macOS | Linux |
+| --- | --- | --- | --- |
+| Plugin folder | `Documents\KiCad\10.0\plugins` | `~/Documents/KiCad/10.0/plugins` | `~/.local/share/kicad/10.0/plugins` |
+| KiCad API endpoint | named pipe, first instance only | Unix socket `/tmp/kicad/api.sock`, then `api-<pid>.sock` | same as macOS (Flatpak: under `~/.var/app/org.kicad.KiCad/`) |
+| Error from the button | message box | stderr only | stderr only |
+| Daemon files | `%LOCALAPPDATA%\copperlint` | `~/.cache/copperlint/run`, `~/.local/share/copperlint` | `$XDG_RUNTIME_DIR/copperlint`, `~/.local/share/copperlint` |
+
+## What has been verified
+
+The bridge (steps 5 to 7 and 9: reading, moving, one undo entry per step, user moves becoming holds, undo detection) is tested against
+KiCad 10.0.8 in a container. The plugin scripts and the daemon's handling of the toolbar actions are covered by tests with a
+simulated KiCad. The toolbar button itself has not yet been confirmed on a real desktop KiCad, and nothing has been run on macOS (its paths follow KiCad's convention): if it does not appear, use
+`copperlint app` and **Attach**, and please report it.

@@ -1,5 +1,5 @@
 ---
-translates: 9bdfb008461c
+translates: 17465eb4cf6b
 ---
 
 # copperlint
@@ -53,5 +53,7 @@ uv run copperlint lint path/to/board.kicad_pcb --summary
 Cette commande affiche le score, les constats par règle et les principaux constats, puis se termine avec le code `0` s'il n'y a aucune
 violation HARD, `1` s'il y en a une, et `2` en cas d'erreur d'utilisation ou d'entrée. Sans `--summary`, le rapport JSON complet est
 affiché ; `-o report.json` l'écrit dans un fichier que vous pouvez ouvrir dans la [visionneuse de rapports](demo/index.md).
+
+Pour l'utiliser dans KiCad (constats en direct, superpositions, un agent de codage sur la carte ouverte) : [Démarrage rapide : utiliser copperlint dans KiCad](guide/quickstart-kicad.md).
 
 Étapes suivantes : [Lint et rapports](guide/lint.md), puis [Intention de conception](guide/intent.md).

@@ -2499,6 +2499,10 @@ class BoardSession:
                 self._base_file_changed = True
                 self._emit("file_changed", path_kind="board")
                 self._publish_snapshot()
+        if self._intent_path is None and self._board_path is not None and self.mode != "report":
+            default = self._board_path.parent / "copperlint" / "design_intent.yaml"
+            if default.is_file():
+                self._intent_path = default  # created after the session started: adopt it
         if self._intent_path is not None:
             sig = _file_sig(self._intent_path)
             if sig != self._intent_sig:

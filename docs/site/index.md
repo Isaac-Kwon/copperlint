@@ -50,4 +50,6 @@ This prints the score, the findings per rule and the top findings, and exits wit
 violation, `1` when there is one, and `2` on a usage or input error. Without `--summary` the full JSON report is
 printed; `-o report.json` writes it to a file you can open in the [report viewer](demo/index.md).
 
+Using it inside KiCad (live findings, overlays, a coding agent on the open board): [Quickstart: using copperlint inside KiCad](guide/quickstart-kicad.md).
+
 Next steps: [Lint and reports](guide/lint.md), then [Design intent](guide/intent.md).
