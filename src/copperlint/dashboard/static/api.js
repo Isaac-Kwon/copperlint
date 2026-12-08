@@ -69,6 +69,9 @@ export function createApi({ fetchImpl = (...a) => fetch(...a), getCsrf = () => n
     overlayRefresh: (sid) => call("POST", `${S(sid)}/overlays/refresh`),
     overlayClear: (sid) => call("POST", `${S(sid)}/overlays/clear`),
     drc: (sid) => call("POST", `${S(sid)}/drc`),
+    flow: (sid) => call("GET", `${S(sid)}/flow`),
+    flowSkip: (sid, stage, skip, by, note) => call("POST", `${S(sid)}/flow/skip`, skip ? { stage, skip, by, note: note || "" } : { stage, skip }),
+    place: (sid, mode, seed = 1) => call("POST", `${S(sid)}/place`, { mode, seed }),
     job: (sid, job) => call("GET", `${S(sid)}/jobs/${encodeURIComponent(job)}`),
     checkpoint: (sid, job, decision, note) =>
       call("POST", `${S(sid)}/checkpoints/${encodeURIComponent(job)}`, note ? { decision, note } : { decision }),

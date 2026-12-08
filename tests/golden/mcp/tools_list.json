@@ -876,7 +876,71 @@
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Status and result of a job (DRC or human checkpoint).",
+    "description": "Stages from schematic to placed board: status of each, the current one, how to do it. Start here on a new board.",
+    "inputSchema": {
+      "$defs": {
+        "session": {
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "properties": {
+        "session": {
+          "$ref": "#/$defs/session"
+        }
+      },
+      "type": "object"
+    },
+    "name": "get_flow"
+  },
+  {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Placer job (poll get_job), applied as one undoable step. scratch: first placement; improve: lower the cost. Locked, held and routed parts stay.",
+    "inputSchema": {
+      "$defs": {
+        "session": {
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "enum": [
+            "scratch",
+            "improve",
+            "readjust"
+          ]
+        },
+        "seed": {
+          "default": 1,
+          "maximum": 2147483647,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "session": {
+          "$ref": "#/$defs/session"
+        }
+      },
+      "required": [
+        "mode"
+      ],
+      "type": "object"
+    },
+    "name": "run_placer"
+  },
+  {
+    "annotations": {
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Status and result of a job (DRC, placer or human checkpoint).",
     "inputSchema": {
       "$defs": {
         "session": {

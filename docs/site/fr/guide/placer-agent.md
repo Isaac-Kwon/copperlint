@@ -1,5 +1,5 @@
 ---
-translates: 7b65566ecfac
+translates: 0132d4de4797
 ---
 
 # Agent placeur
@@ -16,8 +16,8 @@ et est jugée par le même rapport.
 ## Claude Code avec le skill
 
 Le dépôt fournit un skill dans `skills/copperlint-placer/SKILL.md`. Il enseigne la boucle : se rattacher à une session, lire
-le rapport en commençant par ce qui est corrigible, prévisualiser, appliquer avec `expected_state_hash`, regrouper les étapes dans une transaction, appeler
-`copperlint place` lorsque de nombreux composants sont loin de leur place, s'arrêter selon des critères clairs, et rendre compte. Il énumère aussi les pièges qui
+le rapport en commençant par ce qui est corrigible, prévisualiser, appliquer avec `expected_state_hash`, regrouper les étapes dans une transaction, lancer
+le placeur (`run_placer`) lorsque de nombreux composants sont loin de leur place, s'arrêter selon des critères clairs, et rendre compte. Il énumère aussi les pièges qui
 ont fait perdre le plus de temps aux exécutions d'agents précédentes.
 
 ```bash

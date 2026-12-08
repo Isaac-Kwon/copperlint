@@ -246,6 +246,8 @@ def refuse_unsupported(actions: Sequence[Mapping[str, Any]]) -> None:
             "side changes are not available"
             if code == "flip_unsupported"
             else "this action is not available yet"
+            if per[0]["tool"] != "run_placer"
+            else "run_placer is a tool of its own, not an action"
         )
         raise ServiceError(
             code, f"{msg}: actions[{per[0]['index']}] {per[0]['tool']}", details={"per_action": per}
@@ -1428,6 +1430,37 @@ def t_run_drc(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
     return {"session": s.sid, "job": s.run_drc()}
 
 
+def t_get_flow(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
+    s = _session(env, ms, args)
+    _not_report(s.info())
+    raw = s.flow()
+    stages = [
+        {
+            "id": st["id"],
+            "status": st["status"],
+            "summary": st["summary"],
+            "skippable": st["skippable"],
+            **({"needs": st["needs"]} if st.get("needs") else {}),
+            # an agent cannot press the window's buttons: it gets the tools, commands and steps
+            "actions": [a for a in st["actions"] if a["kind"] != "ui"],
+        }
+        for st in raw["stages"]
+    ]
+    return {
+        "session": s.sid,
+        "current": raw["current"],
+        "next": raw["next"],
+        "stages": stages,
+        "running": raw.get("running", {}),
+    }
+
+
+def t_run_placer(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
+    s = _session(env, ms, args)
+    _write_gate(env, ms, s.info(), step=True)
+    return {"session": s.sid, "job": s.run_placer(args["mode"], int(args.get("seed", 1)), ms.actor)}
+
+
 def t_get_job(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
     s = _session(env, ms, args)
     raw = s.job(args["job"])
@@ -1656,6 +1689,8 @@ HANDLERS: dict[str, Handler] = {
     "clear_overlays": t_clear_overlays,
     "select_in_kicad": t_select_in_kicad,
     "run_drc": t_run_drc,
+    "get_flow": t_get_flow,
+    "run_placer": t_run_placer,
     "get_job": t_get_job,
     "request_human_checkpoint": t_request_human_checkpoint,
     "export_copy": t_export_copy,

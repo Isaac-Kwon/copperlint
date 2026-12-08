@@ -1,5 +1,5 @@
 ---
-translates: 9046d86be5d8
+translates: 5e1348041021
 ---
 
 # Daemon e MCP per agenti di coding
@@ -31,7 +31,7 @@ copperlint mcp-config --http   # direct HTTP configuration with the current toke
 
 Per Claude Code: `claude mcp add copperlint -- copperlint mcp-stdio`.
 
-Il server offre 23 strumenti:
+Il server offre 25 strumenti:
 
 | Gruppo | Strumenti |
 | --- | --- |
@@ -39,7 +39,7 @@ Il server offre 23 strumenti:
 | Lettura | `get_lint_report`, `get_violation`, `get_components`, `get_facts` |
 | Modifica | `preview_actions`, `apply_actions`, `apply_fix`, `begin`, `commit`, `rollback`, `revert_to` |
 | KiCad | `render_overlays`, `clear_overlays`, `select_in_kicad`, `export_copy` |
-| Job | `run_drc`, `get_job`, `request_human_checkpoint` |
+| Flusso e job | `get_flow`, `run_placer`, `run_drc`, `get_job`, `request_human_checkpoint` |
 | Pianificazione | `get_planner_context`, `propose_intent` |
 
 Gli agenti ottimizzano solo ciò che il report misura. `preview_actions` è una simulazione (dry run) con il punteggio prima e dopo;
@@ -53,15 +53,21 @@ persona non le approva.
 
 ## Prompt e skill
 
-Il server offre anche due prompt MCP. Un prompt è un modello di testo che indica all'agente quali strumenti chiamare e in quale
+`get_flow` dice a che punto è la scheda tra lo schema e la scheda piazzata e come fare la fase successiva;
+`run_placer` esegue il placer sulla scheda aperta come un unico passaggio annullabile. Vedi
+[dallo schema alla scheda piazzata](flow.md).
+
+Il server offre anche tre prompt MCP. Un prompt è un modello di testo che indica all'agente quali strumenti chiamare e in quale
 ordine; di per sé non esegue nulla. In Claude Code compaiono come slash command del server.
 
 | Prompt | Cosa fa |
 | --- | --- |
+| `zero_to_placing` | Orchestratore: porta la scheda attraverso le fasi a partire dal punto in cui si trova e si ferma dove decidi tu. Vedi [dallo schema alla scheda piazzata](flow.md). |
 | `plan_board` | Planner: legge i componenti e i datasheet e propone un design intent con citazioni, da sottoporre alla tua approvazione. Vedi [agente planner](planner.md). |
 | `place_board` | Placer: corregge il report del lint con piccoli passaggi annullabili; richiede un design intent approvato. Vedi [agente placer](placer-agent.md). |
 
-Entrambi accettano gli argomenti `session_id`, `board_path` e `focus`, tutti facoltativi.
+Tutti accettano gli argomenti `session_id`, `board_path` e `focus`, tutti facoltativi; `zero_to_placing` accetta
+anche `plan_path`, un piano creato altrove da unire come voci proposte.
 
 Per fornire a Claude Code gli stessi flussi di lavoro come skill, copia le skill del repository nella tua cartella delle skill:
 

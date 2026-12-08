@@ -80,7 +80,7 @@ def test_framing_and_methods(env: Env) -> None:
 def test_tools_list_matches_catalogue(env: Env) -> None:
     c = env.client()
     tools = c.rpc("tools/list").json()["result"]["tools"]
-    assert [t["name"] for t in tools] == list(schemas.TOOL_NAMES) and len(tools) == 23
+    assert [t["name"] for t in tools] == list(schemas.TOOL_NAMES) and len(tools) == 25
     assert tools == json.loads(json.dumps(schemas.tool_list()))
     for t in tools:
         assert t["inputSchema"]["type"] == "object" and "outputSchema" not in t

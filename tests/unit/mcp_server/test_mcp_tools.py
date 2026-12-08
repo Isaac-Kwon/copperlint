@@ -48,6 +48,8 @@ def valid_calls(env: Env, client: McpClient) -> dict[str, dict[str, Any]]:
         "clear_overlays": {},
         "select_in_kicad": {"refs": ["C1"]},
         "run_drc": {},
+        "get_flow": {},
+        "run_placer": {"mode": "scratch"},
         "get_job": {"job": "job-1"},
         "request_human_checkpoint": {"kind": "review", "message": "look"},
         "export_copy": {},
@@ -75,6 +77,8 @@ INVALID: dict[str, dict[str, Any]] = {
     "clear_overlays": {"x": 1},
     "select_in_kicad": {},
     "run_drc": {"x": 1},
+    "get_flow": {"x": 1},
+    "run_placer": {"mode": "everywhere"},
     "get_job": {"job": "abc"},
     "request_human_checkpoint": {"kind": "CP9", "message": "x"},
     "export_copy": {"dest_dir": 5},
@@ -83,13 +87,13 @@ INVALID: dict[str, dict[str, Any]] = {
 }
 
 
-def test_all_23_tools_valid_and_invalid(env: Env) -> None:
+def test_all_25_tools_valid_and_invalid(env: Env) -> None:
     c = env.client()
     env.open_board(c)
     env.board.overlay_layer = "User.1"
     env.board.mode = "live"  # select_in_kicad needs live
     calls = valid_calls(env, c)
-    assert set(calls) == set(schemas.TOOL_NAMES) == set(INVALID) and len(calls) == 23
+    assert set(calls) == set(schemas.TOOL_NAMES) == set(INVALID) and len(calls) == 25
     # export_copy is offline-only, so exercise it first in offline mode
     env.board.mode = "offline"
     c.ok("export_copy")
@@ -559,3 +563,18 @@ def test_open_session_project_exclusions_reaches_the_session_spec(env: Env, tmp_
     env.daemon.close_session(sid)
     c.ok("open_session", mode="offline", board_path=str(BOARD), project_exclusions=False)
     assert env.boards[-1]._spec.project_exclusions is False
+
+
+def test_get_flow_hides_window_buttons_and_run_placer_starts_a_job(env: Env) -> None:
+    c = env.client()
+    env.open_board(c)
+    flow = c.ok("get_flow")
+    assert flow["current"] == "plan"
+    assert all(a["kind"] != "ui" for st in flow["stages"] for a in st["actions"])
+    place = next(st for st in flow["stages"] if st["id"] == "place")
+    assert place["status"] == "todo" and "C3" in place["summary"]
+    assert c.ok("run_placer", mode="scratch", seed=3)["job"] == "job-1"
+    assert env.board.placer_calls[-1][:2] == ("scratch", 3)
+    assert env.board.placer_calls[-1][2].startswith("agent:")
+    e = c.err("apply_actions", "not_implemented", actions=[{"tool": "run_placer", "args": {}}])
+    assert "tool of its own" in e["message"]

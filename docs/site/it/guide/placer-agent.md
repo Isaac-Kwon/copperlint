@@ -1,5 +1,5 @@
 ---
-translates: 7b65566ecfac
+translates: 0132d4de4797
 ---
 
 # Agente placer
@@ -16,8 +16,8 @@ ed è valutato dallo stesso report.
 ## Claude Code con la skill
 
 Il repository include una skill in `skills/copperlint-placer/SKILL.md`. Insegna il ciclo: collegarsi a una sessione, leggere
-il report partendo da ciò che è correggibile, simulare, applicare con `expected_state_hash`, raggruppare i passaggi in una transazione, chiamare
-`copperlint place` quando molti componenti sono lontani dalla posizione giusta, fermarsi secondo criteri chiari e riferire i risultati. Elenca anche le trappole che
+il report partendo da ciò che è correggibile, simulare, applicare con `expected_state_hash`, raggruppare i passaggi in una transazione, eseguire
+il placer (`run_placer`) quando molti componenti sono lontani dalla posizione giusta, fermarsi secondo criteri chiari e riferire i risultati. Elenca anche le trappole che
 hanno fatto perdere più tempo alle esecuzioni precedenti degli agenti.
 
 ```bash

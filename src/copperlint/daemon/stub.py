@@ -252,6 +252,15 @@ class StubSession:
     def reload(self, discard: bool) -> JsonDict:
         _nope("reload")
 
+    def flow(self) -> JsonDict:
+        _nope("the flow")
+
+    def skip_stage(self, stage: str, by: str | None, note: str, skip: bool) -> JsonDict:
+        _nope("the flow")
+
+    def run_placer(self, mode: str, seed: int, actor: str) -> str:
+        _nope("the placer")
+
     def planner_inputs(self) -> PlannerInputs:
         _nope("planner tools")
 

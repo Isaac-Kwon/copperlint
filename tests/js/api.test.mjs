@@ -89,3 +89,19 @@ test("event stream: states, parsing, reopen with backoff and a resync after a re
   c.onopen();
   assert.equal(resyncs, 1, "no resync unless the stream was reopened");
 });
+
+test("flow calls: read, skip with a name, take back, start the placer", async () => {
+  const f = fakeFetch(200, { ok: true });
+  const api = createApi({ fetchImpl: f, getCsrf: () => "C" });
+  await api.flow("s2");
+  await api.flowSkip("s2", "plan", true, "A. Designer", "later");
+  await api.flowSkip("s2", "plan", false);
+  await api.place("s2", "scratch");
+  const [get, skip, unskip, place] = f.calls;
+  assert.equal(get.path, "/api/v1/sessions/s2/flow");
+  assert.equal(get.init.method, "GET");
+  assert.deepEqual(JSON.parse(skip.init.body), { stage: "plan", skip: true, by: "A. Designer", note: "later" });
+  assert.deepEqual(JSON.parse(unskip.init.body), { stage: "plan", skip: false });
+  assert.equal(place.path, "/api/v1/sessions/s2/place");
+  assert.deepEqual(JSON.parse(place.init.body), { mode: "scratch", seed: 1 });
+});

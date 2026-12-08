@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  boxOnPicture, connectionView, controlsState, filterViolations, hitTest, logEntryLine, newModel, pictureToBoard,
+  boxOnPicture, connectionView, controlsState, filterViolations, flowCopyText, flowView, hitTest, logEntryLine, newModel, pictureToBoard,
   overlayLayerOptions, reduce, resultText, scoreView, selectedRowIds, sessionFromSearch, sortViolations, trendSeries,
 } from "../../src/copperlint/dashboard/static/pure.js";
 
@@ -194,4 +194,66 @@ test("result texts and session id from the address", () => {
   assert.equal(sessionFromSearch("?session=s12"), "s12");
   assert.equal(sessionFromSearch("?report=x"), null);
   assert.equal(sessionFromSearch("?session=s0"), null);
+});
+
+const FLOW = {
+  schema: "copperlint/flow@0",
+  current: "plan",
+  next: "Plan (design intent)",
+  stages: [
+    { id: "parts", title: "Parts from the schematic", status: "done", summary: "41 parts", skippable: false, actions: [] },
+    {
+      id: "plan", title: "Plan (design intent)", status: "todo", summary: "No design intent yet.", skippable: true,
+      actions: [
+        { kind: "agent", label: "Plan with a coding agent", prompt: "plan_board", text: "In Claude Code" },
+        { kind: "cli", label: "Import a plan", command: "copperlint intent propose-merge --from PLAN.yaml --write" },
+      ],
+    },
+    {
+      id: "approve", title: "Approve the plan", status: "waiting", summary: "Nothing yet.", skippable: true, needs: ["plan"],
+      actions: [],
+    },
+    {
+      id: "place", title: "First placement", status: "todo", summary: "3 parts off the board", skippable: false,
+      actions: [
+        { kind: "ui", label: "Run the placer from scratch", op: "place", args: { mode: "scratch" } },
+        { kind: "agent", label: "Ask the agent", tool: "run_placer" },
+      ],
+    },
+    {
+      id: "fab", title: "Fab profile", status: "skipped", summary: "No fab profile.", skippable: true, actions: [],
+      skipped: { by: "A. Designer", at: "2026-12-08T10:00:00Z", note: "later" },
+    },
+  ],
+};
+
+test("flow view: next step, statuses, skips and copy texts", () => {
+  const v = flowView(FLOW, { name: "" });
+  assert.equal(v.current, "plan");
+  assert.equal(v.next, "Next: Plan (design intent). No design intent yet.");
+  const by = Object.fromEntries(v.stages.map((s) => [s.id, s]));
+  assert.equal(by.parts.level, "ok");
+  assert.equal(by.plan.current, true);
+  assert.deepEqual(by.plan.steps.map((s) => s.copy), ["/mcp__copperlint__plan_board", "copperlint intent propose-merge --from PLAN.yaml --write"]);
+  assert.equal(by.plan.skip.enabled, false);
+  assert.match(by.plan.skip.reason, /name/);
+  assert.equal(flowView(FLOW, { name: " A " }).stages[1].skip.enabled, true);
+  assert.equal(by.parts.skip, null);
+  assert.equal(by.place.skip, null);
+  assert.equal(by.approve.needs, "Waits for: Plan (design intent)");
+  assert.equal(by.fab.unskip, true);
+  assert.equal(by.fab.skippedText, "Skipped by A. Designer on 2026-12-08: later");
+  assert.deepEqual(by.place.buttons, [{ op: "place", args: { mode: "scratch" }, label: "Run the placer from scratch", enabled: true, reason: "" }]);
+  assert.equal(by.place.steps[0].copy, "run_placer");
+});
+
+test("flow view: a running placer disables its button; a finished board says what is next", () => {
+  const v = flowView(FLOW, { running: { place: "job-4" } });
+  const place = v.stages.find((s) => s.id === "place");
+  assert.equal(place.buttons[0].enabled, false);
+  assert.match(place.buttons[0].reason, /placer is running/);
+  const done = flowView({ ...FLOW, current: null, next: "The board is placed and checked: route it in KiCad." });
+  assert.equal(done.next, "The board is placed and checked: route it in KiCad.");
+  assert.equal(flowView(null), null);
+  assert.equal(flowCopyText({ kind: "kicad", label: "x", text: "y" }), "");
 });

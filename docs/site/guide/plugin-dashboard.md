@@ -34,5 +34,7 @@ Overlays are drawn through the IPC API on a layer you pick (without a pick, the 
 They are normal board items and are saved with the board: while any exist the window shows a notice, and *start session* and
 *show window* show a warning box, so clear them before you save. The window re-lints by itself after edits to parts, tracks,
 vias, zones, the outline and nets while it is visible; shown overlays are redrawn after your edits only if you turn on *Redraw
-overlays after my edits* in the Controls tab (it adds an undo entry per redraw). Changes to the board are KiCad commits, so Undo works as usual, and a step that
+overlays after my edits* in the Controls tab (it adds an undo entry per redraw). The Flow tab shows where the board
+stands between schematic and placed board ([from schematic to placed board](flow.md)), and a line under the header
+names the next stage. Changes to the board are KiCad commits, so Undo works as usual, and a step that
 would raise the number of HARD violations is rolled back.

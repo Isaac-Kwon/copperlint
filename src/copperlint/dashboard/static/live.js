@@ -4,7 +4,7 @@ import { ApiError, createApi, openEvents } from "./api.js";
 import { $, clear, dl, el } from "./dom.js";
 import {
   COLUMNS, PAGE_SIZE, REPORT_PAGE, MAX_REPORT_PAGES, accountingRow, boxOnPicture, connectionView, controlsState,
-  distinctRules, errorText, filterViolations, fmt, hitTest, logEntryLine, newModel, overlayLayerOptions, pageOf,
+  distinctRules, errorText, filterViolations, flowView, fmt, hitTest, logEntryLine, newModel, overlayLayerOptions, pageOf,
   reduce, resultText, scoreView, selectedRowIds, sessionFromSearch, sessionLabel, sortViolations, trendLabel,
   trendSeries,
 } from "./pure.js";
@@ -31,6 +31,9 @@ const S = {
   events: null,
   accountingTimer: null,
   health: 0,
+  flow: null, // copperlint/flow@0 of the active session
+  flowOpen: {}, // stage id -> opened or closed by the person
+  name: "",
 };
 
 let api = createApi({ getCsrf: () => S.csrf });
@@ -131,6 +134,7 @@ async function flush() {
   if (todo.includes("state")) tasks.push(loadState());
   if (todo.includes("report")) tasks.push(loadReport());
   if (todo.includes("history")) tasks.push(loadHistory());
+  if (todo.includes("flow") || todo.includes("report")) tasks.push(loadFlow());
   await Promise.all(tasks);
   if (todo.includes("board")) updatePictures();
   renderAll();
@@ -202,11 +206,13 @@ async function refreshAll() {
   S.model.log = [];
   S.model.checkpoints = [];
   S.model.selection = { ids: [], refs: [], origin: null };
+  S.flow = null;
   if (id) await Promise.all([loadState(), loadReport(), loadHistory(), loadLog()]);
   const list = await guarded(api.sessions());
   if (list) for (const s of list.sessions) S.model.infos[s.session] = id === s.session && S.model.infos[id] ? S.model.infos[id] : s;
   for (const k of Object.keys(S.model.infos)) if (list && !list.sessions.some((s) => s.session === k)) delete S.model.infos[k];
   if (!S.model.infos[S.model.active]) S.model.active = Object.keys(S.model.infos).sort().at(-1) ?? null;
+  await loadFlow();
   updatePictures();
   renderAll();
   if (!S.model.active) openNewDialog();
@@ -225,6 +231,7 @@ function renderAll() {
   renderHistory();
   renderHits();
   renderBoardBar();
+  renderFlow();
 }
 
 function renderSessions() {
@@ -771,9 +778,123 @@ async function renderAgents() {
   root.append(el("table", { class: "mini" }, el("thead", {}, head), body));
 }
 
+// ---- rendering: flow (schematic to placed board) -------------------------------------------------------------
+
+const NAME_KEY = "copperlint-name";
+
+async function loadFlow() {
+  const id = sid();
+  const i = info();
+  if (!id || !i || i.mode === "report") {
+    S.flow = null;
+    return;
+  }
+  const doc = await guarded(api.flow(id));
+  if (id === sid()) S.flow = doc;
+}
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast("Copied");
+  } catch {
+    toast("The browser refused the clipboard; select the text and copy it", true);
+  }
+}
+
+function renderNext() {
+  const box = $("flow-next");
+  const v = flowView(S.flow);
+  box.hidden = !v || S.tab === "flow";
+  if (v) $("flow-next-text").textContent = v.next;
+}
+
+function flowStep(s) {
+  const kind = { kicad: "In KiCad", cli: "Command line", agent: "Coding agent", file: "Project file" }[s.kind] ?? s.kind;
+  const box = el("div", { class: "flow-step" }, el("p", {}, el("strong", { text: s.label }), el("span", { class: "muted", text: ` (${kind})` })));
+  if (s.text) box.append(el("p", { text: s.text }));
+  if (s.copy) {
+    const b = el("button", { type: "button", text: "Copy", "aria-label": `Copy: ${s.label}` });
+    b.addEventListener("click", () => copyText(s.copy));
+    box.append(el("div", { class: "row-actions" }, el("code", { class: "grow", text: s.copy }), b));
+  }
+  return box;
+}
+
+function flowButton(b) {
+  const btn = el("button", { type: "button", text: b.label, title: b.reason });
+  btn.disabled = !b.enabled;
+  btn.addEventListener("click", () => {
+    if (b.op === "place") act("place", () => api.place(sid(), b.args.mode || "improve", b.args.seed ?? 1)).then(() => schedule("flow"));
+    else if (b.op === "drc") act("drc", () => api.drc(sid()));
+  });
+  return btn;
+}
+
+function renderFlow() {
+  renderNext();
+  const root = $("p-flow");
+  if (S.tab !== "flow") return;
+  const keep = root.scrollTop;
+  clear(root);
+  const i = info();
+  if (!i || i.mode === "report") {
+    root.append(el("p", { class: "muted", text: "The flow needs a board session: open a board live from KiCad or offline." }));
+    return;
+  }
+  const v = flowView(S.flow, { name: S.name, running: S.flow?.running || {} });
+  if (!v) {
+    root.append(el("p", { class: "muted", text: "Reading where the board stands..." }));
+    return;
+  }
+  root.append(el("p", { class: "flow-lead", text: v.next }));
+  const name = el("input", { id: "f-name", type: "text", value: S.name, placeholder: "Your name", autocomplete: "name", spellcheck: "false", "aria-label": "Your name, recorded with the stages you skip" });
+  name.addEventListener("change", () => {
+    S.name = name.value.trim();
+    try {
+      localStorage.setItem(NAME_KEY, S.name);
+    } catch { /* storage may be disabled */ }
+    renderFlow();
+  });
+  root.append(el("label", { class: "flow-name lbl" }, "Your name (for skips) ", name));
+  for (const s of v.stages) {
+    const det = el("details", { class: `flow-stage ${s.level}${s.current ? " current" : ""}` },
+      el("summary", {}, el("span", { class: `badge ${s.level}`, text: s.label }), el("span", { class: "flow-title", text: `${s.n}. ${s.title}` }),
+        el("span", { class: "muted flow-sum", text: s.summary })));
+    det.open = S.flowOpen[s.id] ?? s.current;
+    det.addEventListener("toggle", () => {
+      S.flowOpen[s.id] = det.open;
+    });
+    if (s.needs) det.append(el("p", { class: "muted", text: s.needs }));
+    if (s.skippedText) det.append(el("p", { class: "muted", text: s.skippedText }));
+    const row = el("div", { class: "row-actions" }, ...s.buttons.map(flowButton));
+    if (s.skip) {
+      const sk = el("button", { type: "button", text: "Skip this stage", title: s.skip.reason });
+      sk.disabled = !s.skip.enabled;
+      armed(sk, "skip", () => act("skip", () => api.flowSkip(sid(), s.id, true, S.name, "")).then((f) => {
+        if (f) S.flow = f;
+        renderFlow();
+      }));
+      row.append(sk);
+    }
+    if (s.unskip) {
+      const un = el("button", { type: "button", text: "Take the skip back" });
+      un.addEventListener("click", () => act("skip", () => api.flowSkip(sid(), s.id, false)).then((f) => {
+        if (f) S.flow = f;
+        renderFlow();
+      }));
+      row.append(un);
+    }
+    if (row.childElementCount) det.append(row);
+    for (const st of s.steps) det.append(flowStep(st));
+    root.append(det);
+  }
+  root.scrollTop = keep;
+}
+
 // ---- tabs ----------------------------------------------------------------------------------------------------
 
-const TABS = ["detail", "log", "history", "controls", "agents"];
+const TABS = ["flow", "detail", "log", "history", "controls", "agents"];
 
 function setTab(name, focus = false) {
   S.tab = name;
@@ -791,6 +912,7 @@ function setTab(name, focus = false) {
   }
   renderLog();
   renderHistory();
+  renderFlow();
 }
 
 // ---- sessions dialog -----------------------------------------------------------------------------------------
@@ -934,8 +1056,9 @@ function wire() {
   $("l-prev").addEventListener("click", () => selectRow((S.page - 1) * PAGE_SIZE));
   $("l-next").addEventListener("click", () => selectRow((S.page + 1) * PAGE_SIZE));
   $("theme-btn2").addEventListener("click", () => $("theme-btn").click());
-  const keys = [["/", "Focus the ref filter"], ["j / k", "Next / previous violation"], ["Enter or s", "Select the violation in KiCad and zoom"], ["l", "Lint now"], ["p", "Pause or resume agents"], ["1 - 5", "Detail, Action log, History, Controls, Agents"], ["?", "This list"], ["Esc", "Close a dialog"]];
+  const keys = [["/", "Focus the ref filter"], ["j / k", "Next / previous violation"], ["Enter or s", "Select the violation in KiCad and zoom"], ["l", "Lint now"], ["p", "Pause or resume agents"], ["1 - 6", "Flow, Detail, Action log, History, Controls, Agents"], ["?", "This list"], ["Esc", "Close a dialog"]];
   $("help-list").append(...keys.flatMap(([k, d]) => [el("dt", { text: k }), el("dd", { text: d })]));
+  $("flow-open").addEventListener("click", () => setTab("flow", true));
   $("help-btn").addEventListener("click", () => $("help-dlg").showModal());
   $("help-close").addEventListener("click", () => $("help-dlg").close());
   const tabs = $("tabs");
@@ -961,7 +1084,7 @@ function wire() {
     else if (k === "l") C.lint.click();
     else if (k === "p") (info()?.agents?.paused ? $("b-resume") : $("b-pause")).click();
     else if (k === "?") $("help-dlg").showModal();
-    else if (/^[1-5]$/.test(k)) setTab(TABS[Number(k) - 1]);
+    else if (/^[1-6]$/.test(k)) setTab(TABS[Number(k) - 1]);
     else return;
     e.preventDefault();
   });
@@ -979,6 +1102,7 @@ export async function start(boot, { fetchImpl } = {}) {
   if (!S.model.infos[S.model.active]) S.model.active = boot.active ?? null;
   try {
     $("l-auto").checked = localStorage.getItem(FOLLOW_KEY) === "1";
+    S.name = localStorage.getItem(NAME_KEY) || "";
   } catch { /* ignore */ }
   document.documentElement.dataset.live = "1";
   $("topbar").hidden = true;

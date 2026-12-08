@@ -27,7 +27,7 @@ copperlint mcp-config --http   # direct HTTP configuration with the current toke
 
 For Claude Code: `claude mcp add copperlint -- copperlint mcp-stdio`.
 
-The server offers 23 tools:
+The server offers 25 tools:
 
 | Group | Tools |
 | --- | --- |
@@ -35,7 +35,7 @@ The server offers 23 tools:
 | Reading | `get_lint_report`, `get_violation`, `get_components`, `get_facts` |
 | Changing | `preview_actions`, `apply_actions`, `apply_fix`, `begin`, `commit`, `rollback`, `revert_to` |
 | KiCad | `render_overlays`, `clear_overlays`, `select_in_kicad`, `export_copy` |
-| Jobs | `run_drc`, `get_job`, `request_human_checkpoint` |
+| Flow and jobs | `get_flow`, `run_placer`, `run_drc`, `get_job`, `request_human_checkpoint` |
 | Planning | `get_planner_context`, `propose_intent` |
 
 Agents optimise only what the report measures. `preview_actions` is a dry run with score before and after;
@@ -49,15 +49,20 @@ a person approves them.
 
 ## Prompts and skills
 
-The server also offers two MCP prompts. A prompt is a text template that tells the agent which tools to call in
+`get_flow` says where the board stands between schematic and placed board and how to do the next stage;
+`run_placer` runs the placer on the open board as one undoable step. See [from schematic to placed board](flow.md).
+
+The server also offers three MCP prompts. A prompt is a text template that tells the agent which tools to call in
 which order; it runs nothing itself. In Claude Code they appear as slash commands of the server.
 
 | Prompt | Does |
 | --- | --- |
+| `zero_to_placing` | Orchestrator: takes the board through the stages from wherever it stands and stops where you decide. See [from schematic to placed board](flow.md). |
 | `plan_board` | Planner: reads the parts and datasheets and proposes cited design intent for you to approve. See [planner agent](planner.md). |
 | `place_board` | Placer: fixes the lint report in small undoable steps; it needs approved intent. See [placer agent](placer-agent.md). |
 
-Both take the arguments `session_id`, `board_path` and `focus`, all optional.
+All take the arguments `session_id`, `board_path` and `focus`, all optional; `zero_to_placing` also takes
+`plan_path`, a plan made elsewhere to merge in as proposed entries.
 
 To teach Claude Code the same workflows as skills, copy the skills of the repository into your skills folder:
 

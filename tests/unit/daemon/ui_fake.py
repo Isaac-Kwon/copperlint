@@ -48,6 +48,7 @@ class LiveFakeSession(StubSession):
         self.counter = 0
         self.closed = 0
         self.jobs: dict[str, JsonDict] = {}
+        self.skips: dict[str, str] = {}
         self.history_points: list[JsonDict] = []
         self.log_entries: list[JsonDict] = [{"seq": 1, "t": "2026-12-07T09:00:00.000Z", "event": "open"}]
         self._flock = threading.Lock()
@@ -262,6 +263,24 @@ class LiveFakeSession(StubSession):
         self.jobs["job-1"] = {"job": "job-1", "kind": "drc", "status": "done"}
         self.ctx_emit("job", job="job-1", kind="drc", status="done")
         return "job-1"
+
+    def flow(self) -> JsonDict:
+        self.calls.append(("flow", None))
+        return {"schema": "copperlint/flow@0", "current": "plan", "stages": [], "skips": dict(self.skips)}
+
+    def skip_stage(self, stage: str, by: str | None, note: str, skip: bool) -> JsonDict:
+        self.calls.append(("skip_stage", (stage, by, note, skip)))
+        if skip:
+            self.skips[stage] = by or ""
+        else:
+            self.skips.pop(stage, None)
+        return self.flow()
+
+    def run_placer(self, mode: str, seed: int, actor: str) -> str:
+        self.calls.append(("run_placer", (mode, seed, actor)))
+        self.jobs["job-3"] = {"job": "job-3", "kind": "place", "status": "done", "result": {"mode": mode}}
+        self.ctx_emit("job", job="job-3", kind="place", status="done")
+        return "job-3"
 
     def request_checkpoint(self, kind: str, message: str, actor: str) -> str:
         self.jobs["job-2"] = {"job": "job-2", "kind": kind, "status": "waiting"}

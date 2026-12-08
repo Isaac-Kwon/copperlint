@@ -1,5 +1,5 @@
 ---
-translates: 9046d86be5d8
+translates: 5e1348041021
 ---
 
 # Daemon und MCP für Coding-Agenten
@@ -31,7 +31,7 @@ copperlint mcp-config --http   # direct HTTP configuration with the current toke
 
 Für Claude Code: `claude mcp add copperlint -- copperlint mcp-stdio`.
 
-Der Server bietet 23 Tools:
+Der Server bietet 25 Tools:
 
 | Gruppe | Tools |
 | --- | --- |
@@ -39,7 +39,7 @@ Der Server bietet 23 Tools:
 | Lesen | `get_lint_report`, `get_violation`, `get_components`, `get_facts` |
 | Ändern | `preview_actions`, `apply_actions`, `apply_fix`, `begin`, `commit`, `rollback`, `revert_to` |
 | KiCad | `render_overlays`, `clear_overlays`, `select_in_kicad`, `export_copy` |
-| Jobs | `run_drc`, `get_job`, `request_human_checkpoint` |
+| Ablauf und Jobs | `get_flow`, `run_placer`, `run_drc`, `get_job`, `request_human_checkpoint` |
 | Planung | `get_planner_context`, `propose_intent` |
 
 Agenten optimieren nur, was der Bericht misst. `preview_actions` ist ein Probelauf mit dem Score vor und nach der Änderung;
@@ -54,15 +54,21 @@ eine Person sie freigibt.
 
 ## Prompts und Skills
 
-Der Server bietet außerdem zwei MCP-Prompts. Ein Prompt ist eine Textvorlage, die dem Agenten sagt, welche Tools er in welcher
+`get_flow` sagt, wo das Board zwischen Schaltplan und platzierter Platine steht und wie die nächste Stufe geht;
+`run_placer` führt den Placer auf dem geöffneten Board als einen rückgängig machbaren Schritt aus. Siehe
+[Vom Schaltplan zur platzierten Platine](flow.md).
+
+Der Server bietet außerdem drei MCP-Prompts. Ein Prompt ist eine Textvorlage, die dem Agenten sagt, welche Tools er in welcher
 Reihenfolge aufrufen soll; er führt selbst nichts aus. In Claude Code erscheinen sie als Slash-Befehle des Servers.
 
 | Prompt | Funktion |
 | --- | --- |
+| `zero_to_placing` | Orchestrator: führt das Board ab dem erreichten Stand durch die Stufen und hält dort an, wo Sie entscheiden. Siehe [Vom Schaltplan zur platzierten Platine](flow.md). |
 | `plan_board` | Planner: liest die Bauteile und Datenblätter und schlägt belegten Design Intent zur Freigabe durch Sie vor. Siehe [Planner-Agent](planner.md). |
 | `place_board` | Placer: behebt den Lint-Bericht in kleinen, rückgängig machbaren Schritten; benötigt freigegebenen Intent. Siehe [Placer-Agent](placer-agent.md). |
 
-Beide akzeptieren die Argumente `session_id`, `board_path` und `focus`, alle optional.
+Alle akzeptieren die Argumente `session_id`, `board_path` und `focus`, alle optional; `zero_to_placing` akzeptiert
+außerdem `plan_path`, einen anderswo erstellten Plan, der als vorgeschlagene Einträge eingefügt wird.
 
 Damit Claude Code dieselben Abläufe als Skills kennt, kopieren Sie die Skills des Repositorys in Ihren Skills-Ordner:
 

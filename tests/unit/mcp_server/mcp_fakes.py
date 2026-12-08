@@ -60,6 +60,7 @@ class FakeBoard:
         self._spec = spec
         self.parts = parts if parts is not None else default_parts()
         self.mode = spec.mode
+        self.placer_calls: list[tuple[str, int, str]] = []
         self.txn: JsonDict | None = None
         self.txn_start: dict[str, JsonDict] | None = None
         self.checkpoints: list[JsonDict] = []
@@ -576,6 +577,38 @@ class FakeBoard:
         return self.info()
 
     def run_drc(self) -> str:
+        return "job-1"
+
+    def flow(self) -> JsonDict:
+        from copperlint.flow.model import FlowInputs, evaluate
+
+        fi = FlowInputs(
+            mode="live" if self.mode == "live" else "offline",
+            board_path=str(BOARD),
+            intent_path=None,
+            footprints=len(self.parts),
+            unlinked=(),
+            nets=3,
+            outline=True,
+            off_board=("C3",),
+            fab_profile=None,
+            key_parts=0,
+            missing_docs=(),
+            intent_exists=False,
+            proposed=0,
+            approved=0,
+            intent_errors=0,
+            hard=0,
+            hard_rules={},
+            soft_cost=0.0,
+        )
+        return {**evaluate(fi), "running": {"place": None, "drc": None}}
+
+    def skip_stage(self, stage: str, by: str | None, note: str, skip: bool) -> JsonDict:
+        return self.flow()
+
+    def run_placer(self, mode: str, seed: int, actor: str) -> str:
+        self.placer_calls.append((mode, seed, actor))
         return "job-1"
 
     def export_copy(self, dest: Path | None) -> JsonDict:

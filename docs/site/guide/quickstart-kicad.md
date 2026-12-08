@@ -2,7 +2,8 @@
 
 This page walks one path from a fresh install to this: you drag a part in KiCad and watch the copperlint score
 change, then let a coding agent move parts on the same open board while you can undo every step.
-The other pages describe the commands one by one; this one puts them in order.
+The other pages describe the commands one by one; this one puts them in order. For a new board whose schematic
+is done, [from schematic to placed board](flow.md) lists the stages, and the window's Flow tab shows the next one.
 
 ## What is live and what needs a button
 

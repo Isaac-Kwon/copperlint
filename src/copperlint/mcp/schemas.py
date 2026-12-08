@@ -728,13 +728,54 @@ TOOLS: Final[tuple[ToolDef, ...]] = (
         _out({"job": {"type": "string", "pattern": "^job-[1-9][0-9]*$"}}),
     ),
     ToolDef(
+        "get_flow",
+        "Stages from schematic to placed board: status of each, the current one, how to do it. Start here on "
+        "a new board.",
+        _in(),
+        _out(
+            {
+                "current": {"type": ["string", "null"]},
+                "next": _S,
+                "stages": arr(
+                    obj(
+                        {
+                            "id": _S,
+                            "status": {"enum": ["done", "todo", "optional", "waiting", "skipped"]},
+                            "summary": _S,
+                            "skippable": _B,
+                            "needs": _STRS,
+                            "actions": arr({"type": "object"}),
+                        },
+                        ["id", "status", "summary", "actions"],
+                    )
+                ),
+                "running": {"type": "object"},
+            },
+            ["current", "next", "stages"],
+        ),
+    ),
+    ToolDef(
+        "run_placer",
+        "Placer job (poll get_job), applied as one undoable step. scratch: first placement; improve: lower "
+        "the cost. Locked, held and routed parts stay.",
+        _in(
+            {
+                "mode": {"enum": ["scratch", "improve", "readjust"]},
+                "seed": {"type": "integer", "minimum": 0, "maximum": 2147483647, "default": 1},
+            },
+            ["mode"],
+        ),
+        _out({"job": {"type": "string", "pattern": "^job-[1-9][0-9]*$"}}),
+        writes=True,
+    ),
+    ToolDef(
         "get_job",
-        "Status and result of a job (DRC or human checkpoint).",
+        "Status and result of a job (DRC, placer or human checkpoint).",
         _in({"job": {"type": "string", "pattern": "^job-[1-9][0-9]*$"}}, ["job"]),
         _out(
             {
                 "job": _S,
-                "kind": {"enum": ["drc", "checkpoint"]},
+                "kind": {"enum": ["drc", "place", "checkpoint"]},
                 "status": {"enum": ["queued", "running", "done", "failed", "cancelled"]},
                 "result": {"type": "object"},
                 "error": obj({"code": _S, "message": _S}, ["code", "message"]),

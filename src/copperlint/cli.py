@@ -295,6 +295,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     from copperlint.tools.skills_cli import add_parser as add_skills_parser
 
     add_skills_parser(sub)
+    from copperlint.flow.cli import add_parser as add_flow_parser
+
+    add_flow_parser(sub)
     try:
         ns = parser.parse_args(args)
     except SystemExit as exc:
@@ -344,6 +347,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         from copperlint.tools.skills_cli import run as run_skills
 
         return run_skills(ns)
+    if ns.command == "flow":
+        from copperlint.flow.cli import run as run_flow
+
+        return run_flow(ns)
     if ns.command == "dru":
         from copperlint.tools.dru_cli import run as run_dru
 

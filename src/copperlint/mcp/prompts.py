@@ -1,4 +1,5 @@
-"""MCP prompts: ``plan_board`` (planner) and ``place_board`` (placer loop).
+"""MCP prompts: ``zero_to_placing`` (the whole flow), ``plan_board`` (planner), ``place_board`` (placer
+loop).
 
 A prompt is a text template the client shows the person (a slash command in Claude Code). It only tells
 the agent which tools to call in which order; it runs nothing. The wording follows the server
@@ -44,6 +45,20 @@ _COMMON_ARGS = (
 )
 
 PROMPTS: tuple[Prompt, ...] = (
+    Prompt(
+        "zero_to_placing",
+        "From schematic to placed board",
+        "Orchestrator: take a board whose schematic is done through outline, plan, approval, placement and "
+        "DRC, starting at whatever stage it has reached. Stops at the person's gates.",
+        (
+            *_COMMON_ARGS,
+            Arg(
+                "plan_path",
+                "A plan made elsewhere (a copperlint/intent@0 YAML from another planner) to bring in as "
+                "proposed entries.",
+            ),
+        ),
+    ),
     Prompt(
         "plan_board",
         "Plan the board (propose design intent)",
@@ -168,7 +183,53 @@ def _place(args: dict[str, str]) -> str:
     )
 
 
-_RENDER = {"plan_board": _plan, "place_board": _place}
+def _zero(args: dict[str, str]) -> str:
+    start, target = _target(args)
+    plan = args.get("plan_path")
+    imported = (
+        f"\nThe person brings a plan made elsewhere: {plan}. At the plan stage, bring it in with the "
+        "propose-merge command of that stage's actions (--from that file): it arrives as proposed entries, "
+        "nothing is approved on the way. Do not re-plan what it covers.\n"
+        if plan
+        else ""
+    )
+    return (
+        f"You take {target} from a finished schematic to a placed, checked board. You orchestrate the "
+        "stages; the person decides at the gates.\n"
+        f"{_focus(args)}{imported}\n"
+        f"1. Session. {start}\n"
+        "2. Where it stands. get_flow. Work on `current`, using that stage's summary and actions. The flow "
+        "reads the board and the project files, so work done elsewhere counts: a plan imported from another "
+        "planner, parts placed by hand, a skipped stage. Never redo a stage that is done. Optional stages "
+        "(fab, datasheets): mention them once, do not wait for them.\n"
+        "3. The stages.\n"
+        "- parts, outline, edges: KiCad work for the person. Give the exact step from the stage's actions "
+        "(Update PCB from Schematic; draw the Edge.Cuts outline; cut the edge at the listed tab ends), wait "
+        "until they say it is done, then get_flow.\n"
+        "- datasheets: name the key parts without one and the `copperlint documents add FILE --mpn PART` "
+        "command; go on.\n"
+        "- plan: follow the plan_board prompt's steps (get_planner_context, propose_intent; proposed entries "
+        "only).\n"
+        "- approve: GATE. Say which proposed entries matter most and give the `copperlint intent approve` "
+        "command from the stage. Never approve. Wait for the person.\n"
+        "- place: run_placer mode scratch, poll get_job until done. Report moved parts, frozen counts and "
+        "the score. stale_state means the board changed during the run: get_flow, then run it once more.\n"
+        "- refine: run_placer mode improve once, then the place_board loop (get_lint_report, "
+        "preview_actions, apply_actions with expected_state_hash) until HARD is 0 or two previews in a row "
+        "do not improve.\n"
+        "- check: run_drc, poll get_job; DRC errors go back to refine.\n"
+        "4. Skips. Only the person skips a stage: the Skip button in the copperlint window, or `copperlint "
+        "flow BOARD --skip STAGE --by NAME`. If they want one skipped, give them that; you never write "
+        "the flow file.\n"
+        "5. After each stage: get_flow, and one line to the person: what is done, what comes next.\n"
+        "6. Done when current is null: the board is placed and checked; routing in KiCad comes next. Report "
+        "short: stages done here, stages that were already done or skipped, what needs the person.\n"
+        "Never: approve intent or edit approved entries; skip a stage yourself; write the board file or "
+        "any file by hand; move locked or held parts; flip parts or route."
+    )
+
+
+_RENDER = {"zero_to_placing": _zero, "plan_board": _plan, "place_board": _place}
 
 
 def get_prompt(name: str, arguments: JsonDict | None) -> JsonDict:

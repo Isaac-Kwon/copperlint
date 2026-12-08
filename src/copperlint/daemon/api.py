@@ -297,6 +297,34 @@ def _drc(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
     return Response.json({"job": _sess(s, m).run_drc()})
 
 
+def _flow(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    return Response.json(_sess(s, m).flow())
+
+
+def _flow_skip(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    doc = req.json_object()
+    stage, by, note, skip = doc.get("stage"), doc.get("by"), doc.get("note", ""), doc.get("skip", True)
+    if not isinstance(stage, str) or not stage:
+        raise ServiceError("invalid_arguments", "stage must be a stage id")
+    if by is not None and (not isinstance(by, str) or len(by) > 200):
+        raise ServiceError("invalid_arguments", "by must be a name of at most 200 characters")
+    if not isinstance(note, str) or len(note) > 500:
+        raise ServiceError("invalid_arguments", "note must be a string of at most 500 characters")
+    if not isinstance(skip, bool):
+        raise ServiceError("invalid_arguments", "skip must be true or false")
+    return Response.json(_sess(s, m).skip_stage(stage, by, note, skip))
+
+
+def _place(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    doc = req.json_object()
+    mode, seed = doc.get("mode", "improve"), doc.get("seed", 1)
+    if not isinstance(mode, str):
+        raise ServiceError("invalid_arguments", "mode must be improve, readjust or scratch")
+    if not isinstance(seed, int) or isinstance(seed, bool):
+        raise ServiceError("invalid_arguments", "seed must be an integer")
+    return Response.json({"job": _sess(s, m).run_placer(mode, seed, ACTOR)})
+
+
 def _checkpoint(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
     doc = req.json_object()
     decision = doc.get("decision")
@@ -389,6 +417,9 @@ ROUTES: tuple[Route, ...] = (
     _r("POST", S + "/overlays/refresh", _overlay_refresh),
     _r("POST", S + "/overlays/clear", _overlay_clear),
     _r("POST", S + "/drc", _drc),
+    _r("GET", S + "/flow", _flow),
+    _r("POST", S + "/flow/skip", _flow_skip),
+    _r("POST", S + "/place", _place),
     _r("POST", S + "/checkpoints/{job}", _checkpoint),
     _r("POST", S + "/export", _export),
     _r("POST", S + "/reload", _reload),

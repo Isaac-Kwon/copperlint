@@ -12,8 +12,8 @@ and is judged by the same report.
 ## Claude Code with the skill
 
 The repository ships a skill at `skills/copperlint-placer/SKILL.md`. It teaches the loop: attach to a session, read
-the report fixable-first, preview, apply with `expected_state_hash`, group steps in a transaction, call
-`copperlint place` when many parts are far off, stop on clear criteria, and report back. It also lists the traps that
+the report fixable-first, preview, apply with `expected_state_hash`, group steps in a transaction, run the placer
+(`run_placer`) when many parts are far off, stop on clear criteria, and report back. It also lists the traps that
 cost earlier agent runs the most time.
 
 ```bash

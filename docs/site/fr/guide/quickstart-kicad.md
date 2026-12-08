@@ -1,12 +1,14 @@
 ---
-translates: b6fa27cc16df
+translates: cec8d6d6b3f1
 ---
 
 # Démarrage rapide : utiliser copperlint dans KiCad
 
 Cette page suit un seul parcours, d'une installation neuve à ceci : vous déplacez un composant dans KiCad et vous voyez le score copperlint
 changer, puis vous laissez un agent de codage déplacer des composants sur la même carte ouverte, tout en gardant la possibilité d'annuler chaque étape.
-Les autres pages décrivent les commandes une à une ; celle-ci les met dans l'ordre.
+Les autres pages décrivent les commandes une à une ; celle-ci les met dans l'ordre. Pour une nouvelle carte dont le
+schéma est terminé, [du schéma à la carte placée](flow.md) liste les étapes, et l'onglet Flow de la fenêtre indique la
+suivante.
 
 ## Ce qui est en direct et ce qui demande un bouton
 

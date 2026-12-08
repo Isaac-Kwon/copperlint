@@ -1,12 +1,14 @@
 ---
-translates: b6fa27cc16df
+translates: cec8d6d6b3f1
 ---
 
 # Avvio rapido: usare copperlint dentro KiCad
 
 Questa pagina segue un unico percorso, da un'installazione pulita a questo risultato: trascini un componente in KiCad e osservi cambiare il punteggio di copperlint,
 poi lasci che un agente di coding sposti componenti sulla stessa scheda aperta, con la possibilità di annullare ogni passaggio.
-Le altre pagine descrivono i comandi uno per uno; questa li mette in ordine.
+Le altre pagine descrivono i comandi uno per uno; questa li mette in ordine. Per una scheda nuova con lo schema già
+completo, [dallo schema alla scheda piazzata](flow.md) elenca le fasi e la scheda Flow della finestra mostra la
+prossima.
 
 ## Cosa è live e cosa richiede un pulsante
 

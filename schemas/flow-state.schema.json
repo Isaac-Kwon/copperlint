@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://isaac-kwon.github.io/copperlint/schemas/flow-state@0.json",
+  "title": "copperlint flow state",
+  "description": "The stages of the flow a person chose to skip, in <board dir>/copperlint/flow.yaml. Written only by a person's action (copperlint flow --skip, or the Skip button of the copperlint window). Version @0 may change until the contracts freeze at @1.",
+  "type": "object",
+  "required": ["schema"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"const": "copperlint/flow-state@0"},
+    "skipped": {
+      "type": "object",
+      "additionalProperties": false,
+      "patternProperties": {
+        "^(fab|datasheets|plan|approve|edges|check)$": {
+          "type": "object",
+          "required": ["by", "at"],
+          "additionalProperties": false,
+          "properties": {
+            "by": {"type": "string", "minLength": 1},
+            "at": {"type": "string", "format": "date-time"},
+            "note": {"type": "string", "maxLength": 500}
+          }
+        }
+      }
+    }
+  }
+}

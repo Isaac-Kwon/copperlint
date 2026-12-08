@@ -43,6 +43,7 @@ extra:
 nav:
   - Home: index.md
   - Quickstart in KiCad: guide/quickstart-kicad.md
+  - From schematic to placed board: guide/flow.md
   - Why copperlint: philosophy.md
   - Guide:
       - Lint and reports: guide/lint.md

@@ -47,6 +47,7 @@ DEFAULT_SITE_URL = "https://example.invalid/copperlint/"  # as in mkdocs.yml
 IT_NAV: list[tuple[str, Any]] = [
     ("Home", "index.md"),
     ("Avvio rapido in KiCad", "guide/quickstart-kicad.md"),
+    ("Dallo schema alla scheda piazzata", "guide/flow.md"),
     ("Perché copperlint", "philosophy.md"),
     (
         "Guida",
@@ -69,6 +70,7 @@ IT_NAV: list[tuple[str, Any]] = [
 KO_NAV: list[tuple[str, Any]] = [
     ("홈", "index.md"),
     ("KiCad에서 바로 시작하기", "guide/quickstart-kicad.md"),
+    ("회로도에서 배치까지", "guide/flow.md"),
     ("copperlint를 만든 이유", "philosophy.md"),
     (
         "가이드",
@@ -129,6 +131,7 @@ LANGUAGES: dict[str, Language] = {
         [
             ("Accueil", "index.md"),
             ("Démarrage rapide dans KiCad", "guide/quickstart-kicad.md"),
+            ("Du schéma à la carte placée", "guide/flow.md"),
             ("Pourquoi copperlint", "philosophy.md"),
             (
                 "Guide",
@@ -157,6 +160,7 @@ LANGUAGES: dict[str, Language] = {
         [
             ("Start", "index.md"),
             ("Schnellstart in KiCad", "guide/quickstart-kicad.md"),
+            ("Vom Schaltplan zur platzierten Platine", "guide/flow.md"),
             ("Warum copperlint", "philosophy.md"),
             (
                 "Anleitung",

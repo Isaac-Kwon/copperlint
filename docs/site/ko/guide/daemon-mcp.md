@@ -1,5 +1,5 @@
 ---
-translates: 9046d86be5d8
+translates: 5e1348041021
 ---
 
 # 데몬과 코딩 에이전트용 MCP
@@ -31,7 +31,7 @@ copperlint mcp-config --http   # direct HTTP configuration with the current toke
 
 Claude Code에서는 `claude mcp add copperlint -- copperlint mcp-stdio`를 실행합니다.
 
-서버는 23개의 도구를 제공합니다.
+서버는 25개의 도구를 제공합니다.
 
 | 그룹 | 도구 |
 | --- | --- |
@@ -39,7 +39,7 @@ Claude Code에서는 `claude mcp add copperlint -- copperlint mcp-stdio`를 실�
 | 읽기 | `get_lint_report`, `get_violation`, `get_components`, `get_facts` |
 | 변경 | `preview_actions`, `apply_actions`, `apply_fix`, `begin`, `commit`, `rollback`, `revert_to` |
 | KiCad | `render_overlays`, `clear_overlays`, `select_in_kicad`, `export_copy` |
-| 작업 | `run_drc`, `get_job`, `request_human_checkpoint` |
+| 흐름과 작업 | `get_flow`, `run_placer`, `run_drc`, `get_job`, `request_human_checkpoint` |
 | 계획 | `get_planner_context`, `propose_intent` |
 
 에이전트는 리포트가 측정하는 것만 최적화합니다. `preview_actions`는 적용 전후 점수를 보여주는 드라이런입니다.
@@ -53,15 +53,20 @@ Claude Code에서는 `claude mcp add copperlint -- copperlint mcp-stdio`를 실�
 
 ## 프롬프트와 스킬
 
-서버는 두 개의 MCP 프롬프트도 제공합니다. 프롬프트는 에이전트가 어떤 도구를 어떤 순서로 호출할지 알려 주는 텍스트 템플릿일
+`get_flow`는 보드가 회로도에서 배치 완료까지 중 어느 단계에 있는지, 다음 단계를 어떻게 진행할지 알려 줍니다.
+`run_placer`는 열린 보드에서 플레이서를 돌리고, 그 결과를 한 번에 되돌릴 수 있는 변경 하나로 적용합니다. [회로도에서 배치까지](flow.md)를 참고하세요.
+
+서버는 세 개의 MCP 프롬프트도 제공합니다. 프롬프트는 에이전트가 어떤 도구를 어떤 순서로 호출할지 알려 주는 텍스트 템플릿일
 뿐, 스스로 아무것도 실행하지 않습니다. Claude Code에서는 서버의 슬래시 명령으로 나타납니다.
 
 | 프롬프트 | 하는 일 |
 | --- | --- |
+| `zero_to_placing` | 오케스트레이터: 보드의 현재 단계부터 시작해 이후 단계를 차례로 진행하고, 사람의 결정이 필요한 지점에서 멈춥니다. [회로도에서 배치까지](flow.md) 참고. |
 | `plan_board` | 플래너: 부품과 데이터시트를 읽고, 인용이 붙은 설계 의도를 제안해 사람이 승인하게 합니다. [플래너 에이전트](planner.md) 참고. |
 | `place_board` | 플레이서: 린트 리포트를 작고 되돌릴 수 있는 단계로 고쳐 나갑니다. 승인된 설계 의도가 필요합니다. [플레이서 에이전트](placer-agent.md) 참고. |
 
-두 프롬프트 모두 `session_id`, `board_path`, `focus` 인수를 받으며 모두 선택 사항입니다.
+세 프롬프트 모두 `session_id`, `board_path`, `focus` 인수를 받으며, 이 인수는 모두 선택 사항입니다. `zero_to_placing`은
+다른 곳에서 만든 계획을 제안 항목으로 병합하는 데 쓰는 `plan_path`도 받습니다.
 
 같은 작업 방식을 Claude Code에 스킬로 알려 주려면, 저장소의 스킬을 스킬 폴더로 복사하세요.
 

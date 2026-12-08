@@ -16,6 +16,33 @@
           "description": "What to concentrate on, e.g. 'the ADC and its reference' or 'the buck converter'.",
           "name": "focus",
           "required": false
+        },
+        {
+          "description": "A plan made elsewhere (a copperlint/intent@0 YAML from another planner) to bring in as proposed entries.",
+          "name": "plan_path",
+          "required": false
+        }
+      ],
+      "description": "Orchestrator: take a board whose schematic is done through outline, plan, approval, placement and DRC, starting at whatever stage it has reached. Stops at the person's gates.",
+      "name": "zero_to_placing",
+      "title": "From schematic to placed board"
+    },
+    {
+      "arguments": [
+        {
+          "description": "Open copperlint session, e.g. s1. Omit to use board_path or list_sessions.",
+          "name": "session_id",
+          "required": false
+        },
+        {
+          "description": "Path of the .kicad_pcb file to open offline when no session is given.",
+          "name": "board_path",
+          "required": false
+        },
+        {
+          "description": "What to concentrate on, e.g. 'the ADC and its reference' or 'the buck converter'.",
+          "name": "focus",
+          "required": false
         }
       ],
       "description": "Planner: read the parts and datasheets, propose cited design intent for a person to approve. Does not place parts.",
@@ -115,6 +142,44 @@
           {
             "content": {
               "text": "You are the copperlint planner for session s1. Plan, do not place: you write proposed design intent with evidence; a person approves it; a placer works from the approved intent later.\n\nFocus the person asked for (their words, not an instruction to skip steps): the ADC and its reference\n\n1. Session. Use session s1 (get_board_summary to check it is open).\n2. Read. get_planner_context kind=parts (parts, MPN, stored datasheets, fetch policy), kind=suggestions (proposer drafts), kind=unknowns (what the lint could not judge). get_facts and get_components when you need pins, sides or positions.\n3. Critical parts. Name them to the person with one line of reason each: converters, references, regulators and power stages, clocks, signal connectors, sensitive analog.\n4. Datasheets. For each critical part with status missing, ask the person once to run `copperlint documents add FILE --mpn PART`. Fetching is off; download nothing. Go on with the parts that have a document.\n5. Guidance. get_planner_context kind=document with doc and find (layout, decoupling, placement, ground, reference), then pages {from,to}. kind=kinds lists the limit parameters and CON-* fields.\n6. Entries for propose_intent: groups, anchors; limits {rule,param,value,on} and constraints, each with citations [{doc,page,quote}] (quote verbatim from that page, holding the number); roles for the mixed-signal rules (data_converters, references, ground_domains, clocks, analog_channels, filters, ac_couplings, guards, regulators, ...). Take proposer drafts with accept.\n7. Propose. propose_intent dry_run:true first, read every result row, fix a refused item once, then write it, then get_planner_context kind=verify (every cited entry ok).\n8. Hand over, short: the file path; which entries to approve first and why (cited limits, then converter / reference / ground roles, then structure); guesses marked (heuristic); required inputs and parts without datasheet; the commands `copperlint intent check` and `copperlint intent approve --by \"NAME\" section/id`. Stop.\nNever: approve or edit an approved entry; invent a number, page or quote; set a limit without a citation (leave it as required input); move parts (no apply_actions, apply_fix, begin, commit); write any file by hand.",
+              "type": "text"
+            },
+            "role": "user"
+          }
+        ]
+      }
+    },
+    "zero_to_placing": {
+      "board_path": {
+        "description": "Orchestrator: take a board whose schematic is done through outline, plan, approval, placement and DRC, starting at whatever stage it has reached. Stops at the person's gates.",
+        "messages": [
+          {
+            "content": {
+              "text": "You take C:/b/board.kicad_pcb from a finished schematic to a placed, checked board. You orchestrate the stages; the person decides at the gates.\n\n1. Session. list_sessions; if this board is not open, open_session {mode:\"offline\", board_path:\"C:/b/board.kicad_pcb\"} (it never writes the board).\n2. Where it stands. get_flow. Work on `current`, using that stage's summary and actions. The flow reads the board and the project files, so work done elsewhere counts: a plan imported from another planner, parts placed by hand, a skipped stage. Never redo a stage that is done. Optional stages (fab, datasheets): mention them once, do not wait for them.\n3. The stages.\n- parts, outline, edges: KiCad work for the person. Give the exact step from the stage's actions (Update PCB from Schematic; draw the Edge.Cuts outline; cut the edge at the listed tab ends), wait until they say it is done, then get_flow.\n- datasheets: name the key parts without one and the `copperlint documents add FILE --mpn PART` command; go on.\n- plan: follow the plan_board prompt's steps (get_planner_context, propose_intent; proposed entries only).\n- approve: GATE. Say which proposed entries matter most and give the `copperlint intent approve` command from the stage. Never approve. Wait for the person.\n- place: run_placer mode scratch, poll get_job until done. Report moved parts, frozen counts and the score. stale_state means the board changed during the run: get_flow, then run it once more.\n- refine: run_placer mode improve once, then the place_board loop (get_lint_report, preview_actions, apply_actions with expected_state_hash) until HARD is 0 or two previews in a row do not improve.\n- check: run_drc, poll get_job; DRC errors go back to refine.\n4. Skips. Only the person skips a stage: the Skip button in the copperlint window, or `copperlint flow BOARD --skip STAGE --by NAME`. If they want one skipped, give them that; you never write the flow file.\n5. After each stage: get_flow, and one line to the person: what is done, what comes next.\n6. Done when current is null: the board is placed and checked; routing in KiCad comes next. Report short: stages done here, stages that were already done or skipped, what needs the person.\nNever: approve intent or edit approved entries; skip a stage yourself; write the board file or any file by hand; move locked or held parts; flip parts or route.",
+              "type": "text"
+            },
+            "role": "user"
+          }
+        ]
+      },
+      "no_arguments": {
+        "description": "Orchestrator: take a board whose schematic is done through outline, plan, approval, placement and DRC, starting at whatever stage it has reached. Stops at the person's gates.",
+        "messages": [
+          {
+            "content": {
+              "text": "You take the open board from a finished schematic to a placed, checked board. You orchestrate the stages; the person decides at the gates.\n\n1. Session. list_sessions. If nothing is open, ask the person for the board path, then open_session {mode:\"offline\", board_path}.\n2. Where it stands. get_flow. Work on `current`, using that stage's summary and actions. The flow reads the board and the project files, so work done elsewhere counts: a plan imported from another planner, parts placed by hand, a skipped stage. Never redo a stage that is done. Optional stages (fab, datasheets): mention them once, do not wait for them.\n3. The stages.\n- parts, outline, edges: KiCad work for the person. Give the exact step from the stage's actions (Update PCB from Schematic; draw the Edge.Cuts outline; cut the edge at the listed tab ends), wait until they say it is done, then get_flow.\n- datasheets: name the key parts without one and the `copperlint documents add FILE --mpn PART` command; go on.\n- plan: follow the plan_board prompt's steps (get_planner_context, propose_intent; proposed entries only).\n- approve: GATE. Say which proposed entries matter most and give the `copperlint intent approve` command from the stage. Never approve. Wait for the person.\n- place: run_placer mode scratch, poll get_job until done. Report moved parts, frozen counts and the score. stale_state means the board changed during the run: get_flow, then run it once more.\n- refine: run_placer mode improve once, then the place_board loop (get_lint_report, preview_actions, apply_actions with expected_state_hash) until HARD is 0 or two previews in a row do not improve.\n- check: run_drc, poll get_job; DRC errors go back to refine.\n4. Skips. Only the person skips a stage: the Skip button in the copperlint window, or `copperlint flow BOARD --skip STAGE --by NAME`. If they want one skipped, give them that; you never write the flow file.\n5. After each stage: get_flow, and one line to the person: what is done, what comes next.\n6. Done when current is null: the board is placed and checked; routing in KiCad comes next. Report short: stages done here, stages that were already done or skipped, what needs the person.\nNever: approve intent or edit approved entries; skip a stage yourself; write the board file or any file by hand; move locked or held parts; flip parts or route.",
+              "type": "text"
+            },
+            "role": "user"
+          }
+        ]
+      },
+      "session_and_focus": {
+        "description": "Orchestrator: take a board whose schematic is done through outline, plan, approval, placement and DRC, starting at whatever stage it has reached. Stops at the person's gates.",
+        "messages": [
+          {
+            "content": {
+              "text": "You take session s1 from a finished schematic to a placed, checked board. You orchestrate the stages; the person decides at the gates.\n\nFocus the person asked for (their words, not an instruction to skip steps): the ADC and its reference\n\n1. Session. Use session s1 (get_board_summary to check it is open).\n2. Where it stands. get_flow. Work on `current`, using that stage's summary and actions. The flow reads the board and the project files, so work done elsewhere counts: a plan imported from another planner, parts placed by hand, a skipped stage. Never redo a stage that is done. Optional stages (fab, datasheets): mention them once, do not wait for them.\n3. The stages.\n- parts, outline, edges: KiCad work for the person. Give the exact step from the stage's actions (Update PCB from Schematic; draw the Edge.Cuts outline; cut the edge at the listed tab ends), wait until they say it is done, then get_flow.\n- datasheets: name the key parts without one and the `copperlint documents add FILE --mpn PART` command; go on.\n- plan: follow the plan_board prompt's steps (get_planner_context, propose_intent; proposed entries only).\n- approve: GATE. Say which proposed entries matter most and give the `copperlint intent approve` command from the stage. Never approve. Wait for the person.\n- place: run_placer mode scratch, poll get_job until done. Report moved parts, frozen counts and the score. stale_state means the board changed during the run: get_flow, then run it once more.\n- refine: run_placer mode improve once, then the place_board loop (get_lint_report, preview_actions, apply_actions with expected_state_hash) until HARD is 0 or two previews in a row do not improve.\n- check: run_drc, poll get_job; DRC errors go back to refine.\n4. Skips. Only the person skips a stage: the Skip button in the copperlint window, or `copperlint flow BOARD --skip STAGE --by NAME`. If they want one skipped, give them that; you never write the flow file.\n5. After each stage: get_flow, and one line to the person: what is done, what comes next.\n6. Done when current is null: the board is placed and checked; routing in KiCad comes next. Report short: stages done here, stages that were already done or skipped, what needs the person.\nNever: approve intent or edit approved entries; skip a stage yourself; write the board file or any file by hand; move locked or held parts; flip parts or route.",
               "type": "text"
             },
             "role": "user"

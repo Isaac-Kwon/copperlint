@@ -1,5 +1,5 @@
 ---
-translates: 9046d86be5d8
+translates: 5e1348041021
 ---
 
 # Démon et MCP pour les agents de codage
@@ -31,7 +31,7 @@ copperlint mcp-config --http   # direct HTTP configuration with the current toke
 
 Pour Claude Code : `claude mcp add copperlint -- copperlint mcp-stdio`.
 
-Le serveur propose 23 outils :
+Le serveur propose 25 outils :
 
 | Groupe | Outils |
 | --- | --- |
@@ -39,7 +39,7 @@ Le serveur propose 23 outils :
 | Lecture | `get_lint_report`, `get_violation`, `get_components`, `get_facts` |
 | Modification | `preview_actions`, `apply_actions`, `apply_fix`, `begin`, `commit`, `rollback`, `revert_to` |
 | KiCad | `render_overlays`, `clear_overlays`, `select_in_kicad`, `export_copy` |
-| Tâches | `run_drc`, `get_job`, `request_human_checkpoint` |
+| Parcours et tâches | `get_flow`, `run_placer`, `run_drc`, `get_job`, `request_human_checkpoint` |
 | Planification | `get_planner_context`, `propose_intent` |
 
 Les agents n'optimisent que ce que le rapport mesure. `preview_actions` est un essai à blanc qui donne le score avant et après ;
@@ -51,14 +51,20 @@ Les outils de planification appartiennent à l'[agent planificateur](planner.md)
 
 ## Prompts et skills
 
-Le serveur propose aussi deux prompts MCP. Un prompt est un modèle de texte qui indique à l'agent quels outils appeler et dans quel ordre ; il n'exécute rien lui-même. Dans Claude Code, ils apparaissent comme des commandes slash du serveur.
+`get_flow` indique où en est la carte entre le schéma et la carte placée, et comment faire l'étape suivante ;
+`run_placer` lance le placeur sur la carte ouverte en une seule étape annulable. Voir
+[du schéma à la carte placée](flow.md).
+
+Le serveur propose aussi trois prompts MCP. Un prompt est un modèle de texte qui indique à l'agent quels outils appeler et dans quel ordre ; il n'exécute rien lui-même. Dans Claude Code, ils apparaissent comme des commandes slash du serveur.
 
 | Prompt | Rôle |
 | --- | --- |
+| `zero_to_placing` | Orchestrateur : fait passer la carte par les étapes à partir de là où elle en est, et s'arrête là où vous décidez. Voir [du schéma à la carte placée](flow.md). |
 | `plan_board` | Planificateur : lit les composants et les fiches techniques et propose une intention de conception sourcée, soumise à votre approbation. Voir [agent planificateur](planner.md). |
 | `place_board` | Placeur : corrige le rapport du lint par petites étapes annulables ; il exige une intention approuvée. Voir [agent placeur](placer-agent.md). |
 
-Les deux acceptent les arguments `session_id`, `board_path` et `focus`, tous facultatifs.
+Tous acceptent les arguments `session_id`, `board_path` et `focus`, tous facultatifs ; `zero_to_placing` accepte
+aussi `plan_path`, un plan fait ailleurs, à fusionner sous forme d'entrées proposées.
 
 Pour enseigner à Claude Code les mêmes flux de travail sous forme de skills, copiez les skills du dépôt dans votre dossier de skills :
 

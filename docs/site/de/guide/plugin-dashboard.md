@@ -1,5 +1,5 @@
 ---
-translates: 7b8d68736b29
+translates: d345133e0092
 ---
 
 # KiCad-Plugin und Dashboard
@@ -42,6 +42,6 @@ Sie sind normale Board-Elemente und werden mit dem Board gespeichert: Solange Ov
 Hinweis, und die Aktionen *start session* und *show window* zeigen ein Warnfenster; entfernen Sie die Overlays daher vor dem Speichern.
 Das Fenster führt nach Änderungen an Bauteilen, Leiterbahnen, Vias, Zonen, der Platinenkontur und Netzen selbstständig ein neues
 Lint aus, solange es sichtbar ist; angezeigte Overlays werden nach Ihren Änderungen nur dann neu gezeichnet, wenn Sie im
-Tab Controls *Redraw overlays after my edits* aktivieren (das fügt pro Neuzeichnen einen Undo-Eintrag hinzu). Änderungen am Board sind
+Tab Controls *Redraw overlays after my edits* aktivieren (das fügt pro Neuzeichnen einen Undo-Eintrag hinzu). Der Tab Flow zeigt, wo das Board zwischen Schaltplan und platzierter Platine steht ([Vom Schaltplan zur platzierten Platine](flow.md)), und eine Zeile unter der Kopfleiste nennt die nächste Stufe. Änderungen am Board sind
 KiCad-Commits, sodass Undo wie gewohnt funktioniert; ein Schritt, der die Anzahl der HARD-Verletzungen erhöhen würde, wird
 zurückgesetzt.

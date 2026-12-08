@@ -1,0 +1,179 @@
+{
+  "board": "fixtures//boards//n0183to2k//n0183to2k.kicad_pcb",
+  "current": "plan",
+  "intent": "fixtures//boards//n0183to2k//copperlint//design_intent.yaml",
+  "mode": "file",
+  "next": "Plan (design intent)",
+  "schema": "copperlint/flow@0",
+  "stages": [
+    {
+      "actions": [
+        {
+          "kind": "kicad",
+          "label": "Update the board from the schematic",
+          "text": "In the PCB editor: Tools > Update PCB from Schematic (F8), then place the new parts anywhere (outside the outline is fine)."
+        }
+      ],
+      "id": "parts",
+      "skippable": false,
+      "status": "done",
+      "summary": "41 parts, 27 nets.",
+      "title": "Parts from the schematic"
+    },
+    {
+      "actions": [
+        {
+          "kind": "kicad",
+          "label": "Draw the board outline",
+          "text": "Draw one closed shape on the Edge.Cuts layer (Place > Rectangle, or File > Import > Graphics for a DXF). Edge connector tabs do not need to touch it yet."
+        }
+      ],
+      "id": "outline",
+      "skippable": false,
+      "status": "done",
+      "summary": "The board has a closed Edge.Cuts outline.",
+      "title": "Board outline"
+    },
+    {
+      "actions": [
+        {
+          "kind": "file",
+          "label": "Name a fab profile",
+          "text": "In fixtures//boards//n0183to2k//copperlint//design_intent.yaml, set project.fab_profile to a profile name (for example jlcpcb_4l_standard)."
+        }
+      ],
+      "id": "fab",
+      "skippable": true,
+      "status": "optional",
+      "summary": "No fab profile: the rule defaults are used for clearances.",
+      "title": "Fab profile"
+    },
+    {
+      "actions": [
+        {
+          "command": "copperlint documents add DATASHEET.pdf --mpn MPN",
+          "kind": "cli",
+          "label": "Add a datasheet"
+        },
+        {
+          "command": "copperlint documents missing --board fixtures//boards//n0183to2k//n0183to2k.kicad_pcb",
+          "kind": "cli",
+          "label": "List the parts without one"
+        }
+      ],
+      "details": {
+        "missing": [
+          "LDL1117S50",
+          "mic5504-3.3",
+          "PIC18F27Q84_ISS",
+          "TLE9250VSJXUMA1"
+        ]
+      },
+      "id": "datasheets",
+      "skippable": true,
+      "status": "optional",
+      "summary": "4 of 4 key parts without a stored datasheet (LDL1117S50, mic5504-3.3, PIC18F27Q84_ISS, TLE9250VSJXUMA1). The planner cites limits only from stored datasheets.",
+      "title": "Datasheets of the key parts"
+    },
+    {
+      "actions": [
+        {
+          "kind": "agent",
+          "label": "Plan with a coding agent",
+          "prompt": "plan_board",
+          "text": "In Claude Code: /mcp__copperlint__plan_board (the copperlint-planner skill). It writes proposed entries only."
+        },
+        {
+          "command": "copperlint intent propose-merge --intent fixtures//boards//n0183to2k//copperlint//design_intent.yaml --board fixtures//boards//n0183to2k//n0183to2k.kicad_pcb --from PLAN.yaml --write",
+          "kind": "cli",
+          "label": "Import a plan made elsewhere",
+          "text": "A plan from another planner (any tool that writes copperlint/intent@0) comes in as proposed entries; entries that arrive approved are refused. Without --write it only shows the changes."
+        }
+      ],
+      "id": "plan",
+      "skippable": true,
+      "status": "todo",
+      "summary": "No design intent yet: the placer would follow the rule defaults only.",
+      "title": "Plan (design intent)"
+    },
+    {
+      "actions": [
+        {
+          "command": "copperlint intent check --intent fixtures//boards//n0183to2k//copperlint//design_intent.yaml --board fixtures//boards//n0183to2k//n0183to2k.kicad_pcb",
+          "kind": "cli",
+          "label": "Check the plan"
+        }
+      ],
+      "id": "approve",
+      "needs": [
+        "plan"
+      ],
+      "skippable": true,
+      "status": "waiting",
+      "summary": "Nothing to approve yet.",
+      "title": "Approve the plan"
+    },
+    {
+      "actions": [
+        {
+          "kind": "agent",
+          "label": "Ask the agent to run the placer",
+          "text": "run_placer with mode scratch: one undoable step.",
+          "tool": "run_placer"
+        },
+        {
+          "command": "copperlint place fixtures//boards//n0183to2k//n0183to2k.kicad_pcb -o placed.kicad_pcb --mode scratch --split-edge-tabs",
+          "kind": "cli",
+          "label": "Place into a copy"
+        }
+      ],
+      "id": "place",
+      "skippable": false,
+      "status": "done",
+      "summary": "Every part is on the board.",
+      "title": "First placement"
+    },
+    {
+      "actions": [
+        {
+          "kind": "agent",
+          "label": "Let a coding agent fix the findings",
+          "prompt": "place_board",
+          "text": "In Claude Code: /mcp__copperlint__place_board (the copperlint-placer skill), or copperlint agent-place for a local model."
+        },
+        {
+          "kind": "kicad",
+          "label": "Move parts yourself",
+          "text": "Drag parts in KiCad; the score updates when you drop them. Parts you move are held: no agent moves them afterwards."
+        }
+      ],
+      "id": "refine",
+      "skippable": false,
+      "status": "done",
+      "summary": "No HARD findings. SOFT cost 38.4929: lower it with the same tools if you like.",
+      "title": "Clear the HARD findings"
+    },
+    {
+      "actions": [],
+      "id": "edges",
+      "skippable": true,
+      "status": "done",
+      "summary": "No edge connector tabs on this board.",
+      "title": "Edge connectors"
+    },
+    {
+      "actions": [
+        {
+          "command": "copperlint lint fixtures//boards//n0183to2k//n0183to2k.kicad_pcb --drc",
+          "kind": "cli",
+          "label": "Lint with KiCad's DRC"
+        }
+      ],
+      "id": "check",
+      "skippable": true,
+      "status": "todo",
+      "summary": "DRC has not run on this placement.",
+      "title": "DRC check"
+    }
+  ]
+}

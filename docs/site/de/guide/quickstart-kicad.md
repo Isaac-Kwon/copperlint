@@ -1,5 +1,5 @@
 ---
-translates: b6fa27cc16df
+translates: cec8d6d6b3f1
 ---
 
 # Schnellstart: copperlint in KiCad verwenden
@@ -7,7 +7,9 @@ translates: b6fa27cc16df
 Diese Seite führt einen Weg von der frischen Installation bis hierhin: Sie ziehen in KiCad ein Bauteil und sehen, wie sich der
 copperlint-Score ändert; danach lassen Sie einen Coding-Agenten auf demselben geöffneten Board Bauteile verschieben, wobei Sie jeden
 Schritt rückgängig machen können.
-Die anderen Seiten beschreiben die Befehle einzeln; diese hier bringt sie in eine Reihenfolge.
+Die anderen Seiten beschreiben die Befehle einzeln; diese hier bringt sie in eine Reihenfolge. Für ein neues Board mit
+fertigem Schaltplan listet [Vom Schaltplan zur platzierten Platine](flow.md) die Stufen auf, und der Tab Flow im Fenster
+zeigt die nächste.
 
 ## Was live ist und wofür man einen Button braucht
 

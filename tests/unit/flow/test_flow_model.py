@@ -1,0 +1,179 @@
+"""The flow's stages: statuses come from the board and project files, so work can start at any stage."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+
+from jsonschema import Draft202012Validator
+
+from copperlint.flow.model import STAGES, EdgeTab, FlowInputs, Skip, evaluate
+
+SCHEMA = json.loads((Path(__file__).resolve().parents[3] / "schemas" / "flow.schema.json").read_text("utf-8"))
+
+DONE = FlowInputs(
+    mode="file",
+    board_path="b.kicad_pcb",
+    intent_path="copperlint/design_intent.yaml",
+    footprints=40,
+    unlinked=(),
+    nets=30,
+    outline=True,
+    off_board=(),
+    fab_profile="jlcpcb_4l_standard",
+    key_parts=2,
+    missing_docs=(),
+    intent_exists=True,
+    proposed=0,
+    approved=5,
+    intent_errors=0,
+    hard=0,
+    hard_rules={},
+    soft_cost=12.5,
+    drc_hard=0,
+)
+SKIP = Skip("A. Designer", "2026-12-08T10:00:00Z", "")
+
+
+def flow(fi: FlowInputs) -> dict[str, Any]:
+    out = evaluate(fi)
+    errors = sorted(Draft202012Validator(SCHEMA).iter_errors(out), key=str)
+    assert not errors, errors
+    return out
+
+
+def status(out: dict[str, Any]) -> dict[str, str]:
+    return {s["id"]: s["status"] for s in out["stages"]}
+
+
+def stage(out: dict[str, Any], sid: str) -> dict[str, Any]:
+    return next(s for s in out["stages"] if s["id"] == sid)
+
+
+def test_a_placed_and_checked_board_has_nothing_left() -> None:
+    out = flow(DONE)
+    assert out["current"] is None
+    assert set(status(out).values()) == {"done"}
+    assert [s["id"] for s in out["stages"]] == list(STAGES)
+    assert "route it in KiCad" in out["next"]
+
+
+def test_a_board_without_parts_starts_at_the_schematic_update() -> None:
+    out = flow(replace(DONE, footprints=0, nets=0, approved=0, intent_exists=False))
+    assert out["current"] == "parts"
+    assert stage(out, "parts")["actions"][0]["kind"] == "kicad"
+    assert status(out)["place"] == "waiting"
+    # Nothing on an empty board counts as done just because there is nothing to check yet.
+    assert status(out)["datasheets"] == "waiting"
+    assert status(out)["edges"] == "waiting"
+
+
+def test_without_an_outline_the_placer_waits_for_it() -> None:
+    out = flow(replace(DONE, outline=False))
+    assert out["current"] == "outline"
+    assert stage(out, "place")["needs"] == ["outline"]
+
+
+def test_a_new_board_goes_plan_approve_place_in_order() -> None:
+    fi = replace(
+        DONE, approved=0, intent_exists=False, off_board=("C1", "U1"), hard=3, hard_rules={"HARD-OUTLINE": 3}
+    )
+    out = flow(fi)
+    s = status(out)
+    assert out["current"] == "plan"
+    assert (s["plan"], s["approve"], s["place"], s["refine"], s["check"]) == (
+        "todo",
+        "waiting",
+        "todo",
+        "waiting",
+        "waiting",
+    )
+    assert "C1, U1" in stage(out, "place")["summary"]
+
+
+def test_a_plan_imported_from_another_planner_goes_straight_to_approval() -> None:
+    out = flow(replace(DONE, approved=0, proposed=7, off_board=("U1",)))
+    assert status(out)["plan"] == "done"
+    assert out["current"] == "approve"
+    assert "7 proposed entries" in stage(out, "approve")["summary"]
+    imp = [a for a in stage(out, "plan")["actions"] if a["kind"] == "cli"]
+    assert "propose-merge" in imp[0]["command"] and "--from PLAN.yaml" in imp[0]["command"]
+
+
+def test_intent_errors_come_before_approval() -> None:
+    out = flow(replace(DONE, proposed=2, intent_errors=3))
+    assert status(out)["approve"] == "todo"
+    assert "3 errors" in stage(out, "approve")["summary"]
+
+
+def test_skipping_the_plan_moves_on_to_placement() -> None:
+    fi = replace(DONE, approved=0, intent_exists=False, off_board=("U1",), skipped={"plan": SKIP})
+    out = flow(fi)
+    s = status(out)
+    assert (s["plan"], s["approve"]) == ("skipped", "skipped")
+    assert out["current"] == "place"
+    assert stage(out, "plan")["skipped"]["by"] == "A. Designer"
+
+
+def test_a_skip_never_hides_a_stage_that_is_done_or_cannot_be_skipped() -> None:
+    out = flow(replace(DONE, off_board=("U1",), skipped={"plan": SKIP, "place": SKIP}))
+    s = status(out)
+    assert s["plan"] == "done" and "skipped" not in stage(out, "plan")
+    assert s["place"] == "todo"
+
+
+def test_hard_findings_after_placement_are_the_refine_stage() -> None:
+    out = flow(replace(DONE, hard=4, hard_rules={"HARD-OVERLAP": 3, "HARD-EDGE-TAB": 1}, drc_hard=None))
+    assert out["current"] == "refine"
+    assert "HARD-OVERLAP 3, HARD-EDGE-TAB 1" in stage(out, "refine")["summary"]
+    assert status(out)["check"] == "waiting"
+
+
+def test_an_edge_tab_off_the_edge_is_a_part_to_place() -> None:
+    tab = EdgeTab("U1801", joined=False, on_edge=False, ends_mm=((104.3, 199.1), (138.6, 199.1)))
+    out = flow(replace(DONE, edge_tabs=(tab,), hard=1, hard_rules={"HARD-EDGE-TAB": 1}))
+    assert out["current"] == "place"
+    assert "U1801" in stage(out, "place")["summary"]
+    assert status(out)["edges"] == "waiting"
+
+
+def test_an_edge_tab_on_the_edge_needs_the_board_edge_cut() -> None:
+    tab = EdgeTab("U1801", joined=False, on_edge=True, ends_mm=((104.315, 199.125), (138.615, 199.125)))
+    out = flow(replace(DONE, edge_tabs=(tab,)))
+    assert out["current"] == "edges"
+    text = stage(out, "edges")["actions"][0]["text"]
+    assert "(104.315, 199.125)" in text and "(138.615, 199.125)" in text
+    assert any("--split-edge-tabs" in a.get("command", "") for a in stage(out, "edges")["actions"])
+    joined = flow(replace(DONE, edge_tabs=(replace(tab, joined=True),)))
+    assert status(joined)["edges"] == "done"
+
+
+def test_a_live_session_cuts_edges_in_kicad_and_offers_window_buttons() -> None:
+    tab = EdgeTab("J1", joined=False, on_edge=True, ends_mm=((0.0, 0.0), (4.0, 0.0)))
+    out = flow(replace(DONE, mode="live", edge_tabs=(tab,), drc_hard=None))
+    assert all(a["kind"] != "cli" for a in stage(out, "edges")["actions"])
+    assert {a.get("op") for a in stage(out, "check")["actions"]} >= {"drc"}
+    assert {a.get("op") for a in stage(out, "place")["actions"]} >= {"place"}
+    file_mode = flow(replace(DONE, drc_hard=None))
+    assert all(a["kind"] != "ui" for s in file_mode["stages"] for a in s["actions"])
+
+
+def test_drc_closes_the_flow() -> None:
+    assert flow(replace(DONE, drc_hard=None))["current"] == "check"
+    out = flow(replace(DONE, drc_hard=2))
+    assert out["current"] == "check" and "2 errors" in stage(out, "check")["summary"]
+
+
+def test_optional_stages_never_become_current() -> None:
+    out = flow(replace(DONE, fab_profile=None, missing_docs=("LDL1117S50",)))
+    s = status(out)
+    assert (s["fab"], s["datasheets"]) == ("optional", "optional")
+    assert out["current"] is None
+
+
+def test_paths_with_spaces_are_quoted_in_commands() -> None:
+    out = flow(replace(DONE, board_path="C:/My Boards/psu.kicad_pcb", off_board=("U1",)))
+    cmd = next(a["command"] for a in stage(out, "place")["actions"] if a["kind"] == "cli")
+    assert '"C:/My Boards/psu.kicad_pcb"' in cmd

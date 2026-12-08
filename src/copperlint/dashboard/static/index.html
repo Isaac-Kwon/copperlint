@@ -45,6 +45,10 @@
     <button id="help-btn" type="button" aria-haspopup="dialog">Keys</button>
   </header>
   <div id="alerts"></div>
+  <div id="flow-next" class="alert info flow-next" role="status" aria-live="polite" hidden>
+    <span id="flow-next-text" class="grow"></span>
+    <button id="flow-open" type="button">Open the flow</button>
+  </div>
   <div id="livemain">
     <section id="vlist" aria-label="Violations">
       <div id="lfilters">
@@ -85,12 +89,14 @@
     </section>
     <aside id="sidepane">
       <div id="tabs" role="tablist" aria-label="Details">
+        <button role="tab" id="tab-flow" aria-controls="p-flow" aria-selected="false" tabindex="-1" type="button">Flow</button>
         <button role="tab" id="tab-detail" aria-controls="p-detail" aria-selected="true" type="button">Detail</button>
         <button role="tab" id="tab-log" aria-controls="p-log" aria-selected="false" tabindex="-1" type="button">Action log</button>
         <button role="tab" id="tab-history" aria-controls="p-history" aria-selected="false" tabindex="-1" type="button">History</button>
         <button role="tab" id="tab-controls" aria-controls="p-controls" aria-selected="false" tabindex="-1" type="button">Controls</button>
         <button role="tab" id="tab-agents" aria-controls="p-agents" aria-selected="false" tabindex="-1" type="button">Agents</button>
       </div>
+      <div id="p-flow" role="tabpanel" aria-labelledby="tab-flow" tabindex="0" hidden></div>
       <div id="p-detail" role="tabpanel" aria-labelledby="tab-detail" tabindex="0"></div>
       <div id="p-log" role="tabpanel" aria-labelledby="tab-log" tabindex="0" hidden></div>
       <div id="p-history" role="tabpanel" aria-labelledby="tab-history" tabindex="0" hidden></div>

@@ -1,5 +1,5 @@
 ---
-translates: 7b8d68736b29
+translates: d345133e0092
 ---
 
 # KiCad 플러그인과 대시보드
@@ -37,5 +37,5 @@ copperlint install-plugin [--dest DEST] [--kicad-version VERSION] [--print-dir]
 썼는지 알려 줍니다) 언제든 제거할 수 있습니다. copperlint는 레이어를 활성화·비활성화하거나 이름을 변경하지 않습니다.
 오버레이는 일반 보드 항목이라 보드를 저장하면 함께 저장됩니다. 마커가 있는 동안 창에 안내가 나오고 *start session*과 *show window*가 경고 상자를
 띄우므로, 저장하기 전에 지우세요. 창이 보이는 동안에는 부품, 트랙, 비아, 존, 외곽선, 네트를 편집한 뒤 자동으로 다시 린트합니다. 보이는 오버레이는
-Controls 탭의 *Redraw overlays after my edits*를 켠 경우에만 편집 뒤 다시 그려집니다(다시 그릴 때마다 실행 취소 항목이 하나 늘어납니다). 보드 변경은 KiCad 커밋으로 처리되므로 실행 취소(Undo)가 평소처럼 동작하고, HARD 위반 건수를 늘리는
+Controls 탭의 *Redraw overlays after my edits*를 켠 경우에만 편집 뒤 다시 그려집니다(다시 그릴 때마다 실행 취소 항목이 하나 늘어납니다). Flow 탭은 회로도에서 배치 완료까지 중 보드가 어느 단계에 있는지 보여 주고([회로도에서 배치까지](flow.md)), 헤더 아래 줄에 다음 단계가 표시됩니다. 보드 변경은 KiCad 커밋으로 처리되므로 실행 취소(Undo)가 평소처럼 동작하고, HARD 위반 건수를 늘리는
 단계는 롤백됩니다.

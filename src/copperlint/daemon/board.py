@@ -201,6 +201,15 @@ class BoardOptions:
 # --------------------------------------------------------------------------- helpers
 
 
+def _frozen_counts(res: Any) -> dict[str, int]:
+    """Parts the placer kept in place, by reason (``locked``, ``held``, ``routed_copper``, ...)."""
+    out: dict[str, int] = {}
+    for reasons in res.constraints.reasons:
+        for r in reasons:
+            out[r] = out.get(r, 0) + 1
+    return dict(sorted(out.items()))
+
+
 def is_agent(actor: str) -> bool:
     return actor.startswith("agent:")
 
@@ -392,6 +401,7 @@ class BoardSession:
         self._drc: dict[str, JsonDict] = {}
         self._drc_reports: dict[str, Mapping[str, Any]] = {}
         self._drc_running: str | None = None
+        self._place_running: str | None = None
         self._board_sig: tuple[int, int] | None = None
         self._base_file_changed = False
         self._uuid_diff_seen: frozenset[str] | None = None
@@ -2288,6 +2298,225 @@ class BoardSession:
                 self._call(self._publish_snapshot, TICK_PRIORITY)
             except ServiceError:
                 pass
+
+    # ================================================================== flow and placer
+
+    def flow(self) -> JsonDict:
+        """The schematic-to-placed-board flow of this board (``copperlint/flow@0``) and running jobs."""
+        self._require_board()
+
+        def run() -> JsonDict:
+            from copperlint.daemon import planner
+            from copperlint.flow.inputs import build
+            from copperlint.flow.model import evaluate
+            from copperlint.flow.state import StateError
+            from copperlint.flow.state import load as load_skips
+            from copperlint.intent.lint import check, counts
+
+            assert self._read is not None
+            placement = self._placement_of(self._live) if self._live is not None else self._read.placement
+            body = self._report.get("body", {}) if self._report else {}
+            has_intent = self._intent_path is not None and self._intent_path.is_file()
+            errors = 0
+            if has_intent:
+                errors = counts(check(self._intent_doc, planner.check_context(self.planner_inputs())))[
+                    "error"
+                ]
+            records = planner.doc_store(self._data_dir).records() if self._data_dir is not None else []
+            state = body.get("state_hash")
+            drc = self._drc.get(state) if isinstance(state, str) else None
+            try:
+                skips = load_skips(self._board_path) if self._board_path is not None else {}
+            except StateError:
+                skips = {}
+            intent = self._intent_path
+            if intent is None and self._board_path is not None:
+                intent = self._board_path.parent / "copperlint" / "design_intent.yaml"
+            fi = build(
+                mode="live" if self.mode == "live" else "offline",
+                board_path=str(self._board_path) if self._board_path is not None else None,
+                intent_path=str(intent) if intent is not None else None,
+                static=self._read.static,
+                placement=placement,
+                warnings=[w.kind for w in self._read.warnings],
+                report_body=body,
+                intent_doc=self._intent_doc if has_intent else None,
+                intent_errors=errors,
+                records=records,
+                drc_hard=int(drc["hard"]) if drc is not None else None,
+                skipped=skips,
+            )
+            out = evaluate(fi)
+            out["running"] = {"place": self._place_running, "drc": self._drc_running}
+            return out
+
+        return self._call(run, HUMAN_PRIORITY)
+
+    def skip_stage(self, stage: str, by: str | None, note: str, skip: bool) -> JsonDict:
+        """A person skips a flow stage (or takes the skip back): ``<board dir>/copperlint/flow.yaml``."""
+        self._require_board()
+        from copperlint.flow.state import StateError, set_skip
+
+        if self._board_path is None:
+            raise ServiceError("unavailable", "this session has no board folder for the flow file")
+        try:
+            set_skip(self._board_path, stage, by=by, note=note, skip=skip)
+        except StateError as exc:
+            raise ServiceError("invalid_arguments", str(exc)) from exc
+        except OSError as exc:
+            raise ServiceError("internal", f"cannot write the flow file: {exc}") from exc
+        if self._log is not None:
+            self._log.append("flow_skip", stage=stage, skip=skip, by=by or "")
+        self._emit("flow", stage=stage, skipped=skip)
+        return self.flow()
+
+    def run_placer(self, mode: str, seed: int, actor: str) -> str:
+        """Start a placer job on the board as it is now; the result is applied as one undoable step.
+
+        Parts held by the session (moved by the user, or locked) stay where they are, and so do parts with
+        copper attached (the live board keeps its routing). When the board changes while the placer runs, the
+        job fails with ``stale_state`` and nothing is applied."""
+        from copperlint.solver.place.config import MODES
+
+        if mode not in MODES:
+            raise ServiceError("invalid_arguments", f"mode must be one of {', '.join(MODES)}")
+        if not 0 <= seed < 2**31:
+            raise ServiceError("invalid_arguments", "seed must be between 0 and 2**31 - 1")
+
+        def run() -> str:
+            self._require_board()
+            self._check_write(actor)
+            if self._place_running is not None:
+                raise ServiceError(
+                    "unavailable", "the placer is already running", details={"job": self._place_running}
+                )
+            with self._errors():
+                self._ensure_fresh()
+            assert self._read is not None and self._live is not None and self._session is not None
+            from copperlint.placing import DEFAULT_BUDGET
+            from copperlint.solver.place import PlaceConfig
+
+            static = self._read.static
+            held = self._session.held()
+            cfg = PlaceConfig(
+                mode=mode,  # pyright: ignore[reportArgumentType]
+                seed=seed,
+                held=tuple(sorted(fp.key for fp in static.footprints if fp.fp_uuid in held)),
+                max_candidates=DEFAULT_BUDGET,
+            )
+            placement = self._placement_of(self._live)
+            start = str(self._report["body"]["state_hash"])
+            job = self._jobs.new("place", self.sid, mode=mode, seed=seed, actor=actor)
+            self._place_running = job.id
+            self._jobs.update(job, "running")
+            self._emit("job", job=job.id, kind="place", status="running")
+            threading.Thread(
+                target=self._place_job,
+                args=(job, cfg, static, placement, self._read.routing, start, actor),
+                daemon=True,
+                name=f"copperlint-place-{job.id}",
+            ).start()
+            return job.id
+
+        return self._call(run, AGENT_PRIORITY if is_agent(actor) else HUMAN_PRIORITY)
+
+    def _place_job(
+        self,
+        job: Any,
+        cfg: Any,
+        static: BoardStatic,
+        placement: Placement,
+        routing: Any,
+        start: str,
+        actor: str,
+    ) -> None:
+        from copperlint.solver.place import place
+
+        assert self._ruleset is not None
+        try:
+            # no LINT_LOCK: the placer reads the facts already derived and writes no shared cache
+            res = place(
+                static, placement, routing, self._lint_intent, self._fab_doc, self._ruleset, self._facts, cfg
+            )
+            result = self._call(
+                lambda: self._apply_placed(res, cfg, start, actor),
+                AGENT_PRIORITY if is_agent(actor) else HUMAN_PRIORITY,
+            )
+            self._jobs.update(job, "done", result=result)
+        except ServiceError as exc:
+            self._jobs.update(job, "failed", error={"code": exc.code, "message": exc.message})
+        except (ValueError, NotImplementedError) as exc:
+            self._jobs.update(job, "failed", error={"code": "internal", "message": str(exc)})
+        except Exception as exc:  # noqa: BLE001 - the job must end
+            _log.exception("placer job failed in session %s", self.sid)
+            self._jobs.update(job, "failed", error={"code": "internal", "message": str(exc)})
+        finally:
+            self._place_running = None
+            self._emit("job", job=job.id, kind="place", status=self._jobs.get(job.id).status)
+            try:
+                self._call(self._publish_snapshot, TICK_PRIORITY)
+            except ServiceError:
+                pass
+
+    def _apply_placed(self, res: Any, cfg: Any, start: str, actor: str) -> JsonDict:
+        """Worker thread: send the placer's poses to KiCad as one step, if the board is still as it was."""
+        assert self._session is not None and self._read is not None
+        self._check_write(actor)
+        with self._errors():
+            self._ensure_fresh()
+        before = self._report["body"]
+        if before["state_hash"] != start:
+            raise ServiceError(
+                "stale_state",
+                "the board changed while the placer ran; nothing was applied, run it again",
+                details={"current_state_hash": before["state_hash"]},
+            )
+        static = self._read.static
+        ox, oy = static.origin
+        final = res.placement
+        held = self._session.held()
+        transforms = tuple(
+            FootprintTransform(
+                static.footprints[i].fp_uuid,
+                x=int(final.x[i]) + ox,
+                y=int(final.y[i]) + oy,
+                rot=int(final.rot[i]),
+            )
+            for i in sorted(res.moved)
+            if static.footprints[i].fp_uuid not in held
+        )
+        score_before = score_view(before["summary"])
+        out: JsonDict = {
+            "mode": cfg.mode,
+            "seed": cfg.seed,
+            "start_state_hash": start,
+            "score_before": score_before,
+            "unplaceable": [static.footprints[i].ref for i, _ in res.unplaceable],
+            "frozen": _frozen_counts(res),
+        }
+        if not transforms:
+            return {
+                **out,
+                "applied": False,
+                "moved_refs": [],
+                "score_after": score_before,
+                "state_hash_after": start,
+                "txn_state": "none",
+            }
+        text = f"copperlint: placer {cfg.mode}, {len(transforms)} parts"[:80]
+        result, tx, outcome = self._run_step(Step(transforms=transforms, message=text), actor, text)
+        now = self._report["body"]
+        txn_state = "open" if outcome is None else ("committed" if outcome.committed else "rolled_back")
+        return {
+            **out,
+            "applied": outcome is None or outcome.committed,
+            "moved_refs": self._refs_of(result.moved),
+            "score_after": score_view(now["summary"]),
+            "state_hash_after": now["state_hash"],
+            "txn_state": txn_state,
+            "txn": self._txn_view(tx, outcome),
+            "checkpoint": self._session.checkpoints[-1].id if self._session.checkpoints else 0,
+        }
 
     def export_copy(self, dest: Path | None) -> JsonDict:
         def run() -> JsonDict:

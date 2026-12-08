@@ -1,0 +1,6 @@
+schema: copperlint/flow-state@0
+skipped:
+  datasheets:
+    by: A. Designer
+    at: '2026-12-08T10:00:00Z'
+    note: the key parts are well known

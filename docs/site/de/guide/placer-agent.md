@@ -1,5 +1,5 @@
 ---
-translates: 7b65566ecfac
+translates: 0132d4de4797
 ---
 
 # Placer-Agent
@@ -17,7 +17,7 @@ rückgängig machen und wird am selben Bericht gemessen.
 
 Das Repository liefert einen Skill unter `skills/copperlint-placer/SKILL.md` mit. Er vermittelt die Schleife: sich mit einer Sitzung
 verbinden, den Bericht beginnend mit dem Behebbaren lesen, Vorschau, Anwenden mit `expected_state_hash`, Schritte in einer
-Transaktion gruppieren, `copperlint place` aufrufen, wenn viele Bauteile weit von einer guten Platzierung entfernt sind, nach klaren Kriterien anhalten und
+Transaktion gruppieren, den Placer (`run_placer`) ausführen, wenn viele Bauteile weit von einer guten Platzierung entfernt sind, nach klaren Kriterien anhalten und
 berichten. Er listet auch die Fallstricke auf, die frühere Agentenläufe am meisten Zeit gekostet haben.
 
 ```bash

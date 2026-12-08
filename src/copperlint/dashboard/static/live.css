@@ -70,3 +70,17 @@ table.mini { border-collapse: collapse; width: 100%; } table.mini th { position:
 @media (prefers-reduced-motion: no-preference) { .toast { animation: none; } }
 input[type=text] { font: inherit; color: var(--text); background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius); padding: 2px 8px; min-height: var(--row); }
 input[type=text]:disabled { opacity: .5; }
+
+/* flow: schematic to placed board */
+.flow-next { margin: 0 8px 4px; }
+.flow-name { display: flex; gap: 6px; align-items: center; margin: 4px 0 8px; }
+.flow-name input { flex: 1; min-width: 10em; }
+.flow-stage { border: 1px solid var(--border); border-left-width: 4px; border-radius: var(--radius); margin: 0 0 6px; padding: 2px 8px; background: var(--surface); }
+.flow-stage.ok { border-left-color: var(--ok); } .flow-stage.warn { border-left-color: var(--soft); }
+.flow-stage.current { border-color: var(--accent); }
+.flow-stage > summary { cursor: pointer; display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; padding: 3px 0; }
+.flow-stage .flow-title { font-weight: 600; }
+.flow-stage .flow-sum { flex-basis: 100%; overflow-wrap: anywhere; }
+.flow-step { border-top: 1px dashed var(--border); padding: 4px 0; }
+.flow-step p { margin: 2px 0; overflow-wrap: anywhere; }
+.flow-step code { display: block; white-space: pre-wrap; overflow-wrap: anywhere; padding: 2px 4px; background: var(--surface-2); border-radius: 4px; }

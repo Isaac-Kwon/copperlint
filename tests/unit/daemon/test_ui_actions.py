@@ -194,6 +194,25 @@ def test_drc_job_and_checkpoint_decision(ui: Ui) -> None:
     assert ui.post(f"/api/v1/sessions/{sid}/checkpoints/job-9", {"decision": "approve"}).status == 404
 
 
+def test_flow_skip_and_placer_from_the_window(ui: Ui) -> None:
+    sid, sess = live(ui)
+    assert ui.get(f"/api/v1/sessions/{sid}/flow").json()["current"] == "plan"
+    out = ui.post(
+        f"/api/v1/sessions/{sid}/flow/skip", {"stage": "plan", "by": "A. Designer", "note": "later"}
+    )
+    assert out.json()["skips"] == {"plan": "A. Designer"}
+    assert ("skip_stage", ("plan", "A. Designer", "later", True)) in sess.calls
+    ui.post(f"/api/v1/sessions/{sid}/flow/skip", {"stage": "plan", "skip": False})
+    assert sess.skips == {}
+    for bad in ({}, {"stage": 3}, {"stage": "plan", "skip": "yes"}, {"stage": "plan", "note": "x" * 501}):
+        assert ui.post(f"/api/v1/sessions/{sid}/flow/skip", bad).status == 400, bad
+    job = ui.post(f"/api/v1/sessions/{sid}/place", {"mode": "scratch", "seed": 7}).json()["job"]
+    assert ui.get(f"/api/v1/sessions/{sid}/jobs/{job}").json()["status"] == "done"
+    assert ("run_placer", ("scratch", 7, "human:ui")) in sess.calls
+    assert ui.post(f"/api/v1/sessions/{sid}/place", {"mode": 1}).status == 400
+    assert ui.post(f"/api/v1/sessions/{sid}/place", {"seed": True}).status == 400
+
+
 def test_busy_kicad_queues_then_runs_once_and_cancel(ui: Ui) -> None:
     sid, sess = live(ui)
     sess.set_busy(True)
@@ -305,6 +324,8 @@ ACTION_PATHS = [
     ("POST", "overlays/refresh", {}),
     ("POST", "overlays/clear", {}),
     ("POST", "drc", {}),
+    ("POST", "flow/skip", {"stage": "plan", "by": "A"}),
+    ("POST", "place", {"mode": "scratch"}),
     ("POST", "checkpoints/job-1", {"decision": "approve"}),
     ("POST", "export", {}),
     ("POST", "reload", {}),

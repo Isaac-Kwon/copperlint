@@ -70,7 +70,7 @@ def test_bad_prompt_requests_are_refused(name: str, args: dict[str, Any]) -> Non
 def test_prompts_over_the_endpoint(env: Env) -> None:
     c = env.client()
     lst = c.rpc("prompts/list").json()["result"]["prompts"]
-    assert [p["name"] for p in lst] == ["plan_board", "place_board"]
+    assert [p["name"] for p in lst] == ["zero_to_placing", "plan_board", "place_board"]
     got = c.rpc("prompts/get", {"name": "plan_board", "arguments": {"session_id": "s1"}}).json()["result"]
     assert got["messages"][0]["role"] == "user"
     assert "session s1" in got["messages"][0]["content"]["text"]

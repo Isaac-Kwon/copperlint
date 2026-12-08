@@ -61,7 +61,7 @@ INSTRUCTIONS = (
     "unknowns, kinds, document (pages or find), verify. propose_intent writes only status:proposed "
     "entries; limits and constraints must cite {doc, page, quote}: the quote verbatim from that page, "
     "holding the number. Approved entries never change; a person approves.\n"
-    "Prompts: plan_board (planner), place_board (placer loop)."
+    "Prompts: zero_to_placing (get_flow, run_placer), plan_board, place_board."
 )
 
 

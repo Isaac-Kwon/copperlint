@@ -25,9 +25,10 @@ invent requirements: you move parts until the report is better, in small undoabl
 2. **Read, fixable first.** `get_lint_report {actionable_only: true, top: 10}`. Work HARD before SOFT, then
    SOFT by cost. Note the score key `(hard, hard_magnitude_mm, soft_cost)` and the `state_hash`.
 3. **Prefer one deterministic call for many parts.** If the board is far from placed (many HARD-OUTLINE or
-   HARD-OVERLAP, parts off the outline, a stripped board), run `copperlint place BOARD -o COPY` first (offline
-   only; add `--mode scratch` for a stripped board), then open `COPY` and polish by hand. For a handful of
-   findings, hand steps are cheaper and keep your changes small.
+   HARD-OVERLAP, parts off the outline, a stripped board), start with `run_placer {mode: "scratch"}` and poll
+   `get_job`; it lands as one undoable step. Use `mode: "improve"` on a placed board. Then polish by hand. For
+   a handful of findings, hand steps are cheaper and keep your changes small. The whole schematic-to-board
+   sequence is the `copperlint-flow` skill.
 4. **Preview.** Pass a fix entry (or a `group_fixes` entry) unchanged to `preview_actions`. Fix entries marked
    `executable: false` are not actions. Read `delta`, `improves`, `would_raise_hard`, `legalise_failed_refs`
    and the `violations.new` list: a step that fixes one finding and creates three is not progress.

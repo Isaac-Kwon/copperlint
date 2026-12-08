@@ -172,6 +172,19 @@ class BoardSessionService(Protocol):
 
     def reload(self, discard: bool) -> JsonDict: ...
 
+    # -- flow (schematic to placed board)
+    def flow(self) -> JsonDict:
+        """``copperlint/flow@0`` for this board, plus ``running`` (placer and DRC job ids or null)."""
+        ...
+
+    def skip_stage(self, stage: str, by: str | None, note: str, skip: bool) -> JsonDict:
+        """Human only: skip a flow stage or take the skip back; returns the new flow."""
+        ...
+
+    def run_placer(self, mode: str, seed: int, actor: str) -> str:
+        """Start a placer job (``job-<n>``); its result is applied as one undoable step."""
+        ...
+
     # -- planner tools (intent proposals; never the board)
     def planner_inputs(self) -> PlannerInputs: ...
     def intent_written(self, path: Path) -> None:

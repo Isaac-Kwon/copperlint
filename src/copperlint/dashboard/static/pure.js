@@ -185,7 +185,8 @@ export function controlsState(info, ctx = {}) {
 
 export const EVENT_TYPES = [
   "hello", "connection", "state", "report", "selection", "user_changes", "revert_detected", "txn", "step",
-  "busy", "agents", "overlays", "job", "command", "checkpoint_request", "file_changed", "copper_changed", "resync", "bye",
+  "busy", "agents", "overlays", "job", "command", "checkpoint_request", "file_changed", "copper_changed", "flow", "resync",
+  "bye",
 ];
 
 export function newModel() {
@@ -322,7 +323,12 @@ export function reduce(model, type, d, now = "") {
       break;
     case "job":
       model.jobs[d.job] = { kind: d.kind, status: d.status };
-      if (d.kind === "drc" && d.status === "done" && mine) effects.push("state", "report");
+      if (d.kind === "drc" && d.status === "done" && mine) effects.push("state", "report", "flow");
+      if (d.kind === "place" && mine && d.status !== "running") effects.push("state", "report", "board", "history", "flow");
+      if (d.kind === "place" && mine && d.status === "failed") effects.push(`toast:The placer failed; open the Flow tab or the log for the reason`);
+      break;
+    case "flow":
+      if (mine) effects.push("flow");
       break;
     case "command": {
       const label = model.queued[d.n];
@@ -409,6 +415,10 @@ export function resultText(kind, res) {
       return res?.note || "Done";
     case "release":
       return `Released ${res?.released?.length ?? res?.released ?? 0} hold(s)`;
+    case "place":
+      return res?.job ? `Placer started (${res.job}); the result arrives as one undoable step` : "Done";
+    case "skip":
+      return "Flow updated";
     default:
       return "Done";
   }
@@ -442,4 +452,71 @@ export function overlayLayerOptions(info) {
   const given = info?.overlays?.layers;
   if (Array.isArray(given) && given.length) return given;
   return Array.from({ length: 9 }, (_, i) => `User.${i + 1}`);
+}
+
+// ---- flow: schematic to placed board ---------------------------------------------------------------------
+
+const FLOW_STATUS = {
+  done: ["Done", "ok"],
+  todo: ["To do", "warn"],
+  optional: ["Optional", "idle"],
+  waiting: ["Waiting", "idle"],
+  skipped: ["Skipped", "idle"],
+};
+const FLOW_OPS = { place: "placer", drc: "drc" };
+
+/** What copying an action puts on the clipboard: the command, or how to start the prompt or tool. */
+export function flowCopyText(a) {
+  if (a.command) return a.command;
+  if (a.prompt) return `/mcp__copperlint__${a.prompt}`;
+  if (a.tool) return a.tool;
+  return "";
+}
+
+/**
+ * The Flow tab from a `copperlint/flow@0` document. `name` is the person's name for skips; `running` the
+ * session's running jobs ({place, drc}). Buttons of the window are `buttons`; everything done elsewhere
+ * (KiCad, a terminal, a coding agent) is `steps`.
+ */
+export function flowView(flow, { name = "", running = {} } = {}) {
+  if (!flow || !Array.isArray(flow.stages)) return null;
+  const titles = Object.fromEntries(flow.stages.map((s) => [s.id, s.title]));
+  const who = name.trim();
+  const cur = flow.stages.find((s) => s.id === flow.current);
+  return {
+    current: flow.current ?? null,
+    next: cur ? `Next: ${cur.title}. ${cur.summary}` : flow.next,
+    stages: flow.stages.map((st, i) => {
+      const [label, level] = FLOW_STATUS[st.status] ?? [String(st.status), "idle"];
+      const sk = st.skipped;
+      const actions = st.actions || [];
+      return {
+        id: st.id,
+        n: i + 1,
+        title: st.title,
+        status: st.status,
+        label,
+        level,
+        summary: st.summary,
+        current: st.id === flow.current,
+        needs: st.needs?.length ? `Waits for: ${st.needs.map((n) => titles[n] ?? n).join(", ")}` : "",
+        skippedText: sk ? `Skipped by ${sk.by} on ${String(sk.at).slice(0, 10)}${sk.note ? `: ${sk.note}` : ""}` : "",
+        skip: st.skippable && st.status !== "done" && st.status !== "skipped"
+          ? { enabled: !!who, reason: who ? "" : "Enter your name above first: a skip records who skipped" }
+          : null,
+        unskip: st.status === "skipped" && !!sk,
+        buttons: actions.filter((a) => a.kind === "ui").map((a) => {
+          const busy = running[a.op === "place" ? "place" : a.op] ? `the ${FLOW_OPS[a.op] ?? a.op} is running` : "";
+          const blocked = st.status === "waiting" ? "an earlier stage comes first" : "";
+          return { op: a.op, args: a.args || {}, label: a.label, enabled: !busy && !blocked, reason: busy || blocked };
+        }),
+        steps: actions.filter((a) => a.kind !== "ui").map((a) => ({
+          kind: a.kind,
+          label: a.label,
+          text: a.text || "",
+          copy: flowCopyText(a),
+        })),
+      };
+    }),
+  };
 }
