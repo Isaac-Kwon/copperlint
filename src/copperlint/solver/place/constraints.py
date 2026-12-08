@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
@@ -47,6 +47,24 @@ class Constraints:
     groups: tuple[IntentGroup, ...]
     macro_of: Mapping[int, str]
     """Row to the id of the macro it belongs to."""
+    tether: Mapping[int, tuple[int, int, int]] = field(default_factory=lambda: {})
+    """Row to ``(x, y, radius)``: the origin stays within the radius of the point (board-local nm)."""
+    tether_start_d2: Mapping[int, int] = field(default_factory=lambda: {})
+    """Rows whose start pose is already outside their tether, with the squared start distance."""
+    bodies: tuple[IntentGroup, ...] = ()
+    """Rigid bodies from the config (``IntentGroup`` with ``macro=True``), sorted by id."""
+
+    def tether_ok(self, row: int, x: int, y: int) -> bool:
+        """True when ``(x, y)`` respects the row's tether (always true without one). A row that starts
+        outside may go to any point no farther from the tether point than where it started."""
+        t = self.tether.get(row)
+        if t is None:
+            return True
+        d2 = (x - t[0]) ** 2 + (y - t[1]) ** 2
+        if d2 <= t[2] * t[2]:
+            return True
+        start = self.tether_start_d2.get(row)
+        return start is not None and d2 <= start
 
     def frozen(self, row: int) -> bool:
         return bool(self.reasons[row])
@@ -168,7 +186,11 @@ def _copper_attached(static: BoardStatic, placement: Placement, routing: Routing
 
 
 def _rot_sets(
-    static: BoardStatic, placement: Placement, intent: Mapping[str, Any], groups: Sequence[IntentGroup]
+    static: BoardStatic,
+    placement: Placement,
+    intent: Mapping[str, Any],
+    groups: Sequence[IntentGroup],
+    pinned: Collection[int] = (),
 ) -> tuple[tuple[int, ...], ...]:
     step_deg = _board_section(intent).get("rotation_step_deg", DEFAULT_ROT_STEP_DEG)
     step = (45 if step_deg == 45 else 90) * 1000
@@ -179,6 +201,9 @@ def _rot_sets(
                 allowed.setdefault(r, g.allowed_rot)
     out: list[tuple[int, ...]] = []
     for i in range(len(static.footprints)):
+        if i in pinned:
+            out.append((int(placement.rot[i]),))
+            continue
         if i in allowed:
             out.append(allowed[i])
             continue
@@ -208,6 +233,11 @@ def build_constraints(
             r = resolve_token(static, intent, str(tok))
             if r is not None:
                 why[r].add("intent_lock")
+    if config.scope is not None:
+        in_scope = set(config.scope)
+        for i, fp in enumerate(static.footprints):
+            if fp.key not in in_scope:
+                why[i].add("out_of_scope")
     held = set(config.held)
     for i, fp in enumerate(static.footprints):
         if held and ({fp.key, fp.fp_uuid, fp.ref} & held):
@@ -232,24 +262,58 @@ def build_constraints(
         for i in _copper_attached(static, placement, routing):
             why[i].add("routed_copper")
     groups = intent_groups(static, intent)
+    bodies = body_groups(static, config)
+    body_rows = {r for b in bodies for r in b.members}
+    macros = [*bodies, *(g for g in groups if g.macro and not body_rows.intersection(g.members))]
     macro_of: dict[int, str] = {}
-    for g in groups:
-        if g.macro:
-            for r in g.members:
-                macro_of.setdefault(r, g.id)
-    for g in groups:
-        if g.macro and any(why[r] for r in g.members):
+    for g in macros:
+        for r in g.members:
+            macro_of.setdefault(r, g.id)
+    for g in macros:
+        if any(why[r] for r in g.members):
             for r in g.members:
                 why[r].add("macro")
+    tether: dict[int, tuple[int, int, int]] = {}
+    start_d2: dict[int, int] = {}
+    for key, tx, ty, radius in sorted(config.tethers):
+        r = static.index.get(key)
+        if r is None:
+            continue
+        tether[r] = (tx, ty, radius)
+        d2 = (int(placement.x[r]) - tx) ** 2 + (int(placement.y[r]) - ty) ** 2
+        if d2 > radius * radius:
+            start_d2[r] = d2
+    pinned = {r for r, t in tether.items() if t[2] == 0}
     grid, origin = grid_of(static, intent)
     return Constraints(
         n,
         tuple(tuple(sorted(w)) for w in why),
         grid,
         origin,
-        _rot_sets(static, placement, intent, groups),
+        _rot_sets(static, placement, intent, groups, pinned),
         config.allow_side,
         anchors,
         groups,
         macro_of,
+        tether,
+        start_d2,
+        bodies,
     )
+
+
+def body_groups(static: BoardStatic, config: PlaceConfig) -> tuple[IntentGroup, ...]:
+    """The config's bodies resolved to rows (keys that do not resolve are dropped; fewer than two members
+    drops the body; a row belongs to the first body, by id, that names it). Sorted by id."""
+    out: list[IntentGroup] = []
+    taken: set[int] = set()
+    for b in sorted(config.bodies, key=lambda b: b.id):
+        rows = sorted({r for k in b.members if (r := static.index.get(k)) is not None and r not in taken})
+        if len(rows) < 2:
+            continue
+        lead = static.index.get(b.lead)
+        if lead not in rows:
+            lead = rows[0]
+        assert lead is not None
+        taken.update(rows)
+        out.append(IntentGroup(b.id, tuple(rows), lead, True, None))
+    return tuple(out)

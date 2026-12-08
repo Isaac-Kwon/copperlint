@@ -13,6 +13,15 @@ MODES: tuple[str, ...] = ("improve", "readjust", "scratch")
 
 
 @dataclass(frozen=True, slots=True)
+class BodySpec:
+    """A staged body: ``members`` (footprint keys) move rigidly about ``lead``. Config, never intent."""
+
+    id: str
+    lead: str
+    members: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
 class PlaceConfig:
     """Every knob of a run. Budgets are counts, so a result depends only on inputs and ``seed``."""
 
@@ -47,6 +56,13 @@ class PlaceConfig:
     drift_check: Literal["stage", "final", "off"] = "stage"
     """Full re-evaluation compared with the running key: after every stage, only after the last, or never.
     Full evaluation of CROSS takes tens of seconds on 300 densely connected parts."""
+    scope: tuple[str, ...] | None = None
+    """Footprint keys that may move; ``None`` = all. Other rows are frozen as ``out_of_scope``."""
+    tethers: tuple[tuple[str, int, int, int], ...] = ()
+    """``(key, x_nm, y_nm, radius_nm)`` board-local: the row's origin stays within the radius of the point
+    (a row that starts outside may only move toward it). Radius 0 also keeps the rotation."""
+    bodies: tuple[BodySpec, ...] = ()
+    """Rigid bodies for the macro phase; derived into macro groups, never a finding (no PROX-GROUP)."""
 
     def __post_init__(self) -> None:
         if self.mode not in MODES:
@@ -73,11 +89,34 @@ class PlaceConfig:
             raise ValueError("initial_share must lie in (0, 1]")
         if self.shaping_scale < 0.0:
             raise ValueError("shaping_scale must be >= 0")
+        for t in self.tethers:
+            if len(t) != 4 or t[3] < 0:
+                raise ValueError("a tether is (key, x_nm, y_nm, radius_nm) with radius_nm >= 0")
+        if len({t[0] for t in self.tethers}) != len(self.tethers):
+            raise ValueError("a row has at most one tether")
+        if len({b.id for b in self.bodies}) != len(self.bodies):
+            raise ValueError("body ids must be unique")
 
     def as_dict(self) -> dict[str, Any]:
         d = asdict(self)
         d["held"] = sorted(self.held)
         d["deferred"] = sorted(self.deferred)
+        # new fields appear only when used, so the hash of an unscoped run is what it was before
+        if self.scope is None:
+            del d["scope"]
+        else:
+            d["scope"] = sorted(set(self.scope))
+        if not self.tethers:
+            del d["tethers"]
+        else:
+            d["tethers"] = sorted(list(t) for t in self.tethers)
+        if not self.bodies:
+            del d["bodies"]
+        else:
+            d["bodies"] = sorted(
+                ({"id": b.id, "lead": b.lead, "members": sorted(b.members)} for b in self.bodies),
+                key=lambda b: b["id"],
+            )
         return d
 
     def config_hash(self) -> str:
