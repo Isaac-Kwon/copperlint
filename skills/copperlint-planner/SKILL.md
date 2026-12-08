@@ -65,9 +65,44 @@ the order in which the board is built. The plan is a file (`copperlint/assembly.
 needs no approval, and a person may review it, optionally. It restricts where the placer searches; what is too
 far stays judged by the lint.
 
-1. **Read first.** The grouping is yours, not the proposer's. Read the project documentation (design notes,
-   README, the schematic's sheet names and notes) and the datasheets of the main parts before you group
-   anything. If you helped design the circuit, you already know what each part is for: use that.
+The procedure: read the documents, read the graph, group by function, check, fix, propose with fill.
+Propose on your own, from the documents and the netlist. Where they are silent or ambiguous (which board
+edge, connector or BNC order, a front panel, a part that seems missing), do not stop or wait: take the most
+plausible choice, write it in the group's `note` as `assume: <choice> (<reason>)`, and go on. Questions for
+later go in notes as `ask: ...`; a change you cannot make yourself (a part to add to the schematic) as
+`change: ...`, never assumed done. The check lists these lines. The current placement is never evidence:
+the parts may sit anywhere.
+
+1. **Read first.** The grouping is yours, not the proposer's. Read the project documentation
+   (`get_project_docs`: design notes, README, the schematic's sheet names and notes) and the datasheets of the
+   main parts before you group anything. If you helped design the circuit, you already know what each part is
+   for: use that. Search is plain substring matching: search in the documents' own language (try both
+   languages when unsure, e.g. "decoupling" and "디커플링"), and read the sections a search finds, not whole
+   documents.
+   **Then read the graph**, instead of parsing the board file: `get_netgraph view=summary` (sheet tree, rails
+   with fan-out, the limits in force and the board size), then `view=text` (paged): per sheet, each master
+   (IC, connector) with the parts that serve it (value, size class, `[RptRef]`-style tag; decap by rail and
+   pin, regulator pins, crystal, pull-ups, series parts, LEDs, clamps; `~medium`/`~low` mark a guess, `alt`
+   the other candidates) and its links to other masters (shared signal nets, each net 1/(k-1) per pair; a
+   control net, marked `*`, a quarter of that). `view=clusters` suggests groups of strongly linked masters;
+   name and edit them, they are not a plan. `view=blocks` (with `plan`, or the stored plan) is the same graph
+   between your groups. Rules of thumb (heuristic): a leaf is an IC with its dependents; keep the hierarchy
+   shallow (two or three levels) unless the function needs more; a group's area must fit its region or the
+   board.
+   **How the run builds your plan**: each leaf is staged from scratch as one body, each block from its
+   children's bodies as one body, and each root is placed on the board as one rigid body. Nothing splits by
+   itself; a step that finds no site asks, and its `split` answer halves a leaf or dissolves a block. So a
+   channel can be one root block, as long as its body fits: the check flags a root `wide` when its body is
+   wider than `limits.wide_mm` (its part area above `limits.wide_mm2`). Then make its sub-blocks roots, kept
+   next to each other in `order`.
+   **Check before you propose**: `get_netgraph view=check plan=<your spec>` reports per group the size, area
+   (`pct` of the board or region), internal and cut net weight, `parts>N` (a leaf larger than the proposer
+   makes), `wide` (roots), `lone`, `deep`, `misplaced` (a part tied more strongly to an unrelated group) and
+   `apart` (a dependent away from its master), and plan-wide the unassigned parts, the cut and your notes'
+   `assume:`/`ask:`/`change:` lines. A tie to a sibling leaf, an equal tie, a mirror twin's pull and a part
+   shared by two groups are counted under `misplaced_ok`, not warned. Fix what you did not mean and check
+   again. It is advice, not a gate: keep a choice the documents support and give the member a `reason` (or
+   name it in the group's `note`); the check then counts it as acknowledged.
 2. **Author the whole grouping in one call.** `propose_assembly {start: "planner", plan, dry_run: true}`, then
    the same call without `dry_run`. `plan` is YAML text or an object:
    `order: [root ids]`, `groups: [{id, label, kind, domain, note, members: [refs or {ref, reason}],

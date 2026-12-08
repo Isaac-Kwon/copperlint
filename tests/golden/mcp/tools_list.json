@@ -1315,6 +1315,79 @@
       "openWorldHint": false,
       "readOnlyHint": true
     },
+    "description": "Netlist graph for grouping, paged; no view reads part positions. text: per sheet, each master (IC, connector) with the parts serving it (value, size, tag, why, ~medium/~low, alt) and its links (signal nets; * control). summary: counts, sheets, rails, limits; forest; edges; clusters (suggestions); blocks: group-to-group weights; check: per group size, area, in/cut, wide, misplaced by cause, apart. plan: start=planner spec; none: the stored plan.",
+    "inputSchema": {
+      "$defs": {
+        "cursor": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "ref": {
+          "maxLength": 64,
+          "minLength": 1,
+          "type": "string"
+        },
+        "session": {
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "$ref": "#/$defs/cursor"
+        },
+        "fill": {
+          "default": true,
+          "type": "boolean"
+        },
+        "plan": {
+          "anyOf": [
+            {
+              "maxLength": 262144,
+              "type": "string"
+            },
+            {
+              "type": "object"
+            }
+          ]
+        },
+        "refs": {
+          "items": {
+            "$ref": "#/$defs/ref"
+          },
+          "maxItems": 50,
+          "type": "array"
+        },
+        "session": {
+          "$ref": "#/$defs/session"
+        },
+        "sheet": {
+          "maxLength": 200,
+          "type": "string"
+        },
+        "view": {
+          "enum": [
+            "summary",
+            "text",
+            "forest",
+            "edges",
+            "clusters",
+            "blocks",
+            "check"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "name": "get_netgraph"
+  },
+  {
+    "annotations": {
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
     "description": "What the board needs from a planner. kind: parts (groups of up to 12 refs, or all with full_refs; stored datasheets, fetch policy); suggestions (proposer drafts not in the intent; refs: full entries; sections filters); unknowns (what rules could not judge or did not run); kinds (limit params and CON-* fields you may set); document (doc + pages {from,to} or find); verify (intent citations against stored documents; refs filters); fetch (refused: off).",
     "inputSchema": {
       "$defs": {
