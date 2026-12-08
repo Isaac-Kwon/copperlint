@@ -119,3 +119,7 @@ input[type=text]:disabled { opacity: .5; }
 .chat-working::after { content: " ..."; }
 dialog.wide { max-width: min(900px, 94vw); width: 94vw; }
 .sent-body { max-height: 60vh; }
+
+.alert.warn { border-color: var(--soft); }
+.alert progress { width: 10em; }
+.bulk-refs { flex-basis: 100%; }

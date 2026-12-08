@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  bulkCardText,
+  bulkBanner,
+  chatQuick,
+  jobLine,
+  lowMovable,
   boxOnPicture, connectionView, controlsState, filterViolations, flowCopyText, flowView, hitTest, logEntryLine, newModel, pictureToBoard,
   overlayLayerOptions, reduce, resultText, scoreView, selectedRowIds, sessionFromSearch, sortViolations, trendSeries,
 } from "../../src/copperlint/dashboard/static/pure.js";
@@ -259,13 +262,61 @@ test("flow view: a running placer disables its button; a finished board says wha
   assert.equal(flowCopyText({ kind: "kicad", label: "x", text: "y" }), "");
 });
 
-test("the bulk change card and the release-all action", () => {
-  assert.equal(bulkCardText({ pending_bulk_change: null }), null);
-  assert.match(bulkCardText({ pending_bulk_change: { count: 25 } }), /^25 parts changed in KiCad at once \(Update PCB\?\)/);
+test("the bulk change banner and the release-all action", () => {
+  assert.equal(bulkBanner({ pending_bulk_change: null }), null);
+  const refs = Array.from({ length: 25 }, (_, i) => `C${i}`);
+  const b = bulkBanner({ pending_bulk_change: { count: 25, refs, at: "2026-12-08T10:11:12Z" } });
+  assert.match(b.text, /^25 parts changed in KiCad at once \(10:11:12\)/);
+  assert.match(b.text, /will not move them until you decide/);
+  assert.equal(b.refs.length, 20);
+  assert.equal(b.more, 5);
+  assert.match(bulkBanner({ pending_bulk_change: { count: 1, refs: ["U1"] } }).text, /^1 part changed/);
   const live = (board) => ({ mode: "live", connection: "connected", board });
   assert.equal(controlsState(live({ held: 0 })).releaseAll.enabled, false);
   assert.equal(controlsState(live({ held: 3 })).releaseAll.enabled, true);
   assert.match(resultText("bulk", { decision: "hold", count: 4 }), /Holding 4/);
   assert.match(resultText("bulk", { decision: "leave", count: 4 }), /4 part\(s\) left movable/);
   assert.match(resultText("releaseAll", { released: ["C1", "C2"] }), /2 part/);
+  assert.match(resultText("cancelJob", { job: "job-3", status: "cancelled" }), /Cancelled job-3; nothing was applied/);
+});
+
+test("low-movable alert", () => {
+  const info = (movable, extra = {}) => ({ mode: "live", board: { footprints: 100, movable, held: 80, locked: 10 }, ...extra });
+  assert.equal(lowMovable(info(10)), null);
+  const low = lowMovable(info(9));
+  assert.equal(low.held, 80);
+  assert.match(low.text, /^Only 9 of 100 parts can move: 80 held, 10 locked in KiCad/);
+  assert.equal(lowMovable(info(9, { pending_bulk_change: { count: 3 } })), null);
+  assert.equal(lowMovable(info(9, { mode: "report" })), null);
+  assert.equal(lowMovable(null), null);
+});
+
+test("quick actions follow the flow stage and the chat role", () => {
+  const ids = (cur, role, o) => chatQuick({ current: cur }, role, o).map((q) => q.id);
+  assert.deepEqual(ids("plan", null), ["plan", "where"]);
+  assert.deepEqual(ids("approve", "ask"), ["approve", "where"]);
+  assert.deepEqual(ids("plan", "ask"), ["where"]);
+  assert.deepEqual(ids("refine", "placer"), ["fixHard", "polish", "where"]);
+  assert.deepEqual(ids("refine", "placer", { report: true }), ["where"]);
+  assert.deepEqual(ids("assemble", "assembler"), ["assemble", "assemble10", "asmPlan", "asmAuto", "where"]);
+  assert.deepEqual(ids(null, null), ["worst", "fixHard", "where"]);
+  assert.deepEqual(ids("something-new", null), ["worst", "fixHard", "where"]);
+  assert.deepEqual(chatQuick(null, null).map((q) => q.id), ["worst", "fixHard", "where"]);
+  const plan = chatQuick({ current: "plan" }, "placer")[0];
+  assert.equal(plan.label, "Start a planner chat");
+  assert.equal(plan.start, "planner");
+  assert.equal(chatQuick({ current: "place" }, "flow")[0].start, null);
+  assert.equal(chatQuick({ current: "check" }, "flow")[0].writes, false);
+});
+
+test("the job line", () => {
+  assert.equal(jobLine({ job: "job-1", kind: "place", status: "done" }), null);
+  const j = jobLine({ job: "job-3", kind: "place", status: "running", progress: { stage: "legalise", stage_index: 1, stages: 5, candidates_used: 20, candidates_max: 80, elapsed_s: 12.4 } });
+  assert.equal(j.text, "Placer job-3 running: legalise (2 of 5), 20 of 80 candidates, 12 s");
+  assert.equal(j.fraction, 0.25);
+  assert.equal(j.cancel, true);
+  const d = jobLine({ job: "job-4", kind: "drc", status: "running" });
+  assert.equal(d.text, "KiCad DRC job-4 running");
+  assert.equal(d.cancel, false);
+  assert.equal(d.fraction, null);
 });

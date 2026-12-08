@@ -4,9 +4,9 @@ import { ApiError, createApi, openEvents } from "./api.js";
 import { $, clear, dl, el } from "./dom.js";
 import { initTools, openTool } from "./tools.js";
 import {
-  CHAT_QUICK, COLUMNS, PAGE_SIZE, REPORT_PAGE, MAX_REPORT_PAGES, accountingRow, boxOnPicture, chatArgsText,
-  bulkCardText, chatResultText, connectionView, controlsState, endpointKind,
-  distinctRules, errorText, filterViolations, flowView, fmt, hitTest, logEntryLine, newModel, overlayLayerOptions, pageOf,
+  COLUMNS, PAGE_SIZE, REPORT_PAGE, MAX_REPORT_PAGES, accountingRow, boxOnPicture, chatArgsText,
+  bulkBanner, chatQuick, chatResultText, connectionView, controlsState, endpointKind,
+  distinctRules, errorText, filterViolations, flowView, fmt, hitTest, jobLine, logEntryLine, lowMovable, newModel, overlayLayerOptions, pageOf,
   reduce, resultText, scoreView, selectedRowIds, sessionFromSearch, sessionLabel, sortViolations, trendLabel,
   trendSeries,
 } from "./pure.js";
@@ -27,6 +27,9 @@ const S = {
   earlier: [], // session-log entries from before this page load
   tab: "detail",
   jobsSeen: {},
+  jobIds: new Set(), // running jobs of the active session (from job events and the flow)
+  jobViews: {}, // job id -> last view from the daemon (progress)
+  jobTimer: null,
   stream: "connecting",
   pending: new Set(),
   probe: null,
@@ -209,6 +212,8 @@ async function refreshAll() {
   S.model.checkpoints = [];
   S.model.selection = { ids: [], refs: [], origin: null };
   S.flow = null;
+  S.jobIds.clear();
+  S.jobViews = {};
   if (id) await Promise.all([loadState(), loadReport(), loadHistory(), loadLog()]);
   const list = await guarded(api.sessions());
   if (list) for (const s of list.sessions) S.model.infos[s.session] = id === s.session && S.model.infos[id] ? S.model.infos[id] : s;
@@ -235,6 +240,7 @@ function renderAll() {
   renderHits();
   renderBoardBar();
   renderFlow();
+  renderQuick();
 }
 
 function renderSessions() {
@@ -596,6 +602,25 @@ function renderAlerts() {
     armed(r, "roll back", () => act("rollback", () => api.rollback(sid())));
     root.append(alertBox("info", `Transaction ${i.txn.id} open (${i.txn.owner}, ${i.txn.steps} step${i.txn.steps === 1 ? "" : "s"}). Writes by you wait until it ends.`, c, r));
   }
+  const bulk = bulkBanner(i);
+  if (bulk) {
+    const refs = el("details", { class: "bulk-refs" }, el("summary", { text: "Which parts" }),
+      el("p", { class: "muted", text: bulk.refs.join(", ") + (bulk.more ? ` and ${bulk.more} more` : "") }));
+    const hold = el("button", { type: "button", id: "bulk-hold", text: "Hold them" });
+    const leave = el("button", { type: "button", id: "bulk-leave", text: "Leave movable" });
+    hold.addEventListener("click", () => act("bulk", () => api.bulkDecide(sid(), "hold")));
+    leave.addEventListener("click", () => act("bulk", () => api.bulkDecide(sid(), "leave")));
+    const box = alertBox("warn", bulk.text, hold, leave, bulk.refs.length ? refs : "");
+    box.id = "bulk-banner";
+    root.append(box);
+  }
+  const low = lowMovable(i);
+  if (low) {
+    const rel = el("button", { type: "button", id: "low-release", text: `Release all ${low.held} hold${low.held === 1 ? "" : "s"}`, title: "KiCad locks stay; only copperlint's holds are released.", disabled: low.held === 0 });
+    armed(rel, "release all holds", () => act("releaseAll", () => api.releaseAll(sid())));
+    root.append(alertBox("warn", low.text, rel));
+  }
+  renderJobLines(root);
   for (const [n, label] of Object.entries(S.model.queued)) {
     const b = el("button", { type: "button", text: "Cancel" });
     b.addEventListener("click", () => act("cancel", () => api.cancelCommand(sid(), n)).then(() => delete S.model.queued[n]));
@@ -616,6 +641,43 @@ function renderAlerts() {
     no.addEventListener("click", decide("reject"));
     root.append(alertBox("info", `${cp.actor || "An agent"} needs your decision (${cp.kind}): ${cp.message}`, note, ok, no));
   });
+}
+
+// ---- running jobs: one line each, with progress and Cancel ---------------------------------------------------------
+
+function renderJobLines(root) {
+  for (const id of S.jobIds) {
+    const v = jobLine(S.jobViews[id] ?? { job: id, kind: "place", status: "running" });
+    if (!v) continue;
+    const bar = el("progress", { max: 1, "aria-label": "Progress" });
+    if (v.fraction !== null) bar.value = v.fraction;
+    const box = alertBox("info", v.text, bar);
+    box.id = `job-${id}`;
+    if (v.cancel) {
+      const cancel = el("button", { type: "button", text: "Cancel", title: "Stop this job; nothing is applied" });
+      cancel.addEventListener("click", () => act("cancelJob", () => api.cancelJob(sid(), id)).then(pollJobs));
+      box.append(cancel);
+    }
+    root.append(box);
+  }
+  if (S.jobIds.size && S.jobTimer === null) S.jobTimer = setInterval(pollJobs, 1500);
+  if (!S.jobIds.size && S.jobTimer !== null) {
+    clearInterval(S.jobTimer);
+    S.jobTimer = null;
+  }
+}
+
+async function pollJobs() {
+  const id = sid();
+  for (const job of [...S.jobIds]) {
+    const v = await guarded(api.job(id, job));
+    if (id !== sid()) return;
+    if (!v || (v.status !== "running" && v.status !== "queued")) {
+      S.jobIds.delete(job);
+      delete S.jobViews[job];
+    } else S.jobViews[job] = v;
+  }
+  renderAlerts();
 }
 
 function alertBox(level, text, ...controls) {
@@ -643,16 +705,9 @@ function buildControls() {
   C.auto.addEventListener("change", () => act("overlays", () => api.overlayAuto(sid(), C.auto.checked)));
   C.dest = el("input", { id: "c-dest", type: "text", "aria-label": "Export folder (optional)", placeholder: "Export folder (optional, empty = default)", autocomplete: "off", spellcheck: "false" });
   C.why = el("p", { class: "muted", id: "ctl-why" });
+  C.holdsNote = el("p", { class: "muted", id: "c-holds-note" });
   C.revertSel = el("select", { "aria-label": "Checkpoint" });
-  C.bulkText = el("p", { class: "muted" });
-  C.bulkCard = el("div", { class: "group", id: "c-bulk", role: "alert", hidden: true },
-    C.bulkText,
-    row(
-      btn("bulkHold", "Hold them", () => act("bulk", () => api.bulkDecide(sid(), "hold"))),
-      btn("bulkLeave", "Leave movable", () => act("bulk", () => api.bulkDecide(sid(), "leave"))),
-    ));
   root.append(
-    C.bulkCard,
     group("Agents", row(
       btn("pause", "Pause agents", () => act("pause", () => api.pause(sid()))),
       btn("resume", "Resume agents", () => act("resume", () => api.resume(sid()))),
@@ -667,7 +722,7 @@ function buildControls() {
       btn("lock", "Lock selected", () => act("lock", () => api.lock(sid(), selectionIds()))),
       btn("release", "Release holds", () => act("release", () => api.release(sid(), selectionIds())), "release holds"),
       btn("releaseAll", "Release all holds", () => act("releaseAll", () => api.releaseAll(sid())), "release all holds"),
-    ), row(C.revertSel, btn("revert", "Revert to checkpoint", () => act("revert", () => api.revert(sid(), Number(C.revertSel.value))), "revert"))),
+    ), C.holdsNote, row(C.revertSel, btn("revert", "Revert to checkpoint", () => act("revert", () => api.revert(sid(), Number(C.revertSel.value))), "revert"))),
     group("Overlays", row(el("label", { class: "lbl" }, "Layer ", C.layer), C.layers, btn("overlayLayer", "Set layer", () => act("layer", () => api.overlayLayer(sid(), C.layer.value.trim())))),
       row(btn("overlayRefresh", "Refresh overlays", () => act("overlays", () => api.overlayRefresh(sid()))), btn("overlayClear", "Clear overlays", () => act("overlays", () => api.overlayClear(sid())))),
       el("label", { class: "lbl", title: "Each redraw is one more undo entry in KiCad: Ctrl+Z then undoes the redraw before your edit. Off by default." }, C.auto, " Redraw overlays after my edits (adds undo entries)")),
@@ -701,9 +756,9 @@ function renderControls() {
       C[key].title = s.reason;
     }
   }
-  const bulk = bulkCardText(i);
-  C.bulkCard.hidden = !bulk;
-  C.bulkText.textContent = bulk ?? "";
+  const held = i?.board?.held ?? 0;
+  C.releaseAll.textContent = held > 0 ? `Release all ${held} hold${held === 1 ? "" : "s"}` : "Release all holds";
+  C.holdsNote.textContent = "KiCad locks stay; only copperlint's holds are released.";
   if (C.reloadDiscard) {
     C.reloadDiscard.disabled = !st.reload.enabled;
     C.reloadDiscard.title = st.reload.reason;
@@ -809,7 +864,10 @@ async function loadFlow() {
     return;
   }
   const doc = await guarded(api.flow(id));
-  if (id === sid()) S.flow = doc;
+  if (id === sid()) {
+    S.flow = doc;
+    for (const j of Object.values(doc?.running || {})) if (j) S.jobIds.add(j);
+  }
 }
 
 async function copyText(text) {
@@ -1130,7 +1188,6 @@ function renderChat() {
   pick.value = CH.id ?? "";
   const i = CH.info;
   const busy = !!i && i.status !== "idle";
-  const report = info()?.mode === "report";
   $("chat-close").disabled = !CH.id;
   $("chat-text").disabled = !CH.id || busy;
   $("chat-send").disabled = !CH.id || busy;
@@ -1143,7 +1200,30 @@ function renderChat() {
   const via = { local: "on this machine", tailnet: `${i?.endpoint} (Tailscale)`, http: `${i?.endpoint} (plain http)` }[i?.transport] ?? i?.endpoint;
   $("chat-usage").textContent = i ? `${via} | usage ${i.usage.in} in, ${i.usage.out} out, ${i.usage.requests} requests` : "";
   if (!CH.id && !$("chat-setup").open) $("chat-setup").open = true;
-  for (const b of $("chat-quick").querySelectorAll("button")) b.disabled = !CH.id || busy || (report && b.dataset.writes === "1");
+  renderQuick();
+  for (const b of $("chat-quick").querySelectorAll("button")) b.disabled = busy || (!CH.id && !b.dataset.start);
+}
+
+/** Quick-action buttons for the flow's current stage; rebuilt only when stage, role or report mode changes. */
+function renderQuick() {
+  const quick = $("chat-quick");
+  const role = CH.id ? (CH.info?.role ?? null) : null;
+  const list = chatQuick(S.flow, role, { report: info()?.mode === "report" });
+  const sig = JSON.stringify(list.map((q) => [q.id, q.label]));
+  if (quick.dataset.sig === sig) return;
+  quick.dataset.sig = sig;
+  quick.replaceChildren(...list.map((q) => {
+    const b = el("button", { type: "button", title: q.title, text: q.label, "data-quick": q.id, "data-writes": q.writes ? "1" : null, "data-start": q.start });
+    b.addEventListener("click", () => {
+      if (q.start) {
+        const opt = [...$("chat-role").options].find((o) => o.value === q.start);
+        if (opt) $("chat-role").value = q.start;
+        $("chat-setup").open = true;
+        $("chat-model").focus();
+      } else sendChat(q.text);
+    });
+    return b;
+  }));
 }
 
 async function startChat() {
@@ -1224,11 +1304,7 @@ async function buildChat() {
 function wireChat() {
   const sel = $("chat-preset");
   const quick = $("chat-quick");
-  for (const [label, text] of CHAT_QUICK) {
-    const b = el("button", { type: "button", title: text, text: label, "data-writes": label === "Fix HARD" || label === "Place, then polish" ? "1" : null });
-    b.addEventListener("click", () => sendChat(text));
-    quick.append(b);
-  }
+  renderQuick();
   sel.addEventListener("change", () => applyPreset(sel.value));
   $("chat-endpoint").addEventListener("input", renderChatSetup);
   $("chat-http").addEventListener("change", renderChatSetup);
@@ -1394,6 +1470,15 @@ function onEvent(type, data) {
     if (e.startsWith("toast:")) toast(e.slice(6));
     else if (e === "close") setStream("gone");
     else schedule(e);
+  }
+  if (type === "job" && data.session === sid()) {
+    if (data.status === "running" || data.status === "queued") {
+      S.jobIds.add(data.job);
+      pollJobs();
+    } else {
+      S.jobIds.delete(data.job);
+      delete S.jobViews[data.job];
+    }
   }
   if (type === "job" && data.session === sid() && !S.jobsSeen[data.job + data.status]) {
     S.jobsSeen[data.job + data.status] = true;

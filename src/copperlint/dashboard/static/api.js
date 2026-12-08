@@ -89,6 +89,7 @@ export function createApi({ fetchImpl = (...a) => fetch(...a), getCsrf = () => n
       call("POST", `${S(sid)}/checkpoints/${encodeURIComponent(job)}`, note ? { decision, note } : { decision }),
     exportCopy: (sid, destDir) => call("POST", `${S(sid)}/export`, destDir ? { dest_dir: destDir } : {}),
     reload: (sid, discard) => call("POST", `${S(sid)}/reload`, { discard: !!discard }),
+    cancelJob: (sid, job) => call("POST", `${S(sid)}/jobs/${encodeURIComponent(job)}/cancel`),
     cancelCommand: (sid, n) => call("DELETE", `${S(sid)}/commands/${n}`),
     visibility: (visible, sid) => call("POST", "/api/v1/ui/visibility", sid ? { visible, session: sid } : { visible }),
     chatPresets: () => call("GET", "/api/v1/chat/presets"),
