@@ -208,6 +208,8 @@ class McpEndpoint:
         self._lock = threading.RLock()
         self._sessions: dict[str, McpSession] = {}
         self._gates: dict[str, _Gate] = {}
+        self.actor_suffix: Callable[[], str] = lambda: secrets.token_hex(4)
+        """The random part of a connection's actor (tests replace it)."""
 
     # ---- HTTP entry
     def __call__(self, req: Request) -> Response:
@@ -306,7 +308,15 @@ class McpEndpoint:
             sid = secrets.token_urlsafe(24)
             client = params.get("clientInfo")
             name = client.get("name") if isinstance(client, dict) else None  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
-            ms = McpSession(sid, version, created=now, last_used=now, actor_name=agent_actor(name))
+            live = {m.actor_name for m in self._sessions.values()}
+            actor = agent_actor(name, self.actor_suffix())
+            for _ in range(8):  # two live connections never share an actor
+                if actor not in live:
+                    break
+                actor = agent_actor(name, self.actor_suffix())
+            else:
+                actor = agent_actor(name, secrets.token_hex(8))  # (never the session id: a credential)
+            ms = McpSession(sid, version, created=now, last_used=now, actor_name=actor)
             self._sessions[sid] = ms
             self._gates[sid] = _Gate(self.max_queued, self.queue_wait_s)
         self._publish(ms)

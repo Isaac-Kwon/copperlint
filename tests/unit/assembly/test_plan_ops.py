@@ -12,7 +12,7 @@ import pytest
 from jsonschema import Draft202012Validator
 
 from copperlint.intent.assembly import model
-from copperlint.intent.assembly.edits import MAX_OPS, apply_ops, diff
+from copperlint.intent.assembly.edits import MAX_OPS, apply_ops, carry_over, diff
 
 from .boards import build, cap, conn, ic, res, sym
 
@@ -326,7 +326,7 @@ def test_edited_clusters_carry_the_actor_and_moved_members_a_reason() -> None:
         [
             {
                 "op": "move_members",
-                "members": ["C1622"],
+                "members": ["C1622", "C1602"],
                 "to": "lf-u1604",
                 "reason": "AVDD12 output cap of U1604",
             }
@@ -343,19 +343,19 @@ def test_edited_clusters_carry_the_actor_and_moved_members_a_reason() -> None:
     assert by["lf-u250"]["origin"] == "proposer" and "edited_by" not in by["lf-u250"]
     m = next(m for m in by["lf-u1604"]["members"] if m["ref"] == "C1622")
     assert m == {"id": sym("PWR", "C1622"), "ref": "C1622", "reason": "AVDD12 output cap of U1604"}
-    assert by["lf-u1602"]["ties_lost"] == [
+    assert by["lf-u1602"]["ties_lost"] == [  # C1622's shared-rail tie is no loss: any IC on the rail
         {
-            "id": sym("PWR", "C1622"),
-            "ref": "C1622",
+            "id": sym("PWR", "C1602"),
+            "ref": "C1602",
             "tie": "PROX-DECAP",
-            "via": "shared_rail",
+            "via": "sheet",
             "to": "lf-u1604",
         }
     ]
     assert "member_slack_mm" not in by["lf-u1602"]  # the 2 mm was set for its old home
     # moving it back forgets the lost tie (the tie itself is not restored)
     back, results = apply_ops(
-        out, [{"op": "move_members", "members": ["C1622"], "to": "lf-u1602"}], static, intent, ACTOR
+        out, [{"op": "move_members", "members": ["C1602"], "to": "lf-u1602"}], static, intent, ACTOR
     )
     _ok(results)
     assert "ties_lost" not in _by(back)["lf-u1602"]
@@ -495,7 +495,7 @@ def test_a_planners_edits_work_in_one_call() -> None:
         sym("R", "C101"): 2.0
     }
     assert [t["ref"] for t in by["lf-u102"]["ties_lost"]] == ["C101"]
-    assert [t["ref"] for t in by["lf-u1602"]["ties_lost"]] == ["C1622"]
+    assert "ties_lost" not in by["lf-u1602"]  # C1622 was tied by a shared rail: no loss
     assert model.single_part_leaves(out) == []
     assert out["review"]["state"] == "skipped" and out["review"]["plan_hash"] == out["plan_hash"]
     assert model.effective_review(out) == "skipped"
@@ -519,3 +519,51 @@ def test_text_limits_are_checked_on_the_op(bad: dict[str, Any]) -> None:
     static, intent = _board()
     _, results = apply_ops(_plan(static), [bad], static, intent, ACTOR)
     assert results[0]["error"]["code"] == "invalid_plan"
+
+
+def test_remove_hands_the_seed_to_a_parent_that_becomes_a_leaf() -> None:
+    static, intent = _board()
+    doc = _plan(static)
+    ops: list[dict[str, Any]] = [
+        {"op": "add", "id": "blk-x", "kind": "block", "children": ["lf-u102"]},
+        {"op": "remove", "cluster": "lf-u102"},
+    ]
+    out, results = apply_ops(doc, ops, static, intent, ACTOR)
+    _ok(results)
+    x = _by(out)["blk-x"]
+    assert _refs(x) == ["C101", "C102", "U102"] and x["seed"]["ref"] == "U102"  # as merge_into does
+    out, results = apply_ops(doc, [{"op": "remove", "cluster": "lf-u1604"}], static, intent, ACTOR)
+    _ok(results)
+    assert _by(out)["blk-pwr"]["seed"] is None  # still a block with children: no seed
+
+
+def test_a_replaced_plan_keeps_status_and_progress_of_unchanged_clusters() -> None:
+    static, _intent = _board()
+    old = _plan(static)
+    by = _by(old)
+    by["lf-u1604"]["status"] = "placed"
+    by["lf-u102"]["status"] = "staged"
+    by["blk-pwr"]["status"] = "staged"
+    body = {"lead": sym("PWR", "U1604"), "frame": [0, 0, 0], "rel": {}}
+    old["progress"] = {
+        "seed": 7, "log": [{"step_id": "s1"}], "fill": "done",
+        "bodies": {"lf-u1604": body, "lf-u102": {"lead": "x"}},
+        "attempts": {"stage:lf-u1604": 2, "stage:lf-u102": 1}, "fails": {}, "seeds": {"floor:loose": 3},
+    }  # fmt: skip
+    new = copy.deepcopy(old)
+    new.pop("progress")
+    for c in new["clusters"]:
+        c["status"] = "todo"
+        if c["id"] == "lf-u1604":
+            c["id"] = "ldo-avdd"  # renamed, same parts
+        if c["id"] == "lf-u102":
+            c["members"] = [m for m in c["members"] if m["ref"] != "C102"]  # changed
+    restarted = carry_over(old, new)
+    nb = _by(new)
+    assert nb["ldo-avdd"]["status"] == "placed" and nb["blk-pwr"]["status"] == "staged"
+    assert nb["lf-u102"]["status"] == "todo" and restarted == ["lf-u102"]
+    prog = new["progress"]
+    assert prog["bodies"] == {"ldo-avdd": body} and prog["attempts"] == {"stage:ldo-avdd": 2}
+    assert prog["seed"] == 7 and prog["log"] == [{"step_id": "s1"}]
+    assert "fill" not in prog  # the loose parts changed (C102 is loose now)
+    assert carry_over(None, new) == []

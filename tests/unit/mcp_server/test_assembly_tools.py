@@ -168,7 +168,11 @@ def test_expected_doc_hash_guards_labels_and_provenance_shows(ctx: Ctx) -> None:
     assert note["doc_hash_after"] != first["doc_hash_after"]
     # a client that read before the note edit: the plan hash still matches, the doc hash does not
     ops = [{"op": "set", "cluster": other, "fields": {"note": "mine"}}]
-    c.ok("propose_assembly", session=sid, ops=ops, expected_plan_hash=first["plan_hash_after"], dry_run=True)
+    dry = c.ok(
+        "propose_assembly", session=sid, ops=ops, expected_plan_hash=first["plan_hash_after"], dry_run=True
+    )
+    assert not dry["written"] and dry["doc_hash_before"] == note["doc_hash_after"]
+    assert dry["doc_hash_after"] not in (None, dry["doc_hash_before"])  # what the edit would give
     stale = c.err(
         "propose_assembly", "stale_plan", session=sid, ops=ops, expected_doc_hash=first["doc_hash_after"]
     )
@@ -182,6 +186,22 @@ def test_expected_doc_hash_guards_labels_and_provenance_shows(ctx: Ctx) -> None:
     assert view["cluster"]["origin"] == "planner"
     assert view["cluster"]["edited_by"].startswith("agent:t-")  # clientInfo.name of the test client is "t"
     assert next(m for m in view["members"] if m["ref"] == moved)["reason"] == "closer to its load"
+    # a new proposal over this plan: the plan hash alone does not cover the notes and the review
+    c.err(
+        "propose_assembly", "stale_plan", session=sid, start="proposal", replace=True,
+        expected_plan_hash=out["plan_hash_after"],
+    )  # fmt: skip
+    dry = c.ok(
+        "propose_assembly", session=sid, start="proposal", replace=True, dry_run=True,
+        expected_doc_hash=out["doc_hash_after"],
+    )  # fmt: skip
+    again = c.ok(
+        "propose_assembly", session=sid, start="proposal", replace=True,
+        expected_doc_hash=out["doc_hash_after"],
+    )  # fmt: skip
+    assert again["written"] and not dry["written"] and dry["doc_hash_after"] == again["doc_hash_after"]
+    summary = c.ok("get_assembly", session=sid, kind="summary")
+    assert summary["doc_hash"] == again["doc_hash_after"]
 
 
 def test_a_second_mcp_session_runs_the_plan_to_the_end(ctx: Ctx) -> None:
@@ -244,6 +264,7 @@ def test_a_planner_authors_the_whole_plan_in_one_call(ctx: Ctx) -> None:
     assert len(moved) == dry["filled"]["parts"] > 0 and all(" -> ic1 (IC1; " in x for x in moved)
     out = c.ok("propose_assembly", session=sid, start="planner", plan=spec)
     assert out["written"] and out["plan_hash_after"] == dry["plan_hash_after"]
+    assert dry["doc_hash_after"] == out["doc_hash_after"]  # a dry run says the hash it would write
     assert out["unassigned"] == dry["unassigned"] and out["filled"] == dry["filled"]
     assert c.ok("get_assembly", session=sid, kind="summary")["doc_hash"] == out["doc_hash_after"]
     view = c.ok("get_assembly", session=sid, kind="cluster", cluster="ic1")
@@ -253,6 +274,10 @@ def test_a_planner_authors_the_whole_plan_in_one_call(ctx: Ctx) -> None:
     # replacing a plan: replace with the doc hash the client last saw
     c.err("propose_assembly", "plan_exists", session=sid, start="planner", plan=spec)
     c.err("propose_assembly", "stale_plan", session=sid, start="planner", plan=spec, replace=True)
+    c.err(
+        "propose_assembly", "stale_plan", session=sid, start="planner", plan=spec, replace=True,
+        expected_plan_hash=out["plan_hash_after"],
+    )  # fmt: skip
     c.err(
         "propose_assembly", "stale_plan", session=sid, start="planner", plan=spec, replace=True,
         expected_doc_hash=dry["plan_hash_after"],
@@ -273,3 +298,20 @@ def test_a_bad_spec_lists_its_problems(ctx: Ctx) -> None:
     assert err["details"]["count"] == len(err["details"]["errors"]) == 3
     c.err("propose_assembly", "invalid_arguments", session=sid, start="planner")
     c.err("get_assembly", "no_plan", session=sid, kind="summary")  # nothing was written
+
+
+def test_the_fill_preview_says_given_for_a_shared_rail_decap() -> None:
+    from copperlint.daemon.assembly import _preview  # pyright: ignore[reportPrivateUsage]
+
+    rows = [
+        {"ref": "C5", "group": "blk", "to": "lf-u2", "seed": "U1", "why": "PROX-DECAP, shared_rail",
+         "lost": True, "shared": True},
+        {"ref": "C6", "group": "blk", "to": "lf-u2", "seed": "U1", "why": "PROX-DECAP, sheet", "lost": True},
+        {"note": "C7, C8: decaps of VDD shared by U1, U2"},
+    ]  # fmt: skip
+    lines = _preview(rows, ["other"])["lines"]
+    assert lines == ["note: C7, C8: decaps of VDD shared by U1, U2"]  # notes are never filtered out
+    assert _preview(rows, None)["lines"][:2] == [
+        "C5 given to lf-u2 (shared rail)",
+        "C6 lost tie to U1 (PROX-DECAP, sheet); in lf-u2",
+    ]

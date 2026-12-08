@@ -401,9 +401,10 @@ def _assembly_plan(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
         if not isinstance(ops, list) or len(ops) > ASM_OPS_MAX or not all(isinstance(o, dict) for o in ops):  # pyright: ignore[reportUnknownVariableType]
             raise ServiceError("invalid_arguments", f"ops must be a list of at most {ASM_OPS_MAX} objects")
         args["ops"] = ops
-    expected = _opt_str(doc, "expected_plan_hash", 100)
-    if expected is not None:
-        args["expected_plan_hash"] = expected
+    for key in ("expected_plan_hash", "expected_doc_hash"):  # replacing a plan needs the doc hash
+        expected = _opt_str(doc, key, 100)
+        if expected is not None:
+            args[key] = expected
     if not args.get("start") and not args.get("ops"):
         raise ServiceError("invalid_arguments", "give start or ops")
     return Response.json(_sess(s, m).propose_assembly(args, ACTOR))

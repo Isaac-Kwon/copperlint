@@ -5,7 +5,7 @@ The planner reads the documentation, datasheets and schematic and writes the who
 it as a whole (every problem at once), resolves members (a symbol path, or a reference designator), and,
 with ``fill``, lets the automation place the small parts the planner left on a block (``ties.fill_leaves``:
 decaps, regulator and dedicated-pin parts tied to their IC). A group with children is a block; a group
-without children is a leaf, built around ``seed`` or else its first member. The fill takes only a block's
+without children is a leaf, built around ``seed``, else a held part or an IC. The fill takes only a block's
 own members: it forms new leaves under that block or adds them to a planner leaf below it. It never moves a
 part across a group boundary and never moves a part the planner put in a leaf (those are pinned: seeds
 only). Parts no group names stay loose and are reported as unassigned.
@@ -20,7 +20,7 @@ The spec (YAML text or the same object)::
         order: [ldo1, entry]     # child ids in order (or an integer: this group's own order)
         children:
           - id: ldo1
-            seed: U1604          # optional; default: the first member
+            seed: U1604          # optional; default: a held part, else an IC, else the first
             members: [U1604, C1604, {ref: C1622, reason: AVDD12 output cap}]
             member_slack: {C1604: 2.0}
           - {id: edge, single: true, single_reason: card-edge anchor, members: [U1801]}
@@ -32,14 +32,16 @@ The spec (YAML text or the same object)::
 from __future__ import annotations
 
 import re
+import reprlib
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Final
 
 import yaml
+from yaml.composer import ComposerError
 
 from copperlint.core.model import BoardStatic, intent_hash, static_hash
-from copperlint.intent.assembly import model, ties
+from copperlint.intent.assembly import edits, model, ties
 from copperlint.intent.assembly.params import ParamError, Params, from_doc
 from copperlint.rules.tokens import resolve
 
@@ -66,6 +68,18 @@ GROUP_KEYS: Final = (
     "single_reason",
 )
 MAX_ERRORS: Final = 50
+"""The check stops at this many problems (the work runs under the session's write lock)."""
+MAX_GROUPS: Final = 2000
+MAX_TOKENS: Final = 20_000
+"""Most part names (members, seeds, slack keys, ``unassigned_ok``) in one spec."""
+MAX_YAML_DEPTH: Final = 64
+"""Deepest YAML nesting the loader builds (groups nest at most ``model.MAX_DEPTH`` levels)."""
+QUOTE_MAX: Final = 80
+"""Longest value or path an error message quotes."""
+TOKEN_MAX: Final = 200
+IC_CLASSES: Final = frozenset({"soic", "ssop_tssop", "qfn_dfn", "qfp", "bga"})
+_IC_REF: Final = re.compile(r"^(U|IC)\d")
+_PASSIVE_REF: Final = re.compile(r"^(R|C|L|FB)\d")
 _ID_CHARS: Final = re.compile(r"[^A-Za-z0-9_.:-]")
 
 FillFn = Callable[
@@ -76,11 +90,41 @@ FillFn = Callable[
 
 class SpecError(Exception):
     """The spec has problems; ``errors`` lists every one found (``{path, code, message}``), at most
-    ``MAX_ERRORS``."""
+    ``MAX_ERRORS`` (``stopped``: the check stopped there)."""
 
-    def __init__(self, errors: list[dict[str, str]]) -> None:
+    def __init__(self, errors: list[dict[str, str]], stopped: bool = False) -> None:
         super().__init__(f"{len(errors)} problem(s) in the plan spec")
         self.errors = errors[:MAX_ERRORS]
+        self.stopped = stopped
+
+
+class _Full(Exception):
+    """Raised by ``_Builder.err`` at ``MAX_ERRORS``: the check stops."""
+
+
+class _Loader(yaml.SafeLoader):
+    """Safe YAML without anchors or aliases (no expansion bombs) and with a nesting limit."""
+
+    def compose_node(self, parent: Any, index: Any) -> Any:  # pyright: ignore[reportIncompatibleMethodOverride]
+        if self.check_event(yaml.AliasEvent):
+            raise ComposerError(None, None, "aliases are not allowed", self.peek_event().start_mark)
+        ev = self.peek_event()
+        if getattr(ev, "anchor", None) is not None:
+            raise ComposerError(None, None, "anchors are not allowed", ev.start_mark)
+        depth = getattr(self, "_depth", 0)
+        if depth >= MAX_YAML_DEPTH:
+            raise ComposerError(None, None, "nested too deep", ev.start_mark)
+        self._depth = depth + 1
+        try:
+            return super().compose_node(parent, index)
+        finally:
+            self._depth = depth
+
+
+def _q(v: Any) -> str:
+    """A value quoted in an error, cut to ``QUOTE_MAX``."""
+    text = v if isinstance(v, str) else reprlib.repr(v)
+    return text if len(text) <= QUOTE_MAX else text[: QUOTE_MAX - 3] + "..."
 
 
 @dataclass
@@ -103,16 +147,17 @@ def parse(spec: Any) -> Mapping[str, Any]:
         if len(spec) > SPEC_TEXT_MAX:
             raise SpecError([_e("plan", "invalid_plan", f"longer than {SPEC_TEXT_MAX} characters")])
         try:
-            spec = yaml.safe_load(spec)
-        except yaml.YAMLError as exc:
-            raise SpecError([_e("plan", "invalid_plan", f"not YAML or JSON: {exc}")]) from exc
+            spec = yaml.load(spec, Loader=_Loader)  # noqa: S506 (a SafeLoader without anchors)
+        except (yaml.YAMLError, RecursionError) as exc:
+            msg = str(exc).replace("\n", " ")
+            raise SpecError([_e("plan", "invalid_plan", f"not YAML or JSON: {msg[:200]}")]) from exc
     if not isinstance(spec, Mapping):
         raise SpecError([_e("plan", "invalid_plan", "the plan spec must be a mapping with groups")])
     return spec
 
 
 def _e(path: str, code: str, message: str) -> dict[str, str]:
-    return {"path": path, "code": code, "message": message}
+    return {"path": _q(path), "code": code, "message": message[:300]}
 
 
 @dataclass
@@ -125,6 +170,7 @@ class _G:
     reasons: dict[int, str] = field(default_factory=lambda: {})
     children: list[str] = field(default_factory=lambda: [])
     order: int = 0
+    single: bool = False
 
 
 class _Builder:
@@ -136,18 +182,26 @@ class _Builder:
         self.listed: list[str] = []
         self.where: dict[int, str] = {}
         """Row to the path that names it (duplicates are errors)."""
+        self.tokens = 0
+        self.warnings: list[dict[str, str]] = []
 
     def err(self, path: str, message: str, code: str = "invalid_plan") -> None:
         self.errors.append(_e(path, code, message))
+        if len(self.errors) >= MAX_ERRORS:
+            raise _Full
 
     def row(self, path: str, token: Any) -> int | None:
-        if not isinstance(token, str) or not token:
-            self.err(path, f"not a reference or symbol path: {token!r}", "unknown_component")
+        self.tokens += 1
+        if self.tokens > MAX_TOKENS:
+            self.err(path, f"more than {MAX_TOKENS} part names in the spec")
+            raise _Full
+        if not isinstance(token, str) or not token or len(token) > TOKEN_MAX:
+            self.err(path, f"not a reference or symbol path: {_q(token)}", "unknown_component")
             return None
         res = resolve(self.static, self.intent, token)
         if res.row is None:
             code = "ambiguous_ref" if res.note and "shared by" in res.note else "unknown_component"
-            self.err(path, res.note or f"no component {token}", code)
+            self.err(path, _q(res.note or f"no component {token}"), code)
         return res.row
 
     def claim(self, path: str, row: int) -> bool:
@@ -157,16 +211,22 @@ class _Builder:
         self.where[row] = path
         return True
 
-    def group(self, raw: Any, path: str, parent: str | None) -> None:
+    def group(self, raw: Any, path: str, parent: str | None, depth: int = 0) -> None:
         if not isinstance(raw, Mapping):
             self.err(path, "a group must be a mapping")
             return
+        if depth > model.MAX_DEPTH:
+            self.err(path, f"groups nest at most {model.MAX_DEPTH + 1} levels")
+            return
+        if len(self.listed) >= MAX_GROUPS:
+            self.err(path, f"more than {MAX_GROUPS} groups")
+            raise _Full
         for k in raw:
             if k not in GROUP_KEYS:
-                self.err(f"{path}.{k}", f"unknown field; fields: {', '.join(GROUP_KEYS)}")
+                self.err(f"{path}.{_q(k)}", f"unknown field; fields: {', '.join(GROUP_KEYS)}")
         gid = raw.get("id")
         if not isinstance(gid, str) or not model.ID_RE.match(gid):
-            self.err(f"{path}.id", f"needs an id like blk-power (letters, digits, _.:-): {gid!r}")
+            self.err(f"{path}.id", f"needs an id like blk-power (letters, digits, _.:-): {_q(gid)}")
             return
         if gid in self.groups:
             self.err(f"{path}.id", f"duplicate group id (also {self.groups[gid].path})")
@@ -194,7 +254,7 @@ class _Builder:
             kids = []
         for j, k in enumerate(kids):
             before = len(self.listed)
-            self.group(k, f"{path}.children[{j}]", gid)
+            self.group(k, f"{path}.children[{j}]", gid, depth + 1)
             if len(self.listed) > before:
                 g.children.append(self.listed[before])
 
@@ -207,8 +267,8 @@ class _Builder:
                 self.err(path, "must be a list of ids (or an integer for the group's own order)")
             else:
                 for j, x in enumerate(spec_order):
-                    if x not in ids:
-                        self.err(f"{path}[{j}]", f"{x!r} is not a group at this level")
+                    if not isinstance(x, str) or x not in ids:
+                        self.err(f"{path}[{j}]", f"{_q(x)} is not a group at this level")
                     elif x not in listed:
                         listed.append(x)
         rest = [x for x in ids if x not in listed]
@@ -228,7 +288,7 @@ def _fill_groups(b: _Builder) -> tuple[list[ties.Group], dict[int, str]]:
     leaf_of: dict[int, str] = {}
     for gid in b.listed:
         g = b.groups[gid]
-        if g.children:
+        if g.children or g.single:  # a leaf marked single takes no parts from the fill
             continue
         up = g.parent
         while up is not None and not b.groups[up].rows:
@@ -355,7 +415,9 @@ def _apply_fill(
         if dst == src or (src, t.sat) in seen:
             continue
         seen.add((src, t.sat))
-        if t.via == "shared_rail":  # a decap any IC on the rail could take: a note and a preview line only
+        if (
+            t.via == edits.SHARED_RAIL
+        ):  # a decap any IC on the rail could take: a note and a preview line only
             shared += 1
         else:
             c = clusters[src]
@@ -364,15 +426,16 @@ def _apply_fill(
             lost += 1
         out.preview.append(
             {"ref": fps[t.sat].ref, "group": gid, "to": dst, "seed": fps[t.seed].ref,
-             "why": f"{t.rule}, {t.via}", "lost": True}
+             "why": f"{t.rule}, {t.via}", "lost": True, "shared": t.via == edits.SHARED_RAIL}
         )  # fmt: skip
     if shared:
-        detail = f"{shared} shared-rail decap tie(s) went to another IC on the rail"
-        out.warnings.insert(0, {"code": "fill_note", "detail": detail})
+        detail = f"{shared} shared-rail decap(s) given to another IC on the rail"
+        out.warnings.insert(0, {"code": "shared_rail", "detail": detail})
     if lost:
         out.warnings.insert(0, {"code": "ties_lost", "detail": f"{lost} tie(s) lost to another seed"})
     for n in dict.fromkeys(res.notes):
         out.warnings.append({"code": "fill_note", "detail": n[:80]})
+        out.preview.append({"note": n})
 
 
 def _leaf_id(gid: str, ref: str, taken: set[str]) -> str:
@@ -384,23 +447,15 @@ def _leaf_id(gid: str, ref: str, taken: set[str]) -> str:
     return cid
 
 
-def author(
-    spec: Any,
+def _build(
+    sp: Mapping[str, Any],
+    b: _Builder,
     static: BoardStatic,
-    facts: Mapping[str, Any],
-    intent: Mapping[str, Any],
     params: Params,
-    *,
-    board_file: str,
     actor: str,
-    at: str | None = None,
-    fill: bool = True,
-    fill_fn: FillFn | None = None,
-) -> Authored:
-    """Build the plan document from a planner's spec (see the module text). Raises ``SpecError`` with every
-    problem found; nothing is half built."""
-    sp = parse(spec)
-    b = _Builder(static, intent)
+    held: frozenset[int],
+) -> tuple[dict[str, dict[str, Any]], dict[int, str | None], Params]:
+    """The clusters, the ``unassigned_ok`` rows and the params of a spec; problems go to ``b``."""
     for k in sp:
         if k not in TOP_KEYS:
             b.err(str(k), f"unknown field; fields: {', '.join(TOP_KEYS)}")
@@ -440,7 +495,6 @@ def author(
     except (ParamError, AttributeError) as exc:
         b.err("params", getattr(exc, "message", str(exc)))
     fps = static.footprints
-    out = Authored({}, [], len(ok_rows))
     clusters: dict[str, dict[str, Any]] = {}
     for gid in b.listed:
         g = b.groups[gid]
@@ -468,6 +522,9 @@ def author(
             b.err(f"{g.path}.single", "single needs a reason (single_reason)")
         if single and (len(g.rows) != 1 or g.children):
             b.err(f"{g.path}.single", "single marks a leaf with exactly one member and no children")
+        if single and isinstance(reason, str) and len(reason) > model.TEXT_MAX:
+            b.err(f"{g.path}.single_reason", f"longer than {model.TEXT_MAX} characters")
+        g.single = bool(single)
         if not raw.get("members") and not g.children:  # (members that failed are reported already)
             b.err(g.path, "a group needs members or children")
         if g.children and (seed is not None or raw.get("leaf")):
@@ -482,10 +539,19 @@ def author(
             if r is not None:
                 ms[fps[r].key] = mm
         if not g.children and g.rows and seed is None:
-            seed = g.rows[0]  # a leaf is built around its first member unless it names a seed
+            seed = _pick_seed(static, g.rows, held)
+            if _passive(fps[seed]):
+                b.warnings.append({"code": "passive_seed", "detail": f"{gid}: {fps[seed].ref}"[:80]})
+        label = _text(b, raw, "label", g.path)
+        if len(label) > model.LABEL_MAX:
+            b.warnings.append({"code": "label_cut", "detail": f"{gid}: cut to {model.LABEL_MAX} characters"})
+            label = label[: model.LABEL_MAX]
+        note = _text(b, raw, "note", g.path)
+        if len(note) > model.NOTE_MAX:
+            b.err(f"{g.path}.note", f"longer than {model.NOTE_MAX} characters ({len(note)})")
         c: dict[str, Any] = {
             "id": gid,
-            "label": str(raw.get("label") or "")[:60],
+            "label": label,
             "parent": g.parent,
             "kind": kind,
             "domain": domain,
@@ -500,7 +566,7 @@ def author(
             "status": "todo",
             "origin": "planner",
             "edited_by": actor[: model.ACTOR_MAX],
-            "note": str(raw.get("note") or ""),
+            "note": note,
         }
         if ms:
             c["member_slack_mm"] = ms
@@ -508,8 +574,67 @@ def author(
             c["single"] = True
             c["single_reason"] = str(reason)
         clusters[gid] = c
+    return clusters, ok_rows, params
+
+
+def _text(b: _Builder, raw: Mapping[str, Any], key: str, path: str) -> str:
+    v = raw.get(key)
+    if v is None:
+        return ""
+    if not isinstance(v, str):
+        b.err(f"{path}.{key}", "must be text")
+        return ""
+    return v
+
+
+def _passive(fp: Any) -> bool:
+    return bool(_PASSIVE_REF.match(fp.ref)) or str(fp.package_class).startswith("chip_")
+
+
+def _pick_seed(static: BoardStatic, rows: Sequence[int], held: frozenset[int]) -> int:
+    """A leaf's seed when the spec names none: a locked or held member, else an IC (a U / IC reference or
+    an IC package), else a member that is not a passive, else the first member; ties keep spec order."""
+    fps = static.footprints
+
+    def rank(r: int) -> int:
+        fp = fps[r]
+        if r in held:
+            return 0
+        if _IC_REF.match(fp.ref) or fp.package_class in IC_CLASSES:
+            return 1
+        return 3 if _passive(fp) else 2
+
+    return min(rows, key=lambda r: (rank(r), rows.index(r)))
+
+
+def author(
+    spec: Any,
+    static: BoardStatic,
+    facts: Mapping[str, Any],
+    intent: Mapping[str, Any],
+    params: Params,
+    *,
+    board_file: str,
+    actor: str,
+    at: str | None = None,
+    fill: bool = True,
+    fill_fn: FillFn | None = None,
+    held: frozenset[int] = frozenset(),
+) -> Authored:
+    """Build the plan document from a planner's spec (see the module text). Raises ``SpecError`` with every
+    problem found; nothing is half built."""
+    sp = parse(spec)
+    b = _Builder(static, intent)
+    try:
+        clusters, ok_rows, params = _build(sp, b, static, params, actor, held)
+    except _Full:
+        raise SpecError(b.errors, stopped=True) from None
+    except RecursionError:
+        raise SpecError([*b.errors, _e("plan", "invalid_plan", "nested too deep")]) from None
     if b.errors:
         raise SpecError(b.errors)
+    fps = static.footprints
+    out = Authored({}, [], len(ok_rows), warnings=list(b.warnings))
     if fill:
         offered, leaf_of = _fill_groups(b)
         if offered:
@@ -534,11 +659,24 @@ def author(
         out.doc = model.normalize(doc, static)
     except model.PlanError as exc:
         raise SpecError([_e(exc.path, exc.code, exc.message)]) from exc
+    out.warnings = _summary(out.warnings)
     named = {static.index[m["id"]] for c in out.doc["clusters"] for m in c["members"]}
     out.unassigned = sorted(
         (fps[r].ref for r in range(len(fps)) if r not in named and r not in ok_rows), key=_natural
     )
     return out
+
+
+def _summary(warnings: Sequence[Mapping[str, str]]) -> list[dict[str, str]]:
+    """One warning per code, in the order the codes first appear (a reply shows only a few): a code seen
+    more than once says how often, with its first detail."""
+    seen: dict[str, list[str]] = {}
+    for w in warnings:
+        seen.setdefault(w["code"], []).append(w["detail"])
+    return [
+        {"code": code, "detail": (ds[0] if len(ds) == 1 else f"{len(ds)}x, first {ds[0]}")[:80]}
+        for code, ds in seen.items()
+    ]
 
 
 def _natural(ref: str) -> tuple[str, int, str]:

@@ -1188,10 +1188,10 @@ TOOLS = TOOLS + (
                     "anyOf": [{"type": "string", "maxLength": 262144}, {"type": "object"}],
                     "description": "start planner: the whole grouping, YAML text or object: order [root "
                     "ids], groups [{id, label?, kind?, domain?, note?, region?, slack_mm?, members [ref or "
-                    "{ref, reason}], member_slack {ref: mm}?, order [child ids]?, children [groups]?, seed? "
-                    "(a leaf, a group without children, is built around seed or its first member), single? "
-                    "+ single_reason}], unassigned_ok [ref or {ref, reason}]?, params?, regions?. A dry run "
-                    "returns fill_preview (preview_groups narrows it)",
+                    "{ref, reason}], member_slack {ref: mm}?, order [child ids]?, children [groups]?, "
+                    "seed? (a leaf, a group without children, is built around seed, else a held part or IC), "
+                    "single? + single_reason}], unassigned_ok [ref or {ref, reason}]?, params?, regions?. "
+                    "A dry run returns fill_preview (preview_groups narrows it)",
                 },
                 "fill": {"type": "boolean", "default": True},
                 "preview_groups": arr(ref("clusterId"), maxItems=50),
@@ -1212,7 +1212,7 @@ TOOLS = TOOLS + (
                 "doc_hash_before": {"type": ["string", "null"]},
                 "doc_hash_after": {"type": ["string", "null"]},
                 "results_omitted": _I,
-                **{k: _ANY for k in ("unassigned", "filled", "fill_preview")},
+                **{k: _ANY for k in ("unassigned", "filled", "fill_preview", "restarted")},
                 "written": _B,
                 "error": obj(
                     {"code": _S, "message": _S, "retryable": _B, "hint": _S, "details": {"type": "object"}},

@@ -1774,7 +1774,7 @@
               "type": "object"
             }
           ],
-          "description": "start planner: the whole grouping, YAML text or object: order [root ids], groups [{id, label?, kind?, domain?, note?, region?, slack_mm?, members [ref or {ref, reason}], member_slack {ref: mm}?, order [child ids]?, children [groups]?, seed? (a leaf, a group without children, is built around seed or its first member), single? + single_reason}], unassigned_ok [ref or {ref, reason}]?, params?, regions?. A dry run returns fill_preview (preview_groups narrows it)"
+          "description": "start planner: the whole grouping, YAML text or object: order [root ids], groups [{id, label?, kind?, domain?, note?, region?, slack_mm?, members [ref or {ref, reason}], member_slack {ref: mm}?, order [child ids]?, children [groups]?, seed? (a leaf, a group without children, is built around seed, else a held part or IC), single? + single_reason}], unassigned_ok [ref or {ref, reason}]?, params?, regions?. A dry run returns fill_preview (preview_groups narrows it)"
         },
         "preview_groups": {
           "items": {

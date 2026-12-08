@@ -60,7 +60,10 @@ EDGES: Final = ("N", "E", "S", "W")
 MAX_DEPTH: Final = 8
 MAX_SLACK_MM: Final = 50
 TEXT_MAX: Final = 200
-"""Longest note, member ``reason`` and ``single_reason``."""
+"""Longest member ``reason``, ``single_reason`` and ``unassigned_ok`` reason."""
+NOTE_MAX: Final = 1000
+"""Longest cluster ``note`` (a planner cites the documentation there)."""
+LABEL_MAX: Final = 60
 ACTOR_MAX: Final = 80
 ID_RE: Final = re.compile(r"^[A-Za-z][A-Za-z0-9_.:-]{0,47}$")
 KEY_RE: Final = re.compile(r"^((/[0-9A-Za-z-]+)+|fp:[0-9A-Za-z-]+)$")
@@ -317,9 +320,9 @@ def validate(doc: Any) -> Params:
             raise _bad(f"{p}.order", "must be an integer in 0..9999")
         if obj.get("slack_mm") is not None:
             _mm(obj["slack_mm"], f"{p}.slack_mm")
-        for k in ("label", "note"):
+        for k, most in (("label", LABEL_MAX), ("note", NOTE_MAX)):
             if k in obj:
-                _str(obj[k], f"{p}.{k}")
+                _str(obj[k], f"{p}.{k}", max_len=most)
         if obj.get("edited_by") is not None:
             _str(obj["edited_by"], f"{p}.edited_by", max_len=ACTOR_MAX)
         if "single" in obj and not isinstance(obj["single"], bool):
@@ -614,7 +617,7 @@ def normalize(doc: Mapping[str, Any], static: BoardStatic | None = None) -> dict
             and static.index.get(seed["id"]) is not None
         ):
             fp = static.footprints[static.index[seed["id"]]]
-            label = f"{fp.ref} {fp.field('Value') or ''}".strip()
+            label = f"{fp.ref} {fp.field('Value') or ''}".strip()[:LABEL_MAX]
         item_c: dict[str, Any] = {
             "id": c["id"],
             "label": label,

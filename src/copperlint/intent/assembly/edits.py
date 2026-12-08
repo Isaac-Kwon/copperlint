@@ -52,7 +52,10 @@ MAX_OPS: Final = 200
 """Ops in one call, dry run or not: a long edit is checked and written as one sequence (no draft state on
 the server). The result stays inside the MCP size budget because ``results`` of plain ops are short."""
 MEMBERS_TO: Final = ("parent", "loose")
-LABEL_MAX: Final = 60
+LABEL_MAX: Final = model.LABEL_MAX
+SHARED_RAIL: Final = "shared_rail"
+"""A decap tied by a shared rail could serve any IC on the rail: moving it is no lost tie (also in the
+planner's fill)."""
 DIFF_FIELDS: Final = (
     "parent",
     "kind",
@@ -271,7 +274,7 @@ def _set(d: dict[str, Any], op: Mapping[str, Any], b: _Batch, o: _Op) -> None:
         elif name == "label":
             c["label"] = _text(value, "label", LABEL_MAX)
         elif name == "note":
-            c["note"] = _text(value, "note", model.TEXT_MAX)
+            c["note"] = _text(value, "note", model.NOTE_MAX)
         else:
             if name == "region" and value is not None:
                 o.touched.add(str(value))
@@ -346,6 +349,8 @@ def _remove(d: dict[str, Any], op: Mapping[str, Any], b: _Batch, o: _Op) -> None
     if parent is not None:
         parent["members"].extend(c["members"])  # tie and via stay: the seed comes along
         _merge_slack(parent, c.get("member_slack_mm"))
+        if parent.get("seed") is None and not _children(d, parent["id"]):  # as merge_into: a leaf now
+            parent["seed"] = c.get("seed")
     b.moved |= {m["id"] for m in c["members"]}
     _drop_body(d, c["id"])
     o.extra["members_to"] = None if parent is None else parent["id"]
@@ -376,7 +381,7 @@ def _move(d: dict[str, Any], op: Mapping[str, Any], b: _Batch, o: _Op) -> None:
                 src["seed"] = None
                 unseeded.add(src["id"])
             seed_along = seed_id in moving and target is not None and seed_id != k
-            if m.get("tie") and not seed_along:
+            if m.get("tie") and not seed_along and m.get("via") != SHARED_RAIL:
                 _lose_tie(src, m, None if target is None else target["id"])
         b.moved.add(k)
         if target is not None:
@@ -657,3 +662,80 @@ def diff(old: Mapping[str, Any] | None, new: Mapping[str, Any]) -> dict[str, Any
         if fields:
             changed.append({"id": cid, "fields": fields})
     return {"added": sorted(set(b) - set(a)), "removed": sorted(set(a) - set(b)), "changed": changed}
+
+
+def _part_sets(doc: Mapping[str, Any]) -> tuple[dict[str, frozenset[str]], dict[str, int]]:
+    """Every cluster's parts (its members and those of every cluster below it) and its depth."""
+    clusters = doc.get("clusters") or []
+    own = {c["id"]: {m["id"] for m in c.get("members") or []} for c in clusters}
+    parent = {c["id"]: c.get("parent") for c in clusters}
+    kids: dict[Any, list[str]] = {}
+    for c in clusters:
+        kids.setdefault(c.get("parent"), []).append(c["id"])
+    parts: dict[str, frozenset[str]] = {}
+    depth: dict[str, int] = {}
+
+    def walk(cid: str, d: int) -> frozenset[str]:
+        depth[cid] = d
+        got = set(own[cid])
+        for k in kids.get(cid, []):
+            if d < model.MAX_DEPTH:
+                got |= walk(k, d + 1)
+        parts[cid] = frozenset(got)
+        return parts[cid]
+
+    for cid in kids.get(None, []):
+        walk(cid, 0)
+    for cid in own:  # (a cluster under a missing parent)
+        if cid not in parts and parent.get(cid) not in own:
+            walk(cid, 0)
+    return parts, depth
+
+
+def carry_over(old: Mapping[str, Any] | None, new: dict[str, Any]) -> list[str]:
+    """Keep the run's work when a plan is replaced. A new cluster whose parts (members and everything below
+    it) are exactly those of an old cluster takes that cluster's ``status`` and its ``progress`` entries
+    (renamed to the new id); clusters nested with the same parts pair up from the outside in. The rest of
+    the progress is dropped. Returns the ids of old staged or placed clusters with no match: they start
+    over. Board holds are not touched. ``new`` is changed in place."""
+    if not old:
+        return []
+    old_parts, old_depth = _part_sets(old)
+    new_parts, new_depth = _part_sets(new)
+    by_set: dict[frozenset[str], list[str]] = {}
+    for cid in sorted(old_parts, key=lambda c: (old_depth[c], c)):
+        if old_parts[cid]:
+            by_set.setdefault(old_parts[cid], []).append(cid)
+    rename: dict[str, str] = {}
+    for cid in sorted(new_parts, key=lambda c: (new_depth[c], c)):
+        olds = by_set.get(new_parts[cid])
+        if olds:
+            rename[olds.pop(0)] = cid
+    old_status = {c["id"]: c.get("status", "todo") for c in old.get("clusters") or []}
+    back = {n: o for o, n in rename.items()}
+    for c in new.get("clusters") or []:
+        src = back.get(c["id"])
+        if src is not None:
+            c["status"] = old_status.get(src, "todo")
+    prog = old.get("progress")
+    if isinstance(prog, Mapping):
+        kept: dict[str, Any] = {}
+        for k, v in prog.items():
+            if k == "bodies" and isinstance(v, Mapping):
+                kept[k] = {rename[cid]: copy.deepcopy(b) for cid, b in v.items() if cid in rename}
+            elif k in ("attempts", "fails", "seeds") and isinstance(v, Mapping):
+                out: dict[str, Any] = {}
+                for key, x in v.items():
+                    phase, _, cid = str(key).partition(":")
+                    if cid in rename:
+                        out[f"{phase}:{rename[cid]}"] = copy.deepcopy(x)
+                kept[k] = out
+            elif k == "fill":
+                old_all = frozenset().union(*old_parts.values()) if old_parts else frozenset()
+                new_all = frozenset().union(*new_parts.values()) if new_parts else frozenset()
+                if old_all == new_all:  # the same loose parts: the fill step's outcome still holds
+                    kept[k] = v
+            else:
+                kept[k] = copy.deepcopy(v)
+        new["progress"] = kept
+    return sorted(cid for cid, st in old_status.items() if st in ("staged", "placed") and cid not in rename)

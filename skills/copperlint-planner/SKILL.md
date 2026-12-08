@@ -76,10 +76,13 @@ far stays judged by the lint.
    `unassigned_ok` with a reason.
 3. **Let the fill do the small parts.** With `fill` (default true) the automation forms leaves inside each of
    your groups: decaps, regulator in/out caps and dividers, and parts on dedicated pins, tied to their IC. It
-   never moves a part out of the group you put it in, and it leaves a group alone when you made it a leaf
-   (`seed`, `leaf: true` or `single`). So put the support passives of a function on its block's `members`, and
-   make a leaf yourself only where you know better than the ties (a divider that belongs to one amplifier).
-   Mark a one-part leaf that is deliberate (a card-edge anchor) `single: true` with `single_reason`.
+   takes only the parts on a block's own `members`: it adds them to the leaf below that block holding their
+   IC, or forms a new leaf in that block. It never moves a part you put in a leaf and adds nothing to a leaf
+   marked `single`. So put the support passives of a function on its block's `members`, and make a leaf
+   yourself only where you know better than the ties (a divider that belongs to one amplifier). A leaf
+   without `seed` is built around a locked or held member, else an IC, else its first member (a warning
+   says when that is a passive). Mark a one-part leaf that is deliberate (a card-edge anchor) `single: true`
+   with `single_reason`. Cite the documentation in `note` (up to 1000 characters); keep `label` short (60).
 4. **Bulk capacitors** join a leaf only when its home is a regulator or a power stage (an input or output
    capacitor tied by a PWR rule); otherwise they belong to the power block above.
 5. **Order by criticality.** `order` lists: anchors and edge connectors first, then converters and references,

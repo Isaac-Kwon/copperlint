@@ -14,7 +14,7 @@ from jsonschema import Draft202012Validator
 
 from copperlint.core.model import BoardStatic
 from copperlint.intent.assembly import model
-from copperlint.intent.assembly.author import SPEC_TEXT_MAX, SpecError, author
+from copperlint.intent.assembly.author import MAX_ERRORS, MAX_GROUPS, SPEC_TEXT_MAX, SpecError, author
 from copperlint.intent.assembly.params import DEFAULT, Params
 from copperlint.intent.assembly.ties import Fill, Group, Leaf, Tie, TieSet
 
@@ -92,7 +92,7 @@ def test_a_spec_becomes_the_whole_plan_in_one_call() -> None:
     assert by["ldo1"]["seed"]["ref"] == "U1604" and by["ldo1"]["label"] == "LDO +15V to AVDD"
     assert by["ldo1"]["member_slack_mm"] == {sym("PWR", "C1604"): 2.0}
     assert next(m for m in by["ldo1"]["members"] if m["ref"] == "C1604")["reason"] == "output cap"
-    assert by["entry"]["seed"]["ref"] == "J1601"  # no seed named: the first member
+    assert by["entry"]["seed"]["ref"] == "U1607"  # no seed named: an IC before a connector or diode
     assert by["blk-pwr"]["seed"] is None and _refs(by["blk-pwr"]) == ["C1602", "C1622", "U1602"]
     assert by["card-edge"]["single"] is True and by["card-edge"]["single_reason"] == "card-edge anchor"
     assert {c["origin"] for c in out.doc["clusters"]} == {"planner"}
@@ -234,10 +234,12 @@ def test_the_fill_places_a_blocks_own_parts_only_inside_that_block() -> None:
     ]
     assert out.filled == {"leaves": 1, "parts": 4}
     codes = [w["code"] for w in out.warnings]
-    assert codes == ["ties_lost", "fill_note", "fill_rejected", "fill_rejected", "fill_note"]
+    assert codes == ["ties_lost", "shared_rail", "fill_rejected", "fill_note"]  # one per code
+    assert out.warnings[2]["detail"].startswith("2x, first ")
     assert "ties_lost" not in leaf  # a shared-rail loss is a note and a preview line, not a lost tie
-    assert out.warnings[1]["detail"].startswith("1 shared-rail decap tie(s)")
-    preview = {(p["ref"], bool(p.get("lost"))): p for p in out.preview}
+    assert out.warnings[1]["detail"].startswith("1 shared-rail decap(s) given to another IC")
+    assert {"note": "a note from the fill"} in out.preview
+    preview = {(p["ref"], bool(p.get("lost"))): p for p in out.preview if "ref" in p}
     assert preview["C1602", False]["to"] == "ldo1"
     assert preview["C1602", False]["why"] == "PWR-LDO-CAP, regulator_pin:OUT"
     assert preview["R1", False]["why"] == "stays" and preview["U312", False]["to"] == "blk-shared"
@@ -281,20 +283,41 @@ def test_the_real_fill_gathers_support_parts_under_their_ic_inside_the_block() -
     assert model.dumps(again.doc) == model.dumps(out.doc) and again.preview == out.preview
 
 
-def test_a_leaf_is_built_around_its_seed_or_first_member() -> None:
+def test_a_leaf_without_a_seed_prefers_a_held_part_then_an_ic_over_a_passive() -> None:
     static, intent = _board()
     spec = {
         "groups": [
             {"id": "ldo", "label": "LDO", "members": ["C1604", "U1604"]},
-            {"id": "b", "seed": "U1602", "members": ["C1602", "U1602"]},
+            {"id": "b", "seed": "C1602", "members": ["U1602", "C1602"]},
+            {"id": "held", "members": ["C101", "U101"]},
+            {"id": "caps", "members": ["C102", "C250"]},
         ]
     }
     fill = _Fill(lambda st: ([], []))
-    out = author(spec, static, {}, intent, DEFAULT, board_file="b", actor=ACTOR, fill_fn=fill)
+    held = frozenset({_row(static, "C101")})
+    out = author(spec, static, {}, intent, DEFAULT, board_file="b", actor=ACTOR, fill_fn=fill, held=held)
     by = _by(out.doc)
-    assert by["ldo"]["seed"]["ref"] == "C1604" and by["b"]["seed"]["ref"] == "U1602"
+    assert by["ldo"]["seed"]["ref"] == "U1604"  # an IC over the passive listed first
+    assert by["b"]["seed"]["ref"] == "C1602"  # a seed the spec names is kept
+    assert by["held"]["seed"]["ref"] == "C101"  # a locked or held part first
+    assert by["caps"]["seed"]["ref"] == "C102"  # only passives: the first, with a warning
+    assert out.warnings == [{"code": "passive_seed", "detail": "2x, first held: C101"}]
     assert by["ldo"]["label"] == "LDO"  # a label the planner wrote is kept on a leaf
     assert fill.groups == []  # leaves are not offered to the fill
+
+
+def test_a_leaf_marked_single_takes_nothing_from_the_fill() -> None:
+    static, intent = _board()
+    spec = yaml.safe_load(SPEC)
+    spec["groups"][0]["children"].append(
+        {"id": "only", "single": True, "single_reason": "alone by design", "members": ["U250"]}
+    )
+    spec["groups"][1]["children"][0]["members"].remove("U250")
+    spec["groups"][1]["children"][0]["seed"] = "C250"
+    fill = _Fill(lambda st: ([], []))
+    author(spec, static, {}, intent, DEFAULT, board_file="b", actor=ACTOR, fill_fn=fill)
+    pwr = next(g for g in fill.groups if g.id == "blk-pwr")
+    assert _row(static, "U250") not in pwr.members  # not even as a seed
 
 
 def test_a_640_part_board_fits_one_call() -> None:
@@ -322,3 +345,66 @@ def test_a_640_part_board_fits_one_call() -> None:
     assert len(text) < SPEC_TEXT_MAX and len(compact) < 100_000
     out = author(text, static, facts, intent, DEFAULT, board_file="b", actor=ACTOR, fill_fn=_no_fill)
     assert out.unassigned == [] and len(out.doc["clusters"]) == 88
+
+
+def test_yaml_anchors_aliases_and_deep_nesting_are_refused() -> None:
+    static, intent = _board()
+    laughs = 'a: &a ["x","x","x","x","x","x","x","x","x"]\nb: &b [*a,*a,*a,*a,*a,*a,*a,*a,*a]\ngroups: [*b]\n'
+    for text in (laughs, "groups:\n  - &g {id: a, members: [U250]}\n", "[" * 5000 + "]" * 5000):
+        with pytest.raises(SpecError) as info:
+            author(text, static, {}, intent, DEFAULT, board_file="b", actor=ACTOR, fill_fn=_no_fill)
+        assert info.value.errors[0]["code"] == "invalid_plan"
+        assert len(info.value.errors[0]["message"]) <= 300
+
+
+def test_the_check_is_bounded_and_quotes_little() -> None:
+    static, intent = _board()
+    deep: dict[str, Any] = {"id": "g0", "members": ["U250"]}
+    for i in range(1, 3000):  # far deeper than the plan allows, as an object (no YAML limit)
+        deep = {"id": f"g{i}", "children": [deep]}
+    with pytest.raises(SpecError) as info:
+        author({"groups": [deep]}, static, {}, intent, DEFAULT, board_file="b", actor=ACTOR)
+    assert any("nest at most" in e["message"] for e in info.value.errors)
+    many = {"groups": [{"id": "a", "members": [f"Z{i}" for i in range(5000)]}]}
+    with pytest.raises(SpecError) as info:
+        author(many, static, {}, intent, DEFAULT, board_file="b", actor=ACTOR)
+    assert len(info.value.errors) == MAX_ERRORS and info.value.stopped  # stops instead of trimming
+    groups = [{"id": f"g{i}", "members": []} for i in range(MAX_GROUPS + 5)]
+    with pytest.raises(SpecError) as info:
+        author({"groups": groups}, static, {}, intent, DEFAULT, board_file="b", actor=ACTOR)
+    assert any(f"more than {MAX_GROUPS} groups" in e["message"] for e in info.value.errors)
+    huge = "x" * 100_000
+    spec = {"groups": [{"id": huge, "members": [huge]}, {"id": "b", huge: 1, "members": [[huge] * 50]}]}
+    with pytest.raises(SpecError) as info:
+        author(spec, static, {}, intent, DEFAULT, board_file="b", actor=ACTOR)
+    assert all(len(e["path"]) <= 80 and len(e["message"]) <= 300 for e in info.value.errors)
+
+
+def test_notes_up_to_1000_characters_labels_cut_with_a_warning() -> None:
+    static, intent = _board()
+    spec = yaml.safe_load(SPEC)
+    cited = "VOUT ripple below 10 mV per datasheet section 8.2.3; " * 10  # 540 characters
+    spec["groups"][0]["note"] = cited
+    spec["groups"][1]["label"] = "CH1 analog front end with the input protection and the anti-alias filter"
+    out = author(spec, static, {}, intent, DEFAULT, board_file="b", actor=ACTOR, fill_fn=_no_fill)
+    by = _by(out.doc)
+    assert by["blk-pwr"]["note"] == cited and len(by["blk-ch"]["label"]) == model.LABEL_MAX
+    assert {"code": "label_cut", "detail": "blk-ch: cut to 60 characters"} in out.warnings
+    schema = json.loads(SCHEMA.read_text(encoding="utf-8"))
+    Draft202012Validator(schema).validate(json.loads(model.dumps_json(out.doc)))
+    model.load_plan(out.doc, static, intent, board_file="b")
+    spec["groups"][0]["note"] = "x" * (model.NOTE_MAX + 1)
+    spec["groups"][2]["label"] = 5
+    spec["groups"][3]["note"] = ["a"]
+    with pytest.raises(SpecError) as info:
+        author(spec, static, {}, intent, DEFAULT, board_file="b", actor=ACTOR, fill_fn=_no_fill)
+    got = {(e["path"], e["message"]) for e in info.value.errors}
+    assert got == {
+        ("groups[0].note", "longer than 1000 characters (1001)"),
+        ("groups[2].label", "must be text"),
+        ("groups[3].note", "must be text"),
+    }
+    bad = json.loads(model.dumps_json(out.doc))
+    bad["clusters"][0]["label"] = "y" * (model.LABEL_MAX + 1)
+    with pytest.raises(model.PlanError):  # the model checks what the schema checks
+        model.validate(bad)

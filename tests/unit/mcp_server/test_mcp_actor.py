@@ -92,3 +92,21 @@ def test_the_actor_reaches_the_board_session(env: Env, info: object, prefix: str
         assert owner.startswith(prefix)
     else:
         assert re.match(r"^agent:[0-9a-f]{8}$", owner)
+
+
+def test_a_suffix_already_live_is_drawn_again(env: Env) -> None:
+    from copperlint.mcp.protocol import McpEndpoint
+
+    ep = McpEndpoint(env.daemon)
+    draws = iter(["aaaaaaaa", "aaaaaaaa", "aaaaaaaa", "bbbbbbbb"])
+    ep.actor_suffix = lambda: next(draws)
+    params = {"protocolVersion": "2025-06-18", "clientInfo": {"name": "t"}}
+    for i in range(2):
+        assert ep._initialize(i, params).status == 200  # pyright: ignore[reportPrivateUsage]
+    actors = sorted(m.actor_name or "" for m in ep._sessions.values())  # pyright: ignore[reportPrivateUsage]
+    assert actors == ["agent:t-aaaaaaaa", "agent:t-bbbbbbbb"]
+    ep.actor_suffix = lambda: "aaaaaaaa"  # every draw collides: a longer random suffix
+    assert ep._initialize(3, params).status == 200  # pyright: ignore[reportPrivateUsage]
+    third = {m.actor_name for m in ep._sessions.values()} - set(actors)  # pyright: ignore[reportPrivateUsage]
+    (name,) = third
+    assert name is not None and re.match(r"^agent:t-[0-9a-f]{16}$", name)

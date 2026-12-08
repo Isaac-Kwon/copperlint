@@ -164,7 +164,7 @@
         "status": {"enum": ["todo", "staged", "placed", "skipped"]},
         "origin": {"description": "Who made the cluster or edited it last: the proposer, a planner (MCP client, chat), a person, or the fill (a leaf the automation formed inside a planner group).", "enum": ["proposer", "planner", "person", "fill"]},
         "edited_by": {"description": "The actor of the last edit (agent:..., human:...); absent for an unedited draft.", "type": "string", "maxLength": 80},
-        "note": {"type": "string", "maxLength": 200},
+        "note": {"type": "string", "maxLength": 1000},
         "single": {"description": "A one-part leaf that is deliberate (single_reason says why); dropped when the leaf no longer has one part.", "type": "boolean"},
         "single_reason": {"type": ["string", "null"], "maxLength": 200},
         "ties_lost": {"type": "array", "items": {"$ref": "#/$defs/tie_lost"}}
