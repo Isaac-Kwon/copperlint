@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import sys
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -114,6 +115,37 @@ def test_listing_kinds_and_globs(tmp_path: Path) -> None:
             listed(root, path=bad)
     with pytest.raises(pd.DocPathError):
         listed(root, kind="nope")
+
+
+def test_glob_matcher_semantics_and_no_runaway() -> None:
+    cases = [
+        ("*.md", "docs/a.md", True),
+        ("*.md", "docs/a.txt", False),
+        ("docs/*.md", "docs/sub/a.md", False),
+        ("docs/**/*.md", "docs/sub/deep/a.md", True),
+        ("docs/**/*.md", "docs/a.md", True),
+        ("**/a.md", "a.md", True),
+        ("docs/a?.md", "docs/ab.md", True),
+        ("DOCS/*.MD", "docs/a.md", True),
+        ("a*b*c.md", "docs/axxbyyc.md", True),
+        ("***.md", "x.md", True),
+    ]
+    for glob, path, want in cases:
+        assert ds.Glob(glob).fullmatch(path) is want, (glob, path)
+    t0 = time.perf_counter()
+    for glob, path in (
+        ("*" * 16 + "x", "a" * 60),
+        ("**" * 16 + "x", "a/" * 30),
+        ("*a" * 7 + "*b", "a" * 60),
+        ("a*" * 8 + "b", "a" * 60 + "/" + "a" * 60),
+        ("/".join(["**", "*a"] * 4) + "/x", "a/" * 40),
+    ):
+        ds.Glob(glob).fullmatch(path)
+    assert time.perf_counter() - t0 < 1.0
+    with pytest.raises(pd.DocPathError):
+        ds.Glob("*a" * 9)
+    with pytest.raises(pd.DocPathError):
+        ds.Glob("?" * 9 + ".md")
 
 
 def test_search_ranks_deterministically_and_returns_ids(tmp_path: Path) -> None:

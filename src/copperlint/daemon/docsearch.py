@@ -167,30 +167,80 @@ def _sections(real: Path, rel: str, units: list[pd.Unit]) -> list[Section]:
 # ---- selecting documents -------------------------------------------------------------------------------
 
 
-def glob_regex(glob: str) -> re.Pattern[str]:
-    """A glob over project-relative paths: ``*`` and ``?`` stay inside a folder, ``**`` crosses folders; a
-    glob with no ``/`` matches the file name in any folder. Case-insensitive."""
-    if not glob or len(glob) > 200 or "\x00" in glob or "\\" in glob or ":" in glob:
-        raise pd.DocPathError("glob: not a valid pattern")
-    parts = glob.split("/")
-    if ".." in parts or glob.startswith("/"):
-        raise pd.DocPathError("glob: must be relative to the project folder, without ..")
-    out: list[str] = []
-    i = 0
-    while i < len(glob):
-        c = glob[i]
-        if glob.startswith("**/", i):
-            out.append("(?:.*/)?")
-            i += 3
-            continue
-        if glob.startswith("**", i):
-            out.append(".*")
-            i += 2
-            continue
-        out.append("[^/]*" if c == "*" else "[^/]" if c == "?" else re.escape(c))
+MAX_WILDCARDS: Final = 8
+
+
+def _seg_match(pat: str, name: str) -> bool:
+    """``*`` and ``?`` inside one folder level; one backtrack point, so at most len(pat) * len(name) steps."""
+    i = j = 0
+    star = mark = -1
+    while j < len(name):
+        if i < len(pat) and pat[i] == "*":
+            star, mark = i, j
+            i += 1
+        elif i < len(pat) and (pat[i] == "?" or pat[i] == name[j]):
+            i += 1
+            j += 1
+        elif star >= 0:
+            mark += 1
+            j = mark
+            i = star + 1
+        else:
+            return False
+    while i < len(pat) and pat[i] == "*":
         i += 1
-    body = "".join(out)
-    return re.compile(body if "/" in glob else f"(?:.*/)?{body}", re.I | re.S)
+    return i == len(pat)
+
+
+class Glob:
+    """A glob over project-relative paths, matched without regular expressions (so no pattern can run
+    away): ``*`` and ``?`` stay inside a folder, a whole ``**`` segment crosses folders; a glob with no
+    ``/`` matches the file name in any folder. Case-insensitive."""
+
+    def __init__(self, glob: str) -> None:
+        if not glob or len(glob) > 200 or "\x00" in glob or "\\" in glob or ":" in glob:
+            raise pd.DocPathError("glob: not a valid pattern")
+        parts = glob.split("/")
+        if ".." in parts or glob.startswith("/"):
+            raise pd.DocPathError("glob: must be relative to the project folder, without ..")
+        self.name_only = "/" not in glob
+        segs = [x for x in parts if x not in ("", ".")]
+        self.segs = ["**" if x == "**" else re.sub(r"\*+", "*", x).casefold() for x in segs]
+        if (
+            sum(x.count("*") + x.count("?") for x in self.segs if x != "**") + self.segs.count("**")
+            > MAX_WILDCARDS
+        ):
+            raise pd.DocPathError(f"glob: at most {MAX_WILDCARDS} wildcards")
+        if not self.segs:
+            raise pd.DocPathError("glob: not a valid pattern")
+
+    def fullmatch(self, path: str) -> bool:
+        names = [x for x in path.casefold().split("/") if x]
+        if self.name_only:
+            return bool(names) and _seg_match(self.segs[0], names[-1])
+        pat, i, j = self.segs, 0, 0
+        star = mark = -1
+        while j < len(names):
+            if i < len(pat) and pat[i] == "**":
+                star, mark = i, j
+                i += 1
+            elif i < len(pat) and _seg_match(pat[i], names[j]):
+                i += 1
+                j += 1
+            elif star >= 0:
+                mark += 1
+                j = mark
+                i = star + 1
+            else:
+                return False
+        while i < len(pat) and pat[i] == "**":
+            i += 1
+        return i == len(pat)
+
+
+def glob_regex(glob: str) -> Glob:
+    """Kept for callers of the earlier name: a compiled glob with ``fullmatch``."""
+    return Glob(glob)
 
 
 def select(rows: list[JsonDict], kind: str | None, glob: str | None) -> list[JsonDict]:
@@ -199,7 +249,7 @@ def select(rows: list[JsonDict], kind: str | None, glob: str | None) -> list[Jso
     if kind is not None and kind not in KINDS:
         raise pd.DocPathError(f"kind: one of {', '.join(KINDS)}")
     groups = DEFAULT_GROUPS if kind is None else pd.GROUPS if kind == "all" else (kind,)
-    rx = glob_regex(glob) if glob else None
+    rx = Glob(glob) if glob else None
     keep = [r for r in rows if r["group"] in groups and (rx is None or rx.fullmatch(r["path"]))]
     return sorted(keep, key=lambda r: (pd.GROUPS.index(r["group"]), r["path"].casefold(), r["path"]))
 
