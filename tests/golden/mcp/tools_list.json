@@ -116,7 +116,7 @@
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Lint report. Summary: by_rule has only rules with findings; clean_rules ran and found nothing; inactive_rules could not run (reason); unjudged lists parts a rule skipped. Violations come fixable ones first (fixable = a placement action exists), at most 6000 chars per page: follow page.next_cursor. actionable_only drops the unfixable; since_hash adds new/resolved/changed.",
+    "description": "Lint report. Summary: by_rule has only rules with findings; clean_rules ran and found nothing; inactive_rules could not run (reason); unjudged lists parts a rule skipped. Violations come fixable ones first (fixable = a placement action exists), at most 6000 chars per page: follow page.next_cursor. Filters: tier, rule [ids], refs [refs], priority. actionable_only drops the unfixable; since_hash adds new/resolved/changed.",
     "inputSchema": {
       "$defs": {
         "cursor": {
@@ -361,7 +361,7 @@
       "$defs": {
         "action": {
           "additionalProperties": false,
-          "description": "Same shape as a fix entry. args: move_to {x_mm,y_mm,rot_deg?}; nudge|move_inward|move_out {dx_mm,dy_mm}; rotate {rot_deg}; place_adjacent {target_ref|target_id,target_pin?,side?}; swap {target_ref|target_id}; snap_to_edge {side}; legalise {max_radius_mm?}; lock {}. Name the part with ref or id.",
+          "description": "Same shape as a fix entry. args: move_to {x_mm,y_mm,rot_deg?}; nudge|move_inward|move_out {dx_mm,dy_mm}; rotate {rot_deg}; place_adjacent {target_ref|target_id,target_pin?,side? N|E|S|W}; swap {target_ref|target_id}; snap_to_edge {side N|E|S|W}; legalise {max_radius_mm?}; lock {}. Name the part with ref or id.",
           "properties": {
             "args": {
               "type": "object"
@@ -441,7 +441,7 @@
       "$defs": {
         "action": {
           "additionalProperties": false,
-          "description": "Same shape as a fix entry. args: move_to {x_mm,y_mm,rot_deg?}; nudge|move_inward|move_out {dx_mm,dy_mm}; rotate {rot_deg}; place_adjacent {target_ref|target_id,target_pin?,side?}; swap {target_ref|target_id}; snap_to_edge {side}; legalise {max_radius_mm?}; lock {}. Name the part with ref or id.",
+          "description": "Same shape as a fix entry. args: move_to {x_mm,y_mm,rot_deg?}; nudge|move_inward|move_out {dx_mm,dy_mm}; rotate {rot_deg}; place_adjacent {target_ref|target_id,target_pin?,side? N|E|S|W}; swap {target_ref|target_id}; snap_to_edge {side N|E|S|W}; legalise {max_radius_mm?}; lock {}. Name the part with ref or id.",
           "properties": {
             "args": {
               "type": "object"

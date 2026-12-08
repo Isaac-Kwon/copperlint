@@ -7,7 +7,9 @@ goes through ``BoardSessionService``. Results are deterministic: no clock values
 
 from __future__ import annotations
 
+import difflib
 import functools
+import json
 import logging
 import re
 import threading
@@ -142,8 +144,12 @@ def _error_text(err: ValidationError) -> str:
         known = schema.get("properties", {})
         extra = sorted(k for k in inst if k not in known)
         if extra:
-            return f"{_fmt_path([*path, extra[0]])}: unknown argument"
+            close = difflib.get_close_matches(extra[0], sorted(known), n=1)
+            maybe = f" (did you mean {close[0]!r}?)" if close else ""
+            return f"{_fmt_path([*path, extra[0]])}: unknown argument{maybe}"
     where = _fmt_path(path) or "arguments"
+    if err.validator == "type" and rule == "array" and not isinstance(inst, list):
+        return f"{where}: {err.message}; pass a list, e.g. [{json.dumps(inst)}]"
     if err.validator in ("oneOf", "anyOf") and not path:
         return f"{where}: {_one_of_text(err)}"
     return f"{where}: {err.message}"
@@ -978,8 +984,6 @@ def t_get_components(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
 
 
 def _json_safe(x: Any) -> Any:
-    import json
-
     return json.loads(json.dumps(x, default=str, sort_keys=True))
 
 

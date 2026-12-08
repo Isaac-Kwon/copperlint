@@ -110,6 +110,15 @@ def test_all_21_tools_valid_and_invalid(env: Env) -> None:
         assert err["message"] and not err["retryable"]
 
 
+def test_invalid_arguments_suggest_the_right_name_and_shape(client: McpClient) -> None:
+    e = client.err("get_facts", "invalid_arguments", kind=["crystals"])
+    assert e["message"] == "kind: unknown argument (did you mean 'kinds'?)"
+    e = client.err("get_lint_report", "invalid_arguments", rule="PROX-CRIT")
+    assert 'pass a list, e.g. ["PROX-CRIT"]' in e["message"]
+    e = client.err("get_facts", "invalid_arguments", zzzz=1)
+    assert e["message"] == "zzzz: unknown argument"
+
+
 def test_invalid_arguments_name_the_json_path(client: McpClient) -> None:
     e = client.err(
         "apply_actions",
