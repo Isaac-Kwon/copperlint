@@ -274,3 +274,54 @@ def test_action_at_violation_point_lands_at_the_reported_kicad_coordinate(
     after = _report(read, facts, res.final)
     assert (int(res.final.x[i]) + ox, int(res.final.y[i]) + oy) == (round(x_mm * MM), round(y_mm * MM))
     assert after["body"]["state_hash"] != rep["body"]["state_hash"]
+
+
+# -------------------------------------------------------------------------------------- pack_and_lock_group
+
+
+def _pack_board() -> tuple[BoardStatic, Placement, Routing]:
+    parts = [
+        Part("U1", w=4 * MM, h=4 * MM, x=0, y=0),
+        Part("C1", w=MM, h=MM // 2, x=15 * MM, y=0),
+        Part("C2", w=MM, h=MM // 2, x=-15 * MM, y=5 * MM),
+        Part("C3", w=MM, h=MM // 2, x=0, y=-15 * MM, locked=True),
+    ]
+    return build(parts, origin=ORIGIN)
+
+
+def test_pack_and_lock_group_packs_in_place_and_returns_locks() -> None:
+    static, pl, routing = _pack_board()
+    act = {"tool": "pack_and_lock_group", "args": {"who": "U1", "members": ["C1", "C2"], "lock": True}}
+    res = resolve_actions(_ev(static, pl, routing), [act])
+    assert res.ok
+    assert res.locks() == tuple(sorted(row(static, r) for r in ("U1", "C1", "C2")))
+    u1 = row(static, "U1")
+    for ref in ("C1", "C2"):
+        i = row(static, ref)
+        d = max(
+            abs(int(res.final.x[i]) - int(res.final.x[u1])), abs(int(res.final.y[i]) - int(res.final.y[u1]))
+        )
+        assert d < 5 * MM
+    assert int(res.final.x[u1]) == int(pl.x[u1])
+    again = resolve_actions(_ev(static, pl, routing), [act])
+    assert again.final.x.tolist() == res.final.x.tolist()
+    nolock = resolve_actions(
+        _ev(static, pl, routing), [{"tool": "pack_and_lock_group", "args": {"who": "U1", "members": ["C1"]}}]
+    )
+    assert nolock.ok and nolock.locks() == ()
+
+
+def test_pack_and_lock_group_refuses_a_frozen_member_and_bad_arguments() -> None:
+    static, pl, routing = _pack_board()
+    res = resolve_actions(
+        _ev(static, pl, routing), [{"tool": "pack_and_lock_group", "args": {"who": "U1", "members": ["C3"]}}]
+    )
+    assert res.refused is not None and res.refused.code == "locked"
+    held = resolve_actions(
+        _ev(static, pl, routing),
+        [{"tool": "pack_and_lock_group", "args": {"who": "U1", "members": ["C1"]}}],
+        held=[static.footprints[row(static, "C1")].key],
+    )
+    assert held.refused is not None and held.refused.code == "held"
+    bad = resolve_actions(_ev(static, pl, routing), [{"tool": "pack_and_lock_group", "args": {"who": "U1"}}])
+    assert bad.results[0].error is not None and bad.results[0].error.code == "invalid_arguments"

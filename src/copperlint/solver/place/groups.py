@@ -17,7 +17,7 @@ class Group:
     """A set of rows that can move as one body. ``macro`` groups never move any other way."""
 
     id: str
-    kind: str  # "intent" | "decap" | "xtal"
+    kind: str  # "intent" | "decap" | "xtal" | "body"
     lead: int
     members: tuple[int, ...]
     macro: bool = False
@@ -60,7 +60,12 @@ def derive(
     """
     index = static.index
     cand: list[Group] = []
+    body_rows = {r for b in cons.bodies for r in b.members}
+    for b in cons.bodies:  # bodies first, so an intent macro or soft group never takes their rows
+        cand.append(Group(b.id, "body", b.lead, b.members, True))
     for g in cons.groups:
+        if g.macro and body_rows.intersection(g.members):
+            continue
         cand.append(Group(g.id, "intent", g.lead, g.members, g.macro))
     by_ic: dict[int, dict[int, str | None]] = {}
     for d in facts.get("decap_candidates", ()):
@@ -89,7 +94,7 @@ def derive(
         if len(members) > 1:
             tg = tuple((c, None) for c in members if c != xt)
             cand.append(Group(f"xtal:{static.footprints[xt].key}", "xtal", xt, members, False, tg))
-    cand.sort(key=lambda g: g.id)
+    cand.sort(key=lambda g: (g.kind != "body", g.id))
     taken: dict[int, str] = {}
     notes: list[str] = []
     out: list[Group] = []

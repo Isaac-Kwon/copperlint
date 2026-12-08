@@ -63,6 +63,8 @@ def snap_anchors(
         r = a.row
         assert r is not None
         ref = obj.static.footprints[r].ref
+        if "out_of_scope" in cons.reasons[r]:
+            continue
         if any(why in FROZEN_BY_USER for why in cons.reasons[r]):
             notes.append(f"{ref}: anchor {a.entry} not applied, part is locked or held")
             continue
@@ -104,6 +106,8 @@ def snap_edge_tabs(obj: Objective, cons: Constraints, rec: Recorder) -> tuple[li
     poses = [obj.pose(i) for i in range(obj.n)]
     for r in off_edge_rows(fps, outline, poses):
         ref = fps[r].ref
+        if "out_of_scope" in cons.reasons[r]:
+            continue
         if any(why in FROZEN_BY_USER for why in cons.reasons[r]):
             notes.append(f"{ref}: edge tab is off the board edge; not moved, part is locked or held")
             continue

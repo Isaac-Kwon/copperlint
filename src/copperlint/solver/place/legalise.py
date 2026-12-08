@@ -322,6 +322,8 @@ def legalise_row(
 
     def prefilter(strict: bool) -> Callable[[int, int, int], bool]:
         def ok(x: int, y: int, rot: int) -> bool:
+            if not cons.tether_ok(row, x, y):
+                return False
             if not _on_board(shapes, row, x, y, rot, side, oline, strict):
                 return False
             placed = shapes.placed(row, x, y, rot, side)
@@ -398,8 +400,10 @@ def _free_site(
                 x, y = cx + i * spacing, cy + j * spacing
                 for rot in rots:
                     enumerated += 1
-                    if (x, y, rot) == (x0, y0, rot0) or not _on_board(
-                        shapes, row, x, y, rot, side, oline, strict
+                    if (
+                        (x, y, rot) == (x0, y0, rot0)
+                        or not cons.tether_ok(row, x, y)
+                        or not _on_board(shapes, row, x, y, rot, side, oline, strict)
                     ):
                         continue
                     placed = shapes.placed(row, x, y, rot, side)
@@ -456,8 +460,10 @@ def push_row(
                 x, y = cx + i * spacing, cy + j * spacing
                 for rot in rots:
                     enumerated += 1
-                    if (x, y, rot) == (x0, y0, rot0) or not _on_board(
-                        shapes, row, x, y, rot, side, oline, False
+                    if (
+                        (x, y, rot) == (x0, y0, rot0)
+                        or not cons.tether_ok(row, x, y)
+                        or not _on_board(shapes, row, x, y, rot, side, oline, False)
                     ):
                         continue
                     placed = shapes.placed(row, x, y, rot, side)
