@@ -224,6 +224,8 @@ def check_actions(actions: Sequence[Mapping[str, Any]]) -> None:
             else:
                 text = f"{base}.{text}"
             raise _bad_args(text)
+        if tool == "pack_and_lock_group":
+            continue  # who / members name the parts
         if sum(k in args for k in ("ref", "id")) != 1:
             raise _bad_args(f"{base}: exactly one of ref or id is required")
         pair = schemas.XOR_TARGET.get(tool)
@@ -1458,6 +1460,15 @@ def t_get_flow(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
 def t_run_placer(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
     s = _session(env, ms, args)
     _write_gate(env, ms, s.info(), step=True)
+    if "scope" in args or "slack" in args:
+        job = s.run_placer(
+            args["mode"],
+            int(args.get("seed", 1)),
+            ms.actor,
+            args.get("scope"),
+            str(args.get("slack", "plan")),
+        )
+        return {"session": s.sid, "job": job}
     return {"session": s.sid, "job": s.run_placer(args["mode"], int(args.get("seed", 1)), ms.actor)}
 
 
@@ -1670,6 +1681,39 @@ def t_propose_intent(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
     return out
 
 
+# ---- staged assembly ------------------------------------------------------------------------------
+
+
+def t_get_assembly(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
+    s = _session(env, ms, args)
+    _not_report(s.info())
+    kind = str(args.get("kind", "card"))
+    out = s.get_assembly(kind, args.get("cluster"), args.get("cursor"), ms.actor)
+    if out.get("state_hash"):
+        env.note_state(s.sid, out["state_hash"])
+    return out
+
+
+def t_assembly_step(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
+    s = _session(env, ms, args)
+    _write_gate(env, ms, s.info(), step=True)
+    out = s.assembly_step(args, ms.actor, args.get("source"))
+    n = int(out.get("auto", {}).get("steps", 0)) if args["answer"] == "auto" else 1
+    ms.session_steps += max(1, n) if out.get("result") in ("committed", "rolled_back", "running") else 0
+    if ms.explicit_txn:
+        ms.txn_steps += 1
+    card = out.get("card")
+    if isinstance(card, dict) and card.get("state_hash"):  # pyright: ignore[reportUnknownMemberType]
+        env.note_state(s.sid, card["state_hash"])
+    return out
+
+
+def t_propose_assembly(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
+    s = _session(env, ms, args)
+    _write_gate(env, ms, s.info())
+    return s.propose_assembly(args, ms.actor)
+
+
 HANDLERS: dict[str, Handler] = {
     "list_sessions": t_list_sessions,
     "open_session": t_open_session,
@@ -1696,6 +1740,9 @@ HANDLERS: dict[str, Handler] = {
     "export_copy": t_export_copy,
     "get_planner_context": t_get_planner_context,
     "propose_intent": t_propose_intent,
+    "get_assembly": t_get_assembly,
+    "assembly_step": t_assembly_step,
+    "propose_assembly": t_propose_assembly,
 }
 
 

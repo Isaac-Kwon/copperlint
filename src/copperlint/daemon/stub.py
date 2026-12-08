@@ -258,8 +258,33 @@ class StubSession:
     def skip_stage(self, stage: str, by: str | None, note: str, skip: bool) -> JsonDict:
         _nope("the flow")
 
-    def run_placer(self, mode: str, seed: int, actor: str) -> str:
+    def run_placer(
+        self, mode: str, seed: int, actor: str, scope: Mapping[str, Any] | None = None, slack: str = "plan"
+    ) -> str:
         _nope("the placer")
+
+    def get_assembly(
+        self, kind: str, cluster: str | None, cursor: str | None, actor: str = "cli"
+    ) -> JsonDict:
+        _nope("the assembly plan")
+
+    def assembly_step(self, args: Mapping[str, Any], actor: str, source: str | None = None) -> JsonDict:
+        _nope("the assembly plan")
+
+    def propose_assembly(self, args: Mapping[str, Any], actor: str) -> JsonDict:
+        _nope("the assembly plan")
+
+    def set_assembly_review(self, state: str, by: str, actor: str) -> JsonDict:
+        _nope("the assembly plan")
+
+    def assembly_shapes(self, focus: str | None = None) -> JsonDict:
+        _nope("the assembly plan")
+
+    def render_assembly_overlays(self, parts: Sequence[str], focus: str | None, actor: str) -> JsonDict:
+        _nope("the assembly plan")
+
+    def clear_assembly_overlays(self, actor: str) -> JsonDict:
+        _nope("the assembly plan")
 
     def planner_inputs(self) -> PlannerInputs:
         _nope("planner tools")

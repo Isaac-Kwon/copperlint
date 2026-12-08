@@ -403,6 +403,8 @@ class BoardSession:
         self._drc_reports: dict[str, Mapping[str, Any]] = {}
         self._drc_running: str | None = None
         self._place_running: str | None = None
+        self._asm_overlays: set[str] = set()
+        """Overlay items of the assembly plan (regions, bodies); the lint markers never delete them."""
         self._board_sig: tuple[int, int] | None = None
         self._base_file_changed = False
         self._uuid_diff_seen: frozenset[str] | None = None
@@ -1798,7 +1800,11 @@ class BoardSession:
 
     def _overlay_ids(self) -> tuple[str, ...]:
         assert self._bridge is not None
-        return tuple(c.uuid for c in self._bridge.created_items() if c.kind == "overlay")
+        return tuple(
+            c.uuid
+            for c in self._bridge.created_items()
+            if c.kind == "overlay" and c.uuid not in self._asm_overlays
+        )
 
     def apply(
         self,
@@ -2393,7 +2399,9 @@ class BoardSession:
         self._emit("flow", stage=stage, skipped=skip)
         return self.flow()
 
-    def run_placer(self, mode: str, seed: int, actor: str) -> str:
+    def run_placer(
+        self, mode: str, seed: int, actor: str, scope: Mapping[str, Any] | None = None, slack: str = "plan"
+    ) -> str:
         """Start a placer job on the board as it is now; the result is applied as one undoable step.
 
         Parts held by the session (moved by the user, or locked) stay where they are, and so do parts with
@@ -2436,6 +2444,8 @@ class BoardSession:
                 held=tuple(sorted(fp.key for fp in static.footprints if fp.fp_uuid in held - parked)),
                 max_candidates=DEFAULT_BUDGET,
             )
+            if scope is not None:
+                cfg = self._scoped_config(cfg, scope, slack, static, placement)
             start = str(self._report["body"]["state_hash"])
             job = self._jobs.new("place", self.sid, mode=mode, seed=seed, actor=actor)
             self._place_running = job.id
@@ -2562,6 +2572,227 @@ class BoardSession:
             "txn": self._txn_view(tx, outcome),
             "checkpoint": self._session.checkpoints[-1].id if self._session.checkpoints else 0,
         }
+
+    # ================================================================== staged assembly
+
+    def _scoped_config(
+        self, cfg: Any, scope: Mapping[str, Any], slack: str, static: BoardStatic, placement: Placement
+    ) -> Any:
+        """``run_placer`` with a scope: only the named parts may move; with ``slack: plan`` each part of a
+        staged or placed cluster is tethered to where it is, at the plan's slack for that state."""
+        from copperlint.assembling import AssemblyError
+        from copperlint.intent.assembly import model as amodel
+        from copperlint.rules.tokens import resolve_token
+
+        rows: set[int] = set()
+        plan = None
+        doc = self._assembly().plan_doc()
+        if doc is not None:
+            try:
+                plan = amodel.load_plan(
+                    doc,
+                    static,
+                    self._lint_intent,
+                    board_file=self._board_path.name if self._board_path else None,
+                )
+            except amodel.PlanError as exc:
+                raise ServiceError(exc.code, f"{exc.path}: {exc.message}") from exc
+        if "cluster" in scope:
+            if plan is None:
+                raise ServiceError("no_plan", "there is no assembly plan for a cluster scope")
+            top = plan.cluster(str(scope["cluster"]))
+            if top is None:
+                raise ServiceError("unknown_cluster", f"no cluster {scope['cluster']}")
+            stack = [top]
+            while stack:
+                c = stack.pop()
+                rows |= set(c.rows)
+                stack += [x for x in (plan.cluster(i) for i in c.children) if x is not None]
+        else:
+            for tok in scope.get("refs", scope.get("ids", ())):
+                row = static.index.get(tok)
+                if row is None:
+                    row = resolve_token(static, self._lint_intent, tok)
+                if row is None:
+                    raise ServiceError(
+                        "unknown_component", f"no unique component {tok!r}", details={"ids": [tok]}
+                    )
+                rows.add(row)
+        del AssemblyError
+        tethers: list[tuple[str, int, int, int]] = []
+        if slack == "plan" and plan is not None:
+            state = {m.row: c.status for c in plan.clusters for m in c.members if m.row is not None}
+            for r in sorted(rows):
+                st = {"staged": "assemble", "placed": "floorplan"}.get(state.get(r, ""))
+                radius = plan.slack_nm(r, st) if st else None
+                if radius is not None:
+                    tethers.append(
+                        (static.footprints[r].key, int(placement.x[r]), int(placement.y[r]), radius)
+                    )
+        return replace(
+            cfg, scope=tuple(sorted(static.footprints[r].key for r in rows)), tethers=tuple(tethers)
+        )
+
+    def assembly_plan_path(self) -> Path | None:
+        """``assembly.yaml`` beside the intent file (or the default ``copperlint/`` folder of the board)."""
+        path = self._intent_path
+        if path is None and self._board_path is not None:
+            path = self._board_path.parent / "copperlint" / "design_intent.yaml"
+        return None if path is None else Path(path).parent / "assembly.yaml"
+
+    def _assembly(self) -> Any:
+        svc = getattr(self, "_asm_service", None)
+        if svc is None:
+            from copperlint.daemon.assembly import AssemblyService
+
+            svc = AssemblyService(self)
+            self._asm_service = svc
+        return svc
+
+    def assembly_snapshot(self) -> Any:
+        """The board as the assembly runner needs it (worker thread): static, poses, inputs, frozen rows."""
+        from copperlint.assembling import Snapshot
+        from copperlint.flow.inputs import off_board_rows
+
+        def run() -> Any:
+            self._require_board()
+            with self._errors():
+                self._ensure_fresh()
+            assert self._read is not None and self._live is not None and self._session is not None
+            assert self._ruleset is not None
+            static = self._read.static
+            placement = self._placement_of(self._live)
+            held = self._session.held()
+            off = set(off_board_rows(static, placement))
+            parked = {i for i in off if static.footprints[i].fp_uuid in held - self._held_on_purpose}
+            frozen = {i for i, fp in enumerate(static.footprints) if fp.fp_uuid in held} - parked
+            return Snapshot(
+                static, placement, self._read.routing, self._lint_intent, self._fab_doc, self._ruleset,
+                self._facts, frozenset(frozen), frozenset(parked),
+                str(self._report["body"]["state_hash"]),
+                int(self._report["body"]["summary"]["hard"]),
+                self._board_path.name if self._board_path is not None else "",
+            )  # fmt: skip
+
+        return self._call(run, AGENT_PRIORITY)
+
+    def assembly_commit(
+        self, poses: Mapping[int, tuple[int, int, int]], label: str, release: Sequence[int],
+        expected_state: str, actor: str,
+    ) -> Any:  # fmt: skip
+        """One assembly step as one undoable commit with the HARD gate; refuses a stale state or an open
+        transaction (a step needs its own gate)."""
+        from copperlint.assembling import Commit
+
+        def run() -> Any:
+            self._check_write(actor)
+            with self._errors():
+                self._ensure_fresh()
+            assert self._session is not None and self._read is not None
+            if str(self._report["body"]["state_hash"]) != expected_state:
+                raise ServiceError(
+                    "stale_state", "the board changed since the card", retryable=True,
+                    details={"current_state_hash": self._report["body"]["state_hash"]},
+                )  # fmt: skip
+            if self._session.open_transaction is not None:
+                raise ServiceError(
+                    "transaction_open", "a transaction is open; commit or roll it back first",
+                    details={"owner": self._tx_owner},
+                )  # fmt: skip
+            static = self._read.static
+            ox, oy = static.origin
+            held = self._session.held()
+            transforms = tuple(
+                FootprintTransform(static.footprints[r].fp_uuid, x=p[0] + ox, y=p[1] + oy, rot=p[2])
+                for r, p in sorted(poses.items())
+                if static.footprints[r].fp_uuid not in held or r in release
+            )
+            if not transforms:
+                return Commit(True, None, None, 0)
+            placed = sorted(static.footprints[r].fp_uuid for r in release)
+            result, tx, outcome = self._run_step(
+                Step(transforms=transforms, message=label), actor, label, release=placed
+            )
+            ok = outcome is None or outcome.committed
+            if placed and ok:
+                self._session.session_held.difference_update(placed)
+                if self._log is not None:
+                    self._log.append("hold_released", ids=placed, reason="parked_part_placed")
+                self._publish_snapshot()
+            return Commit(
+                ok, None if outcome is None else outcome.hard_before,
+                None if outcome is None else outcome.hard_after, len(result.moved), self._txn_view(tx, outcome),  # noqa: E501
+            )  # fmt: skip
+
+        return self._call(run, AGENT_PRIORITY if is_agent(actor) else HUMAN_PRIORITY)
+
+    def get_assembly(
+        self, kind: str, cluster: str | None, cursor: str | None, actor: str = "cli"
+    ) -> JsonDict:
+        out = self._assembly().get(kind, cluster, cursor, actor)
+        return {"session": self.sid, **out}
+
+    def assembly_step(self, args: Mapping[str, Any], actor: str, source: str | None = None) -> JsonDict:
+        self._require_board()
+        return {"session": self.sid, **self._assembly().step(args, actor, source)}
+
+    def propose_assembly(self, args: Mapping[str, Any], actor: str) -> JsonDict:
+        self._require_board()
+        return {"session": self.sid, **self._assembly().propose(args, actor)}
+
+    def set_assembly_review(self, state: str, by: str, actor: str) -> JsonDict:
+        self._require_board()
+        return self._assembly().set_review(state, by, actor)
+
+    def assembly_shapes(self, focus: str | None = None) -> JsonDict:
+        return self._assembly().shapes(focus, "cli")
+
+    def render_assembly_overlays(self, parts: Sequence[str], focus: str | None, actor: str) -> JsonDict:
+        """Regions and staged bodies of the plan as overlay polygons, one step. Tracked apart from the lint
+        markers, which never delete them."""
+        from copperlint.bridge.kicad_ipc.port import OverlayPolygon
+
+        shapes = self._assembly().shapes(focus, actor)["shapes"]
+        want = {"regions": "region", "bodies": "body"}
+        kinds = {want[p] for p in parts if p in want} or set(want.values())
+
+        def run() -> JsonDict:
+            self._check_write(actor)
+            assert self._bridge is not None
+            if self._bridge.overlay_layer is None:
+                raise ServiceError("overlay_layer_not_set", "no overlay layer chosen",
+                                   hint="pick an overlay layer in the copperlint window")  # fmt: skip
+            old = tuple(self._asm_overlays)
+            specs = tuple(
+                OverlayPolygon(tuple((mm_to_nm(x), mm_to_nm(y)) for x, y in sh["points_mm"]), MARKER_WIDTH_NM)
+                for sh in shapes
+                if sh["kind"] in kinds
+            )
+            result, _tx, _outcome = self._run_step(
+                Step(create=specs, delete=old, message="copperlint: assembly overlays"),
+                actor,
+                "assembly overlays",
+            )
+            self._asm_overlays = {c.uuid for c in result.created}
+            self._publish_snapshot()
+            return {"session": self.sid, "created": len(result.created), "deleted": len(result.deleted)}
+
+        return self._call(run, AGENT_PRIORITY if is_agent(actor) else HUMAN_PRIORITY)
+
+    def clear_assembly_overlays(self, actor: str) -> JsonDict:
+        def run() -> JsonDict:
+            self._check_write(actor)
+            ids = tuple(self._asm_overlays)
+            result, _tx, _outcome = self._run_step(
+                Step(delete=ids, message="copperlint: clear assembly overlays"),
+                actor,
+                "clear assembly overlays",
+            )
+            self._asm_overlays = set()
+            self._publish_snapshot()
+            return {"session": self.sid, "deleted": len(result.deleted), "missing": len(result.missing)}
+
+        return self._call(run, AGENT_PRIORITY if is_agent(actor) else HUMAN_PRIORITY)
 
     def export_copy(self, dest: Path | None) -> JsonDict:
         def run() -> JsonDict:

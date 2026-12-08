@@ -1,0 +1,1334 @@
+"""The assembly runner: a state machine over a ``Backend`` (plan file, board snapshot, one commit per step).
+
+The engine walks the plan (``intent.assembly``), prepares one step at a time with the pure solver pieces
+(``solver.assemble``), turns it into a small *card*, applies an answer through the backend as one undoable
+commit and records the result in the plan's ``progress`` (outside ``plan_hash``). It imports no KiCad, network
+or file module: every read and write goes through the ``Backend`` protocol (the daemon adapter in
+``daemon/assembly.py``, the offline CLI, the tests).
+
+Step ids: ``<st|fl|fi>:<cluster id or "loose">:<attempt>``. The seed of a step is derived from the plan seed
+and its id only, so a step does not depend on other steps.
+"""
+
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+import time
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Any, Final, Protocol
+
+import numpy as np
+
+from copperlint.core.model import BoardStatic, Placement, Polygon, Routing
+from copperlint.core.units import mm_to_nm, nm_to_mm
+from copperlint.intent.assembly import edits, model
+from copperlint.intent.assembly.model import Cluster, Plan, PlanError
+from copperlint.intent.assembly.params import from_doc as params_from_doc
+from copperlint.intent.assembly.propose import part_area, propose_plan
+from copperlint.rules.registry import RuleSet
+from copperlint.solver.actions import frozen_rows
+from copperlint.solver.assemble import policy
+from copperlint.solver.assemble.body import (
+    BodyRequest,
+    Candidate,
+    ChildBody,
+    Region,
+    body_box,
+    body_candidates,
+    make_rel,
+    rigid_poses,
+)
+from copperlint.solver.assemble.stage import NoStagingSpace, StageRequest, stage_cluster
+from copperlint.solver.assemble.subboard import local_lint
+from copperlint.solver.place.config import PlaceConfig
+from copperlint.solver.place.constraints import grid_of
+from copperlint.solver.place.geom import Shapes, outline_box
+from copperlint.solver.place.objective import Objective
+
+__all__ = [
+    "Assembler",
+    "AssemblyError",
+    "Backend",
+    "Commit",
+    "Pose",
+    "Snapshot",
+    "movable_share",
+    "step_seed",
+]
+
+Pose = tuple[int, int, int]
+CARD_BUDGET: Final = 1500
+SUMMARY_BUDGET: Final = 1000
+MOVABLE_MIN_PERMILLE: Final = 100
+"""Below this share of movable parts the board is held (heuristic, A0.1)."""
+LOG_KEEP: Final = 50
+NEEDS_PERSON_FAILS: Final = 2
+FILL_BUDGET: Final = 400_000
+"""Candidate evaluations of the fill step (heuristic)."""
+PAGE: Final = 20
+
+
+class AssemblyError(Exception):
+    """A runner problem with a contract error code (the daemon maps it to a ``ServiceError``)."""
+
+    def __init__(
+        self, code: str, message: str, *, details: dict[str, Any] | None = None, retryable: bool | None = None
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.details = details
+        self.retryable = retryable
+
+
+@dataclass(frozen=True)
+class Snapshot:
+    """The board as the session holds it, plus what the runner must not move."""
+
+    static: BoardStatic
+    placement: Placement
+    routing: Routing
+    intent: Mapping[str, Any]
+    fab: Mapping[str, Any]
+    ruleset: RuleSet
+    facts: Mapping[str, Any]
+    frozen: frozenset[int]
+    """Rows the session froze (held, except parked parts)."""
+    parked: frozenset[int]
+    """Held rows that sit off the board: movable; a committed step that places one ends its hold."""
+    state_hash: str
+    hard: int
+    board_file: str
+
+
+@dataclass(frozen=True)
+class Commit:
+    committed: bool
+    hard_before: int | None
+    hard_after: int | None
+    moved: int
+    txn: dict[str, Any] | None = None
+
+
+class Backend(Protocol):
+    actor: str
+
+    def snapshot(self) -> Snapshot: ...
+    def read_plan(self) -> dict[str, Any] | None: ...
+    def write_plan(self, doc: dict[str, Any]) -> None: ...
+    def plan_path(self) -> str: ...
+    def commit(
+        self, poses: Mapping[int, Pose], label: str, release: Sequence[int], expected_state: str
+    ) -> Commit: ...
+    def now(self) -> str | None: ...
+
+
+def step_seed(base: int, step_id: str, override: int | None = None) -> int:
+    if override is not None:
+        return override
+    d = hashlib.sha256(f"{base}:{step_id}".encode()).digest()
+    return int.from_bytes(d[:8], "big") % (2**31)
+
+
+def _fixed_rows(snap: Snapshot) -> set[int]:
+    """Rows the runner never moves: KiCad and intent locks, anchors, edge tabs and the session's holds."""
+    out = set(frozen_rows(snap.static, snap.placement, snap.intent)) | set(snap.frozen)
+    out |= {i for i, fp in enumerate(snap.static.footprints) if fp.edge_tab is not None}
+    return out
+
+
+def movable_share(snap: Snapshot) -> int:
+    n = len(snap.static.footprints)
+    if n == 0:
+        return 1000
+    return (n - len(_fixed_rows(snap) - set(snap.parked))) * 1000 // n
+
+
+def _pose(pl: Placement, r: int) -> Pose:
+    return (int(pl.x[r]), int(pl.y[r]), int(pl.rot[r]))
+
+
+@dataclass
+class _Prepared:
+    step_id: str
+    phase: str
+    cid: str | None
+    key: tuple[str, str, str, tuple[int, ...]]
+    card: dict[str, Any]
+    view: dict[str, Any]
+    poses: dict[int, Pose]
+    body: dict[str, Any] | None = None
+    rows: tuple[int, ...] = ()
+    time_capped: bool = False
+    candidates: tuple[Candidate, ...] = ()
+    fill_rows: tuple[int, ...] = ()
+
+
+@dataclass
+class _Ctx:
+    snap: Snapshot
+    doc: dict[str, Any]
+    plan: Plan
+
+
+@dataclass
+class Assembler:
+    backend: Backend
+    _prep: _Prepared | None = field(default=None, repr=False)
+
+    # ------------------------------------------------------------------ loading
+
+    def _load(self, *, repair: bool = True) -> _Ctx | None:
+        snap = self.backend.snapshot()
+        doc = self.backend.read_plan()
+        if doc is None:
+            return None
+        try:
+            plan = model.load_plan(doc, snap.static, snap.intent, board_file=snap.board_file)
+        except PlanError as exc:
+            raise AssemblyError(exc.code, f"{exc.path}: {exc.message}") from exc
+        ctx = _Ctx(snap, copy.deepcopy(dict(doc)), plan)
+        if repair and self._repair(ctx):
+            plan = model.load_plan(ctx.doc, snap.static, snap.intent, board_file=snap.board_file)
+            ctx = _Ctx(snap, ctx.doc, plan)
+        return ctx
+
+    def _save(self, ctx: _Ctx) -> _Ctx:
+        out = model.normalize(ctx.doc, ctx.snap.static)
+        self.backend.write_plan(out)
+        plan = model.load_plan(out, ctx.snap.static, ctx.snap.intent, board_file=ctx.snap.board_file)
+        return _Ctx(ctx.snap, out, plan)
+
+    @staticmethod
+    def _prog(doc: dict[str, Any], plan: Plan | None = None) -> dict[str, Any]:
+        p = doc.get("progress")
+        if not isinstance(p, dict):
+            p = {}
+            doc["progress"] = p
+        p.setdefault(
+            "seed", plan.params.seed if plan is not None else params_from_doc(doc.get("params")).seed
+        )
+        for k, v in (("attempts", {}), ("bodies", {}), ("log", []), ("fails", {}), ("seeds", {})):
+            p.setdefault(k, copy.deepcopy(v))
+        return p
+
+    @staticmethod
+    def _cdoc(doc: dict[str, Any], cid: str) -> dict[str, Any]:
+        for c in doc["clusters"]:
+            if c["id"] == cid:
+                return c
+        raise AssemblyError("unknown_cluster", f"no cluster {cid}")
+
+    def _repair(self, ctx: _Ctx) -> bool:
+        """Reconcile the file with the board (contract 1.6, 3.7). True when the document changed."""
+        doc, plan, snap = ctx.doc, ctx.plan, ctx.snap
+        prog = self._prog(doc, plan)
+        bodies: dict[str, Any] = prog["bodies"]
+        changed = False
+        by_id = {c.id: c for c in plan.clusters}
+        for c in plan.clusters:
+            cd = self._cdoc(doc, c.id)
+            st = cd.get("status", "todo")
+            if st in ("staged", "placed") and c.id not in bodies and not self._covered(plan, c, bodies):
+                cd["status"] = "todo"
+                changed = True
+        for cid in [k for k in bodies if k not in by_id]:
+            del bodies[cid]
+            changed = True
+        grid = grid_of(snap.static, snap.intent)[0]
+        for cid in sorted(bodies):
+            body = bodies[cid]
+            c = by_id[cid]
+            lead = snap.static.index.get(body["lead"])
+            if lead is None:
+                continue
+            frame = tuple(body["frame"])
+            rel = {snap.static.index[k]: tuple(v) for k, v in body["rel"].items() if k in snap.static.index}
+            want = rigid_poses(frame, rel)  # type: ignore[arg-type]
+            dropped = set(body.get("dropped", []))
+            new: list[str] = []
+            for r, w in want.items():
+                key = snap.static.footprints[r].key
+                if key in dropped:
+                    continue
+                x, y, rot = _pose(snap.placement, r)
+                if abs(x - w[0]) > grid or abs(y - w[1]) > grid or (rot - w[2]) % 360_000 != 0:
+                    new.append(key)
+            if not new:
+                continue
+            dropped |= set(new)
+            prog["held"] = sorted(set(prog.get("held", [])) | set(new))
+            body["dropped"] = sorted(dropped)
+            changed = True
+            if c.status == "staged":
+                rest = [
+                    snap.static.footprints[r].key
+                    for r in want
+                    if snap.static.footprints[r].key not in dropped
+                ]
+                if self._local_hard(snap, rest) > 0:
+                    self._cdoc(doc, cid)["status"] = "todo"
+                    del bodies[cid]
+        return changed
+
+    @staticmethod
+    def _covered(plan: Plan, c: Cluster, bodies: Mapping[str, Any]) -> bool:
+        """A cluster staged or placed inside an ancestor's body has none of its own."""
+        by_id = {x.id: x for x in plan.clusters}
+        cur = by_id.get(c.parent) if c.parent else None
+        while cur is not None:
+            if cur.id in bodies:
+                return True
+            cur = by_id.get(cur.parent) if cur.parent else None
+        return False
+
+    @staticmethod
+    def _local_hard(snap: Snapshot, keys: Sequence[str]) -> int:
+        obj = Objective.create(
+            snap.static, snap.placement, snap.routing, dict(snap.intent), snap.fab, snap.ruleset, snap.facts,
+            PlaceConfig(drift_check="off"),
+        )  # fmt: skip
+        return local_lint(obj, keys)[0][0]
+
+    # ------------------------------------------------------------------ the walk
+
+    @staticmethod
+    def _eff_children(plan: Plan, c: Cluster) -> list[Cluster]:
+        out: list[Cluster] = []
+        for cid in c.children:
+            ch = plan.cluster(cid)
+            if ch is None:
+                continue
+            if ch.status == "skipped":
+                out.extend(Assembler._eff_children(plan, ch))
+            else:
+                out.append(ch)
+        return out
+
+    @staticmethod
+    def _roots(plan: Plan) -> list[Cluster]:
+        roots = sorted((c for c in plan.clusters if c.parent is None), key=lambda c: (c.order, c.id))
+        out: list[Cluster] = []
+        for r in roots:
+            if r.status == "skipped":
+                out.extend(Assembler._eff_children(plan, r))
+            else:
+                out.append(r)
+        return out
+
+    @staticmethod
+    def _post(plan: Plan, c: Cluster) -> list[Cluster]:
+        out: list[Cluster] = []
+        for ch in Assembler._eff_children(plan, c):
+            out.extend(Assembler._post(plan, ch))
+        out.append(c)
+        return out
+
+    def _next(self, plan: Plan, doc: Mapping[str, Any]) -> tuple[str, Cluster | None] | None:
+        """``(phase, cluster)`` of the next step, ``None`` when the run is over."""
+        roots = self._roots(plan)
+        if plan.params.interleave:
+            for r in roots:
+                for c in self._post(plan, r):
+                    if c.status == "todo":
+                        return "st", c
+                if r.status == "staged":
+                    return "fl", r
+        else:
+            for r in roots:
+                for c in self._post(plan, r):
+                    if c.status == "todo":
+                        return "st", c
+            for r in roots:
+                if r.status == "staged":
+                    return "fl", r
+        if self._fill_pending(plan, doc):
+            return "fi", None
+        return None
+
+    def _fill_rows(self, plan: Plan, doc: Mapping[str, Any]) -> list[int]:
+        bodies = (doc.get("progress") or {}).get("bodies") or {}
+        inside: set[str] = set()
+        for b in bodies.values():
+            inside |= set(b["rel"])
+        rows = set(plan.loose)
+        for c in plan.clusters:
+            if c.status == "skipped":
+                rows |= set(c.rows)
+        by_key = {}
+        return sorted(r for r in rows if r is not None and self._key_of(plan, r, by_key) not in inside)
+
+    @staticmethod
+    def _key_of(plan: Plan, row: int, cache: dict[int, str]) -> str:
+        if not cache:
+            for c in plan.clusters:
+                for m in c.members:
+                    if m.row is not None:
+                        cache[m.row] = m.id
+        return cache.get(row, f"#{row}")
+
+    def _fill_pending(self, plan: Plan, doc: Mapping[str, Any]) -> bool:
+        if (doc.get("progress") or {}).get("fill") in ("done", "skipped"):
+            return False
+        return bool(self._fill_rows(plan, doc))
+
+    @staticmethod
+    def _counts(plan: Plan) -> dict[str, int]:
+        out: dict[str, int] = dict.fromkeys(("todo", "staged", "placed", "skipped"), 0)
+        for c in plan.clusters:
+            out[c.status] += 1
+        return out
+
+    def _progress_numbers(self, plan: Plan, doc: Mapping[str, Any]) -> tuple[int, int]:
+        counts = self._counts(plan)
+        roots = [c for c in plan.clusters if c.parent is None]
+        fill = (
+            1
+            if (doc.get("progress") or {}).get("fill") not in ("skipped",)
+            and (self._fill_rows(plan, doc) or (doc.get("progress") or {}).get("fill") == "done")
+            else 0
+        )
+        total = len(plan.clusters) + len(roots) + fill
+        done = counts["staged"] + counts["placed"] + counts["skipped"]
+        done += sum(1 for c in roots if c.status in ("placed", "skipped"))
+        done += 1 if (doc.get("progress") or {}).get("fill") in ("done", "skipped") and fill else 0
+        return min(done + 1, max(total, 1)), max(total, 1)
+
+    # ------------------------------------------------------------------ preparing a step
+
+    def _step_id(self, prog: Mapping[str, Any], phase: str, cid: str | None) -> tuple[str, str, int]:
+        key = f"{phase}:{cid or 'loose'}"
+        n = int(prog["attempts"].get(key, 0))
+        return f"{key}:{n + 1}", key, n
+
+    def _blocked(self, ctx: _Ctx) -> str | None:
+        snap = ctx.snap
+        if len(snap.placement.outline.outer.pts) < 3:
+            return "no_outline"
+        if self._counts(ctx.plan)["staged"] + self._counts(ctx.plan)["placed"] == 0:
+            if movable_share(snap) < MOVABLE_MIN_PERMILLE:
+                return "held"
+        return None
+
+    def prepare(self, ctx: _Ctx) -> _Prepared | None:
+        nxt = self._next(ctx.plan, ctx.doc)
+        if nxt is None:
+            return None
+        phase, c = nxt
+        prog = self._prog(ctx.doc, ctx.plan)
+        step_id, key, n = self._step_id(prog, phase, c.id if c else None)
+        pkey = (ctx.snap.state_hash, ctx.plan.plan_hash, step_id, tuple(sorted(ctx.snap.frozen)))
+        if self._prep is not None and self._prep.key == pkey:
+            return self._prep
+        seed = step_seed(int(prog["seed"]), step_id, prog["seeds"].get(key))
+        if phase == "st":
+            assert c is not None
+            prep = self._prepare_stage(ctx, c, step_id, n, seed)
+        elif phase == "fl":
+            assert c is not None
+            prep = self._prepare_floor(ctx, c, step_id, n, seed)
+        else:
+            prep = self._prepare_fill(ctx, step_id, n, seed)
+        prep.key = pkey
+        self._prep = prep
+        return prep
+
+    # -- stage
+
+    def _bodies_of(self, ctx: _Ctx, kids: Sequence[Cluster]) -> tuple[list[ChildBody], set[int]]:
+        snap = ctx.snap
+        bodies = self._prog(ctx.doc, ctx.plan)["bodies"]
+        out: list[ChildBody] = []
+        used: set[int] = set()
+        for ch in kids:
+            b = bodies.get(ch.id)
+            if b is None or ch.status != "staged":
+                continue
+            lead = snap.static.index.get(b["lead"])
+            dropped = set(b.get("dropped", []))
+            rows = tuple(
+                sorted(snap.static.index[k] for k in b["rel"] if k in snap.static.index and k not in dropped)
+            )
+            if lead is None or lead not in rows or not rows:
+                continue
+            rel = {
+                snap.static.index[k]: tuple(v)
+                for k, v in b["rel"].items()
+                if snap.static.index.get(k) in rows
+            }
+            radius = {r: ctx.plan.slack_table.get(r, ctx.plan.params.slack_nm) for r in rows}
+            out.append(ChildBody(ch.id, lead, rows, rel, radius))  # type: ignore[arg-type]
+            used |= set(rows)
+        return out, used
+
+    def _own_rows(self, ctx: _Ctx, c: Cluster, used: set[int]) -> list[int]:
+        rows = set(c.rows)
+        stack = [
+            ch
+            for ch in (ctx.plan.cluster(i) for i in c.children)
+            if ch is not None and ch.status == "skipped"
+        ]
+        while stack:
+            s = stack.pop()
+            rows |= set(s.rows)
+            stack += [
+                x
+                for x in (ctx.plan.cluster(i) for i in s.children)
+                if x is not None and x.status == "skipped"
+            ]
+        return sorted(rows - used)
+
+    def _prepare_stage(self, ctx: _Ctx, c: Cluster, step_id: str, n: int, seed: int) -> _Prepared:
+        snap, plan = ctx.snap, ctx.plan
+        p = plan.params
+        kids, used = self._bodies_of(ctx, self._eff_children(plan, c))
+        rows = self._own_rows(ctx, c, used)
+        seed_row = snap.static.index.get(c.seed) if c.seed else None
+        if seed_row is None or seed_row in used:
+            seed_row = kids[0].lead_row if kids else (rows[0] if rows else None)
+        card_base = self._card_cluster(ctx, c, rows, kids)
+        if seed_row is None:
+            view = {"phase": "stage", "attempts": n, "local_hard": 0, "members": 0, "kind": "leaf"}
+            return _Prepared(step_id, "stage", c.id, ("", "", "", ()), {**card_base, "note": "no resolved members"},  # noqa: E501
+                             view, {}, rows=())  # fmt: skip
+        req = StageRequest(
+            rows=tuple(rows),
+            seed_row=seed_row,
+            children=tuple(kids),
+            at=p.staging_at,  # type: ignore[arg-type]
+            seed=seed,
+            budget=p.split_stage_budget,
+            time_cap_s=p.split_stage_time_cap_ms / 1000.0,
+            tether_permille=p.permille("assemble"),
+            frozen=tuple(sorted(snap.frozen)),
+        )
+        try:
+            res = stage_cluster(
+                snap.static,
+                snap.placement,
+                snap.routing,
+                snap.intent,
+                snap.fab,
+                snap.ruleset,
+                snap.facts,
+                req,
+            )
+        except NoStagingSpace as exc:
+            raise AssemblyError("no_staging_space", str(exc)) from exc
+        hard, soft = res.local_key[0], res.local_key[2]
+        by_rule = sorted(res.local_by_rule.items(), key=lambda kv: (-kv[1][0], kv[0]))
+        local = {
+            "hard": int(hard),
+            "soft": round(float(soft), 2),
+            "by_rule": {k: int(v[0]) for k, v in by_rule[:3]},
+        }
+        members = len(rows) + sum(len(k.rows) for k in kids)
+        view = {
+            "phase": "stage", "attempts": n, "local_hard": int(hard), "members": members,
+            "kind": "block" if (c.kind == "block" or c.children) else "leaf",
+        }  # fmt: skip
+        card = {**card_base, "local": local}
+        if res.at == "in_place":
+            card["note"] = "built in place"
+        if res.time_capped:
+            card["time_capped"] = True
+        body_rows = tuple(
+            sorted(
+                set(res.poses) - set(res.fixed_rows) | ({seed_row} if seed_row in res.fixed_rows else set())
+            )
+        )
+        return _Prepared(step_id, "stage", c.id, ("", "", "", ()), card, view,
+                         {r: res.poses[r] for r in res.poses}, rows=body_rows,
+                         time_capped=res.time_capped, body={"lead": seed_row, "frame": list(res.frame)})  # fmt: skip  # noqa: E501
+
+    def _card_cluster(
+        self, ctx: _Ctx, c: Cluster, rows: Sequence[int], kids: Sequence[ChildBody]
+    ) -> dict[str, Any]:
+        snap = ctx.snap
+        allrows = sorted(set(rows) | {r for k in kids for r in k.rows})
+        mem = [
+            [snap.static.footprints[r].ref, (snap.static.footprints[r].field("Value") or "")[:16],
+             snap.static.footprints[r].package_class[:16]]
+            for r in allrows
+        ]  # fmt: skip
+        ext: dict[str, int] = {}
+        inside = set(allrows)
+        for r in allrows:
+            for pad in snap.static.footprints[r].pads:
+                if pad.net:
+                    ext[pad.net] = ext.get(pad.net, 0) + 1
+        kinds = {str(n["name"]): str(n["kind"]) for n in snap.facts.get("nets", ()) if isinstance(n, Mapping)}
+        out_nets = sorted(
+            n
+            for n in ext
+            if kinds.get(n) == "signal"
+            and any(
+                pad.net == n
+                for j, fp in enumerate(snap.static.footprints)
+                if j not in inside
+                for pad in fp.pads
+            )
+        )[:6]
+        sl = ctx.plan.slack_table.get(allrows[0], ctx.plan.params.slack_nm) if allrows else 0
+        return {
+            "cluster": {
+                "id": c.id, "label": c.label[:40], "kind": c.kind, "domain": c.domain, "parent": c.parent,
+                "parts": len(allrows), "members": mem[:8], "more": max(0, len(mem) - 8),
+                "ext_nets": out_nets, "slack_mm": round(nm_to_mm(sl), 3),
+            }
+        }  # fmt: skip
+
+    # -- floor
+
+    def _region_polygon(self, ctx: _Ctx, rid: str | None) -> Region | None:
+        if rid is None:
+            return None
+        r = next((x for x in ctx.plan.regions if x["id"] == rid), None)
+        if r is None:
+            return None
+        ox, oy = ctx.snap.static.origin
+        if "polygon_mm" in r:
+            pts = [(mm_to_nm(x) - ox, mm_to_nm(y) - oy) for x, y in r["polygon_mm"]]
+        else:
+            x0, y0, x1, y1 = outline_box(ctx.snap.placement.outline)
+            d = mm_to_nm(r["edge_band"]["depth_mm"])
+            e = r["edge_band"]["edge"]
+            pts = {
+                "N": [(x0, y0), (x1, y0), (x1, y0 + d), (x0, y0 + d)],
+                "S": [(x0, y1 - d), (x1, y1 - d), (x1, y1), (x0, y1)],
+                "W": [(x0, y0), (x0 + d, y0), (x0 + d, y1), (x0, y1)],
+                "E": [(x1 - d, y0), (x1, y0), (x1, y1), (x1 - d, y1)],
+            }[e]
+        return Region(Polygon(np.array(pts, dtype=np.int64)))
+
+    def _near_rows(self, ctx: _Ctx, rows: Sequence[int]) -> tuple[int, ...]:
+        snap = ctx.snap
+        kinds = {str(n["name"]): str(n["kind"]) for n in snap.facts.get("nets", ()) if isinstance(n, Mapping)}
+        mine = {
+            p.net
+            for r in rows
+            for p in snap.static.footprints[r].pads
+            if p.net and kinds.get(p.net) == "signal"
+        }
+        score: dict[int, int] = {}
+        for c in ctx.plan.clusters:
+            if c.status != "placed":
+                continue
+            for r in c.rows:
+                k = sum(1 for p in snap.static.footprints[r].pads if p.net in mine)
+                if k:
+                    score[r] = k
+        return tuple(sorted(score, key=lambda r: (-score[r], r))[:6])
+
+    def _prepare_floor(self, ctx: _Ctx, c: Cluster, step_id: str, n: int, seed: int) -> _Prepared:
+        snap, plan = ctx.snap, ctx.plan
+        p = plan.params
+        kids, _ = self._bodies_of(ctx, [c])
+        base = self._card_cluster(ctx, c, [], kids)
+        if not kids:
+            view = {"phase": "floor", "attempts": n, "candidates": [], "has_children": bool(c.children)}
+            return _Prepared(step_id, "floor", c.id, ("", "", "", ()), {**base, "note": "no body"}, view, {})
+        body = kids[0]
+        fixed = _fixed_rows(snap) - set(snap.parked)
+        pinned_rows = tuple(sorted(fixed))
+        req = BodyRequest(
+            body=body,
+            region=self._region_polygon(ctx, c.region),
+            near_rows=self._near_rows(ctx, body.rows),
+            k=p.place_k,
+            sites_max=p.place_sites_max,
+            settle_budget=p.place_settle_budget,
+            seed=seed,
+            attempt=n,
+            tether_permille=p.permille("floorplan"),
+            frozen=pinned_rows,
+            time_cap_s=p.split_stage_time_cap_ms / 1000.0,
+        )
+        cands = body_candidates(
+            snap.static,
+            snap.placement,
+            snap.routing,
+            snap.intent,
+            snap.fab,
+            snap.ruleset,
+            snap.facts,
+            req,
+            clock=time.monotonic,
+        )
+        ox, oy = snap.static.origin
+        rows_c = [
+            {
+                "i": k.index,
+                "at_mm": [round(nm_to_mm(k.frame[0] + ox), 3), round(nm_to_mm(k.frame[1] + oy), 3)],
+                "rot_deg": round(k.frame[2] / 1000.0, 1),
+                "d": {"hard": int(k.delta[0]), "soft": round(float(k.delta[2]), 2)},
+                "new_hard": int(k.new_hard),
+                "out_of_slack": int(k.out_of_slack),
+                "near": (
+                    snap.static.footprints[snap.static.index[k.near]].ref
+                    if k.near is not None and k.near in snap.static.index
+                    else None
+                ),
+            }
+            for k in cands
+        ]  # fmt: skip
+        view = {
+            "phase": "floor", "attempts": n, "has_children": bool(c.children),
+            "candidates": [{"index": k.index, "new_hard": k.new_hard, "d_hard": int(k.delta[0])} for k in cands],  # noqa: E501
+        }  # fmt: skip
+        capped = any(k.time_capped for k in cands)
+        card = {**base, "candidates": rows_c[:5]}
+        if capped:
+            card["time_capped"] = True
+        return _Prepared(step_id, "floor", c.id, ("", "", "", ()), card, view, {}, rows=body.rows,
+                         time_capped=capped, candidates=cands)  # fmt: skip
+
+    # -- fill
+
+    def _prepare_fill(self, ctx: _Ctx, step_id: str, n: int, seed: int) -> _Prepared:
+        from copperlint.flow.inputs import off_board_rows
+        from copperlint.solver.place import place
+
+        snap, plan = ctx.snap, ctx.plan
+        rows = self._fill_rows(plan, ctx.doc)
+        keys = [snap.static.footprints[r].key for r in rows]
+        off = set(off_board_rows(snap.static, snap.placement))
+        mode = "scratch" if all(r in off for r in rows) else "improve"
+        scope = list(keys)
+        tethers: tuple[tuple[str, int, int, int], ...] = ()
+        if plan.params.fill_with_slack:
+            tl = []
+            for c in plan.clusters:
+                if c.status == "placed":
+                    for r in c.rows:
+                        if r not in rows:
+                            scope.append(snap.static.footprints[r].key)
+                            x, y, _ = _pose(snap.placement, r)
+                            tl.append((snap.static.footprints[r].key, x, y, plan.slack_nm(r, "fill") or 0))
+            tethers = tuple(tl)
+        held = tuple(snap.static.footprints[r].key for r in sorted(snap.frozen))
+        cfg = PlaceConfig(
+            mode=mode,  # type: ignore[arg-type]
+            seed=seed,
+            held=held,
+            scope=tuple(scope),
+            tethers=tethers,
+            max_candidates=FILL_BUDGET,
+            drift_check="off",
+            time_cap_s=plan.params.split_stage_time_cap_ms / 1000.0,
+        )
+        res = place(
+            snap.static,
+            snap.placement,
+            snap.routing,
+            dict(snap.intent),
+            snap.fab,
+            snap.ruleset,
+            snap.facts,
+            cfg,
+            clock=time.monotonic,
+        )
+        poses = {r: _pose(res.placement, r) for r in res.moved}
+        card: dict[str, Any] = {
+            "cluster": {"id": "loose", "label": "loose parts", "kind": "fill", "domain": None, "parent": None,
+                        "parts": len(rows), "members": [], "more": len(rows), "ext_nets": [], "slack_mm": 0.0},  # noqa: E501
+            "note": f"{mode} placement of {len(rows)} loose parts; {len(res.unplaceable)} unplaceable",
+        }  # fmt: skip
+        if not res.deterministic:
+            card["time_capped"] = True
+        view = {"phase": "fill", "attempts": n}
+        return _Prepared(step_id, "fill", None, ("", "", "", ()), card, view, poses, rows=tuple(rows),
+                         time_capped=not res.deterministic, fill_rows=tuple(rows))  # fmt: skip
+
+    # ------------------------------------------------------------------ cards
+
+    def card(self) -> dict[str, Any]:
+        ctx = self._load()
+        if ctx is None:
+            return self._base(
+                {
+                    "status": "blocked",
+                    "blocked": "no_plan",
+                    "answers": [],
+                    "default": "",
+                    "needs_person": False,
+                },
+                None,
+                None,
+            )
+        return self._card_of(ctx)
+
+    def _base(self, body: dict[str, Any], ctx: _Ctx | None, prep: _Prepared | None) -> dict[str, Any]:
+        snap = ctx.snap if ctx else None
+        out = {
+            "kind": "card",
+            "plan_hash": ctx.plan.plan_hash if ctx else None,
+            "state_hash": snap.state_hash if snap else None,
+        }
+        out.update(body)
+        return out
+
+    def _card_of(self, ctx: _Ctx) -> dict[str, Any]:
+        blocked = self._blocked(ctx)
+        n, of = self._progress_numbers(ctx.plan, ctx.doc)
+        if blocked:
+            return self._base(
+                {"step_id": None, "n": n, "of": of, "phase": "stage", "status": "blocked", "blocked": blocked,
+                 "answers": [], "default": "", "attempt": 0, "needs_person": False, "time_capped": False, "note": ""},  # noqa: E501
+                ctx, None,
+            )  # fmt: skip
+        prep = self.prepare(ctx)
+        if prep is None:
+            return self._base(
+                {"step_id": None, "n": n, "of": of, "phase": "fill", "status": "done", "answers": [],
+                 "default": "", "attempt": 0, "needs_person": False, "time_capped": False, "note": ""},
+                ctx, None,
+            )  # fmt: skip
+        prog = self._prog(ctx.doc, ctx.plan)
+        held_members = sorted(set(prog.get("held", [])))
+        refs = [
+            ctx.snap.static.footprints[ctx.snap.static.index[k]].ref
+            for k in held_members
+            if k in ctx.snap.static.index
+        ]
+        answers = {"stage": ["accept", "retry", "split", "merge_into", "skip"],
+                   "floor": ["choose", "retry", "split", "skip"], "fill": ["accept", "retry", "skip"]}[prep.phase]  # fmt: skip  # noqa: E501
+        view = dict(prep.view)
+        dec = policy.decide(view)
+        default = {"stop": "skip"}.get(dec.action, dec.action)
+        if default not in answers:
+            default = answers[0]
+        attempt = int(view.get("attempts", 0)) + 1
+        card: dict[str, Any] = {
+            "step_id": prep.step_id, "n": n, "of": of, "phase": prep.phase, "status": "ready",
+            **{k: v for k, v in prep.card.items()},
+            "answers": answers, "default": default, "attempt": attempt,
+            "needs_person": int(prog["fails"].get(prep.step_id.rsplit(":", 1)[0], 0)) >= NEEDS_PERSON_FAILS,
+            "time_capped": bool(prep.time_capped), "note": prep.card.get("note", ""),
+        }  # fmt: skip
+        if dec.action == "choose" and dec.candidate is not None:
+            card["default_index"] = dec.candidate
+        if refs:
+            card["held_members"] = refs[:12]
+        card = self._base(card, ctx, prep)
+        return self._shrink(card)
+
+    @staticmethod
+    def _size(x: Any) -> int:
+        return len(json.dumps(x, separators=(",", ":"), ensure_ascii=False))
+
+    def _shrink(self, card: dict[str, Any]) -> dict[str, Any]:
+        """Bring the card under its byte budget, dropping detail in a fixed order."""
+        cl = card.get("cluster")
+        steps: list[Callable[[], None]] = []
+        if isinstance(cl, dict):
+            steps.append(
+                lambda: cl.update(more=cl["more"] + max(0, len(cl["members"]) - 8), members=cl["members"][:8])
+            )
+        steps.append(
+            lambda: (
+                card.get("local", {}).update(
+                    by_rule=dict(list(card.get("local", {}).get("by_rule", {}).items())[:1])
+                )
+                if "local" in card
+                else None
+            )
+        )
+        steps.append(lambda: card.update(candidates=card["candidates"][:3]) if "candidates" in card else None)
+        steps.append(lambda: card.update(note=str(card.get("note", ""))[:80]))
+        if isinstance(cl, dict):
+            steps.append(
+                lambda: cl.update(more=cl["more"] + max(0, len(cl["members"]) - 4), members=cl["members"][:4])
+            )
+            steps.append(lambda: cl.update(ext_nets=cl["ext_nets"][:2]))
+            steps.append(lambda: cl.update(members=[]))
+        steps.append(
+            lambda: card.update(held_members=card["held_members"][:4]) if "held_members" in card else None
+        )
+        for s in steps:
+            if self._size(card) <= CARD_BUDGET:
+                break
+            s()
+        return card
+
+    # ------------------------------------------------------------------ answers
+
+    def answer(
+        self, step_id: str, answer: str, *, index: int | None = None, seed: int | None = None,
+        into: str | None = None, source: str = "model",
+    ) -> dict[str, Any]:  # fmt: skip
+        ctx = self._load()
+        if ctx is None:
+            raise AssemblyError("no_plan", "there is no assembly plan")
+        nxt = self._next(ctx.plan, ctx.doc)
+        if nxt is None:
+            raise AssemblyError("assembly_done", "every step is done")
+        blocked = self._blocked(ctx)
+        if blocked:
+            raise AssemblyError(
+                blocked if blocked == "held" else "invalid_answer", f"the run is blocked: {blocked}"
+            )
+        prog = self._prog(ctx.doc, ctx.plan)
+        cur_id, key, n = self._step_id(prog, nxt[0], nxt[1].id if nxt[1] else None)
+        if step_id != cur_id:
+            raise AssemblyError(
+                "stale_step", f"step {step_id} is not current", details={"current_step_id": cur_id}
+            )
+        prep = self._prep if (self._prep is not None and self._prep.step_id == cur_id) else None
+        if prep is None:
+            prep = self.prepare(ctx)
+            assert prep is not None
+        if prep.key[0] != ctx.snap.state_hash or prep.key[1] != ctx.plan.plan_hash:
+            self._prep = None
+            raise AssemblyError("stale_state", "the board or the plan changed since the card", retryable=True)
+        card = self._card_of(ctx)
+        if answer not in card["answers"]:
+            raise AssemblyError(
+                "invalid_answer", f"{answer} is not allowed here; one of {', '.join(card['answers'])}"
+            )
+        who = f"{self.backend.actor}/{source}"
+        model_agent = self.backend.actor.startswith("agent:") and source == "model"
+        out: dict[str, Any] = {"step_id": step_id, "answer": answer, "moved": 0}
+        phase = nxt[0]
+        cl = nxt[1]
+        failed = False
+        if answer == "retry":
+            prog["attempts"][key] = n + 1
+            if seed is not None:
+                prog["seeds"][f"{phase}:{cl.id if cl else 'loose'}"] = seed
+            out["result"] = "edited"
+            failed = True
+        elif answer == "skip":
+            if cl is not None:
+                self._cdoc(ctx.doc, cl.id)["status"] = "skipped"
+                prog["bodies"].pop(cl.id, None)
+                self._drop_failures(prog, key)
+            else:
+                prog["fill"] = "skipped"
+            out["result"] = "skipped"
+        elif answer in ("split", "merge_into"):
+            assert cl is not None
+            ctx = self._edit_structure(ctx, cl, answer, into)
+            prog = self._prog(ctx.doc, ctx.plan)
+            out["result"] = "edited"
+        else:  # accept / choose: a board step
+            self._board_step(ctx, prep, answer, index, out, prog, key, n)
+            failed = out["result"] == "rolled_back"
+        if failed and model_agent:
+            prog["fails"][key] = int(prog["fails"].get(key, 0)) + 1
+        elif not failed and answer in ("accept", "choose", "skip", "split", "merge_into"):
+            prog["fails"].pop(key, None)
+        prog["log"].append({"step_id": step_id, "answer": answer, "result": out["result"], "by": who})
+        del prog["log"][:-LOG_KEEP]
+        ctx.doc["progress"] = prog
+        self._prep = None
+        ctx = self._save(ctx)
+        out["plan_hash"] = ctx.plan.plan_hash
+        out["card"] = self._card_of(self._load() or ctx)
+        return out
+
+    @staticmethod
+    def _drop_failures(prog: dict[str, Any], key: str) -> None:
+        prog["fails"].pop(key, None)
+
+    def _board_step(
+        self, ctx: _Ctx, prep: _Prepared, answer: str, index: int | None, out: dict[str, Any],
+        prog: dict[str, Any], key: str, n: int,
+    ) -> None:  # fmt: skip
+        snap, plan = ctx.snap, ctx.plan
+        if prep.phase == "floor":
+            if index is None or index >= len(prep.candidates):
+                raise AssemblyError("invalid_answer", "index is not a candidate")
+            poses = dict(prep.candidates[index].poses)
+        else:
+            poses = prep.poses
+        fixed = _fixed_rows(snap) - set(snap.parked)
+        move = {r: p for r, p in poses.items() if r not in fixed and p != _pose(snap.placement, r)}
+        cl_now = ctx.plan.cluster(prep.cid) if prep.cid else None
+        label = f"copperlint: assemble {prep.phase} {cl_now.label if cl_now else 'loose parts'}"[:80]
+        release = [r for r in move if r in snap.parked]
+        if move:
+            res = self.backend.commit(move, label, release, snap.state_hash)
+        else:
+            res = Commit(True, snap.hard, snap.hard, 0)
+        out.update(result="committed" if res.committed else "rolled_back", hard_before=res.hard_before,
+                   hard_after=res.hard_after, moved=len(move) if res.committed else 0)  # fmt: skip
+        if res.txn:
+            out["txn"] = res.txn
+        if not res.committed:
+            prog["attempts"][key] = n + 1
+            return
+        prog["attempts"].pop(key, None)
+        if prep.phase == "stage":
+            assert prep.cid is not None
+            c = plan.cluster(prep.cid)
+            assert c is not None
+            self._cdoc(ctx.doc, c.id)["status"] = "staged"
+            fx, fy, fr = snap.placement.x.copy(), snap.placement.y.copy(), snap.placement.rot.copy()
+            for r, p in poses.items():
+                fx[r], fy[r], fr[r] = p
+            final = Placement(fx, fy, fr, snap.placement.side, snap.placement.locked, snap.placement.outline)
+            lead = prep.body["lead"] if prep.body else prep.rows[0]
+            rows = [r for r in prep.rows if r != lead] + [lead]
+            rel = make_rel(final, lead, rows)
+            frame = _pose(final, lead)
+            for ch in c.children:
+                prog["bodies"].pop(ch, None)
+            prog["bodies"][c.id] = {
+                "lead": snap.static.footprints[lead].key,
+                "frame": list(frame),
+                "rel": {snap.static.footprints[r].key: list(v) for r, v in sorted(rel.items())},
+            }
+        elif prep.phase == "floor":
+            assert prep.cid is not None
+            cand = prep.candidates[index or 0]
+            body = prog["bodies"][prep.cid]
+            body["frame"] = list(cand.frame)
+            self._cdoc(ctx.doc, prep.cid)["status"] = "placed"
+            stack = list(plan.cluster(prep.cid).children)  # type: ignore[union-attr]
+            while stack:
+                cid = stack.pop()
+                ch = plan.cluster(cid)
+                if ch is not None:
+                    if ch.status != "skipped":
+                        self._cdoc(ctx.doc, cid)["status"] = "placed"
+                    stack += list(ch.children)
+        else:
+            prog["fill"] = "done"
+
+    def _edit_structure(self, ctx: _Ctx, c: Cluster, answer: str, into: str | None) -> _Ctx:
+        snap = ctx.snap
+        ops: list[dict[str, Any]] = []
+        if answer == "merge_into":
+            tgt = ctx.plan.cluster(into) if into else None
+            if tgt is None:
+                raise AssemblyError("unknown_cluster", f"no cluster {into}")
+            if tgt.id == c.id or tgt.status not in ("todo", "staged"):
+                raise AssemblyError("invalid_answer", "into must be another cluster in todo or staged")
+            if c.members:
+                ops.append({"op": "move_members", "members": [m.id for m in c.members], "to": tgt.id})
+            ops.append({"op": "remove", "cluster": c.id})
+        elif c.children or c.kind == "block" or len(c.members) < 3:
+            if c.children or c.kind == "block":
+                ops.append({"op": "remove", "cluster": c.id})  # dissolve: children rise, own members go loose
+            else:
+                raise AssemblyError("invalid_answer", "a cluster of fewer than 3 parts cannot be split")
+        else:
+            rest = [m for m in c.members if m.id != c.seed and m.row is not None]
+            sat = rest[len(rest) // 2 :]
+            if not sat:
+                raise AssemblyError("invalid_answer", "nothing to split off")
+            sat_seed = max(sat, key=lambda m: (part_area(snap.static.footprints[m.row]), m.id))  # type: ignore[index]
+            used = {x.id for x in ctx.plan.clusters}
+            k = 1
+            while f"{c.id[:40]}-s{k}" in used:
+                k += 1
+            ops = [
+                {"op": "move_members", "members": [m.id for m in sat], "to": None},
+                {"op": "add", "id": f"{c.id[:40]}-s{k}", "parent": c.id, "kind": c.kind,
+                 "seed": sat_seed.id, "members": [m.id for m in sat]},
+            ]  # fmt: skip
+        doc, results = edits.apply_ops(
+            ctx.doc, ops, snap.static, snap.intent, self.backend.actor, at=self.backend.now()
+        )
+        bad = [r for r in results if not r["ok"]]
+        if bad:
+            raise AssemblyError("invalid_answer", str(bad[0]["error"]["message"]))
+        prog = self._prog(doc)
+        for cl in doc["clusters"]:
+            if cl["id"] == c.id:
+                cl["status"] = "todo"
+        # clusters left staged without a body (their parent dissolved) go back to todo
+        for cl in doc["clusters"]:
+            if cl.get("status") == "staged" and cl["id"] not in prog["bodies"] and cl.get("parent") is None:
+                cl["status"] = "todo"
+        doc["review"] = ctx.doc.get("review") or doc.get("review")
+        plan = model.load_plan(doc, snap.static, snap.intent, board_file=snap.board_file)
+        return _Ctx(snap, doc, plan)
+
+    # ------------------------------------------------------------------ auto
+
+    def auto(
+        self, max_steps: int, *, on_progress: Callable[[dict[str, Any]], None] | None = None,
+        cancelled: Callable[[], bool] | None = None,
+    ) -> dict[str, Any]:  # fmt: skip
+        """The default policy for up to ``max_steps`` steps."""
+        res = {
+            "steps": 0,
+            "committed": 0,
+            "rolled_back": 0,
+            "skipped": 0,
+            "last_step_id": None,
+            "stopped": "max_steps",
+        }
+        for _ in range(max_steps):
+            if cancelled is not None and cancelled():
+                res["stopped"] = "cancelled"
+                break
+            card = self.card()
+            if card["status"] == "done":
+                res["stopped"] = "done"
+                break
+            if card["status"] == "blocked":
+                res["stopped"] = str(card.get("blocked"))
+                break
+            view = self._prep.view if self._prep else {}
+            dec = policy.decide({**view, "attempts": int(card["attempt"]) - 1})
+            action = dec.action
+            if action == "stop":
+                res["stopped"] = "needs_person"
+                break
+            if card["phase"] == "fill" and card["attempt"] > policy.MAX_ATTEMPTS:
+                action = "skip"
+            out = self.answer(card["step_id"], action, index=dec.candidate, source="policy")
+            res["steps"] += 1
+            res["last_step_id"] = card["step_id"]
+            if out["result"] == "committed":
+                res["committed"] += 1
+            elif out["result"] == "rolled_back":
+                res["rolled_back"] += 1
+            elif out["result"] == "skipped":
+                res["skipped"] += 1
+            if on_progress is not None:
+                on_progress(
+                    {"steps": res["steps"], "step_id": card["step_id"], "of": card["of"], "n": card["n"]}
+                )
+        else:
+            if self.card()["status"] == "done":
+                res["stopped"] = "done"
+        return res
+
+    # ------------------------------------------------------------------ reads
+
+    def summary(self) -> dict[str, Any]:
+        ctx = self._load()
+        if ctx is None:
+            raise AssemblyError("no_plan", "there is no assembly plan")
+        prog = self._prog(ctx.doc, ctx.plan)
+        nxt = self._next(ctx.plan, ctx.doc)
+        cur = None
+        if nxt is not None:
+            cur = self._step_id(prog, nxt[0], nxt[1].id if nxt[1] else None)[0]
+        out = {
+            "kind": "summary", "plan_hash": ctx.plan.plan_hash, "state_hash": ctx.snap.state_hash,
+            "counts": self._counts(ctx.plan), "loose": len(self._fill_rows(ctx.plan, ctx.doc)),
+            "current": cur, "last": [{k: e[k] for k in ("step_id", "answer", "result")} for e in prog["log"][-3:]],  # noqa: E501
+            "review": ctx.plan.review, "warnings": sorted({w[0] for w in ctx.plan.warnings})[:5],
+        }  # fmt: skip
+        return out
+
+    def needs_person(self) -> bool:
+        ctx = self._load(repair=False)
+        if ctx is None:
+            return False
+        prog = self._prog(ctx.doc, ctx.plan)
+        nxt = self._next(ctx.plan, ctx.doc)
+        if nxt is None:
+            return False
+        key = self._step_id(prog, nxt[0], nxt[1].id if nxt[1] else None)[1]
+        return int(prog["fails"].get(key, 0)) >= NEEDS_PERSON_FAILS
+
+    def plan_rows(self, doc: Mapping[str, Any] | None = None) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        ctx = self._load(repair=False)
+        if ctx is None:
+            raise AssemblyError("no_plan", "there is no assembly plan")
+        plan = ctx.plan
+        rows: list[dict[str, Any]] = []
+        for c in plan.clusters:
+            total = len(c.rows)
+            stack = list(c.children)
+            while stack:
+                d = plan.cluster(stack.pop())
+                if d is not None:
+                    total += len(d.rows)
+                    stack += list(d.children)
+            sl = None if c.slack_nm is None else round(nm_to_mm(c.slack_nm), 3)
+            seed_ref = next((m.ref for m in c.members if m.id == c.seed), None)
+            rows.append({"id": c.id, "parent": c.parent, "kind": c.kind, "domain": c.domain, "seed_ref": seed_ref,  # noqa: E501
+                         "own": len(c.rows), "total": total, "order": c.order, "status": c.status,
+                         "slack_mm": sl, "region": c.region})  # fmt: skip
+        head = {
+            "plan_path": self.backend.plan_path(), "plan_hash": plan.plan_hash, "state_hash": ctx.snap.state_hash,  # noqa: E501
+            "counts": self._counts(plan), "review": plan.review, "changed": ctx.doc.get("changed"),
+            "params": plan.params.to_doc(), "regions": [r["id"] for r in plan.regions],
+            "warnings": [{"code": a, "detail": b[:80]} for a, b in plan.warnings[:10]],
+        }  # fmt: skip
+        return head, rows
+
+    def cluster_view(self, cid: str) -> dict[str, Any]:
+        ctx = self._load(repair=False)
+        if ctx is None:
+            raise AssemblyError("no_plan", "there is no assembly plan")
+        c = ctx.plan.cluster(cid)
+        if c is None:
+            raise AssemblyError("unknown_cluster", f"no cluster {cid}")
+        ms = dict(c.member_slack_nm)
+        members = [
+            {"ref": m.ref, "id": m.id, "tie": m.tie, "via": m.via,
+             "slack_mm": None if (ms.get(m.id) is None) else round(nm_to_mm(ms.get(m.id) or 0), 3)}
+            for m in c.members
+        ]  # fmt: skip
+        body = self._prog(ctx.doc, ctx.plan)["bodies"].get(cid)
+        return {
+            "kind": "cluster", "plan_hash": ctx.plan.plan_hash, "state_hash": ctx.snap.state_hash,
+            "cluster": {"id": c.id, "label": c.label, "kind": c.kind, "domain": c.domain, "parent": c.parent,
+                        "status": c.status, "order": c.order, "region": c.region, "note": c.note, "origin": c.origin},  # noqa: E501
+            "members": members, "ties_lost": [], "body": body,
+        }  # fmt: skip
+
+    def proposal(self) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any]]:
+        snap = self.backend.snapshot()
+        old = self.backend.read_plan()
+        params = params_from_doc((old or {}).get("params"))
+        draft = propose_plan(snap.static, snap.facts, snap.intent, params, outline_box(snap.placement.outline),  # noqa: E501
+                             board_file=snap.board_file, at=self.backend.now())  # fmt: skip
+        doc = model.normalize(draft.doc, snap.static)
+        rows = []
+        for c in doc["clusters"]:
+            rows.append({"id": c["id"], "parent": c.get("parent"), "kind": c["kind"], "domain": c.get("domain"),  # noqa: E501
+                         "seed_ref": (c.get("seed") or {}).get("ref"), "own": len(c["members"]),
+                         "order": c.get("order", 0), "status": "todo"})  # fmt: skip
+        d = edits.diff(old, doc)
+        head = {"kind": "proposal", "plan_hash": model.plan_hash(old) if old else None,
+                "state_hash": snap.state_hash, "draft_hash": doc["plan_hash"], "loose": len(draft.loose)}  # fmt: skip  # noqa: E501
+        return head, rows, d
+
+    # ------------------------------------------------------------------ writing the plan
+
+    def propose(
+        self, *, start: str | None, replace: bool, ops: Sequence[Mapping[str, Any]], expected: str | None,
+        dry_run: bool,
+    ) -> dict[str, Any]:  # fmt: skip
+        snap = self.backend.snapshot()
+        old = self.backend.read_plan()
+        before = None
+        if old is not None:
+            try:
+                before = model.plan_hash(old)
+            except PlanError as exc:
+                raise AssemblyError(exc.code, f"{exc.path}: {exc.message}") from exc
+        if start == "proposal":
+            if old is not None and not replace:
+                raise AssemblyError("plan_exists", "a plan exists; pass replace with expected_plan_hash")
+            if old is not None and expected is None:
+                raise AssemblyError(
+                    "stale_plan", "replace needs expected_plan_hash", details={"current_plan_hash": before}
+                )
+        if expected is not None and before is not None and expected != before:
+            raise AssemblyError("stale_plan", "the plan changed", details={"current_plan_hash": before})
+        if start == "proposal":
+            params = params_from_doc((old or {}).get("params"))
+            draft = propose_plan(snap.static, snap.facts, snap.intent, params, outline_box(snap.placement.outline),  # noqa: E501
+                                 board_file=snap.board_file, at=self.backend.now())  # fmt: skip
+            base: dict[str, Any] = model.normalize(draft.doc, snap.static)
+        elif old is not None:
+            base = model.normalize(old, snap.static)
+        else:
+            raise AssemblyError("no_plan", "there is no plan to edit; start with start: proposal")
+        results: list[dict[str, Any]] = []
+        doc = base
+        if ops:
+            try:
+                doc, results = edits.apply_ops(
+                    base, list(ops), snap.static, snap.intent, self.backend.actor, at=self.backend.now()
+                )
+            except PlanError as exc:
+                raise AssemblyError(exc.code, f"{exc.path}: {exc.message}") from exc
+            bad = next((r for r in results if not r["ok"]), None)
+            if bad is not None:
+                code = str(bad["error"]["code"])
+                raise AssemblyError(code if code in _OP_CODES else "invalid_plan", str(bad["error"]["message"]),  # noqa: E501
+                                    details={"results": results})  # fmt: skip
+        if start == "proposal" and old is not None:
+            doc.setdefault("progress", None)
+            doc.pop("progress", None)
+        elif old is not None and old.get("progress") is not None:
+            doc["progress"] = old["progress"]
+        after = doc["plan_hash"]
+        written = False
+        if not dry_run and (start == "proposal" or after != before or ops):
+            self.backend.write_plan(doc)
+            written = True
+        self._prep = None
+        try:
+            plan = model.load_plan(doc, snap.static, snap.intent, board_file=snap.board_file)
+            warnings = [{"code": a, "detail": b[:80]} for a, b in plan.warnings[:10]]
+            review = plan.review
+        except PlanError:
+            warnings, review = [], "none"
+        return {
+            "plan_path": self.backend.plan_path(), "plan_hash_before": before, "plan_hash_after": after,
+            "written": written, "dry_run": dry_run,
+            "results": [{k: v for k, v in r.items()} for r in results] or [],
+            "diff": edits.diff(old, doc), "warnings": warnings, "review": review,
+        }  # fmt: skip
+
+    def set_review(self, state: str, by: str, human: bool) -> dict[str, Any]:
+        if state == "reviewed" and not human:
+            raise AssemblyError("forbidden_review", "only a person sets the review to reviewed")
+        if state not in ("reviewed", "skipped"):
+            raise AssemblyError("invalid_plan", "state must be reviewed or skipped")
+        ctx = self._load(repair=False)
+        if ctx is None:
+            raise AssemblyError("no_plan", "there is no assembly plan")
+        ctx.doc["review"] = {
+            "state": state,
+            "by": by,
+            "at": self.backend.now(),
+            "plan_hash": ctx.plan.plan_hash,
+        }
+        ctx = self._save(ctx)
+        return {"review": ctx.plan.review, "plan_hash": ctx.plan.plan_hash}
+
+    def shapes(self, focus: str | None = None) -> dict[str, Any]:
+        """Polygons for the overlay and the window, board frame, mm: regions, edge bands, staged bodies."""
+        ctx = self._load(repair=False)
+        if ctx is None:
+            raise AssemblyError("no_plan", "there is no assembly plan")
+        snap = ctx.snap
+        ox, oy = snap.static.origin
+        out: list[dict[str, Any]] = []
+
+        def mm(pts: Sequence[tuple[int, int]]) -> list[list[float]]:
+            return [[round(nm_to_mm(x + ox), 3), round(nm_to_mm(y + oy), 3)] for x, y in pts]
+
+        for r in ctx.plan.regions:
+            if focus is not None and r["id"] != focus:
+                continue
+            reg = self._region_polygon(ctx, r["id"])
+            if reg is not None:
+                out.append(
+                    {
+                        "kind": "region",
+                        "id": r["id"],
+                        "points_mm": mm([(int(a), int(b)) for a, b in reg.polygon.pts]),
+                    }
+                )
+        shapes = Shapes(snap.static)
+        for cid, b in sorted(self._prog(ctx.doc, ctx.plan)["bodies"].items()):
+            if focus is not None and cid != focus:
+                continue
+            rows = [snap.static.index[k] for k in b["rel"] if k in snap.static.index]
+            if not rows:
+                continue
+            bx = body_box(
+                shapes,
+                {r: int(snap.placement.side[r]) for r in rows},
+                {r: _pose(snap.placement, r) for r in rows},
+            )
+            out.append(
+                {
+                    "kind": "body",
+                    "id": cid,
+                    "points_mm": mm([(bx[0], bx[1]), (bx[2], bx[1]), (bx[2], bx[3]), (bx[0], bx[3])]),
+                }
+            )
+        return {"plan_hash": ctx.plan.plan_hash, "shapes": out}
+
+
+_OP_CODES: Final = frozenset(
+    {"unknown_cluster", "unknown_component", "ambiguous_ref", "forbidden_review", "invalid_plan"}
+)

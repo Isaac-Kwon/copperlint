@@ -102,7 +102,8 @@ def test_hint_fix_and_counts() -> None:
     intent = group(["U1", "C1"])
     vs, ctx = run(RULE, static, pl, intent=intent)
     assert "G1" in RULE.hint(vs[0])
-    assert RULE.fix_actions(vs[0])[0].tool == "pack_and_lock_group"
+    fix = RULE.fix_actions(vs[0])[0]
+    assert fix.tool == "pack_and_lock_group" and fix.args["who"] and fix.args["members"]
     c = RuleContext("PROX-GROUP", 1.0, {})
     assert RULE.instance_counts(static, pl, Routing(), intent, c, vs) == (1, 1)
 

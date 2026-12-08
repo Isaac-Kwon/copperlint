@@ -20,9 +20,12 @@ class Job:
     result: dict[str, Any] | None = None
     error: dict[str, str] | None = None
     meta: dict[str, Any] = field(default_factory=lambda: {})
+    progress: dict[str, Any] | None = None
 
     def view(self) -> dict[str, Any]:
         out: dict[str, Any] = {"job": self.id, "kind": self.kind, "status": self.status}
+        if self.progress is not None:
+            out["progress"] = self.progress
         if self.result is not None:
             out["result"] = self.result
         if self.error is not None:
