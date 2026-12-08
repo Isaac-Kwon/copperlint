@@ -151,15 +151,24 @@ def test_regions_params_reset_and_slack() -> None:
     assert plan.slack_nm(c1, "stage") == 0 and plan.slack_nm(c1, "refine") is None
     u1 = static.index[next(f.key for f in static.footprints if f.ref == "U1")]
     assert plan.slack_nm(u1, "floorplan") == 2_500_000
+    _, bad = apply_ops(out, [{"op": "params", "params": {"nope": 1}}], static, intent, "x")
+    assert not bad[0]["ok"]  # unknown parameter
     _, bad = apply_ops(
         out,
-        [{"op": "params", "params": {"nope": 1}}, {"op": "remove_region", "id": "analog"}],
+        [
+            {"op": "set", "cluster": ids["U2"], "fields": {"order": 3}},
+            {"op": "remove_region", "id": "analog"},
+        ],
         static,
         intent,
         "x",
     )
-    assert [r["ok"] for r in bad] == [False, False]  # unknown parameter; region still in use
+    assert [r["ok"] for r in bad] == [
+        True,
+        False,
+    ]  # the region is still in use: the op that removed it is named
+    assert "unknown region" in bad[1]["error"]["message"]
 
 
 def test_edit_order_is_a_constant_of_the_contract() -> None:
-    assert MAX_OPS == 20
+    assert MAX_OPS == 200

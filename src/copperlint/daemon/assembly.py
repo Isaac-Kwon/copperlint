@@ -22,7 +22,9 @@ from typing import TYPE_CHECKING, Any, Final
 from copperlint.assembling import Assembler, AssemblyError, Commit, Pose, Snapshot
 from copperlint.daemon.assembly_store import PlanStore
 from copperlint.daemon.errors import ServiceError
-from copperlint.intent.assembly import model
+from copperlint.intent.assembly import author, edits, model
+from copperlint.intent.assembly.params import ParamError
+from copperlint.intent.assembly.params import from_doc as params_from_doc
 
 if TYPE_CHECKING:
     from copperlint.daemon.board import BoardSession
@@ -44,6 +46,11 @@ CLOSE_WAIT_S: Final = 40.0
 (heuristic: a floor settle is capped at 30 s, plus a margin)."""
 CHAT_ACTOR_PREFIX: Final = "agent:chat-"
 READ_KINDS: Final = ("summary", "plan", "cluster", "proposal")
+ERRORS_CHARS: Final = 3500
+"""Spec problems shown in one result (the rest are counted)."""
+UNASSIGNED_SHOWN: Final = 200
+PREVIEW_CHARS: Final = 2500
+"""Fill preview lines in one dry-run result; ``preview_groups`` narrows it to some blocks."""
 
 
 def to_service_error(exc: AssemblyError) -> ServiceError:
@@ -213,14 +220,20 @@ class AssemblyService:
                 if kind == "summary":
                     out = asm.summary()
                     out["review"] = model.review_view(backend.last_read)
+                    if backend.last_read is not None:
+                        out["doc_hash"] = model.doc_hash(backend.last_read)
+                        out["single_part_leaves"] = model.single_part_leaves(backend.last_read)[:20]
                     return out
                 if kind == "plan":
                     head, rows = asm.plan_rows()
                     head["review"] = model.review_view(backend.last_read)
+                    if backend.last_read is not None:
+                        head["doc_hash"] = model.doc_hash(backend.last_read)
+                        _mark_rows(rows, backend.last_read)
                     return self._page("plan", None, head, rows, cursor, head["plan_hash"], first_only=True)
                 if kind == "cluster":
                     assert cluster is not None
-                    return asm.cluster_view(cluster)
+                    return _with_provenance(asm.cluster_view(cluster), backend.last_read)
                 head, rows, diff = asm.proposal()
                 out = self._page("proposal", None, head, rows, cursor, head["draft_hash"], first_only=False)
                 if cursor is None:
@@ -554,22 +567,122 @@ class AssemblyService:
     def propose(
         self, args: Mapping[str, Any], actor: str, should_yield: Callable[[], bool] | None = None
     ) -> JsonDict:
+        """Write or dry-run plan edits. ``expected_doc_hash`` (optional) is compared with the doc hash of the
+        stored plan before anything runs: it guards every field, where ``expected_plan_hash`` guards the plan
+        part only. A batch with a failing op raises ``ServiceError`` whose details carry the per-op
+        ``results`` and the hashes of the untouched plan."""
+        dry_run = bool(args.get("dry_run", False))
+        before_doc: Mapping[str, Any] | None = None
         try:
             with self._writing(should_yield, time.monotonic() + PREPARE_WAIT_S):
                 asm = self._engine(actor)
                 backend = asm.backend
                 assert isinstance(backend, SessionBackend)
+                before_doc = backend.store.read()
+                doc_before = None if before_doc is None else model.doc_hash(before_doc)
+                expected_doc = args.get("expected_doc_hash")
+                if expected_doc is not None and doc_before is not None and expected_doc != doc_before:
+                    raise ServiceError(
+                        "stale_plan",
+                        "the plan file changed since expected_doc_hash",
+                        details={
+                            "current_doc_hash": doc_before,
+                            "current_plan_hash": _plan_hash_or_none(before_doc),
+                        },
+                    )
+                if args.get("start") == "planner":
+                    return self._author(asm, backend, args, actor, before_doc, doc_before)
                 out = asm.propose(
                     start=args.get("start"), replace=bool(args.get("replace", False)),
                     ops=list(args.get("ops", [])), expected=args.get("expected_plan_hash"),
-                    dry_run=bool(args.get("dry_run", False)),
+                    dry_run=dry_run,
                 )  # fmt: skip
                 out["review"] = self._review_of(backend, str(out.get("review") or "none"))
+                out["doc_hash_before"] = doc_before
+                after_doc = backend.last_written if out["written"] else before_doc
+                out["doc_hash_after"] = None if after_doc is None else model.doc_hash(after_doc)
                 if out["written"]:
                     self._emit(asm)
                 return out
         except AssemblyError as exc:
-            raise to_service_error(exc) from exc
+            err = to_service_error(exc)
+            if err.details and "results" in err.details:  # a failing op: the plan is as it was
+                err.details = {
+                    **err.details, "dry_run": dry_run, "written": False,
+                    "plan_hash_before": _plan_hash_or_none(before_doc),
+                    "doc_hash_before": None if before_doc is None else model.doc_hash(before_doc),
+                }  # fmt: skip
+            raise err from exc
+
+    def _author(
+        self, asm: Assembler, backend: SessionBackend, args: Mapping[str, Any], actor: str,
+        old: Mapping[str, Any] | None, doc_before: str | None,
+    ) -> JsonDict:  # fmt: skip
+        """``start: planner``: the planner's whole grouping in one call (``intent.assembly.author``), with
+        the same replace rules as ``start: proposal``; with ``fill`` (default) the proposer forms small
+        leaves inside the planner's groups. Only the lock holder calls this."""
+        dry_run = bool(args.get("dry_run", False))
+        if args.get("plan") is None:
+            raise ServiceError("invalid_arguments", "start planner needs plan (the grouping spec)")
+        if args.get("ops"):
+            raise ServiceError("invalid_arguments", "start planner takes no ops; send edits in a second call")
+        before = _plan_hash_or_none(old)
+        expected = args.get("expected_plan_hash")
+        if old is not None and not args.get("replace", False):
+            raise ServiceError("plan_exists", "a plan exists; pass replace with expected_doc_hash")
+        if old is not None and expected is None and args.get("expected_doc_hash") is None:
+            raise ServiceError(
+                "stale_plan", "replace needs expected_doc_hash (or expected_plan_hash)",
+                details={"current_plan_hash": before, "current_doc_hash": doc_before},
+            )  # fmt: skip
+        if expected is not None and before is not None and expected != before:
+            raise ServiceError("stale_plan", "the plan changed", details={"current_plan_hash": before})
+        snap = backend.snapshot()
+        try:
+            params = params_from_doc((old or {}).get("params"))
+        except ParamError:
+            params = params_from_doc(None)
+        try:
+            res = author.author(
+                args["plan"], snap.static, snap.facts, snap.intent, params, board_file=snap.board_file,
+                actor=actor, at=backend.now(), fill=bool(args.get("fill", True)),
+            )  # fmt: skip
+        except author.SpecError as exc:
+            first = exc.errors[0] if exc.errors else {"path": "plan", "message": "invalid"}
+            shown: list[dict[str, str]] = []
+            for e in exc.errors:  # what fits in a tool result
+                if _size(shown) + _size(e) > ERRORS_CHARS:
+                    break
+                shown.append(e)
+            raise ServiceError(
+                "invalid_plan", f"{len(exc.errors)} problem(s) in the plan spec; first {first['path']}: "
+                f"{first['message']}", details={"errors": shown, "count": len(exc.errors)},
+            ) from exc  # fmt: skip
+        doc = res.doc
+        written = False
+        if not dry_run:
+            backend.write_plan(doc)
+            written = True
+            asm._prep = None  # pyright: ignore[reportPrivateUsage]
+            self._emit(asm)
+        try:
+            plan = model.load_plan(doc, snap.static, snap.intent, board_file=snap.board_file)
+            warnings = [{"code": a, "detail": b[:80]} for a, b in plan.warnings[:10]]
+        except model.PlanError as exc:
+            warnings = [{"code": exc.code, "detail": f"{exc.path}: {exc.message}"[:80]}]
+        out: JsonDict = {
+            "plan_path": backend.plan_path(), "plan_hash_before": before, "plan_hash_after": doc["plan_hash"],
+            "doc_hash_before": doc_before,
+            "doc_hash_after": model.doc_hash(doc) if written else doc_before,
+            "written": written, "dry_run": dry_run, "results": [], "diff": edits.diff(old, doc),
+            "warnings": (warnings + res.warnings)[:10], "review": self._review_of(backend, "none"),
+            "unassigned": {"count": len(res.unassigned), "refs": res.unassigned[:UNASSIGNED_SHOWN],
+                           "accepted": res.accepted},
+            "filled": res.filled,
+        }  # fmt: skip
+        if dry_run and res.preview:
+            out["fill_preview"] = _preview(res.preview, args.get("preview_groups"))
+        return out
 
     @staticmethod
     def _review_of(backend: SessionBackend, state: str) -> JsonDict:
@@ -640,3 +753,69 @@ class AssemblyService:
 
 def plan_hash_of(doc: Mapping[str, Any]) -> str:
     return model.plan_hash(doc)
+
+
+def _plan_hash_or_none(doc: Mapping[str, Any] | None) -> str | None:
+    if doc is None:
+        return None
+    try:
+        return model.plan_hash(doc)
+    except (model.PlanError, KeyError, TypeError, ValueError):
+        return None
+
+
+def _preview(rows: Sequence[Mapping[str, Any]], groups: Any) -> JsonDict:
+    """The fill preview of a dry run, in the size budget: one ``"REF -> leaf (seed; why)"`` line per part
+    (``REF stays`` when the fill left it loose in its block, ``REF lost tie to SEED`` when another seed won
+    it), for the blocks in ``groups`` or all."""
+    want = set(groups) if isinstance(groups, list) else None
+    lines: list[str] = []
+    for r in rows:
+        if want is not None and r["group"] not in want:
+            continue
+        if r["seed"] is None:
+            lines.append(f"{r['ref']} stays in {r['group']}")
+        elif r.get("lost"):
+            lines.append(f"{r['ref']} lost tie to {r['seed']} ({r['why']}); in {r['to']}"[:120])
+        else:
+            lines.append(f"{r['ref']} -> {r['to']} ({r['seed']}{'; ' + r['why'] if r['why'] else ''})"[:120])
+    shown: list[str] = []
+    for line in lines:
+        if _size(shown) + len(line) + 3 > PREVIEW_CHARS:
+            break
+        shown.append(line)
+    return {"lines": shown, "total": len(lines), "omitted": len(lines) - len(shown)}
+
+
+def _mark_rows(rows: list[JsonDict], doc: Mapping[str, Any]) -> None:
+    """Plan rows get ``single`` and ``edited_by`` from the stored plan when they are set."""
+    by_id = {c.get("id"): c for c in doc.get("clusters") or []}
+    for row in rows:
+        c = by_id.get(row.get("id")) or {}
+        if c.get("single"):
+            row["single"] = True
+        if c.get("edited_by"):
+            row["edited_by"] = c["edited_by"]
+
+
+def _with_provenance(view: JsonDict, doc: Mapping[str, Any] | None) -> JsonDict:
+    """The cluster view with the provenance the stored plan keeps: ``edited_by``, ``single`` and its
+    reason, each moved member's ``reason``, and ``ties_lost`` (``"C12 (PROX-DECAP) to lf-u3"``)."""
+    cl = view.get("cluster")
+    if doc is None or not isinstance(cl, dict):
+        return view
+    c = next((x for x in doc.get("clusters") or [] if x.get("id") == cl.get("id")), None)
+    if c is None:
+        return view
+    for k in ("edited_by", "single", "single_reason"):
+        if c.get(k) is not None:
+            cl[k] = c[k]
+    reasons = {m["id"]: m["reason"] for m in c.get("members") or [] if m.get("reason")}
+    for row in view.get("members") or []:
+        if isinstance(row, dict) and row.get("id") in reasons:
+            row["reason"] = reasons[row["id"]]
+    view["ties_lost"] = [
+        f"{t.get('ref') or t['id']} ({t.get('tie') or 'tie'}) to {t.get('to') or 'loose'}"
+        for t in c.get("ties_lost") or []
+    ]
+    return view

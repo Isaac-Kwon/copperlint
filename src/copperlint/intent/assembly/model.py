@@ -1,9 +1,16 @@
 # pyright: reportUnknownVariableType=false, reportUnknownMemberType=false, reportUnknownArgumentType=false, reportUnknownLambdaType=false
 """The assembly plan contract ``copperlint/assembly@0``: validate, load, hash, normalise, summarise. Pure.
 
-The file is a mapping (parsed YAML or JSON). Lengths are mm in the file and int nm inside; ``plan_hash``
-covers the plan part only (membership, nesting, order, regions, slack, params), never status, labels,
-refs, notes, review or progress.
+The file is a mapping (parsed YAML or JSON). Lengths are mm in the file and int nm inside.
+
+Two hashes:
+- ``plan_hash`` covers the plan part only (membership, nesting, order, regions, slack, params), never status,
+  labels, refs, notes, provenance (``edited_by``, member ``reason``, ``single``, ``ties_lost``), review or
+  progress. A review is bound to it, so a label or note edit never drops what a person reviewed.
+- ``doc_hash`` covers every field an edit can change: the plan part, labels, notes, provenance and the
+  review. It leaves out what the runner writes while it works (cluster ``status``, ``progress``), the
+  ``changed`` stamp, the stored hashes and the display refs. ``propose_assembly``'s ``expected_doc_hash``
+  compares with it, so a concurrent edit of any field is refused.
 """
 
 from __future__ import annotations
@@ -34,14 +41,27 @@ KINDS: Final = (
     "connector",
     "glue",
     "block",
+    "protection",
+    "switch",
+    "relay",
+    "driver",
+    "indicator",
+    "passive_network",
 )
+"""What a cluster is, for the reader and the window; the runner treats every kind alike. The last six are the
+functional kinds a planner writes (a protection network, an analog switch, a relay, a driver, an indicator, a
+passive network)."""
 DOMAINS: Final = ("analog", "digital", "power", "mixed", None)
 STATUSES: Final = ("todo", "staged", "placed", "skipped")
-ORIGINS: Final = ("proposer", "planner", "person")
+ORIGINS: Final = ("proposer", "planner", "person", "fill")
+"""``fill``: a leaf the automation formed inside a planner group (``start: planner`` with ``fill``)."""
 REVIEW_STATES: Final = ("none", "skipped", "reviewed")
 EDGES: Final = ("N", "E", "S", "W")
 MAX_DEPTH: Final = 8
 MAX_SLACK_MM: Final = 50
+TEXT_MAX: Final = 200
+"""Longest note, member ``reason`` and ``single_reason``."""
+ACTOR_MAX: Final = 80
 ID_RE: Final = re.compile(r"^[A-Za-z][A-Za-z0-9_.:-]{0,47}$")
 KEY_RE: Final = re.compile(r"^((/[0-9A-Za-z-]+)+|fp:[0-9A-Za-z-]+)$")
 HASH_RE: Final = re.compile(r"^sha256:[0-9a-f]{64}$")
@@ -57,6 +77,7 @@ TOP_KEYS: Final = (
     "changed",
     "plan_hash",
     "progress",
+    "unassigned_ok",
 )
 CLUSTER_KEYS: Final = (
     "id",
@@ -72,8 +93,14 @@ CLUSTER_KEYS: Final = (
     "member_slack_mm",
     "status",
     "origin",
+    "edited_by",
     "note",
+    "single",
+    "single_reason",
+    "ties_lost",
 )
+MEMBER_KEYS: Final = ("id", "ref", "tie", "via", "reason")
+TIE_LOST_KEYS: Final = ("id", "ref", "tie", "via", "to")
 
 
 class PlanError(ValueError):
@@ -293,17 +320,39 @@ def validate(doc: Any) -> Params:
         for k in ("label", "note"):
             if k in obj:
                 _str(obj[k], f"{p}.{k}")
+        if obj.get("edited_by") is not None:
+            _str(obj["edited_by"], f"{p}.edited_by", max_len=ACTOR_MAX)
+        if "single" in obj and not isinstance(obj["single"], bool):
+            raise _bad(f"{p}.single", "must be true or false")
+        if obj.get("single_reason") is not None:
+            _str(obj["single_reason"], f"{p}.single_reason", max_len=TEXT_MAX)
+        if obj.get("single") and not (obj.get("single_reason") or "").strip():
+            raise _bad(f"{p}.single_reason", "single needs a reason")
+        lost = obj.get("ties_lost") or []
+        if not isinstance(lost, list):
+            raise _bad(f"{p}.ties_lost", "must be a list")
+        for j, t in enumerate(lost):
+            tp = f"{p}.ties_lost[{j}]"
+            to = _obj(t, tp, TIE_LOST_KEYS, ("id",))
+            _str(to["id"], f"{tp}.id", KEY_RE)
+            for k in ("ref", "tie", "via"):
+                if to.get(k) is not None:
+                    _str(to[k], f"{tp}.{k}")
+            if to.get("to") is not None:
+                _str(to["to"], f"{tp}.to", ID_RE)
         members = obj["members"]
         if not isinstance(members, list):
             raise _bad(f"{p}.members", "must be a list")
         mine: set[str] = set()
         for j, m in enumerate(members):
             mp = f"{p}.members[{j}]"
-            mo = _obj(m, mp, ("id", "ref", "tie", "via"), ("id",))
+            mo = _obj(m, mp, MEMBER_KEYS, ("id",))
             mid = _str(mo["id"], f"{mp}.id", KEY_RE)
             for k in ("ref", "tie", "via"):
                 if k in mo:
                     _str(mo[k], f"{mp}.{k}")
+            if "reason" in mo:
+                _str(mo["reason"], f"{mp}.reason", max_len=TEXT_MAX)
             if mid in owner:
                 raise _bad(f"{mp}.id", f"already a member of {owner[mid]}")
             owner[mid] = cid
@@ -343,6 +392,19 @@ def validate(doc: Any) -> Params:
                 raise _bad(f"{p}.member_slack_mm.{k}", "not a member of this cluster or a descendant")
             if v is not None:
                 _mm(v, f"{p}.member_slack_mm.{k}")
+    ok = top.get("unassigned_ok") or []
+    if not isinstance(ok, list):
+        raise _bad("unassigned_ok", "must be a list")
+    for i, u in enumerate(ok):
+        up = f"unassigned_ok[{i}]"
+        uo = _obj(u, up, ("id", "ref", "reason"), ("id",))
+        _str(uo["id"], f"{up}.id", KEY_RE)
+        if uo.get("ref") is not None:
+            _str(uo["ref"], f"{up}.ref")
+        if uo.get("reason") is not None:
+            _str(uo["reason"], f"{up}.reason", max_len=TEXT_MAX)
+        if uo["id"] in owner:
+            raise _bad(f"{up}.id", f"a member of {owner[uo['id']]}, so not unassigned")
     rv = top.get("review")
     if rv is not None:
         ro = _obj(rv, "review", ("state", "by", "at", "plan_hash"))
@@ -405,6 +467,50 @@ def plan_hash(doc: Mapping[str, Any]) -> str:
     }
     text = json.dumps(canonical, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
     return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def doc_hash(doc: Mapping[str, Any]) -> str:
+    """``sha256:`` of every field an edit can change (see the module text); the hash ``expected_doc_hash``
+    compares with. Order-free: clusters, members, regions and ties by id. Works on any mapping that has the
+    plan's shape (the stored file), validated or not."""
+    clusters: list[dict[str, Any]] = []
+    for c in sorted(doc.get("clusters") or [], key=lambda c: str(c.get("id"))):
+        item = {k: v for k, v in c.items() if k not in ("status", "members", "seed", "ties_lost")}
+        seed = c.get("seed")
+        item["seed"] = None if not seed else seed.get("id")
+        item["members"] = [
+            {k: v for k, v in m.items() if k != "ref"}
+            for m in sorted(c.get("members") or [], key=lambda m: str(m.get("id")))
+        ]
+        item["ties_lost"] = [
+            {k: v for k, v in t.items() if k != "ref"}
+            for t in sorted(c.get("ties_lost") or [], key=lambda t: str(t.get("id")))
+        ]
+        clusters.append(item)
+    canonical = {
+        "board": (doc.get("board") or {}).get("file"),
+        "params": doc.get("params"),
+        "clusters": clusters,
+        "regions": sorted(doc.get("regions") or [], key=lambda r: str(r.get("id"))),
+        "review": doc.get("review"),
+        "unassigned_ok": sorted(
+            ({k: v for k, v in u.items() if k != "ref"} for u in doc.get("unassigned_ok") or []),
+            key=lambda u: str(u.get("id")),
+        ),
+    }
+    text = json.dumps(canonical, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+    return "sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def single_part_leaves(doc: Mapping[str, Any]) -> list[str]:
+    """Ids of the leaves with exactly one member that are not marked ``single`` (deliberate), sorted."""
+    clusters = doc.get("clusters") or []
+    parents = {c.get("parent") for c in clusters}
+    return sorted(
+        c["id"]
+        for c in clusters
+        if c["id"] not in parents and len(c.get("members") or []) == 1 and not c.get("single")
+    )
 
 
 def effective_review(doc: Mapping[str, Any]) -> str:
@@ -490,7 +596,7 @@ def normalize(doc: Mapping[str, Any], static: BoardStatic | None = None) -> dict
             ref = refs.get(m["id"], m.get("ref"))
             if ref is not None:
                 item["ref"] = ref
-            for k in ("tie", "via"):
+            for k in ("tie", "via", "reason"):
                 if m.get(k) is not None:
                     item[k] = m[k]
             members.append(item)
@@ -500,8 +606,9 @@ def normalize(doc: Mapping[str, Any], static: BoardStatic | None = None) -> dict
             if refs.get(seed["id"]) or next((m.get("ref") for m in members if m["id"] == seed["id"]), None):
                 seed["ref"] = refs.get(seed["id"]) or next(m["ref"] for m in members if m["id"] == seed["id"])
         label = c.get("label", "")
-        if (
+        if (  # a derived label follows the board; one a planner or person wrote stays
             static is not None
+            and (not label or c.get("origin", "proposer") == "proposer")
             and c["kind"] != "block"
             and seed is not None
             and static.index.get(seed["id"]) is not None
@@ -525,7 +632,18 @@ def normalize(doc: Mapping[str, Any], static: BoardStatic | None = None) -> dict
             item_c["member_slack_mm"] = {k: ms[k] for k in sorted(ms)}
         item_c["status"] = c.get("status", "todo")
         item_c["origin"] = c.get("origin", "proposer")
+        if c.get("edited_by") is not None:
+            item_c["edited_by"] = c["edited_by"]
         item_c["note"] = c.get("note", "")
+        if c.get("single"):  # written only when set: plans without provenance stay byte-identical
+            item_c["single"] = True
+            item_c["single_reason"] = c.get("single_reason")
+        lost = c.get("ties_lost") or []
+        if lost:
+            item_c["ties_lost"] = [
+                {k: t[k] for k in TIE_LOST_KEYS if t.get(k) is not None}
+                for t in sorted(lost, key=lambda t: t["id"])
+            ]
         out_clusters.append(item_c)
     regions = sorted(d.get("regions") or [], key=lambda r: r["id"])
     out_regions: list[dict[str, Any]] = []
@@ -554,6 +672,14 @@ def normalize(doc: Mapping[str, Any], static: BoardStatic | None = None) -> dict
     out["plan_hash"] = plan_hash(out)
     if d.get("progress") is not None:
         out["progress"] = d["progress"]
+    if d.get("unassigned_ok"):
+        out["unassigned_ok"] = [
+            {k: u[k] for k in ("id", "ref", "reason") if u.get(k) is not None}
+            for u in sorted(d["unassigned_ok"], key=lambda u: u["id"])
+        ]
+        for u in out["unassigned_ok"]:
+            if static is not None and u["id"] in refs:
+                u["ref"] = refs[u["id"]]
     return out
 
 

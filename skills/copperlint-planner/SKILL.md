@@ -62,31 +62,44 @@ the order in which the board is built. The plan is a file (`copperlint/assembly.
 needs no approval, and a person may review it, optionally. It restricts where the placer searches; what is too
 far stays judged by the lint.
 
-1. **Start from the draft.** `get_assembly {kind: "proposal"}` shows the proposer's clusters, the loose parts
-   and, when a plan exists, the diff. `propose_assembly {start: "proposal"}` writes it (with a plan already
-   there: `replace: true` and `expected_plan_hash`). Read it with `get_assembly {kind: "plan"}` and
-   `{kind: "cluster", cluster}`.
-2. **Nest functional blocks.** A leaf is an IC with the parts a lint rule ties to it (decaps, load caps, feedback
-   node, ESD, filters). Put leaves under one block per function (a converter with its reference and driver, a
-   regulator stage, a connector with its protection): `add` the block, `set_parent` the leaves. There is no size
-   cap; a block grows with the function.
-3. **Ties follow the functional lint.** Move a part into a leaf (`move_members`) only when a placement rule ties
-   it there. A part no rule ties stays loose and is filled in later; do not force it into a cluster.
+1. **Read first.** The grouping is yours, not the proposer's. Read the project documentation (design notes,
+   README, the schematic's sheet names and notes) and the datasheets of the main parts before you group
+   anything. If you helped design the circuit, you already know what each part is for: use that.
+2. **Author the whole grouping in one call.** `propose_assembly {start: "planner", plan, dry_run: true}`, then
+   the same call without `dry_run`. `plan` is YAML text or an object:
+   `order: [root ids]`, `groups: [{id, label, kind, domain, note, members: [refs or {ref, reason}],
+   member_slack: {ref: mm}, order: [child ids], children: [groups], seed or leaf: true, single: true +
+   single_reason}]`, `unassigned_ok: [{ref, reason}]`. One block per function (a channel, a converter with its
+   reference and driver, a power section, a connector with its protection); nest groups under blocks. There is
+   no size cap. The answer lists every problem in the spec at once, the `unassigned` parts (no group names
+   them; they stay loose and are placed last) and what the fill did. Name every part or list it in
+   `unassigned_ok` with a reason.
+3. **Let the fill do the small parts.** With `fill` (default true) the automation forms leaves inside each of
+   your groups: decaps, regulator in/out caps and dividers, and parts on dedicated pins, tied to their IC. It
+   never moves a part out of the group you put it in, and it leaves a group alone when you made it a leaf
+   (`seed`, `leaf: true` or `single`). So put the support passives of a function on its block's `members`, and
+   make a leaf yourself only where you know better than the ties (a divider that belongs to one amplifier).
+   Mark a one-part leaf that is deliberate (a card-edge anchor) `single: true` with `single_reason`.
 4. **Bulk capacitors** join a leaf only when its home is a regulator or a power stage (an input or output
    capacitor tied by a PWR rule); otherwise they belong to the power block above.
-5. **Order by criticality.** `set {order}`: anchors and edge connectors first, then converters and references,
+5. **Order by criticality.** `order` lists: anchors and edge connectors first, then converters and references,
    clocks, switcher hot loops, analog front ends, then by connectivity to what is already placed.
-6. **Regions.** `set_region` gives a block an area of the board, with a domain of `analog`, `digital` or `power`
-   and, when it belongs to an edge band, the edge. Keep analog and digital domains apart; put a converter on
-   the border between them.
-7. **Slack.** Where a decap must give way to the power or ground plane layout, `set {member_slack_mm}` on that
-   member. If the datasheet allows the larger distance, propose the matching per-instance PROX-DECAP limit with
+6. **Regions.** `regions` in the spec (or the `set_region` op) and a group's `region` give a block an area of
+   the board, with a domain of `analog`, `digital` or `power` and, when it belongs to an edge band, the edge.
+   Keep analog and digital domains apart; put a converter on the border between them. Set regions only from
+   the person's floorplan intent; do not invent board areas.
+7. **Slack.** Where a decap must give way to the power or ground plane layout, give that member a slack
+   (`member_slack` in the spec, or `set {member_slack_mm}` later). If the datasheet allows the larger distance, propose the matching per-instance PROX-DECAP limit with
    `propose_intent` and its citation (a person approves that, not the plan). Never loosen a limit to make a
    finding go away.
 8. **Staging** is beside the outline, always; only a leaf whose seed is locked or held is built where the seed
    stands. Do not set `staging.at` to anything else without the person's say.
-9. **Dry run, then write.** `dry_run: true` first, at most 20 ops per call, read every result row. Then say, in a
-   few lines, what changed and why (clusters added, nesting, order, regions, slack) and the `warnings`.
+9. **Later edits** go through `ops` (up to 200 per call, checked as one sequence, all or nothing): `move_members`
+   (with `reason`; `new_seed` when the seed moves out; an emptied leaf dissolves), `remove` (members go to the
+   parent block), `merge_into`, `add` (with `children`), `set_parent`, `set`. Dry run first and read every
+   result row; chain `expected_doc_hash` from `doc_hash_after` so no one else's edit is overwritten. Then say,
+   in a few lines, what changed and why and the `warnings`. To start over, `start: "planner"` again with
+   `replace: true` and `expected_doc_hash`.
 10. **Review.** It is optional and the run never waits on it. When the person says to go on without one, send
     `{op: "review", state: "skipped"}`; that records you as the actor. Never mark the plan `reviewed` (only a
     person does, in the window) and never mark it skipped on your own.

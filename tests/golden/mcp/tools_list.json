@@ -1541,7 +1541,7 @@
       "openWorldHint": false,
       "readOnlyHint": false
     },
-    "description": "Create or edit the assembly plan. start: 'proposal' writes the proposer's draft (no plan yet, or replace with expected_plan_hash). ops edit clusters, nesting, order, regions, slack and params; at most 20. dry_run returns the diff only. No approval is needed; a person may review it in the window.",
+    "description": "Create or edit the assembly plan. start: 'planner' writes the grouping you authored from the documentation in one call (plan: nested groups with members by ref); fill (default true) lets the automation form small leaves (decaps, regulator and dedicated-pin parts) inside each group, never across a group; parts no group names stay loose and come back as unassigned. start: 'proposal' writes the automatic draft. Replacing a plan needs replace and expected_doc_hash. ops (up to 200, dry run or not) run as one sequence: a later op sees what earlier ops made; the plan must be valid only after the last op; a leaf left empty dissolves. remove hands members to the parent unless members_to is loose; merge_into moves members and children and drops the cluster; move_members takes new_seed when it moves a seed out, and reason. All or nothing: results has one {index, op, ok, error?} per op, also when the call fails. expected_plan_hash guards the plan part (what a review binds); expected_doc_hash guards every field incl. labels, notes and provenance. dry_run writes nothing. No approval is needed; review: skipped only (a person sets reviewed in the window).",
     "inputSchema": {
       "$defs": {
         "asmDomain": {
@@ -1563,7 +1563,13 @@
             "digital",
             "connector",
             "glue",
-            "block"
+            "block",
+            "protection",
+            "switch",
+            "relay",
+            "driver",
+            "indicator",
+            "passive_network"
           ]
         },
         "clusterId": {
@@ -1602,30 +1608,54 @@
           "default": false,
           "type": "boolean"
         },
+        "expected_doc_hash": {
+          "$ref": "#/$defs/hash"
+        },
         "expected_plan_hash": {
           "$ref": "#/$defs/hash"
+        },
+        "fill": {
+          "default": true,
+          "type": "boolean"
         },
         "ops": {
           "items": {
             "additionalProperties": false,
             "properties": {
+              "children": {
+                "items": {
+                  "$ref": "#/$defs/clusterId"
+                },
+                "maxItems": 60,
+                "type": "array"
+              },
               "cluster": {
                 "$ref": "#/$defs/clusterId"
               },
               "fields": {
-                "description": "set: kind, domain, region, order, slack_mm, member_slack_mm, seed, label, note",
-                "maxProperties": 12,
+                "description": "set: kind, domain, region, order, slack_mm, member_slack_mm, seed (null for a block), label, note, single (a deliberate one-part leaf; needs single_reason)",
+                "maxProperties": 13,
                 "properties": {
                   "domain": {
                     "$ref": "#/$defs/asmDomain"
                   },
                   "kind": {
                     "$ref": "#/$defs/asmKind"
+                  },
+                  "single": {
+                    "type": "boolean"
+                  },
+                  "single_reason": {
+                    "maxLength": 200,
+                    "type": "string"
                   }
                 },
                 "type": "object"
               },
               "id": {
+                "$ref": "#/$defs/clusterId"
+              },
+              "into": {
                 "$ref": "#/$defs/clusterId"
               },
               "kind": {
@@ -1638,12 +1668,34 @@
                 "maxItems": 60,
                 "type": "array"
               },
+              "members_to": {
+                "default": "parent",
+                "enum": [
+                  "parent",
+                  "loose"
+                ]
+              },
+              "new_seed": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ref"
+                  },
+                  {
+                    "items": {
+                      "$ref": "#/$defs/ref"
+                    },
+                    "maxItems": 20,
+                    "type": "array"
+                  }
+                ]
+              },
               "op": {
                 "enum": [
                   "set",
                   "add",
                   "remove",
                   "move_members",
+                  "merge_into",
                   "set_parent",
                   "set_region",
                   "remove_region",
@@ -1670,6 +1722,10 @@
                     "type": "null"
                   }
                 ]
+              },
+              "reason": {
+                "maxLength": 200,
+                "type": "string"
               },
               "region": {
                 "description": "set_region: id, domain, polygon_mm [[x, y], ...] or edge_band {edge, depth_mm}",
@@ -1705,7 +1761,26 @@
             ],
             "type": "object"
           },
-          "maxItems": 20,
+          "maxItems": 200,
+          "type": "array"
+        },
+        "plan": {
+          "anyOf": [
+            {
+              "maxLength": 262144,
+              "type": "string"
+            },
+            {
+              "type": "object"
+            }
+          ],
+          "description": "start planner: the whole grouping, YAML text or object: order [root ids], groups [{id, label?, kind?, domain?, note?, region?, slack_mm?, members [ref or {ref, reason}], member_slack {ref: mm}?, order [child ids]?, children [groups]?, seed? (a leaf, a group without children, is built around seed or its first member), single? + single_reason}], unassigned_ok [ref or {ref, reason}]?, params?, regions?. A dry run returns fill_preview (preview_groups narrows it)"
+        },
+        "preview_groups": {
+          "items": {
+            "$ref": "#/$defs/clusterId"
+          },
+          "maxItems": 50,
           "type": "array"
         },
         "replace": {
@@ -1717,7 +1792,8 @@
         },
         "start": {
           "enum": [
-            "proposal"
+            "proposal",
+            "planner"
           ]
         }
       },

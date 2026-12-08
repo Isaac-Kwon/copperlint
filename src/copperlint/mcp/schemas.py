@@ -69,6 +69,12 @@ DEFS: Final[dict[str, Schema]] = {
             "connector",
             "glue",
             "block",
+            "protection",
+            "switch",
+            "relay",
+            "driver",
+            "indicator",
+            "passive_network",
         ]
     },
     "asmDomain": {"enum": ["analog", "digital", "power", "mixed", None]},
@@ -1024,6 +1030,8 @@ _ASM_CARD_KEYS = (
     "body",
     "draft_hash",
     "diff",
+    "doc_hash",
+    "single_part_leaves",
 )
 _ASM_OUT_COMMON: dict[str, Schema] = {
     "kind": _S,
@@ -1038,6 +1046,7 @@ _ASM_OP = obj(
                 "add",
                 "remove",
                 "move_members",
+                "merge_into",
                 "set_parent",
                 "set_region",
                 "remove_region",
@@ -1054,11 +1063,22 @@ _ASM_OP = obj(
         "order": {"type": "integer", "minimum": 0, "maximum": 9999},
         "members": arr(ref("ref"), maxItems=60),
         "to": nullable(ref("clusterId")),
+        "into": ref("clusterId"),
+        "children": arr(ref("clusterId"), maxItems=60),
+        "new_seed": {"anyOf": [ref("ref"), arr(ref("ref"), maxItems=20)]},
+        "members_to": {"enum": ["parent", "loose"], "default": "parent"},
+        "reason": {"type": "string", "maxLength": 200},
         "fields": {
             "type": "object",
-            "properties": {"kind": ref("asmKind"), "domain": ref("asmDomain")},
-            "maxProperties": 12,
-            "description": "set: kind, domain, region, order, slack_mm, member_slack_mm, seed, label, note",
+            "properties": {
+                "kind": ref("asmKind"),
+                "domain": ref("asmDomain"),
+                "single": _B,
+                "single_reason": {"type": "string", "maxLength": 200},
+            },
+            "maxProperties": 13,
+            "description": "set: kind, domain, region, order, slack_mm, member_slack_mm, seed (null for a "
+            "block), label, note, single (a deliberate one-part leaf; needs single_reason)",
         },
         "region": {
             "type": "object",
@@ -1072,8 +1092,9 @@ _ASM_OP = obj(
 )
 """One op object; which fields an op needs is checked on the server (``intent.assembly.edits.apply_ops``,
 which reports each failing op in ``results``): set: cluster, fields. add: id, kind, parent?, seed?, members?,
-order?. remove / reset: cluster. move_members: members, to. set_parent: cluster, parent. set_region: region.
-remove_region: id. params: params. review: state."""
+children?, order?, reason?. remove: cluster, members_to? (parent by default). reset: cluster. move_members:
+members, to, new_seed?, reason?. merge_into: cluster, into, reason?. set_parent: cluster, parent. set_region:
+region. remove_region: id. params: params. review: state."""
 
 TOOLS = TOOLS + (
     ToolDef(
@@ -1147,16 +1168,37 @@ TOOLS = TOOLS + (
     ),
     ToolDef(
         "propose_assembly",
-        "Create or edit the assembly plan. start: 'proposal' writes the proposer's draft (no plan yet, or "
-        "replace with expected_plan_hash). ops edit clusters, nesting, order, regions, slack and params; at "
-        "most 20. dry_run returns the diff only. No approval is needed; a person may review it in the "
-        "window.",
+        "Create or edit the assembly plan. start: 'planner' writes the grouping you authored from the "
+        "documentation in one call (plan: nested groups with members by ref); fill (default true) lets the "
+        "automation form small leaves (decaps, regulator and dedicated-pin parts) inside each group, never "
+        "across a group; parts no group names stay loose and come back as unassigned. start: 'proposal' "
+        "writes the automatic draft. Replacing a plan needs replace and "
+        "expected_doc_hash. ops (up to 200, dry run or not) run as one sequence: a later op "
+        "sees what earlier ops made; the plan must be valid "
+        "only after the last op; a leaf left empty dissolves. remove hands members to the parent unless "
+        "members_to is loose; merge_into moves members and children and drops the cluster; move_members "
+        "takes new_seed when it moves a seed out, and reason. All or nothing: results has one {index, op, "
+        "ok, error?} per op, also when the call fails. expected_plan_hash guards the plan part (what a "
+        "review binds); expected_doc_hash guards every field incl. labels, notes and provenance. dry_run "
+        "writes nothing. No approval is needed; review: skipped only (a person sets reviewed in the window).",
         _in(
             {
-                "start": {"enum": ["proposal"]},
+                "start": {"enum": ["proposal", "planner"]},
+                "plan": {
+                    "anyOf": [{"type": "string", "maxLength": 262144}, {"type": "object"}],
+                    "description": "start planner: the whole grouping, YAML text or object: order [root "
+                    "ids], groups [{id, label?, kind?, domain?, note?, region?, slack_mm?, members [ref or "
+                    "{ref, reason}], member_slack {ref: mm}?, order [child ids]?, children [groups]?, seed? "
+                    "(a leaf, a group without children, is built around seed or its first member), single? "
+                    "+ single_reason}], unassigned_ok [ref or {ref, reason}]?, params?, regions?. A dry run "
+                    "returns fill_preview (preview_groups narrows it)",
+                },
+                "fill": {"type": "boolean", "default": True},
+                "preview_groups": arr(ref("clusterId"), maxItems=50),
                 "replace": {"type": "boolean", "default": False},
-                "ops": arr(_ASM_OP, maxItems=20),
+                "ops": arr(_ASM_OP, maxItems=200),
                 "expected_plan_hash": ref("hash"),
+                "expected_doc_hash": ref("hash"),
                 "dry_run": {"type": "boolean", "default": False},
             },
             anyOf=[{"required": ["start"]}, {"required": ["ops"]}],
@@ -1166,8 +1208,16 @@ TOOLS = TOOLS + (
                 "session": ref("session"),
                 **{k: _ANY for k in ("results", "diff", "warnings", "review", "dry_run", "plan_path")},
                 "plan_hash_before": {"type": ["string", "null"]},
-                "plan_hash_after": {"type": "string"},
+                "plan_hash_after": {"type": ["string", "null"]},
+                "doc_hash_before": {"type": ["string", "null"]},
+                "doc_hash_after": {"type": ["string", "null"]},
+                "results_omitted": _I,
+                **{k: _ANY for k in ("unassigned", "filled", "fill_preview")},
                 "written": _B,
+                "error": obj(
+                    {"code": _S, "message": _S, "retryable": _B, "hint": _S, "details": {"type": "object"}},
+                    ["code", "message", "retryable"],
+                ),
             },
             ["session", "plan_hash_after", "written"],
         ),

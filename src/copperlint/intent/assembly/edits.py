@@ -1,12 +1,20 @@
 # pyright: reportUnknownVariableType=false, reportUnknownMemberType=false, reportUnknownArgumentType=false, reportUnknownLambdaType=false
 """Plan edits (``propose_assembly`` ops) on the plan document. Pure: a document goes in, a new document and
 one result per op come out; nothing is written here.
+
+A batch is one sequence: each op sees what the ops before it made (a block added by op 0 can take children
+in op 1), and the plan has to be valid only after the last op. At the end of the batch a cluster that an
+op emptied (no members, no children) dissolves, a ``single`` mark that no longer fits is dropped, and the
+whole plan is validated once; a problem found there is reported on the last op that touched the cluster or
+region it names.
 """
 
 from __future__ import annotations
 
 import copy
+import re
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
 from typing import Any, Final
 
 from copperlint.core.model import BoardStatic
@@ -19,6 +27,7 @@ OPS: Final = (
     "add",
     "remove",
     "move_members",
+    "merge_into",
     "set_parent",
     "set_region",
     "remove_region",
@@ -36,8 +45,14 @@ SET_FIELDS: Final = (
     "seed",
     "label",
     "note",
+    "single",
+    "single_reason",
 )
-MAX_OPS: Final = 20
+MAX_OPS: Final = 200
+"""Ops in one call, dry run or not: a long edit is checked and written as one sequence (no draft state on
+the server). The result stays inside the MCP size budget because ``results`` of plain ops are short."""
+MEMBERS_TO: Final = ("parent", "loose")
+LABEL_MAX: Final = 60
 DIFF_FIELDS: Final = (
     "parent",
     "kind",
@@ -50,18 +65,54 @@ DIFF_FIELDS: Final = (
     "member_slack_mm",
     "label",
     "note",
+    "single",
     "status",
     "origin",
 )
+_EDIT_VIEW: Final = (
+    "parent",
+    "kind",
+    "domain",
+    "region",
+    "order",
+    "slack_mm",
+    "member_slack_mm",
+    "label",
+    "note",
+    "single",
+    "single_reason",
+)
+_PATH_RE: Final = re.compile(r"^(clusters|regions)\[(\d+)\](?:\.(\w+))?")
 
 
 class EditError(Exception):
-    """One op failed; ``code`` is the contract's error code."""
+    """One op failed; ``code`` is the contract's error code. ``subjects``: the cluster and region ids the
+    problem is about (used to name the op at the end of a batch)."""
 
-    def __init__(self, code: str, message: str) -> None:
+    def __init__(self, code: str, message: str, subjects: Sequence[str] = ()) -> None:
         super().__init__(message)
         self.code = code
         self.message = message
+        self.subjects = set(subjects)
+
+
+@dataclass
+class _Op:
+    """What one op touched (cluster and region ids) and what it reports beside ``ok``."""
+
+    touched: set[str] = field(default_factory=lambda: set())
+    extra: dict[str, Any] = field(default_factory=lambda: {})
+
+
+@dataclass
+class _Batch:
+    static: BoardStatic
+    intent: Mapping[str, Any]
+    actor: str
+    added: set[str] = field(default_factory=lambda: set())
+    """Clusters made by this batch: one left empty is an error, not dissolved."""
+    moved: set[str] = field(default_factory=lambda: set())
+    """Parts an op moved: a per-member slack that no longer covers one of them is dropped at the end."""
 
 
 def origin_of(actor: str) -> str:
@@ -69,7 +120,7 @@ def origin_of(actor: str) -> str:
     ``planner`` (an MCP client or chat)."""
     if actor == "proposer":
         return "proposer"
-    if actor in ("person", "window", "user") or actor.startswith(("person:", "window:")):
+    if actor in ("person", "window", "user") or actor.startswith(("person:", "window:", "human:")):
         return "person"
     return "planner"
 
@@ -100,42 +151,105 @@ def _ref(static: BoardStatic, key: str) -> str | None:
     return None if row is None else static.footprints[row].ref
 
 
-def _drop_member_slack(d: dict[str, Any], keys: set[str]) -> None:
-    for c in d["clusters"]:
-        ms = c.get("member_slack_mm")
-        if ms:
-            for k in keys & set(ms):
-                del ms[k]
-            if not ms:
-                del c["member_slack_mm"]
+def _text(value: Any, what: str, limit: int) -> str:
+    if not isinstance(value, str) or len(value) > limit:
+        raise EditError("invalid_plan", f"{what} must be a text of at most {limit} characters")
+    return value
 
 
-def _detach_member(d: dict[str, Any], key: str) -> None:
-    for c in d["clusters"]:
-        c["members"] = [m for m in c["members"] if m["id"] != key]
-        if c.get("seed") and c["seed"]["id"] == key:
-            c["seed"] = None
+def _reason(op: Mapping[str, Any]) -> str | None:
+    r = op.get("reason")
+    return None if r is None else _text(r, "reason", model.TEXT_MAX)
 
 
-def _set(d: dict[str, Any], op: Mapping[str, Any], static: BoardStatic, intent: Mapping[str, Any]) -> None:
+def _member(static: BoardStatic, key: str, reason: str | None) -> dict[str, Any]:
+    m: dict[str, Any] = {"id": key, "ref": _ref(static, key)}
+    if reason:
+        m["reason"] = reason
+    return m
+
+
+def _holder(d: dict[str, Any], key: str) -> dict[str, Any] | None:
+    return next((c for c in d["clusters"] if any(m["id"] == key for m in c["members"])), None)
+
+
+def _children(d: dict[str, Any], cid: str) -> list[dict[str, Any]]:
+    return [c for c in d["clusters"] if c.get("parent") == cid]
+
+
+def _subtree(d: dict[str, Any], cid: str) -> set[str]:
+    out = {cid}
+    grew = True
+    while grew:
+        more = {c["id"] for c in d["clusters"] if c.get("parent") in out} - out
+        grew = bool(more)
+        out |= more
+    return out
+
+
+def _drop_body(d: dict[str, Any], cid: str) -> None:
+    bodies = (d.get("progress") or {}).get("bodies")
+    if isinstance(bodies, dict):
+        bodies.pop(cid, None)
+
+
+def _merge_slack(into: dict[str, Any], slack: Mapping[str, Any] | None) -> None:
+    if not slack:
+        return
+    ms = dict(into.get("member_slack_mm") or {})
+    for k, v in slack.items():
+        ms.setdefault(k, v)
+    into["member_slack_mm"] = ms
+
+
+def _lose_tie(src: dict[str, Any], m: Mapping[str, Any], to: str | None) -> None:
+    """Record on ``src`` that ``m``, tied to its seed by the proposer, was moved to ``to``."""
+    lost = [t for t in src.get("ties_lost") or [] if t["id"] != m["id"]]
+    entry = {"id": m["id"], "ref": m.get("ref"), "tie": m.get("tie"), "via": m.get("via"), "to": to}
+    lost.append({k: v for k, v in entry.items() if v is not None})
+    src["ties_lost"] = lost
+
+
+def _forget_lost(c: dict[str, Any], key: str) -> None:
+    if c.get("ties_lost"):
+        c["ties_lost"] = [t for t in c["ties_lost"] if t["id"] != key]
+
+
+def _reparent(d: dict[str, Any], cid: str, parent: Any) -> None:
+    c = _cluster(d, cid)
+    if parent is not None:
+        _cluster(d, parent)
+        if parent in _subtree(d, cid):
+            raise EditError("invalid_plan", f"{parent} is {cid} or below it: parent cycle", [cid])
+    c["parent"] = parent
+
+
+# --------------------------------------------------------------------------- ops
+
+
+def _set(d: dict[str, Any], op: Mapping[str, Any], b: _Batch, o: _Op) -> None:
     c = _cluster(d, op.get("cluster"))
+    o.touched.add(c["id"])
     fields = op.get("fields")
     if not isinstance(fields, Mapping) or not fields:
         raise EditError("invalid_plan", "set needs fields")
     for name, value in fields.items():
         if name not in SET_FIELDS:
-            raise EditError("invalid_plan", f"cannot set {name}")
+            raise EditError("invalid_plan", f"cannot set {name}; fields: {', '.join(SET_FIELDS)}")
         if name == "seed":
-            key = _key(static, intent, value)
+            if value is None:
+                c["seed"] = None
+                continue
+            key = _key(b.static, b.intent, value)
             if key not in {m["id"] for m in c["members"]}:
                 raise EditError("invalid_plan", "seed must be an own member")
-            c["seed"] = {"id": key, "ref": _ref(static, key)}
+            c["seed"] = {"id": key, "ref": _ref(b.static, key)}
         elif name == "member_slack_mm":
             if not isinstance(value, Mapping):
                 raise EditError("invalid_plan", "member_slack_mm must be an object")
             ms = dict(c.get("member_slack_mm") or {})
             for tok, mm in value.items():
-                key = _key(static, intent, tok)
+                key = _key(b.static, b.intent, tok)
                 if mm is None:
                     ms.pop(key, None)
                 else:
@@ -144,26 +258,52 @@ def _set(d: dict[str, Any], op: Mapping[str, Any], static: BoardStatic, intent: 
                 c["member_slack_mm"] = ms
             else:
                 c.pop("member_slack_mm", None)
+        elif name == "single":
+            if not isinstance(value, bool):
+                raise EditError("invalid_plan", "single must be true or false")
+            if value:
+                c["single"] = True
+            else:
+                c.pop("single", None)
+                c.pop("single_reason", None)
+        elif name == "single_reason":
+            c["single_reason"] = _text(value, "single_reason", model.TEXT_MAX)
+        elif name == "label":
+            c["label"] = _text(value, "label", LABEL_MAX)
+        elif name == "note":
+            c["note"] = _text(value, "note", model.TEXT_MAX)
         else:
+            if name == "region" and value is not None:
+                o.touched.add(str(value))
             c[name] = value
+    if c.get("single") and not str(c.get("single_reason") or "").strip():
+        raise EditError("invalid_plan", "single needs single_reason: why this one-part leaf is deliberate")
 
 
-def _add(
-    d: dict[str, Any], op: Mapping[str, Any], static: BoardStatic, intent: Mapping[str, Any], actor: str
-) -> None:
+def _add(d: dict[str, Any], op: Mapping[str, Any], b: _Batch, o: _Op) -> None:
     cid = op.get("id")
+    if not isinstance(cid, str) or not model.ID_RE.match(cid):
+        raise EditError("invalid_plan", f"add needs an id like blk-power (letters, digits, _.:-): {cid!r}")
     if cid in _clusters(d):
         raise EditError("invalid_plan", f"cluster {cid} exists")
-    keys = [_key(static, intent, t) for t in op.get("members") or []]
+    o.touched.add(cid)
+    reason = _reason(op)
+    keys = [_key(b.static, b.intent, t) for t in op.get("members") or []]
     for k in keys:
-        _detach_check(d, k)
+        holder = _holder(d, k)
+        if holder is not None:
+            raise EditError(
+                "invalid_plan",
+                f"{_ref(b.static, k) or k} is already a member of {holder['id']}; use move_members",
+            )
     seed = op.get("seed")
-    seed_key = _key(static, intent, seed) if seed is not None else None
+    seed_key = _key(b.static, b.intent, seed) if seed is not None else None
     if seed_key is not None and seed_key not in keys:
         raise EditError("invalid_plan", "seed must be one of the members")
     parent = op.get("parent")
     if parent is not None:
         _cluster(d, parent)
+        o.touched.add(parent)
     sibs = [c.get("order", 0) for c in d["clusters"] if c.get("parent") == parent]
     order = op.get("order", min(max(sibs, default=-10) + 10, 9999))
     d["clusters"].append(
@@ -173,53 +313,128 @@ def _add(
             "parent": parent,
             "kind": op.get("kind"),
             "domain": None,
-            "seed": None if seed_key is None else {"id": seed_key, "ref": _ref(static, seed_key)},
-            "members": [{"id": k, "ref": _ref(static, k)} for k in sorted(keys)],
+            "seed": None if seed_key is None else {"id": seed_key, "ref": _ref(b.static, seed_key)},
+            "members": [_member(b.static, k, reason) for k in sorted(set(keys))],
             "region": None,
             "order": order,
             "slack_mm": None,
             "status": "todo",
-            "origin": origin_of(actor),
+            "origin": origin_of(b.actor),
             "note": "",
         }
     )
+    b.added.add(cid)
+    for child in op.get("children") or []:
+        old = _cluster(d, child).get("parent")
+        _reparent(d, child, cid)
+        o.touched |= {child, *([old] if old else [])}
 
 
-def _detach_check(d: dict[str, Any], key: str) -> None:
-    for c in d["clusters"]:
-        if any(m["id"] == key for m in c["members"]):
-            raise EditError("invalid_plan", f"{key} is already a member of {c['id']}; use move_members")
-
-
-def _remove(d: dict[str, Any], op: Mapping[str, Any]) -> None:
+def _remove(d: dict[str, Any], op: Mapping[str, Any], b: _Batch, o: _Op) -> None:
     c = _cluster(d, op.get("cluster"))
+    to = op.get("members_to", "parent")
+    if to not in MEMBERS_TO:
+        raise EditError("invalid_plan", "members_to must be parent or loose")
+    parent_id = c.get("parent")
+    o.touched |= {c["id"], *([parent_id] if parent_id else [])}
     d["clusters"] = [x for x in d["clusters"] if x is not c]
     for x in d["clusters"]:
         if x.get("parent") == c["id"]:
-            x["parent"] = c.get("parent")
-    _drop_member_slack(d, {m["id"] for m in c["members"]})
-    bodies = (d.get("progress") or {}).get("bodies")
-    if isinstance(bodies, dict):
-        bodies.pop(c["id"], None)
+            x["parent"] = parent_id
+            o.touched.add(x["id"])
+    parent = _clusters(d).get(parent_id) if to == "parent" and parent_id is not None else None
+    if parent is not None:
+        parent["members"].extend(c["members"])  # tie and via stay: the seed comes along
+        _merge_slack(parent, c.get("member_slack_mm"))
+    b.moved |= {m["id"] for m in c["members"]}
+    _drop_body(d, c["id"])
+    o.extra["members_to"] = None if parent is None else parent["id"]
 
 
-def _move(d: dict[str, Any], op: Mapping[str, Any], static: BoardStatic, intent: Mapping[str, Any]) -> None:
-    keys = [_key(static, intent, t) for t in op.get("members") or []]
+def _move(d: dict[str, Any], op: Mapping[str, Any], b: _Batch, o: _Op) -> None:
+    keys = [_key(b.static, b.intent, t) for t in op.get("members") or []]
     if not keys:
         raise EditError("invalid_plan", "move_members needs members")
+    reason = _reason(op)
     to = op.get("to")
     target = _cluster(d, to) if to is not None else None
-    for k in keys:
-        _detach_member(d, k)
-    _drop_member_slack(d, set(keys))
     if target is not None:
-        target["members"].extend({"id": k, "ref": _ref(static, k)} for k in keys)
+        o.touched.add(target["id"])
+    moving = set(keys)
+    seeds = {c["id"]: (c.get("seed") or {}).get("id") for c in d["clusters"]}  # before this op
+    unseeded: set[str] = set()
+    for k in dict.fromkeys(keys):
+        src = _holder(d, k)
+        if src is not None and target is not None and src is target:
+            continue  # already there
+        if src is not None:
+            o.touched.add(src["id"])
+            m = next(m for m in src["members"] if m["id"] == k)
+            src["members"] = [x for x in src["members"] if x["id"] != k]
+            seed_id = seeds[src["id"]]
+            if seed_id == k:
+                src["seed"] = None
+                unseeded.add(src["id"])
+            seed_along = seed_id in moving and target is not None and seed_id != k
+            if m.get("tie") and not seed_along:
+                _lose_tie(src, m, None if target is None else target["id"])
+        b.moved.add(k)
+        if target is not None:
+            _forget_lost(target, k)
+            target["members"].append(_member(b.static, k, reason))
+    new_seed = op.get("new_seed")
+    for tok in [new_seed] if isinstance(new_seed, str) else list(new_seed or []):
+        key = _key(b.static, b.intent, tok)
+        holder = _holder(d, key)
+        if holder is None:
+            raise EditError("invalid_plan", f"new_seed {tok} is in no cluster")
+        if holder.get("seed") is not None:
+            raise EditError("invalid_plan", f"new_seed {tok}: its cluster {holder['id']} still has a seed")
+        holder["seed"] = {"id": key, "ref": _ref(b.static, key)}
+        o.touched.add(holder["id"])
+    if unseeded:
+        o.extra["unseeded"] = sorted(c for c in unseeded if _cluster(d, c).get("seed") is None)
+        if not o.extra["unseeded"]:
+            del o.extra["unseeded"]
 
 
-def _region(d: dict[str, Any], op: Mapping[str, Any]) -> None:
+def _merge(d: dict[str, Any], op: Mapping[str, Any], b: _Batch, o: _Op) -> None:
+    src = _cluster(d, op.get("cluster"))
+    dst = _cluster(d, op.get("into"))
+    if dst["id"] in _subtree(d, src["id"]):
+        raise EditError(
+            "invalid_plan", f"{dst['id']} is {src['id']} or below it; merge into a cluster outside it"
+        )
+    reason = _reason(op)
+    o.touched |= {src["id"], dst["id"]}
+    moved = [dict(m) for m in src["members"]]
+    if reason:
+        for m in moved:
+            m["reason"] = reason
+    for m in moved:
+        _forget_lost(dst, m["id"])
+    dst["members"].extend(moved)
+    b.moved |= {m["id"] for m in moved}
+    for t in src.get("ties_lost") or []:
+        if not any(m["id"] == t["id"] for m in dst["members"]):
+            dst["ties_lost"] = [x for x in dst.get("ties_lost") or [] if x["id"] != t["id"]] + [t]
+    _merge_slack(dst, src.get("member_slack_mm"))
+    kids = _children(d, src["id"])
+    for x in kids:
+        x["parent"] = dst["id"]
+        o.touched.add(x["id"])
+    if dst.get("seed") is None and not kids and not _children(d, dst["id"]):
+        dst["seed"] = src.get("seed")
+    d["clusters"] = [x for x in d["clusters"] if x is not src]
+    _drop_body(d, src["id"])
+    o.extra["moved"] = len(moved)
+
+
+def _region(d: dict[str, Any], op: Mapping[str, Any], o: _Op) -> None:
     region = op.get("region")
     if not isinstance(region, Mapping) or "id" not in region:
         raise EditError("invalid_plan", "set_region needs a region with an id")
+    o.touched.add(str(region["id"]))
     d["regions"] = [r for r in d.get("regions") or [] if r["id"] != region["id"]]
     d["regions"].append(copy.deepcopy(dict(region)))
 
@@ -240,41 +455,122 @@ def _params(d: dict[str, Any], op: Mapping[str, Any]) -> None:
         raise EditError("invalid_plan", f"{exc.path}: {exc.message}") from exc
 
 
-def _apply_one(
-    d: dict[str, Any], op: Mapping[str, Any], static: BoardStatic, intent: Mapping[str, Any], actor: str
-) -> None:
+def _apply_one(d: dict[str, Any], op: Mapping[str, Any], b: _Batch, o: _Op) -> None:
     name = op.get("op")
     if name == "set":
-        _set(d, op, static, intent)
+        _set(d, op, b, o)
     elif name == "add":
-        _add(d, op, static, intent, actor)
+        _add(d, op, b, o)
     elif name == "remove":
-        _remove(d, op)
+        _remove(d, op, b, o)
     elif name == "move_members":
-        _move(d, op, static, intent)
+        _move(d, op, b, o)
+    elif name == "merge_into":
+        _merge(d, op, b, o)
     elif name == "set_parent":
-        _cluster(d, op.get("cluster"))["parent"] = op.get("parent")
-        if op.get("parent") is not None:
-            _cluster(d, op.get("parent"))
+        c = _cluster(d, op.get("cluster"))
+        old = c.get("parent")
+        _reparent(d, c["id"], op.get("parent"))
+        o.touched |= {c["id"], *(x for x in (old, op.get("parent")) if x)}
     elif name == "set_region":
-        _region(d, op)
+        _region(d, op, o)
     elif name == "remove_region":
+        o.touched.add(str(op.get("id")))
         d["regions"] = [r for r in d.get("regions") or [] if r["id"] != op.get("id")]
     elif name == "reset":
         c = _cluster(d, op.get("cluster"))
+        o.touched.add(c["id"])
         c["status"] = "todo"
-        bodies = (d.get("progress") or {}).get("bodies")
-        if isinstance(bodies, dict):
-            bodies.pop(c["id"], None)
+        _drop_body(d, c["id"])
     elif name == "params":
         _params(d, op)
     elif name == "review":
         if op.get("state") == "reviewed":
-            raise EditError("forbidden_review", "only a person sets the review to reviewed")
+            raise EditError(
+                "forbidden_review", "a person sets reviewed in the window; an MCP client may set skipped"
+            )
         if op.get("state") != "skipped":
             raise EditError("invalid_plan", "review state must be skipped")
     else:
-        raise EditError("invalid_plan", f"unknown op {name!r}")
+        raise EditError("invalid_plan", f"unknown op {name!r}; ops: {', '.join(OPS)}")
+
+
+# --------------------------------------------------------------------------- end of the batch
+
+
+def _settle(d: dict[str, Any], b: _Batch) -> list[str]:
+    """Dissolve the clusters left with no members and no children (repeatedly: a block may empty in turn),
+    drop ``single`` marks that no longer fit, and name a cluster left without a seed. Returns the dissolved
+    ids in order."""
+    dissolved: list[str] = []
+    while True:
+        parents = {c.get("parent") for c in d["clusters"]}
+        empty = [c for c in d["clusters"] if not c["members"] and c["id"] not in parents]
+        if not empty:
+            break
+        for c in empty:
+            if c["id"] in b.added:
+                raise EditError(
+                    "invalid_plan",
+                    f"{c['id']} was added but has no members and no children: give it members or children "
+                    "in the same call",
+                    [c["id"]],
+                )
+            dissolved.append(c["id"])
+            _drop_body(d, c["id"])
+        gone = {c["id"] for c in empty}
+        d["clusters"] = [c for c in d["clusters"] if c["id"] not in gone]
+    parents = {c.get("parent") for c in d["clusters"]}
+    own = {c["id"]: {m["id"] for m in c["members"]} for c in d["clusters"]}
+    for c in d["clusters"]:
+        ms = c.get("member_slack_mm")
+        if ms and b.moved & set(ms):
+            below = set().union(*(own[x] for x in _subtree(d, c["id"])))
+            for k in (b.moved & set(ms)) - below:
+                del ms[k]
+            if not ms:
+                del c["member_slack_mm"]
+    for c in d["clusters"]:
+        if c.get("single") and (len(c["members"]) != 1 or c["id"] in parents):
+            c.pop("single", None)
+            c.pop("single_reason", None)
+        if c.get("seed") is None and c["id"] not in parents:
+            raise EditError(
+                "invalid_plan",
+                f"{c['id']} has members but no seed and no children: give new_seed on move_members, set "
+                "fields.seed, or move its members out",
+                [c["id"]],
+            )
+    return dissolved
+
+
+def _subjects(d: Mapping[str, Any], path: str) -> set[str]:
+    """Cluster and region ids a ``PlanError`` path is about."""
+    m = _PATH_RE.match(path)
+    if m is None:
+        return set()
+    items = d.get(m.group(1)) or []
+    i = int(m.group(2))
+    if i >= len(items):
+        return set()
+    item = items[i]
+    out = {str(item.get("id"))}
+    if m.group(3) in ("region", "parent") and item.get(m.group(3)) is not None:
+        out.add(str(item[m.group(3)]))
+    return out
+
+
+def _blame(touched: Sequence[set[str]], subjects: set[str]) -> int:
+    for i in range(len(touched) - 1, -1, -1):
+        if touched[i] & subjects:
+            return i
+    return len(touched) - 1
+
+
+def _view(c: Mapping[str, Any]) -> Any:
+    seed = (c.get("seed") or {}).get("id")
+    members = sorted((m["id"], m.get("reason")) for m in c["members"])
+    return (seed, members, [c.get(f) for f in _EDIT_VIEW])
 
 
 def apply_ops(
@@ -287,29 +583,55 @@ def apply_ops(
     at: str | None = None,
     tool: str = "propose_assembly",
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    """Apply ``ops`` in order on a copy of ``plan_doc``. Each op is all-or-nothing; when any op fails the
-    returned document is the input (normalised) and ``results[i].error`` says why, so the caller writes
-    nothing. On success the document is normalised (hash set, ``changed`` stamped) and a ``review: skipped``
-    op is bound to the final plan hash. ``results`` has one ``{index, op, ok, error?}`` per op."""
+    """Apply ``ops`` in order on a copy of ``plan_doc`` as one sequence (see the module text). All or
+    nothing: when any op fails the returned document is the input (normalised) and ``results[i].error``
+    says why, so the caller writes nothing. On success the document is normalised (hash set, ``changed``
+    stamped), the clusters an op changed carry ``edited_by`` (and ``origin`` of the actor unless it is the
+    proposer), and a ``review: skipped`` op is bound to the final plan hash. ``results`` has one
+    ``{index, op, ok, error?}`` per op, plus what the op did when that is not obvious (``members_to``,
+    ``moved``, ``unseeded``, ``dissolved``)."""
     base = model.normalize(plan_doc, static)
     d = copy.deepcopy(base)
+    before = {c["id"]: _view(c) for c in d["clusters"]}
+    b = _Batch(static, intent, actor)
     results: list[dict[str, Any]] = []
+    touched: list[set[str]] = []
     skipped_by_actor = False
     for i, op in enumerate(ops):
-        trial = copy.deepcopy(d)
+        trial = copy.deepcopy(d)  # an op that fails leaves nothing behind, so later ops report their own
         res: dict[str, Any] = {"index": i, "op": op.get("op"), "ok": True}
+        o = _Op()
         try:
-            _apply_one(trial, op, static, intent, actor)
-            model.validate(trial)
+            _apply_one(trial, op, b, o)
             d = trial
+            res.update(o.extra)
             skipped_by_actor = skipped_by_actor or op.get("op") == "review"
         except EditError as exc:
             res.update(ok=False, error={"code": exc.code, "message": exc.message})
-        except model.PlanError as exc:
-            res.update(ok=False, error={"code": exc.code, "message": f"{exc.path}: {exc.message}"})
+        touched.append(o.touched)
         results.append(res)
-    if any(not r["ok"] for r in results):
+    if not results or any(not r["ok"] for r in results):
         return base, results
+    try:
+        dissolved = _settle(d, b)
+        model.validate(d)
+    except EditError as exc:
+        results[_blame(touched, exc.subjects)].update(
+            ok=False, error={"code": exc.code, "message": exc.message}
+        )
+        return base, results
+    except model.PlanError as exc:
+        i = _blame(touched, _subjects(d, exc.path))
+        results[i].update(ok=False, error={"code": exc.code, "message": f"{exc.path}: {exc.message}"})
+        return base, results
+    for cid in dissolved:
+        res = results[_blame(touched, {cid})]
+        res["dissolved"] = [*res.get("dissolved", []), cid]
+    if origin_of(actor) != "proposer":
+        for c in d["clusters"]:
+            if c["id"] not in before or before[c["id"]] != _view(c):
+                c["edited_by"] = actor[: model.ACTOR_MAX]
+                c["origin"] = origin_of(actor)
     d["changed"] = {"by": actor, "at": at, "tool": tool}
     out = model.normalize(d, static)
     if skipped_by_actor:

@@ -77,7 +77,7 @@ def test_each_new_tool_works_and_rejects_one_bad_argument(ctx: Ctx) -> None:
     c.err("get_assembly", "invalid_arguments", session=sid, kind="nope")
     out = c.ok("propose_assembly", session=sid, start="proposal", ops=[FAST_PARAMS])
     assert out["written"] and out["plan_hash_after"].startswith("sha256:")
-    c.err("propose_assembly", "invalid_arguments", session=sid, ops=[{"op": "review", "state": "reviewed"}])
+    c.err("propose_assembly", "forbidden_review", session=sid, ops=[{"op": "review", "state": "reviewed"}])
     c.err("propose_assembly", "invalid_arguments", session=sid)
     card = c.ok("get_assembly", session=sid, kind="card")
     assert card["status"] == "ready" and len(str(card)) < 3000
@@ -98,12 +98,90 @@ def test_each_new_tool_works_and_rejects_one_bad_argument(ctx: Ctx) -> None:
     assert c.ok("get_assembly", session=sid, kind="proposal")["draft_hash"].startswith("sha256:")
 
 
-def test_21_ops_are_refused_and_reviewed_is_not_in_the_schema(ctx: Ctx) -> None:
-    ops = [{"op": "params", "params": {"seed": 3}}] * 21
-    ctx.c.err("propose_assembly", "invalid_arguments", session=ctx.sid, ops=ops)
+def test_201_ops_are_refused_200_dry_run_in_one_call_and_reviewed_is_not_in_the_schema(ctx: Ctx) -> None:
+    c, sid = ctx.c, ctx.sid
+    c.err(
+        "propose_assembly",
+        "invalid_arguments",
+        session=sid,
+        ops=[{"op": "params", "params": {"seed": 3}}] * 201,
+    )
+    c.ok("propose_assembly", session=sid, start="proposal", ops=[FAST_PARAMS])
+    ops = [{"op": "params", "params": {"seed": i}} for i in range(200)]
+    out = c.ok("propose_assembly", session=sid, ops=ops, dry_run=True)
+    assert not out["written"] and out["results_omitted"] + len(out["results"]) == 200  # in the size budget
     op = schemas.BY_NAME["propose_assembly"].input["properties"]["ops"]["items"]
-    assert "review" in op["properties"]["op"]["enum"]
+    assert "review" in op["properties"]["op"]["enum"] and "merge_into" in op["properties"]["op"]["enum"]
     assert op["properties"]["state"] == {"const": "skipped"}
+    err = c.err(
+        "propose_assembly", "forbidden_review", session=sid, ops=[{"op": "review", "state": "reviewed"}]
+    )
+    assert "a person sets reviewed in the window" in err["message"]
+
+
+def _leaf(c: McpClient, sid: str) -> tuple[str, list[dict[str, Any]], str]:
+    """A leaf with at least two members, its member rows and a block to move one into."""
+    rows: list[dict[str, Any]] = []
+    cursor = None
+    while True:
+        page = c.ok("get_assembly", session=sid, kind="plan", **({"cursor": cursor} if cursor else {}))
+        rows += page["clusters"]
+        cursor = page["page"]["next_cursor"]
+        if not cursor:
+            break
+    parents = {r["parent"] for r in rows}
+    leaf = next(r for r in rows if r["id"] not in parents and r["own"] >= 2)
+    other = next(r["id"] for r in rows if r["id"] != leaf["id"])
+    members = c.ok("get_assembly", session=sid, kind="cluster", cluster=leaf["id"])["members"]
+    return leaf["id"], members, other
+
+
+def test_a_failed_batch_has_the_shape_of_a_successful_one(ctx: Ctx) -> None:
+    c, sid = ctx.c, ctx.sid
+    first = c.ok("propose_assembly", session=sid, start="proposal", ops=[FAST_PARAMS])
+    leaf, _, _ = _leaf(c, sid)
+    ops = [{"op": "set", "cluster": leaf, "fields": {"order": 7}}, {"op": "remove", "cluster": "nope"}]
+    out, is_error = c.call("propose_assembly", session=sid, ops=ops, dry_run=True)
+    assert is_error and out["error"]["code"] == "unknown_cluster"
+    assert (
+        out["written"] is False
+        and out["plan_hash_after"] == out["plan_hash_before"] == first["plan_hash_after"]
+    )
+    assert [r["ok"] for r in out["results"]] == [True, False]
+    assert out["results"][1]["error"]["code"] == "unknown_cluster" and "details" not in out["error"]
+    assert out["doc_hash_before"] == out["doc_hash_after"] == first["doc_hash_after"]
+
+
+def test_expected_doc_hash_guards_labels_and_provenance_shows(ctx: Ctx) -> None:
+    c, sid = ctx.c, ctx.sid
+    first = c.ok("propose_assembly", session=sid, start="proposal", ops=[FAST_PARAMS])
+    summary = c.ok("get_assembly", session=sid, kind="summary")
+    assert summary["doc_hash"] == first["doc_hash_after"] and isinstance(summary["single_part_leaves"], list)
+    leaf, members, other = _leaf(c, sid)
+    seed_ref = members[0]["ref"]
+    moved = next(m["ref"] for m in members if m["ref"] != seed_ref)
+    note = c.ok(
+        "propose_assembly", session=sid, ops=[{"op": "set", "cluster": other, "fields": {"note": "checked"}}],
+        expected_doc_hash=first["doc_hash_after"],
+    )  # fmt: skip
+    assert note["written"] and note["plan_hash_after"] == first["plan_hash_after"]
+    assert note["doc_hash_after"] != first["doc_hash_after"]
+    # a client that read before the note edit: the plan hash still matches, the doc hash does not
+    ops = [{"op": "set", "cluster": other, "fields": {"note": "mine"}}]
+    c.ok("propose_assembly", session=sid, ops=ops, expected_plan_hash=first["plan_hash_after"], dry_run=True)
+    stale = c.err(
+        "propose_assembly", "stale_plan", session=sid, ops=ops, expected_doc_hash=first["doc_hash_after"]
+    )
+    assert stale["details"]["current_doc_hash"] == note["doc_hash_after"]
+    out = c.ok(
+        "propose_assembly", session=sid, expected_doc_hash=note["doc_hash_after"],
+        ops=[{"op": "move_members", "members": [moved], "to": other, "reason": "closer to its load"}],
+    )  # fmt: skip
+    assert out["written"]
+    view = c.ok("get_assembly", session=sid, kind="cluster", cluster=other)
+    assert view["cluster"]["origin"] == "planner"
+    assert view["cluster"]["edited_by"].startswith("agent:t-")  # clientInfo.name of the test client is "t"
+    assert next(m for m in view["members"] if m["ref"] == moved)["reason"] == "closer to its load"
 
 
 def test_a_second_mcp_session_runs_the_plan_to_the_end(ctx: Ctx) -> None:
@@ -129,3 +207,69 @@ def test_a_second_mcp_session_runs_the_plan_to_the_end(ctx: Ctx) -> None:
 def test_run_placer_scope_input_is_checked(ctx: Ctx) -> None:
     ctx.c.err("run_placer", "invalid_arguments", session=ctx.sid, mode="improve", scope={"refs": []})
     ctx.c.err("run_placer", "no_plan", session=ctx.sid, mode="improve", scope={"cluster": "cl-1"})
+
+
+def _board_refs(board: Path) -> list[str]:
+    import re
+
+    refs = re.findall(r'\(property "Reference" "([^"]+)"', board.read_text(encoding="utf-8"))
+    return sorted(r for r in set(refs) if refs.count(r) == 1 and "*" not in r)
+
+
+def test_a_planner_authors_the_whole_plan_in_one_call(ctx: Ctx) -> None:
+    c, sid = ctx.c, ctx.sid
+    refs = _board_refs(ctx.board)
+    assert "IC1" in refs and "C1" in refs
+    rest = [r for r in refs if r not in ("IC1", "C1", "C2", "P1", "P2")]
+    spec = (
+        "order: [mcu, io]\n"
+        "groups:\n"
+        "  - id: mcu\n    label: sensor MCU\n    kind: block\n    domain: digital\n"
+        f"    members: [{', '.join(rest[:-1])}]\n"
+        "    children:\n"
+        "      - {id: ic1, seed: IC1, label: MCU and decaps,\n"
+        "         members: [IC1, {ref: C1, reason: VDD decap}, C2]}\n"
+        "  - {id: io, kind: connector, leaf: true, members: [P1, P2]}\n"
+        f"unassigned_ok: [{{ref: {rest[-1]}, reason: test}}]\n"
+    )
+    dry = c.ok("propose_assembly", session=sid, start="planner", plan=spec, dry_run=True)
+    assert (
+        dry["written"] is False
+        and dry["plan_hash_before"] is None
+        and dry["plan_hash_after"].startswith("sha256:")
+    )
+    assert dry["unassigned"] == {"count": 2, "refs": ["G***", "G***"], "accepted": 1}  # two logos
+    assert dry["diff"]["added"] == ["ic1", "io", "mcu"] and dry["filled"]["leaves"] == 0
+    moved = [x for x in dry["fill_preview"]["lines"] if " -> " in x]  # the MCU's support parts join ic1
+    assert len(moved) == dry["filled"]["parts"] > 0 and all(" -> ic1 (IC1; " in x for x in moved)
+    out = c.ok("propose_assembly", session=sid, start="planner", plan=spec)
+    assert out["written"] and out["plan_hash_after"] == dry["plan_hash_after"]
+    assert out["unassigned"] == dry["unassigned"] and out["filled"] == dry["filled"]
+    assert c.ok("get_assembly", session=sid, kind="summary")["doc_hash"] == out["doc_hash_after"]
+    view = c.ok("get_assembly", session=sid, kind="cluster", cluster="ic1")
+    assert view["cluster"]["origin"] == "planner" and view["cluster"]["label"] == "MCU and decaps"
+    assert next(m for m in view["members"] if m["ref"] == "C1")["reason"] == "VDD decap"
+    assert c.ok("get_assembly", session=sid, kind="card")["status"] == "ready"
+    # replacing a plan: replace with the doc hash the client last saw
+    c.err("propose_assembly", "plan_exists", session=sid, start="planner", plan=spec)
+    c.err("propose_assembly", "stale_plan", session=sid, start="planner", plan=spec, replace=True)
+    c.err(
+        "propose_assembly", "stale_plan", session=sid, start="planner", plan=spec, replace=True,
+        expected_doc_hash=dry["plan_hash_after"],
+    )  # fmt: skip
+    again = c.ok(
+        "propose_assembly", session=sid, start="planner", plan=spec, replace=True,
+        expected_doc_hash=out["doc_hash_after"],
+    )  # fmt: skip
+    assert again["written"] and again["plan_hash_after"] == out["plan_hash_after"]
+
+
+def test_a_bad_spec_lists_its_problems(ctx: Ctx) -> None:
+    c, sid = ctx.c, ctx.sid
+    spec = {"groups": [{"id": "a", "members": ["IC1", "NOPE"]}, {"id": "b", "members": ["IC1"], "colour": 1}]}
+    err = c.err("propose_assembly", "invalid_plan", session=sid, start="planner", plan=spec)
+    paths = {e["path"] for e in err["details"]["errors"]}
+    assert {"groups[0].members[1]", "groups[1].members[0]", "groups[1].colour"} <= paths
+    assert err["details"]["count"] == len(err["details"]["errors"]) == 3
+    c.err("propose_assembly", "invalid_arguments", session=sid, start="planner")
+    c.err("get_assembly", "no_plan", session=sid, kind="summary")  # nothing was written

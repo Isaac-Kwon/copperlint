@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://isaac-kwon.github.io/copperlint/schemas/assembly@0.json",
   "title": "copperlint assembly plan: staged placement of a large board",
-  "description": "A hierarchy of clusters (leaves: a seed and the parts a placement rule ties to it; blocks above them), their order, regions and slack. It orders work and sets no limit, so it needs no approval; plan_hash covers the plan part only (not status, labels, refs, notes, review or progress). Lengths are mm in the file. Semantic rules (no parent cycle, depth <= 8, a part in one cluster only, seed is an own member, known region, member_slack_mm keys inside the cluster subtree, simple polygons) are checked by the loader. Version @0 may change until the contracts freeze at @1.",
+  "description": "A hierarchy of clusters (leaves: a seed and the parts a placement rule ties to it; blocks above them), their order, regions and slack. It orders work and sets no limit, so it needs no approval; plan_hash covers the plan part only (not status, labels, refs, notes, provenance, review or progress) and a review is bound to it; the doc hash that propose_assembly's expected_doc_hash checks covers every field an edit can change (not status, progress, changed or refs). Lengths are mm in the file. Semantic rules (no parent cycle, depth <= 8, a part in one cluster only, seed is an own member, known region, member_slack_mm keys inside the cluster subtree, simple polygons) are checked by the loader. Version @0 may change until the contracts freeze at @1.",
   "type": "object",
   "required": ["schema", "board", "clusters"],
   "additionalProperties": false,
@@ -41,7 +41,21 @@
       }
     },
     "plan_hash": {"$ref": "#/$defs/hash"},
-    "progress": {"type": "object"}
+    "progress": {"type": "object"},
+    "unassigned_ok": {
+      "description": "Parts the planner leaves loose on purpose (no group names them), with an optional reason; the fill places them at the end.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id"],
+        "additionalProperties": false,
+        "properties": {
+          "id": {"$ref": "#/$defs/key"},
+          "ref": {"type": "string"},
+          "reason": {"type": "string", "maxLength": 200}
+        }
+      }
+    }
   },
   "$defs": {
     "hash": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
@@ -109,7 +123,21 @@
         "id": {"$ref": "#/$defs/key"},
         "ref": {"type": "string"},
         "tie": {"type": "string"},
-        "via": {"type": "string"}
+        "via": {"type": "string"},
+        "reason": {"description": "Why a planner or person moved the part here (free text).", "type": "string", "maxLength": 200}
+      }
+    },
+    "tie_lost": {
+      "description": "A part the proposer tied to this cluster's seed that an edit moved away; to: where it went (null: loose).",
+      "type": "object",
+      "required": ["id"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"$ref": "#/$defs/key"},
+        "ref": {"type": "string"},
+        "tie": {"type": "string"},
+        "via": {"type": "string"},
+        "to": {"oneOf": [{"$ref": "#/$defs/id"}, {"type": "null"}]}
       }
     },
     "cluster": {
@@ -120,7 +148,7 @@
         "id": {"$ref": "#/$defs/id"},
         "label": {"type": "string", "maxLength": 60},
         "parent": {"oneOf": [{"$ref": "#/$defs/id"}, {"type": "null"}]},
-        "kind": {"enum": ["power", "clock", "analog_fe", "converter", "reference", "digital", "connector", "glue", "block"]},
+        "kind": {"enum": ["power", "clock", "analog_fe", "converter", "reference", "digital", "connector", "glue", "block", "protection", "switch", "relay", "driver", "indicator", "passive_network"]},
         "domain": {"enum": ["analog", "digital", "power", "mixed", null]},
         "seed": {
           "oneOf": [
@@ -134,9 +162,15 @@
         "slack_mm": {"oneOf": [{"$ref": "#/$defs/slack"}, {"type": "null"}]},
         "member_slack_mm": {"type": "object", "additionalProperties": {"oneOf": [{"$ref": "#/$defs/slack"}, {"type": "null"}]}},
         "status": {"enum": ["todo", "staged", "placed", "skipped"]},
-        "origin": {"enum": ["proposer", "planner", "person"]},
-        "note": {"type": "string", "maxLength": 200}
-      }
+        "origin": {"description": "Who made the cluster or edited it last: the proposer, a planner (MCP client, chat), a person, or the fill (a leaf the automation formed inside a planner group).", "enum": ["proposer", "planner", "person", "fill"]},
+        "edited_by": {"description": "The actor of the last edit (agent:..., human:...); absent for an unedited draft.", "type": "string", "maxLength": 80},
+        "note": {"type": "string", "maxLength": 200},
+        "single": {"description": "A one-part leaf that is deliberate (single_reason says why); dropped when the leaf no longer has one part.", "type": "boolean"},
+        "single_reason": {"type": ["string", "null"], "maxLength": 200},
+        "ties_lost": {"type": "array", "items": {"$ref": "#/$defs/tie_lost"}}
+      },
+      "if": {"properties": {"single": {"const": true}}, "required": ["single"]},
+      "then": {"required": ["single_reason"], "properties": {"single_reason": {"type": "string", "minLength": 1}}}
     },
     "region": {
       "type": "object",

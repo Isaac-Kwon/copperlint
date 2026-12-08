@@ -74,10 +74,13 @@ class McpSession:
     lock: threading.Lock = field(default_factory=threading.Lock)
     should_yield: Callable[[], bool] | None = None
     """Set while a call runs: true when a long wait should end (a call is queued, or it is cancelled)."""
+    actor_name: str | None = None
+    """The actor of this connection (``protocol.agent_actor``: ``agent:<client>-<random>``); ``None`` for
+    the chat harness's own sessions, whose actor is ``agent:<id>`` (``agent:chat-cN``)."""
 
     @property
     def actor(self) -> str:
-        return f"agent:{self.id}"
+        return self.actor_name or f"agent:{self.id}"
 
     def accounting(self, now: float) -> JsonDict:
         with self.lock:
@@ -158,6 +161,9 @@ def _error_text(err: ValidationError) -> str:
         return f"{where}: {err.message}; pass a list, e.g. [{json.dumps(inst)}]"
     if err.validator in ("oneOf", "anyOf") and not path:
         return f"{where}: {_one_of_text(err)}"
+    if err.validator in ("maxItems", "minItems") and isinstance(inst, list):  # never echo a long list
+        most = "most" if err.validator == "maxItems" else "least"
+        return f"{where}: at {most} {rule} items, got {len(inst)}"  # pyright: ignore[reportUnknownArgumentType]
     return f"{where}: {err.message}"
 
 
@@ -1879,10 +1885,85 @@ def t_assembly_step(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
     return out
 
 
+class _BatchFailed(ServiceError):
+    """A ``propose_assembly`` batch with a failing op: the result has the shape of a successful call
+    (``results`` with an ``error`` per failing op, the untouched plan's hashes, ``written: false``) plus
+    the top-level ``error``; it is still an error result (``isError``)."""
+
+    def __init__(self, exc: ServiceError, body: JsonDict) -> None:
+        super().__init__(exc.code, exc.message, retryable=exc.retryable, http_status=exc.http_status)
+        self.body = body
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            **self.body,
+            "error": {"code": self.code, "message": self.message, "retryable": self.retryable},
+        }
+
+
+def _shrink_assembly(out: JsonDict) -> None:
+    """Fit a ``propose_assembly`` result in the budget: first the plain ``ok`` results go (counted in
+    ``results_omitted``; the ops that failed or report something stay), then the diff lists are cut, then
+    only the first failing ops are kept."""
+    if size(out) <= BUDGET:
+        return
+    results: list[JsonDict] = list(out.get("results") or [])
+    keep = [r for r in results if not r.get("ok") or set(r) - {"index", "op", "ok"}]
+    out["results"] = keep
+    out["results_omitted"] = int(out.get("results_omitted", 0)) + len(results) - len(keep)
+    diff = out.get("diff")
+    for cap in (20, 5, 0):
+        if size(out) <= BUDGET or not isinstance(diff, dict):
+            break
+        for k in ("added", "removed", "changed"):
+            items = diff.get(k)  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+            if isinstance(items, list) and len(items) > cap:  # pyright: ignore[reportUnknownArgumentType]
+                diff[k] = items[:cap]
+                diff["truncated"] = True
+    while size(out) > BUDGET and out["results"]:
+        out["results"].pop()
+        out["results_omitted"] += 1
+    if size(out) > BUDGET:
+        out["warnings"] = []
+
+
+def _forbid_reviewed(name: str, args: JsonDict) -> None:
+    """``review: reviewed`` is set only by a person in the window: say so before the schema check (which
+    allows only skipped) would answer with a bare enum error."""
+    ops = args.get("ops") if name == "propose_assembly" else None
+    if isinstance(ops, list) and any(
+        isinstance(o, dict) and o.get("op") == "review" and o.get("state") == "reviewed"  # pyright: ignore[reportUnknownMemberType]
+        for o in ops  # pyright: ignore[reportUnknownVariableType]
+    ):
+        raise ServiceError(
+            "forbidden_review",
+            "a person sets reviewed in the window; an MCP client may set the review to skipped",
+        )
+
+
 def t_propose_assembly(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
     s = _session(env, ms, args)
     _write_gate(env, ms, s.info())
-    return s.propose_assembly(args, ms.actor, should_yield=ms.should_yield)
+    try:
+        return s.propose_assembly(args, ms.actor, should_yield=ms.should_yield)
+    except ServiceError as exc:
+        det = exc.details or {}
+        if "results" not in det:
+            raise
+        before = det.get("plan_hash_before")
+        body: JsonDict = {
+            "session": s.sid,
+            "written": False,
+            "dry_run": bool(det.get("dry_run", args.get("dry_run", False))),
+            "plan_hash_before": before,
+            "plan_hash_after": before,
+            "doc_hash_before": det.get("doc_hash_before"),
+            "doc_hash_after": det.get("doc_hash_before"),
+            "results": det["results"],
+            "diff": {"added": [], "removed": [], "changed": []},
+        }
+        _shrink_assembly(body)
+        raise _BatchFailed(exc, body) from exc
 
 
 HANDLERS: dict[str, Handler] = {
@@ -1928,6 +2009,8 @@ def _finalize(name: str, out: JsonDict) -> JsonDict:
     if name in ("preview_actions", "apply_actions", "apply_fix"):
         while size(out) > BUDGET and _shrink_preview(out):
             pass
+    elif name == "propose_assembly":
+        _shrink_assembly(out)
     elif name == "get_violation":
         v = out["violation"]
         v.pop("ids", None)
@@ -1943,6 +2026,7 @@ def call_tool(env: ToolEnv, ms: McpSession, name: str, arguments: JsonDict) -> t
     """Run a tool: ``(output object, is_error)``. Never raises."""
     t0 = time.monotonic()
     try:
+        _forbid_reviewed(name, arguments)
         validate_args(name, arguments)
         out = _finalize(name, HANDLERS[name](env, ms, arguments))
         return out, False
