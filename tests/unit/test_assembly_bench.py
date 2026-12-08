@@ -39,3 +39,39 @@ def test_scratch_arm_smoke(tmp_path: Path) -> None:
     assert scratch["bucket"] == "small" and scratch["hard_movable"] == 0 and scratch["wall_s"] > 0
     assert scratch["hpwl_mm"] > 0 and scratch["candidates"] > 0 and scratch["time_capped"] is False
     assert assembly["hard_movable"] == 0 and assembly["stopped"] == "done" and assembly["steps"] > 0
+
+
+def test_quality_scores_a_fixture_board_on_given_clusters() -> None:
+    from bench.assembly.arms import plan_clusters, quality
+    from bench.assembly.run import QUALITY_COLS, markdown, quality_cells
+
+    clusters = plan_clusters(BOARD)
+    assert any(c["members"] for c in clusters)
+    assert all(len(c["members"]) == len(c["member_ids"]) for c in clusters)
+    q = quality(BOARD, clusters)
+    assert q["soft_total"] > 0 and q["soft_by_rule"]
+    assert abs(sum(q["soft_by_rule"].values()) - q["soft_total"]) < 0.01
+    assert q["clusters"] == sum(1 for c in clusters if c["members"]) and q["cluster_area_total_mm2"] > 0
+    assert q["decap_pad_mm"]["n"] > 0 and 0 < q["decap_pad_mm"]["max"] < 200
+    assert q == quality(BOARD, clusters)  # deterministic
+    assert len(quality_cells(q)) == len(QUALITY_COLS)
+    row = {"bucket": "small", "board": "b", "arm": "scratch", "parts": 1, "movable": 1, "hard_movable": 0,
+           "hard_mm": 0, "soft": 1, "hpwl_mm": 1, "wall_s": 1, "candidates": 1, "time_capped": False,
+           "quality": q}  # fmt: skip
+    head, sep, line = markdown([row]).splitlines()
+    assert head.count("|") == sep.count("|") == line.count("|")
+
+
+def test_proposal_rows_list_their_members() -> None:
+    from bench.assembly.memory import MemoryBackend
+    from copperlint.assembling import Assembler
+
+    be = MemoryBackend.load(BOARD, "jlcpcb_2l_standard")
+    _, rows, _ = Assembler(be).proposal()
+    assert rows
+    for r in rows:
+        assert len(r["members"]) == len(r["member_ids"]) == r["own"]
+        assert all(
+            be.static.footprints[be.static.index[i]].ref == ref
+            for i, ref in zip(r["member_ids"], r["members"], strict=True)
+        )
