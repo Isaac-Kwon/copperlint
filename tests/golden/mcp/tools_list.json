@@ -1705,7 +1705,7 @@
       "openWorldHint": false,
       "readOnlyHint": false
     },
-    "description": "Create or edit the assembly plan. start 'planner': your grouping (plan) in one call; fill (default) forms leaves of decaps, regulator and dedicated-pin parts inside each group; parts no group names stay loose (unassigned); start 'proposal': the automatic draft. Replacing needs replace and expected_doc_hash. ops (up to 200): one all-or-nothing sequence, valid after the last op; results per op, also on failure. expected_plan_hash guards the plan, expected_doc_hash every field. review: skipped only.",
+    "description": "Create or edit the assembly plan. start 'planner': your grouping (plan); fill (default) forms leaves of decaps, regulator and dedicated-pin parts inside each group; parts no group names stay unassigned. start 'proposal': the automatic draft. Replacing needs replace + expected_doc_hash. ops (up to 200): all-or-nothing, valid after the last op; results per op, even on failure. expected_plan_hash guards the plan, expected_doc_hash every field. review: skipped only.",
     "inputSchema": {
       "$defs": {
         "asmDomain": {
@@ -1738,6 +1738,11 @@
         },
         "clusterId": {
           "pattern": "^[A-Za-z][A-Za-z0-9_.:-]{0,47}$",
+          "type": "string"
+        },
+        "cursor": {
+          "maxLength": 256,
+          "minLength": 1,
           "type": "string"
         },
         "hash": {
@@ -1774,8 +1779,7 @@
       ],
       "properties": {
         "cursor": {
-          "maxLength": 256,
-          "type": "string"
+          "$ref": "#/$defs/cursor"
         },
         "dry_run": {
           "default": false,

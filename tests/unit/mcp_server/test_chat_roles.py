@@ -195,6 +195,24 @@ def test_the_planner_gets_the_assembly_tools_a_review_rule_and_the_plan_hash(mak
     assert any("long context" in t for t in notices)
 
 
+def test_a_report_page_neither_carries_nor_moves_the_plan_hash(make_env: MakeEnv) -> None:
+    fake = FakeAssembly()  # (the fake answers every propose with a written plan_hash_after ph2)
+    s = setup(
+        make_env(),
+        [
+            reply("", ("get_assembly", {"kind": "plan"})),
+            reply("", ("propose_assembly", {"cursor": "c1"})),
+            reply("", ("propose_assembly", {"ops": [{"op": "review", "state": "skipped"}]})),
+            reply("done"),
+        ],
+        fake,
+    )
+    cid = s.start(role="planner")
+    s.say(cid, "read on")
+    page, edit = [a for n, a in fake.calls if n == "propose_assembly"]
+    assert "expected_plan_hash" not in page and edit["expected_plan_hash"] == "ph1"
+
+
 def test_a_stale_plan_reaches_the_planner_as_a_tool_error(make_env: MakeEnv) -> None:
     fake = FakeAssembly()
     fake.propose_error = {"error": {"code": "stale_plan", "message": "the plan changed", "retryable": False}}

@@ -1241,12 +1241,12 @@ TOOLS = TOOLS + (
     ),
     ToolDef(
         "propose_assembly",
-        "Create or edit the assembly plan. start 'planner': your grouping (plan) in one call; fill (default) "
+        "Create or edit the assembly plan. start 'planner': your grouping (plan); fill (default) "
         "forms leaves of decaps, regulator and dedicated-pin parts inside each group; parts no group "
-        "names stay loose (unassigned); "
-        "start 'proposal': the automatic draft. Replacing needs replace and "
-        "expected_doc_hash. ops (up to 200): one all-or-nothing sequence, valid after the last op; results "
-        "per op, also on failure. expected_plan_hash guards the plan, expected_doc_hash every field. "
+        "names stay unassigned. "
+        "start 'proposal': the automatic draft. Replacing needs replace + "
+        "expected_doc_hash. ops (up to 200): all-or-nothing, valid after the last op; results "
+        "per op, even on failure. expected_plan_hash guards the plan, expected_doc_hash every field. "
         "review: skipped only.",
         _in(
             {
@@ -1262,7 +1262,7 @@ TOOLS = TOOLS + (
                 "fill": {"type": "boolean", "default": True},
                 "preview_groups": arr(ref("clusterId"), maxItems=50),
                 "report": {"enum": ["summary", "compact", "full"]},
-                "cursor": {"type": "string", "maxLength": 256},
+                "cursor": ref("cursor"),
                 "replace": {"type": "boolean", "default": False},
                 "ops": arr(_ASM_OP, maxItems=200),
                 "expected_plan_hash": ref("hash"),
@@ -1275,7 +1275,7 @@ TOOLS = TOOLS + (
             {
                 "session": ref("session"),
                 **{k: _ANY for k in ("results", "diff", "warnings", "review", "dry_run", "plan_path")},
-                **{k: _ANY for k in ("report", "page", "ignored_args")},
+                **{k: _ANY for k in ("report", "page", "ignored_args", "of_call")},
                 "plan_hash_before": {"type": ["string", "null"]},
                 "plan_hash_after": {"type": ["string", "null"]},
                 "doc_hash_before": {"type": ["string", "null"]},
@@ -1288,7 +1288,7 @@ TOOLS = TOOLS + (
                     ["code", "message", "retryable"],
                 ),
             },
-            ["session", "plan_hash_after", "written"],
+            ["session", "written"],
         ),
         writes=True,
     ),

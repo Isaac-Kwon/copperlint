@@ -68,7 +68,9 @@ The mirror expands into plain groups before anything is checked; the written pla
 A planner call returns `warnings` (one per code, with `count` and the first `detail`) and the first page of
 `report`; `page.next_cursor` reads on with `propose_assembly {session, cursor}` (send the cursor alone). The
 `report` argument picks the view: `compact` (default), `full` (every field) or `summary` (counts only);
-`preview_groups: [block ids]` narrows it. Sections, in order:
+`preview_groups: [block ids]` narrows it. A cursor page writes nothing (`written: false`); the hashes of the
+call it continues are under `of_call`. A long row or warning comes in pieces (`cont: true` on the rest).
+Sections, in order:
 
 | Section | Row (compact) | Says |
 | --- | --- | --- |

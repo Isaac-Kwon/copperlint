@@ -8,12 +8,14 @@ Views: ``full`` keeps every field; ``compact`` (the default) folds each row into
     leaves  {leaf, seed, add: ["C12 via net"], new?}
     mirrors {mirror, of, by, pairs: "U301=U901 R305=R905", skipped?}
 
-``summary`` gives the counts only. A long row is split into rows of at most ``CHUNK`` items (``cont: true``
-on the rest), so every row fits a page.
+``summary`` gives the counts only. A long row is split into rows of at most ``CHUNK`` items and about
+``ROW_CHARS`` characters (``cont: true`` on the rest), and a long warning into pieces of its detail, so every
+row fits a page.
 """
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any, Final
 
@@ -21,6 +23,8 @@ SECTIONS: Final = ("warnings", "lost", "loose", "leaves", "mirrors")
 VIEWS: Final = ("summary", "compact", "full")
 CHUNK: Final = 80
 """Most items (parts added, loose parts, mirror pairs) in one row."""
+ROW_CHARS: Final = 2400
+"""About the most characters of items (or of a warning's detail) in one row."""
 
 Row = tuple[str, dict[str, Any]]
 
@@ -34,7 +38,12 @@ def rows(report: Mapping[str, Any], view: str, groups: Iterable[str] | None = No
     full = view == "full"
     out: list[Row] = []
     for w in report.get("warnings") or ():
-        out.append(("warnings", dict(w)))
+        detail = w.get("detail")
+        if not isinstance(detail, str) or len(detail) <= ROW_CHARS:
+            out.append(("warnings", dict(w)))
+            continue
+        for i in range(0, len(detail), ROW_CHARS):
+            out.append(("warnings", _cont({**w, "detail": detail[i : i + ROW_CHARS]}, i)))
     for d in report.get("lost") or ():
         if want is None or d.get("block") in want:
             out.append(("lost", dict(d) if full else _lost(d)))
@@ -68,7 +77,17 @@ def page(view: str, summary: Mapping[str, Any] | None, chunk: Sequence[Row]) -> 
 
 
 def _chunks(items: Sequence[Any]) -> list[Sequence[Any]]:
-    return [items[i : i + CHUNK] for i in range(0, len(items), CHUNK)] or [items]
+    """``items`` in runs of at most ``CHUNK`` items and about ``ROW_CHARS`` characters (at least one)."""
+    out: list[Sequence[Any]] = []
+    start, chars = 0, 0
+    for i, item in enumerate(items):
+        n = len(json.dumps(item, ensure_ascii=False, default=str)) + 1
+        if i > start and (i - start >= CHUNK or chars + n > ROW_CHARS):
+            out.append(items[start:i])
+            start, chars = i, 0
+        chars += n
+    out.append(items[start:])
+    return out
 
 
 def _cont(row: dict[str, Any], i: int) -> dict[str, Any]:
