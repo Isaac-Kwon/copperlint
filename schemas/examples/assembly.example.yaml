@@ -1,0 +1,121 @@
+schema: copperlint/assembly@0
+board:
+  file: psu.kicad_pcb
+  static_hash: sha256:8f2a6c1e0d9b7a5c3e1f0a2b4c6d8e0f1a3b5c7d9e1f2a4b6c8d0e2f4a6b8c0d
+intent_hash: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+params:
+  slack_mm: 1.0
+  stage_slack:
+    stage: 0.0
+    assemble: 0.5
+    floorplan: 1.0
+    fill: 1.0
+  staging:
+    at: auto
+    side: E
+    gap_mm: 2.0
+  split:
+    start_parts: 12
+    max_body_share: 0.5
+    stage_budget: 200000
+    stage_time_cap_s: 30.0
+  place:
+    k: 5
+    sites_max: 2000
+    settle_budget: 50000
+  fill_with_slack: false
+  interleave: true
+  seed: 1
+  attach_netlist_glue: false
+clusters:
+- id: blk-analog-ch1
+  label: analog channel 1
+  parent: null
+  kind: block
+  domain: analog
+  seed: null
+  members:
+  - id: /5d1e7c2a-0000-4000-8000-000000000050
+    ref: R51
+    via: section:analog_channels
+  region: analog
+  order: 10
+  slack_mm: null
+  status: todo
+  origin: planner
+  note: ADC input chain
+- id: cl-77b1e04a90
+  label: Y1 8MHz
+  parent: null
+  kind: clock
+  domain: null
+  seed:
+    id: /5d1e7c2a-0000-4000-8000-000000000020
+    ref: Y1
+  members:
+  - id: /5d1e7c2a-0000-4000-8000-000000000020
+    ref: Y1
+  - id: /5d1e7c2a-0000-4000-8000-000000000021
+    ref: C21
+    tie: PROX-CRIT
+    via: crystal
+  region: null
+  order: 20
+  slack_mm: null
+  status: todo
+  origin: proposer
+  note: ''
+- id: cl-3f9a0c2d1e
+  label: U4 ADS8688
+  parent: blk-analog-ch1
+  kind: converter
+  domain: analog
+  seed:
+    id: /5d1e7c2a-0000-4000-8000-000000000040
+    ref: U4
+  members:
+  - id: /5d1e7c2a-0000-4000-8000-000000000040
+    ref: U4
+  - id: /5d1e7c2a-0000-4000-8000-000000000041
+    ref: C41
+    tie: PROX-DECAP
+    via: sole_ic
+  - id: /5d1e7c2a-0000-4000-8000-000000000042
+    ref: C42
+    tie: PROX-DECAP
+    via: sole_ic
+  region: null
+  order: 0
+  slack_mm: null
+  member_slack_mm:
+    /5d1e7c2a-0000-4000-8000-000000000041: 2.5
+  status: todo
+  origin: proposer
+  note: ''
+regions:
+- id: analog
+  domain: analog
+  polygon_mm:
+  - - 10
+    - 10
+  - - 60
+    - 10
+  - - 60
+    - 50
+  - - 10
+    - 50
+- id: edge-n
+  domain: null
+  edge_band:
+    edge: N
+    depth_mm: 8
+review:
+  state: none
+  by: null
+  at: null
+  plan_hash: null
+changed:
+  by: mcp:claude-code
+  at: '2026-12-08T15:30:00Z'
+  tool: propose_assembly
+plan_hash: sha256:90824eb0043a6e66b9562d7d9a99de9cef97aea78c71ceb280ab1b0e03f8fc7a

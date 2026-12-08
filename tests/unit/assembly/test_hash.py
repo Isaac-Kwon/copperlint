@@ -1,0 +1,117 @@
+"""``plan_hash`` covers the plan part only (AS-2)."""
+
+from __future__ import annotations
+
+import copy
+from typing import Any
+
+from hypothesis import given, settings
+from hypothesis import strategies as st
+
+from copperlint.intent.assembly import model
+
+from .test_model import KEY, example
+
+
+def _hash(doc: dict[str, Any]) -> str:
+    return model.plan_hash(doc)
+
+
+text = st.text(alphabet="abcdef XYZ-_", max_size=20)
+
+
+@settings(max_examples=60, deadline=None)
+@given(
+    status=st.sampled_from(model.STATUSES),
+    origin=st.sampled_from(model.ORIGINS),
+    label=text,
+    note=text,
+    ref=text,
+    tie=text,
+    state=st.sampled_from(model.REVIEW_STATES),
+    by=st.none() | text,
+    progress=st.dictionaries(text, st.integers(), max_size=3),
+    shash=st.sampled_from(["sha256:" + "0" * 64, "sha256:" + "1" * 64]),
+)
+def test_excluded_fields_do_not_change_the_hash(**kw: Any) -> None:
+    doc = example()
+    before = _hash(doc)
+    d = copy.deepcopy(doc)
+    for c in d["clusters"]:
+        c["status"], c["origin"], c["label"], c["note"] = kw["status"], kw["origin"], kw["label"], kw["note"]
+        for m in c["members"]:
+            m["ref"], m["tie"], m["via"] = kw["ref"], kw["tie"], kw["tie"]
+        if c.get("seed"):
+            c["seed"]["ref"] = kw["ref"]
+    d["review"] = {"state": kw["state"], "by": kw["by"], "at": None, "plan_hash": "sha256:" + "2" * 64}
+    d["progress"] = {"seed": 1, "bodies": kw["progress"]}
+    d["changed"] = {"by": kw["by"] or "x", "at": None, "tool": "t"}
+    d["board"]["static_hash"] = kw["shash"]
+    d["intent_hash"] = kw["shash"]
+    d["plan_hash"] = "sha256:" + "3" * 64
+    assert _hash(d) == before
+
+
+def _mutations() -> list[tuple[str, Any]]:
+    def m(path: list[Any], value: Any) -> tuple[str, Any]:
+        return (".".join(map(str, path)), (path, value))
+
+    return [
+        m(["board", "file"], "other.kicad_pcb"),
+        m(["params", "slack_mm"], 2.0),
+        m(["params", "split", "start_parts"], 11),
+        m(["params", "seed"], 2),
+        m(["clusters", 2, "order"], 5),
+        m(["clusters", 2, "kind"], "digital"),
+        m(["clusters", 2, "domain"], "mixed"),
+        m(["clusters", 2, "region"], "edge-n"),
+        m(["clusters", 2, "slack_mm"], 3.0),
+        m(["clusters", 2, "member_slack_mm"], {KEY + "41": 4.0}),
+        m(["clusters", 2, "parent"], None),
+        m(["clusters", 2, "id"], "cl-renamed"),
+        m(["clusters", 2, "members"], [{"id": KEY + "40"}, {"id": KEY + "41"}]),
+        m(["clusters", 2, "seed"], {"id": KEY + "41"}),
+        m(["regions", 0, "polygon_mm"], [[10, 10], [60, 10], [60, 51]]),
+        m(["regions", 1, "edge_band", "depth_mm"], 9),
+        m(["regions", 0, "domain"], "digital"),
+    ]
+
+
+def test_every_hashed_field_changes_the_hash() -> None:
+    base = example()
+    seen = {_hash(base)}
+    for name, (path, value) in _mutations():
+        d = copy.deepcopy(base)
+        node: Any = d
+        for k in path[:-1]:
+            node = node[k]
+        node[path[-1]] = value
+        if name.startswith("clusters.2.id"):
+            for c in d["clusters"]:
+                if c.get("parent") == "cl-3f9a0c2d1e":
+                    c["parent"] = value
+        h = _hash(d)
+        assert h not in seen, name
+        seen.add(h)
+
+
+def test_member_and_cluster_order_in_the_file_do_not_matter() -> None:
+    d = example()
+    swapped = copy.deepcopy(d)
+    swapped["clusters"].reverse()
+    for c in swapped["clusters"]:
+        c["members"].reverse()
+    swapped["regions"].reverse()
+    assert _hash(swapped) == _hash(d)
+
+
+def test_yaml_and_json_give_the_same_hash() -> None:
+    d = example()
+    from_yaml = model.loads(model.dumps(d))
+    from_json = model.loads(model.dumps_json(d), is_json=True)
+    assert _hash(from_yaml) == _hash(from_json) == _hash(d)
+
+
+def test_hash_is_pinned() -> None:
+    """Fixed digest of the example: a change means the canonical form changed."""
+    assert _hash(example()) == example()["plan_hash"]
