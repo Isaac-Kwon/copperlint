@@ -18,7 +18,7 @@ from copperlint.intent.facts import extract_facts
 from copperlint.io.kicad_file.reader import parse_board
 from copperlint.solver.place.geom import outline_box
 
-from .boards import build, cap, hole
+from .boards import build, cap, hole, ic, part
 from .test_graph import FIXTURES, mcu_board
 
 SPEC = """
@@ -74,7 +74,10 @@ def test_check_flags_lone_deep_unassigned_misplaced_and_apart() -> None:
     assert w["lone"] == ["lone", "wrong"]
     assert "wrong" in w["deep"]
     assert out["unassigned"] == ["J1"] and w["unassigned"] == ["J1"]
-    assert any(x.startswith("U2->core 2.0>") for x in w["misplaced"])
+    assert w["misplaced"] == ["U3->core 1.0>0.0"]  # U2 is tied to its sibling leaf: counted, not warned
+    ok = _rows(out)["io"]["misplaced_ok"]
+    assert any(x.startswith("U2->core 2.0>") and x.endswith(" sibling") for x in ok)
+    assert out["totals"]["misplaced_not_warned"] == {"sibling": 1}
     assert len(w["apart"]) == 1 and w["apart"][0].startswith("C1->")
     assert _rows(out)["wrong"]["apart"] == w["apart"]
     assert _rows(out)["wrong"]["flags"] == ["lone", "deep"]
@@ -87,17 +90,24 @@ def test_low_confidence_dependents_are_only_counted() -> None:
     assert out["totals"]["apart_low"] == 1
 
 
-def test_likely_splits_follow_the_proposer_and_runner_thresholds() -> None:
+def test_size_flags_follow_how_the_runner_builds_a_plan() -> None:
     parts = [*mcu_board(), *(cap(f"C{10 + i}", "+3V3") for i in range(DEFAULT.split_start_parts))]
     many = ", ".join(f"C{10 + i}" for i in range(DEFAULT.split_start_parts))
     spec = SPEC.replace("[U2, C2]", f"[U2, C2, {many}]")
     rows = _rows(_check(spec, parts))
-    assert f"split:parts>{DEFAULT.split_start_parts}" in rows["io"]["flags"]
-    assert "split:parts>12" not in rows["core"].get("flags", [])
-    tiny = (0, 0, 1_000_000, 1_000_000)  # a 1 mm board: every group of two parts or more is too wide
-    rows = _rows(_check(SPEC, box=tiny))
-    assert "split:wide" in rows["core"]["flags"] and "split:wide" in rows["mcu"]["flags"]
+    assert f"parts>{DEFAULT.split_start_parts}" in rows["io"]["flags"]
+    assert "parts>12" not in rows["core"].get("flags", [])
+    tiny = (0, 0, 1_000_000, 1_000_000)  # a 1 mm board: every root of two parts or more is too wide
+    out = _check(SPEC, box=tiny)
+    rows = _rows(out)
+    # only a root is placed on the board as one body; a nested group is staged inside its root's body
+    assert "wide" in rows["mcu"]["flags"] and "w_mm" in rows["mcu"]
+    assert "wide" not in rows["core"].get("flags", []) and "w_mm" not in rows["core"]
     assert rows["core"]["pct"] > 100
+    assert _warn(out)["wide_root"] == ["mcu", "other"]
+    lim = out["limits"]
+    assert (lim["leaf_parts"], lim["wide_share"], lim["deep"], lim["misplaced_min"]) == (12, 0.5, 4, 1.0)
+    assert lim["wide_mm"] == 0.5 and out["board"]["w_mm"] == 1.0 and "outline" in out["board"]["from"]
 
 
 def test_spec_errors_are_reported_and_the_rest_is_still_checked() -> None:
@@ -229,3 +239,89 @@ def test_unassigned_counts_mechanical_parts_and_loose_pairs_cut_nothing() -> Non
     u3 = next(i for i, fp in enumerate(static.footprints) if fp.ref == "U3")
     touching = sum(w for (a, b), w in g.edges.items() if u3 in (a, b))
     assert out["totals"]["cut_leaf"] == ng.w_out(touching) == out["totals"]["cut_root"]
+
+
+TWO = """
+groups:
+  - id: a
+    children:
+      - {id: a1, members: [U1, C3, C4, Y1]}
+  - id: b
+    children:
+      - {id: b1, members: [U2, C2, R1]}
+"""
+
+
+def test_misplaced_is_split_by_cause_and_can_be_acknowledged() -> None:
+    out = _check(TWO)
+    assert any(x.startswith("U2->a1 2.0>") for x in _warn(out)["misplaced"])  # a real one, across roots
+    acked = TWO.replace("[U2, C2, R1]", "[{ref: U2, reason: the bus buffer sits by the connector}, C2, R1]")
+    out = _check(acked)
+    assert not any(x.startswith("U2->") for x in _warn(out)["misplaced"])
+    assert out["totals"]["misplaced_not_warned"]["acknowledged"] == 1
+    noted = TWO.replace("members: [U2, C2, R1]", "note: U2 stays here (spec 4.2), members: [U2, C2, R1]")
+    assert _check(noted)["totals"]["misplaced_not_warned"] == {"acknowledged": 1}
+
+
+def test_mirror_twins_and_shared_parts_are_not_warned() -> None:
+    twins = [
+        ic("U1", ["+3V3"], ["A1"]),
+        ic("U2", ["+3V3"], ["A2"]),
+        part(
+            "D1",
+            "Diode_SMD:SOT-23",
+            [("1", "A1", None, None), ("2", "OKA", None, None), ("3", "OKB", None, None)],
+            value="BAT54A",
+        ),
+        part(
+            "D2",
+            "Diode_SMD:SOT-23",
+            [("1", "A2", None, None), ("2", "OKA", None, None), ("3", "OKB", None, None)],
+            value="BAT54A",
+        ),
+    ]
+    spec = {"groups": [{"id": "c1", "members": ["U1", "D1"]}, {"id": "c2", "members": ["U2", "D2"]}]}
+    out = _check(spec, twins)
+    assert out["totals"]["misplaced_not_warned"] == {"mirror": 2} and "misplaced" not in _warn(out)
+    shared = [
+        ic("U1", ["+3V3"], ["S1"]),
+        ic("U2", ["+3V3"], ["S2"]),
+        ic("U3", ["+3V3"], ["S1", "S2"]),
+        ic("U4", ["+3V3"]),
+    ]
+    spec = {
+        "groups": [
+            {"id": "x", "members": ["U1"]},
+            {"id": "y", "members": ["U2"]},
+            {"id": "z", "members": ["U3", "U4"]},
+        ]
+    }
+    out = _check(spec, shared)
+    assert out["totals"]["misplaced_not_warned"] == {"shared": 1}  # U3 serves both x and y
+    assert _warn(out)["misplaced"] == ["U1->z 1.0>0.0", "U2->z 1.0>0.0"]
+
+
+def test_notes_collect_assumptions_questions_and_changes() -> None:
+    spec = {
+        "groups": [
+            {
+                "id": "g",
+                "members": ["U1"],
+                "note": "assume: the edge connector is on the north edge; ask: BNC order?\n"
+                "change: add a 100n decap on U3 VDD",
+            }
+        ]
+    }
+    notes = _check(spec)["notes"]
+    assert notes["assume"]["first"] == ["g: the edge connector is on the north edge"]
+    assert notes["ask"]["first"] == ["g: BNC order?"] and notes["change"]["n"] == 1
+
+
+def test_block_view_sums_the_graph_per_group() -> None:
+    static, facts, doc = build(mcu_board())
+    g = ng.build_graph(static, facts, doc, DEFAULT)
+    plan = pc.read_plan(static, facts, doc, DEFAULT, spec=TWO, fill=False)
+    view = pc.block_view(g, static, plan)
+    assert view["rows"][0]["a"] == "a1" and view["rows"][0]["b"] == "b1" and view["rows"][0]["w"] >= 2.0
+    assert view["head"]["roots"][0]["a"] == "a" and view["head"]["roots"][0]["b"] == "b"
+    assert view["head"]["unassigned"] == len(static.footprints) - 7

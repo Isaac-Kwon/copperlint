@@ -9,9 +9,14 @@ give the same graph (rows in key order, every tie broken by key or reference).
   one; ``propose.part_area``).
 * **Edges** are shared signal nets. A net of ``k`` parts adds ``WEIGHT_UNIT // (k - 1)`` to every pair of
   them (milli-nets: a two-part net weighs 1000, a net of five 250 per pair), so a part's total pull through
-  one net is one net whatever the fan-out. Nets of more than ``FANOUT_MAX`` parts are buses or strobes and
-  make no pairs (they are listed). Power and ground rails make no edges: they are rail membership per part
-  and rail summaries with fan-out.
+  one net is one net whatever the fan-out. A control net (``CONTROL``: its name, or an IC pin function on
+  it, holds a control word such as CS, SEL, EN, RANGE, RESET) adds ``CONTROL_PERMILLE`` of that: select and
+  enable lines follow the analog and signal paths, they do not lead them. Nets of more than ``FANOUT_MAX``
+  parts are buses or strobes and make no pairs (they are listed). Power and ground rails make no edges: they
+  are rail membership per part and rail summaries with fan-out.
+* **Identity** per node for the views: value (``~`` reads as none), part number, a reference-style symbol
+  field (``RptRef``, any field named ``*Ref`` but ``Reference``, or ``Tag``) and a size class from the
+  footprint name (``0603``, ``SOT-23``).
 * **Dependencies** say which part a part serves, with a reason and a confidence. The placement ties of
   ``ties.derive_ties`` come first (decaps by rail and pin, regulator pins, dedicated pins, crystals, ESD,
   declared intent; their precedence decides) with confidence ``high`` (``medium`` for a sheet or shared-rail
@@ -49,8 +54,19 @@ WEIGHT_UNIT: Final = 1000
 """One whole net between two parts (milli-nets)."""
 FANOUT_MAX: Final = 32
 """(heuristic) A signal net of more parts than this makes no pair edges (a bus or a strobe)."""
+CONTROL_PERMILLE: Final = 250
+"""(heuristic) Weight of a control net against a signal net of the same fan-out."""
 WEIGHTING: Final = (
-    "clique: a signal net of k parts adds 1/(k-1) to each pair; nets over 32 parts and rails add none"
+    "clique: a signal net of k parts adds 1/(k-1) to each pair, a control net 1/4 of that; nets over 32 "
+    "parts and rails add none"
+)
+CONTROL_WORDS: Final = frozenset(
+    """CS NCS SS NSS CE SEL EN ENA ENABLE OE RANGE RNG RST RESET NRST LDAC SYNC CLR SHDN PWDN MODE INT IRQ
+    ALERT FAULT PG PGOOD PWRGD RDY DRDY BUSY LATCH GPIO GPA GPB WP HOLD ADDR""".split()
+)
+CONTROL: Final = (
+    "control net: its name, or an IC pin function on it, has a control word (CS, SEL, EN, RANGE, RESET, "
+    "LDAC, SYNC, CLR, GPIO, INT, FAULT, PG, ...); marked * in net lists"
 )
 MERGE_MIN: Final = 1000
 """(heuristic) Least link weight per master (milli-nets) for two candidate clusters to merge."""
@@ -83,6 +99,8 @@ _HIGH_RANKS: Final = frozenset(
     }
 )
 _LED: Final = re.compile(r"(^|[_:])LED", re.IGNORECASE)
+_TAG_FIELD: Final = re.compile(r"^(?!reference$)\w*ref$|^tag$", re.IGNORECASE)
+_CHIP: Final = re.compile(r"(?<!\d)(01005|0201|0402|0603|0805|1206|1210|1812|2010|2512)(?!\d)")
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,6 +115,21 @@ class Node:
     area_nm2: int
     rails: tuple[str, ...]
     """Power and ground nets the part touches, sorted."""
+    mpn: str = ""
+    tag: str = ""
+    """A reference-style symbol field (``RptRef``), else ``""``."""
+    size: str = ""
+    """Size class from the footprint name (``0603``, ``SOT-23``)."""
+
+    def ident(self) -> str:
+        """Value (or part number), size class and ``[tag]``, compact: ``100n 0402 [C_D25A]``."""
+        v = self.value or self.mpn
+        out = [v[:24]] if v else []
+        if self.size and self.size not in v:
+            out.append(self.size)
+        if self.tag:
+            out.append(f"[{self.tag[:20]}]")
+        return " ".join(out)
 
 
 @dataclass(frozen=True, slots=True)
@@ -165,6 +198,12 @@ class Graph:
     sheets: tuple[Sheet, ...]
     tree: Mapping[int, int]
     """Row -> its master (a master maps to itself); loose and mechanical parts are absent."""
+    control: Mapping[str, str]
+    """Signal net -> why it is a control net (``name RANGE``, ``pin U3.SEL``)."""
+
+    def net_label(self, net: str) -> str:
+        """A net for output: the name without its sheet path, ``*`` for a control net."""
+        return net.rsplit("/", 1)[-1] + ("*" if net in self.control else "")
 
     def master_of(self, row: int) -> int | None:
         return self.tree.get(row)
@@ -195,6 +234,52 @@ def body_width(static: BoardStatic, rows: Iterable[int], params: Params) -> int:
     """Estimated width of a staged body (as the proposer): ``isqrt(sum of areas x area factor)``."""
     area = sum(part_area(static.footprints[r]) for r in rows) * params.area_factor_permille // 1000
     return isqrt(area)
+
+
+def _words(text: str) -> list[str]:
+    """Upper-case words of a net name or pin function, digits and an active-low ``n`` or ``~{}`` dropped
+    (``/CH1/~{CS}_DAC`` -> CS, DAC; ``SEL1_1`` -> SEL; ``nFAULT`` -> FAULT)."""
+    base = text.rsplit("/", 1)[-1].replace("~{", "").replace("}", "")
+    out: list[str] = []
+    for tok in re.split(r"[^A-Za-z0-9]+", base):
+        if len(tok) > 1 and tok[0] == "n" and tok[1:2].isupper():
+            tok = tok[1:]
+        w = tok.rstrip("0123456789").upper()
+        if w:
+            out.append(w)
+    return out
+
+
+def _control(net: str, pads: Sequence[tuple[Footprint, Any]]) -> str:
+    """Why ``net`` is a control net, else ``""``: a control word in its name, else in the function of a pin
+    of an IC on it (pin number suffix ``_12`` dropped), first by reference and pin."""
+    for w in _words(net):
+        if w in CONTROL_WORDS:
+            return f"name {w}"
+    for fp, p in sorted(pads, key=lambda t: (natural(t[0].ref), str(t[1].number))):
+        fn = re.sub(r"_\d+$", "", p.pinfunction or "")
+        if not fn:
+            continue
+        for w in _words(fn):
+            if w in CONTROL_WORDS:
+                return f"pin {fp.ref}.{w}"
+    return ""
+
+
+def _size(fp: Footprint) -> str:
+    name = fp.lib_id.split(":", 1)[-1]
+    m = _CHIP.search(name)
+    if m:
+        return m.group(1)
+    m = re.match(r"[A-Za-z]+(?:-\d+[A-Za-z]?)?", name)
+    return m.group(0)[:12] if m else ""
+
+
+def _tag(fp: Footprint) -> str:
+    for k, v in sorted(fp.fields):
+        if _TAG_FIELD.match(k) and v.strip() and v.strip() != "~":
+            return v.strip()
+    return ""
 
 
 def _net_kinds(static: BoardStatic, facts: Mapping[str, Any]) -> dict[str, str]:
@@ -257,32 +342,47 @@ def build_graph(
     kinds = _net_kinds(static, facts)
     roles = _roles(static, facts)
     on_net: dict[str, list[int]] = {}
+    net_pads: dict[str, list[tuple[Footprint, Any]]] = {}
     for r, fp in enumerate(fps):
         for net in sorted({p.net for p in fp.pads if p.net is not None}):
             on_net.setdefault(net, []).append(r)
+        for p in fp.pads:
+            if p.net is not None:
+                net_pads.setdefault(p.net, []).append((fp, p))
     rail_kinds = ("power", "ground")
+    mpns: dict[str, str] = {}
+    for c in facts.get("components") or ():
+        if isinstance(c, Mapping) and c.get("mpn"):
+            mpns[str(c.get("id"))] = str(c.get("mpn"))  # pyright: ignore[reportUnknownArgumentType]
 
     nodes: list[Node] = []
     for r, fp in enumerate(fps):
         rails = tuple(
             sorted({p.net for p in fp.pads if p.net is not None and kinds.get(p.net) in rail_kinds})
         )
+        value = (fp.field("Value") or "").strip()
         nodes.append(
-            Node(r, fp.ref, fp.field("Value") or "", roles[r], _domain(fp, roles[r], rails), sheet_path(fp),
-                 part_area(fp), rails)
+            Node(r, fp.ref, "" if value == "~" else value, roles[r], _domain(fp, roles[r], rails),
+                 sheet_path(fp), part_area(fp), rails, mpns.get(fp.key, ""), _tag(fp), _size(fp))
         )  # fmt: skip
 
     edges: dict[tuple[int, int], int] = {}
     per_net: dict[tuple[int, int], dict[str, int]] = {}
     wide: list[tuple[str, int]] = []
+    control: dict[str, str] = {}
     for net in sorted(on_net):
         rows = on_net[net]
         if kinds.get(net) != "signal" or len(rows) < 2:
             continue
+        why = _control(net, net_pads.get(net, ()))
+        if why:
+            control[net] = why
         if len(rows) > FANOUT_MAX:
             wide.append((net, len(rows)))
             continue
         w = WEIGHT_UNIT // (len(rows) - 1)
+        if why:
+            w = w * CONTROL_PERMILLE // 1000
         for i, a in enumerate(rows):
             for b in rows[i + 1 :]:
                 edges[(a, b)] = edges.get((a, b), 0) + w
@@ -313,6 +413,7 @@ def build_graph(
         nodes=tuple(nodes), edges=edges, edge_nets=edge_nets, wide_nets=tuple(wide), rails=rails_out,
         deps=deps, masters=masters, loose=loose, mechanical=mech, links=links,
         link_nets={k: _top(v) for k, v in lnets.items()}, sheets=_sheets(static), tree=tree,
+        control=control,
     )  # fmt: skip
 
 
@@ -686,6 +787,11 @@ def summary(g: Graph, static: BoardStatic) -> dict[str, Any]:
         "edges": len(g.edges),
         "rails_n": len(g.rails),
         "wide_nets": [f"{n}({k})" for n, k in g.wide_nets[:10]],
+        "control": {
+            "rule": CONTROL,
+            "nets": len(g.control),
+            "first": [f"{g.net_label(n)} ({w})" for n, w in sorted(g.control.items())[:10]],
+        },
         "sheets": sheet_rows(g),
         "rails": rail_rows(g, static)[:20],
     }
@@ -717,8 +823,9 @@ def rail_rows(g: Graph, static: BoardStatic) -> list[dict[str, Any]]:
 def forest_rows(
     g: Graph, static: BoardStatic, refs: Sequence[str] = (), sheet: str | None = None
 ) -> list[dict[str, Any]]:
-    """One row per master: ``{m, value, role, domain, sheet, mm2, deps: ["C1 PROX-DECAP:sole_ic", ...],
-    links: ["U2 2.0", ...]}``, by sheet then reference; then one row of loose parts per sheet."""
+    """One row per master: ``{m, id, role, domain, sheet, mm2, deps: ["C1 100n 0402 PROX-DECAP:sole_ic",
+    ...], links: ["U2 2.0", ...]}`` (``id``: value or part number, size class, ``[tag]``), by sheet then
+    reference; then one row of loose parts per sheet."""
     fps = static.footprints
     want = set(refs)
     out: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = []
@@ -735,7 +842,7 @@ def forest_rows(
         if sheet and sheet != label:
             continue
         row: dict[str, Any] = {"m": n.ref}
-        for k, v in (("value", n.value), ("role", n.role), ("domain", n.domain)):
+        for k, v in (("id", n.ident()), ("role", n.role), ("domain", n.domain)):
             if v:
                 row[k] = v
         row["sheet"] = label
@@ -757,14 +864,16 @@ def forest_rows(
         label = sheet_label(g, g.nodes[r].sheet)
         if sheet and sheet != label:
             continue
-        loose.setdefault(label, []).append(f"{fps[r].ref} ({g.loose[r]})")
+        ident = g.nodes[r].ident()
+        loose.setdefault(label, []).append(f"{fps[r].ref}{' ' + ident if ident else ''} ({g.loose[r]})")
     for label in sorted(loose):
         rows.append({"loose": label, "parts": loose[label]})
     return rows
 
 
 def _dep_text(g: Graph, fps: Sequence[Footprint], d: Dep) -> str:
-    text = f"{fps[d.sat].ref} {d.why}"
+    ident = g.nodes[d.sat].ident()
+    text = f"{fps[d.sat].ref} {ident + ' ' if ident else ''}{d.why}"
     if d.conf != "high":
         text += f" ~{d.conf}"
     if d.alts:
@@ -775,8 +884,8 @@ def _dep_text(g: Graph, fps: Sequence[Footprint], d: Dep) -> str:
 def text_lines(
     g: Graph, static: BoardStatic, refs: Sequence[str] = (), sheet: str | None = None
 ) -> list[str]:
-    """The forest as indented text: a line per sheet, a line per master (value, role, domain, area, links),
-    two spaces and a line per dependent (why, ``~medium``/``~low``, ``alt``)."""
+    """The forest as indented text: a line per sheet, a line per master (identity, role, domain, area,
+    links), two spaces and a line per dependent (identity, why, ``~medium``/``~low``, ``alt``)."""
     lines: list[str] = []
     cur: str | None = None
     for row in forest_rows(g, static, refs, sheet):
@@ -786,7 +895,7 @@ def text_lines(
         if row["sheet"] != cur:
             cur = row["sheet"]
             lines.append(f"# {cur}")
-        head = " ".join(str(row[k]) for k in ("m", "value", "role", "domain") if row.get(k))
+        head = " ".join(str(row[k]) for k in ("m", "id", "role", "domain") if row.get(k))
         head += f" {row['mm2']}mm2"
         if row.get("links"):
             head += (
@@ -806,8 +915,38 @@ def edge_rows(g: Graph, static: BoardStatic, refs: Sequence[str] = ()) -> list[d
     ]
     rows.sort(key=lambda t: (-t[2], natural(fps[t[0]].ref), natural(fps[t[1]].ref)))
     return [
-        {"a": fps[a].ref, "b": fps[b].ref, "w": w_out(w), "nets": list(g.edge_nets[(a, b)])}
+        {
+            "a": fps[a].ref,
+            "b": fps[b].ref,
+            "w": w_out(w),
+            "nets": [g.net_label(n) for n in g.edge_nets[(a, b)]],
+        }
         for a, b, w in rows
+    ]
+
+
+def block_rows(
+    g: Graph, static: BoardStatic, home: Mapping[int, str], limit: int | None = None
+) -> list[dict[str, Any]]:
+    """The graph at block level: per pair of groups (``home``: row -> group id) the summed edge weight
+    between their parts and the heaviest nets, heaviest first: ``{a, b, w, nets}``. Parts with no group are
+    left out."""
+    del static
+    w: dict[tuple[str, str], int] = {}
+    nets: dict[tuple[str, str], dict[str, int]] = {}
+    for (a, b), x in g.edges.items():
+        ha, hb = home.get(a), home.get(b)
+        if ha is None or hb is None or ha == hb:
+            continue
+        k = (ha, hb) if ha < hb else (hb, ha)
+        w[k] = w.get(k, 0) + x
+        acc = nets.setdefault(k, {})
+        for n in g.edge_nets[(a, b)]:
+            acc[n] = acc.get(n, 0) + x
+    keys = sorted(w, key=lambda k: (-w[k], k))[:limit]
+    return [
+        {"a": k[0], "b": k[1], "w": w_out(w[k]), "nets": [g.net_label(n) for n in _top(nets[k])]}
+        for k in keys
     ]
 
 
@@ -818,7 +957,7 @@ def cluster_rows(g: Graph, static: BoardStatic, clusters: Sequence[Cluster]) -> 
         sheets = [sheet_label(g, s) for s in c.sheets]
         reason = f"{len(c.masters)} masters tied by signal nets"
         if c.nets:
-            reason += " (" + ", ".join(n.rsplit("/", 1)[-1] for n in c.nets) + ")"
+            reason += " (" + ", ".join(g.net_label(n) for n in c.nets) + ")"
         reason += "; one sheet" if len(sheets) == 1 else "; across sheets by strong links"
         out.append({
             "id": c.id, "seed": fps[c.seed].ref, "masters": [fps[m].ref for m in c.masters],

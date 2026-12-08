@@ -126,7 +126,7 @@ def test_text_view_lists_sheets_masters_and_dependents() -> None:
             break
         deps.append(x.split()[0])
     assert {"Y1", "C3", "C4", "R1", "D1", "R2"} <= set(deps)
-    assert any("R1 pull-up SDA ~low alt J1" in x for x in lines)
+    assert any("R1 10k 0402 pull-up SDA ~low alt J1" in x for x in lines)
     only = ng.text_lines(g, static, refs=["U3"])
     assert any(x.startswith("U3 ") for x in only) and not any(x.startswith("U1 ") for x in only)
 
@@ -223,3 +223,36 @@ def test_clustering_a_dense_board_is_fast() -> None:
     assert time.perf_counter() - t0 < 5.0
     seen = [m for c in cl for m in c.masters]
     assert len(seen) == len(set(seen))
+
+
+def test_control_nets_weigh_a_quarter_and_say_why() -> None:
+    sel = part(
+        "U5",
+        "Package_SO:TSSOP-16",
+        [("1", "+3V3", "power_in", "VDD"), ("2", "GND", "power_in", "VSS"), ("3", "SW_A", None, "SEL1_3")],
+        value="TMUX",
+    )
+    parts = [ic("U4", ["+3V3"], ["/CH1/~{CS}_DAC", "AIN"]), ic("U6", ["+3V3"], ["/CH1/~{CS}_DAC", "AIN"])]
+    parts += [sel, ic("U7", ["+3V3"], ["SW_A"])]
+    static, g = _graph(parts)
+    assert g.control == {"/CH1/~{CS}_DAC": "name CS", "SW_A": "pin U5.SEL"}
+    assert g.edges[_k(_row(static, "U4"), _row(static, "U6"))] == 1000 + 250
+    assert g.edges[_k(_row(static, "U5"), _row(static, "U7"))] == 250
+    nets = ng.edge_rows(g, static, ["U4"])[0]["nets"]
+    assert set(nets) == {"AIN", "~{CS}_DAC*"}
+    assert ng.summary(g, static)["control"]["nets"] == 2
+
+
+def test_identity_shows_value_size_and_tag() -> None:
+    tagged = part(
+        "D7",
+        "Package_TO_SOT_SMD:SOT-23",
+        [("1", "A", None, None), ("2", "B", None, None)],
+        value="~",
+        fields={"RptRef": "D_ADCF.2", "MPN": "BAV199"},
+    )
+    static, facts, doc = build([tagged, cap("C9", "A", "B")])
+    g = ng.build_graph(static, facts, doc, DEFAULT)
+    d7, c9 = g.nodes[_row(static, "D7")], g.nodes[_row(static, "C9")]
+    assert d7.ident() == "BAV199 SOT-23 [D_ADCF.2]"
+    assert c9.ident() == "100n 0402"

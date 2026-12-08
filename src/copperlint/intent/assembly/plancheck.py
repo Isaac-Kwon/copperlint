@@ -4,17 +4,25 @@
 Input is a planner spec (the ``start: planner`` format, checked and filled as ``propose_assembly`` would) or
 a plan document, the netlist graph (``graph.py``) and the board box. Per group: members (own and in all),
 body area against the board or the group's region, internal net weight against the cut, members tied more
-strongly to another group (``misplaced``), dependents a group holds apart from their master (``apart``),
-depth, a leaf with a lone part, and whether staging is likely to split it, by the reasoning the proposer
-and the runner use (a leaf of more than ``split.start_parts`` parts, or a body wider than
-``split.max_body_share`` of the outline's shorter side, or larger than its region). Plan-wide: unassigned
-parts, the total cut, the deepest chains. All thresholds are heuristics.
+strongly to another group (``misplaced``, by cause), dependents a group holds apart from their master
+(``apart``), depth, a leaf with a lone part, and size flags that follow how the runner builds a plan: every
+leaf is staged from scratch as one body (``parts>N``: more parts than the proposer puts in one leaf), every
+block is staged from its children's bodies as one body, and every root is placed on the board as one rigid
+body (``wide``: wider than ``split.max_body_share`` of the outline's shorter side; nothing splits by itself,
+a step that finds no site asks, and its ``split`` answer halves a leaf or dissolves a block). Plan-wide:
+unassigned parts, the total cut, the deepest chains, the limits used, and the planner's ``assume:``,
+``ask:`` and ``change:`` lines from the group notes.
+
+Nothing here reads part positions: the graph is the netlist, the intent and the footprints' own geometry.
+Only ``pct``, ``fill_pct`` and ``wide`` use the board outline's box (the head's ``board`` says so). All
+thresholds are heuristics.
 """
 
 from __future__ import annotations
 
 import json
 import math
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from math import isqrt
@@ -24,7 +32,7 @@ from copperlint.core.model import BoardStatic
 from copperlint.core.units import mm_to_nm
 from copperlint.intent.assembly import author as au
 from copperlint.intent.assembly import model
-from copperlint.intent.assembly.graph import Graph, mm2, natural, w_out
+from copperlint.intent.assembly.graph import Graph, block_rows, mm2, natural, w_out
 from copperlint.intent.assembly.params import ParamError, Params, from_doc
 from copperlint.rules.tokens import resolve
 
@@ -36,6 +44,15 @@ MISPLACED_MIN: Final = 1000
 SHOWN: Final = 8
 """Examples listed per warning code."""
 UNASSIGNED_SHOWN: Final = 40
+MISPLACED_KINDS: Final = ("sibling", "tie", "mirror", "shared", "acknowledged")
+"""Causes of a ``misplaced`` part that are not a warning: the other group is a sibling under the same
+parent; the weights are equal; the pull comes from the part's twin (same value and footprint) in the other
+group; a second group pulls about as hard (a shared part); or the planner gave a reason (a member
+``reason``, or the group's ``note`` naming the part)."""
+NOTE_TAGS: Final = ("assume", "ask", "change")
+"""Line prefixes collected from group notes: an assumption made, a question for a person, a change the
+planner cannot make itself (a missing part)."""
+_NOTE_LINE: Final = re.compile(r"(?i)\b(assume|ask|change):\s*([^;\n]+)")
 
 Box = tuple[int, int, int, int]
 
@@ -48,6 +65,8 @@ class _Grp:
     children: list[str] = field(default_factory=lambda: [])
     single: bool = False
     region: str | None = None
+    reasons: dict[int, str] = field(default_factory=lambda: {})
+    note: str = ""
 
 
 @dataclass
@@ -72,11 +91,21 @@ def _from_doc(doc: Mapping[str, Any], static: BoardStatic) -> _Plan:
     raw = [c for c in doc.get("clusters") or () if isinstance(c, Mapping)]
     raw_c = cast(list[Mapping[str, Any]], raw)
     for c in raw_c:
-        g = _Grp(str(c.get("id")), c.get("parent"), single=bool(c.get("single")), region=c.get("region"))
+        note = c.get("note")
+        g = _Grp(
+            str(c.get("id")),
+            c.get("parent"),
+            single=bool(c.get("single")),
+            region=c.get("region"),
+            note=note if isinstance(note, str) else "",
+        )
         for m in c.get("members") or ():
             r = idx.get(str(m.get("id"))) if isinstance(m, Mapping) else None  # pyright: ignore[reportUnknownMemberType, reportUnknownArgumentType]
             if r is not None:
                 g.own.append(r)
+                why = m.get("reason")  # pyright: ignore[reportUnknownMemberType]
+                if isinstance(why, str) and why:
+                    g.reasons[r] = why
         groups[g.id] = g
     orders = {str(c.get("id")): (int(c.get("order") or 0), str(c.get("id"))) for c in raw_c}
     for gid in sorted(groups, key=lambda k: orders[k]):
@@ -131,20 +160,23 @@ def _lenient(spec: Mapping[str, Any], static: BoardStatic, intent: Mapping[str, 
     class _Stop(Exception):
         pass
 
-    def row(tok: Any) -> int | None:
+    def row(tok: Any, reasons: dict[int, str] | None = None) -> int | None:
         nonlocal tokens
         tokens += 1
         if tokens > au.MAX_TOKENS:
             raise _Stop
+        why: Any = None
         if isinstance(tok, Mapping):
             m = cast(Mapping[str, Any], tok)
-            tok = m.get("ref") or m.get("id")
+            tok, why = m.get("ref") or m.get("id"), m.get("reason")
         if not isinstance(tok, str) or not tok or len(tok) > au.TOKEN_MAX:
             return None
         r = resolve(static, intent, tok).row
         if r is None or r in claimed:
             return None
         claimed.add(r)
+        if reasons is not None and isinstance(why, str) and why:
+            reasons[r] = why[: model.TEXT_MAX]
         return r
 
     def walk(raw: Any, parent: str | None, n: int, depth: int) -> str | None:
@@ -158,13 +190,17 @@ def _lenient(spec: Mapping[str, Any], static: BoardStatic, intent: Mapping[str, 
             gid, k = f"{parent or 'group'}.{n}"[:40], 2
             while gid in groups:
                 gid, k = f"{parent or 'group'}.{n}-{k}"[:44], k + 1
-        region = m.get("region")
+        region, note = m.get("region"), m.get("note")
         g = _Grp(
-            gid, parent, single=bool(m.get("single")), region=region if isinstance(region, str) else None
+            gid,
+            parent,
+            single=bool(m.get("single")),
+            region=region if isinstance(region, str) else None,
+            note=note[: model.NOTE_MAX] if isinstance(note, str) else "",
         )
         groups[gid] = g
         for t in _list(m.get("members")):
-            r = row(t)
+            r = row(t, g.reasons)
             if r is not None:
                 g.own.append(r)
         for j, k in enumerate(_list(m.get("children"))):
@@ -278,15 +314,60 @@ def _region_area(r: Any, box: Box | None) -> int | None:
 # --------------------------------------------------------------------------- the check
 
 
+def board_info(
+    box: Box | None, source: str = "board outline (Edge.Cuts), its bounding box"
+) -> dict[str, Any]:
+    """The board size the area numbers use, where it came from and which outputs depend on it."""
+    if box is None:
+        return {"w_mm": None, "h_mm": None, "from": "no outline: pct, fill_pct and wide are not judged"}
+    return {
+        "w_mm": round((box[2] - box[0]) / 1e6, 1),
+        "h_mm": round((box[3] - box[1]) / 1e6, 1),
+        "from": source,
+        "used_by": ["pct", "fill_pct", "wide", "clusters' width cap"],
+    }
+
+
+def limits(params: Params, box: Box | None) -> dict[str, Any]:
+    """The thresholds in force (heuristics): parts per leaf, the wide share and what it means on this board,
+    the area factor, the deep depth, the misplaced minimum."""
+    out: dict[str, Any] = {
+        "leaf_parts": params.split_start_parts,
+        "wide_share": params.split_max_body_share_permille / 1000,
+        "area_factor": params.area_factor_permille / 1000,
+        "deep": DEEP,
+        "misplaced_min": w_out(MISPLACED_MIN),
+    }
+    if box is not None:
+        wide = min(box[2] - box[0], box[3] - box[1]) * params.split_max_body_share_permille // 1000
+        out["wide_mm"] = round(wide / 1e6, 1)
+        out["wide_mm2"] = mm2(wide * wide * 1000 // params.area_factor_permille)
+        """Summed part area (``mm2`` of a row) at which a root's body reaches ``wide_mm``."""
+    return out
+
+
+def _named(note: str, ref: str) -> bool:
+    return bool(note) and re.search(rf"(?<![A-Za-z0-9_]){re.escape(ref)}(?![A-Za-z0-9_])", note) is not None
+
+
+def _note_lines(plan: _Plan) -> dict[str, list[str]]:
+    out: dict[str, list[str]] = {}
+    for gid in plan.order:
+        for m in _NOTE_LINE.finditer(plan.groups[gid].note):
+            out.setdefault(m.group(1).lower(), []).append(f"{gid}: {m.group(2).strip()[:160]}")
+    return out
+
+
 def check_plan(
     g: Graph,
     static: BoardStatic,
     params: Params,
     plan: _Plan,
     box: Box | None = None,
+    box_source: str = "board outline (Edge.Cuts), its bounding box",
 ) -> dict[str, Any]:
-    """Numbers and warnings for ``plan`` (``read_plan``). Output: ``{schema, weighting, board, totals,
-    warnings: [{code, n, first}], deepest, unassigned, groups: [row per group, plan order]}``."""
+    """Numbers and warnings for ``plan`` (``read_plan``). Output: ``{schema, board, limits, totals,
+    warnings: [{code, n, first}], deepest, unassigned, notes, groups: [row per group, plan order]}``."""
     fps = static.footprints
     G = plan.groups
     depth: dict[str, int] = {}
@@ -312,6 +393,7 @@ def check_plan(
     cut = dict.fromkeys(plan.order, 0)
     total = cut_leaf = cut_root = 0
     nbr: dict[int, dict[str | None, int]] = {}
+    adj: dict[int, list[tuple[int, int]]] = {}
     for (a, b), w in g.edges.items():
         total += w
         ha, hb = home.get(a), home.get(b)
@@ -329,9 +411,30 @@ def check_plan(
                 cut_root += w
         nbr.setdefault(a, {})[hb] = nbr.get(a, {}).get(hb, 0) + w
         nbr.setdefault(b, {})[ha] = nbr.get(b, {}).get(ha, 0) + w
+        adj.setdefault(a, []).append((b, w))
+        adj.setdefault(b, []).append((a, w))
 
     def related(x: str, y: str) -> bool:
         return x in chain[y] or y in chain[x]
+
+    def twin(a: int, b: int) -> bool:
+        return fps[a].lib_id == fps[b].lib_id and g.nodes[a].value == g.nodes[b].value
+
+    def _cause(r: int, h: str, k: str, top: int, own: int, others: list[tuple[int, str]]) -> str | None:
+        """Why a part tied more strongly elsewhere is not a warning, else ``None`` (see MISPLACED_KINDS)."""
+        if r in G[h].reasons or _named(G[h].note, fps[r].ref):
+            return "acknowledged"
+        if top == own:
+            return "tie"
+        pull = sum(w for o, w in adj.get(r, ()) if home.get(o) == k)
+        mirrored = sum(w for o, w in adj.get(r, ()) if home.get(o) == k and twin(r, o))
+        if pull and 2 * mirrored >= pull:
+            return "mirror"
+        if len(others) > 1 and -others[1][0] >= MISPLACED_MIN and -2 * others[1][0] >= top:
+            return "shared"
+        if G[h].parent is not None and G[h].parent == G[k].parent:
+            return "sibling"
+        return None
 
     flags: dict[str, list[str]] = {gid: [] for gid in plan.order}
     notes: dict[str, dict[str, list[str]]] = {gid: {} for gid in plan.order}
@@ -344,6 +447,9 @@ def check_plan(
 
     # dependents away from their master (a low-confidence guess is only counted)
     above = apart_low = 0
+    acked = {"apart": 0}
+    mis_kind: dict[str, int] = dict.fromkeys(MISPLACED_KINDS, 0)
+    soft: dict[str, list[str]] = {}
     apart_rows: set[int] = set()
     for s, d in sorted(g.deps.items(), key=lambda kv: natural(fps[kv[0]].ref)):
         hs, hm = home.get(s), home.get(d.master)
@@ -355,6 +461,9 @@ def check_plan(
         if any((ha := home.get(a)) is not None and (ha == hs or hs in chain[ha]) for a in d.alts):
             continue
         apart_rows.add(s)
+        if s in G[hs].reasons or _named(G[hs].note, fps[s].ref):
+            acked["apart"] += 1
+            continue
         if d.conf == "low":
             apart_low += 1
             continue
@@ -370,8 +479,16 @@ def check_plan(
         ws = nbr.get(r, {})
         own = ws.get(h, 0)
         others = sorted((-w, k) for k, w in ws.items() if k is not None and k != h and not related(h, k))
-        if others and -others[0][0] > own and -others[0][0] >= MISPLACED_MIN:
-            add("misplaced", h, f"{fps[r].ref}->{others[0][1]} {w_out(-others[0][0])}>{w_out(own)}")
+        if not others or -others[0][0] < own or -others[0][0] < MISPLACED_MIN:
+            continue
+        top, k = -others[0][0], others[0][1]
+        text = f"{fps[r].ref}->{k} {w_out(top)}>{w_out(own)}"
+        kind = _cause(r, h, k, top, own, others)
+        if kind is None:
+            add("misplaced", h, text)
+        else:
+            mis_kind[kind] += 1
+            soft.setdefault(h, []).append(f"{text.replace('>', '=', 1) if kind == 'tie' else text} {kind}")
 
     box_area = (box[2] - box[0]) * (box[3] - box[1]) if box is not None else None
     short = min(box[2] - box[0], box[3] - box[1]) if box is not None else None
@@ -398,13 +515,14 @@ def check_plan(
         f = flags[gid]
         leaf = not grp.children
         if leaf and len(rows_all) > params.split_start_parts:
-            f.append(f"split:parts>{params.split_start_parts}")
-        if short is not None and len(rows_all) >= 2:
+            f.append(f"parts>{params.split_start_parts}")
+        if grp.parent is None and short is not None and len(rows_all) >= 2:
             width = isqrt(body)
+            row["w_mm"] = round(width / 1e6, 1)
             if width * 1000 > params.split_max_body_share_permille * short:
-                f.append("split:wide")
+                f.append("wide")
         if reg is not None and ref_area and body > ref_area:
-            f.append("split:over_region")
+            f.append("over_region")
         if leaf and len(grp.own) == 1 and not grp.single:
             f.append("lone")
         if depth[gid] >= DEEP:
@@ -413,12 +531,15 @@ def check_plan(
         if masters >= 2 and cut[gid] > internal[gid] and depth[gid] > 1:
             f.append("cut>in")
         for x in f:
-            code = x.split(":", 1)[0] if x.startswith("split") else x
-            add(code if code != "split" else "split_likely", None, f"{gid} {x}" if code == "split" else gid)
+            code = {"wide": "wide_root"}.get(x, "big_leaf" if x.startswith("parts>") else x)
+            add(code, None, gid)
         if f:
             row["flags"] = f
         for code, items in notes[gid].items():
             row[code] = items[:6] + ([f"+{len(items) - 6}"] if len(items) > 6 else [])
+        if soft.get(gid):
+            items = soft[gid]
+            row["misplaced_ok"] = items[:6] + ([f"+{len(items) - 6}"] if len(items) > 6 else [])
         rows.append(row)
 
     named = set(home) | plan.ok
@@ -426,12 +547,13 @@ def check_plan(
     if unassigned:
         warn["unassigned"] = unassigned
     chains = sorted((chain[gid] for gid in plan.order if not G[gid].children), key=lambda c: (-len(c), c))[:3]
-    order = ["split_likely", "apart", "misplaced", "lone", "deep", "cut>in", "unassigned"]
+    order = [
+        "wide_root", "big_leaf", "over_region", "apart", "misplaced", "lone", "deep", "cut>in", "unassigned",
+    ]  # fmt: skip
     out: dict[str, Any] = {
         "schema": SCHEMA,
-        "board": {}
-        if box is None
-        else {"w_mm": round((box[2] - box[0]) / 1e6, 1), "h_mm": round((box[3] - box[1]) / 1e6, 1)},
+        "board": board_info(box, box_source),
+        "limits": limits(params, box),
         "totals": {
             "groups": len(plan.order),
             "leaves": sum(1 for gid in plan.order if not G[gid].children),
@@ -444,6 +566,8 @@ def check_plan(
             "cut_root": w_out(cut_root),
             "dependents_above": above,
             "apart_low": apart_low,
+            "apart_acknowledged": acked["apart"],
+            "misplaced_not_warned": {k: v for k, v in mis_kind.items() if v},
         },
         "warnings": [{"code": c, "n": len(warn[c]), "first": warn[c][:SHOWN]} for c in order if c in warn],
         "deepest": [" > ".join(reversed(c)) for c in chains if len(c) > 1],
@@ -455,7 +579,33 @@ def check_plan(
         out["totals"]["fill_pct"] = round(100 * named_area / box_area, 1)
     if plan.filled is not None:
         out["filled"] = plan.filled
+    noted = _note_lines(plan)
+    if noted:
+        out["notes"] = {t: {"n": len(noted[t]), "first": noted[t][:SHOWN]} for t in NOTE_TAGS if t in noted}
     if plan.errors:
         out["spec_errors"] = plan.errors[:10]
         out["spec_errors_n"] = len(plan.errors)
     return out
+
+
+def block_view(g: Graph, static: BoardStatic, plan: _Plan, limit: int = 400) -> dict[str, Any]:
+    """The graph at the plan's block level: leaf-to-leaf weights (each part counts in the group that names
+    it) as rows, and root-to-root weights in the head, heaviest first, with the heaviest nets (``*``: a
+    control net)."""
+    home: dict[int, str] = {}
+    for gid in plan.order:
+        for r in plan.groups[gid].own:
+            home.setdefault(r, gid)
+    root: dict[str, str] = {}
+    for gid in plan.order:
+        p = plan.groups[gid].parent
+        root[gid] = root[p] if p is not None and p in root else gid
+    roots = block_rows(g, static, {r: root[h] for r, h in home.items()}, 30)
+    return {
+        "head": {
+            "level": "group that names the part",
+            "roots": roots,
+            "unassigned": len(static.footprints) - len(home),
+        },
+        "rows": block_rows(g, static, home, limit),
+    }

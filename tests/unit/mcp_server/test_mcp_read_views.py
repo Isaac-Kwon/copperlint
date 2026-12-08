@@ -410,12 +410,12 @@ def test_netgraph_check_follows_the_stored_plan_and_its_params(ctx: Ctx) -> None
     refs = [x["data"]["ref"] for x in ctx.c.ok("get_facts", session=ctx.sid, kinds=["components"])["items"]]
     big = {"groups": [{"id": "big", "members": refs[:10]}]}
     before = ctx.c.ok("get_netgraph", session=ctx.sid, view="check", plan=big)["rows"][0]
-    assert "split:parts>3" not in before.get("flags", [])
+    assert "parts>3" not in before.get("flags", [])
     ctx.c.ok(
         "propose_assembly", session=ctx.sid, ops=[{"op": "params", "params": {"split": {"start_parts": 3}}}]
     )
     after = ctx.c.ok("get_netgraph", session=ctx.sid, view="check", plan=big)["rows"][0]
-    assert "split:parts>3" in after["flags"]
+    assert "parts>3" in after["flags"]
 
 
 @pytest.mark.parametrize(
@@ -441,3 +441,24 @@ def test_netgraph_check_survives_hostile_plans(ctx: Ctx, plan: Any) -> None:
 def test_netgraph_refuses_an_oversized_plan(ctx: Ctx) -> None:
     huge = {"groups": [{"id": f"g{i}", "members": ["U1"] * 20} for i in range(4000)]}
     ctx.c.err("get_netgraph", "invalid_arguments", session=ctx.sid, view="check", plan=huge)
+
+
+def test_netgraph_blocks_limits_and_no_part_positions(ctx: Ctx) -> None:
+    head = ctx.c.ok("get_netgraph", session=ctx.sid, view="summary")["head"]
+    assert head["limits"]["leaf_parts"] == 12 and head["board"]["w_mm"] and "outline" in head["board"]["from"]
+    assert "1/4" in head["weighting"] and "rule" in head["control"]
+    blocks = ctx.c.ok("get_netgraph", session=ctx.sid, view="blocks")
+    assert blocks["head"]["source"] == "clusters" and blocks["rows"]
+    spec = {"groups": [{"id": "a", "members": ["U1"]}, {"id": "b", "members": ["U2", "U3"]}]}
+    planned = ctx.c.ok("get_netgraph", session=ctx.sid, view="blocks", plan=spec)
+    assert planned["head"]["source"] == "plan" and all(
+        {r["a"], r["b"]} <= {"a", "b"} for r in planned["rows"]
+    )
+    before = [pages(ctx, "get_netgraph", "lines", view="text")]
+    before.append(ctx.c.ok("get_netgraph", session=ctx.sid, view="check", plan=spec)["head"])
+    refs = [x["data"]["ref"] for x in ctx.c.ok("get_facts", session=ctx.sid, kinds=["components"])["items"]]
+    moves = [{"tool": "nudge", "args": {"ref": r, "dx_mm": 1.5, "dy_mm": -0.5}} for r in refs[:5]]
+    ctx.c.ok("apply_actions", session=ctx.sid, actions=moves)
+    after = [pages(ctx, "get_netgraph", "lines", view="text")]
+    after.append(ctx.c.ok("get_netgraph", session=ctx.sid, view="check", plan=spec)["head"])
+    assert after == before  # parts moved: no output changes

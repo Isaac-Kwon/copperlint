@@ -1309,9 +1309,9 @@ def t_get_board_digest(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict
     return out
 
 
-GRAPH_LIMITS: Final = {"text": 400, "forest": 200, "edges": 500, "clusters": 200, "check": 300}
+GRAPH_LIMITS: Final = {"text": 400, "forest": 200, "edges": 500, "clusters": 200, "check": 300, "blocks": 500}
 """Rows one ``get_netgraph`` page may hold before the size budget cuts it."""
-GRAPH_VIEWS: Final = ("summary", "text", "forest", "edges")
+GRAPH_VIEWS: Final = ("text", "forest", "edges")
 """Views of the graph alone (no plan, no params, no outline)."""
 GRAPH_CACHE_ROWS: Final = 2000
 """A plan check with more group rows than this is not kept between pages (it is computed again)."""
@@ -1331,10 +1331,11 @@ def _shrink_head(head: JsonDict) -> None:
 
 
 def t_get_netgraph(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
-    """The graph depends on the board's static part, its facts and the intent; the clusters also on the
-    outline and the plan's params; the check also on the stored plan (read on every call), the held parts
-    and the query. Every cache key and the cursor's state key cover exactly that, so a move does not expire
-    a cursor and a plan write does."""
+    """The graph depends on the board's static part, its facts and the intent; the summary's limits, the
+    clusters and the block view also on the outline and the plan's params; the check and the block view also
+    on the stored plan (read on every call), the held parts and the query. Every cache key and the cursor's
+    state key cover exactly that, so a move does not expire a cursor and a plan write does. No view reads
+    part positions; the outline's box is the only geometry of the board used (the heads say where)."""
     from copperlint.core.model import intent_hash
     from copperlint.intent.assembly import author as au
     from copperlint.intent.assembly import graph as ng
@@ -1368,7 +1369,8 @@ def t_get_netgraph(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
     query = mk()
     if args.get("cursor"):  # the query of the first page decides the state the cursor must match
         query = env.filters.get(decode_cursor(args["cursor"], "get_netgraph", s.sid)["f"]) or query
-    held = frozenset(s.assembly_held_rows()) if query["view"] == "check" and query["plan"] else frozenset()
+    with_plan = query["view"] in ("check", "blocks") and query["plan"]
+    held = frozenset(s.assembly_held_rows()) if with_plan else frozenset()
     state = "sha256:" + (gkey if query["view"] in GRAPH_VIEWS else _sha(pkey, sorted(held)))
     f, offset, fh = _planner_page(env, "get_netgraph", s, args, state, mk)
     ignored = sorted(k for k in args if k not in ("cursor", "session")) if args.get("cursor") else []
@@ -1380,9 +1382,30 @@ def t_get_netgraph(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
     head: JsonDict | None = None
     key = "rows"
     rows: list[Any]
+    box = inputs.outline_box
+
+    def clusters() -> list[Any]:
+        ck = "c:" + _sha(pkey, params.to_doc())
+        cached = env.graphs.get(ck)
+        if cached is None:
+            cached = ng.candidate_clusters(g, static, params, box)
+            env.graphs.put(ck, cached)
+        return list(cached)
+
+    def read(plan_arg: Any) -> Any:
+        doc = None
+        if plan_arg is None:
+            doc = stored
+            if doc is None:
+                raise ServiceError("no_plan", "no stored plan: pass plan (the start=planner spec) to check")
+        return pc.read_plan(
+            static, inputs.facts, inputs.intent_doc, params, spec=plan_arg, doc=doc, fill=f["fill"], held=held
+        )
+
     if view == "summary":
         head, rows = ng.summary(g, static), []
         head["sheets"] = head["sheets"][:40]
+        head["board"], head["limits"] = pc.board_info(box), pc.limits(params, box)
     elif view == "text":
         key, rows = "lines", ng.text_lines(g, static, f["refs"], f["sheet"])
     elif view == "forest":
@@ -1390,29 +1413,32 @@ def t_get_netgraph(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
     elif view == "edges":
         rows = ng.edge_rows(g, static, f["refs"])
     elif view == "clusters":
-        ck = "c:" + _sha(pkey, params.to_doc())
-        cached = env.graphs.get(ck)
-        if cached is None:
-            cached = ng.cluster_rows(g, static, ng.candidate_clusters(g, static, params, inputs.outline_box))
-            env.graphs.put(ck, cached)
-        rows = list(cached)
-        head = {"method": ng.CLUSTERING, "note": "suggestions to name and edit; not a plan"}
+        rows = ng.cluster_rows(g, static, clusters())
+        head = {
+            "method": ng.CLUSTERING,
+            "note": "suggestions to name and edit; not a plan",
+            "board": pc.board_info(box),
+        }
+    elif view == "blocks":
+        if f["plan"] is None and stored is None:  # no plan yet: the candidate clusters, master trees alone
+            home: dict[int, str] = {}
+            for c in clusters():
+                home.update(dict.fromkeys(c.rows, c.id))
+            for r, m in g.tree.items():
+                home.setdefault(r, static.footprints[m].ref)
+            head = {"level": "candidate cluster, else master tree", "source": "clusters"}
+            rows = ng.block_rows(g, static, home, 500)
+        else:
+            res = pc.block_view(g, static, read(f["plan"]))
+            head = {**res["head"], "source": "plan" if f["plan"] is not None else "stored plan"}
+            rows = res["rows"]
+        head["weighting"] = ng.WEIGHTING
     else:
         ck = "k:" + _sha(state, f)
         res = env.graphs.get(ck)
         if res is None:
-            doc = None
-            if f["plan"] is None:
-                doc = stored
-                if doc is None:
-                    raise ServiceError(
-                        "no_plan", "no stored plan: pass plan (the start=planner spec) to check"
-                    )
-            plan = pc.read_plan(
-                static, inputs.facts, inputs.intent_doc, params, spec=f["plan"], doc=doc, fill=f["fill"],
-                held=held,
-            )  # fmt: skip
-            res = pc.check_plan(g, static, plan.params or params, plan, inputs.outline_box)
+            plan = read(f["plan"])
+            res = pc.check_plan(g, static, plan.params or params, plan, box)
             if len(res["groups"]) <= GRAPH_CACHE_ROWS:
                 env.graphs.put(ck, res)
         head = {k: v for k, v in res.items() if k != "groups"}
