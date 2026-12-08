@@ -200,7 +200,14 @@ class BoardSessionService(Protocol):
 
     # -- staged assembly (plan file under copperlint/, steps through the HARD gate)
     def get_assembly(
-        self, kind: str, cluster: str | None, cursor: str | None, actor: str = "cli"
+        self,
+        kind: str,
+        cluster: str | None,
+        cursor: str | None,
+        actor: str = "cli",
+        *,
+        compact: bool = False,
+        ids: bool = False,
     ) -> JsonDict: ...
     def assembly_step(
         self,

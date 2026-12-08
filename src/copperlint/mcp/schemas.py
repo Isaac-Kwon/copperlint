@@ -661,10 +661,40 @@ TOOLS: tuple[ToolDef, ...] = (
         ),
     ),
     ToolDef(
+        "get_pins",
+        "Pins, paged. ref: a part's pins {pad, name, type, net}. net: pins on a net {ref, pad, name, type}.",
+        _in(
+            {
+                "ref": ref("ref"),
+                "net": {"type": "string", "minLength": 1, "maxLength": 200},
+                "cursor": ref("cursor"),
+            },
+            anyOf=[{"required": ["ref"]}, {"required": ["net"]}],
+        ),
+        _out(
+            {
+                "state_hash": ref("hash"),
+                "part": {"type": "object"},
+                "net": {"type": "object"},
+                "pins": arr({"type": "object"}),
+                "page": ref("page"),
+            },
+            ["pins", "page"],
+        ),
+    ),
+    ToolDef(
         "get_facts",
-        "Derived facts, paged by item: crystals (with load_caps), decap_candidates, decap_serves (the supply "
-        "pin each decoupling capacitor serves now, its distance and status), nets, components.",
-        _in({"kinds": arr(_S, maxItems=20), "cursor": ref("cursor")}),
+        "Derived facts, paged, compact rows (refs, not ids). kinds picks fact kinds: components, nets, "
+        "sheets (name, file, id), decap_candidates, decap_serves (basis placement: pin served at the "
+        "current position, misleading unplaced; schematic basis: get_assembly kind=ties), crystals, "
+        "connectors, unknowns. full: raw rows with ids.",
+        _in(
+            {
+                "kinds": arr(_S, maxItems=20),
+                "cursor": ref("cursor"),
+                "full": {"type": "boolean", "default": False},
+            }
+        ),
         _out(
             {
                 "state_hash": ref("hash"),
@@ -799,8 +829,8 @@ TOOLS: tuple[ToolDef, ...] = (
     ToolDef(
         "get_flow",
         "Stages from schematic to placed board: status of each, the current one, how to do it. Start here on "
-        "a new board.",
-        _in(),
+        "a new board. Long answers cut the actions of other stages (trimmed); stage: <id> gives one in full.",
+        _in({"stage": {"type": "string", "maxLength": 20}}),
         _out(
             {
                 "current": {"type": ["string", "null"]},
@@ -819,6 +849,7 @@ TOOLS: tuple[ToolDef, ...] = (
                     )
                 ),
                 "running": {"type": "object"},
+                "trimmed": _STRS,
                 "board": obj(
                     {"footprints": _I, "held": _I, "movable": _I}, ["footprints", "held", "movable"]
                 ),
@@ -909,8 +940,53 @@ TOOLS: tuple[ToolDef, ...] = (
         writes=True,
     ),
     ToolDef(
+        "get_board_digest",
+        "Parts for grouping, paged: sheet tree on the first page, then per part {ref, sheet, value, mpn, "
+        "pkg, role, pins: '1=GND 2=+5V'} (pin names when over two pins). Filters sheet (name or id), role, "
+        "refs; pins false drops pins.",
+        _in(
+            {
+                "sheet": {"type": "string", "maxLength": 200},
+                "role": {"type": "string", "maxLength": 40},
+                "refs": arr(ref("ref"), maxItems=50),
+                "pins": {"type": "boolean", "default": True},
+                "cursor": ref("cursor"),
+            }
+        ),
+        _out(
+            {
+                "state_hash": ref("hash"),
+                "sheets": arr({"type": "object"}),
+                "parts": arr({"type": "object"}),
+                "page": ref("page"),
+            },
+            ["parts", "page"],
+        ),
+    ),
+    ToolDef(
+        "get_project_docs",
+        "Project documents (md, txt, rst, adoc, html; pdf when supported). No path: the list. path (relative "
+        "to the project folder; no .., links, backup or private folders): its text in chunks, paged.",
+        _in({"path": {"type": "string", "minLength": 1, "maxLength": 300}, "cursor": ref("cursor")}),
+        _out(
+            {
+                "root": _S,
+                "path": _S,
+                "kind": _S,
+                "readable": _B,
+                "error": _S,
+                "truncated": _B,
+                "documents": arr({"type": "object"}),
+                "chunks": arr({"type": "object"}),
+                "page": ref("page"),
+            },
+            ["page"],
+        ),
+    ),
+    ToolDef(
         "get_planner_context",
-        "What the board needs from a planner. kind: parts (part groups, stored datasheets, fetch policy); "
+        "What the board needs from a planner. kind: parts (part groups with up to 12 refs each, or every "
+        "ref with full_refs; stored datasheets, fetch policy); "
         "suggestions (proposer drafts not yet in the intent; refs = their full entries; sections filters); "
         "unknowns (what rules could not judge, rules that did not run); kinds (limit params and CON-* fields "
         "you may set); document (doc + pages {from,to} or find: page text); verify (citations of intent "
@@ -929,6 +1005,7 @@ TOOLS: tuple[ToolDef, ...] = (
                 ),
                 "find": {"type": "string", "minLength": 3, "maxLength": 200},
                 "all_parts": {"type": "boolean", "default": False},
+                "full_refs": {"type": "boolean", "default": False},
                 "cursor": ref("cursor"),
             },
             ["kind"],
@@ -1024,6 +1101,9 @@ _ASM_CARD_KEYS = (
     "body",
     "draft_hash",
     "diff",
+    "ties",
+    "basis",
+    "notes",
 )
 _ASM_OUT_COMMON: dict[str, Schema] = {
     "kind": _S,
@@ -1079,13 +1159,19 @@ TOOLS = TOOLS + (
     ToolDef(
         "get_assembly",
         "The assembly plan (staged placement for large boards). kind: card (the current step, at most "
-        "1.5 kB: what to decide and the allowed answers), summary, plan (clusters, paged), cluster (one "
-        "cluster's members), proposal (the proposer's draft, not written, with a diff).",
+        "1.5 kB: what to decide and the allowed answers), summary, plan (clusters with label and first "
+        "members as refs, paged), cluster (members {ref, sid, tie, via, slack_mm}, paged; ids adds full "
+        "ids), proposal (the draft, not written, rows as plan, with a diff), ties (schematic-based ties of "
+        "the proposer, paged).",
         _in(
             {
-                "kind": {"enum": ["card", "summary", "plan", "cluster", "proposal"], "default": "card"},
+                "kind": {
+                    "enum": ["card", "summary", "plan", "cluster", "proposal", "ties"],
+                    "default": "card",
+                },
                 "cluster": ref("clusterId"),
                 "cursor": ref("cursor"),
+                "ids": {"type": "boolean", "default": False},
             },
             allOf=[
                 {

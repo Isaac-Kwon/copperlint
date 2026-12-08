@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import difflib
 import functools
+import hashlib
 import json
 import logging
 import math
@@ -18,12 +19,15 @@ import time
 from collections import deque
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Final
 
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import ValidationError
 
 from copperlint.daemon import planner
+from copperlint.daemon import projectdocs as pdocs
+from copperlint.daemon import readviews as rv
 from copperlint.daemon.errors import ServiceError
 from copperlint.daemon.security import validate_client_path, validate_export_dest
 from copperlint.daemon.service import BoardSessionService, Daemon, SessionSpec
@@ -1185,11 +1189,172 @@ def t_get_components(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
     return out
 
 
+def t_get_pins(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
+    s = _session(env, ms, args)
+    ref_arg, net_arg = args.get("ref"), args.get("net")
+    if (ref_arg is None) == (net_arg is None):
+        raise _bad_args("give exactly one of ref and net")
+
+    def mk() -> JsonDict:
+        return {"ref": ref_arg, "net": net_arg}
+
+    _, state_hash, offset, fh, ignored = _paged_current(env, "get_pins", s, args, mk)
+    inputs = s.planner_inputs()
+    static = inputs.static
+    head: JsonDict
+    rows: list[JsonDict]
+    if ref_arg is not None:
+        parts = rv.find_part(static, ref_arg)
+        if not parts:
+            raise ServiceError("unknown_component", f"no part {ref_arg!r}")
+        if len(parts) > 1:
+            raise ServiceError(
+                "ambiguous_ref",
+                f"{ref_arg!r} is the reference of {len(parts)} parts; use an id from get_components",
+            )
+        fp = parts[0]
+        head = {"part": {"ref": fp.ref, "lib_id": fp.lib_id, "value": fp.field("Value") or ""}}
+        rows = rv.pin_rows(fp, rv.net_kinds(inputs.facts))
+    else:
+        if net_arg not in {n.name for n in static.nets}:
+            near = difflib.get_close_matches(str(net_arg), [n.name for n in static.nets], n=3)
+            raise _bad_args(
+                f"net: no net {net_arg!r}" + (f"; close names: {', '.join(near)}" if near else "")
+            )
+        rows = rv.net_rows(static, str(net_arg))
+        head = {
+            "net": {"name": net_arg, "kind": rv.net_kinds(inputs.facts).get(str(net_arg)), "pins": len(rows)}
+        }
+    total = len(rows)
+    page_rows = rows[offset:]
+
+    def build(chunk: Sequence[JsonDict]) -> JsonDict:
+        end = offset + len(chunk)
+        out: JsonDict = {
+            "session": s.sid,
+            "state_hash": state_hash,
+            **head,
+            "pins": list(chunk),
+            "page": {
+                "total": total,
+                "returned": len(chunk),
+                "next_cursor": encode_cursor("get_pins", state_hash, fh, end, s.sid) if end < total else None,
+            },
+        }
+        if ignored:
+            out["ignored_args"] = ignored
+        return out
+
+    _, out, _ = fit_rows(build, page_rows, 500)
+    return out
+
+
+def t_get_board_digest(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
+    s = _session(env, ms, args)
+
+    def mk() -> JsonDict:
+        return {
+            "sheet": args.get("sheet"),
+            "role": args.get("role"),
+            "refs": list(args.get("refs", [])),
+            "pins": bool(args.get("pins", True)),
+        }
+
+    f, state_hash, offset, fh, ignored = _paged_current(env, "get_board_digest", s, args, mk)
+    inputs = s.planner_inputs()
+    rows = rv.digest_rows(
+        inputs.static, inputs.facts, pins=f["pins"], sheet=f["sheet"], role=f["role"], refs=f["refs"]
+    )
+    if f["sheet"] and not rows and f["sheet"] not in {r["name"] for r in rv.sheet_tree(inputs.static)}:
+        known = ", ".join(r["name"] for r in rv.sheet_tree(inputs.static))[:300]
+        raise _bad_args(f"sheet: no sheet {f['sheet']!r}; sheets: {known}")
+    total = len(rows)
+    page_rows = rows[offset:]
+    tree = rv.sheet_tree(inputs.static) if offset == 0 else None
+
+    def build(chunk: Sequence[JsonDict]) -> JsonDict:
+        end = offset + len(chunk)
+        out: JsonDict = {"session": s.sid, "state_hash": state_hash}
+        if tree is not None:
+            out["sheets"] = tree
+        out["parts"] = list(chunk)
+        out["page"] = {
+            "total": total,
+            "returned": len(chunk),
+            "next_cursor": encode_cursor("get_board_digest", state_hash, fh, end, s.sid)
+            if end < total
+            else None,
+        }
+        if ignored:
+            out["ignored_args"] = ignored
+        return out
+
+    _, out, _ = fit_rows(build, page_rows, 500)
+    return out
+
+
+def t_get_project_docs(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
+    s = _session(env, ms, args)
+    bp = s.planner_inputs().board_path
+    if bp is None:
+        raise ServiceError("unavailable", "this session has no project folder")
+    root = Path(bp).parent
+    path = args.get("path")
+    if args.get("cursor"):  # a page after the first: the cursor remembers which document
+        _, stored, _ = _open_cursor(env, "get_project_docs", s.sid, args["cursor"], args)
+        path = stored.get("path")
+    rel_rows: list[JsonDict]
+    head: JsonDict
+    key = "documents"
+    more = False
+    if path is None:
+        rel_rows, more = pdocs.list_docs(root)
+        head = {"root": root.name}
+        state_key = hashlib.sha256(
+            json.dumps([(r["path"], r["bytes"]) for r in rel_rows]).encode()
+        ).hexdigest()
+    else:
+        try:
+            file = pdocs.resolve(root, str(path))
+        except pdocs.DocPathError as exc:
+            raise _bad_args(f"path: {exc}") from None
+        rel_rows, err = pdocs.read_chunks(file)
+        st = file.stat()
+        head = {"path": str(path).replace("\\", "/"), "kind": pdocs.kind_of(file)}
+        if err is not None:
+            head["readable"] = False
+            head["error"] = err
+        key = "chunks"
+        state_key = hashlib.sha256(f"{path}:{st.st_size}:{st.st_mtime_ns}".encode()).hexdigest()
+    _, offset, fh = _planner_page(env, "get_project_docs", s, args, state_key, lambda: {"path": path})
+    total = len(rel_rows)
+    page_rows = rel_rows[offset:]
+
+    def build(chunk: Sequence[JsonDict]) -> JsonDict:
+        end = offset + len(chunk)
+        out: JsonDict = {"session": s.sid, **head, key: list(chunk)}
+        if more:
+            out["truncated"] = True
+        out["page"] = {
+            "total": total,
+            "returned": len(chunk),
+            "next_cursor": encode_cursor("get_project_docs", state_key, fh, end, s.sid)
+            if end < total
+            else None,
+        }
+        return out
+
+    _, out, _ = fit_rows(build, page_rows, 200)
+    return out
+
+
 def _json_safe(x: Any) -> Any:
     return json.loads(json.dumps(x, default=str, sort_keys=True))
 
 
-def _fact_items(facts: Mapping[str, Any], kinds: Sequence[str] | None) -> list[JsonDict]:
+def _fact_items(
+    facts: Mapping[str, Any], kinds: Sequence[str] | None, compact: Callable[[str, Any], Any] | None = None
+) -> list[JsonDict]:
     items: list[JsonDict] = []
     for kind in sorted(facts):
         if kinds and kind not in kinds:
@@ -1197,7 +1362,8 @@ def _fact_items(facts: Mapping[str, Any], kinds: Sequence[str] | None) -> list[J
         val = _json_safe(facts[kind])
         if isinstance(val, list):
             for el in val:  # pyright: ignore[reportUnknownVariableType]
-                items.append({"kind": kind, "data": el if isinstance(el, dict) else {"value": el}})
+                data = el if isinstance(el, dict) else {"value": el}
+                items.append({"kind": kind, "data": compact(kind, data) if compact else data})
         elif isinstance(val, dict):
             for k in sorted(val):  # pyright: ignore[reportUnknownVariableType]
                 items.append({"kind": kind, "data": {"key": k, "value": val[k]}})
@@ -1206,19 +1372,31 @@ def _fact_items(facts: Mapping[str, Any], kinds: Sequence[str] | None) -> list[J
     return items
 
 
+def _planner_static(s: BoardSessionService) -> Any:
+    """The static board for the compact views, or ``None`` when the session has none to give."""
+    try:
+        return s.planner_inputs().static
+    except Exception:  # noqa: BLE001 - a view without sheet names is still a view
+        return None
+
+
 def t_get_facts(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
     s = _session(env, ms, args)
 
     def mk() -> JsonDict:
-        return {"kinds": list(args.get("kinds", []))}
+        return {"kinds": list(args.get("kinds", [])), "full": bool(args.get("full", False))}
 
     filters, state_hash, offset, fh, ignored = _paged_current(env, "get_facts", s, args, mk)
-    facts = s.facts()
+    facts = dict(s.facts())
+    static = _planner_static(s)
+    if static is not None:
+        facts["sheets"] = rv.sheet_rows(static)
     available = sorted(facts)
     unknown = [k for k in filters["kinds"] if k not in facts]
     if unknown:
         raise _bad_args(f"kinds: unknown fact kind {unknown[0]!r}; available: {', '.join(available[:30])}")
-    items = _fact_items(facts, filters["kinds"])
+    compact = None if filters["full"] else rv.fact_compactor(static)
+    items = _fact_items(facts, filters["kinds"], compact)
     total = len(items)
     rows = items[offset:]
 
@@ -1531,25 +1709,73 @@ def t_run_drc(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
     return {"session": s.sid, "job": s.run_drc()}
 
 
+def _flow_stage(st: Mapping[str, Any]) -> JsonDict:
+    return {
+        "id": st["id"],
+        "status": st["status"],
+        "summary": st["summary"],
+        "skippable": st["skippable"],
+        **({"needs": st["needs"]} if st.get("needs") else {}),
+        # an agent cannot press the window's buttons: it gets the tools, commands and steps
+        "actions": [a for a in st["actions"] if a["kind"] != "ui"],
+    }
+
+
+def _trim_flow(out: JsonDict) -> None:
+    """Bring a long flow under the size budget: first the actions of finished stages, then the text of the
+    actions of stages that are not current, then their summaries. ``trimmed`` lists the stages cut."""
+    cut: set[str] = set()
+    stages: list[JsonDict] = out["stages"]
+
+    def actions(keep: Callable[[JsonDict], list[JsonDict]], only: Callable[[JsonDict], bool]) -> bool:
+        changed = False
+        for st in stages:
+            if st["id"] != out["current"] and only(st) and st["actions"]:
+                new = keep(st)
+                if new != st["actions"]:
+                    st["actions"] = new
+                    cut.add(st["id"])
+                    changed = True
+        return changed
+
+    def labels(st: JsonDict) -> list[JsonDict]:
+        return [
+            {k: a[k] for k in ("kind", "label", "tool", "prompt", "command") if a.get(k)}
+            for a in st["actions"]
+        ]
+
+    steps: list[Callable[[], bool]] = [
+        lambda: actions(lambda _s: [], lambda st: st["status"] in ("done", "skipped")),
+        lambda: actions(labels, lambda _s: True),
+        lambda: actions(lambda _s: [], lambda _s: True),
+    ]
+    for step in steps:
+        if size(out) <= BUDGET:
+            break
+        step()
+    for st in stages:
+        if size(out) <= BUDGET:
+            break
+        st["summary"] = str(st["summary"])[:80]
+    if cut:
+        out["trimmed"] = sorted(cut)
+
+
 def t_get_flow(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
     s = _session(env, ms, args)
     _not_report(s.info())
     raw = s.flow()
     info = s.info()
     b = info.get("board", {})
-    stages = [
-        {
-            "id": st["id"],
-            "status": st["status"],
-            "summary": st["summary"],
-            "skippable": st["skippable"],
-            **({"needs": st["needs"]} if st.get("needs") else {}),
-            # an agent cannot press the window's buttons: it gets the tools, commands and steps
-            "actions": [a for a in st["actions"] if a["kind"] != "ui"],
-        }
-        for st in raw["stages"]
-    ]
-    return {
+    stages = [_flow_stage(st) for st in raw["stages"]]
+    only = args.get("stage")
+    if only is not None:
+        stages = [st for st in stages if st["id"] == only]
+        if not stages:
+            raise _bad_args(
+                f"stage: unknown stage {only!r}; stages: {', '.join(st['id'] for st in raw['stages'])}"
+            )
+    out: JsonDict = {
         "session": s.sid,
         "current": raw["current"],
         "next": raw["next"],
@@ -1562,6 +1788,9 @@ def t_get_flow(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
         },
         "pending_bulk_change": _pending_bulk(info),
     }
+    if only is None:
+        _trim_flow(out)
+    return out
 
 
 def t_run_placer(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
@@ -1707,6 +1936,7 @@ def t_get_planner_context(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonD
             "pages": args.get("pages"),
             "find": args.get("find"),
             "all_parts": bool(args.get("all_parts", False)),
+            "full_refs": bool(args.get("full_refs", False)),
         }
 
     rows: list[JsonDict]
@@ -1740,7 +1970,11 @@ def t_get_planner_context(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonD
             rows = planner.document_units(text.pages, lo, hi)
     elif kind == "parts":
         rows = planner.part_rows(
-            inputs, store, all_parts=bool(args.get("all_parts")), refs=list(args.get("refs", []))
+            inputs,
+            store,
+            all_parts=bool(args.get("all_parts")),
+            refs=list(args.get("refs", [])),
+            full_refs=bool(args.get("full_refs")),
         )
         extra["fetch"] = planner.fetch_policy(env.config.documents_fetch, inputs)
     elif kind == "suggestions":
@@ -1847,7 +2081,9 @@ def t_get_assembly(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
     s = _session(env, ms, args)
     _not_report(s.info())
     kind = str(args.get("kind", "card"))
-    out = s.get_assembly(kind, args.get("cluster"), args.get("cursor"), ms.actor)
+    out = s.get_assembly(
+        kind, args.get("cluster"), args.get("cursor"), ms.actor, compact=True, ids=bool(args.get("ids"))
+    )
     if out.get("state_hash"):
         env.note_state(s.sid, out["state_hash"])
     return out
@@ -1913,6 +2149,9 @@ HANDLERS: dict[str, Handler] = {
     "get_planner_context": t_get_planner_context,
     "propose_intent": t_propose_intent,
     "get_assembly": t_get_assembly,
+    "get_pins": t_get_pins,
+    "get_board_digest": t_get_board_digest,
+    "get_project_docs": t_get_project_docs,
     "assembly_step": t_assembly_step,
     "propose_assembly": t_propose_assembly,
 }

@@ -37,6 +37,9 @@ def valid_calls(env: Env, client: McpClient) -> dict[str, dict[str, Any]]:
         "get_violation": {"id": vid},
         "get_components": {"refs": ["U1"]},
         "get_facts": {"kinds": ["board"]},
+        "get_pins": {"ref": "D3"},
+        "get_board_digest": {"pins": False},
+        "get_project_docs": {},
         "preview_actions": {"actions": [{"tool": "nudge", "args": {"ref": "C3", "dx_mm": 0.5, "dy_mm": 0}}]},
         "apply_actions": {"actions": [{"tool": "nudge", "args": {"ref": "C3", "dx_mm": 0.5, "dy_mm": 0}}]},
         "apply_fix": {"violation_id": soft, "dry_run": True},
@@ -70,6 +73,9 @@ INVALID: dict[str, dict[str, Any]] = {
     "get_violation": {"id": "nope"},
     "get_components": {"refs": "C1"},
     "get_facts": {"kinds": [1]},
+    "get_pins": {"ref": "U1", "net": "x"},
+    "get_board_digest": {"pins": "yes"},
+    "get_project_docs": {"path": ""},
     "preview_actions": {"actions": []},
     "apply_actions": {"actions": [{"tool": "nudge"}]},
     "apply_fix": {"violation_id": "x"},
@@ -95,13 +101,13 @@ INVALID: dict[str, dict[str, Any]] = {
 }
 
 
-def test_all_25_tools_valid_and_invalid(env: Env) -> None:
+def test_all_32_tools_valid_and_invalid(env: Env) -> None:
     c = env.client()
     env.open_board(c)
     env.board.overlay_layer = "User.1"
     env.board.mode = "live"  # select_in_kicad needs live
     calls = valid_calls(env, c)
-    assert set(calls) == set(schemas.TOOL_NAMES) == set(INVALID) and len(calls) == 29
+    assert set(calls) == set(schemas.TOOL_NAMES) == set(INVALID) and len(calls) == 32
     # export_copy is offline-only, so exercise it first in offline mode
     env.board.mode = "offline"
     c.ok("export_copy")
@@ -263,8 +269,9 @@ def test_components_cursor_and_expiry(make_env: MakeEnv) -> None:
 
 def test_facts_paging(client: McpClient) -> None:
     out = client.ok("get_facts")
-    assert out["kinds_available"] == ["board", "decap_candidates", "n_parts"]
-    assert out["page"]["total"] == 13 + 1 + 1
+    assert out["kinds_available"] == ["board", "decap_candidates", "n_parts", "sheets"]
+    sheets = client.ok("get_facts", kinds=["sheets"])["page"]["total"]
+    assert out["page"]["total"] == 13 + 1 + 1 + sheets
     assert client.ok("get_facts", kinds=["n_parts"])["items"] == [{"kind": "n_parts", "data": {"value": 14}}]
     e = client.err("get_facts", "invalid_arguments", kinds=["zzz"])
     assert "zzz" in e["message"]

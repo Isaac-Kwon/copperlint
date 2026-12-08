@@ -275,7 +275,14 @@ class StubSession:
         raise ServiceError("not_implemented", "jobs are not available in the stub session", http_status=404)
 
     def get_assembly(
-        self, kind: str, cluster: str | None, cursor: str | None, actor: str = "cli"
+        self,
+        kind: str,
+        cluster: str | None,
+        cursor: str | None,
+        actor: str = "cli",
+        *,
+        compact: bool = False,
+        ids: bool = False,
     ) -> JsonDict:
         _nope("the assembly plan")
 

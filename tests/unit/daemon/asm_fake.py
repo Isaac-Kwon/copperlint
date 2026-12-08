@@ -142,7 +142,14 @@ class AsmFakeSession(LiveFakeSession):
 
     # ---- reads
     def get_assembly(
-        self, kind: str, cluster: str | None, cursor: str | None, actor: str = "cli"
+        self,
+        kind: str,
+        cluster: str | None,
+        cursor: str | None,
+        actor: str = "cli",
+        *,
+        compact: bool = False,
+        ids: bool = False,
     ) -> JsonDict:
         self.asm_calls.append(("get", (kind, cluster, cursor, actor)))
         if kind == "proposal":

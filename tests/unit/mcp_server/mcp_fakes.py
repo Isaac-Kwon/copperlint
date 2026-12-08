@@ -643,7 +643,14 @@ class FakeBoard:
         return {"job": job, "kind": "place", "status": "cancelled", "result": {"applied": False}}
 
     def get_assembly(
-        self, kind: str, cluster: str | None, cursor: str | None, actor: str = "cli"
+        self,
+        kind: str,
+        cluster: str | None,
+        cursor: str | None,
+        actor: str = "cli",
+        *,
+        compact: bool = False,
+        ids: bool = False,
     ) -> JsonDict:
         return {"session": self.sid, "kind": kind, "plan_hash": None, "state_hash": None,
                 "status": "blocked", "blocked": "no_plan"}  # fmt: skip
