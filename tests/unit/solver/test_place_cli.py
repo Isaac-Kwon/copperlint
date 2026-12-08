@@ -126,3 +126,22 @@ def test_result_is_identical_across_hash_seeds(tmp_path: Path) -> None:
     runs = [_cli(tmp_path / f"h{h}.kicad_pcb", h) for h in ("0", "1", "12345")]
     assert runs[0] == runs[1] == runs[2]
     assert runs[0][1]  # the move log is not empty
+
+
+def test_lock_packed_groups_writes_locks_only_on_request(tmp_path: Path) -> None:
+    cfg = {"mode": "scratch", "move_routed": True, "max_candidates": 1500, "polish_max_passes": 1}
+    plain = place_board(BOARD, tmp_path / "a.kicad_pcb", config=PlaceConfig(**cfg))  # type: ignore[arg-type]
+    locking = place_board(
+        BOARD,
+        tmp_path / "b.kicad_pcb",
+        config=PlaceConfig(lock_packed_groups=True, **cfg),  # type: ignore[arg-type]
+    )
+    assert plain.result["body"]["locked"] == [] and "(locked yes)" not in plain.text
+    locked = locking.result["body"]["locked"]
+    assert locked and locking.text.count("(locked yes)") >= len(locked)
+    a, b = load_board(BOARD), load_board(tmp_path / "b.kicad_pcb")
+    refs = {x["ref"] for x in locked}
+    for i, fp in enumerate(a.static.footprints):
+        was = bool(a.placement.locked[i])
+        assert bool(b.placement.locked[i]) == (was or fp.ref in refs)
+    assert not any(r in {u["ref"] for u in locking.result["body"]["frozen"]} for r in refs)

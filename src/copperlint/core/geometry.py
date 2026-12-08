@@ -612,51 +612,68 @@ def _rect_bounds(r: Sequence[_Pt]) -> tuple[int, int, int, int] | None:
 # --------------------------------------------------------------------------- overlap area
 
 
-def _clip(subject: list[_FPt], clip: Sequence[_Pt]) -> list[_FPt]:
-    """Sutherland-Hodgman of ``subject`` against the convex CCW ring ``clip``, exact."""
+_HPt: TypeAlias = tuple[int, int, int]
+"""Projective point ``(x, y, d)`` with ``d > 0``: the rational point ``(x / d, y / d)``, all integers."""
+
+
+def _cut(p: _HPt, q: _HPt, lp: int, lq: int) -> _HPt:
+    """Where segment ``p q`` meets the clip line, given the signed line values ``lp``, ``lq`` (integers,
+    already scaled by the point denominators; they have opposite signs or one is zero)."""
+    x = lp * q[0] - lq * p[0]
+    y = lp * q[1] - lq * p[1]
+    d = lp * q[2] - lq * p[2]
+    if d < 0:
+        x, y, d = -x, -y, -d
+    g = math.gcd(math.gcd(x, y), d)
+    return (x // g, y // g, d // g) if g > 1 else (x, y, d)
+
+
+def _clip(subject: list[_HPt], clip: Sequence[_Pt]) -> list[_HPt]:
+    """Sutherland-Hodgman of ``subject`` against the convex CCW ring ``clip``, exact, integers only."""
     out = subject
     n = len(clip)
     for i in range(n):
-        c0, c1 = clip[i], clip[(i + 1) % n]
+        c0x, c0y = clip[i]
+        c1x, c1y = clip[(i + 1) % n]
+        ex, ey = c1x - c0x, c1y - c0y
         if not out:
             break
         inp, out = out, []
+        px, py, pd = inp[-1]
         prev = inp[-1]
-        prev_o = _orient(c0, c1, prev)
+        prev_o = ex * (py - c0y * pd) - ey * (px - c0x * pd)  # sign of the orientation (pd > 0)
         for cur in inp:
-            cur_o = _orient(c0, c1, cur)
+            cx, cy, cd = cur
+            cur_o = ex * (cy - c0y * cd) - ey * (cx - c0x * cd)
             if cur_o >= 0:
                 if prev_o < 0:
                     out.append(_cut(prev, cur, prev_o, cur_o))
                 out.append(cur)
-            elif prev_o >= 0 and prev_o != 0:
+            elif prev_o > 0:
                 out.append(_cut(prev, cur, prev_o, cur_o))
             prev, prev_o = cur, cur_o
     return out
 
 
-def _cut(p: _FPt, q: _FPt, op: _Num, oq: _Num) -> _FPt:
-    t = Fraction(op) / (Fraction(op) - Fraction(oq))
-    return (p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1]))
-
-
-def _area2_frac(r: Sequence[_FPt]) -> Fraction:
-    t = Fraction(0)
-    px, py = r[-1]
-    for x, y in r:
-        t += px * y - x * py
-        px, py = x, y
-    return t
+def _area2_h(r: Sequence[_HPt]) -> Fraction:
+    """Doubled signed area of a projective ring."""
+    num, den = 0, 1
+    px, py, pd = r[-1]
+    for x, y, d in r:
+        t, td = px * y - x * py, pd * d
+        num, den = num * td + t * den, den * td
+        px, py, pd = x, y, d
+    return Fraction(num, den)
 
 
 def _convex_overlap2(a: list[_Pt], b: list[_Pt]) -> Fraction:
     ba, bb = _bbox(a), _bbox(b)
     if ba[0] >= bb[2] or bb[0] >= ba[2] or ba[1] >= bb[3] or bb[1] >= ba[3]:
         return Fraction(0)
-    res = _clip([(x, y) for x, y in a], b)
+    res = _clip([(x, y, 1) for x, y in a], b)
     if len(res) < 3:
         return Fraction(0)
-    return abs(_area2_frac(res))
+    return abs(_area2_h(res))
 
 
 def overlap_area(a: Polygon, b: Polygon) -> Nm2:

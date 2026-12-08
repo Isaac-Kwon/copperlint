@@ -47,6 +47,8 @@ class PlaceResult:
     frozen_cost_rules: tuple[str, ...]
     deterministic: bool
     moved: tuple[int, ...] = field(default=())
+    packed: tuple[int, ...] = field(default=())
+    """Rows of the groups a scratch run packed (movable members only): what ``lock_packed_groups`` locks."""
 
 
 def snap_anchors(
@@ -121,7 +123,9 @@ def place(
     obj = Objective.create(static, placement, routing, intent, fab, ruleset, facts, config)
     shapes = Shapes(static)
     limit = mm_to_nm(obj.param("PROX-DECAP", "max_distance_mm", 2.0))
-    groups, notes = derive(static, facts, cons, [obj.pose(i) for i in range(obj.n)], limit)
+    groups, notes = derive(
+        static, facts, cons, [obj.pose(i) for i in range(obj.n)], limit, anywhere=config.mode == "scratch"
+    )
     mover = Mover(obj, cons, shapes, groups)
     rec = Recorder(static, config, clock, clock() if clock else 0.0)
     rec.attach(obj)
@@ -163,7 +167,7 @@ def place(
     if mode == "scratch":
         before = obj.snapshot()
         before_key = obj.key()
-        rec.begin("initial", obj)
+        rec.begin("initial", obj, int(config.max_candidates * config.initial_share))
         initial_stage(obj, cons, shapes, mover, groups, facts, rec)
         if obj.key()[:2] > before_key[:2]:
             obj.set_poses(before)
@@ -219,6 +223,7 @@ def place(
         tuple(obj.frozen_cost),
         not rec.time_capped,
         moved,
+        tuple(sorted({r for g in groups if mode == "scratch" for r in g.members if not cons.frozen(r)})),
     )
 
 

@@ -33,6 +33,9 @@ class PlaceConfig:
     polish_max_passes: int = 20
     max_candidates: int = 2_000_000
     """Global cap on candidate evaluations over the whole run (the ``--budget`` of the command line)."""
+    initial_share: float = 0.4
+    """Largest share of ``max_candidates`` the constructive start may spend; the legalise stage that follows
+    gets the rest, so a hard start cannot starve it."""
     qp_iterations: int = 100
     anneal_levels: int = 60
     anneal_moves_per_row: int = 400
@@ -66,6 +69,8 @@ class PlaceConfig:
                 raise ValueError(f"{name} must be at least 1")
         if not 0.0 < self.alpha < 1.0:
             raise ValueError("alpha must lie in (0, 1)")
+        if not 0.0 < self.initial_share <= 1.0:
+            raise ValueError("initial_share must lie in (0, 1]")
         if self.shaping_scale < 0.0:
             raise ValueError("shaping_scale must be >= 0")
 

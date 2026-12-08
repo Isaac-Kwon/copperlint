@@ -47,12 +47,15 @@ def derive(
     cons: Constraints,
     poses: Sequence[Pose],
     decap_limit_nm: int,
+    *,
+    anywhere: bool = False,
 ) -> tuple[tuple[Group, ...], tuple[str, ...]]:
     """Groups sorted by id, plus log lines for rows that lost a soft group to an earlier one.
 
     * intent groups (``macro`` flag, lead);
     * ``decap:<ic key>``: an IC plus the decoupling candidates on one of its listed pins whose pad lies
-      within ``decap_limit_nm`` of one of those pins at the given poses;
+      within ``decap_limit_nm`` of one of those pins at the given poses (with ``anywhere``, whatever the
+      poses: a constructive start has no meaningful distances yet, so the facts decide alone);
     * ``xtal:<crystal key>``: the crystal plus its load capacitors.
     """
     index = static.index
@@ -71,7 +74,7 @@ def derive(
             if ic is None or ic == cap:
                 continue
             limit2 = decap_limit_nm * decap_limit_nm
-            if _nearest_d2(static, cap, None, poses[cap], ic, poses[ic]) <= limit2:
+            if anywhere or _nearest_d2(static, cap, None, poses[cap], ic, poses[ic]) <= limit2:
                 by_ic.setdefault(ic, {}).setdefault(cap, str(pin.get("pad")) if pin.get("pad") else None)
     for ic in sorted(by_ic):
         members = tuple(sorted({ic, *by_ic[ic]}))

@@ -16,6 +16,7 @@ from geometry_fraction_oracle import boundary_distance as old_boundary_distance
 from geometry_fraction_oracle import dist as old_dist
 from geometry_fraction_oracle import gap as old_gap
 from geometry_fraction_oracle import outside_distance as old_outside
+from geometry_fraction_oracle import overlap_area as old_overlap
 from geometry_fraction_oracle import penetration as old_penetration
 from geometry_fraction_oracle import through_board as old_through
 from hypothesis import given, settings
@@ -180,3 +181,30 @@ def test_dist_and_through_board(x0: int, y0: int, x1: int, y1: int) -> None:
     for t in (0, 1, 1_600_000):
         assert new.through_board((x0, y0), 0, (x1, y1), 1, t) == old_through((x0, y0), 0, (x1, y1), 1, t)
         assert new.through_board((x0, y0), 1, (x1, y1), 1, t) == old_through((x0, y0), 1, (x1, y1), 1, t)
+
+
+@given(st.integers(0, 100_000), st.sampled_from([8, 1_000, 1_000_000, 1 << 28]), st.booleans())
+@settings(max_examples=400, deadline=None)
+def test_overlap_area_against_the_fraction_oracle(seed: int, scale: int, off_origin: bool) -> None:
+    """Overlap area of random rectangles, convex and non-convex rings, either winding."""
+    rng = random.Random(seed)
+    base = rng.randrange(-LIMIT // 2, LIMIT // 2) if off_origin else 0
+
+    def blob() -> Polygon:
+        cx = base + rng.randrange(-scale, scale + 1)
+        cy = base + rng.randrange(-scale, scale + 1)
+        if rng.random() < 0.3:
+            w, h = rng.randrange(1, scale + 1), rng.randrange(1, scale + 1)
+            return rect(cx, cy, cx + w, cy + h)
+        return star(rng, cx, cy, max(2, scale), rng.randrange(3, 9))
+
+    a, b = blob(), blob()
+    try:
+        want = old_overlap(a, b)
+    except ValueError:  # self-intersecting ring: both must refuse
+        try:
+            new.overlap_area(a, b)
+        except ValueError:
+            return
+        raise AssertionError("old raised, new did not") from None
+    assert new.overlap_area(a, b) == want

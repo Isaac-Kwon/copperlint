@@ -18,7 +18,7 @@ from typing import Any, Final
 from copperlint import __version__
 from copperlint.core.model import BoardStatic, Placement
 from copperlint.core.units import nm_to_mm, round_cost
-from copperlint.io.kicad_file.writer import patch_board
+from copperlint.io.kicad_file.writer import lock_footprints, patch_board
 from copperlint.pipeline import (
     ROOT,
     PipelineError,
@@ -31,6 +31,7 @@ from copperlint.pipeline import (
 from copperlint.rules.engine import lint
 from copperlint.rules.report import body_hash
 from copperlint.solver.place import PlaceConfig, PlaceResult, place
+from copperlint.solver.place.classify import HardSplit, split_hard
 
 PLACE_SCHEMA: Final = "copperlint/place@0"
 DEFAULT_BUDGET: Final = 2_000_000
@@ -96,6 +97,17 @@ def _by_rule(before: Mapping[str, Any], after: Mapping[str, Any]) -> list[dict[s
     return out
 
 
+def _split_json(sp: HardSplit) -> dict[str, Any]:
+    def rows(items: tuple[tuple[str, str, tuple[str, ...]], ...]) -> list[dict[str, Any]]:
+        return [{"id": i, "rule": r, "refs": list(refs)} for i, r, refs in items]
+
+    return {
+        "movable": rows(sp.movable),
+        "fixed_only": rows(sp.fixed_only),
+        "unattributed": rows(sp.unattributed),
+    }
+
+
 def build_body(
     static: BoardStatic,
     res: PlaceResult,
@@ -138,7 +150,14 @@ def build_body(
         "groups": groups,
         "stages": [s.as_dict() for s in res.stages],
         "moved": moved,
+        "locked": (
+            [{"id": fps[i].key, "ref": fps[i].ref} for i in res.packed] if config.lock_packed_groups else []
+        ),
         "unplaceable": [{"id": fps[i].key, "ref": fps[i].ref, "reason": why} for i, why in res.unplaceable],
+        "hard_split": {
+            "before": _split_json(split_hard(static, res.constraints, before["body"])),
+            "after": _split_json(split_hard(static, res.constraints, after["body"])),
+        },
         "score_before": _score(before),
         "score_after": _score(after),
         "by_rule": _by_rule(before, after),
@@ -183,7 +202,8 @@ def place_board(
     rs = default_ruleset()
     facts = _board_provider(raw, read, None)(static, start, routing, intent_doc)
     t0 = time.monotonic()
-    res = place(static, start, routing, intent_doc, fab_doc, rs, facts, cfg)
+    clock = time.monotonic if cfg.time_cap_s is not None else None
+    res = place(static, start, routing, intent_doc, fab_doc, rs, facts, cfg, clock=clock)
     wall = time.monotonic() - t0
     before = lint(static, start, routing, intent_doc, fab_doc, rs, facts=facts)
     after = lint(static, res.placement, routing, intent_doc, fab_doc, rs, facts=facts)
@@ -200,6 +220,8 @@ def place_board(
         "body": body,
     }
     patched = patch_board(raw, static, start, res.placement)
+    if cfg.lock_packed_groups:
+        patched = lock_footprints(patched, [static.footprints[i].fp_uuid for i in res.packed])
     out.write_bytes(patched.encode("utf-8"))
     rp = result_path if result_path is not None else out.with_name(out.name + ".place.json")
     rp.write_text(json.dumps(doc, sort_keys=True, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
@@ -221,6 +243,14 @@ def summary_text(doc: Mapping[str, Any]) -> str:
         f"HARD {s0['hard']} -> {s1['hard']}   magnitude {s0['hard_magnitude']} -> {s1['hard_magnitude']} mm"
         f"   SOFT {s0['soft_cost']} -> {s1['soft_cost']}",
     ]
+    sp = b["hard_split"]["after"]
+    lines.append(
+        f"HARD findings after: {len(sp['movable'])} involving a movable part, "
+        f"{len(sp['fixed_only'])} only locked / anchored parts (not the placer's), "
+        f"{len(sp['unattributed'])} without a part"
+    )
+    for f in sp["fixed_only"]:
+        lines.append(f"  fixed-only {f['rule']} {' '.join(f['refs'])}")
     for st in b["stages"]:
         lines.append(
             f"  {st['name']:<12} {st['status']:<8} candidates {st['candidates']:>7}"

@@ -123,6 +123,8 @@ def _cmd_place(ns: argparse.Namespace) -> int:
         max_candidates=ns.budget if ns.budget is not None else DEFAULT_BUDGET,
         anneal=ns.anneal,
         move_routed=ns.move_routed,
+        lock_packed_groups=ns.lock_packed_groups,
+        time_cap_s=ns.time_cap,
     )
     try:
         outcome = place_board(
@@ -140,7 +142,8 @@ def _cmd_place(ns: argparse.Namespace) -> int:
         return EXIT_ERROR
     sys.stdout.write(place_summary(outcome.result))
     sys.stdout.write(f"wrote {outcome.out} and {outcome.result_path}\n")
-    return EXIT_HARD if outcome.result["body"]["score_after"]["hard"] else EXIT_CLEAN
+    # findings that involve only locked or anchored parts are not the placer's to fix
+    return EXIT_HARD if outcome.result["body"]["hard_split"]["after"]["movable"] else EXIT_CLEAN
 
 
 def _cmd_wire(ns: argparse.Namespace) -> int:
@@ -221,6 +224,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     pl.add_argument("--intent", type=Path, help="design intent YAML")
     pl.add_argument("--anneal", action="store_true", help="add the annealing stage (off by default)")
     pl.add_argument("--move-routed", action="store_true", help="also move parts that have copper attached")
+    pl.add_argument(
+        "--time-cap",
+        type=float,
+        metavar="SECONDS",
+        help="stop searching after this many seconds (the result is then not reproducible and says so)",
+    )
+    pl.add_argument(
+        "--lock-packed-groups",
+        action="store_true",
+        help="write a KiCad lock on the parts of the groups a scratch run packed (in the copy only)",
+    )
     pl.add_argument("--result", type=Path, help="result file (default: <out>.place.json)")
     pl.add_argument("--moves", type=Path, help="write the accepted-move log (JSON lines) here")
     pl.add_argument("--overwrite-copy", action="store_true", help="replace an existing output copy")

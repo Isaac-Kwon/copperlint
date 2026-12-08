@@ -9,25 +9,87 @@ one the lowest ``(hard change, search value)`` wins, ties by enumeration order.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
 import numpy as np
 from numpy.typing import NDArray
 
-from copperlint.core.geometry import overlap_area
+from copperlint.core.geometry import area2, overlap_area
 from copperlint.core.model import Polygon
+from copperlint.core.units import mm_to_nm
 from copperlint.rules.base import Move
+from copperlint.rules.builtin._canopy import free_span, is_through_hole
+from copperlint.rules.builtin._parts import has_nets, is_marker
 from copperlint.rules.builtin.hard_keepout import area_sides
-from copperlint.solver.legalise import ring_points, search_site
+from copperlint.solver.legalise import Site, ring_points, search_site
 from copperlint.solver.place.constraints import Constraints
 from copperlint.solver.place.explain import Recorder
 from copperlint.solver.place.geom import Box, Shapes, boxes_overlap, outline_box
 from copperlint.solver.place.objective import Objective
 
-__all__ = ["LegaliseResult", "Occupancy", "legalise", "legalise_row", "ring_points"]
+__all__ = ["LegaliseResult", "Occupancy", "legalise", "legalise_row", "push_row", "ring_points"]
 
 _FAR = 1 << 40
+PUSH_ENUM_LIMIT = 12_000
+FREE_SITE_ENUM_LIMIT = 30_000
+OVERHANG_PENALTY = 1 << 60
+"""Added to a push site whose courtyard leaves the board, so such sites come last."""
+"""Candidate poses a push looks at before it takes the best few (a count, so runs stay reproducible)."""
+
+
+@dataclass(frozen=True, slots=True)
+class Tolerance:
+    """What the overlap rule lets through, so that the box filter does not drop sites it would accept.
+
+    ``marker``: never reported. ``canopy``: a through-hole body that stands over free area; a part with at
+    most ``ratio`` of its courtyard area may sit under it (the exact check still looks at its pads).
+    ``tht``: through-hole rows (two of them may overlap up to the library margin)."""
+
+    marker: NDArray[np.bool_]
+    canopy: NDArray[np.bool_]
+    tht: NDArray[np.bool_]
+    area: NDArray[np.int64]
+    ratio: float
+    tol: int
+    tol_tht: int
+
+    def lax(self, row: int) -> NDArray[np.bool_]:
+        """Rows the filter must not let block ``row`` (and that ``row`` must not be blocked by)."""
+        m = self.marker | bool(self.marker[row])
+        if self.canopy[row]:
+            m = m | (self.area <= self.ratio * self.area[row])
+        m = m | (self.canopy & (self.area[row] <= self.ratio * self.area))
+        return m
+
+    def margin(self, row: int) -> NDArray[np.int64]:
+        """Per other row, the box penetration (nm) below which an overlap with ``row`` is noise."""
+        if self.tht[row]:
+            return np.where(self.tht, self.tol_tht, self.tol).astype(np.int64)  # pyright: ignore[reportUnknownMemberType]
+        return np.full(len(self.tht), self.tol, dtype=np.int64)
+
+
+def tolerance(obj: Objective) -> Tolerance:
+    roles = {str(c["id"]): str(c.get("role", "")) for c in obj.facts.get("components", ())}
+    has = has_nets(obj.static)
+    fps = obj.static.footprints
+    span = mm_to_nm(obj.param("HARD-OVERLAP", "stack_free_span_mm", 6.0))
+    tht = [is_through_hole(fp) for fp in fps]
+    tol = mm_to_nm(obj.param("HARD-OVERLAP", "min_penetration_mm", 0.05))
+    return Tolerance(
+        np.array([is_marker(fp, roles.get(fp.key), has) for fp in fps], dtype=np.bool_),
+        np.array(
+            [t and span > 0 and free_span(fp) >= span for fp, t in zip(fps, tht, strict=True)], dtype=np.bool_
+        ),
+        np.array(tht, dtype=np.bool_),
+        np.array(
+            [sum(abs(area2(c)) for c in (*fp.courtyard_mount, *fp.courtyard_opposite)) // 2 for fp in fps],
+            dtype=np.int64,
+        ),
+        obj.param("HARD-OVERLAP", "stack_size_ratio", 0.5),
+        tol,
+        max(tol, mm_to_nm(obj.param("HARD-OVERLAP", "min_penetration_tht_mm", 1.0))),
+    )
 
 
 class Occupancy:
@@ -36,6 +98,7 @@ class Occupancy:
     def __init__(self, shapes: Shapes, obj: Objective) -> None:
         self.shapes = shapes
         n = obj.n
+        self.tole = tolerance(obj)
         self.boxes: NDArray[np.int64] = np.empty((2, 4, n), dtype=np.int64)
         self.boxes[:, 0:2, :] = _FAR
         self.boxes[:, 2:4, :] = -_FAR
@@ -76,7 +139,11 @@ class Occupancy:
                 self.boxes[s, :, row] = b
 
     def free(self, row: int, placed: tuple[Box | None, Box | None]) -> bool:
-        """No other row's box on the same side overlaps (positive area)."""
+        """No other row's box on the same side overlaps (positive area), apart from the overlaps the rule
+        lets through (see ``Tolerance``)."""
+        return bool(self.tole.marker[row]) or self._free(row, placed, True)
+
+    def _free(self, row: int, placed: tuple[Box | None, Box | None], skip_lax: bool) -> bool:
         for s in (0, 1):
             b = placed[s]
             if b is None:
@@ -84,9 +151,31 @@ class Occupancy:
             arr = self.boxes[s]
             hit = (arr[0] < b[2]) & (arr[2] > b[0]) & (arr[1] < b[3]) & (arr[3] > b[1])
             hit[row] = False
+            if skip_lax:
+                ox = np.minimum(b[2], arr[2]) - np.maximum(b[0], arr[0])
+                oy = np.minimum(b[3], arr[3]) - np.maximum(b[1], arr[1])
+                hit &= (np.minimum(ox, oy) >= self.tole.margin(row)) & ~self.tole.lax(row)
             if bool(hit.any()):
                 return False
         return True
+
+    def conflicts(self, row: int, placed: tuple[Box | None, Box | None]) -> dict[int, int]:
+        """Rows whose box would clash with ``placed`` (as ``free`` judges it), with the overlap area (nm2)."""
+        out: dict[int, int] = {}
+        if self.tole.marker[row]:
+            return out
+        for s in (0, 1):
+            b = placed[s]
+            if b is None:
+                continue
+            arr = self.boxes[s]
+            ox = np.minimum(b[2], arr[2]) - np.maximum(b[0], arr[0])
+            oy = np.minimum(b[3], arr[3]) - np.maximum(b[1], arr[1])
+            hit = (ox > 0) & (oy > 0) & (np.minimum(ox, oy) >= self.tole.margin(row)) & ~self.tole.lax(row)
+            hit[row] = False
+            for k in np.flatnonzero(hit).tolist():  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+                out[int(k)] = out.get(int(k), 0) + int(ox[k]) * int(oy[k])
+        return out
 
     def overlaps_any(self, row: int) -> bool:
         placed = (
@@ -107,7 +196,7 @@ class Occupancy:
         for s in (0, 1):
             b = placed[s]
             out[s] = None if b[0] > b[2] else b
-        return not self.free(row, (out[0], out[1]))
+        return not self._free(row, (out[0], out[1]), True)
 
 
 @dataclass(slots=True)
@@ -118,6 +207,30 @@ class LegaliseResult:
 
 def _inside(b: Box | None, o: Box) -> bool:
     return b is None or (b[0] >= o[0] and b[1] >= o[1] and b[2] <= o[2] and b[3] <= o[3])
+
+
+def _steps(cons: Constraints, coarse: int) -> list[int]:
+    """Ring spacings to try, coarse first: a big part can have a narrow feasible region that a quarter-side
+    step steps over, so the step is halved, quartered and finally cut to 1 mm (never below the grid)."""
+    out = [coarse]
+    for fine in (coarse // 2, coarse // 4, 1_000_000):
+        fine = max(cons.grid, -(-fine // cons.grid) * cons.grid)
+        if fine < out[-1]:
+            out.append(fine)
+    return out
+
+
+def _on_board(
+    shapes: Shapes, row: int, x: int, y: int, rot: int, side: int, oline: Box, strict: bool
+) -> bool:
+    """``strict``: the whole courtyard is on the board (what a human wants). Otherwise only what the outline
+    rule asks: the pads are (a part without pads: its courtyard)."""
+    placed = shapes.placed(row, x, y, rot, side)
+    if not strict:
+        pads = shapes.pads_placed(row, x, y, rot, side)
+        if pads is not None:
+            return _inside(pads, oline)
+    return _inside(placed[0], oline) and _inside(placed[1], oline)
 
 
 def legalise_row(
@@ -140,33 +253,44 @@ def legalise_row(
         min_side = min(min(b[2] - b[0], b[3] - b[1]) for b in sides)
     else:
         min_side = cons.grid * 4
-    spacing = max(cons.grid, -(-(min_side // 4) // cons.grid) * cons.grid)
+    coarse = max(cons.grid, -(-(min_side // 4) // cons.grid) * cons.grid)
     rots = [rot0, *[r for r in cons.rot_sets[row] if r != rot0]]
-    reach = max(oline[2] - oline[0], oline[3] - oline[1]) // spacing + 2
 
-    def prefilter(x: int, y: int, rot: int) -> bool:
-        placed = shapes.placed(row, x, y, rot, side)
-        return (
-            _inside(placed[0], oline)
-            and _inside(placed[1], oline)
-            and occ.free(row, placed)
-            and not occ.in_keepout(0, placed[0])
-            and not occ.in_keepout(1, placed[1])
+    def prefilter(strict: bool) -> Callable[[int, int, int], bool]:
+        def ok(x: int, y: int, rot: int) -> bool:
+            if not _on_board(shapes, row, x, y, rot, side, oline, strict):
+                return False
+            placed = shapes.placed(row, x, y, rot, side)
+            return (
+                occ.free(row, placed)
+                and not occ.in_keepout(0, placed[0])
+                and not occ.in_keepout(1, placed[1])
+            )
+
+        return ok
+
+    # Sites with the whole courtyard on the board come first; only when there are none, sites that overhang
+    # with their pads inside.
+    steps = _steps(cons, coarse)
+    site: Site | None = None
+    for strict, spacing in [(t, sp) for t in (True, False) for sp in steps]:
+        reach = max(oline[2] - oline[0], oline[3] - oline[1]) // spacing + 2
+        site = search_site(
+            obj,
+            row,
+            centre=(cons.snap_x(x0), cons.snap_y(y0)),
+            rots=rots,
+            spacing=spacing,
+            rings=reach,
+            prefilter=prefilter(strict),
+            max_checks=max_candidates,
+            max_enum=max_candidates * 40,
+            spend=rec.spend,
+            shaping_scale=obj.config.shaping_scale,
         )
-
-    site = search_site(
-        obj,
-        row,
-        centre=(cons.snap_x(x0), cons.snap_y(y0)),
-        rots=rots,
-        spacing=spacing,
-        rings=reach,
-        prefilter=prefilter,
-        max_checks=max_candidates,
-        max_enum=max_candidates * 40,
-        spend=rec.spend,
-        shaping_scale=obj.config.shaping_scale,
-    )
+        if site.status in ("found", "spent"):
+            break
+    assert site is not None
     if site.status == "spent":
         return None
     if site.pose is None:
@@ -176,6 +300,147 @@ def legalise_row(
     rec.commit(obj, kind, move, obj.evaluate(move, exact=False))
     occ.update(row, obj.pose(row))
     return True
+
+
+def _free_site(
+    obj: Objective,
+    cons: Constraints,
+    shapes: Shapes,
+    occ: Occupancy,
+    row: int,
+    pending: Mapping[int, tuple[Box | None, Box | None]],
+    oline: Box,
+    *,
+    limit: int = FREE_SITE_ENUM_LIMIT,
+) -> tuple[int, int, int] | None:
+    """Nearest pose of ``row`` that is free by the box filter, treating the boxes in ``pending`` (rows that
+    are about to move, at their new poses) as occupied. No exact check: the caller prices the whole move."""
+    x0, y0, rot0, side = obj.pose(row)
+    sides = [b for b in shapes.rel(row, rot0, side) if b is not None]
+    min_side = min((min(b[2] - b[0], b[3] - b[1]) for b in sides), default=cons.grid * 4)
+    coarse = max(cons.grid, -(-(min_side // 4) // cons.grid) * cons.grid)
+    rots = [rot0, *[r for r in cons.rot_sets[row] if r != rot0]]
+    cx, cy = cons.snap_x(x0), cons.snap_y(y0)
+    lax = occ.tole.lax(row)
+    margin = occ.tole.margin(row)
+    for strict, spacing in [(t, sp) for t in (True, False) for sp in _steps(cons, coarse)]:
+        reach = max(oline[2] - oline[0], oline[3] - oline[1]) // spacing + 2
+        enumerated = 0
+        for k in range(reach + 1):
+            if enumerated > limit:
+                break
+            for i, j in ring_points(k):
+                x, y = cx + i * spacing, cy + j * spacing
+                for rot in rots:
+                    enumerated += 1
+                    if (x, y, rot) == (x0, y0, rot0) or not _on_board(
+                        shapes, row, x, y, rot, side, oline, strict
+                    ):
+                        continue
+                    placed = shapes.placed(row, x, y, rot, side)
+                    if any(k not in pending for k in occ.conflicts(row, placed)):
+                        continue  # (the old boxes of the rows in pending are about to be vacated)
+                    if occ.in_keepout(0, placed[0]) or occ.in_keepout(1, placed[1]):
+                        continue
+                    clash = False
+                    for other, ob in pending.items():
+                        if lax[other]:
+                            continue
+                        for s in (0, 1):
+                            a, b = placed[s], ob[s]
+                            if a is not None and b is not None and boxes_overlap(a, b):
+                                ox = min(a[2], b[2]) - max(a[0], b[0])
+                                oy = min(a[3], b[3]) - max(a[1], b[1])
+                                if min(ox, oy) >= int(margin[other]):
+                                    clash = True
+                    if not clash:
+                        return (x, y, rot)
+    return None
+
+
+def push_row(
+    obj: Objective,
+    cons: Constraints,
+    shapes: Shapes,
+    occ: Occupancy,
+    rec: Recorder,
+    row: int,
+    *,
+    sites: int = 6,
+    kind: str = "legalise",
+) -> list[int] | None:
+    """Make room for a row that has no free site: put it where it clashes least, and move the movable parts
+    it lands on to free sites. One compound move, priced exactly; taken only when the HARD key gets better.
+    Returns the rows moved (empty: nothing found), None when the budget is over."""
+    x0, y0, rot0, side = obj.pose(row)
+    oline = outline_box(obj.base.outline)
+    sides = [b for b in shapes.rel(row, rot0, side) if b is not None]
+    min_side = min((min(b[2] - b[0], b[3] - b[1]) for b in sides), default=cons.grid * 4)
+    coarse = max(cons.grid, -(-(min_side // 4) // cons.grid) * cons.grid)
+    rots = [rot0, *[r for r in cons.rot_sets[row] if r != rot0]]
+    cx, cy = cons.snap_x(x0), cons.snap_y(y0)
+    cands: list[tuple[int, int, tuple[int, int, int], dict[int, int]]] = []
+    order = 0
+    for spacing in _steps(cons, coarse):
+        reach = max(oline[2] - oline[0], oline[3] - oline[1]) // spacing + 2
+        enumerated = 0
+        for k in range(reach + 1):
+            if enumerated > PUSH_ENUM_LIMIT:
+                break
+            for i, j in ring_points(k):
+                x, y = cx + i * spacing, cy + j * spacing
+                for rot in rots:
+                    enumerated += 1
+                    if (x, y, rot) == (x0, y0, rot0) or not _on_board(
+                        shapes, row, x, y, rot, side, oline, False
+                    ):
+                        continue
+                    placed = shapes.placed(row, x, y, rot, side)
+                    if occ.in_keepout(0, placed[0]) or occ.in_keepout(1, placed[1]):
+                        continue
+                    hit = occ.conflicts(row, placed)
+                    if not hit or any(not cons.movable(o) for o in hit):
+                        continue  # free sites were searched already; frozen parts do not make room
+                    order += 1
+                    est = sum(hit.values())
+                    if not _on_board(shapes, row, x, y, rot, side, oline, True):
+                        est += OVERHANG_PENALTY
+                    cands.append((est, order, (x, y, rot), hit))
+        if len(cands) >= sites:
+            break
+    cands.sort(key=lambda c: (c[0], c[1]))
+    for _est, _o, (x, y, rot), hit in cands[:sites]:
+        placed = shapes.placed(row, x, y, rot, side)
+        pending: dict[int, tuple[Box | None, Box | None]] = {row: placed}
+        poses: dict[int, tuple[int, int, int]] = {row: (x, y, rot)}
+        ok = True
+        for other in sorted(hit):
+            site = _free_site(obj, cons, shapes, occ, other, pending, oline)
+            if site is None:
+                ok = False
+                break
+            poses[other] = site
+            pending[other] = shapes.placed(other, *site, obj.pose(other)[3])
+        if not ok:
+            continue
+        rows = tuple(poses)
+        move = Move(
+            rows,
+            tuple(poses[r][0] for r in rows),
+            tuple(poses[r][1] for r in rows),
+            tuple(poses[r][2] for r in rows),
+            tuple(obj.pose(r)[3] for r in rows),
+        )
+        if not rec.spend():
+            return None
+        ev = obj.evaluate(move, exact=False)
+        if ev.rejected or (ev.dc, ev.dm) >= (0, 0):
+            continue
+        rec.commit(obj, kind, move, ev)
+        for r in rows:
+            occ.update(r, obj.pose(r))
+        return list(rows)
+    return []
 
 
 def legalise(
@@ -195,18 +460,20 @@ def legalise(
     occ = Occupancy(shapes, obj)
     moved: list[int] = []
     unplaceable: dict[int, str] = {}
-    for _ in range(n_pass):
-        viol = obj.hard_violations()
-        if not viol:
-            break
+
+    def involvement() -> tuple[dict[int, int], dict[int, set[str]]]:
         mag: dict[int, int] = {}
         why: dict[int, set[str]] = {}
-        for v in viol:
+        for v in obj.hard_violations():
             for key in v.ids:
                 r = obj.static.index.get(key)
                 if r is not None:
                     mag[r] = max(mag.get(r, 0), v.magnitude or 0)
                     why.setdefault(r, set()).add(v.rule)
+        return mag, why
+
+    for _ in range(n_pass):
+        mag, why = involvement()
         targets = [r for r in mag if cons.movable(r) and (rows is None or r in rows)]
         if by_area is None:
             targets.sort(key=lambda r: (-mag[r], r))
@@ -215,19 +482,30 @@ def legalise(
         if not targets:
             break
         progress = False
+        now = why
+        dirty = False
         for r in targets:
-            if why[r] == {"HARD-OVERLAP"} and not occ.overlaps_any(r):
-                continue  # a neighbour moved away and cleared it
+            if dirty:
+                # earlier moves of this pass may have cleared the row; the exact answer, not a box test
+                _, now = involvement()
+                dirty = False
+            if r not in now:
+                continue
             res = legalise_row(
                 obj, cons, shapes, occ, rec, r, max_candidates=cfg.legalise_max_candidates, kind=kind
             )
             if res is None:
                 return LegaliseResult(moved, sorted(unplaceable.items()))
-            if res:
-                progress = True
+            shifted = [r] if res else []
+            if not res:
+                pushed = push_row(obj, cons, shapes, occ, rec, r, kind=kind)
+                if pushed is None:
+                    return LegaliseResult(moved, sorted(unplaceable.items()))
+                shifted = pushed
+            if shifted:
+                progress = dirty = True
                 unplaceable.pop(r, None)
-                if r not in moved:
-                    moved.append(r)
+                moved.extend(m for m in shifted if m not in moved)
             else:
                 unplaceable[r] = "no free grid point accepted within the candidate limit"
         if not progress:

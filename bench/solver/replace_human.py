@@ -33,8 +33,10 @@ from copperlint.pipeline import (
 )
 from copperlint.rules.engine import lint
 from copperlint.solver.place import PlaceConfig, place
+from copperlint.solver.place.classify import split_hard
 from copperlint.solver.place.constraints import build_constraints
 from copperlint.solver.place.geom import outline_box
+from copperlint.tools import bench_history
 
 COMMITTED = [
     "fixtures/boards/n0183to2k/n0183to2k.kicad_pcb",
@@ -43,6 +45,11 @@ COMMITTED = [
 ]
 EDGE_NM = 3_000_000
 SEEDS = (1, 2, 3, 4, 5)
+
+
+def manifest_names() -> set[str]:
+    data = tomllib.loads((ROOT / "fixtures" / "manifest.toml").read_text(encoding="utf-8"))
+    return {str(b["name"]) for b in data.get("board", [])}
 
 
 def holdout_names() -> set[str]:
@@ -118,17 +125,29 @@ def shuffle(
     return Placement(x=x, y=y, rot=rot, side=pl.side, locked=pl.locked, outline=pl.outline)
 
 
-def summary(body: Mapping[str, Any]) -> dict[str, Any]:
+def summary(body: Mapping[str, Any], static: BoardStatic, cons: Any) -> dict[str, Any]:
     s = body["summary"]
+    split = split_hard(static, cons, body)
     return {
         "hard": s["hard"],
+        **split.counts(),
+        "fixed_only": [f"{r}:{'/'.join(refs)}" for _, r, refs in split.fixed_only],
+        "movable_findings": [f"{r}:{'/'.join(refs)}" for _, r, refs in split.movable],
         "hard_mag": s["hard_magnitude"],
         "soft": s["soft_cost"],
         "by_rule": s["by_rule"],
     }
 
 
-def run_board(path: Path, out: Any, anneal_too: bool, budget: int) -> None:
+def run_board(
+    path: Path,
+    out: Any,
+    anneal_too: bool,
+    budget: int,
+    seeds: Sequence[int] = SEEDS,
+    variants: Sequence[str] = ("offboard", "inside"),
+    history: Path | None = None,
+) -> None:
     text, read = _load_text_and_board(path)
     static, human = read.static, read.placement
     rt = Routing()  # routing stripped
@@ -136,6 +155,7 @@ def run_board(path: Path, out: Any, anneal_too: bool, budget: int) -> None:
     layers = len(static.stackup.copper_layers)
     fab = load_fab("jlcpcb_4l_standard" if layers >= 4 else "jlcpcb_2l_standard")
     rs = default_ruleset()
+    prov = bench_history.provenance(rs.version)
     outline = outline_box(human.outline)
     facts = facts_provider(static, human, rt, {})
     intent = experiment_intent(static, human, facts, outline)
@@ -143,31 +163,25 @@ def run_board(path: Path, out: Any, anneal_too: bool, budget: int) -> None:
     base_cfg = PlaceConfig(mode="scratch")
     cons = build_constraints(static, human, rt, intent, facts, base_cfg)
     movable = [i for i in range(len(static.footprints)) if not cons.frozen(i)]
-    ref = summary(lint(static, human, rt, intent, fab, rs, facts=facts)["body"])
+    ref = summary(lint(static, human, rt, intent, fab, rs, facts=facts)["body"], static, cons)
     print(
         f"\n== {path.name}: {len(static.footprints)} parts, {len(movable)} movable, "
-        f"{len(intent['anchors'])} anchored; human HARD {ref['hard']} SOFT {ref['soft']}"
+        f"{len(intent['anchors'])} anchored; human HARD {ref['hard_movable']} movable + "
+        f"{ref['hard_fixed_only']} fixed-only, SOFT {ref['soft']}"
     )
     out.write(json.dumps({"kind": "human", "board": path.name, "n": len(static.footprints), **ref}) + "\n")
-    for variant in ("offboard", "inside"):
+    for variant in variants:
         for mode_name, anneal in (("greedy", False), *((("anneal", True),) if anneal_too else ())):
             rows: list[dict[str, Any]] = []
-            for seed in SEEDS:
+            for seed in seeds:
                 start = shuffle(static, human, movable, variant, seed, cons.rot_sets)
                 t0 = time.monotonic()
-                res = place(
-                    static,
-                    start,
-                    rt,
-                    intent,
-                    fab,
-                    rs,
-                    facts,
-                    PlaceConfig(mode="scratch", seed=seed, anneal=anneal, max_candidates=budget),
-                    clock=time.monotonic,
-                )
+                res_config = PlaceConfig(mode="scratch", seed=seed, anneal=anneal, max_candidates=budget)
+                res = place(static, start, rt, intent, fab, rs, facts, res_config, clock=time.monotonic)
                 wall = time.monotonic() - t0
-                s = summary(lint(static, res.placement, rt, intent, fab, rs, facts=facts)["body"])
+                s = summary(
+                    lint(static, res.placement, rt, intent, fab, rs, facts=facts)["body"], static, cons
+                )
                 rows.append(
                     {
                         **s,
@@ -176,21 +190,24 @@ def run_board(path: Path, out: Any, anneal_too: bool, budget: int) -> None:
                         "unplaceable": len(res.unplaceable),
                     }
                 )
-                out.write(
-                    json.dumps(
-                        {
-                            "kind": "run",
-                            "board": path.name,
-                            "variant": variant,
-                            "mode": mode_name,
-                            "seed": seed,
-                            **rows[-1],
-                            "git": git_head(),
-                        }
-                    )
-                    + "\n"
-                )
+                record = {
+                    "kind": "run",
+                    "board": path.parent.name if path.parent.name in manifest_names() else path.stem,
+                    "variant": variant,
+                    "mode": "scratch",
+                    "search": mode_name,
+                    "seed": seed,
+                    **rows[-1],
+                    "wall_s": round(wall, 2),
+                    "candidates": res.recorder.total_candidates,
+                    "human_soft": ref["soft"],
+                    "human_hard_movable": ref["hard_movable"],
+                    "config_hash": res_config.config_hash(),
+                }
+                out.write(json.dumps({**record, "git": git_head()}) + "\n")
                 out.flush()
+                if history is not None:
+                    bench_history.append(history, [bench_history.make_entry(record, prov=prov)])
             softs = sorted(r["soft"] for r in rows)
             med = statistics.median(softs)
             ratios = {
@@ -206,7 +223,9 @@ def run_board(path: Path, out: Any, anneal_too: bool, budget: int) -> None:
                 if v.get("cost", v.get("magnitude", 0))
             }
             print(
-                f"{variant:8s} {mode_name:6s} HARD0 {sum(r['hard'] == 0 for r in rows)}/{len(rows)}  "
+                f"{variant:8s} {mode_name:6s} HARD0(movable) "
+                f"{sum(r['hard_movable'] == 0 for r in rows)}/{len(rows)} "
+                f"fixed-only {rows[0]['hard_fixed_only']}  "
                 f"SOFT median {med:.1f} [{softs[0]:.1f}..{softs[-1]:.1f}] vs human {ref['soft']:.1f}  "
                 f"wall median {statistics.median(r['wall'] for r in rows):.1f}s  "
                 f"cand median {int(statistics.median(r['cand'] for r in rows))}  "
@@ -231,6 +250,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--anneal", action="store_true", help="also run the annealing variant")
     ap.add_argument("--budget", type=int, default=60_000, help="candidate evaluations per run")
     ap.add_argument("--holdout", action="store_true", help="allow boards whose manifest entry is holdout")
+    ap.add_argument("--history", type=Path, default=bench_history.DEFAULT_PATH, help="bench history file")
+    ap.add_argument("--no-history", action="store_true", help="do not append to the bench history")
+    ap.add_argument("--seeds", default="1,2,3,4,5", help="comma separated seeds")
+    ap.add_argument("--variants", default="offboard,inside", help="comma separated: offboard, inside")
     ns = ap.parse_args(argv)
     boards = ns.boards or [ROOT / p for p in COMMITTED]
     skip = set() if ns.holdout else holdout_names()
@@ -240,7 +263,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             if b.stem in skip or b.parent.name in skip:
                 print(f"skipping holdout board {b.name} (use --holdout)")
                 continue
-            run_board(b, out, ns.anneal, ns.budget)
+            run_board(
+                b,
+                out,
+                ns.anneal,
+                ns.budget,
+                [int(x) for x in ns.seeds.split(",")],
+                ns.variants.split(","),
+                None if ns.no_history else ns.history,
+            )
     return 0
 
 

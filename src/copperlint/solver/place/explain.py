@@ -66,6 +66,8 @@ class Recorder:
     seq: int = 0
     current: StageRecord | None = None
     time_capped: bool = False
+    stage_limit: int | None = None
+    """Candidates the current stage may spend (None: only the global budget limits it)."""
 
     def attach(self, obj: Objective) -> None:
         """Log every refresh jump of the objective, whoever triggers it."""
@@ -74,7 +76,8 @@ class Recorder:
     def _on_jump(self, j: Jump) -> None:
         self.jump(self.current.name if self.current is not None else "", j)
 
-    def begin(self, name: str, obj: Objective) -> StageRecord:
+    def begin(self, name: str, obj: Objective, limit: int | None = None) -> StageRecord:
+        self.stage_limit = limit
         rec = StageRecord(name, key_before=obj.key())
         if self.clock is not None:
             rec.t0 = self.clock()
@@ -87,6 +90,7 @@ class Recorder:
         assert rec is not None
         rec.key_after = obj.key()
         rec.stopped = stopped
+        self.stage_limit = None
         if self.clock is not None:
             rec.wall_s = self.clock() - rec.t0
         self.current = None
@@ -98,6 +102,12 @@ class Recorder:
     def spend(self, k: int = 1) -> bool:
         """Count ``k`` candidate evaluations; False when the global budget or the time cap is reached."""
         if self.total_candidates >= self.config.max_candidates:
+            return False
+        if (
+            self.stage_limit is not None
+            and self.current is not None
+            and self.current.candidates >= self.stage_limit
+        ):
             return False
         if (
             self.config.time_cap_s is not None

@@ -28,7 +28,7 @@
       "type": "object",
       "required": [
         "config", "seed", "mode", "start_state_hash", "result_state_hash", "frozen", "groups", "stages", "moved",
-        "unplaceable", "score_before", "score_after", "by_rule", "top_parts", "proposals", "routing_rules_worsened",
+        "unplaceable", "locked", "hard_split", "score_before", "score_after", "by_rule", "top_parts", "proposals", "routing_rules_worsened",
         "deterministic"
       ],
       "additionalProperties": false,
@@ -61,8 +61,16 @@
             }
           }
         },
+        "locked": {"type": "array", "description": "Footprints given a KiCad lock in the copy because they belong to a packed group (only with `lock_packed_groups`).", "items": {"type": "object", "required": ["id", "ref"], "properties": {"id": {"type": "string"}, "ref": {"type": "string"}}}},
         "moved": {"type": "array", "items": {"type": "object", "required": ["id", "ref", "from", "to"], "properties": {"id": {"type": "string"}, "ref": {"type": "string"}, "from": {"$ref": "#/$defs/pose"}, "to": {"$ref": "#/$defs/pose"}}}},
         "unplaceable": {"type": "array", "items": {"type": "object", "required": ["id", "ref", "reason"], "properties": {"id": {"type": "string"}, "ref": {"type": "string"}, "reason": {"type": "string"}}}},
+        "hard_split": {
+          "type": "object",
+          "description": "HARD findings by owner. `movable`: involves at least one part the placer may move (counts against it). `fixed_only`: every part involved is locked, anchored, held or mechanical, so no move can remove it. `unattributed`: names no footprint.",
+          "required": ["before", "after"],
+          "additionalProperties": false,
+          "properties": {"before": {"$ref": "#/$defs/hard_split"}, "after": {"$ref": "#/$defs/hard_split"}}
+        },
         "score_before": {"$ref": "#/$defs/score"},
         "score_after": {"$ref": "#/$defs/score"},
         "by_rule": {"type": "array", "items": {"type": "object", "required": ["rule", "tier", "before", "after", "delta", "verdict"], "properties": {"rule": {"type": "string"}, "tier": {"enum": ["HARD", "SOFT"]}, "before": {"type": "object"}, "after": {"type": "object"}, "delta": {"type": "number"}, "verdict": {"enum": ["improved", "worsened", "same"]}}}},
@@ -75,6 +83,8 @@
     }
   },
   "$defs": {
+    "hard_findings": {"type": "array", "items": {"type": "object", "required": ["id", "rule", "refs"], "properties": {"id": {"type": "string"}, "rule": {"type": "string"}, "refs": {"type": "array", "items": {"type": "string"}}}}},
+    "hard_split": {"type": "object", "required": ["movable", "fixed_only", "unattributed"], "additionalProperties": false, "properties": {"movable": {"$ref": "#/$defs/hard_findings"}, "fixed_only": {"$ref": "#/$defs/hard_findings"}, "unattributed": {"$ref": "#/$defs/hard_findings"}}},
     "hash": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
     "key": {"type": "array", "prefixItems": [{"type": "integer"}, {"type": "integer"}, {"type": "number"}], "minItems": 3, "maxItems": 3},
     "pose": {"type": "object", "required": ["x_mm", "y_mm", "rot_deg", "side"], "properties": {"x_mm": {"type": "number"}, "y_mm": {"type": "number"}, "rot_deg": {"type": "number"}, "side": {"enum": ["top", "bottom"]}}},

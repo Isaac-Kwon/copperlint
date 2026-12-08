@@ -14,15 +14,16 @@ every other byte stays as it was, so ``apply_poses(text, unchanged) == text``. F
 New tracks (``add_tracks``) are inserted as ``(segment ...)`` items after the last existing track, via or arc
 (before the closing parenthesis when there is none); nothing else in the text is touched.
 
-Side and lock are never written (side changes are not supported; locks of an offline session are session
-holds). Coordinates are KiCad board coordinates in nm (not the board-local model frame), angles int
-millidegrees. Numbers are written as exact decimals in mm / degrees with trailing zeros stripped.
+Side is never written (side changes are not supported). Locks are written only by ``lock_footprints``,
+which the placer calls when asked to lock the groups it packed; an offline session's holds stay holds.
+Coordinates are KiCad board coordinates in nm (not the board-local model frame), angles int millidegrees.
+Numbers are written as exact decimals in mm / degrees with trailing zeros stripped.
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 
 from copperlint.core.geometry import rotate
@@ -38,6 +39,7 @@ __all__ = [
     "file_poses",
     "format_deg",
     "format_mm",
+    "lock_footprints",
     "patch_board",
     "zone_clearances",
 ]
@@ -323,6 +325,41 @@ def apply_poses(text: str, poses: Mapping[str, tuple[int, int, int] | FilePose])
         if new != old:
             edits.extend(_footprint_edits(fp, nums, old, new))
     missing = sorted(set(wanted) - seen)
+    if missing:
+        raise WriterError(f"footprints not in the board text: {', '.join(missing[:5])}")
+    return _apply_edits(text, edits)
+
+
+def lock_footprints(text: str, uuids: Collection[str]) -> str:
+    """``text`` with ``(locked yes)`` added to the footprints named in ``uuids`` (a new line after the
+    ``(layer ...)`` child, same indentation). Footprints that are already locked, and every other byte, stay
+    as they are."""
+    wanted = set(uuids)
+    if not wanted:
+        return text
+    edits: list[_Edit] = []
+    seen: set[str] = set()
+    for fp in _top_level(text):
+        uuid = _uuid(fp)
+        if uuid is None or uuid not in wanted:
+            continue
+        seen.add(uuid)
+        lk = fp.find("locked")
+        if any(a.text == "locked" for a in fp.atoms()) or (
+            lk is not None and (not lk.atoms() or lk.atoms()[0].text != "no")
+        ):
+            continue
+        layer = fp.find("layer")
+        if layer is None:
+            raise WriterError(f"footprint {uuid} has no (layer ...)")
+        line_start = text.rfind("\n", 0, layer.start) + 1
+        indent = text[line_start : layer.start]
+        indent = indent if indent.strip() == "" else ""
+        if indent:
+            edits.append((layer.end, layer.end, f"\n{indent}(locked yes)"))
+        else:
+            edits.append((layer.end, layer.end, " (locked yes)"))
+    missing = sorted(wanted - seen)
     if missing:
         raise WriterError(f"footprints not in the board text: {', '.join(missing[:5])}")
     return _apply_edits(text, edits)

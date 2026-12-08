@@ -61,8 +61,9 @@ def test_part_outside_the_edge_moves_inside() -> None:
     # B's pad sticks out 0.3 mm over the left edge (a courtyard overhang alone is only soft)
     obj, res = run_legalise(static, pl, rt)
     assert obj.key()[:2] == (0, 0)
-    x, y, _, _ = obj.pose(row(static, "B"))
-    assert x - MM // 2 >= 0 and y - MM // 2 >= 0 and res.moved == [row(static, "B")]
+    # the legaliser asks only for what the outline rule asks (pads inside); the courtyard overhang that a
+    # turn leaves is the soft rule's business
+    assert res.moved == [row(static, "B")]
 
 
 def test_keepout_is_respected() -> None:
@@ -123,3 +124,69 @@ def test_readjust_after_shrinking_the_outline_only_moves_parts_in_violation() ->
     res = run(static, tight, rt, facts, mode="readjust", seed=1)
     assert res.key_after[:2] == (0, 0)
     assert next(s for s in res.stages if s.name == "legalise").status == "ran"
+
+
+def test_a_part_with_no_free_site_pushes_a_movable_neighbour_aside() -> None:
+    # Board 10 x 3 mm. W (4 x 3) sits in the middle and leaves two gaps of 3 mm: X (4 x 3) has no free site.
+    # X's right pad sticks out of the right edge (the pads are symmetric, so turning X does not help).
+    # Putting X at the right end overlaps W; W then has a free site at the left end, so the
+    # compound move clears the board.
+    outline = Outline(rect(0, 0, 10 * MM, 3 * MM))
+    static, pl, rt = build(
+        [
+            Part("W", 4 * MM, 3 * MM, 5 * MM, 3 * MM // 2),
+            Part(
+                "X",
+                4 * MM,
+                3 * MM,
+                9 * MM,
+                3 * MM // 2,
+                pads=(smd_pad("1", 1_800_000, 0), smd_pad("2", -1_800_000, 0)),
+            ),
+        ],
+        outline,
+    )
+    obj, res = run_legalise(static, pl, rt)
+    assert obj.key()[:2] == (0, 0) and not res.unplaceable
+    assert set(res.moved) == {row(static, "W"), row(static, "X")}
+
+
+def test_a_big_module_may_overhang_the_board_when_its_pads_are_inside() -> None:
+    # The outline rule judges pads; a 12 mm courtyard on a 10 mm board is only a soft finding. A strict
+    # courtyard-inside filter would call the part unplaceable.
+    outline = Outline(rect(0, 0, 10 * MM, 10 * MM))
+    pads = (smd_pad("1", -4 * MM, 0), smd_pad("2", 4 * MM, 0))
+    static, pl, rt = build(
+        [
+            Part("BIG", 12 * MM, 4 * MM, 5 * MM, 5 * MM, pads=pads),
+            Part("S", MM, MM, 5 * MM, 5 * MM),
+        ],
+        outline,
+    )
+    obj, res = run_legalise(static, pl, rt)
+    assert obj.key()[:2] == (0, 0) and not res.unplaceable
+
+
+def test_overlap_the_rule_lets_through_does_not_block_a_site() -> None:
+    # Two through-hole parts may overlap by less than the library margin; the box filter must agree.
+    from hard_boards import tht_pad
+
+    from copperlint.solver.place.legalise import Occupancy
+
+    outline = Outline(rect(0, 0, 20 * MM, 20 * MM))
+    pads = (tht_pad("1", 0, 0),)
+    static, pl, rt = build(
+        [
+            Part("A", 4 * MM, 4 * MM, 5 * MM, 5 * MM, pads=pads, locked=True),
+            Part("B", 4 * MM, 4 * MM, 8_500_000, 5 * MM, pads=pads),
+        ],
+        outline,
+    )
+    config = PlaceConfig()
+    obj = Objective.create(static, pl, rt, {}, FAB, RULESET, {}, config)
+    occ = Occupancy(Shapes(static), obj)
+    b = row(static, "B")
+    shapes = Shapes(static)
+    # 0.5 mm overlap (< 1 mm margin): free; 1.5 mm overlap: not free
+    assert occ.free(b, shapes.placed(b, 8_500_000, 5 * MM, 0, 0))
+    assert not occ.free(b, shapes.placed(b, 7_500_000, 5 * MM, 0, 0))

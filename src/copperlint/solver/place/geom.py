@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from copperlint.core.geometry import to_board
-from copperlint.core.model import BoardStatic, Outline, Polygon
+from copperlint.core.geometry import pad_box_on_board, to_board
+from copperlint.core.model import BoardStatic, Outline, PadKind, Polygon
 
 Box = tuple[int, int, int, int]
 """``(x0, y0, x1, y1)`` in nm."""
@@ -29,6 +29,7 @@ class Shapes:
     def __init__(self, static: BoardStatic) -> None:
         self._static = static
         self._rel: dict[tuple[int, int, int], tuple[Box | None, Box | None]] = {}
+        self._pads: dict[tuple[int, int, int], Box | None] = {}
 
     def rel(self, row: int, rot: int, side: int) -> tuple[Box | None, Box | None]:
         key = (row, rot, side)
@@ -59,6 +60,26 @@ class Shapes:
     def placed(self, row: int, x: int, y: int, rot: int, side: int) -> tuple[Box | None, Box | None]:
         top, bottom = self.rel(row, rot, side)
         return (_shift(top, x, y), _shift(bottom, x, y))
+
+    def pad_rel(self, row: int, rot: int, side: int) -> Box | None:
+        """Bounding box of the copper pads (not the non-plated holes) relative to the footprint origin,
+        ``None`` when the part has none. The outline rule judges pads, not courtyards."""
+        key = (row, rot, side)
+        if key not in self._pads:
+            out: Box | None = None
+            for pad in self._static.footprints[row].pads:
+                if pad.kind is PadKind.NPTH:
+                    continue
+                pts = pad_box_on_board(pad, 0, 0, rot, side).pts
+                out = _union(
+                    out,
+                    (int(pts[:, 0].min()), int(pts[:, 1].min()), int(pts[:, 0].max()), int(pts[:, 1].max())),
+                )
+            self._pads[key] = out
+        return self._pads[key]
+
+    def pads_placed(self, row: int, x: int, y: int, rot: int, side: int) -> Box | None:
+        return _shift(self.pad_rel(row, rot, side), x, y)
 
     def box_on(self, row: int, x: int, y: int, rot: int, side: int, board_side: int) -> Box | None:
         """Courtyard box of the row on ``board_side`` at the given pose."""

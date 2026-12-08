@@ -18,6 +18,7 @@ from copperlint.io.kicad_file.writer import (
     file_poses,
     format_deg,
     format_mm,
+    lock_footprints,
     patch_board,
 )
 
@@ -112,3 +113,28 @@ def test_patch_board_writes_only_changed_rows_and_refuses_side_changes() -> None
 def test_board_layers_lists_the_layer_table() -> None:
     layers = board_layers(read_text(BOARDS[0]))
     assert "F.Cu" in layers and "Edge.Cuts" in layers
+
+
+@pytest.mark.parametrize("board", BOARDS, ids=lambda p: p.stem)
+def test_lock_footprints_locks_only_the_named_ones(board: Path) -> None:
+    text = read_text(board)
+    before = parse_board(text)
+    pl = before.placement
+    free = [i for i in range(pl.n) if not bool(pl.locked[i])][:3]
+    assert free
+    named = [before.static.footprints[i].fp_uuid for i in free]
+    out = lock_footprints(text, named)
+    after = parse_board(out)
+    assert static_hash(after.static) == static_hash(before.static)
+    for i in range(pl.n):
+        assert bool(after.placement.locked[i]) == (bool(pl.locked[i]) or i in free)
+    assert lock_footprints(out, named) == out  # already locked: nothing to do
+    assert lock_footprints(text, []) == text
+    removed = [ln for ln in out.splitlines() if ln.strip() != "(locked yes)"]
+    assert len(out.splitlines()) - len(removed) == len(free) and removed == text.splitlines()
+
+
+def test_lock_footprints_names_a_missing_footprint() -> None:
+    text = read_text(BOARDS[0])
+    with pytest.raises(WriterError, match="not in the board text"):
+        lock_footprints(text, ["00000000-0000-0000-0000-000000000000"])
