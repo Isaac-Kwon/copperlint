@@ -31,6 +31,8 @@ def pack_groups(
     for g in groups:
         if g.macro or cons.frozen(g.lead):
             continue
+        if rec.halted():
+            break
         placed: list[Box] = []
         lead_box = mover.box_of(g.lead)
         if lead_box is not None:
@@ -168,6 +170,8 @@ def spread(
     targets = quadratic_targets(obj, cons, groups, facts, sweeps)
     by_lead = {g.lead: g for g in groups}
     for lead in sorted(targets):
+        if rec.halted():
+            break
         tx, ty = targets[lead]
         g = by_lead.get(lead)
         x, y, _, _ = obj.pose(lead)

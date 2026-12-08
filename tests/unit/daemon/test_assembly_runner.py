@@ -207,6 +207,9 @@ def test_locked_seed_is_built_in_place_and_never_moves(live: tuple[BoardSession,
     uuid = next(p.uuid for p in backend.footprints() if p.ref == seed_ref)
     pose = backend.pose(uuid)
     card = s.get_assembly("card", None, None, ACTOR)
+    if card["status"] == "preparing":  # the lock voids the prepared step; a slow machine takes over 2 s
+        wait_job(s, card["job"])
+        card = s.get_assembly("card", None, None, ACTOR)
     out = s.assembly_step({"answer": "accept", "step_id": card["step_id"]}, ACTOR)
     assert out["result"] == "committed"
     now = backend.pose(uuid)

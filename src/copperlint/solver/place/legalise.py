@@ -239,6 +239,15 @@ def _steps(cons: Constraints, coarse: int) -> list[int]:
     return out
 
 
+def _centre(cons: Constraints, x: int, y: int, oline: Box) -> tuple[int, int]:
+    """Where a site search starts: the row's pose snapped to the grid; a pose outside the outline box
+    (a part parked beside the board) starts at the nearest point of the box instead, because the rings
+    reach only a board's width from the centre and the enumeration limit ends them sooner still."""
+    cx = cons.snap_x(min(max(x, oline[0]), oline[2]))
+    cy = cons.snap_y(min(max(y, oline[1]), oline[3]))
+    return cx, cy
+
+
 def _on_board(
     shapes: Shapes, row: int, x: int, y: int, rot: int, side: int, oline: Box, strict: bool
 ) -> bool:
@@ -344,7 +353,7 @@ def legalise_row(
         site = search_site(
             obj,
             row,
-            centre=(cons.snap_x(x0), cons.snap_y(y0)),
+            centre=_centre(cons, x0, y0, oline),
             rots=rots,
             spacing=spacing,
             rings=reach,
@@ -353,6 +362,7 @@ def legalise_row(
             max_checks=max_candidates,
             max_enum=max_candidates * 40,
             spend=rec.spend,
+            stop=rec.halted,
             shaping_scale=obj.config.shaping_scale,
         )
         if site.status in ("found", "spent"):
@@ -387,7 +397,7 @@ def _free_site(
     min_side = min((min(b[2] - b[0], b[3] - b[1]) for b in sides), default=cons.grid * 4)
     coarse = max(cons.grid, -(-(min_side // 4) // cons.grid) * cons.grid)
     rots = [rot0, *[r for r in cons.rot_sets[row] if r != rot0]]
-    cx, cy = cons.snap_x(x0), cons.snap_y(y0)
+    cx, cy = _centre(cons, x0, y0, oline)
     lax = occ.tole.lax(row)
     margin = occ.tole.margin(row)
     for strict, spacing in [(t, sp) for t in (True, False) for sp in _steps(cons, coarse)]:
@@ -447,7 +457,7 @@ def push_row(
     min_side = min((min(b[2] - b[0], b[3] - b[1]) for b in sides), default=cons.grid * 4)
     coarse = max(cons.grid, -(-(min_side // 4) // cons.grid) * cons.grid)
     rots = [rot0, *[r for r in cons.rot_sets[row] if r != rot0]]
-    cx, cy = cons.snap_x(x0), cons.snap_y(y0)
+    cx, cy = _centre(cons, x0, y0, oline)
     cands: list[tuple[int, int, tuple[int, int, int], dict[int, int]]] = []
     order = 0
     for spacing in _steps(cons, coarse):
@@ -618,6 +628,8 @@ def legalise(
         now = why
         dirty = False
         for r in targets:
+            if rec.halted():
+                return LegaliseResult(moved, sorted(unplaceable.items()))
             if dirty:
                 # earlier moves of this pass may have cleared the row; the exact answer, not a box test
                 _, now = involvement()

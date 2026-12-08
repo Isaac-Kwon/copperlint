@@ -20,6 +20,9 @@ from typing import Literal
 from copperlint.rules.base import Move
 from copperlint.solver.evaluate import Evaluator
 
+STOP_POLL = 2048
+"""Enumerated points between two polls of ``stop`` (a count, so the poll itself is deterministic)."""
+
 __all__ = ["Site", "clears", "ring_points", "search_site"]
 
 Status = Literal["found", "none", "budget", "spent"]
@@ -85,6 +88,7 @@ def search_site(
     max_enum: int | None = None,
     work_budget: int | None = None,
     spend: Callable[[], bool] | None = None,
+    stop: Callable[[], bool] | None = None,
     clear: Mapping[str, int] | None = None,
     shaping_scale: float = 0.0,
 ) -> Site:
@@ -97,7 +101,9 @@ def search_site(
     prefilter would drop it (it must never say 0 for a candidate the prefilter keeps; ``None`` means no
     answer for this ring). Survivors still go through ``prefilter``. ``charge`` prices the exact check in
     work units against ``work_budget``;
-    ``spend()`` is called before each exact check and may refuse (``spent``)."""
+    ``spend()`` is called before each exact check and may refuse (``spent``). ``stop()`` is polled every
+    ``STOP_POLL`` enumerated points, also those the prefilter drops, and ends the search as ``spent``: it is
+    how a wall-clock cap reaches a search that finds no candidate to price."""
     x0, y0, rot0, side = ev.pose(row)
     cx, cy = centre
     rules = ev.hard_rule_ids() if clear is not None else ()
@@ -119,6 +125,8 @@ def search_site(
                 enumerated += 1
                 if max_enum is not None and enumerated > max_enum:
                     return Site("budget", None, checks, left_work)
+                if stop is not None and enumerated % STOP_POLL == 0 and stop():
+                    return Site("spent", None, checks, left_work)
                 if (x, y, rot) == (x0, y0, rot0):
                     if clear is not None and not clear:
                         return Site("found", (x, y, rot), checks, left_work)
