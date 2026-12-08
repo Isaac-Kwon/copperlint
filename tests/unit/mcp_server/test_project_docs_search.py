@@ -349,3 +349,221 @@ def test_tool_listing_says_what_is_hidden(ctx: Ctx) -> None:
     assert out["hidden"] == {"figure": {"count": 1, "bytes": 8}} and "kind=all" in out["hint"]
     allr = pages(ctx, "get_project_docs", "documents", kind="all")
     assert [d["path"] for d in allr] == ["docs/big.md", "docs/fig_a.pdf"]
+
+
+# ---- speed, caches, budget, figure guesses, ids ---------------------------------------------------------
+
+
+def clear_caches() -> None:
+    pd._LISTINGS.clear()  # pyright: ignore[reportPrivateUsage]
+    with pd.LOCK:
+        pd._TEXTS.clear()  # pyright: ignore[reportPrivateUsage]
+        pd._TEXTS_NOW = 0  # pyright: ignore[reportPrivateUsage]
+        ds._parsed_now = 0  # pyright: ignore[reportPrivateUsage]
+        ds._PARSED.clear()  # pyright: ignore[reportPrivateUsage]
+        ds._HITS.clear()  # pyright: ignore[reportPrivateUsage]
+        ds._DESCRIBED.clear()  # pyright: ignore[reportPrivateUsage]
+
+
+def lone_project(tmp_path: Path, name: str = "proj") -> Path:
+    root = tmp_path / name
+    (root / "docs").mkdir(parents=True)
+    (root / "b.kicad_pro").write_text("{}", encoding="utf-8")
+    return root
+
+
+def test_search_and_parsing_are_linear_in_sections(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = lone_project(tmp_path)
+    body = "".join(f"## sec {i}\n" + "filler text line ground\n" * 10 for i in range(4000))
+    (root / "docs" / "big.md").write_text("# top\n" + body, encoding="utf-8")
+    clear_caches()
+    calls = []
+    real = ds.sections_of
+    monkeypatch.setattr(ds, "sections_of", lambda *a: calls.append(1) or real(*a))
+    t0 = time.perf_counter()
+    got = ds.view(root, {"query": "ground"})
+    assert got.head["hits_total"] == 4000
+    assert time.perf_counter() - t0 < 5.0
+    pd._LISTINGS.clear()  # pyright: ignore[reportPrivateUsage]
+    ds._HITS.clear()  # pyright: ignore[reportPrivateUsage]
+    ds.view(root, {"query": "filler"})
+    assert len(calls) == 1  # parsed once, then served from the parse cache
+
+
+def test_heading_detection_is_fast_on_hostile_text() -> None:
+    t0 = time.perf_counter()
+    secs = ds.sections_of("x.md", ".md", [(None, "# a\n" * 20000)])
+    assert len(secs) == 20000
+    hostile = "\n".join(
+        ["# a" + " " * 6000 + "b", "= a" + "\t" * 6000 + "b", "#" * 5000, "# t " + "#" * 6000] * 50
+    )
+    ds.sections_of("x.md", ".md", [(None, hostile)])
+    ds.sections_of("x.adoc", ".adoc", [(None, hostile)])
+    assert time.perf_counter() - t0 < 3.0
+
+
+def test_tree_end_is_where_the_next_heading_of_that_level_or_above_starts() -> None:
+    text = "# A\n## B\n### C\nx\n## D\ny\n# E\nz\n"
+    by = {s.heading[-1]: s for s in ds.sections_of("x.md", ".md", [(None, text)])}
+    assert (by["A"].end, by["A"].tree_end) == (1, 6)
+    assert (by["B"].end, by["B"].tree_end) == (2, 4)
+    assert (by["C"].end, by["C"].tree_end) == (4, 4)
+    assert (by["D"].end, by["D"].tree_end) == (6, 6)
+    assert (by["E"].end, by["E"].tree_end) == (8, 8)
+    closed = ds.sections_of("x.md", ".md", [(None, "## Title ##\nbody\n## C#\n## a # b\n")])
+    assert [s.heading[-1] for s in closed] == ["Title", "C#", "a # b"]
+
+
+def test_later_pages_reuse_the_search_and_a_changed_file_changes_the_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = make_project(tmp_path)
+    clear_caches()
+    n = []
+    real = ds.search
+    monkeypatch.setattr(ds, "search", lambda *a: n.append(1) or real(*a))
+    first = ds.view(root, {"query": "ground tie"})
+    again = ds.view(root, {"query": "ground tie"})
+    assert len(n) == 1 and first.state == again.state and first.rows == again.rows
+    f = root / "docs" / "notes.txt"
+    old = f.stat().st_mtime_ns
+    f.write_text("plain notes about ground tie\n", encoding="utf-8")
+    os.utime(f, ns=(old + 5_000_000_000, old + 5_000_000_000))
+    assert ds.view(root, {"query": "ground tie"}).state != first.state
+
+
+def test_search_starts_no_pdf_extraction_that_could_outlast_the_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = make_project(tmp_path)
+    clear_caches()
+    monkeypatch.setattr(pd, "pdf_support_installed", lambda: True)
+    monkeypatch.setattr(pd, "_read_units", lambda p, s: pytest.fail("extraction must not start"))
+    monkeypatch.setattr(ds, "SEARCH_BUDGET_S", pd.PDF_TIMEOUT_S - 1)
+    got = ds.view(root, {"query": "ground tie", "kind": "datasheet"})
+    assert got.head["documents_unsearched"] == 1 and got.rows == []
+
+
+def test_listing_does_not_touch_the_text_cache(tmp_path: Path) -> None:
+    root = make_project(tmp_path)
+    clear_caches()
+    v = listed(root)
+    assert next(r for r in v.rows if r["path"] == "docs/spec.md")["title"] == "Design spec"
+    assert not pd._TEXTS and not pd.units_cached(root / "docs" / "spec.md")  # pyright: ignore[reportPrivateUsage]
+    ds.view(root, {"path": "docs/spec.md", "section": "Power"})
+    cold = listed(root).rows
+    pd._LISTINGS.clear()  # pyright: ignore[reportPrivateUsage]
+    ds._DESCRIBED.clear()  # pyright: ignore[reportPrivateUsage]
+    assert listed(root).rows == cold  # the same whether or not the text was read before
+    big = root / "docs" / "long.md"
+    big.write_text("# Head\n" + "x" * 100 + "\n" + "text\n" * 40000 + "## Late\n", encoding="utf-8")
+    pd._LISTINGS.clear()  # pyright: ignore[reportPrivateUsage]
+    row = next(r for r in listed(root).rows if r["path"] == "docs/long.md")
+    assert row["title"] == "Head" and "Late" not in row.get("outline", [])
+
+
+def test_parse_cache_does_not_cross_projects(tmp_path: Path) -> None:
+    roots = []
+    for name, word in (("one", "Alpha"), ("two", "Bravo")):
+        r = lone_project(tmp_path, name)
+        f = r / "docs" / "a.md"
+        f.write_text(f"# {word}\ntext\n", encoding="utf-8")
+        os.utime(f, ns=(1_700_000_000_000_000_000, 1_700_000_000_000_000_000))
+        roots.append(r)
+    clear_caches()
+    for r, word in zip(roots, ("Alpha", "Bravo"), strict=True):
+        got = ds.view(r, {"path": "docs/a.md", "section": word})
+        assert got.head["section"]["heading"] == [word]
+
+
+def test_cache_key_changes_when_a_file_is_replaced_in_place(tmp_path: Path) -> None:
+    a, b = tmp_path / "a.md", tmp_path / "b.md"
+    a.write_text("one\n", encoding="utf-8")
+    b.write_text("two\n", encoding="utf-8")
+    os.utime(a, ns=(1_700_000_000_000_000_000, 1_700_000_000_000_000_000))
+    os.utime(b, ns=(1_700_000_000_000_000_000, 1_700_000_000_000_000_000))
+    k1 = pd.file_key(a, a.stat())
+    os.replace(b, a)
+    assert len(k1) == 5 and pd.file_key(a, a.stat()) != k1
+
+
+def test_cache_total_is_kept_and_threads_do_not_break_it(tmp_path: Path) -> None:
+    import threading
+
+    root = lone_project(tmp_path)
+    for i in range(40):
+        (root / "docs" / f"d{i}.md").write_text(f"# D{i}\n" + "word\n" * 50, encoding="utf-8")
+    clear_caches()
+    errors: list[BaseException] = []
+
+    def work() -> None:
+        try:
+            for i in range(40):
+                real = pd.resolve(root, f"docs/d{i}.md")
+                units, _ = pd.read_units(real)
+                ds._parsed(real, f"docs/d{i}.md", units)  # pyright: ignore[reportPrivateUsage]
+                ds.view(root, {"query": "word"})
+        except BaseException as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    threads = [threading.Thread(target=work) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert not errors
+    with pd.LOCK:
+        held = sum(len(t) for u, _ in pd._TEXTS.values() for _, t in u)  # pyright: ignore[reportPrivateUsage]
+        assert held == pd._TEXTS_NOW and len(pd._TEXTS) <= pd._TEXTS_KEPT  # pyright: ignore[reportPrivateUsage]
+        assert len(ds._PARSED) <= ds._PARSED_KEPT  # pyright: ignore[reportPrivateUsage]
+
+
+def test_name_guessed_figures_are_named_in_the_head(tmp_path: Path) -> None:
+    root = make_project(tmp_path)
+    (root / "docs" / "figure_notes.pdf").write_bytes(b"%PDF-1.4 notes")
+    clear_caches()
+    v = listed(root)
+    assert "docs/review/fig1_step.pdf" in v.head["hidden_guesses"]
+    assert "docs/figure_notes.pdf" in v.head["hidden_guesses"]
+    assert "docs/review/plot.pdf" not in v.head["hidden_guesses"]  # sure: a plotting library wrote it
+    assert not any(p.startswith("docs/figures/") for p in v.head["hidden_guesses"])
+    guessed = {r["path"]: r.get("guess") for r in listed(root, kind="figure").rows}
+    assert guessed["docs/figure_notes.pdf"] == "name" and guessed["docs/review/plot.pdf"] is None
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="hard links need no privilege on Windows only")
+def test_hard_linked_pdf_is_never_opened_while_listing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = make_project(tmp_path)
+    (tmp_path / "out.pdf").write_bytes(b"%PDF-1.4 outside")
+    os.link(tmp_path / "out.pdf", root / "docs" / "linked.pdf")
+    clear_caches()
+    opened: list[str] = []
+    real = pd._plot_pdf  # pyright: ignore[reportPrivateUsage]
+    monkeypatch.setattr(pd, "_plot_pdf", lambda p: opened.append(p.name) or real(p))
+    assert "docs/linked.pdf" not in [r["path"] for r in listed(root, kind="all").rows]
+    assert "linked.pdf" not in opened and "part.pdf" in opened
+
+
+def test_section_ids_do_not_depend_on_path_spelling(tmp_path: Path) -> None:
+    root = make_project(tmp_path)
+    clear_caches()
+    hit = next(r for r in listed(root, query="decoupling").rows if r["path"] == "docs/spec.md")
+    for spelled in ("docs/spec.md", "docs//spec.md", "docs\\spec.md"):
+        got = ds.view(root, {"path": spelled, "section": "1.1 Decoupling"})
+        assert got.head["section"]["id"] == hit["id"] and got.head["path"] == "docs/spec.md"
+
+
+def test_query_and_section_do_not_mix_and_are_bounded(tmp_path: Path) -> None:
+    root = make_project(tmp_path)
+    with pytest.raises(pd.DocPathError):
+        ds.view(root, {"query": "ground", "section": "1 Power", "path": "docs/spec.md"})
+    with pytest.raises(pd.DocPathError):
+        ds.view(root, {"query": "x" * 501})
+    with pytest.raises(pd.DocPathError):
+        ds.view(root, {"section": "x" * 301, "path": "docs/spec.md"})
+    from copperlint.mcp import schemas
+
+    props = next(t for t in schemas.TOOLS if t.name == "get_project_docs").input["properties"]
+    assert props["query"]["maxLength"] == 500 and props["section"]["maxLength"] == 300

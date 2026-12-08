@@ -24,17 +24,20 @@ KINDS: Final = ("text", "datasheet", "figure", "all")
 DEFAULT_GROUPS: Final = ("text", "datasheet")
 MAX_HITS: Final = 100
 MAX_TERMS: Final = 8
-SEARCH_BUDGET_S: Final = 90.0
-"""Wall time after which a search starts no new PDF extraction (documents already read still count)."""
-OUTLINE_MAX_BYTES: Final = 256 * 1024
-TITLE_MAX_BYTES: Final = 1024 * 1024
+SEARCH_BUDGET_S: Final = 120.0
+"""A search starts no PDF extraction that could end after this much wall time (cached text still counts)."""
+PREFIX_BYTES: Final = 64 * 1024
+"""How much of a text file the listing reads for its title and outline."""
+MAX_HEADING_LINE: Final = 300
+MAX_QUERY: Final = 500
+MAX_SECTION_ARG: Final = 300
 OUTLINE_N: Final = 8
 SNIPPET_CHARS: Final = 160
 ARGS: Final = ("path", "kind", "query", "section")
 """The arguments that choose what a call shows (the rest, ``session`` and ``cursor``, do not)."""
 
-_ATX = re.compile(r"^ {0,3}(#{1,6})[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$")
-_ADOC = re.compile(r"^(={1,6})[ \t]+(.+?)[ \t]*$")
+_ATX = re.compile(r"^ {0,3}(#{1,6})[ \t]+(.*)$")
+_ADOC = re.compile(r"^(={1,6})[ \t]+(.+)$")
 _FENCE = re.compile(r"^ {0,3}(```|~~~)")
 _UNDERLINE = re.compile(r"^([=\-~^\"#*+])\1{2,}[ \t]*$")
 _WORD_EDGE = re.compile(r"^[\s,;:()\[\]{}]+|[\s,;:()\[\]{}]+$")
@@ -73,11 +76,18 @@ def _headings(lines: list[str], suffix: str) -> list[tuple[int, int, str]]:
             continue
         if fenced:
             continue
+        if len(line) > MAX_HEADING_LINE:  # a headline is short; a long line is text
+            continue
+        line = line.rstrip()
         m = _ATX.match(line) if suffix in (".md", ".markdown") else None
         if m is None and suffix in (".adoc", ".asciidoc"):
             m = _ADOC.match(line)
         if m is not None:
             title = m.group(2).strip()
+            if suffix in (".md", ".markdown"):  # a closing run of # after a space is not part of the title
+                bare = title.rstrip("#")
+                if bare != title and (not bare or bare[-1] in " \t"):
+                    title = bare.rstrip()
             if title:
                 out.append((i + 1, len(m.group(1)), title))
             continue
@@ -123,45 +133,78 @@ def sections_of(path: str, suffix: str, units: list[pd.Unit]) -> list[Section]:
     def add(heading: tuple[str, ...], level: int, start: int, end: int, tree_end: int) -> None:
         while end > start and not lines[end - 1].strip():
             end -= 1
+        tree_end = max(end, tree_end)
+        while tree_end > end and not lines[tree_end - 1].strip():
+            tree_end -= 1
         k = tuple(x.casefold() for x in heading)
         seen[k] = seen.get(k, 0) + 1
         sid = f"{did}.{_h('/'.join(k) + '#' + str(seen[k]), 6)}"
-        out.append(Section(sid, heading, level, start, end, max(end, tree_end)))
+        out.append(Section(sid, heading, level, start, end, tree_end))
 
     first = heads[0][0] if heads else n + 1
     if any(x.strip() for x in lines[: first - 1]):
         add((), 0, 1, first - 1, first - 1)
+    tree_ends = [n] * len(heads)
+    nearer: list[int] = []  # one backwards pass: the next heading of this level or above
+    for i in range(len(heads) - 1, -1, -1):
+        while nearer and heads[nearer[-1]][1] > heads[i][1]:
+            nearer.pop()
+        if nearer:
+            tree_ends[i] = heads[nearer[-1]][0] - 1
+        nearer.append(i)
     stack: list[tuple[int, str]] = []
     for i, (ln, level, title) in enumerate(heads):
         while stack and stack[-1][0] >= level:
             stack.pop()
         stack.append((level, title))
         nxt = heads[i + 1][0] - 1 if i + 1 < len(heads) else n
-        tree = next((h[0] - 1 for h in heads[i + 1 :] if h[1] <= level), n)
-        add(tuple(t for _, t in stack), level, ln, nxt, tree)
+        add(tuple(t for _, t in stack), level, ln, nxt, tree_ends[i])
     if not out and any(x.strip() for x in lines):
         add((), 0, 1, n, n)
     return out
 
 
-_PARSED: OrderedDict[tuple[str, int, int], list[Section]] = OrderedDict()
+@dataclass(frozen=True)
+class Parsed:
+    sections: list[Section]
+    lines: dict[int | None, list[str]]
+    """The text of each unit (a PDF page, or ``None`` for a text file) split into lines once."""
+    chars: int
 
 
-def _sections(real: Path, rel: str, units: list[pd.Unit]) -> list[Section]:
+_PARSED: OrderedDict[tuple[pd.FileKey, str], Parsed] = OrderedDict()
+_PARSED_KEPT: Final = 32
+_PARSED_CHARS: Final = 16_000_000
+_parsed_now = 0
+
+
+def _parsed(real: Path, rel: str, units: list[pd.Unit]) -> Parsed:
+    """The sections and lines of a document, kept by file key (real path, size, times, file id) and
+    project-relative path."""
+    global _parsed_now
     try:
-        st = real.stat()
+        key = (pd.file_key(real, real.stat()), rel)
     except OSError:
-        return []
-    key = (str(rel), st.st_size, st.st_mtime_ns)
-    hit = _PARSED.get(key)
-    if hit is None:
-        hit = sections_of(rel, real.suffix.lower(), units)
-        _PARSED[key] = hit
-        while len(_PARSED) > 64:
-            _PARSED.popitem(last=False)
-    else:
-        _PARSED.move_to_end(key)
-    return hit
+        return Parsed([], {}, 0)
+    with pd.LOCK:
+        hit = _PARSED.get(key)
+        if hit is not None:
+            _PARSED.move_to_end(key)
+            return hit
+    made = Parsed(
+        sections_of(rel, real.suffix.lower(), units),
+        {page: text.split("\n") for page, text in units},
+        sum(len(t) for _, t in units),
+    )
+    with pd.LOCK:
+        old = _PARSED.pop(key, None)
+        if old is not None:
+            _parsed_now -= old.chars
+        _PARSED[key] = made
+        _parsed_now += made.chars
+        while len(_PARSED) > 1 and (len(_PARSED) > _PARSED_KEPT or _parsed_now > _PARSED_CHARS):
+            _parsed_now -= _PARSED.popitem(last=False)[1].chars
+    return made
 
 
 # ---- selecting documents -------------------------------------------------------------------------------
@@ -272,33 +315,53 @@ def _state(*parts: Any) -> str:
     return hashlib.sha256(repr(parts).encode("utf-8")).hexdigest()
 
 
-def _open(root: Path, rel: str) -> tuple[Path, list[pd.Unit], str | None]:
-    real = pd.resolve(root, rel)
+def _open(root: Path, raw: str) -> tuple[Path, str, list[pd.Unit], str | None]:
+    """``(real path, canonical relative path, units, error)`` of a document the checks let through."""
+    real = pd.resolve(root, raw)
     units, err = pd.read_units(real)
-    return real, units, err
+    return real, pd.canonical_rel(root, real), units, err
+
+
+_DESCRIBED: OrderedDict[pd.FileKey, JsonDict] = OrderedDict()
 
 
 def _describe(root: Path, row: JsonDict) -> JsonDict:
-    """A listing row with the title and a short outline of a text document, when that is cheap to read."""
+    """A listing row with the title and a short outline of a text document, from its first ``PREFIX_BYTES``
+    only (never from, and never into, the text cache, so a listing leaves a PDF's extracted text alone and
+    reads the same whatever was read before)."""
     out = dict(row)
-    if row["group"] != "text" or not row["readable"] or row["bytes"] > TITLE_MAX_BYTES:
+    if row["group"] != "text" or not row["readable"] or row["kind"] == "html":
         return out
     try:
-        real, units, err = _open(root, row["path"])
-    except pd.DocPathError:
+        real = pd.resolve(root, row["path"])
+        key = pd.file_key(real, real.stat())
+    except (pd.DocPathError, OSError):
         return out
-    if err is not None or not units:
-        return out
-    secs = _sections(real, row["path"], units)
-    named = [s for s in secs if s.heading]
-    if named:
-        out["title"] = named[0].heading[-1][:80]
-    if row["bytes"] <= OUTLINE_MAX_BYTES:
+    with pd.LOCK:
+        hit = _DESCRIBED.get(key)
+    if hit is None:
+        try:
+            with real.open("rb") as fh:
+                data = fh.read(PREFIX_BYTES)
+        except OSError:
+            return out
+        text = pd.normalize(data.decode("utf-8", errors="replace"))
+        if len(data) == PREFIX_BYTES and "\n" in text:
+            text = text.rsplit("\n", 1)[0]
+        named = [s for s in sections_of(row["path"], real.suffix.lower(), [(None, text)]) if s.heading]
+        hit = {}
+        if named:
+            hit["title"] = named[0].heading[-1][:80]
         top = [s for s in named if s.level <= 2]
         if len(top) > 1:
-            out["outline"] = [s.heading[-1][:60] for s in top[:OUTLINE_N]]
+            hit["outline"] = [s.heading[-1][:60] for s in top[:OUTLINE_N]]
             if len(top) > OUTLINE_N:
-                out["outline_more"] = len(top) - OUTLINE_N
+                hit["outline_more"] = len(top) - OUTLINE_N
+        with pd.LOCK:
+            _DESCRIBED[key] = hit
+            while len(_DESCRIBED) > 512:
+                _DESCRIBED.popitem(last=False)
+    out.update(hit)
     return out
 
 
@@ -317,6 +380,11 @@ def listing(root: Path, f: JsonDict, glob: str | None) -> View:
     if hidden:
         head["hidden"] = {g: hidden[g] for g in pd.GROUPS if g in hidden}
         head["hint"] = "kind=all lists everything; kind=figure only figures; path with * filters by path"
+        guessed = sorted(r["path"] for r in all_rows if r["path"] not in shown_ids and r.get("guess"))
+        if guessed:
+            head["hidden_guesses"] = guessed[
+                :10
+            ]  # PDFs hidden only because of their name or a picture beside
     if f.get("kind") or glob:
         head["filter"] = {k: v for k, v in (("kind", f.get("kind")), ("glob", glob)) if v}
     if cut:
@@ -369,7 +437,11 @@ def search(root: Path, rows: list[JsonDict], query: str) -> tuple[JsonDict, list
             real = pd.resolve(root, r["path"])
         except pd.DocPathError:
             continue
-        if not pd.units_cached(real) and time.monotonic() > deadline:
+        if (
+            r["kind"] == "pdf"
+            and not pd.units_cached(real)
+            and deadline - time.monotonic() < pd.PDF_TIMEOUT_S
+        ):
             skipped.append(r["path"])
             continue
         units, err = pd.read_units(real)
@@ -377,10 +449,9 @@ def search(root: Path, rows: list[JsonDict], query: str) -> tuple[JsonDict, list
             skipped.append(r["path"])
             continue
         searched += 1
-        by_page = dict(units)
-        for sec in _sections(real, r["path"], units):
-            text = by_page.get(sec.page, "") if sec.page else units[0][1]
-            lines = text.split("\n")[sec.start - 1 : sec.end]
+        parsed = _parsed(real, pd.canonical_rel(root, real), units)
+        for sec in parsed.sections:
+            lines = parsed.lines.get(sec.page, [])[sec.start - 1 : sec.end]
             body = "\n".join(lines).casefold()
             flat = " ".join(body.split())
             htxt = " / ".join(sec.heading).casefold()
@@ -449,40 +520,37 @@ def read_section(root: Path, f: JsonDict) -> View:
                 raise pd.DocPathError("section: no such document")
     if path is None:
         raise pd.DocPathError("heading: needs path")
-    real, units, err = _open(root, str(path))
-    head: JsonDict = {"path": str(path).replace("\\", "/"), "kind": pd.kind_of(real)}
+    real, rel, units, err = _open(root, str(path))
+    head: JsonDict = {"path": rel, "kind": pd.kind_of(real)}
     if err is not None:
         head.update(readable=False, error=err)
-        return View("chunks", head, [], _state("sec", path, err))
-    secs = _sections(real, str(path).replace("\\", "/"), units)
-    sec, others = _find_section(secs, sid, heading)
+        return View("chunks", head, [], _state("sec", rel, err))
+    parsed = _parsed(real, rel, units)
+    sec, others = _find_section(parsed.sections, sid, heading)
     head["section"] = {"id": sec.id, "heading": list(sec.heading), "lines": [sec.start, sec.tree_end]}
     if sec.page:
         head["section"]["page"] = sec.page
     if others:
         head["other_matches"] = [{"id": o.id, "heading": list(o.heading)} for o in others[:5]]
-    text = dict(units).get(sec.page, "") if sec.page else units[0][1]
-    chosen = "\n".join(text.split("\n")[sec.start - 1 : sec.tree_end])
+    chosen = "\n".join(parsed.lines.get(sec.page, [])[sec.start - 1 : sec.tree_end])
     chunks = pd.chunks_of(chosen, sec.page, sec.start)
-    st = real.stat()
-    return View("chunks", head, chunks, _state("sec", str(path), sec.id, st.st_size, st.st_mtime_ns))
+    return View("chunks", head, chunks, _state("sec", rel, sec.id, pd.file_key(real, real.stat())))
 
 
 def read_document(root: Path, f: JsonDict) -> View:
     """A document's text in chunks."""
-    path = str(f["path"])
-    real, units, err = _open(root, path)
-    head: JsonDict = {"path": path.replace("\\", "/"), "kind": pd.kind_of(real)}
+    real, rel, units, err = _open(root, str(f["path"]))
+    head: JsonDict = {"path": rel, "kind": pd.kind_of(real)}
     chunks: list[JsonDict] = []
     if err is not None:
         head.update(readable=False, error=err)
     else:
         for page, text in units:
             chunks += pd.chunks_of(text, page)
-    st = real.stat()
-    return View("chunks", head, chunks, _state("doc", path, st.st_size, st.st_mtime_ns))
+    return View("chunks", head, chunks, _state("doc", rel, pd.file_key(real, real.stat())))
 
 
+_HITS: OrderedDict[str, tuple[JsonDict, list[JsonDict]]] = OrderedDict()
 _SECTION_ID = re.compile(r"[0-9a-f]{6}\.(?:[0-9a-f]{6}|p[0-9]{1,5})")
 
 
@@ -492,6 +560,10 @@ def view(root: Path, f: JsonDict) -> View:
     for k in ARGS:
         if k in f and not isinstance(f[k], str):
             raise pd.DocPathError(f"{k}: must be a string")
+    if f.get("query") and f.get("section"):
+        raise pd.DocPathError("query: not together with section (search first, then read a hit's id)")
+    if len(f.get("query", "")) > MAX_QUERY or len(f.get("section", "")) > MAX_SECTION_ARG:
+        raise pd.DocPathError("query or section: too long")
     f = dict(f)
     glob = None
     if "*" in f.get("path", "") or "?" in f.get("path", ""):
@@ -510,8 +582,22 @@ def view(root: Path, f: JsonDict) -> View:
             scope = [r for r in rows if r["path"].casefold() == want]
         else:
             scope = select(rows, f.get("kind"), glob)
-        head, hits = search(root, scope, f["query"])
-        return View("hits", head, hits, _state("q", f["query"], [(r["path"], r["bytes"]) for r in scope]), 20)
+        sig: list[Any] = []
+        for r in scope:
+            try:
+                sig.append((r["path"], pd.file_key(root / r["path"], (root / r["path"]).stat())))
+            except OSError:
+                sig.append((r["path"], None))
+        state = _state("q", f["query"], sig)
+        with pd.LOCK:
+            done = _HITS.get(state)
+        if done is None:  # later pages of one search reuse its result instead of searching again
+            done = search(root, scope, f["query"])
+            with pd.LOCK:
+                _HITS[state] = done
+                while len(_HITS) > 8:
+                    _HITS.popitem(last=False)
+        return View("hits", done[0], done[1], state, 20)
     if section is not None:
         return read_section(root, f)
     if f.get("path"):

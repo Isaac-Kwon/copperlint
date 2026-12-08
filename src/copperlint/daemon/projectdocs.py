@@ -13,6 +13,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 from collections import OrderedDict
 from collections.abc import Iterator
@@ -124,17 +125,30 @@ def _plot_pdf(p: Path) -> bool:
     return any(m in head or m in tail for m in _PLOT_PRODUCERS)
 
 
-def group_of(rel: PurePosixPath, kind: str, p: Path) -> str:
-    """``text``, ``datasheet`` or ``figure``, from the path and the file alone (never from a cache, so a
-    listing does not change after a read): pictures, anything in a figures/images folder, figure-named or
-    plot-library PDFs, and PDFs with a picture of the same name beside them are figures."""
+def _picture_beside(p: Path) -> bool:
+    for e in (".png", ".svg", ".jpg"):
+        q = p.with_suffix(e)
+        if os.path.lexists(q) and not _is_link(q):
+            return True
+    return False
+
+
+def group_of(rel: PurePosixPath, kind: str, p: Path) -> tuple[str, str | None]:
+    """``(group, guess)``: ``text``, ``datasheet`` or ``figure``, from the path and the file alone (never from
+    a cache, so a listing does not change after a read). Sure figures: pictures, anything in a figures or
+    images folder, PDFs written by a plotting library. A PDF called like a figure or with a picture of the
+    same name beside it is a figure too, but only a guess (``guess`` says which), so the listing names it."""
     if kind == "image" or any(part.casefold() in FIGURE_DIRS for part in rel.parts[:-1]):
-        return "figure"
+        return "figure", None
     if kind != "pdf":
-        return "text"
-    if _FIGURE_NAME.match(rel.stem) or any(p.with_suffix(e).exists() for e in (".png", ".svg", ".jpg")):
-        return "figure"
-    return "figure" if _plot_pdf(p) else "datasheet"
+        return "text", None
+    if _plot_pdf(p):
+        return "figure", None
+    if _FIGURE_NAME.match(rel.stem):
+        return "figure", "name"
+    if _picture_beside(p):
+        return "figure", "picture"
+    return "datasheet", None
 
 
 class _Scan:
@@ -171,15 +185,20 @@ def _walk(root: Path, rel: PurePosixPath, depth: int, scan: _Scan) -> Iterator[t
             yield sub, p
 
 
-_LISTINGS: dict[str, tuple[float, list[JsonDict], bool]] = {}
+_LISTINGS: dict[tuple[str, int, int], tuple[float, list[JsonDict], bool]] = {}
 
 
 def list_docs(root: Path) -> tuple[list[JsonDict], bool]:
     """``(rows, truncated)``: each document as ``{path, kind, group, bytes, readable}`` (and ``note`` when it
     cannot be read). Sorted by path. A scan is bounded (entries and time), its result kept ``LIST_TTL_S``."""
-    key = os.path.normcase(str(root))
-    hit = _LISTINGS.get(key)
+    try:
+        rst = root.stat()
+    except OSError:
+        return [], False
+    key = (os.path.normcase(os.path.realpath(root)), rst.st_ino, rst.st_ctime_ns)
     now = time.monotonic()
+    with LOCK:
+        hit = _LISTINGS.get(key)
     if hit is not None and now - hit[0] < LIST_TTL_S:
         return hit[1], hit[2]
     rows: list[JsonDict] = []
@@ -187,15 +206,15 @@ def list_docs(root: Path) -> tuple[list[JsonDict], bool]:
     scan = _Scan()
     for rel, p in _walk(root, PurePosixPath(), 0, scan):
         kind = listed_kind(p) or "text"
-        group = group_of(rel, kind, p)
-        if (figures if group == "figure" else len(rows) - figures) >= MAX_FILES:
-            scan.cut = True
-            continue
         try:
             st = p.stat()
         except OSError:
             continue
-        if st.st_nlink > 1:
+        if st.st_nlink > 1:  # before anything opens the file
+            continue
+        group, guess = group_of(rel, kind, p)
+        if (figures if group == "figure" else len(rows) - figures) >= MAX_FILES:
+            scan.cut = True
             continue
         row: JsonDict = {
             "path": rel.as_posix(),
@@ -204,6 +223,8 @@ def list_docs(root: Path) -> tuple[list[JsonDict], bool]:
             "bytes": st.st_size,
             "readable": True,
         }
+        if guess is not None:
+            row["guess"] = guess
         figures += group == "figure"
         if kind == "image":
             row.update(readable=False, note="a picture, not text")
@@ -212,8 +233,9 @@ def list_docs(root: Path) -> tuple[list[JsonDict], bool]:
         elif st.st_size > (MAX_PDF_BYTES if kind == "pdf" else MAX_TEXT_BYTES):
             row.update(readable=False, note="too large to read")
         rows.append(row)
-    _LISTINGS.clear()
-    _LISTINGS[key] = (now, rows, scan.cut)
+    with LOCK:
+        _LISTINGS.clear()
+        _LISTINGS[key] = (now, rows, scan.cut)
     return rows, scan.cut
 
 
@@ -294,46 +316,69 @@ def chunks_of(text: str, page: int | None, first_line: int | None = None) -> lis
     return [c for c in out if c["text"].strip()]
 
 
+FileKey = tuple[str, int, int, int, int]
 Unit = tuple[int | None, str]
 """One piece of a document's text: ``(page or None, normalized text)``."""
-_TEXTS: OrderedDict[tuple[str, int, int], tuple[list[Unit], str | None]] = OrderedDict()
+_TEXTS: OrderedDict[FileKey, tuple[list[Unit], str | None]] = OrderedDict()
 _TEXTS_KEPT: Final = 24
 _TEXTS_CHARS: Final = 16_000_000
+_TEXTS_NOW = 0
+"""Characters held in ``_TEXTS`` (kept as a running total)."""
+LOCK: Final = threading.Lock()
+"""Guards the caches of this module and of ``docsearch`` (held for cache reads and writes, never for an
+extraction)."""
 
 
-def _key(path: Path, st: os.stat_result) -> tuple[str, int, int]:
-    return os.path.normcase(str(path)), st.st_size, st.st_mtime_ns
+def file_key(path: Path, st: os.stat_result) -> FileKey:
+    """What a cache entry is for: the real path and the size, times and file id, so a replaced file misses."""
+    return os.path.normcase(str(path)), st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino
+
+
+def canonical_rel(root: Path, real: Path) -> str:
+    """The project-relative path of a resolved file, one spelling whatever the caller typed."""
+    return real.relative_to(Path(os.path.realpath(root))).as_posix()
 
 
 def units_cached(path: Path) -> bool:
     """Whether the text of this document is already extracted (so reading it again costs nothing)."""
     try:
-        return _key(path, path.stat()) in _TEXTS
+        key = file_key(path, path.stat())
     except OSError:
         return False
+    with LOCK:
+        return key in _TEXTS
+
+
+def _units_chars(out: tuple[list[Unit], str | None]) -> int:
+    return sum(len(t) for _, t in out[0])
 
 
 def read_units(path: Path) -> tuple[list[Unit], str | None]:
     """The text of a document as ``(units, error)``: one unit for a text or HTML file, one per page for a
-    PDF. Kept by ``(path, size, mtime)`` so the pages of one document, and a search, extract it once."""
+    PDF. Kept by file key so the pages of one document, and a search, extract it once."""
+    global _TEXTS_NOW
     try:
         st = path.stat()
     except OSError as exc:
         return [], f"cannot be read: {exc.strerror or 'error'}"
-    key = _key(path, st)
-    hit = _TEXTS.get(key)
-    if hit is not None:
-        _TEXTS.move_to_end(key)
-        return hit
+    key = file_key(path, st)
+    with LOCK:
+        hit = _TEXTS.get(key)
+        if hit is not None:
+            _TEXTS.move_to_end(key)
+            return hit
     try:
         out = _read_units(path, st.st_size)
     except OSError as exc:
         return [], f"cannot be read: {exc.strerror or 'error'}"
-    _TEXTS[key] = out
-    while len(_TEXTS) > _TEXTS_KEPT or (
-        len(_TEXTS) > 1 and sum(len(t) for u, _ in _TEXTS.values() for _, t in u) > _TEXTS_CHARS
-    ):
-        _TEXTS.popitem(last=False)
+    with LOCK:
+        old = _TEXTS.pop(key, None)
+        if old is not None:
+            _TEXTS_NOW -= _units_chars(old)
+        _TEXTS[key] = out
+        _TEXTS_NOW += _units_chars(out)
+        while len(_TEXTS) > 1 and (len(_TEXTS) > _TEXTS_KEPT or _TEXTS_NOW > _TEXTS_CHARS):
+            _TEXTS_NOW -= _units_chars(_TEXTS.popitem(last=False)[1])
     return out
 
 

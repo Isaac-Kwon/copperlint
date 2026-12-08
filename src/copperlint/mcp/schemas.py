@@ -961,14 +961,14 @@ TOOLS: tuple[ToolDef, ...] = (
     ),
     ToolDef(
         "get_project_docs",
-        "Project docs. No args: list, figures hidden (kind=all shows). path: text, or glob to filter. "
-        "query: matching sections. section: hit id, or heading (with path).",
+        "Project docs. No args: list (figures hidden; kind=all). path: text, or glob filter. "
+        "query: find sections. section: hit id, or heading with path.",
         _in(
             {
                 "path": {"type": "string", "minLength": 1, "maxLength": 300},
                 "kind": {"enum": ["text", "datasheet", "figure", "all"]},
-                "query": {"type": "string"},
-                "section": {"type": "string"},
+                "query": {"type": "string", "maxLength": 500},
+                "section": {"type": "string", "maxLength": 300},
                 "cursor": ref("cursor"),
             }
         ),
@@ -978,6 +978,7 @@ TOOLS: tuple[ToolDef, ...] = (
                 "shown": _I,
                 "hidden": {"type": "object"},
                 "hint": _S,
+                "hidden_guesses": arr(_S),
                 "filter": {"type": "object"},
                 "path": _S,
                 "kind": _S,

@@ -1279,7 +1279,7 @@
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Project docs. No args: list, figures hidden (kind=all shows). path: text, or glob to filter. query: matching sections. section: hit id, or heading (with path).",
+    "description": "Project docs. No args: list (figures hidden; kind=all). path: text, or glob filter. query: find sections. section: hit id, or heading with path.",
     "inputSchema": {
       "$defs": {
         "cursor": {
@@ -1311,9 +1311,11 @@
           "type": "string"
         },
         "query": {
+          "maxLength": 500,
           "type": "string"
         },
         "section": {
+          "maxLength": 300,
           "type": "string"
         },
         "session": {
