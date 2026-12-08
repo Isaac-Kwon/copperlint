@@ -109,6 +109,8 @@ DEFS: Final[dict[str, Schema]] = {
                     "properties": {"tool": _S, "args": {"type": "object"}},
                 }
             ),
+            "limit_layer": {"enum": ["instance", "board", "ruleset", "fab", "default"]},
+            "limit_entry": _S,
             "truncated": _B,
         },
         ["id", "rule", "tier", "refs", "measured", "limit", "unit", "hint", "fix"],
@@ -257,6 +259,7 @@ _SUMMARY_OUT = _out(
 
 _VIOLATION_FULL = copy.deepcopy(DEFS["cviolation"])
 _VIOLATION_FULL["properties"]["nets"] = _STRS
+_VIOLATION_FULL["properties"]["limit_source"] = {"type": "object"}
 
 _COUNTS = obj({"new": _I, "resolved": _I, "changed": _I}, ["new", "resolved", "changed"])
 
@@ -409,6 +412,10 @@ TOOLS: Final[tuple[ToolDef, ...]] = (
                         ),
                         "excluded_nets": arr(_S, maxItems=20),
                         "excluded_nets_total": _I,
+                        "overrides": obj(
+                            {k: _I for k in ("applied", "shadowed", "unused", "stale", "inactive")},
+                            ["applied", "shadowed", "unused", "stale", "inactive"],
+                        ),
                         "drc": obj({"state": _S, "hard": _I}, ["state"]),
                     },
                     [

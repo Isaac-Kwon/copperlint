@@ -7,7 +7,7 @@
       "name": "copperlint",
       "version": "0.1.0"
     },
-    "body_hash": "sha256:4b2ba234abfb7ed874a941c105ad08e379d8475d34f7b706ef7747b9555eed5a",
+    "body_hash": "sha256:78c43fb2fde1a55d710e869961dc742ba51d0de276c86c57f030c28f3a95318f",
     "session": null
   },
   "body": {
@@ -48,7 +48,7 @@
             "max_distance_mm": {
               "value": 3.0,
               "source": "intent rules.PROX-DECAP.params.max_distance_mm",
-              "origin": "intent"
+              "origin": "board"
             },
             "max_distance_through_mm": {
               "value": 3.0,
@@ -143,6 +143,13 @@
         "stale": 1,
         "failed": 0
       },
+      "overrides": {
+        "applied": 1,
+        "shadowed": 0,
+        "unused": 0,
+        "stale": 0,
+        "inactive": 0
+      },
       "top": [
         "HARD-OVERLAP:46e9ae63f6b3",
         "PROX-DECAP:141267b6a2eb"
@@ -234,7 +241,35 @@
             }
           }
         ],
-        "intent_entry": "DECAP_MCU_VDD1"
+        "limit_source": {
+          "param": "max_distance_mm",
+          "layer": "instance",
+          "entry": "proximity_rules/DECAP_MCU_VDD1",
+          "key": "pair:/5d1e7c2a-0000-4000-8000-000000000010|/5d1e7c2a-0000-4000-8000-000000000001#14",
+          "keys": [
+            "pair:/5d1e7c2a-0000-4000-8000-000000000010|/5d1e7c2a-0000-4000-8000-000000000001#14",
+            "pair:/5d1e7c2a-0000-4000-8000-000000000010|/5d1e7c2a-0000-4000-8000-000000000001",
+            "pin:/5d1e7c2a-0000-4000-8000-000000000001#14",
+            "part:/5d1e7c2a-0000-4000-8000-000000000010",
+            "part:/5d1e7c2a-0000-4000-8000-000000000001",
+            "net:+3V3"
+          ],
+          "cited": false
+        }
+      }
+    ],
+    "overrides": [
+      {
+        "entry": "proximity_rules/DECAP_MCU_VDD1",
+        "rule": "PROX-DECAP",
+        "param": "max_distance_mm",
+        "key": "pair:/5d1e7c2a-0000-4000-8000-000000000010|/5d1e7c2a-0000-4000-8000-000000000001#14",
+        "value": 2.0,
+        "unit": "mm",
+        "state": "applied",
+        "cited": false,
+        "citations": [],
+        "source": "human"
       }
     ],
     "manual": [

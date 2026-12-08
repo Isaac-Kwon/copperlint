@@ -58,7 +58,7 @@
       }
     },
     "rules": {
-      "description": "Rule parameter overrides: `rules.<RULE-ID>.params.<name>`. Only entries with status approved are used; a ruleset override (the command line's --param RULE.name=value) beats them, and the rule's own default is used for every parameter not set here. Values are in the unit the rule's parameter declares (see the report's ruleset.rules[*].params). The report prints the value used and its source.",
+      "description": "Rule parameter overrides: `rules.<RULE-ID>.params.<name>`. Only entries with status approved are used; they beat a ruleset override (the command line's --param RULE.name=value), which beats the rule's own default. A per-instance value (`limits`) beats this. Values are in the unit the rule's parameter declares (see the report's ruleset.rules[*].params). The report prints the value used and its source.",
       "type": "object",
       "propertyNames": {"$ref": "#/$defs/ruleId"},
       "additionalProperties": {"$ref": "#/$defs/ruleParams"}
@@ -115,13 +115,18 @@
     },
     "thermal_pairs": {"type": "array", "items": {"$ref": "#/$defs/thermalPair"}},
     "locks": {"description": "Components locked by intent (in addition to KiCad locks).", "type": "array", "items": {"$ref": "#/$defs/lock"}},
+    "limits": {
+      "description": "Per-instance values of rule parameters: `rule.param` on one part, pin, net, pair of parts or pins, or intent entry. An approved entry beats the board-level value (`rules.<RULE-ID>.params`), which beats the command line and the rule's default; the report lists each one used (`overrides`, `limit_source`). Entries naming a part may carry `bound`; when the part changes the entry goes stale and is not applied.",
+      "type": "array",
+      "items": {"$ref": "#/$defs/limit"}
+    },
     "attestations": {"type": "array", "items": {"$ref": "#/$defs/attestation"}}
   },
   "$defs": {
     "hash": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
     "alias": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_+-]*$"},
-    "componentToken": {"description": "Alias or reference designator.", "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_+-]*$"},
-    "pinToken": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_+-]*\\.[^\\s]+$"},
+    "componentToken": {"description": "Alias, reference designator, or a resolved component id (`/` symbol path, `fp:` footprint uuid).", "type": "string", "pattern": "^([A-Za-z_][A-Za-z0-9_+-]*|(/[0-9A-Za-z-]+)+|fp:[0-9A-Za-z-]+)$"},
+    "pinToken": {"description": "<component token>.<pad number or pin function>, split at the first dot.", "type": "string", "pattern": "^([A-Za-z_][A-Za-z0-9_+-]*|(/[0-9A-Za-z-]+)+|fp:[0-9A-Za-z-]+)\\.[^\\s]+$"},
     "entryId": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_-]*$"},
     "ruleId": {"type": "string", "pattern": "^[A-Z][A-Z0-9]*(-[A-Za-z0-9_]+)*$"},
     "status": {"enum": ["proposed", "approved"]},
@@ -149,6 +154,7 @@
         "provenance": {"$ref": "#/$defs/provenance"},
         "status": {"$ref": "#/$defs/status"},
         "note": {"type": "string"},
+        "citations": {"type": "array", "maxItems": 5, "items": {"$ref": "#/$defs/citation"}},
         "params": {
           "type": "object",
           "minProperties": 1,
@@ -178,7 +184,69 @@
         "id": {"$ref": "#/$defs/entryId"},
         "provenance": {"$ref": "#/$defs/provenance"},
         "status": {"$ref": "#/$defs/status"},
-        "note": {"type": "string"}
+        "note": {"type": "string"},
+        "citations": {"type": "array", "maxItems": 5, "items": {"$ref": "#/$defs/citation"}},
+        "bound": {"$ref": "#/$defs/binding"}
+      }
+    },
+    "citation": {
+      "description": "Where a value comes from: a document by content hash, page and a verbatim quote. The checkable form of `provenance.evidence`; a verifier recomputes whether the quote is on the page, the result is not stored here.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["quote"],
+      "anyOf": [{"required": ["doc"]}, {"required": ["ref_text"]}],
+      "properties": {
+        "doc": {"description": "sha256 of the document bytes.", "$ref": "#/$defs/hash"},
+        "url": {"type": "string", "maxLength": 2048},
+        "title": {"type": "string", "maxLength": 200},
+        "mpn": {"description": "Part number the document is for.", "type": "string", "maxLength": 100},
+        "page": {"description": "1-based PDF page index (not the printed page label); absent for HTML.", "type": "integer", "minimum": 1},
+        "quote": {"description": "Verbatim text from that page.", "type": "string", "minLength": 12, "maxLength": 600},
+        "ref_text": {"description": "Bibliographic text when there is no document file; never auto-approvable.", "type": "string", "maxLength": 200}
+      }
+    },
+    "binding": {
+      "description": "What an entry that names parts is bound to: component id to part fingerprint. When a part no longer matches, the entry is stale and is not applied.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["parts"],
+      "properties": {
+        "parts": {
+          "type": "object",
+          "propertyNames": {"pattern": "^((/[0-9A-Za-z-]+)+|fp:[0-9A-Za-z-]+)$"},
+          "additionalProperties": {"$ref": "#/$defs/hash"}
+        }
+      }
+    },
+    "instanceSelector": {
+      "description": "Exactly one of: a part, a pin (every pad with that number, else with that pin function), a net, a pair of parts or pins, or an intent entry (`<section>/<id>`).",
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "maxProperties": 1,
+      "properties": {
+        "part": {"$ref": "#/$defs/componentToken"},
+        "pin": {"$ref": "#/$defs/pinToken"},
+        "net": {"type": "string", "minLength": 1},
+        "pair": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "items": {"anyOf": [{"$ref": "#/$defs/componentToken"}, {"$ref": "#/$defs/pinToken"}]}
+        },
+        "group": {"type": "string", "pattern": "^[a-z_]+/[A-Za-z][A-Za-z0-9_-]*$"}
+      }
+    },
+    "limit": {
+      "allOf": [{"$ref": "#/$defs/entryBase"}],
+      "type": "object",
+      "required": ["rule", "param", "value", "on"],
+      "unevaluatedProperties": false,
+      "properties": {
+        "rule": {"$ref": "#/$defs/ruleId"},
+        "param": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"},
+        "value": {"description": "In the unit the rule's parameter declares.", "type": ["number", "string", "boolean"]},
+        "on": {"$ref": "#/$defs/instanceSelector"}
       }
     },
     "group": {
@@ -247,7 +315,14 @@
       "unevaluatedProperties": false,
       "properties": {
         "pins": {"description": "Ordered; the loop polygon follows this order and closes back to the first pin.", "type": "array", "minItems": 3, "items": {"$ref": "#/$defs/pinToken"}},
-        "params": {"type": "object"}
+        "params": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "mode": {"enum": ["auto", "placement", "routed"]},
+            "max_area_mm2": {"description": "Loop area limit; 0 = no limit.", "type": "number", "minimum": 0}
+          }
+        }
       }
     },
     "netClass": {

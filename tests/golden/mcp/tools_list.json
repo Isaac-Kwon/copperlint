@@ -970,6 +970,18 @@
                 "null"
               ]
             },
+            "limit_entry": {
+              "type": "string"
+            },
+            "limit_layer": {
+              "enum": [
+                "instance",
+                "board",
+                "ruleset",
+                "fab",
+                "default"
+              ]
+            },
             "magnitude_mm": {
               "type": "number"
             },
@@ -1291,6 +1303,34 @@
                   ],
                   "type": "object"
                 },
+                "overrides": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "applied": {
+                      "type": "integer"
+                    },
+                    "inactive": {
+                      "type": "integer"
+                    },
+                    "shadowed": {
+                      "type": "integer"
+                    },
+                    "stale": {
+                      "type": "integer"
+                    },
+                    "unused": {
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "applied",
+                    "shadowed",
+                    "unused",
+                    "stale",
+                    "inactive"
+                  ],
+                  "type": "object"
+                },
                 "soft_cost": {
                   "type": "number"
                 },
@@ -1512,6 +1552,21 @@
                     "number",
                     "null"
                   ]
+                },
+                "limit_entry": {
+                  "type": "string"
+                },
+                "limit_layer": {
+                  "enum": [
+                    "instance",
+                    "board",
+                    "ruleset",
+                    "fab",
+                    "default"
+                  ]
+                },
+                "limit_source": {
+                  "type": "object"
                 },
                 "magnitude_mm": {
                   "type": "number"
@@ -2118,6 +2173,18 @@
                 "null"
               ]
             },
+            "limit_entry": {
+              "type": "string"
+            },
+            "limit_layer": {
+              "enum": [
+                "instance",
+                "board",
+                "ruleset",
+                "fab",
+                "default"
+              ]
+            },
             "magnitude_mm": {
               "type": "number"
             },
@@ -2645,6 +2712,18 @@
               "type": [
                 "number",
                 "null"
+              ]
+            },
+            "limit_entry": {
+              "type": "string"
+            },
+            "limit_layer": {
+              "enum": [
+                "instance",
+                "board",
+                "ruleset",
+                "fab",
+                "default"
               ]
             },
             "magnitude_mm": {
@@ -3238,6 +3317,18 @@
               "type": [
                 "number",
                 "null"
+              ]
+            },
+            "limit_entry": {
+              "type": "string"
+            },
+            "limit_layer": {
+              "enum": [
+                "instance",
+                "board",
+                "ruleset",
+                "fab",
+                "default"
               ]
             },
             "magnitude_mm": {

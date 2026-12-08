@@ -55,7 +55,7 @@ from copperlint.intent.entries import (
 )
 from copperlint.intent.evidence import CitationCheck
 from copperlint.rules.base import Rule
-from copperlint.rules.params import ParamError, check_value
+from copperlint.rules.params import ParamError, analyse_overrides, check_value, selector_kind
 from copperlint.rules.tokens import resolve
 
 SCHEMA_PATH: Final = Path(__file__).resolve().parents[3] / "schemas" / "intent.schema.json"
@@ -67,11 +67,17 @@ _MACHINE_NAMES: Final = re.compile(r"^(ai|claude|gpt|gemini|llm|bot|policy|auto|
 
 
 class _PlainLoader(yaml.SafeLoader):
-    """Keeps timestamps as strings, as the intent schema expects."""
+    """Keeps timestamps as strings, as the intent schema expects, and reads booleans as YAML 1.2 does:
+    only ``true`` and ``false``, so a key named ``on`` (a ``limits`` selector) stays a string."""
 
 
+_TRUE_FALSE = re.compile(r"^(?:true|True|TRUE|false|False|FALSE)$")
 _PlainLoader.yaml_implicit_resolvers = {
-    k: [(tag, rx) for tag, rx in v if tag != "tag:yaml.org,2002:timestamp"]
+    k: [
+        (tag, _TRUE_FALSE if tag == "tag:yaml.org,2002:bool" else rx)
+        for tag, rx in v
+        if tag != "tag:yaml.org,2002:timestamp"
+    ]
     for k, v in yaml.SafeLoader.yaml_implicit_resolvers.items()
 }
 
@@ -309,6 +315,7 @@ class _Checker:
         self.conflicts()
         self.frame()
         self.params()
+        self.limits()
         self.attestations()
         self.approval_state()
         self.out += citation_findings(self.entries, static=self.static, cited_checks=self.ctx.cited_checks)
@@ -800,6 +807,66 @@ class _Checker:
                     check_params(rid, as_map(e.entry.get("params")), f"{e.path}.params", e.ref)
         for rid in sorted(as_map(as_map(self.doc.get("priorities")).get("rules"))):
             rule_known(rid, f"priorities.rules.{rid}", None)
+
+    # ---- per-instance limits
+    def limits(self) -> None:
+        """``limits`` entries: rule, parameter, value type and selector kind need no board; resolving the
+        selector, stale bindings and conflicts need one."""
+        implemented = {r.id: r for r in self.ctx.rules}
+        known = set(implemented) | set(self.ctx.catalog_ids)
+        for e in self.entries:
+            if e.kind != "limits":
+                continue
+            rid, name = str(e.entry.get("rule")), str(e.entry.get("param"))
+            if known and rid not in known:
+                self.add("error", "unknown-rule", f"{e.path}.rule", f"no rule {rid}", e.ref)
+                continue
+            rule = implemented.get(rid)
+            if rule is None:
+                continue
+            p = rule.params.get(name)
+            if p is None:
+                self.add(
+                    "error",
+                    "unknown-param",
+                    f"{e.path}.param",
+                    f"{rid} has no parameter {name!r}; it has {', '.join(sorted(rule.params)) or 'none'}",
+                    e.ref,
+                )
+                continue
+            kind = selector_kind(e.entry.get("on"))
+            if not p.keys:
+                self.add(
+                    "error",
+                    "override-bad-key",
+                    f"{e.path}.param",
+                    f"{rid}.{name} takes no per-instance value yet",
+                    e.ref,
+                )
+            elif kind is not None and kind not in p.keys:
+                self.add(
+                    "error",
+                    "override-bad-key",
+                    f"{e.path}.on",
+                    f"{rid}.{name} takes no {kind} selector (it takes: {', '.join(sorted(p.keys))})",
+                    e.ref,
+                )
+            try:
+                check_value(rid, name, p, e.entry.get("value"))
+            except ParamError as exc:
+                self.add("error", "bad-param-value", f"{e.path}.value", str(exc), e.ref)
+        if self.static is None:
+            return
+        analysis = analyse_overrides(self.static, self.doc, self.ctx.rules, statuses=("approved", "proposed"))
+        paths = {e.ref: e for e in self.entries if e.kind == "limits"}
+        for prob in analysis.problems:
+            ent = paths.get(prob.entry)
+            if prob.code == "override-unresolved" and ent is not None:
+                self.add(self.soft(ent), prob.code, ent.path + ".on", prob.detail, prob.entry)
+            elif prob.code == "entry-stale" and ent is not None:
+                self.add("warning", prob.code, ent.path + ".bound", prob.detail, prob.entry)
+            elif prob.code == "override-conflict":
+                self.add("warning", prob.code, prob.path or "limits", prob.detail, prob.entry)
 
     # ---- attestations
     def attestations(self) -> None:

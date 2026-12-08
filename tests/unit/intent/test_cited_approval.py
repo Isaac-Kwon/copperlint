@@ -13,7 +13,6 @@ from cited_support import (
     board_with_parts,
     intent_with,
     limit_entry,
-    limits_kind,  # noqa: F401  (fixture)
     make_store,
     unit_info,
 )
@@ -39,7 +38,6 @@ from copperlint.intent.evidence import LimitFacts, cited_ok, stale_parts
 from copperlint.io.documents import check_entry_citations
 
 AT = "2026-12-08T10:00:00Z"
-pytestmark = pytest.mark.usefixtures("limits_kind")
 FACTS = LimitFacts("mm", "lower", baseline=3.0)
 NOT_PYPDF = "needs the child-process extractor"
 

@@ -9,7 +9,7 @@ mount-side courtyard, so a part without one is listed as unknown for that check.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from fractions import Fraction
 from typing import Any
 
@@ -26,6 +26,7 @@ from copperlint.core.units import (
 from copperlint.rules.base import (
     Delta,
     FixAction,
+    Limit,
     Move,
     Param,
     Priority,
@@ -39,6 +40,7 @@ from copperlint.rules.base import (
 from copperlint.rules.builtin._courtyard import Piece, ShapeCache, group_box
 from copperlint.rules.builtin._intent import approved, resolve_token
 from copperlint.rules.builtin._outline import round_sqrt
+from copperlint.rules.params import part_key, with_overrides
 from copperlint.rules.registry import REGISTRY
 
 Pose = tuple[int, int, int, int]
@@ -58,6 +60,9 @@ class Anchor:
     tol: int | None  # nm; None = rule default
     rot_deg: float | None
     side_name: str | None
+    rot_tol: int | None = None  # mdeg; None = rule default
+    tol_ref: Limit | None = None
+    rot_ref: Limit | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -111,6 +116,25 @@ def parse_anchors(static: BoardStatic, intent: Mapping[str, Any]) -> list[Anchor
     return out
 
 
+def resolve_limits(
+    static: BoardStatic, anchors: Sequence[Anchor], ctx: RuleContext, params: Mapping[str, Param]
+) -> list[Anchor]:
+    """The anchors with their position and rotation tolerances read through ``ctx.limit_for``
+    (per part: an approved ``limits`` entry or the anchor's own ``tolerance_mm``, else the board value)."""
+    out: list[Anchor] = []
+    for a in anchors:
+        if a.row is None:
+            out.append(a)
+            continue
+        keys = (part_key(static.footprints[a.row]),)
+        tol = ctx.limit_for("tolerance_mm", params, keys)
+        rot = ctx.limit_for("rot_tol_mdeg", params, keys)
+        out.append(
+            replace(a, tol=mm_to_nm(float(tol.value)), rot_tol=int(rot.value), tol_ref=tol, rot_ref=rot)
+        )
+    return out
+
+
 def _radius(cache: ShapeCache, i: int, pose: Pose) -> int:
     """Half the diagonal of the part's courtyard box, else of its pad boxes; 0 when it has neither."""
     x, y, rot, side = pose
@@ -144,6 +168,7 @@ def check_anchor(
     i = a.row
     x, y, rot, side = pose
     tol = a.tol if a.tol is not None else tol_default
+    rot_tol = a.rot_tol if a.rot_tol is not None else rot_tol
     out: list[_Result] = []
     if a.at is not None:
         dx, dy = x - a.at[0], y - a.at[1]
@@ -201,12 +226,21 @@ class HardAnchor:
     version = 1
     default_priority: Priority | None = None
     params: Mapping[str, Param] = {
-        "rot_tol_mdeg": Param(0, "mdeg", "provisional default: rotations are discrete, so exact", minimum=0),
+        "rot_tol_mdeg": Param(
+            0,
+            "mdeg",
+            "provisional default: rotations are discrete, so exact",
+            minimum=0,
+            keys=frozenset({"part"}),
+            stricter="lower",
+        ),
         "tolerance_mm": Param(
             0.05,
             "mm",
             "provisional default: about half of a typical 0.1 mm connector tolerance",
             minimum=0.0,
+            keys=frozenset({"part"}),
+            stricter="lower",
         ),
     }
     needs: frozenset[str] = frozenset()
@@ -224,9 +258,10 @@ class HardAnchor:
         intent: Mapping[str, Any],
         ctx: RuleContext,
     ) -> RuleState:
+        ctx = with_overrides(ctx, static, intent, self.params)
         tol, rot_tol = self._tolerances(ctx)
         by_row: dict[int, list[Anchor]] = {}
-        for a in parse_anchors(static, intent):
+        for a in resolve_limits(static, parse_anchors(static, intent), ctx, self.params):
             if a.row is not None:
                 by_row.setdefault(a.row, []).append(a)
         o = placement.outline.outer.pts
@@ -251,7 +286,8 @@ class HardAnchor:
         st = self.prepare(static, placement, routing, intent, ctx)
         assert isinstance(st, _State)
         out: list[Violation] = []
-        for a in parse_anchors(static, intent):
+        ctx = with_overrides(ctx, static, intent, self.params)
+        for a in resolve_limits(static, parse_anchors(static, intent), ctx, self.params):
             if a.row is None:
                 ctx.unknown(
                     "other", f"{self.id}: component {a.token!r} of anchor {a.entry!r} not found", ids=()
@@ -282,6 +318,9 @@ class HardAnchor:
                         r.at,
                         magnitude=r.magnitude,
                         side=_side_of(placement, i),
+                        limit_ref=(a.rot_ref if r.check == "rot" else a.tol_ref)
+                        if r.check != "side"
+                        else None,
                         extra={
                             "ref": fp.ref,
                             "check": r.check,

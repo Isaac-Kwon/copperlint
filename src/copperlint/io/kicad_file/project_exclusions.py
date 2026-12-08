@@ -26,7 +26,7 @@ SOURCE: Final = "kicad_drc_exclusion"
 """Provenance source of every approval or proposal derived from an exclusion."""
 
 OVERLAP_RULE: Final = "HARD-OVERLAP"
-OVERLAP_PARAM: Final = "exempt_pairs"
+OVERLAP_PARAM: Final = "exempt"
 MAPPED_TYPES: Final[Mapping[str, str]] = {"courtyards_overlap": OVERLAP_RULE}
 """DRC type to the native rule whose finding the exclusion approves."""
 
@@ -196,50 +196,55 @@ def resolve_exclusions(static: BoardStatic, project: ProjectExclusions) -> Exclu
     )
 
 
-def approval_entry(pairs: Sequence[ExemptedPair], *, status: str) -> dict[str, Any]:
-    """An intent ``rules.HARD-OVERLAP`` entry exempting ``pairs``; ``status`` is approved or proposed.
+def exemption_entries(
+    pairs: Sequence[ExemptedPair],
+    *,
+    status: str,
+    tokens: Sequence[tuple[str, str]] | None = None,
+    derived: bool = False,
+) -> list[dict[str, Any]]:
+    """One intent ``limits`` entry per pair: ``HARD-OVERLAP.exempt = true`` on the pair.
 
-    The board author's approval is the exclusion in the project file, so the entry names that as its
-    evidence; ``by`` stays ``auto`` because copperlint, not a person, wrote the entry.
+    ``tokens`` names the two parts of each pair (component aliases; default the component ids, which
+    resolve without an alias). The board author's approval is the exclusion in the project file, so the
+    entry names that as its evidence; ``by`` stays ``auto`` because copperlint, not a person, wrote it.
+    ``derived`` entries are the run's own view of the project file: they carry the report name
+    ``kicad/drc_exclusion#<n>`` and are never written to the intent file.
     """
-    return {
-        "provenance": {
-            "by": "auto",
-            "source": SOURCE,
-            "evidence": f"{len(pairs)} courtyards_overlap exclusion(s) recorded in the KiCad project file",
-        },
-        "status": status,
-        "note": "; ".join(
-            f"{p.refs[0]}|{p.refs[1]}" + (f": {p.comment}" if p.comment else "") for p in pairs
-        ),
-        "params": {OVERLAP_PARAM: ",".join(f"{p.keys[0]}|{p.keys[1]}" for p in pairs)},
-    }
+    out: list[dict[str, Any]] = []
+    for n, p in enumerate(pairs):
+        a, b = tokens[n] if tokens is not None else p.keys
+        entry: dict[str, Any] = {
+            "id": f"DRC_EXCL_{n}",
+            "rule": OVERLAP_RULE,
+            "param": OVERLAP_PARAM,
+            "value": True,
+            "on": {"pair": [a, b]},
+            "provenance": {
+                "by": "auto",
+                "source": SOURCE,
+                "evidence": "courtyards_overlap exclusion recorded in the KiCad project file"
+                + (f": {p.comment}" if p.comment else ""),
+            },
+            "status": status,
+        }
+        if p.comment:
+            entry["note"] = f"{p.refs[0]}|{p.refs[1]}: {p.comment}"
+        if derived:
+            entry["ref"] = f"kicad/drc_exclusion#{n}"
+        out.append(entry)
+    return out
 
 
 def apply_to_intent(intent: Mapping[str, Any], outcome: ExclusionOutcome) -> dict[str, Any]:
-    """A copy of ``intent`` with the exempted pairs approved on HARD-OVERLAP.
+    """A copy of ``intent`` with the exempted pairs added to ``limits`` as approved ``exempt`` values.
 
-    A pair list the intent already approved is kept and extended (its provenance stays, the note says
-    where the extra pairs came from). An intent entry that is not approved is replaced, because the rule
-    would ignore it anyway.
+    The entries are the run's own: the report names them ``kicad/drc_exclusion#<n>`` and the intent
+    file is never changed.
     """
     doc: dict[str, Any] = {k: v for k, v in intent.items()}
     if not outcome.pairs:
         return doc
-    rules: dict[str, Any] = dict(doc.get("rules") or {})
-    entry = approval_entry(outcome.pairs, status="approved")
-    old: Any = rules.get(OVERLAP_RULE)
-    if isinstance(old, dict) and old.get("status") == "approved":  # pyright: ignore[reportUnknownMemberType]
-        merged: dict[str, Any] = dict(old)  # pyright: ignore[reportUnknownArgumentType]
-        params: dict[str, Any] = dict(merged.get("params") or {})
-        have = str(params.get(OVERLAP_PARAM, ""))
-        extra = str(entry["params"][OVERLAP_PARAM])
-        params[OVERLAP_PARAM] = f"{have},{extra}" if have else extra
-        merged["params"] = params
-        merged["note"] = "; ".join(
-            x for x in (str(merged.get("note", "")), f"{SOURCE}: {entry['note']}") if x
-        )
-        entry = merged
-    rules[OVERLAP_RULE] = entry
-    doc["rules"] = rules
+    mine = [e for e in doc.get("limits") or [] if isinstance(e, dict)]
+    doc["limits"] = [*mine, *exemption_entries(outcome.pairs, status="approved", derived=True)]
     return doc

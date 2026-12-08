@@ -7,12 +7,10 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-import pytest
 from intent_support import SYM, board, doc, prov
 from support.mkpdf import SAMPLE_PAGES, make_pdf
 
 from copperlint.core.model import BoardStatic
-from copperlint.intent import entries
 from copperlint.intent.evidence import Stricter, bind_parts
 from copperlint.io.documents import DocStore
 
@@ -65,10 +63,3 @@ def intent_with(entry: dict[str, Any]) -> dict[str, Any]:
     d = doc()
     d["limits"] = [entry]
     return d
-
-
-@pytest.fixture
-def limits_kind(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Until the ``limits`` section is part of the entry kinds, add it for the test."""
-    if "limits" not in entries.LIST_KINDS:
-        monkeypatch.setattr(entries, "LIST_KINDS", (*entries.LIST_KINDS, "limits"))

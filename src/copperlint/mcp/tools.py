@@ -266,6 +266,13 @@ def compact_violation(
     for k in ("at_mm", "magnitude_mm", "cost", "side", "pins"):
         if v.get(k) is not None:
             out[k] = v[k]
+    src = v.get("limit_source")
+    if isinstance(src, Mapping):
+        out["limit_layer"] = src["layer"]
+        if src.get("entry"):
+            out["limit_entry"] = src["entry"]
+        if full:
+            out["limit_source"] = dict(src)
     if include_ids or full:
         out["ids"] = list(v.get("ids", []))
     if full:
@@ -500,6 +507,10 @@ def _lint_summary(body: Mapping[str, Any], info: Mapping[str, Any]) -> JsonDict:
         "coverage": {k: int(cov.get(k, 0)) for k in ("checked", "catalog_rows", "manual")},
         "excluded_nets": nets[:20],
         "excluded_nets_total": len(nets),
+        "overrides": {
+            k: int(sm.get("overrides", {}).get(k, 0))
+            for k in ("applied", "shadowed", "unused", "stale", "inactive")
+        },
         "drc": drc,
     }
 

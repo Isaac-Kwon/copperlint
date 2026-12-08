@@ -10,6 +10,9 @@ A token is an alias of the intent's ``components`` table, or a bare reference de
   names nothing.
 
 A token that is not an alias is read as a reference designator, with the same ambiguity rule.
+
+A token that starts with ``/`` is a resolved symbol path and one that starts with ``fp:`` a footprint
+uuid (the part's own id, as used in reports and by derived entries); neither needs an alias.
 """
 
 from __future__ import annotations
@@ -49,6 +52,13 @@ def _by_ref(static: BoardStatic, ref: str) -> tuple[int | None, str | None]:
 def resolve(static: BoardStatic, intent: Mapping[str, Any], token: str) -> Resolution:
     """Resolve ``token`` and say how."""
     index = static.index
+    if token.startswith(("/", "fp:")):
+        found = index.get(token)
+        return (
+            Resolution(found, "sym_path" if token.startswith("/") else "fp_uuid")
+            if found is not None
+            else Resolution(None, None, f"no component with id {token}")
+        )
     alias = _as_map(_as_map(intent.get("components")).get(token))
     if not alias:
         row, note = _by_ref(static, token)

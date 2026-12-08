@@ -21,6 +21,8 @@ from copperlint.core.units import div_round, mm_to_nm, nm2_to_mm2, nm_to_mm
 from copperlint.rules.base import (
     Delta,
     FixAction,
+    KeyKind,
+    Limit,
     Move,
     Param,
     Priority,
@@ -42,14 +44,32 @@ from copperlint.rules.builtin._courtyard import (
     set_row_boxes,
 )
 from copperlint.rules.builtin._parts import fact_roles, has_nets, is_marker
+from copperlint.rules.params import pair_key, part_key, with_overrides
 from copperlint.rules.registry import REGISTRY
-from copperlint.rules.tokens import resolve_token
 
 NUDGE_MARGIN_NM = 1_000
 _SIDE_NAME: tuple[Side, Side] = ("top", "bottom")
 
 Term = tuple[int, int]
 Adjacency = Mapping[int, Mapping[int, Term]]
+Pair = tuple[int, int]
+
+
+@dataclass(frozen=True, slots=True)
+class _Pen:
+    """The deepest penetration (nm) below which an overlap is noise: the board value, and the pairs an
+    approved per-instance value changes."""
+
+    default: int
+    ref: Limit
+    over: Mapping[Pair, int]
+    refs: Mapping[Pair, Limit]
+
+    def of(self, pair: Pair) -> int:
+        return self.over.get(pair, self.default)
+
+    def ref_of(self, pair: Pair) -> Limit:
+        return self.refs.get(pair, self.ref)
 
 
 @dataclass(frozen=True)
@@ -63,7 +83,7 @@ class _State(RuleState):
     adj: Adjacency
     exempt: frozenset[tuple[int, int]]
     min_area: int
-    min_pen: int
+    min_pen: _Pen
     skip: tuple[bool, ...]
     """Rows that never take part (markers)."""
 
@@ -88,7 +108,7 @@ def _terms_for(
     lookup: tuple[Placed, ...],
     exempt: frozenset[tuple[int, int]],
     min_area: int,
-    min_pen: int,
+    min_pen: _Pen,
     skip: tuple[bool, ...],
 ) -> dict[tuple[int, int], Term]:
     """Non-zero pair terms of the rows in ``moved`` against every other row (pairs between two moved rows
@@ -109,7 +129,7 @@ def _terms_for(
             pair = (r, j) if r < j else (j, r)
             if pair in exempt:
                 continue
-            t = _pair_term(min_area, min_pen, p, moved.get(j) or lookup[j])
+            t = _pair_term(min_area, min_pen.of(pair), p, moved.get(j) or lookup[j])
             if t[0]:
                 out[pair] = t
     return out
@@ -123,9 +143,17 @@ def _adjacency(terms: Mapping[tuple[int, int], Term]) -> dict[int, dict[int, Ter
     return adj
 
 
+_KEYS: frozenset[KeyKind] = frozenset({"pair", "part"})
+
 PARAMS: Mapping[str, Param] = {
-    # exempt_pairs is written ``A|B,C|D``: a footprint key, intent alias or reference on each side.
-    "exempt_pairs": Param("", "pairs", "provisional default: none; shield cans and alternative footprints"),
+    "exempt": Param(
+        False,
+        "none",
+        "instance only: the pair (or every pair of the part) is meant to overlap, e.g. a shield can or a "
+        "socketed module; set by a limits entry or a KiCad DRC exclusion",
+        keys=_KEYS,
+        board=False,
+    ),
     "min_area_nm2": Param(0, "nm2", "provisional default: any positive overlap counts", minimum=0),
     "min_penetration_mm": Param(
         0.05,
@@ -133,6 +161,8 @@ PARAMS: Mapping[str, Param] = {
         "courtyards are drawn on a 0.01 mm grid; of 84 overlaps on 15 public boards 16 were 0.05 mm or "
         "less deep (largest 0.049 mm), all of them rounding and library noise",
         minimum=0.0,
+        keys=_KEYS,
+        stricter="lower",
     ),
     "exempt_markers": Param(
         True,
@@ -154,20 +184,43 @@ class HardOverlap:
     # ------------------------------------------------------------------ state
 
     @staticmethod
-    def _exempt(
-        static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext
-    ) -> frozenset[tuple[int, int]]:
-        """Pairs named by ``exempt_pairs`` (``A|B,C|D``; each side an alias, reference or footprint key)."""
-        out: set[tuple[int, int]] = set()
-        for item in str(ctx.param("exempt_pairs", PARAMS)).split(","):
-            a, bar, b = item.strip().partition("|")
-            if not bar:
-                continue
-            ia = static.index.get(a.strip(), resolve_token(static, intent, a.strip()))
-            ib = static.index.get(b.strip(), resolve_token(static, intent, b.strip()))
-            if ia is not None and ib is not None and ia != ib:
-                out.add((min(ia, ib), max(ia, ib)))
-        return frozenset(out)
+    def _instance(static: BoardStatic, ctx: RuleContext) -> tuple[frozenset[tuple[int, int]], _Pen]:
+        """Exempt pairs and per-pair penetration limits from the approved per-instance values.
+
+        Only parts and pairs some override names are looked up (``limit_for`` with the pair, then each
+        part), so the cost does not grow with the square of the board.
+        """
+        fps = static.footprints
+        parts: set[int] = set()
+        pairs: set[Pair] = set()
+        index = ctx.overrides
+        if index is not None:
+            for rule, param, key in index.table:
+                if rule != "HARD-OVERLAP" or param not in ("exempt", "min_penetration_mm"):
+                    continue
+                if key.kind == "part":
+                    row = static.index.get(key.value)
+                    if row is not None:
+                        parts.add(row)
+                elif key.kind == "pair":
+                    ends = [static.index.get(v.partition("#")[0]) for v in key.value.split("|")]
+                    if len(ends) == 2 and ends[0] is not None and ends[1] is not None and ends[0] != ends[1]:
+                        pairs.add((min(ends[0], ends[1]), max(ends[0], ends[1])))
+        for r in parts:
+            pairs.update((min(r, j), max(r, j)) for j in range(len(fps)) if j != r)
+        exempt: set[Pair] = set()
+        over: dict[Pair, int] = {}
+        refs: dict[Pair, Limit] = {}
+        for i, j in sorted(pairs):
+            keys = (pair_key(part_key(fps[i]), part_key(fps[j])), part_key(fps[i]), part_key(fps[j]))
+            if ctx.limit_for("exempt", PARAMS, keys).value is True:
+                exempt.add((i, j))
+            lim = ctx.limit_for("min_penetration_mm", PARAMS, keys)
+            if lim.layer == "instance":
+                over[(i, j)] = mm_to_nm(float(lim.value))
+                refs[(i, j)] = lim
+        base = ctx.limit_for("min_penetration_mm", PARAMS)
+        return frozenset(exempt), _Pen(mm_to_nm(float(base.value)), base, over, refs)
 
     def prepare(
         self,
@@ -177,6 +230,7 @@ class HardOverlap:
         intent: Mapping[str, Any],
         ctx: RuleContext,
     ) -> RuleState:
+        ctx = with_overrides(ctx, static, intent, PARAMS)
         n = len(static.footprints)
         cache = ShapeCache(static)
         xs, ys = placement.x.tolist(), placement.y.tolist()
@@ -185,9 +239,8 @@ class HardOverlap:
         boxes = empty_box_arrays(n)
         for i, p in enumerate(placed):
             set_row_boxes(boxes, i, p)
-        exempt = self._exempt(static, intent, ctx)
+        exempt, min_pen = self._instance(static, ctx)
         min_area = int(ctx.param("min_area_nm2", PARAMS))
-        min_pen = mm_to_nm(float(ctx.param("min_penetration_mm", PARAMS)))
         skip = self._markers(static, ctx)
         terms = _terms_for(boxes, dict(enumerate(placed)), placed, exempt, min_area, min_pen, skip)
         return _State(
@@ -240,7 +293,7 @@ class HardOverlap:
                     if not ga or not gb:
                         continue
                     o = groups_overlap(ga, gb)
-                    if o.area <= st.min_area or o.pen < st.min_pen:
+                    if o.area <= st.min_area or o.pen < st.min_pen.of((i, j)):
                         continue
                     ids = (st.keys[i], st.keys[j])
                     disc = _SIDE_NAME[s]
@@ -257,6 +310,7 @@ class HardOverlap:
                             at,
                             magnitude=o.pen,
                             side=disc,
+                            limit_ref=st.min_pen.ref_of((i, j)),
                             extra=self._fix_for(st, i, j, o, a_wins=st.locked[j] and not st.locked[i]),
                         )
                     )

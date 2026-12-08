@@ -254,3 +254,28 @@ def test_accounting_per_mcp_session(env: Env) -> None:
     assert row["chars_out"]["get_board_summary"] > 0 and row["chars_in"]["apply_actions"] > 0
     c.http("DELETE")
     assert env.daemon.mcp_sessions.snapshot() == []
+
+
+def test_first_page_reports_override_counts(make_env: MakeEnv) -> None:
+    e = make_env(parts=many())
+    c = e.client()
+    e.open_board(c)
+    first = c.ok("get_lint_report", top=50)
+    assert "overrides" in first["summary"]
+
+
+def test_compact_violation_carries_limit_layer() -> None:
+    from copperlint.mcp.tools import compact_violation
+
+    v = {
+        "id": "PROX-DECAP:x",
+        "rule": "PROX-DECAP",
+        "tier": "SOFT",
+        "measured": 5.0,
+        "limit": 4.0,
+        "limit_source": {"layer": "board", "entry": "limits/1"},
+    }
+    out = compact_violation(v)
+    assert out["limit_layer"] == "board" and out["limit_entry"] == "limits/1"
+    assert "limit_source" not in out
+    assert compact_violation(v, full=True)["limit_source"]["layer"] == "board"

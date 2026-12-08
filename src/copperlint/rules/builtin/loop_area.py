@@ -33,6 +33,7 @@ from copperlint.core.units import div_round, mm_to_nm
 from copperlint.rules.base import (
     Delta,
     FixAction,
+    Limit,
     Move,
     Param,
     Priority,
@@ -42,8 +43,9 @@ from copperlint.rules.base import (
     Violation,
 )
 from copperlint.rules.builtin import _prox as px
-from copperlint.rules.builtin._intent import approved, as_map
+from copperlint.rules.builtin._intent import approved
 from copperlint.rules.builtin._soft_common import courtyard_l0
+from copperlint.rules.params import group_key, with_overrides
 from copperlint.rules.registry import REGISTRY
 
 RULE_ID = "LOOP-AREA"
@@ -55,6 +57,7 @@ PARAMS: Mapping[str, Param] = {
         "choice",
         "provisional default: routed copper when every same-net hop has a path, else the placement estimate",
         choices=("auto", "placement", "routed"),
+        keys=frozenset({"group"}),
     ),
     "max_area_mm2": Param(
         0.0,
@@ -62,6 +65,8 @@ PARAMS: Mapping[str, Param] = {
         "provisional default: 0 means no limit, the loop only adds cost; to be set from a corpus percentile "
         "once hot loops are measured",
         minimum=0.0,
+        keys=frozenset({"group"}),
+        stricter="lower",
     ),
     "include_vertical": Param(
         True,
@@ -95,6 +100,8 @@ class _Loop:
     """``placement`` or ``routed``."""
     limit: int | None
     """Area limit in nm2, if any."""
+    limit_ref: Limit
+    """Where the area limit came from."""
     routed_area: int
     """Routed area in nm2 (``routed`` only)."""
     routed_hop_net: str | None
@@ -189,8 +196,7 @@ def _build(
     resolver = px.Resolver(static, intent)
     copper = _copper_for(ctx, static, placement, routing)
     has_copper = bool(routing.tracks or routing.arcs or routing.zones)
-    default_mode = str(ctx.param("mode", PARAMS))
-    default_limit = float(ctx.param("max_area_mm2", PARAMS))
+    ctx = with_overrides(ctx, static, intent, PARAMS)
     vertical = bool(ctx.param("include_vertical", PARAMS))
     l0 = courtyard_l0(static)
     if l0 <= 0:
@@ -205,17 +211,10 @@ def _build(
     )
     for _, entry in entries:
         eid = str(entry.get("id", ""))
-        params = as_map(entry.get("params"))
-        mode = params.get("mode", default_mode)
-        if mode not in ("auto", "placement", "routed"):
-            ctx.unknown("other", f"hot loop {eid}: bad mode {mode!r}; using {default_mode}")
-            mode = default_mode
-        raw_limit = params.get("max_area_mm2", default_limit)
-        limit_mm2 = (
-            float(raw_limit)
-            if isinstance(raw_limit, (int, float)) and not isinstance(raw_limit, bool) and raw_limit > 0
-            else 0.0
-        )
+        keys = (group_key(f"hot_loops/{eid}"),)
+        mode = str(ctx.limit_for("mode", PARAMS, keys).value)
+        limit_ref = ctx.limit_for("max_area_mm2", PARAMS, keys)
+        limit_mm2 = float(limit_ref.value)
         limit = round(limit_mm2 * MM2) if limit_mm2 > 0 else None
 
         terms: list[_Term] = []
@@ -264,13 +263,14 @@ def _build(
                     tuple(terms),
                     "routed",
                     limit,
+                    limit_ref,
                     area,
                     hop_net.net if hop_net is not None else None,
                     rows,
                 )
             )
         else:
-            loops.append(_Loop(eid, tuple(terms), "placement", limit, 0, None, rows))
+            loops.append(_Loop(eid, tuple(terms), "placement", limit, limit_ref, 0, None, rows))
 
     row_loops: dict[int, list[int]] = {}
     for li, loop in enumerate(loops):
@@ -359,6 +359,7 @@ def _violation(model: _Model, loop: _Loop, area: int, poses: px.Poses) -> Violat
         side="both" if len(sides) > 1 else ("bottom" if sides == {1} else "top"),
         pins=tuple(t.token for t in loop.terms),
         extra=extra,
+        limit_ref=loop.limit_ref if loop.limit is not None else None,
     )
 
 

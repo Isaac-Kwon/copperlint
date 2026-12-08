@@ -20,6 +20,9 @@ from copperlint.core.units import div_round, mm_to_nm
 from copperlint.rules.base import (
     Delta,
     FixAction,
+    InstanceKey,
+    KeyKind,
+    Limit,
     Move,
     Param,
     Priority,
@@ -29,9 +32,12 @@ from copperlint.rules.base import (
     Violation,
 )
 from copperlint.rules.builtin import _prox as px
+from copperlint.rules.params import net_key, pair_key, part_key, pin_key, with_overrides
 from copperlint.rules.registry import REGISTRY
 
 RULE_ID = "PROX-DECAP"
+
+_KEYS: frozenset[KeyKind] = frozenset({"pair", "pin", "part", "net"})
 
 PARAMS: Mapping[str, Param] = {
     "epsilon": Param(
@@ -45,6 +51,9 @@ PARAMS: Mapping[str, Param] = {
         "mm",
         "provisional default for parts on high-speed or clock nets; owner-set, to be replaced by a "
         "corpus percentile",
+        minimum=0.001,
+        keys=_KEYS,
+        stricter="lower",
     ),
     "max_distance_mm": Param(
         4.5,
@@ -53,6 +62,9 @@ PARAMS: Mapping[str, Param] = {
         "within 6 mm) on 12 public boards, 4.54 mm, n = 120 (the 85th percentile, 3.52 mm, fires on "
         "15 % of human placements by construction); the cited ceiling is 6 mm (Microchip "
         "PIC16(L)F18425/45 data sheet, section 2.2.1)",
+        minimum=0.001,
+        keys=_KEYS,
+        stricter="lower",
     ),
     "reach_mm": Param(
         px.DECAP_REACH_MM,
@@ -69,6 +81,9 @@ PARAMS: Mapping[str, Param] = {
         "provisional default for a capacitor on the opposite side, measured through the board; must stay "
         "at or below 6 mm, the bound cited for other-layer capacitors reached through a via "
         "(Microchip PIC16(L)F18425/45 data sheet, section 2.2.1)",
+        minimum=0.001,
+        keys=_KEYS,
+        stricter="lower",
     ),
 }
 
@@ -81,12 +96,23 @@ class _Cap:
     pad: int
     eligible: tuple[int, ...]
     """Indices into the net's ``pins`` this capacitor may serve (empty for a fixed pair's capacitor)."""
-    limit_entry: int | None
-    limit_through: int
-    limit_hs: int
-    limit_default: int
     radius: int
     entry: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class _Lim:
+    limit: Limit
+    nm: int
+
+
+@dataclass(frozen=True, slots=True)
+class _Lims:
+    """The limits of one (capacitor, pin) pair for each variant the placement can select."""
+
+    default: _Lim
+    hs: _Lim
+    through: _Lim
 
 
 @dataclass(frozen=True, slots=True)
@@ -133,6 +159,7 @@ class _Model:
     via_forbidden: bool
     nets: tuple[_Net, ...]
     row_nets: Mapping[int, tuple[int, ...]]
+    lims: Mapping[tuple[int, int, int, int], _Lims]
 
 
 @dataclass(frozen=True)
@@ -152,6 +179,7 @@ def _pad_radius_nm(pad_min_size: int, clearance: int, via: int) -> int:
 
 
 def _build(static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext) -> _Model:
+    ctx = with_overrides(ctx, static, intent, PARAMS)
     fps = static.footprints
     facts = ctx.facts
     resolver = px.Resolver(static, intent)
@@ -182,23 +210,43 @@ def _build(static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext) -> 
     def is_hs(row: int) -> bool:
         return any(p.net in hs_nets for p in fps[row].pads)
 
-    limit_default = mm_to_nm(float(ctx.param("max_distance_mm", PARAMS)))
-    limit_hs = mm_to_nm(float(ctx.param("max_distance_hs_mm", PARAMS)))
-    limit_through = mm_to_nm(float(ctx.param("max_distance_through_mm", PARAMS)))
-
     def make_cap(row: int, pad: int, eligible: tuple[int, ...], entry: Mapping[str, Any] | None) -> _Cap:
-        ent_through = px.entry_mm(entry, "max_distance_through_mm") if entry is not None else None
-        ent_hs = px.entry_mm(entry, "max_distance_hs_mm") if entry is not None else None
         return _Cap(
             row,
             pad,
             eligible,
-            px.entry_mm(entry, "max_distance_mm") if entry is not None else None,
-            ent_through or limit_through,
-            ent_hs or limit_hs,
-            limit_default,
             pad_radius(row, pad),
             str(entry["id"]) if entry is not None and "id" in entry else None,
+        )
+
+    lims: dict[tuple[int, int, int, int], _Lims] = {}
+
+    def add_limits(cap: _Cap, pin: _Pin, supply: str) -> None:
+        slot = (cap.row, cap.pad, pin.row, pin.pad)
+        if slot in lims:
+            return
+        c_fp, i_fp = fps[cap.row], fps[pin.row]
+        i_pin = pin_key(i_fp, pin.pad)
+        keys: tuple[InstanceKey, ...] = (
+            pair_key(part_key(c_fp), i_pin),
+            pair_key(part_key(c_fp), part_key(i_fp)),
+            i_pin,
+            part_key(c_fp),
+            part_key(i_fp),
+            net_key(supply),
+        )
+        base = ctx.limit_for("max_distance_mm", PARAMS, keys)
+
+        def variant(name: str) -> _Lim:
+            got = ctx.limit_for(name, PARAMS, keys)
+            # an explicit statement about this pair beats the split by side and by net speed
+            chosen = base if got.layer != "instance" and base.layer == "instance" else got
+            return _Lim(chosen, mm_to_nm(float(chosen.value)))
+
+        lims[slot] = _Lims(
+            _Lim(base, mm_to_nm(float(base.value))),
+            variant("max_distance_hs_mm"),
+            variant("max_distance_through_mm"),
         )
 
     entries = px.approved_entries(intent, RULE_ID)
@@ -302,6 +350,13 @@ def _build(static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext) -> 
             )
         )
 
+    for net in nets:
+        for cap in net.caps:
+            for j in cap.eligible:
+                add_limits(cap, net.pins[j], net.name)
+        for cap, pin in net.fixed:
+            add_limits(cap, pin, net.name)
+
     row_nets: dict[int, set[int]] = {}
     for ni, net in enumerate(nets):
         for cap in net.caps:
@@ -319,6 +374,7 @@ def _build(static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext) -> 
         forbidden,
         tuple(nets),
         {r: tuple(sorted(s)) for r, s in row_nets.items()},
+        lims,
     )
 
 
@@ -339,14 +395,17 @@ def _distance(model: _Model, cap: _Cap, pin: _Pin, pose: px.PoseGetter) -> int:
     return through_board(p, cp[3], q, qp[3], model.thickness)
 
 
-def _limit(model: _Model, cap: _Cap, pin: _Pin, pose: px.PoseGetter) -> int:
-    if cap.limit_entry is not None:
-        return cap.limit_entry
+def _lim(model: _Model, cap: _Cap, pin: _Pin, pose: px.PoseGetter) -> _Lim:
+    lims = model.lims[(cap.row, cap.pad, pin.row, pin.pad)]
     if pose(cap.row)[3] != pose(pin.row)[3]:
-        return cap.limit_through
+        return lims.through
     if pin.hs:
-        return cap.limit_hs
-    return cap.limit_default
+        return lims.hs
+    return lims.default
+
+
+def _limit(model: _Model, cap: _Cap, pin: _Pin, pose: px.PoseGetter) -> int:
+    return _lim(model, cap, pin, pose).nm
 
 
 def _solve(model: _Model, net: _Net, pose: px.PoseGetter) -> _Result:
@@ -462,6 +521,7 @@ class ProxDecap:
                         side=px.pair_side(pose[3], poses.side[pair.pin.row]),
                         nets=(net.name,),
                         pins=(px.pin_token(cap_fp, pair.cap.pad), px.pin_token(ic_fp, pair.pin.pad)),
+                        limit_ref=_lim(model, pair.cap, pair.pin, poses.at).limit,
                     )
                 )
         return out

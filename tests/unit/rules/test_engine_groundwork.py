@@ -9,7 +9,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import yaml
 from hard_boards import MM, build, rect, smd_pad
 from hard_boards import Part as _Part
 from hypothesis import given, settings
@@ -21,6 +20,7 @@ from prox_support import run as prox_run
 from sample_rules import MinDistance, make_board
 
 from copperlint.core.model import BoardStatic, Outline, Placement, Routing, RuleArea, static_hash
+from copperlint.intent.lint import loads_intent
 from copperlint.io.kicad_file.reader import load_board
 from copperlint.pipeline import DEFAULT_FACTS_PROVIDER, default_ruleset
 from copperlint.rules import report as rep
@@ -214,7 +214,7 @@ def test_intent_overrides_a_parameter_and_the_report_says_so() -> None:
     assert p == {
         "value": 0.5,
         "source": "intent rules.HARD-OUTLINE.params.edge_inset_mm",
-        "origin": "intent",
+        "origin": "board",
     }
     assert body["state_hash"] != _outline_body(INTENT)["state_hash"]  # the intent is hashed
 
@@ -226,13 +226,17 @@ def test_proposed_intent_entries_are_ignored() -> None:
     assert "origin" not in _entry(body, "HARD-OUTLINE")["params"]["edge_inset_mm"]
 
 
-def test_ruleset_override_beats_the_intent_and_changes_the_state_hash() -> None:
+def test_approved_intent_beats_the_ruleset_and_changes_the_state_hash() -> None:
     intent = {**INTENT, "rules": {"HARD-OUTLINE": _approved(edge_inset_mm=0.5)}}
     rs = RULES.with_param_overrides(["HARD-OUTLINE.edge_inset_mm=0.1"])
     body = _outline_body(intent, rs)
-    assert _count(body, "HARD-OUTLINE") == 0  # 0.3 mm inside, inset 0.1 mm
+    assert _count(body, "HARD-OUTLINE") == 1  # the board's own 0.5 mm wins over the command line
     p = _entry(body, "HARD-OUTLINE")["params"]["edge_inset_mm"]
-    assert p["value"] == 0.1 and p["origin"] == "ruleset" and "HARD-OUTLINE.edge_inset_mm" in p["source"]
+    assert p["value"] == 0.5 and p["origin"] == "board"
+    only = _outline_body(INTENT, rs)
+    assert _count(only, "HARD-OUTLINE") == 0  # 0.3 mm inside, inset 0.1 mm
+    q = _entry(only, "HARD-OUTLINE")["params"]["edge_inset_mm"]
+    assert q["value"] == 0.1 and q["origin"] == "ruleset" and "HARD-OUTLINE.edge_inset_mm" in q["source"]
     plain = _outline_body(INTENT)
     assert body["state_hash"] != plain["state_hash"]
     again = RULES.with_param_overrides({"HARD-OUTLINE": {"edge_inset_mm": 0.1}})
@@ -283,7 +287,7 @@ def test_parse_overrides_types() -> None:
         [
             "CROSS.every_n=7",
             "DFA-SPACE.k=0.3",
-            "HARD-OVERLAP.exempt_pairs=A|B,C|D",
+            "HARD-OVERLAP.min_penetration_mm=0.2",
             "SIDE.allow_bottom_decaps_under_ic=true",
         ],
         ALL_RULES,
@@ -291,7 +295,7 @@ def test_parse_overrides_types() -> None:
     assert got == {
         "CROSS": {"every_n": 7},
         "DFA-SPACE": {"k": 0.3},
-        "HARD-OVERLAP": {"exempt_pairs": "A|B,C|D"},
+        "HARD-OVERLAP": {"min_penetration_mm": 0.2},
         "SIDE": {"allow_bottom_decaps_under_ic": True},
     }
     assert isinstance(got["CROSS"]["every_n"], int)
@@ -329,7 +333,7 @@ def test_resolve_params_marks_origins() -> None:
     got, issues = resolve_params(rule, intent, {"HARD-ANCHOR": {"tolerance_mm": 0.2}})
     assert issues == []
     assert {k: (v.value, v.origin) for k, v in got.items()} == {
-        "rot_tol_mdeg": (500, "intent"),
+        "rot_tol_mdeg": (500, "board"),
         "tolerance_mm": (0.2, "ruleset"),
     }
 
@@ -535,7 +539,7 @@ def test_outline_inset_comes_from_the_parameter() -> None:
 
 
 def test_intent_grid_and_rotation_fields_validate() -> None:
-    doc = yaml.safe_load((SCHEMAS / "examples" / "intent.example.yaml").read_text(encoding="utf-8"))
+    doc = loads_intent((SCHEMAS / "examples" / "intent.example.yaml").read_text(encoding="utf-8"))
     assert doc["board"]["placement_grid_mm"] == 0.1 and doc["groups"][0]["allowed_rot_deg"]
     _validator("intent").validate(doc)
 

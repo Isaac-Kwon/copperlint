@@ -19,6 +19,8 @@ from copperlint.core.units import mm_to_nm
 from copperlint.rules.base import (
     Delta,
     FixAction,
+    KeyKind,
+    Limit,
     Move,
     Param,
     Priority,
@@ -28,9 +30,12 @@ from copperlint.rules.base import (
     Violation,
 )
 from copperlint.rules.builtin import _prox as px
+from copperlint.rules.params import pair_key, part_key, pin_key, with_overrides
 from copperlint.rules.registry import REGISTRY
 
 RULE_ID = "PROX-CRIT"
+
+_KEYS: frozenset[KeyKind] = frozenset({"pair", "pin", "part"})
 
 PARAMS: Mapping[str, Param] = {
     "epsilon": Param(
@@ -45,6 +50,9 @@ PARAMS: Mapping[str, Param] = {
         "85th percentile of load capacitor to crystal pad distances on public boards, 4.99 mm, n = 28; "
         "through-hole crystals have a pad pitch of 4.9 mm, so the capacitors sit beside the pads at "
         "4.6 to 5.0 mm",
+        minimum=0.001,
+        keys=frozenset({"pair", "part"}),
+        stricter="lower",
     ),
     "max_distance_mm": Param(
         7.5,
@@ -53,6 +61,9 @@ PARAMS: Mapping[str, Param] = {
         "rounded up (the 85th percentile, 5.92 mm, fired on a 32 kHz RTC crystal at 6.8 mm); "
         "the cited ceiling is 12 mm, no more than 0.5 inch between the circuit components and the pins "
         "(Microchip PIC16(L)F18425/45 data sheet, section 2.5, External Oscillator Pins)",
+        minimum=0.001,
+        keys=_KEYS,
+        stricter="lower",
     ),
     "opposite_side_penalty_mm": Param(
         2.0,
@@ -76,8 +87,12 @@ class _Term:
     target: int
     pairs: tuple[tuple[int | None, int | None], ...]
     """Candidate (part pad, target pad) pairs; ``(None, None)`` means footprint origins."""
-    limit: int
+    lim: Limit
     penalty: int
+
+    @property
+    def limit(self) -> int:
+        return mm_to_nm(float(self.lim.value))
 
 
 @dataclass(frozen=True, slots=True)
@@ -109,14 +124,12 @@ class _State(RuleState):
 
 
 def _build(static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext) -> _Model:
+    ctx = with_overrides(ctx, static, intent, PARAMS)
     fps = static.footprints
     facts = ctx.facts
     resolver = px.Resolver(static, intent)
     kinds = px.facts_nets(facts)
     roles = {str(c["id"]): str(c.get("role", "")) for c in px.as_list(facts.get("components"))}
-    limit_xtal = mm_to_nm(float(ctx.param("max_distance_mm", PARAMS)))
-    limit_load = mm_to_nm(float(ctx.param("load_cap_max_distance_mm", PARAMS)))
-    limit_intent = limit_xtal  # a pair the intent names without a limit follows the crystal limit
     penalty = mm_to_nm(float(ctx.param("opposite_side_penalty_mm", PARAMS)))
 
     net_pads: dict[str, list[tuple[int, int]]] = {}
@@ -157,6 +170,12 @@ def _build(static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext) -> 
             if not cand:
                 ctx.unknown("other", f"no crystal pad reaches {pin.get('ref')}.{pin.get('pad')}", (x_fp.ref,))
                 continue
+            ic_pin = pin_key(fps[ic_row], ic_pad)
+            lim = ctx.limit_for(
+                "max_distance_mm",
+                PARAMS,
+                (pair_key(part_key(x_fp), ic_pin), ic_pin, part_key(x_fp)),
+            )
             terms.append(
                 _Term(
                     CRYSTAL,
@@ -164,7 +183,7 @@ def _build(static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext) -> 
                     x_row,
                     ic_row,
                     tuple((c, ic_pad) for c in cand),
-                    limit_xtal,
+                    lim,
                     0,
                 )
             )
@@ -179,6 +198,11 @@ def _build(static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext) -> 
                 ctx.unknown("other", f"load capacitor {fps[c_row].ref} not on a crystal net", (x_fp.ref,))
                 continue
             c_pad = px.pads_on_net(fps[c_row], chosen)[0]
+            lim = ctx.limit_for(
+                "load_cap_max_distance_mm",
+                PARAMS,
+                (pair_key(part_key(fps[c_row]), part_key(x_fp)), part_key(fps[c_row]), part_key(x_fp)),
+            )
             terms.append(
                 _Term(
                     LOAD,
@@ -186,7 +210,7 @@ def _build(static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext) -> 
                     c_row,
                     x_row,
                     tuple((c_pad, xp) for xp in px.pads_on_net(x_fp, chosen)),
-                    limit_load,
+                    lim,
                     penalty,
                 )
             )
@@ -201,14 +225,15 @@ def _build(static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext) -> 
         if part is None or t_row is None or not isinstance(target, Mapping):
             ctx.unknown("other", f"intent entry {eid}: component or target not found")
             continue
-        limit = px.entry_mm(entry, "max_distance_mm") or limit_intent
         pairs: tuple[tuple[int | None, int | None], ...]
         token = target.get("pin")  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+        t_key = part_key(fps[t_row])
         if token is not None:
             t_pad = px.pad_by_token(fps[t_row], str(token))  # pyright: ignore[reportUnknownArgumentType]
             if t_pad is None:
                 ctx.unknown("other", f"intent entry {eid}: target pin {token} not found")
                 continue
+            t_key = pin_key(fps[t_row], t_pad)
             net = fps[t_row].pads[t_pad].net
             own = px.pads_on_net(fps[part], net) if net is not None else ()
             own = own or tuple(range(len(fps[part].pads)))
@@ -222,6 +247,8 @@ def _build(static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext) -> 
                 if pb.net == pa.net
             ]
             pairs = tuple(shared)
+        # a pair the intent names without a limit follows the crystal limit
+        limit = ctx.limit_for("max_distance_mm", PARAMS, (pair_key(part_key(fps[part]), t_key),))
         terms.append(_Term(INTENT, f"{INTENT}/{eid}", part, t_row, pairs or ((None, None),), limit, 0))
 
     row_terms: dict[int, set[int]] = {}
@@ -339,6 +366,7 @@ class ProxCrit:
                     side=px.pair_side(poses.side[term.part], poses.side[term.target]),
                     nets=nets,
                     pins=pins,
+                    limit_ref=term.lim,
                 )
             )
         return out

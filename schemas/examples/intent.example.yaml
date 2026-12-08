@@ -150,6 +150,29 @@ thermal_pairs:
     provenance: {by: policy, source: "builtin:thermal-default"}
     status: proposed
 
+limits:                          # per-instance values; an approved one beats rules.<RULE-ID>.params
+  - id: U_BUCK_VIN_CIN
+    rule: PROX-DECAP
+    param: max_distance_mm
+    value: 2.0
+    on: {pin: U_BUCK.VIN}
+    citations:
+      - doc: "sha256:0000000000000000000000000000000000000000000000000000000000000001"
+        mpn: "EXAMPLE-BUCK"
+        page: 21
+        quote: "Place the input capacitor within 2 mm of the VIN pin."
+    bound:
+      parts: {"/5d1e7c2a-0000-4000-8000-000000000002": "sha256:0000000000000000000000000000000000000000000000000000000000000002"}
+    provenance: {by: ai, source: planner, approved_by: "Jane Doe", approved_at: "2026-12-08T10:00:00Z"}
+    status: approved
+  - id: J_USB_SOCKETED
+    rule: HARD-OVERLAP
+    param: exempt
+    value: true
+    on: {pair: [J_USB, U_MCU]}
+    provenance: {by: human, evidence: "socketed module, overlap is intended"}
+    status: proposed
+
 locks:
   - id: LOCK_HOLES
     components: [MH1]

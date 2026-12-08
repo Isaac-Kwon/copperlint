@@ -115,20 +115,18 @@ def test_resolve_maps_footprint_and_pad_uuids_and_counts_the_rest() -> None:
     assert "J1|J2" in notes and "stacked on purpose" in notes and "hole_clearance x1" in notes
 
 
-def test_apply_to_intent_extends_an_approved_list_and_replaces_an_unapproved_one() -> None:
+def test_apply_to_intent_adds_derived_exempt_limits_and_leaves_the_input_alone() -> None:
     static = parse_board(BOARD).static
     out = resolve_exclusions(
         static, parse_exclusions(project(marker("courtyards_overlap", uid("J1"), uid("J2"))))
     )
-    own = {
-        "rules": {"HARD-OVERLAP": {"status": "approved", "params": {"exempt_pairs": "X|Y"}, "note": "mine"}}
-    }
-    merged = apply_to_intent(own, out)["rules"]["HARD-OVERLAP"]
-    assert merged["params"]["exempt_pairs"].startswith("X|Y,") and "mine" in merged["note"]
-    assert own["rules"]["HARD-OVERLAP"]["params"]["exempt_pairs"] == "X|Y"  # input untouched
-    dropped = {"rules": {"HARD-OVERLAP": {"status": "proposed", "params": {"exempt_pairs": "X|Y"}}}}
-    entry = apply_to_intent(dropped, out)["rules"]["HARD-OVERLAP"]
-    assert entry["status"] == "approved" and "X|Y" not in entry["params"]["exempt_pairs"]
+    own = {"limits": [{"id": "MINE", "rule": "HARD-OVERLAP", "param": "exempt", "value": True}]}
+    merged = apply_to_intent(own, out)["limits"]
+    assert [e["id"] for e in merged] == ["MINE", "DRC_EXCL_0"]
+    derived = merged[1]
+    assert derived["ref"] == "kicad/drc_exclusion#0" and derived["status"] == "approved"
+    assert derived["provenance"]["source"] == SOURCE and derived["value"] is True
+    assert len(own["limits"]) == 1  # input untouched
     assert apply_to_intent({"a": 1}, resolve_exclusions(static, parse_exclusions(""))) == {"a": 1}
 
 
@@ -154,9 +152,10 @@ def test_pipeline_exempts_excluded_pairs_and_reports_why(tmp_path: Path) -> None
     pro = project([marker("courtyards_overlap", uid("J1"), uid("J2")), "socketed module"])
     res = lint_board(write_board(tmp_path, pro), generated_at="t")
     assert overlap_pairs(res) == ["U1,U2"]
-    param = res.report["body"]["ruleset"]["rules"]["HARD-OVERLAP"]["params"]["exempt_pairs"]
-    assert param["origin"] == "intent" and SOURCE in param["source"]
-    assert param["value"].count("|") == 1
+    (row,) = res.report["body"]["overrides"]
+    assert row["entry"] == "kicad/drc_exclusion#0" and row["state"] == "applied"
+    assert row["rule"] == "HARD-OVERLAP" and row["param"] == "exempt" and row["source"] == SOURCE
+    assert res.report["body"]["summary"]["overrides"]["applied"] == 1
     assert any("J1|J2" in n and "socketed module" in n for n in res.notes)
     assert res.report["body"]["inputs"]["intent_hash"] != plain.report["body"]["inputs"]["intent_hash"]
 
@@ -191,16 +190,16 @@ def test_label_miner_proposes_the_exclusions_with_provenance() -> None:
     res = mine_board("t", BOARD, pro_text=pro)
     errs = list(Draft202012Validator(INTENT_SCHEMA, format_checker=FormatChecker()).iter_errors(res.doc))
     assert not errs, [e.message for e in errs]
-    entry = res.doc["rules"]["HARD-OVERLAP"]
+    (entry,) = res.doc["limits"]
     assert entry["status"] == "proposed"
     assert entry["provenance"]["source"] == SOURCE
     assert "plug-in modules" in entry["note"]
-    tokens = entry["params"]["exempt_pairs"].split("|")
-    assert set(tokens) <= set(res.doc["components"])  # aliases resolve through the components table
+    assert (entry["rule"], entry["param"], entry["value"]) == ("HARD-OVERLAP", "exempt", True)
+    assert set(entry["on"]["pair"]) <= set(res.doc["components"])  # aliases resolve through the table
     assert res.summary["drc_exclusions"] == {
         "total": 2,
         "overlap_pairs": 1,
         "unmapped": {"hole_clearance": 1},
     }
     assert any("hole_clearance" in u for u in res.summary["unmapped"])
-    assert "rules" not in mine_board("t", BOARD).doc
+    assert "limits" not in mine_board("t", BOARD).doc

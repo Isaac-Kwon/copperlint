@@ -74,6 +74,11 @@
         "summary": {"$ref": "#/$defs/summary"},
         "page": {"$ref": "#/$defs/page"},
         "violations": {"type": "array", "items": {"$ref": "#/$defs/violation"}},
+        "overrides": {
+          "description": "Every approved per-instance value of the intent with its state, sorted by (entry, rule, param, key). Entries that could not be used are not rows; they are listed in summary.unknowns.",
+          "type": "array",
+          "items": {"$ref": "#/$defs/override"}
+        },
         "manual": {"type": "array", "items": {"$ref": "#/$defs/manualItem"}}
       }
     },
@@ -110,7 +115,7 @@
               "needs": {"type": "array", "items": {"type": "string"}},
               "reason": {"description": "Why the rule is not_applicable (a missing input, or the rule found nothing it can judge on this board).", "type": "string"},
               "params": {
-                "description": "Value of every declared parameter that this run used, with its source. `origin` is absent for the rule's own default, `intent` when an approved intent entry set it, `ruleset` when the run's ruleset did (command line).",
+                "description": "Value of every declared parameter that this run used, with its source. `origin` is absent for the rule's own default, `board` when an approved intent entry set it (`rules.<RULE-ID>.params`), `ruleset` when the run's ruleset did (command line); board beats ruleset.",
                 "type": "object",
                 "additionalProperties": {
                   "type": "object",
@@ -119,7 +124,7 @@
                   "properties": {
                     "value": {"type": ["number", "string", "boolean"]},
                     "source": {"type": "string"},
-                    "origin": {"enum": ["intent", "ruleset"]}
+                    "origin": {"enum": ["board", "ruleset"]}
                   }
                 }
               }
@@ -146,6 +151,19 @@
       "required": ["hard", "hard_magnitude", "soft_cost", "by_rule", "excluded_nets", "coverage", "manual", "top"],
       "additionalProperties": false,
       "properties": {
+        "overrides": {
+          "description": "Per-instance values by state: applied (a lookup returned it), shadowed (matched a lookup, another value won), unused (matched none), stale (a bound part changed), inactive (its rule did not run).",
+          "type": "object",
+          "required": ["applied", "shadowed", "unused", "stale", "inactive"],
+          "additionalProperties": false,
+          "properties": {
+            "applied": {"type": "integer", "minimum": 0},
+            "shadowed": {"type": "integer", "minimum": 0},
+            "unused": {"type": "integer", "minimum": 0},
+            "stale": {"type": "integer", "minimum": 0},
+            "inactive": {"type": "integer", "minimum": 0}
+          }
+        },
         "hard": {"description": "Number of HARD violations.", "type": "integer", "minimum": 0},
         "hard_magnitude": {"description": "mm. fsum of HARD violations' magnitude_mm (distance needed to become legal), rounded per the rounding rule.", "type": "number", "minimum": 0},
         "soft_cost": {"description": "Dimensionless J = fsum over SOFT rules of weight x normalised cost.", "type": "number", "minimum": 0},
@@ -221,6 +239,45 @@
         "page_chars": {"description": "Size cap of this page in characters of compact JSON (default 6000 for API responses); a page holds fewer than `limit` violations when the next one would exceed it, and always at least one. Absent in report files.", "type": "integer", "minimum": 1}
       }
     },
+    "limitSource": {
+      "description": "Where the limit this violation was measured against came from. The text of a non-instance layer is in ruleset.rules[<rule>].params[<param>].source or fab_applied; the evidence of an instance value is in `overrides` and the intent.",
+      "type": "object",
+      "required": ["param", "layer"],
+      "additionalProperties": false,
+      "properties": {
+        "param": {"type": "string"},
+        "layer": {"enum": ["instance", "board", "ruleset", "fab", "default"]},
+        "entry": {"description": "instance: <section>/<id> (or kicad/drc_exclusion#<n>); board: rules/<RULE-ID>.", "type": "string"},
+        "key": {"description": "The matching instance key, <kind>:<value>.", "type": "string"},
+        "keys": {"description": "Keys the rule offered, in its order.", "type": "array", "items": {"type": "string"}},
+        "cited": {"description": "The instance entry carries at least one citation.", "type": "boolean"}
+      }
+    },
+    "override": {
+      "type": "object",
+      "required": ["entry", "rule", "param", "key", "value", "unit", "state", "cited", "citations", "source"],
+      "additionalProperties": false,
+      "properties": {
+        "entry": {"type": "string"},
+        "rule": {"$ref": "#/$defs/ruleId"},
+        "param": {"type": "string"},
+        "key": {"type": "string"},
+        "value": {"type": ["number", "string", "boolean"]},
+        "unit": {"type": "string"},
+        "state": {"enum": ["applied", "shadowed", "unused", "stale", "inactive"]},
+        "cited": {"type": "boolean"},
+        "citations": {
+          "type": "array",
+          "maxItems": 3,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {"doc": {"type": "string"}, "page": {"type": "integer", "minimum": 1}}
+          }
+        },
+        "source": {"description": "provenance.source, else provenance.by, of the entry.", "type": "string"}
+      }
+    },
     "violation": {
       "type": "object",
       "required": ["id", "rule", "tier", "refs", "ids", "measured", "limit", "unit", "hint", "fix"],
@@ -247,7 +304,7 @@
         "side": {"enum": ["top", "bottom", "both"]},
         "hint": {"type": "string"},
         "fix": {"type": "array", "items": {"$ref": "#/$defs/fixAction"}},
-        "intent_entry": {"description": "Id of the intent entry that set this rule's params, if any.", "type": "string"}
+        "limit_source": {"$ref": "#/$defs/limitSource"}
       },
       "allOf": [
         {"if": {"properties": {"tier": {"const": "HARD"}}}, "then": {"required": ["magnitude_mm"], "not": {"required": ["cost"]}}},

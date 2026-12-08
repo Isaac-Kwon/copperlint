@@ -30,6 +30,7 @@ LIST_KINDS: Final = (
     "kelvin",
     "thermal_pairs",
     "locks",
+    "limits",
 )
 SINGLETON_KINDS: Final = ("board", "decap")
 RULES_KIND: Final = "rules"
@@ -42,7 +43,8 @@ PRIORITIES: Final = "priorities"
 """The priorities section. An agent may propose it (``status: proposed``, not in use until a person approves
 it); a section without a status is the owner's and counts as approved."""
 
-Mode = Literal["tok", "pin"]
+Mode = Literal["tok", "pin", "any"]
+"""``tok``: a component token; ``pin``: ``<token>.<pad>``; ``any``: either (a dot means a pin)."""
 _Spec = tuple[tuple[str, ...], Mode]
 
 TOKEN_SPECS: Final[dict[str, tuple[_Spec, ...]]] = {
@@ -56,6 +58,7 @@ TOKEN_SPECS: Final[dict[str, tuple[_Spec, ...]]] = {
     "current_paths": ((("from",), "pin"), (("to",), "pin")),
     "thermal_pairs": ((("source",), "tok"), (("sensitive",), "tok")),
     "locks": ((("components", "*"), "tok"),),
+    "limits": ((("on", "part"), "tok"), (("on", "pin"), "pin"), (("on", "pair", "*"), "any")),
 }
 
 SET_FIELDS: Final = frozenset(
@@ -190,7 +193,7 @@ def entry_tokens(kind: str, entry: Mapping[str, Any]) -> list[tuple[str, str, st
             value = container[key]
             if not isinstance(value, str):
                 continue
-            if mode == "pin":
+            if mode == "pin" or (mode == "any" and "." in value):
                 comp, _, pin = value.partition(".")
                 out.append((loc.lstrip("."), comp, pin))
             else:
@@ -206,7 +209,7 @@ def rewrite_tokens(kind: str, entry: Mapping[str, Any], fn: Callable[[str], str]
             value = container[key]
             if not isinstance(value, str):
                 continue
-            if mode == "pin":
+            if mode == "pin" or (mode == "any" and "." in value):
                 comp, dot, pin = value.partition(".")
                 container[key] = f"{fn(comp)}{dot}{pin}"
             else:

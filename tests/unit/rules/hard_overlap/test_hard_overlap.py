@@ -108,13 +108,29 @@ def test_missing_courtyard_is_unknown_not_checked() -> None:
     assert [(u.kind, u.refs) for u in ctx.unknowns] == [("courtyard_missing", ("B",))]
 
 
+def _exempt_intent(on: dict[str, object], status: str = "approved") -> dict[str, object]:
+    return {
+        "limits": [
+            {
+                "id": "EX",
+                "rule": "HARD-OVERLAP",
+                "param": "exempt",
+                "value": True,
+                "on": on,
+                "provenance": {"by": "human"},
+                "status": status,
+            }
+        ]
+    }
+
+
 def test_exempt_pair() -> None:
     static, placement, _ = build(list(two(0)))
     assert run(RULE, static, placement)[0] != []
     rule = HardOverlap()
-    params = {"exempt_pairs": "A|B"}
-    assert run(rule, static, placement, params=params)[0] == []
-    state = rule.prepare(static, placement, Routing(), {}, RuleContext(rule.id, 0.0, {}, params=params))
+    intent = _exempt_intent({"pair": ["A", "B"]})
+    assert run(rule, static, placement, intent)[0] == []
+    state = rule.prepare(static, placement, Routing(), intent, RuleContext(rule.id, 0.0, {}))
     mv = move_of(placement, 0, 0, 0)
     assert rule.delta_cost(state, mv).hard_count == 0
 
@@ -363,7 +379,7 @@ def test_an_approved_stacked_pair_is_exempt_through_the_intent() -> None:
         [Part("A", MM, MM, 0, 0, pads=_netted()), Part("B", MM, MM, MM // 2, 0, pads=_netted())]
     )
     assert len(RULE.violations(static, placement, Routing(), {}, _ctx())) == 1
-    intent = {"rules": {"HARD-OVERLAP": {"status": "approved", "params": {"exempt_pairs": "A|B"}}}}
+    intent = _exempt_intent({"pair": ["A", "B"]})
     body = lint_body(
         static, placement, Routing(), intent, {}, RuleSet.from_registry(REGISTRY, load_catalog(), "0.1.0")
     )

@@ -8,13 +8,13 @@
   "rule": "HARD-OVERLAP",
   "ruleset_entry": {
     "params": {
+      "exempt": {
+        "source": "instance only: the pair (or every pair of the part) is meant to overlap, e.g. a shield can or a socketed module; set by a limits entry or a KiCad DRC exclusion",
+        "value": false
+      },
       "exempt_markers": {
         "source": "mechanical parts, fiducials, unnamed REF** placeholders and parts with no netted pad carry no electrical placement; about 14 of 84 overlaps on 15 public boards involved one",
         "value": true
-      },
-      "exempt_pairs": {
-        "source": "provisional default: none; shield cans and alternative footprints",
-        "value": ""
       },
       "min_area_nm2": {
         "source": "provisional default: any positive overlap counts",

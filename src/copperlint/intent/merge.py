@@ -75,10 +75,12 @@ class _Identity:
             row = resolve(self.static, self.doc, token).row
             if row is not None:
                 return self.static.footprints[row].key
+        if token.startswith(("/", "fp:")):
+            return token  # a resolved component id names itself
         a = as_map(as_map(self.doc.get("components")).get(token))
         for k in ("sym_path", "fp_uuid", "ref"):
             if isinstance(a.get(k), str):
-                return a[k] if k == "sym_path" else f"{k}:{a[k]}"
+                return a[k] if k == "sym_path" else (f"fp:{a[k]}" if k == "fp_uuid" else f"{k}:{a[k]}")
         return f"ref:{token}"
 
     def of_def(self, definition: Mapping[str, Any]) -> str:
@@ -90,7 +92,12 @@ def content_key(kind: str, entry: Mapping[str, Any], ident: _Identity) -> str:
     """Canonical text of what an entry says: no id, provenance, status or note; tokens by identity;
     unordered lists sorted."""
     body = {k: v for k, v in entry.items() if k not in _NON_CONTENT}
+    if kind == "limits":
+        # one value per rule, parameter and instance: a second proposal for it is the same entry
+        body = {k: body[k] for k in ("rule", "param", "on") if k in body}
     mapped = rewrite_tokens(kind, body, ident.of)
+    if kind == "limits" and isinstance(as_map(mapped.get("on")).get("pair"), list):
+        mapped["on"] = {"pair": sorted(str(v) for v in mapped["on"]["pair"])}
     for k in sorted(SET_FIELDS):
         if isinstance(mapped.get(k), list):
             mapped[k] = sorted(mapped[k], key=lambda v: json.dumps(v, sort_keys=True))

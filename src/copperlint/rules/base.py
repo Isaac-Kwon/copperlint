@@ -31,7 +31,16 @@ class Priority(StrEnum):
 
 
 ParamValue = float | int | str
-"""A rule parameter value: a number in the parameter's unit (mm, ratio, ...) or a string."""
+"""A rule parameter value: a number in the parameter's unit (mm, ratio, ...) or a string (flags are bools,
+which are ints)."""
+
+KeyKind = Literal["pair", "pin", "part", "net", "group"]
+"""What an instance key names: two parts / pins, one pin, one part, one net, or one intent entry."""
+Layer = Literal["instance", "board", "ruleset", "fab", "default"]
+"""Where a limit came from, highest precedence first."""
+Origin = Literal["default", "ruleset", "board"]
+"""Where a board-level parameter value came from."""
+Stricter = Literal["lower", "higher"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,6 +56,86 @@ class Param:
     source: str
     minimum: float | None = None
     choices: tuple[str, ...] | None = None
+    keys: frozenset[KeyKind] = frozenset()
+    """Instance key kinds this parameter accepts a per-instance value for; empty = board level only."""
+    stricter: Stricter | None = None
+    """Which direction is stricter: ``lower`` for upper bounds (``max_distance_mm``), ``higher`` for
+    lower bounds; ``None`` when there is no order (several instance values: the first key wins)."""
+    board: bool = True
+    """False = instance only (e.g. ``exempt``): a board-level or ruleset value is an error."""
+
+
+@dataclass(frozen=True, order=True, slots=True)
+class InstanceKey:
+    """Identity of one thing a limit can be set on. ``value`` is built from component ids, never refs."""
+
+    kind: KeyKind
+    value: str
+
+    def text(self) -> str:
+        return f"{self.kind}:{self.value}"
+
+
+@dataclass(frozen=True, slots=True)
+class Limit:
+    """The value a rule compared against and where it came from."""
+
+    param: str
+    value: ParamValue
+    layer: Layer
+    entry: str | None = None
+    """Instance: ``<section>/<id>``; board: ``rules/<RULE-ID>``; otherwise ``None``."""
+    key: InstanceKey | None = None
+    """The key that matched (instance layer only)."""
+    keys: tuple[InstanceKey, ...] = ()
+    """Every key the rule offered, in its order."""
+    cited: bool = False
+    """The winning instance entry carries at least one citation."""
+
+
+@dataclass(frozen=True, slots=True)
+class Override:
+    """One approved per-instance value: ``rule.param`` on ``key``, from intent entry ``entry``."""
+
+    rule: str
+    param: str
+    key: InstanceKey
+    value: ParamValue
+    entry: str
+    source: str
+    cited: bool
+    stale: bool = False
+    citations: tuple[tuple[str | None, int | None], ...] = ()
+    """``(doc, page)`` of the first citations of the entry (no quotes)."""
+
+    def row_id(self) -> tuple[str, str, str, str]:
+        return (self.entry, self.rule, self.param, self.key.text())
+
+
+@dataclass(frozen=True, slots=True)
+class ResolvedParam:
+    """A board-level parameter value with its source text and layer."""
+
+    value: ParamValue
+    source: str
+    origin: Origin
+    entry: str | None = None
+    """``rules/<RULE-ID>`` for a value set by the intent."""
+
+
+@dataclass(frozen=True, slots=True)
+class OverrideIndex:
+    """Approved per-instance values of a run, looked up by ``(rule, param, key)``.
+
+    ``rows`` are one per ``(entry, rule, param, key)`` for the report; ``issues`` are entries that could not
+    be used (listed as unknowns, never applied).
+    """
+
+    table: Mapping[tuple[str, str, InstanceKey], tuple[Override, ...]]
+    rows: tuple[Override, ...] = ()
+    issues: tuple[Unknown, ...] = ()
+    inactive: tuple[Override, ...] = ()
+    """Rows whose rule is not implemented (informational, never looked up)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,6 +214,8 @@ class Violation:
     nets: tuple[str, ...] = ()
     pins: tuple[str, ...] = ()
     extra: Mapping[str, Any] = field(default=_NO_EXTRA, hash=False)
+    limit_ref: Limit | None = field(default=None, hash=False)
+    """The limit the rule compared against, with its source; reported as ``limit_source``."""
 
     def __post_init__(self) -> None:
         frozen = freeze_extra(self.extra)
@@ -208,11 +299,77 @@ class RuleContext:
     net; None when the caller gave none. Routing-stage rules read it instead of building their own."""
     not_applicable_reason: str | None = None
     """Set through ``not_applicable``; the engine then reports the rule as not applicable."""
+    overrides: OverrideIndex | None = None
+    """Approved per-instance values of the run; ``None`` reads as none."""
+    board_params: Mapping[str, ResolvedParam] = field(default_factory=lambda: {})
+    """Board-level resolution of every declared parameter, with its layer."""
+    used: set[tuple[str, str, str, str]] = field(default_factory=lambda: set())
+    """``(entry, rule, param, key text)`` of every override a lookup returned; shared with the engine."""
+    matched: set[tuple[str, str, str, str]] = field(default_factory=lambda: set())
+    """Every override some lookup matched, whether or not it won."""
 
     def param(self, name: str, declared: Mapping[str, Param]) -> ParamValue:
-        """The value this run uses for parameter ``name`` of the rule that declares ``declared``."""
+        """The value this run uses for parameter ``name`` of the rule that declares ``declared``.
+
+        The board-level value (no instance keys); equals ``limit_for(name, declared).value``.
+        """
         found = self.params.get(name)
         return declared[name].default if found is None else found
+
+    def limit_for(
+        self,
+        name: str,
+        declared: Mapping[str, Param],
+        keys: Sequence[InstanceKey] = (),
+        *,
+        fallback: Limit | None = None,
+    ) -> Limit:
+        """The limit of parameter ``name`` for the instance named by ``keys`` (most specific first).
+
+        Precedence: an approved per-instance value (instance), the intent's board-level value (board),
+        the ruleset / command line (ruleset), ``fallback`` (the rule's fab value, when it passes one),
+        the declared default. Several instance values: the strictest wins when the parameter declares a
+        direction, else the first key; ties go to the earlier key, then the smaller entry ref.
+        """
+        param = declared[name]
+        keys = tuple(keys)
+        for k in keys:
+            if k.kind not in param.keys:
+                raise ValueError(f"{self.rule_id}.{name} takes no instance key of kind {k.kind!r}")
+        index = self.overrides
+        if index is not None and keys:
+            found: list[tuple[int, Override]] = []
+            for order, k in enumerate(keys):
+                for ov in index.table.get((self.rule_id, name, k), ()):
+                    if not ov.stale:
+                        found.append((order, ov))
+            if found:
+                for _, ov in found:
+                    self.matched.add(ov.row_id())
+
+                def rank(item: tuple[int, Override]) -> tuple[float, int, str]:
+                    order, ov = item
+                    v = ov.value
+                    if param.stricter is None or isinstance(v, str):
+                        return (0.0, order, ov.entry)
+                    num = float(v)
+                    return (num if param.stricter == "lower" else -num, order, ov.entry)
+
+                _, win = min(found, key=rank)
+                self.used.add(win.row_id())
+                return Limit(name, win.value, "instance", win.entry, win.key, keys, win.cited)
+        resolved = self.board_params.get(name)
+        if resolved is not None and resolved.origin != "default":
+            entry = resolved.entry if resolved.origin == "board" else None
+            return Limit(name, resolved.value, resolved.origin, entry, None, keys)
+        if resolved is None:
+            current = self.params.get(name)
+            if current is not None and current != param.default:
+                return Limit(name, current, "ruleset", None, None, keys)
+        if fallback is not None:
+            return Limit(name, fallback.value, fallback.layer, fallback.entry, None, keys)
+        value = param.default if resolved is None else resolved.value
+        return Limit(name, value, "default", None, None, keys)
 
     def not_applicable(self, reason: str) -> None:
         """Declare that the rule cannot say anything about this board; its findings are dropped."""

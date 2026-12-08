@@ -8,13 +8,13 @@
   "rule": "HARD-OVERLAP",
   "ruleset_entry": {
     "params": {
+      "exempt": {
+        "source": "instance only: the pair (or every pair of the part) is meant to overlap, e.g. a shield can or a socketed module; set by a limits entry or a KiCad DRC exclusion",
+        "value": false
+      },
       "exempt_markers": {
         "source": "mechanical parts, fiducials, unnamed REF** placeholders and parts with no netted pad carry no electrical placement; about 14 of 84 overlaps on 15 public boards involved one",
         "value": true
-      },
-      "exempt_pairs": {
-        "source": "provisional default: none; shield cans and alternative footprints",
-        "value": ""
       },
       "min_area_nm2": {
         "source": "provisional default: any positive overlap counts",
@@ -58,6 +58,10 @@
         "/00000000-0000-0000-0000-000059e37a8b"
       ],
       "limit": 0.0,
+      "limit_source": {
+        "layer": "default",
+        "param": "min_penetration_mm"
+      },
       "magnitude_mm": 1.14,
       "measured": 39.203714,
       "refs": [
@@ -97,6 +101,10 @@
         "/00000000-0000-0000-0000-00005c306df8"
       ],
       "limit": 0.0,
+      "limit_source": {
+        "layer": "default",
+        "param": "min_penetration_mm"
+      },
       "magnitude_mm": 0.417,
       "measured": 5.11242,
       "refs": [
@@ -136,6 +144,10 @@
         "/00000000-0000-0000-0000-00005c306d5d"
       ],
       "limit": 0.0,
+      "limit_source": {
+        "layer": "default",
+        "param": "min_penetration_mm"
+      },
       "magnitude_mm": 0.25,
       "measured": 1.265,
       "refs": [

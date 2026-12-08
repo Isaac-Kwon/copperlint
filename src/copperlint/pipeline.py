@@ -8,6 +8,7 @@ the board text for 3D-model heights); an injectable provider replaces it, e.g. i
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -89,11 +90,17 @@ def _load_text_and_board(board: Path) -> tuple[str, ReadResult]:
 
 
 class _PlainLoader(yaml.SafeLoader):
-    """YAML loader that keeps timestamps as strings, as the intent schema expects."""
+    """Keeps timestamps as strings, as the intent schema expects, and reads booleans as YAML 1.2 does:
+    only ``true`` and ``false``, so a key named ``on`` (a ``limits`` selector) stays a string."""
 
 
+_TRUE_FALSE = re.compile(r"^(?:true|True|TRUE|false|False|FALSE)$")
 _PlainLoader.yaml_implicit_resolvers = {
-    k: [(tag, rx) for tag, rx in v if tag != "tag:yaml.org,2002:timestamp"]
+    k: [
+        (tag, _TRUE_FALSE if tag == "tag:yaml.org,2002:bool" else rx)
+        for tag, rx in v
+        if tag != "tag:yaml.org,2002:timestamp"
+    ]
     for k, v in yaml.SafeLoader.yaml_implicit_resolvers.items()
 }
 

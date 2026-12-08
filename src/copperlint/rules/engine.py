@@ -24,14 +24,18 @@ from copperlint.core.units import mm_to_nm, nm_to_mm, round_cost
 from copperlint.intent.lint import CheckContext, attestation_state
 from copperlint.rules.base import (
     CountingRule,
+    Limit,
+    Override,
+    OverrideIndex,
     ParamValue,
     Priority,
+    ResolvedParam,
     Rule,
     RuleContext,
     Unknown,
     Violation,
 )
-from copperlint.rules.params import ResolvedParam, resolve_params
+from copperlint.rules.params import build_override_index, resolve_params
 from copperlint.rules.registry import CatalogEntry, RuleSet, coverage
 from copperlint.rules.report import (
     TOP_K,
@@ -164,8 +168,12 @@ def rule_context(
     *,
     fab_applied: dict[str, dict[str, Any]] | None = None,
     unknowns: list[Unknown] | None = None,
+    overrides: OverrideIndex | None = None,
+    used: set[tuple[str, str, str, str]] | None = None,
+    matched: set[tuple[str, str, str, str]] | None = None,
 ) -> RuleContext:
-    """The context a run gives ``active.rule``: weight, resolved parameters, fab values and facts."""
+    """The context a run gives ``active.rule``: weight, resolved parameters, fab values, facts and the
+    per-instance override index. ``used`` and ``matched`` collect which overrides were looked up."""
     values: dict[str, ParamValue] = {name: p.value for name, p in active.params.items()}
     return RuleContext(
         active.rule.id,
@@ -175,6 +183,10 @@ def rule_context(
         unknowns if unknowns is not None else [],
         dict(facts or {}),
         values,
+        overrides=overrides,
+        board_params=dict(active.params),
+        used=used if used is not None else set(),
+        matched=matched if matched is not None else set(),
     )
 
 
@@ -262,6 +274,12 @@ def lint_body(
     priorities: dict[str, Priority | None] = {}
 
     copper = CopperModel(static, placement, routing)
+    index = build_override_index(static, intent_doc, ruleset.rules)
+    unknowns.extend(index.issues)
+    used: set[tuple[str, str, str, str]] = set()
+    matched: set[tuple[str, str, str, str]] = set()
+    ran: set[str] = set()
+    limit_units = {r.id: {n: p.unit for n, p in r.params.items()} for r in ruleset.rules}
     for act in active_rules(ruleset, intent_doc, routing):
         rule = act.rule
         entry: dict[str, Any] = {"version": rule.version, "tier": rule.tier}
@@ -282,7 +300,16 @@ def lint_body(
             entry["status"] = "not_applicable"
             entry["reason"] = act.reason
             continue
-        ctx = rule_context(act, fab_doc, facts, fab_applied=fab_applied, unknowns=unknowns)
+        ctx = rule_context(
+            act,
+            fab_doc,
+            facts,
+            fab_applied=fab_applied,
+            unknowns=unknowns,
+            overrides=index,
+            used=used,
+            matched=matched,
+        )
         ctx.copper = copper
         vs = _checked(rule, rule.violations(static, placement, routing, intent_doc, ctx))
         if ctx.not_applicable_reason is not None:
@@ -290,6 +317,7 @@ def lint_body(
             entry["reason"] = ctx.not_applicable_reason
             continue
         entry["status"] = "ran"
+        ran.add(rule.id)
         found[rule.id] = vs
         if isinstance(rule, CountingRule):
             scratch = replace(
@@ -356,6 +384,7 @@ def lint_body(
         math.fsum([native.soft, *ext_terms]),
     )
     manual, manual_counts = _manual_items(ruleset.catalog, intent_doc, state, static, placement)
+    override_rows, override_counts = _override_rows(index, ran, used, matched, limit_units)
     summary: dict[str, Any] = {
         "hard": score.hard_count,
         "hard_magnitude": nm_to_mm(score.hard_magnitude),
@@ -365,6 +394,7 @@ def lint_body(
         "unknowns": [_unknown_dict(u) for u in sorted(unknowns, key=_unknown_key)],
         "coverage": coverage(ruleset.catalog),
         "manual": manual_counts,
+        "overrides": override_counts,
         "top": [row["id"] for row in items[:TOP_K]],
     }
     return {
@@ -380,6 +410,7 @@ def lint_body(
         "summary": summary,
         "page": {"offset": 0, "limit": len(items), "total": len(items), "next_offset": None},
         "violations": items,
+        "overrides": override_rows,
         "manual": manual,
     }
 
@@ -405,6 +436,67 @@ def lint(
         "envelope": make_envelope(body, generated_at=generated_at, iteration=iteration, session=session),
         "body": body,
     }
+
+
+def _override_rows(
+    index: OverrideIndex,
+    ran: set[str],
+    used: set[tuple[str, str, str, str]],
+    matched: set[tuple[str, str, str, str]],
+    units: Mapping[str, Mapping[str, str]],
+) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """Report rows of the per-instance values with their state, and the counts per state."""
+    counts = {"applied": 0, "shadowed": 0, "unused": 0, "stale": 0, "inactive": 0}
+    rows: list[tuple[tuple[str, str, str, str], dict[str, Any]]] = []
+
+    def row(o: Override, state: str) -> None:
+        counts[state] += 1
+        item: dict[str, Any] = {
+            "entry": o.entry,
+            "rule": o.rule,
+            "param": o.param,
+            "key": o.key.text(),
+            "value": o.value,
+            "unit": units.get(o.rule, {}).get(o.param, "none"),
+            "state": state,
+            "cited": o.cited,
+            "citations": [
+                {k: v for k, v in (("doc", doc), ("page", page)) if v is not None}
+                for doc, page in o.citations
+            ],
+            "source": o.source,
+        }
+        rows.append((o.row_id(), item))
+
+    for o in index.rows:
+        rid = o.row_id()
+        if o.stale:
+            row(o, "stale")
+        elif o.rule not in ran:
+            row(o, "inactive")
+        elif rid in used:
+            row(o, "applied")
+        elif rid in matched:
+            row(o, "shadowed")
+        else:
+            row(o, "unused")
+    for o in index.inactive:
+        row(o, "inactive")
+    rows.sort(key=lambda t: t[0])
+    return [r for _, r in rows], counts
+
+
+def _limit_source(lim: Limit) -> dict[str, Any]:
+    out: dict[str, Any] = {"param": lim.param, "layer": lim.layer}
+    if lim.entry is not None:
+        out["entry"] = lim.entry
+    if lim.key is not None:
+        out["key"] = lim.key.text()
+    if lim.keys:
+        out["keys"] = [k.text() for k in lim.keys]
+    if lim.layer == "instance":
+        out["cited"] = lim.cited
+    return out
 
 
 def _param_entry(p: ResolvedParam) -> dict[str, Any]:
@@ -458,6 +550,8 @@ def _violation_dict(
         row["pins"] = sorted(v.pins)
     if v.side is not None:
         row["side"] = v.side
+    if v.limit_ref is not None:
+        row["limit_source"] = _limit_source(v.limit_ref)
     return row
 
 

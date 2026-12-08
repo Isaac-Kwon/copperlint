@@ -8,6 +8,8 @@ import pytest
 import yaml
 from jsonschema import Draft202012Validator, FormatChecker
 
+from copperlint.intent.lint import loads_intent
+
 ROOT = Path(__file__).resolve().parents[2]
 SCHEMAS = ROOT / "schemas"
 EXAMPLES = SCHEMAS / "examples"
@@ -23,7 +25,9 @@ def load_example(kind: str) -> Any:
     assert matches, f"no example for {kind}"
     path = matches[0]
     text = path.read_text(encoding="utf-8")
-    return json.loads(text) if path.suffix == ".json" else yaml.safe_load(text)
+    if path.suffix == ".json":
+        return json.loads(text)
+    return loads_intent(text) if kind == "intent" else yaml.safe_load(text)
 
 
 def validator(kind: str) -> Draft202012Validator:
@@ -123,6 +127,21 @@ INVALID = [
     ("intent", ["groups", 0, "unknown_key"], 1),
     ("intent", ["attestations", 0, "verdict"], "ok"),
     ("intent", ["approval_policy"], {}),
+    ("intent", ["limits", 0, "on"], {"part": "U_MCU", "net": "GND"}),
+    ("intent", ["limits", 0, "on"], {}),
+    ("intent", ["limits", 0, "on"], {"pair": ["U_MCU"]}),
+    ("intent", ["limits", 0, "on"], {"group": "HotLoops/X"}),
+    ("intent", ["limits", 0, "param"], "Max-Distance"),
+    ("intent", ["limits", 0, "value"], None),
+    ("intent", ["limits", 0, "rule"], _DELETE),
+    ("intent", ["limits", 0, "citations", 0, "doc"], _DELETE),  # neither doc nor ref_text
+    ("intent", ["limits", 0, "citations", 0, "quote"], "twelve chars"[:-1]),  # 11 characters
+    ("intent", ["limits", 0, "citations", 0, "page"], 0),
+    ("intent", ["limits", 0, "bound", "parts"], {"U_MCU": "sha256:" + "0" * 64}),  # an alias is not an id
+    ("intent", ["limits", 0, "bound", "parts"], {"/5d1e7c2a-0000": "not-a-hash"}),
+    ("intent", ["limits", 0, "unknown_key"], 1),
+    ("intent", ["hot_loops", 0, "params"], {"mode": "sideways"}),
+    ("intent", ["hot_loops", 0, "params"], {"unknown": 1}),
     ("fab", ["values", "min_clearance"], {"unit": "mm"}),
     ("fab", ["source", "retrieved"], _DELETE),
     ("fab", ["via_in_pad", "policy"], "sometimes"),
@@ -149,3 +168,32 @@ INVALID = [
 def test_invalid_mutation_rejected(kind: str, path: list[Any], value: Any) -> None:
     doc = _set(load_example(kind), path, value)
     assert not validator(kind).is_valid(doc)
+
+
+VALID = [
+    ("intent", ["limits", 0, "on"], {"part": "/5d1e7c2a-0000-4000-8000-000000000001"}),
+    ("intent", ["limits", 0, "on"], {"part": "fp:9b0f3e11-0000-4000-8000-000000000101"}),
+    ("intent", ["limits", 0, "on"], {"pin": "/5d1e7c2a-0000-4000-8000-000000000001.14"}),
+    ("intent", ["limits", 0, "on"], {"net": "+3V3"}),
+    ("intent", ["limits", 0, "on"], {"pair": ["U_MCU.14", "C_IN1"]}),
+    ("intent", ["limits", 0, "on"], {"group": "hot_loops/BUCK_IN_LOOP"}),
+    ("intent", ["limits", 0, "value"], True),
+    (
+        "intent",
+        ["limits", 0, "citations", 0],
+        {"ref_text": "datasheet section 7.3", "quote": "within two millimetres"},
+    ),
+    ("intent", ["hot_loops", 0, "params"], {"mode": "routed", "max_area_mm2": 12.5}),
+    (
+        "intent",
+        ["rules", "PROX-DECAP", "citations"],
+        [{"doc": "sha256:" + "a" * 64, "quote": "within 2 mm of the pin"}],
+    ),
+]
+
+
+@pytest.mark.parametrize(("kind", "path", "value"), VALID)
+def test_valid_mutation_accepted(kind: str, path: list[Any], value: Any) -> None:
+    doc = _set(load_example(kind), path, value)
+    errors = [e.message for e in validator(kind).iter_errors(doc)]
+    assert not errors, errors
