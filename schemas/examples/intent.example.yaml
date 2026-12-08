@@ -277,14 +277,25 @@ sensor_chains:                   # SENSE-PAIR
     provenance: {by: human}
     status: proposed
 
-regulators:                      # PWR-FB-ROUTE, PWR-SW-CLEAR, PWR-SW-SHIELD
+regulators:                      # PWR-FB-ROUTE, PWR-FB-NODE, PWR-CIN-ORDER, PWR-SW-CLEAR, PWR-SW-SHIELD
   - id: REG_5V
     ic: U_ADC
     topology: buck
     switch_nets: [SW]
     inductor: R_SHUNT
+    input_net: VIN
+    input_caps: [C_IN_SMALL, C_IN_BULK]
+    cin_order_tol_mm: 0.5
     output_net: VOUT
     feedback_pin: U_ADC.3
+    provenance: {by: human}
+    status: proposed
+
+power_stages:                    # PWR-GATE-ROUTE
+  - id: PS_HB
+    driver: U_ADC
+    gates:
+      - {driver_pin: U_ADC.4, gate_pin: R_SHUNT.1, resistor: C_IN1}
     provenance: {by: human}
     status: proposed
 

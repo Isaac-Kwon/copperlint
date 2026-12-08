@@ -221,6 +221,20 @@ def propose_regulators(
             if p.net is not None and p.number and _INPUT_FN.match(_fn(ic, i)) and not b.is_ground(p.net):
                 entry["input_net"] = str(p.net)
                 break
+        in_caps = shunt_caps(entry["input_net"]) if "input_net" in entry else []
+        shared = sorted({fps[r].ref for r, _ in ic_pads(entry["input_net"]) if r != irow}) if in_caps else []
+        if shared:
+            # a rail that feeds other ICs too: its capacitors serve all of them, so their order at this
+            # regulator's pin is not defined; no input_caps are proposed
+            evidence.append(
+                f"input_caps not proposed: {entry['input_net']} also feeds {', '.join(shared[:4])}"
+            )
+            in_caps = []
+        if in_caps:
+            entry["input_caps"] = [al(fps[r]) for r in in_caps]
+            evidence.append(
+                f"capacitors to ground on {entry['input_net']}: {', '.join(desc(r) for r in in_caps)}"
+            )
         # feedback: a resistor from the output net to a net on a feedback-named IC pad of this IC; a boost
         # stage has its output behind a diode on the switch node, so the far side of such a diode is tried next
         fb = divider_from(irow, out) if out is not None else None
@@ -239,11 +253,18 @@ def propose_regulators(
                         break
                 if fb is not None:
                     break
+        direct: int | None = None
+        if fb is None and out is not None and not b.is_ground(out):
+            # fixed output: a feedback-named pin of this IC sits on the output net itself (no divider)
+            for r_, i_ in sorted(b.pads_by_net.get(out, ())):
+                if r_ == irow and fps[r_].pads[i_].number and _FEEDBACK_FN.match(_fn(ic, i_)):
+                    direct = i_
+                    break
         caps = shunt_caps(out) if out is not None else []
         if caps:
             entry["output_caps"] = [al(fps[r]) for r in caps]
             evidence.append(f"capacitors to ground on {out}: {', '.join(desc(r) for r in caps)}")
-        if fb is None and not e["_named"]:
+        if fb is None and direct is None and not e["_named"]:
             ambiguous.append(
                 ic.ref
             )  # no pin names and no divider: an LC filter or a bias inductor looks the same
@@ -256,6 +277,12 @@ def propose_regulators(
             evidence.append(
                 f"divider {desc(top)} / {desc(bottom)} from {out} to ground, midpoint {mid} on {ic.ref} pin {ic.pads[fpad].number}"
                 + (" (feedback-named)" if _FEEDBACK_FN.match(_fn(ic, fpad)) else " (pin names absent)")
+            )
+        if direct is not None and out is not None:
+            entry["feedback_net"] = out
+            entry["feedback_pin"] = f"{al(ic)}.{ic.pads[direct].number}"
+            evidence.append(
+                f"fixed output: {ic.ref} pin {ic.pads[direct].number} ({ic.pads[direct].pinfunction}) is feedback-named and sits on {out}, no divider"
             )
         extra_ind = e["_ind"][1:]
         if extra_ind:

@@ -164,9 +164,14 @@
       "items": {"$ref": "#/$defs/sensorChain"}
     },
     "regulators": {
-      "description": "Switching regulators: the IC, its switch node, inductor, capacitors and feedback network (PWR-FB-ROUTE, PWR-SW-CLEAR, PWR-SW-SHIELD).",
+      "description": "Switching regulators: the IC, its switch node, inductor, capacitors and feedback network (PWR-FB-ROUTE, PWR-FB-NODE, PWR-CIN-ORDER, PWR-SW-CLEAR, PWR-SW-SHIELD).",
       "type": "array",
       "items": {"$ref": "#/$defs/regulator"}
+    },
+    "power_stages": {
+      "description": "Discrete power stages: the gate driver and, per gate, the driver pin, an optional series gate resistor and the FET gate pad (PWR-GATE-ROUTE).",
+      "type": "array",
+      "items": {"$ref": "#/$defs/powerStage"}
     },
     "clocks": {
       "description": "Clock distribution: the source pin(s) and the receiver pins, among them converter sample-clock pins (MS-CLK-ADC, CLK-FANOUT).",
@@ -796,7 +801,7 @@
         "output_net": {"description": "The regulated output net where the divider senses it.", "type": "string", "minLength": 1},
         "input_caps": {"type": "array", "items": {"$ref": "#/$defs/componentToken"}},
         "output_caps": {"type": "array", "items": {"$ref": "#/$defs/componentToken"}},
-        "feedback_net": {"description": "Net on the IC's feedback pin (the divider midpoint).", "type": "string", "minLength": 1},
+        "feedback_net": {"description": "Net on the IC's feedback pin: the divider midpoint, or the output net itself for a fixed-output part whose feedback pin is tied straight to the output (no divider).", "type": "string", "minLength": 1},
         "feedback_pin": {"$ref": "#/$defs/pinToken"},
         "divider": {"description": "Feedback divider resistors, top first.", "type": "array", "items": {"$ref": "#/$defs/componentToken"}},
         "sensitive_nets": {"description": "Nets PWR-SW-CLEAR and PWR-SW-SHIELD keep away from the switch node, in addition to the analog nets of the mixed-signal sections.", "type": "array", "items": {"type": "string", "minLength": 1}},
@@ -805,7 +810,38 @@
         "fb_max_length_mm": {"description": "PWR-FB-ROUTE: longest copper path of the feedback net from the IC pin to the divider.", "type": "number", "exclusiveMinimum": 0},
         "fb_min_clearance_mm": {"description": "PWR-FB-ROUTE: smallest clearance of the feedback copper to the switch node.", "type": "number", "exclusiveMinimum": 0},
         "sw_min_clearance_mm": {"description": "PWR-SW-CLEAR: smallest clearance of the switch-node copper to sensitive nets.", "type": "number", "exclusiveMinimum": 0},
-        "shield_margin_mm": {"description": "PWR-SW-SHIELD: sensitive copper on an adjacent layer within this distance of the switch-node copper counts as under it.", "type": "number", "exclusiveMinimum": 0}
+        "shield_margin_mm": {"description": "PWR-SW-SHIELD: sensitive copper on an adjacent layer within this distance of the switch-node copper counts as under it.", "type": "number", "exclusiveMinimum": 0},
+        "fb_max_tap_mm": {"description": "PWR-FB-ROUTE: longest copper path from the divider (or, for a fixed-output part, from the feedback pin) to the output capacitors.", "type": "number", "exclusiveMinimum": 0},
+        "cin_order_tol_mm": {"description": "PWR-CIN-ORDER: how much farther from the input pin a smaller input capacitor may sit than a larger one.", "type": "number", "minimum": 0},
+        "fb_node_max_spread_mm": {"description": "PWR-FB-NODE: farthest pad on the feedback net from the IC feedback pad.", "type": "number", "exclusiveMinimum": 0},
+        "fb_node_max_copper_mm": {"description": "PWR-FB-NODE: total track length of the feedback net.", "type": "number", "exclusiveMinimum": 0},
+        "fb_node_max_pour_mm2": {"description": "PWR-FB-NODE: largest filled zone piece allowed on the feedback net.", "type": "number", "minimum": 0}
+      }
+    },
+    "powerStage": {
+      "allOf": [{"$ref": "#/$defs/entryBase"}],
+      "type": "object",
+      "required": ["driver", "gates"],
+      "unevaluatedProperties": false,
+      "properties": {
+        "driver": {"description": "The gate driver (or controller) whose output pins drive the gates.", "$ref": "#/$defs/componentToken"},
+        "gates": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["driver_pin", "gate_pin"],
+            "additionalProperties": false,
+            "properties": {
+              "driver_pin": {"$ref": "#/$defs/pinToken"},
+              "gate_pin": {"description": "The FET gate pad.", "$ref": "#/$defs/pinToken"},
+              "resistor": {"description": "Series gate resistor between the driver pin and the gate, if any.", "$ref": "#/$defs/componentToken"}
+            }
+          }
+        },
+        "gate_max_length_mm": {"description": "PWR-GATE-ROUTE: longest copper path from the driver pin to the gate pad.", "type": "number", "exclusiveMinimum": 0},
+        "gate_max_vias": {"description": "PWR-GATE-ROUTE: layer changes allowed on the gate path.", "type": "integer", "minimum": 0},
+        "gate_min_width_mm": {"description": "PWR-GATE-ROUTE: narrowest track allowed on the gate path.", "type": "number", "exclusiveMinimum": 0}
       }
     },
     "lock": {

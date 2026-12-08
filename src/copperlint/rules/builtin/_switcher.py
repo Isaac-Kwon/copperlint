@@ -12,7 +12,8 @@ from typing import Any
 
 import numpy as np
 
-from copperlint.copper import CopperModel, PadRef, Ring
+from copperlint.copper import Capsule, CopperModel, PadRef, Ring
+from copperlint.copper.values import CopperPath
 from copperlint.core.geometry import courtyards_on_board
 from copperlint.core.model import BoardStatic, Placement, Polygon, Routing
 from copperlint.rules.base import Delta, Move, Param, Priority, RuleContext, RuleState, Tier, Violation
@@ -42,6 +43,17 @@ class Regulator:
     output_caps: tuple[int, ...]
     ignore: frozenset[str]
     extra_sensitive: frozenset[str]
+    input_caps: tuple[int, ...] = ()
+
+    @property
+    def direct_sense(self) -> bool:
+        """A fixed-output part: the feedback pin is tied straight to the output net, no divider between."""
+        return (
+            self.feedback_net is not None
+            and self.output_net is not None
+            and self.feedback_net == self.output_net
+            and not self.divider
+        )
 
 
 def _rows(static: BoardStatic, intent: Mapping[str, Any], e: Mapping[str, Any], key: str) -> list[int]:
@@ -108,6 +120,7 @@ def read_regulators(
                 tuple(_rows(static, intent, e, "output_caps")),
                 frozenset(nets("ignore_nets")),
                 frozenset(nets("sensitive_nets")),
+                tuple(_rows(static, intent, e, "input_caps")),
             )
         )
     return sorted(out, key=lambda r: r.id)
@@ -167,6 +180,18 @@ def inductor_body(
 ) -> tuple[Ring | None, int]:
     ring, side = body_ring(static, placement, row)
     return (ring if ring is not None else pad_box_ring(model, row)), side
+
+
+def path_capsules(path: CopperPath) -> dict[int, list[Capsule]]:
+    """The track and arc steps of a copper path as capsules, per copper layer index. Via, pad and zone
+    steps carry no shape here (a pad is judged as a pad, a pour has no width on the path)."""
+    out: dict[int, list[Capsule]] = {}
+    for k, st in enumerate(path.steps):
+        if st.kind not in ("track", "arc") or k + 1 >= len(path.points):
+            continue
+        a, b = path.points[k], path.points[k + 1]
+        out.setdefault(st.layer, []).append(Capsule((a.x, a.y), (b.x, b.y), max(st.width, 1)))
+    return out
 
 
 def mount_layer(model: CopperModel, side: int) -> int:

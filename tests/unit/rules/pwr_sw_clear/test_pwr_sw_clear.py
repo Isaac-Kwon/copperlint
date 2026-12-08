@@ -1,3 +1,4 @@
+# ruff: noqa: E501
 from __future__ import annotations
 
 import pytest
@@ -91,3 +92,20 @@ def test_delta_cost_is_zero() -> None:
     from copperlint.rules.base import Delta
 
     assert RULE.delta_cost(None, None) == Delta()  # type: ignore[arg-type]
+
+
+def test_fixed_output_feedback_net_is_the_output_and_is_not_a_victim() -> None:
+    """A fixed-output part ties its feedback pin to the output net: that net is the power stage's own, never
+    judged against the switch node (it runs beside the inductor by design)."""
+    from routed_path_support import BoardSpec, PadSpec, PartSpec
+
+    parts = [
+        PartSpec(
+            "U1", [PadSpec("1", (0, 0), "SW", size=(0.4, 0.4)), PadSpec("2", (0, 5), "VOUT")], at=(0, 0)
+        ),
+        PartSpec("C1", [PadSpec("1", (0, 0), "VOUT")], at=(8, 0.6)),
+    ]
+    tracks = [trk(0, 0, 10, 0, net="SW"), trk(0, 5, 8, 0.6, net="VOUT"), trk(1, 0.5, 9, 0.5, net="VOUT")]
+    reg = regulator(feedback_pin="U1.2", output_net="VOUT")
+    vs, _ = run(RULE, BoardSpec(parts=parts, tracks=tracks).build(), intent=intent(reg))
+    assert vs == []

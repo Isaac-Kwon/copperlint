@@ -1,0 +1,23 @@
+{
+  "by_rule": null,
+  "rule": "PWR-CIN-ORDER",
+  "ruleset_entry": {
+    "params": {
+      "min_value_ratio": {
+        "source": "(heuristic) two capacitors are ordered only when the larger is at least this many times the smaller (values within a decade step, such as 10 uF and 22 uF, count as one class)",
+        "value": 3.0
+      },
+      "order_tol_mm": {
+        "source": "(heuristic) how much farther from the input pin a smaller capacitor may sit than a larger one before the order counts as wrong; vendor layout notes put the small ceramic input capacitor closest to the VIN and ground pins without a number (not checked against a primary source)",
+        "value": 0.5
+      }
+    },
+    "priority": "P2",
+    "reason": "needs an approved regulators entry with an input net and two readable input capacitors",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": []
+}

@@ -565,6 +565,7 @@ class _Builder:
             "guards",
             "sensor_chains",
             "regulators",
+            "power_stages",
             "clocks",
             "analog_channels",
             "ac_couplings",

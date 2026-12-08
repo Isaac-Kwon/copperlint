@@ -86,6 +86,9 @@ rules:
 
   - {id: PWR-LOOP-VIA, tier: SOFT, stage: routing, milestone: M4, status: implemented}
   - {id: PWR-LOOP-IMAGE, tier: SOFT, stage: routing, milestone: M4, status: implemented}
+  - {id: PWR-GATE-ROUTE, tier: SOFT, stage: routing, milestone: M4, status: implemented}
+  - {id: PWR-CIN-ORDER, tier: SOFT, stage: placement, milestone: M4, status: implemented}
+  - {id: PWR-FB-NODE, tier: SOFT, stage: both, milestone: M4, status: implemented}
   - id: MANUAL-TIDY
     tier: MANUAL
     stage: placement

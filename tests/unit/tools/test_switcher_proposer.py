@@ -148,3 +148,57 @@ def test_inductor_between_two_switch_pins_has_no_output_side() -> None:
     )
     (e,) = propose(text).sections["regulators"]
     assert e["switch_nets"] == ["/A", "/B"] and "output_net" not in e
+
+
+def fixed_output(named: bool = True) -> str:
+    """A buck with its feedback pin tied straight to the output net: no divider."""
+    fn = (lambda n: n) if named else (lambda n: "")
+    return board(
+        part(
+            "U1",
+            20,
+            20,
+            [
+                ("1", fn("SW"), "/SW"),
+                ("2", fn("VIN"), "+5V"),
+                ("3", fn("GND"), "GND"),
+                ("4", fn("FB"), "+1V8"),
+                ("5", fn("EN"), "+5V"),
+            ],
+            value="LM3670",
+        ),
+        part("L1", 30, 20, [("1", "", "/SW"), ("2", "", "+1V8")], value="2.2u", lib=IND),
+        part("C1", 40, 20, [("1", "", "+1V8"), ("2", "", "GND")], value="10u", lib=CAP),
+        part("C2", 14, 20, [("1", "", "+5V"), ("2", "", "GND")], value="10u", lib=CAP),
+        part("C3", 12, 24, [("1", "", "+5V"), ("2", "", "GND")], value="100n", lib=CAP),
+    )
+
+
+def test_fixed_output_proposes_the_feedback_pin_without_a_divider() -> None:
+    (e,) = propose(fixed_output()).sections["regulators"]
+    assert (e["feedback_net"], e["feedback_pin"], e["output_net"]) == ("+1V8", "U1.4", "+1V8")
+    assert "divider" not in e and e["output_caps"] == ["C1"]
+    assert "fixed output" in e["provenance"]["evidence"] and "no divider" in e["provenance"]["evidence"]
+    assert sorted(x.message for x in VALIDATOR.iter_errors(propose(fixed_output()).document())) == []
+
+
+def test_fixed_output_needs_a_feedback_named_pin() -> None:
+    # unnamed pins and no divider: the inductor stays ambiguous, nothing is proposed
+    assert propose(fixed_output(named=False)).sections["regulators"] == []
+
+
+def test_input_capacitors_are_listed() -> None:
+    (e,) = propose(fixed_output()).sections["regulators"]
+    assert e["input_net"] == "+5V" and e["input_caps"] == ["C2", "C3"]
+    (b,) = propose(buck()).sections["regulators"]
+    assert b["input_caps"] == ["C3"]
+
+
+def test_input_caps_are_left_out_when_the_rail_feeds_another_ic() -> None:
+    extra = part(
+        "U2", 8, 8, [("1", "", "+5V"), ("2", "", "GND"), ("3", "", "x"), ("4", "", "y")], value="LDO2"
+    )
+    text = fixed_output()[: fixed_output().rindex(")")] + extra + ")\n"
+    (e,) = propose(text).sections["regulators"]
+    assert "input_caps" not in e
+    assert "also feeds U2" in e["provenance"]["evidence"]

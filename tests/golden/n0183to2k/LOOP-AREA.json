@@ -11,6 +11,26 @@
         "source": "provisional default: 0 means no limit, the loop only adds cost; to be set from a corpus percentile once hot loops are measured",
         "value": 0.0
       },
+      "max_area_mm2_bootstrap": {
+        "source": "provisional default: 0 means loop kind bootstrap has no limit of its own and takes max_area_mm2; a gate, bootstrap, snubber, DC-link or clamp loop is far smaller than the power loop, so one limit for all kinds is wrong, but no source gives a number (every value is a required input)",
+        "value": 0.0
+      },
+      "max_area_mm2_clamp": {
+        "source": "provisional default: 0 means loop kind clamp has no limit of its own and takes max_area_mm2; a gate, bootstrap, snubber, DC-link or clamp loop is far smaller than the power loop, so one limit for all kinds is wrong, but no source gives a number (every value is a required input)",
+        "value": 0.0
+      },
+      "max_area_mm2_dclink": {
+        "source": "provisional default: 0 means loop kind dclink has no limit of its own and takes max_area_mm2; a gate, bootstrap, snubber, DC-link or clamp loop is far smaller than the power loop, so one limit for all kinds is wrong, but no source gives a number (every value is a required input)",
+        "value": 0.0
+      },
+      "max_area_mm2_gate": {
+        "source": "provisional default: 0 means loop kind gate has no limit of its own and takes max_area_mm2; a gate, bootstrap, snubber, DC-link or clamp loop is far smaller than the power loop, so one limit for all kinds is wrong, but no source gives a number (every value is a required input)",
+        "value": 0.0
+      },
+      "max_area_mm2_snubber": {
+        "source": "provisional default: 0 means loop kind snubber has no limit of its own and takes max_area_mm2; a gate, bootstrap, snubber, DC-link or clamp loop is far smaller than the power loop, so one limit for all kinds is wrong, but no source gives a number (every value is a required input)",
+        "value": 0.0
+      },
       "mode": {
         "source": "provisional default: routed copper when every same-net hop has a path, else the placement estimate",
         "value": "auto"

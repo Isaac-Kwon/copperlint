@@ -68,6 +68,20 @@ PARAMS: Mapping[str, Param] = {
         keys=frozenset({"group"}),
         stricter="lower",
     ),
+    **{
+        f"max_area_mm2_{kind}": Param(
+            0.0,
+            "mm2",
+            f"provisional default: 0 means loop kind {kind} has no limit of its own and takes "
+            "max_area_mm2; a gate, bootstrap, snubber, DC-link or clamp loop is far smaller than the "
+            "power loop, so one limit for all kinds is wrong, but no source gives a number (every "
+            "value is a required input)",
+            minimum=0.0,
+            keys=frozenset({"group"}),
+            stricter="lower",
+        )
+        for kind in ("gate", "bootstrap", "snubber", "dclink", "clamp")
+    },
     "include_vertical": Param(
         True,
         "flag",
@@ -107,6 +121,8 @@ class _Loop:
     routed_hop_net: str | None
     """Net of the longest copper hop (``routed`` only)."""
     rows: frozenset[int]
+    kind: str = "main"
+    """Loop kind of the entry (``main`` when absent)."""
 
 
 @dataclass(frozen=True)
@@ -213,7 +229,11 @@ def _build(
         eid = str(entry.get("id", ""))
         keys = (group_key(f"hot_loops/{eid}"),)
         mode = str(ctx.limit_for("mode", PARAMS, keys).value)
+        kind = str(entry.get("kind") or "main")
         limit_ref = ctx.limit_for("max_area_mm2", PARAMS, keys)
+        if kind != "main" and f"max_area_mm2_{kind}" in PARAMS and limit_ref.layer == "default":
+            # the entry and the board gave no area limit: the kind's own limit applies (0 = none)
+            limit_ref = ctx.limit_for(f"max_area_mm2_{kind}", PARAMS, keys)
         limit_mm2 = float(limit_ref.value)
         limit = round(limit_mm2 * MM2) if limit_mm2 > 0 else None
 
@@ -267,10 +287,11 @@ def _build(
                     area,
                     hop_net.net if hop_net is not None else None,
                     rows,
+                    kind,
                 )
             )
         else:
-            loops.append(_Loop(eid, tuple(terms), "placement", limit, limit_ref, 0, None, rows))
+            loops.append(_Loop(eid, tuple(terms), "placement", limit, limit_ref, 0, None, rows, kind))
 
     row_loops: dict[int, list[int]] = {}
     for li, loop in enumerate(loops):
@@ -335,6 +356,7 @@ def _violation(model: _Model, loop: _Loop, area: int, poses: px.Poses) -> Violat
     far_ref, far_pin = px.split_pin(loop.terms[far].token)
     extra: dict[str, Any] = {
         "loop": loop.id,
+        "kind": loop.kind,
         "mode": loop.mode,
         "area_mm2": area / MM2,
         "placement_mm2": placement_area / MM2,
@@ -450,7 +472,9 @@ class LoopArea:
     def hint(self, v: Violation) -> str:
         e = v.extra
         mode = "routed" if e.get("mode") == "routed" else "placement estimate"
-        text = f"Hot loop {e.get('loop')} encloses {e.get('area_mm2', 0.0):.1f} mm2 ({mode}"
+        kind = e.get("kind")
+        label = f"{kind} loop" if kind and kind != "main" else "Hot loop"
+        text = f"{label} {e.get('loop')} encloses {e.get('area_mm2', 0.0):.1f} mm2 ({mode}"
         if e.get("mode") == "routed":
             text += f"; placement estimate {e.get('placement_mm2', 0.0):.1f} mm2; path = shortest copper"
         text += ")"

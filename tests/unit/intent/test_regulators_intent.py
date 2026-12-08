@@ -45,6 +45,13 @@ GOOD = entry(
     feedback_pin="U_MCU.1",
     fb_max_length_mm=8,
     sw_min_clearance_mm=1.5,
+    input_net="VCC",
+    input_caps=["C_DEC"],
+    fb_max_tap_mm=12,
+    cin_order_tol_mm=0.4,
+    fb_node_max_spread_mm=4,
+    fb_node_max_copper_mm=15,
+    fb_node_max_pour_mm2=0.5,
 )
 
 
@@ -92,3 +99,32 @@ def test_example_document_has_regulators() -> None:
         "utf-8"
     )
     assert yaml.safe_load(text)["regulators"]
+
+
+# ---- power_stages (gate drive of a discrete stage)
+
+STAGE = entry(
+    "PS1",
+    driver="U_MCU",
+    gates=[{"driver_pin": "U_MCU.1", "gate_pin": "R_ONE.1", "resistor": "C_DEC"}],
+    gate_max_length_mm=10,
+    gate_max_vias=1,
+    gate_min_width_mm=0.25,
+)
+
+
+def test_power_stage_passes_schema_and_linter_and_has_tokens() -> None:
+    d = with_section("power_stages", STAGE)
+    assert schema_errors(d) == []
+    assert [f for f in check(d, ctx()) if f.severity == "error"] == []
+    assert {t for _, t, _ in entry_tokens("power_stages", STAGE)} == {"U_MCU", "R_ONE", "C_DEC"}
+
+
+def test_power_stage_needs_a_driver_and_a_gate_and_keys_are_closed() -> None:
+    bad = dict(STAGE)
+    del bad["gates"]
+    assert schema_errors(with_section("power_stages", bad))
+    assert schema_errors(with_section("power_stages", {**STAGE, "gates": []}))
+    assert schema_errors(with_section("power_stages", {**STAGE, "colour": "red"}))
+    gate = {"driver_pin": "U_MCU.1", "gate_pin": "R_ONE.1", "extra": 1}
+    assert schema_errors(with_section("power_stages", {**STAGE, "gates": [gate]}))

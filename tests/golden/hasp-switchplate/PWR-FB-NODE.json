@@ -1,0 +1,27 @@
+{
+  "by_rule": null,
+  "rule": "PWR-FB-NODE",
+  "ruleset_entry": {
+    "params": {
+      "max_node_copper_mm": {
+        "source": "(heuristic) total track length of the feedback net including branches; the node is high impedance, so every extra millimetre is antenna, no source gives a number",
+        "value": 20.0
+      },
+      "max_pour_mm2": {
+        "source": "(heuristic) largest filled zone piece allowed on the feedback net; the node should carry no pour, the allowance only forgives a stray sliver",
+        "value": 1.0
+      },
+      "max_spread_mm": {
+        "source": "(heuristic) farthest pad on the feedback net from the IC feedback pad; vendor notes put the divider next to the feedback pin without a distance (TI LM70840-Q1 data sheet, section 8.4.1: divider near the FB pin 'reduces the FB trace length and related noise coupling')",
+        "value": 6.0
+      }
+    },
+    "priority": "P2",
+    "reason": "no approved regulators entry with a feedback divider",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": []
+}

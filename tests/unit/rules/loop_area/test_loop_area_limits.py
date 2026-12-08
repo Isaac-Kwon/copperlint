@@ -56,3 +56,47 @@ def test_a_value_for_another_loop_changes_nothing() -> None:
     intent = with_limit("max_area_mm2", 25.0, group="hot_loops/OTHER")
     (v,), ctx = run(RULE, rect_spec().build(), {}, intent)
     assert v.limit is None
+
+
+# ---- loop kinds: a gate, bootstrap, snubber, DC-link or clamp loop has a limit of its own
+
+
+def kinded(kind: str, **params: Any) -> dict[str, Any]:
+    base = approved_loop("HL", PINS, **params)
+    base["hot_loops"][0]["kind"] = kind
+    return base
+
+
+def test_kind_limit_applies_only_to_loops_of_that_kind() -> None:
+    board = rect_spec().build()  # 50 mm2
+    (v,), _ = run(RULE, board, {}, kinded("gate"), {"max_area_mm2_gate": 40.0})
+    assert v.limit == 40 * MM2 and v.extra["kind"] == "gate"
+    assert v.limit_ref is not None and v.limit_ref.param == "max_area_mm2_gate"
+    (v,), _ = run(RULE, board, {}, kinded("main"), {"max_area_mm2_gate": 40.0})
+    assert v.limit is None and v.extra["kind"] == "main"
+    (v,), _ = run(RULE, board, {}, INTENT, {"max_area_mm2_gate": 40.0})
+    assert v.limit is None  # a loop without a kind reads as main
+
+
+def test_kind_limit_defaults_to_no_limit_and_falls_back_to_the_general_one() -> None:
+    board = rect_spec().build()
+    for kind in ("gate", "bootstrap", "snubber", "dclink", "clamp"):
+        (v,), _ = run(RULE, board, {}, kinded(kind), {})
+        assert v.limit is None
+    (v,), _ = run(RULE, board, {}, kinded("snubber"), {"max_area_mm2": 30.0})
+    assert v.limit == 30 * MM2  # no limit of its own: the board-wide one applies
+
+
+def test_an_entry_limit_beats_the_kind_limit() -> None:
+    board = rect_spec().build()
+    (v,), _ = run(RULE, board, {}, kinded("gate", max_area_mm2=20.0), {"max_area_mm2_gate": 40.0})
+    assert v.limit == 20 * MM2
+    ref = v.limit_ref
+    assert ref is not None and (ref.layer, ref.entry) == ("instance", "hot_loops/HL")
+
+
+def test_the_hint_names_a_loop_of_another_kind() -> None:
+    (v,), _ = run(RULE, rect_spec().build(), {}, kinded("bootstrap"), {})
+    assert RULE.hint(v).startswith("bootstrap loop HL encloses")
+    (v,), _ = run(RULE, rect_spec().build(), {}, INTENT, {})
+    assert RULE.hint(v).startswith("Hot loop HL encloses")

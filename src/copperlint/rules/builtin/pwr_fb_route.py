@@ -137,33 +137,77 @@ class PwrFbRoute(sw.RoutedRule):
                     )
                 )
 
-            # ---- length: IC feedback pin to the divider
-            lim_len = ctx.limit_for("max_length_mm", PARAMS, keys)
-            max_len = mm_to_nm(float(lim_len.value))
-            src = reg.feedback_pin
-            if src is None:
-                mine = _pads_on(static, [reg.ic], fb)
-                src = mine[0] if mine else None
-            targets = _pads_on(static, list(reg.divider), fb) or [
-                p for p in model.net_pads(fb) if p.fp != reg.ic and p != src
-            ]
-            if src is not None and targets and has_copper:
-                lengths: list[tuple[int, PadRef]] = []
-                for t in targets:
-                    path = model.net(fb).shortest_path(src, t)
-                    if path is None:
+            sense_path = None
+            if reg.direct_sense:
+                # fixed output: the feedback pin is tied to the output net, there is no divider. The pin's
+                # trace is a sense line to the output capacitors: judged by its own length (the tap limit)
+                # and by clearance along that trace only (the rest of the output net is the power path).
+                src = reg.feedback_pin
+                if src is None:
+                    mine = _pads_on(static, [reg.ic], fb)
+                    src = mine[0] if mine else None
+                c_pads = _pads_on(static, list(reg.output_caps), fb)
+                if not c_pads:
+                    ctx.unknown(
+                        f"{RULE_ID}:no_output_caps",
+                        f"regulators/{reg.id}: fixed-output feedback needs output_caps to judge the sense trace",
+                    )
+                elif src is not None and has_copper:
+                    sense_path = model.net(fb).shortest_path(src, c_pads)
+                    if sense_path is None:
                         ctx.unknown(
-                            f"{RULE_ID}:unrouted", f"regulators/{reg.id}: feedback pad has no copper path"
+                            f"{RULE_ID}:unrouted",
+                            f"regulators/{reg.id}: feedback pad has no copper path to the output capacitors",
                         )
-                        continue
-                    lengths.append((path.length, t))
-                if lengths:
-                    checked += 1
-                    worst, tpad = max(lengths, key=lambda x: (x[0], x[1]))
-                    if worst > max_len:
-                        emit(
-                            "length", worst, max_len, model.pad(tpad).center, lim_len, {"net": fb}, (fb,), fb
-                        )
+                    else:
+                        lim_t = ctx.limit_for("max_tap_distance_mm", PARAMS, keys)
+                        max_tap = mm_to_nm(float(lim_t.value))
+                        checked += 1
+                        if sense_path.length > max_tap:
+                            emit(
+                                "tap",
+                                sense_path.length,
+                                max_tap,
+                                model.pad(sense_path.dst).center,
+                                lim_t,
+                                {"net": fb, "direct": True},
+                                (fb,),
+                                fb,
+                            )
+            else:
+                lim_len = ctx.limit_for("max_length_mm", PARAMS, keys)
+                max_len = mm_to_nm(float(lim_len.value))
+                src = reg.feedback_pin
+                if src is None:
+                    mine = _pads_on(static, [reg.ic], fb)
+                    src = mine[0] if mine else None
+                targets = _pads_on(static, list(reg.divider), fb) or [
+                    p for p in model.net_pads(fb) if p.fp != reg.ic and p != src
+                ]
+                if src is not None and targets and has_copper:
+                    lengths: list[tuple[int, PadRef]] = []
+                    for t in targets:
+                        path = model.net(fb).shortest_path(src, t)
+                        if path is None:
+                            ctx.unknown(
+                                f"{RULE_ID}:unrouted", f"regulators/{reg.id}: feedback pad has no copper path"
+                            )
+                            continue
+                        lengths.append((path.length, t))
+                    if lengths:
+                        checked += 1
+                        worst, tpad = max(lengths, key=lambda x: (x[0], x[1]))
+                        if worst > max_len:
+                            emit(
+                                "length",
+                                worst,
+                                max_len,
+                                model.pad(tpad).center,
+                                lim_len,
+                                {"net": fb},
+                                (fb,),
+                                fb,
+                            )
 
             # ---- clearance to the switch node and the inductor body
             lim_c = ctx.limit_for("min_clearance_mm", PARAMS, keys)
@@ -171,8 +215,26 @@ class PwrFbRoute(sw.RoutedRule):
             body = None
             if reg.inductor is not None:
                 body, _side = sw.inductor_body(model, static, placement, reg.inductor)
+            sense_caps = sw.path_capsules(sense_path) if sense_path is not None else {}
+            ind_pads = (
+                [
+                    model.pad(PadRef(reg.inductor, i)).ring
+                    for i in range(len(static.footprints[reg.inductor].pads))
+                ]
+                if reg.inductor is not None and reg.direct_sense
+                else []
+            )
             for layer, lname in enumerate(model.layers):
-                mine_fb = sw.shapes_with_pads(model, fb, layer)
+                mine_fb: list[tuple[int | None, hz.Shape]]
+                if reg.direct_sense:
+                    # only the sense trace itself; a piece that starts at an inductor pad is the power path
+                    mine_fb = [
+                        (None, c)
+                        for c in sense_caps.get(layer, [])
+                        if not (ind_pads and hz.min_gap([c], ind_pads, 1) is not None)
+                    ]
+                else:
+                    mine_fb = sw.shapes_with_pads(model, fb, layer)
                 if not mine_fb:
                     continue
                 box = hz.grow(hz.bbox_of([s for _, s in mine_fb]) or (0, 0, 0, 0), clear)
@@ -248,7 +310,8 @@ class PwrFbRoute(sw.RoutedRule):
         if kind == "length":
             return f"feedback net {e.get('net')} is {fmt_mm(v.measured)} mm long (limit {lim} mm); put the divider at the pin."
         if kind == "tap":
-            return f"the divider senses {e.get('net')} {fmt_mm(v.measured)} mm from the output capacitors (limit {lim} mm); take the sense point at the capacitors."
+            who = "the feedback pin senses" if e.get("direct") else "the divider senses"
+            return f"{who} {e.get('net')} {fmt_mm(v.measured)} mm from the output capacitors (limit {lim} mm); take the sense point at the capacitors."
         if kind == "inductor":
             where = "under" if e.get("under") else f"{fmt_mm(v.measured)} mm from"
             return f"feedback {e.get('net')} runs {where} the inductor on {e.get('layer')} (limit {lim} mm); route it away."

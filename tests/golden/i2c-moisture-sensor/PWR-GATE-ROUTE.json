@@ -1,0 +1,30 @@
+{
+  "by_rule": null,
+  "rule": "PWR-GATE-ROUTE",
+  "ruleset_entry": {
+    "needs": [
+      "tracks"
+    ],
+    "params": {
+      "max_length_mm": {
+        "source": "(heuristic) longest copper path from the gate driver pin to the FET gate pad; vendor notes ask for the shortest possible gate trace without a number",
+        "value": 15.0
+      },
+      "max_vias": {
+        "source": "(heuristic) layer changes allowed on the gate path; the catalog wording is 'ideally none'",
+        "value": 0
+      },
+      "min_width_mm": {
+        "source": "(heuristic) narrowest track on the gate path; a gate trace is a low-current path but a thin neck adds inductance and resistance to the drive, no source gives a number",
+        "value": 0.2
+      }
+    },
+    "priority": "P2",
+    "reason": "no approved power_stages entry",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": []
+}
