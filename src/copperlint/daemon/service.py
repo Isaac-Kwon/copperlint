@@ -118,6 +118,7 @@ class BoardSessionService(Protocol):
         expected_state_hash: str | None,
         auto_legalise: bool,
         actor: str,
+        allow_hard_increase: bool = False,
     ) -> JsonDict: ...
 
     # -- transactions

@@ -15,7 +15,7 @@ import time
 from collections import deque
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Final
 
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import ValidationError
@@ -165,7 +165,24 @@ def _bad_args(message: str) -> ServiceError:
     return ServiceError("invalid_arguments", message)
 
 
+def _refuse_routing(actions: Any) -> None:
+    """A report fix that changes copper is not an action: say so instead of a schema error."""
+    if not isinstance(actions, list):
+        return
+    for i, a in enumerate(actions):  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]
+        tool = a.get("tool") if isinstance(a, dict) else None  # pyright: ignore[reportUnknownMemberType]
+        if tool in NEEDS_ROUTING:
+            raise ServiceError(
+                "needs_routing",
+                f"actions[{i}].tool {tool!r} changes copper, which placement actions cannot do",
+                details={"index": i, "tool": tool},
+                hint="route it in KiCad or ask the human; skip fix entries marked executable:false",
+            )
+
+
 def validate_args(name: str, arguments: JsonDict) -> JsonDict:
+    if name in ("preview_actions", "apply_actions"):
+        _refuse_routing(arguments.get("actions"))
     errors = list(_validator(name).iter_errors(arguments))
     if errors:
         raise _bad_args(_error_text(_first_error(errors)))
@@ -242,6 +259,43 @@ def _txn(t: Mapping[str, Any]) -> JsonDict:
     return out
 
 
+NEEDS_ROUTING: Final = frozenset({"move_via", "widen_track", "reroute_hint"})
+"""Report fix tools that change copper; no placement action does that."""
+
+
+def is_fixable(v: Mapping[str, Any]) -> bool:
+    """True when at least one fix entry of the violation is a placement action this server runs."""
+    return any(f["tool"] in schemas.EXECUTABLE_ACTIONS for f in v.get("fix", []))
+
+
+def fix_note(tool: str) -> JsonDict:
+    """The marks of a fix entry that cannot be passed to preview_actions."""
+    if tool in NEEDS_ROUTING:
+        return {"executable": False, "needs": "routing"}
+    return {"executable": False, "needs": "unavailable"}
+
+
+def group_of(fix: Mapping[str, Any], groups: Mapping[str, Sequence[str]]) -> list[str] | None:
+    """The refs that must move together for ``fix`` (a crystal and its load capacitors), or None."""
+    if fix["tool"] != "place_adjacent":
+        return None
+    ref = fix["args"].get("ref")
+    members = groups.get(str(ref)) if ref is not None else None
+    return [str(ref), *members] if members else None
+
+
+def group_actions(fix: Mapping[str, Any], members: Sequence[str]) -> list[JsonDict]:
+    """The fix plus one ``place_adjacent`` per load capacitor next to the moved part."""
+    ref = str(fix["args"]["ref"])
+    out: list[JsonDict] = [{"tool": fix["tool"], "args": dict(fix["args"])}]
+    out += [
+        {"tool": "place_adjacent", "args": {"ref": cap, "target_ref": ref}}
+        for cap in members[1:]
+        if cap != fix["args"].get("target_ref")
+    ]
+    return out
+
+
 def compact_violation(
     v: Mapping[str, Any],
     *,
@@ -249,6 +303,7 @@ def compact_violation(
     full: bool = False,
     hint_limit: int = HINT_LIMIT,
     fix_limit: int | None = None,
+    groups: Mapping[str, Sequence[str]] | None = None,
 ) -> JsonDict:
     """Report violation to ``cviolation``; ``full`` adds ``ids`` and ``nets``."""
     out: JsonDict = {
@@ -283,11 +338,22 @@ def compact_violation(
         hint = hint[: hint_limit - 1] + "…"
         truncated = True
     out["hint"] = hint
-    fixes = [{"tool": f["tool"], "args": f["args"]} for f in v.get("fix", [])]
+    fixes: list[JsonDict] = []
+    for f in v.get("fix", []):
+        entry: JsonDict = {"tool": f["tool"], "args": f["args"]}
+        if f["tool"] not in schemas.EXECUTABLE_ACTIONS:
+            entry.update(fix_note(f["tool"]))
+        elif groups:
+            members = group_of(f, groups)
+            if members:
+                entry["group"] = members
+                out["group"] = members
+        fixes.append(entry)
     if fix_limit is not None and len(fixes) > fix_limit:
         fixes = fixes[:fix_limit]
         truncated = True
     out["fix"] = fixes
+    out["fixable"] = is_fixable(v)
     if truncated:
         out["truncated"] = True
     return out
@@ -395,6 +461,21 @@ def _reset_txn(ms: McpSession) -> None:
 # ---- tools: sessions and summary -------------------------------------------------------------------
 
 
+def _checkpoints(cps: Sequence[Mapping[str, Any]], txn: Mapping[str, Any] | None) -> list[JsonDict]:
+    """The last five checkpoints an agent can ``revert_to``: commits, rollbacks and reverts. The step and
+    begin entries of automatic transactions are bookkeeping and left out (the open explicit transaction's
+    own begin stays)."""
+    explicit_open = bool(txn) and not txn.get("auto", False)  # pyright: ignore[reportOptionalMemberAccess]
+
+    def shown(label: str) -> bool:
+        if label.startswith("txn "):
+            return False
+        return not label.startswith("begin") or explicit_open
+
+    keep = [c for c in cps if shown(str(c.get("label", "")))]
+    return [{"id": int(c["id"]), "label": str(c.get("label", "")), "hard": c.get("hard")} for c in keep[-5:]]
+
+
 def _summary(env: ToolEnv, ms: McpSession, s: BoardSessionService, info: Mapping[str, Any]) -> JsonDict:
     b = info.get("board", {})
     ov = info.get("overlays", {})
@@ -420,10 +501,7 @@ def _summary(env: ToolEnv, ms: McpSession, s: BoardSessionService, info: Mapping
         "placement_hash": info.get("placement_hash"),
         "score": info.get("score"),
         "txn": _txn(txn) if txn else None,
-        "checkpoints": [
-            {"id": int(c["id"]), "label": str(c.get("label", "")), "hard": c.get("hard")}
-            for c in info.get("checkpoints", [])[-5:]
-        ],
+        "checkpoints": _checkpoints(info.get("checkpoints", []), txn),
         "agent": {
             "paused": bool(agents.get("paused", False)),
             "escalated": bool(agents.get("escalated", False)),
@@ -480,16 +558,58 @@ def t_get_board_summary(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDic
 # ---- tools: lint report ---------------------------------------------------------------------------
 
 
+UNJUDGED_REFS = 12
+UNJUDGED_DETAIL = 110
+REASON_CHARS = 80
+
+
+def _unjudged(body: Mapping[str, Any]) -> list[JsonDict]:
+    """What running rules could not judge (their unknown entries), one row per rule and kind."""
+    rules = set(body.get("ruleset", {}).get("rules", {}))
+    rows: dict[tuple[str, str], JsonDict] = {}
+    for u in body["summary"].get("unknowns", []):
+        detail = str(u.get("detail", ""))
+        kind = str(u.get("kind", ""))
+        head = detail.split(":", 1)[0]
+        rule = head if head in rules else kind.split(":", 1)[0] if kind.split(":", 1)[0] in rules else ""
+        if not rule:
+            continue
+        row = rows.setdefault(
+            (rule, kind), {"rule": rule, "kind": kind.split(":", 1)[-1], "refs": [], "detail": ""}
+        )
+        for r in u.get("refs", []):
+            if r not in row["refs"]:
+                row["refs"].append(r)
+        if not row["detail"]:
+            row["detail"] = detail.removeprefix(rule + ": ")[:UNJUDGED_DETAIL]
+    out = [rows[k] for k in sorted(rows)]
+    for r in out:
+        r["refs"] = sorted(r["refs"], key=_natural)[:UNJUDGED_REFS]
+    return out
+
+
 def _lint_summary(body: Mapping[str, Any], info: Mapping[str, Any]) -> JsonDict:
+    """Report summary for an agent: only rules with findings in ``by_rule``; the rest are named in
+    ``clean_rules`` (ran, found nothing), ``inactive_rules`` (could not run, with the reason) and
+    ``unjudged`` (ran, but skipped some parts)."""
     sm = body["summary"]
     by_rule: JsonDict = {}
+    clean: list[str] = []
     for rule, e in sm.get("by_rule", {}).items():
-        row: JsonDict = {"count": int(e.get("count", 0))}
+        if not int(e.get("count", 0)):
+            clean.append(rule)
+            continue
+        row: JsonDict = {"count": int(e["count"])}
         if "cost" in e:
             row["cost"] = e["cost"]
         if "magnitude" in e:
             row["magnitude_mm"] = e["magnitude"]
         by_rule[rule] = row
+    inactive = [
+        {"rule": rid, "reason": str(r.get("reason", r["status"]))[:REASON_CHARS]}
+        for rid, r in sorted(body.get("ruleset", {}).get("rules", {}).items())
+        if r.get("status") in ("not_applicable", "skipped")
+    ]
     unknowns = sm.get("unknowns", [])
     manual = sm.get("manual", {})
     cov = sm.get("coverage", {})
@@ -502,6 +622,9 @@ def _lint_summary(body: Mapping[str, Any], info: Mapping[str, Any]) -> JsonDict:
         "hard_magnitude_mm": sm["hard_magnitude"],
         "soft_cost": sm["soft_cost"],
         "by_rule": by_rule,
+        "clean_rules": sorted(clean),
+        "inactive_rules": inactive,
+        "unjudged": _unjudged(body),
         "unknowns": len(unknowns) if isinstance(unknowns, list) else int(unknowns),  # pyright: ignore[reportUnknownArgumentType]
         "manual": {k: int(manual.get(k, 0)) for k in ("unattested", "attested", "stale", "failed")},
         "coverage": {k: int(cov.get(k, 0)) for k in ("checked", "catalog_rows", "manual")},
@@ -594,6 +717,7 @@ def t_get_lint_report(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
             "top": args.get("top", 10),
             "include_ids": bool(args.get("include_ids", False)),
             "include_drc": bool(args.get("include_drc", False)),
+            "actionable_only": bool(args.get("actionable_only", False)),
         }
         report = s.report(drc=filters["include_drc"])
     body = _body(report)
@@ -602,6 +726,9 @@ def t_get_lint_report(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
     fh = filter_hash({"_k": "get_lint_report", **filters})
     env.filters.put(fh, filters)
     rows = [v for v in body["violations"] if _matches(v, filters)]
+    if filters.get("actionable_only"):
+        rows = [v for v in rows if is_fixable(v)]
+    rows.sort(key=lambda v: not is_fixable(v))  # fixable by placement first; stable, so report order inside
     total = len(rows)
     rows = rows[offset:]
     first = not cursor
@@ -619,6 +746,7 @@ def t_get_lint_report(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
             since = _since(args["since_hash"], report, base)
 
     ctx: JsonDict = {"hint": HINT_LIMIT, "fixes": None, "summary": summary, "since": since}
+    groups = _crystal_groups(s)
 
     def build(chunk: Sequence[Mapping[str, Any]]) -> JsonDict:
         end = offset + len(chunk)
@@ -631,6 +759,7 @@ def t_get_lint_report(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
                     include_ids=filters["include_ids"],
                     hint_limit=ctx["hint"],
                     fix_limit=ctx["fixes"],
+                    groups=groups,
                 )
                 for v in chunk
             ],
@@ -665,10 +794,16 @@ def t_get_lint_report(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
     def one_fix() -> None:
         ctx["fixes"] = 1
 
-    def nonzero_rules() -> None:
-        if ctx["summary"]:
-            br = {k: v for k, v in ctx["summary"]["by_rule"].items() if v["count"]}
-            ctx["summary"] = {**ctx["summary"], "by_rule": br}
+    def trim_notes() -> None:
+        sm = ctx["summary"]
+        if sm:
+            ctx["summary"] = {
+                **sm,
+                "inactive_rules": [
+                    {"rule": r["rule"], "reason": r["reason"][:24]} for r in sm["inactive_rules"]
+                ],
+                "unjudged": [{**u, "detail": "", "refs": u["refs"][:3]} for u in sm["unjudged"]],
+            }
 
     stages: list[Callable[[], None]] = [
         lambda: None,
@@ -676,7 +811,7 @@ def t_get_lint_report(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
         drop_nets,
         short_hint,
         one_fix,
-        nonzero_rules,
+        trim_notes,
     ]
     limit = int(filters["top"])
     out: JsonDict = {}
@@ -695,15 +830,37 @@ def _find_violation(report: Mapping[str, Any], vid: str) -> Mapping[str, Any] | 
     return next((v for v in _body(report)["violations"] if v["id"] == vid), None)
 
 
-def _fix_rows(v: Mapping[str, Any]) -> list[JsonDict]:
+def _crystal_groups(s: BoardSessionService) -> dict[str, list[str]]:
+    """Crystal ref to its load capacitor refs, from the board facts."""
+    try:
+        facts = s.facts()
+    except ServiceError:
+        return {}
+    out: dict[str, list[str]] = {}
+    for c in facts.get("crystals", []) or []:
+        ref = (c.get("component") or {}).get("ref")
+        caps = [str(x.get("ref")) for x in c.get("load_caps", []) if x.get("ref")]
+        if ref and caps:
+            out[str(ref)] = sorted(caps, key=_natural)
+    return out
+
+
+def _fix_rows(v: Mapping[str, Any], groups: Mapping[str, Sequence[str]] | None = None) -> list[JsonDict]:
     rows: list[JsonDict] = []
     for i, f in enumerate(v.get("fix", [])):
         tool = f["tool"]
         row: JsonDict = {"index": i, "tool": tool, "args": f["args"], "executable": False}
         if tool in schemas.EXECUTABLE_ACTIONS:
             row["executable"] = True
+            members = group_of(f, groups or {})
+            if members:
+                row["group"] = members
+                row["actions"] = group_actions(f, members)
         elif tool in schemas.UNSUPPORTED_ACTIONS:
             row["reason"] = "side changes are not available"
+        elif tool in NEEDS_ROUTING:
+            row["needs"] = "routing"
+            row["reason"] = "changes copper; route it in KiCad or ask the human"
         else:
             row["reason"] = "not available yet"
         rows.append(row)
@@ -732,7 +889,7 @@ def t_get_violation(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
         "session": s.sid,
         "state_hash": _body(report)["state_hash"],
         "violation": compact_violation(v, full=True, hint_limit=1000),
-        "fixes": _fix_rows(v),
+        "fixes": _fix_rows(v, _crystal_groups(s)),
     }
 
 
@@ -984,13 +1141,14 @@ def _apply(
     expected: str | None,
     auto: bool,
     tool: str,
+    allow_hard_increase: bool = False,
 ) -> JsonDict:
     info = s.info()
     if ms.explicit_txn and not info.get("txn"):
         _reset_txn(ms)  # the board session committed it after the idle timeout
     _write_gate(env, ms, info, step=True)
     refuse_unsupported(actions)
-    raw = s.apply(actions, message, expected, auto, ms.actor)
+    raw = s.apply(actions, message, expected, auto, ms.actor, allow_hard_increase)
     ms.session_steps += 1
     if ms.explicit_txn:
         ms.txn_steps += 1
@@ -1003,7 +1161,17 @@ def _apply(
 def t_apply_actions(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
     s = _session(env, ms, args)
     actions, expected, auto = _action_args(args)
-    return _apply(env, ms, s, actions, args.get("message"), expected, auto, "apply_actions")
+    return _apply(
+        env,
+        ms,
+        s,
+        actions,
+        args.get("message"),
+        expected,
+        auto,
+        "apply_actions",
+        bool(args.get("allow_hard_increase", False)),
+    )
 
 
 def t_apply_fix(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
@@ -1021,17 +1189,32 @@ def t_apply_fix(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
     if index >= len(fixes):
         raise _bad_args(f"index: violation has {len(fixes)} fix entries")
     fix = {"tool": fixes[index]["tool"], "args": dict(fixes[index]["args"])}
-    check_actions([fix])
+    _refuse_routing([fix])
+    members = group_of(fix, _crystal_groups(s))
+    actions = group_actions(fix, members) if members else [fix]
+    check_actions(actions)
     expected = args.get("expected_state_hash")
     auto = bool(args.get("auto_legalise", True))
     if args.get("dry_run"):
         info = s.info()
         _not_report(info)
-        refuse_unsupported([fix])
-        out = _preview_shape(s.sid, s.preview([fix], expected, auto), "apply_fix")
+        refuse_unsupported(actions)
+        out = _preview_shape(s.sid, s.preview(actions, expected, auto), "apply_fix")
     else:
-        out = _apply(env, ms, s, [fix], None, expected, auto, "apply_fix")
+        out = _apply(
+            env,
+            ms,
+            s,
+            actions,
+            None,
+            expected,
+            auto,
+            "apply_fix",
+            bool(args.get("allow_hard_increase", False)),
+        )
     out["fix"] = fix
+    if members:
+        out["group"] = members
     return out
 
 

@@ -147,6 +147,7 @@ class FakeBoard:
                         ],
                     }
                 )
+        viols.extend(copy.deepcopy(getattr(self, "extra_violations", [])))
         viols.sort(
             key=lambda v: (v["tier"] != "HARD", -(v.get("magnitude_mm") or v.get("cost") or 0), v["id"])
         )
@@ -246,6 +247,7 @@ class FakeBoard:
             "decap_candidates": [{"cap": r, "ic": "U1"} for r in self.cap_refs()],
             "board": {"layers": 2},
             "n_parts": len(self.parts),
+            **getattr(self, "extra_facts", {}),
         }
 
     def board_svg(self, side: str, focus: str | None, width: int) -> str:
@@ -355,6 +357,7 @@ class FakeBoard:
             "score_after": score_a,
             "delta": delta,
             "improves": key_a < key_b,
+            "would_raise_hard": score_a["hard"] > score_b["hard"],
             "violations": self._diff(before, after),
         }
 
@@ -385,6 +388,7 @@ class FakeBoard:
         expected_state_hash: str | None,
         auto_legalise: bool,
         actor: str,
+        allow_hard_increase: bool = False,
     ) -> JsonDict:
         self._check_expected(expected_state_hash)
         if self.txn is not None and self.txn["owner"] != actor:
@@ -394,6 +398,19 @@ class FakeBoard:
         before = self._build_report()
         trial = copy.deepcopy(self.parts)
         resolved = self._resolve(actions, trial)
+        if not allow_hard_increase:
+            saved, self.parts = self.parts, trial
+            try:
+                peek = self._build_report()
+            finally:
+                self.parts = saved
+            if peek["body"]["summary"]["hard"] > before["body"]["summary"]["hard"]:
+                raise ServiceError(
+                    "would_raise_hard",
+                    "these actions would raise the HARD count; nothing was applied",
+                    details={"hard_before": before["body"]["summary"]["hard"]},
+                    hint="pass allow_hard_increase to override",
+                )
         auto = self.txn is None
         if auto:
             self.txn = {
@@ -416,7 +433,9 @@ class FakeBoard:
         moved = sorted({m["ref"] for r in resolved for m in r["moves"]})
         out.update(
             {
-                "committed": False,
+                "applied": True,
+                "txn_state": "open",
+                "predicted": {"state_hash": out["state_hash_after"], "score": out["score_after"]},
                 "step": {"moved_refs": moved, "unchanged_refs": []},
                 "checkpoint": self.checkpoints[-1]["id"],
                 "prediction_matched": True,
@@ -425,8 +444,11 @@ class FakeBoard:
         )
         if auto:
             res = self._finish(actor)
-            out["committed"] = res["committed"]
+            out["applied"] = res["committed"]
+            out["txn_state"] = "committed" if res["committed"] else "rolled_back"
             out["state_hash_after"] = res["state_hash"]
+            out["score_after"] = res["score"]
+            out["prediction_matched"] = res["committed"]
             out["txn"] = res["txn"]
         else:
             out["txn"] = copy.deepcopy(self.txn)

@@ -64,6 +64,8 @@ gives up (``legalise_failed``). Only such pathological searches can depend on ma
 ADJACENT_LEGALISE_EVALS: Final = 4_000
 """Budgets per ``place_adjacent`` candidate."""
 ADJACENT_LEGALISE_WORK: Final = 60_000
+ADJACENT_TOTAL_EVALS: Final = 3_000
+"""Exact HARD checks all searches of one ``place_adjacent`` may spend together (about half a second)."""
 EDGES: Final = ("N", "E", "S", "W")
 
 MOVE_TOOLS: Final = frozenset(
@@ -355,10 +357,12 @@ class _Ctx:
         intent: Mapping[str, Any],
         fab: Mapping[str, Any],
         start: Placement,
+        agent_held: Collection[str] = (),
     ) -> None:
         self.ev = ev
         self.static = ev.static
         self.held = frozenset(held)
+        self.agent_held = frozenset(agent_held)
         self.intent = intent
         self.fab = fab
         self.origin = ev.static.origin
@@ -366,6 +370,7 @@ class _Ctx:
         self._hard_rows: dict[str, dict[int, int]] | None = None
         self._extremes: dict[tuple[int, int, int], tuple[Box, tuple[Point, ...]] | None] = {}
         self._boxes: tuple[Placement, NDArray[np.int64], NDArray[np.int64]] | None = None
+        self.last_search_evals = 0
 
     def _extreme(self, row: int, rot: int, side: int) -> tuple[Box, tuple[Point, ...]] | None:
         key = (row, rot, side)
@@ -413,9 +418,12 @@ class _Ctx:
             why = {"kicad_lock": "locked in KiCad", "intent_lock": "locked by intent", "anchor": "an anchor"}
             raise ActionError("locked", f"{fp.ref} is {why[self.frozen[row]]}", refs=(fp.ref,), ids=(fp.key,))
         if fp.key in self.held:
-            raise ActionError(
-                "held", f"{fp.ref} was moved by the user and is held", refs=(fp.ref,), ids=(fp.key,)
+            why = (
+                "was locked by a lock action in this session"
+                if fp.key in self.agent_held
+                else "was moved by the user and is held"
             )
+            raise ActionError("held", f"{fp.ref} {why}", refs=(fp.ref,), ids=(fp.key,))
 
     def hard_by_rule(self) -> dict[str, dict[int, int]]:
         if self._hard_rows is None:
@@ -499,6 +507,21 @@ class _Ctx:
         left = [budget, work_budget]
         if deadline is None:
             deadline = time.perf_counter() + LEGALISE_TIME_CAP_S
+        try:
+            return self._ring_search(row, centre, radius, p, involved, left, deadline)
+        finally:
+            self.last_search_evals = budget - left[0]
+
+    def _ring_search(
+        self,
+        row: int,
+        centre: Pose,
+        radius: int,
+        p: Placement,
+        involved: Mapping[str, int],
+        left: list[int],
+        deadline: float,
+    ) -> Pose | None:
         for k in range(0, radius // GRID_NM + 1):
             best: tuple[int, float, int, Pose] | None = None
             for order, (dx, dy) in enumerate(legalise_offsets(k)):
@@ -624,9 +647,7 @@ class _Ctx:
         side = int(p.side[row])
         involved = self.involved(row)
         now = self.ev.score()
-        best: tuple[tuple[int, int, float], int, Pose, bool, bool] | None = None
-        order = 0
-        deadline = time.perf_counter() + LEGALISE_TIME_CAP_S  # for all candidates together
+        sites: list[tuple[int, Pose, bool]] = []
         for k in range(4):
             crot = (rot + k * 90_000) % FULL_TURN_MDEG
             b0, b1, b2, b3 = _rel_box(self.static, row, crot, side)
@@ -640,29 +661,37 @@ class _Ctx:
                 else:
                     cand = (cx - div_round(b0 + b2, 2), t3 + gap - b1, crot)
                 _check_bounds(cand, self.ref(row))
-                final, done, failed = cand, False, False
-                if not self.feasible(row, cand, involved, [1, MAX_LEGALISE_WORK]):
+                sites.append((len(sites), cand, self.feasible(row, cand, involved, [1, MAX_LEGALISE_WORK])))
+        # A site that is free as it stands beats a displaced one, so the (costly) legalise search only runs
+        # when no site is free. Searches share one eval budget and the time cap.
+        some_free = any(free for _o, _c, free in sites)
+        pool = [(o, c, False, False) for o, c, free in sites if free] if some_free else []
+        if not some_free:
+            deadline = time.perf_counter() + LEGALISE_TIME_CAP_S  # for all candidates together
+            left = ADJACENT_TOTAL_EVALS
+            for order, cand, _free in sites:
+                found = None
+                if left > 0:
                     found = self.search(
                         row,
                         cand,
                         DEFAULT_RADIUS_NM,
-                        ADJACENT_LEGALISE_EVALS,
+                        min(ADJACENT_LEGALISE_EVALS, left),
                         ADJACENT_LEGALISE_WORK,
                         deadline,
                     )
-                    if found is None:
-                        failed = True
-                    else:
-                        final, done = found, True
-                d = self.ev.delta(_move(p, (row,), (final,)))
-                key = (
-                    now.hard_count + d.hard_count,
-                    now.hard_magnitude + d.hard_magnitude,
-                    now.soft + d.soft,
-                )
-                if best is None or key < best[0]:
-                    best = (key, order, final, done, failed)
-                order += 1
+                    left -= self.last_search_evals
+                pool.append((order, cand if found is None else found, found is not None, found is None))
+        best: tuple[tuple[int, int, float], int, Pose, bool, bool] | None = None
+        for order, final, done, failed in pool:
+            d = self.ev.delta(_move(p, (row,), (final,)))
+            key = (
+                now.hard_count + d.hard_count,
+                now.hard_magnitude + d.hard_magnitude,
+                now.soft + d.soft,
+            )
+            if best is None or key < best[0]:
+                best = (key, order, final, done, failed)
         assert best is not None
         _key, _order, final, done, failed = best
         return ActionResult(
@@ -676,14 +705,16 @@ def resolve_actions(
     *,
     held: Collection[str] = (),
     auto_legalise: bool = True,
+    agent_held: Collection[str] = (),
 ) -> Resolution:
     """Resolve ``actions`` in order on ``ev`` (which is advanced to the final placement).
 
-    ``held``: component keys held by the session. An action that fails is skipped (its error recorded) and
+    ``held``: component keys held by the session; ``agent_held`` (a subset) are those a lock action of an
+    agent holds, which only changes the message. An action that fails is skipped (its error recorded) and
     the following actions still run, so a preview lists every problem; an apply refuses the whole list when
     any action failed."""
     start = ev.placement
-    ctx = _Ctx(ev, held, ev.intent, ev.fab, start)
+    ctx = _Ctx(ev, held, ev.intent, ev.fab, start, agent_held)
     results: list[ActionResult] = []
     for i, raw in enumerate(actions):
         action = raw if isinstance(raw, Action) else Action.of(raw)

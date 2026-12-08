@@ -83,14 +83,14 @@ def test_tools_list_matches_catalogue(env: Env) -> None:
     assert [t["name"] for t in tools] == list(schemas.TOOL_NAMES) and len(tools) == 21
     assert tools == json.loads(json.dumps(schemas.tool_list()))
     for t in tools:
-        assert t["inputSchema"]["type"] == "object" and t["outputSchema"]["type"] == "object"
+        assert t["inputSchema"]["type"] == "object" and "outputSchema" not in t
+    # the list is a fixed per-session cost: keep it small (it was 56 kB with output schemas)
+    assert len(json.dumps(tools, separators=(",", ":"))) < 20_000
 
 
-def test_structured_content_flag_drops_output_schema(make_env: MakeEnv) -> None:
+def test_structured_content_flag_drops_structured_results(make_env: MakeEnv) -> None:
     e = make_env(Config(mcp_structured_content=False))
     c = e.client()
-    tools = c.rpc("tools/list").json()["result"]["tools"]
-    assert all("outputSchema" not in t for t in tools)
     res = c.rpc("tools/call", {"name": "list_sessions", "arguments": {}}).json()["result"]
     assert "structuredContent" not in res and json.loads(res["content"][0]["text"]) == {"sessions": []}
 

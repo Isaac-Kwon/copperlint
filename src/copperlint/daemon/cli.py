@@ -43,6 +43,8 @@ def add_parsers(sub: Any) -> None:
     sub.add_parser("status", help="show the running daemon (never prints the token)")
     a = sub.add_parser("app", help="open the copperlint window in the browser")
     a.add_argument("file", nargs="?", type=Path, help=".kicad_pcb to open offline, or a report .json")
+    a.add_argument("--intent", type=Path, default=None, help="design intent YAML for a board opened offline")
+    a.add_argument("--fab", default=None, help="fab profile name or path for a board opened offline")
     a.add_argument("--print-url", action="store_true", help="print a fresh one-time launch URL, do not open")
     a.add_argument("--no-browser", action="store_true", help="same as --print-url")
     ms = sub.add_parser("mcp-stdio", help="MCP over stdio for coding agents (proxies to the daemon)")
@@ -73,6 +75,8 @@ def run(ns: argparse.Namespace) -> int:
             ns.file,
             open_browser=not (ns.print_url or ns.no_browser),
             print_only=ns.print_url or ns.no_browser,
+            intent=ns.intent,
+            fab=ns.fab,
         )
     if ns.command == "mcp-stdio":
         from copperlint.mcp.stdio import main as stdio_main
@@ -220,7 +224,14 @@ def cmd_status() -> int:
     return EXIT_OK
 
 
-def open_ui(file: Path | None, *, open_browser: bool, print_only: bool = False) -> int:
+def open_ui(
+    file: Path | None,
+    *,
+    open_browser: bool,
+    print_only: bool = False,
+    intent: Path | None = None,
+    fab: str | None = None,
+) -> int:
     """Make sure a daemon runs, open ``file`` in it (if given), and open or print a one-time launch URL."""
     paths = Paths.from_env()
     session: str | None = None
@@ -231,6 +242,10 @@ def open_ui(file: Path | None, *, open_browser: bool, print_only: bool = False) 
             suffix = real.suffix.lower()
             if suffix == ".kicad_pcb":
                 body: dict[str, Any] = {"mode": "offline", "board_path": str(real)}
+                if intent is not None:
+                    body["intent_path"] = str(intent.resolve())
+                if fab is not None:
+                    body["fab"] = fab
             elif suffix == ".json":
                 body = {"mode": "report", "report_path": str(real)}
             else:

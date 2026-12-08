@@ -421,6 +421,8 @@ class ViaInPad:
                             "drill": via.drill,
                             "to_x": hit.to[0],
                             "to_y": hit.to[1],
+                            "origin_x": static.origin[0],
+                            "origin_y": static.origin[1],
                             "pad_number": pad.number,
                             "policy": _policy(ctx),
                         },
@@ -473,7 +475,7 @@ class ViaInPad:
         return replace(state, pose=tuple(pose), per_row=tuple(rows))
 
     def hint(self, v: Violation) -> str:
-        x, y = v.at
+        x, y = v.at[0] + int(v.extra["origin_x"]), v.at[1] + int(v.extra["origin_y"])  # KiCad board frame
         drill = nm_to_mm(int(v.extra["drill"]))
         inside = nm_to_mm(int(v.measured))
         base = (
@@ -490,8 +492,8 @@ class ViaInPad:
                 "move_via",
                 {
                     "uuid": str(v.extra["via"]),
-                    "x_mm": nm_to_mm(int(v.extra["to_x"])),
-                    "y_mm": nm_to_mm(int(v.extra["to_y"])),
+                    "x_mm": nm_to_mm(int(v.extra["to_x"]) + int(v.extra["origin_x"])),
+                    "y_mm": nm_to_mm(int(v.extra["to_y"]) + int(v.extra["origin_y"])),
                 },
             )
         ]

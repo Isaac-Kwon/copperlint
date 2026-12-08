@@ -273,7 +273,8 @@ def test_apply_is_one_commit_and_matches_fresh_lint(client: McpClient, env: Env)
         message="decap",
     )
     assert env.board.commits_pushed == 1
-    assert out["committed"] is True and out["txn"]["auto"] is True and out["prediction_matched"] is True
+    assert out["applied"] is True and out["txn_state"] == "committed" and out["txn"]["auto"] is True
+    assert out["prediction_matched"] is True and out["predicted"]["state_hash"] == out["state_hash_after"]
     assert out["step"]["moved_refs"] == [soft["fix"][0]["args"]["ref"]]
     fresh = client.ok("get_board_summary")
     assert out["state_hash_after"] == fresh["state_hash"] and out["score_after"] == fresh["score"]
@@ -293,15 +294,32 @@ def test_stale_state_and_held_and_locked(client: McpClient, env: Env) -> None:
     assert e["details"]["refs"] == ["C3"] and poses(env) == before
 
 
-def test_auto_transaction_rolls_back_when_hard_rises(client: McpClient, env: Env) -> None:
+def test_apply_that_would_raise_hard_is_refused_before_anything_runs(client: McpClient, env: Env) -> None:
     before = poses(env)
+    c4 = env.board.parts["C4"]
+    act = [{"tool": "move_to", "args": {"ref": "C4", "x_mm": c4["x"] + 8.0, "y_mm": c4["y"]}}]
+    prev = client.ok("preview_actions", actions=act)
+    assert prev["would_raise_hard"] is True
+    e = client.err("apply_actions", "would_raise_hard", actions=act)  # C4 would land on top of C5
+    assert e["details"]["hard_before"] == 1 and "allow_hard_increase" in e["hint"]
+    assert poses(env) == before and env.board.commits_pushed == 0 and env.board.txn is None
+
+
+def test_auto_transaction_rolls_back_when_hard_rises_and_says_so(client: McpClient, env: Env) -> None:
+    before = poses(env)
+    summary = client.ok("get_board_summary")
     c4 = env.board.parts["C4"]
     out = client.ok(
         "apply_actions",
         actions=[{"tool": "move_to", "args": {"ref": "C4", "x_mm": c4["x"] + 8.0, "y_mm": c4["y"]}}],
+        allow_hard_increase=True,
     )
     # C4 lands on top of C5: HARD rises, the gate rolls back
-    assert out["committed"] is False and out["txn"]["state"] == "rolled_back"
+    assert (
+        out["applied"] is False and out["txn_state"] == "rolled_back" and out["txn"]["state"] == "rolled_back"
+    )
+    assert out["state_hash_after"] == summary["state_hash"] and out["score_after"] == summary["score"]
+    assert out["prediction_matched"] is False and out["predicted"]["score"]["hard"] > summary["score"]["hard"]
     assert poses(env) == before
 
 
@@ -329,10 +347,12 @@ def test_commit_gate_reports_rollback(client: McpClient, env: Env) -> None:
     before = poses(env)
     client.ok("begin")
     c4 = env.board.parts["C4"]
-    client.ok(
+    step = client.ok(
         "apply_actions",
         actions=[{"tool": "move_to", "args": {"ref": "C4", "x_mm": c4["x"] + 8.0, "y_mm": c4["y"]}}],
+        allow_hard_increase=True,
     )
+    assert step["applied"] is True and step["txn_state"] == "open" and step["txn"]["state"] == "open"
     out = client.ok("commit")
     assert (
         out["committed"] is False and out["rollback"]["restored_refs"] == ["C4"] and out["rollback"]["exact"]
@@ -370,10 +390,10 @@ def test_apply_fix(client: McpClient, env: Env) -> None:
     soft = first_soft(client)
     hard = client.ok("get_lint_report", tier="HARD")["violations"][0]
     dry = client.ok("apply_fix", violation_id=soft["id"], dry_run=True)
-    assert dry["fix"]["tool"] == "place_adjacent" and "committed" not in dry
+    assert dry["fix"]["tool"] == "place_adjacent" and "applied" not in dry
     assert env.board.commits_pushed == 0
     done = client.ok("apply_fix", violation_id=soft["id"])
-    assert done["committed"] is True and env.board.commits_pushed == 1
+    assert done["applied"] is True and done["txn_state"] == "committed" and env.board.commits_pushed == 1
     client.err("apply_fix", "unknown_violation", violation_id=soft["id"])
     client.err("apply_fix", "unknown_violation", violation_id=hard["id"])
     hard2 = client.ok("get_lint_report", tier="SOFT", top=2)["violations"][0]

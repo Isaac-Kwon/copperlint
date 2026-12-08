@@ -319,6 +319,9 @@ class BoardSession:
         self.stats: dict[str, int] = {"lints": 0, "polls": 0, "static_reads": 0, "box_polls": 0}
         self._box_interval = self._opts.poll_min_s
         self._tx_owner: str | None = None
+        self._agent_locks: set[str] = set()
+        self._serves: tuple[str, list[JsonDict]] | None = None
+        """Footprint uuids an agent's lock action holds (offline), for the refusal message only."""
         self._tx_auto = False
         self._tx_last = 0.0
         self._tx_score_before: JsonDict | None = None
@@ -489,6 +492,7 @@ class BoardSession:
             self._bridge.adopt_created(self._adopt_candidates(log_dir))
             self._refresh_overlay_layers()
             self._update_current(self._session.live(), source="initial")
+            self._warm_evaluator()
         if self.mode == "offline" and self._board_path is not None:
             self._board_sig = _file_sig(self._board_path)
         self._next_poll = self._clock() + self._opts.poll_min_s
@@ -711,6 +715,23 @@ class BoardSession:
                 )
             self._evaluator = (h, ev)
         return self._evaluator[1]
+
+    def _warm_evaluator(self) -> None:
+        """Build the evaluator now so the first preview does not pay for it."""
+        try:
+            self._evaluator_now()
+        except Exception:  # noqa: BLE001 - a failed warm-up only means the first preview builds it
+            if self._log is not None:
+                self._log.append("evaluator_warmup_failed")
+
+    def _adopt_evaluator(self, ev: Evaluator) -> None:
+        """Keep the evaluator an apply advanced as the session's evaluator when it describes the board now
+        (saves building one from scratch for the next preview)."""
+        if self._live is None:
+            return
+        h = self._state_hash(self._placement_of(self._live))
+        if self._state_hash(ev.placement) == h:
+            self._evaluator = (h, ev)
 
     def _update_current(
         self, live: LiveState, *, source: str, provisional_from: LiveState | None = None
@@ -960,8 +981,26 @@ class BoardSession:
             return [dict(c) for c in self._snap_components]
 
     def facts(self) -> Mapping[str, Any]:
+        """Board facts plus ``decap_serves``: which supply pin each decoupling capacitor serves now."""
         self._require_board()
-        return self._facts
+        serves = self._call(self._decap_serves)
+        return {**self._facts, "decap_serves": serves} if serves is not None else self._facts
+
+    def _decap_serves(self) -> list[JsonDict] | None:
+        from copperlint.rules.builtin.prox_decap import serving
+
+        if self._live is None or self._read is None:
+            return None
+        placement = self._placement_of(self._live)
+        h = self._state_hash(placement)
+        if self._serves is not None and self._serves[0] == h:
+            return self._serves[1]
+        ctx = self._evaluator_now().context("PROX-DECAP")
+        if ctx is None:
+            return None
+        rows = serving(self._static, placement, self._intent_doc, ctx)
+        self._serves = (h, rows)
+        return rows
 
     def history(self) -> list[JsonDict]:
         with self._snap_lock:
@@ -1446,7 +1485,14 @@ class BoardSession:
         held_uuids = self._session.held()
         held_keys = {fp.key for fp in self._static.footprints if fp.fp_uuid in held_uuids}
         ev = self._evaluator_now().fork()
-        res = resolve_actions(ev, [dict(a) for a in actions], held=held_keys, auto_legalise=auto_legalise)
+        agent_keys = {fp.key for fp in self._static.footprints if fp.fp_uuid in self._agent_locks}
+        res = resolve_actions(
+            ev,
+            [dict(a) for a in actions],
+            held=held_keys,
+            auto_legalise=auto_legalise,
+            agent_held=agent_keys & held_keys,
+        )
         final = res.final
         locks = res.locks()
         if locks:
@@ -1522,6 +1568,7 @@ class BoardSession:
             "score_after": sa,
             "delta": delta_view(sb, sa),
             "improves": score_key(sa) < score_key(sb),
+            "would_raise_hard": sa["hard"] > sb["hard"],
             "violations": violation_diff(prep.before["body"]["violations"], prep.after["body"]["violations"]),
         }
 
@@ -1578,13 +1625,16 @@ class BoardSession:
         expected_state_hash: str | None,
         auto_legalise: bool,
         actor: str,
+        allow_hard_increase: bool = False,
     ) -> JsonDict:
         def run() -> JsonDict:
             self._check_write(actor)
-            return self._apply(actions, message, expected_state_hash, auto_legalise, actor)
+            return self._apply(
+                actions, message, expected_state_hash, auto_legalise, actor, allow_hard_increase
+            )
 
         return self._human_or_agent(
-            run, actor, lambda: self._apply(actions, message, None, auto_legalise, actor)
+            run, actor, lambda: self._apply(actions, message, None, auto_legalise, actor, allow_hard_increase)
         )
 
     def _apply(
@@ -1594,6 +1644,7 @@ class BoardSession:
         expected: str | None,
         auto_legalise: bool,
         actor: str,
+        allow_hard_increase: bool = False,
     ) -> JsonDict:
         assert self._session is not None and self._bridge is not None
         self._txn_for(actor)  # fail early on someone else's transaction
@@ -1619,6 +1670,22 @@ class BoardSession:
                         if r.error is not None
                     ],
                 },
+            )
+        if is_agent(actor) and not allow_hard_increase and view["would_raise_hard"]:
+            raise ServiceError(
+                "would_raise_hard",
+                f"these actions would raise the HARD count from {view['score_before']['hard']} to "
+                f"{view['score_after']['hard']}; nothing was applied",
+                details={
+                    "hard_before": view["score_before"]["hard"],
+                    "hard_after": view["score_after"]["hard"],
+                    "new_hard": [
+                        {"id": v["id"], "rule": v["rule"], "refs": v["refs"]}
+                        for v in view["violations"]["new"]
+                        if v["tier"] == "HARD"
+                    ],
+                },
+                hint="preview_actions shows the new violations; fix the poses, or pass allow_hard_increase",
             )
         static = self._static
         ox, oy = static.origin
@@ -1661,47 +1728,83 @@ class BoardSession:
         release = [static.footprints[r].fp_uuid for r in sorted(live_locks)] if not is_agent(actor) else []
         if step.is_empty():
             tx = self._session.open_transaction
-            return {
-                **view,
-                "state_hash_after": self._report["body"]["state_hash"],
-                "committed": False,
-                "step": {"moved_refs": [], "unchanged_refs": refs},
-                "txn": self._txn_view(tx) if tx is not None else None,
-                "checkpoint": self._session.checkpoints[-1].id if self._session.checkpoints else 0,
-                "prediction_matched": True,
-                "overlays": {"refreshed": False, "count": len(self._overlay_ids())},
-            }
+            return self._applied_view(
+                view,
+                prep,
+                applied=False,
+                txn_state="open" if tx is not None else "none",
+                txn=self._txn_view(tx) if tx is not None else None,
+                checkpoint=self._session.checkpoints[-1].id if self._session.checkpoints else 0,
+                moved=[],
+                unchanged=refs,
+                overlays=(False, len(self._overlay_ids())),
+            )
         result, tx, outcome = self._run_step(step, actor, text, release=release)
+        self._adopt_evaluator(prep.resolution.evaluator)
         if create:
             self._overlay_state = prep.after["body"]["state_hash"]
-        actual = self._report["body"]["state_hash"]
         txn = self._txn_view(tx, outcome)
         txn["auto"] = outcome is not None
         del start
-        return {
+        out = self._applied_view(
+            view,
+            prep,
+            applied=outcome is None or outcome.committed,
+            txn_state="open" if outcome is None else ("committed" if outcome.committed else "rolled_back"),
+            txn=txn,
+            checkpoint=self._session.checkpoints[-1].id,
+            moved=self._refs_of(result.moved),
+            unchanged=self._refs_of(result.unchanged),
+            overlays=(bool(create), len(self._overlay_ids())),
+        )
+        if outcome is not None and outcome.rollback:
+            out["rollback"] = self._rollback_view(outcome.rollback)
+        return out
+
+    def _applied_view(
+        self,
+        view: JsonDict,
+        prep: _Prep,
+        *,
+        applied: bool,
+        txn_state: str,
+        txn: JsonDict | None,
+        checkpoint: int,
+        moved: list[str],
+        unchanged: list[str],
+        overlays: tuple[bool, int],
+    ) -> JsonDict:
+        """The result of an apply. ``state_hash_after`` and ``score_after`` describe the board now (after
+        a gated rollback: the restored board); the preview's numbers move to ``predicted``."""
+        now = self._report["body"]
+        score_now = score_view(now["summary"])
+        predicted = {"state_hash": view["state_hash_after"], "score": view["score_after"]}
+        out: JsonDict = {
             **view,
-            "state_hash_after": actual,
-            "committed": bool(outcome is not None and outcome.committed),
-            "step": {
-                "moved_refs": self._refs_of(result.moved),
-                "unchanged_refs": self._refs_of(result.unchanged),
-            },
+            "state_hash_after": now["state_hash"],
+            "score_after": score_now,
+            "delta": delta_view(view["score_before"], score_now),
+            "improves": score_key(score_now) < score_key(view["score_before"]),
+            "applied": applied,
+            "txn_state": txn_state,
+            "committed": txn_state == "committed",  # kept for the window; agents read txn_state
+            "predicted": predicted,
+            "prediction_matched": now["state_hash"] == predicted["state_hash"],
+            "step": {"moved_refs": moved, "unchanged_refs": unchanged},
             "txn": txn,
-            "checkpoint": self._session.checkpoints[-1].id,
-            "prediction_matched": actual == view["state_hash_after"]
-            or (outcome is not None and not outcome.committed),
-            "overlays": {"refreshed": bool(create), "count": len(self._overlay_ids())},
-            **(
-                {"rollback": self._rollback_view(outcome.rollback)}
-                if outcome is not None and outcome.rollback
-                else {}
-            ),
+            "checkpoint": checkpoint,
+            "overlays": {"refreshed": overlays[0], "count": overlays[1]},
         }
+        if txn_state == "none" or not applied:
+            out["violations"] = violation_diff(prep.before["body"]["violations"], now["violations"])
+        return out
 
     def _hold_rows(self, rows: Sequence[int], actor: str) -> None:
         assert self._session is not None and self._log is not None
         uuids = [self._static.footprints[r].fp_uuid for r in rows]
         self._session.session_held.update(uuids)
+        if is_agent(actor):
+            self._agent_locks.update(uuids)
         self._log.append("hold", ids=uuids, actor=actor)
 
     # ------------------------------------------------------------------ busy queue for human commands
@@ -1870,6 +1973,7 @@ class BoardSession:
             uuids = self._uuids_of(ids)
             released = [u for u in uuids if u in self._session.session_held]
             self._session.session_held.difference_update(released)
+            self._agent_locks.difference_update(released)
             self._log.append("hold_released", ids=released)
             self._publish_snapshot()
             return {"released": self._refs_of(released)}

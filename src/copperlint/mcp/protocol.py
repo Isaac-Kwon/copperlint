@@ -41,17 +41,21 @@ CANCELLED = -32800
 TOO_MANY_SESSIONS = -32000
 
 INSTRUCTIONS = (
-    "copperlint lints PCB placement in KiCad and lets you fix it in small, undoable steps.\n"
-    "Loop: get_board_summary, then get_lint_report (summary and top fixes first, follow page.next_cursor), "
-    "then begin, then repeat: preview_actions to try cheaply, apply_actions with expected_state_hash to do "
-    "it (one KiCad undo step per call), then get_lint_report with since_hash to see what changed, then "
-    "commit. commit is gated: if HARD violations rose it rolls back; read rollback.conflict_refs and "
-    "re-plan. Use request_human_checkpoint when a human should look.\n"
-    "Units are mm and degrees in KiCad board coordinates. Refs resolve to symbol paths; an ambiguous ref "
-    "fails (use id). Locked and held parts are never moved: ask the human. Side changes (flip) are not "
-    "available. Prefer place_adjacent and legalise over raw coordinates for many parts. Fix entries in a "
-    "report can be passed unchanged as actions, or use apply_fix.\n"
-    "Limits: 240 calls per minute, 50 steps per transaction, 1000 steps per session."
+    "copperlint lints PCB placement in KiCad; you fix it in small undoable steps.\n"
+    "Start: list_sessions, else open_session {mode:offline, board_path, intent_path?} (never writes the "
+    "board; export_copy saves a copy).\n"
+    "Loop: get_lint_report (fixable first; rules in inactive_rules or unjudged did NOT judge, a clean count "
+    "there means nothing), preview_actions, apply_actions with expected_state_hash, repeat. Without begin "
+    "every apply is its own committed transaction; begin/commit only groups steps.\n"
+    'Example: apply_actions {"expected_state_hash":"sha256:..","actions":[{"tool":"place_adjacent","args":'
+    '{"ref":"C3","target_ref":"U1","target_pin":"20"}}]}. Fix entries without executable:false can be '
+    "passed unchanged, or use apply_fix. A crystal moves with its load caps (group) in one call; "
+    "get_facts decap_serves says which IC pin each decap serves.\n"
+    "Done: HARD is 0 (or not above the start when the rest needs routing) and no fixable SOFT finding "
+    "remains above 1.0 cost, or two previews in a row show improves:false.\n"
+    "mm and degrees, KiCad board coordinates (vias too). Ambiguous refs fail (use id). Locked and held "
+    "parts never move. A refused apply (would_raise_hard, bad action) changed nothing. No flips or "
+    "routing. Limits: 240 calls/min, 50 steps/transaction, 1000/session."
 )
 
 

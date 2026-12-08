@@ -16,7 +16,7 @@ from typing import Any
 
 from copperlint.core.geometry import dist, through_board
 from copperlint.core.model import BoardStatic, Footprint, Placement, Routing
-from copperlint.core.units import div_round, mm_to_nm
+from copperlint.core.units import div_round, mm_to_nm, nm_to_mm
 from copperlint.rules.base import (
     Delta,
     FixAction,
@@ -468,6 +468,68 @@ def _solve(model: _Model, net: _Net, pose: px.PoseGetter) -> _Result:
 
 def _evaluate(model: _Model, poses: px.Poses) -> tuple[_Result, ...]:
     return tuple(_solve(model, net, poses.at) for net in model.nets)
+
+
+# --------------------------------------------------------------------------- who serves whom
+
+
+def serving(
+    static: BoardStatic, placement: Placement, intent: Mapping[str, Any], ctx: RuleContext
+) -> list[dict[str, Any]]:
+    """The decoupling capacitors of the board and the supply pin each one serves in the assignment the rule
+    scores (read only, for the agent facts).
+
+    One row per capacitor: ``cap`` / ``cap_id``, ``net``, ``ic`` / ``pin`` (``"U1.14"``), ``distance_mm``,
+    ``limit_mm`` and ``status``: ``ok``, ``far`` (over its limit, the rule fires), ``out_of_reach`` (no
+    supply pin within reach, so the rule does not judge it; ``ic`` / ``pin`` then name the nearest eligible
+    pin) or ``fixed`` (assigned by an approved intent entry). Sorted by capacitor reference."""
+    model = _build(static, intent, ctx)
+    poses = px.Poses.of(placement)
+    rows: list[dict[str, Any]] = []
+
+    def row(net: str, cap: _Cap, pin: _Pin, d: int, lim: int, status: str) -> dict[str, Any]:
+        cfp, ifp = model.fps[cap.row], model.fps[pin.row]
+        return {
+            "cap": cfp.ref,
+            "cap_id": cfp.key,
+            "net": net,
+            "ic": ifp.ref,
+            "ic_id": ifp.key,
+            "pin": px.pin_token(ifp, pin.pad),
+            "distance_mm": nm_to_mm(d),
+            "limit_mm": nm_to_mm(lim),
+            "status": status,
+        }
+
+    for net, result in zip(model.nets, _evaluate(model, poses), strict=True):
+        fixed = {id(c) for c, _p in net.fixed}
+        for pair in result.pairs:
+            status = "fixed" if id(pair.cap) in fixed else ("ok" if pair.d <= pair.limit else "far")
+            rows.append(row(net.name, pair.cap, pair.pin, pair.d, pair.limit, status))
+        for cap in result.out_of_reach:
+            best = min(
+                cap.eligible,
+                key=lambda j, cap=cap: (_distance(model, cap, net.pins[j], poses.at), j),
+            )
+            pin = net.pins[best]
+            rows.append(
+                row(
+                    net.name,
+                    cap,
+                    pin,
+                    _distance(model, cap, pin, poses.at),
+                    _limit(model, cap, pin, poses.at),
+                    "out_of_reach",
+                )
+            )
+    rows.sort(key=lambda r: (_natural_key(r["cap"]), r["cap_id"]))
+    return rows
+
+
+def _natural_key(ref: str) -> tuple[Any, ...]:
+    import re
+
+    return tuple((0, int(s), "") if s.isdigit() else (1, 0, s) for s in re.split(r"(\d+)", ref) if s)
 
 
 # --------------------------------------------------------------------------- rule

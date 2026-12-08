@@ -106,14 +106,22 @@ DEFS: Final[dict[str, Schema]] = {
                 {
                     "type": "object",
                     "required": ["tool", "args"],
-                    "properties": {"tool": _S, "args": {"type": "object"}},
+                    "properties": {
+                        "tool": _S,
+                        "args": {"type": "object"},
+                        "executable": _B,
+                        "needs": {"enum": ["routing", "unavailable"]},
+                        "group": _STRS,
+                    },
                 }
             ),
             "limit_layer": {"enum": ["instance", "board", "ruleset", "fab", "default"]},
             "limit_entry": _S,
+            "fixable": _B,
+            "group": _STRS,
             "truncated": _B,
         },
-        ["id", "rule", "tier", "refs", "measured", "limit", "unit", "hint", "fix"],
+        ["id", "rule", "tier", "refs", "measured", "limit", "unit", "hint", "fix", "fixable"],
     ),
     "txn": obj(
         {
@@ -161,10 +169,10 @@ DEFS: Final[dict[str, Schema]] = {
             "args": {"type": "object"},
         },
         "description": (
-            "Same shape as a report fix entry. args per tool: move_to {x_mm,y_mm,rot_deg?}; "
-            "nudge|move_inward|move_out {dx_mm,dy_mm}; rotate {rot_deg}; place_adjacent "
-            "{target_ref|target_id,target_pin?,side?}; swap {target_ref|target_id}; snap_to_edge {side}; "
-            "legalise {max_radius_mm?}; lock {}. Every action names the part with ref or id."
+            "Same shape as a fix entry. args: move_to {x_mm,y_mm,rot_deg?}; nudge|move_inward|move_out "
+            "{dx_mm,dy_mm}; rotate {rot_deg}; place_adjacent {target_ref|target_id,target_pin?,side?}; "
+            "swap {target_ref|target_id}; snap_to_edge {side}; legalise {max_radius_mm?}; lock {}. "
+            "Name the part with ref or id."
         ),
     },
 }
@@ -284,6 +292,7 @@ _PREVIEW_PROPS: dict[str, Schema] = {
     "score_after": ref("score"),
     "delta": ref("delta"),
     "improves": _B,
+    "would_raise_hard": _B,
     "violations": obj(
         {
             "counts": _COUNTS,
@@ -302,11 +311,14 @@ _PREVIEW_PROPS: dict[str, Schema] = {
 }
 _PREVIEW_REQUIRED = [k for k in _PREVIEW_PROPS if k != "truncated"]
 _APPLY_PROPS: dict[str, Schema] = {
-    "committed": _B,
+    "applied": _B,
+    "txn_state": {"enum": ["none", "open", "committed", "rolled_back"]},
+    "predicted": obj({"state_hash": ref("hash"), "score": ref("score")}, ["state_hash", "score"]),
     "step": obj({"moved_refs": _STRS, "unchanged_refs": _STRS}, ["moved_refs", "unchanged_refs"]),
-    "txn": ref("txn"),
+    "txn": nullable(ref("txn")),
     "checkpoint": _I,
     "prediction_matched": _B,
+    "rollback": nullable(ref("rollback")),
     "overlays": obj({"refreshed": _B, "count": _I}, ["refreshed", "count"]),
 }
 _ACTION_LIST = arr(ref("action"), minItems=1, maxItems=20)
@@ -315,6 +327,7 @@ _ACTION_INPUT: dict[str, Schema] = {
     "expected_state_hash": ref("hash"),
     "auto_legalise": {"type": "boolean", "default": True},
 }
+_ALLOW_RAISE: dict[str, Schema] = {"allow_hard_increase": {"type": "boolean", "default": False}}
 _COMMIT_PROPS: dict[str, Schema] = {
     "txn": ref("txn"),
     "committed": _B,
@@ -345,13 +358,14 @@ _BY_RULE = {
 TOOLS: Final[tuple[ToolDef, ...]] = (
     ToolDef(
         "list_sessions",
-        "List the open board sessions (id, mode, board, connection, score, open transaction).",
+        "List open board sessions (id, mode, board, connection, score, txn_open).",
         _in(),
         obj({"sessions": arr(_SESSION_ROW)}, ["sessions"]),
     ),
     ToolDef(
         "open_session",
-        "Open a board session: live (KiCad socket) or offline (.kicad_pcb path). Returns the board summary.",
+        "Open a board session: live (KiCad socket) or offline (board_path, optional intent_path). "
+        "Returns the summary.",
         _in(
             {
                 "mode": {"enum": ["live", "offline"]},
@@ -377,8 +391,10 @@ TOOLS: Final[tuple[ToolDef, ...]] = (
     ),
     ToolDef(
         "get_lint_report",
-        "Lint report, summary first, violations in report order, at most 6000 characters per page; follow "
-        "page.next_cursor. since_hash lists new/resolved/changed violations against an earlier state.",
+        "Lint report. Summary: by_rule has only rules with findings; clean_rules ran and found nothing; "
+        "inactive_rules could not run (reason); unjudged lists parts a rule skipped. Violations come fixable "
+        "ones first (fixable = a placement action exists), at most 6000 chars per page: follow "
+        "page.next_cursor. actionable_only drops the unfixable; since_hash adds new/resolved/changed.",
         _in(
             {
                 "rule": arr(_S, maxItems=20),
@@ -389,6 +405,7 @@ TOOLS: Final[tuple[ToolDef, ...]] = (
                 "since_hash": ref("hash"),
                 "include_ids": {"type": "boolean", "default": False},
                 "include_drc": {"type": "boolean", "default": False},
+                "actionable_only": {"type": "boolean", "default": False},
                 "cursor": ref("cursor"),
             }
         ),
@@ -401,6 +418,14 @@ TOOLS: Final[tuple[ToolDef, ...]] = (
                         "hard_magnitude_mm": _N,
                         "soft_cost": _N,
                         "by_rule": _BY_RULE,
+                        "clean_rules": _STRS,
+                        "inactive_rules": arr(obj({"rule": _S, "reason": _S}, ["rule", "reason"])),
+                        "unjudged": arr(
+                            obj(
+                                {"rule": _S, "kind": _S, "refs": _STRS, "detail": _S},
+                                ["rule", "kind", "refs", "detail"],
+                            )
+                        ),
                         "unknowns": _I,
                         "manual": obj(
                             {"unattested": _I, "attested": _I, "stale": _I, "failed": _I},
@@ -423,6 +448,9 @@ TOOLS: Final[tuple[ToolDef, ...]] = (
                         "hard_magnitude_mm",
                         "soft_cost",
                         "by_rule",
+                        "clean_rules",
+                        "inactive_rules",
+                        "unjudged",
                         "unknowns",
                         "manual",
                         "coverage",
@@ -456,7 +484,8 @@ TOOLS: Final[tuple[ToolDef, ...]] = (
     ),
     ToolDef(
         "get_violation",
-        "One violation in full (ids, nets, pins) with its fix list; fix index is the one apply_fix takes.",
+        "One violation in full (ids, nets, pins) with its fixes; apply_fix takes the fix index. A fix with "
+        "group moves several parts together (actions lists them).",
         _in(
             {"id": ref("violationId"), "state_hash": ref("hash")},
             ["id"],
@@ -473,6 +502,9 @@ TOOLS: Final[tuple[ToolDef, ...]] = (
                             "args": {"type": "object"},
                             "executable": _B,
                             "reason": _S,
+                            "needs": {"enum": ["routing"]},
+                            "group": _STRS,
+                            "actions": arr(ref("action")),
                         },
                         ["index", "tool", "args", "executable"],
                     )
@@ -525,7 +557,8 @@ TOOLS: Final[tuple[ToolDef, ...]] = (
     ),
     ToolDef(
         "get_facts",
-        "Derived board facts (nets, groups, anchors, ...), paged item by item.",
+        "Derived facts, paged by item: crystals (with load_caps), decap_candidates, decap_serves (the supply "
+        "pin each decoupling capacitor serves now, its distance and status), nets, components.",
         _in({"kinds": arr(_S, maxItems=20), "cursor": ref("cursor")}),
         _out(
             {
@@ -538,25 +571,29 @@ TOOLS: Final[tuple[ToolDef, ...]] = (
     ),
     ToolDef(
         "preview_actions",
-        "Dry run of a list of actions (same shape as report fix entries): resolved moves, score delta and "
-        "violation diff. Nothing is changed.",
+        "Dry run, nothing changes: resolved moves, score before/after, would_raise_hard, violation diff. "
+        "Actions have the shape of report fix entries (fix entries with executable:false are not actions).",
         _in(_ACTION_INPUT, ["actions"]),
         _out(_PREVIEW_PROPS, _PREVIEW_REQUIRED),
     ),
     ToolDef(
         "apply_actions",
-        "Apply a list of actions as ONE step (one undo entry in KiCad). Without begin it runs in its own "
-        "transaction and commits through the HARD gate. Pass expected_state_hash from your last read.",
-        _in({**_ACTION_INPUT, "message": {"type": "string", "maxLength": 80}}, ["actions"]),
+        "Apply actions as ONE step (one undo entry in KiCad). Checked first: a bad action, or one that would "
+        "raise HARD without allow_hard_increase, is refused and nothing runs. Without begin it is its own "
+        "transaction, committed through the HARD gate. Result: applied; txn_state none|open|committed|"
+        "rolled_back; state_hash_after and score_after are the board now; predicted is the preview. Pass "
+        "expected_state_hash from your last read.",
+        _in({**_ACTION_INPUT, **_ALLOW_RAISE, "message": {"type": "string", "maxLength": 80}}, ["actions"]),
         _out(
             {**_PREVIEW_PROPS, **_APPLY_PROPS},
-            [*_PREVIEW_REQUIRED, *_APPLY_PROPS],
+            [*_PREVIEW_REQUIRED, *(k for k in _APPLY_PROPS if k != "rollback")],
         ),
         writes=True,
     ),
     ToolDef(
         "apply_fix",
-        "Apply (or preview with dry_run) fix[index] of a violation through the same path as apply_actions.",
+        "Apply (or dry_run) fix[index] of a violation like apply_actions; a crystal fix also moves its "
+        "load caps.",
         _in(
             {
                 "violation_id": ref("violationId"),
@@ -564,6 +601,7 @@ TOOLS: Final[tuple[ToolDef, ...]] = (
                 "dry_run": {"type": "boolean", "default": False},
                 "expected_state_hash": ref("hash"),
                 "auto_legalise": {"type": "boolean", "default": True},
+                **_ALLOW_RAISE,
             },
             ["violation_id"],
         ),
@@ -572,6 +610,7 @@ TOOLS: Final[tuple[ToolDef, ...]] = (
                 **_PREVIEW_PROPS,
                 **_APPLY_PROPS,
                 "fix": obj({"tool": _S, "args": {"type": "object"}}, ["tool", "args"]),
+                "group": _STRS,
             },
             [*_PREVIEW_REQUIRED, "fix"],
         ),
@@ -579,13 +618,13 @@ TOOLS: Final[tuple[ToolDef, ...]] = (
     ),
     ToolDef(
         "begin",
-        "Open a transaction: a checkpoint to commit or roll back several steps together.",
+        "Open a transaction to commit or roll back several steps together.",
         _in({"label": {"type": "string", "maxLength": 80}}),
         _out({"txn": ref("txn"), "checkpoint": _I, **_SCORE_STATE}),
     ),
     ToolDef(
         "commit",
-        "Commit the open transaction through the HARD gate: when the HARD count rose it is rolled back.",
+        "Commit the open transaction; rolled back when the HARD count rose.",
         _in(),
         _out(_COMMIT_PROPS),
         writes=True,
@@ -602,15 +641,15 @@ TOOLS: Final[tuple[ToolDef, ...]] = (
     ),
     ToolDef(
         "revert_to",
-        "Go back to a checkpoint with a compensating transaction (HARD gated). Parts the user touched since "
-        "are reported as conflict_refs.",
+        "Go back to a checkpoint (compensating transaction, HARD gated); parts the user touched since are "
+        "conflict_refs.",
         _in({"checkpoint": {"type": "integer", "minimum": 0}}, ["checkpoint"]),
         _out(_COMMIT_PROPS),
         writes=True,
     ),
     ToolDef(
         "render_overlays",
-        "Draw violation markers on the overlay layer the human chose (one commit).",
+        "Draw violation markers on the overlay layer the human chose.",
         _in(
             {
                 "tiers": arr({"enum": ["HARD", "SOFT"]}),
@@ -623,7 +662,7 @@ TOOLS: Final[tuple[ToolDef, ...]] = (
     ),
     ToolDef(
         "clear_overlays",
-        "Remove every copperlint overlay marker (one commit); other items are untouched.",
+        "Remove every copperlint overlay marker; other items are untouched.",
         _in(),
         _out({"deleted": _I, "missing": _I}),
         writes=True,
@@ -631,7 +670,7 @@ TOOLS: Final[tuple[ToolDef, ...]] = (
     ),
     ToolDef(
         "select_in_kicad",
-        "Select (and zoom to) parts in KiCad so the human sees what you mean. Live sessions only.",
+        "Select and zoom to parts in KiCad (live sessions only).",
         _in(
             {
                 "refs": arr(ref("ref"), maxItems=50),
@@ -668,7 +707,7 @@ TOOLS: Final[tuple[ToolDef, ...]] = (
     ),
     ToolDef(
         "request_human_checkpoint",
-        "Ask the human to look and decide (CP2, CP3 or review) in the copperlint window; poll get_job.",
+        "Ask the human to look and decide (CP2, CP3, review); poll get_job.",
         _in(
             {
                 "kind": {"enum": ["CP2", "CP3", "review"]},
@@ -738,16 +777,18 @@ def tool_annotations(t: ToolDef) -> Schema:
 
 
 def tool_list(structured_content: bool = True) -> list[Schema]:
-    """The ``tools/list`` result entries, in catalogue order."""
-    out: list[Schema] = []
-    for t in TOOLS:
-        entry: Schema = {
+    """The ``tools/list`` result entries, in catalogue order.
+
+    Output schemas are left out on purpose (they are 4/5 of the list and results are self describing);
+    ``output_schema(name)`` still serves them to tests and tooling. ``structured_content`` is kept for the
+    caller's signature."""
+    del structured_content
+    return [
+        {
             "name": t.name,
             "description": t.description,
             "inputSchema": input_schema(t.name),
             "annotations": tool_annotations(t),
         }
-        if structured_content:
-            entry["outputSchema"] = output_schema(t.name)
-        out.append(entry)
-    return out
+        for t in TOOLS
+    ]

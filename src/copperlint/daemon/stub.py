@@ -185,6 +185,7 @@ class StubSession:
         expected_state_hash: str | None,
         auto_legalise: bool,
         actor: str,
+        allow_hard_increase: bool = False,
     ) -> JsonDict:
         if self._spec.mode == "report":
             raise ServiceError("read_only", "report sessions are read only")
