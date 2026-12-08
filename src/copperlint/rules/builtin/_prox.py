@@ -248,7 +248,10 @@ def hungarian_py(cost: Sequence[Sequence[int]]) -> list[int]:
     m = len(cost[0])
     if m < n:
         raise ValueError("need at least as many columns as rows")
-    inf = 1 << 200
+    # "infinity" must exceed every slack; potentials stay within a few times (n + m) of the largest
+    # cost, so scale it with the input rather than fixing it (a cost above 2**200 once found no column)
+    big = max((abs(x) for row in cost for x in row), default=0)
+    inf = max(1 << 200, 16 * (n + m + 1) * (big + 1))
     u = [0] * (n + 1)
     v = [0] * (m + 1)
     owner = [0] * (m + 1)  # owner[j] = row (1-based) matched to column j (1-based); 0 = free

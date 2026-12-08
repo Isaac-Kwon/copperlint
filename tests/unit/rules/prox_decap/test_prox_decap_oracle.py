@@ -108,6 +108,30 @@ def test_hungarian_trace_equals_the_reference(n: int, extra: int, seed: int, spa
     assert hungarian(cost) == hungarian_reference(cost)
 
 
+@pytest.mark.parametrize(
+    "cost",
+    [
+        [[1 << 250]],
+        [[1 << 250, 0], [0, 1 << 250]],
+        [[-(1 << 300), 1 << 300, 7], [1 << 300, 3, -(1 << 299)]],
+        [[(1 << 400) + k * j for j in range(4)] for k in range(3)],
+    ],
+)
+def test_hungarian_with_costs_far_beyond_its_old_infinity(cost: list[list[int]]) -> None:
+    import itertools
+
+    m = len(cost[0])
+    best = min(
+        itertools.permutations(range(m), len(cost)),
+        key=lambda cols: (sum(row[c] for row, c in zip(cost, cols, strict=True)), cols),
+    )
+    got = hungarian_py(cost)
+    assert sum(row[c] for row, c in zip(cost, got, strict=True)) == sum(
+        row[c] for row, c in zip(cost, best, strict=True)
+    )
+    assert hungarian(cost) == got
+
+
 SPANS = [2, 5, 1 << 40, 1 << 90, (1 << 100) - 1, 1 << 101, 1 << 150]
 """Cost ranges: ties, assign_cost-sized, at the native limit (2**100), beyond it (Python fallback)."""
 
