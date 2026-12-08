@@ -75,6 +75,41 @@ def test_sub_board_cuts_nets_and_keeps_net_kinds() -> None:
     assert {c["id"] for c in sb.facts["components"]} == {fp.key for fp in sb.static.footprints}
 
 
+def test_a_part_whose_nets_all_leave_the_cluster_still_counts_its_overlaps() -> None:
+    """Cutting the nets must not leave a part with no net at all: it would read as a marker, which
+    HARD-OVERLAP exempts, and a stage would pass a body whose parts overlap on the board."""
+    static, pl, rt, facts = synth(30, 7)
+    nets = [{p.net for p in fp.pads if p.net} for fp in static.footprints]
+    a, b = next(
+        (i, j)
+        for i in range(len(nets))
+        for j in range(i + 1, len(nets))
+        if nets[i] and nets[j] and not nets[i] & nets[j] and static.footprints[i].courtyard_mount
+        and static.footprints[j].courtyard_mount
+    )  # fmt: skip
+    x, y, rot = pl.x.copy(), pl.y.copy(), pl.rot.copy()
+    x[b], y[b], rot[b] = x[a], y[a], rot[a]
+    side = pl.side.copy()
+    side[b] = side[a]
+    stacked = replace(pl, x=x, y=y, rot=rot, side=side)
+    intent = load_intent(None)
+    keys = {static.footprints[a].key, static.footprints[b].key}
+
+    def overlaps(body: dict) -> set[tuple[str, ...]]:  # type: ignore[type-arg]
+        return {
+            tuple(v["ids"])
+            for v in body["violations"]
+            if v["rule"] == "HARD-OVERLAP" and set(v["ids"]) <= keys
+        }
+
+    full = overlaps(lint(static, stacked, rt, intent, FAB, RULESET, facts=facts)["body"])
+    assert full
+    sb = sub_board(static, stacked, facts, [a, b], outline_box(pl.outline))
+    assert all(any(p.net for p in fp.pads) for fp in sb.static.footprints)
+    sub = lint(sb.static, sb.placement, sb.routing, strip_frozen_intent(intent), FAB, RULESET, facts=sb.facts)
+    assert overlaps(sub["body"]) == full
+
+
 def test_stage_ic_decaps_and_crystal_beside_a_50mm_board() -> None:
     (static, pl, rt, facts), rows, ic = ic_cluster()
     req = StageRequest(rows, ic, seed=1)

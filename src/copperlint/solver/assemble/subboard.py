@@ -92,10 +92,12 @@ def sub_board(
     strict: bool = True,
 ) -> SubBoard:
     """Cut ``rows`` out of the board. Nets are cut to the pads left (a net with one pad left is dropped from
-    that pad); net kinds, classes and plane flags stay those of the full board. ``poses`` overrides the
-    pose of parent rows (``(x, y, rot)``, board-local nm / mdeg). ``strict``: a decap candidate or crystal
-    stays only when every part it names is in (so the local lint equals the full lint of the members);
-    otherwise it stays with the parts that are in (a packing target, the lint may then be stricter)."""
+    that pad, unless that would leave the part with no net at all: a part with no pad on a net reads as a
+    marker, which HARD-OVERLAP exempts, so the local lint would miss its overlaps); net kinds, classes and
+    plane flags stay those of the full board. ``poses`` overrides the pose of parent rows
+    (``(x, y, rot)``, board-local nm / mdeg). ``strict``: a decap candidate or crystal stays only when every
+    part it names is in (so the local lint equals the full lint of the members); otherwise it stays with the
+    parts that are in (a packing target, the lint may then be stricter)."""
     keep = sorted(set(rows))
     count: dict[str, int] = {}
     for r in keep:
@@ -108,6 +110,8 @@ def sub_board(
         pads = tuple(
             replace(p, net=None) if p.net is not None and count.get(p.net, 0) < 2 else p for p in fp.pads
         )
+        if all(p.net is None for p in pads):
+            pads = fp.pads
         fps.append(replace(fp, pads=pads, edge_tab=None))
     sub = BoardStatic(tuple(fps), static.nets, static.stackup, (), static.origin, static.grid_origin)
     idx = np.array(keep, dtype=np.int64)
