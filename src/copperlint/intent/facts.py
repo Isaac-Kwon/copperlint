@@ -346,7 +346,8 @@ def extract_facts(
     for name in sorted(by_net):
         pads = by_net[name]
         kind, evidence = classify_net(name, pads)
-        if name in overrides:
+        # A ground-named net stays ground whatever net class lists it (a "Power" class often does).
+        if name in overrides and not (kind == "ground" and evidence == "name"):
             kind, evidence = overrides[name][0], f"intent {overrides[name][1]}"
         kinds[name] = kind
         has_zone = name in zones

@@ -130,6 +130,29 @@ def test_project_net_classes_become_net_classes() -> None:
     assert any("'Misc'" in u for u in res.summary["unmapped"])
 
 
+def test_ground_nets_are_kept_out_of_a_power_net_class() -> None:
+    body = fp("U1", 10, 10, ("GND", "GNDREF", "AGND", "+5V"))
+    pro = json.dumps(
+        {
+            "net_settings": {
+                "classes": [{"name": "Default"}, {"name": "Power", "track_width": 0.6}],
+                "netclass_patterns": [
+                    {"netclass": "Power", "pattern": "GND*"},
+                    {"netclass": "Power", "pattern": "AGND"},
+                    {"netclass": "Power", "pattern": "+5V"},
+                ],
+            }
+        }
+    )
+    res = mine_board("t", board(body), pro_text=pro)
+    doc = check(res)
+    nc = {e["id"]: e for e in doc["net_classes"]}
+    assert nc["NC_Power"]["nets"] == ["+5V"]
+    assert nc["NC_NAME_GROUND"]["kind"] == "ground"
+    assert nc["NC_NAME_GROUND"]["nets"] == ["AGND", "GND", "GNDREF"]
+    assert any("ground net" in c for c in res.summary["conflicts"])
+
+
 def test_net_name_kinds_and_conflict_with_class() -> None:
     body = fp("U1", 10, 10, ("GND", "+3V3", "SPI_SCK", "USB_DP", "USB_DM", "VBUS"))
     pro = json.dumps(

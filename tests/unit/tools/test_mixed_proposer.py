@@ -352,6 +352,26 @@ def test_refout_pin_makes_an_internal_reference_entry() -> None:
     assert not sorted(VALIDATOR.iter_errors(propose(dac_board()).document("t")), key=str)
 
 
+def test_vmid_pin_is_not_an_internal_reference() -> None:
+    # a codec's mid-rail bias pin, bypassed by one capacitor: not a reference output
+    pads = [("3", "VMID", "/VMID") if n == "3" else (n, f, net) for n, f, net in ADC_PADS]
+    text = board(
+        part("U1", 10, 10, pads, value="WM8960"),
+        part("C1", 14, 20, [("1", "", "/VMID"), ("2", "", "GNDA")], value="2u2", lib="Capacitor_SMD:C_0603"),
+        decaps(),
+    )
+    assert propose(text).sections["references"] == []
+
+
+def test_common_mode_names_are_not_internal_references() -> None:
+    from copperlint.tools.internal_ref_proposer import MIDRAIL_FN, _is_midrail
+
+    for name in ("VMID", "VCOM", "VCM", "CM", "CMOUT", "VMID_FILT"):
+        assert MIDRAIL_FN.match(name), name
+    assert _is_midrail(None, "/codec/VMID") and _is_midrail("VCOM", None)
+    assert not _is_midrail("REFOUT", "/REFOUT")
+
+
 def test_refout_without_a_capacitor_is_still_proposed_with_a_note() -> None:
     (ref,) = propose(dac_board(refout_cap=False)).sections["references"]
     assert "caps" not in ref and "no capacitor" in ref["provenance"]["evidence"]

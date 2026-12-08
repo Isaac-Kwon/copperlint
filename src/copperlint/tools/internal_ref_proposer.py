@@ -36,6 +36,8 @@ INTERNAL_REF_FN: Final = re.compile(
     _I,
 )
 """Pin functions of a converter's own reference output or bypass pin."""
+MIDRAIL_FN: Final = re.compile(r"^(VMID\w*|VCOM\w*|VCM\w*|CM|CMOUT|COMMON_?MODE\w*|MIDRAIL|VMIDREF)$", _I)
+"""Common-mode / mid-rail bias pins (codec VMID, VCOM): a bypassed bias level, not a reference output."""
 _PASSIVE_PREFIX: Final = ("R", "L", "FB", "FL")
 
 
@@ -53,6 +55,12 @@ def _net_is_bypass_only(b: _Board, net: str, conv_rows: Sequence[int]) -> bool:
             continue
         return False
     return caps > 0
+
+
+def _is_midrail(fn: str | None, net: str | None) -> bool:
+    """A pin or net named like a common-mode / mid-rail bias."""
+    local = net.rsplit("/", 1)[-1] if net else ""
+    return bool((fn and MIDRAIL_FN.match(fn)) or (local and MIDRAIL_FN.match(local)))
 
 
 def propose_internal_references(
@@ -86,7 +94,7 @@ def propose_internal_references(
             if pad.net is None or not pad.number or pad.number in seen_numbers:
                 continue
             fn = clean_fn(pad.pinfunction)
-            if fn and INTERNAL_REF_FN.match(fn) and not b.is_ground(pad.net):
+            if fn and INTERNAL_REF_FN.match(fn) and not b.is_ground(pad.net) and not _is_midrail(fn, pad.net):
                 seen_numbers.add(pad.number)
                 found.append((idx, pad.net, f"pin {fp.ref}.{pad.number} is named {fn}"))
         for idx in conv_pins[row].reference:
@@ -95,8 +103,10 @@ def propose_internal_references(
                 continue
             if b.is_ground(pad.net) or not _net_is_bypass_only(b, pad.net, conv_rows):
                 continue
-            seen_numbers.add(pad.number)
             fn = clean_fn(pad.pinfunction)
+            if _is_midrail(fn, pad.net):
+                continue
+            seen_numbers.add(pad.number)
             found.append(
                 (
                     idx,

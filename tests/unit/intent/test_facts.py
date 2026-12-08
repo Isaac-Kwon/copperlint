@@ -195,6 +195,19 @@ def test_intent_override_approved_only() -> None:
     assert by_id(nets, "name", "SDA")["kind"] == "signal"
 
 
+def test_ground_named_net_stays_ground_in_an_approved_power_class() -> None:
+    f = fp("U1", "Package_SO:SOIC-8", [pad("1", "GNDREF"), pad("2", "ODD_RAIL")])
+    f2 = fp("C1", "Capacitor_SMD:C_0603", [pad("1", "GNDREF"), pad("2", "ODD_RAIL")])
+    intent = {
+        "net_classes": [
+            {"id": "p", "status": "approved", "kind": "power", "nets": ["GNDREF", "ODD_RAIL"]},
+        ]
+    }
+    nets = facts_of(f, f2, intent=intent)["nets"]
+    assert by_id(nets, "name", "GNDREF")["kind"] == "ground"
+    assert by_id(nets, "name", "ODD_RAIL")["kind"] == "power"
+
+
 # --------------------------------------------------------------------------- roles
 
 

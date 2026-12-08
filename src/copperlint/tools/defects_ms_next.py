@@ -59,7 +59,7 @@ ACNET_DIST_MM: Final = 5.0
 def _sweep(ctx: D.BoardCtx, rule: str, param: str, fallback_mm: float) -> list[tuple[str, int, float | None]]:
     return D._sweep_mm(ctx.limits, rule, (param,), (), control=True) or [
         (m, round(fallback_mm * 1e6 * f), f)
-        for m, f in (("0.9x (control)", 0.9), ("1.1x", 1.1), ("2x", 2.0), ("5x", 5.0))
+        for m, f in ((f"0.9x{D.CONTROL_SUFFIX}", 0.9), ("1.1x", 1.1), ("2x", 2.0), ("5x", 5.0))
     ]
 
 
@@ -411,7 +411,7 @@ def gen_orient_turn(ctx: D.BoardCtx, variant: int) -> list[Result]:
     kind = "orient_turn"
     limit_deg = ctx.limits.get("MS-IC-ORIENT", "max_angle_deg")
     limit = float(limit_deg) if limit_deg is not None else 45.0
-    factors = [(m, f) for m, f in (("0.9x (control)", 0.9), ("1.1x", 1.1), ("2x", 2.0), ("5x", 5.0))]
+    factors = [(m, f) for m, f in ((f"0.9x{D.CONTROL_SUFFIX}", 0.9), ("1.1x", 1.1), ("2x", 2.0), ("5x", 5.0))]
     sweep = [(m, round(limit * f * 1000), f) for m, f in factors]
     rctx = RuleContext("MS-IC-ORIENT", 1.0, {}, facts=ctx.facts, params={})
     all_items = oi._items(ctx.static, ctx.intent, rctx)

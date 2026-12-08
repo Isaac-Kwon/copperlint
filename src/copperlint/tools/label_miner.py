@@ -751,6 +751,17 @@ def mine_board(
         if kind is None:
             unmapped.append(f"kicad_pro net class '{cname}' ({len(members)} nets): kind not recognised")
             kind = "other"
+        if kind in ("power", "high_current"):
+            # A ground-named net is never put in a power class: a capacitor's other net would then not be
+            # seen as ground. It falls through to the name-based ground class below.
+            gnd = [n for n in members if _net_role(n) == "ground"]
+            if gnd:
+                members = [n for n in members if n not in gnd]
+                conflicts.append(
+                    f"net class '{cname}' lists ground net(s) {', '.join(gnd)}: classed as ground by name"
+                )
+                if not members:
+                    continue
         entry: dict[str, Any] = {
             "id": ids.make("NC", cname),
             "nets": members,
