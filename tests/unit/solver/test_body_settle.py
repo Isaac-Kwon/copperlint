@@ -20,11 +20,11 @@ from copperlint.solver.assemble.body import (
     ChildBody,
     Settler,
     _in_the_way,  # pyright: ignore[reportPrivateUsage]
-    _routed_hard,  # pyright: ignore[reportPrivateUsage]
     body_candidates,
     candidate_local,
     make_rel,
     rigid_poses,
+    routed_hard,
 )
 from copperlint.solver.assemble.subboard import local_lint
 from copperlint.solver.place import PlaceConfig, place
@@ -50,12 +50,12 @@ def _full_settle(static, pl, rt, facts, poses, rows, cfg):  # type: ignore[no-un
     a fresh objective of the result for the key and the HARD findings that are new against the start (the
     loop's HARD rules and the ones it leaves out for needing routing)."""
     start = Objective.create(static, pl, rt, INTENT, FAB, RULESET, facts, PlaceConfig(drift_check="off"))
-    before = {_vid(v) for v in [*start.hard_violations(), *_routed_hard(start)]}
+    before = {_vid(v) for v in [*start.hard_violations(), *routed_hard(start)]}
     res = place(static, _with_poses(pl, poses), rt, INTENT, FAB, RULESET, facts, cfg)
     fin = Objective.create(
         static, res.placement, rt, INTENT, FAB, RULESET, facts, PlaceConfig(drift_check="off")
     )
-    hard = [*fin.hard_violations(), *_routed_hard(fin)]
+    hard = [*fin.hard_violations(), *routed_hard(fin)]
     new = sum(1 for v in hard if _vid(v) not in before)
     key = (len(hard), sum(v.magnitude or 0 for v in hard), fin.key()[2])
     out = {r: (int(res.placement.x[r]), int(res.placement.y[r]), int(res.placement.rot[r])) for r in rows}

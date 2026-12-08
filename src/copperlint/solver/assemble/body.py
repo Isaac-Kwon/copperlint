@@ -47,6 +47,7 @@ __all__ = [
     "body_candidates",
     "candidate_local",
     "make_rel",
+    "routed_hard",
     "rigid_poses",
 ]
 
@@ -419,7 +420,7 @@ class Settler:
         self.found = HardFindings(obj)
         self.start_poses = obj.snapshot()
         self.start_found = _counts(self.found.findings())
-        routed = _routed_hard(obj)
+        routed = routed_hard(obj)
         self.start_ids = {_vid(v) for v in routed}
         self.start_key = _with_routed(obj.key(), routed)
 
@@ -450,7 +451,7 @@ class Settler:
                 clock=clock,
                 objective=obj,
             )
-            routed = _routed_hard(obj)
+            routed = routed_hard(obj)
             new_hard = _new(_counts(self.found.findings()), self.start_found) + sum(
                 1 for v in routed if _vid(v) not in self.start_ids
             )
@@ -496,7 +497,7 @@ def _local_at(
         goto_poses(obj, back)
 
 
-def _routed_hard(obj: Objective) -> list[Violation]:
+def routed_hard(obj: Objective) -> list[Violation]:
     """Findings of the running HARD rules the placer loop leaves out because they need routing (they are
     priced by the full lint only, e.g. VIA-IN-PAD), for the objective's current poses."""
     out: list[Violation] = []

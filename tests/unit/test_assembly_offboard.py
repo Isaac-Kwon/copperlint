@@ -55,6 +55,7 @@ def test_no_step_rolls_back_and_the_run_ends_no_worse(
     res = asm.auto(200)
     assert res["stopped"] == "done"
     log = (be.read_plan() or {})["progress"]["log"]
+    assert not (be.read_plan() or {})["progress"].get("held")  # the runner's own moves are not a person's
     # no staging step is rolled back (the bug: staging a part that sat on the board added a HARD-OUTLINE
     # finding). A floor step may be: its candidates are scored without the routing-tier HARD rules
     # (VIA-IN-PAD) that the full lint of the gate counts; the gate then rolls it back and the policy goes on.
@@ -131,3 +132,65 @@ def test_a_halt_is_no_attempt_and_a_cancel_during_preparation_commits_nothing(tm
     assert res["stopped"] == "cancelled" and res["steps"] == 0
     assert be.read_plan() == plan_before and be.commits == 0
     assert asm.auto(1)["committed"] == 1
+
+
+def _block_plan(be: MemoryBackend, leaves: list[tuple[str, list[str]]]) -> None:
+    """Replace the plan's clusters by a block ``blk`` of the given leaves (by reference); the other clusters
+    keep their remaining members, as roots. Progress starts over, as after a plan replace."""
+    from copperlint.intent.assembly import model
+
+    key = {fp.ref: fp.key for fp in be.static.footprints}
+    doc = be.read_plan() or {}
+    used = {key[r] for _c, refs in leaves for r in refs}
+    base = {
+        k: v
+        for k, v in doc["clusters"][0].items()
+        if k not in ("id", "parent", "seed", "members", "label", "kind")
+    }
+    rest = []
+    for c in doc["clusters"]:
+        members = [m for m in c["members"] if m["id"] not in used]
+        if members and (c.get("seed") or {}).get("id") not in used:
+            rest.append({**c, "members": members, "parent": None, "status": "todo"})
+    out = [
+        {**base, "id": "blk", "label": "blk", "parent": None, "kind": "block", "seed": None, "members": []}
+    ]
+    for cid, refs in leaves:
+        seed = {"id": key[refs[0]], "ref": refs[0]}
+        members = [{"id": key[r], "ref": r} for r in refs]
+        out.append(
+            {
+                **base,
+                "id": cid,
+                "label": cid,
+                "parent": "blk",
+                "kind": "glue",
+                "seed": seed,
+                "members": members,
+            }
+        )
+    doc["clusters"] = out + rest
+    doc.pop("progress", None)
+    be.write_plan(model.normalize(doc, be.static))
+
+
+def test_a_placed_block_split_another_way_is_restaged_in_place_without_rollbacks(tmp_path: Path) -> None:
+    """A block placed by a full run, then split another way (its parts are on the board now): the restage
+    builds in place and stays gate-neutral, so no step is rolled back, and no part is held."""
+    be = MemoryBackend.load(_board(tmp_path, "i2c-moisture-sensor", None))
+    asm = Assembler(be)
+    asm.propose(start="proposal", replace=False, ops=[FAST_PARAMS], expected=None, dry_run=False)
+    _block_plan(be, [("l1", ["IC1", "C1"]), ("l2", ["R1", "R2"])])
+    asm = Assembler(be)
+    res = asm.auto(200)
+    assert res["stopped"] == "done" and res["rolled_back"] == 0
+    assert not (be.read_plan() or {})["progress"].get("held")
+    hard = be.snapshot().hard
+    _block_plan(be, [("n1", ["IC1", "C1", "R1"]), ("n2", ["R2"])])
+    asm = Assembler(be)
+    res = asm.auto(200)
+    assert res["stopped"] == "done" and res["rolled_back"] == 0
+    prog = (be.read_plan() or {})["progress"]
+    assert not prog.get("held")
+    assert [e["result"] for e in prog["log"] if e["step_id"].startswith("st:n1")] == ["committed"]
+    assert be.snapshot().hard <= hard

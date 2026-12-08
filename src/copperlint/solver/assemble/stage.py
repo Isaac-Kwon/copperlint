@@ -15,7 +15,7 @@ from copperlint.core.model import BoardStatic, Placement, Routing
 from copperlint.core.units import COORD_LIMIT_NM
 from copperlint.rules.registry import RuleSet
 from copperlint.solver.actions import frozen_rows
-from copperlint.solver.assemble.body import ChildBody, body_box, rigid_poses
+from copperlint.solver.assemble.body import ChildBody, body_box, rigid_poses, routed_hard
 from copperlint.solver.assemble.subboard import SubBoard, local_lint, strip_frozen_intent, sub_board
 from copperlint.solver.evaluate import Key
 from copperlint.solver.place.config import BodySpec, PlaceConfig
@@ -250,6 +250,13 @@ def _poses_of(pl: Placement) -> list[tuple[int, int, int, int]]:
     return [(int(pl.x[i]), int(pl.y[i]), int(pl.rot[i]), int(pl.side[i])) for i in range(pl.n)]
 
 
+def _gate_hard(obj: Objective, pl: Placement) -> int:
+    """The HARD count the step's gate sees at ``pl`` (the loop's HARD rules and those that need routing); the
+    objective is left at ``pl``."""
+    goto_poses(obj, _poses_of(pl))
+    return obj.key()[0] + len(routed_hard(obj))
+
+
 def stage_cluster(
     static: BoardStatic,
     placement: Placement,
@@ -288,7 +295,7 @@ def stage_cluster(
         keys = [fps[r].key for r in movable]
         children = _child_specs(fps, req.children, frozen)
         held = tuple(fps[r].key for r in sorted(req.frozen))
-        pl0, obj = _pre_pack(
+        pl0, obj, start_hard = _pre_pack(
             static, placement, routing, intent, fab, ruleset, facts, req, movable, frozen, notes
         )
         out, key, by_rule, capped, spent, obj = _run(
@@ -343,6 +350,22 @@ def stage_cluster(
             spent = spent or spent2
             if key2 < key:
                 out, key, by_rule = out2, key2, by2
+        # gate-neutral: a stage in place never adds a HARD finding to the board (the step's HARD gate would
+        # roll it back, again on every retry). Without the satellite packing, then not at all.
+        if _gate_hard(obj, out) > start_hard and pl0 is not placement:
+            out_b, key_b, by_b, cap_b, spent_b, obj = _run(
+                static, placement, routing, dict(intent), fab, ruleset, facts, keys, held, children, (),
+                "improve", req, clock, deadline, obj,
+            )  # fmt: skip
+            capped, spent = capped or cap_b, spent or spent_b
+            if _gate_hard(obj, out_b) <= start_hard:
+                out, key, by_rule = out_b, key_b, by_b
+                notes.append("built in place without packing: the packing added HARD findings")
+        if _gate_hard(obj, out) > start_hard:
+            out = placement
+            goto_poses(obj, _poses_of(out))
+            key, by_rule = local_lint(obj, keys)
+            notes.append("left as it is: building it in place adds HARD findings")
         poses = {r: (int(out.x[r]), int(out.y[r]), int(out.rot[r])) for r in members}
         bb = body_box(shapes, _sides(placement, members), poses)
         return StageResult(
@@ -488,10 +511,10 @@ def _pre_pack(
     movable: list[int],
     frozen: set[int],
     notes: list[str],
-) -> tuple[Placement, Objective]:
+) -> tuple[Placement, Objective, int]:
     """In place the seed may be frozen, which makes the placer skip packing: put each tied satellite next
     to the seed (first free side, as the scratch packer does) so the improve run starts from a sane layout.
-    Returns the objective too, at the result."""
+    Returns the objective too, at the result, and the gate's HARD count of ``placement``."""
     from copperlint.solver.place.constraints import build_constraints
     from copperlint.solver.place.explain import Recorder
     from copperlint.solver.place.groups import derive
@@ -505,10 +528,11 @@ def _pre_pack(
     )
     cons = build_constraints(static, placement, routing, dict(intent), facts, cfg)
     obj = Objective.create(static, placement, routing, dict(intent), fab, ruleset, facts, cfg)
+    start_hard = obj.key()[0] + len(routed_hard(obj))
     groups, _ = derive(static, facts, cons, [obj.pose(i) for i in range(obj.n)], 0, anywhere=True)
     mine = [g for g in groups if g.lead in req.rows or g.lead == req.seed_row]
     if not mine:
-        return placement, obj
+        return placement, obj, start_hard
     # pack_groups skips a frozen lead; a frozen seed is the very case here, so pack against a scratch
     # constraint set in which the lead counts as free and only the satellites move
     free = _unfreeze_leads(cons, [g.lead for g in mine])
@@ -518,7 +542,8 @@ def _pre_pack(
     n = pack_groups(obj, free, mover, [g for g in mine if g.kind != "body"], rec)
     if n:
         notes.append(f"{n} satellites packed next to the seed")
-    return obj.current_placement(), obj
+        return obj.current_placement(), obj, start_hard
+    return placement, obj, start_hard
 
 
 def _unfreeze_leads(cons: Any, leads: list[int]) -> Any:

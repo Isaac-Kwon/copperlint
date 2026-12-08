@@ -221,6 +221,14 @@ def movable_share(snap: Snapshot) -> int:
     return (n - len(_fixed_rows(snap) - set(snap.parked))) * 1000 // n
 
 
+def _applied(pl: Placement, poses: Mapping[int, Pose]) -> Placement:
+    """``pl`` with ``poses`` applied."""
+    x, y, rot = pl.x.copy(), pl.y.copy(), pl.rot.copy()
+    for r, p in poses.items():
+        x[r], y[r], rot[r] = p
+    return Placement(x, y, rot, pl.side, pl.locked, pl.outline)
+
+
 def _pose(pl: Placement, r: int) -> Pose:
     return (int(pl.x[r]), int(pl.y[r]), int(pl.rot[r]))
 
@@ -1260,10 +1268,7 @@ class Assembler:
             self._cdoc(ctx.doc, c.id)["status"] = "staged"
             loc = prep.card.get("local") or {}
             prog["local"][c.id] = {"hard": int(loc.get("hard", 0)), "soft": float(loc.get("soft", 0.0))}
-            fx, fy, fr = snap.placement.x.copy(), snap.placement.y.copy(), snap.placement.rot.copy()
-            for r, p in poses.items():
-                fx[r], fy[r], fr[r] = p
-            final = Placement(fx, fy, fr, snap.placement.side, snap.placement.locked, snap.placement.outline)
+            final = _applied(snap.placement, move)  # as committed: a fixed row stays where it is
             lead = prep.body["lead"] if prep.body else prep.rows[0]
             rows = [r for r in prep.rows if r != lead] + [lead]
             rel = make_rel(final, lead, rows)
@@ -1280,9 +1285,7 @@ class Assembler:
             cand = prep.candidates[index or 0]
             local = candidate_local(cand)
             prog["local"][prep.cid] = {"hard": int(local[0]), "soft": round(float(local[2]), 2)}
-            body = prog["bodies"][prep.cid]
-            body["frame"] = list(cand.frame)
-            self._rebase(prog, snap, poses)
+            self._rebase(prog, snap, move, also=(prep.cid,))
             self._cdoc(ctx.doc, prep.cid)["status"] = "placed"
             stack = list(plan.cluster(prep.cid).children)  # type: ignore[union-attr]
             while stack:
@@ -1296,27 +1299,24 @@ class Assembler:
             prog["anchors"] = "done"
         else:
             prog["fill" if prep.phase == "fill" else "refine"] = "done"
-            self._rebase(prog, snap, poses)
+            self._rebase(prog, snap, move)
 
     @staticmethod
     def _rebase(
-        prog: dict[str, Any], snap: Snapshot, poses: Mapping[int, Pose], only: str | None = None
+        prog: dict[str, Any], snap: Snapshot, moved: Mapping[int, Pose], also: Sequence[str] = ()
     ) -> None:
-        """Store each body's members as a committed step left them (frame and ``rel`` about the lead), so a
-        member the step moved is not taken later for one the person moved."""
-        fx, fy, fr = snap.placement.x.copy(), snap.placement.y.copy(), snap.placement.rot.copy()
-        for r, p in poses.items():
-            fx[r], fy[r], fr[r] = p
-        final = Placement(fx, fy, fr, snap.placement.side, snap.placement.locked, snap.placement.outline)
+        """Store each body's members as a committed step left them (frame and ``rel`` about the lead, from the
+        poses the step committed, ``moved``), so the runner's own moves are never taken later for a person's
+        (``_repair`` would hold those parts). Bodies with no moved member are kept, except those in
+        ``also``."""
+        final = _applied(snap.placement, moved)
         idx = snap.static.index
         for cid, body in prog["bodies"].items():
-            if only is not None and cid != only:
-                continue
             lead = idx.get(body["lead"])
             if lead is None:
                 continue
             rows = [idx[k] for k in body["rel"] if k in idx]
-            if not any(r in poses for r in rows):
+            if cid not in also and not any(r in moved for r in rows):
                 continue
             rel = make_rel(final, lead, rows)
             body["frame"] = list(_pose(final, lead))
