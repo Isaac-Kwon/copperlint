@@ -8,13 +8,15 @@ returns the scratch row (``hard_movable``, ``hard_mm``, ``soft``, ``hpwl_mm``, `
 
 from __future__ import annotations
 
+import math
+import statistics
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
 
-from copperlint.core.geometry import pad_center_on_board
+from copperlint.core.geometry import pad_box_on_board, pad_center_on_board
 from copperlint.core.units import nm_to_mm
 from copperlint.io.kicad_file.writer import patch_board
 from copperlint.pipeline import _load_text_and_board  # pyright: ignore[reportPrivateUsage]
@@ -68,6 +70,100 @@ def hpwl_mm(board: Path) -> float:
     return round(nm_to_mm(total), 3)
 
 
+def _stats(vals: Sequence[float]) -> dict[str, float | int | None]:
+    if not vals:
+        return {"n": 0, "mean": None, "max": None}
+    return {"n": len(vals), "mean": round(statistics.fmean(vals), 3), "max": round(max(vals), 3)}
+
+
+def plan_clusters(board: Path, fab: str | None = None) -> list[dict[str, Any]]:
+    """The proposed plan's clusters (``id``, ``members`` refs, ``member_ids``) for ``board`` as it is now."""
+    from copperlint.assembling import Assembler
+
+    _, rows, _ = Assembler(MemoryBackend.load(board, fab or _default_fab(board))).proposal()
+    return [{"id": r["id"], "members": r["members"], "member_ids": r["member_ids"]} for r in rows]
+
+
+def quality(
+    board: Path,
+    clusters: Sequence[Mapping[str, Any]],
+    fab: str | None = None,
+    intent: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Placement quality of the board file ``board`` (a written copy): the lint report's SOFT total and per
+    rule, PROX-DECAP / PROX-GROUP / PROX-CRIT finding values, the distance from each decap candidate to the
+    nearest pad it serves, and the pad bounding box area of each of ``clusters`` (rows with ``member_ids``).
+    Passing the same ``clusters`` for every arm measures them on the same groups."""
+    be = MemoryBackend.load(board, fab or _default_fab(board), intent)
+    body = be.report()["body"]
+    by_rule = body["summary"]["by_rule"]
+    per_rule = {k: round(float(v["cost"]), 3) for k, v in sorted(by_rule.items()) if v.get("cost")}
+    found: dict[str, list[float]] = {"PROX-DECAP": [], "PROX-GROUP": [], "PROX-CRIT": []}
+    for v in body["violations"]:
+        if v["rule"] in found and v.get("measured") is not None:
+            found[v["rule"]].append(float(v["measured"]))
+    static, pl = be.static, be.placement
+
+    def pad_xy(i: int, pad: Any) -> tuple[int, int]:
+        c = pad_center_on_board(pad, int(pl.x[i]), int(pl.y[i]), int(pl.rot[i]), int(pl.side[i]))
+        return int(c[0]), int(c[1])
+
+    dists: list[float] = []
+    for cand in be.facts["decap_candidates"]:
+        ci = static.index.get(cand["component"]["id"])
+        if ci is None:
+            continue
+        best: float | None = None
+        for pin in cand["pins"]:
+            ii = static.index.get(pin["id"])
+            ipad = (
+                None
+                if ii is None
+                else next((p for p in static.footprints[ii].pads if p.number == pin["pad"]), None)
+            )
+            if ii is None or ipad is None or ipad.net is None:
+                continue
+            ip = pad_xy(ii, ipad)
+            for cpad in static.footprints[ci].pads:
+                if cpad.net == ipad.net:
+                    cp = pad_xy(ci, cpad)
+                    d = math.hypot(ip[0] - cp[0], ip[1] - cp[1]) / 1e6
+                    best = d if best is None else min(best, d)
+        if best is not None:
+            dists.append(best)
+    areas: list[float] = []
+    for c in clusters:
+        xs: list[int] = []
+        ys: list[int] = []
+        for key in c["member_ids"]:
+            i = static.index.get(key)
+            if i is None:
+                continue
+            fp = static.footprints[i]
+            pts = [
+                pt
+                for pad in fp.pads
+                for pt in pad_box_on_board(
+                    pad, int(pl.x[i]), int(pl.y[i]), int(pl.rot[i]), int(pl.side[i])
+                ).pts
+            ] or [(int(pl.x[i]), int(pl.y[i]))]
+            xs += [int(p[0]) for p in pts]
+            ys += [int(p[1]) for p in pts]
+        if xs:
+            areas.append(nm_to_mm(max(xs) - min(xs)) * nm_to_mm(max(ys) - min(ys)))
+    return {
+        "soft_total": round(float(body["summary"]["soft_cost"]), 3),
+        "soft_by_rule": per_rule,
+        "decap_finding_mm": _stats(found["PROX-DECAP"]),
+        "decap_pad_mm": _stats(dists),
+        "group_spread": _stats(found["PROX-GROUP"]),
+        "crit_spread": _stats(found["PROX-CRIT"]),
+        "clusters": len(areas),
+        "cluster_area_total_mm2": round(sum(areas), 1),
+        "cluster_area_median_mm2": round(statistics.median(areas), 1) if areas else None,
+    }
+
+
 def _default_fab(board: Path) -> str:
     _, read = _load_text_and_board(board)
     return "jlcpcb_4l_standard" if len(read.static.stackup.copper_layers) >= 4 else "jlcpcb_2l_standard"
@@ -95,6 +191,7 @@ def _scratch(board: Path, cfg: RunCfg) -> dict[str, Any]:
         "candidates": sum(int(st["candidates"]) for st in b["stages"]),
         "time_capped": any(st["stopped"] == "time_cap" for st in b["stages"]),
         "unplaceable": len(b["unplaceable"]),
+        "quality": quality(out, plan_clusters(board, fab), fab),
     }
 
 
@@ -107,8 +204,10 @@ def _assembly(board: Path, cfg: RunCfg) -> dict[str, Any]:
     cfg.work.mkdir(parents=True, exist_ok=True)
     out = cfg.work / ("assembly-" + board.name)
     t0 = time.monotonic()
-    be = MemoryBackend.load(board, cfg.fab or _default_fab(board))
+    be_fab = cfg.fab or _default_fab(board)
+    be = MemoryBackend.load(board, be_fab)
     asm = Assembler(be)
+    ref_clusters = plan_clusters(board, be_fab)
     ops: list[dict[str, Any]] = [] if cfg.seed == 1 else [{"op": "params", "params": {"seed": cfg.seed}}]
     asm.propose(start="proposal", replace=False, ops=ops, expected=None, dry_run=False)
     phases: dict[str, int] = {}
@@ -154,6 +253,7 @@ def _assembly(board: Path, cfg: RunCfg) -> dict[str, Any]:
         "skipped_steps": sum(1 for e in log if e.get("result") == "skipped"),
         "stopped": stopped,
         "boxed": boxed,
+        "quality": quality(out, ref_clusters, be_fab),
     }
 
 
