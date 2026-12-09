@@ -166,18 +166,56 @@ def test_a_region_too_small_for_its_part_is_said_so_and_nothing_lands_outside(tm
     assert _box_mm(be, "J5")[0] > 160
 
 
-def test_the_anchor_step_puts_an_edge_tab_on_the_edge_inside_its_region(tmp_path: Path) -> None:
-    """An edge connector (here J3 given an edge tab) is snapped onto the board edge; with a region it goes on
-    the edge inside the region (the bottom-left end), counted with what of it lies on the board."""
+def _tabbed(be: MemoryBackend, ref: str) -> int:
+    """Give ``ref`` an edge tab (4 x 3 mm, pointing out of the board); its row."""
     from dataclasses import replace
 
-    be = _backend(tmp_path)
-    r = next(i for i, fp in enumerate(be.static.footprints) if fp.ref == "J3")
+    r = next(i for i, fp in enumerate(be.static.footprints) if fp.ref == ref)
     tab = ((-2_000_000, 0), (-2_000_000, 3_000_000), (2_000_000, 3_000_000), (2_000_000, 0))
     fps = list(be.static.footprints)
     fps[r] = replace(fps[r], edge_tab=tab)
     be.static = replace(be.static, footprints=tuple(fps))
     be._snap = None  # pyright: ignore[reportPrivateUsage]
+    return r
+
+
+def test_an_edge_part_no_step_moves_does_not_make_the_fill_wait(tmp_path: Path) -> None:
+    """J3 (an edge tab) in a region away from every edge: the anchor step says no edge inside takes it. Its
+    cluster skipped, J3 goes to the fill, which never moves an edge part: the fill does not call the region
+    full for it (no answer could change it), and the summary still lists J3 outside."""
+    be = _backend(tmp_path)
+    _tabbed(be, "J3")
+    asm = Assembler(be)
+    asm.propose(start="proposal", replace=False, ops=[FAST_PARAMS], expected=None, dry_run=False)
+    mid = {"id": "mid", "domain": None, "polygon_mm": [[120, 80], [140, 80], [140, 100], [120, 100]]}
+    j3 = _seeded(be)["J3"]
+    _regroup(
+        asm, [{"op": "set_region", "region": mid}, {"op": "set", "cluster": j3, "fields": {"region": "mid"}}]
+    )
+    notes: list[str] = []
+    stopped = None
+    for _ in range(200):
+        card = asm.card()
+        if card["status"] != "ready":
+            break
+        notes.append(card["note"])
+        if card["step_id"].startswith(f"st:{j3}:"):
+            assert asm.answer(card["step_id"], "skip", source="person")["result"] == "skipped"
+            continue
+        stopped = asm.auto(1)["stopped"]
+        if stopped not in ("max_steps", "done"):
+            break
+    assert stopped == "done", (stopped, notes[-1])
+    assert any("J3: no board edge inside region mid" in n for n in notes)
+    assert not any("no room in region" in n for n in notes)
+    assert [w["ref"] for w in asm.summary()["regions"]["worst"]] == ["J3"]
+
+
+def test_the_anchor_step_puts_an_edge_tab_on_the_edge_inside_its_region(tmp_path: Path) -> None:
+    """An edge connector (here J3 given an edge tab) is snapped onto the board edge; with a region it goes on
+    the edge inside the region (the bottom-left end), counted with what of it lies on the board."""
+    be = _backend(tmp_path)
+    r = _tabbed(be, "J3")
     asm = Assembler(be)
     asm.propose(start="proposal", replace=False, ops=[FAST_PARAMS], expected=None, dry_run=False)
     end = {"id": "pcie_bl", "domain": None, "polygon_mm": [[100, 105], [125, 105], [125, 120], [100, 120]]}

@@ -1174,9 +1174,10 @@ class Assembler:
         poses = {r: _pose(res.placement, r) for r in res.moved}
         loosened = " with loosened bodies" if with_slack else ""
         # a part a region holds that the fill could not put in it stays where it was: a person decides (a
-        # held part is the person's already)
-        fixed = _fixed_rows(snap) - set(snap.parked)
-        movable = [r for r in rows if r not in fixed]
+        # held part is the person's already; an anchored part or an edge connector stays on the site the
+        # anchor step chose, which said so if no site was inside: the summary still lists them)
+        pinned = _pinned_rows(snap)
+        movable = [r for r in rows if r not in pinned]
         full = sorted({plan.row_region[r] for r in self._outside(ctx, res.placement, movable)})
         card: dict[str, Any] = {
             "cluster": {"id": "loose", "label": "loose parts", "kind": "fill", "domain": None, "parent": None,
