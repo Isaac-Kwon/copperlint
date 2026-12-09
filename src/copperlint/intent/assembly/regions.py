@@ -125,7 +125,9 @@ def _edge_band(raw: Any, path: str, box: Box | None, err: Err) -> dict[str, Any]
         d = _num(eb.get("depth_mm"), f"{path}.depth_mm", err, 0, 100, open_lo=True)
         if e is None or d is None or bad:
             return None
-        return {"edge": e, "depth_mm": d}
+        # the depth as written (20 stays 20, not 20.0): the plan file and doc hash of a spec that uses only
+        # the contract's own forms stay what they were before the forms existed
+        return {"edge": e, "depth_mm": eb["depth_mm"]}
     if any(k.endswith("_pct") for k in span) and any(k.endswith("_mm") for k in span):
         err(path, "give the span in percent (from_pct, to_pct) or in mm (from_mm, to_mm), not both")
         return None

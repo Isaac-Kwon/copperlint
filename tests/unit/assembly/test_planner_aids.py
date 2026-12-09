@@ -75,9 +75,9 @@ def test_an_edge_end_and_a_span_of_an_edge_are_polygons() -> None:
 
 def test_a_whole_edge_band_stays_the_contracts_form_and_edge_words_are_normalised() -> None:
     out, errs = _expand([{"id": "e", "domain": "analog", "edge_band": {"edge": "right", "depth_mm": 45}}])
-    assert errs == [] and out == [
-        {"id": "e", "domain": "analog", "edge_band": {"edge": "E", "depth_mm": 45.0}}
-    ]
+    assert errs == [] and out == [{"id": "e", "domain": "analog", "edge_band": {"edge": "E", "depth_mm": 45}}]
+    # the depth as written: the plan file of a spec without the new forms is unchanged
+    assert type(out[0]["edge_band"]["depth_mm"]) is int
     out, _ = _expand([{"id": "p", "polygon_mm": [[0, 0], [1, 0], [1, 1]]}], None)
     assert out == [{"id": "p", "domain": None, "polygon_mm": [[0, 0], [1, 0], [1, 1]]}]  # no box needed
     whole, _ = _expand(
