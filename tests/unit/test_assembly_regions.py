@@ -325,6 +325,28 @@ def test_an_untrusted_stage_never_lifts_a_member_its_copper_holds(tmp_path: Path
     assert _pose_of(pl, c5) == _pose_of(start, c5) and _pose_of(pl, u3) == _pose_of(start, u3)
 
 
+def test_a_part_its_copper_holds_outside_the_region_does_not_make_the_fill_wait(tmp_path: Path) -> None:
+    """U3's cluster skipped, its parts go to the fill; C5, held by its copper outside the zone, is a part the
+    fill never moves, so the fill does not call the zone full for it (no answer could change it)."""
+    be = _placed(tmp_path, routed=True)
+    asm = _zone_on_u3(be)
+    u3c = _seeded(be)["U3"]
+    seen = False
+    for _ in range(200):
+        card = asm.card()
+        if card["status"] != "ready":
+            break
+        if card["step_id"].startswith(f"st:{u3c}:"):
+            assert asm.answer(card["step_id"], "skip", source="person")["result"] == "skipped"
+            continue
+        if card["phase"] == "fill":
+            seen = True
+            assert not card["needs_person"] and "no room in region" not in card["note"], card["note"]
+            break
+        assert asm.auto(1)["stopped"] in ("max_steps", "done")
+    assert seen
+
+
 def _pose_of(pl: Any, r: int) -> tuple[int, int, int]:
     return (int(pl.x[r]), int(pl.y[r]), int(pl.rot[r]))
 
