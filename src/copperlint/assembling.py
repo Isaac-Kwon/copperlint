@@ -279,6 +279,22 @@ def _person_due(prog: Mapping[str, Any], key: str, view: Mapping[str, Any]) -> b
     return int(prog["fails"].get(key, 0)) >= NEEDS_PERSON_FAILS or bool(view.get("region_full"))
 
 
+PrepKey = tuple[str, str, str, tuple[int, ...]]
+"""What a prepared step was built on: board state hash, plan hash, step id, held rows."""
+
+
+def prep_key(snap: Snapshot, plan: Plan, step_id: str) -> PrepKey:
+    """The key a step is prepared under: the prepared card is rebuilt exactly when this changes."""
+    return (snap.state_hash, plan.plan_hash, step_id, tuple(sorted(snap.frozen)))
+
+
+def card_id(key: PrepKey) -> str:
+    """The id of the card prepared under ``key``: the same id for the same board state, plan, step and holds,
+    another one as soon as any of them changes. An answer that names a card id is taken only for that card."""
+    raw = json.dumps([key[0], key[1], key[2], list(key[3])], separators=(",", ":"))
+    return "card:" + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
 def _pose(pl: Placement, r: int) -> Pose:
     return (int(pl.x[r]), int(pl.y[r]), int(pl.rot[r]))
 
@@ -288,7 +304,7 @@ class _Prepared:
     step_id: str
     phase: str
     cid: str | None
-    key: tuple[str, str, str, tuple[int, ...]]
+    key: PrepKey
     card: dict[str, Any]
     view: dict[str, Any]
     poses: dict[int, Pose]
@@ -610,7 +626,7 @@ class Assembler:
         phase, c = nxt
         prog = self._prog(ctx.doc, ctx.plan)
         step_id, key, n = self._step_id(prog, phase, c.id if c else None)
-        pkey = (ctx.snap.state_hash, ctx.plan.plan_hash, step_id, tuple(sorted(ctx.snap.frozen)))
+        pkey = prep_key(ctx.snap, ctx.plan, step_id)
         if self._prep is not None and self._prep.key == pkey:
             return self._prep
         seed = step_seed(int(prog["seed"]), step_id, prog["seeds"].get(key))
@@ -1391,7 +1407,8 @@ class Assembler:
             default = answers[0]
         attempt = int(view.get("attempts", 0)) + 1
         card: dict[str, Any] = {
-            "step_id": prep.step_id, "n": n, "of": of, "phase": prep.phase, "status": "ready",
+            "step_id": prep.step_id, "card_id": card_id(prep.key), "n": n, "of": of, "phase": prep.phase,
+            "status": "ready",
             **{k: v for k, v in prep.card.items()},
             "answers": answers, "default": default, "attempt": attempt,
             "needs_person": _person_due(prog, prep.step_id.rsplit(":", 1)[0], view),
@@ -1451,11 +1468,24 @@ class Assembler:
 
     def answer(
         self, step_id: str, answer: str, *, index: int | None = None, seed: int | None = None,
-        into: str | None = None, source: str = "model",
+        into: str | None = None, source: str = "model", expected_plan_hash: str | None = None,
+        expected_card: str | None = None, login: str | None = None,
     ) -> dict[str, Any]:  # fmt: skip
+        """Answer the current step. ``expected_plan_hash`` / ``expected_card`` (optional): the plan hash and
+        the card id of the card the answer was given on, compared with this load's plan and with the card
+        the current board state, plan, step and holds give (``stale_plan`` / ``stale_state``). Without a
+        card id an answer is checked only against the card this engine prepared last (``stale_state`` when
+        the board changed since), which a card read in between rebuilds. ``login``: the window login that
+        sent a person's answer, kept in the step's log entry (an id, never a secret)."""
         ctx = self._load()
         if ctx is None:
             raise AssemblyError("no_plan", "there is no assembly plan")
+        if expected_plan_hash is not None and expected_plan_hash != ctx.plan.plan_hash:
+            raise AssemblyError(
+                "stale_plan",
+                "the plan changed since the card was shown",
+                details={"current_plan_hash": ctx.plan.plan_hash},
+            )
         nxt = self._next(ctx.plan, ctx.doc, ctx.snap)
         if nxt is None:
             raise AssemblyError("assembly_done", "every step is done")
@@ -1470,6 +1500,15 @@ class Assembler:
             raise AssemblyError(
                 "stale_step", f"step {step_id} is not current", details={"current_step_id": cur_id}
             )
+        if expected_card is not None:
+            current_card = card_id(prep_key(ctx.snap, ctx.plan, cur_id))
+            if expected_card != current_card:
+                raise AssemblyError(
+                    "stale_state",
+                    "the board or the plan changed since the card was shown",
+                    details={"current_card": current_card},
+                    retryable=True,
+                )
         if source != "person" and _person_due(prog, key, {}):
             raise AssemblyError(
                 "needs_person", f"step {step_id} waits for a person's answer", details={"step_id": step_id}
@@ -1526,7 +1565,10 @@ class Assembler:
             prog["fails"][key] = int(prog["fails"].get(key, 0)) + 1
         elif not failed and answer in ("accept", "choose", "skip", "split", "merge_into"):
             prog["fails"].pop(key, None)
-        prog["log"].append({"step_id": step_id, "answer": answer, "result": out["result"], "by": who})
+        entry: dict[str, Any] = {"step_id": step_id, "answer": answer, "result": out["result"], "by": who}
+        if login:
+            entry["login"] = login
+        prog["log"].append(entry)
         del prog["log"][:-LOG_KEEP]
         ctx.doc["progress"] = prog
         self._prep = None

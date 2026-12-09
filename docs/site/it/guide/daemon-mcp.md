@@ -1,5 +1,5 @@
 ---
-translates: adfcf486a421
+translates: 939828b8a718
 ---
 
 # Daemon e MCP per agenti di coding
@@ -18,6 +18,14 @@ copperlint stop
 Il daemon resta in ascolto solo sull'interfaccia di loopback. Le richieste devono includere un bearer token per sessione (oppure un cookie di login ottenuto
 da un codice di avvio monouso), e le intestazioni Host e Origin vengono verificate. I dati della scheda non vengono mai inviati all'esterno; l'unico
 traffico in uscita consentito è verso un endpoint LLM che hai configurato tu stesso.
+
+Le azioni di una persona (approvare l'intent, rispondere a un passo dell'assemblaggio, i pulsanti di esecuzione della chat)
+accettano solo l'accesso della finestra, mai il bearer token. Questo tiene fuori i client MCP e i modelli della chat. Non
+tiene fuori un programma che gira con il tuo utente: il file del token nella cartella di esecuzione del daemon è leggibile
+da ogni programma del tuo utente, e con il token si può chiedere un codice di avvio, quindi un tale programma può aprire un
+proprio accesso alla finestra. Il log del daemon registra ogni codice di avvio creato e ogni accesso alla finestra con un
+breve id di accesso (mai il codice, il token, il cookie o il valore CSRF), e il registro dei passi del piano conserva quell'id
+su ogni risposta data come persona, così un accesso che non hai aperto si vede.
 
 ## MCP
 

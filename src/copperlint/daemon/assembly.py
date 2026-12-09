@@ -19,7 +19,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
-from copperlint.assembling import Assembler, AssemblyError, AssemblyHalted, Commit, Pose, Snapshot
+from copperlint.assembling import Assembler, AssemblyError, AssemblyHalted, Commit, Pose, Snapshot, prep_key
 from copperlint.daemon import readviews as rv
 from copperlint.daemon.assembly_store import PlanStore
 from copperlint.daemon.errors import ServiceError
@@ -523,7 +523,11 @@ class AssemblyService:
         no other agent can avoid ``needs_person``) or ``person`` (``human:*`` only). ``on_step`` is called
         once per step an ``auto`` run takes (the MCP session counts them against its step budget).
         ``should_yield``: true when the caller wants its answer now (an MCP call that is cancelled or has
-        another call queued); a wait for a card being prepared then ends with ``assembly_busy``."""
+        another call queued); a wait for a card being prepared then ends with ``assembly_busy``.
+        ``args["expected_plan_hash"]`` / ``args["expected_card"]`` (optional, not ``auto``): the plan hash and
+        card id of the card that was answered; the engine compares them with the plan and the board state of
+        the same load it answers on (``stale_plan`` / ``stale_state``), under the write lock.
+        ``args["login"]``: the id of the window login that sent a person's answer (kept in the step log)."""
         answer = str(args["answer"])
         if source is None:
             source = "person" if actor.startswith("human:") else "model"
@@ -547,7 +551,8 @@ class AssemblyService:
                 asm = self._engine(actor)
                 out = asm.answer(
                     str(args["step_id"]), answer, index=args.get("index"), seed=args.get("seed"),
-                    into=args.get("into"), source=source,
+                    into=args.get("into"), source=source, expected_plan_hash=args.get("expected_plan_hash"),
+                    expected_card=args.get("expected_card"), login=args.get("login"),
                 )  # fmt: skip
                 self._emit(asm)
                 return self.fill_card_packages({"kind": "step", **out})
@@ -722,8 +727,7 @@ class AssemblyService:
                     return None
                 prog = asm._prog(ctx.doc, ctx.plan)  # pyright: ignore[reportPrivateUsage]
                 step_id = asm._step_id(prog, nxt[0], nxt[1].id if nxt[1] else None)[0]  # pyright: ignore[reportPrivateUsage]
-                key = (ctx.snap.state_hash, ctx.plan.plan_hash, step_id, tuple(sorted(ctx.snap.frozen)))
-                if prep.key != key:
+                if prep.key != prep_key(ctx.snap, ctx.plan, step_id):
                     return None
         return asm._card_of(ctx)  # pyright: ignore[reportPrivateUsage]
 

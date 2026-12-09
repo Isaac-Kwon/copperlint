@@ -1,5 +1,5 @@
 ---
-translates: 49476ef7a7cc
+translates: 29a00b7f17cf
 ---
 
 # Du schéma à la carte placée
@@ -138,7 +138,9 @@ n'a aucun effet. Chaque approbation enregistre votre nom et est ajoutée au jour
 d'intention (`design_intent.approvals.jsonl`), exactement comme le fait `copperlint intent approve`.
 
 Approuver, choisir le profil de fabricant, importer un plan et ajouter des fiches techniques ne sont acceptés que depuis la
-connexion propre à la fenêtre. Un agent de codage, qui atteint le démon avec son jeton, est refusé.
+connexion propre à la fenêtre, jamais avec le jeton du démon. Un agent de codage qui passe par MCP ou par le jeton est
+donc refusé. Cela n'arrête pas un programme qui tourne sous votre utilisateur : il peut lire le jeton et ouvrir sa propre
+connexion de fenêtre, que le journal du démon enregistre (voir [Sécurité](daemon-mcp.md#securite)).
 
 *Add datasheets* liste les composants clés avec et sans fiche technique enregistrée. Téléchargez le PDF dans votre
 navigateur, appuyez sur *Add its PDF* à côté du composant et choisissez le fichier : la référence du composant est

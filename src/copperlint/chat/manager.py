@@ -735,14 +735,15 @@ class ChatManager:
     def run_action(self, cid: str, action: str) -> JsonDict:
         """The person's button on an assembler run: ``resume`` (Continue), ``decide`` (let copperlint decide
         this step), ``decide_rest`` (the default policy answers the rest), ``policy`` / ``model`` (hand
-        the run to the policy, or give it back to the model)."""
+        the run to the policy, or give it back to the model), ``refresh`` (the window's answer to the
+        waiting card was refused as out of date: show the current card, take no step)."""
         chat = self.get(cid)
         run = chat.run
         if run is None:
             raise ServiceError("invalid_arguments", "this chat has no assembler run")
-        if action not in ("resume", "decide", "decide_rest", "policy", "model"):
+        if action not in ("resume", "decide", "decide_rest", "policy", "model", "refresh"):
             raise ServiceError(
-                "invalid_arguments", "action must be resume, decide, decide_rest, policy or model"
+                "invalid_arguments", "action must be resume, decide, decide_rest, policy, model or refresh"
             )
         if action == "policy":
             run.take_over()
@@ -762,7 +763,9 @@ class ChatManager:
             # at a step that waits for a person, "the rest" decides that step too (policy mode is on)
             # instead of reading it again and escalating once more
             decide = action == "decide" or (action == "decide_rest" and at_person)
-            self._spawn(chat, run.decide_step if decide else run.resume)
+            self._spawn(
+                chat, run.refresh if action == "refresh" else run.decide_step if decide else run.resume
+            )
         self._emit(chat)
         return chat.summary()
 

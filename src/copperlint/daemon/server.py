@@ -357,6 +357,7 @@ class _Handler(BaseHTTPRequestHandler):
             body=body,
             auth=auth_kind,
             csrf=login.csrf if login else None,
+            login_id=login.id if login else None,
         )
         if kind == "mcp":
             return srv.mcp_handler(req)
@@ -413,12 +414,19 @@ class _Handler(BaseHTTPRequestHandler):
         code = (query.get("code") or [""])[-1]
         hit = auth.redeem(code) if code else None
         if hit is None:
+            # an audit line, never the code itself
+            self.server.logger.info("launch: a launch code was refused (unknown, used or expired)")
             page = (
                 b"<!DOCTYPE html><title>copperlint</title>"
                 b"<p>This launch link is not valid or has expired. Start again from copperlint.</p>"
             )
             return Response(403, page, "text/html; charset=utf-8", csp=HTML_CSP)
         login, session = hit
+        # an audit line per window login: its id (also kept on each answer the login gives as the person),
+        # never the code, the cookie or the CSRF value
+        self.server.logger.info(
+            "launch: window login %s started from a launch code (session %s)", login.id, session or "-"
+        )
         location = "/"
         if session and _SID_RE.match(session):
             location = f"/?session={session}"

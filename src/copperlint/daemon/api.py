@@ -92,6 +92,9 @@ def _launch_code(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
             raise ServiceError("invalid_arguments", "session must be a string")
         s.daemon.get_session(sid)
     code = s.auth.new_launch_code(sid)
+    # an audit line per launch code: whoever holds the bearer token can mint one and become a window login,
+    # so each mint is logged (never the code)
+    s.logger.info("launch: a launch code was made for a bearer client (session %s)", sid or "-")
     return Response.json({"code": code, "url": f"http://127.0.0.1:{s.port}/launch?code={code}"})
 
 
@@ -318,6 +321,8 @@ ASM_KINDS = ("card", "summary", "plan", "cluster", "proposal")
 ASM_ANSWERS = ("accept", "choose", "retry", "split", "skip", "merge_into", "auto")
 ASM_PARTS = ("slots", "regions", "bodies")
 ASM_OPS_MAX = 200
+STALE_ANSWER = ("stale_step", "stale_plan", "stale_state")
+"""A person's answer to a card that is no longer the current one: refused, and the person answers again."""
 
 
 def _opt_str(doc: dict[str, Any], key: str, limit: int = 200) -> str | None:
@@ -381,7 +386,42 @@ def _assembly_step(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
         if not isinstance(wait, (int, float)) or isinstance(wait, bool) or not 0 <= wait <= 120:
             raise ServiceError("invalid_arguments", "wait_s must be a number between 0 and 120")
         args["wait_s"] = wait
-    return Response.json(_sess(s, m).assembly_step(args, ACTOR, "person"))
+    for key in ("expected_plan_hash", "expected_card"):
+        expected = _opt_str(doc, key, 100)
+        if expected is not None:
+            if answer == "auto":
+                raise ServiceError("invalid_arguments", f"{key} is for the answer to one step")
+            args[key] = expected
+    # a person's answer to one step names the card it was given on: an answer to a card from before a board
+    # or plan change (or a step answered meanwhile) is refused, so the person answers what they saw
+    if answer != "auto" and "expected_card" not in args:
+        raise ServiceError(
+            "invalid_arguments", "expected_card is required: send the card_id of the card you answered"
+        )
+    if req.login_id:
+        args["login"] = req.login_id
+    # this route is window-only (the cookie login with its CSRF value, never the bearer token), so no MCP
+    # client or chat model reaches it. A process of the same OS user that reads the bearer token can still
+    # make a launch code and log in as a window: each login is in the daemon log with its id, and the id is
+    # kept on every answer it gives here (the step log's ``login``), so an unexpected login shows.
+    try:
+        out = _sess(s, m).assembly_step(args, ACTOR, "person")
+    except ServiceError as exc:
+        if exc.code not in STALE_ANSWER:
+            raise
+        raise ServiceError(
+            exc.code,
+            f"{exc.message.rstrip('.')}. The card you answered is out of date; answer again on the "
+            "current step.",
+            details=exc.details,
+            retryable=exc.retryable,
+        ) from None
+    if answer != "auto":
+        s.logger.info(
+            "assembly: person's answer %s to step %s by window login %s (session %s)",
+            answer, args.get("step_id"), req.login_id or "-", m["sid"],
+        )  # fmt: skip
+    return Response.json(out)
 
 
 def _assembly_plan(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
@@ -674,8 +714,9 @@ def _chat_sent(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
     return Response.json(s.chats.sent(m["cid"], step))
 
 
-CHAT_RUN_ACTIONS = ("resume", "decide", "decide_rest", "policy", "model")
-"""The buttons of an assembler run; ``decide`` and ``decide_rest`` are a person's decisions."""
+CHAT_RUN_ACTIONS = ("resume", "decide", "decide_rest", "policy", "model", "refresh")
+"""The buttons of an assembler run; ``decide`` and ``decide_rest`` are a person's decisions; ``refresh``
+shows the current card after the window's answer to an out-of-date one was refused."""
 
 
 def _chat_run(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:

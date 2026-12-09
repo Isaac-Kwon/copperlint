@@ -1,5 +1,5 @@
 ---
-translates: adfcf486a421
+translates: 939828b8a718
 ---
 
 # Daemon und MCP für Coding-Agenten
@@ -18,6 +18,14 @@ copperlint stop
 Der Daemon bindet sich ausschließlich an die Loopback-Schnittstelle. Anfragen benötigen ein sitzungsbezogenes Bearer-Token (oder
 ein Login-Cookie, das über einen Einmal-Startcode bezogen wird); die Header Host und Origin werden geprüft. Board-Daten werden
 nirgendwohin gesendet; ausgehender Datenverkehr ist nur zu einem LLM-Endpunkt erlaubt, den Sie selbst konfiguriert haben.
+
+Handlungen einer Person (Intent freigeben, einen Assembly-Schritt beantworten, die Lauf-Schaltflächen des Chats) nehmen nur
+den Login des Fensters an, nie das Bearer-Token. Das hält MCP-Clients und Chat-Modelle fern. Ein Programm, das unter Ihrem
+Benutzer läuft, hält es nicht fern: Die Token-Datei im Run-Ordner des Daemons ist für jedes Programm Ihres Benutzers
+lesbar, und mit dem Token lässt sich ein Startcode anfordern, also kann ein solches Programm einen eigenen Fenster-Login
+öffnen. Das Daemon-Log hält jeden erzeugten Startcode und jeden Fenster-Login mit einer kurzen Login-ID fest (nie den Code,
+das Token, das Cookie oder den CSRF-Wert), und das Schrittprotokoll des Plans vermerkt diese Login-ID bei jeder Antwort,
+die als Person gegeben wurde. So fällt ein Login auf, den Sie nicht geöffnet haben.
 
 ## MCP
 
