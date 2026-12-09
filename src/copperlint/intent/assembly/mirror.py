@@ -16,8 +16,10 @@ holds plain groups::
 instance when the source sheet has several others: its sheet name such as ``CH2`` or a path of sheet UUIDs),
 ``offset`` (an integer added to the number of each reference), ``map`` (``{source ref: target ref}``, applied
 before the method: the exceptions), ``skip`` (source parts not copied, e.g. a part both channels share),
-``rename`` (``{text: replacement}`` applied to the copied labels and notes), ``geometry`` (free text, such as
-the mirror axis or side: written into the note only; no placement behaviour).
+``rename`` (``{text: replacement}`` applied to the copied labels; to the copied notes too only with
+``rename_notes: true``, since a note's ``assume:``/``ask:`` text usually names the source on purpose),
+``geometry`` (free text, such as the mirror axis or side: written into the note only; no placement
+behaviour).
 
 *By sheet*: in KiCad every instance of a hierarchical sheet holds the same symbols under its own sheet path,
 so the counterpart of a part is the part with the same symbol at the same place in the other instance. The
@@ -42,7 +44,7 @@ from copperlint.core.model import BoardStatic
 from copperlint.intent.assembly import model
 from copperlint.rules.tokens import resolve
 
-MIRROR_KEYS: Final = ("of", "by", "sheet", "offset", "map", "skip", "rename", "geometry")
+MIRROR_KEYS: Final = ("of", "by", "sheet", "offset", "map", "skip", "rename", "rename_notes", "geometry")
 OWN_KEYS: Final = ("id", "mirror", "label", "note", "order", "region", "kind", "domain", "slack_mm")
 """Group fields allowed beside ``mirror``: they override the copied root's."""
 METHODS: Final = ("sheet", "offset", "map")
@@ -272,6 +274,8 @@ class _Mirror:
                 f"{mp}.rename",
                 f"must map text to text, at most {RENAME_MAX} pairs of {RENAME_TEXT_MAX} characters each",
             )
+        if "rename_notes" in spec and not isinstance(spec.get("rename_notes"), bool):
+            self.err(f"{mp}.rename_notes", "must be true or false")
         return by
 
     def source(self, src: Mapping[str, Any]) -> list[Mapping[str, Any]] | None:
@@ -493,8 +497,11 @@ class _Mirror:
         # one pass, longest text first: a replacement is never replaced again ({CH1: CH2, CH2: CH3} keeps CH2)
         swap = re.compile("|".join(re.escape(a) for a in sorted(rename, key=lambda a: (-len(a), a))))
         most = {"label": model.LABEL_MAX, "note": model.NOTE_MAX}
+        notes_too = spec.get("rename_notes") is True
 
         def text(v: Any, key: str, gid_: Any) -> Any:
+            if key == "note" and not notes_too:
+                return v
             if not isinstance(v, str) or not rename or len(v) > most[key]:
                 return v  # (a source text over its cap is the source's own error)
             out = swap.sub(lambda m: rename[m.group(0)], v)

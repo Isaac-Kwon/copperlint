@@ -28,7 +28,12 @@ The spec (YAML text or the same object)::
         mirror: {of: blk-ch1}    # by sheet instance; or offset: 600; map: {R14: R17}; skip: [U9]
     unassigned_ok: [J5, {ref: MH1, reason: mounting hole}]   # parts meant to stay loose
     params: {...}                # optional, as the params op
-    regions: [...]               # optional, as set_region
+    regions: [...]               # optional: set_region's forms, or a corner, an edge end, a span of an edge
+                                 # (``regions.py``: expanded into polygons on the outline's box)
+
+With ``fill: "graph"`` the fill then also adds the graph's high- and medium-confidence dependents (series
+parts, dividers, pull-ups: ``graph.py``) that are still a block's own members to the leaf below that block
+holding their master, while the leaf stays within ``split.start_parts`` parts.
 
 ``Authored.report`` says what the fill did, part by part (``report.py`` pages it for a tool result).
 """
@@ -46,6 +51,8 @@ from yaml.composer import ComposerError
 
 from copperlint.core.model import BoardStatic, intent_hash, static_hash
 from copperlint.intent.assembly import edits, mirror, model, ties
+from copperlint.intent.assembly import graph as ng
+from copperlint.intent.assembly import regions as rg
 from copperlint.intent.assembly.params import ParamError, Params, from_doc
 from copperlint.rules.builtin._prox import facts_nets
 from copperlint.rules.tokens import resolve
@@ -198,6 +205,8 @@ class _Builder:
         self.failed: set[int] = set()
         """``id()`` of the stand-in of a mirror that failed (its errors are reported already)."""
         self.mirrors: list[dict[str, Any]] = []
+        self.regions: list[dict[str, Any]] = []
+        """The spec's regions in the contract's forms (``regions.expand``)."""
 
     def err(self, path: str, message: str, code: str = "invalid_plan") -> None:
         self.errors.append(_e(path, code, message))
@@ -344,6 +353,13 @@ class _Rec:
     shared: int = 0
     offered: Sequence[ties.Group] = ()
     held_out: dict[int, tuple[str, str]] = field(default_factory=lambda: {})
+    holder: dict[int, str] = field(default_factory=lambda: {})
+    """Row -> the leaf the fill put it in (a new leaf's seed too)."""
+    graph: list[dict[str, Any]] | None = None
+    """``fill: graph``: per leaf, the graph dependents added ``{leaf, block, master, add: [{ref, why,
+    conf}]}``; ``None`` without it."""
+    room: dict[int, tuple[str, str]] = field(default_factory=lambda: {})
+    """Part row -> ``(leaf, master ref)``: a graph dependent left on its block for the leaf's part limit."""
 
 
 _ALT: Final = frozenset({ties.RANK_SHARED_ALT, ties.RANK_REGPIN_ALT})
@@ -483,7 +499,85 @@ def _apply_fill(
     rec.lost.extend(_boundary(res.tieset, offered))
     for n in dict.fromkeys(res.notes):
         out.warnings.append({"code": "fill_note", "detail": n})
+    rec.holder = holder
     return rec
+
+
+GRAPH_CONF: Final = ("high", "medium")
+"""Confidences of a graph dependency ``fill: graph`` follows (a ``low`` one is a guess between masters)."""
+GRAPH_VIA_MAX: Final = 60
+
+
+def _graph_fill(
+    clusters: dict[str, dict[str, Any]],
+    b: _Builder,
+    leaf_of: Mapping[int, str],
+    rec: _Rec,
+    static: BoardStatic,
+    g: ng.Graph,
+    limit: int,
+    out: Authored,
+) -> None:
+    """``fill: graph``: after the tie fill, a block's own member that no tie took (``no_tie``) and that the
+    graph hangs under a master with ``GRAPH_CONF`` joins the leaf holding that master, when the leaf belongs
+    to the same block (a planner leaf the tie fill was offered, or a leaf the fill formed there) and stays
+    within ``limit`` parts and is not ``single``; else, for the limit, it stays on the block (``room``). Parts
+    the tie fill held out or rejected on purpose, and parts a block boundary cut, are left alone. Order: high
+    before medium, then by reference."""
+    fps = static.footprints
+    rec.graph = []
+    leaf_block: dict[str, str] = {}
+    for grp in rec.offered:
+        for r in grp.pinned:
+            if r in leaf_of:
+                leaf_block[leaf_of[r]] = grp.id
+    for lf in rec.leaves:
+        leaf_block[lf["leaf"]] = lf["block"]
+    where: dict[int, str] = {}
+    for lid in leaf_block:
+        for m in clusters[lid]["members"]:
+            where[static.index[m["id"]]] = lid
+    cut = {x for x, _, _, why in rec.lost if why == "boundary"}
+    cands: list[tuple[int, tuple[Any, ...], int, str, ng.Dep]] = []
+    for grp in rec.offered:
+        for m in clusters[grp.id]["members"]:
+            r = static.index[m["id"]]
+            d = g.deps.get(r)
+            if d is None or d.conf not in GRAPH_CONF or r in rec.rejected or r in rec.held_out or r in cut:
+                continue
+            lid = where.get(d.master)
+            if lid is None or leaf_block.get(lid) != grp.id or clusters[lid].get("single"):
+                continue
+            cands.append((GRAPH_CONF.index(d.conf), ng.natural(fps[r].ref), r, grp.id, d))
+    rows: dict[str, dict[str, Any]] = {}
+    moved: dict[str, set[int]] = {}
+    for _, _, r, blk, d in sorted(cands, key=lambda t: (t[0], t[1], fps[t[2]].key)):
+        lid = where[d.master]
+        leaf = clusters[lid]
+        if len(leaf["members"]) + 1 > limit:
+            rec.room[r] = (lid, fps[d.master].ref)
+            continue
+        item: dict[str, Any] = {
+            "id": fps[r].key, "ref": fps[r].ref, "tie": "graph", "via": d.why[:GRAPH_VIA_MAX],
+        }  # fmt: skip
+        why = b.groups[blk].reasons.get(r)
+        if why:
+            item["reason"] = why
+        leaf["members"] = sorted([*leaf["members"], item], key=lambda m: m["id"])
+        moved.setdefault(blk, set()).add(r)
+        row = rows.setdefault(lid, {"leaf": lid, "block": blk, "master": fps[d.master].ref, "add": []})
+        row["add"].append({"ref": fps[r].ref, "why": d.why, "conf": d.conf})
+        out.filled["parts"] += 1
+        out.filled["graph"] = out.filled.get("graph", 0) + 1
+    for blk, gone in moved.items():
+        c = clusters[blk]
+        c["members"] = [m for m in c["members"] if static.index[m["id"]] not in gone]
+    rec.graph = [rows[k] for k in sorted(rows, key=lambda k: (leaf_block[k], k))]
+    if rec.room:
+        n = len(rec.room)
+        out.warnings.append(
+            {"code": "graph_room", "detail": f"{n} graph dependent(s) left on their block: the leaf is full"}
+        )
 
 
 def _boundary(ts: ties.TieSet, offered: Sequence[ties.Group]) -> list[tuple[int, int, ties.Tie, str]]:
@@ -542,11 +636,13 @@ def _build(
     params: Params,
     actor: str,
     held: frozenset[int],
+    outline: rg.Box | None = None,
 ) -> tuple[dict[str, dict[str, Any]], dict[int, str | None], Params]:
     """The clusters, the ``unassigned_ok`` rows and the params of a spec; problems go to ``b``."""
     for k in sp:
         if k not in TOP_KEYS:
             b.err(str(k), f"unknown field; fields: {', '.join(TOP_KEYS)}")
+    b.regions = rg.expand(sp.get("regions"), outline, b.err)
     groups = sp.get("groups")
     if not isinstance(groups, list) or not groups:
         b.err("groups", "needs a list of groups")
@@ -587,6 +683,13 @@ def _build(
         b.err("params", getattr(exc, "message", str(exc)))
     fps = static.footprints
     clusters: dict[str, dict[str, Any]] = {}
+    region_ids = {r["id"] for r in b.regions}
+    raw_regions = sp.get("regions")
+    named_regions = {
+        r["id"]
+        for r in (raw_regions if isinstance(raw_regions, list) else [])
+        if isinstance(r, Mapping) and isinstance(r.get("id"), str)
+    }
     for gid in b.listed:
         g = b.groups[gid]
         raw = g.raw
@@ -618,6 +721,12 @@ def _build(
         g.single = bool(single)
         if id(raw) in b.failed:
             continue
+        region = raw.get("region")
+        if region is not None and (
+            not isinstance(region, str) or (region not in region_ids and region not in named_regions)
+        ):
+            known = ", ".join(sorted(region_ids))[:200] or "none"
+            b.err(f"{g.path}.region", f"no region {_q(region)} in regions; regions: {known}")
         if not raw.get("members") and not g.children:  # (members that failed are reported already)
             b.err(g.path, "a group needs members or children")
         if g.children and (seed is not None or raw.get("leaf")):
@@ -710,16 +819,21 @@ def author(
     board_file: str,
     actor: str,
     at: str | None = None,
-    fill: bool = True,
+    fill: bool | str = True,
     fill_fn: FillFn | None = None,
     held: frozenset[int] = frozenset(),
+    outline: rg.Box | None = None,
+    graph: ng.Graph | None = None,
 ) -> Authored:
-    """Build the plan document from a planner's spec (see the module text). Raises ``SpecError`` with every
-    problem found; nothing is half built."""
+    """Build the plan document from a planner's spec (see the module text). ``fill``: ``True`` (the tie
+    fill), ``"graph"`` (the tie fill, then the graph dependents) or ``False``. ``outline``: the board
+    outline's bounding box in KiCad board nm, for the region forms. ``graph``: the netlist graph when the
+    caller has it (built here for ``fill: graph`` otherwise). Raises ``SpecError`` with every problem found;
+    nothing is half built."""
     sp = parse(spec)
     b = _Builder(static, intent)
     try:
-        clusters, ok_rows, params = _build(sp, b, static, params, actor, held)
+        clusters, ok_rows, params = _build(sp, b, static, params, actor, held, outline)
     except _Full:
         raise SpecError(b.errors, stopped=True) from None
     except RecursionError:
@@ -730,18 +844,21 @@ def author(
     out = Authored({}, [], len(ok_rows), warnings=list(b.warnings))
     rec: _Rec | None = None
     if fill:
-        rec = _Rec()
+        rec = _Rec(graph=[] if fill == "graph" else None)
         offered, leaf_of = _fill_groups(b)
         if offered:
             res = (fill_fn or ties.fill_leaves)(static, facts, intent, params, offered)
             rec = _apply_fill(clusters, b, offered, leaf_of, res, static, facts, out)
+            if fill == "graph":
+                g = graph or ng.build_graph(static, facts, intent, params)
+                _graph_fill(clusters, b, leaf_of, rec, static, g, params.split_start_parts, out)
     doc: dict[str, Any] = {
         "schema": model.SCHEMA,
         "board": {"file": board_file, "static_hash": str(facts.get("static_hash") or static_hash(static))},
         "intent_hash": intent_hash(intent),
         "params": params.to_doc(),
         "clusters": list(clusters.values()),
-        "regions": sp.get("regions") or [],
+        "regions": b.regions,
         "review": {"state": "none", "by": None, "at": None, "plan_hash": None},
         "changed": {"by": actor, "at": at, "tool": "propose_assembly"},
     }
@@ -763,6 +880,11 @@ def author(
     return out
 
 
+def fill_mode(v: Any) -> bool | str:
+    """The ``fill`` argument: ``"graph"`` (the tie fill, then the graph dependents), else true or false."""
+    return "graph" if v == "graph" else bool(v)
+
+
 def summary(warnings: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """One warning per code, in the order the codes first appear: ``{code, count, detail}`` with the
     first detail, uncut (the report lists every one)."""
@@ -772,7 +894,7 @@ def summary(warnings: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     return [{"code": code, "count": len(ds), "detail": ds[0]} for code, ds in seen.items()]
 
 
-LOOSE_WHY: Final = ("rejected", "boundary", "bulk", "ambiguous", "no_tie")
+LOOSE_WHY: Final = ("rejected", "boundary", "bulk", "ambiguous", "room", "no_tie")
 """Why the fill left a block's own member on the block, in the order they are tested."""
 
 
@@ -786,9 +908,11 @@ def _report(out: Authored, rec: _Rec | None, b: _Builder, static: BoardStatic) -
               several regulators share, dealt by sheet and annotation order), precedence (a stronger
               tie won), seed (the part is a seed of its own)
     loose     {block, parts [{ref, why, detail?}]}: own members the fill left on the block; why is
-              one of LOOSE_WHY
+              one of LOOSE_WHY (``room``: a graph dependent whose leaf is at the part limit)
     leaves    {leaf, block, seed, new, add [{ref, rule, via, on}]}: what the fill added (``on``: the
               pin net or rail)
+    graph     {leaf, block, master, add [{ref, why, conf}]}: what ``fill: graph`` added, with the graph's
+              reason and confidence
     mirrors   {mirror, of, by, pairs, skipped}
     """
     fps = static.footprints
@@ -798,7 +922,7 @@ def _report(out: Authored, rec: _Rec | None, b: _Builder, static: BoardStatic) -
         return where.get(fps[r].key, "unassigned")
 
     rep: dict[str, Any] = {"warnings": [dict(w) for w in out.warnings]}
-    count: dict[str, Any] = {"fill": rec is not None}
+    count: dict[str, Any] = {"fill": rec is not None and ("graph" if rec.graph is not None else True)}
     if rec is not None:
         block_of = {r: g.id for g in rec.offered for r in g.members}
         lost = [
@@ -824,6 +948,9 @@ def _report(out: Authored, rec: _Rec | None, b: _Builder, static: BoardStatic) -
                 elif r in rec.held_out:
                     why, detail = rec.held_out[r]
                     row = {"why": why, "detail": detail}
+                elif r in rec.room:
+                    lid, master = rec.room[r]
+                    row = {"why": "room", "detail": f"{master} in {lid}"}
                 else:
                     row = {"why": "no_tie"}
                 parts.append({"ref": fps[r].ref, **row})
@@ -831,6 +958,8 @@ def _report(out: Authored, rec: _Rec | None, b: _Builder, static: BoardStatic) -
                 parts.sort(key=lambda d: (LOOSE_WHY.index(d["why"]), _natural(d["ref"])))
                 loose.append({"block": g.id, "parts": parts})
         rep.update({"lost": lost, "loose": loose, "leaves": rec.leaves})
+        if rec.graph is not None:
+            rep["graph"] = rec.graph
         count.update(
             {
                 "parts": out.filled["parts"],
@@ -841,6 +970,8 @@ def _report(out: Authored, rec: _Rec | None, b: _Builder, static: BoardStatic) -
                 "loose": _counts(p["why"] for blk in loose for p in blk["parts"]),
             }
         )
+        if rec.graph is not None:
+            count["graph"] = {"added": sum(len(x["add"]) for x in rec.graph), "room": len(rec.room)}
     rep["mirrors"] = b.mirrors
     count.update(
         {"mirrors": len(b.mirrors), "warnings": len(out.warnings), "unassigned": len(out.unassigned)}

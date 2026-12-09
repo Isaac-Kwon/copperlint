@@ -43,6 +43,15 @@ RANK_SHARED_ALT: Final = 12
 """The other ICs that capacitor could serve: always lost ties, kept as the record of the ambiguity."""
 
 SHARED_RAIL: Final = "shared_rail"
+TAG: Final = "tag"
+"""``via`` of a shared-rail decap given to the IC its designator tag names (``C_D10A`` -> the IC tagged
+``U10``)."""
+_TAG_FIELD: Final = re.compile(r"^(?!reference$)\w*ref$|^tag$", re.IGNORECASE)
+"""A reference-style symbol field (``RptRef``, any field named ``*Ref`` but ``Reference``, or ``Tag``)."""
+_CAP_TAG: Final = re.compile(r"^C_([A-Za-z0-9_]+)$")
+"""A decap tag that names an IC: ``C_`` and the IC's key. A plain reference such as ``C12`` (a field holding
+the part's own or original designator) names no IC: its number matching ``U12`` is a coincidence."""
+_IC_TAG: Final = re.compile(r"^(?:U|IC)_?([A-Za-z0-9_]+)$")
 
 SOURCES: Final[tuple[tuple[str, str], ...]] = (
     ("PROX-DECAP", "derive_homes"),
@@ -305,6 +314,67 @@ def derive_ties(
     )
 
 
+def tag_of(fp: Footprint) -> str:
+    """The part's reference-style symbol field (``RptRef``), else ``""``."""
+    for k, v in sorted(fp.fields):
+        if _TAG_FIELD.match(k) and v.strip() and v.strip() != "~":
+            return v.strip()
+    return ""
+
+
+def _tag_keys(fp: Footprint) -> set[str]:
+    """What names an IC in a capacitor's tag: its tag and its reference without the ``U``/``IC`` prefix
+    (``U10`` -> ``10``, ``U_FS`` -> ``FS``); a tag of several units names each (``U5+U8B`` -> ``5``,
+    ``8B``)."""
+    out: set[str] = set()
+    for s in (*tag_of(fp).split("+"), fp.ref):
+        m = _IC_TAG.match(s.strip())
+        if m:
+            out.add(m.group(1).upper())
+    return out
+
+
+def tag_named_ic(static: BoardStatic, cap: int, ics: Sequence[int]) -> int | None:
+    """The IC of ``ics`` a decap's designator tag names, else ``None``: the tag is ``C_<x>`` where ``<x>``
+    is the IC's key (``_tag_keys``), optionally after a ``D`` (decap) and before one unit letter (``_``
+    before it allowed: ``C_OFS_N``) (``C_D10A``, ``C_D10B`` -> ``U10``; ``C_DFS`` -> ``U_FS``;
+    ``C_D36_ADC1`` -> ``U36_ADC1``). An exact name beats one with the unit
+    letter; of several ICs named alike (one per channel sheet) the one on the capacitor's own sheet, else
+    the longest common sheet path, wins; still several name none."""
+    m = _CAP_TAG.match(tag_of(static.footprints[cap]))
+    if not m:
+        return None
+    body = m.group(1).upper()
+    stem = {body[:-1], body[:-1].rstrip("_")} if len(body) > 2 and body[-1].isalpha() else set()
+    best: dict[int, list[int]] = {}
+    for ic in ics:
+        for key in _tag_keys(static.footprints[ic]):
+            if body in (key, "D" + key):
+                best.setdefault(0, []).append(ic)
+            elif stem & {key, "D" + key}:
+                best.setdefault(1, []).append(ic)
+    for rank in (0, 1):
+        hits = sorted(set(best.get(rank, ())))
+        if len(hits) > 1:
+            hits = _nearest_sheet(static, cap, hits)
+        if hits:
+            return hits[0] if len(hits) == 1 else None
+    return None
+
+
+def _nearest_sheet(static: BoardStatic, cap: int, ics: Sequence[int]) -> list[int]:
+    """The ICs on the sheet nearest the capacitor's (its own, else the longest common symbol-path
+    prefix); sharing only the root sheet decides nothing."""
+    mine = _sheet_segments(static, cap)
+    if mine is None:
+        return list(ics)
+    score = {ic: (int(t == mine), _common_depth(mine, t)) for ic in ics if (t := _sheet_segments(static, ic))}
+    best = max(score.values(), default=(0, 0))
+    if best == (0, 0):
+        return list(ics)
+    return [ic for ic in ics if score.get(ic) == best]
+
+
 def _natural(ref: str) -> tuple[tuple[int, int, str], ...]:
     return tuple((0, int(s), "") if s.isdigit() else (1, 0, s) for s in re.split(r"(\d+)", ref) if s)
 
@@ -332,7 +402,9 @@ def _shared_rail(
     nearest the capacitor's (its own sheet, else the longest common symbol-path prefix; sharing only the root
     sheet is no evidence); then those with a supply pin on the rail (a pin PROX-DECAP itself scores, from the
     facts ``pins``, or a power or supply-named pin whose type the schematic left out), else any pad on it.
-    The capacitors of one rail and candidate set are then dealt to the candidates' pins in annotation order:
+    A capacitor whose designator tag names one of the candidates (``tag_named_ic``) goes to that IC first,
+    with no other candidate (``via: tag``): the designer said whose it is. The capacitors of one rail and
+    candidate set that are left are then dealt to the candidates' pins in annotation order:
     KiCad numbers parts by their position on the sheet, so the k-th capacitor goes with the IC whose pins hold
     the same share of the order (one capacitor per pin when the counts match, as the lint's assignment does).
     Reference designators only order the evidence; every id stays the symbol path. Each capacitor also gets
@@ -366,7 +438,12 @@ def _shared_rail(
     groups: dict[tuple[str, tuple[int, ...]], list[int]] = {}
     demand: dict[tuple[str, tuple[int, ...]], dict[int, int]] = {}
     left: list[dh.Ambiguous] = []
+    out: list[Tie] = []
     for a in ambiguous:
+        named = tag_named_ic(static, a.cap, a.ics)
+        if named is not None:
+            out.append(Tie(a.cap, named, "PROX-DECAP", TAG, RANK_SHARED, px.pads_on_net(fps[named], a.net)))
+            continue
         mine = _sheet_segments(static, a.cap)
         score: dict[int, tuple[int, int]] = {}
         for ic in a.ics:
@@ -391,7 +468,6 @@ def _shared_rail(
         groups.setdefault(key, []).append(a.cap)
         demand[key] = {ic: max(1, tiers[ic][top]) for ic in chosen}
 
-    out: list[Tie] = []
     notes: list[str] = []
     for key in sorted(groups, key=lambda k: (k[0], [fps[r].key for r in k[1]])):
         net, chosen = key

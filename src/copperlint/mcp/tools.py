@@ -1324,12 +1324,20 @@ def _sha(*parts: Any) -> str:
 
 
 def _shrink_head(head: JsonDict) -> None:
-    """A check head that does not fit one page beside a row: fewer examples per warning."""
+    """A check head that does not fit one page beside a row: fewer examples per warning, fewer region rows
+    (the ``over_region`` ones first) until the head leaves room for a row."""
+    from copperlint.intent.assembly import plancheck as pc
+
     for w in head.get("warnings", ()):
         w["first"] = w["first"][:3]
-    for k, n in (("spec_errors", 3), ("unassigned", 10), ("deepest", 1)):
+    pc.cut_spec_errors(head, 3)
+    for k, n in (("unassigned", 10), ("deepest", 1)):
         if isinstance(head.get(k), list):
             head[k] = head[k][:n]
+    for n in (8, 4, 1, 0):
+        if size(head) <= BUDGET * 2 // 3:
+            break
+        pc.cut_regions(head, n)
 
 
 def t_get_netgraph(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
@@ -1343,6 +1351,7 @@ def t_get_netgraph(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
     from copperlint.intent.assembly import graph as ng
     from copperlint.intent.assembly import model as am
     from copperlint.intent.assembly import plancheck as pc
+    from copperlint.intent.assembly import regions as rg
     from copperlint.intent.assembly.params import DEFAULT, ParamError, from_doc
 
     s = _session(env, ms, args)
@@ -1365,7 +1374,8 @@ def t_get_netgraph(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
             "refs": list(args.get("refs", [])),
             "sheet": args.get("sheet"),
             "plan": plan_arg,
-            "fill": bool(args.get("fill", True)),
+            "fill": au.fill_mode(args.get("fill", True)),
+            "rows": args.get("rows"),
         }
 
     query = mk()
@@ -1385,6 +1395,9 @@ def t_get_netgraph(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
     key = "rows"
     rows: list[Any]
     box = inputs.outline_box
+    origin = static.origin
+    shown = f.get("rows") or ("flagged" if view == "check" else "none" if view == "blocks" else "all")
+    cache_f = {k: v for k, v in f.items() if k != "rows"}
 
     def clusters() -> list[Any]:
         ck = "c:" + _sha(pkey, params.to_doc())
@@ -1401,13 +1414,14 @@ def t_get_netgraph(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
             if doc is None:
                 raise ServiceError("no_plan", "no stored plan: pass plan (the start=planner spec) to check")
         return pc.read_plan(
-            static, inputs.facts, inputs.intent_doc, params, spec=plan_arg, doc=doc, fill=f["fill"], held=held
-        )
+            static, inputs.facts, inputs.intent_doc, params, spec=plan_arg, doc=doc, fill=f["fill"],
+            held=held, outline=rg.absolute(box, origin), graph=g,
+        )  # fmt: skip
 
     if view == "summary":
         head, rows = ng.summary(g, static), []
         head["sheets"] = head["sheets"][:40]
-        head["board"], head["limits"] = pc.board_info(box), pc.limits(params, box)
+        head["board"], head["limits"] = pc.board_info(box, origin=origin), pc.limits(params, box)
     elif view == "text":
         key, rows = "lines", ng.text_lines(g, static, f["refs"], f["sheet"])
     elif view == "forest":
@@ -1419,7 +1433,7 @@ def t_get_netgraph(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
         head = {
             "method": ng.CLUSTERING,
             "note": "suggestions to name and edit; not a plan",
-            "board": pc.board_info(box),
+            "board": pc.board_info(box, origin=origin),
         }
     elif view == "blocks":
         if f["plan"] is None and stored is None:  # no plan yet: the candidate clusters, master trees alone
@@ -1431,7 +1445,7 @@ def t_get_netgraph(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
             head = {"level": "candidate cluster, else master tree", "source": "clusters"}
             rows = ng.block_rows(g, static, home, pc.BLOCK_ROWS)
         else:
-            bk = "b:" + _sha(state, f)
+            bk = "b:" + _sha(state, cache_f)
             res = env.graphs.get(bk)
             if res is None:
                 res = pc.block_view(g, static, read(f["plan"]))
@@ -1440,8 +1454,11 @@ def t_get_netgraph(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
             head = {**res["head"], "source": "plan" if f["plan"] is not None else "stored plan"}
             rows = list(res["rows"])
         head["weighting"] = ng.WEIGHTING
+        if shown != "all":
+            head["rows"] = f"none of {len(rows)} (rows: all lists the group pairs)"
+            rows = []
     else:
-        ck = "k:" + _sha(state, f)
+        ck = "k:" + _sha(state, cache_f)
         res = env.graphs.get(ck)
         if res is None:
             plan = read(f["plan"])
@@ -1450,6 +1467,10 @@ def t_get_netgraph(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
                 env.graphs.put(ck, res)
         head = {k: v for k, v in res.items() if k != "groups"}
         rows = res["groups"]
+        if shown != "all":
+            kept = [r for r in rows if pc.flagged(r)] if shown == "flagged" else []
+            head["rows"] = f"{shown} {len(kept)} of {len(rows)} groups (rows: all lists every group)"
+            rows = kept
     total = len(rows)
     page_rows = rows[offset:]
     if head is not None:

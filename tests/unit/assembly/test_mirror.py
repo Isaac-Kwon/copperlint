@@ -132,10 +132,13 @@ def test_a_mirror_by_sheet_instance_equals_the_hand_written_copy() -> None:
     assert by["ch2"]["members"] == [{"id": by["ch2"]["members"][0]["id"], "ref": "R101",
                                     "reason": "series R at the CH1 amp"}]  # fmt: skip
     assert by["ch2"]["label"] == "CH2 channel" and by["ch2"]["order"] == 20
-    assert by["ch2"]["note"] == (
+    assert by["ch2"]["note"] == (  # rename leaves a note alone unless rename_notes says so
         "Mirror of ch1 (sheet /CH1/ -> /CH2/; geometry: mirror about the y axis). "
-        "CH2 core per the design notes"
+        "CH1 core per the design notes"
     )
+    both = _by(_run(_spec({**mirror, "mirror": {**mirror["mirror"], "rename_notes": True}})).doc)
+    assert both["ch2"]["note"].endswith("CH2 core per the design notes")
+    assert both["ch2_amp"]["label"] == by["ch2_amp"]["label"] == "CH2 amp"
     assert by["ch2.logic"]["region"] is None  # a mirror sits elsewhere: regions are not copied
     assert {w["code"] for w in out.warnings} == {"mirror_region"}
     assert [by[c]["order"] for c in ("ch2_amp", "ch2.logic")] == [0, 10]  # the source's child order
@@ -307,7 +310,15 @@ def test_rename_is_one_pass_and_cannot_grow_text_past_the_caps() -> None:
     errs = _errors(_spec(long))
     assert any(e["path"] == "groups[1].mirror.rename" and "40 characters" in e["message"] for e in errs)
     note = {**CH1, "children": [{**CH1["children"][0], "note": "a" * 100}, CH1["children"][1]]}
-    grow = {"id": "ch2", "mirror": {"of": "ch1", "sheet": "CH2", "rename": {"a": "b" * 40, "C": "x" * 40}}}
+    grow = {
+        "id": "ch2",
+        "mirror": {
+            "of": "ch1",
+            "sheet": "CH2",
+            "rename": {"a": "b" * 40, "C": "x" * 40},
+            "rename_notes": True,
+        },
+    }
     t = time.monotonic()
     errs = _errors(_spec(grow, ch1=note))
     assert time.monotonic() - t < 5
@@ -342,3 +353,12 @@ def test_the_plan_check_expands_mirrors_of_a_spec_with_errors() -> None:
         for g in ("ch2", "ch2_amp", "ch2.logic")
     }
     assert refs == {"ch2": ["R101"], "ch2_amp": ["C101", "U101"], "ch2.logic": ["C102", "U102"]}
+
+
+def test_rename_notes_must_be_true_or_false() -> None:
+    m = {
+        "id": "ch2",
+        "mirror": {"of": "ch1", "sheet": "CH2", "rename": {"CH1": "CH2"}, "rename_notes": "yes"},
+    }
+    errs = _errors(_spec(m))
+    assert any(e["path"] == "groups[1].mirror.rename_notes" for e in errs)

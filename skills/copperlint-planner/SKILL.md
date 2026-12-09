@@ -70,7 +70,8 @@ Propose on your own, from the documents and the netlist. Where they are silent o
 edge, connector or BNC order, a front panel, a part that seems missing), do not stop or wait: take the most
 plausible choice, write it in the group's `note` as `assume: <choice> (<reason>)`, and go on. Questions for
 later go in notes as `ask: ...`; a change you cannot make yourself (a part to add to the schematic) as
-`change: ...`, never assumed done. The check lists these lines. The current placement is never evidence:
+`change: ...`, never assumed done. The check lists these lines (a marker counts anywhere in a note, so
+several fit in one note). The current placement is never evidence:
 the parts may sit anywhere.
 
 1. **Read first.** The grouping is yours, not the proposer's. Read the project documentation
@@ -80,13 +81,16 @@ the parts may sit anywhere.
    languages when unsure, e.g. "decoupling" and "디커플링"), and read the sections a search finds, not whole
    documents.
    **Then read the graph**, instead of parsing the board file: `get_netgraph view=summary` (sheet tree, rails
-   with fan-out, the limits in force and the board size), then `view=text` (paged): per sheet, each master
+   with fan-out, the limits in force, the board size and its outline box `box_mm`), then `view=text` (paged):
+   per sheet, each master
    (IC, connector) with the parts that serve it (value, size class, `[RptRef]`-style tag; decap by rail and
    pin, regulator pins, crystal, pull-ups, series parts, LEDs, clamps; `~medium`/`~low` mark a guess, `alt`
-   the other candidates) and its links to other masters (shared signal nets, each net 1/(k-1) per pair; a
-   control net, marked `*`, a quarter of that). `view=clusters` suggests groups of strongly linked masters;
-   name and edit them, they are not a plan. `view=blocks` (with `plan`, or the stored plan) is the same graph
-   between your groups. Rules of thumb (heuristic): a leaf is an IC with its dependents; keep the hierarchy
+   the other candidates; a part of two or three pins shows its pin nets, `K=+15V A=AVDD`) and its links to
+   other masters (shared signal nets, each net 1/(k-1) per pair; a control net, marked `*`, a quarter of
+   that). The text covers what `view=forest` holds: skip the forest unless you need its rows as data.
+   `view=clusters` suggests groups of strongly linked masters; name and edit them, they are not a plan.
+   `view=blocks` (with `plan`, or the stored plan) is the same graph between your groups: the head only by
+   default, `rows: all` for the group pairs. Rules of thumb (heuristic): a leaf is an IC with its dependents; keep the hierarchy
    shallow (two or three levels) unless the function needs more; a group's area must fit its region or the
    board.
    **How the run builds your plan**: each leaf is staged from scratch as one body, each block from its
@@ -99,9 +103,12 @@ the parts may sit anywhere.
    (`pct` of the board or region), internal and cut net weight, `parts>N` (a leaf larger than the proposer
    makes), `wide` (roots), `lone`, `deep`, `misplaced` (a part tied more strongly to an unrelated group) and
    `apart` (a dependent away from its master), and plan-wide the unassigned parts, the cut and your notes'
-   `assume:`/`ask:`/`change:` lines. A tie to a sibling leaf, an equal tie, a mirror twin's pull and a part
+   `assume:`/`ask:`/`change:` lines, and per region the summed root area against the region's
+   (`over_region` when the roots it holds outgrow it; a head too long for a page keeps the `over_region`
+   regions first and counts the rest in `regions_more`). Rows are the flagged groups only by default (the head
+   always counts all); `rows: all` lists every group. A tie to a sibling leaf, an equal tie, a mirror twin's pull and a part
    shared by two groups are counted under `misplaced_ok`, not warned, when the part is also tied to its own
-   group. Fix what you did not mean and check again. It is advice, not a gate: keep a choice the documents
+   group; so is a leaf's only IC tied to a sibling leaf. Fix what you did not mean and check again. It is advice, not a gate: keep a choice the documents
    support and give the member a `reason` (or write `ack: <ref> <reason>` in the group's `note`); the check
    then counts it as acknowledged.
 2. **Author the whole grouping in one call.** `propose_assembly {start: "planner", plan, dry_run: true}`, then
@@ -120,7 +127,10 @@ the parts may sit anywhere.
    your groups: decaps, regulator in/out caps and dividers, and parts on dedicated pins, tied to their IC. It
    takes only the parts on a block's own `members`: it adds them to the leaf below that block holding their
    IC, or forms a new leaf in that block. It never moves a part you put in a leaf and adds nothing to a leaf
-   marked `single`. So put the support passives of a function on its block's `members`, and make a leaf
+   marked `single`. `fill: "graph"` also adds each block member the graph names a dependent of a master
+   (`high` or `medium` confidence, as in the text view) to the leaf of that master in the same block, while
+   the leaf stays within the leaf part limit (the rest are reported as `room`); guesses (`~low`) stay on the
+   block. Use it when your leaves are the masters and the block holds their passives. So put the support passives of a function on its block's `members`, and make a leaf
    yourself only where you know better than the ties (a divider that belongs to one amplifier). A leaf
    without `seed` is built around a locked or held member, else an IC, else its first member (a warning
    says when that is a passive). Mark a one-part leaf that is deliberate (a card-edge anchor) `single: true`
@@ -131,6 +141,10 @@ the parts may sit anywhere.
    clocks, switcher hot loops, analog front ends, then by connectivity to what is already placed.
 6. **Regions.** `regions` in the spec (or the `set_region` op) and a group's `region` give a block an area of
    the board, with a domain of `analog`, `digital` or `power` and, when it belongs to an edge band, the edge.
+   In the spec, write them against the outline box: `{corner: top_left, width_mm, depth_mm}`,
+   `{edge: bottom, at: left, length_mm, depth_mm}`, or an edge band with a span (`from_pct`/`to_pct`); they
+   are written as ordinary polygons (y grows down, top = the board's top edge in KiCad). Forms and frame:
+   `references/assembly-spec.md`.
    Keep analog and digital domains apart; put a converter on the border between them. Set regions only from
    the person's floorplan intent; do not invent board areas.
 7. **Slack.** Where a decap must give way to the power or ground plane layout, give that member a slack

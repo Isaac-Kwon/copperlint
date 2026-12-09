@@ -383,12 +383,17 @@ def test_netgraph_views_page_and_repeat(ctx: Ctx) -> None:
     assert ctx.c.ok("get_netgraph", session=ctx.sid, view="clusters")["head"]["method"]
     ctx.c.err("get_netgraph", "no_plan", session=ctx.sid, view="check")
     spec = {"groups": [{"id": "all", "children": [{"id": "u1", "members": ["U1"]}]}]}
-    chk = ctx.c.ok("get_netgraph", session=ctx.sid, view="check", plan=spec)
+    chk = ctx.c.ok("get_netgraph", session=ctx.sid, view="check", plan=spec, rows="all")
     assert chk["head"]["schema"] == "copperlint/plancheck@0" and chk["head"]["totals"]["unassigned"] > 0
     assert [r["id"] for r in chk["rows"]] == ["all", "u1"]
+    flagged = ctx.c.ok("get_netgraph", session=ctx.sid, view="check", plan=spec)  # the default
+    assert [r["id"] for r in flagged["rows"]] == ["u1"] and flagged["rows"][0]["flags"] == ["lone"]
+    assert flagged["head"]["rows"].startswith("flagged 1 of 2")
+    none = ctx.c.ok("get_netgraph", session=ctx.sid, view="check", plan=spec, rows="none")
+    assert none["rows"] == [] and none["head"]["totals"] == chk["head"]["totals"]
     ctx.c.ok("propose_assembly", session=ctx.sid, start="proposal")
     stored = ctx.c.ok("get_netgraph", session=ctx.sid, view="check")
-    rows = pages(ctx, "get_netgraph", "rows", view="check")
+    rows = pages(ctx, "get_netgraph", "rows", view="check", rows="all")
     assert stored["head"]["totals"]["groups"] == len(rows)
 
 
@@ -409,7 +414,7 @@ def test_netgraph_check_follows_the_stored_plan_and_its_params(ctx: Ctx) -> None
     assert b["head"]["totals"]["groups"] == 2 != a["head"]["totals"]["groups"]
     refs = [x["data"]["ref"] for x in ctx.c.ok("get_facts", session=ctx.sid, kinds=["components"])["items"]]
     big = {"groups": [{"id": "big", "members": refs[:10]}]}
-    before = ctx.c.ok("get_netgraph", session=ctx.sid, view="check", plan=big)["rows"][0]
+    before = ctx.c.ok("get_netgraph", session=ctx.sid, view="check", plan=big, rows="all")["rows"][0]
     assert "parts>3" not in before.get("flags", [])
     ctx.c.ok(
         "propose_assembly", session=ctx.sid, ops=[{"op": "params", "params": {"split": {"start_parts": 3}}}]
@@ -449,10 +454,17 @@ def test_netgraph_blocks_limits_and_no_part_positions(ctx: Ctx) -> None:
     head = ctx.c.ok("get_netgraph", session=ctx.sid, view="summary")["head"]
     assert head["limits"]["leaf_parts"] == 12 and head["board"]["w_mm"] and "outline" in head["board"]["from"]
     assert "1/4" in head["weighting"] and "rule" in head["control"]
-    blocks = ctx.c.ok("get_netgraph", session=ctx.sid, view="blocks")
+    assert len(head["board"]["box_mm"]) == 4 and "y grows down" in head["board"]["frame"]
+    blocks = ctx.c.ok("get_netgraph", session=ctx.sid, view="blocks")  # the head only, by default
+    assert (
+        blocks["head"]["source"] == "clusters"
+        and blocks["rows"] == []
+        and "rows: all" in blocks["head"]["rows"]
+    )
+    blocks = ctx.c.ok("get_netgraph", session=ctx.sid, view="blocks", rows="all")
     assert blocks["head"]["source"] == "clusters" and blocks["rows"]
     spec = {"groups": [{"id": "a", "members": ["U1"]}, {"id": "b", "members": ["U2", "U3"]}]}
-    planned = ctx.c.ok("get_netgraph", session=ctx.sid, view="blocks", plan=spec)
+    planned = ctx.c.ok("get_netgraph", session=ctx.sid, view="blocks", plan=spec, rows="all")
     assert planned["head"]["source"] == "plan" and all(
         {r["a"], r["b"]} <= {"a", "b"} for r in planned["rows"]
     )
@@ -482,6 +494,6 @@ def test_netgraph_blocks_cache_follows_the_stored_plan(ctx: Ctx) -> None:
         replace=True,
         expected_doc_hash=first["doc_hash_after"],
     )
-    b = ctx.c.ok("get_netgraph", session=ctx.sid, view="blocks")
+    b = ctx.c.ok("get_netgraph", session=ctx.sid, view="blocks", rows="all")
     assert b["graph_state"] != a["graph_state"]
     assert all({r["a"], r["b"]} <= {"a", "b"} for r in b["rows"])
