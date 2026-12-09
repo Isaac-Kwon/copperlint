@@ -456,6 +456,25 @@ def test_stale_state_goes_to_the_default_policy_after_two_retries_then_pauses() 
     assert run.state == "paused" and len(sim.answers()) == 4
 
 
+def test_a_step_the_engine_keeps_for_a_person_escalates_once_per_refusal_and_never_loops() -> None:
+    """The card did not say needs_person (a region turned out full when the step was prepared), so the chat
+    answers; the engine refuses with needs_person. The run waits for the person with a needs_person item, no
+    error. The person's "let copperlint decide" is refused the same way: one more item, still waiting."""
+    sim = Sim([card_n(1), card_n(2)])
+    sim.step_errors = [error("needs_person", "step st:cl-1:1 waits for a person's answer")]
+    run = sim.run()
+    run.start("go")
+    assert run.state == "waiting_person" and len(sim.answers()) == 1
+    items = sim.notices("needs_person")
+    assert len(items) == 1 and "person's answer only" in items[0]["text"]
+    assert not [m for m in sim.items if m.get("kind") == "error"]
+    sim.step_errors = [error("needs_person", "step st:cl-1:1 waits for a person's answer")]
+    run.decide_step()
+    assert run.state == "waiting_person" and len(sim.answers()) == 2
+    assert len(sim.notices("needs_person")) == 2
+    assert not [m for m in sim.items if m.get("kind") == "error"]
+
+
 def test_engine_errors_map_to_run_outcomes() -> None:
     sim = Sim([card_n(1)])
     sim.step_errors = [error("held", "12 of 40 parts can move")]

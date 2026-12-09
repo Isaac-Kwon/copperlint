@@ -112,6 +112,7 @@
         "interleave": {"type": "boolean"},
         "seed": {"type": "integer", "minimum": 0, "maximum": 2147483647},
         "attach_netlist_glue": {"type": "boolean"},
+        "placement": {"enum": ["trusted", "untrusted"], "description": "untrusted: the placement found is random; every part that is not locked is staged fresh and no seed is chosen by its position"},
         "assemble_min_parts": {"type": "integer", "minimum": 1, "maximum": 100000}
       }
     },

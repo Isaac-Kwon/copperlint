@@ -14,7 +14,8 @@ zero / false):
 * floor: ``candidates``: list of ``{"index", "new_hard", "d_hard"}``; ``has_children``; ``evicted``: the
   candidates already pushed placed parts aside (a floor without a free site is retried once that way);
 * fill: ``new_hard``: HARD findings among the moved parts that were not there before; ``with_slack``: the
-  fill already let the placed bodies loosen.
+  fill already let the placed bodies loosen; ``region_full``: regions that had no room for every part they
+  hold (the fill never puts a part outside its region): a person decides.
 """
 
 from __future__ import annotations
@@ -55,6 +56,8 @@ def decide(card: Mapping[str, Any]) -> Answer:
     if phase in ("anchor", "refine"):
         return Answer("accept")
     if phase == "fill":
+        if card.get("region_full"):
+            return Answer("stop", None, "a region has no room for every part it holds")
         if _int(card, "new_hard") > 0 and not card.get("with_slack"):
             return Answer("retry", None, "new HARD findings; retry with the placed bodies loosened")
         return Answer("accept")

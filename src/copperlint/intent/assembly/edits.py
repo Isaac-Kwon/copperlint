@@ -180,6 +180,36 @@ def _children(d: dict[str, Any], cid: str) -> list[dict[str, Any]]:
     return [c for c in d["clusters"] if c.get("parent") == cid]
 
 
+def _region_in_effect(d: dict[str, Any], cid: str | None) -> str | None:
+    """The region that holds cluster ``cid``: its own, else the nearest ancestor's (``model``)."""
+    by = _clusters(d)
+    seen: set[str] = set()
+    cur = by.get(cid) if cid is not None else None
+    while cur is not None and cur["id"] not in seen:
+        if cur.get("region") is not None:
+            return str(cur["region"])
+        seen.add(cur["id"])
+        parent = cur.get("parent")
+        cur = by.get(parent) if parent is not None else None
+    return None
+
+
+def _keep_region(d: dict[str, Any], kids: Sequence[dict[str, Any]], region: str | None, o: _Op) -> None:
+    """``kids`` leave a cluster whose region ``region`` held them: write it into those that would lose it
+    under their new parent, so removing or merging a group never frees its child groups from its region.
+    The group's own members are not kept here: a merge gives them the target's region (``_merge`` reports
+    them as ``region_lost``), a remove leaves them loose."""
+    if region is None:
+        return
+    kept = [x["id"] for x in kids if x.get("region") is None and _region_in_effect(d, x["id"]) != region]
+    for x in kids:
+        if x["id"] in kept:
+            x["region"] = region
+    if kept:
+        o.touched |= set(kept)
+        o.extra["region_kept"] = sorted(kept)
+
+
 def _subtree(d: dict[str, Any], cid: str) -> set[str]:
     out = {cid}
     grew = True
@@ -340,11 +370,15 @@ def _remove(d: dict[str, Any], op: Mapping[str, Any], b: _Batch, o: _Op) -> None
         raise EditError("invalid_plan", "members_to must be parent or loose")
     parent_id = c.get("parent")
     o.touched |= {c["id"], *([parent_id] if parent_id else [])}
+    region = _region_in_effect(d, c["id"])
     d["clusters"] = [x for x in d["clusters"] if x is not c]
+    kids: list[dict[str, Any]] = []
     for x in d["clusters"]:
         if x.get("parent") == c["id"]:
             x["parent"] = parent_id
             o.touched.add(x["id"])
+            kids.append(x)
+    _keep_region(d, kids, region, o)
     parent = _clusters(d).get(parent_id) if to == "parent" and parent_id is not None else None
     if parent is not None:
         parent["members"].extend(c["members"])  # tie and via stay: the seed comes along
@@ -424,10 +458,15 @@ def _merge(d: dict[str, Any], op: Mapping[str, Any], b: _Batch, o: _Op) -> None:
         if not any(m["id"] == t["id"] for m in dst["members"]):
             dst["ties_lost"] = [x for x in dst.get("ties_lost") or [] if x["id"] != t["id"]] + [t]
     _merge_slack(dst, src.get("member_slack_mm"))
+    region = _region_in_effect(d, src["id"])
+    if region is not None and moved and _region_in_effect(d, dst["id"]) != region:
+        # the merged members now follow the target's region (or none): said, not silently dropped
+        o.extra["region_lost"] = sorted(m["id"] for m in moved)
     kids = _children(d, src["id"])
     for x in kids:
         x["parent"] = dst["id"]
         o.touched.add(x["id"])
+    _keep_region(d, kids, region, o)
     if dst.get("seed") is None and not kids and not _children(d, dst["id"]):
         dst["seed"] = src.get("seed")
     d["clusters"] = [x for x in d["clusters"] if x is not src]
@@ -699,11 +738,11 @@ def carry_over(old: Mapping[str, Any] | None, new: dict[str, Any]) -> list[str]:
     clusters nested with the same parts pair up by depth, inner with inner and outer with outer. A matched
     cluster keeps a ``todo`` or ``skipped`` status. It keeps ``staged`` or ``placed``, and its progress
     entries (body, attempts, fails, seeds, renamed to the new id), only when it is unchanged as a whole: the
-    same seed, region, slack and per-member slack, and every cluster below it matched and unchanged the same
-    way, child for child. Otherwise it starts over at ``todo`` without its body: a placed body over parts
-    the runner would stage again would leave them beside the outline and read the runner's own moves as a
-    person's. Returns the ids of old staged or placed clusters that start over. Board holds (``held``) and
-    the run's seed and log stay."""
+    same seed, slack and per-member slack, the same region holding it (its own or inherited, drawn the
+    same), and every cluster below it matched and unchanged the same way, child for child. Otherwise it
+    starts over at ``todo`` without its body: a placed body over parts the runner would stage again would
+    leave them beside the outline and read the runner's own moves as a person's. Returns the ids of old
+    staged or placed clusters that start over. Board holds (``held``) and the run's seed and log stay."""
     if not old:
         return []
     old_parts, old_depth = _part_sets(old)
@@ -741,6 +780,7 @@ def carry_over(old: Mapping[str, Any] | None, new: dict[str, Any]) -> list[str]:
                 o is not None
                 and depth <= model.MAX_DEPTH
                 and all(_same(old_by[o].get(f), new_by[n].get(f)) for f in _KEPT_FIELDS)
+                and _region_held(old, o) == _region_held(new, n)
                 and {rename.get(k) for k in old_kids[o]} == new_kids[n]
                 and all(unchanged(k, depth + 1) for k in new_kids[n])
             )
@@ -787,8 +827,18 @@ def carry_over(old: Mapping[str, Any] | None, new: dict[str, Any]) -> list[str]:
     )
 
 
-_KEPT_FIELDS: Final = ("seed", "region", "slack_mm", "member_slack_mm")
-"""Fields that must not change for a staged or placed cluster to stay so across a replace."""
+_KEPT_FIELDS: Final = ("seed", "slack_mm", "member_slack_mm")
+"""Fields that must not change for a staged or placed cluster to stay so across a replace (and the region
+that holds it, see ``_region_held``)."""
+
+
+def _region_held(d: Mapping[str, Any], cid: str) -> tuple[str, Any] | None:
+    """The region in effect for ``cid`` (its own, else the nearest ancestor's) with its definition: a placed
+    body stays only while the same region, drawn the same way, holds it."""
+    rid = _region_in_effect({"clusters": list(d.get("clusters") or [])}, cid)
+    if rid is None:
+        return None
+    return (rid, next((r for r in d.get("regions") or [] if r.get("id") == rid), None))
 
 
 def _same(a: Any, b: Any) -> bool:

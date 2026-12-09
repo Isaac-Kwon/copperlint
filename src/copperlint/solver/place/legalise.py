@@ -243,10 +243,14 @@ def _steps(cons: Constraints, coarse: int) -> list[int]:
     return out
 
 
-def _centre(cons: Constraints, x: int, y: int, oline: Box) -> tuple[int, int]:
+def _centre(cons: Constraints, x: int, y: int, oline: Box, row: int | None = None) -> tuple[int, int]:
     """Where a site search starts: the row's pose snapped to the grid; a pose outside the outline box
     (a part parked beside the board) starts at the nearest point of the box instead, because the rings
-    reach only a board's width from the centre and the enumeration limit ends them sooner still."""
+    reach only a board's width from the centre and the enumeration limit ends them sooner still. A row
+    outside its fence starts at the fence's centre."""
+    fc = cons.fence_centre(row, x, y) if row is not None else None
+    if fc is not None:
+        x, y = fc
     cx = cons.snap_x(min(max(x, oline[0]), oline[2]))
     cy = cons.snap_y(min(max(y, oline[1]), oline[3]))
     return cx, cy
@@ -476,8 +480,12 @@ def legalise_row(
     *,
     max_candidates: int,
     kind: str = "legalise",
+    stray: bool = False,
 ) -> bool | None:
-    """Try to move ``row`` out of its violations. True: moved. False: no free spot. None: budget over."""
+    """Try to move ``row`` out of its violations. True: moved. False: no free spot. None: budget over.
+
+    ``stray``: the row is in no HARD violation but outside its fence; it moves to a site inside where it is
+    in none either (the prefilter keeps the search inside the fence)."""
     x0, y0, rot0, side = obj.pose(row)
     oline = outline_box(obj.base.outline)
     cmin = shapes.rel(row, rot0, side)
@@ -491,7 +499,7 @@ def legalise_row(
 
     def prefilter(strict: bool) -> Callable[[int, int, int], bool]:
         def ok(x: int, y: int, rot: int) -> bool:
-            if not cons.tether_ok(row, x, y):
+            if not cons.tether_ok(row, x, y, rot):
                 return False
             if not _on_board(shapes, row, x, y, rot, side, oline, strict):
                 return False
@@ -510,7 +518,7 @@ def legalise_row(
     site: Site | None = None
     for strict, spacing in [(t, sp) for t in (True, False) for sp in steps]:
         reach = max(oline[2] - oline[0], oline[3] - oline[1]) // spacing + 2
-        centre = _centre(cons, x0, y0, oline)
+        centre = _centre(cons, x0, y0, oline, row)
         max_enum = max_candidates * 40
         ring_mask = _native_ring_mask(occ, shapes, row, side, rots, oline, strict)
         if ring_mask is None:
@@ -531,6 +539,8 @@ def legalise_row(
             max_enum=max_enum,
             spend=rec.spend,
             stop=rec.halted,
+            clear={} if stray else None,
+            must_move=stray,
             shaping_scale=obj.config.shaping_scale,
         )
         if site.status in ("found", "spent"):
@@ -565,7 +575,7 @@ def _free_site(
     min_side = min((min(b[2] - b[0], b[3] - b[1]) for b in sides), default=cons.grid * 4)
     coarse = max(cons.grid, -(-(min_side // 4) // cons.grid) * cons.grid)
     rots = [rot0, *[r for r in cons.rot_sets[row] if r != rot0]]
-    cx, cy = _centre(cons, x0, y0, oline)
+    cx, cy = _centre(cons, x0, y0, oline, row)
     n_rots = len(rots)
     for strict, spacing in [(t, sp) for t in (True, False) for sp in _steps(cons, coarse)]:
         reach = max(oline[2] - oline[0], oline[3] - oline[1]) // spacing + 2
@@ -597,7 +607,7 @@ def _free_site(
             for flat in hits.tolist():  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
                 p, r = divmod(int(flat), n_rots)  # pyright: ignore[reportUnknownArgumentType]
                 x, y, rot = cx + int(ii[p]) * spacing, cy + int(jj[p]) * spacing, rots[r]
-                if (x, y, rot) == (x0, y0, rot0) or not cons.tether_ok(row, x, y):
+                if (x, y, rot) == (x0, y0, rot0) or not cons.tether_ok(row, x, y, rot):
                     continue
                 placed = shapes.placed(row, x, y, rot, side)
                 if occ.in_keepout(0, placed[0]) or occ.in_keepout(1, placed[1]):
@@ -626,7 +636,7 @@ def _push_candidates(
     A ring is judged at once in numpy: candidate boxes against the other rows' boxes near the searched
     region, with ``Occupancy.conflicts``'s test (positive overlap, at least the margin, not let through)."""
     x0, y0, rot0, side = obj.pose(row)
-    cx, cy = _centre(cons, x0, y0, oline)
+    cx, cy = _centre(cons, x0, y0, oline, row)
     n_rots = len(rots)
     out: list[tuple[int, int, tuple[int, int, int]]] = []
     if occ.tole.marker[row]:
@@ -705,7 +715,7 @@ def _push_candidates(
             for flat in np.flatnonzero(ok).tolist():  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
                 p, r = divmod(int(flat), n_rots)  # pyright: ignore[reportUnknownArgumentType]
                 x, y, rot = int(xs[p]), int(ys[p]), rots[r]
-                if not cons.tether_ok(row, x, y):
+                if not cons.tether_ok(row, x, y, rot):
                     continue
                 placed = shapes.placed(row, x, y, rot, side)
                 if occ.in_keepout(0, placed[0]) or occ.in_keepout(1, placed[1]):
@@ -732,7 +742,7 @@ def _push_candidates_slow(
     """``_push_candidates`` one pose at a time (the reference; also taken when an overlap sum could leave
     64 bits)."""
     x0, y0, rot0, side = obj.pose(row)
-    cx, cy = _centre(cons, x0, y0, oline)
+    cx, cy = _centre(cons, x0, y0, oline, row)
     out: list[tuple[int, int, tuple[int, int, int]]] = []
     order = 0
     for spacing in _steps(cons, coarse):
@@ -747,7 +757,7 @@ def _push_candidates_slow(
                     enumerated += 1
                     if (
                         (x, y, rot) == (x0, y0, rot0)
-                        or not cons.tether_ok(row, x, y)
+                        or not cons.tether_ok(row, x, y, rot)
                         or not _on_board(shapes, row, x, y, rot, side, oline, False)
                     ):
                         continue
@@ -871,6 +881,20 @@ def reserve_sites(
     return reserved
 
 
+def _outside_fence(obj: Objective, cons: Constraints, row: int) -> bool:
+    f = cons.fence.get(row)
+    if f is None:
+        return False
+    x, y, rot, _side = obj.pose(row)
+    return not f.ok(x, y, rot)
+
+
+def fence_strays(obj: Objective, cons: Constraints) -> list[int]:
+    """Movable rows whose courtyard is outside their fence (a part that starts outside its region: no
+    HARD rule sees it, so the legaliser takes it as due and moves it to a free site inside)."""
+    return [r for r in sorted(cons.fence) if cons.movable(r) and _outside_fence(obj, cons, r)]
+
+
 def legalise(
     obj: Objective,
     cons: Constraints,
@@ -883,7 +907,8 @@ def legalise(
     by_area: Mapping[int, int] | None = None,
     hold: Collection[int] = (),
 ) -> LegaliseResult:
-    """Legalise ``rows`` (default: every unfrozen, non-macro row involved in a HARD violation).
+    """Legalise ``rows`` (default: every unfrozen, non-macro row involved in a HARD violation or with its
+    courtyard outside its fence: such a row is moved to a free site inside, see ``fence_strays``).
 
     ``hold``: reserved rows (see ``reserve_sites``). A held row is not moved to resolve an overlap with
     movable parts that are not held: they make room. It still moves for a violation that no other part can
@@ -918,17 +943,22 @@ def legalise(
         return mag, solo
 
     def still_due(r: int) -> bool:
-        """``r`` still takes part in a finding, and is not a held row that others can make room for."""
+        """``r`` still takes part in a finding, and is not a held row that others can make room for, or it
+        is still outside its fence."""
         hits = found.involving(r)
-        return bool(hits) and (r not in held or any(alone(r, members) for _f, members in hits))
+        if hits and (r not in held or any(alone(r, members) for _f, members in hits)):
+            return True
+        return _outside_fence(obj, cons, r)
 
     for _ in range(n_pass):
         mag, solo = involvement()
         targets = [
             r for r in mag if cons.movable(r) and (rows is None or r in rows) and (r not in held or r in solo)
         ]
+        due = set(targets)
+        targets += [r for r in fence_strays(obj, cons) if r not in due and (rows is None or r in rows)]
         if by_area is None:
-            targets.sort(key=lambda r: (-mag[r], r))
+            targets.sort(key=lambda r: (-mag.get(r, 0), r))
         else:
             targets.sort(key=lambda r: (-by_area.get(r, 0), r))
         if not targets:
@@ -941,7 +971,15 @@ def legalise(
             if not still_due(r):
                 continue
             res = legalise_row(
-                obj, cons, shapes, occ, rec, r, max_candidates=cfg.legalise_max_candidates, kind=kind
+                obj,
+                cons,
+                shapes,
+                occ,
+                rec,
+                r,
+                max_candidates=cfg.legalise_max_candidates,
+                kind=kind,
+                stray=not found.involving(r),
             )
             if res is None:
                 return LegaliseResult(moved, sorted(unplaceable.items()))
@@ -968,4 +1006,5 @@ def legalise(
         for key in ids
         if (r := obj.static.index.get(key)) is not None
     }
+    left.update(fence_strays(obj, cons))
     return LegaliseResult(moved, [(r, why) for r, why in sorted(unplaceable.items()) if r in left])

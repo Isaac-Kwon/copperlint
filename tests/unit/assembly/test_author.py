@@ -483,3 +483,15 @@ def test_the_fill_leaves_a_leaf_within_the_limit_whole() -> None:
     by = _by(out.doc)
     assert _refs(by["u1"]) == sorted(["U1", *caps]) and out.report["summary"]["split"] == 0
     assert not any(c["note"].startswith("split from") for c in out.doc["clusters"])
+
+
+def test_an_untrusted_placement_does_not_pick_a_held_part_as_seed() -> None:
+    """With ``placement: untrusted`` a part's being held (or locked) where it was found says nothing of its
+    role: the seed is chosen as if nothing were held, and the plan carries the option."""
+    static, intent = _board()
+    spec = {"groups": [{"id": "held", "members": ["C101", "U101"]}], "params": {"placement": "untrusted"}}
+    fill = _Fill(lambda st: ([], []))
+    held = frozenset({_row(static, "C101")})
+    out = author(spec, static, {}, intent, DEFAULT, board_file="b", actor=ACTOR, fill_fn=fill, held=held)
+    assert _by(out.doc)["held"]["seed"]["ref"] == "U101"
+    assert out.doc["params"]["placement"] == "untrusted"

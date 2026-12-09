@@ -20,7 +20,7 @@ The spec (YAML text or the same object)::
         order: [ldo1, entry]     # child ids in order (or an integer: this group's own order)
         children:
           - id: ldo1
-            seed: U1604          # optional; default: a held part, else an IC, else the first
+            seed: U1604          # optional; default: a held part (untrusted: not), an IC, the first
             members: [U1604, C1604, {ref: C1622, reason: AVDD12 output cap}]
             member_slack: {C1604: 2.0}
           - {id: edge, single: true, single_reason: card-edge anchor, members: [U1801]}
@@ -781,7 +781,8 @@ def _build(
             if r is not None:
                 ms[fps[r].key] = mm
         if not g.children and g.rows and seed is None:
-            seed = _pick_seed(static, g.rows, held)
+            # an untrusted placement: a part's being locked or held where it is says nothing of its role
+            seed = _pick_seed(static, g.rows, held if params.placement == "trusted" else frozenset())
             if _passive(fps[seed]):
                 b.warn("passive_seed", f"{gid}: {fps[seed].ref}")
         label = _text(b, raw, "label", g.path)

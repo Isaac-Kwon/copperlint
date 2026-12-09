@@ -7,10 +7,11 @@ deterministic. The time cap holds for the whole stage (every placer run of it sh
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
+from copperlint.core.geometry import point_in
 from copperlint.core.model import BoardStatic, Placement, Routing
 from copperlint.core.units import COORD_LIMIT_NM
 from copperlint.rules.registry import RuleSet
@@ -20,6 +21,8 @@ from copperlint.solver.assemble.routed import routed_hard
 from copperlint.solver.assemble.subboard import SubBoard, local_lint, strip_frozen_intent, sub_board
 from copperlint.solver.evaluate import Key
 from copperlint.solver.place.config import BodySpec, PlaceConfig
+from copperlint.solver.place.constraints import copper_attached
+from copperlint.solver.place.fence import FenceSpec
 from copperlint.solver.place.geom import Box, Shapes, boxes_overlap, outline_box
 from copperlint.solver.place.objective import Objective
 from copperlint.solver.place.run import PlaceResult, goto_poses, place
@@ -41,6 +44,8 @@ GROW = (5, 4)
 """Slot growth step 1.25 (heuristic) when the slot's HARD-OUTLINE fails."""
 GROW_STEPS = 2
 SIDES = "ESWN"
+LIFT_GAP_NM = 20_000_000
+"""Gap between the outline and parts lifted beside it (heuristic)."""
 FRAME_LIMIT_NM = COORD_LIMIT_NM // 2
 
 
@@ -66,6 +71,13 @@ class StageRequest:
     """Rows the session froze (held parts) besides locks, intent locks and anchors."""
     other_slots: tuple[Box, ...] = ()
     """Boxes of live slots of other clusters."""
+    fresh: bool = False
+    """The placement found is untrusted: every movable member is staged anew, never built around where it
+    is. ``auto`` stages beside even when the seed is frozen (frozen members stay out of the body); when moving
+    the members beside would add HARD findings to the board, or ``at`` is ``in_place``, the members are lifted
+    and placed constructively in place. A member copper is attached to counts as frozen."""
+    fences: tuple[FenceSpec, ...] = ()
+    """Regions the members stay in when the cluster is built in place (beside the board: none)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -205,6 +217,7 @@ def _run(
     clock: Callable[[], float] | None,
     deadline: float | None,
     obj: Objective | None = None,
+    fences: tuple[FenceSpec, ...] = (),
 ) -> tuple[Placement, Key, dict[str, tuple[int, int, float]], bool, bool, Objective]:
     """One placer run over the stage's frame and the cluster-local lint of its result. ``obj``: an
     objective of the same frame to run on (the stage's earlier run leaves one); one is built otherwise.
@@ -229,6 +242,7 @@ def _run(
         legalise_max_candidates=min(2000, max(req.budget, 1)),
         time_cap_s=cap,
         drift_check="off",
+        fences=fences,
     )
     res: PlaceResult = place(
         sb_static,
@@ -249,6 +263,28 @@ def _run(
 
 def _poses_of(pl: Placement) -> list[tuple[int, int, int, int]]:
     return [(int(pl.x[i]), int(pl.y[i]), int(pl.rot[i]), int(pl.side[i])) for i in range(pl.n)]
+
+
+def lift_rows(pl: Placement, rows: Sequence[int], gap_nm: int = LIFT_GAP_NM) -> Placement:
+    """``pl`` with ``rows`` moved rigidly beside the outline (east), their layout kept."""
+    x0, _, x1, _ = outline_box(pl.outline)
+    lo = min((int(pl.x[r]) for r in rows), default=x0)
+    dx = x1 - lo + (x1 - x0) // 2 + gap_nm
+    x = pl.x.copy()
+    for r in rows:
+        x[r] = int(pl.x[r]) + dx
+    return Placement(x, pl.y.copy(), pl.rot.copy(), pl.side, pl.locked, pl.outline)
+
+
+def _on_board(pl: Placement, rows: Sequence[int]) -> bool:
+    """Whether any of ``rows`` has its origin inside the outline (``flow.inputs.off_board_rows``' test)."""
+    outer = pl.outline.outer
+    return len(outer.pts) >= 3 and any(point_in((int(pl.x[r]), int(pl.y[r])), outer) >= 0 for r in rows)
+
+
+def _gate_hard_at(obj: Objective, poses: Sequence[tuple[int, int, int, int]]) -> int:
+    goto_poses(obj, poses)
+    return obj.key()[0] + len(routed_hard(obj))
 
 
 def _gate_hard(obj: Objective, pl: Placement) -> int:
@@ -280,10 +316,16 @@ def stage_cluster(
     members = sorted({*req.rows, req.seed_row, *(r for c in req.children for r in c.rows)})
     why = frozen_rows(static, placement, intent)
     frozen = {r for r in members if r in why or r in req.frozen or fps[r].edge_tab is not None}
+    if req.fresh:
+        # lifted fresh, a member would leave its copper: copper holds it where it is, as the placer's
+        # routed_copper rule does in a build in place on a trusted placement
+        frozen |= copper_attached(static, placement, routing) & set(members)
     seed_frozen = req.seed_row in frozen
     at = req.at
     if at == "auto":
-        at = "in_place" if seed_frozen else "beside"
+        # fresh: beside, unless every member is frozen (nothing to stage: it stands as it is)
+        fixed = seed_frozen and (not req.fresh or all(r in frozen for r in members))
+        at = "in_place" if fixed else "beside"
     if req.time_cap_s is None:
         clock = None
     deadline = None if clock is None or req.time_cap_s is None else clock() + req.time_cap_s
@@ -296,9 +338,18 @@ def stage_cluster(
         keys = [fps[r].key for r in movable]
         children = _child_specs(fps, req.children, frozen)
         held = tuple(fps[r].key for r in sorted(req.frozen))
-        pl0, obj, start_hard = _pre_pack(
-            static, placement, routing, intent, fab, ruleset, facts, req, movable, frozen, notes
-        )
+        mode: Literal["improve", "scratch"] = "improve"
+        if req.fresh:  # lifted off the board, placed constructively: nothing kept from where they were
+            obj = Objective.create(
+                static, placement, routing, dict(intent), fab, ruleset, facts, PlaceConfig()
+            )
+            start_hard = obj.key()[0] + len(routed_hard(obj))
+            pl0, mode = lift_rows(placement, movable), "scratch"
+            notes.append("placed fresh in place")
+        else:
+            pl0, obj, start_hard = _pre_pack(
+                static, placement, routing, intent, fab, ruleset, facts, req, movable, frozen, notes
+            )
         out, key, by_rule, capped, spent, obj = _run(
             static,
             pl0,
@@ -311,11 +362,12 @@ def stage_cluster(
             held,
             children,
             (),
-            "improve",
+            mode,
             req,
             clock,
             deadline,
             obj,
+            req.fences,
         )
         if req.tether_permille > 0 and children and key[0] > 0:
             tethers = tuple(
@@ -346,6 +398,7 @@ def stage_cluster(
                 clock,
                 deadline,
                 obj,
+                req.fences,
             )
             capped = capped or cap2
             spent = spent or spent2
@@ -353,10 +406,10 @@ def stage_cluster(
                 out, key, by_rule = out2, key2, by2
         # gate-neutral: a stage in place never adds a HARD finding to the board (the step's HARD gate would
         # roll it back, again on every retry). Without the satellite packing, then not at all.
-        if _gate_hard(obj, out) > start_hard and pl0 is not placement:
+        if _gate_hard(obj, out) > start_hard and pl0 is not placement and not req.fresh:
             out_b, key_b, by_b, cap_b, spent_b, obj = _run(
                 static, placement, routing, dict(intent), fab, ruleset, facts, keys, held, children, (),
-                "improve", req, clock, deadline, obj,
+                "improve", req, clock, deadline, obj, req.fences,
             )  # fmt: skip
             capped, spent = capped or cap_b, spent or spent_b
             # (a run cut by the deadline returns the start: that is "left as it is" below, not a build)
@@ -386,6 +439,22 @@ def stage_cluster(
         )
     # beside
     body_rows = [r for r in members if r not in frozen]
+    if req.fresh and _on_board(placement, body_rows):  # stage beside only when the board keeps its HARD count
+        res = stage_cluster(
+            static, placement, routing, intent, fab, ruleset, facts, replace(req, fresh=False, at="beside"),
+            clock=clock,
+        )  # fmt: skip
+        obj = Objective.create(static, placement, routing, dict(intent), fab, ruleset, facts, PlaceConfig())
+        start_hard = obj.key()[0] + len(routed_hard(obj))
+        moved = [(r, *res.poses[r], int(placement.side[r])) for r in sorted(res.poses)]
+        at_slot = [obj.pose(i) for i in range(obj.n)]
+        for r, x, y, rot, side in moved:
+            at_slot[r] = (x, y, rot, side)
+        if _gate_hard_at(obj, at_slot) <= start_hard:
+            return res
+        return stage_cluster(
+            static, placement, routing, intent, fab, ruleset, facts, replace(req, at="in_place"), clock=clock
+        )  # fmt: skip
     if frozen:
         notes.append("frozen members left out of the body: " + ", ".join(fps[r].ref for r in sorted(frozen)))
     if not body_rows:
@@ -527,6 +596,7 @@ def _pre_pack(
         scope=tuple(static.footprints[r].key for r in movable),
         held=tuple(static.footprints[r].key for r in sorted(req.frozen)),
         drift_check="off",
+        fences=req.fences,
     )
     cons = build_constraints(static, placement, routing, dict(intent), facts, cfg)
     obj = Objective.create(static, placement, routing, dict(intent), fab, ruleset, facts, cfg)

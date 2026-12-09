@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 from typing import Any
 
+import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
@@ -115,3 +116,16 @@ def test_yaml_and_json_give_the_same_hash() -> None:
 def test_hash_is_pinned() -> None:
     """Fixed digest of the example: a change means the canonical form changed."""
     assert _hash(example()) == example()["plan_hash"]
+
+
+def test_the_placement_option_is_written_and_hashed_only_when_untrusted() -> None:
+    from copperlint.intent.assembly.params import DEFAULT, ParamError, from_doc
+
+    assert "placement" not in DEFAULT.to_doc() and "placement" not in DEFAULT.hash_form()
+    p = from_doc({"placement": "untrusted"})
+    assert p.placement == "untrusted"
+    assert p.to_doc()["placement"] == "untrusted" and p.hash_form()["placement"] == "untrusted"
+    assert from_doc(p.to_doc()) == p
+    assert from_doc({"placement": "trusted"}) == DEFAULT
+    with pytest.raises(ParamError):
+        from_doc({"placement": "random"})

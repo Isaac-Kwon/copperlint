@@ -7,6 +7,8 @@ import json
 from dataclasses import asdict, dataclass
 from typing import Any, Literal
 
+from copperlint.solver.place.fence import FenceSpec
+
 Mode = Literal["improve", "readjust", "scratch"]
 LogLevel = Literal["stages", "accepted"]
 MODES: tuple[str, ...] = ("improve", "readjust", "scratch")
@@ -67,6 +69,9 @@ class PlaceConfig:
     (a row that starts outside may only move toward it). Radius 0 also keeps the rotation."""
     bodies: tuple[BodySpec, ...] = ()
     """Rigid bodies for the macro phase; derived into macro groups, never a finding (no PROX-GROUP)."""
+    fences: tuple[FenceSpec, ...] = ()
+    """Regions the members' courtyards stay in (``fence``): a search restriction like a tether, never a
+    finding. A row in several fences takes the first by id."""
 
     def __post_init__(self) -> None:
         if self.mode not in MODES:
@@ -100,6 +105,9 @@ class PlaceConfig:
             raise ValueError("a row has at most one tether")
         if len({b.id for b in self.bodies}) != len(self.bodies):
             raise ValueError("body ids must be unique")
+        for f in self.fences:
+            if len(f.points) < 3:
+                raise ValueError("a fence needs at least 3 points")
 
     def as_dict(self) -> dict[str, Any]:
         d = asdict(self)
@@ -122,6 +130,16 @@ class PlaceConfig:
             d["bodies"] = sorted(
                 ({"id": b.id, "lead": b.lead, "members": sorted(b.members)} for b in self.bodies),
                 key=lambda b: b["id"],
+            )
+        if not self.fences:
+            del d["fences"]
+        else:
+            d["fences"] = sorted(
+                (
+                    {"id": f.id, "points": [list(p) for p in f.points], "members": sorted(f.members)}
+                    for f in self.fences
+                ),
+                key=lambda f: f["id"],
             )
         return d
 

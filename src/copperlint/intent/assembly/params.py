@@ -39,7 +39,13 @@ PARAM_DOCS: Final[dict[str, str]] = {
     "assemble_min_parts": "(heuristic) movable parts from which the flow offers the assemble stage; a flow "
     "threshold, not part of the plan hash",
     "attach_netlist_glue": "two-pin parts on one seed's signal nets join its leaf (off: they stay out)",
+    "placement": "trusted: parts on the board are kept as found (a leaf whose seed is on the board or held "
+    "is built in place; seeds may be taken by position); untrusted: the placement found is random, so every "
+    "part that is not locked is staged fresh and no seed is chosen by its position (locked parts still never "
+    "move)",
 }
+
+PLACEMENTS: Final = ("trusted", "untrusted")
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,6 +71,9 @@ class Params:
     interleave: bool = True
     seed: int = 1
     attach_netlist_glue: bool = False
+    placement: str = "trusted"
+    """``untrusted``: the placement found carries no intent (see PARAM_DOCS); written and hashed only then, so
+    plans without it keep their bytes and hash."""
     assemble_min_parts: int = 80
     """(heuristic) the flow applies the assemble stage from this many movable parts; not hashed."""
     area_factor_permille: int = field(default=1300, repr=False)
@@ -98,6 +107,7 @@ class Params:
             "interleave": self.interleave,
             "seed": self.seed,
             "attach_netlist_glue": self.attach_netlist_glue,
+            **({"placement": self.placement} if self.placement != "trusted" else {}),
             "assemble_min_parts": self.assemble_min_parts,
         }
 
@@ -118,6 +128,7 @@ class Params:
             "interleave": self.interleave,
             "seed": self.seed,
             "attach_netlist_glue": self.attach_netlist_glue,
+            **({"placement": self.placement} if self.placement != "trusted" else {}),
         }
 
 
@@ -182,6 +193,7 @@ def from_doc(doc: Any, base: Params = DEFAULT) -> Params:
             "interleave",
             "seed",
             "attach_netlist_glue",
+            "placement",
             "assemble_min_parts",
         ),
     )
@@ -245,6 +257,10 @@ def from_doc(doc: Any, base: Params = DEFAULT) -> Params:
             p,
             assemble_min_parts=_int(top["assemble_min_parts"], "params.assemble_min_parts", 1, 100_000),
         )
+    if "placement" in top:
+        if top["placement"] not in PLACEMENTS:
+            raise ParamError("params.placement", "must be trusted or untrusted")
+        p = replace(p, placement=top["placement"])
     if "seed" in top:
         p = replace(p, seed=_int(top["seed"], "params.seed", 0, 2_147_483_647))
     return p

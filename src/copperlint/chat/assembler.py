@@ -507,6 +507,11 @@ class AssemblerRun:
             reason = "held" if code == "held" else message.rsplit(":", 1)[-1].strip()
             self._blocked({"blocked": reason, "note": ""})
             return False
+        if code == "needs_person":
+            # the engine keeps this step for a person (it failed too often, or a region has no room for its
+            # parts) and refuses the chat's answers, the policy's included: wait for the person
+            self._escalate(card, refused=True)
+            return False
         if code == "invalid_answer":
             self.invalid += 1
             self._notice("error", f"Step {step_id}: the answer was refused ({message}).", error=True)
@@ -652,14 +657,17 @@ class AssemblerRun:
 
     # ---- escalation, blocked, done
 
-    def _escalate(self, card: JsonDict) -> None:
+    def _escalate(self, card: JsonDict, refused: bool = False) -> None:
+        """Wait for the person at ``card``. ``refused``: the engine refused the chat's answer to it, so the
+        person answers in the Assembly tab (copperlint cannot decide it from the chat); said even when the
+        run already waits at that step (the person pressed "let copperlint decide")."""
         step_id = str(card.get("step_id") or "")
         refs = _members(card)
         if refs:
             self._call("select_in_kicad", {"refs": refs})
         menu = ap.build_menu(card, show_default=True)
         cl = _cluster_of(card)
-        if self.waiting_step != step_id:
+        if self.waiting_step != step_id or refused:
             self.waiting_step = step_id
             self.host.add(
                 {
@@ -673,7 +681,11 @@ class AssemblerRun:
                     "menu": [m.as_json() for m in menu],
                     "default": ap.default_index(card, ap.build_menu(card, show_default=False)),
                     "text": f"Step {step_id} on {cl['label'] or cl['id']} needs you. The parts are selected "
-                    "in KiCad. Answer in the Assembly tab, or let copperlint decide.",
+                    + (
+                        "in KiCad. Answer in the Assembly tab: this step takes a person's answer only."
+                        if refused
+                        else "in KiCad. Answer in the Assembly tab, or let copperlint decide."
+                    ),
                     "plan_hash": card.get("plan_hash"),
                 }
             )
