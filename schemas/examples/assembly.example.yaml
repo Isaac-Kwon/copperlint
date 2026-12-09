@@ -1,6 +1,6 @@
 schema: copperlint/assembly@0
 board:
-  file: psu.kicad_pcb
+  file: example.kicad_pcb
   static_hash: sha256:8f2a6c1e0d9b7a5c3e1f0a2b4c6d8e0f1a3b5c7d9e1f2a4b6c8d0e2f4a6b8c0d
 intent_hash: sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
 params:
@@ -119,4 +119,4 @@ changed:
   by: mcp:claude-code
   at: '2026-12-08T15:30:00Z'
   tool: propose_assembly
-plan_hash: sha256:90824eb0043a6e66b9562d7d9a99de9cef97aea78c71ceb280ab1b0e03f8fc7a
+plan_hash: sha256:0abf53acce8c1146447bcb01166b5032567a16d37656d40036a3d49efd7e7389

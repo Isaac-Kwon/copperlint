@@ -167,7 +167,7 @@ def test_the_old_default_stage_cap_is_read_as_the_safety_stop_and_keeps_bytes_an
     assert "work" not in old.to_doc() and from_doc(old.to_doc()) == old  # the file keeps its bytes
     doc = example()
     doc["params"] = {"split": {"stage_time_cap_s": 30.0}}
-    before = "sha256:90824eb0043a6e66b9562d7d9a99de9cef97aea78c71ceb280ab1b0e03f8fc7a"  # its hash before
+    before = "sha256:0abf53acce8c1146447bcb01166b5032567a16d37656d40036a3d49efd7e7389"  # its hash before
     assert _hash(doc) == before
     # 30 s on purpose: with the work group (kept by the file then, at its defaults too) or another value
     meant = from_doc({"split": {"stage_time_cap_s": 30.0}, "work": {}})
