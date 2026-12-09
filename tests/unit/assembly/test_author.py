@@ -267,7 +267,7 @@ def test_the_fill_places_a_blocks_own_parts_only_inside_that_block() -> None:
     assert loose["blk-shared"] == [{"ref": "U312", "why": "no_tie"}]
     assert rep["summary"] == {
         "fill": True, "parts": 4, "leaves": 3, "new_leaves": 1, "lost": {"precedence": 1}, "shared_rail": 1,
-        "loose": {"no_tie": 1, "rejected": 1}, "mirrors": 0, "warnings": 5, "unassigned": 0,
+        "split": 0, "loose": {"no_tie": 1, "rejected": 1}, "mirrors": 0, "warnings": 5, "unassigned": 0,
     }  # fmt: skip
     for lf in rep["leaves"]:  # the report says what the plan holds
         tied = {m["ref"] for m in by[lf["leaf"]]["members"] if m.get("tie")}
@@ -435,3 +435,51 @@ def test_notes_up_to_1000_characters_labels_cut_with_a_warning() -> None:
     bad["clusters"][0]["label"] = "y" * (model.LABEL_MAX + 1)
     with pytest.raises(model.PlanError):  # the model checks what the schema checks
         model.validate(bad)
+
+
+def _many_decaps(n: int) -> list[Any]:
+    rails = ["+3V3", "+1V8", "+2V5", "+5V"]
+    return [ic("U1", rails), ic("U9", ["+12V"]), *(cap(f"C{i}", rails[i % 4]) for i in range(1, n + 1))]
+
+
+@pytest.mark.parametrize("planner_leaf", [True, False])
+def test_the_fill_keeps_every_leaf_within_the_leaf_limit(planner_leaf: bool) -> None:
+    static, facts, intent = build(_many_decaps(20))
+    caps = [f"C{i}" for i in range(1, 21)]
+    if planner_leaf:  # the fill adds to the planner's leaf of U1
+        kids = [{"id": "u1", "seed": "U1", "members": ["U1"]}, {"id": "u9", "members": ["U9"]}]
+        spec = {"groups": [{"id": "blk", "members": caps, "children": kids}]}
+        core = "u1"
+    else:  # the fill forms U1's leaf itself
+        kids = [{"id": "u9", "members": ["U9"]}]
+        spec = {"groups": [{"id": "blk", "members": ["U1", *caps], "children": kids}]}
+        core = "blk.U1"
+    out = author(spec, static, facts, intent, DEFAULT, board_file="b", actor=ACTOR)
+    by = _by(out.doc)
+    assert len(by[core]["members"]) == 12 and "U1" in _refs(by[core])
+    note = f"split from {core}: over the leaf limit of 12 parts"
+    sats = [c for c in out.doc["clusters"] if c["note"] == note]
+    assert sats and all(c["parent"] == "blk" and c["origin"] == "fill" for c in sats)
+    assert all(len(c["members"]) <= 12 for c in out.doc["clusters"])
+    held = {r for c in [by[core], *sats] for r in _refs(c)}
+    assert held == {"U1", *caps} and by["blk"]["members"] == []  # every decap still in a leaf of its IC
+    assert all(len({int(r[1:]) % 4 for r in _refs(c)}) == 1 for c in sats)  # one rail per satellite
+    rep = out.report
+    assert rep["summary"]["split"] == 20 - 11
+    split = [lf for lf in rep["leaves"] if lf.get("split_from") == core]
+    assert {lf["leaf"] for lf in split} == {c["id"] for c in sats}
+    again = author(spec, static, facts, intent, DEFAULT, board_file="b", actor=ACTOR)
+    assert model.dumps(again.doc) == model.dumps(out.doc) and again.report == out.report
+
+
+def test_the_fill_leaves_a_leaf_within_the_limit_whole() -> None:
+    static, facts, intent = build(_many_decaps(11))
+    caps = [f"C{i}" for i in range(1, 12)]
+    kids = [{"id": "u1", "seed": "U1", "members": ["U1"]}, {"id": "u9", "members": ["U9"]}]
+    out = author(
+        {"groups": [{"id": "blk", "members": caps, "children": kids}]},
+        static, facts, intent, DEFAULT, board_file="b", actor=ACTOR,
+    )  # fmt: skip
+    by = _by(out.doc)
+    assert _refs(by["u1"]) == sorted(["U1", *caps]) and out.report["summary"]["split"] == 0
+    assert not any(c["note"].startswith("split from") for c in out.doc["clusters"])

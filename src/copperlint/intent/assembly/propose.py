@@ -4,14 +4,16 @@ approved intent. Pure; reads no placement (facts are placement-independent), so 
 stripped and a placed board.
 
 Levels: leaves (a seed and the parts a rule ties to it), function blocks (approved intent entries), sheet
-blocks (schematic hierarchy), loose parts (fill stage). Leaves too big are split predictively. Kind and
-domain come from approved intent entries first; without one, from the facts (``domain.py``).
+blocks (schematic hierarchy), loose parts (fill stage). Leaves too big are split predictively, and so are
+sheet blocks too big to stage as one body (along the ICs they serve: each cluster takes the untied parts
+wired to it, the rest go to the fill).
+Kind and domain come from approved intent entries first; without one, from the facts (``domain.py``).
 """
 
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from math import isqrt
 from typing import Any, Final
@@ -43,6 +45,12 @@ MIN_SHEET_CHILDREN: Final = 2
 """(heuristic) a sheet with at least this many child clusters becomes a block."""
 MAX_NET_PADS: Final = 64
 """Nets with more pads are left out of connectivity ordering (as the placer's initial placement does)."""
+SHEET_OWN_LEAVES: Final = 2
+"""(heuristic, fitted on the bench and the psu board) a sheet block may hold this many leaves' worth of
+parts outside any leaf (``split.start_parts`` each) before the proposer splits it; at one leaf's worth the
+split makes many more, smaller bodies and the placement got worse."""
+WIRE_UNIT: Final = 1000
+"""Weight of a two-part signal net when an oversized sheet block's untied parts join its clusters."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,6 +83,9 @@ class _N:
     sheet: str | None = None
     via: dict[int, str] = field(default_factory=lambda: {})
     label: str = ""
+    note: str = ""
+    wired: bool = False
+    """A block a sheet split made: one cluster and the parts wired to it."""
 
     def rows(self) -> list[int]:
         out = list(self.own)
@@ -156,6 +167,28 @@ def body_width(static: BoardStatic, rows: list[int], params: Params) -> int:
     return isqrt(area)
 
 
+def rail_chunks(
+    static: BoardStatic, net_kind: Mapping[str, str], rest: Sequence[Tie], size: int
+) -> list[tuple[int, list[Tie]]]:
+    """The satellite leaves of ties a leaf has no room for: grouped by the first supply net (``power`` kind)
+    each satellite touches, its rail, then in row order, at most ``size`` parts each. Each item is the
+    lead row (the largest part) and the ties of the group, the lead's own tie included."""
+    fps = static.footprints
+    groups: dict[str, list[Tie]] = {}
+    for t in rest:
+        pads = fps[t.sat].pads
+        nets = sorted({p.net for p in pads if p.net is not None and net_kind.get(p.net) == "power"})
+        groups.setdefault(nets[0] if nets else "", []).append(t)
+    out: list[tuple[int, list[Tie]]] = []
+    for net in sorted(groups):
+        g = sorted(groups[net], key=lambda t: t.sat)
+        for i in range(0, len(g), size):
+            part = g[i : i + size]
+            lead = max(part, key=lambda t: (part_area(fps[t.sat]), fps[t.sat].key)).sat
+            out.append((lead, part))
+    return out
+
+
 def propose_plan(
     static: BoardStatic,
     facts: Mapping[str, Any],
@@ -195,6 +228,11 @@ class _Proposer:
                 for p in fp.pads:
                     if p.net is not None:
                         self.net_users.setdefault(p.net, set()).add(r)
+        self.net_pads: dict[str, int] = {}
+        for fp in self.fps:
+            for pad in fp.pads:
+                if pad.net is not None:
+                    self.net_pads[pad.net] = self.net_pads.get(pad.net, 0) + 1
         self.ids = _Ids()
         self.notes: list[str] = []
         self._ties: tuple[Tie, ...] = ()
@@ -210,6 +248,7 @@ class _Proposer:
         tops = [n for n in [*units, *blocks] if n.parent is None]
         sheets = self._sheet_blocks(tops)
         self._assign_loose(units, blocks, sheets)
+        sheets = self._split_sheets(sheets)
         roots = [n for n in [*tops, *sheets] if n.parent is None]
         roots = self._collapse(roots)
         nodes = self._walk(roots)
@@ -265,29 +304,13 @@ class _Proposer:
         block.cid = self.ids.hashed("blk-", key)
         core_sats, rest = sats[: chunk - 1], sats[chunk - 1 :]
         core = self._mk_leaf(seed, core_sats, self.ids.hashed("cl-", key), seed)
-        groups: dict[str, list[Tie]] = {}
-        for t in rest:
-            nets = sorted(
-                {
-                    pad.net
-                    for pad in self.fps[t.sat].pads
-                    if pad.net is not None and self.net_kind.get(pad.net) == "power"
-                }
-            )
-            groups.setdefault(nets[0] if nets else "", []).append(t)
         kids = [core]
-        k = 0
-        for net in sorted(groups):
-            g = sorted(groups[net], key=lambda t: t.sat)
-            for i in range(0, len(g), chunk):
-                part = g[i : i + chunk]
-                k += 1
-                lead = max(part, key=lambda t: (part_area(self.fps[t.sat]), self.fps[t.sat].key)).sat
-                cid = self.ids.hashed("cl-", key, f"-{k}")
-                leaf = self._mk_leaf(lead, [t for t in part if t.sat != lead], cid, seed)
-                leaf.own = [lead, *(t.sat for t in part if t.sat != lead)]
-                leaf.ties = {t.sat: t for t in part}
-                kids.append(leaf)
+        for k, (lead, part) in enumerate(rail_chunks(self.static, self.net_kind, rest, chunk), 1):
+            cid = self.ids.hashed("cl-", key, f"-{k}")
+            leaf = self._mk_leaf(lead, [t for t in part if t.sat != lead], cid, seed)
+            leaf.own = [lead, *(t.sat for t in part if t.sat != lead)]
+            leaf.ties = {t.sat: t for t in part}
+            kids.append(leaf)
         for c in kids:
             c.parent = block
         block.children = kids
@@ -418,6 +441,138 @@ class _Proposer:
             if holder is not None:
                 holder.own.append(r)
                 holder.via[r] = via
+
+    # ------------------------------------------------------------------ sheet split
+
+    def _sheet_over(self, b: _N) -> str | None:
+        """Why a sheet block is too big to stage as one body, else ``None``: more parts outside any leaf
+        than ``SHEET_OWN_LEAVES`` leaves hold (the block stages them from scratch, as it stages a leaf;
+        ``split.start_parts`` each), or a body wider than ``split.max_body_share`` of the outline's shorter
+        side. Both come from the numbers the plan check reports as its ``limits`` (``leaf_parts``,
+        ``wide_mm``)."""
+        p = self.params
+        most = SHEET_OWN_LEAVES * p.split_start_parts
+        if len(b.own) > most:
+            return f"{len(b.own)} parts outside any leaf, over {most} ({SHEET_OWN_LEAVES} leaves)"
+        if self.box is not None:
+            short = min(self.box[2] - self.box[0], self.box[3] - self.box[1])
+            width = body_width(self.static, b.rows(), p)
+            if width * 1000 > p.split_max_body_share_permille * short:
+                share = p.split_max_body_share_permille / 10
+                return f"body {width / 1e6:.1f} mm wide, over {share:g} % of the outline's shorter side"
+        return None
+
+    def _split_sheets(self, sheets: list[_N]) -> list[_N]:
+        """Split each sheet block too big to stage as one body (``_sheet_over``), deepest first, along the
+        ICs it serves: the block is not made; in its place stand its child clusters (one per IC with the parts
+        a rule ties to it, or a sub-sheet), and each of its own parts (no rule ties them to a seed) joins the
+        child it is wired to (``_wire``) in a small block around that child, up to ``split.start_parts`` of
+        them. Parts wired to no child, or past that limit, go to the fill stage, which places them by their
+        nets. Every cluster that takes the block's place says why in its note. Returns the sheet blocks kept
+        and the blocks the split made."""
+        kept: list[_N] = []
+        for b in sheets:  # deepest sheet first (``_sheet_blocks`` order)
+            why = self._sheet_over(b)
+            if why is None:
+                kept.append(b)
+                continue
+            parts, wired, loose = self._wire(b, why)
+            self.notes.append(
+                f"{b.label} ({b.sheet}): split, {why}; {len(parts)} clusters take its place, {wired} of its "
+                f"{len(b.own)} untied parts with the cluster they are wired to, {loose} to the fill"
+            )
+            if b.parent is not None:
+                sibs = b.parent.children
+                i = sibs.index(b)
+                sibs[i : i + 1] = parts
+            for c in parts:
+                c.parent = b.parent
+            kept.extend(c for c in parts if c.wired and c not in kept)
+            b.children = []
+            b.own = []
+            b.parent = None
+        return kept
+
+    def _signal_nets(self, row: int) -> set[str]:
+        """The part's signal nets that order connectivity (``MAX_NET_PADS``)."""
+        return {
+            p.net
+            for p in self.fps[row].pads
+            if p.net is not None
+            and self.net_kind.get(p.net, "signal") == "signal"
+            and self.net_pads.get(p.net, 0) <= MAX_NET_PADS
+        }
+
+    def _wire(self, b: _N, why: str) -> tuple[list[_N], int, int]:
+        """The clusters that take an oversized sheet block's place, the number of its own parts they hold
+        and the number left to the fill. A part joins the child it shares the most signal net weight with
+        (a net of ``k`` parts weighs ``1000 // (k - 1)``, so a direct two-part net outweighs a bus), through
+        nets the child's parts are on, or, round by round, through a part that already joined it; ties go to
+        the child listed first. Each child keeps at most ``split.start_parts`` of them, strongest first (an
+        earlier round, then more weight, then the key); its member ``via`` names the net (``wired:<net>``).
+        A child that is itself the block of an earlier split takes them as its own parts; any other child
+        is wrapped in a new block with them."""
+        limit = self.params.split_start_parts
+        kids = list(b.children)
+        reach: dict[str, set[int]] = {}
+        for i, c in enumerate(kids):
+            for r in c.rows():
+                for n in self._signal_nets(r):
+                    reach.setdefault(n, set()).add(i)
+        home: dict[int, tuple[int, int, int, str]] = {}
+        """Row -> (child, round, -weight, net)."""
+        left = sorted(b.own, key=lambda r: self.fps[r].key)
+        rnd = 0
+        while left:
+            got: dict[int, tuple[int, int, int, str]] = {}
+            for r in left:
+                weight: dict[int, int] = {}
+                via: dict[int, tuple[int, str]] = {}
+                for n in sorted(self._signal_nets(r)):
+                    w = WIRE_UNIT // max(1, self.net_pads[n] - 1)
+                    for i in reach.get(n, ()):
+                        weight[i] = weight.get(i, 0) + w
+                        if w > via.get(i, (0, ""))[0]:
+                            via[i] = (w, n)
+                if weight:
+                    i = max(weight, key=lambda i: (weight[i], -i))
+                    got[r] = (i, rnd, -weight[i], via[i][1])
+            if not got:
+                break
+            for r, h in got.items():
+                home[r] = h
+                for n in self._signal_nets(r):
+                    reach.setdefault(n, set()).add(h[0])
+            left = [r for r in left if r not in got]
+            rnd += 1
+        loose = len(left)
+        wired = 0
+        out: list[_N] = []
+        for i, c in enumerate(kids):
+            mine = sorted(
+                (r for r in home if home[r][0] == i), key=lambda r: (*home[r][1:3], self.fps[r].key)
+            )
+            room = max(0, limit - len(c.own)) if c.wired else limit
+            take = mine[:room]
+            loose += len(mine) - len(take)
+            wired += len(take)
+            vias = {r: f"wired:{home[r][3]}" for r in take}
+            if not take:
+                c.note = c.note or f"split from {b.label}: {why}"
+                out.append(c)
+            elif c.wired:
+                c.own.extend(take)
+                c.via.update(vias)
+                out.append(c)
+            else:
+                name = self.fps[c.anchor].ref if c.anchor is not None else (c.label or c.cid)
+                s = _N("block", cid=self.ids.hashed("sh-", f"{b.sheet}#{self._node_key(c)}"), wired=True)
+                s.label = f"{name} and wired parts"[: model.LABEL_MAX]
+                s.note = f"split from {b.label}: {why}; holds the parts wired to {name}"
+                s.own, s.via, s.children = take, vias, [c]
+                c.parent = s
+                out.append(s)
+        return out, wired, loose
 
     @staticmethod
     def _walk(roots: list[_N]) -> list[_N]:
@@ -705,7 +860,7 @@ class _Proposer:
                 "slack_mm": None,
                 "status": "todo",
                 "origin": "proposer",
-                "note": "",
+                "note": n.note,
             }
             clusters.append(c)
         doc: dict[str, Any] = {

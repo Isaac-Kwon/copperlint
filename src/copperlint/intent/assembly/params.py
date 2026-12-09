@@ -24,8 +24,10 @@ PARAM_DOCS: Final[dict[str, str]] = {
     "beside; in_place",
     "staging.side": "side of the outline where staging slots start (E, S, W, N order)",
     "staging.gap_mm": "(heuristic) gap around a staging slot, mm",
-    "split.start_parts": "(heuristic) proposer's starting split size of a leaf, parts",
-    "split.max_body_share": "(heuristic) widest share of the outline's shorter side a staged body may take",
+    "split.start_parts": "(heuristic) proposer's starting split size of a leaf, parts; the most parts the "
+    "fill puts in one leaf; twice it, the most parts outside any leaf a proposed sheet block may hold",
+    "split.max_body_share": "(heuristic) widest share of the outline's shorter side a staged body may take; "
+    "a proposed sheet block wider than that is split",
     "split.stage_budget": "(heuristic) candidates one staging may spend",
     "split.stage_time_cap_s": "(heuristic) safety-net wall clock per staging, seconds",
     "place.k": "(heuristic) candidate sites offered per body",

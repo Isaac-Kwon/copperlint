@@ -54,6 +54,7 @@ from copperlint.intent.assembly import edits, mirror, model, ties
 from copperlint.intent.assembly import graph as ng
 from copperlint.intent.assembly import regions as rg
 from copperlint.intent.assembly.params import ParamError, Params, from_doc
+from copperlint.intent.assembly.propose import rail_chunks
 from copperlint.rules.builtin._prox import facts_nets
 from copperlint.rules.tokens import resolve
 
@@ -360,6 +361,8 @@ class _Rec:
     conf}]}``; ``None`` without it."""
     room: dict[int, tuple[str, str]] = field(default_factory=lambda: {})
     """Part row -> ``(leaf, master ref)``: a graph dependent left on its block for the leaf's part limit."""
+    split: int = 0
+    """Tied parts the leaf limit sent from their seed's leaf to a satellite leaf (``split_from``)."""
 
 
 _ALT: Final = frozenset({ties.RANK_SHARED_ALT, ties.RANK_REGPIN_ALT})
@@ -374,12 +377,15 @@ def _apply_fill(
     static: BoardStatic,
     facts: Mapping[str, Any],
     out: Authored,
+    limit: int,
 ) -> _Rec:
     """Apply what the fill returned, checked: a part moves only from a block's own members to a new leaf
     under that block (``origin: fill``) or to the planner leaf below it that holds its seed, at most once;
-    anything else is rejected with a warning. Lost ties go to ``ties_lost`` of the cluster holding the seed
-    that lost the part, except shared-rail decap ties (any IC on the rail could take the part), which are
-    only counted. Returns the record the report is made of."""
+    anything else is rejected with a warning. No leaf grows past ``limit`` parts (``split.start_parts``,
+    the proposer's leaf size and the plan check's ``leaf_parts``): the ties beyond it, weakest first, form
+    satellite leaves under the same block, one per rail, noted ``split from <leaf>``. Lost ties go to
+    ``ties_lost`` of the cluster holding the seed that lost the part, except shared-rail decap ties (any IC
+    on the rail could take the part), which are only counted. Returns the record the report is made of."""
     fps = static.footprints
     by_id = {g.id: g for g in offered}
     block_of = {r: g.id for g in offered for r in g.members}
@@ -420,38 +426,51 @@ def _apply_fill(
             continue
         gid = lf.group
         used |= set(sats)
-        if lf.seed in leaf_of:
-            to = leaf_of[lf.seed]
-            leaf = clusters[to]
-            added = [member(gid, t.sat, t) for t in lf.ties]
-            leaf["members"] = sorted([*leaf["members"], *added], key=lambda m: m["id"])
-        else:
-            used.add(lf.seed)
-            to = _leaf_id(gid, fps[lf.seed].ref, taken)
-            made.setdefault(gid, []).append(to)
+        # a leaf holds at most ``limit`` parts, as the proposer's leaves do: the strongest ties stay with
+        # the seed, the rest form satellite leaves on the same block, one per rail (``rail_chunks``)
+        ranked = sorted(lf.ties, key=lambda t: (t.rank, t.sat))
+        have = len(clusters[leaf_of[lf.seed]]["members"]) if lf.seed in leaf_of else 1
+        room = max(0, limit - have)
+        keep, rest = sorted(ranked[:room], key=lambda t: t.sat), ranked[room:]
+
+        def new_leaf(
+            lead: int, ts: Sequence[ties.Tie], lead_tie: ties.Tie | None, note: str, gid: str = gid
+        ) -> str:
+            cid = _leaf_id(gid, fps[lead].ref, taken)
+            made.setdefault(gid, []).append(cid)
             parent = clusters[gid]
-            ms = [member(gid, lf.seed, None), *(member(gid, t.sat, t) for t in lf.ties)]
-            clusters[to] = {
-                "id": to,
+            ms = [member(gid, lead, lead_tie), *(member(gid, t.sat, t) for t in ts)]
+            clusters[cid] = {
+                "id": cid,
                 "label": "",
                 "parent": gid,
                 "kind": parent["kind"],
                 "domain": parent["domain"],
-                "seed": {"id": fps[lf.seed].key, "ref": fps[lf.seed].ref},
+                "seed": {"id": fps[lead].key, "ref": fps[lead].ref},
                 "members": sorted(ms, key=lambda m: m["id"]),
                 "region": None,
                 "order": 0,
                 "slack_mm": None,
                 "status": "todo",
                 "origin": "fill",
-                "note": "",
+                "note": note,
             }
-            holder[lf.seed] = to
+            holder[lead] = cid
             out.filled["leaves"] += 1
             out.filled["parts"] += 1
-        for t in lf.ties:
+            return cid
+
+        if lf.seed in leaf_of:
+            to = leaf_of[lf.seed]
+            leaf = clusters[to]
+            added = [member(gid, t.sat, t) for t in keep]
+            leaf["members"] = sorted([*leaf["members"], *added], key=lambda m: m["id"])
+        else:
+            used.add(lf.seed)
+            to = new_leaf(lf.seed, keep, None, "")
+        for t in keep:
             holder[t.sat] = to
-        out.filled["parts"] += len(lf.ties)
+        out.filled["parts"] += len(keep)
         rec.leaves.append(
             {
                 "leaf": to,
@@ -460,10 +479,31 @@ def _apply_fill(
                 "new": lf.seed not in leaf_of,
                 "add": [
                     {"ref": fps[t.sat].ref, "rule": t.rule, "via": t.via, "on": _on(static, kinds, t)}
-                    for t in lf.ties
+                    for t in keep
                 ],
             }
         )
+        for lead, part in rail_chunks(static, kinds, rest, limit):
+            lead_tie = next(t for t in part if t.sat == lead)
+            others = [t for t in part if t.sat != lead]
+            cid = new_leaf(lead, others, lead_tie, f"split from {to}: over the leaf limit of {limit} parts")
+            for t in others:
+                holder[t.sat] = cid
+            out.filled["parts"] += len(others)
+            rec.leaves.append(
+                {
+                    "leaf": cid,
+                    "block": gid,
+                    "seed": fps[lead].ref,
+                    "new": True,
+                    "split_from": to,
+                    "add": [
+                        {"ref": fps[t.sat].ref, "rule": t.rule, "via": t.via, "on": _on(static, kinds, t)}
+                        for t in part
+                    ],
+                }
+            )
+            rec.split += len(part)
     for gid in by_id:
         c = clusters[gid]
         c["members"] = [m for m in c["members"] if static.index[m["id"]] not in used]
@@ -848,7 +888,9 @@ def author(
         offered, leaf_of = _fill_groups(b)
         if offered:
             res = (fill_fn or ties.fill_leaves)(static, facts, intent, params, offered)
-            rec = _apply_fill(clusters, b, offered, leaf_of, res, static, facts, out)
+            rec = _apply_fill(
+                clusters, b, offered, leaf_of, res, static, facts, out, params.split_start_parts
+            )
             if fill == "graph":
                 g = graph or ng.build_graph(static, facts, intent, params)
                 _graph_fill(clusters, b, leaf_of, rec, static, g, params.split_start_parts, out)
@@ -901,7 +943,7 @@ LOOSE_WHY: Final = ("rejected", "boundary", "bulk", "ambiguous", "room", "no_tie
 def _report(out: Authored, rec: _Rec | None, b: _Builder, static: BoardStatic) -> dict[str, Any]:
     """The fill, part by part, as the written plan has it (every row is read back from ``out.doc``)::
 
-    summary   counts: parts, leaves, new_leaves, lost {why: n}, shared_rail, loose {why: n}, ...
+    summary   counts: parts, leaves, new_leaves, lost {why: n}, shared_rail, split, loose {why: n}, ...
     warnings  every warning, uncut, in order
     lost      {ref, block, master, rule, via, why, in, master_in}: a tie the part did not follow;
               why: boundary (the master is outside the part's block), ambiguous (a regulator rail
@@ -909,8 +951,9 @@ def _report(out: Authored, rec: _Rec | None, b: _Builder, static: BoardStatic) -
               tie won), seed (the part is a seed of its own)
     loose     {block, parts [{ref, why, detail?}]}: own members the fill left on the block; why is
               one of LOOSE_WHY (``room``: a graph dependent whose leaf is at the part limit)
-    leaves    {leaf, block, seed, new, add [{ref, rule, via, on}]}: what the fill added (``on``: the
-              pin net or rail)
+    leaves    {leaf, block, seed, new, split_from?, add [{ref, rule, via, on}]}: what the fill added
+              (``on``: the pin net or rail); ``split_from``: a satellite leaf of parts tied to that leaf's
+              seed that the leaf limit kept out of it (``split`` counts those parts)
     graph     {leaf, block, master, add [{ref, why, conf}]}: what ``fill: graph`` added, with the graph's
               reason and confidence
     mirrors   {mirror, of, by, pairs, skipped}
@@ -967,6 +1010,7 @@ def _report(out: Authored, rec: _Rec | None, b: _Builder, static: BoardStatic) -
                 "new_leaves": out.filled["leaves"],
                 "lost": _counts(d["why"] for d in lost),
                 "shared_rail": rec.shared,
+                "split": rec.split,
                 "loose": _counts(p["why"] for blk in loose for p in blk["parts"]),
             }
         )

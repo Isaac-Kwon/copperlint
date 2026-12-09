@@ -13,7 +13,7 @@ import pytest
 from copperlint.core.model import BoardStatic
 from copperlint.intent import facts as facts_mod
 from copperlint.intent.assembly import model
-from copperlint.intent.assembly.params import DEFAULT
+from copperlint.intent.assembly.params import DEFAULT, Params
 from copperlint.intent.assembly.propose import propose_plan
 from copperlint.intent.facts import extract_facts
 from copperlint.io.kicad_file.reader import parse_board
@@ -151,6 +151,115 @@ def test_wide_body_splits_when_an_outline_is_known() -> None:
     assert len(_blocks(d.doc)) == 1
     _, d2 = _draft(parts, box=(0, 0, 200_000_000, 200_000_000))
     assert _blocks(d2.doc) == []
+
+
+def _sheet_board(n_res: int, *, other_sheet: bool = False) -> list[Any]:
+    """Two ICs on sheet A/B and ``n_res`` resistors there that no rule ties to either (both ends on nets
+    no IC uses); with ``other_sheet`` two more ICs on A/C, so sheet A holds two sub-sheets."""
+    parts = [ic("U1", ["+3V3"], ["S1"], sheet="A/B"), ic("U2", ["+3V3"], ["S2"], sheet="A/B")]
+    parts += [res(f"R{i}", f"N{i}", f"M{i}", sheet="A/B") for i in range(1, n_res + 1)]
+    if other_sheet:
+        parts += [ic("U3", ["+3V3"], ["S3"], sheet="A/C"), ic("U4", ["+3V3"], ["S4"], sheet="A/C")]
+    return parts
+
+
+def _wired_board() -> list[Any]:
+    """Sheet A/B with 25 untied parts: 10 on U1's pin S1 and one behind them, 12 on U2's pin, 2 on
+    nothing."""
+    parts = [ic("U1", ["+3V3"], ["S1"], sheet="A/B"), ic("U2", ["+3V3"], ["S2"], sheet="A/B")]
+    parts += [res(f"R{i}", "S1", f"M{i}", sheet="A/B") for i in range(1, 11)]
+    parts += [res("R11", "M1", "X11", sheet="A/B")]  # behind R1: joins through it
+    parts += [res(f"R{i}", "S2", f"M{i}", sheet="A/B") for i in range(12, 24)]
+    parts += [res(f"R{i}", f"Y{i}", f"Z{i}", sheet="A/B") for i in (24, 25)]  # wired to nothing here
+    return parts
+
+
+def test_a_sheet_block_within_the_limit_stays_whole() -> None:
+    _, d = _draft(_sheet_board(24))  # two leaves' worth of untied parts
+    by = clusters_by_seed(d.doc)
+    sheet = _by_id(d.doc)[by["U1"]["parent"]]
+    assert sheet["id"].startswith("sh-") and by["U2"]["parent"] == sheet["id"]
+    assert len(sheet["members"]) == 24 and d.loose == ()
+    assert not any("split" in n for n in d.notes) and by["U1"]["note"] == ""
+
+
+def test_a_sheet_block_over_the_limit_splits_into_its_ic_clusters() -> None:
+    _, d = _draft(_sheet_board(25))
+    by = clusters_by_seed(d.doc)
+    assert not any(c["id"].startswith("sh-") for c in d.doc["clusters"])
+    assert by["U1"]["parent"] is None and by["U2"]["parent"] is None  # each IC's cluster stands alone
+    for u in ("U1", "U2"):
+        assert by[u]["note"] == "split from sheet sB: 25 parts outside any leaf, over 24 (2 leaves)"
+    assert len(d.loose) == 25  # wired to neither IC: the fill places them
+    assert [n for n in d.notes if "split" in n] == [
+        "sheet sB (/sA/sB): split, 25 parts outside any leaf, over 24 (2 leaves); 2 clusters take its "
+        "place, 0 of its 25 untied parts with the cluster they are wired to, 25 to the fill"
+    ]
+    model.validate(d.doc)
+
+
+def test_a_split_sheet_keeps_the_parts_wired_to_an_ic_with_it() -> None:
+    static, d = _draft(_wired_board())
+    by = clusters_by_seed(d.doc)
+    ids = _by_id(d.doc)
+    b1, b2 = ids[by["U1"]["parent"]], ids[by["U2"]["parent"]]
+    assert b1["id"].startswith("sh-") and b1["parent"] is None and b1["label"] == "U1 and wired parts"
+    assert refs(b1) == sorted(f"R{i}" for i in range(1, 12))
+    assert {m["via"] for m in b1["members"] if m["ref"] != "R11"} == {"wired:S1"}
+    assert next(m for m in b1["members"] if m["ref"] == "R11")["via"] == "wired:M1"
+    assert refs(b2) == sorted(f"R{i}" for i in range(12, 24))
+    assert b1["note"] == (
+        "split from sheet sB: 25 parts outside any leaf, over 24 (2 leaves); holds the parts wired to U1"
+    )
+    assert sorted(static.footprints[r].ref for r in d.loose) == ["R24", "R25"]
+    model.validate(d.doc)
+
+
+def test_a_cluster_takes_at_most_a_leaf_of_wired_parts() -> None:
+    parts = [ic("U1", ["+3V3"], ["S1"], sheet="A/B"), ic("U2", ["+3V3"], ["S2"], sheet="A/B")]
+    parts += [res(f"R{i}", "S1", f"M{i}", sheet="A/B") for i in range(1, 27)]
+    _, d = _draft(parts)
+    by = clusters_by_seed(d.doc)
+    block = _by_id(d.doc)[by["U1"]["parent"]]
+    assert len(block["members"]) == 12 and len(d.loose) == 14
+    assert by["U2"]["parent"] is None and by["U2"]["note"].startswith("split from sheet sB: 26 parts")
+
+
+def test_a_split_sub_sheet_leaves_its_clusters_in_the_parent_sheet() -> None:
+    _, d = _draft(_sheet_board(25, other_sheet=True))
+    by = clusters_by_seed(d.doc)
+    ids = _by_id(d.doc)
+    top = ids[by["U1"]["parent"]]
+    assert top["id"].startswith("sh-") and top["parent"] is None and top["members"] == []
+    assert by["U2"]["parent"] == top["id"]
+    sub = ids[by["U3"]["parent"]]
+    assert sub["parent"] == top["id"] and by["U4"]["parent"] == sub["id"]  # A/C is within the limit
+    assert len(d.loose) == 25  # not handed to sheet A: the parent block would only grow
+
+
+def test_a_sheet_block_wider_than_the_body_share_splits() -> None:
+    parts = _sheet_board(2)
+    _, d = _draft(parts, box=(0, 0, 200_000_000, 200_000_000))
+    assert any(c["id"].startswith("sh-") for c in d.doc["clusters"])
+    _, small = _draft(parts, box=(0, 0, 2_000_000, 2_000_000))
+    assert not any(c["id"].startswith("sh-") for c in small.doc["clusters"])
+    note = clusters_by_seed(small.doc)["U1"]["note"]
+    assert note.startswith("split from sheet sB: body ") and "50 % of the outline's shorter side" in note
+
+
+def test_the_sheet_split_is_deterministic() -> None:
+    static, facts, intent = build([*_wired_board(), *_sheet_board(0, other_sheet=True)[2:]])
+    texts = {
+        model.dumps(propose_plan(static, f, intent, DEFAULT, None, board_file="b").doc)
+        for f in (facts, _shuffled(facts, 1), _shuffled(facts, 2))
+    }
+    assert len(texts) == 1
+    assert any("split" in c["note"] for c in model.loads(next(iter(texts)))["clusters"])
+
+
+def test_the_sheet_split_follows_the_split_params() -> None:
+    _, d = _draft(_sheet_board(25), params=Params(split_start_parts=13))
+    assert any(c["id"].startswith("sh-") for c in d.doc["clusters"]) and d.loose == ()
 
 
 # AS-10 ------------------------------------------------------------------------------------------------
