@@ -185,7 +185,7 @@ class Pad:
     roundrect_ratio_ppm: int = 0
     """Corner radius / min(size) in parts per million (roundrect, chamfered_rect)."""
     primitives: tuple[Polygon, ...] = ()
-    """Custom pad shape, pad-local frame."""
+    """Custom pad polygon primitives, pad-local frame of the top-side library view (as ``at``)."""
     uuid: str | None = None
     zone_connect: PadZoneConnect = "inherit"
     """Pad override of the zone connection mode (file: 0 none, 1 thermal, 2 solid, 3 THT only)."""

@@ -1,0 +1,25 @@
+{
+  "by_rule": {
+    "count": 0,
+    "instances_checked": 8,
+    "instances_fired": 0,
+    "magnitude": 0.0
+  },
+  "rule": "HARD-PAD-SHORT",
+  "ruleset_entry": {
+    "params": {
+      "exempt": {
+        "source": "instance only: the two parts (or every pair of the part) are meant to share copper, e.g. two footprints drawn as one net tie; set by a limits entry",
+        "value": false
+      },
+      "min_penetration_mm": {
+        "source": "(heuristic) pad outlines are rounded to 1 nm after rotation and arcs are drawn to about 1 um, so pads that only touch can overlap by a few nm; anything deeper is copper on copper",
+        "value": 0.001
+      }
+    },
+    "status": "ran",
+    "tier": "HARD",
+    "version": 1
+  },
+  "violations": []
+}

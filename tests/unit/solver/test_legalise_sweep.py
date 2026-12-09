@@ -97,14 +97,15 @@ def test_a_site_at_the_current_rotation_wins_over_a_turn() -> None:
 # ----------------------------------------------------------------------------- parts that start off the board
 
 PINNED = {
-    "C1": (21_000_000, -9_680_000, 270_000),
+    "C1": (24_430_000, -6_400_000, 270_000),
     "C2": (28_900_000, -17_600_000, 180_000),
     "U1": (32_000_000, -30_000_000, 90_000),
     "U2": (32_000_000, -27_000_000, 90_000),
     "U4": (32_000_000, -24_000_000, 90_000),
     "Y1": (32_000_000, -21_000_000, 180_000),
 }
-"""Final poses of the scenario below, recorded before the site search was sped up (same on every run)."""
+"""Final poses of the scenario below, recorded before the site search was sped up (same on every run). C1
+moved once since: its old site put its plated pad 1 on C9's pad (a HARD-PAD-SHORT)."""
 
 
 def _off_board() -> tuple[Evaluator, Any, list[dict[str, Any]], list[int]]:
