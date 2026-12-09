@@ -444,6 +444,23 @@ def test_search_starts_no_pdf_extraction_that_could_outlast_the_budget(
     assert got.head["documents_unsearched"] == 1 and got.rows == []
 
 
+def test_a_pdf_left_for_the_budget_is_searched_once_it_has_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = make_project(tmp_path)
+    clear_caches()
+    monkeypatch.setattr(pd, "pdf_support_installed", lambda: True)
+    monkeypatch.setattr(pd, "_read_units", lambda p, s: ([(1, "Cover"), (2, "ground tie at the pin")], None))
+    monkeypatch.setattr(ds, "SEARCH_BUDGET_S", pd.PDF_TIMEOUT_S - 1)
+    first = ds.view(root, {"query": "ground tie", "kind": "datasheet"})
+    assert first.head["documents_unsearched"] == 1 and first.rows == []
+    assert ds.view(root, {"query": "ground tie", "kind": "datasheet"}).state == first.state  # result reused
+    ds.view(root, {"path": "docs/part.pdf"})  # what the note says to do: read it by path
+    again = ds.view(root, {"query": "ground tie", "kind": "datasheet"})
+    assert "documents_unsearched" not in again.head and [r["page"] for r in again.rows] == [2]
+    assert again.state != first.state  # a cursor into the first result expires
+
+
 def test_listing_does_not_touch_the_text_cache(tmp_path: Path) -> None:
     root = make_project(tmp_path)
     clear_caches()

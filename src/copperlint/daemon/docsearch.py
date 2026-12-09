@@ -421,15 +421,16 @@ def _snippet(lines: list[str], terms: list[str]) -> str:
     return ("..." if a else "") + cut + ("..." if a + SNIPPET_CHARS < len(text) else "")
 
 
-def search(root: Path, rows: list[JsonDict], query: str) -> tuple[JsonDict, list[JsonDict]]:
-    """``(head, hits)``: sections of the given listed documents that have the query's terms."""
+def search(root: Path, rows: list[JsonDict], query: str) -> tuple[JsonDict, list[JsonDict], list[str]]:
+    """``(head, hits, waiting)``: sections of the given listed documents that have the query's terms, and
+    the PDFs it left for the budget (not extracted yet)."""
     terms = _terms(query)
     if not terms:
         raise pd.DocPathError("query: needs at least one word")
     phrase = " ".join(query.replace('"', " ").split()).casefold()
     deadline = time.monotonic() + SEARCH_BUDGET_S
     cands: list[tuple[int, int, str, int, JsonDict]] = []
-    searched, skipped = 0, []
+    searched, skipped, waiting = 0, [], []
     for r in rows:
         if not r["readable"]:
             continue
@@ -443,6 +444,7 @@ def search(root: Path, rows: list[JsonDict], query: str) -> tuple[JsonDict, list
             and deadline - time.monotonic() < pd.PDF_TIMEOUT_S
         ):
             skipped.append(r["path"])
+            waiting.append(r["path"])
             continue
         units, err = pd.read_units(real)
         if err is not None:
@@ -480,7 +482,7 @@ def search(root: Path, rows: list[JsonDict], query: str) -> tuple[JsonDict, list
     head["hits_total"] = len(hits)
     if len(hits) > MAX_HITS:
         head["hits_cut"] = len(hits) - MAX_HITS
-    return head, hits[:MAX_HITS]
+    return head, hits[:MAX_HITS], waiting
 
 
 def _find_section(secs: list[Section], sid: str | None, heading: str | None) -> tuple[Section, list[Section]]:
@@ -550,7 +552,20 @@ def read_document(root: Path, f: JsonDict) -> View:
     return View("chunks", head, chunks, _state("doc", rel, pd.file_key(real, real.stat())))
 
 
-_HITS: OrderedDict[str, tuple[JsonDict, list[JsonDict]]] = OrderedDict()
+_HITS: OrderedDict[str, tuple[JsonDict, list[JsonDict], tuple[str, ...]]] = OrderedDict()
+
+
+def _has_text_now(root: Path, waiting: tuple[str, ...]) -> bool:
+    """Whether a PDF a search left for the budget is extracted now (say after a read by path)."""
+    for rel in waiting:
+        try:
+            if pd.units_cached(pd.resolve(root, rel)):
+                return True
+        except pd.DocPathError:
+            continue
+    return False
+
+
 _SECTION_ID = re.compile(r"[0-9a-f]{6}\.(?:[0-9a-f]{6}|p[0-9]{1,5})")
 
 
@@ -588,16 +603,21 @@ def view(root: Path, f: JsonDict) -> View:
                 sig.append((r["path"], pd.file_key(root / r["path"], (root / r["path"]).stat())))
             except OSError:
                 sig.append((r["path"], None))
-        state = _state("q", f["query"], sig)
+        base = _state("q", f["query"], sig)
         with pd.LOCK:
-            done = _HITS.get(state)
+            done = _HITS.get(base)
+        if done is not None and _has_text_now(root, done[2]):
+            done = None  # a PDF it left for the budget has text now: search again
         if done is None:  # later pages of one search reuse its result instead of searching again
-            done = search(root, scope, f["query"])
+            head, hits, waiting = search(root, scope, f["query"])
+            done = (head, hits, tuple(waiting))
             with pd.LOCK:
-                _HITS[state] = done
+                _HITS[base] = done
+                _HITS.move_to_end(base)
                 while len(_HITS) > 8:
                     _HITS.popitem(last=False)
-        return View("hits", done[0], done[1], state, 20)
+        # the documents it searched are part of what it shows: a new search expires an older cursor
+        return View("hits", done[0], done[1], _state(base, done[2]), 20)
     if section is not None:
         return read_section(root, f)
     if f.get("path"):
