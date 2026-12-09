@@ -19,6 +19,7 @@ from copperlint.daemon import client
 
 DAEMON_SCHEMA = "copperlint/daemon@0"
 ALLOWED_HOSTS = ("127.0.0.1", "localhost")
+STAGE_PROFILE_MODES = ("off", "connect", "dynamic")
 
 
 class ConfigError(ValueError):
@@ -107,6 +108,11 @@ class Config:
     mcp_escalate_non_improving: int = 5
     mcp_escalate_rollbacks: int = 3
     mcp_structured_content: bool = True
+    mcp_stage_profiles: str = "off"
+    """``[mcp] stage_profiles``: ``off`` (every client lists every tool), ``connect`` (a client may ask for a
+    stage tool set at connection) or ``dynamic`` (a client that names none follows the board's flow stage)."""
+    chat_stage_tools: bool = True
+    """``[chat] stage_tools``: each chat role is offered only its stage's tools (within its permissions)."""
     overlays_top: int = 50
     overlays_auto_refresh_on_step: bool = True
     overlays_auto_refresh_on_edit: bool = False
@@ -156,6 +162,9 @@ def load_config(path: Path | None) -> Config:
             cfg.warnings.append(f"config key {key!r} has the wrong type")
             continue
         setattr(cfg, key, want(value))
+    if cfg.mcp_stage_profiles not in STAGE_PROFILE_MODES:
+        cfg.warnings.append(f"mcp.stage_profiles must be one of {', '.join(STAGE_PROFILE_MODES)}; using off")
+        cfg.mcp_stage_profiles = "off"
     return cfg
 
 

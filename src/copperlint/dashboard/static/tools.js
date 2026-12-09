@@ -341,6 +341,7 @@ async function openAgentSetup() {
   copyJson.addEventListener("click", () => ctx.copyText(v.json));
   body.push(el("details", {}, el("summary", { text: "Another MCP client" }),
     el("p", { class: "muted small", text: "Paste this into the client's MCP server configuration." }),
-    el("pre", { class: "entry-text", text: v.json }), el("div", { class: "row-actions" }, copyJson)));
+    el("pre", { class: "entry-text", text: v.json }), el("div", { class: "row-actions" }, copyJson),
+    el("p", { class: "muted small", text: v.profiles })));
   frame("Connect a coding agent", ...body);
 }

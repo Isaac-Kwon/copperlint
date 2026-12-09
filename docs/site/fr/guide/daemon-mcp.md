@@ -1,5 +1,5 @@
 ---
-translates: abcc98014912
+translates: 2fd0ce412214
 ---
 
 # Démon et MCP pour les agents de codage
@@ -79,6 +79,62 @@ Le serveur propose 27 outils :
 Les outils qui ne différaient que par un argument sont devenus un seul outil avec cet argument. Les anciens noms
 (`get_violation`, `preview_actions`, `begin`, `commit`, `rollback`, `revert_to`, `render_overlays`, `clear_overlays`) ne sont plus listés,
 mais un appel sous l'un d'eux fonctionne toujours avec ses anciens arguments : les prompts et scripts enregistrés continuent de marcher.
+
+### Jeux d'outils par étape
+
+Un modèle choisit mieux dans une liste courte. copperlint peut ne donner à un client MCP que les outils d'une étape :
+les outils communs (`list_sessions`, `open_session`, `get_board_summary`, `get_flow`, `get_job`, `cancel_job`,
+`request_human_checkpoint`, `select_in_kicad`) plus ceux de son profil.
+
+| Profil | Ajoute aux outils communs | `tools/list` |
+| --- | --- | --- |
+| `planner` | `get_lint_report`, `get_components`, `get_pins`, `get_facts`, `get_board_digest`, `get_project_docs`, `get_netgraph`, `get_planner_context`, `propose_intent`, `get_assembly`, `propose_assembly` | 19 outils, 19.0 kB |
+| `placer` | `get_lint_report`, `get_components`, `get_pins`, `get_facts`, `apply_actions`, `apply_fix`, `transaction`, `overlays`, `run_placer`, `run_drc`, `export_copy` | 19 outils, 15.2 kB |
+| `assembly` | `get_lint_report`, `get_components`, `get_assembly`, `assembly_step`, `propose_assembly`, `overlays`, `export_copy` | 15 outils, 14.9 kB |
+| `all` (par défaut) | tous les outils | 27 outils, 27.0 kB |
+
+La skill `copperlint-planner` a besoin de `planner`, `copperlint-placer` de `placer`, le prompt `assemble_board`
+d'`assembly`, et `copperlint-flow` de `all` (ou de `dynamic`, voir plus bas).
+
+Les jeux d'outils par étape sont désactivés tant que vous ne les activez pas : *Settings* dans la fenêtre copperlint,
+*Stage tool sets for coding agents*, ou `stage_profiles` dans la section `[mcp]` de `config.toml`.
+
+- `off` (par défaut) : chaque client voit tous les outils. Un client qui demande un profil reçoit quand même tous les
+  outils ; les instructions du serveur le disent, et le journal du démon le dit une fois.
+- `connect` : un client demande son profil à la connexion. Sans profil, il reçoit `all`.
+- `dynamic` : comme `connect`, et un client qui ne demande aucun profil suit l'étape du parcours de sa carte :
+  `planner` jusqu'à l'étape approve, `planner` et `assembly` à l'étape assemble, `placer` à partir de l'étape place et
+  sur une carte terminée. Quand l'étape change, la réponse suivante du serveur à ce client commence par
+  `notifications/tools/list_changed`, envoyée comme un court flux d'événements avant la réponse ; aucun flux ne reste
+  ouvert. Un client qui n'accepte que du JSON voit la nouvelle liste à son prochain `tools/list`. Seuls ces clients
+  reçoivent `tools.listChanged: true` dans les capacités du serveur.
+
+Un client demande un profil ainsi :
+
+```bash
+claude mcp add copperlint-planner -- copperlint mcp-stdio --profile planner
+copperlint mcp-config --profile placer          # la même chose pour les autres clients
+```
+
+En HTTP, c'est `/mcp?profile=planner`, ou l'en-tête `Copperlint-Profile: planner`. Un profil inconnu est refusé à la
+connexion. L'appel d'un outil hors de la liste est refusé avec l'erreur `not_in_profile`, qui nomme le jeu d'outils du
+client, celui qui contient l'outil et comment se connecter pour l'obtenir (`--profile placer`, ou `all` pour tous les
+outils). Un ancien nom d'outil suit l'outil qu'il est devenu : `begin` est un appel de `transaction`, il fait donc
+partie de `placer`. Un réglage modifié s'applique aux clients qui se connectent ensuite.
+
+La fenêtre enregistre ses *Settings* dans `settings.json`, dans le dossier de données du démon. Une valeur enregistrée
+là l'emporte sur la même clé dans `config.toml` :
+
+```toml
+[mcp]
+stage_profiles = "connect"   # off | connect | dynamic
+
+[chat]
+stage_tools = true           # les jeux d'outils du chat IA, voir chat IA
+```
+
+`GET /api/v1/settings` liste les réglages et `POST /api/v1/settings` avec `{"values": {"mcp.stage_profiles":
+"dynamic"}}` les modifie ; les deux n'acceptent que la connexion de la fenêtre.
 
 Les agents n'optimisent que ce que le rapport mesure. `apply_actions` avec `dry_run: true` est un essai à blanc qui donne le
 score avant et après ; sans lui, `apply_actions` applique une étape (une entrée dans l'historique d'annulation de KiCad) et

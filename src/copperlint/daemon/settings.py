@@ -1,0 +1,144 @@
+"""Settings a person changes in the copperlint window (the Settings dialog), on top of ``config.toml``.
+
+A few config keys are offered in the window. A change applies to the running daemon at once and is saved in
+``settings.json`` in the daemon's data folder, which is read at the next start and wins over the same key in
+``config.toml``. Only the window's login may change them (a person's choice, not an agent's).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import tempfile
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Final
+
+from copperlint.daemon.errors import ServiceError
+from copperlint.daemon.runtime import STAGE_PROFILE_MODES, Config, Paths
+
+SETTINGS_SCHEMA: Final = "copperlint/settings@0"
+FILE_NAME: Final = "settings.json"
+
+
+@dataclass(frozen=True)
+class Setting:
+    key: str
+    """Dotted, as in ``config.toml`` (``[mcp] stage_profiles`` is ``mcp.stage_profiles``)."""
+    attr: str
+    """The ``Config`` field."""
+    default: Any
+    choices: tuple[str, ...] = ()
+    """For a text setting; empty for a boolean one."""
+    description: str = ""
+
+
+USER_SETTINGS: Final = (
+    Setting(
+        "mcp.stage_profiles",
+        "mcp_stage_profiles",
+        "off",
+        STAGE_PROFILE_MODES,
+        "Stage tool sets for MCP clients (Claude Code and others). off: every client sees every tool. "
+        "connect: a client may ask for the tools of one stage when it connects (profile planner, placer "
+        "or assembly; all is every tool). dynamic: as connect, and a client that asks for none sees the "
+        "tools of the board's current flow stage, switching as the flow moves on. Applies to new "
+        "connections.",
+    ),
+    Setting(
+        "chat.stage_tools",
+        "chat_stage_tools",
+        True,
+        (),
+        "Stage tool sets in the AI chat. On: each role is offered only the tools of its stage (the Flow "
+        "role: those of the board's current stage), within what the role may do. Off: each role is "
+        "offered every tool it may use. Applies to the next message.",
+    ),
+)
+BY_KEY: Final = {s.key: s for s in USER_SETTINGS}
+
+
+def path(paths: Paths) -> Path:
+    return paths.data_dir / FILE_NAME
+
+
+def _check(s: Setting, value: Any) -> Any:
+    if s.choices:
+        if not isinstance(value, str) or value not in s.choices:
+            raise ServiceError("invalid_arguments", f"{s.key} must be one of {', '.join(s.choices)}")
+        return value
+    if not isinstance(value, bool):
+        raise ServiceError("invalid_arguments", f"{s.key} must be true or false")
+    return value
+
+
+def _read(paths: Paths) -> dict[str, Any]:
+    try:
+        doc = json.loads(path(paths).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    vals = doc.get("values") if isinstance(doc, dict) else None
+    return dict(vals) if isinstance(vals, dict) else {}  # pyright: ignore[reportUnknownArgumentType]
+
+
+def apply_saved(paths: Paths, config: Config) -> None:
+    """Put the window's saved choices into ``config`` (a bad or unknown value is skipped with a warning)."""
+    for key, value in sorted(_read(paths).items()):
+        s = BY_KEY.get(key)
+        if s is None:
+            config.warnings.append(f"{FILE_NAME}: unknown setting {key!r}")
+            continue
+        try:
+            setattr(config, s.attr, _check(s, value))
+        except ServiceError as exc:
+            config.warnings.append(f"{FILE_NAME}: {exc.message}")
+
+
+def view(paths: Paths, config: Config) -> dict[str, Any]:
+    saved = _read(paths)
+    return {
+        "file": str(path(paths)),
+        "settings": [
+            {
+                "key": s.key,
+                "value": getattr(config, s.attr),
+                "default": s.default,
+                "choices": list(s.choices) or None,
+                "saved": s.key in saved,
+                "description": s.description,
+            }
+            for s in USER_SETTINGS
+        ],
+    }
+
+
+def update(paths: Paths, config: Config, changes: Mapping[str, Any]) -> dict[str, Any]:
+    """Check every change first (all or nothing), apply them to ``config``, save, and return the view."""
+    if not changes:
+        raise ServiceError("invalid_arguments", "no settings given")
+    checked: dict[str, Any] = {}
+    for key, value in changes.items():
+        s = BY_KEY.get(key)
+        if s is None:
+            raise ServiceError("invalid_arguments", f"unknown setting {key!r}; settings: {', '.join(BY_KEY)}")
+        checked[key] = _check(s, value)
+    saved = _read(paths)
+    saved.update(checked)
+    _write(path(paths), {"schema": SETTINGS_SCHEMA, "values": dict(sorted(saved.items()))})
+    for key, value in checked.items():
+        setattr(config, BY_KEY[key].attr, value)
+    return view(paths, config)
+
+
+def _write(target: Path, doc: Mapping[str, Any]) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".settings-", suffix=".tmp", dir=target.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(doc, f, indent=2, sort_keys=True)
+            f.write("\n")
+        os.replace(tmp, target)
+    except OSError as exc:
+        Path(tmp).unlink(missing_ok=True)
+        raise ServiceError("internal", f"cannot save {target}: {exc}") from exc

@@ -94,6 +94,42 @@ export function documentFileProblem(file) {
   return "";
 }
 
+const SETTING_TEXT = {
+  "mcp.stage_profiles": {
+    label: "Stage tool sets for coding agents (MCP)",
+    help: "A model that sees only the tools of its stage chooses better and reads a shorter tool list. Applies to agents that connect after the change.",
+    options: {
+      off: "Off: every agent sees every tool",
+      connect: "On: an agent connected with --profile planner, placer or assembly sees only that stage's tools",
+      dynamic: "Follow the flow: as On, and an agent connected without a profile sees the tools of the board's current stage",
+    },
+  },
+  "chat.stage_tools": {
+    label: "AI chat: offer each role only the tools of its stage",
+    help: "Off: each role is offered every tool it may use. The Flow role follows the board's current stage. Applies from the next message.",
+  },
+};
+
+/** The rows of the Settings dialog from GET /api/v1/settings: a select for a setting with choices, else a
+ * checkbox. Unknown settings show with the daemon's own description. */
+export function settingsRows(doc) {
+  if (!doc || !Array.isArray(doc.settings)) return [];
+  return doc.settings.map((s) => {
+    const text = SETTING_TEXT[s.key] || {};
+    const choices = Array.isArray(s.choices) ? s.choices : null;
+    return {
+      key: s.key,
+      kind: choices ? "select" : "check",
+      label: text.label || s.key,
+      help: text.help || s.description || "",
+      value: s.value,
+      changed: s.value !== s.default,
+      defaultText: choices ? `Default: ${s.default}.` : `Default: ${s.default ? "on" : "off"}.`,
+      options: choices ? choices.map((c) => ({ value: c, label: text.options?.[c] || c })) : [],
+    };
+  });
+}
+
 /** The coding agent setup panel from GET /api/v1/agent-setup. */
 export function agentSetupView(st) {
   if (!st) return null;
@@ -110,5 +146,6 @@ export function agentSetupView(st) {
       : { state: "done", text: skills.length ? "Every copperlint skill is installed." : "No skills found in this copperlint.", missing },
     json: JSON.stringify(st.json ?? {}, null, 2),
     command: st.claude_command || "",
+    profiles: `Stage tool sets: add "--profile", "planner" (or ${(st.profiles || ["placer", "assembly"]).filter((p) => p !== "planner" && p !== "all").join(", ")}) to the args to give a client only that stage's tools. It takes effect when Settings > Stage tool sets for coding agents is on.`,
   };
 }

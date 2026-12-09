@@ -29,6 +29,7 @@ from copperlint.daemon.runtime import (
     spawn_daemon,
     wait_for_daemon,
 )
+from copperlint.mcp.schemas import PROFILE_NAMES
 
 EXIT_OK = 0
 EXIT_ERROR = 2
@@ -53,6 +54,12 @@ def add_parsers(sub: Any) -> None:
     a.add_argument("--no-browser", action="store_true", help="same as --print-url")
     ms = sub.add_parser("mcp-stdio", help="MCP over stdio for coding agents (proxies to the daemon)")
     ms.add_argument("--no-start", action="store_true", help="fail instead of starting the daemon")
+    ms.add_argument(
+        "--profile",
+        choices=PROFILE_NAMES,
+        default=None,
+        help="list only one stage's tools (while the setting mcp.stage_profiles is on); default all",
+    )
     pa = sub.add_parser("plugin-action", help="run one KiCad toolbar action (called by the plugin scripts)")
     pa.add_argument("action", choices=("start", "lint", "show", "clear"))
     pa.add_argument(
@@ -69,6 +76,12 @@ def add_parsers(sub: Any) -> None:
     m = sub.add_parser("mcp-config", help="print the MCP client configuration")
     m.add_argument(
         "--http", action="store_true", help="direct HTTP config with the current token (changes on restart)"
+    )
+    m.add_argument(
+        "--profile",
+        choices=PROFILE_NAMES,
+        default=None,
+        help="configure one stage's tool set (see mcp-stdio)",
     )
 
 
@@ -90,9 +103,9 @@ def run(ns: argparse.Namespace) -> int:
     if ns.command == "mcp-stdio":
         from copperlint.mcp.stdio import main as stdio_main
 
-        return stdio_main(start=not ns.no_start)
+        return stdio_main(start=not ns.no_start, profile=ns.profile)
     if ns.command == "mcp-config":
-        return cmd_mcp_config(ns.http)
+        return cmd_mcp_config(ns.http, profile=ns.profile)
     if ns.command == "plugin-action":
         from copperlint.daemon.plugin import run_action, run_action_with_progress
 
@@ -118,6 +131,9 @@ def cmd_serve(port: int | None, detach: bool, idle_exit: float | None) -> int:
     paths = Paths.from_env()
     try:
         config = load_config(paths.config_path)
+        from copperlint.daemon.settings import apply_saved
+
+        apply_saved(paths, config)  # the window's Settings choices win over config.toml
         if port is not None:
             config.port = port
         if idle_exit is not None:
@@ -272,12 +288,16 @@ def open_ui(
     return EXIT_OK
 
 
-def mcp_stdio_command(which: Callable[[str], str | None] = shutil.which) -> list[str]:
+def mcp_stdio_command(
+    which: Callable[[str], str | None] = shutil.which, profile: str | None = None
+) -> list[str]:
     """The command an MCP client runs: ``copperlint mcp-stdio`` when ``copperlint`` is on ``PATH``, else
-    the interpreter form that also works from a ``uv`` checkout, where the script is not on ``PATH``."""
+    the interpreter form that also works from a ``uv`` checkout, where the script is not on ``PATH``.
+    ``profile`` adds ``--profile NAME`` (one stage's tool set)."""
+    tail = ["--profile", profile] if profile else []
     if which("copperlint"):
-        return ["copperlint", "mcp-stdio"]
-    return [sys.executable, "-m", "copperlint", "mcp-stdio"]
+        return ["copperlint", "mcp-stdio", *tail]
+    return [sys.executable, "-m", "copperlint", "mcp-stdio", *tail]
 
 
 def _shell_word(word: str) -> str:
@@ -286,12 +306,20 @@ def _shell_word(word: str) -> str:
     return shlex.quote(word)
 
 
-def cmd_mcp_config(http: bool, which: Callable[[str], str | None] = shutil.which) -> int:
+def cmd_mcp_config(
+    http: bool, which: Callable[[str], str | None] = shutil.which, profile: str | None = None
+) -> int:
     if not http:
-        cmd = mcp_stdio_command(which)
+        cmd = mcp_stdio_command(which, profile)
         print("Claude Code:\n  claude mcp add copperlint -- " + " ".join(_shell_word(w) for w in cmd) + "\n")
         print("Generic JSON:")
         print(json.dumps({"mcpServers": {"copperlint": {"command": cmd[0], "args": cmd[1:]}}}, indent=2))
+        if profile:
+            print(
+                f"\nThe {profile} tool set applies only while the copperlint setting mcp.stage_profiles "
+                "is connect or dynamic (Settings in the copperlint window); while it is off every tool is "
+                "listed."
+            )
         return EXIT_OK
     try:
         info = ensure_daemon(Paths.from_env())
@@ -299,6 +327,6 @@ def cmd_mcp_config(http: bool, which: Callable[[str], str | None] = shutil.which
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_ERROR
     print("warning: the URL port and the token below change every time the daemon restarts.")
-    print(f"url: {info.url}/mcp")
+    print(f"url: {info.url}/mcp" + (f"?profile={profile}" if profile else ""))
     print(f"Authorization: Bearer {info.token}")
     return EXIT_OK

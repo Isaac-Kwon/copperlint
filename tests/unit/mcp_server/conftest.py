@@ -39,6 +39,11 @@ class Http:
     body: bytes
 
     def json(self) -> Any:
+        """The JSON-RPC answer; of a short event stream (a notification first), its last message."""
+        if self.headers.get("content-type", "").startswith("text/event-stream"):
+            from copperlint.mcp.stdio import sse_messages
+
+            return json.loads(sse_messages(self.body.decode("utf-8"))[-1])
         return json.loads(self.body)
 
 
@@ -50,6 +55,8 @@ class McpClient:
     version: str | None = None
     next_id: int = 1
     results: list[dict[str, Any]] = field(default_factory=lambda: [])
+    path: str = "/mcp"
+    """The endpoint with its query (``/mcp?profile=planner``)."""
 
     def http(self, *args: Any, **kw: Any) -> Http:
         """One request; a connection refused or reset before any answer (a loaded machine) is retried."""
@@ -76,7 +83,7 @@ class McpClient:
     ) -> Http:
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
         try:
-            conn.putrequest(method, "/mcp", skip_host=True, skip_accept_encoding=True)
+            conn.putrequest(method, self.path, skip_host=True, skip_accept_encoding=True)
             conn.putheader("Host", host or f"127.0.0.1:{self.port}")
             tok = self.token if bearer == "default" else bearer
             if tok is not None:

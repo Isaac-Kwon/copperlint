@@ -8,7 +8,7 @@ Every schema is self contained (``$defs`` are embedded, only the ones a tool use
 from __future__ import annotations
 
 import copy
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Final
 
@@ -1462,6 +1462,128 @@ def alias_args(name: str, args: Mapping[str, Any]) -> tuple[str, dict[str, Any]]
     return a.tool, out
 
 
+# ---- stage tool sets (profiles) ------------------------------------------------------------------------
+#
+# A model may see only the tools of its stage: a profile is the common tools plus one stage's tools. Whether
+# they apply is the user's choice (``mcp.stage_profiles`` for MCP clients, ``chat.stage_tools`` for the chat).
+# Membership is by listed tool; an old name (an alias) belongs wherever the tool it became belongs.
+
+PROFILE_COMMON: Final[tuple[str, ...]] = (
+    "list_sessions",
+    "open_session",
+    "get_board_summary",
+    "get_flow",
+    "get_job",
+    "cancel_job",
+    "request_human_checkpoint",
+    "select_in_kicad",
+)
+"""In every profile: attach to a board, see where it stands, wait for or stop a job, ask the person, show
+parts in KiCad."""
+
+STAGE_PROFILES: Final[dict[str, tuple[str, ...]]] = {
+    # the copperlint-planner skill and the plan_board prompt: read, cite, propose; never move a part
+    "planner": (
+        "get_lint_report",
+        "get_components",
+        "get_pins",
+        "get_facts",
+        "get_board_digest",
+        "get_project_docs",
+        "get_netgraph",
+        "get_planner_context",
+        "propose_intent",
+        "get_assembly",
+        "propose_assembly",
+    ),
+    # the copperlint-placer skill and the place_board prompt: read, preview, apply, run the placer and DRC
+    "placer": (
+        "get_lint_report",
+        "get_components",
+        "get_pins",
+        "get_facts",
+        "apply_actions",
+        "apply_fix",
+        "transaction",
+        "overlays",
+        "run_placer",
+        "run_drc",
+        "export_copy",
+    ),
+    # the assemble_board prompt: one cluster at a time; plan edits only split / merge / skip
+    "assembly": (
+        "get_lint_report",
+        "get_components",
+        "get_assembly",
+        "assembly_step",
+        "propose_assembly",
+        "overlays",
+        "export_copy",
+    ),
+}
+"""Each stage's own tools (``PROFILE_COMMON`` comes on top)."""
+
+PROFILE_NAMES: Final = (*STAGE_PROFILES, "all")
+"""What a client may ask for; ``all`` (every tool) is the default."""
+
+STAGE_OF_FLOW: Final[dict[str, tuple[str, ...]]] = {
+    "parts": ("planner",),
+    "outline": ("planner",),
+    "fab": ("planner",),
+    "datasheets": ("planner",),
+    "plan": ("planner",),
+    "approve": ("planner",),
+    "assemble": ("planner", "assembly"),  # the plan is authored (planner), then run (assembly)
+    "place": ("placer",),
+    "refine": ("placer",),
+    "edges": ("placer",),
+    "check": ("placer",),
+}
+"""The profiles a flow stage (``get_flow`` ``current``) needs; a finished board (``current`` null) is the
+placer's (polish and DRC)."""
+
+
+def _tool_of(name: str) -> str:
+    a = ALIASES.get(name)
+    return a.tool if a is not None else name
+
+
+def profile_tools(*profiles: str) -> tuple[str, ...]:
+    """The listed tools of ``profiles`` together, common tools included, in catalogue order. ``all`` (or
+    no profile) is every tool."""
+    if not profiles or "all" in profiles:
+        return TOOL_NAMES
+    want: set[str] = set(PROFILE_COMMON)
+    for p in profiles:
+        want.update(STAGE_PROFILES[p])
+    return tuple(n for n in TOOL_NAMES if n in want)
+
+
+def stage_profiles(stage: str | None) -> tuple[str, ...]:
+    """The profiles of a flow stage (``None``: the board is placed and checked)."""
+    if stage is None:
+        return ("placer",)
+    return STAGE_OF_FLOW.get(stage, ("all",))
+
+
+def profiles_of(name: str) -> tuple[str, ...]:
+    """The stage profiles that list a tool or an old name's tool (every stage profile for a common tool)."""
+    tool = _tool_of(name)
+    if tool in PROFILE_COMMON:
+        return tuple(STAGE_PROFILES)
+    return tuple(p for p, tools in STAGE_PROFILES.items() if tool in tools)
+
+
+def in_tools(name: str, tools: tuple[str, ...] | frozenset[str] | set[str]) -> bool:
+    """Whether a call of ``name`` (a tool or an old name) is one of ``tools`` (listed tool names)."""
+    return _tool_of(name) in tools
+
+
+def profile_ops(*profiles: str) -> frozenset[str]:
+    """The operations (``OP_NAMES``) of the tools of ``profiles``: what the chat's role filter keys on."""
+    return frozenset(op for t in profile_tools(*profiles) for op in OPS_OF.get(t, (t,)))
+
+
 def _used_defs(schema: Any, acc: set[str]) -> None:
     if isinstance(schema, dict):
         r = schema.get("$ref")  # pyright: ignore[reportUnknownMemberType]
@@ -1533,13 +1655,14 @@ def tool_annotations(t: ToolDef) -> Schema:
     }
 
 
-def tool_list(structured_content: bool = True) -> list[Schema]:
-    """The ``tools/list`` result entries, in catalogue order.
+def tool_list(structured_content: bool = True, names: Iterable[str] | None = None) -> list[Schema]:
+    """The ``tools/list`` result entries, in catalogue order; ``names`` keeps only those tools (a profile).
 
     Output schemas are left out on purpose (they are 4/5 of the list and results are self describing);
     ``output_schema(name)`` still serves them to tests and tooling. ``structured_content`` is kept for the
     caller's signature."""
     del structured_content
+    keep = None if names is None else set(names)
     return [
         {
             "name": t.name,
@@ -1548,4 +1671,5 @@ def tool_list(structured_content: bool = True) -> list[Schema]:
             "annotations": tool_annotations(t),
         }
         for t in TOOLS
+        if keep is None or t.name in keep
     ]

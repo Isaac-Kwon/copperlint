@@ -128,6 +128,19 @@ ROLE_TOOLS: dict[str, tuple[str, ...]] = {
 }
 """What each role may run, by operation (``schemas.operation``: the tool names from before tools were merged,
 so a role allowed to preview is not allowed to apply although both are ``apply_actions``)."""
+ROLE_PROFILE: dict[str, str | None] = {
+    "placer": "placer",
+    "planner": "planner",
+    "assembler": "assembly",
+    "ask": None,
+    "flow": None,
+}
+"""The stage tool set of a role (setting ``chat.stage_tools``): ``None`` for ask (no stage: its read-only
+permissions are the limit) and for flow, which takes the tool sets of the board's current flow stage."""
+FLOW_STAGE_NOTE = (
+    "\n\nYour tools are those of the board's current flow stage (get_flow current). When a stage is done, "
+    "the next request offers the tools of the next stage."
+)
 HIDDEN_ARGS = ("session", "allow_hard_increase", "source")
 """Never offered to the chat model: the session is fixed, a chat never asks to raise HARD, and only the
 harness says who answered a step (``source``)."""
@@ -285,14 +298,30 @@ def _inline(node: Any, defs: Mapping[str, Any], depth: int = 0) -> Any:
     return node
 
 
-def role_tools(role: str) -> list[str]:
+def role_ops(role: str, stage_tools: bool = False, stage: str | None = None) -> frozenset[str]:
+    """The operations a role's model may run. With ``stage_tools`` (the setting ``chat.stage_tools``) the
+    role's permissions are cut to its stage tool set plus the common tools; the flow role takes the tool
+    sets of ``stage``, the board's current flow stage. Without it, every operation the role may run."""
+    ops = frozenset(ROLE_TOOLS[role])
+    if not stage_tools:
+        return ops
+    profile = ROLE_PROFILE[role]
+    if profile is not None:
+        return ops & schemas.profile_ops(profile)
+    if role == "flow":
+        return ops & schemas.profile_ops(*schemas.stage_profiles(stage))
+    return ops
+
+
+def role_tools(role: str, ops: frozenset[str] | None = None) -> list[str]:
     """The tool names a role's model is offered, in catalogue order: a merged tool when the role may run
-    every operation of it, else the old name of each operation it may run (``preview_actions`` for ask)."""
-    ops = set(ROLE_TOOLS[role])
+    every operation of it, else the old name of each operation it may run (``preview_actions`` for ask).
+    ``ops`` narrows the role's operations (``role_ops``)."""
+    may = set(ROLE_TOOLS[role]) if ops is None else set(ops)
     out: list[str] = []
     for t in schemas.TOOLS:
         mine = schemas.OPS_OF.get(t.name, (t.name,))
-        allowed = [o for o in mine if o in ops]
+        allowed = [o for o in mine if o in may]
         out += [t.name] if len(allowed) == len(mine) else allowed
     return out
 
@@ -304,10 +333,10 @@ def _description(name: str) -> str:
     return alias.description or schemas.BY_NAME[alias.tool].description
 
 
-def tool_specs(role: str) -> list[JsonDict]:
+def tool_specs(role: str, ops: frozenset[str] | None = None) -> list[JsonDict]:
     """``{name, description, parameters}`` for the role's tools, in catalogue order."""
     out: list[JsonDict] = []
-    for name in role_tools(role):
+    for name in role_tools(role, ops):
         raw = schemas.input_schema(name)
         params: JsonDict = _inline(raw, raw.get("$defs", {}))
         props: JsonDict = params.get("properties", {})
@@ -382,6 +411,12 @@ class Chat:
     """The assembler role's run state (``None`` in the other roles)."""
     plan_hash: str | None = None
     """Planner role: the last assembly plan hash this chat read."""
+    ops: frozenset[str] = frozenset()
+    """The operations the model is offered now (``role_ops``: the role, the setting, the flow stage)."""
+    stage: str | None = None
+    """Flow role with stage tools: the flow stage the offered tools are for."""
+    stage_tools: bool = False
+    """The setting ``chat.stage_tools`` was on when the offer was made."""
     stop: threading.Event = field(default_factory=threading.Event)
     lock: threading.Lock = field(default_factory=threading.Lock)
     thread: threading.Thread | None = None
@@ -439,7 +474,9 @@ class Chat:
                 "answer_mode": s.answer_mode,
                 "max_steps": s.max_steps,
             },
-            "tools": role_tools(s.role),
+            "tools": role_tools(s.role, self.ops or None),
+            "stage_tools": self.stage_tools,
+            "stage": self.stage,
         }
 
 
@@ -573,6 +610,7 @@ class ChatManager:
             ms = McpSession(f"chat-{cid}", "chat", created=now, last_used=now, initialized=True)
             ms.touched.add(sid)
             chat = Chat(cid, sid, settings, provider, ms, now)
+            self._offer(chat)
             if settings.role == "assembler":
                 chat.run = self._new_run(chat)
             self._chats[cid] = chat
@@ -801,6 +839,22 @@ class ChatManager:
             session=chat.session,
         )
 
+    def _offer(self, chat: Chat) -> frozenset[str]:
+        """Set and return the operations the chat's model is offered now (``chat.stage_tools``; for the flow
+        role, by the board's current flow stage)."""
+        on = self.daemon.config.chat_stage_tools
+        stage: str | None = None
+        if on and chat.settings.role == "flow":
+            try:
+                current = self.daemon.get_session(chat.session).flow().get("current")
+                stage = current if isinstance(current, str) else None
+            except Exception:  # noqa: BLE001 - no stage (a report): the role's own permissions hold
+                on = False
+        chat.ops = role_ops(chat.settings.role, on, stage)
+        chat.stage = stage if on and chat.settings.role == "flow" else None
+        chat.stage_tools = on
+        return chat.ops
+
     def _budget_tokens(self, chat: Chat) -> int:
         if self.budgets.context_tokens:
             return self.budgets.context_tokens
@@ -815,8 +869,13 @@ class ChatManager:
         try:
             info = self.daemon.get_session(chat.session).info()
             system = system_prompt(chat.settings.role, chat.session, info, chat.settings.instructions)
-            tools = tool_specs(chat.settings.role)
             for _ in range(b.rounds):
+                before = chat.ops
+                tools = tool_specs(chat.settings.role, self._offer(chat))
+                if chat.settings.role == "flow" and chat.stage_tools and FLOW_STAGE_NOTE not in system:
+                    system += FLOW_STAGE_NOTE
+                if before and chat.ops != before and chat.settings.role == "flow" and chat.stage_tools:
+                    chat.add({"role": "notice", "text": self._offer_text(chat)})
                 if chat.stop.is_set():
                     self._stopped(chat)
                     return
@@ -1002,12 +1061,27 @@ class ChatManager:
             return {**args, "time_cap_s": cap}, f"time_cap_s lowered to {cap} by the chat setting"
         return args, ""
 
+    def _offer_text(self, chat: Chat) -> str:
+        return (
+            f"The flow moved to the stage {chat.stage or 'done'}; the model is now offered "
+            f"{len(role_tools(chat.settings.role, chat.ops))} tools for it."
+        )
+
     def _call(self, chat: Chat, name: str, args: JsonDict) -> tuple[str, bool]:
         known = name in schemas.BY_NAME or name in schemas.ALIASES
         op = schemas.operation(name, args)  # the role allows operations: apply_actions dry_run is a preview
-        if not known or op not in ROLE_TOOLS[chat.settings.role]:
-            allowed = ", ".join(role_tools(chat.settings.role))
-            err = ServiceError("invalid_arguments", f"no tool {op!r} here; tools: {allowed}")
+        ops = chat.ops or frozenset(ROLE_TOOLS[chat.settings.role])
+        if not known or op not in ops:
+            allowed = ", ".join(role_tools(chat.settings.role, ops))
+            why = ""
+            if known and op in ROLE_TOOLS[chat.settings.role]:
+                where = " and ".join(schemas.profiles_of(name)) or "another"
+                why = (
+                    f" ({op} belongs to the {where} stage tools; this chat offers the "
+                    f"{ROLE_PROFILE[chat.settings.role] or chat.stage or 'current'} stage's tools, setting "
+                    "chat.stage_tools)"
+                )
+            err = ServiceError("invalid_arguments", f"no tool {op!r} here{why}; tools: {allowed}")
             return _short(err.to_dict()), True
         args = {k: v for k, v in args.items() if k not in HIDDEN_ARGS}
         call = self._caller(chat)

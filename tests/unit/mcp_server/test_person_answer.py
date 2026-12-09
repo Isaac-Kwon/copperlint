@@ -281,7 +281,8 @@ def test_a_chat_model_cannot_answer_for_a_person(env: Env) -> None:
     assert e.server.chats.view(cid)["run"]["state"] == "waiting_person"
     assert "person's answer only" in waiting_item(e, cid)["text"]
     # a chat whose model has every tool calls assembly_step as a person: ``source`` is never offered and is
-    # dropped, so the call is the model's, and the engine refuses it
+    # dropped, so the call is the model's, and the engine refuses it (every tool: chat stage tool sets off)
+    e.daemon.config.chat_stage_tools = False
     calls = [
         ToolCall("t1", "assembly_step", {"answer": "skip", "step_id": card["step_id"], "source": "person"}),
         ToolCall("t2", "assembly_step", {"answer": "skip", "step_id": card["step_id"], "source": "policy"}),
