@@ -1,10 +1,13 @@
 """Run the arms over the board sets, write a JSON result and a Markdown table.
 
     python -m bench.assembly [--bucket small|medium|large]... [--arm NAME]... [--board NAME]...
-                             [--time-cap 120] [--out bench/results/local/assembly]
+                             [--max-candidates 2000000] [--time-cap S] [--out bench/results/local/assembly]
 
-``--time-cap`` is the scratch arm's placer cap. The assembly arm's steps stop on the plan's work budgets, so
-its rows (all but ``wall_s``) are the same on every run; only a row flagged ``time_capped`` is not.
+Both arms stop on work budgets: the scratch arm's placer on ``--max-candidates`` (or when it converges),
+the assembly arm's steps on the plan's work budgets. Their rows (all but ``wall_s``) are the same on every
+run; the wall clock is only a safety stop behind them, and a row it cut is flagged ``time_capped`` and is not
+reproducible. ``--time-cap`` puts a wall-clock cap back on the scratch arm's placer, for a quicker run whose
+rows may then depend on the machine's speed and load.
 
 Timing runs take ``share/locks/bench.lock`` (one benchmark at a time machine-wide) and release it afterwards;
 when it stays held past ``--lock-wait`` the timings are skipped and the run says so.
@@ -28,7 +31,7 @@ from typing import Any, Final
 
 from copperlint.tools.bench_prepare import prepare_board
 
-from .arms import ARMS, ASSEMBLY_BOX_S, RunCfg
+from .arms import ARMS, ASSEMBLY_BOX_S, SCRATCH_SAFETY_S, RunCfg
 from .boards import BUCKETS, ROOT, Case, bucket_of, discover, main_checkout
 
 SCHEMA: Final = "copperlint/assembly-bench@0"
@@ -203,7 +206,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--arm", action="append", choices=list(ARMS))
     ap.add_argument("--board", action="append")
     ap.add_argument("--seed", type=int, default=1)
-    ap.add_argument("--time-cap", type=float, default=120.0, help="the scratch arm's placer cap, seconds")
+    ap.add_argument(
+        "--time-cap",
+        type=float,
+        default=None,
+        help="a wall-clock cap on the scratch arm's placer, seconds, for speed (rows it cuts are not "
+        f"reproducible); default: it stops on --max-candidates, with a {SCRATCH_SAFETY_S:.0f} s safety stop",
+    )
     ap.add_argument("--max-candidates", type=int, default=2_000_000)
     ap.add_argument("--out", type=Path, default=DEFAULT_OUT)
     ap.add_argument("--lock-wait", type=float, default=600.0)
@@ -228,6 +237,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             "time_cap_s": a.time_cap,
             "max_candidates": a.max_candidates,
             "assembly_box_s": ASSEMBLY_BOX_S,
+            "scratch_safety_s": SCRATCH_SAFETY_S,
         },
         "rows": rows,
     }

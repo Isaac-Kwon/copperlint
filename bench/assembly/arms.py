@@ -33,6 +33,10 @@ ASSEMBLY_BOX_S: Final = 7200.0
 (their parts go to fill), then fill and refine run as usual. Every step ends on its work budget long before on
 a board of the bench's buckets, so a row is reproducible; a row the box cut says ``boxed`` (and
 ``time_capped``) and is not."""
+SCRATCH_SAFETY_S: Final = 3600.0
+"""The scratch arm's wall-clock safety stop, seconds: its placer stops on ``RunCfg.max_candidates`` (a work
+budget) or when it converges, so a row is the same on every run but for ``wall_s``; a row this stop cut says
+``time_capped`` and is not reproducible."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,7 +44,10 @@ class RunCfg:
     work: Path
     """Scratch folder for the arm's output copy and result file."""
     seed: int = 1
-    time_cap_s: float = 120.0
+    time_cap_s: float | None = None
+    """The scratch arm's wall-clock cap, seconds, for speed (``--time-cap``): a row it cuts says
+    ``time_capped`` and is not reproducible. None: the arm stops on ``max_candidates``, ``SCRATCH_SAFETY_S``
+    behind it."""
     max_candidates: int = 2_000_000
     fab: str | None = None
 
@@ -172,17 +179,22 @@ def _default_fab(board: Path) -> str:
 
 
 def _scratch(board: Path, cfg: RunCfg) -> dict[str, Any]:
+    """The whole-board placer in scratch mode. It stops on ``cfg.max_candidates`` (or converges), so the row
+    depends only on the board and the seed; the wall clock stops it only at ``cfg.time_cap_s`` when one is
+    given (for speed), else at ``SCRATCH_SAFETY_S``, and a row either cut is flagged ``time_capped``."""
     cfg.work.mkdir(parents=True, exist_ok=True)
     out = cfg.work / ("scratch-" + board.name)
     fab = cfg.fab or _default_fab(board)
-    pc = PlaceConfig(
-        mode="scratch", seed=cfg.seed, max_candidates=cfg.max_candidates, time_cap_s=cfg.time_cap_s
-    )
+    cap = cfg.time_cap_s if cfg.time_cap_s is not None else SCRATCH_SAFETY_S
+    pc = PlaceConfig(mode="scratch", seed=cfg.seed, max_candidates=cfg.max_candidates, time_cap_s=cap)
     t0 = time.monotonic()
     oc = place_board(board, out, fab=fab, config=pc, overwrite_copy=True)
     wall = time.monotonic() - t0
     b = oc.result["body"]
     s = b["score_after"]
+    # the run's own flag too: a cut can end a stage that reports another stop (the old 120 s cap cut a medium
+    # board so, unflagged)
+    cut = not b.get("deterministic", True) or any(st["stopped"] == "time_cap" for st in b["stages"])
     return {
         "hard_movable": len(b["hard_split"]["after"]["movable"]),
         "hard_total": s["hard"],
@@ -191,7 +203,7 @@ def _scratch(board: Path, cfg: RunCfg) -> dict[str, Any]:
         "hpwl_mm": hpwl_mm(out),
         "wall_s": round(wall, 2),
         "candidates": sum(int(st["candidates"]) for st in b["stages"]),
-        "time_capped": any(st["stopped"] == "time_cap" for st in b["stages"]),
+        "time_capped": cut,
         "unplaceable": len(b["unplaceable"]),
         "quality": quality(out, plan_clusters(board, fab), fab),
     }
@@ -202,7 +214,7 @@ def _assembly(board: Path, cfg: RunCfg) -> dict[str, Any]:
     Every step stops on the plan's work budgets (default parameters), so the row depends only on the board and
     the seed; the runner's wall-clock safety stops, and the arm's ``ASSEMBLY_BOX_S`` over the whole run (then
     the clusters left are skipped, flagged ``boxed``), only cut a run gone astray and flag the row
-    ``time_capped``. ``cfg.time_cap_s`` is the scratch arm's."""
+    ``time_capped``. ``cfg.time_cap_s`` is the scratch arm's only."""
     from copperlint.assembling import Assembler
 
     cfg.work.mkdir(parents=True, exist_ok=True)
