@@ -1,4 +1,4 @@
-"""The 23 MCP tools: argument validation, calls into the board session service, result shaping.
+"""The MCP tools: argument validation, calls into the board session service, result shaping.
 
 Every handler takes ``(env, ms, args)`` and returns the output object of its schema, or raises
 ``ServiceError``. Nothing here touches KiCad, the network or files except path validation; all board work
@@ -25,12 +25,13 @@ from typing import Any, Final
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import ValidationError
 
-from copperlint.daemon import planner
+from copperlint.daemon import docsearch, planner
 from copperlint.daemon import projectdocs as pdocs
 from copperlint.daemon import readviews as rv
 from copperlint.daemon.errors import ServiceError
 from copperlint.daemon.security import validate_client_path, validate_export_dest
 from copperlint.daemon.service import BoardSessionService, Daemon, SessionSpec
+from copperlint.intent.assembly import report as asm_report
 from copperlint.intent.entries import LIST_KINDS
 from copperlint.mcp import schemas
 from copperlint.mcp.paging import (
@@ -112,6 +113,8 @@ class ToolEnv:
         self.daemon = daemon
         self.config = daemon.config
         self.filters: LruMap[JsonDict] = LruMap(64)
+        self.graphs: LruMap[Any] = LruMap(8)
+        """Netlist graphs and plan checks by session, board state and query (``get_netgraph`` pages)."""
         self._states: dict[str, LruMap[str]] = {}
         self._lock = threading.Lock()
         self.logger = logging.getLogger(f"copperlint.daemon.{daemon.instance_id}")
@@ -831,7 +834,8 @@ def _open_cursor(
 ) -> tuple[JsonDict, JsonDict, list[str]]:
     d = decode_cursor(cursor, tool, sid)
     filters = env.filters.get(d["f"])
-    if filters is None:
+    # (an entry that names its tool and session answers only those: a cursor forged from another's is stale)
+    if filters is None or filters.get("_k", tool) != tool or filters.get("sid", sid) != sid:
         raise ServiceError("cursor_expired", "cursor expired; fetch the first page again")
     ignored = sorted(k for k in args if k not in ("cursor", "session"))
     return d, filters, ignored
@@ -1307,6 +1311,172 @@ def t_get_board_digest(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict
     return out
 
 
+GRAPH_LIMITS: Final = {"text": 400, "forest": 200, "edges": 500, "clusters": 200, "check": 300, "blocks": 500}
+"""Rows one ``get_netgraph`` page may hold before the size budget cuts it."""
+GRAPH_VIEWS: Final = ("text", "forest", "edges")
+"""Views of the graph alone (no plan, no params, no outline)."""
+GRAPH_CACHE_ROWS: Final = 2000
+"""A plan check with more group rows than this is not kept between pages (it is computed again)."""
+
+
+def _sha(*parts: Any) -> str:
+    return hashlib.sha256(json.dumps(parts, sort_keys=True, default=str).encode()).hexdigest()
+
+
+def _shrink_head(head: JsonDict) -> None:
+    """A check head that does not fit one page beside a row: fewer examples per warning."""
+    for w in head.get("warnings", ()):
+        w["first"] = w["first"][:3]
+    for k, n in (("spec_errors", 3), ("unassigned", 10), ("deepest", 1)):
+        if isinstance(head.get(k), list):
+            head[k] = head[k][:n]
+
+
+def t_get_netgraph(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
+    """The graph depends on the board's static part, its facts and the intent; the summary's limits, the
+    clusters and the block view also on the outline and the plan's params; the check and the block view also
+    on the stored plan (read on every call), the held parts and the query. Every cache key and the cursor's
+    state key cover exactly that, so a move does not expire a cursor and a plan write does. No view reads
+    part positions; the outline's box is the only geometry of the board used (the heads say where)."""
+    from copperlint.core.model import intent_hash
+    from copperlint.intent.assembly import author as au
+    from copperlint.intent.assembly import graph as ng
+    from copperlint.intent.assembly import model as am
+    from copperlint.intent.assembly import plancheck as pc
+    from copperlint.intent.assembly.params import DEFAULT, ParamError, from_doc
+
+    s = _session(env, ms, args)
+    plan_arg = args.get("plan")
+    if isinstance(plan_arg, dict) and size(plan_arg) > au.SPEC_TEXT_MAX:
+        raise _bad_args(f"plan: larger than {au.SPEC_TEXT_MAX} characters")
+    inputs = s.planner_inputs()
+    static = inputs.static
+    stored = s.assembly_plan_doc() if inputs.board_path is not None else None
+    try:
+        params = from_doc(stored.get("params")) if stored else DEFAULT
+    except ParamError:
+        params = DEFAULT
+    gkey = _sha("graph", s.sid, inputs.facts, intent_hash(inputs.intent_doc))
+    pkey = _sha(gkey, am.doc_hash(stored) if stored else None, inputs.outline_box)
+
+    def mk() -> JsonDict:
+        return {
+            "view": str(args.get("view", "text")),
+            "refs": list(args.get("refs", [])),
+            "sheet": args.get("sheet"),
+            "plan": plan_arg,
+            "fill": bool(args.get("fill", True)),
+        }
+
+    query = mk()
+    if args.get("cursor"):  # the query of the first page decides the state the cursor must match
+        query = env.filters.get(decode_cursor(args["cursor"], "get_netgraph", s.sid)["f"]) or query
+    with_plan = query["view"] in ("check", "blocks") and query["plan"]
+    held = frozenset(s.assembly_held_rows()) if with_plan else frozenset()
+    state = "sha256:" + (gkey if query["view"] in GRAPH_VIEWS else _sha(pkey, sorted(held)))
+    f, offset, fh = _planner_page(env, "get_netgraph", s, args, state, mk)
+    ignored = sorted(k for k in args if k not in ("cursor", "session")) if args.get("cursor") else []
+    view = f["view"]
+    g = env.graphs.get("g:" + gkey)
+    if g is None:
+        g = ng.build_graph(static, inputs.facts, inputs.intent_doc, DEFAULT)
+        env.graphs.put("g:" + gkey, g)
+    head: JsonDict | None = None
+    key = "rows"
+    rows: list[Any]
+    box = inputs.outline_box
+
+    def clusters() -> list[Any]:
+        ck = "c:" + _sha(pkey, params.to_doc())
+        cached = env.graphs.get(ck)
+        if cached is None:
+            cached = ng.candidate_clusters(g, static, params, box)
+            env.graphs.put(ck, cached)
+        return list(cached)
+
+    def read(plan_arg: Any) -> Any:
+        doc = None
+        if plan_arg is None:
+            doc = stored
+            if doc is None:
+                raise ServiceError("no_plan", "no stored plan: pass plan (the start=planner spec) to check")
+        return pc.read_plan(
+            static, inputs.facts, inputs.intent_doc, params, spec=plan_arg, doc=doc, fill=f["fill"], held=held
+        )
+
+    if view == "summary":
+        head, rows = ng.summary(g, static), []
+        head["sheets"] = head["sheets"][:40]
+        head["board"], head["limits"] = pc.board_info(box), pc.limits(params, box)
+    elif view == "text":
+        key, rows = "lines", ng.text_lines(g, static, f["refs"], f["sheet"])
+    elif view == "forest":
+        rows = ng.forest_rows(g, static, f["refs"], f["sheet"])
+    elif view == "edges":
+        rows = ng.edge_rows(g, static, f["refs"])
+    elif view == "clusters":
+        rows = ng.cluster_rows(g, static, clusters())
+        head = {
+            "method": ng.CLUSTERING,
+            "note": "suggestions to name and edit; not a plan",
+            "board": pc.board_info(box),
+        }
+    elif view == "blocks":
+        if f["plan"] is None and stored is None:  # no plan yet: the candidate clusters, master trees alone
+            home: dict[int, str] = {}
+            for c in clusters():
+                home.update(dict.fromkeys(c.rows, c.id))
+            for r, m in g.tree.items():
+                home.setdefault(r, static.footprints[m].ref)
+            head = {"level": "candidate cluster, else master tree", "source": "clusters"}
+            rows = ng.block_rows(g, static, home, pc.BLOCK_ROWS)
+        else:
+            bk = "b:" + _sha(state, f)
+            res = env.graphs.get(bk)
+            if res is None:
+                res = pc.block_view(g, static, read(f["plan"]))
+                if len(res["rows"]) <= GRAPH_CACHE_ROWS:
+                    env.graphs.put(bk, res)
+            head = {**res["head"], "source": "plan" if f["plan"] is not None else "stored plan"}
+            rows = list(res["rows"])
+        head["weighting"] = ng.WEIGHTING
+    else:
+        ck = "k:" + _sha(state, f)
+        res = env.graphs.get(ck)
+        if res is None:
+            plan = read(f["plan"])
+            res = pc.check_plan(g, static, plan.params or params, plan, box)
+            if len(res["groups"]) <= GRAPH_CACHE_ROWS:
+                env.graphs.put(ck, res)
+        head = {k: v for k, v in res.items() if k != "groups"}
+        rows = res["groups"]
+    total = len(rows)
+    page_rows = rows[offset:]
+    if head is not None:
+        head = json.loads(json.dumps(head))
+
+    def build(chunk: Sequence[Any]) -> JsonDict:
+        end = offset + len(chunk)
+        out: JsonDict = {"session": s.sid, "graph_state": state, "view": view}
+        if head is not None and offset == 0:
+            out["head"] = head
+        out[key] = list(chunk)
+        out["page"] = {
+            "total": total,
+            "returned": len(chunk),
+            "next_cursor": encode_cursor("get_netgraph", state, fh, end, s.sid) if end < total else None,
+        }
+        if ignored:
+            out["ignored_args"] = ignored
+        return out
+
+    _, out, fits = fit_rows(build, page_rows, GRAPH_LIMITS.get(view, 200))
+    if not fits and head is not None:
+        _shrink_head(head)
+        _, out, _ = fit_rows(build, page_rows, GRAPH_LIMITS.get(view, 200))
+    return out
+
+
 def t_get_project_docs(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
     s = _session(env, ms, args)
     bp = s.planner_inputs().board_path
@@ -1316,55 +1486,29 @@ def t_get_project_docs(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict
         root = pdocs.project_root(Path(bp))
     except pdocs.DocPathError as exc:
         raise ServiceError("unavailable", str(exc)) from None
-    path = args.get("path")
-    if args.get("cursor"):  # a page after the first: the cursor remembers which document
-        _, stored, _ = _open_cursor(env, "get_project_docs", s.sid, args["cursor"], args)
-        path = stored.get("path")
-    rel_rows: list[JsonDict]
-    head: JsonDict
-    key = "documents"
-    more = False
-    if path is None:
-        rel_rows, more = pdocs.list_docs(root)
-        head = {"root": root.name}
-        state_key = hashlib.sha256(
-            json.dumps([(r["path"], r["bytes"]) for r in rel_rows]).encode()
-        ).hexdigest()
-    else:
-        try:
-            file = pdocs.resolve(root, str(path))
-        except pdocs.DocPathError as exc:
-            raise _bad_args(f"path: {exc}") from None
-        rel_rows, err = pdocs.read_chunks(file)
-        try:
-            st = file.stat()
-        except OSError:
-            raise _bad_args("path: cannot be read") from None
-        head = {"path": str(path).replace("\\", "/"), "kind": pdocs.kind_of(file)}
-        if err is not None:
-            head["readable"] = False
-            head["error"] = err
-        key = "chunks"
-        state_key = hashlib.sha256(f"{path}:{st.st_size}:{st.st_mtime_ns}".encode()).hexdigest()
-    _, offset, fh = _planner_page(env, "get_project_docs", s, args, state_key, lambda: {"path": path})
-    total = len(rel_rows)
-    page_rows = rel_rows[offset:]
+    filters = {k: args[k] for k in docsearch.ARGS if args.get(k) is not None}
+    if args.get("cursor"):  # a page after the first: the cursor remembers what was asked
+        _, filters, _ = _open_cursor(env, "get_project_docs", s.sid, args["cursor"], args)
+    try:
+        v = docsearch.view(root, filters)
+    except pdocs.DocPathError as exc:
+        raise _bad_args(str(exc)) from None
+    _, offset, fh = _planner_page(env, "get_project_docs", s, args, v.state, lambda: filters)
+    total = len(v.rows)
 
     def build(chunk: Sequence[JsonDict]) -> JsonDict:
         end = offset + len(chunk)
-        out: JsonDict = {"session": s.sid, **head, key: list(chunk)}
-        if more:
-            out["truncated"] = True
+        out: JsonDict = {"session": s.sid, **v.head, v.key: list(chunk)}
         out["page"] = {
             "total": total,
             "returned": len(chunk),
-            "next_cursor": encode_cursor("get_project_docs", state_key, fh, end, s.sid)
+            "next_cursor": encode_cursor("get_project_docs", v.state, fh, end, s.sid)
             if end < total
             else None,
         }
         return out
 
-    _, out, _ = fit_rows(build, page_rows, 200)
+    _, out, _ = fit_rows(build, v.rows[offset:], v.limit)
     return out
 
 
@@ -2191,11 +2335,95 @@ def _forbid_reviewed(name: str, args: JsonDict) -> None:
         )
 
 
+_REPORT_HEAD: Final = ("plan_hash_after", "doc_hash_after", "written", "dry_run")
+
+
+def _report_page(sid: str, out: JsonDict, stored: Mapping[str, Any], offset: int, advance: bool) -> None:
+    """Add to ``out`` the page of a stored fill report from ``offset`` that fits beside what ``out`` holds
+    (``report``, with the summary on the first page, and ``page``). With ``advance`` (a cursor page) at least
+    one row goes, cut to fit (``cut: true``) when even it alone is over the budget, so a cursor always moves
+    on; else no rows when not even one fits beside the rest of the result."""
+    rows: list[Any] = stored["rows"]
+    view: str = stored["view"]
+    total = len(rows)
+
+    def build(chunk: Sequence[Any]) -> JsonDict:
+        end = offset + len(chunk)
+        state = stored["head"].get("doc_hash_after") or "sha256:0"
+        nxt = encode_cursor("propose_assembly", state, stored["fh"], end, sid) if end < total else None
+        return {
+            **out,
+            "report": asm_report.page(view, stored["summary"] if offset == 0 else None, chunk),
+            "page": {"total": total, "offset": offset, "returned": len(chunk), "next_cursor": nxt},
+        }
+
+    _, page, fits = fit_rows(build, rows[offset:], total)
+    if not fits:
+        page = _cut_row(build, rows[offset]) if advance and offset < total else build([])
+    out.update(page)
+
+
+def _cut_row(build: Callable[[Sequence[Any]], JsonDict], row: tuple[str, Mapping[str, Any]]) -> JsonDict:
+    """The page of one report row over the budget, its long texts and lists cut (``cut: true``)."""
+    section, body = row
+    for most in (400, 100, 20, 0):
+        cut: JsonDict = {k: v[:most] if isinstance(v, (str, list)) else v for k, v in body.items()}
+        page = build([(section, {**cut, "cut": True})])
+        if size(page) <= BUDGET:
+            return page
+    return build([(section, {"cut": True})])
+
+
+def _attach_report(env: ToolEnv, sid: str, out: JsonDict, report: Mapping[str, Any], args: JsonDict) -> None:
+    """Put the first page of the fill report in a ``propose_assembly`` result, in the budget the rest of the
+    result leaves; the rest is kept for ``propose_assembly {cursor}``."""
+    view = str(args.get("report", "compact"))
+    groups = args.get("preview_groups")
+    rows = asm_report.rows(report, view, groups if isinstance(groups, list) else None)
+    head = {k: out.get(k) for k in _REPORT_HEAD}
+    fh = filter_hash({"_k": "propose_assembly", "sid": sid, "view": view, "head": head, "rows": rows})
+    stored: JsonDict = {
+        "_k": "propose_assembly",
+        "sid": sid,
+        "rows": rows,
+        "view": view,
+        "summary": report.get("summary") or {},
+        "head": head,
+        "fh": fh,
+    }
+    env.filters.put(fh, stored)
+    _report_page(sid, out, stored, 0, advance=False)
+
+
+def _propose_page(env: ToolEnv, s: BoardSessionService, args: JsonDict) -> JsonDict:
+    """``propose_assembly {cursor}``: the next page of the fill report of an earlier call; reads only and
+    writes nothing (``written: false``; the earlier call's hashes are under ``of_call``)."""
+    if any(k in args for k in ("start", "ops", "plan")):
+        raise ServiceError(
+            "invalid_arguments", "a cursor continues the report of an earlier call: send it alone"
+        )
+    d, stored, ignored = _open_cursor(env, "propose_assembly", s.sid, args["cursor"], args)
+    if "_k" not in stored:  # another tool's query under a forged cursor
+        raise ServiceError("cursor_expired", "cursor expired; fetch the first page again")
+    out: JsonDict = {"session": s.sid, "written": False, "of_call": dict(stored["head"])}
+    if ignored:
+        out["ignored_args"] = ignored
+    _report_page(s.sid, out, stored, d["o"], advance=True)
+    return out
+
+
 def t_propose_assembly(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
     s = _session(env, ms, args)
+    if "cursor" in args:
+        return _propose_page(env, s, args)
     _write_gate(env, ms, s.info())
     try:
-        return s.propose_assembly(args, ms.actor, should_yield=ms.should_yield)
+        out = s.propose_assembly(args, ms.actor, should_yield=ms.should_yield)
+        report = out.pop("report", None)
+        if isinstance(report, dict):
+            _shrink_assembly(out)  # the rest of the result first; the report pages
+            _attach_report(env, s.sid, out, report, args)  # pyright: ignore[reportUnknownArgumentType]
+        return out
     except ServiceError as exc:
         det = exc.details or {}
         if "results" not in det:
@@ -2247,6 +2475,7 @@ HANDLERS: dict[str, Handler] = {
     "get_pins": t_get_pins,
     "get_board_digest": t_get_board_digest,
     "get_project_docs": t_get_project_docs,
+    "get_netgraph": t_get_netgraph,
     "assembly_step": t_assembly_step,
     "propose_assembly": t_propose_assembly,
 }

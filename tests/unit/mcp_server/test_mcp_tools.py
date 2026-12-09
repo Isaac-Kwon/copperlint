@@ -40,6 +40,7 @@ def valid_calls(env: Env, client: McpClient) -> dict[str, dict[str, Any]]:
         "get_pins": {"ref": "D3"},
         "get_board_digest": {"pins": False},
         "get_project_docs": {},
+        "get_netgraph": {"view": "summary"},
         "preview_actions": {"actions": [{"tool": "nudge", "args": {"ref": "C3", "dx_mm": 0.5, "dy_mm": 0}}]},
         "apply_actions": {"actions": [{"tool": "nudge", "args": {"ref": "C3", "dx_mm": 0.5, "dy_mm": 0}}]},
         "apply_fix": {"violation_id": soft, "dry_run": True},
@@ -76,6 +77,7 @@ INVALID: dict[str, dict[str, Any]] = {
     "get_pins": {"ref": "U1", "net": "x"},
     "get_board_digest": {"pins": "yes"},
     "get_project_docs": {"path": ""},
+    "get_netgraph": {"view": "nope"},
     "preview_actions": {"actions": []},
     "apply_actions": {"actions": [{"tool": "nudge"}]},
     "apply_fix": {"violation_id": "x"},
@@ -101,7 +103,7 @@ INVALID: dict[str, dict[str, Any]] = {
 }
 
 
-def test_all_32_tools_valid_and_invalid(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_all_33_tools_valid_and_invalid(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
     # the committed fixture board has no .kicad_pro, which the project documents tool requires
     monkeypatch.setattr("copperlint.daemon.projectdocs.project_root", lambda board: board.parent)
     c = env.client()
@@ -109,7 +111,7 @@ def test_all_32_tools_valid_and_invalid(env: Env, monkeypatch: pytest.MonkeyPatc
     env.board.overlay_layer = "User.1"
     env.board.mode = "live"  # select_in_kicad needs live
     calls = valid_calls(env, c)
-    assert set(calls) == set(schemas.TOOL_NAMES) == set(INVALID) and len(calls) == 32
+    assert set(calls) == set(schemas.TOOL_NAMES) == set(INVALID) and len(calls) == 33
     # export_copy is offline-only, so exercise it first in offline mode
     env.board.mode = "offline"
     c.ok("export_copy")

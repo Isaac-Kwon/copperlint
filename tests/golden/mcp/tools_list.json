@@ -1279,7 +1279,7 @@
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Project documents (md, txt, rst, adoc, html; pdf when supported). No path: the list. path (relative to the project folder; no .., links, backup or private folders): its text in chunks, paged.",
+    "description": "Project docs. No args: list (figures hidden; kind=all). path: text, or glob filter. query: find sections. section: hit id, or heading with path.",
     "inputSchema": {
       "$defs": {
         "cursor": {
@@ -1297,9 +1297,25 @@
         "cursor": {
           "$ref": "#/$defs/cursor"
         },
+        "kind": {
+          "enum": [
+            "text",
+            "datasheet",
+            "figure",
+            "all"
+          ]
+        },
         "path": {
           "maxLength": 300,
           "minLength": 1,
+          "type": "string"
+        },
+        "query": {
+          "maxLength": 500,
+          "type": "string"
+        },
+        "section": {
+          "maxLength": 300,
           "type": "string"
         },
         "session": {
@@ -1309,6 +1325,79 @@
       "type": "object"
     },
     "name": "get_project_docs"
+  },
+  {
+    "annotations": {
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
+    "description": "Netlist graph for grouping, paged; no view reads part positions. text: per sheet, each master (IC, connector) with the parts serving it (value, size, tag, why, ~medium/~low, alt) and its links (signal nets; * control). summary: counts, sheets, rails, limits; forest; edges; clusters (suggestions); blocks: group-to-group weights; check: per group size, area, in/cut, wide, misplaced by cause, apart. plan: start=planner spec; none: the stored plan.",
+    "inputSchema": {
+      "$defs": {
+        "cursor": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
+        "ref": {
+          "maxLength": 64,
+          "minLength": 1,
+          "type": "string"
+        },
+        "session": {
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "properties": {
+        "cursor": {
+          "$ref": "#/$defs/cursor"
+        },
+        "fill": {
+          "default": true,
+          "type": "boolean"
+        },
+        "plan": {
+          "anyOf": [
+            {
+              "maxLength": 262144,
+              "type": "string"
+            },
+            {
+              "type": "object"
+            }
+          ]
+        },
+        "refs": {
+          "items": {
+            "$ref": "#/$defs/ref"
+          },
+          "maxItems": 50,
+          "type": "array"
+        },
+        "session": {
+          "$ref": "#/$defs/session"
+        },
+        "sheet": {
+          "maxLength": 200,
+          "type": "string"
+        },
+        "view": {
+          "enum": [
+            "summary",
+            "text",
+            "forest",
+            "edges",
+            "clusters",
+            "blocks",
+            "check"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "name": "get_netgraph"
   },
   {
     "annotations": {
@@ -1705,7 +1794,7 @@
       "openWorldHint": false,
       "readOnlyHint": false
     },
-    "description": "Create or edit the assembly plan. start 'planner': your grouping (plan) in one call; fill (default true) forms small leaves (decaps, regulator, dedicated-pin parts) inside each group; parts no group names stay loose (unassigned). start 'proposal': the automatic draft. Replacing needs replace and expected_doc_hash. ops (up to 200): one all-or-nothing sequence, valid after the last op; results per op, also on failure. expected_plan_hash guards the plan part, expected_doc_hash every field. review: skipped only.",
+    "description": "Create or edit the assembly plan. start 'planner': your grouping (plan); fill (default) forms leaves of decaps, regulator and dedicated-pin parts inside each group; parts no group names stay unassigned. start 'proposal': the automatic draft. Replacing needs replace + expected_doc_hash. ops (up to 200): all-or-nothing, valid after the last op; results per op, even on failure. expected_plan_hash guards the plan, expected_doc_hash every field. review: skipped only.",
     "inputSchema": {
       "$defs": {
         "asmDomain": {
@@ -1740,6 +1829,11 @@
           "pattern": "^[A-Za-z][A-Za-z0-9_.:-]{0,47}$",
           "type": "string"
         },
+        "cursor": {
+          "maxLength": 256,
+          "minLength": 1,
+          "type": "string"
+        },
         "hash": {
           "pattern": "^sha256:[0-9a-f]{64}$",
           "type": "string"
@@ -1765,9 +1859,17 @@
           "required": [
             "ops"
           ]
+        },
+        {
+          "required": [
+            "cursor"
+          ]
         }
       ],
       "properties": {
+        "cursor": {
+          "$ref": "#/$defs/cursor"
+        },
         "dry_run": {
           "default": false,
           "type": "boolean"
@@ -1938,7 +2040,7 @@
               "type": "object"
             }
           ],
-          "description": "start planner, YAML text or object: order [root ids], groups [{id, label?, kind?, domain?, note?, region?, slack_mm?, members [ref|{ref, reason}], member_slack {ref: mm}?, order?, children?, seed?, single? + single_reason}], unassigned_ok [ref|{ref, reason}]?, params?, regions?. A dry run returns fill_preview (preview_groups)"
+          "description": "start planner, YAML or object: order [root ids], groups [{id, label?, kind?, domain?, note?, region?, slack_mm?, members [ref|{ref, reason}], member_slack {ref: mm}?, order?, children?, seed?, single? + single_reason}], unassigned_ok [ref|{ref, reason}]?, params?, regions?. {id, mirror {of, ...}} copies a group"
         },
         "preview_groups": {
           "items": {
@@ -1950,6 +2052,13 @@
         "replace": {
           "default": false,
           "type": "boolean"
+        },
+        "report": {
+          "enum": [
+            "summary",
+            "compact",
+            "full"
+          ]
         },
         "session": {
           "$ref": "#/$defs/session"

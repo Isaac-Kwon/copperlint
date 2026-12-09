@@ -111,6 +111,7 @@ ROLE_TOOLS: dict[str, tuple[str, ...]] = {
         "get_pins",
         "get_board_digest",
         "get_project_docs",
+        "get_netgraph",
         "propose_intent",
         "get_assembly",
         "propose_assembly",
@@ -990,10 +991,16 @@ class ChatManager:
         note = ""
         if name == "run_placer":
             args, note = self._launch_cap(chat, args)
-        if name == "propose_assembly" and not args.get("expected_plan_hash") and chat.plan_hash:
+        paging = name == "propose_assembly" and "cursor" in args  # reads an earlier call's report only
+        if (
+            name == "propose_assembly"
+            and not paging
+            and not args.get("expected_plan_hash")
+            and chat.plan_hash
+        ):
             args = {**args, "expected_plan_hash": chat.plan_hash}
         out, is_error = call(name, args)
-        if not is_error and name in ("get_assembly", "propose_assembly"):
+        if not is_error and not paging and name in ("get_assembly", "propose_assembly"):
             if name == "get_assembly":
                 h = out.get("plan_hash")
             else:  # a dry run wrote nothing: the plan did not change

@@ -31,7 +31,7 @@ Never redo a stage that is done. Read the flow again after every stage.
 | datasheets (optional) | person | `copperlint documents add FILE --mpn PART` for the key parts |
 | plan | you (planner) or another tool | the `copperlint-planner` skill / `plan_board` prompt; a plan from elsewhere comes in with `copperlint intent propose-merge --from PLAN.yaml --write` |
 | approve | **person only** | `copperlint intent approve --by NAME ENTRY ...` |
-| assemble (large boards) | you | applies from 80 movable parts (the plan's `assemble_min_parts`, heuristic); read the project documentation, datasheets and schematic, then author the grouping with `propose_assembly {start: "planner", plan}` (the `copperlint-planner` skill, "Make an assembly plan"; `fill` forms the small leaves); `start: "proposal"` only when there is no planner; then the `assemble_board` prompt: `get_assembly` card, `assembly_step` |
+| assemble (large boards) | you | applies from 80 movable parts (the plan's `assemble_min_parts`, heuristic); read the project documentation, datasheets and schematic, then `get_netgraph` (graph, then `view=check` of your spec), then author the grouping with `propose_assembly {start: "planner", plan}` (the `copperlint-planner` skill, "Make an assembly plan"; `fill` forms the small leaves); `start: "proposal"` only when there is no planner; then the `assemble_board` prompt: `get_assembly` card, `assembly_step` |
 | place | you | `run_placer {mode: "scratch"}`, wait with `get_job {wait_s: 60}` |
 | refine | you | `run_placer {mode: "improve"}`, then the `copperlint-placer` skill loop |
 | edges | person, in KiCad | cut the board edge at the tab ends the stage lists (offline: `copperlint place ... --split-edge-tabs` writes a copy) |

@@ -13,6 +13,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 from collections import OrderedDict
 from collections.abc import Iterator
@@ -26,9 +27,16 @@ JsonDict = dict[str, Any]
 TEXT_EXT: Final = frozenset({".md", ".markdown", ".txt", ".rst", ".adoc", ".asciidoc"})
 HTML_EXT: Final = frozenset({".html", ".htm"})
 PDF_EXT: Final = frozenset({".pdf"})
+IMAGE_EXT: Final = frozenset({".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".bmp", ".tif", ".tiff"})
+FIGURE_DIRS: Final = frozenset({"figures", "figure", "figs", "fig", "images", "image", "imgs", "img"})
+_FIGURE_NAME = re.compile(
+    r"^(?:figures?|figs?|plots?|charts?|screenshots?)[\W_]*\d|^(?:figures?|figs?)[\W_]", re.I
+)
+_PLOT_PRODUCERS: Final = (b"Matplotlib", b"matplotlib")
 MAX_TEXT_BYTES: Final = 5 * 1024 * 1024
 MAX_PDF_BYTES: Final = 25 * 1024 * 1024
 MAX_FILES: Final = 400
+"""Documents (and, apart, figures) kept per listing."""
 MAX_SCANNED: Final = 5000
 """Directory entries looked at per listing, documents or not."""
 SCAN_BUDGET_S: Final = 2.0
@@ -37,6 +45,8 @@ _HIDDEN_SYSTEM: Final = 0x2 | 0x4
 MAX_DEPTH: Final = 4
 CHUNK_CHARS: Final = 2000
 PDF_TIMEOUT_S: Final = 60.0
+GROUPS: Final = ("text", "datasheet", "figure")
+"""Listing groups, in the order they are shown."""
 _SKIP_DIRS: Final = frozenset({"private", "copperlint", "node_modules", "__pycache__", ".git", ".history"})
 _CTRL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
 
@@ -96,6 +106,51 @@ def kind_of(path: Path) -> str | None:
     return None
 
 
+def listed_kind(path: Path) -> str | None:
+    """``kind_of`` plus ``image``: pictures are listed (as figures) but never read."""
+    return kind_of(path) or ("image" if path.suffix.lower() in IMAGE_EXT else None)
+
+
+def _plot_pdf(p: Path) -> bool:
+    """A PDF written by a plotting library (a figure, not a datasheet): the producer is in its info dict."""
+    try:
+        with p.open("rb") as f:
+            head = f.read(2048)
+            f.seek(0, os.SEEK_END)
+            size = f.tell()
+            f.seek(max(0, size - 4096))
+            tail = f.read()
+    except OSError:
+        return False
+    return any(m in head or m in tail for m in _PLOT_PRODUCERS)
+
+
+def _picture_beside(p: Path) -> bool:
+    for e in (".png", ".svg", ".jpg"):
+        q = p.with_suffix(e)
+        if os.path.lexists(q) and not _is_link(q):
+            return True
+    return False
+
+
+def group_of(rel: PurePosixPath, kind: str, p: Path) -> tuple[str, str | None]:
+    """``(group, guess)``: ``text``, ``datasheet`` or ``figure``, from the path and the file alone (never from
+    a cache, so a listing does not change after a read). Sure figures: pictures, anything in a figures or
+    images folder, PDFs written by a plotting library. A PDF called like a figure or with a picture of the
+    same name beside it is a figure too, but only a guess (``guess`` says which), so the listing names it."""
+    if kind == "image" or any(part.casefold() in FIGURE_DIRS for part in rel.parts[:-1]):
+        return "figure", None
+    if kind != "pdf":
+        return "text", None
+    if _plot_pdf(p):
+        return "figure", None
+    if _FIGURE_NAME.match(rel.stem):
+        return "figure", "name"
+    if _picture_beside(p):
+        return "figure", "picture"
+    return "datasheet", None
+
+
 class _Scan:
     def __init__(self) -> None:
         self.seen = 0
@@ -126,42 +181,61 @@ def _walk(root: Path, rel: PurePosixPath, depth: int, scan: _Scan) -> Iterator[t
         if e.is_dir(follow_symlinks=False):
             if depth < MAX_DEPTH:
                 yield from _walk(root, sub, depth + 1, scan)
-        elif e.is_file(follow_symlinks=False) and kind_of(p) is not None:
+        elif e.is_file(follow_symlinks=False) and listed_kind(p) is not None:
             yield sub, p
 
 
-_LISTINGS: dict[str, tuple[float, list[JsonDict], bool]] = {}
+_LISTINGS: dict[tuple[str, int, int], tuple[float, list[JsonDict], bool]] = {}
 
 
 def list_docs(root: Path) -> tuple[list[JsonDict], bool]:
-    """``(rows, truncated)``: each document as ``{path, kind, bytes, readable}`` (and ``note`` when it cannot
-    be read). Sorted by path. A scan is bounded (entries and time) and its result kept for ``LIST_TTL_S``."""
-    key = os.path.normcase(str(root))
-    hit = _LISTINGS.get(key)
+    """``(rows, truncated)``: each document as ``{path, kind, group, bytes, readable}`` (and ``note`` when it
+    cannot be read). Sorted by path. A scan is bounded (entries and time), its result kept ``LIST_TTL_S``."""
+    try:
+        rst = root.stat()
+    except OSError:
+        return [], False
+    key = (os.path.normcase(os.path.realpath(root)), rst.st_ino, rst.st_ctime_ns)
     now = time.monotonic()
+    with LOCK:
+        hit = _LISTINGS.get(key)
     if hit is not None and now - hit[0] < LIST_TTL_S:
         return hit[1], hit[2]
     rows: list[JsonDict] = []
+    figures = 0
     scan = _Scan()
     for rel, p in _walk(root, PurePosixPath(), 0, scan):
-        if len(rows) >= MAX_FILES:
-            scan.cut = True
-            break
-        kind = kind_of(p) or "text"
+        kind = listed_kind(p) or "text"
         try:
             st = p.stat()
         except OSError:
             continue
-        if st.st_nlink > 1:
+        if st.st_nlink > 1:  # before anything opens the file
             continue
-        row: JsonDict = {"path": rel.as_posix(), "kind": kind, "bytes": st.st_size, "readable": True}
-        if kind == "pdf" and not pdf_support_installed():
+        group, guess = group_of(rel, kind, p)
+        if (figures if group == "figure" else len(rows) - figures) >= MAX_FILES:
+            scan.cut = True
+            continue
+        row: JsonDict = {
+            "path": rel.as_posix(),
+            "kind": kind,
+            "group": group,
+            "bytes": st.st_size,
+            "readable": True,
+        }
+        if guess is not None:
+            row["guess"] = guess
+        figures += group == "figure"
+        if kind == "image":
+            row.update(readable=False, note="a picture, not text")
+        elif kind == "pdf" and not pdf_support_installed():
             row.update(readable=False, note=PDF_NOT_INSTALLED)
         elif st.st_size > (MAX_PDF_BYTES if kind == "pdf" else MAX_TEXT_BYTES):
             row.update(readable=False, note="too large to read")
         rows.append(row)
-    _LISTINGS.clear()
-    _LISTINGS[key] = (now, rows, scan.cut)
+    with LOCK:
+        _LISTINGS.clear()
+        _LISTINGS[key] = (now, rows, scan.cut)
     return rows, scan.cut
 
 
@@ -199,10 +273,19 @@ def resolve(root: Path, raw: str) -> Path:
     return real
 
 
-def _chunks(text: str, page: int | None) -> list[JsonDict]:
+def normalize(text: str) -> str:
+    """Text with one newline convention and no control characters."""
+    return _CTRL.sub(" ", text.replace("\r\n", "\n").replace("\r", "\n"))
+
+
+def chunks_of(text: str, page: int | None, first_line: int | None = None) -> list[JsonDict]:
+    """Pieces of up to ``CHUNK_CHARS``; with ``first_line`` each also says the line (of the document, or of
+    its page) it starts on."""
     out: list[JsonDict] = []
     buf: list[str] = []
     n = 0
+    at = first_line or 1
+    start = at
 
     def flush() -> None:
         nonlocal buf, n
@@ -210,50 +293,105 @@ def _chunks(text: str, page: int | None) -> list[JsonDict]:
             row: JsonDict = {"text": "\n".join(buf)}
             if page is not None:
                 row["page"] = page
+            if first_line is not None:
+                row["line"] = start
             out.append(row)
             buf, n = [], 0
 
-    for line in _CTRL.sub(" ", text.replace("\r\n", "\n").replace("\r", "\n")).split("\n"):
+    for line in normalize(text).split("\n"):
         while len(line) > CHUNK_CHARS:
             flush()
+            start = at
             buf.append(line[:CHUNK_CHARS])
             flush()
             line = line[CHUNK_CHARS:]
         if n + len(line) + 1 > CHUNK_CHARS:
             flush()
+        if not buf:
+            start = at
         buf.append(line)
         n += len(line) + 1
+        at += 1
     flush()
     return [c for c in out if c["text"].strip()]
 
 
-_TEXTS: OrderedDict[tuple[str, int, int], tuple[list[JsonDict], str | None]] = OrderedDict()
-_TEXTS_KEPT: Final = 8
+FileKey = tuple[str, int, int, int, int]
+Unit = tuple[int | None, str]
+"""One piece of a document's text: ``(page or None, normalized text)``."""
+_TEXTS: OrderedDict[FileKey, tuple[list[Unit], str | None]] = OrderedDict()
+_TEXTS_KEPT: Final = 24
+_TEXTS_CHARS: Final = 16_000_000
+_TEXTS_NOW = 0
+"""Characters held in ``_TEXTS`` (kept as a running total)."""
+LOCK: Final = threading.Lock()
+"""Guards the caches of this module and of ``docsearch`` (held for cache reads and writes, never for an
+extraction)."""
 
 
-def read_chunks(path: Path) -> tuple[list[JsonDict], str | None]:
-    """The text of a document as ``(chunks, error)``; each chunk is ``{text}`` (PDF: ``{page, text}``).
-    Kept by ``(path, size, mtime)`` so the pages of one document extract it once."""
+def file_key(path: Path, st: os.stat_result) -> FileKey:
+    """What a cache entry is for: the real path and the size, times and file id, so a replaced file misses."""
+    return os.path.normcase(str(path)), st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino
+
+
+def canonical_rel(root: Path, real: Path) -> str:
+    """The project-relative path of a resolved file, one spelling whatever the caller typed."""
+    return real.relative_to(Path(os.path.realpath(root))).as_posix()
+
+
+def units_cached(path: Path) -> bool:
+    """Whether the text of this document is already extracted (so reading it again costs nothing)."""
+    try:
+        key = file_key(path, path.stat())
+    except OSError:
+        return False
+    with LOCK:
+        return key in _TEXTS
+
+
+def _units_chars(out: tuple[list[Unit], str | None]) -> int:
+    return sum(len(t) for _, t in out[0])
+
+
+def read_units(path: Path) -> tuple[list[Unit], str | None]:
+    """The text of a document as ``(units, error)``: one unit for a text or HTML file, one per page for a
+    PDF. Kept by file key so the pages of one document, and a search, extract it once."""
+    global _TEXTS_NOW
     try:
         st = path.stat()
     except OSError as exc:
         return [], f"cannot be read: {exc.strerror or 'error'}"
-    key = (os.path.normcase(str(path)), st.st_size, st.st_mtime_ns)
-    hit = _TEXTS.get(key)
-    if hit is not None:
-        _TEXTS.move_to_end(key)
-        return hit
+    key = file_key(path, st)
+    with LOCK:
+        hit = _TEXTS.get(key)
+        if hit is not None:
+            _TEXTS.move_to_end(key)
+            return hit
     try:
-        out = _read_chunks(path, st.st_size)
+        out = _read_units(path, st.st_size)
     except OSError as exc:
         return [], f"cannot be read: {exc.strerror or 'error'}"
-    _TEXTS[key] = out
-    while len(_TEXTS) > _TEXTS_KEPT:
-        _TEXTS.popitem(last=False)
+    with LOCK:
+        old = _TEXTS.pop(key, None)
+        if old is not None:
+            _TEXTS_NOW -= _units_chars(old)
+        _TEXTS[key] = out
+        _TEXTS_NOW += _units_chars(out)
+        while len(_TEXTS) > 1 and (len(_TEXTS) > _TEXTS_KEPT or _TEXTS_NOW > _TEXTS_CHARS):
+            _TEXTS_NOW -= _units_chars(_TEXTS.popitem(last=False)[1])
     return out
 
 
-def _read_chunks(path: Path, size: int) -> tuple[list[JsonDict], str | None]:
+def read_chunks(path: Path) -> tuple[list[JsonDict], str | None]:
+    """The text of a document as ``(chunks, error)``; each chunk is ``{text}`` (PDF: ``{page, text}``)."""
+    units, err = read_units(path)
+    out: list[JsonDict] = []
+    for page, text in units:
+        out += chunks_of(text, page)
+    return out, err
+
+
+def _read_units(path: Path, size: int) -> tuple[list[Unit], str | None]:
     kind = kind_of(path)
     if kind == "pdf":
         if not pdf_support_installed():
@@ -276,13 +414,10 @@ def _read_chunks(path: Path, size: int) -> tuple[list[JsonDict], str | None]:
         if proc.returncode != 0 or not isinstance(res, dict) or not isinstance(res.get("pages"), list):
             msg = res.get("message") if isinstance(res, dict) else None
             return [], str(msg or "the PDF text could not be extracted")[:200]
-        out: list[JsonDict] = []
-        for i, pg in enumerate(res["pages"], 1):
-            out += _chunks(str(pg), i)
-        return out, None
+        return [(i, normalize(str(pg))) for i, pg in enumerate(res["pages"], 1)], None
     if size > MAX_TEXT_BYTES:
         return [], "too large to read"
     data = path.read_bytes()
     if kind == "html":
-        return _chunks("\n".join(doc_extract.html_pages(data)), None), None
-    return _chunks(data.decode("utf-8", errors="replace"), None), None
+        return [(None, normalize("\n".join(doc_extract.html_pages(data))))], None
+    return [(None, normalize(data.decode("utf-8", errors="replace")))], None

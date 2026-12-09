@@ -24,9 +24,13 @@ The spec (YAML text or the same object)::
             members: [U1604, C1604, {ref: C1622, reason: AVDD12 output cap}]
             member_slack: {C1604: 2.0}
           - {id: edge, single: true, single_reason: card-edge anchor, members: [U1801]}
+      - id: blk-ch2              # a mirror: a copy of blk-ch1 and its subtree (``mirror.py``)
+        mirror: {of: blk-ch1}    # by sheet instance; or offset: 600; map: {R14: R17}; skip: [U9]
     unassigned_ok: [J5, {ref: MH1, reason: mounting hole}]   # parts meant to stay loose
     params: {...}                # optional, as the params op
     regions: [...]               # optional, as set_region
+
+``Authored.report`` says what the fill did, part by part (``report.py`` pages it for a tool result).
 """
 
 from __future__ import annotations
@@ -41,8 +45,9 @@ import yaml
 from yaml.composer import ComposerError
 
 from copperlint.core.model import BoardStatic, intent_hash, static_hash
-from copperlint.intent.assembly import edits, model, ties
+from copperlint.intent.assembly import edits, mirror, model, ties
 from copperlint.intent.assembly.params import ParamError, Params, from_doc
+from copperlint.rules.builtin._prox import facts_nets
 from copperlint.rules.tokens import resolve
 
 SPEC_TEXT_MAX: Final = 262_144
@@ -66,6 +71,7 @@ GROUP_KEYS: Final = (
     "leaf",
     "single",
     "single_reason",
+    "mirror",
 )
 MAX_ERRORS: Final = 50
 """The check stops at this many problems (the work runs under the session's write lock)."""
@@ -76,11 +82,13 @@ MAX_YAML_DEPTH: Final = 64
 """Deepest YAML nesting the loader builds (groups nest at most ``model.MAX_DEPTH`` levels)."""
 QUOTE_MAX: Final = 80
 """Longest value or path an error message quotes."""
-TOKEN_MAX: Final = 200
+TOKEN_MAX: Final = model.TOKEN_MAX
 IC_CLASSES: Final = frozenset({"soic", "ssop_tssop", "qfn_dfn", "qfp", "bga"})
 _IC_REF: Final = re.compile(r"^(U|IC)\d")
 _PASSIVE_REF: Final = re.compile(r"^(R|C|L|FB)\d")
 _ID_CHARS: Final = re.compile(r"[^A-Za-z0-9_.:-]")
+_GROUND: Final = re.compile(r"^/?(GND|[ADP]GND|GND[ADP]?|VSS|0V)$", re.IGNORECASE)
+"""A ground net by name, for facts without net kinds (tests, a board read without them)."""
 
 FillFn = Callable[
     [BoardStatic, Mapping[str, Any], Mapping[str, Any], Params, Sequence[ties.Group]], ties.Fill
@@ -135,10 +143,11 @@ class Authored:
     accepted: int
     """Parts left loose on purpose (``unassigned_ok``)."""
     filled: dict[str, int] = field(default_factory=lambda: {"leaves": 0, "parts": 0})
-    preview: list[dict[str, Any]] = field(default_factory=lambda: [])
-    """Where the fill put each own member of a group it was offered (``to``: a leaf id, or the group itself
-    when the part stays loose there) and why (tie, via, reason)."""
-    warnings: list[dict[str, str]] = field(default_factory=lambda: [])
+    report: dict[str, Any] = field(default_factory=lambda: {})
+    """What the fill did and every warning, uncut: ``summary``, ``warnings``, ``lost``, ``loose``,
+    ``leaves`` and ``mirrors`` (see ``_report``). Built from the same data the plan is, in plan order."""
+    warnings: list[dict[str, Any]] = field(default_factory=lambda: [])
+    """One per code, in the order the codes first appear: ``{code, count, detail}`` (the first detail)."""
 
 
 def parse(spec: Any) -> Mapping[str, Any]:
@@ -184,17 +193,28 @@ class _Builder:
         """Row to the path that names it (duplicates are errors)."""
         self.tokens = 0
         self.warnings: list[dict[str, str]] = []
+        self.paths: dict[int, str] = {}
+        """``id()`` of a group a mirror copied -> the path its errors name."""
+        self.failed: set[int] = set()
+        """``id()`` of the stand-in of a mirror that failed (its errors are reported already)."""
+        self.mirrors: list[dict[str, Any]] = []
 
     def err(self, path: str, message: str, code: str = "invalid_plan") -> None:
         self.errors.append(_e(path, code, message))
         if len(self.errors) >= MAX_ERRORS:
             raise _Full
 
-    def row(self, path: str, token: Any) -> int | None:
+    def warn(self, code: str, detail: str) -> None:
+        self.warnings.append({"code": code, "detail": detail})
+
+    def tick(self, path: str) -> None:
         self.tokens += 1
         if self.tokens > MAX_TOKENS:
-            self.err(path, f"more than {MAX_TOKENS} part names in the spec")
+            self.err(path, f"more than {MAX_TOKENS} part names in the spec (mirrors count twice)")
             raise _Full
+
+    def row(self, path: str, token: Any) -> int | None:
+        self.tick(path)
         if not isinstance(token, str) or not token or len(token) > TOKEN_MAX:
             self.err(path, f"not a reference or symbol path: {_q(token)}", "unknown_component")
             return None
@@ -215,6 +235,7 @@ class _Builder:
         if not isinstance(raw, Mapping):
             self.err(path, "a group must be a mapping")
             return
+        path = self.paths.get(id(raw), path)
         if depth > model.MAX_DEPTH:
             self.err(path, f"groups nest at most {model.MAX_DEPTH + 1} levels")
             return
@@ -229,11 +250,16 @@ class _Builder:
             self.err(f"{path}.id", f"needs an id like blk-power (letters, digits, _.:-): {_q(gid)}")
             return
         if gid in self.groups:
-            self.err(f"{path}.id", f"duplicate group id (also {self.groups[gid].path})")
+            why = ""
+            if ".mirror(" in path:
+                why = "; a mirror names a copy by putting its id in place of the source id, or before it"
+            self.err(f"{path}.id", f"duplicate group id (also {self.groups[gid].path}){why}")
             return
         g = _G(path, gid, parent, raw)
         self.groups[gid] = g
         self.listed.append(gid)
+        if id(raw) in self.failed:
+            return
         members = raw.get("members") or []
         if not isinstance(members, list):
             self.err(f"{path}.members", "must be a list")
@@ -306,6 +332,23 @@ def _fill_groups(b: _Builder) -> tuple[list[ties.Group], dict[int, str]]:
     return out, leaf_of
 
 
+@dataclass
+class _Rec:
+    """What ``_apply_fill`` did, for the report (rows, not text)."""
+
+    leaves: list[dict[str, Any]] = field(default_factory=lambda: [])
+    lost: list[tuple[int, int, ties.Tie, str]] = field(default_factory=lambda: [])
+    """``(part row, master row, tie, why)``."""
+    rejected: dict[int, int] = field(default_factory=lambda: {})
+    """Part row -> the seed row of the rejected leaf it was offered to."""
+    shared: int = 0
+    offered: Sequence[ties.Group] = ()
+    held_out: dict[int, tuple[str, str]] = field(default_factory=lambda: {})
+
+
+_ALT: Final = frozenset({ties.RANK_SHARED_ALT, ties.RANK_REGPIN_ALT})
+
+
 def _apply_fill(
     clusters: dict[str, dict[str, Any]],
     b: _Builder,
@@ -313,13 +356,14 @@ def _apply_fill(
     leaf_of: Mapping[int, str],
     res: ties.Fill,
     static: BoardStatic,
+    facts: Mapping[str, Any],
     out: Authored,
-) -> None:
+) -> _Rec:
     """Apply what the fill returned, checked: a part moves only from a block's own members to a new leaf
     under that block (``origin: fill``) or to the planner leaf below it that holds its seed, at most once;
     anything else is rejected with a warning. Lost ties go to ``ties_lost`` of the cluster holding the seed
     that lost the part, except shared-rail decap ties (any IC on the rail could take the part), which are
-    only counted in a note and listed in the preview. ``out.preview`` says where each part went and why."""
+    only counted. Returns the record the report is made of."""
     fps = static.footprints
     by_id = {g.id: g for g in offered}
     block_of = {r: g.id for g in offered for r in g.members}
@@ -328,6 +372,8 @@ def _apply_fill(
     """Row -> the cluster the fill put it in."""
     taken = set(clusters)
     made: dict[str, list[str]] = {}
+    rec = _Rec(offered=offered, held_out={r: (why, d) for r, why, d in res.tieset.held_out})
+    kinds = facts_nets(facts)
 
     def member(gid: str, r: int, t: ties.Tie | None) -> dict[str, Any]:
         item: dict[str, Any] = {"id": fps[r].key, "ref": fps[r].ref}
@@ -337,10 +383,6 @@ def _apply_fill(
         if why:
             item["reason"] = why
         return item
-
-    def line(gid: str, r: int, to: str, seed: int, t: ties.Tie | None) -> None:
-        why = "" if t is None else f"{t.rule}, {t.via}"
-        out.preview.append({"ref": fps[r].ref, "group": gid, "to": to, "seed": fps[seed].ref, "why": why})
 
     for lf in res.leaves:
         g = by_id.get(lf.group)
@@ -356,7 +398,9 @@ def _apply_fill(
             or set(sats) & used
         ):
             ref = fps[lf.seed].ref if 0 <= lf.seed < len(fps) else "?"
-            out.warnings.append({"code": "fill_rejected", "detail": f"{lf.group}: {ref}"[:80]})
+            out.warnings.append({"code": "fill_rejected", "detail": f"{lf.group}: {ref}"})
+            for r in sats:
+                rec.rejected.setdefault(r, lf.seed)
             continue
         gid = lf.group
         used |= set(sats)
@@ -387,13 +431,23 @@ def _apply_fill(
                 "note": "",
             }
             holder[lf.seed] = to
-            line(gid, lf.seed, to, lf.seed, None)
             out.filled["leaves"] += 1
             out.filled["parts"] += 1
         for t in lf.ties:
             holder[t.sat] = to
-            line(gid, t.sat, to, lf.seed, t)
         out.filled["parts"] += len(lf.ties)
+        rec.leaves.append(
+            {
+                "leaf": to,
+                "block": gid,
+                "seed": fps[lf.seed].ref,
+                "new": lf.seed not in leaf_of,
+                "add": [
+                    {"ref": fps[t.sat].ref, "rule": t.rule, "via": t.via, "on": _on(static, kinds, t)}
+                    for t in lf.ties
+                ],
+            }
+        )
     for gid in by_id:
         c = clusters[gid]
         c["members"] = [m for m in c["members"] if static.index[m["id"]] not in used]
@@ -401,10 +455,7 @@ def _apply_fill(
         base = max((clusters[k]["order"] for k in b.groups[gid].children), default=-10) + 10
         for i, cid in enumerate(cids):
             clusters[cid]["order"] = min(base + 10 * i, 9999)
-    for g in offered:
-        for r in sorted(g.members - g.pinned - used, key=lambda r: fps[r].key):
-            out.preview.append({"ref": fps[r].ref, "group": g.id, "to": g.id, "seed": None, "why": "stays"})
-    lost = shared = 0
+    lost = 0
     seen: set[tuple[str, int]] = set()
     for t in res.lost:
         gid = block_of.get(t.sat)
@@ -415,27 +466,64 @@ def _apply_fill(
         if dst == src or (src, t.sat) in seen:
             continue
         seen.add((src, t.sat))
-        if (
-            t.via == edits.SHARED_RAIL
-        ):  # a decap any IC on the rail could take: a note and a preview line only
-            shared += 1
-        else:
-            c = clusters[src]
-            entry = {"id": fps[t.sat].key, "ref": fps[t.sat].ref, "tie": t.rule, "via": t.via, "to": dst}
-            c["ties_lost"] = [*(c.get("ties_lost") or []), entry]
-            lost += 1
-        out.preview.append(
-            {"ref": fps[t.sat].ref, "group": gid, "to": dst, "seed": fps[t.seed].ref,
-             "why": f"{t.rule}, {t.via}", "lost": True, "shared": t.via == edits.SHARED_RAIL}
-        )  # fmt: skip
-    if shared:
-        detail = f"{shared} shared-rail decap(s) given to another IC on the rail"
+        if t.via == edits.SHARED_RAIL:  # a decap any IC on the rail could take: counted only
+            rec.shared += 1
+            continue
+        c = clusters[src]
+        entry = {"id": fps[t.sat].key, "ref": fps[t.sat].ref, "tie": t.rule, "via": t.via, "to": dst}
+        c["ties_lost"] = [*(c.get("ties_lost") or []), entry]
+        lost += 1
+        why = "ambiguous" if t.rank in _ALT else "seed" if t.to is None else "precedence"
+        rec.lost.append((t.sat, t.seed, t, why))
+    if rec.shared:
+        detail = f"{rec.shared} shared-rail decap(s) given to another IC on the rail"
         out.warnings.insert(0, {"code": "shared_rail", "detail": detail})
     if lost:
         out.warnings.insert(0, {"code": "ties_lost", "detail": f"{lost} tie(s) lost to another seed"})
+    rec.lost.extend(_boundary(res.tieset, offered))
     for n in dict.fromkeys(res.notes):
-        out.warnings.append({"code": "fill_note", "detail": n[:80]})
-        out.preview.append({"note": n})
+        out.warnings.append({"code": "fill_note", "detail": n})
+    return rec
+
+
+def _boundary(ts: ties.TieSet, offered: Sequence[ties.Group]) -> list[tuple[int, int, ties.Tie, str]]:
+    """Ties a block boundary cut: a block's own member whose strongest tie (rank, then seed) went to a part
+    outside its block, so the fill could not take it there. The alternatives of a shared rail or regulator
+    (any of several ICs could take the part) are not counted, nor another candidate of the same kind."""
+    own = {r for g in offered for r in g.members - g.pinned}
+    won = {t.sat: t for t in ts.ties}
+    for t in ts.lost:
+        if t.to is None:  # a seed of its own: its tie as a satellite
+            won.setdefault(t.sat, t)
+    out: list[tuple[int, int, ties.Tie, str]] = []
+    first: set[int] = set()
+    for d in ts.dropped:  # sorted by (sat, rank, seed, rule): the first per part is its strongest
+        if d.sat in first or d.sat not in own or d.rank in _ALT:
+            continue
+        first.add(d.sat)
+        w = won.get(d.sat)
+        if w is not None and (w.rank, w.seed, w.rule) <= (d.rank, d.seed, d.rule):
+            continue
+        if w is not None and w.rule == d.rule and w.via.split(":")[0] == d.via.split(":")[0]:
+            continue
+        out.append((d.sat, d.seed, d, "boundary"))
+    return out
+
+
+def _on(static: BoardStatic, kinds: Mapping[str, str], t: ties.Tie) -> str | None:
+    """The pin net or rail a tie is about: the seed's tied pads' net the part also touches, else a net both
+    share; ground is never the answer (by the facts' net kinds, else by a ground-like name)."""
+    fps = static.footprints
+    seed, sat = fps[t.seed].pads, fps[t.sat].pads
+    mine = {
+        p.net
+        for p in sat
+        if p.net is not None and kinds.get(p.net, "ground" if _GROUND.match(p.net) else "") != "ground"
+    }
+    hit = sorted({seed[i].net for i in t.pads if 0 <= i < len(seed) and seed[i].net in mine})  # pyright: ignore[reportArgumentType]
+    if not hit:
+        hit = sorted(mine & {p.net for p in seed if p.net is not None})
+    return hit[0] if hit else None
 
 
 def _leaf_id(gid: str, ref: str, taken: set[str]) -> str:
@@ -463,6 +551,9 @@ def _build(
     if not isinstance(groups, list) or not groups:
         b.err("groups", "needs a list of groups")
         groups = []
+    if groups:
+        exp = mirror.expand(groups, static, b.intent, b)
+        groups, b.paths, b.failed, b.mirrors = exp.groups, exp.paths, exp.failed, exp.rows
     for i, g in enumerate(groups):
         b.group(g, f"groups[{i}]", None)
     roots = [gid for gid in b.listed if b.groups[gid].parent is None]
@@ -525,6 +616,8 @@ def _build(
         if single and isinstance(reason, str) and len(reason) > model.TEXT_MAX:
             b.err(f"{g.path}.single_reason", f"longer than {model.TEXT_MAX} characters")
         g.single = bool(single)
+        if id(raw) in b.failed:
+            continue
         if not raw.get("members") and not g.children:  # (members that failed are reported already)
             b.err(g.path, "a group needs members or children")
         if g.children and (seed is not None or raw.get("leaf")):
@@ -541,10 +634,10 @@ def _build(
         if not g.children and g.rows and seed is None:
             seed = _pick_seed(static, g.rows, held)
             if _passive(fps[seed]):
-                b.warnings.append({"code": "passive_seed", "detail": f"{gid}: {fps[seed].ref}"[:80]})
+                b.warn("passive_seed", f"{gid}: {fps[seed].ref}")
         label = _text(b, raw, "label", g.path)
         if len(label) > model.LABEL_MAX:
-            b.warnings.append({"code": "label_cut", "detail": f"{gid}: cut to {model.LABEL_MAX} characters"})
+            b.warn("label_cut", f"{gid}: cut to {model.LABEL_MAX} characters")
             label = label[: model.LABEL_MAX]
         note = _text(b, raw, "note", g.path)
         if len(note) > model.NOTE_MAX:
@@ -635,11 +728,13 @@ def author(
         raise SpecError(b.errors)
     fps = static.footprints
     out = Authored({}, [], len(ok_rows), warnings=list(b.warnings))
+    rec: _Rec | None = None
     if fill:
+        rec = _Rec()
         offered, leaf_of = _fill_groups(b)
         if offered:
             res = (fill_fn or ties.fill_leaves)(static, facts, intent, params, offered)
-            _apply_fill(clusters, b, offered, leaf_of, res, static, out)
+            rec = _apply_fill(clusters, b, offered, leaf_of, res, static, facts, out)
     doc: dict[str, Any] = {
         "schema": model.SCHEMA,
         "board": {"file": board_file, "static_hash": str(facts.get("static_hash") or static_hash(static))},
@@ -659,24 +754,105 @@ def author(
         out.doc = model.normalize(doc, static)
     except model.PlanError as exc:
         raise SpecError([_e(exc.path, exc.code, exc.message)]) from exc
-    out.warnings = _summary(out.warnings)
     named = {static.index[m["id"]] for c in out.doc["clusters"] for m in c["members"]}
     out.unassigned = sorted(
         (fps[r].ref for r in range(len(fps)) if r not in named and r not in ok_rows), key=_natural
     )
+    out.report = _report(out, rec, b, static)
+    out.warnings = summary(out.warnings)
     return out
 
 
-def _summary(warnings: Sequence[Mapping[str, str]]) -> list[dict[str, str]]:
-    """One warning per code, in the order the codes first appear (a reply shows only a few): a code seen
-    more than once says how often, with its first detail."""
+def summary(warnings: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """One warning per code, in the order the codes first appear: ``{code, count, detail}`` with the
+    first detail, uncut (the report lists every one)."""
     seen: dict[str, list[str]] = {}
     for w in warnings:
-        seen.setdefault(w["code"], []).append(w["detail"])
-    return [
-        {"code": code, "detail": (ds[0] if len(ds) == 1 else f"{len(ds)}x, first {ds[0]}")[:80]}
-        for code, ds in seen.items()
-    ]
+        seen.setdefault(str(w["code"]), []).append(str(w["detail"]))
+    return [{"code": code, "count": len(ds), "detail": ds[0]} for code, ds in seen.items()]
+
+
+LOOSE_WHY: Final = ("rejected", "boundary", "bulk", "ambiguous", "no_tie")
+"""Why the fill left a block's own member on the block, in the order they are tested."""
+
+
+def _report(out: Authored, rec: _Rec | None, b: _Builder, static: BoardStatic) -> dict[str, Any]:
+    """The fill, part by part, as the written plan has it (every row is read back from ``out.doc``)::
+
+    summary   counts: parts, leaves, new_leaves, lost {why: n}, shared_rail, loose {why: n}, ...
+    warnings  every warning, uncut, in order
+    lost      {ref, block, master, rule, via, why, in, master_in}: a tie the part did not follow;
+              why: boundary (the master is outside the part's block), ambiguous (a regulator rail
+              several regulators share, dealt by sheet and annotation order), precedence (a stronger
+              tie won), seed (the part is a seed of its own)
+    loose     {block, parts [{ref, why, detail?}]}: own members the fill left on the block; why is
+              one of LOOSE_WHY
+    leaves    {leaf, block, seed, new, add [{ref, rule, via, on}]}: what the fill added (``on``: the
+              pin net or rail)
+    mirrors   {mirror, of, by, pairs, skipped}
+    """
+    fps = static.footprints
+    where = {m["id"]: c["id"] for c in out.doc["clusters"] for m in c["members"]}
+
+    def at(r: int) -> str:
+        return where.get(fps[r].key, "unassigned")
+
+    rep: dict[str, Any] = {"warnings": [dict(w) for w in out.warnings]}
+    count: dict[str, Any] = {"fill": rec is not None}
+    if rec is not None:
+        block_of = {r: g.id for g in rec.offered for r in g.members}
+        lost = [
+            {
+                "ref": fps[x].ref, "block": block_of.get(x, at(x)), "master": fps[m].ref, "rule": t.rule,
+                "via": t.via, "why": why, "in": at(x), "master_in": at(m),
+            }
+            for x, m, t, why in rec.lost
+        ]  # fmt: skip
+        lost.sort(key=lambda d: (_natural(d["ref"]), _natural(d["master"]), d["why"]))
+        cut = {x: m for x, m, _, why in rec.lost if why == "boundary"}
+        loose: list[dict[str, Any]] = []
+        by_id = {c["id"]: c for c in out.doc["clusters"]}
+        for g in rec.offered:
+            c = by_id[g.id]
+            parts: list[dict[str, Any]] = []
+            for item in c["members"]:
+                r = static.index[item["id"]]
+                if r in rec.rejected:
+                    row = {"why": "rejected", "detail": f"the leaf of {fps[rec.rejected[r]].ref}"}
+                elif r in cut:
+                    row = {"why": "boundary", "detail": f"{fps[cut[r]].ref} in {at(cut[r])}"}
+                elif r in rec.held_out:
+                    why, detail = rec.held_out[r]
+                    row = {"why": why, "detail": detail}
+                else:
+                    row = {"why": "no_tie"}
+                parts.append({"ref": fps[r].ref, **row})
+            if parts:
+                parts.sort(key=lambda d: (LOOSE_WHY.index(d["why"]), _natural(d["ref"])))
+                loose.append({"block": g.id, "parts": parts})
+        rep.update({"lost": lost, "loose": loose, "leaves": rec.leaves})
+        count.update(
+            {
+                "parts": out.filled["parts"],
+                "leaves": len(rec.leaves),
+                "new_leaves": out.filled["leaves"],
+                "lost": _counts(d["why"] for d in lost),
+                "shared_rail": rec.shared,
+                "loose": _counts(p["why"] for blk in loose for p in blk["parts"]),
+            }
+        )
+    rep["mirrors"] = b.mirrors
+    count.update(
+        {"mirrors": len(b.mirrors), "warnings": len(out.warnings), "unassigned": len(out.unassigned)}
+    )
+    return {"summary": count, **rep}
+
+
+def _counts(whys: Any) -> dict[str, int]:
+    n: dict[str, int] = {}
+    for w in whys:
+        n[w] = n.get(w, 0) + 1
+    return dict(sorted(n.items()))
 
 
 def _natural(ref: str) -> tuple[str, int, str]:

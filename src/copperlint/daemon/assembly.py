@@ -57,8 +57,6 @@ ERRORS_CHARS: Final = 3500
 MESSAGE_CHARS: Final = 300
 """Longest ``invalid_plan`` message (the errors themselves are in details)."""
 UNASSIGNED_SHOWN: Final = 200
-PREVIEW_CHARS: Final = 2500
-"""Fill preview lines in one dry-run result; ``preview_groups`` narrows it to some blocks."""
 
 
 def to_service_error(exc: AssemblyError) -> ServiceError:
@@ -860,25 +858,26 @@ class AssemblyService:
             self._emit(asm)
         try:
             plan = model.load_plan(doc, snap.static, snap.intent, board_file=snap.board_file)
-            warnings = [{"code": a, "detail": b[:80]} for a, b in plan.warnings[:10]]
+            warnings = [{"code": a, "detail": b} for a, b in plan.warnings]
         except model.PlanError as exc:
-            warnings = [{"code": exc.code, "detail": f"{exc.path}: {exc.message}"[:80]}]
+            warnings = [{"code": exc.code, "detail": f"{exc.path}: {exc.message}"}]
         if restarted:
             warnings.insert(0, _restarted(restarted))
-        # the author's warnings come first: one per code, so the fill's are never cut off
+        # every warning, uncut, is in the report; the result lists one per code (the author's first)
+        report = res.report
+        report["warnings"] = [*report["warnings"], *warnings]
+        report["summary"]["warnings"] = len(report["warnings"])
         out: JsonDict = {
             "plan_path": backend.plan_path(), "plan_hash_before": before, "plan_hash_after": doc["plan_hash"],
             "doc_hash_before": doc_before, "doc_hash_after": model.doc_hash(doc),
             "written": written, "dry_run": dry_run, "results": [], "diff": edits.diff(old, doc),
-            "warnings": (res.warnings + warnings)[:10], "review": self._review_of(backend, "none"),
+            "warnings": author.summary(report["warnings"]), "review": self._review_of(backend, "none"),
             "unassigned": {"count": len(res.unassigned), "refs": res.unassigned[:UNASSIGNED_SHOWN],
                            "accepted": res.accepted},
-            "filled": res.filled,
+            "filled": res.filled, "report": report,
         }  # fmt: skip
         if restarted:
             out["restarted"] = restarted
-        if dry_run and res.preview:
-            out["fill_preview"] = _preview(res.preview, args.get("preview_groups"))
         return out
 
     @staticmethod
@@ -965,36 +964,8 @@ def _restarted(ids: Sequence[str]) -> JsonDict:
     """The warning for staged or placed clusters a replaced plan changed (listed in ``restarted``)."""
     return {
         "code": "restarted",
-        "detail": f"{len(ids)} staged/placed cluster(s) changed: {', '.join(ids)}"[:80],
+        "detail": f"{len(ids)} staged/placed cluster(s) changed: {', '.join(ids)}",
     }
-
-
-def _preview(rows: Sequence[Mapping[str, Any]], groups: Any) -> JsonDict:
-    """The fill preview of a dry run, in the size budget: one ``"REF -> leaf (seed; why)"`` line per part
-    (``REF stays`` when the fill left it loose in its block, ``REF lost tie to SEED`` when another seed won
-    it), for the blocks in ``groups`` or all."""
-    want = set(groups) if isinstance(groups, list) else None
-    lines: list[str] = []
-    for r in rows:
-        if "note" in r:
-            lines.append(f"note: {r['note']}"[:120])
-            continue
-        if want is not None and r["group"] not in want:
-            continue
-        if r["seed"] is None:
-            lines.append(f"{r['ref']} stays in {r['group']}")
-        elif r.get("shared"):
-            lines.append(f"{r['ref']} given to {r['to']} (shared rail)"[:120])
-        elif r.get("lost"):
-            lines.append(f"{r['ref']} lost tie to {r['seed']} ({r['why']}); in {r['to']}"[:120])
-        else:
-            lines.append(f"{r['ref']} -> {r['to']} ({r['seed']}{'; ' + r['why'] if r['why'] else ''})"[:120])
-    shown: list[str] = []
-    for line in lines:
-        if _size(shown) + len(line) + 3 > PREVIEW_CHARS:
-            break
-        shown.append(line)
-    return {"lines": shown, "total": len(lines), "omitted": len(lines) - len(shown)}
 
 
 def _mark_rows(rows: list[JsonDict], doc: Mapping[str, Any]) -> None:

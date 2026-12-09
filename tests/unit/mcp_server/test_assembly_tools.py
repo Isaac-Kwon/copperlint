@@ -260,9 +260,16 @@ def test_a_planner_authors_the_whole_plan_in_one_call(ctx: Ctx) -> None:
     )
     assert dry["unassigned"] == {"count": 2, "refs": ["G***", "G***"], "accepted": 1}  # two logos
     assert dry["diff"]["added"] == ["ic1", "io", "mcu"] and dry["filled"]["leaves"] == 0
-    moved = [x for x in dry["fill_preview"]["lines"] if " -> " in x]  # the MCU's support parts join ic1
-    assert len(moved) == dry["filled"]["parts"] > 0 and all(" -> ic1 (IC1; " in x for x in moved)
+    rep = dry["report"]  # the MCU's support parts join ic1, each with its tie
+    assert rep["view"] == "compact" and rep["summary"]["parts"] == dry["filled"]["parts"] > 0
+    assert [(lf["leaf"], lf["seed"]) for lf in rep["leaves"]] == [("ic1", "IC1")]
+    assert len(rep["leaves"][0]["add"]) == dry["filled"]["parts"] and dry["page"]["next_cursor"] is None
+    full = c.ok("propose_assembly", session=sid, start="planner", plan=spec, dry_run=True, report="full")
+    assert {a["ref"] for a in full["report"]["leaves"][0]["add"]} == {
+        x.split()[0] for x in rep["leaves"][0]["add"]
+    }
     out = c.ok("propose_assembly", session=sid, start="planner", plan=spec)
+    assert out["report"]["summary"] == rep["summary"]  # a write reports the same fill
     assert out["written"] and out["plan_hash_after"] == dry["plan_hash_after"]
     assert dry["doc_hash_after"] == out["doc_hash_after"]  # a dry run says the hash it would write
     assert out["unassigned"] == dry["unassigned"] and out["filled"] == dry["filled"]
@@ -300,18 +307,7 @@ def test_a_bad_spec_lists_its_problems(ctx: Ctx) -> None:
     c.err("get_assembly", "no_plan", session=sid, kind="summary")  # nothing was written
 
 
-def test_the_fill_preview_says_given_for_a_shared_rail_decap() -> None:
-    from copperlint.daemon.assembly import _preview  # pyright: ignore[reportPrivateUsage]
-
-    rows = [
-        {"ref": "C5", "group": "blk", "to": "lf-u2", "seed": "U1", "why": "PROX-DECAP, shared_rail",
-         "lost": True, "shared": True},
-        {"ref": "C6", "group": "blk", "to": "lf-u2", "seed": "U1", "why": "PROX-DECAP, sheet", "lost": True},
-        {"note": "C7, C8: decaps of VDD shared by U1, U2"},
-    ]  # fmt: skip
-    lines = _preview(rows, ["other"])["lines"]
-    assert lines == ["note: C7, C8: decaps of VDD shared by U1, U2"]  # notes are never filtered out
-    assert _preview(rows, None)["lines"][:2] == [
-        "C5 given to lf-u2 (shared rail)",
-        "C6 lost tie to U1 (PROX-DECAP, sheet); in lf-u2",
-    ]
+def test_a_cursor_alone_reads_on_and_never_writes(ctx: Ctx) -> None:
+    c, sid = ctx.c, ctx.sid
+    c.err("propose_assembly", "cursor_invalid", session=sid, cursor="bm9wZQ")
+    c.err("get_assembly", "no_plan", session=sid, kind="summary")  # nothing was written

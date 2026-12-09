@@ -64,6 +64,8 @@ TEXT_MAX: Final = 200
 NOTE_MAX: Final = 1000
 """Longest cluster ``note`` (a planner cites the documentation there)."""
 LABEL_MAX: Final = 60
+TOKEN_MAX: Final = 200
+"""Longest part name (reference or symbol path) a spec may give."""
 ACTOR_MAX: Final = 80
 ID_RE: Final = re.compile(r"^[A-Za-z][A-Za-z0-9_.:-]{0,47}$")
 KEY_RE: Final = re.compile(r"^((/[0-9A-Za-z-]+)+|fp:[0-9A-Za-z-]+)$")
@@ -361,7 +363,8 @@ def validate(doc: Any) -> Params:
             owner[mid] = cid
             mine.add(mid)
         own[cid] = mine
-        if obj.get("region") is not None and obj["region"] not in region_ids:
+        region = obj.get("region")
+        if region is not None and (not isinstance(region, str) or region not in region_ids):
             raise _bad(f"{p}.region", "unknown region")
     for i, c in enumerate(clusters):
         parent = c.get("parent")
