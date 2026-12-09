@@ -410,6 +410,24 @@ def test_flagged_rows_are_the_ones_with_something_to_act_on() -> None:
     assert not pc.flagged({"id": "a", "misplaced_ok": ["x"]}) and not pc.flagged({"id": "a", "n": 3})
 
 
+def test_a_cut_head_keeps_the_regions_over_their_area_first() -> None:
+    head: dict[str, Any] = {
+        "regions": [
+            {"id": "a", "groups": ["g1", "g2", "g3", "g4", "g5", "g6", "g7", "g8", "+4"]},
+            {"id": "b", "groups": ["g9"], "flags": ["over_region"]},
+            {"id": "c", "groups": []},
+        ]
+    }
+    pc.cut_regions(head, 2)
+    assert [r["id"] for r in head["regions"]] == ["b", "a"] and head["regions_more"] == 1
+    assert head["regions"][1]["groups"] == ["g1", "g2", "g3", "+9"]
+    pc.cut_regions(head, 1)  # cut again: the counts add up
+    assert [r["id"] for r in head["regions"]] == ["b"] and head["regions_more"] == 2
+    small = {"regions": [{"id": "a", "groups": ["g1", "+1"]}]}
+    pc.cut_regions(small, 5)
+    assert small == {"regions": [{"id": "a", "groups": ["g1", "+1"]}]}
+
+
 # --------------------------------------------------------------------------- notes
 
 

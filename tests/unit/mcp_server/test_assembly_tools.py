@@ -18,6 +18,8 @@ from copperlint.daemon.board import create_session
 from copperlint.daemon.runtime import Config, Paths
 from copperlint.daemon.server import DaemonServer
 from copperlint.daemon.service import Daemon
+from copperlint.intent.assembly import plancheck as pc
+from copperlint.intent.assembly import regions as rg
 from copperlint.mcp import schemas
 
 BOARD = Path(__file__).resolve().parents[3] / "fixtures" / "boards" / "i2c-moisture-sensor"
@@ -337,6 +339,27 @@ def test_region_forms_are_written_as_polygons_on_the_board_outline(ctx: Ctx) -> 
     assert doc["regions"] == [
         {"id": "tl", "domain": None, "polygon_mm": [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]}
     ]
+
+
+def test_a_check_of_a_plan_with_every_region_it_may_hold_fits_a_page(ctx: Ctx) -> None:
+    c, sid = ctx.c, ctx.sid
+    refs = [x["data"]["ref"] for x in c.ok("get_facts", session=sid, kinds=["components"])["items"]]
+    tag = "x" * 40
+    spec = {
+        "regions": [
+            {"id": f"r{tag}{i:03d}", "corner": "NW", "width_mm": 1, "depth_mm": 1}
+            for i in range(rg.MAX_REGIONS)
+        ],
+        "groups": [
+            {"id": f"g{tag}{i:03d}", "region": f"r{tag}{i % rg.MAX_REGIONS:03d}", "members": [ref]}
+            for i, ref in enumerate(r for r in refs if refs.count(r) == 1)
+        ],
+    }
+    for rows in ("none", "flagged", "all"):
+        head = c.ok("get_netgraph", session=sid, view="check", plan=spec, rows=rows)["head"]
+        kept = head["regions"]
+        assert kept and len(kept) + head["regions_more"] == rg.MAX_REGIONS
+        assert all(len(r["groups"]) <= pc.REGION_GROUPS_CUT + 1 for r in kept)
 
 
 def test_a_cursor_alone_reads_on_and_never_writes(ctx: Ctx) -> None:

@@ -698,6 +698,35 @@ def cut_spec_errors(head: dict[str, Any], shown: int) -> None:
         head["spec_errors_more"] = int(head.get("spec_errors_n") or 0) - shown
 
 
+REGION_GROUPS_CUT: Final = 3
+"""Groups named per region row in a cut head."""
+
+
+def cut_regions(head: dict[str, Any], shown: int) -> None:
+    """Keep at most ``shown`` region rows in a head ``check_plan`` made, the ``over_region`` ones first, each
+    naming at most ``REGION_GROUPS_CUT`` groups (``+N`` the rest); ``regions_more`` counts the rows left
+    out (a plan may hold ``regions.MAX_REGIONS`` regions, more than a page holds)."""
+    rows = head.get("regions")
+    if not isinstance(rows, list):
+        return
+    regs = cast(list[dict[str, Any]], rows)
+    order = [r for r in regs if r.get("flags")] + [r for r in regs if not r.get("flags")]
+    kept: list[dict[str, Any]] = []
+    for r in order[:shown]:
+        gids = [str(x) for x in r.get("groups") or ()]
+        more = int(gids.pop()[1:]) if gids and re.fullmatch(r"\+\d+", gids[-1]) else 0
+        n = len(gids) + more
+        if n > REGION_GROUPS_CUT:
+            gids = [*gids[:REGION_GROUPS_CUT], f"+{n - REGION_GROUPS_CUT}"]
+        elif more:
+            gids.append(f"+{more}")
+        kept.append({**r, "groups": gids})
+    head["regions"] = kept
+    left = int(head.get("regions_more") or 0) + len(regs) - len(kept)
+    if left:
+        head["regions_more"] = left
+
+
 ROWS: Final = ("none", "flagged", "all")
 """Which group rows a check or block view returns: none (the head only), the flagged ones, all."""
 

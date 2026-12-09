@@ -1324,7 +1324,8 @@ def _sha(*parts: Any) -> str:
 
 
 def _shrink_head(head: JsonDict) -> None:
-    """A check head that does not fit one page beside a row: fewer examples per warning."""
+    """A check head that does not fit one page beside a row: fewer examples per warning, fewer region rows
+    (the ``over_region`` ones first) until the head leaves room for a row."""
     from copperlint.intent.assembly import plancheck as pc
 
     for w in head.get("warnings", ()):
@@ -1333,6 +1334,10 @@ def _shrink_head(head: JsonDict) -> None:
     for k, n in (("unassigned", 10), ("deepest", 1)):
         if isinstance(head.get(k), list):
             head[k] = head[k][:n]
+    for n in (8, 4, 1, 0):
+        if size(head) <= BUDGET * 2 // 3:
+            break
+        pc.cut_regions(head, n)
 
 
 def t_get_netgraph(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:

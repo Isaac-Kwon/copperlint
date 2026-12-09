@@ -104,7 +104,8 @@ the parts may sit anywhere.
    makes), `wide` (roots), `lone`, `deep`, `misplaced` (a part tied more strongly to an unrelated group) and
    `apart` (a dependent away from its master), and plan-wide the unassigned parts, the cut and your notes'
    `assume:`/`ask:`/`change:` lines, and per region the summed root area against the region's
-   (`over_region` when the roots it holds outgrow it). Rows are the flagged groups only by default (the head
+   (`over_region` when the roots it holds outgrow it; a head too long for a page keeps the `over_region`
+   regions first and counts the rest in `regions_more`). Rows are the flagged groups only by default (the head
    always counts all); `rows: all` lists every group. A tie to a sibling leaf, an equal tie, a mirror twin's pull and a part
    shared by two groups are counted under `misplaced_ok`, not warned, when the part is also tied to its own
    group; so is a leaf's only IC tied to a sibling leaf. Fix what you did not mean and check again. It is advice, not a gate: keep a choice the documents
