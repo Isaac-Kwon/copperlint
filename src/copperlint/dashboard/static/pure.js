@@ -556,10 +556,13 @@ export function chatRunButtons(info) {
   if (info?.role !== "assembler" || !run) return [];
   const idle = info.status === "idle";
   const out = [];
+  // `person`: the run waits for you, so the window first sends copperlint's pick for that step as your own answer
+  // (the window-only step route), then tells the run to go on; the chat itself never answers for a person
+  const atPerson = run.state === "waiting_person";
   if (idle && (RUN_STOPPED.includes(run.state) || run.state === "blocked")) out.push({ action: "resume", label: "Resume", title: "Read the step again and go on" });
-  if (idle && run.state === "waiting_person") out.push({ action: "decide", label: "Let copperlint decide this step", title: "The default policy answers this one step as your choice" });
+  if (idle && atPerson) out.push({ action: "decide", person: true, label: "Let copperlint decide this step", title: "Copperlint's pick for this step, sent as your answer" });
   if (idle && RUN_STOPPED.includes(run.state)) {
-    out.push({ action: "decide_rest", label: "Let copperlint decide the rest", title: "The default policy answers every remaining step" });
+    out.push({ action: "decide_rest", person: atPerson, label: "Let copperlint decide the rest", title: atPerson ? "Copperlint's pick for this step as your answer, then the default policy answers the steps after it" : "The default policy answers every remaining step" });
   }
   if (run.state !== "done") out.push(run.policy_mode ? { action: "model", label: "Back to model", title: "The model answers the steps again" } : { action: "policy", label: "Switch to policy", title: "The default policy answers the next steps instead of the model" });
   return out;
@@ -573,10 +576,12 @@ const BY_TEXT = { model: "the model", policy: "copperlint's policy", "policy:inv
  */
 export function chatStepView(m) {
   const cl = m.cluster || {};
-  const where = cl.label && cl.label !== cl.id ? `${cl.label} (${cl.id})` : cl.id || cl.label || "";
+  // next to the person's answer buttons a planner-written label is data: clipped, and quoted
+  const label = m.kind === "needs_person" && cl.label ? `"${clipLabel(cl.label)}"` : cl.label;
+  const where = cl.label && cl.label !== cl.id ? `${label} (${cl.id})` : cl.id || label || "";
   // `n` is the chat's message number; the step number is `step_n` (left out when the item has none)
   const prog = Number.isFinite(m.step_n) ? (Number.isFinite(m.of) ? `Step ${m.step_n} of ${m.of}` : `Step ${m.step_n}`) : "Step";
-  const menu = (m.menu || []).map((x) => ({ i: x.i, text: x.text, chosen: m.kind === "step" && x.i === m.choice, isDefault: x.i === m.default }));
+  const menu = (m.menu || []).map((x) => ({ i: x.i, text: plainOption(x.text), chosen: m.kind === "step" && x.i === m.choice, isDefault: x.i === m.default }));
   const out = {
     kind: m.kind, title: `${prog}${m.phase ? `, ${m.phase}` : ""}${where ? `: ${where}` : ""}`, stepId: m.step_id ?? "", menu,
     by: "", byText: "", reply: "", result: "", hard: "", local: "", invalid: 0, text: m.text || "",
@@ -591,6 +596,71 @@ export function chatStepView(m) {
   if (m.local && typeof m.local === "object") out.local = `local HARD ${m.local.hard ?? "?"}, soft ${fmt(m.local.soft ?? 0, 2)}`;
   out.invalid = m.invalid ?? 0;
   return out;
+}
+
+const LABEL_MAX = 60;
+
+/** A planner-written cluster label as data: one line, no double quotes (it is shown quoted), at most 60 characters. */
+export function clipLabel(text) {
+  const t = String(text ?? "").split(/\s+/).filter(Boolean).join(" ").replaceAll('"', "'");
+  return t.length <= LABEL_MAX ? t : `${t.slice(0, LABEL_MAX - 1).trimEnd()}…`;
+}
+
+/** A menu option's text without the "(default)" marker the model's menu may carry (the view marks the default itself). */
+function plainOption(text) {
+  return String(text ?? "").replace(/ \(default\)$/, "");
+}
+
+const PERSON_ANSWERS = ["accept", "choose", "retry", "split", "skip"];
+
+/**
+ * Your answers on a `needs_person` chat item: one button per option of its menu, copperlint's pick marked.
+ * Each `body` goes to the window-only step route (`POST .../assembly/step`, the window's login only) with the
+ * card's step id, plan hash and card id, so a card that changed meanwhile (the board, the plan, a step answered)
+ * is refused; the chat never carries your answer.
+ */
+export function personAnswers(m) {
+  if (m?.kind !== "needs_person" || typeof m.step_id !== "string" || !m.step_id) return [];
+  const out = [];
+  for (const x of m.menu || []) {
+    if (!x || !PERSON_ANSWERS.includes(x.answer) || !Number.isInteger(x.i)) continue;
+    const body = { answer: x.answer, step_id: m.step_id };
+    if (x.answer === "choose") {
+      if (!Number.isInteger(x.index)) continue;
+      body.index = x.index;
+    }
+    if (typeof m.plan_hash === "string" && m.plan_hash) body.expected_plan_hash = m.plan_hash;
+    if (typeof m.card_id === "string" && m.card_id) body.expected_card = m.card_id;
+    const isDefault = x.i === m.default;
+    out.push({ i: x.i, label: `${plainOption(x.text)}${isDefault ? " (copperlint's pick)" : ""}`, isDefault, body });
+  }
+  return out;
+}
+
+/**
+ * Whether the answer buttons on the `needs_person` chat item `m` are live: only on the latest such item
+ * (`latest`), while the run waits for you at that very step. Older cards stay in the history with their buttons
+ * disabled, so a click can only answer the card the run waits at.
+ */
+export function personAnswersLive(m, latest, info) {
+  if (!m || !latest || m.kind !== "needs_person") return false;
+  const same = Number.isInteger(m.n) && Number.isInteger(latest.n) ? m.n === latest.n : m === latest;
+  const run = info?.run;
+  return same && info?.status === "idle" && run?.state === "waiting_person" && typeof m.step_id === "string" && m.step_id === run.current_step;
+}
+
+/** The body of copperlint's pick on a `needs_person` chat item (sent as your answer), or null. */
+export function personDefault(m) {
+  return personAnswers(m).find((b) => b.isDefault)?.body ?? null;
+}
+
+const STALE_ANSWER = ["stale_step", "stale_plan", "stale_state"];
+
+/** The toast for a refused answer from a chat card: a card that is out of date says how to get the current one. */
+export function personAnswerError(err) {
+  const text = errorText(err);
+  if (!STALE_ANSWER.includes(err?.code)) return { text, stale: false };
+  return { text: `${text} The chat shows the current card.`, stale: true };
 }
 
 /** The extra line a notice of an assembler run carries (`kind` plan_changed ...), or "". */
@@ -883,7 +953,10 @@ export function asmProgressText(summary) {
   const c = summary.counts || {};
   const bits = ["todo", "staged", "placed", "skipped"].map((k) => `${k} ${c[k] ?? 0}`);
   bits.push(`loose ${summary.loose ?? 0}`);
-  return `${bits.join(", ")}${summary.current ? `; next step ${summary.current}` : "; no step left"}`;
+  const cu = summary.copper_held;
+  const copper = cu?.parts ? `; ${cu.parts} part(s) stay where their tracks hold them` : "";
+  const next = summary.blocked === "copper" ? "; stopped: nothing left to move" : summary.current ? `; next step ${summary.current}` : "; no step left";
+  return `${bits.join(", ")}${next}${copper}`;
 }
 
 const PHASES = { stage: "Stage the cluster beside the board", floor: "Place the staged cluster on the board", fill: "Place the loose parts" };
@@ -891,6 +964,7 @@ const BLOCKED = {
   no_plan: "There is no plan yet. Make one from the proposal first.",
   no_outline: "The board has no outline, so there is nowhere to stage clusters.",
   held: "Most parts are held or locked, so there is little to move. Release holds first.",
+  copper: "Tracks hold every part copperlint could move, so the run stopped.",
 };
 const BUTTONS = { accept: "Accept", choose: "Place at the chosen candidate", retry: "Retry", split: "Split", skip: "Skip", merge_into: "Merge into..." };
 
@@ -909,6 +983,7 @@ export function asmCardView(card, { chosen = null, into = "" } = {}) {
   }
   if (card.status === "blocked") {
     v.text = BLOCKED[card.blocked] ?? `The next step is blocked: ${card.blocked ?? "unknown reason"}.`;
+    if (card.blocked === "copper" && card.note) v.text += ` ${card.note}.`;
     return v;
   }
   if (card.status === "done") {
@@ -929,15 +1004,24 @@ export function asmCardView(card, { chosen = null, into = "" } = {}) {
   const loc = card.local;
   v.local = loc ? { hard: loc.hard ?? 0, soft: loc.soft ?? 0, byRule: Object.entries(loc.by_rule || {}).map(([rule, n]) => ({ rule, n })) } : null;
   v.held = card.held_members || [];
+  v.copper = card.copper_held || [];
   v.candidates = (card.candidates || []).map((c) => ({
     i: c.i, at: `${fmt(c.at_mm?.[0], 2)}, ${fmt(c.at_mm?.[1], 2)}`, rot: `${fmt(c.rot_deg, 1)} deg`,
     dHard: signed(c.d?.hard ?? 0), dSoft: signed(c.d?.soft ?? 0), newHard: c.new_hard ?? 0, outOfSlack: c.out_of_slack ?? 0, near: c.near || "-",
     chosen: chosen === c.i, isDefault: card.default_index === c.i,
   }));
   const picked = v.candidates.some((c) => c.i === chosen);
+  // every answer names the card it was given on (step id, plan hash, card id): a card that changed meanwhile (the
+  // board, the plan, a step answered) is refused
+  const bound = (body) => {
+    const out = { ...body };
+    if (typeof card.plan_hash === "string" && card.plan_hash) out.expected_plan_hash = card.plan_hash;
+    if (typeof card.card_id === "string" && card.card_id) out.expected_card = card.card_id;
+    return out;
+  };
   for (const answer of card.answers || []) {
     if (!BUTTONS[answer]) continue;
-    const b = { answer, label: BUTTONS[answer], isDefault: card.default === answer, enabled: true, reason: "", body: { answer, step_id: card.step_id } };
+    const b = { answer, label: BUTTONS[answer], isDefault: card.default === answer, enabled: true, reason: "", body: bound({ answer, step_id: card.step_id }) };
     if (answer === "choose") {
       b.enabled = picked;
       b.reason = picked ? "" : "Pick a candidate first";
@@ -950,9 +1034,24 @@ export function asmCardView(card, { chosen = null, into = "" } = {}) {
     }
     v.buttons.push(b);
   }
-  v.auto = { min: 1, max: ASM_AUTO_MAX, def: 10 };
-  v.needsPersonText = v.needsPerson ? `Copperlint stopped after repeated failures on ${stepCluster(card.step_id) || "this cluster"}; decide this step yourself, or let copperlint decide.` : "";
+  // a step kept for a person is never decided by copperlint's own run (it stops there); the person may take
+  // copperlint's pick as their own answer instead
+  v.auto = v.needsPerson ? null : { min: 1, max: ASM_AUTO_MAX, def: 10 };
+  v.personPick = v.needsPerson ? personPick(card, bound) : null;
+  v.needsPersonText = v.needsPerson ? `Copperlint stopped on ${stepCluster(card.step_id) || "this step"}: it failed there too often, or a region has no room for its parts. Decide this step yourself${v.personPick ? ", or take copperlint's pick as your answer" : ""}.` : "";
   return v;
+}
+
+/** The "take copperlint's pick" button of a step kept for a person: the card's default as the person's answer, or null. */
+function personPick(card, bound) {
+  const answer = card.default;
+  if (!BUTTONS[answer] || answer === "merge_into" || !(card.answers || []).includes(answer)) return null;
+  const body = { answer, step_id: card.step_id };
+  if (answer === "choose") {
+    if (!Number.isInteger(card.default_index)) return null;
+    body.index = card.default_index;
+  }
+  return { label: `Take copperlint's pick: ${BUTTONS[answer]}${answer === "choose" ? ` ${card.default_index}` : ""}`, body: bound(body) };
 }
 
 /** The cluster id inside a step id (`phase:cluster:n`), or `""` (the fill step has none: it places the loose parts). */

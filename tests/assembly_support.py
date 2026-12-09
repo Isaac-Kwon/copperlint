@@ -7,6 +7,8 @@ import shutil
 from pathlib import Path
 from typing import Any
 
+from copperlint.core.geometry import pad_box_on_board, point_in
+from copperlint.core.model import BoardStatic, Placement, Point, Routing
 from copperlint.daemon.board import BoardOptions, BoardSession
 from copperlint.daemon.jobs import JobRegistry
 from copperlint.io.kicad_file.reader import parse_board
@@ -32,6 +34,24 @@ FAST = BoardOptions(
     ui_busy_wait_s=0.05,
     queue_retry_s=0.05,
 )
+
+
+def copper_freed(static: BoardStatic, placement: Placement, routing: Routing, ref: str) -> Routing:
+    """``routing`` less every track, arc and via that ends on a pad of ``ref``, as a person removes the tracks
+    that hold a part in KiCad: a fully routed fixture then keeps one part the assembly may move."""
+    r = next(i for i, fp in enumerate(static.footprints) if fp.ref == ref)
+    x, y, rot, side = (int(v[r]) for v in (placement.x, placement.y, placement.rot, placement.side))
+    boxes = [pad_box_on_board(p, x, y, rot, side) for p in static.footprints[r].pads]
+
+    def on(*pts: Point) -> bool:
+        return any(point_in((int(px), int(py)), b) >= 0 for px, py in pts for b in boxes)
+
+    return Routing(
+        tracks=tuple(t for t in routing.tracks if not on(t.start, t.end)),
+        arcs=tuple(a for a in routing.arcs if not on(a.start, a.end)),
+        vias=tuple(v for v in routing.vias if not on(v.at)),
+        zones=routing.zones,
+    )
 
 
 def stripped_text(text: str) -> str:

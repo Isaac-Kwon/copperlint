@@ -1,5 +1,5 @@
 ---
-translates: adfcf486a421
+translates: 939828b8a718
 ---
 
 # Démon et MCP pour les agents de codage
@@ -18,6 +18,15 @@ copperlint stop
 Le démon écoute uniquement sur l'interface de bouclage (loopback). Les requêtes exigent un jeton Bearer propre à la session (ou un cookie de connexion obtenu
 à partir d'un code de lancement à usage unique), et les en-têtes Host et Origin sont validés. Les données de la carte ne sont envoyées nulle part ; le
 seul trafic sortant autorisé est destiné à un point de terminaison LLM que vous avez vous-même configuré.
+
+Les actions d'une personne (approuver l'intention, répondre à une étape d'assemblage, les boutons d'exécution du chat)
+n'acceptent que la connexion de la fenêtre, jamais le jeton Bearer. Cela tient à l'écart les clients MCP et les modèles du
+chat. Cela ne tient pas à l'écart un programme qui tourne sous votre utilisateur : le fichier du jeton, dans le dossier
+d'exécution du démon, est lisible par tous les programmes de votre utilisateur, et le jeton permet de demander un code de
+lancement ; un tel programme peut donc ouvrir sa propre connexion de fenêtre. Le journal du démon enregistre chaque code de
+lancement créé et chaque connexion de fenêtre avec un court identifiant de connexion (jamais le code, le jeton, le cookie ni
+la valeur CSRF), et le journal des étapes du plan garde cet identifiant sur chaque réponse donnée en tant que personne :
+une connexion que vous n'avez pas ouverte s'y voit.
 
 ## MCP
 

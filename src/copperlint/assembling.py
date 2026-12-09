@@ -19,6 +19,17 @@ connector on the edge inside its region; a build in place around a fixed seed, t
 and the refine fence each part in its region (a search restriction like a tether, no score term, I-9). An
 edge part counts only with what of it lies on the board. A part that finds no room in its region stays where
 it is and the step says so (the fill waits for a person); ``summary`` lists the parts outside their regions.
+
+Copper holds: a part with a track or arc end, or a via, of its own net on one of its pads (on the pad's
+layer; the placer's ``routed_copper`` rule) is never moved by any step, as a locked part is not; the card
+(``copper_held``) and the summary name them. Stray or other-net copper under a pad holds nothing, so a step
+that places a part over it does not freeze the part. Nor does copper of its own net that a step put the part
+onto: each commit records, per part it moved onto copper, the pose and the tracks, arcs and vias on its pads
+(``progress.on_copper``); while the part stands there and no other copper reaches its pads, that copper does
+not hold it. A track a person draws to its pad later, or a move by hand, holds it again. When copper holds
+every part with a net that is not locked, held or mechanical, the run has nothing to move: the card is
+``blocked: copper`` with a note and ``auto`` stops with ``copper``. To let the run move such a part, remove
+its tracks and vias first.
 """
 
 from __future__ import annotations
@@ -28,13 +39,14 @@ import hashlib
 import json
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from functools import cached_property
 from typing import Any, Final, Protocol
 
 import numpy as np
 
 from copperlint.core.geometry import point_in
-from copperlint.core.model import BoardStatic, Placement, Polygon, Routing
+from copperlint.core.model import BoardStatic, PadKind, Placement, Polygon, Routing
 from copperlint.core.units import mm_to_nm, nm_to_mm
 from copperlint.intent.assembly import edits, model
 from copperlint.intent.assembly.model import Cluster, Plan, PlanError
@@ -55,8 +67,8 @@ from copperlint.solver.assemble.body import (
     rigid_poses,
 )
 from copperlint.solver.assemble.routed import (
+    FindingKey,
     finding_counts,
-    new_findings,
     routed_hard,
     routed_hard_at,
     violation_keys,
@@ -65,7 +77,7 @@ from copperlint.solver.assemble.routed import (
 from copperlint.solver.assemble.stage import NoStagingSpace, StageRequest, lift_rows, stage_cluster
 from copperlint.solver.assemble.subboard import local_lint
 from copperlint.solver.place.config import PlaceConfig
-from copperlint.solver.place.constraints import grid_of
+from copperlint.solver.place.constraints import CopperItem, copper_contacts, grid_of, mechanical_rows
 from copperlint.solver.place.fence import FenceSpec, box_outside, clip_box, rect_of, row_box
 from copperlint.solver.place.geom import Box, Shapes, boxes_overlap, outline_box
 from copperlint.solver.place.objective import Objective
@@ -84,6 +96,8 @@ __all__ = [
 ]
 
 Pose = tuple[int, int, int]
+Pose4 = tuple[int, int, int, int]
+"""``(x, y, rotation, side)``."""
 CARD_BUDGET: Final = 1500
 SUMMARY_BUDGET: Final = 1000
 MOVABLE_MIN_PERMILLE: Final = 100
@@ -158,6 +172,24 @@ class Snapshot:
     state_hash: str
     hard: int
     board_file: str
+    run_copper: Mapping[str, tuple[Pose4, frozenset[CopperItem]]] = field(default_factory=dict)
+    """Copper a committed step put a part onto, per part key: the pose it committed and the copper on its pads
+    then (the plan's ``progress.on_copper``, read by the runner)."""
+
+    @cached_property
+    def copper_held(self) -> frozenset[int]:
+        """Rows their copper holds where they stand: a track or arc end, or a via centre, of the pad's net on
+        one of their pads (the placer's ``routed_copper`` rule). The runner never moves them, the tracks would
+        stay behind; a person who wants such a part moved removes its tracks first. A part a step put onto
+        copper is not held by it (``run_copper``) while it stands at the committed pose and no other copper
+        reaches its pads."""
+        out: set[int] = set()
+        for r, items in copper_contacts(self.static, self.placement, self.routing).items():
+            rec = self.run_copper.get(self.static.footprints[r].key)
+            if rec is not None and rec[0] == _pose4(self.placement, r) and items <= rec[1]:
+                continue
+            out.add(r)
+        return frozenset(out)
 
 
 @dataclass(frozen=True)
@@ -189,11 +221,23 @@ def step_seed(base: int, step_id: str, override: int | None = None) -> int:
     return int.from_bytes(d[:8], "big") % (2**31)
 
 
-def _fixed_rows(snap: Snapshot) -> set[int]:
-    """Rows the runner never moves (I-1): KiCad and intent locks and the session's holds (held parts, pending
-    bulk-change parts, as the session passes them in ``frozen``)."""
+def _user_fixed(snap: Snapshot) -> set[int]:
+    """KiCad and intent locks and the session's holds (held parts, pending bulk-change parts, as the session
+    passes them in ``frozen``), parked parts included."""
     why = frozen_rows(snap.static, snap.placement, snap.intent)
     return {r for r, w in why.items() if w != "anchor"} | set(snap.frozen)
+
+
+def _fixed_rows(snap: Snapshot) -> set[int]:
+    """Rows the runner never moves: locks and holds (I-1) except parked parts, and the parts their copper
+    holds (``Snapshot.copper_held``), parked or not."""
+    return (_user_fixed(snap) - set(snap.parked)) | set(snap.copper_held)
+
+
+def _held_keys(snap: Snapshot) -> tuple[str, ...]:
+    """The ``held`` of a runner's placer run: the session's holds and the parts their copper holds (a placer
+    run from a lifted start would no longer see their copper)."""
+    return tuple(snap.static.footprints[r].key for r in sorted(set(snap.frozen) | snap.copper_held))
 
 
 def _site_rows(snap: Snapshot) -> set[int]:
@@ -202,12 +246,39 @@ def _site_rows(snap: Snapshot) -> set[int]:
     why = frozen_rows(snap.static, snap.placement, snap.intent)
     out = {r for r, w in why.items() if w == "anchor"}
     out |= {i for i, fp in enumerate(snap.static.footprints) if fp.edge_tab is not None}
-    return out - (_fixed_rows(snap) - set(snap.parked))
+    return out - _fixed_rows(snap)
 
 
 def _pinned_rows(snap: Snapshot) -> set[int]:
-    """Rows the cluster steps treat as fixed: locks, holds, anchored parts and edge connectors."""
-    return (_fixed_rows(snap) - set(snap.parked)) | _site_rows(snap)
+    """Rows the cluster steps treat as fixed: locks, holds, parts their copper holds, anchored parts and edge
+    connectors."""
+    return _fixed_rows(snap) | _site_rows(snap)
+
+
+def _copper_refs(snap: Snapshot, rows: Sequence[int] | set[int] | None = None) -> list[str]:
+    """References of the parts (of ``rows``, else all) that stay because their copper holds them."""
+    held = snap.copper_held if rows is None else snap.copper_held & set(rows)
+    return sorted(snap.static.footprints[r].ref for r in held)
+
+
+def _copper_stop(snap: Snapshot) -> bool:
+    """Copper holds every part the run could move: each part with a pad on a net is locked, held,
+    mechanical or held by its copper (parts with no net, such as fiducials and holes, leave nothing to
+    assemble)."""
+    if not snap.copper_held:
+        return False
+    fixed = _fixed_rows(snap) | mechanical_rows(snap.static, snap.facts)
+    return not any(
+        i not in fixed and any(p.net is not None and p.kind is not PadKind.NPTH for p in fp.pads)
+        for i, fp in enumerate(snap.static.footprints)
+    )
+
+
+def _copper_note(snap: Snapshot) -> str:
+    n = len(snap.copper_held)
+    if n == 1:
+        return "1 part stays where its tracks hold it; remove those tracks in KiCad to let it move"
+    return f"{n} parts stay where their tracks hold them; remove those tracks in KiCad to let them move"
 
 
 def _lifted(pl: Placement, rows: Sequence[int]) -> Placement:
@@ -230,7 +301,8 @@ def movable_share(snap: Snapshot) -> int:
     n = len(snap.static.footprints)
     if n == 0:
         return 1000
-    return (n - len(_fixed_rows(snap) - set(snap.parked))) * 1000 // n
+    # locks and holds only: a routed board runs, every step saying which parts their copper keeps
+    return (n - len(_user_fixed(snap) - set(snap.parked))) * 1000 // n
 
 
 def _applied(pl: Placement, poses: Mapping[int, Pose]) -> Placement:
@@ -247,6 +319,58 @@ def _person_due(prog: Mapping[str, Any], key: str, view: Mapping[str, Any]) -> b
     return int(prog["fails"].get(key, 0)) >= NEEDS_PERSON_FAILS or bool(view.get("region_full"))
 
 
+PrepKey = tuple[str, str, str, tuple[int, ...]]
+"""What a prepared step was built on: board state hash, plan hash, step id, held rows."""
+
+
+def prep_key(snap: Snapshot, plan: Plan, step_id: str) -> PrepKey:
+    """The key a step is prepared under: the prepared card is rebuilt exactly when this changes."""
+    return (snap.state_hash, plan.plan_hash, step_id, tuple(sorted(snap.frozen)))
+
+
+def card_id(key: PrepKey) -> str:
+    """The id of the card prepared under ``key``: the same id for the same board state, plan, step and holds,
+    another one as soon as any of them changes. An answer that names a card id is taken only for that card."""
+    raw = json.dumps([key[0], key[1], key[2], list(key[3])], separators=(",", ":"))
+    return "card:" + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+def _pose4(pl: Placement, r: int) -> Pose4:
+    """``(x, y, rotation, side)`` of row ``r``, the rotation normalised."""
+    return (int(pl.x[r]), int(pl.y[r]), int(pl.rot[r]) % 360_000, int(pl.side[r]))
+
+
+def _run_copper(doc: Mapping[str, Any]) -> dict[str, tuple[Pose4, frozenset[CopperItem]]]:
+    """``progress.on_copper`` of a plan document as ``Snapshot.run_copper`` (malformed entries left out)."""
+    raw = (doc.get("progress") or {}).get("on_copper") if isinstance(doc.get("progress"), Mapping) else None
+    out: dict[str, tuple[Pose4, frozenset[CopperItem]]] = {}
+    if not isinstance(raw, Mapping):
+        return out
+    for key, rec in raw.items():  # pyright: ignore[reportUnknownVariableType]
+        try:
+            x, y, rot, side = (int(v) for v in rec["pose"])  # pyright: ignore[reportUnknownVariableType]
+            items = frozenset(tuple(it) for it in rec["copper"])  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]
+        except (KeyError, TypeError, ValueError):
+            continue
+        out[str(key)] = ((x, y, rot % 360_000, side), items)  # pyright: ignore[reportUnknownArgumentType]
+    return out
+
+
+def _record_on_copper(prog: dict[str, Any], snap: Snapshot, final: Placement, moved: Sequence[int]) -> None:
+    """Record in ``progress.on_copper`` the copper each row of a committed step stands on at ``final`` (the
+    entry of a row that stands on none is dropped)."""
+    rec: dict[str, Any] = prog.setdefault("on_copper", {})
+    contacts = copper_contacts(snap.static, final, snap.routing)
+    for r in sorted(moved):
+        key = snap.static.footprints[r].key
+        if r in contacts:
+            rec[key] = {"pose": list(_pose4(final, r)), "copper": sorted(list(it) for it in contacts[r])}  # pyright: ignore[reportUnknownArgumentType]
+        else:
+            rec.pop(key, None)
+    if not rec:
+        del prog["on_copper"]
+
+
 def _pose(pl: Placement, r: int) -> Pose:
     return (int(pl.x[r]), int(pl.y[r]), int(pl.rot[r]))
 
@@ -256,7 +380,7 @@ class _Prepared:
     step_id: str
     phase: str
     cid: str | None
-    key: tuple[str, str, str, tuple[int, ...]]
+    key: PrepKey
     card: dict[str, Any]
     view: dict[str, Any]
     poses: dict[int, Pose]
@@ -265,6 +389,8 @@ class _Prepared:
     time_capped: bool = False
     candidates: tuple[Candidate, ...] = ()
     fill_rows: tuple[int, ...] = ()
+    copper: tuple[str, ...] = ()
+    """References of the step's parts that stay because their copper holds them (the card lists them)."""
 
 
 @dataclass
@@ -288,6 +414,9 @@ class Assembler:
         doc = self.backend.read_plan()
         if doc is None:
             return None
+        run_copper = _run_copper(doc)
+        if run_copper:
+            snap = replace(snap, run_copper=run_copper)
         try:
             plan = model.load_plan(doc, snap.static, snap.intent, board_file=snap.board_file)
         except PlanError as exc:
@@ -567,6 +696,11 @@ class Assembler:
         if self._counts(ctx.plan)["staged"] + self._counts(ctx.plan)["placed"] == 0:
             if movable_share(snap) < MOVABLE_MIN_PERMILLE:
                 return "held"
+        # copper holds every part the run could move: each step would commit nothing, so stop instead of
+        # walking them to done (an anchor step still puts an anchored part or edge tab on its site first)
+        anchoring = self._anchor_pending(ctx.doc, snap)
+        if _copper_stop(snap) and not anchoring and self._next(ctx.plan, ctx.doc, snap) is not None:
+            return "copper"
         return None
 
     def prepare(self, ctx: _Ctx) -> _Prepared | None:
@@ -576,7 +710,7 @@ class Assembler:
         phase, c = nxt
         prog = self._prog(ctx.doc, ctx.plan)
         step_id, key, n = self._step_id(prog, phase, c.id if c else None)
-        pkey = (ctx.snap.state_hash, ctx.plan.plan_hash, step_id, tuple(sorted(ctx.snap.frozen)))
+        pkey = prep_key(ctx.snap, ctx.plan, step_id)
         if self._prep is not None and self._prep.key == pkey:
             return self._prep
         seed = step_seed(int(prog["seed"]), step_id, prog["seeds"].get(key))
@@ -599,8 +733,12 @@ class Assembler:
     # -- stage
 
     def _bodies_of(self, ctx: _Ctx, kids: Sequence[Cluster]) -> tuple[list[ChildBody], set[int]]:
+        """The staged bodies of ``kids`` and the rows they hold. A member the runner never moves (a lock, a
+        hold, its copper) other than the lead stays out of the body, as a stage leaves it out: moving the body
+        rigidly would take it along."""
         snap = ctx.snap
         bodies = self._prog(ctx.doc, ctx.plan)["bodies"]
+        fixed = _fixed_rows(snap)
         out: list[ChildBody] = []
         used: set[int] = set()
         for ch in kids:
@@ -610,7 +748,13 @@ class Assembler:
             lead = snap.static.index.get(b["lead"])
             dropped = set(b.get("dropped", []))
             rows = tuple(
-                sorted(snap.static.index[k] for k in b["rel"] if k in snap.static.index and k not in dropped)
+                sorted(
+                    r
+                    for k in b["rel"]
+                    if k in snap.static.index
+                    and k not in dropped
+                    and ((r := snap.static.index[k]) == lead or r not in fixed)
+                )
             )
             if lead is None or lead not in rows or not rows:
                 continue
@@ -682,7 +826,8 @@ class Assembler:
             budget=p.split_stage_budget,
             time_cap_s=p.split_stage_time_cap_ms / 1000.0,
             tether_permille=p.permille("assemble"),
-            frozen=tuple(sorted(set(snap.frozen) | set(stay))),
+            frozen=tuple(sorted(set(snap.frozen) | set(stay) | snap.copper_held)),
+            copper_in_frozen=True,
             fresh=fresh,
             fences=fences,
         )
@@ -739,7 +884,8 @@ class Assembler:
         )
         return _Prepared(step_id, "stage", c.id, ("", "", "", ()), card, view,
                          {r: res.poses[r] for r in res.poses}, rows=body_rows,
-                         time_capped=res.time_capped, body={"lead": seed_row, "frame": list(res.frame)})  # fmt: skip  # noqa: E501
+                         time_capped=res.time_capped, body={"lead": seed_row, "frame": list(res.frame)},
+                         copper=tuple(_copper_refs(snap, [*rows, *(r for k in kids for r in k.rows)])))  # fmt: skip  # noqa: E501
 
     @staticmethod
     def _on_board(snap: Snapshot, rows: Sequence[int]) -> set[int]:
@@ -930,6 +1076,7 @@ class Assembler:
             attempt=n,
             tether_permille=p.permille("floorplan"),
             frozen=pinned_rows,
+            copper_in_frozen=True,
             time_cap_s=p.split_stage_time_cap_ms / 1000.0,
             evict=n > 0,
         )
@@ -980,19 +1127,28 @@ class Assembler:
             view["no_region_site"] = True
         if capped:
             card["time_capped"] = True
+        rel = self._prog(ctx.doc, plan)["bodies"].get(c.id, {}).get("rel", {})
+        copper = _copper_refs(snap, [r for k in rel if (r := snap.static.index.get(k)) is not None])
         return _Prepared(step_id, "floor", c.id, ("", "", "", ()), card, view, {}, rows=body.rows,
-                         time_capped=capped, candidates=cands)  # fmt: skip
+                         time_capped=capped, candidates=cands, copper=tuple(copper))  # fmt: skip
 
     # -- anchor
 
     def _prepare_anchor(self, ctx: _Ctx, step_id: str, n: int) -> _Prepared:
         snap = ctx.snap
-        held = tuple(snap.static.footprints[r].key for r in sorted(snap.frozen))
         poses, notes = snap_sites(
             snap.static, snap.placement, snap.routing, dict(snap.intent), snap.fab, snap.ruleset, snap.facts,
-            PlaceConfig(mode="improve", held=held, drift_check="off"),
+            PlaceConfig(mode="improve", held=_held_keys(snap), move_routed=True, drift_check="off"),
         )  # fmt: skip
         poses = {r: p for r, p in poses.items() if r in _site_rows(snap)}
+        # the snap sees the parts their copper holds as held: say why they stay (a lock or hold says so)
+        by_copper = {
+            snap.static.footprints[r].ref for r in snap.copper_held - (_user_fixed(snap) - set(snap.parked))
+        }
+        notes = [
+            s.replace("part is locked or held", "its tracks hold it") if s.split(":")[0] in by_copper else s
+            for s in notes
+        ]
         notes = [*notes, *self._tabs_in_regions(ctx, poses)]
         refs = [snap.static.footprints[r].ref for r in sorted(poses)]
         card: dict[str, Any] = {
@@ -1004,7 +1160,11 @@ class Assembler:
         }  # fmt: skip
         view = {"phase": "anchor", "attempts": n}
         rows = tuple(sorted(poses))
-        return _Prepared(step_id, "anchor", None, ("", "", "", ()), card, view, poses, rows=rows)
+        why = frozen_rows(snap.static, snap.placement, snap.intent)
+        sites = {r for r, w in why.items() if w == "anchor"}
+        sites |= {i for i, fp in enumerate(snap.static.footprints) if fp.edge_tab is not None}
+        return _Prepared(step_id, "anchor", None, ("", "", "", ()), card, view, poses, rows=rows,
+                         copper=tuple(_copper_refs(snap, sites)))  # fmt: skip
 
     def _tabs_in_regions(self, ctx: _Ctx, poses: dict[int, Pose]) -> list[str]:
         """Put each movable edge tab that a region holds on the board edge inside that region (the snap puts
@@ -1017,7 +1177,7 @@ class Assembler:
 
         snap, plan = ctx.snap, ctx.plan
         anchored = {a.row for a in parse_anchors(snap.static, snap.intent) if a.row is not None}
-        fixed = _fixed_rows(snap) - set(snap.parked)
+        fixed = _fixed_rows(snap)
         tabs = [
             r for r, fp in enumerate(snap.static.footprints)
             if fp.edge_tab is not None and r in plan.row_region and r not in anchored and r not in fixed
@@ -1092,11 +1252,11 @@ class Assembler:
         from copperlint.solver.place import place
 
         snap = ctx.snap
-        held = tuple(snap.static.footprints[r].key for r in sorted(snap.frozen))
         cfg = PlaceConfig(
             mode=mode,  # type: ignore[arg-type]
             seed=seed,
-            held=held,
+            held=_held_keys(snap),
+            move_routed=True,  # the held keys carry the copper holds (none for a part a step put on copper)
             scope=tuple(scope),
             tethers=tethers,
             max_candidates=budget,
@@ -1142,8 +1302,13 @@ class Assembler:
 
     @staticmethod
     def _new_hard(ctx: _Ctx, after: Placement, moved: Sequence[int]) -> int:
+        return sum(Assembler._new_hard_found(ctx, after, moved).values())
+
+    @staticmethod
+    def _new_hard_found(ctx: _Ctx, after: Placement, moved: Sequence[int]) -> dict[FindingKey, int]:
+        """HARD findings (per rule and parts) among the ``moved`` parts that the start state does not have."""
         if not moved:
-            return 0
+            return {}
         snap = ctx.snap
         cfg = PlaceConfig(drift_check="off")
         args = (snap.routing, dict(snap.intent), snap.fab, snap.ruleset, snap.facts, cfg)
@@ -1156,7 +1321,8 @@ class Assembler:
             vs = (*obj.hard_violations(), *routed_hard(obj))
             return finding_counts(k for k in violation_keys(vs) if keys & set(k[1]))
 
-        return new_findings(counts(end), counts(start))
+        after_n, before_n = counts(end), counts(start)
+        return {k: n - before_n.get(k, 0) for k, n in after_n.items() if n > before_n.get(k, 0)}
 
     @staticmethod
     def _gate_key(ctx: _Ctx, res: Any) -> tuple[Any, ...]:
@@ -1220,7 +1386,8 @@ class Assembler:
         if full:
             view["region_full"] = full
         return _Prepared(step_id, "fill", None, ("", "", "", ()), card, view, poses, rows=tuple(rows),
-                         time_capped=not res.deterministic, fill_rows=tuple(rows))  # fmt: skip
+                         time_capped=not res.deterministic, fill_rows=tuple(rows),
+                         copper=tuple(_copper_refs(snap, rows)))  # fmt: skip
 
     def _prepare_refine(self, ctx: _Ctx, step_id: str, n: int, seed: int) -> _Prepared:
         snap, plan = ctx.snap, ctx.plan
@@ -1252,6 +1419,23 @@ class Assembler:
             key2 = self._gate_key(ctx, res2)
             if key2 < key:
                 res, key, new_hard, repaired = res2, key2, nh2, True
+        if new_hard > 0:
+            # the placer loop does not see the routing-tier HARD rules: a part it moves onto a via
+            # (VIA-IN-PAD) would have the gate roll the whole step back. Run again from the start with the
+            # moved parts in the new findings kept where they stood before the step; the second result wins
+            # only with no more HARD on the board and fewer new findings (the commit gate still decides).
+            moved = [r for r in rows if _pose(res.placement, r) != _pose(snap.placement, r)]
+            found = self._new_hard_found(ctx, res.placement, moved)
+            idx = snap.static.index
+            stay = {idx[k] for f in found for k in f[1] if k in idx} & set(moved)
+            if stay:
+                res2, nh2 = self._scoped_place(
+                    ctx, mode="improve", scope=[snap.static.footprints[r].key for r in rows if r not in stay],
+                    tethers=(), budget=max(REFINE_BUDGET, PART_BUDGET * len(rows)), cap_s=cap, seed=seed,
+                )  # fmt: skip
+                key2 = self._gate_key(ctx, res2)
+                if (key2[0], nh2, key2) < (key[0], new_hard, key):
+                    res, key, new_hard, repaired = res2, key2, nh2, False
         poses = {
             r: _pose(res.placement, r)
             for r in range(snap.placement.n)
@@ -1270,7 +1454,7 @@ class Assembler:
             card["time_capped"] = True
         view = {"phase": "refine", "attempts": n, "new_hard": new_hard, "time_capped": not res.deterministic}
         return _Prepared(step_id, "refine", None, ("", "", "", ()), card, view, poses, rows=tuple(rows),
-                         time_capped=not res.deterministic)  # fmt: skip
+                         time_capped=not res.deterministic, copper=tuple(_copper_refs(snap)))  # fmt: skip
 
     # ------------------------------------------------------------------ cards
 
@@ -1304,11 +1488,14 @@ class Assembler:
         blocked = self._blocked(ctx)
         n, of = self._progress_numbers(ctx.plan, ctx.doc, ctx.snap)
         if blocked:
-            return self._base(
+            card = self._base(
                 {"step_id": None, "n": n, "of": of, "phase": "stage", "status": "blocked", "blocked": blocked,
                  "answers": [], "default": "", "attempt": 0, "needs_person": False, "time_capped": False, "note": ""},  # noqa: E501
                 ctx, None,
             )  # fmt: skip
+            if blocked == "copper":
+                card.update(note=_copper_note(ctx.snap), copper_held=_copper_refs(ctx.snap)[:12])
+            return card
         prep = self.prepare(ctx)
         if prep is None:
             return self._base(
@@ -1333,7 +1520,8 @@ class Assembler:
             default = answers[0]
         attempt = int(view.get("attempts", 0)) + 1
         card: dict[str, Any] = {
-            "step_id": prep.step_id, "n": n, "of": of, "phase": prep.phase, "status": "ready",
+            "step_id": prep.step_id, "card_id": card_id(prep.key), "n": n, "of": of, "phase": prep.phase,
+            "status": "ready",
             **{k: v for k, v in prep.card.items()},
             "answers": answers, "default": default, "attempt": attempt,
             "needs_person": _person_due(prog, prep.step_id.rsplit(":", 1)[0], view),
@@ -1343,6 +1531,8 @@ class Assembler:
             card["default_index"] = dec.candidate
         if refs:
             card["held_members"] = refs[:12]
+        if prep.copper:
+            card["copper_held"] = list(prep.copper[:12])
         card = self._base(card, ctx, prep)
         return self._shrink(card)
 
@@ -1378,6 +1568,9 @@ class Assembler:
         steps.append(
             lambda: card.update(held_members=card["held_members"][:4]) if "held_members" in card else None
         )
+        steps.append(
+            lambda: card.update(copper_held=card["copper_held"][:4]) if "copper_held" in card else None
+        )
         for s in steps:
             if self._size(card) <= CARD_BUDGET:
                 break
@@ -1388,11 +1581,25 @@ class Assembler:
 
     def answer(
         self, step_id: str, answer: str, *, index: int | None = None, seed: int | None = None,
-        into: str | None = None, source: str = "model",
+        into: str | None = None, source: str = "model", expected_plan_hash: str | None = None,
+        expected_card: str | None = None, login: str | None = None,
     ) -> dict[str, Any]:  # fmt: skip
+        """Answer the current step. ``expected_plan_hash`` / ``expected_card`` (optional): the plan hash and
+        the card id of the card the answer was given on, compared with this load's plan and with the card
+        the current board state, plan, step and holds give (``stale_plan`` / ``stale_state``). Without a
+        card id an answer is checked only against the card this engine prepared last (``stale_state`` when
+        the board, the plan or the holds changed since), which a card read in between rebuilds. Parts their
+        copper holds need no key of their own: the board state hash covers the routing. ``login``: the
+        window login that sent a person's answer, kept in the step's log entry (an id, never a secret)."""
         ctx = self._load()
         if ctx is None:
             raise AssemblyError("no_plan", "there is no assembly plan")
+        if expected_plan_hash is not None and expected_plan_hash != ctx.plan.plan_hash:
+            raise AssemblyError(
+                "stale_plan",
+                "the plan changed since the card was shown",
+                details={"current_plan_hash": ctx.plan.plan_hash},
+            )
         nxt = self._next(ctx.plan, ctx.doc, ctx.snap)
         if nxt is None:
             raise AssemblyError("assembly_done", "every step is done")
@@ -1407,6 +1614,15 @@ class Assembler:
             raise AssemblyError(
                 "stale_step", f"step {step_id} is not current", details={"current_step_id": cur_id}
             )
+        if expected_card is not None:
+            current_card = card_id(prep_key(ctx.snap, ctx.plan, cur_id))
+            if expected_card != current_card:
+                raise AssemblyError(
+                    "stale_state",
+                    "the board or the plan changed since the card was shown",
+                    details={"current_card": current_card},
+                    retryable=True,
+                )
         if source != "person" and _person_due(prog, key, {}):
             raise AssemblyError(
                 "needs_person", f"step {step_id} waits for a person's answer", details={"step_id": step_id}
@@ -1419,7 +1635,9 @@ class Assembler:
             raise AssemblyError(
                 "needs_person", f"step {step_id} waits for a person's answer", details={"step_id": step_id}
             )
-        if prep.key[0] != ctx.snap.state_hash or prep.key[1] != ctx.plan.plan_hash:
+        # the card answered was prepared on another board state, plan or set of holds (a part held or released
+        # since): its poses were solved around other fixed parts, so it is refused like a board change
+        if prep.key != prep_key(ctx.snap, ctx.plan, cur_id):
             self._prep = None
             raise AssemblyError("stale_state", "the board or the plan changed since the card", retryable=True)
         card = self._card_of(ctx)
@@ -1463,7 +1681,10 @@ class Assembler:
             prog["fails"][key] = int(prog["fails"].get(key, 0)) + 1
         elif not failed and answer in ("accept", "choose", "skip", "split", "merge_into"):
             prog["fails"].pop(key, None)
-        prog["log"].append({"step_id": step_id, "answer": answer, "result": out["result"], "by": who})
+        entry: dict[str, Any] = {"step_id": step_id, "answer": answer, "result": out["result"], "by": who}
+        if login:
+            entry["login"] = login
+        prog["log"].append(entry)
         del prog["log"][:-LOG_KEEP]
         ctx.doc["progress"] = prog
         self._prep = None
@@ -1487,7 +1708,7 @@ class Assembler:
             poses = dict(prep.candidates[index].poses)
         else:
             poses = prep.poses
-        fixed = _fixed_rows(snap) - set(snap.parked)
+        fixed = _fixed_rows(snap)  # the last guard: no step moves a lock, a hold or a part its copper holds
         move = {r: p for r, p in poses.items() if r not in fixed and p != _pose(snap.placement, r)}
         cl_now = ctx.plan.cluster(prep.cid) if prep.cid else None
         label = f"copperlint: assemble {prep.phase} {cl_now.label if cl_now else 'loose parts'}"[:80]
@@ -1504,6 +1725,8 @@ class Assembler:
             prog["attempts"][key] = n + 1
             return
         prog["attempts"].pop(key, None)
+        if move:
+            _record_on_copper(prog, snap, _applied(snap.placement, move), list(move))
         if prep.phase == "stage":
             assert prep.cid is not None
             c = plan.cluster(prep.cid)
@@ -1711,6 +1934,12 @@ class Assembler:
         }  # fmt: skip
         if ctx.plan.row_region:
             out["regions"] = self._region_summary(ctx)
+        copper = _copper_refs(ctx.snap)
+        if copper:  # parts no step moves: their tracks or vias hold them (remove those first to free one)
+            out["copper_held"] = {"parts": len(copper), "refs": copper[:10]}
+        blocked = self._blocked(ctx)
+        if blocked:
+            out["blocked"] = blocked
         return out
 
     def _region_summary(self, ctx: _Ctx) -> dict[str, Any]:

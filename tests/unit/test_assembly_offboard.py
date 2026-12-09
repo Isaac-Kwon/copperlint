@@ -9,7 +9,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from assembly_support import FAST_PARAMS, FIXTURES, stripped_text
+from assembly_support import FAST_PARAMS, FIXTURES, copper_freed, stripped_text
 
 from copperlint.assembling import Assembler
 from copperlint.io.kicad_file.reader import parse_board
@@ -291,10 +291,13 @@ def test_floor_candidates_rank_as_fresh_keys_rank_them(tmp_path: Path, name: str
 def test_a_fixed_row_moved_in_a_floor_candidate_is_never_held(tmp_path: Path) -> None:
     """A floor candidate that names a locked lead at another pose: the commit leaves the lead where it is,
     and the body is stored from the poses committed, so no later step takes the lead for a part a person
-    moved (it would be added to ``progress.held``)."""
+    moved (it would be added to ``progress.held``). The routing is dropped: copper would hold the parts."""
     import numpy as np
 
+    from copperlint.core.model import Routing
+
     be = MemoryBackend.load(FIXTURES["i2c-moisture-sensor"], None)
+    be.routing = Routing()
     ic1 = next(i for i, fp in enumerate(be.static.footprints) if fp.ref == "IC1")
     locked = be.placement.locked.copy()
     locked[ic1] = True
@@ -326,13 +329,15 @@ def test_a_fixed_row_moved_in_a_floor_candidate_is_never_held(tmp_path: Path) ->
 
 @pytest.mark.parametrize("placement", ["trusted", "untrusted"])
 def test_an_untrusted_placement_is_staged_fresh_and_locked_parts_stay(tmp_path: Path, placement: str) -> None:
-    """The fixture as found, with IC1 locked. Trusted: the leaves are built in place around their seeds on
-    the board. Untrusted: no leaf is built around where its parts were found (each is staged beside, or placed
-    fresh in place where beside would add HARD findings); the locked part never moves, no step is rolled
-    back and the run ends no worse."""
+    """The fixture as found (R9's tracks removed: fully routed, copper would hold every part and the run would
+    stop at once), with IC1 locked. Trusted: the leaves are built in place around their seeds on the board.
+    Untrusted: no leaf is built around where its parts were found (each is staged beside, or placed fresh in
+    place where beside would add HARD findings); the locked part never moves, no step is rolled back and the
+    run ends no worse."""
     import numpy as np
 
     be = MemoryBackend.load(FIXTURES["i2c-moisture-sensor"], None)
+    be.routing = copper_freed(be.static, be.placement, be.routing, "R9")
     ic1 = next(i for i, fp in enumerate(be.static.footprints) if fp.ref == "IC1")
     locked = be.placement.locked.copy()
     locked[ic1] = True
@@ -361,3 +366,34 @@ def test_an_untrusted_placement_is_staged_fresh_and_locked_parts_stay(tmp_path: 
         assert "built in place" in notes
     else:
         assert "built in place" not in notes and notes
+
+
+def test_an_answer_to_a_card_prepared_before_a_hold_is_refused_as_stale(tmp_path: Path) -> None:
+    """A part of the waiting step is held after its card was prepared (as the window's hold does): an answer
+    that names no card id (an MCP client, the chat) is refused as stale, as after a board change, instead of
+    committing poses solved around other fixed parts. The card prepared again leaves the held part."""
+    from copperlint.assembling import AssemblyError
+
+    be = MemoryBackend.load(_board(tmp_path, "i2c-moisture-sensor", None))
+    asm = Assembler(be)
+    asm.propose(start="proposal", replace=False, ops=[FAST_PARAMS], expected=None, dry_run=False)
+    card = asm.card()
+    for _ in range(50):
+        if card["status"] != "ready" or (card["phase"] == "stage" and len(card["cluster"]["members"]) > 1):
+            break
+        assert asm.auto(1)["stopped"] in ("max_steps", "done")
+        card = asm.card()
+    assert card["phase"] == "stage", card
+    ref = card["cluster"]["members"][-1][0]
+    r = next(i for i, fp in enumerate(be.static.footprints) if fp.ref == ref)
+    be._snap = replace(be.snapshot(), frozen=frozenset({r}))  # pyright: ignore[reportPrivateUsage]
+    pl = be.placement
+    before = (int(pl.x[r]), int(pl.y[r]), int(pl.rot[r]))
+    with pytest.raises(AssemblyError) as exc:
+        asm.answer(card["step_id"], "accept", source="policy")
+    assert exc.value.code == "stale_state"
+    again = asm.card()
+    assert again["step_id"] == card["step_id"] and again["card_id"] != card["card_id"]
+    assert asm.answer(again["step_id"], "accept", source="policy")["result"] in ("committed", "rolled_back")
+    pl = be.placement
+    assert (int(pl.x[r]), int(pl.y[r]), int(pl.rot[r])) == before

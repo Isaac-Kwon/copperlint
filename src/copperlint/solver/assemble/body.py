@@ -108,6 +108,9 @@ class BodyRequest:
     tether_permille: int = 1000
     frozen: tuple[int, ...] = ()
     """Rows the session froze (held ...) besides locks and intent locks."""
+    copper_in_frozen: bool = False
+    """``frozen`` already holds the parts their copper holds, as the caller judges them (the runner leaves
+    out a part it put onto copper itself): copper on a pad freezes no further part in a settle."""
     time_cap_s: float | None = None
     """Wall-clock cap of the whole call (every settle), with the caller's clock; ``None``: no cap."""
     evict: bool = False
@@ -462,6 +465,7 @@ def body_candidates(
             mode="improve",
             seed=req.seed,
             held=tuple(static.footprints[r].key for r in sorted(req.frozen)),
+            move_routed=req.copper_in_frozen,
             scope=tuple(keys) + tuple(static.footprints[r].key for r in extra),
             tethers=tethers,
             max_candidates=req.settle_budget,

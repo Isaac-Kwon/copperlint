@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
-from hard_boards import MM, Part, build, row, smd_pad
+from hard_boards import MM, Part, build, row, smd_pad, tht_pad
 from place_boards import synth
 from placer_helpers import FAB, RULESET, approved, with_locks
 
-from copperlint.core.model import Outline, Routing, Track
+from copperlint.core.model import Arc, Outline, Pad, Routing, StackLayer, StackUp, Track, Via, ViaKind
 from copperlint.solver.place import PlaceConfig
-from copperlint.solver.place.constraints import build_constraints
+from copperlint.solver.place.constraints import build_constraints, copper_attached, copper_contacts
 from copperlint.solver.place.geom import Shapes
 from copperlint.solver.place.groups import derive
 from copperlint.solver.place.moves import Mover
@@ -45,14 +47,86 @@ def test_frozen_reasons_follow_the_spec_order() -> None:
 
 
 def test_parts_with_copper_attached_are_frozen_unless_asked() -> None:
-    pad = smd_pad("1", 0, 0)
+    pad = replace(smd_pad("1", 0, 0), net="N")
     static, pl, _ = build([Part("A", MM, MM, 0, 0, pads=(pad,)), Part("B", MM, MM, 5 * MM, 0, pads=(pad,))])
-    rt = Routing(tracks=(Track((0, 0), (2 * MM, 0), 200_000, "F.Cu"),))
+    rt = Routing(tracks=(Track((0, 0), (2 * MM, 0), 200_000, "F.Cu", "N"),))
     assert build_constraints(static, pl, rt, {}, {}, PlaceConfig()).reasons[row(static, "A")] == (
         "routed_copper",
     )
     assert build_constraints(static, pl, rt, {}, {}, PlaceConfig()).reasons[row(static, "B")] == ()
     assert build_constraints(static, pl, rt, {}, {}, PlaceConfig(move_routed=True)).reasons[0] == ()
+
+
+def _held(pads: tuple[Pad, ...], rt: Routing, side: int = 0) -> bool:
+    static, pl, _ = build([Part("A", MM, MM, 0, 0, pads=pads, side=side)])
+    return copper_attached(static, pl, rt) == {0}
+
+
+def test_only_copper_of_the_pads_own_net_holds_a_part() -> None:
+    """A track end, an arc end or a via on a pad holds the part only on the pad's net: other-net and netless
+    copper, or a pad without a net, does not (stray copper never freezes a part placed over it)."""
+    pad = replace(smd_pad("1", 0, 0), net="N")
+    end = (Track((0, 0), (2 * MM, 0), 200_000, "F.Cu", "N"),)
+    assert _held((pad,), Routing(tracks=end))
+    assert not _held((pad,), Routing(tracks=(replace(end[0], net="N2"),)))
+    assert not _held((pad,), Routing(tracks=(replace(end[0], net=None),)))
+    assert not _held((replace(pad, net=None),), Routing(tracks=end))
+    arc = Arc((2 * MM, 0), (MM, MM), (0, 0), 200_000, "F.Cu", "N")
+    assert _held((pad,), Routing(arcs=(arc,)))
+    assert not _held((pad,), Routing(arcs=(replace(arc, net="N2"),)))
+    via = Via((0, 0), 600_000, 300_000, ("F.Cu", "B.Cu"), net="N")
+    assert _held((pad,), Routing(vias=(via,)))
+    assert not _held((pad,), Routing(vias=(replace(via, net=None),)))
+    passing = (Track((-2 * MM, 0), (2 * MM, 0), 200_000, "F.Cu", "N"),)  # crosses the pad, ends outside
+    assert not _held((pad,), Routing(tracks=passing))
+
+
+def test_a_track_end_holds_an_smd_pad_only_on_its_copper_layer() -> None:
+    """A top SMD pad is held by an F.Cu track end, not a B.Cu one; a bottom part's pad (library F.Cu) is on
+    B.Cu. A through-hole pad and a via span every layer."""
+    pad = replace(smd_pad("1", 0, 0), net="N")
+    top = Routing(tracks=(Track((0, 0), (2 * MM, 0), 200_000, "F.Cu", "N"),))
+    bot = Routing(tracks=(Track((0, 0), (2 * MM, 0), 200_000, "B.Cu", "N"),))
+    inner = Routing(tracks=(Track((0, 0), (2 * MM, 0), 200_000, "In1.Cu", "N"),))
+    assert _held((pad,), top) and not _held((pad,), bot) and not _held((pad,), inner)
+    assert _held((pad,), bot, side=1) and not _held((pad,), top, side=1)
+    tht = replace(tht_pad("1", 0, 0), net="N")
+    assert _held((tht,), top) and _held((tht,), bot) and _held((tht,), inner)
+    via = Routing(vias=(Via((0, 0), 600_000, 300_000, ("F.Cu", "B.Cu"), net="N"),))
+    assert _held((pad,), via) and _held((pad,), via, side=1)
+
+
+def test_a_blind_via_holds_a_pad_only_on_a_layer_it_reaches() -> None:
+    """A blind or buried via spans its start to end layer: an F.Cu to In1.Cu via holds a top SMD pad, not a
+    bottom one; an In1.Cu to In2.Cu via holds neither, but a through-hole pad. With a layer the stack-up does
+    not know, the via spans every layer."""
+    copper = tuple(StackLayer(n, "copper") for n in ("F.Cu", "In1.Cu", "In2.Cu", "B.Cu"))
+    pad = replace(smd_pad("1", 0, 0), net="N")
+    tht = replace(tht_pad("1", 0, 0), net="N")
+
+    def held(p: Pad, layers: tuple[str, str], side: int = 0) -> bool:
+        static, pl, _ = build([Part("A", MM, MM, 0, 0, pads=(p,), side=side)])
+        static = replace(static, stackup=StackUp(copper, 1_600_000))
+        via = Via((0, 0), 600_000, 300_000, layers, ViaKind.BLIND_BURIED, net="N")
+        return copper_attached(static, pl, Routing(vias=(via,))) == {0}
+
+    assert held(pad, ("F.Cu", "In1.Cu")) and not held(pad, ("F.Cu", "In1.Cu"), side=1)
+    assert held(pad, ("In2.Cu", "B.Cu"), side=1) and not held(pad, ("In2.Cu", "B.Cu"))
+    assert not held(pad, ("In1.Cu", "In2.Cu")) and held(tht, ("In1.Cu", "In2.Cu"))
+    assert held(pad, ("In1.Cu", "In9.Cu"))
+
+
+def test_copper_contacts_name_the_copper_that_holds_each_part() -> None:
+    """``copper_contacts`` gives each held row the tracks, arcs and vias that hold it, by what they are."""
+    pad = replace(smd_pad("1", 0, 0), net="N")
+    static, pl, _ = build([Part("A", MM, MM, 0, 0, pads=(pad,)), Part("B", MM, MM, 5 * MM, 0, pads=(pad,))])
+    t = Track((0, 0), (2 * MM, 0), 200_000, "F.Cu", "N")
+    v = Via((0, 0), 600_000, 300_000, ("F.Cu", "B.Cu"), net="N")
+    out = copper_contacts(static, pl, Routing(tracks=(t,), vias=(v,)))
+    a = row(static, "A")
+    assert out == {
+        a: frozenset({("track", 0, 0, 2 * MM, 0, "F.Cu", "N"), ("via", 0, 0, "F.Cu", "B.Cu", "N")}),
+    }
 
 
 def test_grid_snaps_half_even_and_rotation_set_keeps_the_family() -> None:

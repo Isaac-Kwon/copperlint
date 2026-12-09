@@ -1116,6 +1116,7 @@ _ANY: Schema = {}
 _ASM_CARD: Schema = {"type": "object"}
 _ASM_CARD_KEYS = (
     "step_id",
+    "card_id",
     "n",
     "of",
     "phase",
@@ -1126,6 +1127,7 @@ _ASM_CARD_KEYS = (
     "local",
     "candidates",
     "held_members",
+    "copper_held",
     "answers",
     "default",
     "default_index",

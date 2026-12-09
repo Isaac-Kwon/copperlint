@@ -15,10 +15,24 @@ together, then whatever is left.
   decided by the lint (for example the decoupling-capacitor distance). A capacitor that has to sit farther away for a
   plane or a via gets a proposed per-part limit that you approve.
 - **Staging beside the outline.** A cluster is first built beside the board outline, where there is room, and then put
-  on the board. The only exception is a cluster whose main part is locked or held: it is built around that part where
-  it stands.
+  on the board. The only exception is a cluster whose main part is locked, held or routed: it is built around that
+  part where it stands.
 - **Every step is checked.** Each step is one undoable change (one undo in KiCad). If it would raise the HARD count, it
   is rolled back. Locked and held parts are never moved.
+- **Routed parts stay.** A part with a track end or a via on one of its pads is held by its copper: no step moves it,
+  because its tracks would stay behind. Only copper of the pad's own net counts, and a track only on the pad's own
+  copper layer (a via or a through-hole pad spans every layer). Stray copper, or another net's copper, under a pad
+  holds nothing, so a part a step puts over it can still move in later steps. Nor do tracks of its own nets that a
+  step put the part onto: the run made that contact, so later steps may still move it. A track you draw to such a part
+  afterwards, or moving it by hand, makes its copper hold it again. The placer does the same (`--move-routed` is off
+  by default). Each step card lists such parts of the step, and the summary counts them.
+  There is no switch to move them anyway: to let the run move a routed part, delete its tracks and vias in KiCad
+  first.
+- **A fully routed board stops at once.** When the tracks hold every part the run could move (every part with a net
+  that is not locked, held or mechanical), no step has anything to do. The run stops with `copper` instead of
+  walking through empty steps: the card says *N parts stay where their tracks hold them; remove those tracks in KiCad
+  to let them move*, `auto` and the command line report `stopped: copper`, and a step answer is refused. On a routed
+  board this is the usual case. An anchor step that still has a part to put on its anchor runs first.
 
 The plan is a file, `copperlint/assembly.yaml`, beside the design intent. It is not design intent and needs no
 approval. The board file is never written by it.
