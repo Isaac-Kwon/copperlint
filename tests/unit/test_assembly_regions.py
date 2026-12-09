@@ -194,3 +194,72 @@ def test_the_anchor_step_puts_an_edge_tab_on_the_edge_inside_its_region(tmp_path
     x0, y0, x1, y1 = (on[0] + ox) / 1e6, (on[1] + oy) / 1e6, (on[2] + ox) / 1e6, (on[3] + oy) / 1e6
     assert 100 <= x0 and x1 <= 125 and 105 <= y0 and y1 <= 120, (x0, y0, x1, y1)
     assert "J3" not in {w["ref"] for w in asm.summary()["regions"]["worst"]}
+
+
+def _placed(tmp_path: Path, *, routed: bool) -> MemoryBackend:
+    """The placed fixture with U3 locked (routing dropped unless ``routed``: copper freezes its parts)."""
+    from dataclasses import replace
+
+    import numpy as np
+
+    from copperlint.core.model import Routing
+
+    src = FIXTURES["n0183to2k"]
+    out = tmp_path / src.name
+    out.write_text(src.read_text(encoding="utf-8"), encoding="utf-8", newline="")
+    be = MemoryBackend.load(out)
+    if not routed:
+        be.routing = Routing()
+    lk = be.placement.locked.copy()
+    lk[next(i for i, fp in enumerate(be.static.footprints) if fp.ref == "U3")] = True
+    be.placement = replace(be.placement, locked=np.asarray(lk))
+    be._snap = None  # pyright: ignore[reportPrivateUsage]
+    return be
+
+
+ZONE = {"id": "zone", "domain": None, "polygon_mm": [[146, 82], [160, 82], [160, 98], [146, 98]]}
+
+
+def _zone_on_u3(be: MemoryBackend) -> Assembler:
+    asm = Assembler(be)
+    asm.propose(start="proposal", replace=False, ops=[FAST_PARAMS], expected=None, dry_run=False)
+    _regroup(
+        asm,
+        [
+            {"op": "set_region", "region": ZONE},
+            {"op": "set", "cluster": _seeded(be)["U3"], "fields": {"region": "zone"}},
+        ],
+    )
+    return asm
+
+
+def test_a_pinned_seed_s_member_outside_the_region_is_brought_in(tmp_path: Path) -> None:
+    """U3 locked inside the zone, its decap C5 placed 3.9 mm outside it: the cluster is built in place around
+    the pinned seed, and the build moves C5 into the zone (no HARD rule sees it outside, the fence does)."""
+    be = _placed(tmp_path, routed=False)
+    asm = _zone_on_u3(be)
+    u3 = next(i for i, fp in enumerate(be.static.footprints) if fp.ref == "U3")
+    start = be.snapshot().placement
+    assert [w["ref"] for w in asm.summary()["regions"]["worst"]] == ["C5"]
+    card = asm.card()
+    assert card["step_id"].startswith("st:") and "built in place" in card["note"]
+    res = asm.auto(1)
+    assert res["committed"] == 1, res
+    x0, y0, x1, y1 = _box_mm(be, "C5")
+    assert 146 <= x0 and x1 <= 160 and 82 <= y0 and y1 <= 98, (x0, y0, x1, y1)
+    pl = be.snapshot().placement
+    assert _pose_of(pl, u3) == _pose_of(start, u3)  # the locked seed never moves
+    assert asm.summary()["regions"]["outside"] == 0
+
+
+def test_a_member_its_copper_holds_outside_the_region_is_said_so(tmp_path: Path) -> None:
+    """With the board's routing, C5 is held by its copper: the stage cannot move it and says it stays out."""
+    be = _placed(tmp_path, routed=True)
+    asm = _zone_on_u3(be)
+    card = asm.card()
+    assert "stays out of its region: C5 3.9 mm outside zone" in card["note"], card
+    assert asm.auto(1)["committed"] == 1
+
+
+def _pose_of(pl: Any, r: int) -> tuple[int, int, int]:
+    return (int(pl.x[r]), int(pl.y[r]), int(pl.rot[r]))

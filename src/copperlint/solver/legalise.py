@@ -92,6 +92,7 @@ def search_site(
     spend: Callable[[], bool] | None = None,
     stop: Callable[[], bool] | None = None,
     clear: Mapping[str, int] | None = None,
+    must_move: bool = False,
     shaping_scale: float = 0.0,
 ) -> Site:
     """Search around ``centre`` (board-local nm) for a pose of ``row`` that lowers HARD (see the module
@@ -105,7 +106,9 @@ def search_site(
     work units against ``work_budget``;
     ``spend()`` is called before each exact check and may refuse (``spent``). ``stop()`` is polled every
     ``STOP_POLL`` enumerated points, also those the prefilter drops, and ends the search as ``spent``: it is
-    how a wall-clock cap reaches a search that finds no candidate to price."""
+    how a wall-clock cap reaches a search that finds no candidate to price. ``must_move`` (with ``clear``):
+    the row's current pose is never the answer, even when it is legal there (a row that must leave its pose
+    for a reason the HARD rules do not see, such as a fence)."""
     x0, y0, rot0, side = ev.pose(row)
     cx, cy = centre
     rules = ev.hard_rule_ids() if clear is not None else ()
@@ -173,7 +176,7 @@ def search_site(
             i, j = offsets[p]
             x, y, rot = cx + i * spacing, cy + j * spacing, rots[r]
             if (x, y, rot) == (x0, y0, rot0):
-                if clear is not None and not clear:
+                if clear is not None and not clear and not must_move:
                     return Site("found", (x, y, rot), checks, left_work)
                 continue
             if mask is not None and not mask[c]:

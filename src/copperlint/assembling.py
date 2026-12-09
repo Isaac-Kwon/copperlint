@@ -712,6 +712,18 @@ class Assembler:
         card = {**card_base, "local": local}
         if res.at == "in_place":
             card["note"] = "built in place"
+        if fences:
+            # a member the run could not bring in (fixed, frozen by its copper, or no free site inside)
+            left = self._outside(ctx, _applied(snap.placement, res.poses), [r for f in fences for r in
+                                 (snap.static.index[k] for k in f.members)])  # fmt: skip
+            if left:
+                plan = ctx.plan
+                said = ", ".join(
+                    f"{snap.static.footprints[r].ref} {nm_to_mm(d):.1f} mm outside {plan.row_region[r]}"
+                    for r, d in sorted(left.items(), key=lambda kv: (-kv[1], kv[0]))[:4]
+                )
+                card["note"] = f"{card.get('note', 'staged')}; stays out of its region: {said}"
+                view["region_left"] = len(left)
         if res.time_capped:
             card["time_capped"] = True
         body_rows = tuple(

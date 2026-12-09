@@ -95,3 +95,40 @@ def test_an_edge_part_counts_only_with_what_lies_on_the_board() -> None:
     x, y = ob[0] + 5 * MM, ob[3]  # half the courtyard below the board edge
     assert edge.ok(x, y, 0) and not plain.ok(x, y, 0)
     assert not edge.ok(ob[0] + 20 * MM, y, 0)  # on the edge, but outside the region
+
+
+@pytest.mark.parametrize("mode", ["improve", "scratch"])
+def test_a_part_that_starts_outside_its_fence_is_moved_in(mode: str) -> None:
+    """No HARD rule sees a part outside its region, so the legaliser takes such a part as due by itself and
+    moves it to a free site inside (searched from the fence's centre); the start is never kept as the best
+    result while a part is still outside."""
+    static, pl, rt, facts = synth(24, 7)
+    ob = outline_box(pl.outline)
+    box = (ob[0], ob[1], ob[0] + (ob[2] - ob[0]) // 2, ob[1] + (ob[3] - ob[1]) // 2)
+    rows = [r for r in range(len(static.footprints)) if not _inside(static, pl, r, box)][:4]
+    assert len(rows) == 4
+    res = run(static, pl, rt, facts, mode=mode, seed=3, fences=(_fenced(static, rows, _pts(*box)),))
+    for r in rows:
+        assert _inside(static, res.placement, r, box), static.footprints[r].ref
+    for r in rows:  # one at a time too: a part in no HARD finding at all moves in as well
+        one = run(static, pl, rt, facts, mode=mode, seed=3, fences=(_fenced(static, [r], _pts(*box)),))
+        assert _inside(static, one.placement, r, box), static.footprints[r].ref
+
+
+def test_a_stray_with_no_hard_finding_is_legalised_into_its_fence() -> None:
+    """On a board with no HARD finding the legalise stage still runs for a part outside its fence."""
+    static, pl, rt, facts = synth(24, 7)
+    settled = run(static, pl, rt, facts, mode="improve", seed=3)
+    assert settled.key_after[0] == 0
+    pl0 = settled.placement
+    ob = outline_box(pl0.outline)
+    box = (ob[0], ob[1], ob[0] + (ob[2] - ob[0]) // 2, ob[1] + (ob[3] - ob[1]) // 2)
+    r = next(r for r in range(len(static.footprints)) if not _inside(static, pl0, r, box))
+    fence = _fenced(static, [r], _pts(*box))
+    res = run(static, pl0, rt, facts, mode="improve", seed=3, fences=(fence,))
+    assert _inside(static, res.placement, r, box)
+    assert res.key_after[0] == 0
+    cons, out = res.constraints, res.placement
+    assert all(f.ok(int(out.x[q]), int(out.y[q]), int(out.rot[q])) for q, f in cons.fence.items())
+    legal = next(st for st in res.stages if st.name == "legalise")
+    assert legal.status == "ran"
