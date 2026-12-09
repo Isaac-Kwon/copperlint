@@ -124,3 +124,20 @@ def test_merging_a_block_keeps_its_childrens_region() -> None:
     assert all(r["ok"] for r in results), results
     by = {c["id"]: c for c in after["clusters"]}
     assert by[ids["U1"]]["parent"] == "dst" and by[ids["U1"]]["region"] == "east"
+
+
+def test_merging_a_regioned_group_reports_the_members_that_leave_its_region() -> None:
+    """blk (region east) merged into dst (no region): its children keep east, its own member R2 now follows
+    dst; the result says so (``region_lost``). Into a group of the same region nothing is lost."""
+    static, intent, doc, ids = _setup()
+    out, _ = _block(static, intent, doc, ids)
+    r2 = next(m["id"] for c in out["clusters"] if c["id"] == "blk" for m in c["members"])
+    ops: list[dict[str, Any]] = [
+        {"op": "add", "id": "dst", "kind": "block", "seed": "R1", "members": ["R1"]},
+        {"op": "merge_into", "cluster": "blk", "into": "dst"},
+    ]
+    _after, results = apply_ops(out, ops, static, intent, "person")
+    assert results[1]["ok"] and results[1].get("region_lost") == [r2]
+    same = [*ops[:1], {"op": "set", "cluster": "dst", "fields": {"region": "east"}}, ops[1]]
+    _after, results = apply_ops(out, same, static, intent, "person")
+    assert results[2]["ok"] and "region_lost" not in results[2]

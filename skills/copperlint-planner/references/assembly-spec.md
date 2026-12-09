@@ -61,7 +61,9 @@ A region binds. It holds the group that names it and every group under it: a chi
 own takes the nearest ancestor's (resolved when the plan is read; nothing is written into the children, so the
 plan hash keeps what you wrote), and a child's own `region` wins. When a group is removed or merged away, or the
 runner splits a block, the children that would lose the region get it written into them, and a block's own
-members stay in it as a leaf of their own (`<id>-own1`).
+members stay in it as a leaf of their own (`<id>-own1`). A merge moves the group's own members into the
+target, so they take the target's region: the edit result (and a `merge_into` answer) lists them under
+`region_lost`.
 
 The run keeps every part's courtyard inside its region: the floor tries only sites where every member fits,
 an edge connector is put on the board edge inside its region, and the fill and the refine never move a part

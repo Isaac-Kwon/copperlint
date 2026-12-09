@@ -1424,6 +1424,10 @@ class Assembler:
             out["result"] = "skipped"
         elif answer in ("split", "merge_into"):
             assert cl is not None
+            was = ctx.plan.region_of(cl.id)
+            if answer == "merge_into" and was is not None and into and ctx.plan.region_of(into) != was:
+                # its members now follow the target's region (or none)
+                out["region_lost"] = sorted(m.ref for m in cl.members)
             ctx = self._edit_structure(ctx, cl, answer, into)
             prog = self._prog(ctx.doc, ctx.plan)
             out["result"] = "edited"

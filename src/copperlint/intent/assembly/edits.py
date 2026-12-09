@@ -196,7 +196,9 @@ def _region_in_effect(d: dict[str, Any], cid: str | None) -> str | None:
 
 def _keep_region(d: dict[str, Any], kids: Sequence[dict[str, Any]], region: str | None, o: _Op) -> None:
     """``kids`` leave a cluster whose region ``region`` held them: write it into those that would lose it
-    under their new parent, so removing or merging a group never frees its parts from its region."""
+    under their new parent, so removing or merging a group never frees its child groups from its region.
+    The group's own members are not kept here: a merge gives them the target's region (``_merge`` reports
+    them as ``region_lost``), a remove leaves them loose."""
     if region is None:
         return
     kept = [x["id"] for x in kids if x.get("region") is None and _region_in_effect(d, x["id"]) != region]
@@ -457,6 +459,9 @@ def _merge(d: dict[str, Any], op: Mapping[str, Any], b: _Batch, o: _Op) -> None:
             dst["ties_lost"] = [x for x in dst.get("ties_lost") or [] if x["id"] != t["id"]] + [t]
     _merge_slack(dst, src.get("member_slack_mm"))
     region = _region_in_effect(d, src["id"])
+    if region is not None and moved and _region_in_effect(d, dst["id"]) != region:
+        # the merged members now follow the target's region (or none): said, not silently dropped
+        o.extra["region_lost"] = sorted(m["id"] for m in moved)
     kids = _children(d, src["id"])
     for x in kids:
         x["parent"] = dst["id"]

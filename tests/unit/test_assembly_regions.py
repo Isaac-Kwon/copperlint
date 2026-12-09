@@ -309,3 +309,29 @@ def test_a_member_its_copper_holds_outside_the_region_is_said_so(tmp_path: Path)
 
 def _pose_of(pl: Any, r: int) -> tuple[int, int, int]:
     return (int(pl.x[r]), int(pl.y[r]), int(pl.rot[r]))
+
+
+def test_merging_a_regioned_group_into_another_says_which_parts_leave_the_region(tmp_path: Path) -> None:
+    be = _backend(tmp_path)
+    asm = Assembler(be)
+    asm.propose(start="proposal", replace=False, ops=[FAST_PARAMS], expected=None, dry_run=False)
+    ids = _seeded(be)
+    _regroup(
+        asm,
+        [
+            {"op": "set_region", "region": CORNER},
+            {"op": "set", "cluster": ids["J1"], "fields": {"region": "tb_tl"}},
+        ],
+    )
+    for _ in range(40):
+        card = asm.card()
+        if card["step_id"].startswith(f"st:{ids['J1']}:"):
+            break
+        asm.auto(1)
+    todo = [
+        c["id"] for c in (be.read_plan() or {})["clusters"] if c["status"] == "todo" and c["id"] != ids["J1"]
+    ]
+    assert todo
+    out = asm.answer(card["step_id"], "merge_into", into=todo[0], source="person")
+    assert out["result"] == "edited"
+    assert out.get("region_lost") == ["D1", "D4", "J1"], out
