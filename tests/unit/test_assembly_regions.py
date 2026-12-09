@@ -263,7 +263,8 @@ def _placed(tmp_path: Path, *, routed: bool) -> MemoryBackend:
     return be
 
 
-ZONE = {"id": "zone", "domain": None, "polygon_mm": [[146, 82], [160, 82], [160, 98], [146, 98]]}
+# a zone around U3 that leaves out the west side, where its decaps would go by themselves
+ZONE = {"id": "zone", "domain": None, "polygon_mm": [[149, 82], [160, 82], [160, 98], [149, 98]]}
 
 
 def _zone_on_u3(be: MemoryBackend) -> Assembler:
@@ -280,8 +281,9 @@ def _zone_on_u3(be: MemoryBackend) -> Assembler:
 
 
 def test_a_pinned_seed_s_member_outside_the_region_is_brought_in(tmp_path: Path) -> None:
-    """U3 locked inside the zone, its decap C5 placed 3.9 mm outside it: the cluster is built in place around
-    the pinned seed, and the build moves C5 into the zone (no HARD rule sees it outside, the fence does)."""
+    """U3 locked inside the zone, its decap C5 placed 6.9 mm outside it: the cluster is built in place around
+    the pinned seed, fenced, so the build moves C5 into the zone (no HARD rule sees it outside) and keeps C6
+    in it (unfenced, the build puts C6 west of U3, out of the zone)."""
     be = _placed(tmp_path, routed=False)
     asm = _zone_on_u3(be)
     u3 = next(i for i, fp in enumerate(be.static.footprints) if fp.ref == "U3")
@@ -291,8 +293,9 @@ def test_a_pinned_seed_s_member_outside_the_region_is_brought_in(tmp_path: Path)
     assert card["step_id"].startswith("st:") and "built in place" in card["note"]
     res = asm.auto(1)
     assert res["committed"] == 1, res
-    x0, y0, x1, y1 = _box_mm(be, "C5")
-    assert 146 <= x0 and x1 <= 160 and 82 <= y0 and y1 <= 98, (x0, y0, x1, y1)
+    for ref in ("C5", "C6"):
+        x0, y0, x1, y1 = _box_mm(be, ref)
+        assert 149 <= x0 and x1 <= 160 and 82 <= y0 and y1 <= 98, (ref, x0, y0, x1, y1)
     pl = be.snapshot().placement
     assert _pose_of(pl, u3) == _pose_of(start, u3)  # the locked seed never moves
     assert asm.summary()["regions"]["outside"] == 0
@@ -303,7 +306,7 @@ def test_a_member_its_copper_holds_outside_the_region_is_said_so(tmp_path: Path)
     be = _placed(tmp_path, routed=True)
     asm = _zone_on_u3(be)
     card = asm.card()
-    assert "stays out of its region: C5 3.9 mm outside zone" in card["note"], card
+    assert "stays out of its region: C5 6.9 mm outside zone" in card["note"], card
     assert asm.auto(1)["committed"] == 1
 
 
