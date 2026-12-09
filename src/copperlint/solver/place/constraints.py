@@ -9,12 +9,14 @@ from typing import Any
 import numpy as np
 
 from copperlint.core.geometry import pad_box_on_board, point_in
-from copperlint.core.model import BoardStatic, Placement, Routing
+from copperlint.core.model import BoardStatic, Placement, Polygon, Routing
 from copperlint.core.units import deg_to_mdeg, div_round, mm_to_nm
 from copperlint.rules.builtin._intent import approved
 from copperlint.rules.builtin.hard_anchor import Anchor, parse_anchors
 from copperlint.rules.tokens import resolve_token
 from copperlint.solver.place.config import PlaceConfig
+from copperlint.solver.place.fence import Fence, rect_of
+from copperlint.solver.place.geom import Shapes, outline_box
 
 DEFAULT_GRID_MM = 0.1
 DEFAULT_ROT_STEP_DEG = 90
@@ -53,10 +55,17 @@ class Constraints:
     """Rows whose start pose is already outside their tether, with the squared start distance."""
     bodies: tuple[IntentGroup, ...] = ()
     """Rigid bodies from the config (``IntentGroup`` with ``macro=True``), sorted by id."""
+    fence: Mapping[int, Fence] = field(default_factory=lambda: {})
+    """Row to the region its courtyard box stays in (``PlaceConfig.fences``)."""
 
-    def tether_ok(self, row: int, x: int, y: int) -> bool:
-        """True when ``(x, y)`` respects the row's tether (always true without one). A row that starts
-        outside may go to any point no farther from the tether point than where it started."""
+    def tether_ok(self, row: int, x: int, y: int, rot: int | None = None) -> bool:
+        """True when ``(x, y)`` respects the row's tether (always true without one) and, at rotation ``rot``,
+        its fence (without ``rot``: the origin must be in the fence). A row that starts outside its tether
+        may go to any point no farther from the tether point than where it started; a fence holds for every
+        new pose, wherever the row starts."""
+        f = self.fence.get(row)
+        if f is not None and not f.ok(x, y, rot):
+            return False
         t = self.tether.get(row)
         if t is None:
             return True
@@ -65,6 +74,14 @@ class Constraints:
             return True
         start = self.tether_start_d2.get(row)
         return start is not None and d2 <= start
+
+    def fence_centre(self, row: int, x: int, y: int) -> tuple[int, int] | None:
+        """Where a site search for ``row`` should start when its origin lies outside its fence: the centre
+        of the fence's box; ``None`` when the row has no fence or its origin is in it."""
+        f = self.fence.get(row)
+        if f is None or point_in((x, y), f.poly) >= 0:
+            return None
+        return f.centre()
 
     def frozen(self, row: int) -> bool:
         return bool(self.reasons[row])
@@ -285,6 +302,7 @@ def build_constraints(
             start_d2[r] = d2
     pinned = {r for r, t in tether.items() if t[2] == 0}
     grid, origin = grid_of(static, intent)
+    fence = _fences(static, placement, config, anchors)
     return Constraints(
         n,
         tuple(tuple(sorted(w)) for w in why),
@@ -298,7 +316,32 @@ def build_constraints(
         tether,
         start_d2,
         bodies,
+        fence,
     )
+
+
+def _fences(
+    static: BoardStatic, placement: Placement, config: PlaceConfig, anchors: Sequence[Anchor]
+) -> dict[int, Fence]:
+    """The config's fences per row (the first by id for a row in several). An edge part (an edge tab or an
+    anchor on an edge) is judged on what of it lies on the outline's box."""
+    if not config.fences:
+        return {}
+    shapes = Shapes(static)
+    edge_rows = {i for i, fp in enumerate(static.footprints) if fp.edge_tab is not None}
+    edge_rows |= {a.row for a in anchors if a.row is not None and a.edge is not None}
+    ob = outline_box(placement.outline) if len(placement.outline.outer.pts) >= 3 else None
+    out: dict[int, Fence] = {}
+    for spec in sorted(config.fences, key=lambda f: f.id):
+        poly = Polygon(np.array(spec.points, dtype=np.int64))
+        rect = rect_of(spec.points)
+        for key in spec.members:
+            r = static.index.get(key)
+            if r is None or r in out:
+                continue
+            clip = ob if r in edge_rows else None
+            out[r] = Fence(spec.id, poly, rect, clip, shapes, r, int(placement.side[r]))
+    return out
 
 
 def body_groups(static: BoardStatic, config: PlaceConfig) -> tuple[IntentGroup, ...]:

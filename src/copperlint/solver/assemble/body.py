@@ -7,6 +7,12 @@ deadline; a settle that would start after it is not run and the result is flagge
 abutting list and the lattice only restrict which sites are tried (I-9): there is no score term for region,
 order or distance to neighbours.
 
+A region holds the courtyard boxes of the members it names (all of them for ``BodyRequest.region``): a site
+is tried only when every such box lies in it, an edge part's box cut to the outline's box first (it hangs
+over the edge on purpose). Sites flush with the corners of each region's box are tried besides the lattice,
+so a body that only just fits finds them. The settle keeps every fenced part in its fence
+(``BodyRequest.fences``), so no member drifts out of its region and no evicted part out of its own.
+
 One objective serves the whole call: each candidate is applied to it as a move, settled there by a scoped
 placer run (only the body and the parts it evicts move), read, and moved back; the HARD findings are kept in
 step (``HardFindings``) rather than evaluated in full per candidate. The HARD rules the loop leaves out
@@ -20,12 +26,12 @@ from __future__ import annotations
 
 import math
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import partial
 from typing import Any, Final
 
-from copperlint.core.geometry import point_in, rotate
-from copperlint.core.model import BoardStatic, Placement, Polygon, Routing
+from copperlint.core.geometry import rotate
+from copperlint.core.model import BoardStatic, Outline, Placement, Polygon, Routing
 from copperlint.core.units import FULL_TURN_MDEG
 from copperlint.rules.base import Move
 from copperlint.rules.builtin.hard_anchor import parse_anchors
@@ -41,6 +47,7 @@ from copperlint.solver.assemble.routed import (
 from copperlint.solver.evaluate import HardFindings, Key, Pose
 from copperlint.solver.place.config import PlaceConfig
 from copperlint.solver.place.constraints import grid_of
+from copperlint.solver.place.fence import FenceSpec, box_in, clip_box, poly_box, rect_of
 from copperlint.solver.place.geom import Box, Shapes, boxes_overlap, outline_box
 from copperlint.solver.place.objective import Objective
 from copperlint.solver.place.run import goto_poses, place
@@ -79,9 +86,12 @@ class ChildBody:
 
 @dataclass(frozen=True, slots=True)
 class Region:
-    """A polygon the body's lead origin must lie in (board-local nm)."""
+    """A polygon members' courtyard boxes must lie in (board-local nm). ``rows``: the members it holds;
+    ``None`` (as ``BodyRequest.region``): every member of the body."""
 
     polygon: Polygon
+    id: str = ""
+    rows: frozenset[int] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,6 +113,12 @@ class BodyRequest:
     evict: bool = False
     """Each settle also releases the movable parts the body lands on (untethered), so a body that finds no
     free floor can push placed parts aside; their new poses are part of the candidate."""
+    regions: tuple[Region, ...] = ()
+    """Regions of some members each (``Region.rows``), besides ``region``."""
+    edge_rows: tuple[int, ...] = ()
+    """Members that hang over the board edge on purpose: their boxes are cut to the outline's box."""
+    fences: tuple[FenceSpec, ...] = ()
+    """Fences of the settles: the members' regions and those of any part an eviction may move."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -166,6 +182,91 @@ def _snap(v: int, o: int, g: int) -> int:
     return o + ((v - o + g // 2) // g) * g
 
 
+def _ceil(v: int, o: int, g: int) -> int:
+    return o + -((o - v) // g) * g
+
+
+def _floor(v: int, o: int, g: int) -> int:
+    return o + ((v - o) // g) * g
+
+
+def _regions_of(req: BodyRequest) -> list[Region]:
+    return ([req.region] if req.region is not None else []) + list(req.regions)
+
+
+def _region_test(
+    shapes: Shapes,
+    sides: Mapping[int, int],
+    body: ChildBody,
+    req: BodyRequest,
+    rots: Sequence[int],
+    ob: Box,
+) -> Callable[[Frame], bool]:
+    """``fits(frame)``: every member a region names has its courtyard box in it at ``frame`` (an edge
+    member: the part of its box on the outline's box). A rectangle holds the members' union box exactly
+    when it holds each box, so it is tested once; any other region is tested member by member (the union
+    box of an L-shaped region's members may cross its notch while every member is inside)."""
+    # per region: polygon, rectangle (or None), and per rotation the boxes to test (inner, edge members)
+    tests: list[tuple[Polygon, Box | None, dict[int, tuple[list[Box], list[Box]]]]] = []
+    edge = set(req.edge_rows)
+    for reg in _regions_of(req):
+        rows = [r for r in body.rows if reg.rows is None or r in reg.rows]
+        if not rows:
+            continue
+        rect = rect_of([(int(x), int(y)) for x, y in reg.polygon.pts])
+        per: dict[int, tuple[list[Box], list[Box]]] = {}
+        for rot in rots:
+            poses = rigid_poses((0, 0, rot), {r: body.rel[r] for r in rows})
+            inner = {r: p for r, p in poses.items() if r not in edge}
+            outer = {r: p for r, p in poses.items() if r in edge}
+            if rect is not None:
+                groups = [[inner] if inner else [], [outer] if outer else []]
+            else:
+                groups = [[{r: p} for r, p in inner.items()], [{r: p} for r, p in outer.items()]]
+            boxes = [[body_box(shapes, sides, g) for g in gs] for gs in groups]
+            per[rot] = (boxes[0], boxes[1])
+        tests.append((reg.polygon, rect, per))
+
+    exact = {id(poly): (poly_box(poly), Outline(poly)) for poly, rect, _ in tests if rect is None}
+
+    def inside(b: Box, rect: Box | None, poly: Polygon) -> bool:
+        if rect is not None:
+            return box_in(b, rect, poly)
+        bound, outline = exact[id(poly)]
+        return box_in(b, None, poly, bound=bound, outline=outline)
+
+    def fits(frame: Frame) -> bool:
+        fx, fy, rot = frame
+        for poly, rect, per in tests:
+            inner, outer = per[rot]
+            for c in inner:
+                if not inside((c[0] + fx, c[1] + fy, c[2] + fx, c[3] + fy), rect, poly):
+                    return False
+            for h in outer:
+                cut = clip_box((h[0] + fx, h[1] + fy, h[2] + fx, h[3] + fy), ob)
+                if cut is None or not inside(cut, rect, poly):
+                    return False
+        return True
+
+    return fits
+
+
+def _settle_fences(static: BoardStatic, req: BodyRequest, rows: Sequence[int]) -> tuple[FenceSpec, ...]:
+    """The settle's fences: each member in the region that holds it here, every other part in its fence from
+    ``req.fences``."""
+    own: list[FenceSpec] = []
+    mine: set[str] = set()
+    for i, reg in enumerate(_regions_of(req)):
+        keys = tuple(static.footprints[r].key for r in rows if reg.rows is None or r in reg.rows)
+        keys = tuple(k for k in keys if k not in mine)
+        if keys:
+            pts = tuple((int(x), int(y)) for x, y in reg.polygon.pts)
+            own.append(FenceSpec(f"{i:02d}:{reg.id}", pts, keys))
+            mine.update(keys)
+    rest = [replace(f, members=tuple(k for k in f.members if k not in mine)) for f in req.fences]
+    return (*own, *(f for f in rest if f.members))
+
+
 def _sites(
     obj: Objective,
     shapes: Shapes,
@@ -183,6 +284,7 @@ def _sites(
     rel_box = {rot: body_box(shapes, sides, rigid_poses((0, 0, rot), body.rel)) for rot in rots}
     ob = outline_box(placement.outline)
     inset = gap
+    fits = _region_test(shapes, sides, body, req, rots, ob)
     out: list[tuple[Frame, str | None]] = []
     seen: set[Frame] = set()
 
@@ -196,7 +298,7 @@ def _sites(
         x0, y0, x1, y1 = b[0] + frame[0], b[1] + frame[1], b[2] + frame[0], b[3] + frame[1]
         if not (ob[0] + inset <= x0 and ob[1] + inset <= y0 and x1 <= ob[2] - inset and y1 <= ob[3] - inset):
             return False
-        return req.region is None or point_in((frame[0], frame[1]), req.region.polygon) >= 0
+        return fits(frame)
 
     # (a) abutting sites beside each connected part, four sides, then each rotation
     for t in req.near_rows:
@@ -221,6 +323,25 @@ def _sites(
                 frame = (_snap(fx, gox, grid), _snap(fy, goy, grid), rot_b)
                 if inside(frame):
                     add(frame, name)
+    # (c) flush with the corners of each region's box (inside the inset outline) and at its centre
+    for reg in _regions_of(req):
+        pts = reg.polygon.pts
+        rb = (
+            max(int(pts[:, 0].min()), ob[0] + inset),
+            max(int(pts[:, 1].min()), ob[1] + inset),
+            min(int(pts[:, 0].max()), ob[2] - inset),
+            min(int(pts[:, 1].max()), ob[3] - inset),
+        )
+        for rot_b in rots:
+            b = rel_box[rot_b]
+            xs = (_ceil(rb[0] - b[0], gox, grid), _floor(rb[2] - b[2], gox, grid),
+                  _snap((rb[0] + rb[2] - b[0] - b[2]) // 2, gox, grid))  # fmt: skip
+            ys = (_ceil(rb[1] - b[1], goy, grid), _floor(rb[3] - b[3], goy, grid),
+                  _snap((rb[1] + rb[3] - b[1] - b[3]) // 2, goy, grid))  # fmt: skip
+            for fx, fy in ((xs[0], ys[0]), (xs[1], ys[0]), (xs[0], ys[1]), (xs[1], ys[1]), (xs[2], ys[2])):
+                frame = (fx, fy, rot_b)
+                if inside(frame):
+                    add(frame, None)
     # (b) lattice; the stride doubles until the site count fits
     short = min(min(b[2] - b[0], b[3] - b[1]) for b in rel_box.values())
     stride = max(grid, short // 2)
@@ -306,6 +427,7 @@ def body_candidates(
         pool.append(s)
         if len(pool) >= max(1, req.k):
             break
+    fences = _settle_fences(static, req, rows)
     deadline = None if clock is None or req.time_cap_s is None else clock() + req.time_cap_s
     # settle each frame on the one objective, then move it back
     settler = Settler(obj, routing, intent, fab, ruleset, facts)
@@ -348,6 +470,7 @@ def body_candidates(
             snap_anchors=any(r in snapping for r in (*rows, *extra)),
             time_cap_s=cap,
             drift_check="off",
+            fences=fences,
         )
         st = settler.settle(poses, (*rows, *extra), cfg, keys, clock=clock if cap is not None else None)
         fposes = st.poses

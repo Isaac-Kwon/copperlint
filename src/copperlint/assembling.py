@@ -12,6 +12,13 @@ whole-board placer's first stage does), ``stage`` / ``floor`` per cluster, ``fil
 
 Step ids: ``<an|st|fl|fi|re>:<cluster id or "loose">:<attempt>``. The seed of a step is derived from the plan
 seed and its id only, so a step does not depend on other steps.
+
+Regions bind: a cluster's region (its own, else the nearest ancestor's) holds the courtyard of every part
+under it. The floor tries only sites where every member lies in its region; the anchor step puts an edge
+connector on the edge inside its region; a build in place around a fixed seed, the floor's settle, the fill
+and the refine fence each part in its region (a search restriction like a tether, no score term, I-9). An
+edge part counts only with what of it lies on the board. A part that finds no room in its region stays where
+it is and the step says so (the fill waits for a person); ``summary`` lists the parts outside their regions.
 """
 
 from __future__ import annotations
@@ -59,7 +66,8 @@ from copperlint.solver.assemble.stage import NoStagingSpace, StageRequest, lift_
 from copperlint.solver.assemble.subboard import local_lint
 from copperlint.solver.place.config import PlaceConfig
 from copperlint.solver.place.constraints import grid_of
-from copperlint.solver.place.geom import Shapes, boxes_overlap, outline_box
+from copperlint.solver.place.fence import FenceSpec, box_outside, clip_box, rect_of, row_box
+from copperlint.solver.place.geom import Box, Shapes, boxes_overlap, outline_box
 from copperlint.solver.place.objective import Objective
 from copperlint.solver.place.run import snap_sites
 
@@ -94,6 +102,8 @@ PART_BUDGET: Final = 4000
 """Fill and refine candidate budgets grow by this much per part they handle (heuristic)."""
 LIFT_GAP_NM: Final = 20_000_000
 """How far beside the outline the refine repair lifts parts before it places them again (heuristic)."""
+TAB_STEPS: Final = 8
+"""An edge tab held by a region tries the edge sites nearest a (TAB_STEPS + 1)^2 lattice over the region."""
 LARGE_PART_PERMILLE: Final = 50
 """A part this large (permille of the outline box area) puts its root ahead of the plan order (heuristic)."""
 ANSWERS: Final[dict[str, list[str]]] = {
@@ -229,6 +239,12 @@ def _applied(pl: Placement, poses: Mapping[int, Pose]) -> Placement:
     for r, p in poses.items():
         x[r], y[r], rot[r] = p
     return Placement(x, y, rot, pl.side, pl.locked, pl.outline)
+
+
+def _person_due(prog: Mapping[str, Any], key: str, view: Mapping[str, Any]) -> bool:
+    """The step waits for a person: it failed too often, or (``view`` of the prepared step) a region has no
+    room for every part it holds. The card, ``needs_person()`` and ``answer`` all ask this."""
+    return int(prog["fails"].get(key, 0)) >= NEEDS_PERSON_FAILS or bool(view.get("region_full"))
 
 
 def _pose(pl: Placement, r: int) -> Pose:
@@ -652,6 +668,11 @@ class Assembler:
             view = {"phase": "stage", "attempts": n, "local_hard": 0, "members": 0, "kind": "leaf"}
             return _Prepared(step_id, "stage", c.id, ("", "", "", ()), {**card_base, "note": "no resolved members"},  # noqa: E501
                              view, {}, rows=())  # fmt: skip
+        fences: tuple[FenceSpec, ...] = ()
+        if seed_row in _pinned_rows(snap) and self._in_region(ctx, seed_row):
+            # a fixed seed: the cluster is built where it stands and never floored, so its members keep to
+            # their regions now (a movable seed's body goes to its region on the floor)
+            fences = self._fences(ctx, [*rows, *(r for k in kids for r in k.rows)])
         req = StageRequest(
             rows=tuple(rows),
             seed_row=seed_row,
@@ -663,6 +684,7 @@ class Assembler:
             tether_permille=p.permille("assemble"),
             frozen=tuple(sorted(set(snap.frozen) | set(stay))),
             fresh=fresh,
+            fences=fences,
         )
         try:
             res = stage_cluster(
@@ -695,6 +717,18 @@ class Assembler:
         if res.at == "in_place":
             fresh_note = "placed fresh in place"
             card["note"] = fresh_note if fresh_note in res.notes else "built in place"
+        if fences:
+            # a member the run could not bring in (fixed, frozen by its copper, or no free site inside)
+            left = self._outside(ctx, _applied(snap.placement, res.poses), [r for f in fences for r in
+                                 (snap.static.index[k] for k in f.members)])  # fmt: skip
+            if left:
+                plan = ctx.plan
+                said = ", ".join(
+                    f"{snap.static.footprints[r].ref} {nm_to_mm(d):.1f} mm outside {plan.row_region[r]}"
+                    for r, d in sorted(left.items(), key=lambda kv: (-kv[1], kv[0]))[:4]
+                )
+                card["note"] = f"{card.get('note', 'staged')}; stays out of its region: {said}"
+                view["region_left"] = len(left)
         if res.time_capped:
             card["time_capped"] = True
         body_rows = tuple(
@@ -758,7 +792,7 @@ class Assembler:
         if rid is None:
             return None
         r = next((x for x in ctx.plan.regions if x["id"] == rid), None)
-        if r is None:
+        if r is None or len(ctx.snap.placement.outline.outer.pts) < 3:
             return None
         ox, oy = ctx.snap.static.origin
         if "polygon_mm" in r:
@@ -773,7 +807,75 @@ class Assembler:
                 "W": [(x0, y0), (x0 + d, y0), (x0 + d, y1), (x0, y1)],
                 "E": [(x1 - d, y0), (x1, y0), (x1, y1), (x1 - d, y1)],
             }[e]
-        return Region(Polygon(np.array(pts, dtype=np.int64)))
+        return Region(Polygon(np.array(pts, dtype=np.int64)), rid)
+
+    def _regions(self, ctx: _Ctx) -> dict[str, tuple[Region, Box | None]]:
+        """Every region the plan uses, with its rectangle when it is one."""
+        out: dict[str, tuple[Region, Box | None]] = {}
+        for rid in sorted(set(ctx.plan.row_region.values())):
+            reg = self._region_polygon(ctx, rid)
+            if reg is not None:
+                out[rid] = (reg, rect_of([(int(x), int(y)) for x, y in reg.polygon.pts]))
+        return out
+
+    def _fences(self, ctx: _Ctx, rows: Sequence[int] | None = None) -> tuple[FenceSpec, ...]:
+        """Fences for ``rows`` (``None``: every part) that a region holds, one per region."""
+        snap, plan = ctx.snap, ctx.plan
+        want = set(rows) if rows is not None else None
+        by: dict[str, list[str]] = {}
+        for r, rid in plan.row_region.items():
+            if want is None or r in want:
+                by.setdefault(rid, []).append(snap.static.footprints[r].key)
+        out: list[FenceSpec] = []
+        regs = self._regions(ctx) if by else {}
+        for rid in sorted(by):
+            if rid in regs:
+                pts = tuple((int(x), int(y)) for x, y in regs[rid][0].polygon.pts)
+                out.append(FenceSpec(rid, pts, tuple(sorted(by[rid]))))
+        return tuple(out)
+
+    @staticmethod
+    def _edge_rows(snap: Snapshot) -> set[int]:
+        """Parts that hang over the board edge on purpose: edge tabs and parts anchored on an edge."""
+        from copperlint.rules.builtin.hard_anchor import parse_anchors
+
+        out = {i for i, fp in enumerate(snap.static.footprints) if fp.edge_tab is not None}
+        out |= {a.row for a in parse_anchors(snap.static, snap.intent) if a.row is not None and a.edge}
+        return out
+
+    def _outside(
+        self, ctx: _Ctx, pl: Placement, rows: Sequence[int] | None = None,
+        regs: Mapping[str, tuple[Region, Box | None]] | None = None,
+    ) -> dict[int, int]:  # fmt: skip
+        """Parts (of ``rows``, else every part a region holds) whose courtyard box at ``pl`` reaches out of
+        their region, with how far (nm). An edge part: what of it lies on the outline's box."""
+        snap, plan = ctx.snap, ctx.plan
+        regs = self._regions(ctx) if regs is None else regs
+        if not regs:
+            return {}
+        shapes = Shapes(snap.static)
+        edge = self._edge_rows(snap)
+        ob = outline_box(pl.outline)
+        out: dict[int, int] = {}
+        for r in sorted(plan.row_region if rows is None else (x for x in rows if x in plan.row_region)):
+            hit = regs.get(plan.row_region[r])
+            if hit is None:
+                continue
+            reg, rect = hit
+            b: Box | None = row_box(shapes, r, *_pose(pl, r), int(pl.side[r]))
+            if r in edge and b is not None:
+                b = clip_box(b, ob)
+            if b is None:  # an edge part wholly off the board
+                out[r] = 1
+                continue
+            d = box_outside(b, rect, reg.polygon)
+            if d > 0:
+                out[r] = d
+        return out
+
+    def _in_region(self, ctx: _Ctx, row: int) -> bool:
+        """True when ``row`` lies in its region where it stands, or no region holds it."""
+        return row not in self._outside(ctx, ctx.snap.placement, [row])
 
     def _near_rows(self, ctx: _Ctx, rows: Sequence[int]) -> tuple[int, ...]:
         snap = ctx.snap
@@ -804,9 +906,21 @@ class Assembler:
             return _Prepared(step_id, "floor", c.id, ("", "", "", ()), {**base, "note": "no body"}, view, {})
         body = kids[0]
         pinned_rows = tuple(sorted(_pinned_rows(snap)))
+        regs = self._regions(ctx)
+        held_in: dict[str, set[int]] = {}
+        for r in body.rows:
+            rid = plan.row_region.get(r)
+            if rid in regs:
+                held_in.setdefault(rid, set()).add(r)
+        regions = tuple(
+            Region(regs[rid][0].polygon, rid, frozenset(rs)) for rid, rs in sorted(held_in.items())
+        )
         req = BodyRequest(
             body=body,
-            region=self._region_polygon(ctx, c.region),
+            region=None,
+            regions=regions,
+            edge_rows=tuple(sorted(self._edge_rows(snap) & set(body.rows))),
+            fences=self._fences(ctx),
             near_rows=self._near_rows(ctx, body.rows),
             k=p.place_k,
             sites_max=p.place_sites_max,
@@ -854,6 +968,15 @@ class Assembler:
         view["time_capped"] = capped
         view["evicted"] = n > 0
         card = {**base, "candidates": rows_c[:5]}
+        if regions and not cands:
+            sides = {r: int(snap.placement.side[r]) for r in body.rows}
+            bb = body_box(Shapes(snap.static), sides, rigid_poses((0, 0, 0), body.rel))
+            names = ", ".join(sorted(held_in))
+            card["note"] = (
+                f"no site inside region {names} holds the body"
+                f" ({nm_to_mm(bb[2] - bb[0]):.1f} x {nm_to_mm(bb[3] - bb[1]):.1f} mm)"
+            )[:120]
+            view["no_region_site"] = True
         if capped:
             card["time_capped"] = True
         return _Prepared(step_id, "floor", c.id, ("", "", "", ()), card, view, {}, rows=body.rows,
@@ -869,6 +992,7 @@ class Assembler:
             PlaceConfig(mode="improve", held=held, drift_check="off"),
         )  # fmt: skip
         poses = {r: p for r, p in poses.items() if r in _site_rows(snap)}
+        notes = [*notes, *self._tabs_in_regions(ctx, poses)]
         refs = [snap.static.footprints[r].ref for r in sorted(poses)]
         card: dict[str, Any] = {
             "cluster": {"id": "anchors", "label": "anchors and edge connectors", "kind": "anchor",
@@ -881,6 +1005,81 @@ class Assembler:
         rows = tuple(sorted(poses))
         return _Prepared(step_id, "anchor", None, ("", "", "", ()), card, view, poses, rows=rows)
 
+    def _tabs_in_regions(self, ctx: _Ctx, poses: dict[int, Pose]) -> list[str]:
+        """Put each movable edge tab that a region holds on the board edge inside that region (the snap puts
+        it on the nearest edge from where it stands): of the edge sites nearest the points of a lattice over
+        the region's box, the one inside the region nearest the part and clear of the parts this step already
+        put down (the other tabs, the snapped anchors). Updates ``poses``; returns notes for the tabs that
+        found no such site."""
+        from copperlint.rules.builtin.hard_anchor import parse_anchors
+        from copperlint.solver.place.edge_tabs import tab_site
+
+        snap, plan = ctx.snap, ctx.plan
+        anchored = {a.row for a in parse_anchors(snap.static, snap.intent) if a.row is not None}
+        fixed = _fixed_rows(snap) - set(snap.parked)
+        tabs = [
+            r for r, fp in enumerate(snap.static.footprints)
+            if fp.edge_tab is not None and r in plan.row_region and r not in anchored and r not in fixed
+        ]  # fmt: skip
+        if not tabs:
+            return []
+        regs = self._regions(ctx)
+        shapes = Shapes(snap.static)
+        pl0 = snap.placement
+        ob = outline_box(pl0.outline)
+
+        def box_at(r: int, pose: Pose) -> Box | None:
+            return shapes.both(r, *pose, int(pl0.side[r]))
+
+        def out_of(r: int, pose: Pose, reg: tuple[Region, Box | None]) -> bool:
+            b = box_at(r, pose)
+            cut = clip_box(b, ob) if b is not None else None  # an edge tab: what lies on the board counts
+            return cut is None or box_outside(cut, reg[1], reg[0].polygon) > 0
+
+        # boxes of the parts this step puts down; a tab moved below replaces its own entry
+        taken: dict[int, Box] = {q: b for q, pose in poses.items() if (b := box_at(q, pose)) is not None}
+        notes: list[str] = []
+        for r in tabs:
+            rid = plan.row_region[r]
+            fp = snap.static.footprints[r]
+            reg = regs.get(rid)
+            x, y, rot = poses.get(r, _pose(pl0, r))
+            side = int(pl0.side[r])
+            others = [b for q, b in taken.items() if q != r]
+
+            def clear(pose: Pose, r: int = r, others: list[Box] = others) -> bool:
+                b = box_at(r, pose)
+                return b is None or not any(boxes_overlap(b, o) for o in others)
+
+            if reg is None or (not out_of(r, (x, y, rot), reg) and clear((x, y, rot))):
+                continue
+            best: tuple[int, Pose] | None = None
+            # the edge site nearest each point of a lattice over the region's box; the one nearest to where
+            # the part is now, inside the region and clear of the parts already put down, wins
+            pts = reg[0].polygon.pts
+            x0, y0 = int(pts[:, 0].min()), int(pts[:, 1].min())
+            x1, y1 = int(pts[:, 0].max()), int(pts[:, 1].max())
+            tried: set[Pose] = set()
+            for i in range(TAB_STEPS + 1):
+                for j in range(TAB_STEPS + 1):
+                    px, py = x0 + (x1 - x0) * i // TAB_STEPS, y0 + (y1 - y0) * j // TAB_STEPS
+                    site = tab_site(fp, pl0.outline, px, py, rot, side)
+                    if site is None or site in tried:
+                        continue
+                    tried.add(site)
+                    if out_of(r, site, reg) or not clear(site):
+                        continue
+                    d2 = (site[0] - x) ** 2 + (site[1] - y) ** 2
+                    if best is None or (d2, site) < best:
+                        best = (d2, site)
+            if best is not None:
+                poses[r] = best[1]
+                if (b := box_at(r, best[1])) is not None:
+                    taken[r] = b
+            else:
+                notes.append(f"{fp.ref}: no board edge inside region {rid} takes its edge tab")
+        return notes
+
     # -- fill and refine
 
     def _scoped_place(
@@ -888,7 +1087,7 @@ class Assembler:
         budget: int, cap_s: float, seed: int, start: Placement | None = None,
     ) -> tuple[Any, int]:  # fmt: skip
         """A scoped placer run over the snapshot; the result and the number of HARD findings it adds among the
-        parts it moved (findings not in the start state)."""
+        parts it moved (findings not in the start state). Every part a region holds is fenced in it."""
         from copperlint.solver.place import place
 
         snap = ctx.snap
@@ -902,6 +1101,7 @@ class Assembler:
             max_candidates=budget,
             drift_check="off",
             time_cap_s=cap_s,
+            fences=self._fences(ctx),
         )
         res = place(
             snap.static, snap.placement if start is None else start, snap.routing, dict(snap.intent),
@@ -995,6 +1195,12 @@ class Assembler:
         )  # fmt: skip
         poses = {r: _pose(res.placement, r) for r in res.moved}
         loosened = " with loosened bodies" if with_slack else ""
+        # a part a region holds that the fill could not put in it stays where it was: a person decides (a
+        # held part is the person's already; an anchored part or an edge connector stays on the site the
+        # anchor step chose, which said so if no site was inside: the summary still lists them)
+        pinned = _pinned_rows(snap)
+        movable = [r for r in rows if r not in pinned]
+        full = sorted({plan.row_region[r] for r in self._outside(ctx, res.placement, movable)})
         card: dict[str, Any] = {
             "cluster": {"id": "loose", "label": "loose parts", "kind": "fill", "domain": None, "parent": None,
                         "parts": len(rows), "members": [], "more": len(rows), "ext_nets": [], "slack_mm": 0.0},  # noqa: E501
@@ -1002,10 +1208,14 @@ class Assembler:
             "note": f"{mode} placement of {len(rows)} loose parts{loosened};"
                     f" {len(res.unplaceable)} unplaceable; {new_hard} new HARD",
         }  # fmt: skip
+        if full:
+            card["note"] = (f"no room in region {', '.join(full)} for all its parts; " + card["note"])[:120]
         if not res.deterministic:
             card["time_capped"] = True
         view = {"phase": "fill", "attempts": n, "new_hard": new_hard, "with_slack": with_slack,
                 "time_capped": not res.deterministic}  # fmt: skip
+        if full:
+            view["region_full"] = full
         return _Prepared(step_id, "fill", None, ("", "", "", ()), card, view, poses, rows=tuple(rows),
                          time_capped=not res.deterministic, fill_rows=tuple(rows))  # fmt: skip
 
@@ -1114,6 +1324,8 @@ class Assembler:
         view = dict(prep.view)
         dec = policy.decide(view)
         default = {"stop": "skip"}.get(dec.action, dec.action)
+        if view.get("region_full"):  # what fits is placed; the rest stays where it was
+            default = "accept"
         if default not in answers:
             default = answers[0]
         attempt = int(view.get("attempts", 0)) + 1
@@ -1121,7 +1333,7 @@ class Assembler:
             "step_id": prep.step_id, "n": n, "of": of, "phase": prep.phase, "status": "ready",
             **{k: v for k, v in prep.card.items()},
             "answers": answers, "default": default, "attempt": attempt,
-            "needs_person": int(prog["fails"].get(prep.step_id.rsplit(":", 1)[0], 0)) >= NEEDS_PERSON_FAILS,
+            "needs_person": _person_due(prog, prep.step_id.rsplit(":", 1)[0], view),
             "time_capped": bool(prep.time_capped), "note": prep.card.get("note", ""),
         }  # fmt: skip
         if dec.action == "choose" and dec.candidate is not None:
@@ -1192,7 +1404,7 @@ class Assembler:
             raise AssemblyError(
                 "stale_step", f"step {step_id} is not current", details={"current_step_id": cur_id}
             )
-        if source != "person" and int(prog["fails"].get(key, 0)) >= NEEDS_PERSON_FAILS:
+        if source != "person" and _person_due(prog, key, {}):
             raise AssemblyError(
                 "needs_person", f"step {step_id} waits for a person's answer", details={"step_id": step_id}
             )
@@ -1200,6 +1412,10 @@ class Assembler:
         if prep is None:
             prep = self.prepare(ctx)
             assert prep is not None
+        if source != "person" and _person_due(prog, key, prep.view):
+            raise AssemblyError(
+                "needs_person", f"step {step_id} waits for a person's answer", details={"step_id": step_id}
+            )
         if prep.key[0] != ctx.snap.state_hash or prep.key[1] != ctx.plan.plan_hash:
             self._prep = None
             raise AssemblyError("stale_state", "the board or the plan changed since the card", retryable=True)
@@ -1230,6 +1446,10 @@ class Assembler:
             out["result"] = "skipped"
         elif answer in ("split", "merge_into"):
             assert cl is not None
+            was = ctx.plan.region_of(cl.id)
+            if answer == "merge_into" and was is not None and into and ctx.plan.region_of(into) != was:
+                # its members now follow the target's region (or none)
+                out["region_lost"] = sorted(m.ref or m.id for m in cl.members)
             ctx = self._edit_structure(ctx, cl, answer, into)
             prog = self._prog(ctx.doc, ctx.plan)
             out["result"] = "edited"
@@ -1356,6 +1576,21 @@ class Assembler:
             ops.append({"op": "remove", "cluster": c.id})
         elif c.children or c.kind == "block" or len(c.members) < 3:
             if c.children or c.kind == "block":
+                region = ctx.plan.region_of(c.id)
+                own = [m for m in c.members if m.row is not None]
+                up = ctx.plan.region_of(c.parent) if c.parent else None
+                if own and region is not None and up != region:
+                    # its own members would leave the region with it: they stay in it as a leaf of their own
+                    used = {x.id for x in ctx.plan.clusters}
+                    k = 1
+                    while f"{c.id[:40]}-own{k}" in used:
+                        k += 1
+                    lead = max(own, key=lambda m: (part_area(snap.static.footprints[m.row]), m.id))  # type: ignore[index]
+                    ops += [
+                        {"op": "move_members", "members": [m.id for m in own], "to": None},
+                        {"op": "add", "id": f"{c.id[:40]}-own{k}", "parent": c.id, "kind": "glue",
+                         "seed": lead.id, "members": [m.id for m in own]},
+                    ]  # fmt: skip
                 ops.append({"op": "remove", "cluster": c.id})  # dissolve: children rise, own members go loose
             else:
                 raise AssemblyError("invalid_answer", "a cluster of fewer than 3 parts cannot be split")
@@ -1471,7 +1706,24 @@ class Assembler:
             "current": cur, "last": [{k: e[k] for k in ("step_id", "answer", "result")} for e in prog["log"][-3:]],  # noqa: E501
             "review": ctx.plan.review, "warnings": sorted({w[0] for w in ctx.plan.warnings})[:5],
         }  # fmt: skip
+        if ctx.plan.row_region:
+            out["regions"] = self._region_summary(ctx)
         return out
+
+    def _region_summary(self, ctx: _Ctx) -> dict[str, Any]:
+        """How many parts the regions hold and those whose courtyard reaches out of theirs (worst first)."""
+        snap = ctx.snap
+        bad = self._outside(ctx, snap.placement)
+        worst = sorted(bad, key=lambda r: (-bad[r], snap.static.footprints[r].ref))
+        return {
+            "parts": len(ctx.plan.row_region),
+            "outside": len(bad),
+            "worst": [
+                {"ref": snap.static.footprints[r].ref, "region": ctx.plan.row_region[r],
+                 "out_mm": round(nm_to_mm(bad[r]), 3)}
+                for r in worst[:10]
+            ],
+        }  # fmt: skip
 
     def needs_person(self) -> bool:
         ctx = self._load(repair=False)
@@ -1481,8 +1733,9 @@ class Assembler:
         nxt = self._next(ctx.plan, ctx.doc, ctx.snap)
         if nxt is None:
             return False
-        key = self._step_id(prog, nxt[0], nxt[1].id if nxt[1] else None)[1]
-        return int(prog["fails"].get(key, 0)) >= NEEDS_PERSON_FAILS
+        step_id, key, _n = self._step_id(prog, nxt[0], nxt[1].id if nxt[1] else None)
+        prep = self._prep
+        return _person_due(prog, key, prep.view if prep is not None and prep.step_id == step_id else {})
 
     def plan_rows(self, doc: Mapping[str, Any] | None = None) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         ctx = self._load(repair=False)

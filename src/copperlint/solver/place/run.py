@@ -19,7 +19,7 @@ from copperlint.solver.place.explain import Recorder, StageRecord
 from copperlint.solver.place.geom import Shapes, outline_box
 from copperlint.solver.place.groups import Group, derive
 from copperlint.solver.place.initial import initial_stage
-from copperlint.solver.place.legalise import legalise
+from copperlint.solver.place.legalise import fence_strays, legalise
 from copperlint.solver.place.moves import Mover
 from copperlint.solver.place.objective import Objective
 from copperlint.solver.place.polish import Polisher, tolerance
@@ -305,6 +305,15 @@ def run_stages(
     start_poses: tuple[Pose, ...] = obj.snapshot()
     key_before = obj.key()
     inc_key, inc_shape, inc_poses = key_before, obj.shape(), start_poses
+    # rows outside their fence rank before the key: a start that leaves a part outside its region is never
+    # the incumbent once a stage has brought it in
+    inc_strays = len(fence_strays(obj, cons))
+
+    def better(strays: int, key: Key, shape: float, ref_strays: int, ref: Key, ref_shape: float) -> bool:
+        if strays != ref_strays:
+            return strays < ref_strays
+        return _better(key, shape, ref, ref_shape)
+
     unplaceable: list[tuple[int, str]] = []
     touched: set[int] = set()
     snapped: list[int] = []
@@ -312,7 +321,7 @@ def run_stages(
     mode = config.mode
 
     def close(stopped: str = "converged") -> None:
-        nonlocal inc_key, inc_shape, inc_poses
+        nonlocal inc_key, inc_shape, inc_poses, inc_strays
         name = rec.current.name if rec.current else ""
         if rec.halted():
             obj.refresh_deferred()  # past the cap or cancelled: no full re-evaluation
@@ -321,9 +330,9 @@ def run_stages(
         else:
             obj.refresh_deferred()
         rec.end(obj, stopped)
-        key, shape = obj.key(), obj.shape()
-        if _better(key, shape, inc_key, inc_shape):
-            inc_key, inc_shape, inc_poses = key, shape, obj.snapshot()
+        key, shape, strays = obj.key(), obj.shape(), len(fence_strays(obj, cons))
+        if better(strays, key, shape, inc_strays, inc_key, inc_shape):
+            inc_key, inc_shape, inc_poses, inc_strays = key, shape, obj.snapshot(), strays
 
     def moved_since(before: tuple[Pose, ...]) -> set[int]:
         return {i for i in range(obj.n) if obj.pose(i) != before[i]}
@@ -354,7 +363,7 @@ def run_stages(
     else:
         rec.skipped("initial", obj)
     # stage 2
-    if mode in ("readjust", "scratch") or obj.key()[0] > 0:
+    if mode in ("readjust", "scratch") or obj.key()[0] > 0 or fence_strays(obj, cons):
         before = obj.snapshot()
         rec.begin("legalise", obj)
         res = legalise(obj, cons, shapes, rec)
@@ -377,7 +386,7 @@ def run_stages(
     why = Polisher(obj, cons, shapes, mover, groups, rec, rows=rows).run()
     close(why)
     # incumbent
-    if _better(inc_key, inc_shape, obj.key(), obj.shape()):
+    if better(inc_strays, inc_key, inc_shape, len(fence_strays(obj, cons)), obj.key(), obj.shape()):
         (restore or obj.set_poses)(inc_poses)
     return StagesOut(start_poses, key_before, unplaceable, snapped, anchor_notes)
 

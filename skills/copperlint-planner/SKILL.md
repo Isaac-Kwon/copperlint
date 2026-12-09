@@ -144,7 +144,8 @@ the parts may sit anywhere.
    In the spec, write them against the outline box: `{corner: top_left, width_mm, depth_mm}`,
    `{edge: bottom, at: left, length_mm, depth_mm}`, or an edge band with a span (`from_pct`/`to_pct`); they
    are written as ordinary polygons (y grows down, top = the board's top edge in KiCad). Forms and frame:
-   `references/assembly-spec.md`.
+   `references/assembly-spec.md`. A region binds the group and everything under it (children inherit it);
+   the run keeps each part's courtyard inside it, so size it for what it holds.
    Keep analog and digital domains apart; put a converter on the border between them. Set regions only from
    the person's floorplan intent; do not invent board areas.
 7. **Slack.** Where a decap must give way to the power or ground plane layout, give that member a slack

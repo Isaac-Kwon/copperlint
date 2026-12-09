@@ -59,6 +59,14 @@ Claude Code (or any MCP client) plans and runs the assembly with four pieces:
 The default policy needs no model: it accepts a stage with no HARD finding, retries up to three times, splits a large
 cluster that will not fit, and skips what it cannot place. A cluster that fails twice for a model asks you.
 
+## Regions
+
+A region in the plan (a corner, an end of an edge, a band along an edge, or any polygon) holds the group that names it
+and every group under it. The run keeps each part's courtyard inside its region in every step; a connector that hangs
+over the board edge on purpose counts only with what of it lies inside the board's bounding box. When a region is too small for what it
+holds, the step says so and the fill waits for you rather than place a part outside. The summary lists the parts that
+lie outside their regions.
+
 ## The chat assembler role
 
 The chat in the window will get an assembler role that uses the same tools, so a local model can work through a plan
