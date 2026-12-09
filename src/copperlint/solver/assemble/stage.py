@@ -7,10 +7,11 @@ deterministic. The time cap holds for the whole stage (every placer run of it sh
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
+from copperlint.core.geometry import point_in
 from copperlint.core.model import BoardStatic, Placement, Routing
 from copperlint.core.units import COORD_LIMIT_NM
 from copperlint.rules.registry import RuleSet
@@ -41,6 +42,8 @@ GROW = (5, 4)
 """Slot growth step 1.25 (heuristic) when the slot's HARD-OUTLINE fails."""
 GROW_STEPS = 2
 SIDES = "ESWN"
+LIFT_GAP_NM = 20_000_000
+"""Gap between the outline and parts lifted beside it (heuristic)."""
 FRAME_LIMIT_NM = COORD_LIMIT_NM // 2
 
 
@@ -66,6 +69,11 @@ class StageRequest:
     """Rows the session froze (held parts) besides locks, intent locks and anchors."""
     other_slots: tuple[Box, ...] = ()
     """Boxes of live slots of other clusters."""
+    fresh: bool = False
+    """The placement found is untrusted: every movable member is staged anew, never built around where it
+    is. ``auto`` stages beside even when the seed is frozen (frozen members stay out of the body); when moving
+    the members beside would add HARD findings to the board, or ``at`` is ``in_place``, the members are lifted
+    and placed constructively in place."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -251,6 +259,28 @@ def _poses_of(pl: Placement) -> list[tuple[int, int, int, int]]:
     return [(int(pl.x[i]), int(pl.y[i]), int(pl.rot[i]), int(pl.side[i])) for i in range(pl.n)]
 
 
+def lift_rows(pl: Placement, rows: Sequence[int], gap_nm: int = LIFT_GAP_NM) -> Placement:
+    """``pl`` with ``rows`` moved rigidly beside the outline (east), their layout kept."""
+    x0, _, x1, _ = outline_box(pl.outline)
+    lo = min((int(pl.x[r]) for r in rows), default=x0)
+    dx = x1 - lo + (x1 - x0) // 2 + gap_nm
+    x = pl.x.copy()
+    for r in rows:
+        x[r] = int(pl.x[r]) + dx
+    return Placement(x, pl.y.copy(), pl.rot.copy(), pl.side, pl.locked, pl.outline)
+
+
+def _on_board(pl: Placement, rows: Sequence[int]) -> bool:
+    """Whether any of ``rows`` has its origin inside the outline (``flow.inputs.off_board_rows``' test)."""
+    outer = pl.outline.outer
+    return len(outer.pts) >= 3 and any(point_in((int(pl.x[r]), int(pl.y[r])), outer) >= 0 for r in rows)
+
+
+def _gate_hard_at(obj: Objective, poses: Sequence[tuple[int, int, int, int]]) -> int:
+    goto_poses(obj, poses)
+    return obj.key()[0] + len(routed_hard(obj))
+
+
 def _gate_hard(obj: Objective, pl: Placement) -> int:
     """The HARD count the step's gate sees at ``pl`` (the loop's HARD rules and those that need routing); the
     objective is left at ``pl``."""
@@ -283,7 +313,7 @@ def stage_cluster(
     seed_frozen = req.seed_row in frozen
     at = req.at
     if at == "auto":
-        at = "in_place" if seed_frozen else "beside"
+        at = "in_place" if seed_frozen and not req.fresh else "beside"
     if req.time_cap_s is None:
         clock = None
     deadline = None if clock is None or req.time_cap_s is None else clock() + req.time_cap_s
@@ -296,9 +326,18 @@ def stage_cluster(
         keys = [fps[r].key for r in movable]
         children = _child_specs(fps, req.children, frozen)
         held = tuple(fps[r].key for r in sorted(req.frozen))
-        pl0, obj, start_hard = _pre_pack(
-            static, placement, routing, intent, fab, ruleset, facts, req, movable, frozen, notes
-        )
+        mode: Literal["improve", "scratch"] = "improve"
+        if req.fresh:  # lifted off the board, placed constructively: nothing kept from where they were
+            obj = Objective.create(
+                static, placement, routing, dict(intent), fab, ruleset, facts, PlaceConfig()
+            )
+            start_hard = obj.key()[0] + len(routed_hard(obj))
+            pl0, mode = lift_rows(placement, movable), "scratch"
+            notes.append("placed fresh in place")
+        else:
+            pl0, obj, start_hard = _pre_pack(
+                static, placement, routing, intent, fab, ruleset, facts, req, movable, frozen, notes
+            )
         out, key, by_rule, capped, spent, obj = _run(
             static,
             pl0,
@@ -311,7 +350,7 @@ def stage_cluster(
             held,
             children,
             (),
-            "improve",
+            mode,
             req,
             clock,
             deadline,
@@ -353,7 +392,7 @@ def stage_cluster(
                 out, key, by_rule = out2, key2, by2
         # gate-neutral: a stage in place never adds a HARD finding to the board (the step's HARD gate would
         # roll it back, again on every retry). Without the satellite packing, then not at all.
-        if _gate_hard(obj, out) > start_hard and pl0 is not placement:
+        if _gate_hard(obj, out) > start_hard and pl0 is not placement and not req.fresh:
             out_b, key_b, by_b, cap_b, spent_b, obj = _run(
                 static, placement, routing, dict(intent), fab, ruleset, facts, keys, held, children, (),
                 "improve", req, clock, deadline, obj,
@@ -386,6 +425,22 @@ def stage_cluster(
         )
     # beside
     body_rows = [r for r in members if r not in frozen]
+    if req.fresh and _on_board(placement, body_rows):  # stage beside only when the board keeps its HARD count
+        res = stage_cluster(
+            static, placement, routing, intent, fab, ruleset, facts, replace(req, fresh=False, at="beside"),
+            clock=clock,
+        )  # fmt: skip
+        obj = Objective.create(static, placement, routing, dict(intent), fab, ruleset, facts, PlaceConfig())
+        start_hard = obj.key()[0] + len(routed_hard(obj))
+        moved = [(r, *res.poses[r], int(placement.side[r])) for r in sorted(res.poses)]
+        at_slot = [obj.pose(i) for i in range(obj.n)]
+        for r, x, y, rot, side in moved:
+            at_slot[r] = (x, y, rot, side)
+        if _gate_hard_at(obj, at_slot) <= start_hard:
+            return res
+        return stage_cluster(
+            static, placement, routing, intent, fab, ruleset, facts, replace(req, at="in_place"), clock=clock
+        )  # fmt: skip
     if frozen:
         notes.append("frozen members left out of the body: " + ", ".join(fps[r].ref for r in sorted(frozen)))
     if not body_rows:
