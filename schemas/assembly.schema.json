@@ -96,7 +96,7 @@
             "start_parts": {"type": "integer", "minimum": 2, "maximum": 200},
             "max_body_share": {"type": "number", "minimum": 0.05, "maximum": 1},
             "stage_budget": {"description": "Work budget: candidates each placer run of a stage may try.", "type": "integer", "minimum": 1},
-            "stage_time_cap_s": {"description": "Wall-clock safety stop of a stage or floor step (default 3600); a step it cuts is flagged time_capped and is not reproducible.", "type": "number", "minimum": 0.1, "maximum": 3600}
+            "stage_time_cap_s": {"description": "Wall-clock safety stop of a stage or floor step (default 3600); a step it cuts is flagged time_capped and is not reproducible. 30 (the old default) in a plan with no work group is read as 3600.", "type": "number", "minimum": 0.1, "maximum": 3600}
           }
         },
         "place": {

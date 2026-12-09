@@ -18,7 +18,10 @@ together, then whatever is left.
   on the board. The only exception is a cluster whose main part is locked, held or routed: it is built around that
   part where it stands.
 - **Every step is checked.** Each step is one undoable change (one undo in KiCad). If it would raise the HARD count, it
-  is rolled back. Locked and held parts are never moved.
+  is rolled back. Locked and held parts are never moved. The check counts: a step that clears more findings than it
+  adds still applies, so the card names the HARD findings it would add (`new_hard_refs`, a floor candidate's row too)
+  and its note says how many, the step's log entry carries `new_hard`, and the summary counts such steps under
+  `new_hard`.
 - **Routed parts stay.** A part with a track end or a via on one of its pads is held by its copper: no step moves it,
   because its tracks would stay behind. Only copper of the pad's own net counts, and a track only on the pad's own
   copper layer (a via or a through-hole pad spans every layer). Stray copper, or another net's copper, under a pad
@@ -101,12 +104,15 @@ a stage or floor step, a fixed hour for each placer run of the fill and the refi
 on the machine's speed and load, so it is not reproducible. It is never silent: the card says *stopped by time (not
 reproducible)* and has `time_capped: true`, the step's log entry is marked, `get_assembly view=summary` counts such
 steps under `time_capped`, and `auto` lists them under `time_capped`. Retry the step, or raise its work budget if it
-needs more.
+needs more. Such a card's id also names its result: prepared again (say after you undo a change), the search may end
+elsewhere, and the card then gets a new id, so the chat shows it as a new card and refuses an answer to the old one.
 
 A plan file written before the work budgets carries `split.stage_time_cap_s: 30`, which was the stage's normal stop
-then. It is still honoured: on a large board or a busy machine it can cut stages (flagged as above). Set it to 3600
-with a `params` edit (`{"op": "params", "params": {"split": {"stage_time_cap_s": 3600}}}`) to make such a plan
-reproducible.
+then: the old default, written into every plan, not a choice. A plan with exactly 30 and no `work` group is therefore
+read as the 3600 s safety stop, and `get_assembly view=summary` says so under `notes` (*old 30 s stage limit read as
+the 3600 s safety stop*). The plan file is not rewritten: it keeps its bytes and its plan hash. To keep a 30 s stop on
+purpose, write the `work` group too (even at its defaults, `{"op": "params", "params": {"work": {}}}`; the plan then
+keeps it) or another value such as 31.
 
 ## The chat assembler role
 

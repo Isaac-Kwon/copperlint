@@ -34,8 +34,15 @@ its tracks and vias first.
 Work budgets: every search stops on a count of candidates (the plan's ``split.stage_budget``,
 ``place.settle_budget`` and ``work`` budgets), so a step's result depends only on the board, the plan and the
 seed. The wall clock is only a safety stop behind them (``split.stage_time_cap_s`` for a stage or floor step,
-``Assembler.max_step_cap_s`` for each fill and refine run). A step it cut is still committed, but flagged: the
-card's ``time_capped`` and note, its log entry, ``progress.time_capped``, ``summary`` and the ``auto`` result.
+``Assembler.max_step_cap_s`` for each fill and refine run; a plan's 30 s stage cap with no ``work`` group is
+the old default and is read as 3600 s, ``summary`` notes it). A step it cut is still committed, but flagged:
+the card's ``time_capped`` and note, its log entry, ``progress.time_capped``, ``summary`` and the ``auto``
+result. Its card id also names its result (``card_id``): preparing it again may give another.
+
+New HARD findings: the commit gate counts (a step commits when the board's HARD count does not rise), so a
+step may add findings while it clears more. Its card names them (``new_hard_refs``; a floor candidate's row
+does) and its note counts them; the log entry of such a committed step carries ``new_hard``,
+``progress.new_hard`` lists it and ``summary`` counts them.
 """
 
 from __future__ import annotations
@@ -56,6 +63,7 @@ from copperlint.core.model import BoardStatic, PadKind, Placement, Polygon, Rout
 from copperlint.core.units import mm_to_nm, nm_to_mm
 from copperlint.intent.assembly import edits, model
 from copperlint.intent.assembly.model import Cluster, Plan, PlanError
+from copperlint.intent.assembly.params import OLD_STAGE_CAP_NOTE
 from copperlint.intent.assembly.params import from_doc as params_from_doc
 from copperlint.intent.assembly.propose import part_area, propose_plan
 from copperlint.rules.registry import RuleSet
@@ -131,6 +139,8 @@ PAGE: Final = 20
 TIME_NOTE: Final = "stopped by time (not reproducible); "
 """Note prefix of a step the wall-clock safety stop cut: its result depends on the machine's speed and
 load."""
+NEW_HARD_KEEP: Final = 6
+"""HARD findings new to a step that its card names (``new_hard_refs``); the note gives the full count."""
 
 
 class AssemblyError(Exception):
@@ -330,10 +340,16 @@ def prep_key(snap: Snapshot, plan: Plan, step_id: str) -> PrepKey:
     return (snap.state_hash, plan.plan_hash, step_id, tuple(sorted(snap.frozen)))
 
 
-def card_id(key: PrepKey) -> str:
+def card_id(key: PrepKey, result: str | None = None) -> str:
     """The id of the card prepared under ``key``: the same id for the same board state, plan, step and holds,
-    another one as soon as any of them changes. An answer that names a card id is taken only for that card."""
-    raw = json.dumps([key[0], key[1], key[2], list(key[3])], separators=(",", ":"))
+    another one as soon as any of them changes. An answer that names a card id is taken only for that card.
+    ``result``: the digest of a prepared result that is not reproducible (``_result_digest``; the wall-clock
+    safety stop cut its search), so preparing it again, say after a board change and its undo, gives a new id
+    when it gives another result."""
+    parts: list[Any] = [key[0], key[1], key[2], list(key[3])]
+    if result is not None:
+        parts.append(result)
+    raw = json.dumps(parts, separators=(",", ":"))
     return "card:" + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
 
@@ -377,6 +393,46 @@ def _pose(pl: Placement, r: int) -> Pose:
     return (int(pl.x[r]), int(pl.y[r]), int(pl.rot[r]))
 
 
+def _result_digest(prep: _Prepared) -> str:
+    """A digest of what a prepared step would commit: its poses, and each floor candidate's."""
+    data = [
+        sorted([r, *(int(v) for v in p)] for r, p in prep.poses.items()),
+        [[k.index, sorted([r, *(int(v) for v in p)] for r, p in k.poses.items())] for k in prep.candidates],
+    ]
+    return hashlib.sha256(json.dumps(data, separators=(",", ":")).encode("utf-8")).hexdigest()[:16]
+
+
+def _prep_card_id(prep: _Prepared) -> str:
+    """The card id of ``prep``: a step the safety stop cut adds the digest of its result (another search
+    may give another result under the same key); any other step is reproducible, its key names it."""
+    return card_id(prep.key, _result_digest(prep) if prep.time_capped else None)
+
+
+def _moves(snap: Snapshot, poses: Mapping[int, Pose]) -> dict[int, Pose]:
+    """The poses of ``poses`` a commit applies: never a lock, a hold or a part its copper holds, and only
+    those that change."""
+    fixed = _fixed_rows(snap)
+    return {r: p for r, p in poses.items() if r not in fixed and p != _pose(snap.placement, r)}
+
+
+def _found_refs(snap: Snapshot, found: Mapping[FindingKey, int], keep: int = NEW_HARD_KEEP) -> list[str]:
+    """``found`` (HARD findings per rule and parts) as short lines, ``"<rule> <ref>,<ref>"`` (`` xN`` when
+    the same rule and parts are found more than once), at most ``keep`` of them."""
+    idx, fps = snap.static.index, snap.static.footprints
+    out: list[str] = []
+    for (rule, ids), n in sorted(found.items())[:keep]:
+        refs = [fps[idx[k]].ref if k in idx else k for k in ids]
+        text = f"{rule} {','.join(refs[:3])}{',...' if len(refs) > 3 else ''}"
+        out.append(text if n == 1 else f"{text} x{n}")
+    return out
+
+
+def _new_note(n: int) -> str:
+    """The note of a step that adds HARD findings the board did not have (it may clear more: the commit gate
+    counts, so it still commits)."""
+    return f"adds {n} new HARD finding{'' if n == 1 else 's'}"
+
+
 @dataclass
 class _Prepared:
     step_id: str
@@ -393,6 +449,10 @@ class _Prepared:
     fill_rows: tuple[int, ...] = ()
     copper: tuple[str, ...] = ()
     """References of the step's parts that stay because their copper holds them (the card lists them)."""
+    new_found: dict[FindingKey, int] | None = None
+    """HARD findings among the parts the step moves that the board does not have now (``poses``); for a
+    floor, per candidate index (``cand_found``), computed when a candidate is shown or chosen."""
+    cand_found: dict[int, dict[FindingKey, int]] = field(default_factory=lambda: {})
 
 
 @dataclass
@@ -400,6 +460,8 @@ class _Ctx:
     snap: Snapshot
     doc: dict[str, Any]
     plan: Plan
+    start_found: list[FindingKey] | None = None
+    """The HARD findings of the board as it is (``_new_hard_found``'s start, computed once per load)."""
 
 
 @dataclass
@@ -733,9 +795,35 @@ class Assembler:
             prep = self._prepare_fill(ctx, step_id, n, seed)
         else:
             prep = self._prepare_refine(ctx, step_id, n, seed)
+        if phase != "fl":
+            # the HARD gate counts: a step may clear more findings than it adds and still commit. Name the
+            # ones it adds (fill and refine already counted them; none counted means none to name)
+            if phase in ("fi", "re") and not prep.view.get("new_hard"):
+                prep.new_found = {}
+            else:
+                mv = _moves(ctx.snap, prep.poses)
+                prep.new_found = self._new_hard_found(ctx, _applied(ctx.snap.placement, mv), list(mv))
+            if prep.new_found:
+                refs = _found_refs(ctx.snap, prep.new_found)
+                prep.view["new_hard_refs"] = refs
+                prep.card["new_hard_refs"] = refs
         prep.key = pkey
         self._prep = prep
         return prep
+
+    def _chosen_found(self, ctx: _Ctx, prep: _Prepared, index: int | None) -> dict[FindingKey, int]:
+        """The new HARD findings of what a board step of ``prep`` commits (a floor: candidate ``index``)."""
+        if prep.phase != "floor":
+            return prep.new_found or {}
+        if index is None or not 0 <= index < len(prep.candidates):
+            return {}
+        if index not in prep.cand_found:
+            cand = prep.candidates[index]
+            if cand.new_hard <= 0:
+                return {}
+            mv = _moves(ctx.snap, dict(cand.poses))
+            prep.cand_found[index] = self._new_hard_found(ctx, _applied(ctx.snap.placement, mv), list(mv))
+        return prep.cand_found[index]
 
     # -- stage
 
@@ -831,7 +919,7 @@ class Assembler:
             at=at,  # type: ignore[arg-type]
             seed=seed,
             budget=p.split_stage_budget,
-            time_cap_s=p.split_stage_time_cap_ms / 1000.0,
+            time_cap_s=p.stage_cap_ms / 1000.0,
             tether_permille=p.permille("assemble"),
             frozen=tuple(sorted(set(snap.frozen) | set(stay) | snap.copper_held)),
             copper_in_frozen=True,
@@ -1084,7 +1172,7 @@ class Assembler:
             tether_permille=p.permille("floorplan"),
             frozen=pinned_rows,
             copper_in_frozen=True,
-            time_cap_s=p.split_stage_time_cap_ms / 1000.0,
+            time_cap_s=p.stage_cap_ms / 1000.0,
             evict=n > 0,
         )
         cands = body_candidates(
@@ -1122,6 +1210,14 @@ class Assembler:
         capped = any(k.time_capped for k in cands)
         view["time_capped"] = capped
         view["evicted"] = n > 0
+        # a shown candidate that adds HARD findings names them (it may still clear more: the gate counts)
+        cand_found: dict[int, dict[FindingKey, int]] = {}
+        for k, row in zip(cands[:5], rows_c[:5], strict=True):
+            if k.new_hard > 0:
+                mv = _moves(snap, dict(k.poses))
+                cand_found[k.index] = self._new_hard_found(ctx, _applied(snap.placement, mv), list(mv))
+                if cand_found[k.index]:
+                    row["new_hard_refs"] = _found_refs(snap, cand_found[k.index], 2)
         card = {**base, "candidates": rows_c[:5]}
         if regions and not cands:
             sides = {r: int(snap.placement.side[r]) for r in body.rows}
@@ -1137,7 +1233,8 @@ class Assembler:
         rel = self._prog(ctx.doc, plan)["bodies"].get(c.id, {}).get("rel", {})
         copper = _copper_refs(snap, [r for k in rel if (r := snap.static.index.get(k)) is not None])
         return _Prepared(step_id, "floor", c.id, ("", "", "", ()), card, view, {}, rows=body.rows,
-                         time_capped=capped, candidates=cands, copper=tuple(copper))  # fmt: skip
+                         time_capped=capped, candidates=cands, copper=tuple(copper),
+                         cand_found=cand_found)  # fmt: skip
 
     # -- anchor
 
@@ -1315,16 +1412,20 @@ class Assembler:
         snap = ctx.snap
         cfg = PlaceConfig(drift_check="off")
         args = (snap.routing, dict(snap.intent), snap.fab, snap.ruleset, snap.facts, cfg)
-        start = Objective.create(snap.static, snap.placement, *args)
-        end = Objective.create(snap.static, after, *args)
+
         # the routing-tier HARD rules (VIA-IN-PAD) count too: the placer loop does not see them, the gate does
+        def found(pl: Placement) -> list[FindingKey]:
+            obj = Objective.create(snap.static, pl, *args)
+            return violation_keys((*obj.hard_violations(), *routed_hard(obj)))
+
+        if ctx.start_found is None:
+            ctx.start_found = found(snap.placement)
         keys = {snap.static.footprints[r].key for r in moved}
 
-        def counts(obj: Objective) -> dict[tuple[str, tuple[str, ...]], int]:
-            vs = (*obj.hard_violations(), *routed_hard(obj))
-            return finding_counts(k for k in violation_keys(vs) if keys & set(k[1]))
+        def counts(vs: list[FindingKey]) -> dict[FindingKey, int]:
+            return finding_counts(k for k in vs if keys & set(k[1]))
 
-        after_n, before_n = counts(end), counts(start)
+        after_n, before_n = counts(found(after)), counts(ctx.start_found)
         return {k: n - before_n.get(k, 0) for k, n in after_n.items() if n > before_n.get(k, 0)}
 
     @staticmethod
@@ -1532,13 +1633,16 @@ class Assembler:
             default = answers[0]
         attempt = int(view.get("attempts", 0)) + 1
         card: dict[str, Any] = {
-            "step_id": prep.step_id, "card_id": card_id(prep.key), "n": n, "of": of, "phase": prep.phase,
+            "step_id": prep.step_id, "card_id": _prep_card_id(prep), "n": n, "of": of, "phase": prep.phase,
             "status": "ready",
             **{k: v for k, v in prep.card.items()},
             "answers": answers, "default": default, "attempt": attempt,
             "needs_person": _person_due(prog, prep.step_id.rsplit(":", 1)[0], view),
             "time_capped": bool(prep.time_capped), "note": prep.card.get("note", ""),
         }  # fmt: skip
+        n_new = sum((prep.new_found or {}).values())
+        if n_new and prep.phase != "fill":  # the fill's note counts them already
+            card["note"] = (_new_note(n_new) + (f"; {card['note']}" if card["note"] else ""))[:120]
         if prep.time_capped:  # the wall-clock safety stop cut the step: say so first, the note may be cut
             card["note"] = (TIME_NOTE + str(card["note"]))[:120]
         if dec.action == "choose" and dec.candidate is not None:
@@ -1572,6 +1676,9 @@ class Assembler:
             )
         )
         steps.append(lambda: card.update(candidates=card["candidates"][:3]) if "candidates" in card else None)
+        steps.append(
+            lambda: card.update(new_hard_refs=card["new_hard_refs"][:2]) if "new_hard_refs" in card else None
+        )
         steps.append(lambda: card.update(note=str(card.get("note", ""))[:80]))
         if isinstance(cl, dict):
             steps.append(
@@ -1600,9 +1707,10 @@ class Assembler:
     ) -> dict[str, Any]:  # fmt: skip
         """Answer the current step. ``expected_plan_hash`` / ``expected_card`` (optional): the plan hash and
         the card id of the card the answer was given on, compared with this load's plan and with the card
-        the current board state, plan, step and holds give (``stale_plan`` / ``stale_state``). Without a
-        card id an answer is checked only against the card this engine prepared last (``stale_state`` when
-        the board, the plan or the holds changed since), which a card read in between rebuilds. Parts their
+        the current board state, plan, step and holds give (``stale_plan`` / ``stale_state``; a step the
+        wall-clock safety stop cut also names its result, see ``card_id``). Without a card id an answer is
+        checked only against the card this engine prepared last (``stale_state`` when the board, the plan or
+        the holds changed since), which a card read in between rebuilds. Parts their
         copper holds need no key of their own: the board state hash covers the routing. ``login``: the
         window login that sent a person's answer, kept in the step's log entry (an id, never a secret)."""
         ctx = self._load()
@@ -1629,7 +1737,11 @@ class Assembler:
                 "stale_step", f"step {step_id} is not current", details={"current_step_id": cur_id}
             )
         if expected_card is not None:
-            current_card = card_id(prep_key(ctx.snap, ctx.plan, cur_id))
+            # the card prepared now (the one prepared last when the key still matches): a step the safety stop
+            # cut names its result, so a card of another such result is refused
+            now = self.prepare(ctx)
+            assert now is not None
+            current_card = _prep_card_id(now)
             if expected_card != current_card:
                 raise AssemblyError(
                     "stale_state",
@@ -1702,6 +1814,10 @@ class Assembler:
             # the wall-clock safety stop cut what was committed: the board now depends on the machine's load
             entry["time_capped"] = True
             prog.setdefault("time_capped", []).append(step_id)
+        if out["result"] == "committed" and (n_new := sum(self._chosen_found(ctx, prep, index).values())):
+            # committed (the board's HARD count did not rise) with findings it did not have before
+            entry["new_hard"] = n_new
+            prog.setdefault("new_hard", []).append([step_id, n_new])
         prog["log"].append(entry)
         del prog["log"][:-LOG_KEEP]
         ctx.doc["progress"] = prog
@@ -1726,8 +1842,7 @@ class Assembler:
             poses = dict(prep.candidates[index].poses)
         else:
             poses = prep.poses
-        fixed = _fixed_rows(snap)  # the last guard: no step moves a lock, a hold or a part its copper holds
-        move = {r: p for r, p in poses.items() if r not in fixed and p != _pose(snap.placement, r)}
+        move = _moves(snap, poses)  # the last guard: no step moves a lock, a hold or a part its copper holds
         cl_now = ctx.plan.cluster(prep.cid) if prep.cid else None
         label = f"copperlint: assemble {prep.phase} {cl_now.label if cl_now else 'loose parts'}"[:80]
         release = [r for r in move if r in snap.parked]
@@ -1960,6 +2075,15 @@ class Assembler:
         capped = [str(s) for s in prog.get("time_capped") or []]
         if capped:  # committed steps the wall-clock safety stop cut: the board is not reproducible
             out["time_capped"] = {"steps": len(capped), "last": capped[-5:]}
+        added = [e for e in prog.get("new_hard") or [] if isinstance(e, list) and len(e) == 2]  # pyright: ignore[reportUnknownVariableType]
+        if added:  # committed steps that added HARD findings the board did not have (while clearing more)
+            out["new_hard"] = {
+                "steps": len(added),  # pyright: ignore[reportUnknownArgumentType]
+                "findings": sum(int(e[1]) for e in added),  # pyright: ignore[reportUnknownArgumentType]
+                "last": [str(e[0]) for e in added[-5:]],  # pyright: ignore[reportUnknownArgumentType]
+            }
+        if ctx.plan.params.old_stage_cap:  # the plan's 30 s stage cap is the old default, not a choice
+            out["notes"] = [OLD_STAGE_CAP_NOTE]
         copper = _copper_refs(ctx.snap)
         if copper:  # parts no step moves: their tracks or vias hold them (remove those first to free one)
             out["copper_held"] = {"parts": len(copper), "refs": copper[:10]}

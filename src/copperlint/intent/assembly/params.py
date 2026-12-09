@@ -31,7 +31,8 @@ PARAM_DOCS: Final[dict[str, str]] = {
     "split.stage_budget": "(heuristic) candidates each placer run of a staging may spend (a work budget: the "
     "step's normal stop, the same on every machine)",
     "split.stage_time_cap_s": "(heuristic) wall-clock safety stop per stage and floor step, seconds; the "
-    "work budgets end a step first. A step it cuts is flagged time_capped and is not reproducible",
+    "work budgets end a step first. A step it cuts is flagged time_capped and is not reproducible. 30 (the "
+    "old default) in a plan with no work group is read as 3600",
     "place.k": "(heuristic) candidate sites offered per body",
     "place.sites_max": "(heuristic) cap on tried sites per body",
     "place.settle_budget": "(heuristic) candidates one settle may spend (a work budget)",
@@ -53,6 +54,12 @@ PARAM_DOCS: Final[dict[str, str]] = {
 }
 
 PLACEMENTS: Final = ("trusted", "untrusted")
+STAGE_SAFETY_CAP_MS: Final = 3_600_000
+"""The stage and floor steps' wall-clock safety stop by default (heuristic)."""
+OLD_STAGE_CAP_MS: Final = 30_000
+"""The stage cap's default before the work budgets: plan files written then carry it
+(``Params.old_stage_cap``)."""
+OLD_STAGE_CAP_NOTE: Final = "old 30 s stage limit read as the 3600 s safety stop"
 _WORK_DEFAULT: Final = {"fill_budget": 400_000, "refine_budget": 1_000_000, "part_budget": 4000}
 """The ``work`` group's defaults (heuristic: the fill and refine budgets of the runner before they became
 parameters)."""
@@ -73,9 +80,9 @@ class Params:
     split_start_parts: int = 12
     split_max_body_share_permille: int = 500
     split_stage_budget: int = 200_000
-    split_stage_time_cap_ms: int = 3_600_000
-    """A safety stop only (was the step's normal stop, 30 s, before the work budgets): plan files written
-    before keep their explicit value."""
+    split_stage_time_cap_ms: int = STAGE_SAFETY_CAP_MS
+    """A safety stop only (was the step's normal stop, 30 s, before the work budgets). The value of the file:
+    the runner reads the stop from ``stage_cap_ms``."""
     place_k: int = 5
     place_sites_max: int = 2000
     place_settle_budget: int = 50_000
@@ -93,11 +100,22 @@ class Params:
     plans without it keep their bytes and hash."""
     assemble_min_parts: int = 80
     """(heuristic) the flow applies the assemble stage from this many movable parts; not hashed."""
+    old_stage_cap: bool = False
+    """The plan file carries ``split.stage_time_cap_s: 30`` and no ``work`` group: the old default that every
+    plan written before the work budgets carries, read as the safety stop (``stage_cap_ms``). Not a file
+    field: set by ``from_doc``; the file keeps its 30 and its hash. A plan that means 30 s writes the ``work``
+    group (``to_doc`` keeps it then) or another value."""
     area_factor_permille: int = field(default=1300, repr=False)
     """(heuristic) courtyard area times this, for the body area estimate (not a file field)."""
 
     def permille(self, stage: str) -> int:
         return dict(self.stage_slack)[stage]
+
+    @property
+    def stage_cap_ms(self) -> int:
+        """The stage and floor steps' wall-clock safety stop, ms: ``split_stage_time_cap_ms``, except the old
+        default 30 s of a plan written before the work budgets (``old_stage_cap``), read as the default."""
+        return STAGE_SAFETY_CAP_MS if self.old_stage_cap else self.split_stage_time_cap_ms
 
     def work_budget(self, base: int, parts: int) -> int:
         """Candidates a fill or refine placer run over ``parts`` parts may spend: ``base`` (the fill's or the
@@ -110,7 +128,9 @@ class Params:
             "refine_budget": self.work_refine_budget,
             "part_budget": self.work_part_budget,
         }
-        return w if w != _WORK_DEFAULT else {}
+        # a stage cap of 30 s with the work group is meant: the group stays (at its defaults too) to say so
+        meant_old = self.split_stage_time_cap_ms == OLD_STAGE_CAP_MS and not self.old_stage_cap
+        return w if w != _WORK_DEFAULT or meant_old else {}
 
     def to_doc(self) -> dict[str, Any]:
         """File form, every field explicit, in the order of the contract."""
@@ -306,4 +326,6 @@ def from_doc(doc: Any, base: Params = DEFAULT) -> Params:
         p = replace(p, placement=top["placement"])
     if "seed" in top:
         p = replace(p, seed=_int(top["seed"], "params.seed", 0, 2_147_483_647))
-    return p
+    # every plan written before the work budgets carries the old 30 s stage cap and no work group: that 30 was
+    # the default, not a choice, and it now cuts the steps of a big board (read as the safety stop)
+    return replace(p, old_stage_cap=p.split_stage_time_cap_ms == OLD_STAGE_CAP_MS and "work" not in top)

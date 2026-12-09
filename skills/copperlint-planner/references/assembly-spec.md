@@ -89,7 +89,9 @@ params:
 `work.fill_budget` and `work.refine_budget` are the least the fill and each refine run get; both grow to
 `part_budget` candidates per part they handle. `work` is written into the plan (and hashed) only when it differs
 from these defaults. `split.stage_time_cap_s` is a wall-clock safety stop per stage or floor step, not the
-normal stop (an older plan file may still carry 30: set it to 3600 to make the plan reproducible). A step a
+normal stop. An older plan file carries 30, the old default: 30 with no `work` group is read as 3600 (the summary
+notes it, the file and its hash stay as they are); to mean 30 s, write the `work` group too (it is then kept
+even at its defaults) or another value. A step a
 safety stop cut is committed but flagged: its card note starts *stopped by time (not reproducible)* with
 `time_capped: true`, and `view=summary` and the `auto` result list it under `time_capped`.
 

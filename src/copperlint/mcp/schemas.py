@@ -1130,6 +1130,8 @@ _ASM_CARD_KEYS = (
     "attempt",
     "needs_person",
     "time_capped",
+    "new_hard_refs",
+    "new_hard",
     "note",
     "counts",
     "loose",

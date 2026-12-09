@@ -153,5 +153,28 @@ def test_the_stage_time_cap_is_a_safety_stop_and_old_values_are_kept() -> None:
     from copperlint.intent.assembly.params import DEFAULT, from_doc
 
     assert DEFAULT.split_stage_time_cap_ms == 3_600_000  # a safety stop: the work budgets end a step first
+    assert DEFAULT.stage_cap_ms == 3_600_000 and not DEFAULT.old_stage_cap
     old = from_doc({"split": {"stage_time_cap_s": 30.0}})  # what plan files written before carry
     assert old.split_stage_time_cap_ms == 30_000 and old.to_doc()["split"]["stage_time_cap_s"] == 30.0
+
+
+def test_the_old_default_stage_cap_is_read_as_the_safety_stop_and_keeps_bytes_and_hash() -> None:
+    from copperlint.intent.assembly.params import from_doc
+
+    # every plan written before the work budgets carries 30 s and no work group: the old default, not a choice
+    old = from_doc({"split": {"stage_time_cap_s": 30.0}})
+    assert old.old_stage_cap and old.stage_cap_ms == 3_600_000
+    assert "work" not in old.to_doc() and from_doc(old.to_doc()) == old  # the file keeps its bytes
+    doc = example()
+    doc["params"] = {"split": {"stage_time_cap_s": 30.0}}
+    before = "sha256:90824eb0043a6e66b9562d7d9a99de9cef97aea78c71ceb280ab1b0e03f8fc7a"  # its hash before
+    assert _hash(doc) == before
+    # 30 s on purpose: with the work group (kept by the file then, at its defaults too) or another value
+    meant = from_doc({"split": {"stage_time_cap_s": 30.0}, "work": {}})
+    assert not meant.old_stage_cap and meant.stage_cap_ms == 30_000
+    assert meant.to_doc()["work"] == {"fill_budget": 400_000, "refine_budget": 1_000_000, "part_budget": 4000}
+    assert from_doc(meant.to_doc()) == meant
+    doc["params"] = {"split": {"stage_time_cap_s": 30.0}, "work": {}}
+    assert _hash(doc) != before
+    assert from_doc({"split": {"stage_time_cap_s": 31}}).stage_cap_ms == 31_000
+    assert from_doc({"split": {"stage_time_cap_s": 10}}).stage_cap_ms == 10_000
