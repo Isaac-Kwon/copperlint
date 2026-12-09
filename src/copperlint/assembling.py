@@ -34,9 +34,10 @@ its tracks and vias first.
 Work budgets: every search stops on a count of candidates (the plan's ``split.stage_budget``,
 ``place.settle_budget`` and ``work`` budgets), so a step's result depends only on the board, the plan and the
 seed. The wall clock is only a safety stop behind them (``split.stage_time_cap_s`` for a stage or floor step,
-``Assembler.max_step_cap_s`` for each fill and refine run). A step it cut is still committed, but flagged: the
-card's ``time_capped`` and note, its log entry, ``progress.time_capped``, ``summary`` and the ``auto`` result.
-Its card id also names its result (``card_id``): preparing it again may give another.
+``Assembler.max_step_cap_s`` for each fill and refine run; a plan's 30 s stage cap with no ``work`` group is
+the old default and is read as 3600 s, ``summary`` notes it). A step it cut is still committed, but flagged:
+the card's ``time_capped`` and note, its log entry, ``progress.time_capped``, ``summary`` and the ``auto``
+result. Its card id also names its result (``card_id``): preparing it again may give another.
 
 New HARD findings: the commit gate counts (a step commits when the board's HARD count does not rise), so a
 step may add findings while it clears more. Its card names them (``new_hard_refs``; a floor candidate's row
@@ -62,6 +63,7 @@ from copperlint.core.model import BoardStatic, PadKind, Placement, Polygon, Rout
 from copperlint.core.units import mm_to_nm, nm_to_mm
 from copperlint.intent.assembly import edits, model
 from copperlint.intent.assembly.model import Cluster, Plan, PlanError
+from copperlint.intent.assembly.params import OLD_STAGE_CAP_NOTE
 from copperlint.intent.assembly.params import from_doc as params_from_doc
 from copperlint.intent.assembly.propose import part_area, propose_plan
 from copperlint.rules.registry import RuleSet
@@ -917,7 +919,7 @@ class Assembler:
             at=at,  # type: ignore[arg-type]
             seed=seed,
             budget=p.split_stage_budget,
-            time_cap_s=p.split_stage_time_cap_ms / 1000.0,
+            time_cap_s=p.stage_cap_ms / 1000.0,
             tether_permille=p.permille("assemble"),
             frozen=tuple(sorted(set(snap.frozen) | set(stay) | snap.copper_held)),
             copper_in_frozen=True,
@@ -1170,7 +1172,7 @@ class Assembler:
             tether_permille=p.permille("floorplan"),
             frozen=pinned_rows,
             copper_in_frozen=True,
-            time_cap_s=p.split_stage_time_cap_ms / 1000.0,
+            time_cap_s=p.stage_cap_ms / 1000.0,
             evict=n > 0,
         )
         cands = body_candidates(
@@ -2080,6 +2082,8 @@ class Assembler:
                 "findings": sum(int(e[1]) for e in added),  # pyright: ignore[reportUnknownArgumentType]
                 "last": [str(e[0]) for e in added[-5:]],  # pyright: ignore[reportUnknownArgumentType]
             }
+        if ctx.plan.params.old_stage_cap:  # the plan's 30 s stage cap is the old default, not a choice
+            out["notes"] = [OLD_STAGE_CAP_NOTE]
         copper = _copper_refs(ctx.snap)
         if copper:  # parts no step moves: their tracks or vias hold them (remove those first to free one)
             out["copper_held"] = {"parts": len(copper), "refs": copper[:10]}

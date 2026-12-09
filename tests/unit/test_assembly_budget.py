@@ -166,3 +166,27 @@ def test_a_cut_step_with_the_same_result_and_a_whole_step_keep_their_card_id(tmp
     asm.card()
     _set(be, start)
     assert asm.card()["card_id"] == whole["card_id"]
+
+
+def test_an_old_plan_with_the_30_s_stage_cap_does_not_cut_its_stages(tmp_path: Path) -> None:
+    from copperlint.intent.assembly.params import OLD_STAGE_CAP_NOTE
+
+    board = _board(tmp_path)
+    split = {"stage_budget": 3000, "stage_time_cap_s": 30}  # what an old plan file carries, and no work group
+    place = {"k": 3, "sites_max": 60, "settle_budget": 800}
+
+    def first(extra: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+        be = MemoryBackend.load(board)
+        asm = Assembler(be, clock=FastClock(1.0))  # a second per clock read: 30 s is over within a stage
+        ops = [{"op": "params", "params": {"split": split, "place": place, **extra}}]
+        asm.propose(start="proposal", replace=False, ops=ops, expected=None, dry_run=False)
+        return asm.card(), asm.summary(), (be.read_plan() or {})["params"]
+
+    card, summary, params = first({})
+    assert card["phase"] == "stage" and not card["time_capped"]  # read as the 3600 s safety stop
+    assert summary["notes"] == [OLD_STAGE_CAP_NOTE]
+    assert params["split"]["stage_time_cap_s"] == 30 and "work" not in params  # the file is not rewritten
+    # 30 s on purpose (the work group written): it cuts the stage, as asked
+    card, summary, params = first({"work": {}})
+    assert card["phase"] == "stage" and card["time_capped"] and "notes" not in summary
+    assert params["split"]["stage_time_cap_s"] == 30 and "work" in params

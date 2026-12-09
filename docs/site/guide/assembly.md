@@ -108,9 +108,11 @@ needs more. Such a card's id also names its result: prepared again (say after yo
 elsewhere, and the card then gets a new id, so the chat shows it as a new card and refuses an answer to the old one.
 
 A plan file written before the work budgets carries `split.stage_time_cap_s: 30`, which was the stage's normal stop
-then. It is still honoured: on a large board or a busy machine it can cut stages (flagged as above). Set it to 3600
-with a `params` edit (`{"op": "params", "params": {"split": {"stage_time_cap_s": 3600}}}`) to make such a plan
-reproducible.
+then: the old default, written into every plan, not a choice. A plan with exactly 30 and no `work` group is therefore
+read as the 3600 s safety stop, and `get_assembly view=summary` says so under `notes` (*old 30 s stage limit read as
+the 3600 s safety stop*). The plan file is not rewritten: it keeps its bytes and its plan hash. To keep a 30 s stop on
+purpose, write the `work` group too (even at its defaults, `{"op": "params", "params": {"work": {}}}`; the plan then
+keeps it) or another value such as 31.
 
 ## The chat assembler role
 
