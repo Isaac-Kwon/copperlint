@@ -115,6 +115,7 @@ def test_the_anchor_step_leaves_an_anchored_part_its_copper_holds() -> None:
     assert asm.answer(card["step_id"], "accept", source="policy")["result"] == "committed"
     assert _moved(be, before) == ["H1"]
     assert card.get("copper_held") == ["J3"], card
+    assert "J3: anchor A_J3 not applied, its tracks hold it" in card["note"], card
 
 
 def test_a_stage_in_place_leaves_copper_members_out_of_the_body_and_the_floor_leaves_them() -> None:

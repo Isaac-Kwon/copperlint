@@ -1039,6 +1039,14 @@ class Assembler:
             PlaceConfig(mode="improve", held=_held_keys(snap), drift_check="off"),
         )  # fmt: skip
         poses = {r: p for r, p in poses.items() if r in _site_rows(snap)}
+        # the snap sees the parts their copper holds as held: say why they stay (a lock or hold says so)
+        by_copper = {
+            snap.static.footprints[r].ref for r in snap.copper_held - (_user_fixed(snap) - set(snap.parked))
+        }
+        notes = [
+            s.replace("part is locked or held", "its tracks hold it") if s.split(":")[0] in by_copper else s
+            for s in notes
+        ]
         notes = [*notes, *self._tabs_in_regions(ctx, poses)]
         refs = [snap.static.footprints[r].ref for r in sorted(poses)]
         card: dict[str, Any] = {
