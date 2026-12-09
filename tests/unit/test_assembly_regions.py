@@ -8,9 +8,10 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import pytest
 from assembly_support import FAST_PARAMS, FIXTURES, stripped_text
 
-from copperlint.assembling import Assembler
+from copperlint.assembling import Assembler, AssemblyError
 from copperlint.solver.place.fence import clip_box
 from copperlint.solver.place.geom import Shapes, outline_box
 
@@ -152,10 +153,17 @@ def test_a_region_too_small_for_its_part_is_said_so_and_nothing_lands_outside(tm
     card = asm.card()
     assert stopped == "needs_person" and card["phase"] == "fill", (stopped, card)
     assert "no room in region tiny" in card["note"] and card["default"] == "accept"
+    # every path sees it: the card, needs_person() (the daemon's event and the chat read it) and the answer
+    assert card["needs_person"] is True and asm.needs_person()
+    with pytest.raises(AssemblyError) as exc:
+        asm.answer(card["step_id"], "accept", source="policy")
+    assert exc.value.code == "needs_person"
     summary = asm.summary()["regions"]
     assert [w["ref"] for w in summary["worst"]] == ["J5"]
     x0, _, _, _ = _box_mm(be, "J5")
     assert x0 > 160  # still beside the board, not somewhere else on it
+    assert asm.answer(card["step_id"], "accept", source="person")["result"] == "committed"
+    assert _box_mm(be, "J5")[0] > 160
 
 
 def test_the_anchor_step_puts_an_edge_tab_on_the_edge_inside_its_region(tmp_path: Path) -> None:

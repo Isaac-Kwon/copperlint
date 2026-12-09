@@ -247,6 +247,12 @@ def _applied(pl: Placement, poses: Mapping[int, Pose]) -> Placement:
     return Placement(x, y, rot, pl.side, pl.locked, pl.outline)
 
 
+def _person_due(prog: Mapping[str, Any], key: str, view: Mapping[str, Any]) -> bool:
+    """The step waits for a person: it failed too often, or (``view`` of the prepared step) a region has no
+    room for every part it holds. The card, ``needs_person()`` and ``answer`` all ask this."""
+    return int(prog["fails"].get(key, 0)) >= NEEDS_PERSON_FAILS or bool(view.get("region_full"))
+
+
 def _pose(pl: Placement, r: int) -> Pose:
     return (int(pl.x[r]), int(pl.y[r]), int(pl.rot[r]))
 
@@ -1304,7 +1310,7 @@ class Assembler:
             "step_id": prep.step_id, "n": n, "of": of, "phase": prep.phase, "status": "ready",
             **{k: v for k, v in prep.card.items()},
             "answers": answers, "default": default, "attempt": attempt,
-            "needs_person": int(prog["fails"].get(prep.step_id.rsplit(":", 1)[0], 0)) >= NEEDS_PERSON_FAILS,
+            "needs_person": _person_due(prog, prep.step_id.rsplit(":", 1)[0], view),
             "time_capped": bool(prep.time_capped), "note": prep.card.get("note", ""),
         }  # fmt: skip
         if dec.action == "choose" and dec.candidate is not None:
@@ -1375,7 +1381,7 @@ class Assembler:
             raise AssemblyError(
                 "stale_step", f"step {step_id} is not current", details={"current_step_id": cur_id}
             )
-        if source != "person" and int(prog["fails"].get(key, 0)) >= NEEDS_PERSON_FAILS:
+        if source != "person" and _person_due(prog, key, {}):
             raise AssemblyError(
                 "needs_person", f"step {step_id} waits for a person's answer", details={"step_id": step_id}
             )
@@ -1383,6 +1389,10 @@ class Assembler:
         if prep is None:
             prep = self.prepare(ctx)
             assert prep is not None
+        if source != "person" and _person_due(prog, key, prep.view):
+            raise AssemblyError(
+                "needs_person", f"step {step_id} waits for a person's answer", details={"step_id": step_id}
+            )
         if prep.key[0] != ctx.snap.state_hash or prep.key[1] != ctx.plan.plan_hash:
             self._prep = None
             raise AssemblyError("stale_state", "the board or the plan changed since the card", retryable=True)
@@ -1696,8 +1706,9 @@ class Assembler:
         nxt = self._next(ctx.plan, ctx.doc, ctx.snap)
         if nxt is None:
             return False
-        key = self._step_id(prog, nxt[0], nxt[1].id if nxt[1] else None)[1]
-        return int(prog["fails"].get(key, 0)) >= NEEDS_PERSON_FAILS
+        step_id, key, _n = self._step_id(prog, nxt[0], nxt[1].id if nxt[1] else None)
+        prep = self._prep
+        return _person_due(prog, key, prep.view if prep is not None and prep.step_id == step_id else {})
 
     def plan_rows(self, doc: Mapping[str, Any] | None = None) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         ctx = self._load(repair=False)
