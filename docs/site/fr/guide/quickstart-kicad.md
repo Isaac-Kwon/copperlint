@@ -1,5 +1,5 @@
 ---
-translates: e0be8cd1f2e8
+translates: 1da386e0fe6e
 ---
 
 # Démarrage rapide : utiliser copperlint dans KiCad
@@ -229,14 +229,14 @@ Si votre terminal ne trouve pas `claude`, ou si vous voulez aussi les skills de 
 Démarrez d'abord la session dans KiCad (étape 5), puis demandez à Claude Code, par exemple :
 
 > Use copperlint. Call `list_sessions` and work in the live session that is listed (do not open a new one). Get the lint
-> report, fix the HARD findings first with `preview_actions` and `apply_actions`, and tell me what you changed.
+> report, fix the HARD findings first with `apply_actions` (a dry run first), and tell me what you changed.
 
 Ce que vous voyez :
 
 - Chaque `apply_actions` est **un commit KiCad nommé `copperlint: ...`** : les composants bougent à l'écran et Edit > Undo contient une
   entrée par étape. Les onglets du journal des actions et de l'historique de la fenêtre listent chaque étape avec le score obtenu ensuite.
-- Une étape qui ferait augmenter le nombre de constats HARD est **refusée avant que quoi que ce soit ne bouge**. Si un agent regroupe des étapes avec
-  `begin` et `commit` et que le nombre de HARD est plus élevé à la fin, copperlint annule tout le groupe par un commit
+- Une étape qui ferait augmenter le nombre de constats HARD est **refusée avant que quoi que ce soit ne bouge**. Si un agent regroupe des étapes dans
+  une `transaction` (begin, puis commit) et que le nombre de HARD est plus élevé à la fin, copperlint annule tout le groupe par un commit
   compensatoire supplémentaire (ce retour arrière est donc lui-même une entrée d'annulation).
 - Les empreintes verrouillées (dans KiCad ou par l'intention) et les composants que vous avez déplacés à la main ne sont jamais déplacés.
 - Limites : 50 étapes par transaction et 1000 par session d'agent ; après 5 étapes sans amélioration ou 3 retours arrière, les écritures de l'agent

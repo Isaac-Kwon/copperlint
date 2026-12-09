@@ -46,8 +46,8 @@ INSTRUCTIONS = (
     "Start: list_sessions, else open_session {mode:offline, board_path, intent_path?} (never writes the "
     "board; export_copy saves a copy).\n"
     "Loop: get_lint_report (fixable first; rules in inactive_rules or unjudged did NOT judge), "
-    "preview_actions, apply_actions with expected_state_hash, repeat. Without begin "
-    "each apply commits alone; begin/commit group steps.\n"
+    "apply_actions dry_run:true (preview), apply_actions with expected_state_hash, repeat. Outside a "
+    "transaction each apply commits alone; transaction begin/commit groups steps.\n"
     'Example: apply_actions {"expected_state_hash":"sha256:..","actions":[{"tool":"place_adjacent","args":'
     '{"ref":"C3","target_ref":"U1","target_pin":"20"}}]}. Fix entries without executable:false can be '
     "passed unchanged, or use apply_fix. A crystal moves with its load caps in one call; "
@@ -418,7 +418,7 @@ class McpEndpoint:
     # ---- tools/call
     def _tools_call(self, ms: McpSession, req_id: Any, params: JsonDict) -> Response:
         name = params.get("name")
-        if not isinstance(name, str) or name not in schemas.BY_NAME:
+        if not isinstance(name, str) or (name not in schemas.BY_NAME and name not in schemas.ALIASES):
             return self._rpc(200, rpc_error(req_id, INVALID_PARAMS, f"unknown tool: {name!r}"))
         arguments = params.get("arguments")
         if arguments is None:
@@ -433,10 +433,11 @@ class McpEndpoint:
         result: JsonDict = {"content": [{"type": "text", "text": text}], "isError": is_error}
         if self.daemon.config.mcp_structured_content:
             result["structuredContent"] = out
+        op = schemas.operation(name, args)  # counted by operation, as before tools were merged
         with ms.lock:
-            ms.tool_calls[name] = ms.tool_calls.get(name, 0) + 1
-            ms.chars_in[name] = ms.chars_in.get(name, 0) + len(text_dumps(args))
-            ms.chars_out[name] = ms.chars_out.get(name, 0) + len(text)
+            ms.tool_calls[op] = ms.tool_calls.get(op, 0) + 1
+            ms.chars_in[op] = ms.chars_in.get(op, 0) + len(text_dumps(args))
+            ms.chars_out[op] = ms.chars_out.get(op, 0) + len(text)
         self._publish(ms)
         return self._rpc(200, rpc_result(req_id, result))
 

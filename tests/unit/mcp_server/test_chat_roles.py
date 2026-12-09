@@ -10,7 +10,7 @@ import pytest
 from conftest import MakeEnv
 from test_chat_panel import Setup, reply
 
-from copperlint.chat.manager import ROLE_TOOLS, ROLES, Budgets, ChatManager, ChatSettings
+from copperlint.chat.manager import ROLE_TOOLS, ROLES, Budgets, ChatManager, ChatSettings, role_tools
 from copperlint.daemon.errors import ServiceError
 from copperlint.mcp import schemas
 from copperlint.mcp.tools import McpSession, ToolEnv, call_tool
@@ -95,8 +95,9 @@ def setup(env: Any, steps: list[Any], fake: FakeAssembly, **budgets: Any) -> Set
 
 def test_every_role_tool_exists_and_the_assembler_is_a_role() -> None:
     assert "assembler" in ROLES
-    for role, tools in ROLE_TOOLS.items():
-        assert set(tools) <= set(schemas.TOOL_NAMES), role
+    for role, ops in ROLE_TOOLS.items():
+        assert set(ops) <= set(schemas.OP_NAMES), role
+        assert set(role_tools(role)) <= set(schemas.TOOL_NAMES) | set(schemas.ALIASES), role
     assert {"get_assembly", "propose_assembly"} <= set(ROLE_TOOLS["planner"])
 
 
@@ -134,7 +135,7 @@ def test_an_assembler_chat_runs_the_steps_with_fresh_contexts_and_discloses_each
     assert all(t == [] for _, _, t in s.provider.seen)
     _, view = s.api("GET", f"/api/v1/chats/{cid}")
     assert view["run"]["state"] == "done" and view["run"]["by_model"] == 3 and view["run"]["invalid"] == 1
-    assert view["settings"]["show_default"] is True and view["tools"] == list(ROLE_TOOLS["assembler"])
+    assert view["settings"]["show_default"] is True and view["tools"] == role_tools("assembler")
     _, sent = s.api("GET", f"/api/v1/chats/{cid}/sent")
     assert len(sent["requests"]) == 4
     assert all(r["step_id"].startswith("st:cl-") and r["bytes"] > 0 for r in sent["requests"])

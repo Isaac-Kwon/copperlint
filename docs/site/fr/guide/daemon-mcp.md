@@ -1,5 +1,5 @@
 ---
-translates: 939828b8a718
+translates: abcc98014912
 ---
 
 # Démon et MCP pour les agents de codage
@@ -65,20 +65,25 @@ méthodes :
 Ouvrez ensuite une nouvelle session Claude Code, ou choisissez copperlint dans `/mcp` et reconnectez-le. `/mcp` liste le
 serveur et son état.
 
-Le serveur propose 33 outils :
+Le serveur propose 27 outils :
 
 | Groupe | Outils |
 | --- | --- |
 | Sessions | `list_sessions`, `open_session`, `get_board_summary` |
-| Lecture | `get_lint_report`, `get_violation`, `get_components`, `get_pins`, `get_facts`, `get_board_digest`, `get_project_docs`, `get_netgraph` |
-| Modification | `preview_actions`, `apply_actions`, `apply_fix`, `begin`, `commit`, `rollback`, `revert_to` |
-| KiCad | `render_overlays`, `clear_overlays`, `select_in_kicad`, `export_copy` |
+| Lecture | `get_lint_report` (`violation` : une violation en détail), `get_components`, `get_pins`, `get_facts`, `get_board_digest`, `get_project_docs`, `get_netgraph` |
+| Modification | `apply_actions` (`dry_run` : aperçu seulement), `apply_fix`, `transaction` (`op` : begin, commit, rollback, revert) |
+| KiCad | `overlays` (`op` : render, clear), `select_in_kicad`, `export_copy` |
 | Parcours et tâches | `get_flow`, `run_placer`, `run_drc`, `get_job`, `cancel_job`, `request_human_checkpoint` |
 | Planification | `get_planner_context`, `propose_intent`, `get_assembly`, `assembly_step`, `propose_assembly` |
 
-Les agents n'optimisent que ce que le rapport mesure. `preview_actions` est un essai à blanc qui donne le score avant et après ;
-`apply_actions` applique une étape (une entrée dans l'historique d'annulation de KiCad) et refuse un ensemble d'actions qui ferait augmenter le nombre de violations HARD, sauf
-instruction contraire ; `commit` annule toute la transaction si le nombre de violations HARD a augmenté. Les empreintes verrouillées ou figées ne sont jamais
+Les outils qui ne différaient que par un argument sont devenus un seul outil avec cet argument. Les anciens noms
+(`get_violation`, `preview_actions`, `begin`, `commit`, `rollback`, `revert_to`, `render_overlays`, `clear_overlays`) ne sont plus listés,
+mais un appel sous l'un d'eux fonctionne toujours avec ses anciens arguments : les prompts et scripts enregistrés continuent de marcher.
+
+Les agents n'optimisent que ce que le rapport mesure. `apply_actions` avec `dry_run: true` est un essai à blanc qui donne le
+score avant et après ; sans lui, `apply_actions` applique une étape (une entrée dans l'historique d'annulation de KiCad) et
+refuse un ensemble d'actions qui ferait augmenter le nombre de violations HARD, sauf instruction contraire ; `transaction`
+`commit` annule toute la transaction si le nombre de violations HARD a augmenté. Les empreintes verrouillées ou figées ne sont jamais
 déplacées, et une session hors ligne n'écrit que dans un nouveau dossier via `export_copy`.
 
 Les outils de planification appartiennent à l'[agent planificateur](planner.md) : `get_planner_context` renvoie les composants, les fiches techniques et les questions ouvertes, et `propose_intent` écrit des entrées sourcées avec `status: proposed`, qui ne changent aucun résultat du lint tant qu'une personne ne les a pas approuvées.

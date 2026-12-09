@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from copperlint.mcp import schemas
 from copperlint.placer_agent.loop import (
     Budgets,
     ChoiceError,
@@ -62,6 +63,7 @@ class FakeTools:
 
     def call(self, tool: str, args: Json | None = None) -> Json:
         args = args or {}
+        tool = schemas.operation(tool, args)  # the merged tools' operations keep their old names here
         self.calls.append((tool, args))
         if tool == "get_lint_report":
             return {

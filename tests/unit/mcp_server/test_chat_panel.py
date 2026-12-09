@@ -19,11 +19,13 @@ from copperlint.chat.manager import (
     ChatSettings,
     explain,
     fit_context,
+    role_tools,
     tool_specs,
 )
 from copperlint.chat.providers import ChatReply, ToolCall
 from copperlint.daemon.errors import ServiceError
 from copperlint.daemon.service import SessionSpec
+from copperlint.mcp import schemas
 from copperlint.placer_agent.providers import ProviderConfig
 
 JsonDict = dict[str, Any]
@@ -151,7 +153,9 @@ def test_the_model_fixes_the_board_through_the_tools_and_cannot_raise_hard(make_
     # the model sees the placer's tools, never a session or allow_hard_increase argument
     system, _msgs, tools = s.provider.seen[0]
     assert f"Board session {s.sid}" in system and "copperlint placer" in system
-    assert {t["name"] for t in tools} == set(ROLE_TOOLS["placer"])
+    assert [t["name"] for t in tools] == role_tools("placer")
+    assert {"apply_actions", "transaction", "overlays", "get_lint_report"} <= set(role_tools("placer"))
+    assert not set(role_tools("placer")) & set(schemas.ALIASES)  # the placer may run every operation
     flat = json.dumps(tools)
     assert '"session"' not in flat and "allow_hard_increase" not in flat and "$ref" not in flat
     # the key reached the provider and never came back through the API
@@ -184,6 +188,39 @@ def test_paused_agents_stop_chat_writes_and_ask_has_no_write_tools(make_env: Mak
     )
     assert json.dumps(env.board.parts, sort_keys=True) == before
     assert "apply_actions" not in {t["name"] for t in s.provider.seen[-1][2]}
+
+
+def test_a_role_that_may_only_preview_cannot_apply_through_the_merged_tool(make_env: MakeEnv) -> None:
+    """Roles allow operations, not tool names: ask may run apply_actions dry_run (a preview), under either
+    name, but apply_actions without dry_run, and transaction, stay refused."""
+    env = make_env()
+    nudge = {"actions": [{"tool": "nudge", "args": {"ref": "C99", "dx_mm": 1.0, "dy_mm": 0.0}}]}
+    s = Setup(
+        env,
+        [
+            reply(
+                "",
+                ("preview_actions", nudge),
+                ("apply_actions", {**nudge, "dry_run": True}),
+                ("apply_actions", nudge),
+                ("apply_actions", {**nudge, "dry_run": False}),
+                ("transaction", {"op": "begin"}),
+            ),
+            reply("done"),
+        ],
+    )
+    before = json.dumps(env.board.parts, sort_keys=True)
+    ask = s.start(role="ask")
+    (_, p1), (_, p2), (_, a3), (_, a4), (_, t5) = tools_of(s.say(ask, "what would moving it do?"))
+    assert p1 == p2 and "score_after" in p1 and "applied" not in p1
+    for out in (a3, a4):
+        assert out["error"]["code"] == "invalid_arguments"
+        assert "no tool 'apply_actions'" in out["error"]["message"]
+    assert "no tool 'begin'" in t5["error"]["message"]
+    assert json.dumps(env.board.parts, sort_keys=True) == before
+    _status, mcp = s.api("GET", "/api/v1/mcp-sessions")
+    row = next(r for r in mcp["mcp_sessions"] if r["mcp_session"] == f"chat-{ask}")
+    assert row["calls_by_tool"] == {"preview_actions": 2}
 
 
 def test_stop_answers_the_pending_calls_and_a_busy_chat_refuses_a_second_message(make_env: MakeEnv) -> None:
@@ -261,9 +298,26 @@ def test_old_tool_results_are_dropped_first_when_the_context_is_full() -> None:
 
 
 def test_every_role_offers_only_known_tools() -> None:
-    for role, names in ROLE_TOOLS.items():
+    """A role is offered a merged tool only when it may run every operation of it; otherwise the old name
+    of each operation it may run. Either way the offered tools cover exactly the role's operations."""
+    for role, ops in ROLE_TOOLS.items():
         specs = tool_specs(role)
-        assert [t["name"] for t in specs] and {t["name"] for t in specs} == set(names), role
+        names = [t["name"] for t in specs]
+        assert names and names == role_tools(role), role
+        covered = {op for n in names for op in schemas.OPS_OF.get(n, (n,))}
+        assert covered == set(ops), role
+        for t in specs:
+            assert "$ref" not in json.dumps(t) and "session" not in t["parameters"]["properties"], t["name"]
+    # ask and planner may preview but not apply: they see preview_actions (its own text), no apply_actions
+    for role in ("ask", "planner"):
+        names = role_tools(role)
+        assert "preview_actions" in names and "apply_actions" not in names, role
+        spec = next(t for t in tool_specs(role) if t["name"] == "preview_actions")
+        assert spec["description"].startswith("Dry run") and set(spec["parameters"]["properties"]) == {
+            "actions",
+            "expected_state_hash",
+            "auto_legalise",
+        }
 
 
 def test_the_chat_says_how_board_data_travels_and_plain_http_is_opt_in(make_env: MakeEnv) -> None:

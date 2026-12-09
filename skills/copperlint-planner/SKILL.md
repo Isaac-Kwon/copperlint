@@ -189,7 +189,7 @@ Keep it to a short list. Do not paste whole entries; the file is the record.
 - Never approve, and never write `status: approved`, `approved_by` or `approved_at`. Never edit or withdraw an
   approved entry: to change one, propose a new entry with another id and tell the person which one it replaces.
 - Never write the intent file or the board by hand or with a shell; `propose_intent` is the only writer.
-- Never move, rotate or lock a part: no `apply_actions`, `apply_fix`, `begin`, `commit`. That is the placer's.
+- Never move, rotate or lock a part: no `apply_actions`, `apply_fix`, `transaction`. That is the placer's.
 - Never invent a number, a page or a quote. A quote you cannot find on the stored page is not a citation.
 - Never present a guess as a datasheet value (next section).
 - Never download documents, call a web service with board data, or paste datasheet pages into the intent.

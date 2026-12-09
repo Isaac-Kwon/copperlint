@@ -80,12 +80,16 @@ def test_framing_and_methods(env: Env) -> None:
 def test_tools_list_matches_catalogue(env: Env) -> None:
     c = env.client()
     tools = c.rpc("tools/list").json()["result"]["tools"]
-    assert [t["name"] for t in tools] == list(schemas.TOOL_NAMES) and len(tools) == 33
+    # 27 since similar tools were merged (begin/commit/rollback/revert_to -> transaction, render/clear
+    # overlays -> overlays, preview_actions -> apply_actions dry_run, get_violation -> get_lint_report
+    # violation); the old names are hidden aliases
+    assert [t["name"] for t in tools] == list(schemas.TOOL_NAMES) and len(tools) == 27
     assert tools == json.loads(json.dumps(schemas.tool_list()))
     for t in tools:
         assert t["inputSchema"]["type"] == "object" and "outputSchema" not in t
     # the list is a fixed per-session cost: keep it small (it was 56 kB with output schemas)
-    # raised from 29 500 for get_netgraph, the planner's netlist graph and plan check (planning harness)
+    # raised from 29 500 for get_netgraph, the planner's netlist graph and plan check (planning harness);
+    # the merges above (and an inline session schema) brought it from 30 866 to about 27 000 bytes
     assert len(json.dumps(tools, separators=(",", ":"))) < 31_000
 
 

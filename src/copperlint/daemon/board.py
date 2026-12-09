@@ -1912,7 +1912,8 @@ class BoardSession:
                         if v["tier"] == "HARD"
                     ],
                 },
-                hint="preview_actions shows the new violations; fix the poses, or pass allow_hard_increase",
+                hint="apply_actions dry_run shows the new violations; fix the poses, or pass "
+                "allow_hard_increase",
             )
         static = self._static
         ox, oy = static.origin

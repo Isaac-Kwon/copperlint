@@ -8,7 +8,8 @@ Every schema is self contained (``$defs`` are embedded, only the ones a tool use
 from __future__ import annotations
 
 import copy
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from typing import Any, Final
 
 Schema = dict[str, Any]
@@ -253,7 +254,8 @@ class ToolDef:
 
 
 def _in(props: dict[str, Schema] | None = None, required: list[str] | None = None, **extra: Any) -> Schema:
-    p: dict[str, Schema] = {"session": ref("session")}
+    # inline, not a $ref: a $defs entry per tool made the list about 1 kB longer
+    p: dict[str, Schema] = {"session": copy.deepcopy(DEFS["session"])}
     p.update(props or {})
     return obj(p, required, **extra)
 
@@ -424,6 +426,143 @@ _BY_RULE = {
     "additionalProperties": obj({"count": _I, "cost": _N, "magnitude_mm": _N}, ["count"]),
 }
 
+_LINT_OUT = _out(
+    {
+        "state_hash": ref("hash"),
+        "summary": obj(
+            {
+                "hard": _I,
+                "hard_magnitude_mm": _N,
+                "soft_cost": _N,
+                "by_rule": _BY_RULE,
+                "clean_rules": _STRS,
+                "inactive_rules": arr(obj({"rule": _S, "reason": _S}, ["rule", "reason"])),
+                "unjudged": arr(
+                    obj(
+                        {"rule": _S, "kind": _S, "refs": _STRS, "detail": _S},
+                        ["rule", "kind", "refs", "detail"],
+                    )
+                ),
+                "unknowns": _I,
+                "manual": obj(
+                    {"unattested": _I, "attested": _I, "stale": _I, "failed": _I},
+                    ["unattested", "attested", "stale", "failed"],
+                ),
+                "coverage": obj(
+                    {"checked": _I, "catalog_rows": _I, "manual": _I},
+                    ["checked", "catalog_rows", "manual"],
+                ),
+                "excluded_nets": arr(_S, maxItems=20),
+                "excluded_nets_total": _I,
+                "overrides": obj(
+                    {k: _I for k in ("applied", "shadowed", "unused", "stale", "inactive")},
+                    ["applied", "shadowed", "unused", "stale", "inactive"],
+                ),
+                "drc": obj({"state": _S, "hard": _I}, ["state"]),
+            },
+            [
+                "hard",
+                "hard_magnitude_mm",
+                "soft_cost",
+                "by_rule",
+                "clean_rules",
+                "inactive_rules",
+                "unjudged",
+                "unknowns",
+                "manual",
+                "coverage",
+                "excluded_nets",
+                "excluded_nets_total",
+                "drc",
+            ],
+        ),
+        "since": obj(
+            {
+                "base": ref("hash"),
+                "available": _B,
+                "counts": _COUNTS,
+                "new": arr(ref("violationId")),
+                "resolved": arr(ref("violationId")),
+                "changed": arr(
+                    obj(
+                        {"id": ref("violationId"), "before": _N, "after": _N},
+                        ["id", "before", "after"],
+                    )
+                ),
+            },
+            ["base", "available"],
+        ),
+        "violations": arr(ref("cviolation")),
+        "stale_routing": obj({"count": _I, "cost": _N, "refs": _STRS}, ["count", "cost", "refs"]),
+        "group_fixes": arr(
+            obj(
+                {
+                    "rule": _S,
+                    "refs": _STRS,
+                    "actions": arr(obj({"tool": _S, "args": {"type": "object"}}, ["tool", "args"])),
+                    "more": _I,
+                },
+                ["rule", "refs", "actions", "more"],
+            )
+        ),
+        "page": ref("page"),
+        "overview": obj(
+            {
+                "hard": _I,
+                "hard_magnitude_mm": _N,
+                "soft_cost": _N,
+                "findings": _I,
+                "by_tier": {"type": "object"},
+                "hard_outline": obj({"count": _I, "refs": _STRS}, ["count", "refs"]),
+                "top_parts": arr(obj({"ref": _S, "findings": _I}, ["ref", "findings"])),
+            },
+            ["hard", "hard_magnitude_mm", "soft_cost", "findings", "by_tier", "hard_outline"],
+        ),
+        "ignored_args": _STRS,
+    },
+    ["state_hash", "violations", "page"],
+)
+
+_VIOLATION_OUT = _out(
+    {
+        "state_hash": ref("hash"),
+        "violation": _VIOLATION_FULL,
+        "fixes": arr(
+            obj(
+                {
+                    "index": _I,
+                    "tool": _S,
+                    "args": {"type": "object"},
+                    "executable": _B,
+                    "reason": _S,
+                    "needs": {"enum": ["routing"]},
+                    "group": _STRS,
+                    "actions": arr(ref("action")),
+                },
+                ["index", "tool", "args", "executable"],
+            )
+        ),
+    }
+)
+
+_PREVIEW_OUT = _out(_PREVIEW_PROPS, _PREVIEW_REQUIRED)
+_APPLY_OUT = _out(
+    {**_PREVIEW_PROPS, **_APPLY_PROPS},
+    [*_PREVIEW_REQUIRED, *(k for k in _APPLY_PROPS if k != "rollback")],
+)
+_BEGIN_OUT = _out({"txn": ref("txn"), "checkpoint": _I, **_SCORE_STATE})
+_COMMIT_OUT = _out(_COMMIT_PROPS)
+_ROLLBACK_OUT = _out(
+    {k: v for k, v in _COMMIT_PROPS.items() if k not in ("committed", "hard_before", "hard_after")}
+    | {"rollback": ref("rollback")}
+)
+_RENDER_OUT = _out({"layer": _S, "created": _I, "deleted": _I, "state_hash": ref("hash")})
+_CLEAR_OUT = _out({"deleted": _I, "missing": _I})
+
+TXN_OPS: Final = {"begin": "begin", "commit": "commit", "rollback": "rollback", "revert": "revert_to"}
+"""``transaction`` op to the operation (the tool name it had before the merge)."""
+OVERLAY_OPS: Final = {"render": "render_overlays", "clear": "clear_overlays"}
+
 TOOLS: tuple[ToolDef, ...] = (
     ToolDef(
         "list_sessions",
@@ -433,10 +572,9 @@ TOOLS: tuple[ToolDef, ...] = (
     ),
     ToolDef(
         "open_session",
-        "Open a board session: live (KiCad socket) or offline (board_path, intent_path?). "
-        "project_exclusions (default true) applies the project's DRC exclusions as exempt HARD-OVERLAP "
-        "pairs. Returns the summary. An open board gives its session back (already_open, unapplied_edits, "
-        "note); fresh: true closes it and reads the file again.",
+        "Open a board session: live (KiCad socket) or offline (board_path, intent_path?). Returns the "
+        "summary. An open board gives its session back (already_open, unapplied_edits, note); fresh: true "
+        "closes it and reads the file again.",
         _in(
             {
                 "mode": {"enum": ["live", "offline"]},
@@ -473,8 +611,10 @@ TOOLS: tuple[ToolDef, ...] = (
         "follow page.next_cursor. Filters: tier, rule, refs, priority, actionable_only; since_hash adds "
         "new/resolved/changed. stale_routing: routing findings on parts moved since open (still counted). "
         "group_fixes (first page): one action set per rule whose findings repeat one fix, for "
-        'preview_actions. view="summary": under 1 kB (counts by tier and rule, outline-finding parts, top '
-        "10 parts); use it first on a big board. A cursor takes no other argument.",
+        'apply_actions. view="summary": under 1 kB (counts by tier and rule, outline-finding parts, top '
+        "10 parts); use it first on a big board. A cursor takes no other argument. violation: <id> alone "
+        "(since_hash: did it exist there) gives that finding in full (ids, nets, pins) with its fixes; "
+        "apply_fix takes the fix index, a fix with group moves its parts together (actions).",
         _in(
             {
                 "view": {"enum": ["full", "summary"], "default": "full"},
@@ -488,134 +628,10 @@ TOOLS: tuple[ToolDef, ...] = (
                 "include_drc": {"type": "boolean", "default": False},
                 "actionable_only": {"type": "boolean", "default": False},
                 "cursor": ref("cursor"),
+                "violation": ref("violationId"),
             }
         ),
-        _out(
-            {
-                "state_hash": ref("hash"),
-                "summary": obj(
-                    {
-                        "hard": _I,
-                        "hard_magnitude_mm": _N,
-                        "soft_cost": _N,
-                        "by_rule": _BY_RULE,
-                        "clean_rules": _STRS,
-                        "inactive_rules": arr(obj({"rule": _S, "reason": _S}, ["rule", "reason"])),
-                        "unjudged": arr(
-                            obj(
-                                {"rule": _S, "kind": _S, "refs": _STRS, "detail": _S},
-                                ["rule", "kind", "refs", "detail"],
-                            )
-                        ),
-                        "unknowns": _I,
-                        "manual": obj(
-                            {"unattested": _I, "attested": _I, "stale": _I, "failed": _I},
-                            ["unattested", "attested", "stale", "failed"],
-                        ),
-                        "coverage": obj(
-                            {"checked": _I, "catalog_rows": _I, "manual": _I},
-                            ["checked", "catalog_rows", "manual"],
-                        ),
-                        "excluded_nets": arr(_S, maxItems=20),
-                        "excluded_nets_total": _I,
-                        "overrides": obj(
-                            {k: _I for k in ("applied", "shadowed", "unused", "stale", "inactive")},
-                            ["applied", "shadowed", "unused", "stale", "inactive"],
-                        ),
-                        "drc": obj({"state": _S, "hard": _I}, ["state"]),
-                    },
-                    [
-                        "hard",
-                        "hard_magnitude_mm",
-                        "soft_cost",
-                        "by_rule",
-                        "clean_rules",
-                        "inactive_rules",
-                        "unjudged",
-                        "unknowns",
-                        "manual",
-                        "coverage",
-                        "excluded_nets",
-                        "excluded_nets_total",
-                        "drc",
-                    ],
-                ),
-                "since": obj(
-                    {
-                        "base": ref("hash"),
-                        "available": _B,
-                        "counts": _COUNTS,
-                        "new": arr(ref("violationId")),
-                        "resolved": arr(ref("violationId")),
-                        "changed": arr(
-                            obj(
-                                {"id": ref("violationId"), "before": _N, "after": _N},
-                                ["id", "before", "after"],
-                            )
-                        ),
-                    },
-                    ["base", "available"],
-                ),
-                "violations": arr(ref("cviolation")),
-                "stale_routing": obj({"count": _I, "cost": _N, "refs": _STRS}, ["count", "cost", "refs"]),
-                "group_fixes": arr(
-                    obj(
-                        {
-                            "rule": _S,
-                            "refs": _STRS,
-                            "actions": arr(obj({"tool": _S, "args": {"type": "object"}}, ["tool", "args"])),
-                            "more": _I,
-                        },
-                        ["rule", "refs", "actions", "more"],
-                    )
-                ),
-                "page": ref("page"),
-                "overview": obj(
-                    {
-                        "hard": _I,
-                        "hard_magnitude_mm": _N,
-                        "soft_cost": _N,
-                        "findings": _I,
-                        "by_tier": {"type": "object"},
-                        "hard_outline": obj({"count": _I, "refs": _STRS}, ["count", "refs"]),
-                        "top_parts": arr(obj({"ref": _S, "findings": _I}, ["ref", "findings"])),
-                    },
-                    ["hard", "hard_magnitude_mm", "soft_cost", "findings", "by_tier", "hard_outline"],
-                ),
-                "ignored_args": _STRS,
-            },
-            ["state_hash", "violations", "page"],
-        ),
-    ),
-    ToolDef(
-        "get_violation",
-        "One violation in full (ids, nets, pins) with its fixes; apply_fix takes the fix index. A fix with "
-        "group moves several parts together (actions lists them).",
-        _in(
-            {"id": ref("violationId"), "state_hash": ref("hash")},
-            ["id"],
-        ),
-        _out(
-            {
-                "state_hash": ref("hash"),
-                "violation": _VIOLATION_FULL,
-                "fixes": arr(
-                    obj(
-                        {
-                            "index": _I,
-                            "tool": _S,
-                            "args": {"type": "object"},
-                            "executable": _B,
-                            "reason": _S,
-                            "needs": {"enum": ["routing"]},
-                            "group": _STRS,
-                            "actions": arr(ref("action")),
-                        },
-                        ["index", "tool", "args", "executable"],
-                    )
-                ),
-            }
-        ),
+        _LINT_OUT,
     ),
     ToolDef(
         "get_components",
@@ -704,23 +720,23 @@ TOOLS: tuple[ToolDef, ...] = (
         ),
     ),
     ToolDef(
-        "preview_actions",
-        "Dry run, nothing changes: resolved moves, score before/after, would_raise_hard, legalise_failed "
-        "(+ refs), violation diff. Actions are report fix entries (not those with executable:false).",
-        _in(_ACTION_INPUT, ["actions"]),
-        _out(_PREVIEW_PROPS, _PREVIEW_REQUIRED),
-    ),
-    ToolDef(
         "apply_actions",
-        "Apply actions as ONE step (one KiCad undo entry). A bad action, or one raising HARD without "
-        "allow_hard_increase, is refused and nothing runs. Without begin it is its own transaction through "
-        "the HARD gate. Result: applied, txn_state, state_hash_after and score_after (the board now), "
+        "Apply actions (report fix entries, not those with executable:false) as ONE step (one KiCad undo "
+        "entry). dry_run: nothing changes; gives the resolved moves, score before/after, would_raise_hard, "
+        "legalise_failed (+ refs) and the violation diff. A bad action, or one raising HARD without "
+        "allow_hard_increase, is refused and nothing runs. Outside a transaction it is its own, through the "
+        "HARD gate. Result: applied, txn_state, state_hash_after and score_after (the board now), "
         "predicted. Pass expected_state_hash from your last read.",
-        _in({**_ACTION_INPUT, **_ALLOW_RAISE, "message": {"type": "string", "maxLength": 80}}, ["actions"]),
-        _out(
-            {**_PREVIEW_PROPS, **_APPLY_PROPS},
-            [*_PREVIEW_REQUIRED, *(k for k in _APPLY_PROPS if k != "rollback")],
+        _in(
+            {
+                **_ACTION_INPUT,
+                **_ALLOW_RAISE,
+                "message": {"type": "string", "maxLength": 80},
+                "dry_run": {"type": "boolean", "default": False},
+            },
+            ["actions"],
         ),
+        _APPLY_OUT,
         writes=True,
     ),
     ToolDef(
@@ -750,56 +766,36 @@ TOOLS: tuple[ToolDef, ...] = (
         writes=True,
     ),
     ToolDef(
-        "begin",
-        "Open a transaction to commit or roll back several steps together.",
-        _in({"label": {"type": "string", "maxLength": 80}}),
-        _out({"txn": ref("txn"), "checkpoint": _I, **_SCORE_STATE}),
-    ),
-    ToolDef(
-        "commit",
-        "Commit the open transaction; rolled back when the HARD count rose.",
-        _in(),
-        _out(_COMMIT_PROPS),
-        writes=True,
-    ),
-    ToolDef(
-        "rollback",
-        "Roll back the open transaction with one compensating commit.",
-        _in(),
-        _out(
-            {k: v for k, v in _COMMIT_PROPS.items() if k not in ("committed", "hard_before", "hard_after")}
-            | {"rollback": ref("rollback")}
-        ),
-        writes=True,
-    ),
-    ToolDef(
-        "revert_to",
-        "Go back to a checkpoint (compensating transaction, HARD gated); parts the user touched since are "
-        "conflict_refs.",
-        _in({"checkpoint": {"type": "integer", "minimum": 0}}, ["checkpoint"]),
-        _out(_COMMIT_PROPS),
-        writes=True,
-    ),
-    ToolDef(
-        "render_overlays",
-        "Draw violation markers on the overlay layer the human chose.",
+        "transaction",
+        "Group steps: begin (label) opens one and sets a checkpoint; commit (rolled back when the HARD "
+        "count rose); rollback (one compensating commit); revert to a checkpoint (compensating, HARD gated; "
+        "parts the user touched since are conflict_refs).",
         _in(
             {
+                "op": {"enum": list(TXN_OPS)},
+                "label": {"type": "string", "maxLength": 80},
+                "checkpoint": {"type": "integer", "minimum": 0},
+            },
+            ["op"],
+        ),
+        _COMMIT_OUT,
+        writes=True,
+    ),
+    ToolDef(
+        "overlays",
+        "render: draw violation markers (tiers, rules, top) on the overlay layer the human chose. clear: "
+        "remove every copperlint marker; other items are untouched.",
+        _in(
+            {
+                "op": {"enum": list(OVERLAY_OPS)},
                 "tiers": arr({"enum": ["HARD", "SOFT"]}),
                 "rules": arr(_S, maxItems=20),
                 "top": {"type": "integer", "minimum": 1, "maximum": 200, "default": 50},
-            }
+            },
+            ["op"],
         ),
-        _out({"layer": _S, "created": _I, "deleted": _I, "state_hash": ref("hash")}),
+        _RENDER_OUT,
         writes=True,
-    ),
-    ToolDef(
-        "clear_overlays",
-        "Remove every copperlint overlay marker; other items are untouched.",
-        _in(),
-        _out({"deleted": _I, "missing": _I}),
-        writes=True,
-        idempotent=True,
     ),
     ToolDef(
         "select_in_kicad",
@@ -1355,6 +1351,116 @@ TOOLS = TOOLS + (
 TOOL_NAMES: Final = tuple(t.name for t in TOOLS)
 BY_NAME: Final = {t.name: t for t in TOOLS}
 
+# ---- merged tools: operations and the old names ------------------------------------------------------
+#
+# Tools that differ only by one argument are one listed tool (a shorter tools/list). Each call still runs one
+# *operation*, named as the tool was before the merge (begin, preview_actions, get_violation, ...): handlers,
+# result shapes, accounting and the chat's role permissions key on the operation, so a merged tool checks
+# exactly what the old tool checked. The old names stay callable as hidden aliases (not listed).
+
+OPS_OF: Final[dict[str, tuple[str, ...]]] = {
+    "get_lint_report": ("get_lint_report", "get_violation"),
+    "apply_actions": ("preview_actions", "apply_actions"),
+    "transaction": tuple(TXN_OPS.values()),
+    "overlays": tuple(OVERLAY_OPS.values()),
+}
+"""A merged tool's operations; every other tool is one operation of its own name."""
+
+OP_OUTPUT: Final[dict[str, Schema]] = {
+    "get_lint_report": _LINT_OUT,
+    "get_violation": _VIOLATION_OUT,
+    "preview_actions": _PREVIEW_OUT,
+    "apply_actions": _APPLY_OUT,
+    "begin": _BEGIN_OUT,
+    "commit": _COMMIT_OUT,
+    "rollback": _ROLLBACK_OUT,
+    "revert_to": _COMMIT_OUT,
+    "render_overlays": _RENDER_OUT,
+    "clear_overlays": _CLEAR_OUT,
+}
+"""Result schema of each operation of a merged tool."""
+
+
+OP_ARGS: Final[dict[str, tuple[tuple[str, ...], tuple[str, ...]]]] = {
+    "get_violation": (("violation", "since_hash"), ("violation",)),
+    "begin": (("label",), ()),
+    "commit": ((), ()),
+    "rollback": ((), ()),
+    "revert_to": (("checkpoint",), ("checkpoint",)),
+    "render_overlays": (("tiers", "rules", "top"), ()),
+    "clear_overlays": ((), ()),
+}
+"""``(allowed, required)`` arguments of an operation of a merged tool, besides ``session`` and the tool's
+selector (checked in code: a schema branch per operation would lengthen tools/list)."""
+SELECTOR: Final = {
+    "get_lint_report": "violation",
+    "apply_actions": "dry_run",
+    "transaction": "op",
+    "overlays": "op",
+}
+"""The argument that picks a merged tool's operation."""
+
+
+@dataclass(frozen=True)
+class Alias:
+    """An old tool name, callable but not listed: the tool it became and the arguments that select it."""
+
+    tool: str
+    fixed: dict[str, Any]
+    """Set by the alias; the old name's own schema refuses them (``unknown argument``), as before."""
+    rename: dict[str, str] = field(default_factory=lambda: {})
+    """Old argument name to the tool's."""
+    drop: tuple[str, ...] = ()
+    """Arguments of the tool the old name never took (refused as unknown)."""
+    description: str = ""
+    """Shown where the alias is offered on its own (a chat role allowed only this operation)."""
+
+
+ALIASES: Final[dict[str, Alias]] = {
+    "get_violation": Alias("get_lint_report", {}, rename={"id": "violation", "state_hash": "since_hash"}),
+    "preview_actions": Alias(
+        "apply_actions",
+        {"dry_run": True},
+        drop=("message", "allow_hard_increase"),
+        description="Dry run, nothing changes: resolved moves, score before/after, would_raise_hard, "
+        "legalise_failed (+ refs), violation diff. Actions are report fix entries (not those with "
+        "executable:false).",
+    ),
+    **{op: Alias("transaction", {"op": key}) for key, op in TXN_OPS.items()},
+    **{op: Alias("overlays", {"op": key}) for key, op in OVERLAY_OPS.items()},
+}
+"""Every operation of a merged tool that had a tool of its own, under its old name."""
+
+OP_NAMES: Final = tuple(op for t in TOOLS for op in OPS_OF.get(t.name, (t.name,)))
+"""Every operation, in catalogue order: the tools as they were before the merges."""
+
+
+def operation(name: str, args: Mapping[str, Any]) -> str:
+    """The operation a call of ``name`` (a tool or an alias) with ``args`` runs. Never raises: arguments
+    that select nothing known give the tool's own name (validation then refuses the call)."""
+    if name in ALIASES:
+        return name
+    if name == "transaction":
+        return TXN_OPS.get(str(args.get("op")), name)
+    if name == "overlays":
+        return OVERLAY_OPS.get(str(args.get("op")), name)
+    if name == "apply_actions" and args.get("dry_run") is True:
+        return "preview_actions"
+    if name == "get_lint_report" and "violation" in args:
+        return "get_violation"
+    return name
+
+
+def alias_args(name: str, args: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
+    """``(tool, arguments)`` for a call of ``name``: an alias becomes its tool with its arguments renamed and
+    the selecting ones set; a tool stays as it is."""
+    a = ALIASES.get(name)
+    if a is None:
+        return name, dict(args)
+    out = {a.rename.get(k, k): v for k, v in args.items()}
+    out.update(a.fixed)
+    return a.tool, out
+
 
 def _used_defs(schema: Any, acc: set[str]) -> None:
     if isinstance(schema, dict):
@@ -1380,18 +1486,44 @@ def _embed(schema: Schema) -> Schema:
     return out
 
 
+def _alias_input(name: str) -> Schema:
+    a = ALIASES[name]
+    src = BY_NAME[a.tool].input
+    back = {new: old for old, new in a.rename.items()}
+    gone = set(a.fixed) | set(a.drop)
+    allowed, required = OP_ARGS.get(name, (tuple(src["properties"]), tuple(src.get("required", []))))
+    keep = {"session", *allowed} - gone
+    out = {k: v for k, v in src.items() if k not in ("properties", "required", "anyOf", "allOf")}
+    out["properties"] = {back.get(k, k): v for k, v in src["properties"].items() if k in keep}
+    if required:
+        out["required"] = [back.get(k, k) for k in required]
+    return out
+
+
 def input_schema(name: str) -> Schema:
+    """A tool's input schema; for an alias, its tool's without the selecting arguments (old names)."""
+    if name in ALIASES:
+        return _embed(_alias_input(name))
     return _embed(BY_NAME[name].input)
 
 
 def output_schema(name: str) -> Schema:
-    t = BY_NAME[name]
-    root: Schema = {"type": "object", "anyOf": [t.output, ref("error")]}
+    """A tool's result schema (a merged tool: any of its operations'; an alias: its operation's)."""
+    if name in ALIASES:
+        outs = [OP_OUTPUT[name]]
+    else:
+        outs = [OP_OUTPUT[op] for op in OPS_OF[name]] if name in OPS_OF else [BY_NAME[name].output]
+    root: Schema = {"type": "object", "anyOf": [*outs, ref("error")]}
     return _embed(root)
 
 
+def output_props(op: str) -> dict[str, Schema]:
+    """The result keys of an operation (what ``tools._shape`` keeps)."""
+    return (OP_OUTPUT.get(op) or BY_NAME[op].output)["properties"]
+
+
 def tool_annotations(t: ToolDef) -> Schema:
-    if not t.writes and t.name not in ("begin", "run_drc", "request_human_checkpoint"):
+    if not t.writes and t.name not in ("run_drc", "request_human_checkpoint"):
         return {"readOnlyHint": True, "openWorldHint": False}
     return {
         "readOnlyHint": False,

@@ -1,5 +1,5 @@
 ---
-translates: e0be8cd1f2e8
+translates: 1da386e0fe6e
 ---
 
 # Schnellstart: copperlint in KiCad verwenden
@@ -228,14 +228,14 @@ Findet Ihr Terminal `claude` nicht, oder möchten Sie auch die copperlint-Skills
 Starten Sie zuerst die Sitzung in KiCad (Schritt 5) und fragen Sie dann Claude Code, zum Beispiel:
 
 > Use copperlint. Call `list_sessions` and work in the live session that is listed (do not open a new one). Get the lint
-> report, fix the HARD findings first with `preview_actions` and `apply_actions`, and tell me what you changed.
+> report, fix the HARD findings first with `apply_actions` (a dry run first), and tell me what you changed.
 
 Was Sie sehen:
 
 - Jedes `apply_actions` ist **ein KiCad-Commit mit dem Namen `copperlint: ...`**: Bauteile bewegen sich auf Ihrem Bildschirm, und Edit > Undo hat pro Schritt
   einen Eintrag. Die Tabs Aktionsprotokoll und Verlauf im Fenster listen jeden Schritt mit dem Score danach auf.
-- Ein Schritt, der die Anzahl der HARD-Befunde erhöhen würde, wird **abgelehnt, bevor sich etwas bewegt**. Gruppiert ein Agent Schritte mit
-  `begin` und `commit` und ist die HARD-Anzahl am Ende höher, setzt copperlint die ganze Gruppe mit einem weiteren
+- Ein Schritt, der die Anzahl der HARD-Befunde erhöhen würde, wird **abgelehnt, bevor sich etwas bewegt**. Gruppiert ein Agent Schritte in
+  einer `transaction` (begin, dann commit) und ist die HARD-Anzahl am Ende höher, setzt copperlint die ganze Gruppe mit einem weiteren
   Kompensations-Commit zurück (sodass dieses Zurücksetzen selbst ein Undo-Eintrag ist).
 - Gesperrte Footprints (in KiCad oder per Intent gesperrt) und von Hand verschobene Bauteile werden nie verschoben.
 - Grenzen: 50 Schritte pro Transaktion und 1000 pro Agentensitzung; nach 5 nicht verbessernden Schritten oder 3 Rollbacks

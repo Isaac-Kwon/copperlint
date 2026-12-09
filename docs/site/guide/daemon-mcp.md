@@ -56,21 +56,25 @@ terminal does not find `claude` (for example when you use only the VS Code exten
 
 Then start a new Claude Code session, or pick copperlint in `/mcp` and reconnect. `/mcp` lists the server and its state.
 
-The server offers 33 tools:
+The server offers 27 tools:
 
 | Group | Tools |
 | --- | --- |
 | Sessions | `list_sessions`, `open_session`, `get_board_summary` |
-| Reading | `get_lint_report`, `get_violation`, `get_components`, `get_pins`, `get_facts`, `get_board_digest`, `get_project_docs`, `get_netgraph` |
-| Changing | `preview_actions`, `apply_actions`, `apply_fix`, `begin`, `commit`, `rollback`, `revert_to` |
-| KiCad | `render_overlays`, `clear_overlays`, `select_in_kicad`, `export_copy` |
+| Reading | `get_lint_report` (`violation`: one finding in full), `get_components`, `get_pins`, `get_facts`, `get_board_digest`, `get_project_docs`, `get_netgraph` |
+| Changing | `apply_actions` (`dry_run`: preview only), `apply_fix`, `transaction` (`op`: begin, commit, rollback, revert) |
+| KiCad | `overlays` (`op`: render, clear), `select_in_kicad`, `export_copy` |
 | Flow and jobs | `get_flow`, `run_placer`, `run_drc`, `get_job`, `cancel_job`, `request_human_checkpoint` |
 | Planning | `get_planner_context`, `propose_intent`, `get_assembly`, `assembly_step`, `propose_assembly` |
 
-Agents optimise only what the report measures. `preview_actions` is a dry run with score before and after;
-`apply_actions` applies one step (one undo entry in KiCad) and refuses a set that would raise the HARD count unless
-told otherwise; `commit` rolls the whole transaction back if the HARD count rose. Locked and held footprints are never
-moved, and an offline session writes only to a new folder through `export_copy`.
+Tools that differed only in one argument are one tool with that argument. The old names (`get_violation`,
+`preview_actions`, `begin`, `commit`, `rollback`, `revert_to`, `render_overlays`, `clear_overlays`) are no longer listed,
+but a call to one still works with its old arguments, so saved prompts and scripts keep running.
+
+Agents optimise only what the report measures. `apply_actions` with `dry_run: true` is a dry run with score before and
+after; without it, `apply_actions` applies one step (one undo entry in KiCad) and refuses a set that would raise the HARD
+count unless told otherwise; `transaction` `commit` rolls the whole transaction back if the HARD count rose. Locked and
+held footprints are never moved, and an offline session writes only to a new folder through `export_copy`.
 
 The planning tools belong to the [planner agent](planner.md): `get_planner_context` returns the parts, datasheets and
 open questions, and `propose_intent` writes cited entries as `status: proposed`, which change no lint result until

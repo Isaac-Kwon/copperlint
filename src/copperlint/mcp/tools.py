@@ -208,14 +208,47 @@ def _refuse_routing(actions: Any) -> None:
 
 
 def validate_args(name: str, arguments: JsonDict) -> JsonDict:
-    if name in ("preview_actions", "apply_actions"):
+    if name == "apply_actions":
         _refuse_routing(arguments.get("actions"))
     errors = list(_validator(name).iter_errors(arguments))
     if errors:
         raise _bad_args(_error_text(_first_error(errors)))
-    if name in ("preview_actions", "apply_actions"):
+    if name == "apply_actions":
         check_actions(arguments["actions"])
+    _check_op_args(name, arguments)
     return arguments
+
+
+def _check_op_args(tool: str, args: JsonDict) -> None:
+    """The arguments an operation of a merged tool takes (``schemas.OP_ARGS``): one schema for every
+    operation would accept, say, a label on commit."""
+    spec = schemas.OP_ARGS.get(schemas.operation(tool, args))
+    if spec is None:
+        return
+    allowed, required = spec
+    sel = schemas.SELECTOR[tool]
+    what = "violation (one finding)" if sel == "violation" else f"{sel} {args[sel]}"
+    for k in sorted(args):
+        if k not in ("session", sel, *allowed):
+            raise _bad_args(f"{k}: not an argument of {what}")
+    for k in required:
+        if k not in args:
+            raise _bad_args(f"{k}: is a required property of {what}")
+
+
+def resolve_call(name: str, arguments: JsonDict) -> tuple[str, JsonDict]:
+    """``(tool, arguments)`` of a valid call of a tool or of an old name (an alias, see ``schemas.ALIASES``);
+    an alias is checked against its own old schema first, so its errors read as before the merge."""
+    tool, args = schemas.alias_args(name, arguments)
+    if tool != name:
+        if tool == "apply_actions":
+            _refuse_routing(arguments.get("actions"))
+        errors = list(_validator(name).iter_errors(arguments))
+        if errors:
+            raise _bad_args(_error_text(_first_error(errors)))
+    _forbid_reviewed(tool, args)
+    validate_args(tool, args)
+    return tool, args
 
 
 @functools.cache
@@ -429,8 +462,8 @@ def compact_violation(
 
 
 def _shape(tool: str, sid: str, raw: Mapping[str, Any], **override: Any) -> JsonDict:
-    """Keep only the keys the output schema declares; set ``session``."""
-    props = schemas.BY_NAME[tool].output["properties"]
+    """Keep only the keys the output schema of the operation ``tool`` declares; set ``session``."""
+    props = schemas.output_props(tool)
     out = {k: raw[k] for k in props if k in raw}
     out["session"] = sid
     out.update(override)
@@ -453,18 +486,6 @@ def _viol_value(v: Mapping[str, Any]) -> float:
 
 
 # ---- session access and write gates ----------------------------------------------------------------
-
-READ_ONLY_WRITES = (
-    "apply_actions",
-    "apply_fix",
-    "preview_actions",
-    "begin",
-    "commit",
-    "rollback",
-    "revert_to",
-    "render_overlays",
-    "clear_overlays",
-)
 
 
 def _session(env: ToolEnv, ms: McpSession, args: JsonDict) -> BoardSessionService:
@@ -1095,17 +1116,18 @@ def t_get_violation(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
     s = _session(env, ms, args)
     report = s.report()
     env.note_state(s.sid, _body(report).get("state_hash"))
-    v = _find_violation(report, args["id"])
+    vid = args["violation"]
+    v = _find_violation(report, vid)
     if v is None:
         existed = False
-        if args.get("state_hash"):
+        if args.get("since_hash"):
             try:
-                existed = _find_violation(s.report(state_hash=args["state_hash"]), args["id"]) is not None
+                existed = _find_violation(s.report(state_hash=args["since_hash"]), vid) is not None
             except ServiceError:
                 existed = False
         raise ServiceError(
             "unknown_violation",
-            f"no violation {args['id']} in the current report",
+            f"no violation {vid} in the current report",
             details={"existed_in_state_hash": existed, "state_hash": _body(report).get("state_hash")},
             hint="read the lint report again; the violation may be resolved",
         )
@@ -2465,7 +2487,7 @@ def t_propose_assembly(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict
         raise _BatchFailed(exc, body) from exc
 
 
-HANDLERS: dict[str, Handler] = {
+HANDLERS: dict[str, Handler] = {  # by operation (``schemas.operation``): a merged tool has several
     "list_sessions": t_list_sessions,
     "open_session": t_open_session,
     "get_board_summary": t_get_board_summary,
@@ -2526,12 +2548,12 @@ def _finalize(name: str, out: JsonDict) -> JsonDict:
 
 
 def call_tool(env: ToolEnv, ms: McpSession, name: str, arguments: JsonDict) -> tuple[JsonDict, bool]:
-    """Run a tool: ``(output object, is_error)``. Never raises."""
+    """Run a tool, or an old tool name (an alias): ``(output object, is_error)``. Never raises."""
     t0 = time.monotonic()
     try:
-        _forbid_reviewed(name, arguments)
-        validate_args(name, arguments)
-        out = _finalize(name, HANDLERS[name](env, ms, arguments))
+        tool, args = resolve_call(name, arguments)
+        op = schemas.operation(tool, args)
+        out = _finalize(op, HANDLERS[op](env, ms, args))
         return out, False
     except ServiceError as exc:
         err = exc.to_dict()

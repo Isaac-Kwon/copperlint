@@ -1,5 +1,5 @@
 ---
-translates: 939828b8a718
+translates: abcc98014912
 ---
 
 # Daemon und MCP für Coding-Agenten
@@ -64,21 +64,25 @@ Sie einen dieser beiden Wege:
 Starten Sie danach eine neue Claude-Code-Sitzung, oder wählen Sie copperlint in `/mcp` und verbinden Sie es neu. `/mcp`
 listet den Server und seinen Zustand.
 
-Der Server bietet 33 Tools:
+Der Server bietet 27 Tools:
 
 | Gruppe | Tools |
 | --- | --- |
 | Sitzungen | `list_sessions`, `open_session`, `get_board_summary` |
-| Lesen | `get_lint_report`, `get_violation`, `get_components`, `get_pins`, `get_facts`, `get_board_digest`, `get_project_docs`, `get_netgraph` |
-| Ändern | `preview_actions`, `apply_actions`, `apply_fix`, `begin`, `commit`, `rollback`, `revert_to` |
-| KiCad | `render_overlays`, `clear_overlays`, `select_in_kicad`, `export_copy` |
+| Lesen | `get_lint_report` (`violation`: ein Befund vollständig), `get_components`, `get_pins`, `get_facts`, `get_board_digest`, `get_project_docs`, `get_netgraph` |
+| Ändern | `apply_actions` (`dry_run`: nur Vorschau), `apply_fix`, `transaction` (`op`: begin, commit, rollback, revert) |
+| KiCad | `overlays` (`op`: render, clear), `select_in_kicad`, `export_copy` |
 | Ablauf und Jobs | `get_flow`, `run_placer`, `run_drc`, `get_job`, `cancel_job`, `request_human_checkpoint` |
 | Planung | `get_planner_context`, `propose_intent`, `get_assembly`, `assembly_step`, `propose_assembly` |
 
-Agenten optimieren nur, was der Bericht misst. `preview_actions` ist ein Probelauf mit dem Score vor und nach der Änderung;
-`apply_actions` führt einen Schritt aus (ein Undo-Eintrag in KiCad) und lehnt einen Satz von Aktionen ab, der die Anzahl der HARD-Verletzungen erhöhen
-würde, sofern nicht anders angegeben; `commit` rollt die gesamte Transaktion zurück, wenn die Anzahl der HARD-Verletzungen
-gestiegen ist. Gesperrte und fixierte Footprints werden nie verschoben, und eine Offline-Sitzung schreibt ausschließlich über
+Tools, die sich nur in einem Argument unterschieden, sind ein Tool mit diesem Argument. Die alten Namen
+(`get_violation`, `preview_actions`, `begin`, `commit`, `rollback`, `revert_to`, `render_overlays`, `clear_overlays`) stehen nicht mehr in der Liste,
+ein Aufruf mit ihnen funktioniert aber weiter mit den alten Argumenten, sodass gespeicherte Prompts und Skripte weiterlaufen.
+
+Agenten optimieren nur, was der Bericht misst. `apply_actions` mit `dry_run: true` ist ein Probelauf mit dem Score vor und
+nach der Änderung; ohne es führt `apply_actions` einen Schritt aus (ein Undo-Eintrag in KiCad) und lehnt einen Satz von
+Aktionen ab, der die Anzahl der HARD-Verletzungen erhöhen würde, sofern nicht anders angegeben; `transaction` `commit` rollt
+die gesamte Transaktion zurück, wenn die Anzahl der HARD-Verletzungen gestiegen ist. Gesperrte und fixierte Footprints werden nie verschoben, und eine Offline-Sitzung schreibt ausschließlich über
 `export_copy` in einen neuen Ordner.
 
 Die Planungs-Tools gehören zum [Planner-Agenten](planner.md): `get_planner_context` liefert die Bauteile, Datenblätter und

@@ -422,7 +422,7 @@ def _try_step(
     """Preview, then begin / apply / commit. Returns ``(outcome, detail)``; the board is unchanged unless
     the outcome is ``applied``."""
     try:
-        pv = tools.call("preview_actions", {**sess, "actions": actions})
+        pv = tools.call("apply_actions", {**sess, "actions": actions, "dry_run": True})
     except ToolError as exc:
         return "rejected", {"why": f"preview failed: {exc.message}"[:200]}
     if pv.get("refused"):
@@ -435,7 +435,7 @@ def _try_step(
         return "rejected", {**detail, "why": "it does not improve the score"}
     hash_before = str(pv.get("state_hash_before") or state_hash)
     try:
-        tools.call("begin", {**sess, "label": "agent-place step"})
+        tools.call("transaction", {**sess, "op": "begin", "label": "agent-place step"})
     except ToolError as exc:
         return "rejected", {**detail, "why": f"cannot open a transaction: {exc.message}"[:200]}
     try:
@@ -457,7 +457,7 @@ def _try_step(
             "why": "the applied result did not improve; rolled back",
         }
     try:
-        cm = tools.call("commit", dict(sess))
+        cm = tools.call("transaction", {**sess, "op": "commit"})
     except ToolError as exc:
         _rollback(tools, sess)
         return "rejected", {**detail, "why": f"commit failed: {exc.message}"[:200]}
@@ -468,7 +468,7 @@ def _try_step(
 
 def _rollback(tools: Tools, sess: JsonDict) -> None:
     try:
-        tools.call("rollback", dict(sess))
+        tools.call("transaction", {**sess, "op": "rollback"})
     except ToolError:
         pass
 

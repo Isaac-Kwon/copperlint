@@ -31,15 +31,15 @@ invent requirements: you move parts until the report is better, in small undoabl
    `cancel_job` stops it; it lands as one undoable step. Use `mode: "improve"` on a placed board. Then polish by hand. For
    a handful of findings, hand steps are cheaper and keep your changes small. The whole schematic-to-board
    sequence is the `copperlint-flow` skill.
-4. **Preview.** Pass a fix entry (or a `group_fixes` entry) unchanged to `preview_actions`. Fix entries marked
-   `executable: false` are not actions. Read `delta`, `improves`, `would_raise_hard`, `legalise_failed_refs`
+4. **Preview.** Pass a fix entry (or a `group_fixes` entry) unchanged to `apply_actions {actions, dry_run: true}`;
+   a dry run changes nothing. Fix entries marked `executable: false` are not actions. Read `delta`, `improves`, `would_raise_hard`, `legalise_failed_refs`
    and the `violations.new` list: a step that fixes one finding and creates three is not progress.
 5. **Apply.** `apply_actions {actions, expected_state_hash}` with the hash from your last read. On
    `stale_state` re-read; do not retry with the new hash blindly. `applied: false` means nothing changed.
    Parts that belong together (a crystal and its load caps, one IC's decaps) go in one call.
-6. **Group.** Use `begin` / `commit` when several steps are one idea (one IC's whole decoupling set). `commit`
-   rolls back by itself if HARD rose; `rollback` or `revert_to` undoes your own steps. Do not leave a
-   transaction open when you finish.
+6. **Group.** Use `transaction {op: "begin"}` / `{op: "commit"}` when several steps are one idea (one IC's whole
+   decoupling set). `commit` rolls back by itself if HARD rose; `{op: "rollback"}` or `{op: "revert", checkpoint}`
+   undoes your own steps. Do not leave a transaction open when you finish.
 7. **Repeat from 2** with the new report.
 
 ## When to stop

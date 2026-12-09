@@ -46,8 +46,14 @@ def test_prompt_texts_only_name_real_tools_and_agree_with_the_instructions() -> 
     for name in ("get_planner_context", "propose_intent"):
         assert name in plan and name in tools
     place = prompts.get_prompt("place_board", {})["messages"][0]["content"]["text"]
-    for name in ("preview_actions", "apply_actions", "get_lint_report", "export_copy"):
+    for name in ("apply_actions", "get_lint_report", "export_copy", "transaction"):
         assert name in place and name in tools
+    assert "dry_run:true" in place and "dry_run:true" in INSTRUCTIONS
+    # the merged tools' old names are not taught any more (begin, commit, rollback are op values now)
+    for old in (n for n in schemas.ALIASES if "_" in n):
+        for p in prompts.PROMPTS:
+            assert old not in prompts.get_prompt(p.name, {})["messages"][0]["content"]["text"], (p.name, old)
+        assert old not in INSTRUCTIONS, old
     assert "expected_state_hash" in place
 
 

@@ -1,5 +1,5 @@
 ---
-translates: 939828b8a718
+translates: abcc98014912
 ---
 
 # 데몬과 코딩 에이전트용 MCP
@@ -61,20 +61,25 @@ Claude Code의 `/mcp`는 이미 등록된 서버를 다시 연결하거나 켜�
 그다음 Claude Code 세션을 새로 열거나, `/mcp`에서 copperlint를 선택해 다시 연결합니다. `/mcp`에서 등록된 서버와 연결
 상태를 확인할 수 있습니다.
 
-서버는 33개의 도구를 제공합니다.
+서버는 27개의 도구를 제공합니다.
 
 | 그룹 | 도구 |
 | --- | --- |
 | 세션 | `list_sessions`, `open_session`, `get_board_summary` |
-| 읽기 | `get_lint_report`, `get_violation`, `get_components`, `get_pins`, `get_facts`, `get_board_digest`, `get_project_docs`, `get_netgraph` |
-| 변경 | `preview_actions`, `apply_actions`, `apply_fix`, `begin`, `commit`, `rollback`, `revert_to` |
-| KiCad | `render_overlays`, `clear_overlays`, `select_in_kicad`, `export_copy` |
+| 읽기 | `get_lint_report` (`violation`: 위반 하나 자세히 보기), `get_components`, `get_pins`, `get_facts`, `get_board_digest`, `get_project_docs`, `get_netgraph` |
+| 변경 | `apply_actions` (`dry_run`: 미리보기만), `apply_fix`, `transaction` (`op`: begin, commit, rollback, revert) |
+| KiCad | `overlays` (`op`: render, clear), `select_in_kicad`, `export_copy` |
 | 흐름과 작업 | `get_flow`, `run_placer`, `run_drc`, `get_job`, `cancel_job`, `request_human_checkpoint` |
 | 계획 | `get_planner_context`, `propose_intent`, `get_assembly`, `assembly_step`, `propose_assembly` |
 
-에이전트는 리포트가 측정하는 것만 최적화합니다. `preview_actions`는 적용 전후 점수를 보여주는 드라이런입니다.
-`apply_actions`는 한 단계(KiCad에서는 실행 취소(undo) 항목 하나)를 적용하며, 별도 지시가 없으면 HARD 개수를 늘리는 집합은
-거부합니다. `commit`은 HARD 개수가 늘었으면 트랜잭션 전체를 롤백합니다. 잠겼거나 보류(hold)된 풋프린트는 절대 이동하지
+인자 하나만 다르던 도구들은 그 인자를 받는 도구 하나로 합쳤습니다. 예전 이름
+(`get_violation`, `preview_actions`, `begin`, `commit`, `rollback`, `revert_to`, `render_overlays`, `clear_overlays`)은 목록에 나오지 않지만,
+예전 인자로 그대로 호출할 수 있으므로 저장해 둔 프롬프트와 스크립트는 계속 동작합니다.
+
+에이전트는 리포트가 측정하는 것만 최적화합니다. `apply_actions`에 `dry_run: true`를 주면 아무것도 바꾸지 않고 적용
+전후 점수만 보여 주는 드라이런이 됩니다. 이 인자가 없으면 `apply_actions`는 한 단계(KiCad에서는 실행 취소(undo) 항목 하나)를 적용하며, 별도
+지시가 없으면 HARD 개수를 늘리는 집합은 거부합니다. `transaction`의 `commit`은 HARD 개수가 늘었으면 트랜잭션 전체를
+롤백합니다. 잠겼거나 보류(hold)된 풋프린트는 절대 이동하지
 않으며, 오프라인 세션은 `export_copy`를 통해 새 폴더에만 저장합니다.
 
 계획 도구는 [플래너 에이전트](planner.md)가 사용합니다. `get_planner_context`는 부품, 데이터시트, 아직 답이 없는 질문을

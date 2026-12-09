@@ -1,5 +1,5 @@
 ---
-translates: 939828b8a718
+translates: abcc98014912
 ---
 
 # Daemon e MCP per agenti di coding
@@ -63,20 +63,25 @@ non trova `claude` (per esempio quando usi solo l'estensione di VS Code), usa un
 Poi avvia una nuova sessione di Claude Code, oppure scegli copperlint in `/mcp` e ricollegalo. `/mcp` elenca il server e
 il suo stato.
 
-Il server offre 33 strumenti:
+Il server offre 27 strumenti:
 
 | Gruppo | Strumenti |
 | --- | --- |
 | Sessioni | `list_sessions`, `open_session`, `get_board_summary` |
-| Lettura | `get_lint_report`, `get_violation`, `get_components`, `get_pins`, `get_facts`, `get_board_digest`, `get_project_docs`, `get_netgraph` |
-| Modifica | `preview_actions`, `apply_actions`, `apply_fix`, `begin`, `commit`, `rollback`, `revert_to` |
-| KiCad | `render_overlays`, `clear_overlays`, `select_in_kicad`, `export_copy` |
+| Lettura | `get_lint_report` (`violation`: una violazione completa), `get_components`, `get_pins`, `get_facts`, `get_board_digest`, `get_project_docs`, `get_netgraph` |
+| Modifica | `apply_actions` (`dry_run`: solo anteprima), `apply_fix`, `transaction` (`op`: begin, commit, rollback, revert) |
+| KiCad | `overlays` (`op`: render, clear), `select_in_kicad`, `export_copy` |
 | Flusso e job | `get_flow`, `run_placer`, `run_drc`, `get_job`, `cancel_job`, `request_human_checkpoint` |
 | Pianificazione | `get_planner_context`, `propose_intent`, `get_assembly`, `assembly_step`, `propose_assembly` |
 
-Gli agenti ottimizzano solo ciò che il report misura. `preview_actions` è una simulazione (dry run) con il punteggio prima e dopo;
-`apply_actions` applica un passaggio (una voce di annullamento in KiCad) e rifiuta un insieme di azioni che farebbe aumentare il numero di violazioni HARD, salvo
-indicazione contraria; `commit` esegue il rollback dell'intera transazione se il numero di violazioni HARD è aumentato. I footprint bloccati o trattenuti non vengono mai
+Gli strumenti che differivano solo per un argomento sono diventati un unico strumento con quell'argomento. I vecchi nomi
+(`get_violation`, `preview_actions`, `begin`, `commit`, `rollback`, `revert_to`, `render_overlays`, `clear_overlays`) non sono più elencati,
+ma una chiamata con uno di essi funziona ancora con i vecchi argomenti, quindi prompt e script salvati continuano a funzionare.
+
+Gli agenti ottimizzano solo ciò che il report misura. `apply_actions` con `dry_run: true` è una simulazione (dry run) con il
+punteggio prima e dopo; senza, `apply_actions` applica un passaggio (una voce di annullamento in KiCad) e rifiuta un insieme
+di azioni che farebbe aumentare il numero di violazioni HARD, salvo indicazione contraria; `transaction` `commit` esegue il
+rollback dell'intera transazione se il numero di violazioni HARD è aumentato. I footprint bloccati o trattenuti non vengono mai
 spostati; una sessione offline scrive solo in una nuova cartella tramite `export_copy`.
 
 Gli strumenti di pianificazione appartengono all'[agente planner](planner.md): `get_planner_context` restituisce i componenti, i datasheet e

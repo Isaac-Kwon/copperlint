@@ -6,16 +6,11 @@
     },
     "description": "List open board sessions (id, mode, board, connection, score, txn_open).",
     "inputSchema": {
-      "$defs": {
-        "session": {
-          "pattern": "^s[1-9][0-9]{0,5}$",
-          "type": "string"
-        }
-      },
       "additionalProperties": false,
       "properties": {
         "session": {
-          "$ref": "#/$defs/session"
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
         }
       },
       "type": "object"
@@ -29,14 +24,8 @@
       "openWorldHint": false,
       "readOnlyHint": false
     },
-    "description": "Open a board session: live (KiCad socket) or offline (board_path, intent_path?). project_exclusions (default true) applies the project's DRC exclusions as exempt HARD-OVERLAP pairs. Returns the summary. An open board gives its session back (already_open, unapplied_edits, note); fresh: true closes it and reads the file again.",
+    "description": "Open a board session: live (KiCad socket) or offline (board_path, intent_path?). Returns the summary. An open board gives its session back (already_open, unapplied_edits, note); fresh: true closes it and reads the file again.",
     "inputSchema": {
-      "$defs": {
-        "session": {
-          "pattern": "^s[1-9][0-9]{0,5}$",
-          "type": "string"
-        }
-      },
       "additionalProperties": false,
       "allOf": [
         {
@@ -86,7 +75,8 @@
           "type": "boolean"
         },
         "session": {
-          "$ref": "#/$defs/session"
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
         }
       },
       "required": [
@@ -103,16 +93,11 @@
     },
     "description": "Board counts, connection, score, open transaction, checkpoints and the step budgets left.",
     "inputSchema": {
-      "$defs": {
-        "session": {
-          "pattern": "^s[1-9][0-9]{0,5}$",
-          "type": "string"
-        }
-      },
       "additionalProperties": false,
       "properties": {
         "session": {
-          "$ref": "#/$defs/session"
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
         }
       },
       "type": "object"
@@ -124,7 +109,7 @@
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Lint report. Summary: by_rule (rules with findings), clean_rules (found nothing), inactive_rules (could not run), unjudged (parts a rule skipped). Violations fixable first, 6000 chars a page: follow page.next_cursor. Filters: tier, rule, refs, priority, actionable_only; since_hash adds new/resolved/changed. stale_routing: routing findings on parts moved since open (still counted). group_fixes (first page): one action set per rule whose findings repeat one fix, for preview_actions. view=\"summary\": under 1 kB (counts by tier and rule, outline-finding parts, top 10 parts); use it first on a big board. A cursor takes no other argument.",
+    "description": "Lint report. Summary: by_rule (rules with findings), clean_rules (found nothing), inactive_rules (could not run), unjudged (parts a rule skipped). Violations fixable first, 6000 chars a page: follow page.next_cursor. Filters: tier, rule, refs, priority, actionable_only; since_hash adds new/resolved/changed. stale_routing: routing findings on parts moved since open (still counted). group_fixes (first page): one action set per rule whose findings repeat one fix, for apply_actions. view=\"summary\": under 1 kB (counts by tier and rule, outline-finding parts, top 10 parts); use it first on a big board. A cursor takes no other argument. violation: <id> alone (since_hash: did it exist there) gives that finding in full (ids, nets, pins) with its fixes; apply_fix takes the fix index, a fix with group moves its parts together (actions).",
     "inputSchema": {
       "$defs": {
         "cursor": {
@@ -141,8 +126,8 @@
           "minLength": 1,
           "type": "string"
         },
-        "session": {
-          "pattern": "^s[1-9][0-9]{0,5}$",
+        "violationId": {
+          "pattern": "^[A-Z][A-Za-z0-9_-]*:[0-9a-f]{12}$",
           "type": "string"
         }
       },
@@ -185,7 +170,8 @@
           "type": "array"
         },
         "session": {
-          "$ref": "#/$defs/session"
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
         },
         "since_hash": {
           "$ref": "#/$defs/hash"
@@ -208,51 +194,14 @@
             "full",
             "summary"
           ]
+        },
+        "violation": {
+          "$ref": "#/$defs/violationId"
         }
       },
       "type": "object"
     },
     "name": "get_lint_report"
-  },
-  {
-    "annotations": {
-      "openWorldHint": false,
-      "readOnlyHint": true
-    },
-    "description": "One violation in full (ids, nets, pins) with its fixes; apply_fix takes the fix index. A fix with group moves several parts together (actions lists them).",
-    "inputSchema": {
-      "$defs": {
-        "hash": {
-          "pattern": "^sha256:[0-9a-f]{64}$",
-          "type": "string"
-        },
-        "session": {
-          "pattern": "^s[1-9][0-9]{0,5}$",
-          "type": "string"
-        },
-        "violationId": {
-          "pattern": "^[A-Z][A-Za-z0-9_-]*:[0-9a-f]{12}$",
-          "type": "string"
-        }
-      },
-      "additionalProperties": false,
-      "properties": {
-        "id": {
-          "$ref": "#/$defs/violationId"
-        },
-        "session": {
-          "$ref": "#/$defs/session"
-        },
-        "state_hash": {
-          "$ref": "#/$defs/hash"
-        }
-      },
-      "required": [
-        "id"
-      ],
-      "type": "object"
-    },
-    "name": "get_violation"
   },
   {
     "annotations": {
@@ -275,10 +224,6 @@
         "ref": {
           "maxLength": 64,
           "minLength": 1,
-          "type": "string"
-        },
-        "session": {
-          "pattern": "^s[1-9][0-9]{0,5}$",
           "type": "string"
         }
       },
@@ -321,7 +266,8 @@
           "type": "array"
         },
         "session": {
-          "$ref": "#/$defs/session"
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
         }
       },
       "type": "object"
@@ -344,10 +290,6 @@
         "ref": {
           "maxLength": 64,
           "minLength": 1,
-          "type": "string"
-        },
-        "session": {
-          "pattern": "^s[1-9][0-9]{0,5}$",
           "type": "string"
         }
       },
@@ -377,7 +319,8 @@
           "$ref": "#/$defs/ref"
         },
         "session": {
-          "$ref": "#/$defs/session"
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
         }
       },
       "type": "object"
@@ -395,10 +338,6 @@
         "cursor": {
           "maxLength": 256,
           "minLength": 1,
-          "type": "string"
-        },
-        "session": {
-          "pattern": "^s[1-9][0-9]{0,5}$",
           "type": "string"
         }
       },
@@ -419,7 +358,8 @@
           "type": "array"
         },
         "session": {
-          "$ref": "#/$defs/session"
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
         }
       },
       "type": "object"
@@ -428,90 +368,12 @@
   },
   {
     "annotations": {
-      "openWorldHint": false,
-      "readOnlyHint": true
-    },
-    "description": "Dry run, nothing changes: resolved moves, score before/after, would_raise_hard, legalise_failed (+ refs), violation diff. Actions are report fix entries (not those with executable:false).",
-    "inputSchema": {
-      "$defs": {
-        "action": {
-          "additionalProperties": false,
-          "description": "Like a fix entry; part by ref or id. args: move_to {x_mm,y_mm,rot_deg?}; nudge|move_inward|move_out {dx_mm,dy_mm}; rotate {rot_deg}; place_adjacent {target_ref|target_id,target_pin?,side?}; swap {target_ref|target_id}; snap_to_edge {side}; legalise {max_radius_mm?}; lock {}.",
-          "properties": {
-            "args": {
-              "type": "object"
-            },
-            "tool": {
-              "enum": [
-                "move_to",
-                "nudge",
-                "move_inward",
-                "move_out",
-                "rotate",
-                "place_adjacent",
-                "swap",
-                "snap_to_edge",
-                "legalise",
-                "lock",
-                "flip",
-                "pack_and_lock_group",
-                "resize_outline",
-                "adjust_region",
-                "run_placer"
-              ]
-            }
-          },
-          "required": [
-            "tool",
-            "args"
-          ],
-          "type": "object"
-        },
-        "hash": {
-          "pattern": "^sha256:[0-9a-f]{64}$",
-          "type": "string"
-        },
-        "session": {
-          "pattern": "^s[1-9][0-9]{0,5}$",
-          "type": "string"
-        }
-      },
-      "additionalProperties": false,
-      "properties": {
-        "actions": {
-          "items": {
-            "$ref": "#/$defs/action"
-          },
-          "maxItems": 20,
-          "minItems": 1,
-          "type": "array"
-        },
-        "auto_legalise": {
-          "default": true,
-          "type": "boolean"
-        },
-        "expected_state_hash": {
-          "$ref": "#/$defs/hash"
-        },
-        "session": {
-          "$ref": "#/$defs/session"
-        }
-      },
-      "required": [
-        "actions"
-      ],
-      "type": "object"
-    },
-    "name": "preview_actions"
-  },
-  {
-    "annotations": {
       "destructiveHint": false,
       "idempotentHint": false,
       "openWorldHint": false,
       "readOnlyHint": false
     },
-    "description": "Apply actions as ONE step (one KiCad undo entry). A bad action, or one raising HARD without allow_hard_increase, is refused and nothing runs. Without begin it is its own transaction through the HARD gate. Result: applied, txn_state, state_hash_after and score_after (the board now), predicted. Pass expected_state_hash from your last read.",
+    "description": "Apply actions (report fix entries, not those with executable:false) as ONE step (one KiCad undo entry). dry_run: nothing changes; gives the resolved moves, score before/after, would_raise_hard, legalise_failed (+ refs) and the violation diff. A bad action, or one raising HARD without allow_hard_increase, is refused and nothing runs. Outside a transaction it is its own, through the HARD gate. Result: applied, txn_state, state_hash_after and score_after (the board now), predicted. Pass expected_state_hash from your last read.",
     "inputSchema": {
       "$defs": {
         "action": {
@@ -549,10 +411,6 @@
         },
         "hash": {
           "pattern": "^sha256:[0-9a-f]{64}$",
-          "type": "string"
-        },
-        "session": {
-          "pattern": "^s[1-9][0-9]{0,5}$",
           "type": "string"
         }
       },
@@ -574,6 +432,10 @@
           "default": true,
           "type": "boolean"
         },
+        "dry_run": {
+          "default": false,
+          "type": "boolean"
+        },
         "expected_state_hash": {
           "$ref": "#/$defs/hash"
         },
@@ -582,7 +444,8 @@
           "type": "string"
         },
         "session": {
-          "$ref": "#/$defs/session"
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
         }
       },
       "required": [
@@ -604,10 +467,6 @@
       "$defs": {
         "hash": {
           "pattern": "^sha256:[0-9a-f]{64}$",
-          "type": "string"
-        },
-        "session": {
-          "pattern": "^s[1-9][0-9]{0,5}$",
           "type": "string"
         },
         "violationId": {
@@ -639,7 +498,8 @@
           "type": "integer"
         },
         "session": {
-          "$ref": "#/$defs/session"
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
         },
         "violation_id": {
           "$ref": "#/$defs/violationId"
@@ -659,109 +519,37 @@
       "openWorldHint": false,
       "readOnlyHint": false
     },
-    "description": "Open a transaction to commit or roll back several steps together.",
+    "description": "Group steps: begin (label) opens one and sets a checkpoint; commit (rolled back when the HARD count rose); rollback (one compensating commit); revert to a checkpoint (compensating, HARD gated; parts the user touched since are conflict_refs).",
     "inputSchema": {
-      "$defs": {
-        "session": {
-          "pattern": "^s[1-9][0-9]{0,5}$",
-          "type": "string"
-        }
-      },
-      "additionalProperties": false,
-      "properties": {
-        "label": {
-          "maxLength": 80,
-          "type": "string"
-        },
-        "session": {
-          "$ref": "#/$defs/session"
-        }
-      },
-      "type": "object"
-    },
-    "name": "begin"
-  },
-  {
-    "annotations": {
-      "destructiveHint": false,
-      "idempotentHint": false,
-      "openWorldHint": false,
-      "readOnlyHint": false
-    },
-    "description": "Commit the open transaction; rolled back when the HARD count rose.",
-    "inputSchema": {
-      "$defs": {
-        "session": {
-          "pattern": "^s[1-9][0-9]{0,5}$",
-          "type": "string"
-        }
-      },
-      "additionalProperties": false,
-      "properties": {
-        "session": {
-          "$ref": "#/$defs/session"
-        }
-      },
-      "type": "object"
-    },
-    "name": "commit"
-  },
-  {
-    "annotations": {
-      "destructiveHint": false,
-      "idempotentHint": false,
-      "openWorldHint": false,
-      "readOnlyHint": false
-    },
-    "description": "Roll back the open transaction with one compensating commit.",
-    "inputSchema": {
-      "$defs": {
-        "session": {
-          "pattern": "^s[1-9][0-9]{0,5}$",
-          "type": "string"
-        }
-      },
-      "additionalProperties": false,
-      "properties": {
-        "session": {
-          "$ref": "#/$defs/session"
-        }
-      },
-      "type": "object"
-    },
-    "name": "rollback"
-  },
-  {
-    "annotations": {
-      "destructiveHint": false,
-      "idempotentHint": false,
-      "openWorldHint": false,
-      "readOnlyHint": false
-    },
-    "description": "Go back to a checkpoint (compensating transaction, HARD gated); parts the user touched since are conflict_refs.",
-    "inputSchema": {
-      "$defs": {
-        "session": {
-          "pattern": "^s[1-9][0-9]{0,5}$",
-          "type": "string"
-        }
-      },
       "additionalProperties": false,
       "properties": {
         "checkpoint": {
           "minimum": 0,
           "type": "integer"
         },
+        "label": {
+          "maxLength": 80,
+          "type": "string"
+        },
+        "op": {
+          "enum": [
+            "begin",
+            "commit",
+            "rollback",
+            "revert"
+          ]
+        },
         "session": {
-          "$ref": "#/$defs/session"
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
         }
       },
       "required": [
-        "checkpoint"
+        "op"
       ],
       "type": "object"
     },
-    "name": "revert_to"
+    "name": "transaction"
   },
   {
     "annotations": {
@@ -770,16 +558,16 @@
       "openWorldHint": false,
       "readOnlyHint": false
     },
-    "description": "Draw violation markers on the overlay layer the human chose.",
+    "description": "render: draw violation markers (tiers, rules, top) on the overlay layer the human chose. clear: remove every copperlint marker; other items are untouched.",
     "inputSchema": {
-      "$defs": {
-        "session": {
-          "pattern": "^s[1-9][0-9]{0,5}$",
-          "type": "string"
-        }
-      },
       "additionalProperties": false,
       "properties": {
+        "op": {
+          "enum": [
+            "render",
+            "clear"
+          ]
+        },
         "rules": {
           "items": {
             "type": "string"
@@ -788,7 +576,8 @@
           "type": "array"
         },
         "session": {
-          "$ref": "#/$defs/session"
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
         },
         "tiers": {
           "items": {
@@ -806,34 +595,12 @@
           "type": "integer"
         }
       },
+      "required": [
+        "op"
+      ],
       "type": "object"
     },
-    "name": "render_overlays"
-  },
-  {
-    "annotations": {
-      "destructiveHint": false,
-      "idempotentHint": true,
-      "openWorldHint": false,
-      "readOnlyHint": false
-    },
-    "description": "Remove every copperlint overlay marker; other items are untouched.",
-    "inputSchema": {
-      "$defs": {
-        "session": {
-          "pattern": "^s[1-9][0-9]{0,5}$",
-          "type": "string"
-        }
-      },
-      "additionalProperties": false,
-      "properties": {
-        "session": {
-          "$ref": "#/$defs/session"
-        }
-      },
-      "type": "object"
-    },
-    "name": "clear_overlays"
+    "name": "overlays"
   },
   {
     "annotations": {
@@ -854,10 +621,6 @@
         "ref": {
           "maxLength": 64,
           "minLength": 1,
-          "type": "string"
-        },
-        "session": {
-          "pattern": "^s[1-9][0-9]{0,5}$",
           "type": "string"
         },
         "violationId": {
@@ -899,7 +662,8 @@
           "type": "array"
         },
         "session": {
-          "$ref": "#/$defs/session"
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
         },
         "violation_id": {
           "$ref": "#/$defs/violationId"
@@ -922,16 +686,11 @@
     },
     "description": "Start a kicad-cli DRC job on a temporary copy; poll get_job.",
     "inputSchema": {
-      "$defs": {
-        "session": {
-          "pattern": "^s[1-9][0-9]{0,5}$",
-          "type": "string"
-        }
-      },
       "additionalProperties": false,
       "properties": {
         "session": {
-          "$ref": "#/$defs/session"
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
         }
       },
       "type": "object"
@@ -945,16 +704,11 @@
     },
     "description": "Stages from schematic to placed board: status of each, the current one, how to do it. Start here on a new board. Long answers cut the actions of other stages (trimmed); stage: <id> gives one in full.",
     "inputSchema": {
-      "$defs": {
-        "session": {
-          "pattern": "^s[1-9][0-9]{0,5}$",
-          "type": "string"
-        }
-      },
       "additionalProperties": false,
       "properties": {
         "session": {
-          "$ref": "#/$defs/session"
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
         },
         "stage": {
           "maxLength": 20,
@@ -988,10 +742,6 @@
         "ref": {
           "maxLength": 64,
           "minLength": 1,
-          "type": "string"
-        },
-        "session": {
-          "pattern": "^s[1-9][0-9]{0,5}$",
           "type": "string"
         }
       },
@@ -1061,7 +811,8 @@
           "type": "integer"
         },
         "session": {
-          "$ref": "#/$defs/session"
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
         },
         "slack": {
           "default": "plan",
@@ -1088,12 +839,6 @@
     },
     "description": "Status and result of a job (DRC, placer or human checkpoint). Do not poll: wait_s (0-60) blocks until the status or the stage changes or the time is up, then answers. A running placer job carries progress.",
     "inputSchema": {
-      "$defs": {
-        "session": {
-          "pattern": "^s[1-9][0-9]{0,5}$",
-          "type": "string"
-        }
-      },
       "additionalProperties": false,
       "properties": {
         "job": {
@@ -1101,7 +846,8 @@
           "type": "string"
         },
         "session": {
-          "$ref": "#/$defs/session"
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
         },
         "wait_s": {
           "default": 0,
@@ -1126,12 +872,6 @@
     },
     "description": "Stop a running job: a placer job at its next budget check (nothing applied), an assembly auto job before its next step (steps taken stay). A finished job is returned as it is.",
     "inputSchema": {
-      "$defs": {
-        "session": {
-          "pattern": "^s[1-9][0-9]{0,5}$",
-          "type": "string"
-        }
-      },
       "additionalProperties": false,
       "properties": {
         "job": {
@@ -1139,7 +879,8 @@
           "type": "string"
         },
         "session": {
-          "$ref": "#/$defs/session"
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
         }
       },
       "required": [
@@ -1158,12 +899,6 @@
     },
     "description": "Ask the human to look and decide (CP2, CP3, review); poll get_job.",
     "inputSchema": {
-      "$defs": {
-        "session": {
-          "pattern": "^s[1-9][0-9]{0,5}$",
-          "type": "string"
-        }
-      },
       "additionalProperties": false,
       "properties": {
         "kind": {
@@ -1179,7 +914,8 @@
           "type": "string"
         },
         "session": {
-          "$ref": "#/$defs/session"
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
         }
       },
       "required": [
@@ -1199,12 +935,6 @@
     },
     "description": "Offline sessions: write the session's board to a new folder (never over the source).",
     "inputSchema": {
-      "$defs": {
-        "session": {
-          "pattern": "^s[1-9][0-9]{0,5}$",
-          "type": "string"
-        }
-      },
       "additionalProperties": false,
       "properties": {
         "dest_dir": {
@@ -1212,7 +942,8 @@
           "type": "string"
         },
         "session": {
-          "$ref": "#/$defs/session"
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
         }
       },
       "type": "object"
@@ -1235,10 +966,6 @@
         "ref": {
           "maxLength": 64,
           "minLength": 1,
-          "type": "string"
-        },
-        "session": {
-          "pattern": "^s[1-9][0-9]{0,5}$",
           "type": "string"
         }
       },
@@ -1263,7 +990,8 @@
           "type": "string"
         },
         "session": {
-          "$ref": "#/$defs/session"
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
         },
         "sheet": {
           "maxLength": 200,
@@ -1285,10 +1013,6 @@
         "cursor": {
           "maxLength": 256,
           "minLength": 1,
-          "type": "string"
-        },
-        "session": {
-          "pattern": "^s[1-9][0-9]{0,5}$",
           "type": "string"
         }
       },
@@ -1319,7 +1043,8 @@
           "type": "string"
         },
         "session": {
-          "$ref": "#/$defs/session"
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
         }
       },
       "type": "object"
@@ -1342,10 +1067,6 @@
         "ref": {
           "maxLength": 64,
           "minLength": 1,
-          "type": "string"
-        },
-        "session": {
-          "pattern": "^s[1-9][0-9]{0,5}$",
           "type": "string"
         }
       },
@@ -1387,7 +1108,8 @@
           ]
         },
         "session": {
-          "$ref": "#/$defs/session"
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
         },
         "sheet": {
           "maxLength": 200,
@@ -1424,10 +1146,6 @@
         },
         "hash": {
           "pattern": "^sha256:[0-9a-f]{64}$",
-          "type": "string"
-        },
-        "session": {
-          "pattern": "^s[1-9][0-9]{0,5}$",
           "type": "string"
         }
       },
@@ -1495,7 +1213,8 @@
           "type": "array"
         },
         "session": {
-          "$ref": "#/$defs/session"
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
         }
       },
       "required": [
@@ -1517,10 +1236,6 @@
       "$defs": {
         "hash": {
           "pattern": "^sha256:[0-9a-f]{64}$",
-          "type": "string"
-        },
-        "session": {
-          "pattern": "^s[1-9][0-9]{0,5}$",
           "type": "string"
         }
       },
@@ -1579,7 +1294,8 @@
           "$ref": "#/$defs/hash"
         },
         "session": {
-          "$ref": "#/$defs/session"
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
         },
         "withdraw": {
           "items": {
@@ -1608,10 +1324,6 @@
         "cursor": {
           "maxLength": 256,
           "minLength": 1,
-          "type": "string"
-        },
-        "session": {
-          "pattern": "^s[1-9][0-9]{0,5}$",
           "type": "string"
         }
       },
@@ -1658,7 +1370,8 @@
           ]
         },
         "session": {
-          "$ref": "#/$defs/session"
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
         }
       },
       "type": "object"
@@ -1677,10 +1390,6 @@
       "$defs": {
         "clusterId": {
           "pattern": "^[A-Za-z][A-Za-z0-9_.:-]{0,47}$",
-          "type": "string"
-        },
-        "session": {
-          "pattern": "^s[1-9][0-9]{0,5}$",
           "type": "string"
         },
         "stepId": {
@@ -1772,7 +1481,8 @@
           "type": "integer"
         },
         "session": {
-          "$ref": "#/$defs/session"
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
         },
         "source": {
           "enum": [
@@ -1851,10 +1561,6 @@
         "ref": {
           "maxLength": 64,
           "minLength": 1,
-          "type": "string"
-        },
-        "session": {
-          "pattern": "^s[1-9][0-9]{0,5}$",
           "type": "string"
         }
       },
@@ -2074,7 +1780,8 @@
           ]
         },
         "session": {
-          "$ref": "#/$defs/session"
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
         },
         "start": {
           "enum": [

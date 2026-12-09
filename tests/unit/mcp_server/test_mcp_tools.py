@@ -29,6 +29,7 @@ def valid_calls(env: Env, client: McpClient) -> dict[str, dict[str, Any]]:
     rep = client.ok("get_lint_report", top=1)
     vid = rep["violations"][0]["id"]
     soft = first_soft(client)["id"]
+    nudge = {"actions": [{"tool": "nudge", "args": {"ref": "C3", "dx_mm": 0.5, "dy_mm": 0}}]}
     return {
         "list_sessions": {},
         "open_session": {"mode": "offline", "board_path": str(BOARD)},
@@ -41,8 +42,8 @@ def valid_calls(env: Env, client: McpClient) -> dict[str, dict[str, Any]]:
         "get_board_digest": {"pins": False},
         "get_project_docs": {},
         "get_netgraph": {"view": "summary"},
-        "preview_actions": {"actions": [{"tool": "nudge", "args": {"ref": "C3", "dx_mm": 0.5, "dy_mm": 0}}]},
-        "apply_actions": {"actions": [{"tool": "nudge", "args": {"ref": "C3", "dx_mm": 0.5, "dy_mm": 0}}]},
+        "preview_actions": nudge,
+        "apply_actions": nudge,
         "apply_fix": {"violation_id": soft, "dry_run": True},
         "begin": {"label": "t"},
         "commit": {},
@@ -64,6 +65,10 @@ def valid_calls(env: Env, client: McpClient) -> dict[str, dict[str, Any]]:
         "assembly_step": {"answer": "skip", "step_id": "st:x:1"},
         "propose_assembly": {"start": "proposal", "dry_run": True},
     }
+
+
+"""One valid call of every operation, under the tool name it had before tools were merged (the merged tools'
+operations are hidden aliases now: ``schemas.ALIASES``)."""
 
 
 INVALID: dict[str, dict[str, Any]] = {
@@ -103,7 +108,14 @@ INVALID: dict[str, dict[str, Any]] = {
 }
 
 
-def test_all_33_tools_valid_and_invalid(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+def merged(name: str, args: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+    """The listed tool and its arguments for a call under an old name."""
+    return schemas.alias_args(name, args)
+
+
+def test_every_operation_valid_and_invalid_under_its_tool_and_its_old_name(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
     # the committed fixture board has no .kicad_pro, which the project documents tool requires
     monkeypatch.setattr("copperlint.daemon.projectdocs.project_root", lambda board: board.parent)
     c = env.client()
@@ -111,29 +123,116 @@ def test_all_33_tools_valid_and_invalid(env: Env, monkeypatch: pytest.MonkeyPatc
     env.board.overlay_layer = "User.1"
     env.board.mode = "live"  # select_in_kicad needs live
     calls = valid_calls(env, c)
-    assert set(calls) == set(schemas.TOOL_NAMES) == set(INVALID) and len(calls) == 33
+    assert set(calls) == set(schemas.OP_NAMES) == set(INVALID) and len(calls) == 33
+    assert set(schemas.ALIASES) <= set(schemas.OP_NAMES)
+    assert set(schemas.TOOL_NAMES) - set(schemas.OP_NAMES) == {"transaction", "overlays"}
+    assert len(schemas.TOOL_NAMES) == 27 and not set(schemas.TOOL_NAMES) & set(schemas.ALIASES)
     # export_copy is offline-only, so exercise it first in offline mode
     env.board.mode = "offline"
     c.ok("export_copy")
     env.board.mode = "live"
-    for name in schemas.TOOL_NAMES:
-        if name == "export_copy":
-            continue
-        if name == "revert_to":
-            c.ok("begin")
-            c.ok("rollback")
-        if name == "rollback":
-            c.ok("begin")
-        if name == "commit":
-            c.ok("begin")
-            c.ok("rollback")
-            c.ok("begin")
-        c.ok(name, **calls[name])
-        if name == "begin":
-            c.ok("rollback")
+    for old in (False, True):  # each operation through its listed tool, then through its old name
+        for name in schemas.OP_NAMES:
+            if name == "export_copy":
+                continue
+            if name == "revert_to":
+                c.ok("transaction", op="begin")
+                c.ok("transaction", op="rollback")
+            if name == "rollback":
+                c.ok("transaction", op="begin")
+            if name == "commit":
+                c.ok("transaction", op="begin")
+                c.ok("transaction", op="rollback")
+                c.ok("transaction", op="begin")
+            tool, args = (name, calls[name]) if old else merged(name, calls[name])
+            c.ok(tool, **args)
+            if name == "begin":
+                c.ok("transaction", op="rollback")
     for name, bad in INVALID.items():
-        err = c.err(name, "invalid_arguments", **bad)
-        assert err["message"] and not err["retryable"]
+        for tool, args in ((name, bad), merged(name, bad)):
+            err = c.err(tool, "invalid_arguments", **args)
+            assert err["message"] and not err["retryable"]
+
+
+def test_merged_tools_refuse_arguments_of_another_operation(client: McpClient) -> None:
+    e = client.err("transaction", "invalid_arguments", op="commit", label="x")
+    assert e["message"] == "label: not an argument of op commit"
+    e = client.err("transaction", "invalid_arguments", op="revert")
+    assert e["message"] == "checkpoint: is a required property of op revert"
+    e = client.err("transaction", "invalid_arguments", op="begin", checkpoint=1)
+    assert e["message"] == "checkpoint: not an argument of op begin"
+    e = client.err("overlays", "invalid_arguments", op="clear", top=5)
+    assert e["message"] == "top: not an argument of op clear"
+    assert "op" in client.err("overlays", "invalid_arguments")["message"]
+    vid = client.ok("get_lint_report", top=1)["violations"][0]["id"]
+    e = client.err("get_lint_report", "invalid_arguments", violation=vid, top=3)
+    assert e["message"] == "top: not an argument of violation (one finding)"
+    # the old names keep their old schemas: the selecting arguments are unknown there
+    e = client.err("preview_actions", "invalid_arguments", dry_run=False, actions=[])
+    assert e["message"].startswith("dry_run: unknown argument")
+    e = client.err("commit", "invalid_arguments", op="rollback")
+    assert e["message"].startswith("op: unknown argument")
+    e = client.err("get_violation", "invalid_arguments", id=vid, violation=vid)
+    assert e["message"].startswith("violation: unknown argument")
+
+
+def test_an_old_name_runs_the_same_operation_as_its_merged_tool(env: Env) -> None:
+    c = env.client()
+    env.open_board(c)
+    vid = c.ok("get_lint_report", top=1)["violations"][0]["id"]
+    assert c.ok("get_violation", id=vid) == c.ok("get_lint_report", violation=vid)
+    nudge = [{"tool": "nudge", "args": {"ref": "C3", "dx_mm": 0.5, "dy_mm": 0}}]
+    before = poses(env)
+    pv = c.ok("apply_actions", actions=nudge, dry_run=True)
+    assert pv == c.ok("preview_actions", actions=nudge)
+    assert "applied" not in pv and poses(env) == before  # a dry run changes nothing
+    began = c.ok("begin", label="old")
+    assert began["txn"]["state"] == "open"
+    c.err("transaction", "transaction_open", op="begin")  # one transaction, whichever name opened it
+    assert c.ok("apply_actions", actions=nudge)["applied"] is True
+    assert c.ok("transaction", op="rollback")["txn"]["state"] == "rolled_back"
+    assert poses(env) == before
+    env.board.overlay_layer = "User.1"
+    assert c.ok("render_overlays") == c.ok("overlays", op="render")
+    assert c.ok("clear_overlays") == c.ok("overlays", op="clear")
+
+
+def test_merged_operations_keep_their_write_gates(env: Env) -> None:
+    """Paused agents and report sessions refuse the writing operations of a merged tool exactly as they
+    refused the old tools, under both names; a preview stays allowed while paused."""
+    c = env.client()
+    env.open_board(c)
+    nudge = [{"tool": "nudge", "args": {"ref": "C3", "dx_mm": 0.5, "dy_mm": 0}}]
+    env.board.overlay_layer = "User.1"
+    env.board.pause_agents()
+    for tool, args in (
+        ("apply_actions", {"actions": nudge}),
+        ("overlays", {"op": "render"}),
+        ("render_overlays", {}),
+        ("overlays", {"op": "clear"}),
+        ("transaction", {"op": "revert", "checkpoint": 0}),
+        ("revert_to", {"checkpoint": 0}),
+    ):
+        c.err(tool, "paused", **args)
+    c.ok("apply_actions", actions=nudge, dry_run=True)
+    c.ok("preview_actions", actions=nudge)
+
+
+def test_calls_are_counted_by_operation(env: Env) -> None:
+    c = env.client()
+    env.open_board(c)
+    nudge = [{"tool": "nudge", "args": {"ref": "C3", "dx_mm": 0.5, "dy_mm": 0}}]
+    c.ok("apply_actions", actions=nudge, dry_run=True)
+    c.ok("preview_actions", actions=nudge)
+    c.ok("transaction", op="begin")
+    c.ok("rollback")
+    (row,) = env.daemon.mcp_sessions.snapshot()
+    assert {k: row["calls_by_tool"].get(k) for k in ("preview_actions", "begin", "rollback")} == {
+        "preview_actions": 2,
+        "begin": 1,
+        "rollback": 1,
+    }
+    assert "transaction" not in row["calls_by_tool"]
 
 
 def test_invalid_arguments_suggest_the_right_name_and_shape(client: McpClient) -> None:

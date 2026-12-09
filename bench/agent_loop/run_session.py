@@ -85,6 +85,13 @@ def _summary_score(doc: Json) -> Json | None:
     return None
 
 
+def _is_preview(step: Json) -> bool:
+    """A preview: apply_actions with dry_run (or the old preview_actions name, still accepted)."""
+    return step["tool"] == "preview_actions" or (
+        step["tool"] == "apply_actions" and step.get("args", {}).get("dry_run") is True
+    )
+
+
 def _subst(value: Any, state_hash: str) -> Any:
     if value == "$state_hash":
         return state_hash
@@ -112,14 +119,14 @@ def run(board: Path, steps: list[Json]) -> Json:
                 t0 = time.time()
                 text, is_err = client.call(step["tool"], _subst(step.get("args", {}), state_hash))
                 row: Json = {
-                    "tool": step["tool"],
+                    "tool": "preview_actions" if _is_preview(step) else step["tool"],
                     "chars": len(text),
                     "seconds": round(time.time() - t0, 3),
                     "error": is_err,
                 }
                 try:
                     doc = json.loads(text)
-                    live = "state_hash_before" if step["tool"] == "preview_actions" else "state_hash_after"
+                    live = "state_hash_before" if _is_preview(step) else "state_hash_after"
                     state_hash = doc.get(live) or doc.get("state_hash") or state_hash
                     row["score"] = doc.get("score_after") or doc.get("score") or _summary_score(doc)
                 except ValueError:

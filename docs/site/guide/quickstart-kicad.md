@@ -223,15 +223,15 @@ If your terminal does not find `claude`, or you also want the copperlint skills 
 Start the session in KiCad first (step 5), then ask Claude Code, for example:
 
 > Use copperlint. Call `list_sessions` and work in the live session that is listed (do not open a new one). Get the lint
-> report, fix the HARD findings first with `preview_actions` and `apply_actions`, and tell me what you changed.
+> report, fix the HARD findings first with `apply_actions` (a dry run first), and tell me what you changed.
 
 What you see:
 
 - Every `apply_actions` is **one KiCad commit named `copperlint: ...`**: parts move on your screen and Edit > Undo has one
   entry per step. The window's action log and history tabs list each step with the score after it.
-- A step that would raise the number of HARD findings is **refused before anything moves**. If an agent groups steps with
-  `begin` and `commit` and the HARD count is higher at the end, copperlint rolls the whole group back with one more
-  compensating commit (so that rollback is itself an undo entry).
+- A step that would raise the number of HARD findings is **refused before anything moves**. If an agent groups steps in
+  a `transaction` (begin, then commit) and the HARD count is higher at the end, copperlint rolls the whole group back
+  with one more compensating commit (so that rollback is itself an undo entry).
 - Locked footprints (locked in KiCad or by intent) and parts you moved by hand are never moved.
 - Limits: 50 steps per transaction and 1000 per agent session; after 5 non-improving steps or 3 rollbacks the agent's writes
   stop until you press *Resume agents*.

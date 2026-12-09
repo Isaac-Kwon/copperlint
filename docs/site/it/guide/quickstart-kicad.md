@@ -1,5 +1,5 @@
 ---
-translates: e0be8cd1f2e8
+translates: 1da386e0fe6e
 ---
 
 # Avvio rapido: usare copperlint dentro KiCad
@@ -228,14 +228,14 @@ Se il terminale non trova `claude`, o se vuoi anche le skill di copperlint in Cl
 Avvia prima la sessione in KiCad (passo 5), poi chiedi a Claude Code, per esempio:
 
 > Use copperlint. Call `list_sessions` and work in the live session that is listed (do not open a new one). Get the lint
-> report, fix the HARD findings first with `preview_actions` and `apply_actions`, and tell me what you changed.
+> report, fix the HARD findings first with `apply_actions` (a dry run first), and tell me what you changed.
 
 Cosa vedi:
 
 - Ogni `apply_actions` è **un commit di KiCad chiamato `copperlint: ...`**: i componenti si spostano sul tuo schermo e Modifica > Annulla ha una voce
   per ogni passaggio. I tab del registro delle azioni e della cronologia nella finestra elencano ogni passaggio con il punteggio successivo.
-- Un passaggio che farebbe aumentare il numero di segnalazioni HARD viene **rifiutato prima che qualcosa si muova**. Se un agente raggruppa i passaggi con
-  `begin` e `commit` e alla fine il numero di HARD è più alto, copperlint esegue il rollback dell'intero gruppo con un ulteriore
+- Un passaggio che farebbe aumentare il numero di segnalazioni HARD viene **rifiutato prima che qualcosa si muova**. Se un agente raggruppa i passaggi in
+  una `transaction` (begin, poi commit) e alla fine il numero di HARD è più alto, copperlint esegue il rollback dell'intero gruppo con un ulteriore
   commit di compensazione (così anche il rollback è una voce di annullamento).
 - I footprint bloccati (in KiCad o dall'intent) e i componenti che hai spostato a mano non vengono mai spostati.
 - Limiti: 50 passaggi per transazione e 1000 per sessione dell'agente; dopo 5 passaggi senza miglioramento o 3 rollback le scritture dell'agente

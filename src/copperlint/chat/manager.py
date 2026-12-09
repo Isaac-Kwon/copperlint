@@ -124,8 +124,10 @@ ROLE_TOOLS: dict[str, tuple[str, ...]] = {
         "select_in_kicad",
         "get_board_summary",
     ),
-    "flow": tuple(n for n in schemas.TOOL_NAMES if n not in ("list_sessions", "open_session")),
+    "flow": tuple(n for n in schemas.OP_NAMES if n not in ("list_sessions", "open_session")),
 }
+"""What each role may run, by operation (``schemas.operation``: the tool names from before tools were merged,
+so a role allowed to preview is not allowed to apply although both are ``apply_actions``)."""
 HIDDEN_ARGS = ("session", "allow_hard_increase", "source")
 """Never offered to the chat model: the session is fixed, a chat never asks to raise HARD, and only the
 harness says who answered a step (``source``)."""
@@ -283,14 +285,30 @@ def _inline(node: Any, defs: Mapping[str, Any], depth: int = 0) -> Any:
     return node
 
 
+def role_tools(role: str) -> list[str]:
+    """The tool names a role's model is offered, in catalogue order: a merged tool when the role may run
+    every operation of it, else the old name of each operation it may run (``preview_actions`` for ask)."""
+    ops = set(ROLE_TOOLS[role])
+    out: list[str] = []
+    for t in schemas.TOOLS:
+        mine = schemas.OPS_OF.get(t.name, (t.name,))
+        allowed = [o for o in mine if o in ops]
+        out += [t.name] if len(allowed) == len(mine) else allowed
+    return out
+
+
+def _description(name: str) -> str:
+    if name in schemas.BY_NAME:
+        return schemas.BY_NAME[name].description
+    alias = schemas.ALIASES[name]
+    return alias.description or schemas.BY_NAME[alias.tool].description
+
+
 def tool_specs(role: str) -> list[JsonDict]:
     """``{name, description, parameters}`` for the role's tools, in catalogue order."""
     out: list[JsonDict] = []
-    wanted = set(ROLE_TOOLS[role])
-    for t in schemas.TOOLS:
-        if t.name not in wanted:
-            continue
-        raw = schemas.input_schema(t.name)
+    for name in role_tools(role):
+        raw = schemas.input_schema(name)
         params: JsonDict = _inline(raw, raw.get("$defs", {}))
         props: JsonDict = params.get("properties", {})
         for k in HIDDEN_ARGS:
@@ -299,8 +317,8 @@ def tool_specs(role: str) -> list[JsonDict]:
             params["required"] = [r for r in params["required"] if r not in HIDDEN_ARGS]
             if not params["required"]:
                 del params["required"]
-        desc = t.description.replace(" without allow_hard_increase", "")
-        out.append({"name": t.name, "description": desc, "parameters": params})
+        desc = _description(name).replace(" without allow_hard_increase", "")
+        out.append({"name": name, "description": desc, "parameters": params})
     return out
 
 
@@ -421,7 +439,7 @@ class Chat:
                 "answer_mode": s.answer_mode,
                 "max_steps": s.max_steps,
             },
-            "tools": list(ROLE_TOOLS[s.role]),
+            "tools": role_tools(s.role),
         }
 
 
@@ -907,15 +925,17 @@ class ChatManager:
 
         def call(name: str, args: JsonDict) -> tuple[JsonDict, bool]:
             args = dict(args)
-            if "session" in schemas.input_schema(name).get("properties", {}):
+            known = name in schemas.BY_NAME or name in schemas.ALIASES
+            if known and "session" in schemas.input_schema(name).get("properties", {}):
                 args["session"] = chat.session
             ms = chat.ms
             ms.last_used = self.clock()
             out, is_error = self._tool_caller(self.env, ms, name, args)
+            op = schemas.operation(name, args)  # counted by operation, as the MCP endpoint does
             with ms.lock:
-                ms.tool_calls[name] = ms.tool_calls.get(name, 0) + 1
-                ms.chars_in[name] = ms.chars_in.get(name, 0) + len(_short(args))
-                ms.chars_out[name] = ms.chars_out.get(name, 0) + len(_short(out))
+                ms.tool_calls[op] = ms.tool_calls.get(op, 0) + 1
+                ms.chars_in[op] = ms.chars_in.get(op, 0) + len(_short(args))
+                ms.chars_out[op] = ms.chars_out.get(op, 0) + len(_short(out))
             self.daemon.mcp_sessions.update(ms.id, ms.accounting(self.clock()))
             return out, is_error
 
@@ -983,9 +1003,11 @@ class ChatManager:
         return args, ""
 
     def _call(self, chat: Chat, name: str, args: JsonDict) -> tuple[str, bool]:
-        if name not in ROLE_TOOLS[chat.settings.role]:
-            allowed = ", ".join(ROLE_TOOLS[chat.settings.role])
-            err = ServiceError("invalid_arguments", f"no tool {name!r} here; tools: {allowed}")
+        known = name in schemas.BY_NAME or name in schemas.ALIASES
+        op = schemas.operation(name, args)  # the role allows operations: apply_actions dry_run is a preview
+        if not known or op not in ROLE_TOOLS[chat.settings.role]:
+            allowed = ", ".join(role_tools(chat.settings.role))
+            err = ServiceError("invalid_arguments", f"no tool {op!r} here; tools: {allowed}")
             return _short(err.to_dict()), True
         args = {k: v for k, v in args.items() if k not in HIDDEN_ARGS}
         call = self._caller(chat)
