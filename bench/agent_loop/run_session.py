@@ -34,6 +34,19 @@ def _cli(*args: str, env: dict[str, str]) -> str:
     return out.stdout
 
 
+def _open_offline(port: int, token: str, board: Path) -> None:
+    """Open the board as an offline session (no window: the measured session is the agent's)."""
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=300)
+    body = json.dumps({"mode": "offline", "board_path": str(board)})
+    headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+    conn.request("POST", "/api/v1/sessions", body=body, headers=headers)
+    resp = conn.getresponse()
+    raw = resp.read()
+    conn.close()
+    if resp.status != 200:
+        raise SystemExit(f"the daemon refused the board: HTTP {resp.status} {raw[:300]!r}")
+
+
 class Client:
     def __init__(self, port: int, token: str) -> None:
         self.port, self.token = port, token
@@ -103,7 +116,7 @@ def run(board: Path, steps: list[Json]) -> Json:
         _cli("serve", "--detach", env=env)
         try:
             info = json.loads(Path(tmp, "run", "daemon.json").read_text(encoding="utf-8"))
-            _cli("app", "--print-url", str(board.resolve()), env=env)
+            _open_offline(info["port"], info["token"], board.resolve())
             client = Client(info["port"], info["token"])
             instructions = client.initialize()
             rows: list[Json] = [{"tool": "initialize", "chars": len(instructions), "seconds": 0.0}]

@@ -11,7 +11,6 @@ import json
 import os
 import shutil
 import sys
-import webbrowser
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
@@ -31,11 +30,15 @@ EXIT_OK = 0
 EXIT_ERROR = 2
 
 Notify = Callable[[str], None]
-Opener = Callable[[str], Any]
 Step = Callable[[str, str], None]
+WindowHeard = Callable[[Mapping[str, Any]], None]
 
 
 def _no_step(key: str, text: str) -> None:
+    pass
+
+
+def _no_window(answer: Mapping[str, Any]) -> None:
     pass
 
 
@@ -171,12 +174,14 @@ def run_action(
     *,
     notify: Notify = _message_box,
     warn: Notify = _warning_box,
-    opener: Opener = webbrowser.open,
     ensure: Callable[[Paths], DaemonInfo] = ensure_daemon,
     step: Step = _no_step,
+    window: WindowHeard = _no_window,
 ) -> int:
     """One toolbar action. Returns the exit code; problems are shown with ``notify``. ``step`` hears each
-    stage (key, sentence) before it starts, for the plugin's progress window."""
+    stage (key, sentence) before it starts, for the plugin's progress window; ``window`` hears the daemon's
+    answer when it opened the copperlint window (the daemon opens the browser itself; the answer holds no
+    link)."""
     env = os.environ if env is None else env
     if action not in ACTIONS:
         notify(f"unknown copperlint action {action!r}")
@@ -202,8 +207,7 @@ def run_action(
             sid = opened["session"]
         if action in ("start", "show"):
             step("window", "Opening the copperlint window")
-            url = client.call(info, "POST", "/api/v1/launch-code", {"session": sid})["url"]
-            opener(url)
+            window(client.call(info, "POST", "/api/v1/window", {"session": sid} if sid else {}))
             text = overlay_warning(opened) if sock else None
             if text:
                 warn(text)
@@ -235,14 +239,14 @@ def _emit(doc: Mapping[str, Any]) -> None:
 
 
 def run_action_with_progress(action: str, env: Mapping[str, str] | None = None) -> int:
-    """``plugin-action --progress``: like :func:`run_action`, but stages, errors and the window URL are JSON
-    lines on stdout for the progress window, which opens the URL itself. The save warning stays a box."""
+    """``plugin-action --progress``: like :func:`run_action`, but stages, errors and whether the daemon opened
+    the window are JSON lines on stdout for the progress window. The save warning stays a box."""
     code = run_action(
         action,
         env,
         notify=lambda text: _emit({"error": text}),
-        opener=lambda url: _emit({"url": url}),
         step=lambda key, text: _emit({"step": key, "text": text}),
+        window=lambda answer: _emit({"window": "opened" if answer.get("opened") else "console"}),
     )
     if code == EXIT_OK:
         _emit({"done": True})

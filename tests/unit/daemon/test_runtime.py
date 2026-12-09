@@ -93,7 +93,12 @@ def test_d1_serve_writes_daemon_json_and_answers_health(tmp_path: Path, paths: P
         if os.name != "nt":  # on Windows the venv launcher is a separate parent process
             assert doc["pid"] == srv.proc.pid
         h = client.call(info, "GET", "/api/v1/health")
-        assert h == {"instance_id": doc["instance_id"], "sessions": 0, "version": doc["version"]}
+        assert h == {
+            "instance_id": doc["instance_id"],
+            "sessions": 0,
+            "version": doc["version"],
+            "launch": "browser",
+        }
         printed = json.loads(first_line)
         assert printed == {"url": doc["url"], "pid": doc["pid"], "instance_id": doc["instance_id"]}
         assert "token" not in first_line

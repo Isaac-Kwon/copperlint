@@ -120,21 +120,23 @@ def test_s4_bearer_scheme_case_insensitive(running: Running) -> None:
 
 
 def test_s5_launch_code_single_use_and_expiry(running: Running) -> None:
-    code = running.request("POST", "/api/v1/launch-code", body={}).json()["code"]
+    code = running.server.auth.new_launch_code()
     assert running.request("GET", f"/launch?code={code}", bearer=None).status == 303
-    assert running.request("GET", f"/launch?code={code}", bearer=None).status == 403
-    code = running.request("POST", "/api/v1/launch-code", body={}).json()["code"]
-    running.clock.now += 61
+    again = running.request("GET", f"/launch?code={code}", bearer=None)
+    assert again.status == 403 and b"already used" in again.body and b"Active logins" in again.body
+    code = running.server.auth.new_launch_code()
+    running.clock.now += 21  # a code the daemon put in a browser lives about 20 s
     assert running.request("GET", f"/launch?code={code}", bearer=None).status == 403
     assert running.request("GET", "/launch", bearer=None).status == 403
     assert running.request("GET", "/launch?code=zzz", bearer=None).status == 403
 
 
-def test_s5_launch_code_only_with_bearer(running: Running) -> None:
-    assert running.request("POST", "/api/v1/launch-code", body={}, bearer=None).status == 401
+def test_s5_window_opening_only_with_bearer(running: Running) -> None:
+    assert running.request("POST", "/api/v1/window", body={}, bearer=None).status == 401
     cookie, csrf = running.login()
-    r = running.request("POST", "/api/v1/launch-code", body={}, bearer=None, cookie=cookie, csrf=csrf)
+    r = running.request("POST", "/api/v1/window", body={}, bearer=None, cookie=cookie, csrf=csrf)
     assert r.status == 401
+    assert running.request("POST", "/api/v1/launch-code", body={}).status == 404  # the old route is gone
 
 
 def test_s5_cookie_is_per_port(make_server) -> None:  # noqa: ANN001
@@ -147,7 +149,7 @@ def test_s5_cookie_is_per_port(make_server) -> None:  # noqa: ANN001
 
 
 def test_s5_launch_sets_strict_httponly_cookie(running: Running) -> None:
-    code = running.request("POST", "/api/v1/launch-code", body={}).json()["code"]
+    code = running.server.auth.new_launch_code()
     r = running.request("GET", f"/launch?code={code}", bearer=None)
     c = r.headers["Set-Cookie"]
     assert "HttpOnly" in c and "SameSite=Strict" in c and "Path=/" in c and "Secure" not in c
@@ -291,8 +293,10 @@ def test_s8_session_create_rejects_bad_paths_over_http(running: Running, tmp_pat
 
 
 def test_s9_logs_hold_no_secrets(running: Running, tmp_path: Path) -> None:
-    code = running.request("POST", "/api/v1/launch-code", body={}).json()["code"]
-    r = running.request("GET", f"/launch?code={code}", bearer=None)
+    assert running.request("POST", "/api/v1/window", body={}).status == 200
+    code = running.opener.urls[-1].split("code=", 1)[1]
+    r = running.request("GET", running.opener.path(), bearer=None)
+    assert running.request("GET", running.opener.path(), bearer=None).status == 403  # presented twice
     cookie = re.match(r"cl_ui_\d+=([^;]+)", r.headers["Set-Cookie"]).group(1)  # type: ignore[union-attr]
     csrf = running.request("GET", "/api/v1/bootstrap", bearer=None, cookie=cookie).json()["csrf"]
     secret_token = "kicad-api-token-0123456789"
@@ -316,6 +320,9 @@ def test_s9_logs_hold_no_secrets(running: Running, tmp_path: Path) -> None:
         h.flush()
     logs = "\n".join(p.read_text(encoding="utf-8") for p in running.paths.run_dir.glob("daemon.log*"))
     assert "GET /api/v1/health" in logs
+    assert (
+        "launch: opened a browser window with fake-opener" in logs and "launch code presented twice" in logs
+    )
     for secret in (running.token, cookie, csrf, code, secret_token):
         assert secret not in logs
 
@@ -350,10 +357,11 @@ def test_s11_body_limits(running: Running) -> None:
     r = running.request("POST", url, body=b" " * (2 * 1024 * 1024))
     assert r.status == 413
     assert running.request("POST", url, body=b"x" * (1024 * 1024)).status != 413
-    r = running.request("POST", "/api/v1/launch-code", body=b"{not json")
+    r = running.request("POST", "/api/v1/window", body=b"{not json")
     assert r.status == 400 and r.json()["error"]["code"] == "invalid_arguments"
-    r = running.request("POST", "/api/v1/launch-code", body=b"[1]")
+    r = running.request("POST", "/api/v1/window", body=b"[1]")
     assert r.status == 400
+    assert running.opener.urls == []
     # a 413 does not poison the next request on a new connection
     assert running.request("GET", "/api/v1/health").status == 200
 
@@ -362,7 +370,7 @@ def test_s11_body_over_limit_on_unauthenticated_request_is_401_first(running: Ru
     # The server answers before it reads the body; without a graceful close the client can lose
     # the answer to a connection reset (ConnectionAbortedError on Windows), so repeat it.
     for _ in range(25):
-        r = running.request("POST", "/api/v1/launch-code", body=b" " * (2 * 1024 * 1024), bearer=None)
+        r = running.request("POST", "/api/v1/window", body=b" " * (2 * 1024 * 1024), bearer=None)
         assert r.status == 401
 
 

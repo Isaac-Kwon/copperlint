@@ -22,6 +22,7 @@ const CONNECTION = {
 
 /** What the always-visible connection badge shows. `stream` is the state of the event stream. */
 export function connectionView(info, stream) {
+  if (stream === "signed_out") return { label: "Signed out", level: "bad", detail: "This window's login was ended in Active logins. Start again from KiCad or run copperlint app." };
   if (stream === "expired") return { label: "Login expired", level: "bad", detail: "Start again from KiCad or run copperlint app." };
   if (stream === "gone") return { label: "Daemon stopped", level: "bad", detail: "The copperlint daemon is not running." };
   const lost = stream === "lost" || stream === "connecting";
@@ -187,7 +188,7 @@ export function controlsState(info, ctx = {}) {
 export const EVENT_TYPES = [
   "hello", "connection", "state", "report", "selection", "user_changes", "revert_detected", "txn", "step",
   "busy", "agents", "overlays", "job", "command", "checkpoint_request", "file_changed", "copper_changed", "flow", "resync",
-  "bye", "chat", "assembly",
+  "bye", "chat", "assembly", "login", "login_revoked",
 ];
 
 export function newModel() {
@@ -241,6 +242,10 @@ export function logLine(type, d) {
       return `KiCad ${d.state}${d.detail ? `: ${clip(d.detail)}` : ""}`;
     case "resync":
       return "event history was too old; reloaded";
+    case "login":
+      return `window login ${d.id} started (${loginOrigin(d.origin)})`;
+    case "login_revoked":
+      return `window login ${d.login} ended${d.reason ? ` (${clip(d.reason, 80)})` : ""}`;
     default:
       return null;
   }
@@ -469,6 +474,49 @@ export function sessionFromSearch(search) {
 export function sessionLabel(info) {
   const b = info.board || {};
   return `${info.session} ${b.name || "board"} (${info.mode})`;
+}
+
+// ---- window logins ---------------------------------------------------------------------------------------
+
+const LOGIN_ORIGINS = {
+  "daemon-opened": "opened by copperlint",
+  "window-link": "link for another browser",
+  console: "link from the daemon console",
+};
+
+/** How a login's one-time link reached its browser, in words. */
+export function loginOrigin(origin) {
+  return LOGIN_ORIGINS[origin] ?? String(origin ?? "unknown");
+}
+
+/** Hours and minutes of an ISO time in the browser's time zone ("14:02"), or "-". */
+export function loginTime(iso) {
+  const d = new Date(iso);
+  if (!iso || Number.isNaN(d.getTime())) return "-";
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+/** The non-blocking notice for a login another browser just made; null for this window's own login. */
+export function loginNotice(d, me) {
+  if (!d || !d.id || d.id === me) return null;
+  return { id: d.id, text: `New window login ${d.id}, ${loginTime(d.started)} (${loginOrigin(d.origin)}). If you did not open it, sign it out.` };
+}
+
+/** Rows of the Active logins list, newest first; `me` is this window's login id. */
+export function loginRows(list, me) {
+  return [...(list || [])]
+    .sort((a, b) => String(b.started).localeCompare(String(a.started)) || String(a.id).localeCompare(String(b.id)))
+    .map((l) => ({
+      id: l.id,
+      mine: l.id === me,
+      cells: [
+        l.id === me ? `${l.id} (this window)` : l.id,
+        loginOrigin(l.origin),
+        `${loginTime(l.started)}${l.session ? `, ${l.session}` : ""}`,
+        loginTime(l.last_seen),
+        String(l.actions ?? 0),
+      ],
+    }));
 }
 
 /** Fields of an MCP accounting record for the table: [label, value]. */

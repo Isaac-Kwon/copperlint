@@ -10,7 +10,6 @@ import shutil
 import signal
 import sys
 import time
-import webbrowser
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -34,6 +33,15 @@ EXIT_OK = 0
 EXIT_ERROR = 2
 EXIT_LOCKED = 3
 STOP_TIMEOUT_S = 15.0
+CONSOLE_FLAG = "--launch-url-on-console"
+DETACHED_ENV = "COPPERLINT_DETACHED"
+"""Set by ``spawn_daemon`` for the daemon it starts in the background (no console of its own)."""
+NO_URL_HELP = (
+    "copperlint no longer prints launch links: the daemon opens the copperlint window in your browser "
+    "itself. For another browser, press Logins in an open copperlint window and make a Link for another "
+    "browser there; or run 'copperlint serve --launch-url-on-console' in a terminal, which prints each link "
+    "on that terminal."
+)
 
 
 def add_parsers(sub: Any) -> None:
@@ -43,14 +51,21 @@ def add_parsers(sub: Any) -> None:
     s.add_argument(
         "--idle-exit", type=float, default=None, metavar="MIN", help="exit after MIN idle minutes (0: never)"
     )
+    s.add_argument(
+        CONSOLE_FLAG,
+        dest="launch_url_on_console",
+        action="store_true",
+        help="foreground only: print each window's one-time link on this console, open no browser",
+    )
     sub.add_parser("stop", help="stop the running daemon")
     sub.add_parser("status", help="show the running daemon (never prints the token)")
     a = sub.add_parser("app", help="open the copperlint window in the browser")
     a.add_argument("file", nargs="?", type=Path, help=".kicad_pcb to open offline, or a report .json")
     a.add_argument("--intent", type=Path, default=None, help="design intent YAML for a board opened offline")
     a.add_argument("--fab", default=None, help="fab profile name or path for a board opened offline")
-    a.add_argument("--print-url", action="store_true", help="print a fresh one-time launch URL, do not open")
-    a.add_argument("--no-browser", action="store_true", help="same as --print-url")
+    # removed: a printed launch link is a person's login in whatever runs the command (often a coding agent)
+    a.add_argument("--print-url", action="store_true", help=argparse.SUPPRESS)
+    a.add_argument("--no-browser", action="store_true", help=argparse.SUPPRESS)
     ms = sub.add_parser("mcp-stdio", help="MCP over stdio for coding agents (proxies to the daemon)")
     ms.add_argument("--no-start", action="store_true", help="fail instead of starting the daemon")
     pa = sub.add_parser("plugin-action", help="run one KiCad toolbar action (called by the plugin scripts)")
@@ -74,19 +89,19 @@ def add_parsers(sub: Any) -> None:
 
 def run(ns: argparse.Namespace) -> int:
     if ns.command == "serve":
-        return cmd_serve(ns.port, ns.detach, ns.idle_exit)
+        return cmd_serve(ns.port, ns.detach, ns.idle_exit, getattr(ns, "launch_url_on_console", False))
     if ns.command == "stop":
         return cmd_stop()
     if ns.command == "status":
         return cmd_status()
     if ns.command == "app":
-        return open_ui(
-            ns.file,
-            open_browser=not (ns.print_url or ns.no_browser),
-            print_only=ns.print_url or ns.no_browser,
-            intent=ns.intent,
-            fab=ns.fab,
-        )
+        if ns.print_url or ns.no_browser:
+            print(
+                f"error: {'--print-url' if ns.print_url else '--no-browser'} was removed. {NO_URL_HELP}",
+                file=sys.stderr,
+            )
+            return EXIT_ERROR
+        return open_ui(ns.file, intent=ns.intent, fab=ns.fab)
     if ns.command == "mcp-stdio":
         from copperlint.mcp.stdio import main as stdio_main
 
@@ -111,9 +126,18 @@ def _print(doc: dict[str, Any]) -> None:
     print(json.dumps(doc, sort_keys=True), flush=True)
 
 
-def cmd_serve(port: int | None, detach: bool, idle_exit: float | None) -> int:
+def cmd_serve(
+    port: int | None, detach: bool, idle_exit: float | None, launch_url_on_console: bool = False
+) -> int:
     from copperlint.daemon.server import DaemonServer
     from copperlint.daemon.service import Daemon
+
+    if launch_url_on_console and (detach or os.environ.get(DETACHED_ENV)):
+        # the links must reach the person at a console they watch; a daemon in the background has none (its
+        # output goes to the log file, which must never hold a launch code)
+        print(f"error: {CONSOLE_FLAG} needs a daemon in the foreground: run copperlint serve {CONSOLE_FLAG} "
+              "in a terminal and keep it open", file=sys.stderr)  # fmt: skip
+        return EXIT_ERROR
 
     paths = Paths.from_env()
     try:
@@ -162,7 +186,9 @@ def cmd_serve(port: int | None, detach: bool, idle_exit: float | None) -> int:
 
         shutil.rmtree(paths.tmp_dir, ignore_errors=True)
         daemon = Daemon(paths, config, instance_id=info.instance_id)
-        server = DaemonServer(daemon, info.token, port=config.port)
+        server = DaemonServer(
+            daemon, info.token, port=config.port, launch_url_on_console=launch_url_on_console
+        )
         info.port = server.port
         info.url = f"http://127.0.0.1:{server.port}"
         from copperlint.daemon.runtime import write_info
@@ -178,6 +204,13 @@ def cmd_serve(port: int | None, detach: bool, idle_exit: float | None) -> int:
         if sigbreak is not None:
             signal.signal(sigbreak, on_signal)
         _print(info.public())
+        if launch_url_on_console:
+            print(
+                "copperlint: window links will be printed here (--launch-url-on-console); keep this terminal "
+                "to yourself",
+                file=sys.stderr,
+                flush=True,
+            )
         server.run()
     except OSError as exc:
         print(f"error: cannot start the daemon: {exc}", file=sys.stderr)
@@ -218,8 +251,10 @@ def cmd_status() -> int:
         print("no daemon is running")
         return 1
     sessions: list[dict[str, Any]] = []
+    launch = "?"
     try:
         sessions = client.call(info, "GET", "/api/v1/sessions").get("sessions", [])
+        launch = str(client.call(info, "GET", "/api/v1/health").get("launch", "?"))
     except (OSError, client.DaemonHttpError):
         pass
     print(f"copperlint daemon {info.version}")
@@ -227,6 +262,11 @@ def cmd_status() -> int:
     print(f"pid:        {info.pid}")
     print(f"instance:   {info.instance_id}")
     print(f"started:    {info.started_at}")
+    windows = {
+        "browser": "the daemon opens them in your browser",
+        "console": f"links printed on the daemon's console ({CONSOLE_FLAG})",
+    }
+    print(f"windows:    {windows.get(launch, launch)}")
     print(f"sessions:   {len(sessions)}")
     for s in sessions:
         board = s.get("board", {})
@@ -234,15 +274,9 @@ def cmd_status() -> int:
     return EXIT_OK
 
 
-def open_ui(
-    file: Path | None,
-    *,
-    open_browser: bool,
-    print_only: bool = False,
-    intent: Path | None = None,
-    fab: str | None = None,
-) -> int:
-    """Make sure a daemon runs, open ``file`` in it (if given), and open or print a one-time launch URL."""
+def open_ui(file: Path | None, *, intent: Path | None = None, fab: str | None = None) -> int:
+    """Make sure a daemon runs, open ``file`` in it (if given), and ask the daemon to open the window. The
+    daemon opens the browser itself: this command never sees or prints the one-time link."""
     paths = Paths.from_env()
     session: str | None = None
     try:
@@ -262,13 +296,15 @@ def open_ui(
                 print("error: expected a .kicad_pcb board or a report .json", file=sys.stderr)
                 return EXIT_ERROR
             session = client.call(info, "POST", "/api/v1/sessions", body)["session"]
-        url = client.call(info, "POST", "/api/v1/launch-code", {"session": session})["url"]
+        out = client.call(info, "POST", "/api/v1/window", {"session": session} if session else {})
     except (RuntimeError, OSError, client.DaemonHttpError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_ERROR
-    print(url, flush=True)
-    if open_browser:
-        webbrowser.open(url)
+    where = f" ({session})" if session else ""
+    if out.get("opened"):
+        print(f"copperlint: the daemon opened the copperlint window{where} in your browser", flush=True)
+    else:
+        print(f"copperlint: the link for the copperlint window{where} is on the daemon's console", flush=True)
     return EXIT_OK
 
 

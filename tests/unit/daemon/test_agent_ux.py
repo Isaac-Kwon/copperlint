@@ -215,7 +215,7 @@ def test_app_passes_the_intent_and_fab_of_an_offline_board_to_the_daemon(
 
     def fake_call(_info: Any, _method: str, path: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
         seen.append((path, body or {}))
-        return {"session": "s1"} if path.endswith("/sessions") else {"url": "http://127.0.0.1:1/x"}
+        return {"session": "s1"} if path.endswith("/sessions") else {"opened": True}
 
     monkeypatch.setattr(cli, "ensure_daemon", lambda _paths: object())
     monkeypatch.setattr(cli.client, "call", fake_call)
@@ -223,9 +223,11 @@ def test_app_passes_the_intent_and_fab_of_an_offline_board_to_the_daemon(
     intent.write_text("schema: copperlint/intent@0\n", encoding="utf-8")
     board = copy_board(tmp_path)
     ns = cli.argparse.Namespace(
-        command="app", file=board, print_url=True, no_browser=False, intent=intent, fab="jlcpcb-2layer"
+        command="app", file=board, print_url=False, no_browser=False, intent=intent, fab="jlcpcb-2layer"
     )
     assert cli.run(ns) == 0
     body = seen[0][1]
     assert body["intent_path"] == str(intent.resolve()) and body["fab"] == "jlcpcb-2layer"
-    assert body["mode"] == "offline" and capsys.readouterr().out.startswith("http")
+    assert body["mode"] == "offline" and seen[1] == ("/api/v1/window", {"session": "s1"})
+    out = capsys.readouterr().out
+    assert "opened the copperlint window (s1)" in out and "http" not in out

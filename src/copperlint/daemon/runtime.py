@@ -299,6 +299,8 @@ def healthy_info(paths: Paths) -> DaemonInfo | None:
 def spawn_daemon(paths: Paths, extra_args: list[str] | None = None) -> None:
     """Start ``copperlint serve`` as a background process without a console."""
     paths.ensure_run_dir()
+    if "--launch-url-on-console" in (extra_args or []):
+        raise ValueError("--launch-url-on-console is for a daemon in the foreground, not a background one")
     args = [sys.executable, "-m", "copperlint", "serve", *(extra_args or [])]
     log = open(paths.log_path, "ab")  # noqa: SIM115 - handed to the child
     try:
@@ -311,8 +313,10 @@ def spawn_daemon(paths: Paths, extra_args: list[str] | None = None) -> None:
             )
         else:
             kwargs["start_new_session"] = True
+        # marks the daemon as one without a console: it refuses to print launch links into its log file
+        env = dict(os.environ, COPPERLINT_DETACHED="1")
         subprocess.Popen(  # noqa: S603
-            args, stdin=subprocess.DEVNULL, stdout=log, stderr=log, close_fds=True, **kwargs
+            args, stdin=subprocess.DEVNULL, stdout=log, stderr=log, close_fds=True, env=env, **kwargs
         )
     finally:
         log.close()

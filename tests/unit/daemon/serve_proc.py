@@ -34,7 +34,7 @@ def serve_env(root: Path) -> dict[str, str]:
 class Served:
     """A running ``copperlint serve`` and the first line it printed."""
 
-    def __init__(self, root: Path, *args: str, stderr: bool = True) -> None:
+    def __init__(self, root: Path, *args: str, stderr: bool = True, console: bool = False) -> None:
         self.paths = Paths(root / "run", root / "data", root / "config.toml")
         self.env = serve_env(root)
         self.proc: subprocess.Popen[str] = subprocess.Popen(
@@ -46,6 +46,25 @@ class Served:
         )
         self._first: queue.Queue[str] = queue.Queue(maxsize=1)
         threading.Thread(target=self._read_first, daemon=True).start()
+        self.console: queue.Queue[str] = queue.Queue()
+        """With ``console``: the daemon's stderr lines (``--launch-url-on-console`` prints links there)."""
+        if console and stderr:
+            threading.Thread(target=self._read_console, daemon=True).start()
+
+    def _read_console(self) -> None:
+        assert self.proc.stderr is not None
+        for line in self.proc.stderr:
+            self.console.put(line)
+
+    def console_line(self, needle: str, timeout_s: float = 60.0) -> str:
+        """The next stderr line that contains ``needle``."""
+        while True:
+            try:
+                line = self.console.get(timeout=timeout_s)
+            except queue.Empty:
+                raise AssertionError(f"the daemon printed no line with {needle!r}") from None
+            if needle in line:
+                return line
 
     def _read_first(self) -> None:
         assert self.proc.stdout is not None

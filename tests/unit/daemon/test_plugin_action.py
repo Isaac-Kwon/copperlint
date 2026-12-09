@@ -21,7 +21,12 @@ class Harness:
         self.run = run
         self.messages: list[str] = []
         self.warnings: list[str] = []
-        self.urls: list[str] = []
+        self.answers: list[dict[str, object]] = []
+
+    @property
+    def urls(self) -> list[str]:
+        """The links the daemon put in the (fake) browser; the plugin never sees them."""
+        return self.run.opener.urls
 
     def ensure(self, paths: Paths) -> DaemonInfo:
         info = DaemonInfo.new(self.run.port, self.run.token)
@@ -29,14 +34,15 @@ class Harness:
         return info
 
     def act(self, action: str, env: dict[str, str] | None = None) -> int:
+        self.run.clock.now += 3  # a person's clicks, not a burst: past the window rate limit
         return plugin.run_action(
             action,
             ENV if env is None else env,
             Paths(Path("."), Path("."), Path(".")),
             notify=self.messages.append,
             warn=self.warnings.append,
-            opener=self.urls.append,
             ensure=self.ensure,
+            window=lambda answer: self.answers.append(dict(answer)),
         )
 
     def sessions(self) -> list[LiveFakeSession]:
@@ -52,11 +58,12 @@ def harness(make_server: MakeServer) -> Harness:
     return Harness(make_server(factory=create_live_fake))
 
 
-def test_p2_start_twice_gives_one_session_and_two_launch_urls(harness: Harness) -> None:
+def test_p2_start_twice_gives_one_session_and_two_windows(harness: Harness) -> None:
     assert harness.act("start") == 0 and harness.act("start") == 0
     assert len(harness.sessions()) == 1
     assert len(harness.urls) == 2 and all("/launch?code=" in u for u in harness.urls)
     assert harness.urls[0] != harness.urls[1]
+    assert harness.answers == [{"opened": True}, {"opened": True}]  # the plugin never gets the link
     info = client.call(harness.ensure(Paths(Path("."), Path("."), Path("."))), "GET", "/api/v1/sessions")
     assert [s["session"] for s in info["sessions"]] == ["s1"]
     assert harness.messages == []
@@ -64,7 +71,7 @@ def test_p2_start_twice_gives_one_session_and_two_launch_urls(harness: Harness) 
 
 def test_the_launch_url_logs_in_and_lands_on_the_session(harness: Harness) -> None:
     harness.act("start")
-    r = harness.run.request("GET", harness.urls[0].split(str(harness.run.port), 1)[1], bearer=None)
+    r = harness.run.request("GET", harness.run.opener.path(0), bearer=None)
     assert r.status == 303 and r.headers["Location"] == "/?session=s1"
 
 
@@ -129,9 +136,9 @@ def test_each_stage_is_announced_before_it_runs(harness: Harness) -> None:
         Paths(Path("."), Path("."), Path(".")),
         notify=harness.messages.append,
         warn=harness.warnings.append,
-        opener=lambda url: steps.append("opened"),
         ensure=harness.ensure,
         step=lambda key, text: steps.append(key),
+        window=lambda answer: steps.append("opened"),
     )
     assert code == 0 and steps == ["daemon", "session", "window", "opened"]
     steps.clear()
@@ -145,12 +152,12 @@ def test_each_stage_is_announced_before_it_runs(harness: Harness) -> None:
     assert steps == ["daemon", "session", "lint"]
 
 
-def test_progress_mode_prints_json_lines_instead_of_opening_a_browser(
+def test_progress_mode_prints_json_lines_and_never_a_link(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     def fake(action: str, env: object = None, **kw: object) -> int:
         kw["step"]("daemon", "Starting")  # type: ignore[operator]
-        kw["opener"]("http://127.0.0.1:9/launch?code=c")  # type: ignore[operator]
+        kw["window"]({"opened": True})  # type: ignore[operator]
         return 0
 
     monkeypatch.setattr(plugin, "run_action", fake)
@@ -158,7 +165,7 @@ def test_progress_mode_prints_json_lines_instead_of_opening_a_browser(
     lines = [json.loads(x) for x in capsys.readouterr().out.splitlines()]
     assert lines == [
         {"step": "daemon", "text": "Starting"},
-        {"url": "http://127.0.0.1:9/launch?code=c"},
+        {"window": "opened"},
         {"done": True},
     ]
 

@@ -93,7 +93,7 @@ def test_the_page_is_served_only_on_its_secret_path_and_loopback_host(served: An
 def test_the_page_script_never_builds_html_from_the_status() -> None:
     page = progress.PAGE
     assert "innerHTML" not in page and "insertAdjacentHTML" not in page and "eval(" not in page
-    assert "location.replace(s.url)" in page
+    assert "location.replace" not in page and "s.url" not in page  # the page never holds a launch link
 
 
 def test_stages_advance_and_the_final_state_is_delivered(served: Any) -> None:
@@ -103,23 +103,23 @@ def test_stages_advance_and_the_final_state_is_delivered(served: Any) -> None:
     snap = json.loads(get(port, "/TOKEN/status")[2])
     assert snap["steps"][0]["status"] == "running" and "numpy" in snap["steps"][0]["detail"]
     state.begin("daemon", "Starting it")
-    state.finish("http://127.0.0.1:1/launch?code=abc")
+    state.finish("opened")
     snap = json.loads(get(port, "/TOKEN/status")[2])
     assert [s["status"] for s in snap["steps"]] == ["done", "done", "pending", "pending"]
     assert snap["steps"][1]["text"] == "Starting it"
-    assert snap["url"].endswith("code=abc") and snap["finished"]
+    assert snap["window"] == "opened" and snap["finished"] and "url" not in snap
     assert state.delivered.is_set()
 
 
-def test_a_failure_keeps_the_first_error_and_withholds_the_url() -> None:
+def test_a_failure_keeps_the_first_error_and_says_no_window_opened() -> None:
     state = progress.State("start", ["daemon", "window"])
     state.begin("daemon")
     state.fail("daemon did not start", "see the log")
     state.fail("copperlint stopped with exit code 2.")
-    state.finish("http://127.0.0.1:1/launch?code=abc")
+    state.finish("opened")
     snap = state.snapshot()
     assert snap["error"] == "daemon did not start" and snap["hint"] == "see the log"
-    assert snap["url"] is None and snap["steps"][0]["status"] == "failed"
+    assert snap["window"] is None and snap["steps"][0]["status"] == "failed"
 
 
 def test_install_runs_pip_for_the_package_list_without_the_kicad_token(
@@ -163,24 +163,24 @@ def test_a_failed_install_says_what_to_do_and_records_nothing(tmp_path: Path) ->
     assert not (prefix / sys.modules["launcher"].MARKER).exists()
 
 
-def test_the_action_reports_stages_and_the_window_url(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_action_reports_stages_and_the_opened_window(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("KICAD_API_TOKEN", "T0K")
     lines = [
         json.dumps({"step": "daemon", "text": "Starting the copperlint background program"}),
         json.dumps({"step": "session", "text": "Connecting to KiCad and reading the board"}),
         "a stray warning on stderr",
         json.dumps({"step": "window", "text": "Opening the copperlint window"}),
-        json.dumps({"url": "http://127.0.0.1:9/launch?code=c"}),
+        json.dumps({"window": "opened"}),
         json.dumps({"done": True}),
     ]
     child = FakePopen(lines)
     state = progress.State("start", ["daemon", "session", "window"])
-    url = progress.run_action(state, {"command": ["py", "-m", "copperlint"]}, "start", child)
-    assert url == "http://127.0.0.1:9/launch?code=c"
+    window = progress.run_action(state, {"command": ["py", "-m", "copperlint"]}, "start", child)
+    assert window == "opened"
     args, kw = child.calls[0]
     assert args == ["py", "-m", "copperlint", "plugin-action", "start", "--progress"]
     assert kw["env"]["KICAD_API_TOKEN"] == "T0K"  # the action needs it; it is never in argv
-    state.finish(url)
+    state.finish(window)
     snap = state.snapshot()
     assert [s["status"] for s in snap["steps"]] == ["done", "done", "done"]
     assert snap["log"] == ["a stray warning on stderr"]
@@ -231,7 +231,7 @@ def test_main_opens_the_page_first_and_hands_it_the_window(
         "assert sys.argv[1:] == ['plugin-action', 'start', '--progress'], sys.argv\n"
         "time.sleep(0.5)\n"
         "print(json.dumps({'step': 'daemon', 'text': 'Starting'}), flush=True)\n"
-        "print(json.dumps({'url': 'http://127.0.0.1:9/launch?code=c'}), flush=True)\n"
+        "print(json.dumps({'window': 'console'}), flush=True)\n"
         "print(json.dumps({'done': True}), flush=True)\n"
     )
     (tmp_path / "launcher.json").write_text(json.dumps({"command": [sys.executable, str(probe)]}))
@@ -260,5 +260,5 @@ def test_main_opens_the_page_first_and_hands_it_the_window(
     assert seen["page"] == 200
     first, last = seen["snaps"][0], seen["snaps"][-1]
     assert not first["finished"]  # the page was up before the action ended
-    assert last["url"] == "http://127.0.0.1:9/launch?code=c" and last["error"] is None
+    assert last["window"] == "console" and last["error"] is None
     assert not (tmp_path / "claim.json").exists()

@@ -143,22 +143,18 @@ class Env:
         return list(doc.get("progress", {}).get("log", []))  # pyright: ignore[reportUnknownMemberType, reportUnknownArgumentType]
 
 
-def login(port: int, token: str) -> tuple[str, str]:
-    """A window login: a launch code (bearer), redeemed by the browser for the cookie, then its CSRF value."""
-    _, cookie, csrf = login_with_code(port, token)
+def login(server: DaemonServer) -> tuple[str, str]:
+    """A window login: a launch code made in-process (as the daemon does when it opens the browser; no bearer
+    route hands one out), redeemed by the browser for the cookie, then its CSRF value."""
+    _, cookie, csrf = login_with_code(server)
     return cookie, csrf
 
 
-def login_with_code(port: int, token: str) -> tuple[str, str, str]:
+def login_with_code(server: DaemonServer) -> tuple[str, str, str]:
     """``login``, also returning the launch code it used."""
+    port = server.port
+    code = server.auth.new_launch_code()
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
-    head = {
-        "Host": f"127.0.0.1:{port}",
-        "Authorization": f"Bearer {token}",
-        "Content-Type": "application/json",
-    }
-    conn.request("POST", "/api/v1/launch-code", body=b"{}", headers=head)
-    code = json.loads(conn.getresponse().read())["code"]
     conn.request("GET", f"/launch?code={code}", headers={"Host": f"127.0.0.1:{port}"})
     r = conn.getresponse()
     r.read()
@@ -192,7 +188,7 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Env]:
     c.initialize()
     sid = c.ok("open_session", mode="offline", board_path=str(board_copy(tmp_path, "board")))["session"]
     c.ok("propose_assembly", session=sid, start="proposal", ops=[FAST_PARAMS])
-    cookie, csrf = login(server.port, token)
+    cookie, csrf = login(server)
     kept: set[str] = set()
     real = assembling._person_due  # pyright: ignore[reportPrivateUsage]
     # the engine keeps the steps in ``kept`` for a person (as after repeated failures, or a full region)
@@ -256,7 +252,7 @@ def test_no_mcp_client_or_script_answers_for_a_person(env: Env) -> None:
     # the window's route without its CSRF value, with a cookie it never issued, with another login's CSRF
     assert e.http("POST", url, body, csrf=None).status == 403
     assert e.http("POST", url, body, cookie=secrets.token_urlsafe(32)).status == 401
-    _, other_csrf = login(e.port, e.token)
+    _, other_csrf = login(e.server)
     assert e.http("POST", url, body, csrf=other_csrf).status == 403
     after = e.card()
     assert after["step_id"] == card["step_id"] and after["needs_person"] is True
@@ -399,17 +395,17 @@ def card_body(card: Mapping[str, Any], answer: str = "skip") -> dict[str, Any]:
 
 
 def test_every_launch_login_is_logged_and_named_on_the_persons_answer(env: Env) -> None:
-    """Whoever holds the bearer token can make a launch code and log in as a window (the same OS user's
-    processes can read the token). Each code made and each login is in the daemon log, with the login's id and
-    never a secret, and the id is kept on every answer that login gives as the person, so a login nobody
-    expected shows."""
+    """No bearer route hands out a launch code, but a process of the same OS user can still tamper with
+    this machine (race a code off the browser's command line, take the browser's cookie). Each login is in the
+    daemon log and in the windows' Active logins with its id, never a secret, and the id is kept on every
+    answer that login gives as the person, so a login nobody expected shows."""
     e = env
-    code, cookie, csrf = login_with_code(e.port, e.token)
+    code, cookie, csrf = login_with_code(e.server)
     text = daemon_log(e)
-    assert text.count("launch: a launch code was made") == 2  # the fixture's login and this one
     ids = re.findall(r"launch: window login ([0-9a-f]{8}) started", text)
     assert len(ids) == 2 and ids[0] != ids[1]
     mine = ids[-1]
+    assert [v["id"] for v in e.server.auth.logins()] == ids
     # a launch code is single use: a second redeem is refused, and that is logged too
     conn = http.client.HTTPConnection("127.0.0.1", e.port, timeout=30)
     conn.request("GET", f"/launch?code={code}", headers={"Host": f"127.0.0.1:{e.port}"})
@@ -421,7 +417,7 @@ def test_every_launch_login_is_logged_and_named_on_the_persons_answer(env: Env) 
     (entry,) = [x for x in e.progress_log() if x["step_id"] == card["step_id"]]
     assert entry["by"] == "human:ui/person" and entry["login"] == mine
     text = daemon_log(e)
-    assert "launch: a launch code was refused" in text
+    assert f"launch: launch code presented twice (login {mine})" in text
     assert f"person's answer skip to step {card['step_id']} by window login {mine}" in text
     for secret in (code, cookie, csrf, e.cookie, e.csrf, e.token):
         assert secret not in text

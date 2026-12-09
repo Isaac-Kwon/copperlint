@@ -8,7 +8,8 @@ random path, Host checked) and opens it in the browser before doing anything els
    are not installed yet, with pip's output in the page (KiCad itself installs only an empty requirements.txt,
    because nothing of ours can show progress while KiCad runs pip);
 2. runs `copperlint plugin-action <action> --progress` and shows each stage it reports;
-3. sends the page on to the copperlint window, or shows the error and what to do next.
+3. says that the copperlint window opened in a new tab (the daemon opens it itself), or shows the error and
+   what to do next.
 
 One progress window at a time: pressing the button again while one runs shows that one again.
 """
@@ -68,7 +69,7 @@ class State:
         self.log = deque(maxlen=LOG_LINES)
         self.error = None
         self.hint = None
-        self.url = None
+        self.window = None
         self.finished = False
         self.delivered = threading.Event()
 
@@ -110,14 +111,14 @@ class State:
             if self.error is None:
                 self.error, self.hint = error, hint
 
-    def finish(self, url=None):
+    def finish(self, window=None):
         with self.lock:
             now = time.monotonic()
             if self.error is None:
                 for s in self.steps:
                     if s["status"] == "running":
                         s["status"], s["ended"] = "done", now
-            self.url = url if self.error is None else None
+            self.window = window if self.error is None else None
             self.finished = True
 
     def snapshot(self):
@@ -140,7 +141,7 @@ class State:
                 "log": list(self.log),
                 "error": self.error,
                 "hint": self.hint,
-                "url": self.url,
+                "window": self.window,
                 "finished": self.finished,
             }
 
@@ -203,7 +204,8 @@ def install(state, here, doc, popen=subprocess.Popen, prefix=None):
 
 
 def run_action(state, doc, action, popen=subprocess.Popen):
-    """``plugin-action <action> --progress``; its JSON lines drive the page. Returns the window URL, or
+    """``plugin-action <action> --progress``; its JSON lines drive the page. Returns ``"opened"`` when the
+    daemon opened the copperlint window, ``"console"`` when it printed the link on its own console, or
     None."""
     args = [*launcher.command_of(doc), "plugin-action", action, "--progress"]
     try:
@@ -218,7 +220,7 @@ def run_action(state, doc, action, popen=subprocess.Popen):
     except OSError as exc:
         state.fail(f"copperlint could not start ({exc}).", "Run: copperlint install-plugin")
         return None
-    url = None
+    window = None
     for line in _lines(proc):
         try:
             msg = json.loads(line)
@@ -228,15 +230,15 @@ def run_action(state, doc, action, popen=subprocess.Popen):
             state.add_log(line)
         elif "step" in msg:
             state.begin(str(msg["step"]), msg.get("text"))
-        elif "url" in msg:
-            url = str(msg["url"])
+        elif "window" in msg:
+            window = "console" if msg["window"] == "console" else "opened"
         elif "error" in msg:
             state.fail(str(msg["error"]))
     code = proc.wait()
     if code != 0:
         state.fail(f"copperlint stopped with exit code {code}.", "The details below say why.")
         return None
-    return url
+    return window
 
 
 def plan(action, need_install, env):
@@ -249,15 +251,15 @@ def plan(action, need_install, env):
 
 
 def work(state, here, doc, action, need_install, popen=subprocess.Popen):
-    url = None
+    window = None
     try:
         if need_install and not install(state, here, doc, popen):
             return
-        url = run_action(state, doc, action, popen)
+        window = run_action(state, doc, action, popen)
     except Exception as exc:  # the page must always end, never spin forever
         state.fail(f"unexpected error: {exc!r}")
     finally:
-        state.finish(url)
+        state.finish(window)
 
 
 # ---- the page -------------------------------------------------------------------------------------------
@@ -294,7 +296,7 @@ pre {{ background: #1d1d1b; color: #e8e6e1; padding: 12px; border-radius: 6px; m
 </style></head>
 <body><main>
 <h1>copperlint</h1>
-<p class="sub" id="sub">Getting ready. This page turns into the copperlint window when everything is done.</p>
+<p class="sub" id="sub">Getting ready. The copperlint window opens in a new tab when everything is done.</p>
 <div class="box err" id="err" hidden><strong id="errtext"></strong><div id="hint"></div></div>
 <div class="box ok" id="ok" hidden></div>
 <ol id="steps"></ol>
@@ -304,6 +306,8 @@ pre {{ background: #1d1d1b; color: #e8e6e1; padding: 12px; border-radius: 6px; m
 const MARK = {{pending: "\\u25CB", running: "\\u25D4", done: "\\u2713", failed: "\\u2717"}};
 const DONE = {{lint: "Lint finished. The findings are in the copperlint window and on the overlay layer.",
   clear: "The marker shapes are removed."}};
+const WINDOW = {{opened: "The copperlint window opened in a new browser tab.",
+  console: "The link to the copperlint window is on the console of the copperlint daemon."}};
 let misses = 0;
 function el(tag, cls, text) {{ const e = document.createElement(tag); if (cls) e.className = cls;
   if (text !== undefined) e.textContent = text; return e; }}
@@ -326,9 +330,9 @@ function render(s) {{
     document.getElementById("hint").textContent = s.hint || "";
     document.getElementById("sub").textContent = "copperlint did not start.";
     box.open = true;
-  }} else if (s.finished && !s.url) {{
+  }} else if (s.finished) {{
     const ok = document.getElementById("ok"); ok.hidden = false;
-    ok.textContent = (DONE[s.action] || "Done.") + " You can close this tab.";
+    ok.textContent = (WINDOW[s.window] || DONE[s.action] || "Done.") + " You can close this tab.";
     document.getElementById("sub").textContent = "";
   }}
 }}
@@ -344,7 +348,6 @@ async function poll() {{
     setTimeout(poll, 1000); return;
   }}
   render(s);
-  if (s.url) {{ location.replace(s.url); return; }}
   if (!s.finished) setTimeout(poll, 500);
 }}
 poll();
