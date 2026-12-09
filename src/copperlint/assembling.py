@@ -23,9 +23,13 @@ it is and the step says so (the fill waits for a person); ``summary`` lists the 
 Copper holds: a part with a track or arc end, or a via, of its own net on one of its pads (on the pad's
 layer; the placer's ``routed_copper`` rule) is never moved by any step, as a locked part is not; the card
 (``copper_held``) and the summary name them. Stray or other-net copper under a pad holds nothing, so a step
-that places a part over it does not freeze the part. When copper holds every part with a net that is not
-locked, held or mechanical, the run has nothing to move: the card is ``blocked: copper`` with a note and
-``auto`` stops with ``copper``. To let the run move such a part, remove its tracks and vias first.
+that places a part over it does not freeze the part. Nor does copper of its own net that a step put the part
+onto: each commit records, per part it moved onto copper, the pose and the tracks, arcs and vias on its pads
+(``progress.on_copper``); while the part stands there and no other copper reaches its pads, that copper does
+not hold it. A track a person draws to its pad later, or a move by hand, holds it again. When copper holds
+every part with a net that is not locked, held or mechanical, the run has nothing to move: the card is
+``blocked: copper`` with a note and ``auto`` stops with ``copper``. To let the run move such a part, remove
+its tracks and vias first.
 """
 
 from __future__ import annotations
@@ -35,7 +39,7 @@ import hashlib
 import json
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import cached_property
 from typing import Any, Final, Protocol
 
@@ -73,7 +77,7 @@ from copperlint.solver.assemble.routed import (
 from copperlint.solver.assemble.stage import NoStagingSpace, StageRequest, lift_rows, stage_cluster
 from copperlint.solver.assemble.subboard import local_lint
 from copperlint.solver.place.config import PlaceConfig
-from copperlint.solver.place.constraints import copper_attached, grid_of, mechanical_rows
+from copperlint.solver.place.constraints import CopperItem, copper_contacts, grid_of, mechanical_rows
 from copperlint.solver.place.fence import FenceSpec, box_outside, clip_box, rect_of, row_box
 from copperlint.solver.place.geom import Box, Shapes, boxes_overlap, outline_box
 from copperlint.solver.place.objective import Objective
@@ -92,6 +96,8 @@ __all__ = [
 ]
 
 Pose = tuple[int, int, int]
+Pose4 = tuple[int, int, int, int]
+"""``(x, y, rotation, side)``."""
 CARD_BUDGET: Final = 1500
 SUMMARY_BUDGET: Final = 1000
 MOVABLE_MIN_PERMILLE: Final = 100
@@ -166,13 +172,24 @@ class Snapshot:
     state_hash: str
     hard: int
     board_file: str
+    run_copper: Mapping[str, tuple[Pose4, frozenset[CopperItem]]] = field(default_factory=dict)
+    """Copper a committed step put a part onto, per part key: the pose it committed and the copper on its pads
+    then (the plan's ``progress.on_copper``, read by the runner)."""
 
     @cached_property
     def copper_held(self) -> frozenset[int]:
         """Rows their copper holds where they stand: a track or arc end, or a via centre, of the pad's net on
         one of their pads (the placer's ``routed_copper`` rule). The runner never moves them, the tracks would
-        stay behind; a person who wants such a part moved removes its tracks first."""
-        return frozenset(copper_attached(self.static, self.placement, self.routing))
+        stay behind; a person who wants such a part moved removes its tracks first. A part a step put onto
+        copper is not held by it (``run_copper``) while it stands at the committed pose and no other copper
+        reaches its pads."""
+        out: set[int] = set()
+        for r, items in copper_contacts(self.static, self.placement, self.routing).items():
+            rec = self.run_copper.get(self.static.footprints[r].key)
+            if rec is not None and rec[0] == _pose4(self.placement, r) and items <= rec[1]:
+                continue
+            out.add(r)
+        return frozenset(out)
 
 
 @dataclass(frozen=True)
@@ -318,6 +335,42 @@ def card_id(key: PrepKey) -> str:
     return "card:" + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
 
+def _pose4(pl: Placement, r: int) -> Pose4:
+    """``(x, y, rotation, side)`` of row ``r``, the rotation normalised."""
+    return (int(pl.x[r]), int(pl.y[r]), int(pl.rot[r]) % 360_000, int(pl.side[r]))
+
+
+def _run_copper(doc: Mapping[str, Any]) -> dict[str, tuple[Pose4, frozenset[CopperItem]]]:
+    """``progress.on_copper`` of a plan document as ``Snapshot.run_copper`` (malformed entries left out)."""
+    raw = (doc.get("progress") or {}).get("on_copper") if isinstance(doc.get("progress"), Mapping) else None
+    out: dict[str, tuple[Pose4, frozenset[CopperItem]]] = {}
+    if not isinstance(raw, Mapping):
+        return out
+    for key, rec in raw.items():  # pyright: ignore[reportUnknownVariableType]
+        try:
+            x, y, rot, side = (int(v) for v in rec["pose"])  # pyright: ignore[reportUnknownVariableType]
+            items = frozenset(tuple(it) for it in rec["copper"])  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]
+        except (KeyError, TypeError, ValueError):
+            continue
+        out[str(key)] = ((x, y, rot % 360_000, side), items)  # pyright: ignore[reportUnknownArgumentType]
+    return out
+
+
+def _record_on_copper(prog: dict[str, Any], snap: Snapshot, final: Placement, moved: Sequence[int]) -> None:
+    """Record in ``progress.on_copper`` the copper each row of a committed step stands on at ``final`` (the
+    entry of a row that stands on none is dropped)."""
+    rec: dict[str, Any] = prog.setdefault("on_copper", {})
+    contacts = copper_contacts(snap.static, final, snap.routing)
+    for r in sorted(moved):
+        key = snap.static.footprints[r].key
+        if r in contacts:
+            rec[key] = {"pose": list(_pose4(final, r)), "copper": sorted(list(it) for it in contacts[r])}  # pyright: ignore[reportUnknownArgumentType]
+        else:
+            rec.pop(key, None)
+    if not rec:
+        del prog["on_copper"]
+
+
 def _pose(pl: Placement, r: int) -> Pose:
     return (int(pl.x[r]), int(pl.y[r]), int(pl.rot[r]))
 
@@ -361,6 +414,9 @@ class Assembler:
         doc = self.backend.read_plan()
         if doc is None:
             return None
+        run_copper = _run_copper(doc)
+        if run_copper:
+            snap = replace(snap, run_copper=run_copper)
         try:
             plan = model.load_plan(doc, snap.static, snap.intent, board_file=snap.board_file)
         except PlanError as exc:
@@ -771,6 +827,7 @@ class Assembler:
             time_cap_s=p.split_stage_time_cap_ms / 1000.0,
             tether_permille=p.permille("assemble"),
             frozen=tuple(sorted(set(snap.frozen) | set(stay) | snap.copper_held)),
+            copper_in_frozen=True,
             fresh=fresh,
             fences=fences,
         )
@@ -1019,6 +1076,7 @@ class Assembler:
             attempt=n,
             tether_permille=p.permille("floorplan"),
             frozen=pinned_rows,
+            copper_in_frozen=True,
             time_cap_s=p.split_stage_time_cap_ms / 1000.0,
             evict=n > 0,
         )
@@ -1080,7 +1138,7 @@ class Assembler:
         snap = ctx.snap
         poses, notes = snap_sites(
             snap.static, snap.placement, snap.routing, dict(snap.intent), snap.fab, snap.ruleset, snap.facts,
-            PlaceConfig(mode="improve", held=_held_keys(snap), drift_check="off"),
+            PlaceConfig(mode="improve", held=_held_keys(snap), move_routed=True, drift_check="off"),
         )  # fmt: skip
         poses = {r: p for r, p in poses.items() if r in _site_rows(snap)}
         # the snap sees the parts their copper holds as held: say why they stay (a lock or hold says so)
@@ -1198,6 +1256,7 @@ class Assembler:
             mode=mode,  # type: ignore[arg-type]
             seed=seed,
             held=_held_keys(snap),
+            move_routed=True,  # the held keys carry the copper holds (none for a part a step put on copper)
             scope=tuple(scope),
             tethers=tethers,
             max_candidates=budget,
@@ -1664,6 +1723,8 @@ class Assembler:
             prog["attempts"][key] = n + 1
             return
         prog["attempts"].pop(key, None)
+        if move:
+            _record_on_copper(prog, snap, _applied(snap.placement, move), list(move))
         if prep.phase == "stage":
             assert prep.cid is not None
             c = plan.cluster(prep.cid)

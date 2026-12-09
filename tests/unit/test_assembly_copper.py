@@ -28,8 +28,7 @@ Pose = tuple[int, int, int]
 
 FREED = {"n0183to2k": "R1", "i2c-moisture-sensor": "R9"}
 """Both fixtures are fully routed: copper holds every part with a net, so the run would stop at once
-(``copper``). The tests remove the tracks on one part's pads, leaving a part the run may move (one the fill
-does not put back onto copper of its own nets, which would hold it again)."""
+(``copper``). The tests remove the tracks on one part's pads, leaving a part the run may move."""
 
 
 def _routed(name: str, intent: dict[str, Any] | None = None, *, free: bool = True) -> MemoryBackend:
@@ -395,6 +394,59 @@ def test_another_net_s_copper_never_holds_a_part_placed_over_it(tmp_path: Path) 
         assert _copper(be) == [u3], card["step_id"]
     assert asm.card()["status"] == "done"
     assert _moved(be, before) == []
+
+
+def test_a_part_the_run_put_onto_copper_of_its_nets_is_not_held_but_a_track_drawn_to_it_holds_it() -> None:
+    """n0183to2k with R9's tracks removed: the fill puts R9's pads onto J6's track ends of the same nets. The
+    run made that contact, so the copper does not hold R9 (before, the run was left blocked on ``copper``
+    before the refine); the parts held at the start stay held and never move. A track a person then draws to
+    R9's pad holds it again: copper then holds every part, so the run stops with ``copper``, moving
+    nothing."""
+    be = _routed("n0183to2k", free=False)
+    be.routing = copper_freed(be.static, be.placement, be.routing, "R9")
+    be._snap = None  # pyright: ignore[reportPrivateUsage]
+    r9 = _row(be, "R9")
+    cu = _copper(be)
+    assert r9 not in cu
+    before = _poses(be, cu)
+    asm = _start(be)
+    card = _walk(asm, lambda c: c["phase"] == "refine")
+    assert card["status"] == "ready" and card["phase"] == "refine", card
+    assert r9 in _copper(be), "the fill no longer puts R9 onto copper: pick another case"
+    assert "R9" not in card.get("copper_held", []), card
+    assert asm.summary()["copper_held"]["parts"] == len(cu)
+    assert _moved(be, before) == []
+    doc = be.read_plan() or {}
+    on = doc["progress"]["on_copper"]
+    assert list(on) == [be.static.footprints[r9].key], on
+    # moved by hand (1 nm, still on the same copper), R9 is held: the record is for the pose the run committed
+    from copperlint.assembling import _run_copper  # pyright: ignore[reportPrivateUsage]
+
+    snap = replace(be.snapshot(), run_copper=_run_copper(doc))
+    assert r9 not in snap.copper_held
+    nudged = be.placement.x.copy()
+    nudged[r9] += 1
+    snap = replace(snap, placement=replace(be.placement, x=nudged))
+    assert r9 in snap.copper_held
+    # a person draws a track from R9's first pad: R9 is held again
+    pl = be.placement
+    pad = be.static.footprints[r9].pads[0]
+    x, y = (
+        int(v)
+        for v in pad_center_on_board(pad, int(pl.x[r9]), int(pl.y[r9]), int(pl.rot[r9]), int(pl.side[r9]))
+    )
+    layer = "B.Cu" if int(pl.side[r9]) else "F.Cu"
+    drawn = Track((x, y), (x + 1_000_000, y), 250_000, layer, pad.net)
+    be.routing = replace(be.routing, tracks=(*be.routing.tracks, drawn))
+    be._snap = None  # pyright: ignore[reportPrivateUsage]
+    assert asm.summary()["copper_held"]["parts"] == len(cu) + 1
+    held = _poses(be, [*cu, r9])
+    # R9 was the one part copper did not hold: now it holds every part, so the run stops
+    card = asm.card()
+    assert card["status"] == "blocked" and card["blocked"] == "copper", card
+    assert card["note"].startswith(f"{len(cu) + 1} parts stay where their tracks hold them"), card
+    assert asm.auto(10)["stopped"] == "copper"
+    assert _moved(be, held) == []
 
 
 def test_a_track_drawn_while_a_card_waits_gives_a_new_card_id_and_refuses_the_old_one(tmp_path: Path) -> None:

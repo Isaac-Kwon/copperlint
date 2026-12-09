@@ -22,8 +22,10 @@ together, then whatever is left.
 - **Routed parts stay.** A part with a track end or a via on one of its pads is held by its copper: no step moves it,
   because its tracks would stay behind. Only copper of the pad's own net counts, and a track only on the pad's own
   copper layer (a via or a through-hole pad spans every layer). Stray copper, or another net's copper, under a pad
-  holds nothing, so a part a step puts over it can still move in later steps. The placer does the same
-  (`--move-routed` is off by default). Each step card lists such parts of the step, and the summary counts them.
+  holds nothing, so a part a step puts over it can still move in later steps. Nor do tracks of its own nets that a
+  step put the part onto: the run made that contact, so later steps may still move it. A track you draw to such a part
+  afterwards, or moving it by hand, makes its copper hold it again. The placer does the same (`--move-routed` is off
+  by default). Each step card lists such parts of the step, and the summary counts them.
   There is no switch to move them anyway: to let the run move a routed part, delete its tracks and vias in KiCad
   first.
 - **A fully routed board stops at once.** When the tracks hold every part the run could move (every part with a net

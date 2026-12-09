@@ -76,6 +76,9 @@ class StageRequest:
     is. ``auto`` stages beside even when the seed is frozen (frozen members stay out of the body); when moving
     the members beside would add HARD findings to the board, or ``at`` is ``in_place``, the members are lifted
     and placed constructively in place. A member copper is attached to counts as frozen."""
+    copper_in_frozen: bool = False
+    """``frozen`` already holds the parts their copper holds, as the caller judges them (the runner leaves
+    out a part it put onto copper itself): copper on a pad freezes no further part."""
     fences: tuple[FenceSpec, ...] = ()
     """Regions the members stay in when the cluster is built in place (beside the board: none)."""
 
@@ -235,6 +238,7 @@ def _run(
         mode=mode,
         seed=req.seed,
         held=held,
+        move_routed=req.copper_in_frozen,
         scope=tuple(member_keys),
         bodies=tuple(BodySpec(i, lead, mem) for i, lead, mem in children),
         tethers=tethers,
@@ -316,7 +320,7 @@ def stage_cluster(
     members = sorted({*req.rows, req.seed_row, *(r for c in req.children for r in c.rows)})
     why = frozen_rows(static, placement, intent)
     frozen = {r for r in members if r in why or r in req.frozen or fps[r].edge_tab is not None}
-    if req.fresh:
+    if req.fresh and not req.copper_in_frozen:
         # lifted fresh, a member would leave its copper: copper holds it where it is, as the placer's
         # routed_copper rule does in a build in place on a trusted placement
         frozen |= copper_attached(static, placement, routing) & set(members)
@@ -595,6 +599,7 @@ def _pre_pack(
     cfg = PlaceConfig(
         scope=tuple(static.footprints[r].key for r in movable),
         held=tuple(static.footprints[r].key for r in sorted(req.frozen)),
+        move_routed=req.copper_in_frozen,
         drift_check="off",
         fences=req.fences,
     )
