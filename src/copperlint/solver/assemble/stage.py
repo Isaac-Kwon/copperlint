@@ -20,6 +20,7 @@ from copperlint.solver.assemble.routed import routed_hard
 from copperlint.solver.assemble.subboard import SubBoard, local_lint, strip_frozen_intent, sub_board
 from copperlint.solver.evaluate import Key
 from copperlint.solver.place.config import BodySpec, PlaceConfig
+from copperlint.solver.place.fence import FenceSpec
 from copperlint.solver.place.geom import Box, Shapes, boxes_overlap, outline_box
 from copperlint.solver.place.objective import Objective
 from copperlint.solver.place.run import PlaceResult, goto_poses, place
@@ -66,6 +67,8 @@ class StageRequest:
     """Rows the session froze (held parts) besides locks, intent locks and anchors."""
     other_slots: tuple[Box, ...] = ()
     """Boxes of live slots of other clusters."""
+    fences: tuple[FenceSpec, ...] = ()
+    """Regions the members stay in when the cluster is built in place (beside the board: none)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -205,6 +208,7 @@ def _run(
     clock: Callable[[], float] | None,
     deadline: float | None,
     obj: Objective | None = None,
+    fences: tuple[FenceSpec, ...] = (),
 ) -> tuple[Placement, Key, dict[str, tuple[int, int, float]], bool, bool, Objective]:
     """One placer run over the stage's frame and the cluster-local lint of its result. ``obj``: an
     objective of the same frame to run on (the stage's earlier run leaves one); one is built otherwise.
@@ -229,6 +233,7 @@ def _run(
         legalise_max_candidates=min(2000, max(req.budget, 1)),
         time_cap_s=cap,
         drift_check="off",
+        fences=fences,
     )
     res: PlaceResult = place(
         sb_static,
@@ -316,6 +321,7 @@ def stage_cluster(
             clock,
             deadline,
             obj,
+            req.fences,
         )
         if req.tether_permille > 0 and children and key[0] > 0:
             tethers = tuple(
@@ -346,6 +352,7 @@ def stage_cluster(
                 clock,
                 deadline,
                 obj,
+                req.fences,
             )
             capped = capped or cap2
             spent = spent or spent2
@@ -356,7 +363,7 @@ def stage_cluster(
         if _gate_hard(obj, out) > start_hard and pl0 is not placement:
             out_b, key_b, by_b, cap_b, spent_b, obj = _run(
                 static, placement, routing, dict(intent), fab, ruleset, facts, keys, held, children, (),
-                "improve", req, clock, deadline, obj,
+                "improve", req, clock, deadline, obj, req.fences,
             )  # fmt: skip
             capped, spent = capped or cap_b, spent or spent_b
             # (a run cut by the deadline returns the start: that is "left as it is" below, not a build)
@@ -527,6 +534,7 @@ def _pre_pack(
         scope=tuple(static.footprints[r].key for r in movable),
         held=tuple(static.footprints[r].key for r in sorted(req.frozen)),
         drift_check="off",
+        fences=req.fences,
     )
     cons = build_constraints(static, placement, routing, dict(intent), facts, cfg)
     obj = Objective.create(static, placement, routing, dict(intent), fab, ruleset, facts, cfg)

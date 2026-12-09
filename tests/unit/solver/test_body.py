@@ -8,8 +8,8 @@ import numpy as np
 from assemble_helpers import FAB, RULESET, ic_cluster
 from hard_boards import MM, rect
 
-from copperlint.core.geometry import point_in
 from copperlint.solver.assemble.body import BodyRequest, ChildBody, Region, body_candidates, make_rel
+from copperlint.solver.place.geom import Shapes
 
 
 def _setup():  # type: ignore[no-untyped-def]
@@ -44,13 +44,33 @@ def test_k_distinct_frames_sorted_by_key() -> None:
 
 
 def test_inside_the_region() -> None:
+    """A region holds the members' courtyards (not only the lead's origin), also after the settle; a region
+    smaller than the body gives no candidate at all."""
     static, pl, rt, facts, child = _setup()
-    region = Region(rect(5 * MM, 5 * MM, 20 * MM, 20 * MM))
+    region = Region(rect(5 * MM, 5 * MM, 30 * MM, 30 * MM))
     cands = _run(static, pl, rt, facts, child, region=region)
     assert cands
+    shapes = Shapes(static)
     for c in cands:
-        # the lattice and abutting sites start inside; settle may nudge by less than the slack
-        assert point_in((c.frame[0], c.frame[1]), region.polygon) >= -1 or c.out_of_slack == 0
+        for r in child.rows:
+            x, y, rot = c.poses[r]
+            b = shapes.both(r, x, y, rot, int(pl.side[r]))
+            assert b is not None
+            assert 5 * MM <= b[0] and 5 * MM <= b[1] and b[2] <= 30 * MM and b[3] <= 30 * MM
+    assert _run(static, pl, rt, facts, child, region=Region(rect(5 * MM, 5 * MM, 15 * MM, 15 * MM))) == ()
+
+
+def test_a_region_of_some_members_holds_only_those() -> None:
+    static, pl, rt, facts, child = _setup()
+    one = child.rows[1]
+    reg = Region(rect(30 * MM, 30 * MM, 48 * MM, 48 * MM), "r", frozenset({one}))
+    cands = _run(static, pl, rt, facts, child, regions=(reg,))
+    assert cands
+    shapes = Shapes(static)
+    for c in cands:
+        x, y, rot = c.poses[one]
+        b = shapes.both(one, x, y, rot, int(pl.side[one]))
+        assert b is not None and 30 * MM <= b[0] and 30 * MM <= b[1] and b[2] <= 48 * MM and b[3] <= 48 * MM
 
 
 def test_pinned_body_has_one_candidate() -> None:
