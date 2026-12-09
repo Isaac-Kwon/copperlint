@@ -1475,8 +1475,9 @@ class Assembler:
         the card id of the card the answer was given on, compared with this load's plan and with the card
         the current board state, plan, step and holds give (``stale_plan`` / ``stale_state``). Without a
         card id an answer is checked only against the card this engine prepared last (``stale_state`` when
-        the board changed since), which a card read in between rebuilds. ``login``: the window login that
-        sent a person's answer, kept in the step's log entry (an id, never a secret)."""
+        the board, the plan or the holds changed since), which a card read in between rebuilds. Parts their
+        copper holds need no key of their own: the board state hash covers the routing. ``login``: the
+        window login that sent a person's answer, kept in the step's log entry (an id, never a secret)."""
         ctx = self._load()
         if ctx is None:
             raise AssemblyError("no_plan", "there is no assembly plan")
@@ -1521,7 +1522,9 @@ class Assembler:
             raise AssemblyError(
                 "needs_person", f"step {step_id} waits for a person's answer", details={"step_id": step_id}
             )
-        if prep.key[0] != ctx.snap.state_hash or prep.key[1] != ctx.plan.plan_hash:
+        # the card answered was prepared on another board state, plan or set of holds (a part held or released
+        # since): its poses were solved around other fixed parts, so it is refused like a board change
+        if prep.key != prep_key(ctx.snap, ctx.plan, cur_id):
             self._prep = None
             raise AssemblyError("stale_state", "the board or the plan changed since the card", retryable=True)
         card = self._card_of(ctx)

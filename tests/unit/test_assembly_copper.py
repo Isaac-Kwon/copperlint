@@ -284,3 +284,40 @@ def test_the_commit_never_moves_a_part_its_copper_holds() -> None:
     prep.candidates = (replace(c0, poses={**c0.poses, r: (x + 5_000_000, y, rot)}), *prep.candidates[1:])
     assert asm.answer(card["step_id"], "choose", index=0, source="policy")["result"] == "committed"
     assert _moved(be, before) == []
+
+
+def test_a_track_drawn_while_a_card_waits_gives_a_new_card_id_and_refuses_the_old_one(tmp_path: Path) -> None:
+    """The card id is keyed by the board state, whose hash covers the routing: a track drawn on a member of
+    the waiting step (the part is now held by its copper) gives the same step a new card id. An answer to the
+    card from before the track is refused as stale; the new card names the part, and its answer leaves it."""
+    from copperlint.assemble_cli import OfflineBackend
+    from copperlint.assembling import AssemblyError
+
+    src = FIXTURES["n0183to2k"]
+    path = tmp_path / src.name
+    path.write_text(stripped_text(src.read_text(encoding="utf-8")), encoding="utf-8", newline="")
+    be = OfflineBackend(path, tmp_path / "out" / "assembly.yaml", None, None)
+    asm = Assembler(be)
+    params = {**FAST_PARAMS, "params": {**FAST_PARAMS["params"], "placement": "trusted"}}
+    assert asm.propose(start="proposal", replace=False, ops=[params], expected=None, dry_run=False)["written"]
+    old = _walk(asm, lambda c: c["phase"] == "stage" and "C5" in [m[0] for m in c["cluster"]["members"]])
+    assert "C5" not in old.get("copper_held", [])
+    r = next(i for i, fp in enumerate(be.static.footprints) if fp.ref == "C5")
+    pl = be.placement
+    pad = be.static.footprints[r].pads[0]
+    x, y = (
+        int(v) for v in pad_center_on_board(pad, int(pl.x[r]), int(pl.y[r]), int(pl.rot[r]), int(pl.side[r]))
+    )
+    be.routing = Routing(tracks=(Track((x, y), (x + 1_000_000, y), 250_000, "F.Cu", pad.net),))
+    be._report = None  # pyright: ignore[reportPrivateUsage]
+    new = asm.card()
+    assert new["step_id"] == old["step_id"] and new["card_id"] != old["card_id"]
+    assert new.get("copper_held") == ["C5"], new
+    with pytest.raises(AssemblyError) as err:
+        asm.answer(old["step_id"], "accept", source="person", expected_card=old["card_id"])
+    assert err.value.code == "stale_state" and err.value.details == {"current_card": new["card_id"]}
+    before = {r: (int(pl.x[r]), int(pl.y[r]), int(pl.rot[r]))}
+    out = asm.answer(new["step_id"], "accept", source="person", expected_card=new["card_id"])
+    assert out["result"] == "committed", out
+    after = be.placement
+    assert {r: (int(after.x[r]), int(after.y[r]), int(after.rot[r]))} == before
