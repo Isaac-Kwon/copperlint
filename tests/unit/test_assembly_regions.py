@@ -366,3 +366,20 @@ def test_two_edge_tabs_in_one_region_get_two_sites(tmp_path: Path) -> None:
     assert not boxes_overlap(boxes[0], boxes[1])
     worst = {w["ref"] for w in asm.summary()["regions"]["worst"]}
     assert not worst & {"J4", "J5"}, worst
+
+
+def test_the_fill_and_refine_runs_are_fenced(tmp_path: Path) -> None:
+    """The whole-board runs of the fill and the refine (``_scoped_place``) fence every part a region holds:
+    C5, outside the zone of its group, is brought in, and nothing a region holds ends outside it."""
+    be = _placed(tmp_path, routed=False)
+    asm = _zone_on_u3(be)
+    ctx = asm._load(repair=False)  # pyright: ignore[reportPrivateUsage]
+    assert ctx is not None
+    keys = [fp.key for fp in ctx.snap.static.footprints]
+    res, new_hard = asm._scoped_place(  # pyright: ignore[reportPrivateUsage]
+        ctx, mode="improve", scope=keys, tethers=(), budget=20_000, cap_s=30.0, seed=1
+    )
+    assert new_hard == 0
+    assert asm._outside(ctx, res.placement) == {}  # pyright: ignore[reportPrivateUsage]
+    c5 = next(i for i, fp in enumerate(ctx.snap.static.footprints) if fp.ref == "C5")
+    assert c5 in res.moved

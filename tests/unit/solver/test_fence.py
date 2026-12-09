@@ -152,3 +152,17 @@ def test_the_bounding_box_prefilter_gives_the_exact_answer() -> None:
                 assert box_in(b, None, ell, bound=bound, outline=outline) == plain, b
                 seen.add(plain)
     assert seen == {True, False}
+
+
+def test_a_far_stray_is_searched_from_its_fence() -> None:
+    """A part in the far corner from its small fence, with a site search too short to cross the board: the
+    search starts at the fence's centre (not at the part), so it still finds a site inside."""
+    static, pl, rt, facts = synth(24, 7)
+    settled = run(static, pl, rt, facts, mode="improve", seed=3).placement
+    ob = outline_box(settled.outline)
+    box = (ob[0], ob[1], ob[0] + 5 * MM, ob[1] + 5 * MM)
+    r = max(range(len(static.footprints)), key=lambda q: (int(settled.x[q]) + int(settled.y[q]), -q))
+    assert not _inside(static, settled, r, box)
+    fence = _fenced(static, [r], _pts(*box))
+    res = run(static, settled, rt, facts, mode="improve", seed=3, fences=(fence,), legalise_max_candidates=20)
+    assert _inside(static, res.placement, r, box), static.footprints[r].ref
