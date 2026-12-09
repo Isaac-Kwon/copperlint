@@ -1009,8 +1009,9 @@ class Assembler:
     def _tabs_in_regions(self, ctx: _Ctx, poses: dict[int, Pose]) -> list[str]:
         """Put each movable edge tab that a region holds on the board edge inside that region (the snap puts
         it on the nearest edge from where it stands): of the edge sites nearest the points of a lattice over
-        the region's box, the one inside the region nearest the part. Updates ``poses``; returns notes for
-        the tabs that found no such site."""
+        the region's box, the one inside the region nearest the part and clear of the parts this step already
+        put down (the other tabs, the snapped anchors). Updates ``poses``; returns notes for the tabs that
+        found no such site."""
         from copperlint.rules.builtin.hard_anchor import parse_anchors
         from copperlint.solver.place.edge_tabs import tab_site
 
@@ -1024,36 +1025,58 @@ class Assembler:
         if not tabs:
             return []
         regs = self._regions(ctx)
+        shapes = Shapes(snap.static)
+        pl0 = snap.placement
+        ob = outline_box(pl0.outline)
+
+        def box_at(r: int, pose: Pose) -> Box | None:
+            return shapes.both(r, *pose, int(pl0.side[r]))
+
+        def out_of(r: int, pose: Pose, reg: tuple[Region, Box | None]) -> bool:
+            b = box_at(r, pose)
+            cut = clip_box(b, ob) if b is not None else None  # an edge tab: what lies on the board counts
+            return cut is None or box_outside(cut, reg[1], reg[0].polygon) > 0
+
+        # boxes of the parts this step puts down; a tab moved below replaces its own entry
+        taken: dict[int, Box] = {q: b for q, pose in poses.items() if (b := box_at(q, pose)) is not None}
         notes: list[str] = []
         for r in tabs:
-            pl = _applied(snap.placement, {r: poses[r]}) if r in poses else snap.placement
-            if not self._outside(ctx, pl, [r], regs):
-                continue
             rid = plan.row_region[r]
             fp = snap.static.footprints[r]
             reg = regs.get(rid)
-            x, y, rot = poses.get(r, _pose(snap.placement, r))
-            side = int(snap.placement.side[r])
+            x, y, rot = poses.get(r, _pose(pl0, r))
+            side = int(pl0.side[r])
+            others = [b for q, b in taken.items() if q != r]
+
+            def clear(pose: Pose, r: int = r, others: list[Box] = others) -> bool:
+                b = box_at(r, pose)
+                return b is None or not any(boxes_overlap(b, o) for o in others)
+
+            if reg is None or (not out_of(r, (x, y, rot), reg) and clear((x, y, rot))):
+                continue
             best: tuple[int, Pose] | None = None
-            if reg is not None:
-                # the edge site nearest each point of a lattice over the region's box; the one nearest to
-                # where the part is now and inside the region wins
-                pts = reg[0].polygon.pts
-                x0, y0 = int(pts[:, 0].min()), int(pts[:, 1].min())
-                x1, y1 = int(pts[:, 0].max()), int(pts[:, 1].max())
-                for i in range(TAB_STEPS + 1):
-                    for j in range(TAB_STEPS + 1):
-                        px, py = x0 + (x1 - x0) * i // TAB_STEPS, y0 + (y1 - y0) * j // TAB_STEPS
-                        site = tab_site(fp, snap.placement.outline, px, py, rot, side)
-                        if site is None or (best is not None and site == best[1]):
-                            continue
-                        if self._outside(ctx, _applied(snap.placement, {r: site}), [r], regs):
-                            continue
-                        d2 = (site[0] - x) ** 2 + (site[1] - y) ** 2
-                        if best is None or (d2, site) < best:
-                            best = (d2, site)
+            # the edge site nearest each point of a lattice over the region's box; the one nearest to where
+            # the part is now, inside the region and clear of the parts already put down, wins
+            pts = reg[0].polygon.pts
+            x0, y0 = int(pts[:, 0].min()), int(pts[:, 1].min())
+            x1, y1 = int(pts[:, 0].max()), int(pts[:, 1].max())
+            tried: set[Pose] = set()
+            for i in range(TAB_STEPS + 1):
+                for j in range(TAB_STEPS + 1):
+                    px, py = x0 + (x1 - x0) * i // TAB_STEPS, y0 + (y1 - y0) * j // TAB_STEPS
+                    site = tab_site(fp, pl0.outline, px, py, rot, side)
+                    if site is None or site in tried:
+                        continue
+                    tried.add(site)
+                    if out_of(r, site, reg) or not clear(site):
+                        continue
+                    d2 = (site[0] - x) ** 2 + (site[1] - y) ** 2
+                    if best is None or (d2, site) < best:
+                        best = (d2, site)
             if best is not None:
                 poses[r] = best[1]
+                if (b := box_at(r, best[1])) is not None:
+                    taken[r] = b
             else:
                 notes.append(f"{fp.ref}: no board edge inside region {rid} takes its edge tab")
         return notes

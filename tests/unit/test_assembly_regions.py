@@ -335,3 +335,34 @@ def test_merging_a_regioned_group_into_another_says_which_parts_leave_the_region
     out = asm.answer(card["step_id"], "merge_into", into=todo[0], source="person")
     assert out["result"] == "edited"
     assert out.get("region_lost") == ["D1", "D4", "J1"], out
+
+
+def test_two_edge_tabs_in_one_region_get_two_sites(tmp_path: Path) -> None:
+    """J4 and J5 (both given edge tabs) held by one corner region: the anchor step puts them on two edge
+    sites inside it that do not overlap, rather than both on the one nearest site."""
+    from copperlint.solver.place.geom import boxes_overlap
+
+    be = _backend(tmp_path)
+    rows = [_tabbed(be, "J4"), _tabbed(be, "J5")]
+    asm = Assembler(be)
+    asm.propose(start="proposal", replace=False, ops=[FAST_PARAMS], expected=None, dry_run=False)
+    end = {"id": "pcie_bl", "domain": None, "polygon_mm": [[100, 105], [125, 105], [125, 120], [100, 120]]}
+    ids = _seeded(be)
+    _regroup(
+        asm,
+        [
+            {"op": "set_region", "region": end},
+            *({"op": "set", "cluster": ids[ref], "fields": {"region": "pcie_bl"}} for ref in ("J4", "J5")),
+        ],
+    )
+    card = asm.card()
+    assert card["phase"] == "anchor"
+    assert asm.answer(card["step_id"], "accept", source="policy")["result"] == "committed"
+    snap = be.snapshot()
+    pl = snap.placement
+    shapes = Shapes(snap.static)
+    boxes = [shapes.both(r, int(pl.x[r]), int(pl.y[r]), int(pl.rot[r]), int(pl.side[r])) for r in rows]
+    assert boxes[0] is not None and boxes[1] is not None
+    assert not boxes_overlap(boxes[0], boxes[1])
+    worst = {w["ref"] for w in asm.summary()["regions"]["worst"]}
+    assert not worst & {"J4", "J5"}, worst
