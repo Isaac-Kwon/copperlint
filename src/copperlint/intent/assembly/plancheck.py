@@ -10,8 +10,9 @@ leaf is staged from scratch as one body (``parts>N``: more parts than the propos
 block is staged from its children's bodies as one body, and every root is placed on the board as one rigid
 body (``wide``: wider than ``split.max_body_share`` of the outline's shorter side; nothing splits by itself,
 a step that finds no site asks, and its ``split`` answer halves a leaf or dissolves a block). Plan-wide:
-unassigned parts, the total cut, the deepest chains, the limits used, and the planner's ``assume:``,
-``ask:`` and ``change:`` lines from the group notes.
+unassigned parts, the total cut, the deepest chains, the limits used, per region the body area of every
+group in it against the region (``over_region`` on the sum), and the planner's ``assume:``, ``ask:`` and
+``change:`` notes (every marker in a note starts a new item, wherever it stands).
 
 Nothing here reads part positions: the graph is the netlist, the intent and the footprints' own geometry.
 Only ``pct``, ``fill_pct`` and ``wide`` use the board outline's box (the head's ``board`` says so). All
@@ -32,6 +33,7 @@ from copperlint.core.model import BoardStatic
 from copperlint.core.units import mm_to_nm
 from copperlint.intent.assembly import author as au
 from copperlint.intent.assembly import mirror, model
+from copperlint.intent.assembly import regions as rg
 from copperlint.intent.assembly.graph import Graph, block_rows, mm2, natural, w_out
 from copperlint.intent.assembly.params import ParamError, Params, from_doc
 from copperlint.rules.tokens import resolve
@@ -49,14 +51,17 @@ MISPLACED_KINDS: Final = ("sibling", "tie", "mirror", "shared", "acknowledged")
 parent; the weights are equal; the pull comes from the part's twin (same value and footprint) in the other
 group; a second group pulls about as hard (a shared part); or the planner gave a reason (a member
 ``reason``, or an ``ack: <ref> <reason>`` line in the group's ``note``). Sibling, mirror and shared need
-the part to be tied to its own group too (``OWN_MIN``): a part with no tie to its group stays a warning."""
+the part to be tied to its own group too (``OWN_MIN``): a part with no tie to its group stays a warning,
+except the only master (IC, connector) of a leaf pulled by a sibling: the leaf is built around it, so it
+has no other part to be tied to."""
 OWN_MIN_SHARE: Final = 500
 """(heuristic) Own-group weight, as a share (permille) of the outside weight, that is enough for a
 sibling, mirror or shared cause; ``MISPLACED_MIN`` alone is also enough."""
 NOTE_TAGS: Final = ("assume", "ask", "change")
-"""Line prefixes collected from group notes: an assumption made, a question for a person, a change the
-planner cannot make itself (a missing part)."""
-_NOTE_LINE: Final = re.compile(r"(?i)\b(assume|ask|change):\s*([^;\n]+)")
+"""Markers collected from group notes: an assumption made, a question for a person, a change the planner
+cannot make itself (a missing part). With ``ack`` they are read anywhere in a note: each marker starts an
+item that runs to the next marker, a ``;`` or a line end."""
+_MARKER: Final = re.compile(r"(?i)\b(assume|ask|change|ack):")
 
 Box = tuple[int, int, int, int]
 
@@ -82,11 +87,26 @@ class _Plan:
     regions: list[Any]
     errors: list[dict[str, str]] = field(default_factory=lambda: [])
     filled: dict[str, int] | None = None
+    stopped: bool = False
+    """The spec check stopped at its error cap: there are more errors than ``errors``."""
     params: Params | None = None
     """The plan's own params (a document's, or a spec's merged over the defaults); ``None``: not given."""
 
 
 # --------------------------------------------------------------------------- reading a plan
+
+
+def note_items(note: str) -> list[tuple[str, str]]:
+    """``(marker, text)`` of every ``assume:``, ``ask:``, ``change:`` and ``ack:`` in ``note``, in order:
+    the text runs to the next marker, a ``;`` or a line end (a folded YAML note is one line)."""
+    out: list[tuple[str, str]] = []
+    hits = list(_MARKER.finditer(note or ""))
+    for i, m in enumerate(hits):
+        end = hits[i + 1].start() if i + 1 < len(hits) else len(note)
+        text = re.split(r"[;\n]", note[m.end() : end], maxsplit=1)[0].strip()
+        if text:
+            out.append((m.group(1).lower(), text))
+    return out
 
 
 def _from_doc(doc: Mapping[str, Any], static: BoardStatic) -> _Plan:
@@ -153,7 +173,9 @@ def _list(v: Any) -> list[Any]:
     return cast(list[Any], v) if isinstance(v, list) else []
 
 
-def _lenient(spec: Mapping[str, Any], static: BoardStatic, intent: Mapping[str, Any]) -> _Plan:
+def _lenient(
+    spec: Mapping[str, Any], static: BoardStatic, intent: Mapping[str, Any], outline: rg.Box | None = None
+) -> _Plan:
     """A spec with errors read as far as it goes: mirrors expanded as far as they map, unknown names, second
     claims, values of the wrong type and bad ids skipped (a bad id gets a generated one); the author's limits
     on groups, part names and depth hold here too."""
@@ -244,7 +266,8 @@ def _lenient(spec: Mapping[str, Any], static: BoardStatic, intent: Mapping[str, 
         ok = {r for u in _list(ok_raw) if (r := row(u)) is not None}
     except _Stop:
         pass
-    return _Plan(groups, _dfs(groups, roots), ok, _list(spec.get("regions")))
+    regions = rg.expand(spec.get("regions"), outline, lambda path, message: None)
+    return _Plan(groups, _dfs(groups, roots), ok, regions)
 
 
 def _too_big(spec: Any) -> bool:
@@ -265,12 +288,14 @@ def read_plan(
     *,
     spec: Any = None,
     doc: Mapping[str, Any] | None = None,
-    fill: bool = True,
+    fill: bool | str = True,
     held: frozenset[int] = frozenset(),
+    outline: rg.Box | None = None,
+    graph: Graph | None = None,
 ) -> _Plan:
     """The groups of a spec (checked and, with ``fill``, filled as ``propose_assembly`` would, with the
-    held rows it passes; a spec with errors is read leniently and its errors kept, unless the check stopped
-    at a limit) or of a plan document."""
+    held rows it passes; a spec with errors is read leniently and its errors kept) or of a plan document.
+    ``outline``: the outline's box in KiCad board nm, for the region forms."""
     if doc is not None:
         return _from_doc(doc, static)
     if _too_big(spec):
@@ -282,13 +307,15 @@ def read_plan(
         return _Plan({}, [], set(), [], errors=exc.errors)
     try:
         res = au.author(
-            sp, static, facts, intent, params, board_file="check", actor="check", fill=fill, held=held
-        )
+            sp, static, facts, intent, params, board_file="check", actor="check", fill=fill, held=held,
+            outline=outline, graph=graph,
+        )  # fmt: skip
     except au.SpecError as exc:
-        if exc.stopped:  # a spec past the limits: its errors only
-            return _Plan({}, [], set(), [], errors=exc.errors)
-        plan = _lenient(sp, static, intent)
+        # read as far as it goes (the lenient reader keeps the author's limits), so the numbers stay
+        # meaningful when the check stopped at its error cap too
+        plan = _lenient(sp, static, intent, outline)
         plan.errors = exc.errors
+        plan.stopped = exc.stopped
         return plan
     plan = _from_doc(res.doc, static)
     plan.filled = dict(res.filled)
@@ -336,17 +363,28 @@ def _region_area(r: Any, box: Box | None) -> int | None:
 # --------------------------------------------------------------------------- the check
 
 
+FRAME: Final = "KiCad board mm, as polygon_mm; y grows down: top (N) is y0, bottom (S) y1"
+
+
 def board_info(
-    box: Box | None, source: str = "board outline (Edge.Cuts), its bounding box"
+    box: Box | None,
+    source: str = "board outline (Edge.Cuts), its bounding box",
+    origin: tuple[int, int] = (0, 0),
 ) -> dict[str, Any]:
-    """The board size the area numbers use, where it came from and which outputs depend on it."""
+    """The board size the area numbers use, where it came from, which outputs depend on it, and the outline
+    box ``[x0, y0, x1, y1]`` in the frame regions are written in (``box`` is board-local, ``origin`` the
+    board's local origin)."""
     if box is None:
         return {"w_mm": None, "h_mm": None, "from": "no outline: pct, fill_pct and wide are not judged"}
+    ab = rg.absolute(box, origin)
+    assert ab is not None
     return {
         "w_mm": round((box[2] - box[0]) / 1e6, 1),
         "h_mm": round((box[3] - box[1]) / 1e6, 1),
+        "box_mm": [round(v / 1e6, 3) for v in ab],
+        "frame": FRAME,
         "from": source,
-        "used_by": ["pct", "fill_pct", "wide", "clusters' width cap"],
+        "used_by": ["pct", "fill_pct", "wide", "clusters' width cap", "region forms"],
     }
 
 
@@ -368,24 +406,30 @@ def limits(params: Params, box: Box | None) -> dict[str, Any]:
     return out
 
 
-_ACK_LINE: Final = re.compile(r"(?i)\back:\s*([^;\n]+)")
 _REF_LIKE: Final = re.compile(r"^[A-Za-z]+\d+[A-Za-z]?$")
 
 
 def _named(note: str, ref: str) -> bool:
-    """Whether an ``ack:`` line of the note names ``ref`` and gives a reason (words beyond references)."""
-    for m in _ACK_LINE.finditer(note or ""):
-        words = re.findall(r"[A-Za-z0-9_.+-]+", m.group(1))
-        if ref in words and any(not _REF_LIKE.match(w) for w in words):
+    """Whether an ``ack:`` item of the note names ``ref`` and gives a reason (words beyond references)."""
+    for tag, text in note_items(note):
+        words = re.findall(r"[A-Za-z0-9_.+-]+", text)
+        if tag == "ack" and ref in words and any(not _REF_LIKE.match(w) for w in words):
             return True
     return False
 
 
 def _note_lines(plan: _Plan) -> dict[str, list[str]]:
-    out: dict[str, list[str]] = {}
+    """The notes' ``assume:``, ``ask:`` and ``change:`` items by marker, ``"<group>: <text>"``; the same text
+    in several groups (a mirror copies its source's note) is listed once, with the other groups counted."""
+    seen: dict[tuple[str, str], list[str]] = {}
     for gid in plan.order:
-        for m in _NOTE_LINE.finditer(plan.groups[gid].note):
-            out.setdefault(m.group(1).lower(), []).append(f"{gid}: {m.group(2).strip()[:160]}")
+        for tag, text in note_items(plan.groups[gid].note):
+            if tag in NOTE_TAGS:
+                seen.setdefault((tag, text[:160]), []).append(gid)
+    out: dict[str, list[str]] = {}
+    for (tag, text), gids in seen.items():
+        more = f" (+{len(gids) - 1} copies)" if len(gids) > 1 else ""
+        out.setdefault(tag, []).append(f"{gids[0]}{more}: {text}")
     return out
 
 
@@ -451,12 +495,21 @@ def check_plan(
     def twin(a: int, b: int) -> bool:
         return fps[a].lib_id == fps[b].lib_id and g.nodes[a].value == g.nodes[b].value
 
+    def sole_master(r: int, h: str) -> bool:
+        """``r`` is the only master of the leaf ``h`` (the part the leaf is built around)."""
+        if G[h].children or g.tree.get(r) != r:
+            return False
+        return not any(o != r and g.tree.get(o) == o for o in G[h].own)
+
     def _cause(r: int, h: str, k: str, top: int, own: int, others: list[tuple[int, str]]) -> str | None:
         """Why a part tied more strongly elsewhere is not a warning, else ``None`` (see MISPLACED_KINDS)."""
         if r in G[h].reasons or _named(G[h].note, fps[r].ref):
             return "acknowledged"
         if top == own:
             return "tie"
+        sibling = G[h].parent is not None and G[h].parent == G[k].parent
+        if sibling and sole_master(r, h):
+            return "sibling"  # a leaf's only IC: its own leaf has nothing else it could be tied to
         if own < MISPLACED_MIN and own * 1000 < OWN_MIN_SHARE * top:
             return None  # no real tie to its own group: whatever else pulls it, it is a warning
         pull = sum(w for o, w in adj.get(r, ()) if home.get(o) == k)
@@ -465,7 +518,7 @@ def check_plan(
             return "mirror"
         if len(others) > 1 and -others[1][0] >= MISPLACED_MIN and -2 * others[1][0] >= top:
             return "shared"
-        if G[h].parent is not None and G[h].parent == G[k].parent:
+        if sibling:
             return "sibling"
         return None
 
@@ -575,6 +628,10 @@ def check_plan(
             row["misplaced_ok"] = items[:6] + ([f"+{len(items) - 6}"] if len(items) > 6 else [])
         rows.append(row)
 
+    region_rows = _region_totals(g, static, params, plan, regions, sub, box)
+    for rr in region_rows:
+        if "over_region" in rr.get("flags", ()):
+            add("over_region", None, f"{rr['id']}: {rr['pct']}% of the region")
     named = set(home) | plan.ok
     unassigned = sorted((fps[r].ref for r in range(len(fps)) if r not in named), key=natural)
     if unassigned:
@@ -585,7 +642,7 @@ def check_plan(
     ]  # fmt: skip
     out: dict[str, Any] = {
         "schema": SCHEMA,
-        "board": board_info(box, box_source),
+        "board": board_info(box, box_source, static.origin),
         "limits": limits(params, box),
         "totals": {
             "groups": len(plan.order),
@@ -610,14 +667,93 @@ def check_plan(
     if box_area:
         named_area = sum(g.nodes[r].area_nm2 for r in home) * params.area_factor_permille // 1000
         out["totals"]["fill_pct"] = round(100 * named_area / box_area, 1)
+    if region_rows:
+        out["regions"] = region_rows
     if plan.filled is not None:
         out["filled"] = plan.filled
     noted = _note_lines(plan)
     if noted:
         out["notes"] = {t: {"n": len(noted[t]), "first": noted[t][:SHOWN]} for t in NOTE_TAGS if t in noted}
     if plan.errors:
-        out["spec_errors"] = plan.errors[:10]
-        out["spec_errors_n"] = len(plan.errors)
+        spec_errors(out, plan, 10)
+    return out
+
+
+def spec_errors(head: dict[str, Any], plan: _Plan, shown: int) -> None:
+    """The first ``shown`` spec errors in ``head`` with their count, how many more there are, and whether
+    the check stopped at its cap (then there are more still)."""
+    head["spec_errors"] = plan.errors[:shown]
+    head["spec_errors_n"] = len(plan.errors)
+    head["spec_errors_more"] = max(0, len(plan.errors) - shown)
+    if plan.stopped:
+        head["spec_errors_stopped"] = f"the check stopped at {len(plan.errors)}; fix these and check again"
+
+
+def cut_spec_errors(head: dict[str, Any], shown: int) -> None:
+    """Keep only the first ``shown`` errors of a head ``spec_errors`` made, its counts kept right."""
+    errs = head.get("spec_errors")
+    if isinstance(errs, list) and len(errs) > shown:  # pyright: ignore[reportUnknownArgumentType]
+        head["spec_errors"] = errs[:shown]
+        head["spec_errors_more"] = int(head.get("spec_errors_n") or 0) - shown
+
+
+ROWS: Final = ("none", "flagged", "all")
+"""Which group rows a check or block view returns: none (the head only), the flagged ones, all."""
+
+
+def flagged(row: Mapping[str, Any]) -> bool:
+    """A check row with something to act on: a flag or a warning (``misplaced_ok`` alone is not one)."""
+    return bool(row.get("flags") or row.get("misplaced") or row.get("apart"))
+
+
+def _region_totals(
+    g: Graph,
+    static: BoardStatic,
+    params: Params,
+    plan: _Plan,
+    regions: Mapping[str, Any],
+    sub: Mapping[str, set[int]],
+    box: Box | None,
+) -> list[dict[str, Any]]:
+    """Per region (plan order of first use, then the rest by id): its box in board mm, its area, the groups
+    in it (a group whose ancestor is in the same region counts once, with the ancestor), their summed body
+    area and its share of the region; ``over_region`` when the sum is larger than the region. Body area,
+    not a packing test."""
+    ab = rg.absolute(box, static.origin) if box is not None else None
+    used: dict[str, list[str]] = {}
+    for gid in plan.order:
+        rid = plan.groups[gid].region
+        if not isinstance(rid, str) or rid not in regions:
+            continue
+        up = plan.groups[gid].parent
+        nested = False
+        while up is not None and up in plan.groups:
+            if plan.groups[up].region == rid:
+                nested = True
+                break
+            up = plan.groups[up].parent
+        if not nested:
+            used.setdefault(rid, []).append(gid)
+    out: list[dict[str, Any]] = []
+    for rid in [*used, *sorted(r for r in regions if r not in used)]:
+        reg = regions[rid]
+        area = _region_area(reg, box)
+        row: dict[str, Any] = {"id": rid}
+        rb = rg.bbox(reg, ab)
+        if rb is not None:
+            row["box_mm"] = [round(v / 1e6, 3) for v in rb]
+        if area:
+            row["mm2"] = mm2(area)
+        gids = used.get(rid, [])
+        rows_in: set[int] = set().union(*(sub[x] for x in gids)) if gids else set()
+        body = sum(g.nodes[r].area_nm2 for r in rows_in) * params.area_factor_permille // 1000
+        row["groups"] = gids[:SHOWN] + ([f"+{len(gids) - SHOWN}"] if len(gids) > SHOWN else [])
+        row["body_mm2"] = mm2(body)
+        if area:
+            row["pct"] = round(100 * body / area, 1)
+            if body > area:
+                row["flags"] = ["over_region"]
+        out.append(row)
     return out
 
 
@@ -645,6 +781,5 @@ def block_view(g: Graph, static: BoardStatic, plan: _Plan, limit: int = BLOCK_RO
         "unassigned": sum(1 for r in range(len(static.footprints)) if r not in home and r not in plan.ok),
     }
     if plan.errors:  # a spec read leniently: say so, as the check does
-        head["spec_errors"] = plan.errors[:3]
-        head["spec_errors_n"] = len(plan.errors)
+        spec_errors(head, plan, 3)
     return {"head": head, "rows": block_rows(g, static, home, limit)}

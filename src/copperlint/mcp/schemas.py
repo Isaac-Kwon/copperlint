@@ -1007,16 +1007,17 @@ TOOLS: tuple[ToolDef, ...] = (
         "get_netgraph",
         "Netlist graph for grouping, paged; no view reads part positions. text: per sheet, each master "
         "(IC, connector) with the parts serving it (value, size, tag, why, ~medium/~low, alt) and its links "
-        "(signal nets; * control). summary: counts, sheets, rails, limits; forest; edges; clusters "
-        "(suggestions); blocks: group-to-group weights; check: per group size, area, in/cut, wide, "
-        "misplaced by cause, apart. plan: start=planner spec; none: the stored plan.",
+        "(signal nets; * control). summary: counts, sheets, rails, board box; forest (text as rows); edges; "
+        "clusters; blocks: group weights (rows: all for pairs); check: per group size, area, in/cut, wide, "
+        "misplaced, apart, regions (rows: flagged default). plan: start=planner spec; none: stored plan.",
         _in(
             {
                 "view": {"enum": ["summary", "text", "forest", "edges", "clusters", "blocks", "check"]},
                 "refs": arr(ref("ref"), maxItems=50),
                 "sheet": {"type": "string", "maxLength": 200},
                 "plan": {"anyOf": [{"type": "string", "maxLength": 262144}, {"type": "object"}]},
-                "fill": {"type": "boolean", "default": True},
+                "fill": {"enum": [True, False, "graph"]},
+                "rows": {"enum": ["none", "flagged", "all"]},
                 "cursor": ref("cursor"),
             }
         ),
@@ -1296,8 +1297,8 @@ TOOLS = TOOLS + (
     ToolDef(
         "propose_assembly",
         "Create or edit the assembly plan. start 'planner': your grouping (plan); fill (default) "
-        "forms leaves of decaps, regulator and dedicated-pin parts inside each group; parts no group "
-        "names stay unassigned. "
+        "forms leaves of decaps, regulator and dedicated-pin parts inside each group, 'graph' also "
+        "graph dependents; parts no group names stay unassigned. "
         "start 'proposal': the automatic draft. Replacing needs replace + "
         "expected_doc_hash. ops (up to 200): all-or-nothing, valid after the last op; results "
         "per op, even on failure. expected_plan_hash guards the plan, expected_doc_hash every field. "
@@ -1313,7 +1314,7 @@ TOOLS = TOOLS + (
                     "unassigned_ok [ref|{ref, reason}]?, params?, regions?. {id, mirror {of, ...}} "
                     "copies a group",
                 },
-                "fill": {"type": "boolean", "default": True},
+                "fill": {"enum": [True, False, "graph"]},
                 "preview_groups": arr(ref("clusterId"), maxItems=50),
                 "report": {"enum": ["summary", "compact", "full"]},
                 "cursor": ref("cursor"),
