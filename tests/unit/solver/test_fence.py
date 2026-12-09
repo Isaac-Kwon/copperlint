@@ -132,3 +132,23 @@ def test_a_stray_with_no_hard_finding_is_legalised_into_its_fence() -> None:
     assert all(f.ok(int(out.x[q]), int(out.y[q]), int(out.rot[q])) for q, f in cons.fence.items())
     legal = next(st for st in res.stages if st.name == "legalise")
     assert legal.status == "ran"
+
+
+def test_the_bounding_box_prefilter_gives_the_exact_answer() -> None:
+    """``box_in`` with the polygon's box and outline passed in answers as the plain exact test, for boxes
+    inside, across the notch and far outside an L-shaped region."""
+    from copperlint.core.model import Outline
+    from copperlint.solver.place.fence import poly_box
+
+    ell = Polygon(np.array([(0, 0), (20, 0), (20, 10), (10, 10), (10, 20), (0, 20)], dtype=np.int64) * MM)
+    bound, outline = poly_box(ell), Outline(ell)
+    assert bound == (0, 0, 20 * MM, 20 * MM)
+    seen = set()
+    for x in range(-6, 26, 2):
+        for y in range(-6, 26, 2):
+            for w in (1, 3, 7):
+                b = (x * MM, y * MM, (x + w) * MM, (y + w // 2) * MM)
+                plain = box_in(b, None, ell)
+                assert box_in(b, None, ell, bound=bound, outline=outline) == plain, b
+                seen.add(plain)
+    assert seen == {True, False}

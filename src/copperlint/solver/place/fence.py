@@ -30,6 +30,7 @@ __all__ = [
     "box_in",
     "box_outside",
     "clip_box",
+    "poly_box",
     "rect_of",
     "row_box",
 ]
@@ -81,13 +82,27 @@ def _box_polygon(b: Box) -> Polygon:
     return Polygon(np.array([(x0, y0), (x1, y0), (x1, y1), (x0, y1)], dtype=np.int64))
 
 
-def box_in(b: Box, rect: Box | None, poly: Polygon) -> bool:
-    """True when the box lies in the region (its boundary counts as inside)."""
+def poly_box(poly: Polygon) -> Box:
+    """The polygon's bounding box."""
+    pts = poly.pts
+    return (int(pts[:, 0].min()), int(pts[:, 1].min()), int(pts[:, 0].max()), int(pts[:, 1].max()))
+
+
+def box_in(
+    b: Box, rect: Box | None, poly: Polygon, *, bound: Box | None = None, outline: Outline | None = None
+) -> bool:
+    """True when the box lies in the region (its boundary counts as inside). For a region that is no
+    rectangle, ``bound`` (the polygon's box) turns a box that reaches out of it away without the exact test,
+    and ``outline`` (``Outline(poly)``) saves building it per call: a fence passes both."""
     if rect is not None:
         return rect[0] <= b[0] and rect[1] <= b[1] and b[2] <= rect[2] and b[3] <= rect[3]
+    if bound is not None and not (
+        bound[0] <= b[0] and bound[1] <= b[1] and b[2] <= bound[2] and b[3] <= bound[3]
+    ):
+        return False
     if b[0] == b[2] and b[1] == b[3]:
         return point_in((b[0], b[1]), poly) >= 0
-    return outside_distance(_box_polygon(b), Outline(poly)) == 0
+    return outside_distance(_box_polygon(b), outline if outline is not None else Outline(poly)) == 0
 
 
 def box_outside(b: Box, rect: Box | None, poly: Polygon) -> int:
@@ -111,7 +126,7 @@ class Fence:
     """The fence of one row: ``ok(x, y, rot)`` tells whether the row's box at that pose lies in it. ``clip``:
     the outline's box for an edge part (only what lies on the board counts), else ``None``."""
 
-    __slots__ = ("clip", "id", "poly", "rect", "row", "shapes", "side")
+    __slots__ = ("bound", "clip", "id", "outline", "poly", "rect", "row", "shapes", "side")
 
     def __init__(
         self, id: str, poly: Polygon, rect: Box | None, clip: Box | None, shapes: Shapes, row: int, side: int
@@ -123,6 +138,8 @@ class Fence:
         self.shapes = shapes
         self.row = row
         self.side = side
+        self.bound = poly_box(poly)
+        self.outline = Outline(poly)
 
     def box(self, x: int, y: int, rot: int) -> Box | None:
         b = row_box(self.shapes, self.row, x, y, rot, self.side)
@@ -132,8 +149,8 @@ class Fence:
         if rot is None:  # no rotation known: the origin only
             return point_in((x, y), self.poly) >= 0
         b = self.box(x, y, rot)
-        return b is not None and box_in(b, self.rect, self.poly)
+        return b is not None and box_in(b, self.rect, self.poly, bound=self.bound, outline=self.outline)
 
     def centre(self) -> tuple[int, int]:
-        pts = self.poly.pts
-        return (int(pts[:, 0].min() + pts[:, 0].max()) // 2, int(pts[:, 1].min() + pts[:, 1].max()) // 2)
+        b = self.bound
+        return ((b[0] + b[2]) // 2, (b[1] + b[3]) // 2)

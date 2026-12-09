@@ -31,7 +31,7 @@ from functools import partial
 from typing import Any, Final
 
 from copperlint.core.geometry import rotate
-from copperlint.core.model import BoardStatic, Placement, Polygon, Routing
+from copperlint.core.model import BoardStatic, Outline, Placement, Polygon, Routing
 from copperlint.core.units import FULL_TURN_MDEG
 from copperlint.rules.base import Move
 from copperlint.rules.builtin.hard_anchor import parse_anchors
@@ -47,7 +47,7 @@ from copperlint.solver.assemble.routed import (
 from copperlint.solver.evaluate import HardFindings, Key, Pose
 from copperlint.solver.place.config import PlaceConfig
 from copperlint.solver.place.constraints import grid_of
-from copperlint.solver.place.fence import FenceSpec, box_in, clip_box, rect_of
+from copperlint.solver.place.fence import FenceSpec, box_in, clip_box, poly_box, rect_of
 from copperlint.solver.place.geom import Box, Shapes, boxes_overlap, outline_box
 from copperlint.solver.place.objective import Objective
 from copperlint.solver.place.run import goto_poses, place
@@ -227,16 +227,24 @@ def _region_test(
             per[rot] = (boxes[0], boxes[1])
         tests.append((reg.polygon, rect, per))
 
+    exact = {id(poly): (poly_box(poly), Outline(poly)) for poly, rect, _ in tests if rect is None}
+
+    def inside(b: Box, rect: Box | None, poly: Polygon) -> bool:
+        if rect is not None:
+            return box_in(b, rect, poly)
+        bound, outline = exact[id(poly)]
+        return box_in(b, None, poly, bound=bound, outline=outline)
+
     def fits(frame: Frame) -> bool:
         fx, fy, rot = frame
         for poly, rect, per in tests:
             inner, outer = per[rot]
             for c in inner:
-                if not box_in((c[0] + fx, c[1] + fy, c[2] + fx, c[3] + fy), rect, poly):
+                if not inside((c[0] + fx, c[1] + fy, c[2] + fx, c[3] + fy), rect, poly):
                     return False
             for h in outer:
                 cut = clip_box((h[0] + fx, h[1] + fy, h[2] + fx, h[3] + fy), ob)
-                if cut is None or not box_in(cut, rect, poly):
+                if cut is None or not inside(cut, rect, poly):
                     return False
         return True
 
