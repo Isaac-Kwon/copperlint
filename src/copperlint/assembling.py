@@ -55,7 +55,7 @@ from copperlint.solver.assemble.routed import (
     violation_keys,
     with_routed,
 )
-from copperlint.solver.assemble.stage import NoStagingSpace, StageRequest, stage_cluster
+from copperlint.solver.assemble.stage import NoStagingSpace, StageRequest, lift_rows, stage_cluster
 from copperlint.solver.assemble.subboard import local_lint
 from copperlint.solver.place.config import PlaceConfig
 from copperlint.solver.place.constraints import grid_of
@@ -202,13 +202,7 @@ def _pinned_rows(snap: Snapshot) -> set[int]:
 
 def _lifted(pl: Placement, rows: Sequence[int]) -> Placement:
     """``pl`` with ``rows`` moved rigidly beside the outline (east), their layout kept."""
-    x0, _, x1, _ = outline_box(pl.outline)
-    lo = min((int(pl.x[r]) for r in rows), default=x0)
-    dx = x1 - lo + (x1 - x0) // 2 + LIFT_GAP_NM
-    x = pl.x.copy()
-    for r in rows:
-        x[r] = int(pl.x[r]) + dx
-    return Placement(x, pl.y.copy(), pl.rot.copy(), pl.side, pl.locked, pl.outline)
+    return lift_rows(pl, rows, LIFT_GAP_NM)
 
 
 def _packages(facts: Mapping[str, Any]) -> dict[str, str]:
@@ -646,7 +640,10 @@ class Assembler:
         on = self._on_board(snap, [*rows, *(r for k in kids for r in k.rows)])
         at = p.staging_at
         stay: list[int] = []
-        if at != "in_place" and seed_row is not None:
+        # an untrusted placement keeps nothing where it was found: stage_cluster stages every movable member
+        # fresh (beside, or placed constructively in place when beside would add HARD findings)
+        fresh = p.placement == "untrusted"
+        if at != "in_place" and seed_row is not None and not fresh:
             if seed_row in on or any(r in on for k in kids for r in k.rows):
                 at = "in_place"
             else:
@@ -665,6 +662,7 @@ class Assembler:
             time_cap_s=p.split_stage_time_cap_ms / 1000.0,
             tether_permille=p.permille("assemble"),
             frozen=tuple(sorted(set(snap.frozen) | set(stay))),
+            fresh=fresh,
         )
         try:
             res = stage_cluster(
@@ -695,7 +693,8 @@ class Assembler:
         }  # fmt: skip
         card = {**card_base, "local": local}
         if res.at == "in_place":
-            card["note"] = "built in place"
+            fresh_note = "placed fresh in place"
+            card["note"] = fresh_note if fresh_note in res.notes else "built in place"
         if res.time_capped:
             card["time_capped"] = True
         body_rows = tuple(

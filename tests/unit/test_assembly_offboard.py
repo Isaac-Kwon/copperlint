@@ -322,3 +322,42 @@ def test_a_fixed_row_moved_in_a_floor_candidate_is_never_held(tmp_path: Path) ->
     assert asm.auto(200)["stopped"] == "done"
     assert not (be.read_plan() or {})["progress"].get("held")
     assert (int(be.placement.x[ic1]), int(be.placement.y[ic1]), int(be.placement.rot[ic1])) == pose
+
+
+@pytest.mark.parametrize("placement", ["trusted", "untrusted"])
+def test_an_untrusted_placement_is_staged_fresh_and_locked_parts_stay(tmp_path: Path, placement: str) -> None:
+    """The fixture as found, with IC1 locked. Trusted: the leaves are built in place around their seeds on
+    the board. Untrusted: no leaf is built around where its parts were found (each is staged beside, or placed
+    fresh in place where beside would add HARD findings); the locked part never moves, no step is rolled
+    back and the run ends no worse."""
+    import numpy as np
+
+    be = MemoryBackend.load(FIXTURES["i2c-moisture-sensor"], None)
+    ic1 = next(i for i, fp in enumerate(be.static.footprints) if fp.ref == "IC1")
+    locked = be.placement.locked.copy()
+    locked[ic1] = True
+    be.placement = replace(be.placement, locked=np.asarray(locked))
+    be._snap = None  # pyright: ignore[reportPrivateUsage]
+    start = be.placement
+    hard0 = be.snapshot().hard
+    asm = Assembler(be)
+    asm.propose(start="proposal", replace=False, ops=[{"op": "params", "params": {"placement": placement}}],
+                expected=None, dry_run=False)  # fmt: skip
+    notes = []
+    for _ in range(200):
+        card = asm.card()
+        if card["status"] != "ready":
+            break
+        if card["phase"] == "stage":
+            notes.append(card.get("note", ""))
+        assert asm.auto(1)["stopped"] in ("max_steps", "done")
+    prog = (be.read_plan() or {})["progress"]
+    assert asm.card()["status"] == "done"
+    assert not [e for e in prog["log"] if e["result"] == "rolled_back"]
+    assert be.snapshot().hard <= hard0
+    pose = (int(start.x[ic1]), int(start.y[ic1]), int(start.rot[ic1]))
+    assert (int(be.placement.x[ic1]), int(be.placement.y[ic1]), int(be.placement.rot[ic1])) == pose
+    if placement == "trusted":
+        assert "built in place" in notes
+    else:
+        assert "built in place" not in notes and notes

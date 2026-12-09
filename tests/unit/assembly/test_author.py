@@ -435,3 +435,15 @@ def test_notes_up_to_1000_characters_labels_cut_with_a_warning() -> None:
     bad["clusters"][0]["label"] = "y" * (model.LABEL_MAX + 1)
     with pytest.raises(model.PlanError):  # the model checks what the schema checks
         model.validate(bad)
+
+
+def test_an_untrusted_placement_does_not_pick_a_held_part_as_seed() -> None:
+    """With ``placement: untrusted`` a part's being held (or locked) where it was found says nothing of its
+    role: the seed is chosen as if nothing were held, and the plan carries the option."""
+    static, intent = _board()
+    spec = {"groups": [{"id": "held", "members": ["C101", "U101"]}], "params": {"placement": "untrusted"}}
+    fill = _Fill(lambda st: ([], []))
+    held = frozenset({_row(static, "C101")})
+    out = author(spec, static, {}, intent, DEFAULT, board_file="b", actor=ACTOR, fill_fn=fill, held=held)
+    assert _by(out.doc)["held"]["seed"]["ref"] == "U101"
+    assert out.doc["params"]["placement"] == "untrusted"
