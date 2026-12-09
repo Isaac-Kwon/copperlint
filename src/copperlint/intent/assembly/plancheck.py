@@ -580,6 +580,7 @@ def check_plan(
     box_area = (box[2] - box[0]) * (box[3] - box[1]) if box is not None else None
     short = min(box[2] - box[0], box[3] - box[1]) if box is not None else None
     regions = {str(r.get("id")): r for r in plan.regions if isinstance(r, Mapping)}
+    held = {r: _region_in_effect(plan, x) for x in plan.order for r in G[x].own}  # part -> its region
     rows: list[dict[str, Any]] = []
     for gid in plan.order:
         grp = G[gid]
@@ -609,7 +610,11 @@ def check_plan(
             row["w_mm"] = round(width / 1e6, 1)
             if width * 1000 > params.split_max_body_share_permille * short:
                 f.append("wide")
-        if reg is not None and ref_area and body > ref_area:
+        # against its region, a group weighs only the parts that region holds (not a child's in another)
+        in_reg = (
+            sum(g.nodes[r].area_nm2 for r in rows_all if held.get(r) == rid) * params.area_factor_permille
+        )
+        if reg is not None and ref_area and in_reg // 1000 > ref_area:
             f.append("over_region")
         if leaf and len(grp.own) == 1 and not grp.single:
             f.append("lone")
@@ -760,9 +765,9 @@ def _region_totals(
     box: Box | None,
 ) -> list[dict[str, Any]]:
     """Per region (plan order of first use, then the rest by id): its box in board mm, its area, the groups
-    in it (a group whose ancestor is in the same region counts once, with the ancestor), their summed body
-    area and its share of the region; ``over_region`` when the sum is larger than the region. Body area,
-    not a packing test."""
+    in it (a group whose ancestor is in the same region counts once, with the ancestor), the summed body
+    area of the parts it holds (a part counts once, in the region in effect for its group) and its share
+    of the region; ``over_region`` when the sum is larger than the region. Body area, not a packing test."""
     ab = rg.absolute(box, static.origin) if box is not None else None
     used: dict[str, list[str]] = {}
     for gid in plan.order:
@@ -789,7 +794,9 @@ def _region_totals(
         if area:
             row["mm2"] = mm2(area)
         gids = used.get(rid, [])
-        rows_in: set[int] = set().union(*(sub[x] for x in gids)) if gids else set()
+        # the parts this region holds: a group's own parts go to the region in effect for that group, so a
+        # child with a region of its own counts there and not again under its parent's region
+        rows_in = {r for x in plan.order if _region_in_effect(plan, x) == rid for r in plan.groups[x].own}
         body = sum(g.nodes[r].area_nm2 for r in rows_in) * params.area_factor_permille // 1000
         row["groups"] = gids[:SHOWN] + ([f"+{len(gids) - SHOWN}"] if len(gids) > SHOWN else [])
         row["body_mm2"] = mm2(body)

@@ -557,3 +557,59 @@ def test_the_same_tag_on_two_channel_sheets_is_decided_by_the_sheet() -> None:
         _tagged_cap("C1", "+3V3", "C_D10", sheet="X/R"),
     ]
     assert _homes(alike)["C1"][1] == "shared_rail"  # two equally near: the tag decides nothing
+
+
+def test_the_check_counts_a_part_once_in_the_region_that_holds_it() -> None:
+    """A child with a region of its own counts there, not again under its parent's region; a child with no
+    region of its own is judged against the region it inherits (its share, and over_region)."""
+    static, facts, doc = _board()
+    g = ng.build_graph(static, facts, doc, DEFAULT)
+    spec = {
+        "regions": [
+            {"id": "tl", "corner": "NW", "width_mm": 45, "depth_mm": 25},
+            {"id": "east", "edge_band": {"edge": "E", "depth_mm": 10}},
+        ],
+        "groups": [
+            {
+                "id": "blk",
+                "region": "tl",
+                "members": ["C1", "R1"],
+                "children": [
+                    {"id": "u1", "members": ["U1"]},
+                    {"id": "u2", "region": "east", "members": ["U2"]},
+                ],
+            },
+        ],
+    }
+    plan = pc.read_plan(static, facts, doc, DEFAULT, spec=spec, fill=False, outline=BOX)
+    out = pc.check_plan(g, static, DEFAULT, plan, BOX)
+    regions = {r["id"]: r for r in out["regions"]}
+    groups = {r["id"]: r for r in out["groups"]}
+    f = DEFAULT.area_factor_permille / 1000
+    assert regions["east"]["body_mm2"] == pytest.approx(groups["u2"]["mm2"] * f, abs=0.2)
+    blk_own = groups["blk"]["mm2"] - groups["u2"]["mm2"]  # blk with u1, without u2
+    assert regions["tl"]["body_mm2"] == pytest.approx(blk_own * f, abs=0.2)
+    assert groups["u1"]["pct"] == pytest.approx(100 * groups["u1"]["mm2"] * f / regions["tl"]["mm2"], abs=0.2)
+
+    def check(w: float) -> tuple[dict[str, Any], dict[str, Any]]:
+        tl = {"id": "tl", "corner": "NW", "width_mm": w, "depth_mm": w}
+        plan = pc.read_plan(
+            static,
+            facts,
+            doc,
+            DEFAULT,
+            spec={**spec, "regions": [tl, spec["regions"][1]]},
+            fill=False,
+            outline=BOX,
+        )
+        out = pc.check_plan(g, static, DEFAULT, plan, BOX)
+        return {r["id"]: r for r in out["regions"]}, {r["id"]: r for r in out["groups"]}
+
+    # 1 mm2: blk's parts in tl fill it to 97.5 %; with u2 (in east) counted again it would be 130 %
+    regions, groups = check(1)
+    assert regions["tl"]["pct"] < 100 and "over_region" not in regions["tl"].get("flags", [])
+    assert "over_region" not in groups["blk"].get("flags", [])
+    # 0.16 mm2: u1 alone (no region of its own) overfills the region it inherits
+    _regions, groups = check(0.4)
+    assert "over_region" in groups["u1"].get("flags", [])
+    assert "over_region" not in groups["u2"].get("flags", [])  # its own region is the wide band
