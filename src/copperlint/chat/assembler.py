@@ -158,6 +158,8 @@ class AssemblerRun:
     plan_rows: dict[str, tuple[Any, Any, Any]] | None = None
     waiting_step: str | None = None
     waiting_cluster: str | None = None
+    waiting_plan: str | None = None
+    """The plan hash of the card the run waits at (a new card item when it changes)."""
     step_log: list[JsonDict] = field(default_factory=lambda: [])
     created: str = ""
     _t0: float = 0.0
@@ -210,12 +212,25 @@ class AssemblerRun:
             card, ok = self._read_card()
             if not ok:
                 return
-            if card.get("status") != "ready" or card.get("step_id") != self.waiting_step:
-                # the person answered (in the window): that cluster starts again
-                self.failures.pop(self.waiting_cluster or "fill", None)
-                self.waiting_step = None
-                self.waiting_cluster = None
+            self._answered_elsewhere(card)
         self._run()
+
+    def _answered_elsewhere(self, card: JsonDict) -> None:
+        """The step the run waits at is no longer the current one: usually the person answered it (on the
+        chat's card, whose buttons go straight to the window's step route, or in the Assembly tab; the plan's
+        step log has it as ``human:ui/person``), else the plan moved on. That cluster starts again."""
+        if self.waiting_step is None:
+            return
+        if card.get("status") == "ready" and card.get("step_id") == self.waiting_step:
+            return
+        self._notice(
+            "answered",
+            f"Step {self.waiting_step} no longer waits (it was answered, or the plan moved on); going on.",
+        )
+        self.failures.pop(self.waiting_cluster or "fill", None)
+        self.waiting_step = None
+        self.waiting_cluster = None
+        self.waiting_plan = None
 
     def hand_back(self) -> None:
         """The person lets the model answer again."""
@@ -246,11 +261,11 @@ class AssemblerRun:
         card, ok = self._read_card()
         if not ok:
             return
+        waited = self.waiting_step
+        self._answered_elsewhere(card)  # "decide the rest" right after the person's own answer
         # the ready card is answered by the policy when it is the step the person was asked about, or
         # when no step is waiting (the person pressed the button on a stopped run): never by the model
-        if card.get("status") == "ready" and (
-            self.waiting_step is None or card.get("step_id") == self.waiting_step
-        ):
+        if card.get("status") == "ready" and (waited is None or card.get("step_id") == waited):
             self.failures.pop(_cluster_of(card)["id"] or "fill", None)
             if not self._step(card, forced="person"):
                 return
@@ -385,7 +400,7 @@ class AssemblerRun:
         )
         cid = _cluster_of(card)["id"] or "fill"
         if step_id == self.waiting_step:
-            self.waiting_step = self.waiting_cluster = None
+            self.waiting_step = self.waiting_cluster = self.waiting_plan = None
         self._own_plan_hash(out)
         if requested == "person":
             self.failures.pop(cid, None)
@@ -658,17 +673,23 @@ class AssemblerRun:
     # ---- escalation, blocked, done
 
     def _escalate(self, card: JsonDict, refused: bool = False) -> None:
-        """Wait for the person at ``card``. ``refused``: the engine refused the chat's answer to it, so the
-        person answers in the Assembly tab (copperlint cannot decide it from the chat); said even when the
-        run already waits at that step (the person pressed "let copperlint decide")."""
+        """Wait for the person at ``card``. ``refused``: the engine refused the chat's answer to it, so only
+        the person answers it (copperlint cannot decide it from the chat); said even when the run already
+        waits at that step (the person pressed "let copperlint decide").
+
+        The item carries the card's step id, plan hash and menu: the window's buttons on it send the person's
+        answer to the window-only step route with that step id and plan hash, never through this chat. A new
+        item is added when the step or the plan changed, so the buttons on screen answer the current card."""
         step_id = str(card.get("step_id") or "")
+        plan_hash = card.get("plan_hash")
         refs = _members(card)
         if refs:
             self._call("select_in_kicad", {"refs": refs})
         menu = ap.build_menu(card, show_default=True)
         cl = _cluster_of(card)
-        if self.waiting_step != step_id or refused:
+        if self.waiting_step != step_id or self.waiting_plan != plan_hash or refused:
             self.waiting_step = step_id
+            self.waiting_plan = plan_hash if isinstance(plan_hash, str) else None
             self.host.add(
                 {
                     "role": "step",
@@ -682,11 +703,12 @@ class AssemblerRun:
                     "default": ap.default_index(card, ap.build_menu(card, show_default=False)),
                     "text": f"Step {step_id} on {cl['label'] or cl['id']} needs you. The parts are selected "
                     + (
-                        "in KiCad. Answer in the Assembly tab: this step takes a person's answer only."
+                        "in KiCad. Pick an answer here or in the Assembly tab: this step takes a person's "
+                        "answer only."
                         if refused
-                        else "in KiCad. Answer in the Assembly tab, or let copperlint decide."
+                        else "in KiCad. Pick an answer here or in the Assembly tab, or let copperlint decide."
                     ),
-                    "plan_hash": card.get("plan_hash"),
+                    "plan_hash": plan_hash,
                 }
             )
         self.current_step = step_id

@@ -523,7 +523,9 @@ class AssemblyService:
         no other agent can avoid ``needs_person``) or ``person`` (``human:*`` only). ``on_step`` is called
         once per step an ``auto`` run takes (the MCP session counts them against its step budget).
         ``should_yield``: true when the caller wants its answer now (an MCP call that is cancelled or has
-        another call queued); a wait for a card being prepared then ends with ``assembly_busy``."""
+        another call queued); a wait for a card being prepared then ends with ``assembly_busy``.
+        ``args["expected_plan_hash"]`` (optional, not ``auto``): the plan hash of the card that was answered;
+        another plan is ``stale_plan`` (checked under the write lock, so no plan edit slips in between)."""
         answer = str(args["answer"])
         if source is None:
             source = "person" if actor.startswith("human:") else "model"
@@ -544,6 +546,15 @@ class AssemblyService:
             if answer == "auto":
                 return self._auto(args, actor, on_step, lambda: self._wait_prepare(should_yield, deadline))
             with self._writing(should_yield, deadline):
+                expected = args.get("expected_plan_hash")
+                if expected is not None:  # the card the answer was given on (the window's buttons send it)
+                    current = _plan_hash_or_none(self.plan_doc())
+                    if current != expected:
+                        raise ServiceError(
+                            "stale_plan",
+                            "the plan changed since the card was shown",
+                            details={"current_plan_hash": current},
+                        )
                 asm = self._engine(actor)
                 out = asm.answer(
                     str(args["step_id"]), answer, index=args.get("index"), seed=args.get("seed"),

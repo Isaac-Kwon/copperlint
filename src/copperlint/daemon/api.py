@@ -318,6 +318,8 @@ ASM_KINDS = ("card", "summary", "plan", "cluster", "proposal")
 ASM_ANSWERS = ("accept", "choose", "retry", "split", "skip", "merge_into", "auto")
 ASM_PARTS = ("slots", "regions", "bodies")
 ASM_OPS_MAX = 200
+STALE_ANSWER = ("stale_step", "stale_plan", "stale_state")
+"""A person's answer to a card that is no longer the current one: refused, and the person answers again."""
 
 
 def _opt_str(doc: dict[str, Any], key: str, limit: int = 200) -> str | None:
@@ -381,7 +383,25 @@ def _assembly_step(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
         if not isinstance(wait, (int, float)) or isinstance(wait, bool) or not 0 <= wait <= 120:
             raise ServiceError("invalid_arguments", "wait_s must be a number between 0 and 120")
         args["wait_s"] = wait
-    return Response.json(_sess(s, m).assembly_step(args, ACTOR, "person"))
+    expected = _opt_str(doc, "expected_plan_hash", 100)
+    if expected is not None:
+        if answer == "auto":
+            raise ServiceError("invalid_arguments", "expected_plan_hash is for the answer to one step")
+        args["expected_plan_hash"] = expected
+    # the only way to a person's answer: this route is window-only (the cookie login with its CSRF value,
+    # never the bearer token), so no MCP client, script or chat model reaches it
+    try:
+        return Response.json(_sess(s, m).assembly_step(args, ACTOR, "person"))
+    except ServiceError as exc:
+        if exc.code not in STALE_ANSWER:
+            raise
+        raise ServiceError(
+            exc.code,
+            f"{exc.message.rstrip('.')}. The card you answered is out of date; answer again on the "
+            "current step.",
+            details=exc.details,
+            retryable=exc.retryable,
+        ) from None
 
 
 def _assembly_plan(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:

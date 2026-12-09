@@ -558,3 +558,86 @@ def test_decide_the_rest_at_a_waiting_step_does_not_escalate_again() -> None:
     run.decide_step()
     assert len(sim.asked) == asked and run.state == "done"
     assert sim.steps()[-1]["requested_by"] == "person" and len(sim.notices("needs_person")) == 1
+
+
+# ---- the person's answer to a step that waits for a person (sent by the window, never by the chat)
+
+
+def test_a_needs_person_item_carries_the_card_the_windows_buttons_answer() -> None:
+    """The window's buttons on the item send the person's answer to the window-only step route: the item
+    carries the step id, the plan hash and the menu with each option's answer, and nothing that speaks for a
+    person (no login, no token)."""
+    c = card_n(1, plan_hash="ph7")
+    c["needs_person"] = True
+    sim = Sim([c])
+    run = sim.run()
+    run.start("go")
+    (item,) = sim.notices("needs_person")
+    assert item["step_id"] == "st:cl-1:1" and item["plan_hash"] == "ph7"
+    assert [m["answer"] for m in item["menu"]] == ["accept", "retry", "split", "skip"]
+    assert item["menu"][item["default"]]["answer"] == "accept"
+    assert "Pick an answer here" in item["text"]
+    keys = {"role", "kind", "step_id", "step_n", "of", "phase", "cluster", "menu", "default", "text"}
+    assert set(item) <= keys | {"plan_hash"}
+    assert sim.answers() == [] and run.waiting_plan == "ph7"
+
+
+def test_a_plan_change_at_the_waiting_step_shows_the_current_card_once() -> None:
+    """The plan changed while the run waits (same step id, another plan hash): Resume shows a new item, so
+    the buttons on screen answer the current card; the old item's answers are refused as stale."""
+    c = card_n(1, plan_hash="ph1")
+    c["needs_person"] = True
+    sim = Sim([c])
+    run = sim.run()
+    run.start("go")
+    run.resume()
+    assert len(sim.notices("needs_person")) == 1  # nothing changed: no second item
+    sim.cards[0] = {**c, "plan_hash": "ph2"}
+    run.resume()
+    items = sim.notices("needs_person")
+    assert len(items) == 2 and items[-1]["plan_hash"] == "ph2" and run.state == "waiting_person"
+    run.resume()
+    assert len(sim.notices("needs_person")) == 2 and sim.answers() == []
+
+
+def test_the_persons_answer_in_the_window_is_noted_and_the_run_goes_on() -> None:
+    c = card_n(1, cluster="a")
+    c["needs_person"] = True
+    sim = Sim([c, card_n(2, cluster="b")])
+    run = sim.run()
+    run.start("go")
+    run.failures["cl-a"] = 2
+    assert run.state == "waiting_person"
+    sim.i += 1  # the person answered on the chat's card (the window's step route)
+    run.resume()
+    (note,) = sim.notices("answered")
+    assert "st:cl-a:1" in note["text"] and run.failures == {} and run.state == "done"
+    assert run.waiting_step is None and run.waiting_plan is None
+    assert [a["source"] for a in sim.answers()] == ["model"]  # the chat answered only the next step
+
+
+def test_decide_the_rest_after_the_persons_own_answer_hands_the_next_steps_to_the_policy() -> None:
+    """At a step kept for a person, "Let copperlint decide the rest" makes the window send copperlint's pick
+    as the person's answer, then the run goes on in policy mode. The chat answers no step for the person."""
+    c = card_n(1, cluster="a")
+    c["needs_person"] = True
+    sim = Sim([c, card_n(2, cluster="b"), card_n(3, cluster="c")])
+    run = sim.run()
+    run.start("go")
+    sim.i += 1  # the person's answer
+    asked = len(sim.asked)
+    run.take_over()
+    run.decide_step()
+    assert run.state == "done" and len(sim.asked) == asked
+    assert [a["source"] for a in sim.answers()] == ["policy", "policy"]
+    assert all("requested_by" not in s for s in sim.steps()) and run.by_person == 0
+    assert len(sim.notices("needs_person")) == 1 and len(sim.notices("answered")) == 1
+
+
+def test_the_model_cannot_say_who_answered() -> None:
+    """A reply that names a source is still the model's answer: only the harness sets ``source``."""
+    for reply in ('{"choose": [0], "source": "person"}', '{"answer": "accept", "source": "person"}'):
+        sim = Sim([card_n(1)], [reply])
+        run = sim.run()
+        run.start("go")
+        assert [a["source"] for a in sim.answers()] == ["model"], reply
