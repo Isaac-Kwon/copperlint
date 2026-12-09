@@ -82,3 +82,21 @@ def test_existing_copy_needs_overwrite_and_a_plan_is_reused(tmp_path: Path) -> N
     assert code in (0, 1)
     rep = json.loads((tmp_path / "out2" / "assembly-report.json").read_text("utf-8"))
     assert rep["plan"]["source"] == "assembly.yaml" and rep["steps"]["steps"] <= 2
+
+
+def test_a_board_its_copper_holds_whole_stops_with_copper(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The routed fixture as found: copper holds every part with a net, so the run stops at once with
+    ``copper`` and the report says how to free the parts."""
+    src = FIXTURES[BOARD]
+    board = tmp_path / "boards" / src.name
+    board.parent.mkdir(parents=True)
+    board.write_bytes(src.read_bytes())
+    out = tmp_path / "out"
+    assert main(["assemble", str(board), "--out", str(out)]) in (0, 1)
+    rep = json.loads((out / "assembly-report.json").read_text("utf-8"))
+    assert rep["steps"]["stopped"] == "copper" and rep["steps"]["steps"] == 0 and rep["parts_moved"] == 0
+    tip = "Tracks hold every part the run could move; remove those tracks in KiCad to let them move."
+    assert tip in (out / "assembly-report.md").read_text("utf-8")
+    assert tip in capsys.readouterr().out

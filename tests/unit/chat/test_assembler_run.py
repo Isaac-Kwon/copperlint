@@ -286,6 +286,12 @@ def test_a_blocked_card_gives_the_banner_notice_and_asks_no_model() -> None:
     sim = Sim([{"status": "blocked", "blocked": "no_outline"}])
     sim.run().start("go")
     assert "outline" in sim.notices("blocked")[0]["text"]
+    note = "40 parts stay where their tracks hold them; remove those tracks in KiCad to let them move"
+    sim = Sim([{"status": "blocked", "blocked": "copper", "note": note}])
+    sim.run().start("go")
+    assert sim.notices("blocked")[0]["text"] == (
+        f"Tracks hold every part copperlint could move, so the assembly stopped. {note}."
+    )
 
 
 def test_a_plan_change_between_steps_gives_one_notice_with_counts() -> None:
@@ -491,6 +497,11 @@ def test_engine_errors_map_to_run_outcomes() -> None:
     run = sim.run()
     run.start("go")
     assert run.state == "blocked" and "outline" in sim.notices("blocked")[0]["text"]
+    sim = Sim([card_n(1)])
+    sim.step_errors = [error("invalid_answer", "the run is blocked: copper")]
+    run = sim.run()
+    run.start("go")
+    assert run.state == "blocked" and "Remove those tracks in KiCad" in sim.notices("blocked")[0]["text"]
     sim = Sim([card_n(1)])
     sim.step_errors = [error("invalid_answer", "retry is not allowed here; one of accept, skip")]
     run = sim.run()

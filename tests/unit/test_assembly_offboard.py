@@ -9,7 +9,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from assembly_support import FAST_PARAMS, FIXTURES, stripped_text
+from assembly_support import FAST_PARAMS, FIXTURES, copper_freed, stripped_text
 
 from copperlint.assembling import Assembler
 from copperlint.io.kicad_file.reader import parse_board
@@ -329,13 +329,15 @@ def test_a_fixed_row_moved_in_a_floor_candidate_is_never_held(tmp_path: Path) ->
 
 @pytest.mark.parametrize("placement", ["trusted", "untrusted"])
 def test_an_untrusted_placement_is_staged_fresh_and_locked_parts_stay(tmp_path: Path, placement: str) -> None:
-    """The fixture as found, with IC1 locked. Trusted: the leaves are built in place around their seeds on
-    the board. Untrusted: no leaf is built around where its parts were found (each is staged beside, or placed
-    fresh in place where beside would add HARD findings); the locked part never moves, no step is rolled
-    back and the run ends no worse."""
+    """The fixture as found (R9's tracks removed: fully routed, copper would hold every part and the run would
+    stop at once), with IC1 locked. Trusted: the leaves are built in place around their seeds on the board.
+    Untrusted: no leaf is built around where its parts were found (each is staged beside, or placed fresh in
+    place where beside would add HARD findings); the locked part never moves, no step is rolled back and the
+    run ends no worse."""
     import numpy as np
 
     be = MemoryBackend.load(FIXTURES["i2c-moisture-sensor"], None)
+    be.routing = copper_freed(be.static, be.placement, be.routing, "R9")
     ic1 = next(i for i, fp in enumerate(be.static.footprints) if fp.ref == "IC1")
     locked = be.placement.locked.copy()
     locked[ic1] = True

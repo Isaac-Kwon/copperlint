@@ -190,7 +190,7 @@ def _assemble(args: dict[str, str]) -> str:
         "and never blocks the run.\n"
         "3. Loop. get_assembly kind=card, then assembly_step with the card's step_id and, normally, the "
         "card's `default` answer. retry once when local score or new_hard looks wrong. needs_person: show "
-        "the card and ask. blocked: tell the person why (held, no_outline, no_plan).\n"
+        "the card and ask. blocked: tell the person why (held, copper, no_outline, no_plan).\n"
         "4. Edits. Only split, merge_into and skip. Anything else about the plan is the planner's job.\n"
         "5. Waiting. Do not poll. assembly_step waits up to wait_s itself; answer auto with max_steps for "
         "the routine tail, and if the result is running, call get_job once per 20 s and nothing between. "

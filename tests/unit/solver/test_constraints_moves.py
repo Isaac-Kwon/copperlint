@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import numpy as np
-from hard_boards import MM, Part, build, row, smd_pad
+from hard_boards import MM, Part, build, row, smd_pad, tht_pad
 from place_boards import synth
 from placer_helpers import FAB, RULESET, approved, with_locks
 
-from copperlint.core.model import Outline, Routing, Track
+from copperlint.core.model import Arc, Outline, Pad, Routing, Track, Via
 from copperlint.solver.place import PlaceConfig
-from copperlint.solver.place.constraints import build_constraints
+from copperlint.solver.place.constraints import build_constraints, copper_attached
 from copperlint.solver.place.geom import Shapes
 from copperlint.solver.place.groups import derive
 from copperlint.solver.place.moves import Mover
@@ -45,14 +47,53 @@ def test_frozen_reasons_follow_the_spec_order() -> None:
 
 
 def test_parts_with_copper_attached_are_frozen_unless_asked() -> None:
-    pad = smd_pad("1", 0, 0)
+    pad = replace(smd_pad("1", 0, 0), net="N")
     static, pl, _ = build([Part("A", MM, MM, 0, 0, pads=(pad,)), Part("B", MM, MM, 5 * MM, 0, pads=(pad,))])
-    rt = Routing(tracks=(Track((0, 0), (2 * MM, 0), 200_000, "F.Cu"),))
+    rt = Routing(tracks=(Track((0, 0), (2 * MM, 0), 200_000, "F.Cu", "N"),))
     assert build_constraints(static, pl, rt, {}, {}, PlaceConfig()).reasons[row(static, "A")] == (
         "routed_copper",
     )
     assert build_constraints(static, pl, rt, {}, {}, PlaceConfig()).reasons[row(static, "B")] == ()
     assert build_constraints(static, pl, rt, {}, {}, PlaceConfig(move_routed=True)).reasons[0] == ()
+
+
+def _held(pads: tuple[Pad, ...], rt: Routing, side: int = 0) -> bool:
+    static, pl, _ = build([Part("A", MM, MM, 0, 0, pads=pads, side=side)])
+    return copper_attached(static, pl, rt) == {0}
+
+
+def test_only_copper_of_the_pads_own_net_holds_a_part() -> None:
+    """A track end, an arc end or a via on a pad holds the part only on the pad's net: other-net and netless
+    copper, or a pad without a net, does not (stray copper never freezes a part placed over it)."""
+    pad = replace(smd_pad("1", 0, 0), net="N")
+    end = (Track((0, 0), (2 * MM, 0), 200_000, "F.Cu", "N"),)
+    assert _held((pad,), Routing(tracks=end))
+    assert not _held((pad,), Routing(tracks=(replace(end[0], net="N2"),)))
+    assert not _held((pad,), Routing(tracks=(replace(end[0], net=None),)))
+    assert not _held((replace(pad, net=None),), Routing(tracks=end))
+    arc = Arc((2 * MM, 0), (MM, MM), (0, 0), 200_000, "F.Cu", "N")
+    assert _held((pad,), Routing(arcs=(arc,)))
+    assert not _held((pad,), Routing(arcs=(replace(arc, net="N2"),)))
+    via = Via((0, 0), 600_000, 300_000, ("F.Cu", "B.Cu"), net="N")
+    assert _held((pad,), Routing(vias=(via,)))
+    assert not _held((pad,), Routing(vias=(replace(via, net=None),)))
+    passing = (Track((-2 * MM, 0), (2 * MM, 0), 200_000, "F.Cu", "N"),)  # crosses the pad, ends outside
+    assert not _held((pad,), Routing(tracks=passing))
+
+
+def test_a_track_end_holds_an_smd_pad_only_on_its_copper_layer() -> None:
+    """A top SMD pad is held by an F.Cu track end, not a B.Cu one; a bottom part's pad (library F.Cu) is on
+    B.Cu. A through-hole pad and a via span every layer."""
+    pad = replace(smd_pad("1", 0, 0), net="N")
+    top = Routing(tracks=(Track((0, 0), (2 * MM, 0), 200_000, "F.Cu", "N"),))
+    bot = Routing(tracks=(Track((0, 0), (2 * MM, 0), 200_000, "B.Cu", "N"),))
+    inner = Routing(tracks=(Track((0, 0), (2 * MM, 0), 200_000, "In1.Cu", "N"),))
+    assert _held((pad,), top) and not _held((pad,), bot) and not _held((pad,), inner)
+    assert _held((pad,), bot, side=1) and not _held((pad,), top, side=1)
+    tht = replace(tht_pad("1", 0, 0), net="N")
+    assert _held((tht,), top) and _held((tht,), bot) and _held((tht,), inner)
+    via = Routing(vias=(Via((0, 0), 600_000, 300_000, ("F.Cu", "B.Cu"), net="N"),))
+    assert _held((pad,), via) and _held((pad,), via, side=1)
 
 
 def test_grid_snaps_half_even_and_rotation_set_keeps_the_family() -> None:

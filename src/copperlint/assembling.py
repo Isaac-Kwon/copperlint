@@ -20,9 +20,12 @@ and the refine fence each part in its region (a search restriction like a tether
 edge part counts only with what of it lies on the board. A part that finds no room in its region stays where
 it is and the step says so (the fill waits for a person); ``summary`` lists the parts outside their regions.
 
-Copper holds: a part with a track or arc end, or a via, on one of its pads (the placer's ``routed_copper``
-rule) is never moved by any step, as a locked part is not; the card (``copper_held``) and the summary name
-them. To let the run move such a part, remove its tracks and vias first.
+Copper holds: a part with a track or arc end, or a via, of its own net on one of its pads (on the pad's
+layer; the placer's ``routed_copper`` rule) is never moved by any step, as a locked part is not; the card
+(``copper_held``) and the summary name them. Stray or other-net copper under a pad holds nothing, so a step
+that places a part over it does not freeze the part. When copper holds every part with a net that is not
+locked, held or mechanical, the run has nothing to move: the card is ``blocked: copper`` with a note and
+``auto`` stops with ``copper``. To let the run move such a part, remove its tracks and vias first.
 """
 
 from __future__ import annotations
@@ -39,7 +42,7 @@ from typing import Any, Final, Protocol
 import numpy as np
 
 from copperlint.core.geometry import point_in
-from copperlint.core.model import BoardStatic, Placement, Polygon, Routing
+from copperlint.core.model import BoardStatic, PadKind, Placement, Polygon, Routing
 from copperlint.core.units import mm_to_nm, nm_to_mm
 from copperlint.intent.assembly import edits, model
 from copperlint.intent.assembly.model import Cluster, Plan, PlanError
@@ -60,8 +63,8 @@ from copperlint.solver.assemble.body import (
     rigid_poses,
 )
 from copperlint.solver.assemble.routed import (
+    FindingKey,
     finding_counts,
-    new_findings,
     routed_hard,
     routed_hard_at,
     violation_keys,
@@ -70,7 +73,7 @@ from copperlint.solver.assemble.routed import (
 from copperlint.solver.assemble.stage import NoStagingSpace, StageRequest, lift_rows, stage_cluster
 from copperlint.solver.assemble.subboard import local_lint
 from copperlint.solver.place.config import PlaceConfig
-from copperlint.solver.place.constraints import copper_attached, grid_of
+from copperlint.solver.place.constraints import copper_attached, grid_of, mechanical_rows
 from copperlint.solver.place.fence import FenceSpec, box_outside, clip_box, rect_of, row_box
 from copperlint.solver.place.geom import Box, Shapes, boxes_overlap, outline_box
 from copperlint.solver.place.objective import Objective
@@ -166,9 +169,9 @@ class Snapshot:
 
     @cached_property
     def copper_held(self) -> frozenset[int]:
-        """Rows their copper holds where they stand: a track or arc end, or a via centre, on one of their pads
-        (the placer's ``routed_copper`` rule). The runner never moves them, the tracks would stay behind; a
-        person who wants such a part moved removes its tracks first."""
+        """Rows their copper holds where they stand: a track or arc end, or a via centre, of the pad's net on
+        one of their pads (the placer's ``routed_copper`` rule). The runner never moves them, the tracks would
+        stay behind; a person who wants such a part moved removes its tracks first."""
         return frozenset(copper_attached(self.static, self.placement, self.routing))
 
 
@@ -239,6 +242,26 @@ def _copper_refs(snap: Snapshot, rows: Sequence[int] | set[int] | None = None) -
     """References of the parts (of ``rows``, else all) that stay because their copper holds them."""
     held = snap.copper_held if rows is None else snap.copper_held & set(rows)
     return sorted(snap.static.footprints[r].ref for r in held)
+
+
+def _copper_stop(snap: Snapshot) -> bool:
+    """Copper holds every part the run could move: each part with a pad on a net is locked, held,
+    mechanical or held by its copper (parts with no net, such as fiducials and holes, leave nothing to
+    assemble)."""
+    if not snap.copper_held:
+        return False
+    fixed = _fixed_rows(snap) | mechanical_rows(snap.static, snap.facts)
+    return not any(
+        i not in fixed and any(p.net is not None and p.kind is not PadKind.NPTH for p in fp.pads)
+        for i, fp in enumerate(snap.static.footprints)
+    )
+
+
+def _copper_note(snap: Snapshot) -> str:
+    n = len(snap.copper_held)
+    if n == 1:
+        return "1 part stays where its tracks hold it; remove those tracks in KiCad to let it move"
+    return f"{n} parts stay where their tracks hold them; remove those tracks in KiCad to let them move"
 
 
 def _lifted(pl: Placement, rows: Sequence[int]) -> Placement:
@@ -617,6 +640,11 @@ class Assembler:
         if self._counts(ctx.plan)["staged"] + self._counts(ctx.plan)["placed"] == 0:
             if movable_share(snap) < MOVABLE_MIN_PERMILLE:
                 return "held"
+        # copper holds every part the run could move: each step would commit nothing, so stop instead of
+        # walking them to done (an anchor step still puts an anchored part or edge tab on its site first)
+        anchoring = self._anchor_pending(ctx.doc, snap)
+        if _copper_stop(snap) and not anchoring and self._next(ctx.plan, ctx.doc, snap) is not None:
+            return "copper"
         return None
 
     def prepare(self, ctx: _Ctx) -> _Prepared | None:
@@ -1215,8 +1243,13 @@ class Assembler:
 
     @staticmethod
     def _new_hard(ctx: _Ctx, after: Placement, moved: Sequence[int]) -> int:
+        return sum(Assembler._new_hard_found(ctx, after, moved).values())
+
+    @staticmethod
+    def _new_hard_found(ctx: _Ctx, after: Placement, moved: Sequence[int]) -> dict[FindingKey, int]:
+        """HARD findings (per rule and parts) among the ``moved`` parts that the start state does not have."""
         if not moved:
-            return 0
+            return {}
         snap = ctx.snap
         cfg = PlaceConfig(drift_check="off")
         args = (snap.routing, dict(snap.intent), snap.fab, snap.ruleset, snap.facts, cfg)
@@ -1229,7 +1262,8 @@ class Assembler:
             vs = (*obj.hard_violations(), *routed_hard(obj))
             return finding_counts(k for k in violation_keys(vs) if keys & set(k[1]))
 
-        return new_findings(counts(end), counts(start))
+        after_n, before_n = counts(end), counts(start)
+        return {k: n - before_n.get(k, 0) for k, n in after_n.items() if n > before_n.get(k, 0)}
 
     @staticmethod
     def _gate_key(ctx: _Ctx, res: Any) -> tuple[Any, ...]:
@@ -1326,6 +1360,21 @@ class Assembler:
             key2 = self._gate_key(ctx, res2)
             if key2 < key:
                 res, key, new_hard, repaired = res2, key2, nh2, True
+        if new_hard > 0:
+            # the placer loop does not see the routing-tier HARD rules: a part it moves onto a via
+            # (VIA-IN-PAD) would have the gate roll the whole step back. Run again with the moved parts in
+            # the new findings kept where they stand.
+            moved = [r for r in rows if _pose(res.placement, r) != _pose(snap.placement, r)]
+            found = self._new_hard_found(ctx, res.placement, moved)
+            idx = snap.static.index
+            stay = {idx[k] for f in found for k in f[1] if k in idx} & set(moved)
+            if stay:
+                res2, nh2 = self._scoped_place(
+                    ctx, mode="improve", scope=[snap.static.footprints[r].key for r in rows if r not in stay],
+                    tethers=(), budget=max(REFINE_BUDGET, PART_BUDGET * len(rows)), cap_s=cap, seed=seed,
+                )  # fmt: skip
+                if nh2 < new_hard:
+                    res, key, new_hard = res2, self._gate_key(ctx, res2), nh2
         poses = {
             r: _pose(res.placement, r)
             for r in range(snap.placement.n)
@@ -1378,11 +1427,14 @@ class Assembler:
         blocked = self._blocked(ctx)
         n, of = self._progress_numbers(ctx.plan, ctx.doc, ctx.snap)
         if blocked:
-            return self._base(
+            card = self._base(
                 {"step_id": None, "n": n, "of": of, "phase": "stage", "status": "blocked", "blocked": blocked,
                  "answers": [], "default": "", "attempt": 0, "needs_person": False, "time_capped": False, "note": ""},  # noqa: E501
                 ctx, None,
             )  # fmt: skip
+            if blocked == "copper":
+                card.update(note=_copper_note(ctx.snap), copper_held=_copper_refs(ctx.snap)[:12])
+            return card
         prep = self.prepare(ctx)
         if prep is None:
             return self._base(
@@ -1822,6 +1874,9 @@ class Assembler:
         copper = _copper_refs(ctx.snap)
         if copper:  # parts no step moves: their tracks or vias hold them (remove those first to free one)
             out["copper_held"] = {"parts": len(copper), "refs": copper[:10]}
+        blocked = self._blocked(ctx)
+        if blocked:
+            out["blocked"] = blocked
         return out
 
     def _region_summary(self, ctx: _Ctx) -> dict[str, Any]:

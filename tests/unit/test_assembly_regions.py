@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from assembly_support import FAST_PARAMS, FIXTURES, stripped_text
+from assembly_support import FAST_PARAMS, FIXTURES, copper_freed, stripped_text
 
 from copperlint.assembling import Assembler, AssemblyError
 from copperlint.solver.place.fence import clip_box
@@ -254,8 +254,8 @@ def _placed(tmp_path: Path, *, routed: bool) -> MemoryBackend:
     out = tmp_path / src.name
     out.write_text(src.read_text(encoding="utf-8"), encoding="utf-8", newline="")
     be = MemoryBackend.load(out)
-    if not routed:
-        be.routing = Routing()
+    # fully routed, copper holds every part with a net and the run stops at once: free R1 to keep it going
+    be.routing = copper_freed(be.static, be.placement, be.routing, "R1") if routed else Routing()
     lk = be.placement.locked.copy()
     lk[next(i for i, fp in enumerate(be.static.footprints) if fp.ref == "U3")] = True
     be.placement = replace(be.placement, locked=np.asarray(lk))
