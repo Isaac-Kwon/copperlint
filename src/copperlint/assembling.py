@@ -1421,8 +1421,9 @@ class Assembler:
                 res, key, new_hard, repaired = res2, key2, nh2, True
         if new_hard > 0:
             # the placer loop does not see the routing-tier HARD rules: a part it moves onto a via
-            # (VIA-IN-PAD) would have the gate roll the whole step back. Run again with the moved parts in
-            # the new findings kept where they stand.
+            # (VIA-IN-PAD) would have the gate roll the whole step back. Run again from the start with the
+            # moved parts in the new findings kept where they stood before the step; the second result wins
+            # only with no more HARD on the board and fewer new findings (the commit gate still decides).
             moved = [r for r in rows if _pose(res.placement, r) != _pose(snap.placement, r)]
             found = self._new_hard_found(ctx, res.placement, moved)
             idx = snap.static.index
@@ -1432,8 +1433,9 @@ class Assembler:
                     ctx, mode="improve", scope=[snap.static.footprints[r].key for r in rows if r not in stay],
                     tethers=(), budget=max(REFINE_BUDGET, PART_BUDGET * len(rows)), cap_s=cap, seed=seed,
                 )  # fmt: skip
-                if nh2 < new_hard:
-                    res, key, new_hard = res2, self._gate_key(ctx, res2), nh2
+                key2 = self._gate_key(ctx, res2)
+                if (key2[0], nh2, key2) < (key[0], new_hard, key):
+                    res, key, new_hard, repaired = res2, key2, nh2, False
         poses = {
             r: _pose(res.placement, r)
             for r in range(snap.placement.n)
