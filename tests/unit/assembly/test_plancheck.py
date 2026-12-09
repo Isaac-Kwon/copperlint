@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 
+from copperlint.intent.assembly import author as au
 from copperlint.intent.assembly import graph as ng
 from copperlint.intent.assembly import model
 from copperlint.intent.assembly import plancheck as pc
@@ -74,9 +75,10 @@ def test_check_flags_lone_deep_unassigned_misplaced_and_apart() -> None:
     assert w["lone"] == ["lone", "wrong"]
     assert "wrong" in w["deep"]
     assert out["unassigned"] == ["J1"] and w["unassigned"] == ["J1"]
-    # U2 is tied to its sibling leaf only, not to its own: a sibling with no own tie stays a warning
-    assert w["misplaced"] == ["U2->core 2.0>0.0", "U3->core 1.0>0.0"]
-    assert out["totals"]["misplaced_not_warned"] == {}
+    # U2 is the only IC of its leaf and tied to its sibling leaf: the leaf is built around it, not a
+    # warning; U3 is pulled by a group under another parent: a warning
+    assert w["misplaced"] == ["U3->core 1.0>0.0"]
+    assert out["totals"]["misplaced_not_warned"] == {"sibling": 1}
     assert len(w["apart"]) == 1 and w["apart"][0].startswith("C1->")
     assert _rows(out)["wrong"]["apart"] == w["apart"]
     assert _rows(out)["wrong"]["flags"] == ["lone", "deep"]
@@ -215,8 +217,9 @@ def test_region_area_refuses_bad_shapes() -> None:
 def test_a_spec_past_the_limits_gives_its_errors_only() -> None:
     many = {"groups": [{"id": f"g{i}", "members": []} for i in range(3000)]}
     assert len(json.dumps(many)) < 262_144
-    out = _check(many)
-    assert out["groups"] == [] and out["spec_errors_n"] >= 1
+    out = _check(many)  # read as far as the limits go, the errors counted and the stop said
+    assert len(out["groups"]) <= au.MAX_GROUPS and out["spec_errors_n"] >= 1
+    assert "stopped" in out["spec_errors_stopped"]
     huge = {"groups": [{} for _ in range(100_000)]}
     out = _check(huge)
     assert out["groups"] == [] and "larger than" in out["spec_errors"][0]["message"]
@@ -346,17 +349,42 @@ def test_block_view_counts_unassigned_as_the_check_and_names_spec_errors() -> No
 
 
 def test_a_cause_needs_a_tie_to_the_own_group() -> None:
+    parts = [
+        ic("U1", ["+3V3"], ["A", "B"]),
+        ic("U2", ["+3V3"], ["A", "B", "C"]),
+        ic("U5", ["+3V3"], ["C"]),
+        ic("U9", ["+3V3"], ["Z"]),
+    ]
+    spec: dict[str, Any] = {
+        "groups": [
+            {
+                "id": "p",
+                "children": [{"id": "s1", "members": ["U1", "U9"]}, {"id": "s2", "members": ["U2", "U5"]}],
+            }
+        ]
+    }
+    out = _check(spec, parts)
+    # U2 (tied to U5 in its own leaf) is a sibling case; U1 shares its leaf with an IC it has no tie to,
+    # so it is tied to nothing there: a warning, sibling or not
+    assert out["totals"]["misplaced_not_warned"] == {"sibling": 1}
+    assert _warn(out)["misplaced"] == ["U1->s2 2.0>0.0"]
+
+
+def test_the_only_ic_of_a_leaf_is_not_misplaced_toward_a_sibling_but_is_toward_a_stranger() -> None:
     parts = [ic("U1", ["+3V3"], ["A", "B"]), ic("U2", ["+3V3"], ["A", "B", "C"]), ic("U5", ["+3V3"], ["C"])]
-    spec = {
+    sib = {
         "groups": [
             {"id": "p", "children": [{"id": "s1", "members": ["U1"]}, {"id": "s2", "members": ["U2", "U5"]}]}
         ]
     }
-    out = _check(spec, parts)
-    # U2 (tied to U5 in its own leaf) is a sibling case; U1 has no tie in its own leaf: a warning
-    assert out["totals"]["misplaced_not_warned"] == {"sibling": 1}
-    assert _warn(out)["misplaced"] == ["U1->s2 2.0>0.0"]
-    spec["groups"][0]["children"][1]["members"] = ["U2"]
-    spec["groups"][0]["children"].append({"id": "s3", "members": ["U5"]})
-    out = _check(spec, parts)  # U2 is now tied to no part of its own leaf: a warning, sibling or not
-    assert any(x.startswith("U2->s1 2.0>0.0") for x in _warn(out)["misplaced"])
+    out = _check(sib, parts)
+    assert "misplaced" not in _warn(out)
+    assert out["totals"]["misplaced_not_warned"] == {"sibling": 2}
+    assert any(x.startswith("U1->s2") and x.endswith("sibling") for x in _rows(out)["s1"]["misplaced_ok"])
+    apart = {  # the same leaf under another parent: a real misplacement, still warned
+        "groups": [
+            {"id": "p", "children": [{"id": "s1", "members": ["U1"]}]},
+            {"id": "q", "children": [{"id": "s2", "members": ["U2", "U5"]}]},
+        ]
+    }
+    assert "U1->s2 2.0>0.0" in _warn(_check(apart, parts))["misplaced"]

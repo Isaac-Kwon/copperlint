@@ -13,6 +13,7 @@ import pytest
 from assembly_support import FAST_PARAMS, stripped_text
 from conftest import McpClient
 
+from copperlint.daemon.assembly_store import PlanStore
 from copperlint.daemon.board import create_session
 from copperlint.daemon.runtime import Config, Paths
 from copperlint.daemon.server import DaemonServer
@@ -302,9 +303,37 @@ def test_a_bad_spec_lists_its_problems(ctx: Ctx) -> None:
     err = c.err("propose_assembly", "invalid_plan", session=sid, start="planner", plan=spec)
     paths = {e["path"] for e in err["details"]["errors"]}
     assert {"groups[0].members[1]", "groups[1].members[0]", "groups[1].colour"} <= paths
-    assert err["details"]["count"] == len(err["details"]["errors"]) == 3
+    assert err["details"]["count"] == len(err["details"]["errors"]) == 3 and err["details"]["more"] == 0
+    assert err["message"].startswith("3 problem(s) in the plan spec (3 shown); first ")
+    many = {"groups": [{"id": "a", "members": [f"NOPE{i}" for i in range(200)]}]}
+    err = c.err("propose_assembly", "invalid_plan", session=sid, start="planner", plan=many)
+    d = err["details"]
+    assert d["stopped"] and d["more"] == d["count"] - len(d["errors"]) > 0
+    assert f"{len(d['errors'])} shown, {d['more']} more; the check stopped there" in err["message"]
     c.err("propose_assembly", "invalid_arguments", session=sid, start="planner")
     c.err("get_assembly", "no_plan", session=sid, kind="summary")  # nothing was written
+
+
+def test_region_forms_are_written_as_polygons_on_the_board_outline(ctx: Ctx) -> None:
+    c, sid = ctx.c, ctx.sid
+    box = c.ok("get_netgraph", session=sid, view="summary")["head"]["board"]["box_mm"]
+    spec = {
+        "regions": [{"id": "tl", "corner": "top_left", "width_mm": 10, "depth_mm": 5}],
+        "groups": [{"id": "mcu", "region": "tl", "members": ["IC1"]}],
+    }
+    out = c.ok("propose_assembly", session=sid, start="planner", plan=spec, dry_run=True, fill="graph")
+    assert out["report"]["summary"]["fill"] == "graph"
+    huge = {**spec, "regions": [{**spec["regions"][0], "width_mm": 1e9}]}
+    err = c.err("propose_assembly", "invalid_plan", session=sid, start="planner", plan=huge)
+    assert err["details"]["errors"][0]["path"] == "regions[0].width_mm"
+    out = c.ok("propose_assembly", session=sid, start="planner", plan=spec)
+    doc = PlanStore(Path(out["plan_path"])).read()
+    assert out["written"] and doc is not None
+    x0, y0 = box[0], box[1]
+    x1, y1 = round(x0 + 10, 6), round(y0 + 5, 6)
+    assert doc["regions"] == [
+        {"id": "tl", "domain": None, "polygon_mm": [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]}
+    ]
 
 
 def test_a_cursor_alone_reads_on_and_never_writes(ctx: Ctx) -> None:

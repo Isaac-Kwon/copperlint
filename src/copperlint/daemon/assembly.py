@@ -76,6 +76,16 @@ def _size(x: Any) -> int:
     return len(json.dumps(x, separators=(",", ":"), ensure_ascii=False))
 
 
+def board_box(snap: Snapshot) -> tuple[int, int, int, int] | None:
+    """The outline's bounding box in KiCad board nm (the frame of ``polygon_mm``), ``None`` without one."""
+    from copperlint.intent.assembly.regions import absolute
+    from copperlint.solver.place.geom import outline_box
+
+    if len(snap.placement.outline.outer.pts) == 0:
+        return None
+    return absolute(outline_box(snap.placement.outline), snap.static.origin)
+
+
 class SessionBackend:
     """The engine's view of one board session for one actor."""
 
@@ -832,8 +842,9 @@ class AssemblyService:
         try:
             res = author.author(
                 args["plan"], snap.static, snap.facts, snap.intent, params, board_file=snap.board_file,
-                actor=actor, at=backend.now(), fill=bool(args.get("fill", True)),
+                actor=actor, at=backend.now(), fill=author.fill_mode(args.get("fill", True)),
                 held=frozenset(frozen_rows(snap.static, snap.placement, snap.intent)) | snap.frozen,
+                outline=board_box(snap),
             )  # fmt: skip
         except author.SpecError as exc:
             first = exc.errors[0] if exc.errors else {"path": "plan", "message": "invalid"}
@@ -843,10 +854,15 @@ class AssemblyService:
                     break
                 shown.append(e)
             count = f"{len(exc.errors)}{'+' if exc.stopped else ''}"
-            message = f"{count} problem(s) in the plan spec; first {first['path']}: {first['message']}"
+            more = len(exc.errors) - len(shown)
+            message = (
+                f"{count} problem(s) in the plan spec ({len(shown)} shown"
+                f"{f', {more} more' if more else ''}{'; the check stopped there' if exc.stopped else ''}); "
+                f"first {first['path']}: {first['message']}"
+            )
             raise ServiceError(
                 "invalid_plan", message[:MESSAGE_CHARS],
-                details={"errors": shown, "count": len(exc.errors), "stopped": exc.stopped},
+                details={"errors": shown, "count": len(exc.errors), "more": more, "stopped": exc.stopped},
             ) from exc  # fmt: skip
         doc = res.doc
         restarted = edits.carry_over(old, doc)

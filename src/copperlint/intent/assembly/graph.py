@@ -113,7 +113,6 @@ _HIGH_RANKS: Final = frozenset(
     }
 )
 _LED: Final = re.compile(r"(^|[_:])LED", re.IGNORECASE)
-_TAG_FIELD: Final = re.compile(r"^(?!reference$)\w*ref$|^tag$", re.IGNORECASE)
 _CHIP: Final = re.compile(r"(?<!\d)(01005|0201|0402|0603|0805|1206|1210|1812|2010|2512)(?!\d)")
 
 
@@ -330,10 +329,7 @@ def _size(fp: Footprint) -> str:
 
 
 def _tag(fp: Footprint) -> str:
-    for k, v in sorted(fp.fields):
-        if _TAG_FIELD.match(k) and v.strip() and v.strip() != "~":
-            return v.strip()
-    return ""
+    return tz.tag_of(fp)
 
 
 def _net_kinds(static: BoardStatic, facts: Mapping[str, Any]) -> dict[str, str]:
@@ -875,12 +871,32 @@ def rail_rows(g: Graph, static: BoardStatic) -> list[dict[str, Any]]:
     return out
 
 
+PIN_NETS_MAX: Final = 3
+"""Parts with at most this many pins show their pin nets in the views (a diode, a jumper, a net tie)."""
+
+
+def pin_nets(g: Graph, fp: Footprint) -> str:
+    """``K=+15V A=AVDD12``: each pin (its short function name, else its number) and its net, for a part of
+    at most ``PIN_NETS_MAX`` pins; ``""`` for a larger part."""
+    seen: dict[str, str] = {}
+    for p in fp.pads:
+        if p.number in seen:
+            continue
+        fn = re.sub(r"_\d+$", "", (p.pinfunction or "").strip())  # KiCad's "K_1": the pin number suffix
+        name = fn if fn and len(fn) <= 8 and " " not in fn else str(p.number)
+        seen[str(p.number)] = f"{name}={g.net_label(p.net) if p.net else '-'}"
+    if not 2 <= len(seen) <= PIN_NETS_MAX:
+        return ""
+    return " ".join(seen.values())
+
+
 def forest_rows(
     g: Graph, static: BoardStatic, refs: Sequence[str] = (), sheet: str | None = None
 ) -> list[dict[str, Any]]:
-    """One row per master: ``{m, id, role, domain, sheet, mm2, deps: ["C1 100n 0402 PROX-DECAP:sole_ic",
-    ...], links: ["U2 2.0", ...]}`` (``id``: value or part number, size class, ``[tag]``), by sheet then
-    reference; then one row of loose parts per sheet."""
+    """One row per master: ``{m, id, role, domain, sheet, mm2, pins?, deps: ["C1 100n 0402
+    PROX-DECAP:sole_ic", ...], links: ["U2 2.0", ...]}`` (``id``: value or part number, size class, ``[tag]``;
+    ``pins``: pin nets of a part of 2 or 3 pins), by sheet then reference; then one row of loose parts per
+    sheet (a part of 2 or 3 pins with its pin nets)."""
     fps = static.footprints
     want = set(refs)
     out: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = []
@@ -901,6 +917,9 @@ def forest_rows(
             if v:
                 row[k] = v
         row["sheet"] = label
+        pins = pin_nets(g, fps[m])
+        if pins:
+            row["pins"] = pins
         tree_area = n.area_nm2 + sum(g.nodes[d].area_nm2 for d in deps)
         row["mm2"] = mm2(tree_area)
         row["deps"] = [_dep_text(g, fps, g.deps[d]) for d in deps]
@@ -919,8 +938,8 @@ def forest_rows(
         label = sheet_label(g, g.nodes[r].sheet)
         if sheet and sheet != label:
             continue
-        ident = g.nodes[r].ident()
-        loose.setdefault(label, []).append(f"{fps[r].ref}{' ' + ident if ident else ''} ({g.loose[r]})")
+        text = " ".join(x for x in (fps[r].ref, g.nodes[r].ident(), pin_nets(g, fps[r])) if x)
+        loose.setdefault(label, []).append(f"{text} ({g.loose[r]})")
     for label in sorted(loose):
         rows.append({"loose": label, "parts": loose[label]})
     return rows
@@ -952,6 +971,8 @@ def text_lines(
             lines.append(f"# {cur}")
         head = " ".join(str(row[k]) for k in ("m", "id", "role", "domain") if row.get(k))
         head += f" {row['mm2']}mm2"
+        if row.get("pins"):
+            head += f" {{{row['pins']}}}"
         if row.get("links"):
             head += (
                 " | " + ", ".join(row["links"]) + (f" +{row['links_more']}" if row.get("links_more") else "")
