@@ -147,9 +147,10 @@ name and is appended to the approval log beside the intent file (`design_intent.
 `copperlint intent approve` does.
 
 Approving, choosing the fab profile, importing a plan and adding datasheets are accepted only from the window's
-own login, never with the daemon's token. That refuses a coding agent that works through MCP or the token. It does
-not stop a program that runs as your user: it can read the token and open a window login of its own, which the
-daemon log records (see [Security](daemon-mcp.md#security)).
+own login, never with the daemon's token. That refuses a coding agent that works through MCP or the token, and the
+token gives no window login: the daemon opens windows itself. It does not fully stop a program that runs as your
+user, which can still tamper with the browser or the daemon; every login shows in the window's **Logins** list and
+in the daemon log (see [Security](daemon-mcp.md#security)).
 
 *Add datasheets* lists the key parts with and without a stored datasheet. Download the PDF in your browser, press
 *Add its PDF* beside the part and pick the file: the part number is filled in. copperlint never downloads anything

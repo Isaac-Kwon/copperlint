@@ -1,5 +1,5 @@
 ---
-translates: 448d8a375923
+translates: 1fd5b023467e
 ---
 
 # Plugin KiCad et tableau de bord
@@ -14,8 +14,10 @@ La visionneuse liste les constats avec des filtres (niveau, règle, priorité, r
 
 `copperlint app [file]` ouvre la fenêtre connectée au démon copperlint. Avec un fichier `.kicad_pcb`, la commande ouvre cette carte hors ligne
 (avec, en option, `--intent` et `--fab`) ; avec une instance de KiCad en cours d'exécution, elle affiche une session en direct (score, constats, historique des étapes, superpositions, verrous et transactions).
-La page s'authentifie via une URL de lancement à usage unique, si bien qu'aucun secret à longue durée de vie ne figure dans une URL ;
-`--print-url` affiche une nouvelle URL au lieu d'ouvrir un navigateur.
+Le démon ouvre lui-même la page dans votre navigateur, par un lien à usage unique valable une fois, pendant une
+vingtaine de secondes : ni un secret à longue durée de vie ni le lien n'arrivent dans la sortie de la commande. Pour
+connecter un autre navigateur, utilisez **Logins**, *Link for another browser* dans une fenêtre ouverte, ou lancez le démon
+avec `copperlint serve --launch-url-on-console` (voir [Sécurité](daemon-mcp.md#securite)).
 
 ## Plugin KiCad
 

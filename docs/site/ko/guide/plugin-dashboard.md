@@ -1,5 +1,5 @@
 ---
-translates: 448d8a375923
+translates: 1fd5b023467e
 ---
 
 # KiCad 플러그인과 대시보드
@@ -14,8 +14,10 @@ translates: 448d8a375923
 
 `copperlint app [file]`은 copperlint 데몬에 연결된 창을 엽니다. `.kicad_pcb` 파일을 지정하면 해당 보드를 오프라인으로 열고
 (`--intent`와 `--fab` 선택 가능), KiCad가 실행 중이면 라이브 세션(점수, 지적 사항, 단계 이력, 오버레이, 잠금, 트랜잭션)을
-보여줍니다. 페이지는 일회성 실행 URL로 로그인하므로 URL에 장기 시크릿이 남지 않습니다. `--print-url`은 브라우저를 열지
-않고 새 URL을 출력합니다.
+보여줍니다. 데몬이 한 번만, 약 20초 동안 유효한 일회용 링크로 브라우저에 페이지를 직접 엽니다. 그래서 오래 유지되는
+비밀 값도, 링크 자체도 명령 출력에 나오지 않습니다. 다른 브라우저로 로그인하려면 열려 있는 창에서 **Logins**의
+*Link for another browser*를 쓰거나, 데몬을 `copperlint serve --launch-url-on-console`로 실행하세요
+([데몬과 MCP](daemon-mcp.md)의 '보안' 섹션 참고).
 
 ## KiCad 플러그인
 

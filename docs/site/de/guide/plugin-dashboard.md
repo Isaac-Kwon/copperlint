@@ -1,5 +1,5 @@
 ---
-translates: 448d8a375923
+translates: 1fd5b023467e
 ---
 
 # KiCad-Plugin und Dashboard
@@ -16,8 +16,10 @@ das Blättern per Tastatur.
 `copperlint app [file]` öffnet das Fenster und verbindet es mit dem copperlint-Daemon. Mit einer `.kicad_pcb`-Datei öffnet der Befehl dieses Board
 offline (optional mit `--intent` und `--fab`); bei laufendem KiCad zeigt er eine Live-Sitzung (Score, Befunde,
 Schrittverlauf, Overlays, Sperren und Transaktionen).
-Die Seite meldet sich über eine einmalig gültige Start-URL an, sodass kein langlebiges Geheimnis in einer URL steht;
-`--print-url` gibt eine neue URL aus, statt einen Browser zu öffnen.
+Der Daemon öffnet die Seite selbst in Ihrem Browser, über einen Einmal-Link, der einmal und etwa 20 Sekunden lang
+gilt, sodass weder ein langlebiges Geheimnis noch der Link in die Ausgabe des Befehls gelangt. Um einen anderen Browser
+anzumelden, verwenden Sie **Logins**, *Link for another browser* in einem offenen Fenster, oder starten Sie den Daemon mit
+`copperlint serve --launch-url-on-console` (siehe [Sicherheit](daemon-mcp.md#sicherheit)).
 
 ## KiCad-Plugin
 

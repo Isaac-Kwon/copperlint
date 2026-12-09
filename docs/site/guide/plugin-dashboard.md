@@ -10,8 +10,10 @@ The viewer lists the findings with filters (tier, rule, priority, reference) and
 
 `copperlint app [file]` opens the window against the copperlint daemon. With a `.kicad_pcb` it opens that board offline
 (optionally with `--intent` and `--fab`); with a running KiCad it shows a live session (score, findings, step history, overlays, locks and transactions).
-The page logs in through a one-time launch URL, so no long-lived secret sits in a URL;
-`--print-url` prints a fresh URL instead of opening a browser.
+The daemon opens the page in your browser itself, through a one-time link that works once for about 20 seconds,
+so neither a long-lived secret nor the link reaches the command's output. To log in another browser use **Logins**,
+*Link for another browser* in an open window, or run the daemon with `copperlint serve --launch-url-on-console`
+(see [Security](daemon-mcp.md#security)).
 
 ## KiCad plugin
 

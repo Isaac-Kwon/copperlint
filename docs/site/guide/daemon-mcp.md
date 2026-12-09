@@ -4,23 +4,47 @@ The daemon is one process per user. It holds the board sessions (live, offline o
 runs jobs (DRC, human checkpoints) and serves both the dashboard and the MCP server.
 
 ```bash
-copperlint serve [--port PORT] [--detach] [--idle-exit MIN]
+copperlint serve [--port PORT] [--detach] [--idle-exit MIN] [--launch-url-on-console]
 copperlint status      # shows the running daemon, never the token
 copperlint stop
 ```
 
 ## Security
 
-The daemon binds to the loopback interface only. Requests need a per-session bearer token (or a login cookie obtained
-from a one-time launch code), and the Host and Origin headers are validated. Board data is never sent anywhere; the
-only outbound traffic allowed is to an LLM endpoint you configured yourself.
+The daemon binds to the loopback interface only. Requests need a per-session bearer token (or the login cookie of a
+copperlint window), and the Host and Origin headers are validated. Board data is never sent anywhere; the only
+outbound traffic allowed is to an LLM endpoint you configured yourself.
 
-A person's actions (approving intent, answering an assembly step, the chat's run buttons) take only the window's
-login, never the bearer token. That keeps MCP clients and chat models out. It does not keep out a program that runs
-as your user: the token file in the daemon's run folder is readable by every program of your user, and the token can
-ask for a launch code, so such a program can open a window login of its own. The daemon log records every launch code
-made and every window login with a short login id (never the code, the token, the cookie or the CSRF value), and the
-plan's step log keeps that login id on every assembly answer given as the person, so a login you did not open shows.
+A person's actions (approving intent, answering an assembly step, the chat's run buttons, releasing holds) take only
+a window's login, never the bearer token. That keeps MCP clients and chat models out.
+
+### How a window logs in
+
+The daemon opens the window in your browser itself, with a one-time link that works once, for about 20 seconds.
+`copperlint app`, `copperlint view` and the KiCad button only ask the daemon for a window; the answer says whether it
+opened one, never the link. So a program that holds the bearer token (a coding agent, a script) can make a window
+appear, but it does not get a login. The daemon opens at most one window every 2 seconds and six a minute.
+
+Every open window shows a notice when another browser logs in (*New window login 3fa2c1d0, 14:02*) with *Sign out*.
+**Logins** in the window's header (key `a`) lists the active logins: how each came (opened by copperlint, link for
+another browser, link from the daemon console), when it started, when it was last seen and how many person actions
+it took. *Sign out* ends a login at once: its next request is refused and its event stream closes. A link opened a
+second time shows *This link was already used*; the first login stays, so check the list.
+
+To log in another browser (both are yours to use, not an agent's):
+
+- *Link for another browser* in **Logins** makes a one-time link, valid for two minutes, and shows it in that window.
+- `copperlint serve --launch-url-on-console` runs the daemon in the foreground of a terminal and prints each window's
+  link there instead of opening a browser; `copperlint status` and a banner in the window say so. A daemon in the
+  background (`--detach`, or one started by `copperlint app`) refuses this option.
+
+`copperlint app --print-url` and `--no-browser` were removed: a printed link is a login for whatever ran the command.
+
+What this does not stop: a program that runs as your user on this machine can still tamper. It can read the link off
+the browser's command line while the browser starts, take the browser's cookie, or run a changed copy of the daemon.
+Such a login still shows in **Logins** and in the daemon log, which records every window opened and every login with
+a short login id (never the code, the token, the cookie or the CSRF value). The plan's step log keeps that id on every
+assembly answer given as the person.
 
 ## MCP
 

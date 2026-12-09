@@ -1,5 +1,5 @@
 ---
-translates: 29a00b7f17cf
+translates: 38118295d234
 ---
 
 # Dallo schema alla scheda piazzata
@@ -138,8 +138,9 @@ approvazione registra il tuo nome ed è aggiunta al registro delle approvazioni 
 
 Approvare, scegliere il profilo del fornitore, importare un piano e aggiungere datasheet sono accettati solo dall'accesso
 della finestra stessa, mai con il token del daemon. Così un agente di coding che lavora tramite MCP o il token viene
-rifiutato. Non ferma però un programma che gira con il tuo utente: può leggere il token e aprire un proprio accesso
-alla finestra, che il log del daemon registra (vedi [Sicurezza](daemon-mcp.md#sicurezza)).
+rifiutato, e il token non dà alcun accesso alla finestra: il daemon apre le finestre da sé. Non ferma del tutto un
+programma che gira con il tuo utente, che può ancora intervenire sul browser o sul daemon; ogni accesso compare
+nell'elenco **Logins** della finestra e nel log del daemon (vedi [Sicurezza](daemon-mcp.md#sicurezza)).
 
 *Add datasheets* elenca i componenti chiave con e senza datasheet archiviato. Scarica il PDF nel browser, premi *Add its
 PDF* accanto al componente e scegli il file: il numero di parte viene compilato. copperlint non scarica mai nulla da solo.

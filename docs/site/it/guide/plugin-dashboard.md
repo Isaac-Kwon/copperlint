@@ -1,5 +1,5 @@
 ---
-translates: 448d8a375923
+translates: 1fd5b023467e
 ---
 
 # Plugin KiCad e dashboard
@@ -14,8 +14,10 @@ Il visualizzatore elenca le segnalazioni con filtri (tier, regola, priorità, re
 
 `copperlint app [file]` apre la finestra collegata al daemon di copperlint. Con un file `.kicad_pcb` apre quella scheda offline
 (facoltativamente con `--intent` e `--fab`); con un'istanza di KiCad in esecuzione mostra una sessione live (punteggio, segnalazioni, cronologia dei passaggi, overlay, elementi bloccati e transazioni).
-La pagina effettua il login tramite un URL di avvio monouso, così nessun segreto di lunga durata resta in un URL;
-`--print-url` stampa un nuovo URL invece di aprire un browser.
+Il daemon apre da sé la pagina nel tuo browser, tramite un link monouso valido una volta per circa 20 secondi, così né
+un segreto di lunga durata né il link finiscono nell'output del comando. Per far accedere un altro browser usa **Logins**,
+*Link for another browser* in una finestra aperta, oppure avvia il daemon con `copperlint serve --launch-url-on-console`
+(vedi [Sicurezza](daemon-mcp.md#sicurezza)).
 
 ## Plugin KiCad
 

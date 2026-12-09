@@ -1,5 +1,5 @@
 ---
-translates: 939828b8a718
+translates: be99df488805
 ---
 
 # Daemon e MCP per agenti di coding
@@ -8,24 +8,51 @@ Il daemon è un unico processo per utente. Gestisce le sessioni delle schede (li
 esegue i job (DRC, checkpoint con intervento umano) ed espone sia la dashboard sia il server MCP.
 
 ```bash
-copperlint serve [--port PORT] [--detach] [--idle-exit MIN]
+copperlint serve [--port PORT] [--detach] [--idle-exit MIN] [--launch-url-on-console]
 copperlint status      # shows the running daemon, never the token
 copperlint stop
 ```
 
 ## Sicurezza
 
-Il daemon resta in ascolto solo sull'interfaccia di loopback. Le richieste devono includere un bearer token per sessione (oppure un cookie di login ottenuto
-da un codice di avvio monouso), e le intestazioni Host e Origin vengono verificate. I dati della scheda non vengono mai inviati all'esterno; l'unico
-traffico in uscita consentito è verso un endpoint LLM che hai configurato tu stesso.
+Il daemon resta in ascolto solo sull'interfaccia di loopback. Le richieste devono includere un bearer token per sessione
+(oppure il cookie di login di una finestra di copperlint), e le intestazioni Host e Origin vengono verificate. I dati della
+scheda non vengono mai inviati all'esterno; l'unico traffico in uscita consentito è verso un endpoint LLM che hai
+configurato tu stesso.
 
-Le azioni di una persona (approvare l'intent, rispondere a un passo dell'assemblaggio, i pulsanti di esecuzione della chat)
-accettano solo l'accesso della finestra, mai il bearer token. Questo tiene fuori i client MCP e i modelli della chat. Non
-tiene fuori un programma che gira con il tuo utente: il file del token nella cartella di esecuzione del daemon è leggibile
-da ogni programma del tuo utente, e con il token si può chiedere un codice di avvio, quindi un tale programma può aprire un
-proprio accesso alla finestra. Il log del daemon registra ogni codice di avvio creato e ogni accesso alla finestra con un
-breve id di accesso (mai il codice, il token, il cookie o il valore CSRF), e il registro dei passi del piano conserva quell'id
-su ogni risposta data come persona, così un accesso che non hai aperto si vede.
+Le azioni di una persona (approvare l'intent, rispondere a un passo dell'assemblaggio, i pulsanti di esecuzione della chat,
+rilasciare gli hold) accettano solo l'accesso di una finestra, mai il bearer token. Questo tiene fuori i client MCP e i
+modelli della chat.
+
+### Come accede una finestra
+
+Il daemon apre da sé la finestra nel tuo browser, con un link monouso che vale una volta, per circa 20 secondi.
+`copperlint app`, `copperlint view` e il pulsante di KiCad chiedono soltanto una finestra al daemon; la risposta dice se ne
+ha aperta una, mai il link. Un programma che ha il bearer token (un agente di coding, uno script) può quindi far comparire
+una finestra, ma non ottiene un accesso. Il daemon apre al massimo una finestra ogni 2 secondi e sei al minuto.
+
+Ogni finestra aperta mostra un avviso quando un altro browser accede (*New window login 3fa2c1d0, 14:02*), con *Sign out*.
+**Logins** nell'intestazione della finestra (tasto `a`) elenca gli accessi attivi: da dove arriva ciascuno (aperto da
+copperlint, link per un altro browser, link dalla console del daemon), quando è iniziato, quando è stato visto l'ultima
+volta e quante azioni come persona ha compiuto. *Sign out* chiude subito un accesso: la sua richiesta successiva viene
+rifiutata e il suo flusso di eventi si chiude. Un link aperto una seconda volta mostra *This link was already used*; il
+primo accesso resta, quindi controlla l'elenco.
+
+Per far accedere un altro browser (entrambi i modi sono per te, non per un agente):
+
+- *Link for another browser* in **Logins** crea un link monouso, valido due minuti, e lo mostra in quella finestra.
+- `copperlint serve --launch-url-on-console` esegue il daemon in primo piano in un terminale e vi stampa il link di ogni
+  finestra invece di aprire un browser; `copperlint status` e un avviso nella finestra lo indicano. Un daemon in background
+  (`--detach`, o uno avviato da `copperlint app`) rifiuta questa opzione.
+
+`copperlint app --print-url` e `--no-browser` sono stati rimossi: un link stampato è un accesso per chi ha eseguito il
+comando.
+
+Cosa questo non impedisce: un programma che gira con il tuo utente su questa macchina può ancora intervenire. Può leggere il
+link dalla riga di comando del browser mentre questo si avvia, prendere il cookie del browser o eseguire una copia modificata
+del daemon. Un accesso del genere compare comunque in **Logins** e nel log del daemon, che registra ogni finestra aperta e
+ogni accesso con un breve id di accesso (mai il codice, il token, il cookie o il valore CSRF). Il registro dei passi del
+piano conserva quell'id su ogni risposta dell'assemblaggio data come persona.
 
 ## MCP
 
