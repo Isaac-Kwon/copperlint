@@ -10,6 +10,7 @@ from typing import Any
 import numpy as np
 
 from copperlint.core.model import BoardStatic, Footprint, Outline, Placement, Polygon, Routing
+from copperlint.solver.assemble.routed import routed_hard
 from copperlint.solver.evaluate import Evaluator, Key
 
 __all__ = ["SubBoard", "box_polygon", "local_lint", "strip_frozen_intent", "sub_board"]
@@ -153,6 +154,12 @@ def local_lint(ev: Evaluator, member_keys: Collection[str]) -> tuple[Key, dict[s
             row[0] += 1
             row[2] += term
             soft_terms.append(term)
+    for v in routed_hard(ev):  # the routed HARD rules the loop leaves out, as the full lint counts them
+        if any(i in keys for i in v.ids):
+            row = counts.setdefault(v.rule, [0.0, 0.0, 0.0])
+            row[0] += 1
+            row[1] += v.magnitude or 0
+            hard_terms.append((1, v.magnitude or 0))
     by_rule = {k: (int(c[0]), int(c[1]), c[2]) for k, c in sorted(counts.items()) if c[0]}
     key: Key = (
         len(hard_terms),

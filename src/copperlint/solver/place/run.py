@@ -203,6 +203,9 @@ def place(
         obj = Objective.create(static, placement, routing, intent, fab, ruleset, facts, config)
     else:
         obj = objective
+        # the same board, and the same rules priced lazily (they are fixed when the objective is built)
+        assert obj.static is static, "objective built for another board"
+        assert obj.deferred_ids == frozenset(config.deferred), "objective built with other deferred rules"
         obj.config = config
         start = [
             (int(placement.x[i]), int(placement.y[i]), int(placement.rot[i]), int(placement.side[i]))
@@ -221,7 +224,11 @@ def place(
     if on_recorder is not None:
         on_recorder(rec)
     rec.attach(obj)
-    out = run_stages(obj, cons, shapes, groups, mover, rec, facts, restore=restore)
+    try:
+        out = run_stages(obj, cons, shapes, groups, mover, rec, facts, restore=restore)
+    finally:
+        if objective is not None:
+            obj.on_jump = None  # the recorder of this run stops listening to a caller's objective
     result = obj.current_placement()
     key_after = obj.key()
     moved = tuple(i for i in range(obj.n) if obj.pose(i) != out.start_poses[i])

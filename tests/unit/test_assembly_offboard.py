@@ -57,11 +57,11 @@ def test_no_step_rolls_back_and_the_run_ends_no_worse(
     assert res["stopped"] == "done"
     log = (be.read_plan() or {})["progress"]["log"]
     assert not (be.read_plan() or {})["progress"].get("held")  # the runner's own moves are not a person's
-    # no staging step is rolled back (the bug: staging a part that sat on the board added a HARD-OUTLINE
-    # finding). A floor step may be: its candidates are scored without the routing-tier HARD rules
-    # (VIA-IN-PAD) that the full lint of the gate counts; the gate then rolls it back and the policy goes on.
-    assert not [e for e in log if e["step_id"].startswith(("an:", "st:")) and e["result"] == "rolled_back"]
-    assert res["rolled_back"] <= 1
+    # no step is rolled back: staging never takes a part that sits on the board off it (that added a
+    # HARD-OUTLINE finding), and floor, fill and refine count the routing-tier HARD rules (VIA-IN-PAD) the
+    # gate's full lint counts
+    assert not [e for e in log if e["result"] == "rolled_back"]
+    assert res["rolled_back"] == 0
     end = be.snapshot()
     assert end.hard <= start.hard
     phases = [e["step_id"].split(":")[0] for e in (be.read_plan() or {})["progress"]["log"]]
@@ -286,3 +286,39 @@ def test_floor_candidates_rank_as_fresh_keys_rank_them(tmp_path: Path, name: str
             floors += 1
         asm.auto(1)
     assert floors >= 2
+
+
+def test_a_fixed_row_moved_in_a_floor_candidate_is_never_held(tmp_path: Path) -> None:
+    """A floor candidate that names a locked lead at another pose: the commit leaves the lead where it is,
+    and the body is stored from the poses committed, so no later step takes the lead for a part a person
+    moved (it would be added to ``progress.held``)."""
+    import numpy as np
+
+    be = MemoryBackend.load(FIXTURES["i2c-moisture-sensor"], None)
+    ic1 = next(i for i, fp in enumerate(be.static.footprints) if fp.ref == "IC1")
+    locked = be.placement.locked.copy()
+    locked[ic1] = True
+    be.placement = replace(be.placement, locked=np.asarray(locked))
+    be._snap = None  # pyright: ignore[reportPrivateUsage]
+    pose = (int(be.placement.x[ic1]), int(be.placement.y[ic1]), int(be.placement.rot[ic1]))
+    asm = Assembler(be)
+    asm.propose(start="proposal", replace=False, ops=[FAST_PARAMS], expected=None, dry_run=False)
+    card = asm.card()
+    while card["phase"] != "floor":
+        asm.auto(1)
+        card = asm.card()
+    cid = card["step_id"].split(":")[1]
+    assert (be.read_plan() or {})["progress"]["bodies"][cid]["lead"] == be.static.footprints[ic1].key
+    prep = asm._prep  # pyright: ignore[reportPrivateUsage]
+    assert prep is not None
+    c0 = prep.candidates[0]
+    dx = 5_000_000  # beyond the grid tolerance of the repair
+    poses = {**c0.poses, ic1: (c0.poses[ic1][0] + dx, c0.poses[ic1][1], c0.poses[ic1][2])}
+    prep.candidates = (
+        replace(c0, poses=poses, frame=(c0.frame[0] + dx, *c0.frame[1:])),
+        *prep.candidates[1:],
+    )
+    assert asm.answer(card["step_id"], "choose", index=0, source="policy")["result"] == "committed"
+    assert asm.auto(200)["stopped"] == "done"
+    assert not (be.read_plan() or {})["progress"].get("held")
+    assert (int(be.placement.x[ic1]), int(be.placement.y[ic1]), int(be.placement.rot[ic1])) == pose

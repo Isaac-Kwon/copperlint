@@ -27,12 +27,18 @@ from typing import Any, Final
 from copperlint.core.geometry import point_in, rotate
 from copperlint.core.model import BoardStatic, Placement, Polygon, Routing
 from copperlint.core.units import FULL_TURN_MDEG
-from copperlint.rules.base import Move, Violation, holds_routing
+from copperlint.rules.base import Move
 from copperlint.rules.builtin.hard_anchor import parse_anchors
-from copperlint.rules.engine import rule_context
 from copperlint.rules.registry import RuleSet
 from copperlint.solver.actions import dfa_base_gap
-from copperlint.solver.evaluate import HardFindings, Key, Pose, finding_key
+from copperlint.solver.assemble.routed import (
+    finding_counts,
+    new_findings,
+    routed_hard,
+    violation_keys,
+    with_routed,
+)
+from copperlint.solver.evaluate import HardFindings, Key, Pose
 from copperlint.solver.place.config import PlaceConfig
 from copperlint.solver.place.constraints import grid_of
 from copperlint.solver.place.geom import Box, Shapes, boxes_overlap, outline_box
@@ -372,6 +378,8 @@ def body_candidates(
         results = [(*t[:9], True) for t in results]
     # rank on the soft cost rounded (SOFT_TIE): the shared objective's running sum differs from a fresh one in
     # the last bits, which must not reorder candidates that tie exactly (the site order decides those)
+    # (left as is: two candidates whose soft costs differ by less than half a unit of the sixth decimal
+    # are ranked by site order too, a cost difference no lint report shows)
     results.sort(key=lambda t: ((t[0][0], t[0][1], round(t[0][2], SOFT_TIE)), t[1], t[2], t[3]))
     kept: list[Candidate] = []
     for key_after, new_hard, fframe, _order, fposes, delta, local_of, oos, near, capped in results:
@@ -425,10 +433,9 @@ class Settler:
         self.config = obj.config
         self.found = HardFindings(obj)
         self.start_poses = obj.snapshot()
-        self.start_found = _counts(self.found.findings())
         routed = routed_hard(obj)
-        self.start_ids = {_vid(v) for v in routed}
-        self.start_key = _with_routed(obj.key(), routed)
+        self.start_found = finding_counts([*_loop_keys(self.found), *violation_keys(routed)])
+        self.start_key = with_routed(obj.key(), routed)
 
     def settle(
         self,
@@ -458,12 +465,11 @@ class Settler:
                 objective=obj,
             )
             routed = routed_hard(obj)
-            new_hard = _new(_counts(self.found.findings()), self.start_found) + sum(
-                1 for v in routed if _vid(v) not in self.start_ids
-            )
+            after = finding_counts([*_loop_keys(self.found), *violation_keys(routed)])
+            new_hard = new_findings(after, self.start_found)
             return Settled(
                 {r: obj.pose(r)[:3] for r in rows},
-                _with_routed(obj.key(), routed),
+                with_routed(obj.key(), routed),
                 new_hard,
                 res.deterministic,
                 partial(_local_at, obj, self.found, tuple(keys), obj.snapshot(), start),
@@ -492,6 +498,7 @@ def _local_at(
     try:
         ks = set(keys)
         hard = [m or 0 for _rule, ids, m in found.findings() if any(i in ks for i in ids)]
+        hard += [v.magnitude or 0 for v in routed_hard(obj) if any(i in ks for i in v.ids)]
         weights = obj.weights
         soft = [
             (v.cost or 0.0) * weights.get(rule.id, 0.0)
@@ -501,46 +508,6 @@ def _local_at(
         return (len(hard), sum(hard), math.fsum(soft))
     finally:
         goto_poses(obj, back)
-
-
-def routed_hard(obj: Objective) -> list[Violation]:
-    """Findings of the running HARD rules the placer loop leaves out because they need routing (they are
-    priced by the full lint only, e.g. VIA-IN-PAD), for the objective's current poses."""
-    out: list[Violation] = []
-    left_out = set(obj.frozen_cost)
-    for act in obj.actives:
-        rule = act.rule
-        if act.status != "ran" or rule.tier != "HARD" or rule.id not in left_out:
-            continue
-        if not (rule.needs or holds_routing(rule)):
-            continue
-        ctx = rule_context(act, obj.fab, obj.facts)
-        vs = rule.violations(obj.static, obj.placement, obj.routing, obj.intent, ctx)
-        if ctx.not_applicable_reason is None:
-            out.extend(vs)
-    return out
-
-
-def _with_routed(key: Key, routed: Sequence[Violation]) -> Key:
-    return (key[0] + len(routed), key[1] + sum(v.magnitude or 0 for v in routed), key[2])
-
-
-def _counts(
-    findings: Sequence[tuple[str, tuple[str, ...], int | None]],
-) -> dict[tuple[str, tuple[str, ...]], int]:
-    out: dict[tuple[str, tuple[str, ...]], int] = {}
-    for f in findings:
-        k = finding_key(f)[:2]
-        out[k] = out.get(k, 0) + 1
-    return out
-
-
-def _new(
-    after: Mapping[tuple[str, tuple[str, ...]], int], before: Mapping[tuple[str, tuple[str, ...]], int]
-) -> int:
-    """HARD findings of ``after`` that were not there before (per rule and parts; a finding whose magnitude
-    changed is not new)."""
-    return sum(max(0, n - before.get(k, 0)) for k, n in after.items())
 
 
 def _in_the_way(
@@ -564,5 +531,5 @@ def _in_the_way(
     return out
 
 
-def _vid(v: Any) -> tuple[str, tuple[str, ...], str]:
-    return (v.rule, tuple(v.ids), v.discriminator)
+def _loop_keys(found: HardFindings) -> list[tuple[str, tuple[str, ...]]]:
+    return [(rule, tuple(ids)) for rule, ids, _m in found.findings()]

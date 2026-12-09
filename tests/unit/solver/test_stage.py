@@ -214,3 +214,39 @@ def test_a_child_whose_rows_are_all_frozen_is_left_where_it_is() -> None:
     assert res.at == "beside" and set(child_rows) <= set(res.fixed_rows)
     for r in child_rows:
         assert res.poses[r] == (int(pl.x[r]), int(pl.y[r]), int(pl.rot[r]))
+
+
+def test_a_packing_that_adds_hard_findings_in_place_is_not_kept(monkeypatch: pytest.MonkeyPatch) -> None:
+    """In place the satellites are first packed next to the seed. A packing that stacks them (and a run too
+    short to undo it) must not reach the board: the stage is built without the packing, or the parts are
+    left as they are, so the board's HARD count does not rise (the step's gate would roll it back); a held
+    member stays where it is."""
+    from copperlint.rules.base import Move
+    from copperlint.solver.place import initial
+
+    def stack(obj, cons, mover, groups, rec):  # type: ignore[no-untyped-def]
+        rows: list[int] = []
+        at: list[tuple[int, int, int, int]] = []
+        for g in groups:
+            x, y, rot, side = obj.pose(g.lead)
+            for r in g.members:
+                if r != g.lead and not cons.frozen(r):
+                    rows.append(r)
+                    at.append((x, y, rot, side))
+        if rows:
+            obj.apply(Move(tuple(rows), *(tuple(a[k] for a in at) for k in range(4))))
+        return len(rows)
+
+    monkeypatch.setattr(initial, "pack_groups", stack)
+    (static, pl, rt, facts), rows, ic = ic_cluster()
+    held = next(r for r in rows if r != ic)
+    req = StageRequest(rows, ic, at="in_place", seed=1, budget=1, frozen=(held,))
+    before = lint(static, pl, rt, {}, FAB, RULESET, facts=facts)["body"]["summary"]["hard"]
+    res = stage_cluster(static, pl, rt, {}, FAB, RULESET, facts, req)
+    x, y, rot = pl.x.copy(), pl.y.copy(), pl.rot.copy()
+    for r, q in res.poses.items():
+        x[r], y[r], rot[r] = q
+    after = lint(static, replace(pl, x=x, y=y, rot=rot), rt, {}, FAB, RULESET, facts=facts)["body"]["summary"]
+    assert after["hard"] <= before
+    assert any("without packing" in n or "left as it is" in n for n in res.notes)
+    assert res.poses[held] == (int(pl.x[held]), int(pl.y[held]), int(pl.rot[held]))

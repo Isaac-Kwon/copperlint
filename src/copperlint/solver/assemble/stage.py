@@ -15,7 +15,8 @@ from copperlint.core.model import BoardStatic, Placement, Routing
 from copperlint.core.units import COORD_LIMIT_NM
 from copperlint.rules.registry import RuleSet
 from copperlint.solver.actions import frozen_rows
-from copperlint.solver.assemble.body import ChildBody, body_box, rigid_poses, routed_hard
+from copperlint.solver.assemble.body import ChildBody, body_box, rigid_poses
+from copperlint.solver.assemble.routed import routed_hard
 from copperlint.solver.assemble.subboard import SubBoard, local_lint, strip_frozen_intent, sub_board
 from copperlint.solver.evaluate import Key
 from copperlint.solver.place.config import BodySpec, PlaceConfig
@@ -358,7 +359,8 @@ def stage_cluster(
                 "improve", req, clock, deadline, obj,
             )  # fmt: skip
             capped, spent = capped or cap_b, spent or spent_b
-            if _gate_hard(obj, out_b) <= start_hard:
+            # (a run cut by the deadline returns the start: that is "left as it is" below, not a build)
+            if out_b is not placement and _gate_hard(obj, out_b) <= start_hard:
                 out, key, by_rule = out_b, key_b, by_b
                 notes.append("built in place without packing: the packing added HARD findings")
         if _gate_hard(obj, out) > start_hard:

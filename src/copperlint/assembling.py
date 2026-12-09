@@ -46,7 +46,14 @@ from copperlint.solver.assemble.body import (
     candidate_local,
     make_rel,
     rigid_poses,
+)
+from copperlint.solver.assemble.routed import (
+    finding_counts,
+    new_findings,
     routed_hard,
+    routed_hard_at,
+    violation_keys,
+    with_routed,
 )
 from copperlint.solver.assemble.stage import NoStagingSpace, StageRequest, stage_cluster
 from copperlint.solver.assemble.subboard import local_lint
@@ -943,24 +950,22 @@ class Assembler:
         start = Objective.create(snap.static, snap.placement, *args)
         end = Objective.create(snap.static, after, *args)
         # the routing-tier HARD rules (VIA-IN-PAD) count too: the placer loop does not see them, the gate does
-        before = {
-            (v.rule, tuple(v.ids), v.discriminator) for v in (*start.hard_violations(), *routed_hard(start))
-        }
         keys = {snap.static.footprints[r].key for r in moved}
-        return sum(
-            1
-            for v in (*end.hard_violations(), *routed_hard(end))
-            if (v.rule, tuple(v.ids), v.discriminator) not in before and keys & set(v.ids)
-        )
+
+        def counts(obj: Objective) -> dict[tuple[str, tuple[str, ...]], int]:
+            vs = (*obj.hard_violations(), *routed_hard(obj))
+            return finding_counts(k for k in violation_keys(vs) if keys & set(k[1]))
+
+        return new_findings(counts(end), counts(start))
 
     @staticmethod
     def _gate_key(ctx: _Ctx, res: Any) -> tuple[Any, ...]:
         """A placer result's score key with the routing-tier HARD findings (which the loop leaves out) added
         to its HARD count, as the commit gate counts them."""
         snap = ctx.snap
-        obj = Objective.create(snap.static, res.placement, snap.routing, dict(snap.intent), snap.fab,
-                               snap.ruleset, snap.facts, PlaceConfig(drift_check="off"))  # fmt: skip
-        return (res.key_after[0] + len(routed_hard(obj)), *res.key_after[1:])
+        routed = routed_hard_at(snap.static, res.placement, snap.routing, dict(snap.intent), snap.fab,
+                                snap.ruleset, snap.facts)  # fmt: skip
+        return with_routed(res.key_after, routed)
 
     def _prepare_fill(self, ctx: _Ctx, step_id: str, n: int, seed: int) -> _Prepared:
         from copperlint.flow.inputs import off_board_rows
