@@ -63,7 +63,7 @@ cluster that will not fit, and skips what it cannot place. A cluster that fails 
 
 A region in the plan (a corner, an end of an edge, a band along an edge, or any polygon) holds the group that names it
 and every group under it. The run keeps each part's courtyard inside its region in every step; a connector that hangs
-over the board edge on purpose counts only with what of it lies on the board. When a region is too small for what it
+over the board edge on purpose counts only with what of it lies inside the board's bounding box. When a region is too small for what it
 holds, the step says so and the fill waits for you rather than place a part outside. The summary lists the parts that
 lie outside their regions.
 

@@ -7,8 +7,10 @@ that names a region in its plan.
 The test is on the courtyard's bounding box (both sides; the pad box when the part has no courtyard; the
 origin when it has neither). An edge part (an edge tab, or a part an approved anchor puts on an edge) hangs
 over the board edge on purpose: its box is cut to the outline's box first, so only what lies on the board
-counts. Containment is exact: a box in an axis-aligned rectangle by comparison, in any other polygon by
-``outside_distance``.
+counts. The cut is to the outline's bounding box, not to the outline itself (a box cut to a polygon is no
+longer a box): on a board with a notch or a cut corner, what an edge part has inside the notch still counts.
+The HARD rules (HARD-OUTLINE, HARD-EDGE-TAB) judge the part against the real outline. Containment is
+exact: a box in an axis-aligned rectangle by comparison, in any other polygon by ``outside_distance``.
 """
 
 from __future__ import annotations
@@ -64,7 +66,8 @@ def rect_of(pts: Sequence[tuple[int, int]]) -> Box | None:
 
 
 def clip_box(b: Box, to: Box) -> Box | None:
-    """``b`` cut to ``to``; ``None`` when nothing of it is left."""
+    """``b`` cut to ``to``; ``None`` when nothing of it is left (``to`` is a box: for an edge part, the
+    outline's bounding box, see the module docstring)."""
     out = (max(b[0], to[0]), max(b[1], to[1]), min(b[2], to[2]), min(b[3], to[3]))
     if out[0] > out[2] or out[1] > out[3]:
         return None

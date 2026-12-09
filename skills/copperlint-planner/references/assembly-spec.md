@@ -66,7 +66,7 @@ members stay in it as a leaf of their own (`<id>-own1`).
 The run keeps every part's courtyard inside its region: the floor tries only sites where every member fits,
 an edge connector is put on the board edge inside its region, and the fill and the refine never move a part
 out of it. An edge part (an edge tab, or a part an approved anchor puts on an edge) counts only with what of
-it lies on the board. A region too small for what it holds is said so: the plan check flags `over_region`,
+it lies on the board's bounding box (on a board with a notch, the notch counts as on the board). A region too small for what it holds is said so: the plan check flags `over_region`,
 the floor card notes that no site inside the region holds the body, and the fill leaves the parts that found
 no room where they were and stops for a person. `get_assembly view=summary` lists, under `regions`, the parts
 whose courtyard reaches out of their region (`outside`, worst first).
