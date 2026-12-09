@@ -243,10 +243,14 @@ def _steps(cons: Constraints, coarse: int) -> list[int]:
     return out
 
 
-def _centre(cons: Constraints, x: int, y: int, oline: Box) -> tuple[int, int]:
+def _centre(cons: Constraints, x: int, y: int, oline: Box, row: int | None = None) -> tuple[int, int]:
     """Where a site search starts: the row's pose snapped to the grid; a pose outside the outline box
     (a part parked beside the board) starts at the nearest point of the box instead, because the rings
-    reach only a board's width from the centre and the enumeration limit ends them sooner still."""
+    reach only a board's width from the centre and the enumeration limit ends them sooner still. A row
+    outside its fence starts at the fence's centre."""
+    fc = cons.fence_centre(row, x, y) if row is not None else None
+    if fc is not None:
+        x, y = fc
     cx = cons.snap_x(min(max(x, oline[0]), oline[2]))
     cy = cons.snap_y(min(max(y, oline[1]), oline[3]))
     return cx, cy
@@ -491,7 +495,7 @@ def legalise_row(
 
     def prefilter(strict: bool) -> Callable[[int, int, int], bool]:
         def ok(x: int, y: int, rot: int) -> bool:
-            if not cons.tether_ok(row, x, y):
+            if not cons.tether_ok(row, x, y, rot):
                 return False
             if not _on_board(shapes, row, x, y, rot, side, oline, strict):
                 return False
@@ -510,7 +514,7 @@ def legalise_row(
     site: Site | None = None
     for strict, spacing in [(t, sp) for t in (True, False) for sp in steps]:
         reach = max(oline[2] - oline[0], oline[3] - oline[1]) // spacing + 2
-        centre = _centre(cons, x0, y0, oline)
+        centre = _centre(cons, x0, y0, oline, row)
         max_enum = max_candidates * 40
         ring_mask = _native_ring_mask(occ, shapes, row, side, rots, oline, strict)
         if ring_mask is None:
@@ -565,7 +569,7 @@ def _free_site(
     min_side = min((min(b[2] - b[0], b[3] - b[1]) for b in sides), default=cons.grid * 4)
     coarse = max(cons.grid, -(-(min_side // 4) // cons.grid) * cons.grid)
     rots = [rot0, *[r for r in cons.rot_sets[row] if r != rot0]]
-    cx, cy = _centre(cons, x0, y0, oline)
+    cx, cy = _centre(cons, x0, y0, oline, row)
     n_rots = len(rots)
     for strict, spacing in [(t, sp) for t in (True, False) for sp in _steps(cons, coarse)]:
         reach = max(oline[2] - oline[0], oline[3] - oline[1]) // spacing + 2
@@ -597,7 +601,7 @@ def _free_site(
             for flat in hits.tolist():  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
                 p, r = divmod(int(flat), n_rots)  # pyright: ignore[reportUnknownArgumentType]
                 x, y, rot = cx + int(ii[p]) * spacing, cy + int(jj[p]) * spacing, rots[r]
-                if (x, y, rot) == (x0, y0, rot0) or not cons.tether_ok(row, x, y):
+                if (x, y, rot) == (x0, y0, rot0) or not cons.tether_ok(row, x, y, rot):
                     continue
                 placed = shapes.placed(row, x, y, rot, side)
                 if occ.in_keepout(0, placed[0]) or occ.in_keepout(1, placed[1]):
@@ -626,7 +630,7 @@ def _push_candidates(
     A ring is judged at once in numpy: candidate boxes against the other rows' boxes near the searched
     region, with ``Occupancy.conflicts``'s test (positive overlap, at least the margin, not let through)."""
     x0, y0, rot0, side = obj.pose(row)
-    cx, cy = _centre(cons, x0, y0, oline)
+    cx, cy = _centre(cons, x0, y0, oline, row)
     n_rots = len(rots)
     out: list[tuple[int, int, tuple[int, int, int]]] = []
     if occ.tole.marker[row]:
@@ -705,7 +709,7 @@ def _push_candidates(
             for flat in np.flatnonzero(ok).tolist():  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
                 p, r = divmod(int(flat), n_rots)  # pyright: ignore[reportUnknownArgumentType]
                 x, y, rot = int(xs[p]), int(ys[p]), rots[r]
-                if not cons.tether_ok(row, x, y):
+                if not cons.tether_ok(row, x, y, rot):
                     continue
                 placed = shapes.placed(row, x, y, rot, side)
                 if occ.in_keepout(0, placed[0]) or occ.in_keepout(1, placed[1]):
@@ -732,7 +736,7 @@ def _push_candidates_slow(
     """``_push_candidates`` one pose at a time (the reference; also taken when an overlap sum could leave
     64 bits)."""
     x0, y0, rot0, side = obj.pose(row)
-    cx, cy = _centre(cons, x0, y0, oline)
+    cx, cy = _centre(cons, x0, y0, oline, row)
     out: list[tuple[int, int, tuple[int, int, int]]] = []
     order = 0
     for spacing in _steps(cons, coarse):
@@ -747,7 +751,7 @@ def _push_candidates_slow(
                     enumerated += 1
                     if (
                         (x, y, rot) == (x0, y0, rot0)
-                        or not cons.tether_ok(row, x, y)
+                        or not cons.tether_ok(row, x, y, rot)
                         or not _on_board(shapes, row, x, y, rot, side, oline, False)
                     ):
                         continue

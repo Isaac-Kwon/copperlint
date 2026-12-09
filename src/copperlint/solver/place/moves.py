@@ -74,7 +74,7 @@ class Mover:
             return None
         if (nx, ny, nrot) == (cx, cy, crot):
             return None
-        if not self.cons.tether_ok(row, nx, ny):
+        if not self.cons.tether_ok(row, nx, ny, nrot):
             return None
         return Move((row,), (nx,), (ny,), (nrot,), (side,))
 
@@ -121,7 +121,7 @@ class Mover:
         bx, by = self.cons.snap_x(pa[0]), self.cons.snap_y(pa[1])
         if (ax, ay, ra) == pa[:3] and (bx, by, rb) == pb[:3]:
             return None
-        if not (self.cons.tether_ok(a, ax, ay) and self.cons.tether_ok(b, bx, by)):
+        if not (self.cons.tether_ok(a, ax, ay, ra) and self.cons.tether_ok(b, bx, by, rb)):
             return None
         rows = (a, b) if a < b else (b, a)
         vals = {a: (ax, ay, ra, pa[3]), b: (bx, by, rb, pb[3])}
@@ -159,7 +159,7 @@ class Mover:
                 if nrot not in cons.rot_sets[r]:
                     return None
             nx, ny = lx + ox + vx, ly + oy + vy
-            if not (_ok(nx) and _ok(ny)) or not cons.tether_ok(r, nx, ny):
+            if not (_ok(nx) and _ok(ny)) or not cons.tether_ok(r, nx, ny, nrot):
                 return None
             xs.append(nx)
             ys.append(ny)
@@ -228,7 +228,7 @@ class Mover:
                     x = cons.snap_x(px - cx2 // 2 + s)
                 if not (_ok(x) and _ok(y)):
                     continue
-                if (x, y, rot) == (rx, ry, rrot) or not cons.tether_ok(row, x, y):
+                if (x, y, rot) == (rx, ry, rrot) or not cons.tether_ok(row, x, y, rot):
                     continue
                 out.append(Move((row,), (x,), (y,), (rot,), (side,)))
         return out
