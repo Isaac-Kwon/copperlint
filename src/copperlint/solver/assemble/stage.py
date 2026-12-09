@@ -21,6 +21,7 @@ from copperlint.solver.assemble.routed import routed_hard
 from copperlint.solver.assemble.subboard import SubBoard, local_lint, strip_frozen_intent, sub_board
 from copperlint.solver.evaluate import Key
 from copperlint.solver.place.config import BodySpec, PlaceConfig
+from copperlint.solver.place.constraints import copper_attached
 from copperlint.solver.place.fence import FenceSpec
 from copperlint.solver.place.geom import Box, Shapes, boxes_overlap, outline_box
 from copperlint.solver.place.objective import Objective
@@ -74,7 +75,7 @@ class StageRequest:
     """The placement found is untrusted: every movable member is staged anew, never built around where it
     is. ``auto`` stages beside even when the seed is frozen (frozen members stay out of the body); when moving
     the members beside would add HARD findings to the board, or ``at`` is ``in_place``, the members are lifted
-    and placed constructively in place."""
+    and placed constructively in place. A member copper is attached to counts as frozen."""
     fences: tuple[FenceSpec, ...] = ()
     """Regions the members stay in when the cluster is built in place (beside the board: none)."""
 
@@ -315,10 +316,16 @@ def stage_cluster(
     members = sorted({*req.rows, req.seed_row, *(r for c in req.children for r in c.rows)})
     why = frozen_rows(static, placement, intent)
     frozen = {r for r in members if r in why or r in req.frozen or fps[r].edge_tab is not None}
+    if req.fresh:
+        # lifted fresh, a member would leave its copper: copper holds it where it is, as the placer's
+        # routed_copper rule does in a build in place on a trusted placement
+        frozen |= copper_attached(static, placement, routing) & set(members)
     seed_frozen = req.seed_row in frozen
     at = req.at
     if at == "auto":
-        at = "in_place" if seed_frozen and not req.fresh else "beside"
+        # fresh: beside, unless every member is frozen (nothing to stage: it stands as it is)
+        fixed = seed_frozen and (not req.fresh or all(r in frozen for r in members))
+        at = "in_place" if fixed else "beside"
     if req.time_cap_s is None:
         clock = None
     deadline = None if clock is None or req.time_cap_s is None else clock() + req.time_cap_s

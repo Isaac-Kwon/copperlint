@@ -174,7 +174,7 @@ def _area(static: BoardStatic, row: int) -> int:
     return best
 
 
-def _copper_attached(static: BoardStatic, placement: Placement, routing: Routing) -> set[int]:
+def copper_attached(static: BoardStatic, placement: Placement, routing: Routing) -> set[int]:
     """Rows with a track / arc end point or via centre inside one of their pad boxes."""
     pts: list[tuple[int, int]] = []
     for t in routing.tracks:
@@ -276,7 +276,7 @@ def build_constraints(
             ):
                 why[i].add("mechanical")
     if not config.move_routed and (routing.tracks or routing.arcs or routing.vias):
-        for i in _copper_attached(static, placement, routing):
+        for i in copper_attached(static, placement, routing):
             why[i].add("routed_copper")
     groups = intent_groups(static, intent)
     bodies = body_groups(static, config)

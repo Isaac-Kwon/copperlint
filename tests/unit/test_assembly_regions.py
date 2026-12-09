@@ -310,6 +310,21 @@ def test_a_member_its_copper_holds_outside_the_region_is_said_so(tmp_path: Path)
     assert asm.auto(1)["committed"] == 1
 
 
+def test_an_untrusted_stage_never_lifts_a_member_its_copper_holds(tmp_path: Path) -> None:
+    """An untrusted placement stages every movable member fresh, but with the board's routing C5 is held by
+    its copper (as in the trusted build above): the stage leaves it where it is, and locked U3 too."""
+    be = _placed(tmp_path, routed=True)
+    asm = _zone_on_u3(be)
+    _regroup(asm, [{"op": "params", "params": {"placement": "untrusted"}}])
+    c5, u3 = (next(i for i, fp in enumerate(be.static.footprints) if fp.ref == ref) for ref in ("C5", "U3"))
+    start = be.snapshot().placement
+    card = asm.card()
+    assert card["step_id"].startswith("st:") and card["cluster"]["id"] == _seeded(be)["U3"], card
+    assert asm.auto(1)["committed"] == 1
+    pl = be.snapshot().placement
+    assert _pose_of(pl, c5) == _pose_of(start, c5) and _pose_of(pl, u3) == _pose_of(start, u3)
+
+
 def _pose_of(pl: Any, r: int) -> tuple[int, int, int]:
     return (int(pl.x[r]), int(pl.y[r]), int(pl.rot[r]))
 
