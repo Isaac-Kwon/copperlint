@@ -717,8 +717,9 @@ class Assembler:
         if res.at == "in_place":
             fresh_note = "placed fresh in place"
             card["note"] = fresh_note if fresh_note in res.notes else "built in place"
-        if fences:
-            # a member the run could not bring in (fixed, frozen by its copper, or no free site inside)
+        if fences and res.at == "in_place":
+            # a member the run could not bring in (fixed, frozen by its copper, or no free site inside); a
+            # body staged beside the board (an untrusted placement) goes to its regions on the floor
             left = self._outside(ctx, _applied(snap.placement, res.poses), [r for f in fences for r in
                                  (snap.static.index[k] for k in f.members)])  # fmt: skip
             if left:
