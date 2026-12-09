@@ -348,6 +348,22 @@ def pad_polygon_on_board(pad: Pad, x: Nm, y: Nm, rot: MilliDeg, side: int) -> Po
     return Polygon(np.array(pts, dtype=np.int64))
 
 
+def pad_copper_on_board(pad: Pad, x: Nm, y: Nm, rot: MilliDeg, side: int) -> tuple[Polygon, ...]:
+    """The pad's copper on the board as polygons whose union is the copper.
+
+    A custom pad is its anchor (the ``size`` rectangle, ``pad_box_on_board``) plus each polygon primitive,
+    which lies in the pad frame and turns with the pad; primitives of other kinds are not read, so such a pad
+    is its anchor only. Every other shape is the single ring of ``pad_polygon_on_board``.
+    """
+    if pad.shape.value != "custom" or not pad.primitives:
+        return (pad_polygon_on_board(pad, x, y, rot, side),)
+    out = [pad_box_on_board(pad, x, y, rot, side)]
+    for prim in pad.primitives:
+        in_fp = to_board(np.asarray(prim.pts, dtype=np.int64), pad.at[0], pad.at[1], pad.angle, 0)
+        out.append(Polygon(to_board(np.ascontiguousarray(in_fp), x, y, rot, side)))
+    return tuple(out)
+
+
 def courtyards_on_board(
     static: BoardStatic, placement: Placement, i: int
 ) -> tuple[tuple[Polygon, ...], tuple[Polygon, ...]]:

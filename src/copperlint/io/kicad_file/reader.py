@@ -716,6 +716,8 @@ class _Reader:
             for g in lists(pn):
                 if head(g) == "gr_poly":
                     pts = self.pts_of(find(g, "pts"))
+                    if bottom:  # a flipped pad's primitives are mirrored in the file, like its position
+                        pts = [(x, -y) for x, y in pts]
                     p = self._fp_poly(pts)
                     if p is not None:
                         prims.append(p)

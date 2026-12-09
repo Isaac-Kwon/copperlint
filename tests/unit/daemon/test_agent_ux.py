@@ -194,8 +194,13 @@ def test_place_adjacent_skips_the_legalise_search_when_a_site_is_free(
     monkeypatch.setattr(act._Ctx, "search", counting)  # pyright: ignore[reportPrivateUsage]
     try:
         comps = {c["ref"]: c for c in s.components()}
-        cap = next(r for r in comps if r.startswith("C") and not comps[r]["locked"])
         ic = next(r for r in comps if r.startswith("U"))
+        # a cap on the IC's side: a through-hole cap beside a bottom IC would land its plated pads on the
+        # bottom parts' pads (HARD-PAD-SHORT), so no site of it is free
+        side = comps[ic]["side"]
+        cap = next(
+            r for r in comps if r.startswith("C") and not comps[r]["locked"] and comps[r]["side"] == side
+        )
         out = s.preview([{"tool": "place_adjacent", "args": {"ref": cap, "target_ref": ic}}], None, True)
         assert out["resolved"][0]["error"] is None and not calls
     finally:

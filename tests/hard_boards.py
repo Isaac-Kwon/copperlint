@@ -95,7 +95,9 @@ def build(
     pairs.sort(key=lambda t: t[0].key)
     static = BoardStatic(
         tuple(f for f, _ in pairs),
-        (Net("N"),),
+        tuple(
+            Net(n) for n in sorted({"N", *(pd.net for f, _ in pairs for pd in f.pads if pd.net is not None)})
+        ),
         StackUp((), 1_600_000),
         tuple(areas),
         origin,
