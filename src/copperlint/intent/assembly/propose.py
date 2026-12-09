@@ -46,7 +46,7 @@ MIN_SHEET_CHILDREN: Final = 2
 MAX_NET_PADS: Final = 64
 """Nets with more pads are left out of connectivity ordering (as the placer's initial placement does)."""
 SHEET_OWN_LEAVES: Final = 2
-"""(heuristic, fitted on the bench and the psu board) a sheet block may hold this many leaves' worth of
+"""(heuristic, fitted on the assembly bench boards) a sheet block may hold this many leaves' worth of
 parts outside any leaf (``split.start_parts`` each) before the proposer splits it; at one leaf's worth the
 split makes many more, smaller bodies and the placement got worse."""
 WIRE_UNIT: Final = 1000

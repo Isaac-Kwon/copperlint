@@ -177,9 +177,9 @@ def test_optional_stages_never_become_current() -> None:
 
 
 def test_paths_with_spaces_are_quoted_in_commands() -> None:
-    out = flow(replace(DONE, board_path="C:/My Boards/psu.kicad_pcb", off_board=("U1",)))
+    out = flow(replace(DONE, board_path="C:/My Boards/example.kicad_pcb", off_board=("U1",)))
     cmd = next(a["command"] for a in stage(out, "place")["actions"] if a["kind"] == "cli")
-    assert '"C:/My Boards/psu.kicad_pcb"' in cmd
+    assert '"C:/My Boards/example.kicad_pcb"' in cmd
 
 
 # --------------------------------------------------------------------------- assemble
