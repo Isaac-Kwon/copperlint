@@ -113,6 +113,13 @@ def test_region_forms_are_deterministic_and_rounded_to_a_nanometre() -> None:
         ({"id": "x", "corner": "NW", "width_mm": 101, "depth_mm": 1}, "regions[0].width_mm", "(0, 100]"),
         ({"id": "x", "corner": "NW", "width_mm": 0, "depth_mm": 1}, "regions[0].width_mm", "(0, 100]"),
         ({"id": "x", "corner": "NW", "width_mm": 1e308, "depth_mm": 1}, "regions[0].width_mm", "number"),
+        ({"id": "x", "corner": "NW", "width_mm": 10**400, "depth_mm": 1}, "regions[0].width_mm", "number"),
+        (
+            {"id": "x", "edge_band": {"edge": "N", "depth_mm": 1, "from_pct": -(10**400)}},
+            "from_pct",
+            "[0, 100]",
+        ),
+        ({"id": "x", "edge_band": {"edge": "N", "depth_mm": 10**400}}, "depth_mm", "(0, 100]"),
         ({"id": "x", "corner": "NW", "width_mm": 1, "depth_mm": 51}, "regions[0].depth_mm", "(0, 50]"),
         (
             {"id": "x", "corner": "NW", "width_mm": 1, "depth_mm": 1, "length_mm": 2},
@@ -356,6 +363,31 @@ def test_a_spec_with_errors_still_expands_its_regions_for_the_check() -> None:
     out = pc.check_plan(g, static, DEFAULT, plan, BOX)
     assert out["spec_errors_n"] == 1 and out["spec_errors_more"] == 0
     assert {r["id"]: r.get("mm2") for r in out["regions"]}["tl"] == 1125.0
+
+
+@pytest.mark.parametrize(
+    "polygon",
+    [
+        [{"x": 1}, {"y": 2}, {"z": 3}],
+        [[10**400, 0], [1, 0], [1, 1]],
+        [[1, 2]],
+        "abc",
+        5,
+    ],
+)
+def test_a_region_a_spec_error_kept_is_read_without_an_exception(polygon: Any) -> None:
+    """The check reads a spec with errors leniently: a malformed polygon (the author's error) gets no box or
+    area in the region totals, never an exception."""
+    static, facts, doc = _board()
+    g = ng.build_graph(static, facts, doc, DEFAULT)
+    spec = {
+        "regions": [{"id": "r", "polygon_mm": polygon}],
+        "groups": [{"id": "a", "region": "r", "members": ["U1"]}],
+    }
+    plan = pc.read_plan(static, facts, doc, DEFAULT, spec=spec, fill=False, outline=BOX)
+    out = pc.check_plan(g, static, DEFAULT, plan, BOX)
+    assert out["spec_errors"][0]["path"].startswith("regions[0].polygon_mm")
+    assert "mm2" not in out["regions"][0] and out["regions"][0]["groups"] == ["a"]
 
 
 def test_spec_error_lists_say_how_many_more_there_are() -> None:

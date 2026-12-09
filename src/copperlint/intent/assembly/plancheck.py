@@ -324,7 +324,8 @@ def read_plan(
 
 def _num(v: Any) -> int | None:
     """Millimetres as nanometres, or ``None`` for a value that is not a finite number."""
-    if isinstance(v, bool) or not isinstance(v, int | float) or not math.isfinite(v) or abs(v) > 1e6:
+    # the size first: an int too large for a float compares exactly, but math.isfinite would raise on it
+    if isinstance(v, bool) or not isinstance(v, int | float) or abs(v) > 1e6 or not math.isfinite(v):
         return None
     return mm_to_nm(float(v))
 

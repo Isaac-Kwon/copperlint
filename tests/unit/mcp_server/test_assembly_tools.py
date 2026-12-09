@@ -323,9 +323,12 @@ def test_region_forms_are_written_as_polygons_on_the_board_outline(ctx: Ctx) -> 
     }
     out = c.ok("propose_assembly", session=sid, start="planner", plan=spec, dry_run=True, fill="graph")
     assert out["report"]["summary"]["fill"] == "graph"
-    huge = {**spec, "regions": [{**spec["regions"][0], "width_mm": 1e9}]}
-    err = c.err("propose_assembly", "invalid_plan", session=sid, start="planner", plan=huge)
-    assert err["details"]["errors"][0]["path"] == "regions[0].width_mm"
+    for width in (1e9, 10**400):  # JSON carries an int too large for a float
+        huge = {**spec, "regions": [{**spec["regions"][0], "width_mm": width}]}
+        err = c.err("propose_assembly", "invalid_plan", session=sid, start="planner", plan=huge)
+        assert err["details"]["errors"][0]["path"] == "regions[0].width_mm"
+        head = c.ok("get_netgraph", session=sid, view="check", plan=huge)["head"]
+        assert head["spec_errors"][0]["path"] == "regions[0].width_mm"
     out = c.ok("propose_assembly", session=sid, start="planner", plan=spec)
     doc = PlanStore(Path(out["plan_path"])).read()
     assert out["written"] and doc is not None

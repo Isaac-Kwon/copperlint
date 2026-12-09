@@ -61,8 +61,9 @@ _PCT: Final = 100_000
 
 
 def _num(v: Any, path: str, err: Err, lo: float, hi: float, *, open_lo: bool = False) -> float | None:
-    """A finite number in ``[lo, hi]`` (``(lo, hi]`` with ``open_lo``), else an error and ``None``."""
-    ok = isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+    """A finite number in ``[lo, hi]`` (``(lo, hi]`` with ``open_lo``), else an error and ``None``. An int
+    too large for a float is compared exactly (``math.isfinite`` would raise on it)."""
+    ok = isinstance(v, (int, float)) and not isinstance(v, bool) and (isinstance(v, int) or math.isfinite(v))
     if ok and (v > lo if open_lo else v >= lo) and v <= hi:
         return float(v)
     side = "(" if open_lo else "["
@@ -265,7 +266,7 @@ def bbox(region: Mapping[str, Any], box: Box | None) -> Box | None:
         try:
             xs = [mm_to_nm(float(p[0])) for p in region["polygon_mm"]]
             ys = [mm_to_nm(float(p[1])) for p in region["polygon_mm"]]
-        except (TypeError, ValueError, IndexError, OverflowError):
+        except (TypeError, ValueError, IndexError, KeyError, OverflowError):  # a spec read leniently
             return None
         return (min(xs), min(ys), max(xs), max(ys)) if xs else None
     eb = region.get("edge_band")
