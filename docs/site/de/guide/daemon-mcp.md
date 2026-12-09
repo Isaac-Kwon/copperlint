@@ -1,5 +1,5 @@
 ---
-translates: 4f53031b721e
+translates: 018f9527e4d6
 ---
 
 # Daemon und MCP für Coding-Agenten
@@ -104,6 +104,8 @@ Tools, die sich nur in einem Argument unterschieden, sind ein Tool mit diesem Ar
 (`get_violation`, `preview_actions`, `begin`, `commit`, `rollback`, `revert_to`, `render_overlays`, `clear_overlays`) stehen nicht mehr in der Liste,
 ein Aufruf mit ihnen funktioniert aber weiter mit den alten Argumenten, sodass gespeicherte Prompts und Skripte weiterlaufen.
 
+<a id="stage-tool-sets"></a>
+
 ### Werkzeugsätze nach Phase
 
 Ein Modell wählt aus einer kurzen Liste besser. copperlint kann einem MCP-Client nur die Tools einer Phase geben: die
@@ -169,7 +171,8 @@ die gesamte Transaktion zurück, wenn die Anzahl der HARD-Verletzungen gestiegen
 
 Die Planungs-Tools gehören zum [Planner-Agenten](planner.md): `get_planner_context` liefert die Bauteile, Datenblätter und
 offenen Fragen, und `propose_intent` schreibt belegte Einträge mit `status: proposed`, die das Lint-Ergebnis nicht ändern, bis
-eine Person sie freigibt.
+eine Person sie freigibt. `get_project_docs`, `get_netgraph` und `propose_assembly` dienen dazu, den Montageplan eines großen
+Boards zu erstellen; siehe [Ein großes Board planen](planning.md).
 
 ## Prompts und Skills
 
@@ -179,13 +182,14 @@ eine Person sie freigibt.
 
 Jobs laufen im Hintergrund. `get_job` nimmt `wait_s` (0 bis 60): Der Aufruf blockiert, bis sich Status oder Stufe des Jobs ändert oder die Zeit abgelaufen ist; ein laufender Placer-Job liefert `progress` (Stufe, verbrauchte Kandidaten, vergangene Sekunden), sodass ein Agent wartet, statt zu pollen. `cancel_job` stoppt einen laufenden Placer-Job bei der nächsten Budgetprüfung; nichts wird angewendet, der Status ist `cancelled`. `run_placer` nimmt `time_cap_s` (1 bis 600, Standard 120): Bei Erreichen wird die bisher beste Platzierung angewendet und das Ergebnis meldet `time_capped`. Ohne `mode` läuft scratch, wenn mehr als die Hälfte der beweglichen Teile außerhalb des Boardumrisses liegt, sonst improve; das Ergebnis nennt Modus und Grund. `get_lint_report` mit `view: "summary"` antwortet in unter 1 kB (Zähler nach Tier und Regel, Teile außerhalb des Umrisses, die zehn Teile mit den meisten Befunden); ein `cursor` nimmt kein weiteres Argument an, Filter ändert man, indem man ohne Cursor neu beginnt.
 
-Der Server bietet außerdem drei MCP-Prompts. Ein Prompt ist eine Textvorlage, die dem Agenten sagt, welche Tools er in welcher
+Der Server bietet außerdem vier MCP-Prompts. Ein Prompt ist eine Textvorlage, die dem Agenten sagt, welche Tools er in welcher
 Reihenfolge aufrufen soll; er führt selbst nichts aus. In Claude Code erscheinen sie als Slash-Befehle des Servers.
 
 | Prompt | Funktion |
 | --- | --- |
 | `zero_to_placing` | Orchestrator: führt das Board ab dem erreichten Stand durch die Stufen und hält dort an, wo Sie entscheiden. Siehe [Vom Schaltplan zur platzierten Platine](flow.md). |
 | `plan_board` | Planner: liest die Bauteile und Datenblätter und schlägt belegten Design Intent zur Freigabe durch Sie vor. Siehe [Planner-Agent](planner.md). |
+| `assemble_board` | Executor: arbeitet den Montageplan eines großen Boards Cluster für Cluster ab; den Plan ändert er nur durch Teilen, Zusammenführen und Überspringen. Siehe [Schrittweiser Zusammenbau](assembly.md). |
 | `place_board` | Placer: behebt den Lint-Bericht in kleinen, rückgängig machbaren Schritten; benötigt freigegebenen Intent. Siehe [Placer-Agent](placer-agent.md). |
 
 Alle akzeptieren die Argumente `session_id`, `board_path` und `focus`, alle optional; `zero_to_placing` akzeptiert

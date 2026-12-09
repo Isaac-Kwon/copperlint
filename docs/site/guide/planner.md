@@ -21,6 +21,9 @@ It never approves, never edits an approved entry, never moves a part and never d
 the datasheet does not give is left as a question to you, or marked `(heuristic)` where it is only a structural
 choice; the rule defaults stay in force meanwhile.
 
+On a large board (80 or more movable parts) the planner also writes the assembly plan: which parts are built
+together, in which order, and where on the board they go. See [planning a large board](planning.md).
+
 ## Install the skill
 
 The repository ships a skill for Claude Code (other agents can read the same files). The easiest way: in the
@@ -46,9 +49,9 @@ claude mcp add copperlint -- copperlint mcp-stdio
 ```
 
 `copperlint mcp-config` prints the configuration for other clients. The server offers the planner tools
-(`get_planner_context`, `propose_intent`) and two prompts, `plan_board` and `place_board`, each with the
-arguments `session_id`, `board_path` and `focus`. In Claude Code they appear as slash commands of the server.
-See [daemon and MCP](daemon-mcp.md).
+(`get_planner_context`, `propose_intent`) and the prompt `plan_board`, which takes the arguments `session_id`,
+`board_path` and `focus`. In Claude Code, `plan_board` appears as a slash command of the server. See
+[daemon and MCP](daemon-mcp.md).
 
 ## A first prompt
 

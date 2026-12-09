@@ -1,5 +1,5 @@
 ---
-translates: 38118295d234
+translates: ca899dc4bb08
 ---
 
 # Du schéma à la carte placée
@@ -24,7 +24,7 @@ dernière : tout cela compte autant qu'un travail fait ici.
 | 4 | Fiches techniques (facultatif) | chaque groupe de composants à CI a une fiche technique enregistrée | vous : *Add datasheets* dans la fenêtre |
 | 5 | Plan | le fichier d'intention a des entrées | l'[agent planificateur](planner.md), ou un plan fait ailleurs |
 | 6 | Approuver le plan | il ne reste aucune entrée proposée et le fichier n'a pas d'erreur | **vous seul** : *Review and approve the plan* dans la fenêtre |
-| 7 | Assembler par étapes (grandes cartes) | chaque cluster du plan d'assemblage est placé ou ignoré (facultatif sous 80 composants mobiles) | un agent de code, à partir d'un plan de l'[agent planificateur](planner.md) |
+| 7 | Assembler par étapes (grandes cartes) | chaque cluster du plan d'assemblage est placé ou ignoré (facultatif sous 80 composants mobiles) | un agent de code ou le chat, à partir d'un plan fait par un [planificateur LLM](planning.md) |
 | 8 | Premier placement | chaque composant mobile est sur la carte, chaque connecteur de bord sur son bord | le [placeur](placer.md) |
 | 9 | Éliminer les violations HARD | le rapport de lint n'a aucune violation HARD | le placeur, l'[agent placeur](placer-agent.md), ou vous |
 | 10 | Connecteurs de bord | le contour fait le tour de chaque languette de connecteur de bord | vous, dans KiCad (hors ligne : une copie placée) |
@@ -43,11 +43,11 @@ PCIe ou M.2) est placé au bord de la carte, languette vers l'extérieur.
 
 Une carte de 80 composants mobiles ou plus (seuil heuristique ; `params.assemble_min_parts` dans le plan d'assemblage le fixe) est trop pour un seul passage du placeur, et un petit modèle local n'y trouve aucune prise. L'étape *assembler* la construit donc par morceaux. Elle se place entre l'approbation et le premier placement, et reste *facultative* sur une petite carte (« Small board: place it directly »).
 
-1. **Plan.** Un agent de code établit le plan d'assemblage par les outils MCP : `get_assembly` avec `kind: proposal` montre les clusters proposés (un CI avec les composants qu'une règle de placement lui lie, imbriqués sous des blocs fonctionnels), et `propose_assembly` avec `start: proposal` l'écrit dans `copperlint/assembly.yaml`, à côté du fichier d'intention. Il ordonne les clusters par criticité, donne leurs régions aux blocs analogiques et numériques et fixe de combien un condensateur de découplage peut s'écarter. Le plan n'est pas une intention de conception et n'a pas besoin d'approbation ; le fichier de la carte n'est jamais touché.
+1. **Plan.** Un planificateur LLM (Claude Code via MCP, ou le chat IA dans le rôle *Planner*) lit les documents du projet et le graphe de la netlist, regroupe les composants par fonction, donne leurs régions aux groupes et écrit le plan avec `propose_assembly` dans `copperlint/assembly.yaml`, à côté du fichier d'intention. copperlint ajoute ensuite aux groupes du planificateur les petits composants de soutien (condensateurs de découplage, composants de régulateur). [Planifier une grande carte](planning.md) détaille cette étape. Sans planificateur, la proposition automatique (`start: proposal`, ou *Make a plan from the proposal* dans l'onglet Assembly de la fenêtre) écrit un brouillon. Le plan n'est pas une intention de conception et n'a pas besoin d'approbation ; l'écrire ne touche jamais le fichier de la carte.
 2. **Revue (facultative).** Vous pouvez lire le plan et le marquer comme revu dans la fenêtre. Si vous dites à l'agent de continuer sans revue, il enregistre la revue comme *ignorée* sous son propre nom. Vous seul posez *revu*. L'exécution n'attend ni l'une ni l'autre.
-3. **Exécution.** Le prompt `assemble_board` (dans Claude Code : `/mcp__copperlint__assemble_board`) déroule le plan cluster par cluster : `get_assembly` montre l'étape en cours sous forme de petite fiche, `assembly_step` y répond (accepter, choisir un candidat, réessayer, scinder, fusionner dans un autre cluster ou ignorer ; `auto` applique la politique par défaut). Chaque étape appliquée est une étape KiCad annulable, vérifiée comme les autres contre le nombre de HARD. Les clusters sont construits à côté du contour, puis posés sur la carte.
+3. **Exécution.** Le prompt `assemble_board` (dans Claude Code : `/mcp__copperlint__assemble_board`) déroule le plan cluster (groupe de composants) par cluster : `get_assembly` montre l'étape en cours sous forme de petite fiche, `assembly_step` y répond (accepter, choisir un candidat, réessayer, scinder, fusionner dans un autre cluster ou ignorer ; `auto` applique la politique par défaut). Le rôle *Assembler* du chat et l'onglet Assembly de la fenêtre exécutent les mêmes étapes. Chaque étape appliquée est une étape KiCad annulable, vérifiée comme les autres contre le nombre de HARD. Les clusters sont construits à côté du contour, puis posés sur la carte.
 
-L'étape est terminée quand chaque cluster est placé ou ignoré ; le premier placement n'a alors généralement plus rien à faire. Vous pouvez ignorer cette étape comme les facultatives. La page [Assemblage par étapes](assembly.md) décrit le plan, les outils MCP et `copperlint assemble` en ligne de commande.
+L'étape est terminée quand chaque cluster est placé ou ignoré ; le premier placement n'a alors généralement plus rien à faire. Comme les étapes facultatives, elle peut être ignorée. La page [Assemblage par étapes](assembly.md) décrit le plan, les outils MCP et `copperlint assemble` en ligne de commande.
 
 ## Où le voir
 

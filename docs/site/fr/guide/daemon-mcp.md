@@ -1,5 +1,5 @@
 ---
-translates: 4f53031b721e
+translates: 018f9527e4d6
 ---
 
 # Démon et MCP pour les agents de codage
@@ -109,6 +109,8 @@ Les outils qui ne différaient que par un argument sont devenus un seul outil av
 (`get_violation`, `preview_actions`, `begin`, `commit`, `rollback`, `revert_to`, `render_overlays`, `clear_overlays`) ne sont plus listés,
 mais un appel sous l'un d'eux fonctionne toujours avec ses anciens arguments : les prompts et scripts enregistrés continuent de marcher.
 
+<a id="stage-tool-sets"></a>
+
 ### Jeux d'outils par étape
 
 Un modèle choisit mieux dans une liste courte. copperlint peut ne donner à un client MCP que les outils d'une étape :
@@ -171,7 +173,7 @@ refuse un ensemble d'actions qui ferait augmenter le nombre de violations HARD, 
 `commit` annule toute la transaction si le nombre de violations HARD a augmenté. Les empreintes verrouillées ou figées ne sont jamais
 déplacées, et une session hors ligne n'écrit que dans un nouveau dossier via `export_copy`.
 
-Les outils de planification appartiennent à l'[agent planificateur](planner.md) : `get_planner_context` renvoie les composants, les fiches techniques et les questions ouvertes, et `propose_intent` écrit des entrées sourcées avec `status: proposed`, qui ne changent aucun résultat du lint tant qu'une personne ne les a pas approuvées.
+Les outils de planification appartiennent à l'[agent planificateur](planner.md) : `get_planner_context` renvoie les composants, les fiches techniques et les questions ouvertes, et `propose_intent` écrit des entrées sourcées avec `status: proposed`, qui ne changent aucun résultat du lint tant qu'une personne ne les a pas approuvées. `get_project_docs`, `get_netgraph` et `propose_assembly` servent à établir le plan d'assemblage d'une grande carte ; voir [planifier une grande carte](planning.md).
 
 ## Prompts et skills
 
@@ -181,12 +183,13 @@ Les outils de planification appartiennent à l'[agent planificateur](planner.md)
 
 Les tâches s'exécutent en arrière-plan. `get_job` accepte `wait_s` (0 à 60) : l'appel bloque jusqu'à ce que l'état ou l'étape de la tâche change, ou que le délai soit écoulé ; une tâche du placeur en cours renvoie `progress` (étape, candidats utilisés, secondes écoulées), si bien qu'un agent attend au lieu d'interroger en boucle. `cancel_job` arrête une tâche du placeur en cours au prochain contrôle de budget ; rien n'est appliqué et l'état est `cancelled`. `run_placer` accepte `time_cap_s` (1 à 600, 120 par défaut) : au plafond, le meilleur placement obtenu est appliqué et le résultat indique `time_capped`. Sans `mode`, il lance scratch quand plus de la moitié des pièces mobiles sont hors du contour de la carte, sinon improve, et le résultat dit lequel et pourquoi. `get_lint_report` avec `view: "summary"` répond en moins de 1 ko (compteurs par niveau et par règle, pièces hors du contour, les dix pièces avec le plus de constats) ; un `cursor` n'accepte aucun autre argument : pour changer un filtre, on repart sans curseur.
 
-Le serveur propose aussi trois prompts MCP. Un prompt est un modèle de texte qui indique à l'agent quels outils appeler et dans quel ordre ; il n'exécute rien lui-même. Dans Claude Code, ils apparaissent comme des commandes slash du serveur.
+Le serveur propose aussi quatre prompts MCP. Un prompt est un modèle de texte qui indique à l'agent quels outils appeler et dans quel ordre ; il n'exécute rien lui-même. Dans Claude Code, ils apparaissent comme des commandes slash du serveur.
 
 | Prompt | Rôle |
 | --- | --- |
 | `zero_to_placing` | Orchestrateur : fait passer la carte par les étapes à partir de là où elle en est, et s'arrête là où vous décidez. Voir [du schéma à la carte placée](flow.md). |
 | `plan_board` | Planificateur : lit les composants et les fiches techniques et propose une intention de conception sourcée, soumise à votre approbation. Voir [agent planificateur](planner.md). |
+| `assemble_board` | Exécutant : déroule le plan d'assemblage d'une grande carte cluster par cluster ; il ne change le plan que par scission, fusion et saut. Voir [assemblage par étapes](assembly.md). |
 | `place_board` | Placeur : corrige le rapport du lint par petites étapes annulables ; il exige une intention approuvée. Voir [agent placeur](placer-agent.md). |
 
 Tous acceptent les arguments `session_id`, `board_path` et `focus`, tous facultatifs ; `zero_to_placing` accepte

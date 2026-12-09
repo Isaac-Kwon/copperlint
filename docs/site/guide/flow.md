@@ -20,7 +20,7 @@ done here.
 | 4 | Datasheets (optional) | every IC part group has a stored datasheet | you: *Add datasheets* in the window |
 | 5 | Plan | the intent file has entries | the [planner agent](planner.md), or a plan from elsewhere |
 | 6 | Approve the plan | no proposed entry is left and the file has no errors | **you only**: *Review and approve the plan* in the window |
-| 7 | Assemble large boards in steps | every cluster of the assembly plan is placed or skipped (optional below 80 movable parts) | a coding agent, from a plan made by the [planner agent](planner.md) |
+| 7 | Assemble large boards in steps | every cluster of the assembly plan is placed or skipped (optional below 80 movable parts) | a coding agent or the chat, from a plan an [LLM planner](planning.md) made |
 | 8 | First placement | every movable part is on the board, every edge connector on its edge | the [placer](placer.md) |
 | 9 | Clear the HARD findings | the lint report has no HARD finding | the placer, the [placer agent](placer-agent.md), or you |
 | 10 | Edge connectors | the outline runs around each edge connector tab | you, in KiCad (offline: a placed copy) |
@@ -41,22 +41,25 @@ it) is too much for one placer run to get right, and a small local model gets no
 builds it in pieces instead. It sits between the approval and the first placement, and is *optional* on a small board
 ("Small board: place it directly").
 
-1. **Plan.** A coding agent makes the assembly plan through the MCP tools: `get_assembly` with `kind: proposal` shows
-   the draft clusters (an IC with the parts a placement rule ties to it, nested under functional blocks), and
-   `propose_assembly` with `start: proposal` writes it to `copperlint/assembly.yaml` beside the intent file. It
-   orders the clusters by criticality, gives analog and digital blocks their regions, and sets how far a decoupling
-   capacitor may give way. The plan is not design intent and needs no approval; the board file is never touched.
+1. **Plan.** An LLM planner (Claude Code over MCP, or the AI chat in the *Planner* role) reads the project documents
+   and the netlist graph, groups the parts by function, gives groups their regions and writes the plan with
+   `propose_assembly` to `copperlint/assembly.yaml` beside the intent file. copperlint then adds the small support
+   parts (decoupling capacitors, regulator parts) to the planner's groups. [Planning a large board](planning.md)
+   walks through this step. Without a planner, the automatic proposal (`start: proposal`, or *Make a plan from the
+   proposal* in the window's Assembly tab) writes a draft. The plan is not design intent and needs no approval;
+   writing it never touches the board file.
 2. **Review (optional).** You may read the plan and mark it reviewed in the window. If you tell the agent to go on
    without a review, it records the review as *skipped* with its own name. Only you set *reviewed*. The run never
    waits for either.
 3. **Run.** The prompt `assemble_board` (in Claude Code: `/mcp__copperlint__assemble_board`) takes the plan one
-   cluster at a time: `get_assembly` shows the current step as a small card, `assembly_step` answers it (accept,
-   choose a candidate, retry, split, merge into another cluster or skip; `auto` runs the default policy). Each applied
-   step is one undoable KiCad step, checked like any other against the HARD count. Clusters are built beside the
-   outline and then placed on the board.
+   cluster (group of parts) at a time: `get_assembly` shows the current step as a small card, `assembly_step`
+   answers it (accept, choose a candidate, retry, split, merge into another cluster or skip; `auto` runs the default
+   policy). The chat's *Assembler* role and the window's Assembly tab run the same steps. Each applied step is one
+   undoable KiCad step, checked like any other against the HARD count. Clusters are built beside the outline and
+   then placed on the board.
 
 The stage is done when every cluster is placed or skipped; the first placement then usually has nothing left to do.
-You can skip the stage like the optional ones. The [staged assembly page](assembly.md) explains the plan, the MCP tools
+Like the optional stages, it can be skipped. The [staged assembly page](assembly.md) explains the plan, the MCP tools
 and `copperlint assemble` for the command line.
 
 ## Where you see it

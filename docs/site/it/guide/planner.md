@@ -1,5 +1,5 @@
 ---
-translates: 79b0aea37b24
+translates: 223fd30cf867
 ---
 
 # Agente planner
@@ -24,6 +24,9 @@ ciò che hai approvato.
 Non approva mai, non modifica mai una voce approvata, non sposta mai un componente e non scarica mai documenti. Un valore
 che il datasheet non fornisce resta una domanda per te, oppure è contrassegnato come `(heuristic)` quando è solo una scelta
 strutturale; nel frattempo restano in vigore i valori predefiniti delle regole.
+
+Su una scheda grande (80 o più componenti mobili) il planner scrive anche il piano di assemblaggio: quali componenti si costruiscono
+insieme, in quale ordine e dove sulla scheda vanno. Vedi [pianificare una scheda grande](planning.md).
 
 ## Installare la skill
 
@@ -50,8 +53,8 @@ claude mcp add copperlint -- copperlint mcp-stdio
 ```
 
 `copperlint mcp-config` stampa la configurazione per altri client. Il server offre gli strumenti del planner
-(`get_planner_context`, `propose_intent`) e due prompt, `plan_board` e `place_board`, ciascuno con gli
-argomenti `session_id`, `board_path` e `focus`. In Claude Code compaiono come slash command del server.
+(`get_planner_context`, `propose_intent`) e il prompt `plan_board`, che accetta gli argomenti `session_id`,
+`board_path` e `focus`. In Claude Code `plan_board` compare come slash command del server.
 Vedi [daemon e MCP](daemon-mcp.md).
 
 ## Un primo prompt

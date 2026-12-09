@@ -158,7 +158,8 @@ held footprints are never moved, and an offline session writes only to a new fol
 
 The planning tools belong to the [planner agent](planner.md): `get_planner_context` returns the parts, datasheets and
 open questions, and `propose_intent` writes cited entries as `status: proposed`, which change no lint result until
-a person approves them.
+a person approves them. `get_project_docs`, `get_netgraph` and `propose_assembly` are used to build the assembly plan
+of a large board; see [planning a large board](planning.md).
 
 ## Prompts and skills
 
@@ -174,13 +175,14 @@ lie outside the board outline, else improve, and the result says which and why. 
 `view: "summary"` answers in under 1 kB (counts by tier and rule, parts outside the outline, the ten parts with most
 findings); a `cursor` takes no other argument, so change a filter by starting again without it.
 
-The server also offers three MCP prompts. A prompt is a text template that tells the agent which tools to call in
+The server also offers four MCP prompts. A prompt is a text template that tells the agent which tools to call in
 which order; it runs nothing itself. In Claude Code they appear as slash commands of the server.
 
 | Prompt | Does |
 | --- | --- |
 | `zero_to_placing` | Orchestrator: takes the board through the stages from wherever it stands and stops where you decide. See [from schematic to placed board](flow.md). |
 | `plan_board` | Planner: reads the parts and datasheets and proposes cited design intent for you to approve. See [planner agent](planner.md). |
+| `assemble_board` | Executor: works through the assembly plan of a large board one cluster at a time; it changes the plan only by split, merge and skip. See [staged assembly](assembly.md). |
 | `place_board` | Placer: fixes the lint report in small undoable steps; it needs approved intent. See [placer agent](placer-agent.md). |
 
 All take the arguments `session_id`, `board_path` and `focus`, all optional; `zero_to_placing` also takes

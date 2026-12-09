@@ -1,5 +1,5 @@
 ---
-translates: 79b0aea37b24
+translates: 223fd30cf867
 ---
 
 # Planner-Agent
@@ -24,6 +24,9 @@ dem, was Sie freigegeben haben.
 Er gibt nie frei, ändert nie einen freigegebenen Eintrag, verschiebt nie ein Bauteil und lädt nie Dokumente herunter. Ein Wert,
 den das Datenblatt nicht nennt, bleibt eine Frage an Sie oder wird mit `(heuristic)` gekennzeichnet, wo er nur eine strukturelle
 Entscheidung ist; die Standardwerte der Regeln bleiben in der Zwischenzeit in Kraft.
+
+Auf einem großen Board (80 oder mehr bewegliche Bauteile) schreibt der Planner auch den Montageplan: welche Bauteile zusammen
+aufgebaut werden, in welcher Reihenfolge und wo auf dem Board sie liegen. Siehe [Ein großes Board planen](planning.md).
 
 ## Den Skill installieren
 
@@ -50,9 +53,9 @@ claude mcp add copperlint -- copperlint mcp-stdio
 ```
 
 `copperlint mcp-config` gibt die Konfiguration für andere Clients aus. Der Server bietet die Planner-Tools
-(`get_planner_context`, `propose_intent`) und zwei Prompts, `plan_board` und `place_board`, jeweils mit den
-Argumenten `session_id`, `board_path` und `focus`. In Claude Code erscheinen sie als Slash-Befehle des Servers.
-Siehe [Daemon und MCP](daemon-mcp.md).
+(`get_planner_context`, `propose_intent`) und den Prompt `plan_board`, der die Argumente `session_id`,
+`board_path` und `focus` akzeptiert. In Claude Code erscheint `plan_board` als Slash-Befehl des Servers. Siehe
+[Daemon und MCP](daemon-mcp.md).
 
 ## Ein erster Prompt
 

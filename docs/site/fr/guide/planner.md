@@ -1,5 +1,5 @@
 ---
-translates: 79b0aea37b24
+translates: 223fd30cf867
 ---
 
 # Agent planificateur
@@ -24,6 +24,8 @@ ce que vous avez approuvé.
 Il n'approuve jamais, ne modifie jamais d'entrée approuvée, ne déplace jamais de composant et ne télécharge jamais de documents. Une valeur
 que la fiche technique ne donne pas est laissée sous forme de question pour vous, ou marquée `(heuristic)` lorsqu'il ne s'agit que d'un choix
 structurel ; les valeurs par défaut des règles restent en vigueur entre-temps.
+
+Sur une grande carte (80 composants mobiles ou plus), le planificateur écrit aussi le plan d'assemblage : quels composants sont construits ensemble, dans quel ordre, et où sur la carte ils vont. Voir [planifier une grande carte](planning.md).
 
 ## Installer le skill
 
@@ -50,9 +52,9 @@ claude mcp add copperlint -- copperlint mcp-stdio
 ```
 
 `copperlint mcp-config` affiche la configuration pour d'autres clients. Le serveur propose les outils de planification
-(`get_planner_context`, `propose_intent`) et deux prompts, `plan_board` et `place_board`, chacun avec les
-arguments `session_id`, `board_path` et `focus`. Dans Claude Code, ils apparaissent comme des commandes slash du serveur.
-Voir [démon et MCP](daemon-mcp.md).
+(`get_planner_context`, `propose_intent`) et le prompt `plan_board`, qui accepte les arguments `session_id`,
+`board_path` et `focus`. Dans Claude Code, `plan_board` apparaît comme une commande slash du serveur. Voir
+[démon et MCP](daemon-mcp.md).
 
 ## Un premier prompt
 

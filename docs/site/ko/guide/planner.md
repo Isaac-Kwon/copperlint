@@ -1,5 +1,5 @@
 ---
-translates: 79b0aea37b24
+translates: 223fd30cf867
 ---
 
 # 플래너 에이전트
@@ -22,6 +22,9 @@ copperlint는 레이아웃 작업을 *계획*과 *배치*로 나눕니다([coppe
 플래너는 승인하지 않고, 승인된 항목을 고치지 않으며, 부품을 옮기지 않고, 문서를 내려받지도 않습니다. 데이터시트에 없는
 값은 사용자에게 던지는 질문으로 남기거나, 구조적 선택일 뿐인 경우 `(heuristic)`으로 표시합니다. 그 전까지는 룰의 기본값이 그대로
 적용됩니다.
+
+이동 가능한 부품이 80개 이상인 큰 보드에서는 플래너가 조립 계획도 작성합니다. 어떤 부품을 함께 묶을지, 어떤 순서로 배치할지,
+보드의 어느 위치에 배치할지를 정합니다. [큰 보드 계획하기](planning.md)를 참고하세요.
 
 ## 스킬 설치
 
@@ -46,8 +49,8 @@ claude mcp add copperlint -- copperlint mcp-stdio
 ```
 
 다른 클라이언트용 설정은 `copperlint mcp-config`로 출력합니다. 서버는 플래너 도구(`get_planner_context`, `propose_intent`)와
-프롬프트 두 개(`plan_board`, `place_board`)를 제공하며, 프롬프트는 각각 `session_id`, `board_path`, `focus` 인수를 받습니다.
-Claude Code에서는 서버의 슬래시 명령으로 나타납니다. [데몬과 MCP](daemon-mcp.md)를 참고하세요.
+`plan_board` 프롬프트를 제공하며, 이 프롬프트는 `session_id`, `board_path`, `focus` 인수를 받습니다.
+Claude Code에서는 `plan_board`가 서버의 슬래시 명령어로 표시됩니다. [데몬과 MCP](daemon-mcp.md)를 참고하세요.
 
 ## 첫 프롬프트
 

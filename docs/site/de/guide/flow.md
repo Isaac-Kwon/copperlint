@@ -1,5 +1,5 @@
 ---
-translates: 38118295d234
+translates: ca899dc4bb08
 ---
 
 # Vom Schaltplan zur platzierten Platine
@@ -24,7 +24,7 @@ Kontur: All das zählt genauso wie hier geleistete Arbeit.
 | 4 | Datenblätter (optional) | jede IC-Bauteilgruppe hat ein gespeichertes Datenblatt | Sie: *Add datasheets* im Fenster |
 | 5 | Plan | die Intent-Datei hat Einträge | der [Planner-Agent](planner.md) oder ein anderswo erstellter Plan |
 | 6 | Plan freigeben | kein vorgeschlagener Eintrag ist übrig und die Datei hat keine Fehler | **nur Sie**: *Review and approve the plan* im Fenster |
-| 7 | In Schritten zusammenbauen (große Boards) | jeder Cluster des Montageplans ist platziert oder übersprungen (unter 80 beweglichen Bauteilen optional) | ein Coding-Agent, nach einem Plan des [Planner-Agenten](planner.md) |
+| 7 | In Schritten zusammenbauen (große Boards) | jeder Cluster des Montageplans ist platziert oder übersprungen (unter 80 beweglichen Bauteilen optional) | ein Coding-Agent oder der Chat, nach einem Plan, den ein [LLM-Planner](planning.md) erstellt hat |
 | 8 | Erste Platzierung | jedes bewegliche Bauteil liegt auf dem Board, jeder Randstecker an seinem Rand | der [Placer](placer.md) |
 | 9 | HARD-Befunde beseitigen | der Lint-Bericht hat keinen HARD-Befund | der Placer, der [Placer-Agent](placer-agent.md) oder Sie |
 | 10 | Randstecker | die Kontur läuft um jede Steckerzunge herum | Sie, in KiCad (offline: eine platzierte Kopie) |
@@ -43,11 +43,11 @@ nach außen zeigender Zunge an den Board-Rand gesetzt.
 
 Ein Board mit 80 oder mehr beweglichen Bauteilen (ein heuristischer Schwellenwert; `params.assemble_min_parts` im Montageplan setzt ihn) ist für einen einzigen Placer-Lauf zu viel, und ein kleines lokales Modell findet darin keinen Halt. Die Stufe *Zusammenbauen* baut es stattdessen in Stücken auf. Sie liegt zwischen Freigabe und erster Platzierung und ist auf einem kleinen Board *optional* („Small board: place it directly“).
 
-1. **Plan.** Ein Coding-Agent erstellt den Montageplan über die MCP-Werkzeuge: `get_assembly` mit `kind: proposal` zeigt die Entwurfs-Cluster (ein IC mit den Bauteilen, die eine Platzierungsregel an ihn bindet, geschachtelt unter Funktionsblöcken), und `propose_assembly` mit `start: proposal` schreibt ihn nach `copperlint/assembly.yaml` neben die Intent-Datei. Er ordnet die Cluster nach Kritikalität, gibt analogen und digitalen Blöcken ihre Bereiche und legt fest, wie weit ein Entkopplungskondensator ausweichen darf. Der Plan ist kein Design-Intent und braucht keine Freigabe; die Board-Datei wird nie angefasst.
+1. **Plan.** Ein LLM-Planner (Claude Code über MCP oder der KI-Chat in der Rolle *Planner*) liest die Projektdokumente und den Netzlisten-Graphen, gruppiert die Bauteile nach Funktion, gibt den Gruppen ihre Bereiche und schreibt den Plan mit `propose_assembly` nach `copperlint/assembly.yaml` neben die Intent-Datei. Danach fügt copperlint die kleinen Hilfsbauteile (Entkopplungskondensatoren, Reglerbauteile) den Gruppen des Planners hinzu. [Ein großes Board planen](planning.md) führt durch diesen Schritt. Ohne Planner schreibt der automatische Vorschlag (`start: proposal` oder *Make a plan from the proposal* im Tab Assembly des Fensters) einen Entwurf. Der Plan ist kein Design-Intent und braucht keine Freigabe; ihn zu schreiben berührt die Board-Datei nie.
 2. **Prüfung (optional).** Sie können den Plan lesen und im Fenster als geprüft markieren. Sagen Sie dem Agenten, er solle ohne Prüfung weitermachen, vermerkt er die Prüfung unter seinem Namen als *übersprungen*. Nur Sie setzen *geprüft*. Der Lauf wartet auf keines von beiden.
-3. **Lauf.** Der Prompt `assemble_board` (in Claude Code: `/mcp__copperlint__assemble_board`) arbeitet den Plan Cluster für Cluster ab: `get_assembly` zeigt den aktuellen Schritt als kleine Karte, `assembly_step` beantwortet ihn (annehmen, einen Kandidaten wählen, wiederholen, teilen, in einen anderen Cluster einfügen oder überspringen; `auto` führt die Standardstrategie aus). Jeder angewendete Schritt ist ein rückgängig zu machender KiCad-Schritt und wird wie jeder andere gegen die HARD-Zahl geprüft. Die Cluster werden neben der Kontur aufgebaut und dann auf das Board gesetzt.
+3. **Lauf.** Der Prompt `assemble_board` (in Claude Code: `/mcp__copperlint__assemble_board`) arbeitet den Plan Cluster (Gruppe von Bauteilen) für Cluster ab: `get_assembly` zeigt den aktuellen Schritt als kleine Karte, `assembly_step` beantwortet ihn (annehmen, einen Kandidaten wählen, wiederholen, teilen, in einen anderen Cluster einfügen oder überspringen; `auto` führt die Standardstrategie aus). Die Rolle *Assembler* des Chats und der Tab Assembly des Fensters führen dieselben Schritte aus. Jeder angewendete Schritt ist ein rückgängig zu machender KiCad-Schritt und wird wie jeder andere gegen die HARD-Zahl geprüft. Die Cluster werden neben der Kontur aufgebaut und dann auf das Board gesetzt.
 
-Die Stufe ist erledigt, wenn jeder Cluster platziert oder übersprungen ist; die erste Platzierung hat dann meist nichts mehr zu tun. Sie können die Stufe wie die optionalen überspringen. Die Seite [Gestufter Zusammenbau](assembly.md) erklärt den Plan, die MCP-Werkzeuge und `copperlint assemble` für die Kommandozeile.
+Die Stufe ist erledigt, wenn jeder Cluster platziert oder übersprungen ist; die erste Platzierung hat dann meist nichts mehr zu tun. Wie die optionalen Stufen lässt sie sich überspringen. Die Seite [Schrittweiser Zusammenbau](assembly.md) erklärt den Plan, die MCP-Werkzeuge und `copperlint assemble` für die Kommandozeile.
 
 ## Wo Sie es sehen
 

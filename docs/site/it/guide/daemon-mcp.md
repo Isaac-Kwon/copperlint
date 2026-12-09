@@ -1,5 +1,5 @@
 ---
-translates: 4f53031b721e
+translates: 018f9527e4d6
 ---
 
 # Daemon e MCP per agenti di coding
@@ -105,6 +105,8 @@ Gli strumenti che differivano solo per un argomento sono diventati un unico stru
 (`get_violation`, `preview_actions`, `begin`, `commit`, `rollback`, `revert_to`, `render_overlays`, `clear_overlays`) non sono più elencati,
 ma una chiamata con uno di essi funziona ancora con i vecchi argomenti, quindi prompt e script salvati continuano a funzionare.
 
+<a id="stage-tool-sets"></a>
+
 ### Insiemi di strumenti per fase
 
 Un modello sceglie meglio da un elenco breve. copperlint può dare a un client MCP solo gli strumenti di una fase: gli
@@ -170,7 +172,8 @@ spostati; una sessione offline scrive solo in una nuova cartella tramite `export
 
 Gli strumenti di pianificazione appartengono all'[agente planner](planner.md): `get_planner_context` restituisce i componenti, i datasheet e
 le questioni aperte, mentre `propose_intent` scrive voci con citazioni come `status: proposed`, che non cambiano alcun risultato del lint finché una
-persona non le approva.
+persona non le approva. `get_project_docs`, `get_netgraph` e `propose_assembly` servono a costruire il piano di assemblaggio
+di una scheda grande; vedi [pianificare una scheda grande](planning.md).
 
 ## Prompt e skill
 
@@ -180,13 +183,14 @@ persona non le approva.
 
 I job girano in background. `get_job` accetta `wait_s` (da 0 a 60): la chiamata si blocca finché lo stato o la fase del job cambia o il tempo scade; un job del placer in corso restituisce `progress` (fase, candidati usati, secondi trascorsi), così un agente attende invece di fare polling. `cancel_job` ferma un job del placer in corso al successivo controllo del budget; nulla viene applicato e lo stato è `cancelled`. `run_placer` accetta `time_cap_s` (da 1 a 600, predefinito 120): al limite viene applicato il miglior piazzamento ottenuto e il risultato indica `time_capped`. Senza `mode` esegue scratch se più della metà dei componenti mobili è fuori dal contorno della scheda, altrimenti improve, e il risultato dice quale e perché. `get_lint_report` con `view: "summary"` risponde in meno di 1 kB (conteggi per livello e regola, componenti fuori dal contorno, i dieci componenti con più rilievi); un `cursor` non accetta altri argomenti: per cambiare un filtro si riparte senza cursore.
 
-Il server offre anche tre prompt MCP. Un prompt è un modello di testo che indica all'agente quali strumenti chiamare e in quale
+Il server offre anche quattro prompt MCP. Un prompt è un modello di testo che indica all'agente quali strumenti chiamare e in quale
 ordine; di per sé non esegue nulla. In Claude Code compaiono come slash command del server.
 
 | Prompt | Cosa fa |
 | --- | --- |
 | `zero_to_placing` | Orchestratore: porta la scheda attraverso le fasi a partire dal punto in cui si trova e si ferma dove decidi tu. Vedi [dallo schema alla scheda piazzata](flow.md). |
 | `plan_board` | Planner: legge i componenti e i datasheet e propone un design intent con citazioni, da sottoporre alla tua approvazione. Vedi [agente planner](planner.md). |
+| `assemble_board` | Esecutore: percorre il piano di assemblaggio di una scheda grande un cluster alla volta; modifica il piano solo con divisione, unione e salto. Vedi [assemblaggio a stadi](assembly.md). |
 | `place_board` | Placer: corregge il report del lint con piccoli passaggi annullabili; richiede un design intent approvato. Vedi [agente placer](placer-agent.md). |
 
 Tutti accettano gli argomenti `session_id`, `board_path` e `focus`, tutti facoltativi; `zero_to_placing` accetta
