@@ -13,6 +13,7 @@ import json
 import logging
 import re
 import secrets
+import threading
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -25,6 +26,7 @@ from conftest import Http, McpClient
 from copperlint import assembling
 from copperlint.chat.manager import ChatManager
 from copperlint.chat.providers import ChatReply, ToolCall
+from copperlint.daemon.assembly import AssemblyService
 from copperlint.daemon.board import create_session
 from copperlint.daemon.runtime import Config, Paths
 from copperlint.daemon.server import DaemonServer
@@ -143,6 +145,12 @@ class Env:
 
 def login(port: int, token: str) -> tuple[str, str]:
     """A window login: a launch code (bearer), redeemed by the browser for the cookie, then its CSRF value."""
+    _, cookie, csrf = login_with_code(port, token)
+    return cookie, csrf
+
+
+def login_with_code(port: int, token: str) -> tuple[str, str, str]:
+    """``login``, also returning the launch code it used."""
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
     head = {
         "Host": f"127.0.0.1:{port}",
@@ -162,7 +170,7 @@ def login(port: int, token: str) -> tuple[str, str]:
     )
     csrf = json.loads(conn.getresponse().read())["csrf"]
     conn.close()
-    return cookie, csrf
+    return code, cookie, csrf
 
 
 def board_copy(tmp: Path, name: str) -> Path:
@@ -217,6 +225,7 @@ def body_of(item: Mapping[str, Any], pick: int | None = None) -> dict[str, Any]:
     if opt["answer"] == "choose":
         body["index"] = opt["index"]
     body["expected_plan_hash"] = item["plan_hash"]
+    body["expected_card"] = item["card_id"]
     return body
 
 
@@ -240,7 +249,7 @@ def test_no_mcp_client_or_script_answers_for_a_person(env: Env) -> None:
     e.c.err("assembly_step", "needs_person", session=e.sid, **step)
     e.c.err("assembly_step", "needs_person", session=e.sid, answer="skip", step_id=card["step_id"])
     url = f"/api/v1/sessions/{e.sid}/assembly/step"
-    body = {**step, "expected_plan_hash": card["plan_hash"]}
+    body = {**step, "expected_plan_hash": card["plan_hash"], "expected_card": card["card_id"]}
     # a script with the bearer token, with or without the window's cookie and CSRF value beside it
     assert e.http("POST", url, body, bearer=True, cookie=None, csrf=None).status == 403
     assert e.http("POST", url, body, bearer=True).status == 403
@@ -323,7 +332,12 @@ def test_a_stale_reused_or_misdirected_answer_is_refused_and_says_answer_again(e
     e = env
     card = e.card()
     url = f"/api/v1/sessions/{e.sid}/assembly/step"
-    step = {"answer": "skip", "step_id": card["step_id"], "expected_plan_hash": card["plan_hash"]}
+    step = {
+        "answer": "skip",
+        "step_id": card["step_id"],
+        "expected_plan_hash": card["plan_hash"],
+        "expected_card": card["card_id"],
+    }
 
     def refused(r: Http, code: str) -> None:
         assert r.status == 409, r.body
@@ -346,7 +360,8 @@ def test_a_stale_reused_or_misdirected_answer_is_refused_and_says_answer_again(e
     assert now["step_id"] == card["step_id"] and now["plan_hash"] != card["plan_hash"]
     assert not [x for x in e.progress_log() if x["step_id"] == card["step_id"]]
     # the current card is answered once; the same answer again is refused, and answers nothing
-    fresh = {**step, "expected_plan_hash": now["plan_hash"]}
+    assert now["card_id"] != card["card_id"]
+    fresh = {**step, "expected_plan_hash": now["plan_hash"], "expected_card": now["card_id"]}
     assert e.http("POST", url, fresh).status == 200
     refused(e.http("POST", url, fresh), "stale_step")
     assert len([x for x in e.progress_log() if x["step_id"] == card["step_id"]]) == 1
@@ -354,10 +369,166 @@ def test_a_stale_reused_or_misdirected_answer_is_refused_and_says_answer_again(e
     s2 = e.c.ok("open_session", mode="offline", board_path=str(board_copy(e.tmp, "board2")))["session"]
     e.c.ok("propose_assembly", session=s2, start="proposal", ops=[FAST_PARAMS])
     c2 = e.c.ok("get_assembly", session=s2)
-    other = {"answer": "skip", "step_id": c2["step_id"], "expected_plan_hash": now["plan_hash"]}
+    other = {
+        "answer": "skip",
+        "step_id": c2["step_id"],
+        "expected_plan_hash": now["plan_hash"],
+        "expected_card": c2["card_id"],
+    }
     refused(e.http("POST", f"/api/v1/sessions/{s2}/assembly/step", other), "stale_plan")
     assert e.c.ok("get_assembly", session=s2)["step_id"] == c2["step_id"]
     # the plan hash names one step's card: an auto run takes none, a malformed one is refused
     bad = e.http("POST", url, {"answer": "auto", "max_steps": 1, "expected_plan_hash": now["plan_hash"]})
     assert bad.status == 400 and bad.json()["error"]["code"] == "invalid_arguments"
     assert e.http("POST", url, {**fresh, "expected_plan_hash": 5}).status == 400
+
+
+def daemon_log(e: Env) -> str:
+    return e.daemon.paths.log_path.read_text(encoding="utf-8")
+
+
+def card_body(card: Mapping[str, Any], answer: str = "skip") -> dict[str, Any]:
+    """The Assembly tab's answer to ``card`` (``asmCardView`` in pure.js), bound to its plan hash and
+    card id."""
+    return {
+        "answer": answer,
+        "step_id": card["step_id"],
+        "expected_plan_hash": card["plan_hash"],
+        "expected_card": card["card_id"],
+    }
+
+
+def test_every_launch_login_is_logged_and_named_on_the_persons_answer(env: Env) -> None:
+    """Whoever holds the bearer token can make a launch code and log in as a window (the same OS user's
+    processes can read the token). Each code made and each login is in the daemon log, with the login's id and
+    never a secret, and the id is kept on every answer that login gives as the person, so a login nobody
+    expected shows."""
+    e = env
+    code, cookie, csrf = login_with_code(e.port, e.token)
+    text = daemon_log(e)
+    assert text.count("launch: a launch code was made") == 2  # the fixture's login and this one
+    ids = re.findall(r"launch: window login ([0-9a-f]{8}) started", text)
+    assert len(ids) == 2 and ids[0] != ids[1]
+    mine = ids[-1]
+    # a launch code is single use: a second redeem is refused, and that is logged too
+    conn = http.client.HTTPConnection("127.0.0.1", e.port, timeout=30)
+    conn.request("GET", f"/launch?code={code}", headers={"Host": f"127.0.0.1:{e.port}"})
+    assert conn.getresponse().status == 403
+    conn.close()
+    card = e.card()
+    r = e.http("POST", f"/api/v1/sessions/{e.sid}/assembly/step", card_body(card), cookie=cookie, csrf=csrf)
+    assert r.status == 200, r.body
+    (entry,) = [x for x in e.progress_log() if x["step_id"] == card["step_id"]]
+    assert entry["by"] == "human:ui/person" and entry["login"] == mine
+    text = daemon_log(e)
+    assert "launch: a launch code was refused" in text
+    assert f"person's answer skip to step {card['step_id']} by window login {mine}" in text
+    for secret in (code, cookie, csrf, e.cookie, e.csrf, e.token):
+        assert secret not in text
+    # an agent's answer names no login
+    nxt = e.card()
+    assert nxt["status"] == "ready" and nxt["needs_person"] is False, nxt
+    e.c.ok("assembly_step", session=e.sid, answer="skip", step_id=nxt["step_id"])
+    (agent,) = [x for x in e.progress_log() if x["step_id"] == nxt["step_id"]]
+    assert "login" not in agent and agent["by"].endswith("/model")
+
+
+def test_a_board_change_between_the_card_and_the_click_is_refused(env: Env) -> None:
+    """The card shown, then a part moved by an MCP client, then the card read again (the Assembly tab polls,
+    the chat reads it): the answer given on the first card is refused, the one on the current card is
+    taken."""
+    e = env
+    first = e.card()
+    e.c.ok(
+        "apply_actions",
+        session=e.sid,
+        actions=[{"tool": "nudge", "args": {"ref": "C3", "dx_mm": 0.5, "dy_mm": 0}}],
+    )
+    now = e.card()
+    assert now["step_id"] == first["step_id"] and now["plan_hash"] == first["plan_hash"]
+    assert now["state_hash"] != first["state_hash"] and now["card_id"] != first["card_id"]
+    url = f"/api/v1/sessions/{e.sid}/assembly/step"
+    old = e.http("POST", url, card_body(first))
+    assert old.status == 409, old.body
+    err = old.json()["error"]
+    assert err["code"] == "stale_state" and STALE_HINT in err["message"]
+    assert err["details"]["current_card"] == now["card_id"]
+    assert not [x for x in e.progress_log() if x["step_id"] == first["step_id"]]
+    assert e.http("POST", url, card_body(now)).status == 200
+    assert len([x for x in e.progress_log() if x["step_id"] == first["step_id"]]) == 1
+
+
+def test_a_card_id_names_the_board_plan_step_and_holds_it_was_prepared_on(env: Env) -> None:
+    e = env
+    a, b = e.card(), e.card()
+    assert a["card_id"] == b["card_id"] and re.fullmatch(r"card:[0-9a-f]{16}", a["card_id"])
+    key = (a["state_hash"], a["plan_hash"], a["step_id"], ())
+    assert assembling.card_id(key) != assembling.card_id((*key[:3], (1,)))
+
+
+def test_two_racing_answers_commit_at_most_once(env: Env) -> None:
+    e = env
+    card = e.card()
+    url = f"/api/v1/sessions/{e.sid}/assembly/step"
+    body = card_body(card, card["default"] if card["default"] in ("accept", "skip") else "skip")
+    gate = threading.Barrier(2)
+    statuses: list[int] = []
+
+    def send() -> None:
+        gate.wait()
+        statuses.append(e.http("POST", url, body).status)
+
+    threads = [threading.Thread(target=send) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(120)
+    assert sorted(statuses)[0] == 200 and statuses.count(200) == 1, statuses
+    assert len([x for x in e.progress_log() if x["step_id"] == card["step_id"]]) == 1
+
+
+def test_the_plan_hash_is_checked_on_the_load_the_answer_is_given_on(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The step route reads the plan once, in the engine that answers: no separate read whose plan could
+    differ from the one answered on."""
+    e = env
+    card = e.card()
+    url = f"/api/v1/sessions/{e.sid}/assembly/step"
+
+    def no_side_read(self: Any) -> Any:
+        raise AssertionError("the answer read the plan outside the engine's load")
+
+    monkeypatch.setattr(AssemblyService, "plan_doc", no_side_read)
+    wrong = e.http("POST", url, {**card_body(card), "expected_plan_hash": "sha256:" + "0" * 64})
+    assert wrong.status == 409 and wrong.json()["error"]["code"] == "stale_plan", wrong.body
+    assert wrong.json()["error"]["details"]["current_plan_hash"] == card["plan_hash"]
+    monkeypatch.undo()
+    assert not [x for x in e.progress_log() if x["step_id"] == card["step_id"]]
+    assert e.http("POST", url, card_body(card)).status == 200
+
+
+def test_a_refused_card_in_the_chat_is_replaced_by_the_current_one(env: Env) -> None:
+    """The board changed while the chat waits at a person's step: the answer from the old chat card is
+    refused, the window asks the chat to refresh, and the chat shows a new card for the same step, taking
+    no step."""
+    e = env
+    cid = e.chat("assembler")
+    assert e.http("POST", f"/api/v1/chats/{cid}/messages", {"text": "go"}).status == 202
+    e.server.chats.wait(cid, 60)
+    item = waiting_item(e, cid)
+    e.c.ok(
+        "apply_actions",
+        session=e.sid,
+        actions=[{"tool": "nudge", "args": {"ref": "C3", "dx_mm": 0.5, "dy_mm": 0}}],
+    )
+    e.card()  # the Assembly tab's poll prepares the card again
+    url = f"/api/v1/sessions/{e.sid}/assembly/step"
+    assert e.http("POST", url, body_of(item)).status == 409
+    assert e.http("POST", f"/api/v1/chats/{cid}/run", {"action": "refresh"}).status == 200
+    e.server.chats.wait(cid, 60)
+    fresh = waiting_item(e, cid)
+    assert fresh["step_id"] == item["step_id"] and fresh["card_id"] != item["card_id"]
+    assert e.server.chats.view(cid)["run"]["state"] == "waiting_person"
+    assert not [x for x in e.progress_log() if x["step_id"] == item["step_id"]]
+    assert e.http("POST", url, body_of(fresh)).status == 200

@@ -55,10 +55,12 @@ def origin_ok(origin: str | None, port: int) -> bool:
 
 @dataclass
 class Login:
-    """One browser login: the cookie value and its CSRF value."""
+    """One browser login: the cookie value and its CSRF value (secrets), and a short random id that names the
+    login in the daemon log and in the step log of the person's answers (not a secret: it opens nothing)."""
 
     cookie: str
     csrf: str
+    id: str = ""
 
 
 @dataclass
@@ -107,7 +109,7 @@ class AuthState:
                     found = self._codes.pop(known)
             if found is None or self._clock() > found.expires:
                 return None
-            login = Login(secrets.token_urlsafe(32), secrets.token_urlsafe(24))
+            login = Login(secrets.token_urlsafe(32), secrets.token_urlsafe(24), secrets.token_hex(4))
             self._logins[login.cookie] = login
             while len(self._logins) > MAX_LOGINS:
                 self._logins.popitem(last=False)

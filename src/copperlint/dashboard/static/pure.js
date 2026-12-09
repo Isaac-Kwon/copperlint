@@ -576,7 +576,9 @@ const BY_TEXT = { model: "the model", policy: "copperlint's policy", "policy:inv
  */
 export function chatStepView(m) {
   const cl = m.cluster || {};
-  const where = cl.label && cl.label !== cl.id ? `${cl.label} (${cl.id})` : cl.id || cl.label || "";
+  // next to the person's answer buttons a planner-written label is data: clipped, and quoted
+  const label = m.kind === "needs_person" && cl.label ? `"${clipLabel(cl.label)}"` : cl.label;
+  const where = cl.label && cl.label !== cl.id ? `${label} (${cl.id})` : cl.id || label || "";
   // `n` is the chat's message number; the step number is `step_n` (left out when the item has none)
   const prog = Number.isFinite(m.step_n) ? (Number.isFinite(m.of) ? `Step ${m.step_n} of ${m.of}` : `Step ${m.step_n}`) : "Step";
   const menu = (m.menu || []).map((x) => ({ i: x.i, text: plainOption(x.text), chosen: m.kind === "step" && x.i === m.choice, isDefault: x.i === m.default }));
@@ -596,6 +598,14 @@ export function chatStepView(m) {
   return out;
 }
 
+const LABEL_MAX = 60;
+
+/** A planner-written cluster label as data: one line, no double quotes (it is shown quoted), at most 60 characters. */
+export function clipLabel(text) {
+  const t = String(text ?? "").split(/\s+/).filter(Boolean).join(" ").replaceAll('"', "'");
+  return t.length <= LABEL_MAX ? t : `${t.slice(0, LABEL_MAX - 1).trimEnd()}…`;
+}
+
 /** A menu option's text without the "(default)" marker the model's menu may carry (the view marks the default itself). */
 function plainOption(text) {
   return String(text ?? "").replace(/ \(default\)$/, "");
@@ -606,7 +616,8 @@ const PERSON_ANSWERS = ["accept", "choose", "retry", "split", "skip"];
 /**
  * Your answers on a `needs_person` chat item: one button per option of its menu, copperlint's pick marked.
  * Each `body` goes to the window-only step route (`POST .../assembly/step`, the window's login only) with the
- * card's step id and plan hash, so a card that changed meanwhile is refused; the chat never carries your answer.
+ * card's step id, plan hash and card id, so a card that changed meanwhile (the board, the plan, a step answered)
+ * is refused; the chat never carries your answer.
  */
 export function personAnswers(m) {
   if (m?.kind !== "needs_person" || typeof m.step_id !== "string" || !m.step_id) return [];
@@ -619,10 +630,23 @@ export function personAnswers(m) {
       body.index = x.index;
     }
     if (typeof m.plan_hash === "string" && m.plan_hash) body.expected_plan_hash = m.plan_hash;
+    if (typeof m.card_id === "string" && m.card_id) body.expected_card = m.card_id;
     const isDefault = x.i === m.default;
     out.push({ i: x.i, label: `${plainOption(x.text)}${isDefault ? " (copperlint's pick)" : ""}`, isDefault, body });
   }
   return out;
+}
+
+/**
+ * Whether the answer buttons on the `needs_person` chat item `m` are live: only on the latest such item
+ * (`latest`), while the run waits for you at that very step. Older cards stay in the history with their buttons
+ * disabled, so a click can only answer the card the run waits at.
+ */
+export function personAnswersLive(m, latest, info) {
+  if (!m || !latest || m.kind !== "needs_person") return false;
+  const same = Number.isInteger(m.n) && Number.isInteger(latest.n) ? m.n === latest.n : m === latest;
+  const run = info?.run;
+  return same && info?.status === "idle" && run?.state === "waiting_person" && typeof m.step_id === "string" && m.step_id === run.current_step;
 }
 
 /** The body of copperlint's pick on a `needs_person` chat item (sent as your answer), or null. */
@@ -636,7 +660,7 @@ const STALE_ANSWER = ["stale_step", "stale_plan", "stale_state"];
 export function personAnswerError(err) {
   const text = errorText(err);
   if (!STALE_ANSWER.includes(err?.code)) return { text, stale: false };
-  return { text: `${text} Press Resume to show the current step in the chat.`, stale: true };
+  return { text: `${text} The chat shows the current card.`, stale: true };
 }
 
 /** The extra line a notice of an assembler run carries (`kind` plan_changed ...), or "". */
@@ -981,8 +1005,14 @@ export function asmCardView(card, { chosen = null, into = "" } = {}) {
     chosen: chosen === c.i, isDefault: card.default_index === c.i,
   }));
   const picked = v.candidates.some((c) => c.i === chosen);
-  // every answer names the card it was given on (step id and plan hash): a card that changed meanwhile is refused
-  const bound = (body) => (typeof card.plan_hash === "string" && card.plan_hash ? { ...body, expected_plan_hash: card.plan_hash } : body);
+  // every answer names the card it was given on (step id, plan hash, card id): a card that changed meanwhile (the
+  // board, the plan, a step answered) is refused
+  const bound = (body) => {
+    const out = { ...body };
+    if (typeof card.plan_hash === "string" && card.plan_hash) out.expected_plan_hash = card.plan_hash;
+    if (typeof card.card_id === "string" && card.card_id) out.expected_card = card.card_id;
+    return out;
+  };
   for (const answer of card.answers || []) {
     if (!BUTTONS[answer]) continue;
     const b = { answer, label: BUTTONS[answer], isDefault: card.default === answer, enabled: true, reason: "", body: bound({ answer, step_id: card.step_id }) };

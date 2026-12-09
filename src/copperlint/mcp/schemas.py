@@ -1116,6 +1116,7 @@ _ANY: Schema = {}
 _ASM_CARD: Schema = {"type": "object"}
 _ASM_CARD_KEYS = (
     "step_id",
+    "card_id",
     "n",
     "of",
     "phase",

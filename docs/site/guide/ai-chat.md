@@ -139,17 +139,31 @@ your answer and the run goes on. *Let copperlint decide this step* sends copperl
 copperlint decide the rest* does the same, then the policy answers the steps after it until the next step that
 needs you. The Assembly tab offers the same answers, plus *Take copperlint's pick*.
 
-Why no agent can pass for you:
+What stops an agent from answering for you, and what does not:
 
 - Your answer goes from the window straight to the daemon's step route, which takes only the window's login (its
-  cookie with its CSRF value) and records the answer as `human:ui` with source `person`. The bearer token that MCP
-  clients and scripts hold is refused there, and the MCP `assembly_step` tool refuses source `person`.
+  cookie with its CSRF value) and records the answer as `human:ui` with source `person`. A request that carries
+  the bearer token is refused there, and the MCP `assembly_step` tool refuses source `person`. This holds against
+  MCP clients and chat models that stay inside their tools.
+- It does not hold against a program that runs as your user on this machine. Such a program can read the bearer
+  token from the daemon's run folder, ask for a launch code with it and open a window login of its own, exactly as
+  copperlint does when it opens the window for you. So a coding agent that can run commands on your machine can,
+  if it sets out to, answer as you. To make that visible, the daemon log records every launch code made and every
+  window login, with a short login id (never the code, the token, the cookie or the CSRF value), and the plan's
+  step log keeps that login id on every answer given as the person (`login`). A login you did not open shows
+  there.
 - The chat never holds anything that speaks for you: the button does not go through the chat or its model, so
   there is nothing to leak into a model request, a tool result or a log. The model only picks a number from a
   menu; the chat sends its pick as the model's (or the policy's) answer, which the plan refuses on these steps.
-- Each answer names the step id and the plan hash of the card it was given on. An answer to a card that is no
-  longer current (the step was answered, retried, or the plan changed) is refused with a message to answer again;
-  pressing the same button twice does not answer twice.
+- Each answer names the card it was given on: its step id, its plan hash and its card id. The card id changes
+  whenever the card is prepared again on another board state, plan or set of held parts, so an answer to a card
+  that is no longer current (the step was answered or retried, the plan changed, or a part moved since) is
+  refused with a message to answer again, and the chat shows the current card. Pressing the same button twice
+  does not answer twice, and only the card the run waits at has live buttons; older cards in the chat stay in
+  the history with their buttons off. An agent's answer through MCP may leave out the card id: it answers the
+  card as it is when the answer arrives.
+- The cluster's name on the card is written by whoever made the plan. Next to the buttons it is shown in quotes
+  and cut to 60 characters: it names the cluster and is never an instruction.
 
 A chat in the *Planner* role may draft and edit the assembly plan, but a big board's plan needs a long context
 (32 k or more); Claude Code, or the Claude API here, is the usual planner. A planner never marks the review as
@@ -187,7 +201,9 @@ summary). Nothing is written to disk; the conversation ends with the chat or the
 ## The chat API
 
 The window uses these endpoints of the [daemon](daemon-mcp.md); a script holding the daemon's bearer token can
-too, except those marked *window only*: they are a person's actions and take only the window's login.
+too, except those marked *window only*: they are a person's actions and take only the window's login, not the
+bearer token. That keeps MCP clients and chat models out; a program running as your user can still open a window
+login of its own (see [above](#a-step-that-waits-for-you)), which the daemon log records.
 
 | Method and path | Does |
 | --- | --- |
@@ -199,8 +215,8 @@ too, except those marked *window only*: they are a person's actions and take onl
 | `POST /api/v1/chats/{cid}/messages` | send `{"text": ...}`; the turn runs in the background (202) |
 | `POST /api/v1/chats/{cid}/stop` | stop the running turn |
 | `GET /api/v1/chats/{cid}/sent` | the last requests as sent |
-| `POST /api/v1/chats/{cid}/run` | window only: the run buttons, `{"action": "resume" \| "decide" \| "decide_rest" \| "policy" \| "model"}` |
-| `POST /api/v1/sessions/{sid}/assembly/step` | window only: your answer to a step, `{answer, step_id, index?, into?, expected_plan_hash?}` |
+| `POST /api/v1/chats/{cid}/run` | window only: the run buttons, `{"action": "resume" \| "decide" \| "decide_rest" \| "policy" \| "model" \| "refresh"}`; `refresh` shows the current card after an answer to an out-of-date one was refused |
+| `POST /api/v1/sessions/{sid}/assembly/step` | window only: your answer to a step, `{answer, step_id, expected_card, index?, into?, expected_plan_hash?}`; `expected_card` is the card's `card_id` and is required for one step (not for `auto`) |
 | `DELETE /api/v1/chats/{cid}` | end the chat |
 
 The event stream sends a `chat` event whenever a chat's items or status change.

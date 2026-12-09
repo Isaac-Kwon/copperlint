@@ -6,7 +6,7 @@ import { initTools, openTool } from "./tools.js";
 import {
   COLUMNS, PAGE_SIZE, REPORT_PAGE, MAX_REPORT_PAGES, accountingRow, boxOnPicture, chatArgsText,
   bulkBanner, chatExtras, chatJobTarget, chatNoticeExtra, chatQuick, chatRoleOptions, chatRunButtons, chatStepView, chatResultText, flowNextText, jobLines, connectionView, controlsState, endpointKind,
-  personAnswerError, personAnswers, personDefault,
+  personAnswerError, personAnswers, personAnswersLive, personDefault,
   distinctRules, errorText, filterViolations, flowView, fmt, hitTest, jobLine, logEntryLine, lowMovable, newModel, overlayLayerOptions, pageOf,
   reduce, resultText, scoreView, selectedRowIds, sessionFromSearch, sessionLabel, sortViolations, trendLabel,
   trendSeries,
@@ -1653,6 +1653,7 @@ const CH = {
   sending: false, // a message is on its way (a second Enter must not send it twice)
   waiting: null, // the latest needs_person item: the step the run waits at, for "Let copperlint decide"
   answering: false, // your answer to a waiting step is on its way
+  personRows: [], // the answer buttons drawn on needs_person items: only the current wait's are enabled
 };
 
 function chatPrefs() {
@@ -1766,6 +1767,7 @@ function resetChatView() {
   CH.calls = {};
   CH.jobLines = {};
   CH.waiting = null;
+  CH.personRows = [];
   clear($("chat-log"));
 }
 
@@ -1826,7 +1828,16 @@ async function chatSync() {
   if (atEnd) log.scrollTop = log.scrollHeight;
   clearTimeout(CH.poll);
   CH.poll = doc.status !== "idle" ? setTimeout(chatSync, 1000) : null;
+  refreshPersonRows();
   renderChat();
+}
+
+/** Enable the answer buttons of the card the run waits at only; every older card's stay disabled. */
+function refreshPersonRows() {
+  for (const row of CH.personRows) {
+    const live = !CH.answering && personAnswersLive(row.item, CH.waiting, CH.info);
+    for (const b of row.buttons) b.disabled = !live;
+  }
 }
 
 function chatItem(m) {
@@ -1883,8 +1894,11 @@ function chatStepItem(m) {
     const row = el("div", { class: "row-actions person-answers", role: "group", "aria-label": `Your answer to step ${v.stepId}` });
     const buttons = answers.map((a) => el("button", { type: "button", class: a.isDefault ? "default" : "", text: a.label, title: a.isDefault ? "Copperlint's pick, sent as your answer" : "Your answer to this step", "data-answer": a.body.answer }));
     buttons.forEach((btn, k) => btn.addEventListener("click", () => answerWaiting(answers[k].body, "resume", buttons)));
+    // drawn disabled: refreshPersonRows enables them when this is the card the run waits at
+    for (const b of buttons) b.disabled = true;
     row.append(...buttons);
     box.append(row);
+    CH.personRows.push({ item: m, buttons });
   }
   if (v.stepId && m.kind === "step") {
     const sent = el("button", { type: "button", class: "link", text: "What was sent for this step" });
@@ -1910,7 +1924,7 @@ function renderRun() {
     btn.addEventListener("click", async () => {
       if (b.person) {
         // the run waits for you: copperlint's pick for that step goes out as your answer, then the run goes on
-        const body = CH.waiting?.step_id === CH.info?.run?.current_step ? personDefault(CH.waiting) : null;
+        const body = personAnswersLive(CH.waiting, CH.waiting, CH.info) ? personDefault(CH.waiting) : null;
         if (body) return answerWaiting(body, b.action === "decide" ? "resume" : "decide_rest", [btn]);
         toast("The step on screen is not the one the run waits at. Press Resume to show the current step.", true);
         return;
@@ -1930,7 +1944,8 @@ function renderRun() {
 /**
  * Your answer to the step an assembler chat waits at: sent to the window-only step route as yours (the window's
  * login; the chat and its model never hold it), then the chat is told to go on (`then`: resume or decide_rest).
- * A card that is out of date is refused by the daemon; the toast says how to get the current one.
+ * A card that is out of date (the board, the plan or the step changed since it was shown) is refused by the daemon;
+ * the chat then reads the card again and shows the current one (`refresh`: no step is taken).
  */
 async function answerWaiting(body, then, buttons) {
   const cid = CH.id;
@@ -1949,7 +1964,14 @@ async function answerWaiting(body, then, buttons) {
   } catch (e) {
     const err = personAnswerError(e);
     toast(err.text, true);
-    if (!err.stale) for (const b of buttons) b.disabled = false;
+    if (!err.stale) for (const b of buttons) b.disabled = false; // a card's own buttons: refreshPersonRows decides
+    else {
+      try {
+        await api.chatRun(cid, "refresh");
+      } catch (e2) {
+        toast(errorText(e2), true);
+      }
+    }
   } finally {
     CH.answering = false;
   }
