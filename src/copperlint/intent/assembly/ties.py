@@ -48,7 +48,9 @@ TAG: Final = "tag"
 ``U10``)."""
 _TAG_FIELD: Final = re.compile(r"^(?!reference$)\w*ref$|^tag$", re.IGNORECASE)
 """A reference-style symbol field (``RptRef``, any field named ``*Ref`` but ``Reference``, or ``Tag``)."""
-_CAP_TAG: Final = re.compile(r"^C_?([A-Za-z0-9_]+)$")
+_CAP_TAG: Final = re.compile(r"^C_([A-Za-z0-9_]+)$")
+"""A decap tag that names an IC: ``C_`` and the IC's key. A plain reference such as ``C12`` (a field holding
+the part's own or original designator) names no IC: its number matching ``U12`` is a coincidence."""
 _IC_TAG: Final = re.compile(r"^(?:U|IC)_?([A-Za-z0-9_]+)$")
 
 SOURCES: Final[tuple[tuple[str, str], ...]] = (

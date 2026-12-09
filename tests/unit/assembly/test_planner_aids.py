@@ -528,6 +528,17 @@ def test_a_decap_whose_tag_names_an_ic_on_a_shared_rail_goes_to_that_ic() -> Non
     assert homes["C4"][1] == "shared_rail"
 
 
+def test_a_tag_that_is_a_plain_reference_names_no_ic() -> None:
+    parts = [  # a field holding a designator: C1's "C2" matching U2 is a coincidence of numbers
+        _tagged_ic("U1", "U1"),
+        _tagged_ic("U2", "U2"),
+        _tagged_cap("C1", "+3V3", "C2"),
+        _tagged_cap("C2", "+3V3", "C1"),
+    ]
+    homes = _homes(parts)
+    assert homes["C1"][1] == homes["C2"][1] == "shared_rail"
+
+
 def test_the_same_tag_on_two_channel_sheets_is_decided_by_the_sheet() -> None:
     parts = [
         _tagged_ic("U101", "U10", sheet="CH1"),
