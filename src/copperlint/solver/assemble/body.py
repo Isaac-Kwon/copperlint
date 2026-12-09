@@ -203,32 +203,38 @@ def _region_test(
     ob: Box,
 ) -> Callable[[Frame], bool]:
     """``fits(frame)``: every member a region names has its courtyard box in it at ``frame`` (an edge
-    member: the part of its box on the outline's box)."""
-    tests: list[tuple[Polygon, Box | None, dict[int, Box | None], dict[int, Box | None]]] = []
+    member: the part of its box on the outline's box). A rectangle holds the members' union box exactly
+    when it holds each box, so it is tested once; any other region is tested member by member (the union
+    box of an L-shaped region's members may cross its notch while every member is inside)."""
+    # per region: polygon, rectangle (or None), and per rotation the boxes to test (inner, edge members)
+    tests: list[tuple[Polygon, Box | None, dict[int, tuple[list[Box], list[Box]]]]] = []
     edge = set(req.edge_rows)
     for reg in _regions_of(req):
         rows = [r for r in body.rows if reg.rows is None or r in reg.rows]
         if not rows:
             continue
-        core: dict[int, Box | None] = {}
-        hang: dict[int, Box | None] = {}
+        rect = rect_of([(int(x), int(y)) for x, y in reg.polygon.pts])
+        per: dict[int, tuple[list[Box], list[Box]]] = {}
         for rot in rots:
             poses = rigid_poses((0, 0, rot), {r: body.rel[r] for r in rows})
             inner = {r: p for r, p in poses.items() if r not in edge}
             outer = {r: p for r, p in poses.items() if r in edge}
-            core[rot] = body_box(shapes, sides, inner) if inner else None
-            hang[rot] = body_box(shapes, sides, outer) if outer else None
-        rect = rect_of([(int(x), int(y)) for x, y in reg.polygon.pts])
-        tests.append((reg.polygon, rect, core, hang))
+            if rect is not None:
+                groups = [[inner] if inner else [], [outer] if outer else []]
+            else:
+                groups = [[{r: p} for r, p in inner.items()], [{r: p} for r, p in outer.items()]]
+            boxes = [[body_box(shapes, sides, g) for g in gs] for gs in groups]
+            per[rot] = (boxes[0], boxes[1])
+        tests.append((reg.polygon, rect, per))
 
     def fits(frame: Frame) -> bool:
         fx, fy, rot = frame
-        for poly, rect, core, hang in tests:
-            c = core[rot]
-            if c is not None and not box_in((c[0] + fx, c[1] + fy, c[2] + fx, c[3] + fy), rect, poly):
-                return False
-            h = hang[rot]
-            if h is not None:
+        for poly, rect, per in tests:
+            inner, outer = per[rot]
+            for c in inner:
+                if not box_in((c[0] + fx, c[1] + fy, c[2] + fx, c[3] + fy), rect, poly):
+                    return False
+            for h in outer:
                 cut = clip_box((h[0] + fx, h[1] + fy, h[2] + fx, h[3] + fy), ob)
                 if cut is None or not box_in(cut, rect, poly):
                     return False
