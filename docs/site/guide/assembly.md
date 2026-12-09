@@ -18,7 +18,10 @@ together, then whatever is left.
   on the board. The only exception is a cluster whose main part is locked, held or routed: it is built around that
   part where it stands.
 - **Every step is checked.** Each step is one undoable change (one undo in KiCad). If it would raise the HARD count, it
-  is rolled back. Locked and held parts are never moved.
+  is rolled back. Locked and held parts are never moved. The check counts: a step that clears more findings than it
+  adds still applies, so the card names the HARD findings it would add (`new_hard_refs`, a floor candidate's row too)
+  and its note says how many, the step's log entry carries `new_hard`, and the summary counts such steps under
+  `new_hard`.
 - **Routed parts stay.** A part with a track end or a via on one of its pads is held by its copper: no step moves it,
   because its tracks would stay behind. Only copper of the pad's own net counts, and a track only on the pad's own
   copper layer (a via or a through-hole pad spans every layer). Stray copper, or another net's copper, under a pad
