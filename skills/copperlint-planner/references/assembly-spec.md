@@ -26,6 +26,37 @@ unassigned_ok: [{ref: MH1, reason: mounting hole}]   # parts meant to stay loose
 
 A group with children is a block; one without is a leaf. Name every part, or list it in `unassigned_ok`.
 
+A `note` may carry several marked lines: `assume:`, `ask:`, `change:` and `ack: <ref> <reason>` count anywhere
+in it, each running to the next marker, `;` or line end. The check lists them; one text in several groups is
+listed once with `(+N copies)`.
+
+## Regions
+
+```yaml
+regions:                              # at most 64; a group names one with region: <id>
+  - {id: tb_tl, domain: power, corner: top_left, width_mm: 45, depth_mm: 25}
+  - {id: pcie_bl, edge: bottom, at: left, length_mm: 60, depth_mm: 20}
+  - {id: bnc_e, domain: analog, edge_band: {edge: right, depth_mm: 45}}
+  - {id: mid_top, edge_band: {edge: top, depth_mm: 15, from_pct: 25, to_pct: 75}}
+  - {id: odd, polygon_mm: [[20, 30], [60, 30], [40, 60]]}
+```
+
+The frame is KiCad's board coordinates in mm: x grows right, **y grows down**, so `top` (N) is the edge with
+the smallest y. `box_mm: [x0, y0, x1, y1]` in the heads of `get_netgraph view=summary` and `view=check` is the
+board outline's box in that frame; every form except `polygon_mm` is measured from it.
+
+| Form | Area |
+| --- | --- |
+| `corner: top_left` (`top_right`, `bottom_left`, `bottom_right`, or `NW` `NE` `SW` `SE`), `width_mm` (along x), `depth_mm` (along y) | a box in that corner |
+| `edge: bottom`, `at: left`, `length_mm`, `depth_mm` | a box along the edge from one end (`at`: `left`/`right` on top and bottom, `top`/`bottom` on left and right) |
+| `edge_band: {edge, depth_mm}` | the whole edge, `depth_mm` in from it (kept as a band: it follows the outline) |
+| `edge_band: {edge, depth_mm, from_pct, to_pct}` (or `from_mm`, `to_mm`) | part of the band; the span counts from the left end of top and bottom, from the top end of left and right; an omitted end is that end of the edge |
+| `polygon_mm: [[x, y], ...]` | any polygon, in the frame above |
+
+Edges: `top`/`N`, `right`/`E`, `bottom`/`S`, `left`/`W`. Widths, lengths and depths are positive and fit in
+the outline box (a whole edge band's depth: up to 100 mm); percentages are in [0, 100]. The spec's forms are written into the plan
+as ordinary `polygon_mm` (or a whole `edge_band`); the `set_region` op takes only those two.
+
 ## Mirrors
 
 A board with two identical channels has every part twice. Write one channel and declare the other a mirror:
@@ -34,7 +65,8 @@ A board with two identical channels has every part twice. Write one channel and 
   - id: ch2                           # the copy of ch1 and everything below it
     mirror:
       of: ch1                         # a group written out in the spec (not another mirror)
-      rename: {CH1: CH2}              # optional: text replaced in the copied labels and notes
+      rename: {CH1: CH2}              # optional: text replaced in the copied labels
+      rename_notes: true              # optional: in the copied notes too (default false)
       geometry: mirrored about the board's vertical centre line   # optional: kept in the note only
     label: CH2 channel                # optional overrides: label, note, order, region, kind, domain, slack_mm
 ```
@@ -54,6 +86,7 @@ The mirror expands into plain groups before anything is checked; the written pla
   any other child id gets the prefix `<mirror id>.`.
 - `rename` replaces in one pass, the longest text first, so `{CH1: CH2, CH2: CH3}` never turns CH1 into
   CH3. At most 20 pairs of 40 characters each; a copied label or note that grows past its cap is an error.
+  Notes keep their text (a citation such as `datasheet CH1 table` stays true) unless `rename_notes: true`.
 - Copied: members with their reasons, seeds, `member_slack`, child order, kind, domain, slack, `single`.
 - Not copied: regions below the root (a mirror sits elsewhere); a warning names them.
 - The root's note starts with `Mirror of <source> (<method>[; geometry: ...]).`.
@@ -79,18 +112,28 @@ Sections, in order:
 | `lost` | `{ref, master, why, tie, in, master_in}` | a part that did not join the master a tie names |
 | `loose` | `{block, <why>: [refs]}` | own members the fill left on each block |
 | `leaves` | `{leaf, seed, add: ["C12 via net"], new?}` | what the fill added to each leaf, with the tie and the pin net or rail |
+| `graph` | `{leaf, master, add: ["R12 series at driver ~medium"]}` | with `fill: "graph"`: each part added to its master's leaf, with the graph's reason and confidence |
 | `mirrors` | `{mirror, of, by, pairs, skipped?}` | how each mirror was mapped |
 
 `lost.why`: `boundary` (the master is outside the part's block: move the part, or the master, into one
 block), `ambiguous` (a rail several regulators share; the capacitors are dealt by sheet and annotation order,
 one per pin), `precedence` (a stronger tie to another master won), `seed` (the part is a seed of its own).
-Decaps of a rail several ICs share are dealt the same way and only counted (`shared_rail`); the `fill_note`
-warnings name them.
+Decaps of a rail several ICs share go first to the IC their designator tag names (`[C_D7A]` -> the IC tagged
+`[U7]`, `[C_DFS]` -> `[U_FS]`; on two channel sheets with the same tags, the nearer sheet), with `via: tag`;
+the rest are dealt by sheet and annotation order, one per pin, and only counted (`shared_rail`); the
+`fill_note` warnings name them.
 
 `loose.why`: `boundary` (with the master and where it is), `bulk` (a bulk capacitor joins a leaf only
 through a regulator; it stays on the power block), `ambiguous` (no IC could be chosen for the decap),
 `rejected` (the fill's leaf broke a rule and was dropped; see `fill_rejected`), `no_tie` (no placement rule
-or netlist tie names the part: it is placed with the block).
+or netlist tie names the part: it is placed with the block), `room` (with `fill: "graph"`: the master's leaf
+in the same block, named as `master in leaf`, was full at the leaf part limit; a `graph_room` warning counts
+them).
 
-Tie kinds (`via`): `sheet`, `sole_ic`, `declared`, `shared_rail` (decaps), `regulator_pin:<pin>`,
+`fill: "graph"` runs after the tie fill, on the block members still loose: a part the graph names a dependent
+(`high` or `medium`; `~low` guesses stay) joins the leaf of its master when that leaf is in the same block, is
+not `single`, and has room. Members added this way carry `tie: graph` and `via: <the graph's reason>`. Never
+across a block boundary, never a bulk capacitor or a part held out.
+
+Tie kinds (`via`): `sheet`, `sole_ic`, `declared`, `tag` and `shared_rail` (decaps), `regulator_pin:<pin>`,
 `dedicated_pin:<pin>`, `crystal`, `esd_line`, `section:<intent section>`.
