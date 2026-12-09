@@ -44,6 +44,7 @@
     <button id="b-resume" type="button">Resume agents</button>
     <button id="theme-btn2" type="button" title="Toggle dark / light">Theme</button>
     <button id="logins-btn" type="button" aria-haspopup="dialog" title="Browsers logged in to copperlint (a)">Logins</button>
+    <button id="settings-btn" type="button" aria-haspopup="dialog">Settings</button>
     <button id="help-btn" type="button" aria-haspopup="dialog">Keys</button>
   </header>
   <div id="alerts"></div>
@@ -227,6 +228,11 @@
       <input id="link-url" type="text" readonly hidden aria-label="One-time link" spellcheck="false" class="grow">
       <button id="link-copy" type="button" hidden>Copy</button></p>
     <p class="end"><button id="logins-close" type="button">Close</button></p>
+  <dialog id="settings-dlg" aria-labelledby="settings-title">
+    <h2 id="settings-title">Settings</h2>
+    <div id="settings-body"><p class="muted">Loading...</p></div>
+    <p id="settings-file" class="muted small"></p>
+    <p class="end"><button id="settings-close" type="button">Close</button></p>
   </dialog>
   <dialog id="help-dlg" aria-labelledby="help-title">
     <h2 id="help-title">Keyboard</h2>

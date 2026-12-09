@@ -89,6 +89,8 @@ export function createApi({ fetchImpl = (...a) => fetch(...a), getCsrf = () => n
     agentSetup: () => call("GET", "/api/v1/agent-setup"),
     agentSetupClaude: () => call("POST", "/api/v1/agent-setup/claude"),
     agentSetupSkills: (force) => call("POST", "/api/v1/agent-setup/skills", { force: !!force }),
+    settings: () => call("GET", "/api/v1/settings"),
+    settingsSet: (values) => call("POST", "/api/v1/settings", { values }),
     shutdown: () => call("POST", "/api/v1/shutdown"),
     logins: () => call("GET", "/api/v1/logins"),
     revokeLogin: (id) => call("POST", `/api/v1/logins/${encodeURIComponent(id)}/revoke`),

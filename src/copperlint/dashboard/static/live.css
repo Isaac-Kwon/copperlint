@@ -165,3 +165,5 @@ dialog.wide { max-width: min(900px, 94vw); width: 94vw; }
 .asm-slack { max-width: 100%; }
 .msg button.link { font-size: 12px; margin-top: 4px; }
 #link-url { flex: 1; min-width: 20em; font-family: var(--mono, monospace); }
+#settings-dlg { max-width: 560px; }
+#settings-dlg .small { font-size: 12px; }

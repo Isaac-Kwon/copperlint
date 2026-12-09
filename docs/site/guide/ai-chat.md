@@ -102,12 +102,30 @@ A firewall on that machine must allow port 11434 from the tailnet. Check from th
 | Placer | read, preview, apply, transactions, revert, run the placer and DRC, overlays | fix the lint report in small steps |
 | Planner | read, preview, planner context, propose intent, read and propose the assembly plan | turn datasheets into proposed, cited intent, or draft an assembly plan |
 | Assembler | read the assembly plan, answer its steps, select in KiCad | build a large board step by step with a small local model |
-| Flow | every tool | take a board from schematic to placed board, stage by stage |
+| Flow | every tool (with stage tools: those of the board's current stage) | take a board from schematic to placed board, stage by stage |
 | Ask only | read, preview, select in KiCad | ask about the board; nothing changes |
 
 Each role starts from the matching MCP prompt (`place_board`, `plan_board`, `zero_to_placing`) and the server's
 tool notes. *Standing instructions* are added to it, for example "Keep the analog front end left of U4". A chat on
 a saved report is always *Ask only*.
+
+### Stage tool sets
+
+With *AI chat: offer each role only the tools of its stage* on (*Settings* in the window, or `stage_tools` in the
+`[chat]` section of `config.toml`; on by default), each role is offered only the tools of its stage, within what
+the role may do. The stage tool sets are the MCP server's [profiles](daemon-mcp.md#stage-tool-sets).
+
+| Role | Stage tools on | Stage tools off |
+| --- | --- | --- |
+| Placer | 14 tools (`placer`) | 14 tools |
+| Planner | 15 tools (`planner`: no preview) | 16 tools |
+| Assembler | 6 tools (`assembly`) | 6 tools |
+| Flow | the tools of the board's current flow stage: 17 at a planner or placer stage, 20 at assemble | 25 tools |
+| Ask only | 8 tools (no stage) | 8 tools |
+
+The Flow role follows the board: when a stage is done, the model's next request offers the tools of the next stage,
+and the chat says so. A tool outside the offer is refused with a message that names its stage. Off: each role is
+offered every tool it may use. A change applies from the next message.
 
 ### Assembler
 

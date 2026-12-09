@@ -3,6 +3,7 @@
 import { ApiError, createApi, openEvents } from "./api.js";
 import { $, clear, dl, el } from "./dom.js";
 import { initTools, openTool } from "./tools.js";
+import { settingsRows } from "./toolsview.js";
 import {
   COLUMNS, PAGE_SIZE, REPORT_PAGE, MAX_REPORT_PAGES, accountingRow, boxOnPicture, chatArgsText,
   bulkBanner, chatExtras, chatJobTarget, chatNoticeExtra, chatQuick, chatRoleOptions, chatRunButtons, chatStepView, chatResultText, flowNextText, jobLines, connectionView, controlsState, endpointKind,
@@ -125,6 +126,53 @@ function askAboutTransaction(owner) {
     dlg.addEventListener("close", () => resolve(false), { once: true });
     dlg.showModal();
   });
+}
+
+// ---- settings (a person's choices, saved by the daemon) ---------------------------------------------------
+
+async function openSettings() {
+  const dlg = $("settings-dlg");
+  if (!dlg.open) dlg.showModal();
+  let doc;
+  try {
+    doc = await api.settings();
+  } catch (e) {
+    clear($("settings-body")).append(el("p", { class: "finding warning", text: errorText(e) }));
+    return;
+  }
+  renderSettings(doc);
+}
+
+function renderSettings(doc) {
+  const body = clear($("settings-body"));
+  for (const r of settingsRows(doc)) {
+    const id = `set-${r.key.replace(/[^a-z0-9]+/gi, "-")}`;
+    let input;
+    if (r.kind === "select") {
+      input = el("select", { id }, ...r.options.map((o) => el("option", { value: o.value, text: o.label })));
+      input.value = r.value;
+    } else {
+      input = el("input", { id, type: "checkbox" });
+      input.checked = !!r.value;
+    }
+    input.addEventListener("change", async () => {
+      const value = r.kind === "select" ? input.value : input.checked;
+      input.disabled = true;
+      try {
+        renderSettings(await api.settingsSet({ [r.key]: value }));
+        toast("Setting saved.");
+      } catch (e) {
+        toast(errorText(e), true);
+        input.disabled = false;
+      }
+    });
+    const label = r.kind === "select"
+      ? el("label", { class: "col", for: id }, r.label, input)
+      : el("label", { class: "chk", for: id }, input, ` ${r.label}`);
+    body.append(el("div", { class: "group" }, label,
+      el("p", { class: "muted small", text: `${r.help} ${r.defaultText} (${r.key})` })));
+  }
+  $("settings-file").textContent = doc.file ? `Saved in ${doc.file}; it wins over the same key in config.toml.` : "";
 }
 
 // ---- effects scheduled by events ----------------------------------------------------------------------
@@ -2456,6 +2504,8 @@ function wire() {
   $("logins-close").addEventListener("click", () => $("logins-dlg").close());
   $("link-make").addEventListener("click", makeLink);
   $("link-copy").addEventListener("click", () => copyText($("link-url").value));
+  $("settings-btn").addEventListener("click", () => openSettings());
+  $("settings-close").addEventListener("click", () => $("settings-dlg").close());
   $("help-close").addEventListener("click", () => $("help-dlg").close());
   const tabs = $("tabs");
   tabs.addEventListener("click", (e) => {

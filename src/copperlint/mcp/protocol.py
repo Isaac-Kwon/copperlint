@@ -3,6 +3,14 @@
 The daemon server has already checked Host, Origin and the bearer token (cookies are ignored for this
 route). This module does JSON-RPC framing, MCP sessions (``Mcp-Session-Id``), protocol version
 negotiation, per-session serialisation and rate limits, and dispatches ``tools/call`` to ``tools.py``.
+
+Stage tool sets (the user setting ``mcp.stage_profiles``, fixed per connection when it initializes): ``off``
+lists every tool; ``connect`` lists the profile a client asks for (``/mcp?profile=planner`` or the
+``Copperlint-Profile`` header; default ``all``); ``dynamic`` also lets a client that asks for none follow its
+board's flow stage. A call outside the listed set is refused with a plain error. When the stage changes, the
+next answer to a client that accepts event streams is a short stream: ``notifications/tools/list_changed``,
+then the answer (no stream stays open; a client that accepts only JSON sees the new list at its next
+tools/list).
 """
 
 from __future__ import annotations
@@ -28,6 +36,13 @@ JsonDict = dict[str, Any]
 SUPPORTED_VERSIONS = ("2025-11-25", "2025-06-18")
 SESSION_HEADER = "Mcp-Session-Id"
 VERSION_HEADER = "MCP-Protocol-Version"
+PROFILE_HEADER = "Copperlint-Profile"
+PROFILE_PARAM = "profile"
+STAGE_TTL_S = 3.0
+"""A connection that follows the flow stage reads the stage again after this long (a refusal always does)."""
+INSTRUCTIONS_MAX = 2000
+"""Longest server instructions sent (some clients cut longer ones)."""
+LIST_CHANGED: Final = {"jsonrpc": "2.0", "method": "notifications/tools/list_changed"}
 SESSION_IDLE_S = 2 * 3600.0
 MAX_MCP_SESSIONS = 8
 MAX_QUEUED = 4
@@ -85,6 +100,10 @@ def _header(req: Request, name: str) -> str | None:
         if k.lower() == low:
             return val
     return None
+
+
+def _accepts_sse(accept: str | None) -> bool:
+    return any(p.split(";")[0].strip().lower() == "text/event-stream" for p in (accept or "").split(","))
 
 
 def _accepts_json(accept: str | None) -> bool:
@@ -210,6 +229,7 @@ class McpEndpoint:
         self._gates: dict[str, _Gate] = {}
         self.actor_suffix: Callable[[], str] = lambda: secrets.token_hex(4)
         """The random part of a connection's actor (tests replace it)."""
+        self._ignored_profile_logged = False
 
     # ---- HTTP entry
     def __call__(self, req: Request) -> Response:
@@ -268,32 +288,44 @@ class McpEndpoint:
         if method == "initialize":
             if not is_request:
                 return self._rpc(400, rpc_error(None, INVALID_REQUEST, "initialize must be a request"))
-            return self._initialize(req_id, params)  # pyright: ignore[reportUnknownArgumentType]
+            profile = _query_or_header(req, PROFILE_PARAM, PROFILE_HEADER)
+            if profile is not None and profile not in schemas.PROFILE_NAMES:
+                return self._rpc(
+                    400,
+                    rpc_error(
+                        req_id,
+                        INVALID_PARAMS,
+                        f"unknown profile {profile[:40]!r}; profiles: {', '.join(schemas.PROFILE_NAMES)}",
+                    ),
+                )
+            return self._initialize(req_id, params, profile)  # pyright: ignore[reportUnknownArgumentType]
 
         ms = self._require_session(req, req_id if is_request else None)
         if not is_request:
             return self._notification(ms, method, params)  # pyright: ignore[reportUnknownArgumentType]
-        if method == "ping":
-            return self._rpc(200, rpc_result(req_id, {}))
         if method == "tools/list":
-            return self._rpc(
-                200,
-                rpc_result(req_id, {"tools": schemas.tool_list(self.daemon.config.mcp_structured_content)}),
-            )
-        if method == "tools/call":
-            return self._tools_call(ms, req_id, params)  # pyright: ignore[reportUnknownArgumentType]
-        if method == "prompts/list":
-            return self._rpc(200, rpc_result(req_id, {"prompts": prompts.prompt_list()}))
-        if method == "prompts/get":
-            return self._prompts_get(req_id, params)  # pyright: ignore[reportUnknownArgumentType]
-        return self._rpc(200, rpc_error(req_id, METHOD_NOT_FOUND, f"method not found: {method}"))
+            names, _ = self.tools_for(ms)
+            ms.announced = names
+            tools = schemas.tool_list(self.daemon.config.mcp_structured_content, names)
+            return self._rpc(200, rpc_result(req_id, {"tools": tools}))
+        if method == "ping":
+            resp = self._rpc(200, rpc_result(req_id, {}))
+        elif method == "tools/call":
+            resp = self._tools_call(ms, req_id, params)  # pyright: ignore[reportUnknownArgumentType]
+        elif method == "prompts/list":
+            resp = self._rpc(200, rpc_result(req_id, {"prompts": prompts.prompt_list()}))
+        elif method == "prompts/get":
+            resp = self._prompts_get(req_id, params)  # pyright: ignore[reportUnknownArgumentType]
+        else:
+            resp = self._rpc(200, rpc_error(req_id, METHOD_NOT_FOUND, f"method not found: {method}"))
+        return self._with_list_changed(req, ms, resp)
 
     @staticmethod
     def _rpc(status: int, doc: JsonDict, headers: list[tuple[str, str]] | None = None) -> Response:
         return Response(status, dumps(doc), headers=headers or [])
 
     # ---- sessions
-    def _initialize(self, req_id: Any, params: JsonDict) -> Response:
+    def _initialize(self, req_id: Any, params: JsonDict, profile: str | None = None) -> Response:
         wanted = params.get("protocolVersion")
         if not isinstance(wanted, str):
             return self._rpc(200, rpc_error(req_id, INVALID_PARAMS, "protocolVersion is required"))
@@ -317,14 +349,27 @@ class McpEndpoint:
             else:
                 actor = agent_actor(name, secrets.token_hex(8))  # (never the session id: a credential)
             ms = McpSession(sid, version, created=now, last_used=now, actor_name=actor)
+            ms.profile_mode = self.daemon.config.mcp_stage_profiles
+            ms.profile = profile
             self._sessions[sid] = ms
             self._gates[sid] = _Gate(self.max_queued, self.queue_wait_s)
+        if profile is not None and ms.profile_mode == "off" and not self._ignored_profile_logged:
+            self._ignored_profile_logged = True
+            self.env.logger.info(
+                "mcp: a client asked for the %s tool set, but stage tool sets are off (setting "
+                "mcp.stage_profiles); every client gets every tool",
+                profile,
+            )
+        ms.announced = self.tools_for(ms)[0]
         self._publish(ms)
         result = {
             "protocolVersion": version,
-            "capabilities": {"tools": {"listChanged": False}, "prompts": {"listChanged": False}},
+            "capabilities": {
+                "tools": {"listChanged": follows_stage(ms)},
+                "prompts": {"listChanged": False},
+            },
             "serverInfo": {"name": "copperlint", "version": self.daemon.version},
-            "instructions": INSTRUCTIONS,
+            "instructions": INSTRUCTIONS + profile_note(ms),
         }
         return self._rpc(200, rpc_result(req_id, result), [(SESSION_HEADER, sid)])
 
@@ -415,6 +460,108 @@ class McpEndpoint:
             return self._rpc(200, rpc_error(req_id, INVALID_PARAMS, str(exc)))
         return self._rpc(200, rpc_result(req_id, result))
 
+    # ---- stage tool sets
+    def tools_for(self, ms: McpSession, *, fresh: bool = False) -> tuple[tuple[str, ...], str | None]:
+        """``(listed tool names, flow stage)`` of a connection; the stage only when the list follows it."""
+        if ms.profile_mode == "off":
+            return schemas.TOOL_NAMES, None
+        if not follows_stage(ms):
+            return schemas.profile_tools(ms.profile or "all"), None
+        known, stage = self._stage(ms, fresh)
+        if not known:
+            return schemas.TOOL_NAMES, None  # no board yet: nothing to narrow by
+        return schemas.profile_tools(*schemas.stage_profiles(stage)), stage
+
+    def _stage(self, ms: McpSession, fresh: bool) -> tuple[bool, str | None]:
+        """``(known, current flow stage)`` of the connection's board: its last one, else the only one."""
+        sid = ms.last_board
+        if sid is None:
+            ids = self.daemon.session_ids()
+            sid = ids[0] if len(ids) == 1 else None
+        if sid is None:
+            return False, None
+        now = self.clock()
+        seen = ms.stage_seen
+        if not fresh and seen is not None and seen[0] == sid and now - seen[1] < STAGE_TTL_S:
+            return True, seen[2]
+        try:
+            current = self.daemon.get_session(sid).flow().get("current")
+        except Exception:  # noqa: BLE001 - a report session or a closed board has no stage
+            return False, None
+        stage = current if isinstance(current, str) else None
+        ms.stage_seen = (sid, now, stage)
+        return True, stage
+
+    def _refusal(self, ms: McpSession, name: str) -> JsonDict | None:
+        """The error result of a call outside the connection's tool set, or ``None`` when it may run."""
+        names, stage = self.tools_for(ms)
+        if schemas.in_tools(name, names):
+            return None
+        names, stage = self.tools_for(ms, fresh=True)  # the stage may have moved on since the last look
+        if schemas.in_tools(name, names):
+            return None
+        homes = schemas.profiles_of(name)
+        first = homes[0] if homes else "all"
+        where = (
+            f"the {' and '.join(homes)} tool set{'s' if len(homes) > 1 else ''}" if homes else "no tool set"
+        )
+        if follows_stage(ms):
+            here = (
+                f"the tools of the board's flow stage {stage or 'done'} "
+                f"({' + '.join(schemas.stage_profiles(stage))}; setting mcp.stage_profiles = dynamic)"
+            )
+            stages = [s for s, ps in schemas.STAGE_OF_FLOW.items() if set(ps) & set(homes)]
+            later = (
+                f" It is listed at the stages {', '.join(stages)}; get_flow says where the board stands."
+                if stages
+                else ""
+            )
+        else:
+            here = f"the {ms.profile or 'all'} tool set (setting mcp.stage_profiles = {ms.profile_mode})"
+            later = ""
+        message = (
+            f"{name} is not in this connection's tools: it has {here}. {name} is in {where}.{later} "
+            f"To use it, connect again with profile={first}, or profile=all for every tool."
+        )
+        hint = (
+            f"HTTP: /mcp?profile={first} (or the header {PROFILE_HEADER}: {first}); stdio: "
+            f"copperlint mcp-stdio --profile {first}. A person can turn stage tool sets off in the "
+            "copperlint window's Settings."
+        )
+        details: JsonDict = {
+            "tool": name,
+            "profile": ms.profile,
+            "mode": ms.profile_mode,
+            "in_profiles": list(homes),
+        }
+        if stage is not None:
+            details["stage"] = stage
+        return ServiceError("not_in_profile", message, hint=hint, details=details).to_dict()
+
+    def _with_list_changed(self, req: Request, ms: McpSession, resp: Response) -> Response:
+        """The answer, preceded by ``notifications/tools/list_changed`` as a short event stream when the
+        connection follows the flow stage, its tool list changed since it was last given, and the client
+        accepts event streams. Anything else is answered as it is."""
+        if not follows_stage(ms) or resp.status != 200 or not _accepts_sse(_header(req, "Accept")):
+            return resp
+        names, _ = self.tools_for(ms)
+        if names == ms.announced:
+            return resp
+        ms.announced = names
+        body = (
+            b"event: message\ndata: "
+            + dumps(LIST_CHANGED)
+            + b"\n\nevent: message\ndata: "
+            + resp.body
+            + b"\n\n"
+        )
+        return Response(
+            200,
+            body,
+            "text/event-stream; charset=utf-8",
+            headers=[*resp.headers, ("Cache-Control", "no-store")],
+        )
+
     # ---- tools/call
     def _tools_call(self, ms: McpSession, req_id: Any, params: JsonDict) -> Response:
         name = params.get("name")
@@ -426,6 +573,12 @@ class McpEndpoint:
         if not isinstance(arguments, dict):
             return self._rpc(200, rpc_error(req_id, INVALID_PARAMS, "arguments must be an object"))
         args: JsonDict = arguments  # pyright: ignore[reportUnknownVariableType]
+        refused = self._refusal(ms, name)
+        if refused is not None:
+            refusal: JsonDict = {"content": [{"type": "text", "text": text_dumps(refused)}], "isError": True}
+            if self.daemon.config.mcp_structured_content:
+                refusal["structuredContent"] = refused
+            return self._rpc(200, rpc_result(req_id, refusal))
         out, is_error, cancelled = self._run_serialised(ms, req_id, name, args)
         if cancelled:
             return self._rpc(200, rpc_error(req_id, CANCELLED, "request cancelled"))
@@ -477,6 +630,31 @@ class McpEndpoint:
         return out, is_error, False
 
 
+def follows_stage(ms: McpSession) -> bool:
+    """The connection's tool list follows its board's flow stage (``dynamic``, no profile asked for)."""
+    return ms.profile_mode == "dynamic" and ms.profile is None
+
+
+def profile_note(ms: McpSession) -> str:
+    """The line the server instructions get for a connection's tool set ("" for every tool, as asked).
+    Short: with it the instructions stay within ``INSTRUCTIONS_MAX`` (clients cut longer ones)."""
+    if ms.profile_mode == "off":
+        if ms.profile is None:
+            return ""
+        return f"\nTool set: all (stage tool sets are off; profile={ms.profile} ignored)."
+    if follows_stage(ms):
+        return "\nTool set: the board's flow stage; it changes with the stage (list_changed)."
+    if ms.profile in (None, "all"):
+        return ""
+    return f"\nTool set: {ms.profile} only; other tools are refused (profile=all: every tool)."
+
+
+def _query_or_header(req: Request, param: str, header: str) -> str | None:
+    vals = req.query.get(param)
+    v = vals[0] if vals else _header(req, header)
+    return v.strip().lower() if isinstance(v, str) and v.strip() else None
+
+
 class _RpcFault(ServiceError):
     """A transport-level MCP fault answered with a JSON-RPC error body and an HTTP status."""
 
@@ -485,4 +663,12 @@ class _RpcFault(ServiceError):
         self.rpc = rpc_error(req_id, code, message)
 
 
-__all__ = ["INSTRUCTIONS", "SUPPORTED_VERSIONS", "McpEndpoint", "rpc_error", "rpc_result"]
+__all__ = [
+    "INSTRUCTIONS",
+    "SUPPORTED_VERSIONS",
+    "McpEndpoint",
+    "follows_stage",
+    "profile_note",
+    "rpc_error",
+    "rpc_result",
+]

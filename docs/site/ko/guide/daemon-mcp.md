@@ -1,5 +1,5 @@
 ---
-translates: 615c5fa74a20
+translates: 4f53031b721e
 ---
 
 # 데몬과 코딩 에이전트용 MCP
@@ -101,6 +101,62 @@ Claude Code의 `/mcp`는 이미 등록된 서버를 다시 연결하거나 켜�
 인자 하나만 다르던 도구들은 그 인자를 받는 도구 하나로 합쳤습니다. 예전 이름
 (`get_violation`, `preview_actions`, `begin`, `commit`, `rollback`, `revert_to`, `render_overlays`, `clear_overlays`)은 목록에 나오지 않지만,
 예전 인자로 그대로 호출할 수 있으므로 저장해 둔 프롬프트와 스크립트는 계속 동작합니다.
+
+### 단계별 도구 묶음
+
+모델은 목록이 짧을수록 더 잘 고릅니다. copperlint는 MCP 클라이언트에게 한 단계의 도구만 줄 수 있습니다. 공통
+도구(`list_sessions`, `open_session`, `get_board_summary`, `get_flow`, `get_job`, `cancel_job`,
+`request_human_checkpoint`, `select_in_kicad`)에 프로필의 도구를 더한 것입니다.
+
+| 프로필 | 공통 도구에 더하는 도구 | `tools/list` |
+| --- | --- | --- |
+| `planner` | `get_lint_report`, `get_components`, `get_pins`, `get_facts`, `get_board_digest`, `get_project_docs`, `get_netgraph`, `get_planner_context`, `propose_intent`, `get_assembly`, `propose_assembly` | 도구 19개, 19.0 kB |
+| `placer` | `get_lint_report`, `get_components`, `get_pins`, `get_facts`, `apply_actions`, `apply_fix`, `transaction`, `overlays`, `run_placer`, `run_drc`, `export_copy` | 도구 19개, 15.2 kB |
+| `assembly` | `get_lint_report`, `get_components`, `get_assembly`, `assembly_step`, `propose_assembly`, `overlays`, `export_copy` | 도구 15개, 14.9 kB |
+| `all` (기본값) | 모든 도구 | 도구 27개, 27.0 kB |
+
+`copperlint-planner` 스킬에는 `planner`, `copperlint-placer`에는 `placer`, `assemble_board` 프롬프트에는
+`assembly`가 필요하고, `copperlint-flow`에는 `all`(또는 아래의 `dynamic`)이 필요합니다.
+
+단계별 도구 묶음은 직접 켜기 전까지 꺼져 있습니다. copperlint 창의 *Settings*에서 *Stage tool sets for coding
+agents*를 바꾸거나, `config.toml`의 `[mcp]` 섹션에 `stage_profiles`를 적습니다.
+
+- `off`(기본값): 모든 클라이언트가 모든 도구를 봅니다. 프로필을 요청한 클라이언트도 모든 도구를 받습니다. 서버의
+  안내문(instructions)에 그렇게 적히고, 데몬 로그에도 한 번 남습니다.
+- `connect`: 클라이언트가 연결할 때 프로필을 요청합니다. 요청하지 않으면 `all`을 받습니다.
+- `dynamic`: `connect`와 같고, 프로필을 요청하지 않은 클라이언트는 보드의 흐름 단계를 따라갑니다. approve 단계까지는
+  `planner`, assemble 단계에서는 `planner`와 `assembly`, place 단계부터와 끝난 보드에서는 `placer`입니다. 단계가
+  바뀌면 그 클라이언트에게 보내는 서버의 다음 응답이 `notifications/tools/list_changed`로 시작합니다. 이 알림은
+  응답 앞에 짧은 이벤트 스트림으로 붙고, 열린 채로 남는 스트림은 없습니다. JSON만 받는 클라이언트는 다음
+  `tools/list`에서 새 목록을 봅니다. 이런 클라이언트만 서버 기능(capabilities)에서 `tools.listChanged: true`를
+  받습니다.
+
+클라이언트는 이렇게 프로필을 요청합니다.
+
+```bash
+claude mcp add copperlint-planner -- copperlint mcp-stdio --profile planner
+copperlint mcp-config --profile placer          # 다른 클라이언트용으로 같은 내용
+```
+
+HTTP에서는 `/mcp?profile=planner` 쿼리나 `Copperlint-Profile: planner` 헤더를 씁니다. 모르는 프로필은 연결할 때
+거부됩니다. 목록에 없는 도구를 호출하면 `not_in_profile` 오류로 거부됩니다. 이 오류는 클라이언트가 가진 도구 묶음,
+그 도구가 들어 있는 묶음, 그 도구를 쓰려면 어떻게 연결하는지(`--profile placer`, 모든 도구는 `all`)를 알려 줍니다.
+예전 도구 이름은 바뀐 도구를 따릅니다. `begin`은 `transaction` 호출이므로 `placer`에 속합니다. 바꾼 설정은 그 뒤에
+연결하는 클라이언트부터 적용됩니다.
+
+창은 *Settings*를 데몬 데이터 폴더의 `settings.json`에 저장합니다. 여기에 저장된 값은 `config.toml`의 같은 키보다
+우선합니다.
+
+```toml
+[mcp]
+stage_profiles = "connect"   # off | connect | dynamic
+
+[chat]
+stage_tools = true           # AI 채팅의 단계별 도구 묶음, AI 채팅 참고
+```
+
+`GET /api/v1/settings`는 설정 목록을 보여 주고, `POST /api/v1/settings`에 `{"values": {"mcp.stage_profiles":
+"dynamic"}}`를 보내면 설정이 바뀝니다. 둘 다 창의 로그인만 받습니다.
 
 에이전트는 리포트가 측정하는 것만 최적화합니다. `apply_actions`에 `dry_run: true`를 주면 아무것도 바꾸지 않고 적용
 전후 점수만 보여 주는 드라이런이 됩니다. 이 인자가 없으면 `apply_actions`는 한 단계(KiCad에서는 실행 취소(undo) 항목 하나)를 적용하며, 별도

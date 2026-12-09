@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Final
 
 from copperlint.daemon.errors import ServiceError
+from copperlint.mcp.schemas import PROFILE_NAMES
 
 SERVER_NAME: Final = "copperlint"
 CLAUDE_TIMEOUT_S: Final = 60.0
@@ -86,6 +87,7 @@ def status(*, which: Which = shutil.which, run: Runner = _run, check: bool = Tru
         "claude_command": f"claude mcp add --scope user {SERVER_NAME} -- "
         + " ".join(_quoted(w) for w in cmd),
         "json": {"mcpServers": {SERVER_NAME: {"command": cmd[0], "args": cmd[1:]}}},
+        "profiles": list(PROFILE_NAMES),
         "skills_dir": str(dest),
         "skills": skills,
     }

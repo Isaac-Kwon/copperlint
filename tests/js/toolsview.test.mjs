@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { agentSetupView, citeText, documentFileProblem, documentRows, mergeView, reviewHeadline, reviewRows } from "../../src/copperlint/dashboard/static/toolsview.js";
+import { agentSetupView, citeText, documentFileProblem, documentRows, mergeView, reviewHeadline, reviewRows, settingsRows } from "../../src/copperlint/dashboard/static/toolsview.js";
 
 const review = {
   exists: true, proposed: 2, approvable: 1, counts: { error: 1, warning: 0, info: 0 },
@@ -73,5 +73,31 @@ test("agent setup says what is left to do", () => {
   assert.equal(done.claude.state, "done");
   assert.deepEqual(done.skills.missing, ["copperlint-planner"]);
   assert.match(done.json, /mcp-stdio/);
+  assert.match(agentSetupView({ ...base, profiles: ["planner", "placer", "assembly", "all"] }).profiles, /"--profile", "planner" \(or placer, assembly\)/);
   assert.equal(agentSetupView(null), null);
+});
+
+test("the settings dialog shows a select for a choice and a checkbox for on or off", () => {
+  const doc = {
+    file: "/data/settings.json",
+    settings: [
+      { key: "mcp.stage_profiles", value: "connect", default: "off", choices: ["off", "connect", "dynamic"], saved: true, description: "d1" },
+      { key: "chat.stage_tools", value: true, default: true, choices: null, saved: false, description: "d2" },
+      { key: "x.new", value: false, default: false, choices: null, saved: false, description: "from the daemon" },
+    ],
+  };
+  const [mcp, chat, other] = settingsRows(doc);
+  assert.equal(mcp.kind, "select");
+  assert.equal(mcp.value, "connect");
+  assert.equal(mcp.changed, true);
+  assert.deepEqual(mcp.options.map((o) => o.value), ["off", "connect", "dynamic"]);
+  assert.match(mcp.options[0].label, /^Off: every agent sees every tool/);
+  assert.match(mcp.label, /Stage tool sets for coding agents/);
+  assert.equal(mcp.defaultText, "Default: off.");
+  assert.equal(chat.kind, "check");
+  assert.equal(chat.changed, false);
+  assert.equal(chat.defaultText, "Default: on.");
+  assert.equal(other.label, "x.new");
+  assert.equal(other.help, "from the daemon");
+  assert.deepEqual(settingsRows(null), []);
 });

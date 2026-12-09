@@ -1,5 +1,5 @@
 ---
-translates: 615c5fa74a20
+translates: 4f53031b721e
 ---
 
 # Daemon e MCP per agenti di coding
@@ -104,6 +104,63 @@ Il server offre 27 strumenti:
 Gli strumenti che differivano solo per un argomento sono diventati un unico strumento con quell'argomento. I vecchi nomi
 (`get_violation`, `preview_actions`, `begin`, `commit`, `rollback`, `revert_to`, `render_overlays`, `clear_overlays`) non sono più elencati,
 ma una chiamata con uno di essi funziona ancora con i vecchi argomenti, quindi prompt e script salvati continuano a funzionare.
+
+### Insiemi di strumenti per fase
+
+Un modello sceglie meglio da un elenco breve. copperlint può dare a un client MCP solo gli strumenti di una fase: gli
+strumenti comuni (`list_sessions`, `open_session`, `get_board_summary`, `get_flow`, `get_job`, `cancel_job`,
+`request_human_checkpoint`, `select_in_kicad`) più quelli del suo profilo.
+
+| Profilo | Aggiunge agli strumenti comuni | `tools/list` |
+| --- | --- | --- |
+| `planner` | `get_lint_report`, `get_components`, `get_pins`, `get_facts`, `get_board_digest`, `get_project_docs`, `get_netgraph`, `get_planner_context`, `propose_intent`, `get_assembly`, `propose_assembly` | 19 strumenti, 19.0 kB |
+| `placer` | `get_lint_report`, `get_components`, `get_pins`, `get_facts`, `apply_actions`, `apply_fix`, `transaction`, `overlays`, `run_placer`, `run_drc`, `export_copy` | 19 strumenti, 15.2 kB |
+| `assembly` | `get_lint_report`, `get_components`, `get_assembly`, `assembly_step`, `propose_assembly`, `overlays`, `export_copy` | 15 strumenti, 14.9 kB |
+| `all` (predefinito) | tutti gli strumenti | 27 strumenti, 27.0 kB |
+
+La skill `copperlint-planner` richiede `planner`, `copperlint-placer` richiede `placer`, il prompt `assemble_board`
+richiede `assembly` e `copperlint-flow` richiede `all` (oppure `dynamic`, vedi sotto).
+
+Gli insiemi di strumenti per fase sono disattivati finché non li attivi: *Settings* nella finestra di copperlint,
+*Stage tool sets for coding agents*, oppure `stage_profiles` nella sezione `[mcp]` di `config.toml`.
+
+- `off` (predefinito): ogni client vede tutti gli strumenti. Un client che chiede un profilo riceve comunque tutti gli
+  strumenti; le istruzioni del server lo dicono e il log del daemon lo dice una volta.
+- `connect`: un client chiede il suo profilo quando si connette. Senza profilo riceve `all`.
+- `dynamic`: come `connect`, e un client che non chiede alcun profilo segue la fase del flusso della sua scheda:
+  `planner` fino alla fase approve, `planner` e `assembly` nella fase assemble, `placer` dalla fase place in poi e su
+  una scheda finita. Quando la fase cambia, la risposta successiva del server a quel client inizia con
+  `notifications/tools/list_changed`, inviata come breve flusso di eventi prima della risposta; nessun flusso resta
+  aperto. Un client che accetta solo JSON vede il nuovo elenco al suo prossimo `tools/list`. Solo questi client
+  ricevono `tools.listChanged: true` nelle capacità del server.
+
+Un client chiede un profilo così:
+
+```bash
+claude mcp add copperlint-planner -- copperlint mcp-stdio --profile planner
+copperlint mcp-config --profile placer          # lo stesso per altri client
+```
+
+Via HTTP è `/mcp?profile=planner`, oppure l'intestazione `Copperlint-Profile: planner`. Un profilo sconosciuto viene
+rifiutato alla connessione. La chiamata di uno strumento fuori dall'elenco viene rifiutata con l'errore
+`not_in_profile`, che nomina l'insieme di strumenti del client, quello che contiene lo strumento e come connettersi per
+averlo (`--profile placer`, oppure `all` per tutti gli strumenti). Un vecchio nome di strumento segue lo strumento che è
+diventato: `begin` è una chiamata di `transaction`, quindi fa parte di `placer`. Un'impostazione modificata vale per i
+client che si connettono dopo.
+
+La finestra salva le sue *Settings* in `settings.json` nella cartella dati del daemon. Un valore salvato lì prevale
+sulla stessa chiave in `config.toml`:
+
+```toml
+[mcp]
+stage_profiles = "connect"   # off | connect | dynamic
+
+[chat]
+stage_tools = true           # gli insiemi di strumenti della chat IA, vedi chat IA
+```
+
+`GET /api/v1/settings` elenca le impostazioni e `POST /api/v1/settings` con `{"values": {"mcp.stage_profiles":
+"dynamic"}}` le modifica; entrambe accettano solo l'accesso della finestra.
 
 Gli agenti ottimizzano solo ciò che il report misura. `apply_actions` con `dry_run: true` è una simulazione (dry run) con il
 punteggio prima e dopo; senza, `apply_actions` applica un passaggio (una voce di annullamento in KiCad) e rifiuta un insieme

@@ -3,6 +3,10 @@
 An agent configures ``copperlint mcp-stdio`` once; the shim finds (or starts) the daemon through
 ``daemon.json``, adds the bearer token and the MCP session headers, and survives daemon restarts by
 replaying the client's ``initialize``. Logs go to stderr only; the token is never printed.
+
+``--profile NAME`` asks for one stage's tool set (``/mcp?profile=NAME``). A reply the daemon sends as a short
+event stream (a ``notifications/tools/list_changed`` before the answer, in the ``dynamic`` stage setting) is
+written out as one line per message.
 """
 
 from __future__ import annotations
@@ -11,6 +15,7 @@ import http.client
 import json
 import sys
 import threading
+import urllib.parse
 from collections.abc import Callable
 from typing import Any, TextIO
 
@@ -42,6 +47,7 @@ class StdioShim:
         stderr: TextIO,
         *,
         timeout_s: float = 120.0,
+        profile: str | None = None,
     ) -> None:
         self._locate = locate
         self._in = stdin
@@ -53,6 +59,7 @@ class StdioShim:
         self._session_id: str | None = None
         self._version: str | None = None
         self._init_msg: JsonDict | None = None
+        self._path = "/mcp" + (f"?profile={urllib.parse.quote(profile)}" if profile else "")
 
     # ---- output
     def _emit(self, text: str) -> None:
@@ -79,7 +86,7 @@ class StdioShim:
                 headers[SESSION_HEADER] = self._session_id
                 if self._version:
                     headers[VERSION_HEADER] = self._version
-            conn.request(method, "/mcp", body=body, headers=headers)
+            conn.request(method, self._path, body=body, headers=headers)
             r = conn.getresponse()
             return r.status, {k.lower(): v for k, v in r.getheaders()}, r.read()
         finally:
@@ -154,7 +161,7 @@ class StdioShim:
         req_id = m.get("id")
         is_request = "method" in m and "id" in m
         try:
-            status, _headers, body = self._send(line.encode("utf-8"), m)
+            status, headers, body = self._send(line.encode("utf-8"), m)
         except (OSError, http.client.HTTPException) as exc:
             self._log(f"daemon call failed: {type(exc).__name__}: {exc}")
             if is_request:
@@ -162,6 +169,15 @@ class StdioShim:
             return
         if status in (202, 204) or not body:
             return
+        if headers.get("content-type", "").startswith("text/event-stream"):
+            messages = sse_messages(body.decode("utf-8", "replace"))
+            for extra in messages[:-1]:  # notifications before the answer
+                self._emit(extra)
+            if not messages:
+                if is_request:
+                    self._emit(_rpc_error(req_id, -32603, "the daemon sent an empty event stream"))
+                return
+            body = messages[-1].encode("utf-8")
         text = body.decode("utf-8", "replace")
         try:
             doc = json.loads(text)
@@ -193,7 +209,23 @@ class StdioShim:
             pass
 
 
-def main(*, start: bool = True) -> int:
+def sse_messages(text: str) -> list[str]:
+    """The ``data`` of each event of a finished event stream (one JSON-RPC message each), in order."""
+    out: list[str] = []
+    data: list[str] = []
+    for line in text.splitlines():
+        if not line:
+            if data:
+                out.append("\n".join(data))
+                data = []
+        elif line.startswith("data:"):
+            data.append(line[5:].removeprefix(" "))
+    if data:
+        out.append("\n".join(data))
+    return out
+
+
+def main(*, start: bool = True, profile: str | None = None) -> int:
     for stream in (sys.stdin, sys.stdout):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")  # type: ignore[union-attr]
@@ -207,6 +239,6 @@ def main(*, start: bool = True) -> int:
     except RuntimeError as exc:
         print(f"copperlint mcp-stdio: {exc}", file=sys.stderr)
         return 2
-    shim = StdioShim(locate, sys.stdin, sys.stdout, sys.stderr)
+    shim = StdioShim(locate, sys.stdin, sys.stdout, sys.stderr, profile=profile)
     shim._info = info  # noqa: SLF001 - the first lookup is reused
     return shim.run()

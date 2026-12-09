@@ -637,6 +637,22 @@ def _agent_setup_skills(s: DaemonServer, req: Request, m: re.Match[str]) -> Resp
     return Response.json(agent_setup.install_skills(force))
 
 
+def _settings_get(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    from copperlint.daemon import settings
+
+    return Response.json(settings.view(s.daemon.paths, s.daemon.config))
+
+
+def _settings_set(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    from copperlint.daemon import settings
+
+    values = req.json_object().get("values")
+    if not isinstance(values, dict):
+        raise ServiceError("invalid_arguments", "values must be an object of setting: value")
+    doc = settings.update(s.daemon.paths, s.daemon.config, values)  # pyright: ignore[reportUnknownArgumentType]
+    return Response.json(doc)
+
+
 def _place(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
     doc = req.json_object()
     mode, seed = doc.get("mode", "improve"), doc.get("seed", 1)
@@ -865,6 +881,8 @@ ROUTES: tuple[Route, ...] = (
     _r("GET", "/api/v1/agent-setup", _agent_setup, "window"),
     _r("POST", "/api/v1/agent-setup/claude", _agent_setup_claude, "window"),
     _r("POST", "/api/v1/agent-setup/skills", _agent_setup_skills, "window"),
+    _r("GET", "/api/v1/settings", _settings_get, "window"),
+    _r("POST", "/api/v1/settings", _settings_set, "window"),
     _r("POST", S + "/place", _place),
     _r("POST", S + "/checkpoints/{job}", _checkpoint),
     _r("POST", S + "/export", _export),

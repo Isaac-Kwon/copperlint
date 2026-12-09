@@ -95,6 +95,62 @@ Tools that differed only in one argument are one tool with that argument. The ol
 `preview_actions`, `begin`, `commit`, `rollback`, `revert_to`, `render_overlays`, `clear_overlays`) are no longer listed,
 but a call to one still works with its old arguments, so saved prompts and scripts keep running.
 
+### Stage tool sets
+
+A model picks better from a short list. copperlint can give an MCP client only the tools of one stage: the
+common tools (`list_sessions`, `open_session`, `get_board_summary`, `get_flow`, `get_job`, `cancel_job`,
+`request_human_checkpoint`, `select_in_kicad`) plus those of its profile.
+
+| Profile | Adds to the common tools | `tools/list` |
+| --- | --- | --- |
+| `planner` | `get_lint_report`, `get_components`, `get_pins`, `get_facts`, `get_board_digest`, `get_project_docs`, `get_netgraph`, `get_planner_context`, `propose_intent`, `get_assembly`, `propose_assembly` | 19 tools, 19.0 kB |
+| `placer` | `get_lint_report`, `get_components`, `get_pins`, `get_facts`, `apply_actions`, `apply_fix`, `transaction`, `overlays`, `run_placer`, `run_drc`, `export_copy` | 19 tools, 15.2 kB |
+| `assembly` | `get_lint_report`, `get_components`, `get_assembly`, `assembly_step`, `propose_assembly`, `overlays`, `export_copy` | 15 tools, 14.9 kB |
+| `all` (default) | every tool | 27 tools, 27.0 kB |
+
+The `copperlint-planner` skill needs `planner`, `copperlint-placer` needs `placer`, the `assemble_board` prompt
+needs `assembly`, and `copperlint-flow` needs `all` (or `dynamic` below).
+
+Stage tool sets are off until you turn them on: *Settings* in the copperlint window, *Stage tool sets for coding
+agents*, or `stage_profiles` in the `[mcp]` section of `config.toml`.
+
+- `off` (default): every client lists every tool. A client that asks for a profile still gets every tool; the
+  server's instructions say so, and the daemon log says it once.
+- `connect`: a client asks for its profile when it connects. Without one it gets `all`.
+- `dynamic`: as `connect`, and a client that asks for no profile follows the flow stage of its board: `planner`
+  up to the approve stage, `planner` and `assembly` at the assemble stage, `placer` from the place stage on and
+  on a finished board. When the stage changes, the server's next answer to that client starts with
+  `notifications/tools/list_changed`, sent as a short event stream before the answer; no stream stays open. A
+  client that accepts only JSON sees the new list at its next `tools/list`. Only these clients get
+  `tools.listChanged: true` in the server's capabilities.
+
+A client asks for a profile like this:
+
+```bash
+claude mcp add copperlint-planner -- copperlint mcp-stdio --profile planner
+copperlint mcp-config --profile placer          # the same for other clients
+```
+
+Over HTTP it is `/mcp?profile=planner`, or the header `Copperlint-Profile: planner`. An unknown profile is
+refused when the client connects. A call of a tool outside the list is refused with the error `not_in_profile`,
+which names the tool set the client has, the one that holds the tool, and how to connect for it
+(`--profile placer`, or `all` for every tool). An old tool name follows the tool it became: `begin` is a
+`transaction` call, so it is in `placer`. A changed setting applies to clients that connect afterwards.
+
+The window saves its *Settings* in `settings.json` in the daemon's data folder. A value saved there wins over the
+same key in `config.toml`:
+
+```toml
+[mcp]
+stage_profiles = "connect"   # off | connect | dynamic
+
+[chat]
+stage_tools = true           # the AI chat's stage tool sets, see AI chat
+```
+
+`GET /api/v1/settings` lists the settings and `POST /api/v1/settings` with `{"values": {"mcp.stage_profiles":
+"dynamic"}}` changes them; both take only the window's login.
+
 Agents optimise only what the report measures. `apply_actions` with `dry_run: true` is a dry run with score before and
 after; without it, `apply_actions` applies one step (one undo entry in KiCad) and refuses a set that would raise the HARD
 count unless told otherwise; `transaction` `commit` rolls the whole transaction back if the HARD count rose. Locked and

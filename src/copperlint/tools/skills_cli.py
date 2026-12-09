@@ -118,8 +118,10 @@ def run(ns: argparse.Namespace) -> int:
     print(
         "(`copperlint mcp-config` prints the same for other clients; the copperlint window's Agents tab does"
     )
-    print("both with a button.) The server also offers the prompts plan_board and place_board. Then ask:")
-    print('"plan this board" with the board open.')
+    print("both with a button.) The server also offers the prompts plan_board and place_board. To give a")
+    print("client only one stage's tools, add --profile planner (or placer, assembly) after mcp-stdio; that")
+    print("takes effect when the setting mcp.stage_profiles is on (Settings in the copperlint window).")
+    print('Then ask: "plan this board" with the board open.')
     if skipped:
         print(f"{skipped} skill(s) skipped because they exist.")
     return EXIT_OK

@@ -84,6 +84,17 @@ class McpSession:
     actor_name: str | None = None
     """The actor of this connection (``protocol.agent_actor``: ``agent:<client>-<random>``); ``None`` for
     the chat harness's own sessions, whose actor is ``agent:<id>`` (``agent:chat-cN``)."""
+    profile_mode: str = "off"
+    """``mcp.stage_profiles`` when this connection was made (``off``, ``connect``, ``dynamic``); the chat's
+    sessions keep ``off`` (the chat filters by role itself)."""
+    profile: str | None = None
+    """The stage tool set the client asked for at connection (``schemas.PROFILE_NAMES``), if any."""
+    last_board: str | None = None
+    """The board session this connection used last (its flow stage picks the tools in ``dynamic``)."""
+    announced: tuple[str, ...] | None = None
+    """The tool names this client was last given (tools/list or a list_changed notification)."""
+    stage_seen: tuple[str, float, str | None] | None = None
+    """``(board session, when, flow stage)`` of the last stage lookup (``dynamic``)."""
 
     @property
     def actor(self) -> str:
@@ -493,6 +504,7 @@ def _session(env: ToolEnv, ms: McpSession, args: JsonDict) -> BoardSessionServic
         raise ServiceError("shutting_down", "the copperlint daemon is shutting down")
     s = env.daemon.resolve_session(args.get("session"))
     ms.touched.add(s.sid)
+    ms.last_board = s.sid
     return s
 
 
@@ -659,6 +671,7 @@ def t_open_session(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
     info = env.daemon.open_session(spec, fresh=fresh)
     s = env.daemon.get_session(info["session"])
     ms.touched.add(s.sid)
+    ms.last_board = s.sid
     out = _summary(env, ms, s, info)
     out["already_open"] = before is not None and not fresh
     out["unapplied_edits"] = edited and not fresh
