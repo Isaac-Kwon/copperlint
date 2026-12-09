@@ -25,7 +25,7 @@ Il n'approuve jamais, ne modifie jamais d'entrée approuvée, ne déplace jamais
 que la fiche technique ne donne pas est laissée sous forme de question pour vous, ou marquée `(heuristic)` lorsqu'il ne s'agit que d'un choix
 structurel ; les valeurs par défaut des règles restent en vigueur entre-temps.
 
-Sur une grande carte (80 composants mobiles ou plus), le planificateur écrit aussi le plan d'assemblage : quels composants sont construits ensemble, dans quel ordre, et où sur la carte ils vont. Voir [planifier une grande carte](planning.md).
+Sur une grande carte (80 composants mobiles ou plus), le planificateur écrit aussi le plan d'assemblage : quels composants sont assemblés ensemble, dans quel ordre et à quel endroit de la carte. Voir [planifier une grande carte](planning.md).
 
 ## Installer le skill
 

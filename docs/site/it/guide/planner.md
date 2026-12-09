@@ -25,8 +25,8 @@ Non approva mai, non modifica mai una voce approvata, non sposta mai un componen
 che il datasheet non fornisce resta una domanda per te, oppure è contrassegnato come `(heuristic)` quando è solo una scelta
 strutturale; nel frattempo restano in vigore i valori predefiniti delle regole.
 
-Su una scheda grande (80 o più componenti mobili) il planner scrive anche il piano di assemblaggio: quali componenti si costruiscono
-insieme, in quale ordine e dove sulla scheda vanno. Vedi [pianificare una scheda grande](planning.md).
+Su una scheda grande (80 o più componenti mobili) il planner scrive anche il piano di assemblaggio: quali componenti vanno assemblati
+insieme, in quale ordine e dove vanno piazzati sulla scheda. Vedi [pianificare una scheda grande](planning.md).
 
 ## Installare la skill
 

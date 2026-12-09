@@ -171,7 +171,7 @@ rollback dell'intera transazione se il numero di violazioni HARD è aumentato. I
 spostati; una sessione offline scrive solo in una nuova cartella tramite `export_copy`.
 
 Gli strumenti di pianificazione appartengono all'[agente planner](planner.md): `get_planner_context` restituisce i componenti, i datasheet e
-le questioni aperte, mentre `propose_intent` scrive voci con citazioni come `status: proposed`, che non cambiano alcun risultato del lint finché una
+le questioni aperte, mentre `propose_intent` scrive voci corredate di citazioni con `status: proposed`, che non cambiano alcun risultato del lint finché una
 persona non le approva. `get_project_docs`, `get_netgraph` e `propose_assembly` servono a costruire il piano di assemblaggio
 di una scheda grande; vedi [pianificare una scheda grande](planning.md).
 
@@ -190,8 +190,8 @@ ordine; di per sé non esegue nulla. In Claude Code compaiono come slash command
 | --- | --- |
 | `zero_to_placing` | Orchestratore: porta la scheda attraverso le fasi a partire dal punto in cui si trova e si ferma dove decidi tu. Vedi [dallo schema alla scheda piazzata](flow.md). |
 | `plan_board` | Planner: legge i componenti e i datasheet e propone un design intent con citazioni, da sottoporre alla tua approvazione. Vedi [agente planner](planner.md). |
-| `assemble_board` | Esecutore: percorre il piano di assemblaggio di una scheda grande un cluster alla volta; modifica il piano solo con divisione, unione e salto. Vedi [assemblaggio a stadi](assembly.md). |
-| `place_board` | Placer: corregge il report del lint con piccoli passaggi annullabili; richiede un design intent approvato. Vedi [agente placer](placer-agent.md). |
+| `assemble_board` | Assembler: esegue il piano di assemblaggio di una scheda grande un cluster alla volta; modifica il piano solo dividendo, unendo o saltando cluster. Vedi [assemblaggio a stadi](assembly.md). |
+| `place_board` | Placer: corregge le violazioni segnalate dal lint con piccoli passaggi annullabili; richiede un design intent approvato. Vedi [agente placer](placer-agent.md). |
 
 Tutti accettano gli argomenti `session_id`, `board_path` e `focus`, tutti facoltativi; `zero_to_placing` accetta
 anche `plan_path`, un piano creato altrove da unire come voci proposte.

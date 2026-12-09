@@ -106,9 +106,9 @@ ein Aufruf mit ihnen funktioniert aber weiter mit den alten Argumenten, sodass g
 
 <a id="stage-tool-sets"></a>
 
-### Werkzeugsätze nach Phase
+### Werkzeugsätze nach Stufe
 
-Ein Modell wählt aus einer kurzen Liste besser. copperlint kann einem MCP-Client nur die Tools einer Phase geben: die
+Ein Modell wählt aus einer kurzen Liste besser. copperlint kann einem MCP-Client nur die Tools einer Stufe geben: die
 gemeinsamen Tools (`list_sessions`, `open_session`, `get_board_summary`, `get_flow`, `get_job`, `cancel_job`,
 `request_human_checkpoint`, `select_in_kicad`) und dazu die seines Profils.
 
@@ -122,7 +122,7 @@ gemeinsamen Tools (`list_sessions`, `open_session`, `get_board_summary`, `get_fl
 Der Skill `copperlint-planner` braucht `planner`, `copperlint-placer` braucht `placer`, der Prompt `assemble_board`
 braucht `assembly`, und `copperlint-flow` braucht `all` (oder `dynamic`, siehe unten).
 
-Werkzeugsätze nach Phase sind aus, bis Sie sie einschalten: *Settings* im copperlint-Fenster, *Stage tool sets for
+Werkzeugsätze nach Stufe sind aus, bis Sie sie einschalten: *Settings* im copperlint-Fenster, *Stage tool sets for
 coding agents*, oder `stage_profiles` im Abschnitt `[mcp]` der `config.toml`.
 
 - `off` (Standard): Jeder Client sieht jedes Tool. Ein Client, der ein Profil verlangt, bekommt trotzdem alle Tools;
@@ -188,9 +188,9 @@ Reihenfolge aufrufen soll; er führt selbst nichts aus. In Claude Code erscheine
 | Prompt | Funktion |
 | --- | --- |
 | `zero_to_placing` | Orchestrator: führt das Board ab dem erreichten Stand durch die Stufen und hält dort an, wo Sie entscheiden. Siehe [Vom Schaltplan zur platzierten Platine](flow.md). |
-| `plan_board` | Planner: liest die Bauteile und Datenblätter und schlägt belegten Design Intent zur Freigabe durch Sie vor. Siehe [Planner-Agent](planner.md). |
+| `plan_board` | Planner: liest die Bauteile und Datenblätter und schlägt mit Quellen belegten Design-Intent zur Freigabe vor. Siehe [Planner-Agent](planner.md). |
 | `assemble_board` | Executor: arbeitet den Montageplan eines großen Boards Cluster für Cluster ab; den Plan ändert er nur durch Teilen, Zusammenführen und Überspringen. Siehe [Schrittweiser Zusammenbau](assembly.md). |
-| `place_board` | Placer: behebt den Lint-Bericht in kleinen, rückgängig machbaren Schritten; benötigt freigegebenen Intent. Siehe [Placer-Agent](placer-agent.md). |
+| `place_board` | Placer: behebt die Befunde des Lint-Berichts in kleinen Schritten, die sich rückgängig machen lassen; benötigt freigegebenen Intent. Siehe [Placer-Agent](placer-agent.md). |
 
 Alle akzeptieren die Argumente `session_id`, `board_path` und `focus`, alle optional; `zero_to_placing` akzeptiert
 außerdem `plan_path`, einen anderswo erstellten Plan, der als vorgeschlagene Einträge eingefügt wird.

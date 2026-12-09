@@ -189,8 +189,8 @@ Le serveur propose aussi quatre prompts MCP. Un prompt est un modèle de texte q
 | --- | --- |
 | `zero_to_placing` | Orchestrateur : fait passer la carte par les étapes à partir de là où elle en est, et s'arrête là où vous décidez. Voir [du schéma à la carte placée](flow.md). |
 | `plan_board` | Planificateur : lit les composants et les fiches techniques et propose une intention de conception sourcée, soumise à votre approbation. Voir [agent planificateur](planner.md). |
-| `assemble_board` | Exécutant : déroule le plan d'assemblage d'une grande carte cluster par cluster ; il ne change le plan que par scission, fusion et saut. Voir [assemblage par étapes](assembly.md). |
-| `place_board` | Placeur : corrige le rapport du lint par petites étapes annulables ; il exige une intention approuvée. Voir [agent placeur](placer-agent.md). |
+| `assemble_board` | Exécutant : déroule le plan d'assemblage d'une grande carte cluster par cluster ; il ne modifie le plan qu'en scindant, fusionnant ou ignorant des clusters. Voir [assemblage par étapes](assembly.md). |
+| `place_board` | Placeur : corrige les constats du rapport de lint par petites étapes annulables ; il exige une intention approuvée. Voir [agent placeur](placer-agent.md). |
 
 Tous acceptent les arguments `session_id`, `board_path` et `focus`, tous facultatifs ; `zero_to_placing` accepte
 aussi `plan_path`, un plan fait ailleurs, à fusionner sous forme d'entrées proposées.

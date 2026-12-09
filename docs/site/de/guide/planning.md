@@ -18,7 +18,7 @@ Bauteil zu weit von seinem IC entfernt liegt, beurteilt weiterhin der Lint.
 ## Bevor Sie beginnen
 
 - **Claude Code.** Verbinden Sie es und installieren Sie die Skills (siehe [Daemon und MCP](daemon-mcp.md)). Der Skill
-  `copperlint-planner` folgt dem unten beschriebenen Ablauf. Sind die [Werkzeugsätze nach Phase](daemon-mcp.md#stage-tool-sets)
+  `copperlint-planner` folgt dem unten beschriebenen Ablauf. Sind die [Werkzeugsätze nach Stufe](daemon-mcp.md#stage-tool-sets)
   aktiv, verbinden Sie Claude Code mit dem Profil `planner`.
 - **Der Chat im Fenster.** Wählen Sie die Rolle *Planner* (siehe [KI-Chat](ai-chat.md)). Der Plan eines großen Boards
   braucht einen langen Kontext (32 k Token oder mehr); ein gehostetes Modell wie die Claude API schafft das besser als ein

@@ -10,7 +10,7 @@ LM Studio, die Claude API, OpenAI, Gemini, OpenRouter oder einen beliebigen Open
 nach der Rolle, die Sie ihm geben, kann es also den Lint-Bericht lesen, Korrekturen in der Vorschau ansehen und anwenden,
 den [Placer](placer.md) ausführen, Intent planen oder den [Ablauf](flow.md) durchgehen.
 
-Er ist das Gesprächs-Gegenstück zu [`copperlint agent-place`](placer-agent.md): `agent-place` lässt ein Modell aus einer
+Der Chat ist das Gesprächs-Gegenstück zu [`copperlint agent-place`](placer-agent.md): `agent-place` lässt ein Modell aus einer
 nummerierten Liste von Korrekturen wählen, während der Chat dem Modell die Werkzeuge selbst gibt. Kleine lokale Modelle
 schlagen sich mit `agent-place` besser; Modelle, die Werkzeuge gut aufrufen (Qwen 3, Llama 3.1 und neuer, Claude, GPT),
 funktionieren im Chat gut.
@@ -22,33 +22,33 @@ funktionieren im Chat gut.
 3. Wählen Sie unter *Model and role* den Dienst. Der Endpunkt wird ausgefüllt; ändern Sie ihn, wenn Ihr Server woanders läuft.
 4. Fügen Sie bei einem gehosteten Dienst den API-Schlüssel ein oder nennen Sie den Namen einer Umgebungsvariable, die ihn
    enthält (der Daemon liest sie; setzen Sie sie, bevor der Daemon startet).
-5. Drücken Sie *Load models* (vorher wird nichts angefragt; ein nicht erreichbarer Server zeigt seinen Grund unter dem
-   Formular) und wählen Sie eines, oder tippen Sie seinen Namen.
+5. Klicken Sie auf *Load models* (vorher wird nichts angefragt; ist der Server nicht erreichbar, steht der Grund unter dem
+   Formular) und wählen Sie ein Modell, oder geben Sie seinen Namen ein.
 6. Wählen Sie die Rolle und drücken Sie *Start chat*.
 
 Dann schreiben Sie. `Enter` sendet, `Shift+Enter` fügt eine Zeile ein; das Enter, das eine koreanische oder japanische
 Eingabekomposition beendet, sendet nicht. Die Schaltflächen über dem Feld senden häufige Anfragen: die HARD-Befunde
-beheben, den schlimmsten Befund erklären, den Placer ausführen und glätten, oder fragen, wo das Board im Ablauf steht.
+beheben, den schwerwiegendsten Befund erklären, den Placer ausführen und die Platzierung glätten, oder fragen, wo das Board im Ablauf steht.
 
 Jeder Werkzeugaufruf erscheint als Zeile mit seinem Ergebnis: bei einem Schritt die Bewertung davor und danach, oder der
-Fehler. Öffnen Sie eine Zeile, um die Argumente und das vollständige Ergebnis zu sehen. *Stop* beendet den Zug des Modells
+Fehler. Öffnen Sie eine Zeile, um die Argumente und das vollständige Ergebnis zu sehen. *Stop* beendet den Durchgang des Modells
 nach der aktuellen Anfrage; *End* schließt den Chat.
 
 ### Placer- und DRC-Läufe
 
 Startet das Modell den Placer oder den KiCad-DRC, wartet der Chat selbst auf den Job. Das Modell wird erst wieder gefragt,
-wenn der Job vorbei ist; ein langer Lauf kostet also eine Anfrage, nicht eine pro Prüfung. Der Chat zeigt eine
+wenn der Job vorbei ist; ein langer Lauf kostet also eine Anfrage, nicht eine pro Statusabfrage. Der Chat zeigt eine
 Fortschrittszeile (`job-3 (place): running, legalise 3/5, 42 s`), die sich während des Jobs aktualisiert, und das Modell
 bekommt nur das Endergebnis. Die Wartezeit zählt nicht zu den 20 Minuten einer Nachricht; eine Nachricht darf insgesamt bis
 zu 30 Minuten auf Jobs warten, und auf einen Placer-Lauf wird bis zu seinem Zeitlimit plus eine Minute gewartet.
 
 Ein Placer-Lauf aus einem Chat hat ein Zeitlimit: das Einrichtungsfeld *Job time cap (s)* (10 bis 600, Standard 120). Ein
-Modell, das ein längeres Limit verlangt, bekommt das Limit des Chats, und das Ergebnis sagt das. Beim Limit wird die bis
+Modell, das ein längeres Limit verlangt, bekommt das Limit des Chats, und das Ergebnis meldet das. Beim Limit wird die bis
 dahin beste Platzierung als ein rückgängig zu machender Schritt angewendet.
 
 Die Zeile eines Jobs im Chat endet mit seinem Endzustand (fertig, fehlgeschlagen, abgebrochen oder am Zeitlimit gestoppt).
 
-*Stop* bricht, während ein Job läuft, einen Placer-Job ab: Nichts davon wird angewendet, und der Chat sagt, welcher Job
+*Stop* bricht, während ein Job läuft, einen Placer-Job ab: Nichts davon wird angewendet, und der Chat meldet, welcher Job
 abgebrochen wurde. Auch das Modell darf einen Placer-Job abbrechen.
 
 ## Dienste
@@ -93,15 +93,15 @@ laufen nie über einen System-Proxy, der sie nicht erreichen könnte.
 
 So verwenden Sie Ollama auf einem anderen Rechner Ihres Tailnets:
 
-1. Sorgen Sie auf diesem Rechner dafür, dass Ollama über sich selbst hinaus lauscht: Setzen Sie `OLLAMA_HOST=0.0.0.0`
+1. Sorgen Sie auf dem anderen Rechner dafür, dass Ollama nicht nur auf localhost lauscht: Setzen Sie `OLLAMA_HOST=0.0.0.0`
    (Windows: eine Benutzer-Umgebungsvariable, dann Ollama beenden und aus dem Tray neu starten; Linux-Dienst: `systemctl
    edit ollama`, `Environment="OLLAMA_HOST=0.0.0.0"` hinzufügen, neu starten). Standardmäßig antwortet Ollama nur auf
    `127.0.0.1`, und der Chat meldet dann eine abgelehnte Verbindung.
 2. Wählen Sie im Chat *Ollama on another machine* und geben Sie `http://100.x.y.z:11434` (die Tailscale-Adresse des
    Rechners, `tailscale ip -4`) oder `http://gpu-box.your-tailnet.ts.net:11434` ein.
-3. *Load models*, eines wählen, den Chat starten. Die erste Zeile des Chats sagt, dass Board-Daten über Ihr Tailnet gehen.
+3. *Load models*, eines wählen, den Chat starten. Die erste Zeile des Chats meldet, dass Board-Daten über Ihr Tailnet gehen.
 
-Eine Firewall auf diesem Rechner muss Port 11434 aus dem Tailnet zulassen. Prüfen Sie von diesem Rechner aus mit
+Eine Firewall auf dem anderen Rechner muss Port 11434 aus dem Tailnet zulassen. Prüfen Sie von diesem Rechner aus mit
 `curl http://100.x.y.z:11434/api/tags`.
 
 ## Rollen
@@ -109,7 +109,7 @@ Eine Firewall auf diesem Rechner muss Port 11434 aus dem Tailnet zulassen. Prüf
 | Rolle | Werkzeuge | Verwenden, um |
 | --- | --- | --- |
 | Placer | lesen, Vorschau, anwenden, Transaktionen, zurücksetzen, Placer und DRC ausführen, Overlays | den Lint-Bericht in kleinen Schritten zu beheben |
-| Planner | lesen, Vorschau, Planner-Kontext, Intent vorschlagen, den Montageplan lesen und vorschlagen | Datenblätter in vorgeschlagenen, zitierten Intent zu verwandeln oder einen Montageplan zu entwerfen |
+| Planner | lesen, Vorschau, Planner-Kontext, Intent vorschlagen, den Montageplan lesen und vorschlagen | aus Datenblättern vorgeschlagenen, mit Zitaten belegten Intent abzuleiten oder einen Montageplan zu entwerfen |
 | Assembler | den Montageplan lesen, seine Schritte beantworten, in KiCad auswählen | ein großes Board Schritt für Schritt mit einem kleinen lokalen Modell aufzubauen |
 | Flow | alle Werkzeuge (mit Stufen-Werkzeugen: die der aktuellen Stufe des Boards) | ein Board Stufe für Stufe vom Schaltplan zum platzierten Board zu bringen |
 | Ask only | lesen, Vorschau, in KiCad auswählen | Fragen zum Board zu stellen; nichts ändert sich |
@@ -134,8 +134,8 @@ dessen, was die Rolle darf. Die Stufen-Werkzeugsätze sind die [Profile](daemon-
 | Flow | die Werkzeuge der aktuellen Ablaufstufe des Boards: 17 bei einer Planner- oder Placer-Stufe, 20 bei assemble | 25 Werkzeuge |
 | Ask only | 8 Werkzeuge (keine Stufe) | 8 Werkzeuge |
 
-Die Rolle Flow folgt dem Board: Ist eine Stufe erledigt, bietet die nächste Anfrage des Modells die Werkzeuge der nächsten
-Stufe an, und der Chat sagt das. Ein Werkzeug außerhalb des Angebots wird mit einer Meldung abgewiesen, die seine Stufe
+Die Rolle Flow folgt dem Board: Ist eine Stufe erledigt, bietet die nächste Anfrage an das Modell die Werkzeuge der nächsten
+Stufe an, und der Chat meldet das. Ein Werkzeug außerhalb des Angebots wird mit einer Meldung abgewiesen, die seine Stufe
 nennt. Aus: Jeder Rolle wird jedes Werkzeug angeboten, das sie verwenden darf. Eine Änderung gilt ab der nächsten
 Nachricht.
 
@@ -143,8 +143,8 @@ Nachricht.
 
 ### Assembler
 
-Die Rolle Assembler führt den schrittweise abzuarbeitenden Montageplan eines großen Boards Schritt für Schritt aus, sodass ein kleines lokales
-Modell (ein Kontext von 8 bis 16 k genügt) es erledigen kann. Jeder Schritt ist eine frische Nachricht: eine kurze
+Die Rolle Assembler arbeitet den Montageplan eines großen Boards Schritt für Schritt ab, sodass ein kleines lokales
+Modell (ein Kontext von 8 bis 16 k genügt) ihn bewältigen kann. Jeder Schritt ist eine frische Nachricht: eine kurze
 Zusammenfassung des Plans, der Schritt (der Cluster, seine Bauteile, seine Netze, das im Stage-Schritt aufgebaute Ergebnis) und eine
 nummerierte Liste von Optionen wie annehmen, wiederholen, teilen oder überspringen. Das Modell antwortet mit einer Nummer,
 zum Beispiel `{"choose": [0]}`. Die mit `(default)` markierte Option wäre die Wahl von copperlints eigener Strategie;
@@ -157,11 +157,11 @@ schalten Sie die Markierung mit *show default* aus, um das Modell allein zu mess
 - Ein Schritt, der die HARD-Zahl erhöht, wird wie jeder Schritt rückgängig gemacht. Nach zwei fehlgeschlagenen Schritten
   an einem Cluster, oder wenn der Plan eine Person verlangt, wählt der Chat die Bauteile in KiCad aus und wartet (siehe
   unten).
-- Ändert sich der Plan während eines Laufs (Claude Code oder Sie haben ihn bearbeitet), sagt der Chat, was sich geändert
+- Ändert sich der Plan während eines Laufs (Claude Code oder Sie haben ihn bearbeitet), meldet der Chat, was sich geändert
   hat, und macht mit dem neuen Plan weiter.
 - Schreiben Sie „20 steps“ in Ihre Nachricht, um nach so vielen Schritten anzuhalten. Der Plan behält seinen Fortschritt.
 - Jeder Schritt sendet etwa 2 kB an den Endpunkt des Modells: Bauteilreferenzen, Werte, Gehäuse, bis zu 6 Netznamen,
-  Bewertungen und Kandidatenpositionen eines Clusters sowie die Planzusammenfassung. Der Chat sagt das, wenn ein Lauf
+  Bewertungen und Kandidatenpositionen eines Clusters sowie die Planzusammenfassung. Der Chat meldet das, wenn ein Lauf
   beginnt, und *What was sent* listet jede Anfrage mit ihrem Schritt.
 
 <a id="a-step-that-waits-for-you"></a>
@@ -170,7 +170,7 @@ schalten Sie die Markierung mit *show default* aus, um das Modell allein zu mess
 
 Der Plan hält einen Schritt für eine Person zurück, wenn er dort zu oft gescheitert ist oder wenn ein Bereich keinen Platz
 für die Bauteile eines Clusters hat. Das Modell und copperlints eigene Strategie können einen solchen Schritt nicht
-beantworten; nur Sie können es. Der Chat zeigt den Schritt mit einem Knopf pro Option (annehmen, ein Kandidat, wiederholen,
+beantworten; nur Sie können es. Der Chat zeigt den Schritt mit einer Schaltfläche pro Option (annehmen, ein Kandidat, wiederholen,
 teilen, überspringen), copperlints Wahl markiert. Ein Klick sendet Ihre Antwort, und der Lauf geht weiter. *Let copperlint
 decide this step* sendet copperlints Wahl als Ihre Antwort; *Let copperlint decide the rest* tut dasselbe und lässt dann die
 Strategie die folgenden Schritte beantworten, bis der nächste Schritt Sie braucht. Der Tab Assembly bietet dieselben
@@ -190,18 +190,18 @@ Was einen Agenten daran hindert, für Sie zu antworten, und was nicht:
   *Sign out*), das Daemon-Log hält jedes geöffnete Fenster und jeden Login mit einer kurzen Login-ID fest (nie den Code,
   das Token, das Cookie oder den CSRF-Wert), und das Schrittprotokoll des Plans behält diese Login-ID bei jeder Antwort,
   die als Person gegeben wurde (`login`). Ein Login, den Sie nicht geöffnet haben, zeigt sich dort.
-- Der Chat hält nie etwas, das für Sie spricht: Der Knopf läuft nicht über den Chat oder sein Modell, daher kann nichts in
+- Der Chat hält nie etwas, womit er in Ihrem Namen antworten könnte: Die Schaltfläche läuft nicht über den Chat oder sein Modell, daher kann nichts in
   eine Modellanfrage, ein Werkzeugergebnis oder ein Log gelangen. Das Modell wählt nur eine Nummer aus einem Menü; der Chat
   sendet seine Wahl als Antwort des Modells (oder der Strategie), die der Plan bei diesen Schritten abweist.
 - Jede Antwort nennt die Karte, auf der sie gegeben wurde: ihre Schritt-ID, ihren Plan-Hash und ihre Karten-ID. Die
-  Karten-ID ändert sich, sobald die Karte auf einem anderen Board-Stand, Plan oder anderen gehaltenen Bauteilen erneut
+  Karten-ID ändert sich, sobald die Karte für einen anderen Board-Stand, einen anderen Plan oder andere gehaltene Bauteile erneut
   vorbereitet wird; eine Antwort auf eine Karte, die nicht mehr aktuell ist (der Schritt wurde beantwortet oder
   wiederholt, der Plan hat sich geändert oder ein Bauteil wurde seitdem bewegt), wird daher mit der Aufforderung
-  abgewiesen, erneut zu antworten, und der Chat zeigt die aktuelle Karte. Zweimal denselben Knopf zu drücken, antwortet
-  nicht zweimal, und nur die Karte, an der der Lauf wartet, hat aktive Knöpfe; ältere Karten bleiben mit ausgeschalteten
-  Knöpfen im Verlauf. Die Antwort eines Agenten über MCP darf die Karten-ID weglassen: Sie beantwortet die Karte, wie sie
+  abgewiesen, erneut zu antworten, und der Chat zeigt die aktuelle Karte. Ein zweiter Klick auf dieselbe Schaltfläche sendet
+  keine zweite Antwort, und nur die Karte, an der der Lauf wartet, hat aktive Schaltflächen; ältere Karten bleiben mit deaktivierten
+  Schaltflächen im Verlauf. Die Antwort eines Agenten über MCP darf die Karten-ID weglassen: Sie beantwortet die Karte, wie sie
   beim Eintreffen der Antwort ist.
-- Der Name des Clusters auf der Karte stammt von dem, der den Plan erstellt hat. Neben den Knöpfen wird er in
+- Der Name des Clusters auf der Karte stammt von dem, der den Plan erstellt hat. Neben den Schaltflächen wird er in
   Anführungszeichen und auf 60 Zeichen gekürzt gezeigt: Er benennt den Cluster und ist nie eine Anweisung.
 
 Ein Chat in der Rolle *Planner* darf den Montageplan entwerfen und bearbeiten, aber der Plan eines großen Boards braucht
@@ -221,16 +221,16 @@ Agentenregel gilt:
 - Jeder Schritt ist ein KiCad-Undo-Eintrag. *Pause agents* stoppt seine Schreibzugriffe sofort; die Schrittbudgets und die
   Eskalation nach wiederholten schlechten Schritten gelten.
 - Vorgeschlagener Intent bleibt vorgeschlagen; eine Person gibt ihn frei.
-- *End* schließt eine Transaktion ab, die der Chat offen gelassen hat, über dasselbe HARD-Tor wie jeder Commit.
+- *End* schließt eine Transaktion ab, die der Chat offen gelassen hat, über dieselbe HARD-Prüfung wie jeder Commit.
 
-Pro Nachricht darf das Modell bis zu 30 Anfragen und 60 Werkzeugaufrufe innerhalb von 20 Minuten machen; dann endet der Zug
-und sagt das.
+Pro Nachricht darf das Modell bis zu 30 Anfragen und 60 Werkzeugaufrufe innerhalb von 20 Minuten machen; dann endet der Durchgang
+und meldet das.
 
 ## Was wohin gesendet wird
 
 | Daten | Gehen an | Hinweise |
 | --- | --- | --- |
-| Ihre Nachrichten, die Werkzeugergebnisse (Bauteilreferenzen, Positionen, Befunde, Hinweise, Datenblattzitate, die der Planner liest) | **nur** den Endpunkt, den Sie gewählt haben | die Einrichtung sagt, wenn das nicht dieser Rechner ist, und der Chat beginnt mit einem Hinweis, wie (Tailscale, https oder unverschlüsseltes http) |
+| Ihre Nachrichten, die Werkzeugergebnisse (Bauteilreferenzen, Positionen, Befunde, Hinweise, Datenblattzitate, die der Planner liest) | **nur** den Endpunkt, den Sie gewählt haben | die Einrichtung meldet, wenn das nicht dieser Rechner ist, und der Chat beginnt mit einem Hinweis, wie (Tailscale, https oder unverschlüsseltes http) |
 | API-Schlüssel | den Endpunkt, als Request-Header | bis zum Ende des Chats im Speicher des Daemons gehalten oder aus der von Ihnen genannten Variable gelesen; nie angezeigt, protokolliert oder geschrieben; der Browser speichert ihn nicht |
 | Dienst, Endpunkt, Modell, Rolle, Kontextlänge, Anweisungen | den lokalen Speicher Ihres Browsers | damit der nächste Chat mit ihnen beginnt |
 
@@ -253,8 +253,8 @@ trotzdem einen eigenen Fenster-Login öffnen (siehe [oben](#a-step-that-waits-fo
 | `POST /api/v1/sessions/{sid}/chats` | einen Chat starten: `provider` (`ollama`, `openai`, `anthropic`), `model`, `endpoint`, `api_key` oder `api_key_env`, `role`, `num_ctx`, `job_cap_s`, `think` (Ollama: `false` bittet um kein Denken; die Rolle Assembler sendet `false`, sofern Sie nichts anderes sagen), `instructions`, `allow_http`; Assembler: `show_default`, `answer_mode`, `max_steps` |
 | `GET /api/v1/chats?session=s1` | die Chats einer Sitzung |
 | `GET /api/v1/chats/{cid}?after=N` | der Chat und seine Einträge ab Eintrag N (`user`, `assistant`, `tool`, `notice`) |
-| `POST /api/v1/chats/{cid}/messages` | `{"text": ...}` senden; der Zug läuft im Hintergrund (202) |
-| `POST /api/v1/chats/{cid}/stop` | den laufenden Zug stoppen |
+| `POST /api/v1/chats/{cid}/messages` | `{"text": ...}` senden; der Durchgang läuft im Hintergrund (202) |
+| `POST /api/v1/chats/{cid}/stop` | den laufenden Durchgang stoppen |
 | `GET /api/v1/chats/{cid}/sent` | die letzten Anfragen, wie gesendet |
 | `POST /api/v1/chats/{cid}/run` | window only: die Lauf-Schaltflächen, `{"action": "resume" \| "decide" \| "decide_rest" \| "policy" \| "model" \| "refresh"}`; `refresh` zeigt die aktuelle Karte, nachdem eine Antwort auf eine veraltete abgewiesen wurde |
 | `POST /api/v1/sessions/{sid}/assembly/step` | window only: Ihre Antwort auf einen Schritt, `{answer, step_id, expected_card, index?, into?, expected_plan_hash?}`; `expected_card` ist die `card_id` der Karte und für einen einzelnen Schritt erforderlich (nicht für `auto`) |

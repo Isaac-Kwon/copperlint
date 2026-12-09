@@ -25,7 +25,7 @@ Er gibt nie frei, ändert nie einen freigegebenen Eintrag, verschiebt nie ein Ba
 den das Datenblatt nicht nennt, bleibt eine Frage an Sie oder wird mit `(heuristic)` gekennzeichnet, wo er nur eine strukturelle
 Entscheidung ist; die Standardwerte der Regeln bleiben in der Zwischenzeit in Kraft.
 
-Auf einem großen Board (80 oder mehr bewegliche Bauteile) schreibt der Planner auch den Montageplan: welche Bauteile zusammen
+Bei einem großen Board (80 oder mehr bewegliche Bauteile) schreibt der Planner auch den Montageplan: welche Bauteile zusammen
 aufgebaut werden, in welcher Reihenfolge und wo auf dem Board sie liegen. Siehe [Ein großes Board planen](planning.md).
 
 ## Den Skill installieren

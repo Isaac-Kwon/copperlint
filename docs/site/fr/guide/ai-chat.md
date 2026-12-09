@@ -23,7 +23,7 @@ Claude, GPT) fonctionnent bien dans le chat.
    ailleurs.
 4. Pour un service hébergé, collez la clé d'API, ou donnez le nom d'une variable d'environnement qui la contient (le démon
    la lit ; définissez-la avant le démarrage du démon).
-5. Appuyez sur *Load models* (rien n'est demandé avant que vous le fassiez ; un serveur injoignable affiche sa raison sous
+5. Cliquez sur *Load models* (aucune requête n'est envoyée avant ; si le serveur est injoignable, la raison s'affiche sous
    le formulaire) et choisissez-en un, ou tapez son nom.
 6. Choisissez le rôle et appuyez sur *Start chat*.
 
@@ -71,8 +71,8 @@ en prennent environ 4000, et les résultats d'outils s'accumulent vite : ne desc
 conversation dépasse le contexte, les plus anciens résultats d'outils sont abandonnés en premier et le modèle reçoit
 l'instruction d'appeler de nouveau l'outil.
 
-Les modèles qui réfléchissent (par exemple Qwen3 ou DeepSeek-R1 sur Ollama) peuvent employer toute leur allocation de
-réponse à réfléchir et n'écrire aucune réponse. Chaque requête réserve de la place pour la réflexion en plus de la
+Les modèles de raisonnement (par exemple Qwen3 ou DeepSeek-R1 sur Ollama) peuvent consommer tout leur budget de
+réponse à raisonner et n'écrire aucune réponse. Chaque requête réserve de la place pour la réflexion en plus de la
 réponse, et une réponse encore tronquée est signalée comme une erreur. Le champ de réglage *Thinking: Off* (réglage
 `think: false` ; par défaut, c'est celui du modèle) demande à Ollama de ne pas réfléchir du tout. Un serveur ou un modèle
 qui refuse ce réglage (HTTP 400 nommant `think`) reçoit la requête une fois de plus sans lui, et le chat continue sans ce
@@ -80,7 +80,7 @@ réglage.
 
 ## Un modèle sur une autre machine
 
-Les données de la carte envoyées à une autre machine doivent être chiffrées en chemin, ou vous devez déclarer que le réseau
+Les données de la carte envoyées à une autre machine doivent être chiffrées en transit, ou vous devez déclarer que le réseau
 est de confiance :
 
 | Point de terminaison | Accepté | Pourquoi |
@@ -88,10 +88,10 @@ est de confiance :
 | cette machine (`127.0.0.1`, `localhost`) | toujours | rien ne quitte la machine |
 | un pair Tailscale : `100.64.0.0/10`, `fd7a:115c:a1e0::/48`, un nom `*.ts.net`, ou un nom MagicDNS court (`gpu-box`) qui ne se résout qu'en adresses du tailnet | aussi en http | Tailscale chiffre le trafic (WireGuard) |
 | tout hôte en https | toujours | |
-| tout autre hôte en http simple (une adresse LAN, un nom public) | seulement avec *Allow plain http to this server* coché | les données circuleraient sans chiffrement |
+| tout autre hôte en http en clair (une adresse LAN, un nom public) | seulement avec *Allow plain http to this server* coché | les données circuleraient sans chiffrement |
 
-`copperlint agent-place` suit les mêmes règles ; son option d'adhésion est `--allow-http`. Les requêtes vers Tailscale, le
-LAN et le bouclage ne passent jamais par un proxy système, qui ne pourrait pas les atteindre.
+`copperlint agent-place` suit les mêmes règles ; son option d'activation est `--allow-http`. Les requêtes vers Tailscale, le
+LAN et le loopback ne passent jamais par un proxy système, qui ne pourrait pas les atteindre.
 
 Pour utiliser Ollama sur une autre machine de votre tailnet :
 
@@ -137,7 +137,7 @@ serveur MCP.
 | Ask only | 8 outils (sans étape) | 8 outils |
 
 Le rôle Flow suit la carte : quand une étape est terminée, la requête suivante du modèle offre les outils de l'étape
-suivante, et le chat le dit. Un outil hors de l'offre est refusé avec un message qui nomme son étape. Désactivé : chaque
+suivante, et le chat le dit. Un outil non proposé est refusé avec un message qui nomme son étape. Désactivé : chaque
 rôle se voit offrir tous les outils qu'il peut utiliser. Un changement s'applique dès le message suivant.
 
 <a id="assembler"></a>
@@ -145,16 +145,16 @@ rôle se voit offrir tous les outils qu'il peut utiliser. Un changement s'appliq
 ### Assembler
 
 Le rôle assembler exécute le plan d'assemblage par étapes d'une grande carte une étape à la fois, de sorte qu'un petit
-modèle local (un contexte de 8 à 16 k suffit) peut s'en charger. Chaque étape est un message neuf : un court résumé du
+modèle local (un contexte de 8 à 16 k suffit) peut s'en charger. Chaque étape est un nouveau message : un court résumé du
 plan, l'étape (le cluster, ses composants, ses nets, le résultat de la mise en place) et une liste numérotée d'options
 telles que accept, retry, split ou skip. Le modèle répond par un seul numéro, par exemple `{"choose": [0]}`. L'option
 marquée `(default)` est celle que choisirait la politique propre de copperlint ; désactivez ce marqueur avec *show
 default* pour mesurer le modèle seul.
 
-- Une réponse illisible est redemandée une fois ; ensuite, la politique par défaut répond à l'étape.
+- Après une réponse illisible, la requête est refaite une fois ; ensuite, la politique par défaut répond à l'étape.
 - Après cinq réponses inutilisables d'affilée, ou trois erreurs du fournisseur d'affilée, la politique par défaut de
   copperlint exécute les étapes restantes. *Let the model answer again* redonne la main au modèle.
-- Une étape qui fait monter le nombre de HARD est annulée comme toute étape. Après deux étapes ratées sur un même cluster,
+- Une étape qui augmente le nombre de HARD est annulée, comme toute autre étape peut l'être. Après deux étapes ratées sur un même cluster,
   ou quand le plan demande une personne, le chat sélectionne les composants dans KiCad et attend (voir ci-dessous).
 - Si le plan change pendant une exécution (Claude Code l'a modifié, ou vous), le chat dit ce qui a changé et continue avec
   le nouveau plan.
@@ -167,7 +167,7 @@ default* pour mesurer le modèle seul.
 
 #### Une étape qui vous attend
 
-Le plan garde une étape pour une personne quand elle y a échoué trop souvent, ou quand une région n'a pas de place pour
+Le plan réserve une étape à une personne quand cette étape a échoué trop souvent, ou quand une région n'a pas de place pour
 les composants d'un cluster. Le modèle et la politique propre de copperlint ne peuvent pas répondre à une telle étape ;
 vous seul le pouvez. Le chat montre l'étape avec un bouton par option (accept, un candidat, retry, split, skip), le choix
 de copperlint marqué. Un clic envoie votre réponse et l'exécution continue. *Let copperlint decide this step* envoie le
@@ -221,16 +221,16 @@ toutes les règles des agents s'appliquent :
 - Chaque étape est une entrée d'annulation KiCad. *Pause agents* arrête ses écritures aussitôt ; les budgets d'étapes et
   l'escalade après des étapes ratées répétées s'appliquent.
 - L'intention proposée reste proposée ; une personne l'approuve.
-- *End* valide une transaction que le chat a laissée ouverte, par la même barrière HARD que n'importe quel commit.
+- *End* valide une transaction que le chat a laissée ouverte, en passant par le même contrôle HARD que n'importe quel commit.
 
 Par message, le modèle peut faire jusqu'à 30 requêtes et 60 appels d'outils en 20 minutes ; ensuite le tour s'arrête et le
 dit.
 
 ## Ce qui est envoyé où
 
-| Donnée | Va vers | Remarques |
+| Donnée | Destination | Remarques |
 | --- | --- | --- |
-| Vos messages, les résultats d'outils (références de composants, positions, constats, indications, citations de fiches techniques que lit le planificateur) | **uniquement** le point de terminaison que vous avez choisi | le réglage le dit quand ce n'est pas cette machine, et le chat commence par un avis qui précise comment (Tailscale, https ou http simple) |
+| Vos messages, les résultats d'outils (références de composants, positions, constats, indications, citations de fiches techniques que lit le planificateur) | **uniquement** le point de terminaison que vous avez choisi | le réglage le dit quand ce n'est pas cette machine, et le chat commence par un avis qui précise comment (Tailscale, https ou http en clair) |
 | Clé d'API | le point de terminaison, comme en-tête de requête | gardée dans la mémoire du démon jusqu'à la fin du chat, ou lue depuis la variable que vous avez nommée ; jamais affichée, journalisée ni écrite ; le navigateur ne la stocke pas |
 | Service, point de terminaison, modèle, rôle, longueur de contexte, instructions | le stockage local de votre navigateur | pour que le chat suivant démarre avec eux |
 
@@ -245,10 +245,10 @@ ou le démon.
 La fenêtre utilise ces points de terminaison du [démon](daemon-mcp.md) ; un script qui détient le jeton Bearer du démon le
 peut aussi, sauf pour ceux marqués *window only* : ce sont des actions d'une personne et ils n'acceptent que la connexion
 de la fenêtre, pas le jeton Bearer. Cela tient à l'écart les clients MCP et les modèles du chat ; un programme qui tourne
-sous votre utilisateur peut quand même ouvrir une connexion de fenêtre à lui (voir [plus haut](#a-step-that-waits-for-you)),
+sous votre utilisateur peut quand même ouvrir sa propre connexion de fenêtre (voir [plus haut](#a-step-that-waits-for-you)),
 que le journal du démon enregistre.
 
-| Méthode et chemin | Fait |
+| Méthode et chemin | Rôle |
 | --- | --- |
 | `POST /api/v1/chat/models` | liste les modèles d'un service (`provider`, `endpoint`, champs de clé) |
 | `GET /api/v1/chat/presets` | les services que propose la fenêtre |

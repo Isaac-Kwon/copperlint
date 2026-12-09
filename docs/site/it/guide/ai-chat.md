@@ -44,7 +44,7 @@ messaggio; un messaggio può attendere i job per un totale di 30 minuti, e per u
 limite di tempo più un minuto.
 
 Un'esecuzione del placer da una chat ha un limite di tempo: il campo di configurazione *Job time cap (s)* (da 10 a 600,
-predefinito 120). Un modello che chiede un limite più lungo ottiene quello della chat, e il risultato lo dice. Al limite il
+predefinito 120). Un modello che chiede un limite più lungo ottiene quello della chat, e il risultato lo dice. Allo scadere del limite il
 miglior piazzamento ottenuto finora viene applicato come un unico passo annullabile.
 
 La riga di un job nella chat termina con il suo stato finale (done, failed, cancelled, oppure fermato al limite di tempo).
@@ -70,8 +70,8 @@ di sistema ne occupano circa 4000, e i risultati degli strumenti si accumulano i
 Quando una conversazione supera il contesto, vengono scartati per primi i risultati degli strumenti più vecchi e al modello
 viene detto di richiamare lo strumento.
 
-I modelli che ragionano (per esempio Qwen3 o DeepSeek-R1 su Ollama) possono spendere tutto lo spazio della risposta a
-pensare e non scrivere alcuna risposta. Ogni richiesta lascia spazio al ragionamento oltre alla risposta, e una risposta
+I modelli di ragionamento (per esempio Qwen3 o DeepSeek-R1 su Ollama) possono esaurire tutto lo spazio della risposta nel
+ragionamento senza scrivere alcuna risposta. Ogni richiesta lascia spazio al ragionamento oltre alla risposta, e una risposta
 che risulta comunque troncata viene segnalata come errore. Il campo di configurazione *Thinking: Off* (impostazione `think:
 false`; il predefinito è quello del modello) chiede a Ollama di non ragionare affatto. Un server o un modello che rifiuta
 l'impostazione (HTTP 400 che nomina `think`) riceve la richiesta ancora una volta senza di essa, e la chat prosegue senza
@@ -87,9 +87,9 @@ fidata:
 | questo computer (`127.0.0.1`, `localhost`) | sempre | nulla lascia il computer |
 | un peer Tailscale: `100.64.0.0/10`, `fd7a:115c:a1e0::/48`, un nome `*.ts.net`, o un nome MagicDNS breve (`gpu-box`) che si risolve solo in indirizzi della tailnet | anche via http | Tailscale cifra il traffico (WireGuard) |
 | qualsiasi host via https | sempre | |
-| qualsiasi altro host via http semplice (un indirizzo LAN, un nome pubblico) | solo con *Allow plain http to this server* spuntato | i dati viaggerebbero in chiaro |
+| qualsiasi altro host via http in chiaro (un indirizzo LAN, un nome pubblico) | solo con *Allow plain http to this server* spuntato | i dati viaggerebbero in chiaro |
 
-`copperlint agent-place` segue le stesse regole; la sua adesione esplicita è `--allow-http`. Le richieste Tailscale, LAN e
+`copperlint agent-place` segue le stesse regole; l'opzione per consentire http è `--allow-http`. Le richieste Tailscale, LAN e
 loopback non passano mai da un proxy di sistema, che non potrebbe raggiungerle.
 
 Per usare Ollama su un altro computer della tua tailnet:
@@ -111,7 +111,7 @@ Un firewall su quel computer deve consentire la porta 11434 dalla tailnet. Contr
 | Ruolo | Strumenti | Usalo per |
 | --- | --- | --- |
 | Placer | lettura, anteprima, applicazione, transazioni, revert, eseguire il placer e il DRC, overlay | correggere il report del lint a piccoli passi |
-| Planner | lettura, anteprima, contesto del planner, proporre intent, leggere e proporre il piano di assemblaggio | trasformare i datasheet in intent proposto e citato, o abbozzare un piano di assemblaggio |
+| Planner | lettura, anteprima, contesto del planner, proporre intent, leggere e proporre il piano di assemblaggio | trasformare i datasheet in intent proposto e corredato di citazioni, o abbozzare un piano di assemblaggio |
 | Assembler | leggere il piano di assemblaggio, rispondere ai suoi passi, selezionare in KiCad | costruire una scheda grande passo per passo con un piccolo modello locale |
 | Flow | tutti gli strumenti (con gli insiemi per fase: quelli della fase corrente della scheda) | portare una scheda dallo schema alla scheda piazzata, fase per fase |
 | Ask only | lettura, anteprima, selezionare in KiCad | fare domande sulla scheda; nulla cambia |
@@ -138,7 +138,7 @@ del server MCP.
 | Ask only | 8 strumenti (nessuna fase) | 8 strumenti |
 
 Il ruolo Flow segue la scheda: quando una fase è finita, la richiesta successiva al modello offre gli strumenti della fase
-seguente, e la chat lo dice. Uno strumento fuori dall'offerta viene rifiutato con un messaggio che nomina la sua fase.
+seguente, e la chat lo dice. Uno strumento non offerto viene rifiutato con un messaggio che indica la sua fase.
 Disattivato: a ogni ruolo viene offerto ogni strumento che può usare. Una modifica vale dal messaggio successivo.
 
 <a id="assembler"></a>
@@ -156,7 +156,7 @@ il solo modello.
   predefinita.
 - Dopo cinque risposte inutilizzabili di fila, o tre errori del provider di fila, la politica predefinita di copperlint
   esegue i passi rimanenti. *Let the model answer again* restituisce l'esecuzione al modello.
-- Un passo che fa aumentare il conteggio HARD viene annullato come ogni passo. Dopo due passi falliti su un cluster, o
+- Un passo che fa aumentare il conteggio HARD viene annullato, con lo stesso meccanismo di ogni altro passo. Dopo due passi falliti su un cluster, o
   quando il piano chiede una persona, la chat seleziona i componenti in KiCad e attende (vedi sotto).
 - Se il piano cambia durante un'esecuzione (l'ha modificato Claude Code, o tu), la chat dice che cosa è cambiato e prosegue
   con il nuovo piano.
@@ -191,14 +191,14 @@ Che cosa impedisce a un agente di rispondere al posto tuo, e che cosa no:
   del daemon registra ogni finestra aperta e ogni accesso con un breve id di accesso (mai il codice, il token, il cookie o
   il valore CSRF), e il registro dei passi del piano conserva quell'id di accesso su ogni risposta data come persona
   (`login`). Un accesso che non hai aperto tu compare lì.
-- La chat non tiene mai nulla che parli per te: il pulsante non passa dalla chat né dal suo modello, quindi non c'è nulla
+- La chat non conserva mai nulla che possa agire al posto tuo: il pulsante non passa dalla chat né dal suo modello, quindi non c'è nulla
   che possa finire in una richiesta al modello, in un risultato di strumento o in un log. Il modello sceglie soltanto un
   numero da un menu; la chat invia la sua scelta come risposta del modello (o della politica), che il piano rifiuta su
   questi passi.
 - Ogni risposta indica la card su cui è stata data: il suo id di passo, il suo hash del piano e il suo id di card. L'id della card cambia ogni volta che la card viene preparata di nuovo su un altro stato della scheda, piano o insieme di componenti trattenuti, quindi una risposta a una card non più corrente (il passo ha ricevuto risposta o è stato
   riprovato, il piano è cambiato, o da allora un componente si è spostato) viene rifiutata con un messaggio che chiede di
   rispondere di nuovo, e la chat mostra la card corrente. Premere due volte lo stesso pulsante non risponde due volte, e
-  solo la card a cui l'esecuzione è ferma ha pulsanti attivi; le card più vecchie nella chat restano nella cronologia
+  solo la card su cui l'esecuzione è ferma ha i pulsanti attivi; le card più vecchie nella chat restano nella cronologia
   con i pulsanti disattivati. La risposta di un agente tramite MCP può omettere l'id della card: risponde alla card
   così com'è nel momento in cui la risposta arriva.
 - Il nome del cluster sulla card è scritto da chi ha fatto il piano. Accanto ai pulsanti viene mostrato tra virgolette e
@@ -230,12 +230,12 @@ e lo dice.
 
 | Dati | Vanno a | Note |
 | --- | --- | --- |
-| I tuoi messaggi, i risultati degli strumenti (riferimenti dei componenti, posizioni, violazioni, suggerimenti, citazioni dai datasheet che il planner legge) | **solo** l'endpoint che hai scelto | la configurazione dice quando non è questo computer, e la chat inizia con un avviso che dice come (Tailscale, https o http semplice) |
+| I tuoi messaggi, i risultati degli strumenti (riferimenti dei componenti, posizioni, violazioni, suggerimenti, citazioni dai datasheet che il planner legge) | **solo** l'endpoint che hai scelto | la configurazione dice quando non è questo computer, e la chat inizia con un avviso che dice come (Tailscale, https o http in chiaro) |
 | Chiave API | l'endpoint, come intestazione della richiesta | tenuta nella memoria del daemon fino alla fine della chat, oppure letta dalla variabile che hai indicato; mai mostrata, registrata o scritta; il browser non la memorizza |
 | Servizio, endpoint, modello, ruolo, lunghezza del contesto, istruzioni | la memoria locale del tuo browser | così la chat successiva parte con essi |
 
 *What was sent* mostra le ultime 30 richieste della chat esattamente come sono partite: l'URL, i nomi delle intestazioni (non
-i loro valori), il corpo JSON e la sua dimensione in byte. La chat tiene anche un totale corrente di tutto ciò che ha inviato:
+i loro valori), il corpo JSON e la sua dimensione in byte. La chat tiene anche un totale cumulativo di tutto ciò che ha inviato:
 il numero di richieste, i byte, i token in ingresso e in uscita, l'endpoint e come viene raggiunto (`egress` nel riepilogo
 della chat). Nulla viene scritto su disco; la conversazione finisce con la chat o con il daemon.
 
@@ -244,7 +244,7 @@ della chat). Nulla viene scritto su disco; la conversazione finisce con la chat 
 La finestra usa questi endpoint del [daemon](daemon-mcp.md); può usarli anche uno script che possiede il bearer token del
 daemon, tranne quelli contrassegnati *window only*: sono azioni di una persona e accettano solo l'accesso della finestra,
 non il bearer token. Questo tiene fuori i client MCP e i modelli della chat; un programma che gira con il tuo utente può
-comunque aprire un accesso di finestra proprio (vedi [sopra](#a-step-that-waits-for-you)), cosa che il log del daemon
+comunque aprire un proprio accesso alla finestra (vedi [sopra](#a-step-that-waits-for-you)), cosa che il log del daemon
 registra.
 
 | Metodo e percorso | Fa |
