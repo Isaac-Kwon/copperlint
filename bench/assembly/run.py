@@ -3,6 +3,9 @@
     python -m bench.assembly [--bucket small|medium|large]... [--arm NAME]... [--board NAME]...
                              [--time-cap 120] [--out bench/results/local/assembly]
 
+``--time-cap`` is the scratch arm's placer cap. The assembly arm's steps stop on the plan's work budgets, so
+its rows (all but ``wall_s``) are the same on every run; only a row flagged ``time_capped`` is not.
+
 Timing runs take ``share/locks/bench.lock`` (one benchmark at a time machine-wide) and release it afterwards;
 when it stays held past ``--lock-wait`` the timings are skipped and the run says so.
 """
@@ -25,7 +28,7 @@ from typing import Any, Final
 
 from copperlint.tools.bench_prepare import prepare_board
 
-from .arms import ARMS, RunCfg
+from .arms import ARMS, ASSEMBLY_BOX_S, RunCfg
 from .boards import BUCKETS, ROOT, Case, bucket_of, discover, main_checkout
 
 SCHEMA: Final = "copperlint/assembly-bench@0"
@@ -200,7 +203,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--arm", action="append", choices=list(ARMS))
     ap.add_argument("--board", action="append")
     ap.add_argument("--seed", type=int, default=1)
-    ap.add_argument("--time-cap", type=float, default=120.0)
+    ap.add_argument("--time-cap", type=float, default=120.0, help="the scratch arm's placer cap, seconds")
     ap.add_argument("--max-candidates", type=int, default=2_000_000)
     ap.add_argument("--out", type=Path, default=DEFAULT_OUT)
     ap.add_argument("--lock-wait", type=float, default=600.0)
@@ -220,7 +223,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         "schema": SCHEMA,
         "when": stamp,
         "platform": platform.platform(),
-        "config": {"seed": a.seed, "time_cap_s": a.time_cap, "max_candidates": a.max_candidates},
+        "config": {
+            "seed": a.seed,
+            "time_cap_s": a.time_cap,
+            "max_candidates": a.max_candidates,
+            "assembly_box_s": ASSEMBLY_BOX_S,
+        },
         "rows": rows,
     }
     (a.out / f"{stamp}.json").write_text(json.dumps(doc, sort_keys=True, indent=2) + "\n", encoding="utf-8")

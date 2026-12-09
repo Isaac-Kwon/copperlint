@@ -73,6 +73,26 @@ the floor card notes that no site inside the region holds the body, and the fill
 no room where they were and stops for a person. `get_assembly view=summary` lists, under `regions`, the parts
 whose courtyard reaches out of their region (`outside`, worst first).
 
+## Work budgets
+
+`params` (in the spec, or a `params` edit op) may set how much search each step gets. Every step stops on its
+work budget, counted in candidate placements, so the same board, plan and seed give the same board on any machine;
+leave them alone unless a step needs more search.
+
+```yaml
+params:
+  split: {stage_budget: 200000, stage_time_cap_s: 3600}   # per placer run of a stage; safety stop, s
+  place: {settle_budget: 50000}                           # per settle of a floor candidate
+  work: {fill_budget: 400000, refine_budget: 1000000, part_budget: 4000}
+```
+
+`work.fill_budget` and `work.refine_budget` are the least the fill and each refine run get; both grow to
+`part_budget` candidates per part they handle. `work` is written into the plan (and hashed) only when it differs
+from these defaults. `split.stage_time_cap_s` is a wall-clock safety stop per stage or floor step, not the
+normal stop (an older plan file may still carry 30: set it to 3600 to make the plan reproducible). A step a
+safety stop cut is committed but flagged: its card note starts *stopped by time (not reproducible)* with
+`time_capped: true`, and `view=summary` and the `auto` result list it under `time_capped`.
+
 ## Mirrors
 
 A board with two identical channels has every part twice. Write one channel and declare the other a mirror:

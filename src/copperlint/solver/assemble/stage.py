@@ -1,8 +1,10 @@
 """``stage_cluster``: build one cluster in a slot beside the board (or in place) and judge it by the
 cluster-local lint (pure; deterministic per seed, a wall-clock cut result is flagged).
 
-The caller passes the clock (``clock=time.monotonic``); without one ``time_cap_s`` is ignored and the run is
-deterministic. The time cap holds for the whole stage (every placer run of it shares one deadline)."""
+Each placer run stops on ``budget`` candidates (the work budget: the result depends only on the inputs and the
+seed). ``time_cap_s`` is a wall-clock safety stop behind it: the caller passes the clock
+(``clock=time.monotonic``); without one ``time_cap_s`` is ignored and the run is deterministic. The time cap
+holds for the whole stage (every placer run of it shares one deadline)."""
 
 from __future__ import annotations
 

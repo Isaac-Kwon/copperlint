@@ -129,3 +129,29 @@ def test_the_placement_option_is_written_and_hashed_only_when_untrusted() -> Non
     assert from_doc({"placement": "trusted"}) == DEFAULT
     with pytest.raises(ParamError):
         from_doc({"placement": "random"})
+
+
+def test_the_work_budgets_are_written_and_hashed_only_when_changed() -> None:
+    from copperlint.intent.assembly.params import DEFAULT, ParamError, from_doc
+
+    # a plan written before the work budgets existed keeps its bytes and its hash
+    assert "work" not in DEFAULT.to_doc() and "work" not in DEFAULT.hash_form()
+    assert _hash(example()) == example()["plan_hash"]
+    p = from_doc({"work": {"fill_budget": 5000, "part_budget": 0}})
+    assert (p.work_fill_budget, p.work_refine_budget, p.work_part_budget) == (5000, 1_000_000, 0)
+    assert p.to_doc()["work"] == {"fill_budget": 5000, "refine_budget": 1_000_000, "part_budget": 0}
+    assert p.hash_form()["work"] == [5000, 1_000_000, 0] and from_doc(p.to_doc()) == p
+    assert from_doc({"work": {"fill_budget": 400_000}}) == DEFAULT
+    assert p.work_budget(p.work_fill_budget, 10) == 5000
+    assert DEFAULT.work_budget(DEFAULT.work_fill_budget, 800) == 3_200_000  # 4000 per part
+    for bad in ({"fill_budget": 0}, {"refine_budget": 1.5}, {"part_budget": -1}, {"time_cap_s": 10}):
+        with pytest.raises(ParamError):
+            from_doc({"work": bad})
+
+
+def test_the_stage_time_cap_is_a_safety_stop_and_old_values_are_kept() -> None:
+    from copperlint.intent.assembly.params import DEFAULT, from_doc
+
+    assert DEFAULT.split_stage_time_cap_ms == 3_600_000  # a safety stop: the work budgets end a step first
+    old = from_doc({"split": {"stage_time_cap_s": 30.0}})  # what plan files written before carry
+    assert old.split_stage_time_cap_ms == 30_000 and old.to_doc()["split"]["stage_time_cap_s"] == 30.0

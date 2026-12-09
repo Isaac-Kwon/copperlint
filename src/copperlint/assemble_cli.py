@@ -271,12 +271,17 @@ def assemble_board(ns: argparse.Namespace) -> dict[str, Any]:
         },
         "policy": ns.policy,
         "seed": int(final.get("params", {}).get("seed", 1)) if isinstance(final.get("params"), dict) else 1,
-        "steps": {k: res[k] for k in ("steps", "committed", "rolled_back", "skipped", "stopped")},
+        "steps": {
+            **{k: res[k] for k in ("steps", "committed", "rolled_back", "skipped", "stopped")},
+            "time_capped": len(res["time_capped"]),
+        },
         "clusters": {"total": len(clusters), "by_status": dict(sorted(counts.items())), "skipped": skipped},
         "parts_moved": len(moved),
         "hard": {"before": hard0, "after": hard1, "movable_before": movable0, "movable_after": movable1},
         "wall_s": round(wall, 3),
-        "time_capped": res["stopped"] == "cancelled",
+        # the run's --time-cap stopped it, or a step's wall-clock safety stop cut what it committed: either
+        # way the result depends on the machine's speed and load
+        "time_capped": res["stopped"] == "cancelled" or bool(res["time_capped"]),
     }
     (ns.out / "assembly-report.json").write_text(
         json.dumps(report, sort_keys=True, indent=2, ensure_ascii=False) + "\n",
@@ -306,8 +311,13 @@ def report_markdown(r: Mapping[str, Any]) -> str:
         f"- HARD findings: {h['before']} -> {h['after']}; involving a movable part: "
         f"{h['movable_before']} -> {h['movable_after']}",
         f"- Parts moved: {r['parts_moved']}",
-        f"- Time: {r['wall_s']} s" + (" (time cap reached)" if r["time_capped"] else ""),
+        f"- Time: {r['wall_s']} s" + (" (time cap reached)" if s["stopped"] == "cancelled" else ""),
     ]
+    if s.get("time_capped"):
+        lines.append(
+            f"- {s['time_capped']} steps stopped by their wall-clock safety stop: the result is not"
+            " reproducible"
+        )
     if s["stopped"] == "copper":
         lines.append(f"- {COPPER_STOP}")
     return "\n".join([*lines, ""])

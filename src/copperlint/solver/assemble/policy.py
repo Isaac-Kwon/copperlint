@@ -7,9 +7,10 @@ zero / false):
   ``attempts``: failed answers so far on this cluster;
 * every phase has the same cap: after ``MAX_ATTEMPTS`` failed answers (retries or steps the HARD gate rolled
   back) a stage or floor goes on to split or skip, never to accept or choose again;
-* ``time_capped`` / ``out_of_budget``: the step was cut by the wall clock or ran out of candidates. Only such
-  a step is retried: a step that ended on its own gives the same kind of answer again (another seed rarely
-  helps), so the policy goes on to split or skip at once;
+* ``time_capped`` / ``out_of_budget``: the step was cut by its wall-clock safety stop (rare; the result is not
+  reproducible) or ran out of its work budget of candidates. Only such a step is retried: a step that ended on
+  its own gives the same kind of answer again (another seed rarely helps), so the policy goes on to split or
+  skip at once;
 * stage: ``local_hard`` (count), ``members`` (count), ``kind`` (``leaf`` | ``block``);
 * floor: ``candidates``: list of ``{"index", "new_hard", "d_hard"}``; ``has_children``; ``evicted``: the
   candidates already pushed placed parts aside (a floor without a free site is retried once that way);

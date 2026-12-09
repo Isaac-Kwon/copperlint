@@ -1311,7 +1311,7 @@ function renderAsmStep() {
   if (v.held.length) box.append(el("p", { class: "asm-hint", text: `Held members that stay: ${v.held.join(", ")}` }));
   if (v.copper.length) box.append(el("p", { class: "asm-hint", text: `Stay where their tracks hold them (remove the tracks first to move them): ${v.copper.join(", ")}` }));
   if (v.note) box.append(el("p", { class: "muted", text: v.note }));
-  if (v.timeCapped) box.append(el("p", { class: "asm-hint", text: "The search stopped at its time cap; the result may improve with a retry." }));
+  if (v.timeCapped) box.append(el("p", { class: "asm-hint", text: "The search stopped at its wall-clock safety stop, not at its work budget: this result depends on the machine's speed and load, so it is not reproducible. A retry may improve it." }));
   if (v.candidates.length) {
     const table = el("table", { id: "asm-cands" }, el("thead", {}, el("tr", {}, ...["", "#", "At (mm)", "Rot", "dHARD", "dSoft", "New HARD", "Over slack", "Near"].map((t) => el("th", { text: t, scope: "col" })))));
     const tb = el("tbody");

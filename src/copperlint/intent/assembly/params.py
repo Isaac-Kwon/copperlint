@@ -28,11 +28,18 @@ PARAM_DOCS: Final[dict[str, str]] = {
     "fill puts in one leaf; twice it, the most parts outside any leaf a proposed sheet block may hold",
     "split.max_body_share": "(heuristic) widest share of the outline's shorter side a staged body may take; "
     "a proposed sheet block wider than that is split",
-    "split.stage_budget": "(heuristic) candidates one staging may spend",
-    "split.stage_time_cap_s": "(heuristic) safety-net wall clock per staging, seconds",
+    "split.stage_budget": "(heuristic) candidates each placer run of a staging may spend (a work budget: the "
+    "step's normal stop, the same on every machine)",
+    "split.stage_time_cap_s": "(heuristic) wall-clock safety stop per stage and floor step, seconds; the "
+    "work budgets end a step first. A step it cuts is flagged time_capped and is not reproducible",
     "place.k": "(heuristic) candidate sites offered per body",
     "place.sites_max": "(heuristic) cap on tried sites per body",
-    "place.settle_budget": "(heuristic) candidates one settle may spend",
+    "place.settle_budget": "(heuristic) candidates one settle may spend (a work budget)",
+    "work.fill_budget": "(heuristic) candidates the fill step may spend, at least (a work budget)",
+    "work.refine_budget": "(heuristic) candidates each placer run of the refine step may spend, at least (a "
+    "work budget)",
+    "work.part_budget": "(heuristic) the fill and refine budgets grow to this many candidates per part they "
+    "handle",
     "fill_with_slack": "placed bodies stay rigid during fill unless true",
     "interleave": "stage a root's subtree, then place it, before the next root",
     "seed": "base seed of the runner",
@@ -46,6 +53,9 @@ PARAM_DOCS: Final[dict[str, str]] = {
 }
 
 PLACEMENTS: Final = ("trusted", "untrusted")
+_WORK_DEFAULT: Final = {"fill_budget": 400_000, "refine_budget": 1_000_000, "part_budget": 4000}
+"""The ``work`` group's defaults (heuristic: the fill and refine budgets of the runner before they became
+parameters)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,7 +73,9 @@ class Params:
     split_start_parts: int = 12
     split_max_body_share_permille: int = 500
     split_stage_budget: int = 200_000
-    split_stage_time_cap_ms: int = 30_000
+    split_stage_time_cap_ms: int = 3_600_000
+    """A safety stop only (was the step's normal stop, 30 s, before the work budgets): plan files written
+    before keep their explicit value."""
     place_k: int = 5
     place_sites_max: int = 2000
     place_settle_budget: int = 50_000
@@ -71,6 +83,11 @@ class Params:
     interleave: bool = True
     seed: int = 1
     attach_netlist_glue: bool = False
+    work_fill_budget: int = _WORK_DEFAULT["fill_budget"]
+    work_refine_budget: int = _WORK_DEFAULT["refine_budget"]
+    work_part_budget: int = _WORK_DEFAULT["part_budget"]
+    """The ``work`` group: written and hashed only when one differs from these defaults, so plans without it
+    keep their bytes and hash."""
     placement: str = "trusted"
     """``untrusted``: the placement found carries no intent (see PARAM_DOCS); written and hashed only then, so
     plans without it keep their bytes and hash."""
@@ -81,6 +98,19 @@ class Params:
 
     def permille(self, stage: str) -> int:
         return dict(self.stage_slack)[stage]
+
+    def work_budget(self, base: int, parts: int) -> int:
+        """Candidates a fill or refine placer run over ``parts`` parts may spend: ``base`` (the fill's or the
+        refine's budget), or ``work.part_budget`` per part when that is more."""
+        return max(base, self.work_part_budget * parts)
+
+    def _work(self) -> dict[str, int]:
+        w = {
+            "fill_budget": self.work_fill_budget,
+            "refine_budget": self.work_refine_budget,
+            "part_budget": self.work_part_budget,
+        }
+        return w if w != _WORK_DEFAULT else {}
 
     def to_doc(self) -> dict[str, Any]:
         """File form, every field explicit, in the order of the contract."""
@@ -109,6 +139,7 @@ class Params:
             "attach_netlist_glue": self.attach_netlist_glue,
             **({"placement": self.placement} if self.placement != "trusted" else {}),
             "assemble_min_parts": self.assemble_min_parts,
+            **({"work": w} if (w := self._work()) else {}),
         }
 
     def hash_form(self) -> dict[str, Any]:
@@ -129,6 +160,7 @@ class Params:
             "seed": self.seed,
             "attach_netlist_glue": self.attach_netlist_glue,
             **({"placement": self.placement} if self.placement != "trusted" else {}),
+            **({"work": list(w.values())} if (w := self._work()) else {}),
         }
 
 
@@ -195,6 +227,7 @@ def from_doc(doc: Any, base: Params = DEFAULT) -> Params:
             "attach_netlist_glue",
             "placement",
             "assemble_min_parts",
+            "work",
         ),
     )
     p = base
@@ -249,6 +282,16 @@ def from_doc(doc: Any, base: Params = DEFAULT) -> Params:
             p = replace(
                 p, place_settle_budget=_int(s["settle_budget"], "params.place.settle_budget", 1, 10_000_000)
             )
+    if "work" in top:
+        s = _map(top["work"], "params.work", ("fill_budget", "refine_budget", "part_budget"))
+        if "fill_budget" in s:
+            p = replace(p, work_fill_budget=_int(s["fill_budget"], "params.work.fill_budget", 1, 100_000_000))
+        if "refine_budget" in s:
+            p = replace(
+                p, work_refine_budget=_int(s["refine_budget"], "params.work.refine_budget", 1, 100_000_000)
+            )
+        if "part_budget" in s:
+            p = replace(p, work_part_budget=_int(s["part_budget"], "params.work.part_budget", 0, 1_000_000))
     for name in ("fill_with_slack", "interleave", "attach_netlist_glue"):
         if name in top:
             p = replace(p, **{name: _bool(top[name], f"params.{name}")})

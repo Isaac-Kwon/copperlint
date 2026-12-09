@@ -30,6 +30,12 @@ not hold it. A track a person draws to its pad later, or a move by hand, holds i
 every part with a net that is not locked, held or mechanical, the run has nothing to move: the card is
 ``blocked: copper`` with a note and ``auto`` stops with ``copper``. To let the run move such a part, remove
 its tracks and vias first.
+
+Work budgets: every search stops on a count of candidates (the plan's ``split.stage_budget``,
+``place.settle_budget`` and ``work`` budgets), so a step's result depends only on the board, the plan and the
+seed. The wall clock is only a safety stop behind them (``split.stage_time_cap_s`` for a stage or floor step,
+``Assembler.max_step_cap_s`` for each fill and refine run). A step it cut is still committed, but flagged: the
+card's ``time_capped`` and note, its log entry, ``progress.time_capped``, ``summary`` and the ``auto`` result.
 """
 
 from __future__ import annotations
@@ -104,16 +110,9 @@ MOVABLE_MIN_PERMILLE: Final = 100
 """Below this share of movable parts the board is held (heuristic, A0.1)."""
 LOG_KEEP: Final = 50
 NEEDS_PERSON_FAILS: Final = 2
-FILL_BUDGET: Final = 400_000
-"""Candidate evaluations of the fill step (heuristic)."""
-REFINE_BUDGET: Final = 1_000_000
-"""Candidate evaluations of the refine step (heuristic)."""
-REFINE_CAP_FACTOR: Final = 2
-"""The refine step's wall-clock cap in stage time caps, at least (heuristic)."""
-PART_CAP_MS: Final = 250
-"""Fill and refine time caps grow by this much per part they handle (heuristic)."""
-PART_BUDGET: Final = 4000
-"""Fill and refine candidate budgets grow by this much per part they handle (heuristic)."""
+STEP_SAFETY_CAP_S: Final = 3600.0
+"""The fill's and the refine's wall-clock safety stop (heuristic): their work budgets (``params.work``) end
+them first; a step this stop cuts is flagged ``time_capped`` and is not reproducible."""
 LIFT_GAP_NM: Final = 20_000_000
 """How far beside the outline the refine repair lifts parts before it places them again (heuristic)."""
 TAB_STEPS: Final = 8
@@ -129,6 +128,9 @@ ANSWERS: Final[dict[str, list[str]]] = {
 }
 PHASES: Final = {"an": "anchor", "st": "stage", "fl": "floor", "fi": "fill", "re": "refine"}
 PAGE: Final = 20
+TIME_NOTE: Final = "stopped by time (not reproducible); "
+"""Note prefix of a step the wall-clock safety stop cut: its result depends on the machine's speed and
+load."""
 
 
 class AssemblyError(Exception):
@@ -403,8 +405,13 @@ class _Ctx:
 @dataclass
 class Assembler:
     backend: Backend
-    max_step_cap_s: float = 600.0
-    """Upper bound of the fill and refine time caps, which grow with the number of parts (heuristic)."""
+    max_step_cap_s: float = STEP_SAFETY_CAP_S
+    """Wall-clock safety stop of each placer run of the fill and the refine steps. Their work budgets (the
+    plan's ``work`` parameters, candidates scaled by part count) are the normal stop, so a result depends
+    only on the board, the plan and the seed; a run this stop cuts is flagged ``time_capped`` (not
+    reproducible)."""
+    clock: Callable[[], float] = field(default=time.monotonic, repr=False)
+    """The clock of the safety stops (tests pass a fast one to stand for a slow or loaded machine)."""
     _prep: _Prepared | None = field(default=None, repr=False)
 
     # ------------------------------------------------------------------ loading
@@ -841,7 +848,7 @@ class Assembler:
                 snap.ruleset,
                 snap.facts,
                 req,
-                clock=time.monotonic,
+                clock=self.clock,
             )
         except NoStagingSpace as exc:
             raise AssemblyError("no_staging_space", str(exc)) from exc
@@ -1089,7 +1096,7 @@ class Assembler:
             snap.ruleset,
             snap.facts,
             req,
-            clock=time.monotonic,
+            clock=self.clock,
         )
         ox, oy = snap.static.origin
         rows_c = [
@@ -1267,14 +1274,10 @@ class Assembler:
         res = place(
             snap.static, snap.placement if start is None else start, snap.routing, dict(snap.intent),
             snap.fab,
-            snap.ruleset, snap.facts, cfg, clock=time.monotonic,
+            snap.ruleset, snap.facts, cfg, clock=self.clock,
         )  # fmt: skip
         moved = [r for r in range(snap.placement.n) if _pose(res.placement, r) != _pose(snap.placement, r)]
         return res, self._new_hard(ctx, res.placement, moved)
-
-    def _cap(self, stage_cap_ms: int, factor: int, parts: int) -> float:
-        """A step's time cap: ``factor`` stage caps, or more for many parts, at most ``max_step_cap_s``."""
-        return min(self.max_step_cap_s, max(factor * stage_cap_ms, PART_CAP_MS * parts) / 1000.0)
 
     @staticmethod
     def _repair_rows(ctx: _Ctx, pl: Placement, pinned: set[int]) -> list[int]:
@@ -1357,8 +1360,9 @@ class Assembler:
                             tl.append((snap.static.footprints[r].key, x, y, plan.slack_nm(r, "fill") or 0))
             tethers = tuple(tl)
         res, new_hard = self._scoped_place(
-            ctx, mode=mode, scope=scope, tethers=tethers, budget=max(FILL_BUDGET, PART_BUDGET * len(scope)),
-            cap_s=self._cap(plan.params.split_stage_time_cap_ms, 1, len(scope)), seed=seed,
+            ctx, mode=mode, scope=scope, tethers=tethers,
+            budget=plan.params.work_budget(plan.params.work_fill_budget, len(scope)),
+            cap_s=self.max_step_cap_s, seed=seed,
         )  # fmt: skip
         poses = {r: _pose(res.placement, r) for r in res.moved}
         loosened = " with loosened bodies" if with_slack else ""
@@ -1393,11 +1397,18 @@ class Assembler:
         snap, plan = ctx.snap, ctx.plan
         pinned = _pinned_rows(snap)
         rows = [r for r in range(len(snap.static.footprints)) if r not in pinned]
-        cap = self._cap(plan.params.split_stage_time_cap_ms, REFINE_CAP_FACTOR, len(rows))
+        cap = self.max_step_cap_s
+        prm = plan.params
+
+        def budget(parts: int) -> int:
+            return prm.work_budget(prm.work_refine_budget, parts)
+
         res, new_hard = self._scoped_place(
             ctx, mode="improve", scope=[snap.static.footprints[r].key for r in rows], tethers=(),
-            budget=max(REFINE_BUDGET, PART_BUDGET * len(rows)), cap_s=cap, seed=seed,
+            budget=budget(len(rows)), cap_s=cap, seed=seed,
         )  # fmt: skip
+        # a run the safety stop cut makes the whole step not reproducible, whichever run's result is kept
+        capped = not res.deterministic
         repaired = False
         key = self._gate_key(ctx, res)
         # HARD left that moving one part at a time cannot clear (a large part with no free floor): place the
@@ -1413,9 +1424,9 @@ class Assembler:
             # only when it beats the start, which a crowded on-board start would always win)
             res2, nh2 = self._scoped_place(
                 ctx, mode="scratch", scope=[snap.static.footprints[r].key for r in again], tethers=(),
-                budget=max(REFINE_BUDGET, PART_BUDGET * len(again)), cap_s=cap, seed=seed,
-                start=_lifted(res.placement, again),
+                budget=budget(len(again)), cap_s=cap, seed=seed, start=_lifted(res.placement, again),
             )  # fmt: skip
+            capped = capped or not res2.deterministic
             key2 = self._gate_key(ctx, res2)
             if key2 < key:
                 res, key, new_hard, repaired = res2, key2, nh2, True
@@ -1431,8 +1442,9 @@ class Assembler:
             if stay:
                 res2, nh2 = self._scoped_place(
                     ctx, mode="improve", scope=[snap.static.footprints[r].key for r in rows if r not in stay],
-                    tethers=(), budget=max(REFINE_BUDGET, PART_BUDGET * len(rows)), cap_s=cap, seed=seed,
+                    tethers=(), budget=budget(len(rows)), cap_s=cap, seed=seed,
                 )  # fmt: skip
+                capped = capped or not res2.deterministic
                 key2 = self._gate_key(ctx, res2)
                 if (key2[0], nh2, key2) < (key[0], new_hard, key):
                     res, key, new_hard, repaired = res2, key2, nh2, False
@@ -1450,11 +1462,11 @@ class Assembler:
             "note": f"improve placement of {len(rows)} parts, bodies released; {len(poses)} moved"
                     + ("; HARD parts placed again" if repaired else ""),
         }  # fmt: skip
-        if not res.deterministic:
+        if capped:
             card["time_capped"] = True
-        view = {"phase": "refine", "attempts": n, "new_hard": new_hard, "time_capped": not res.deterministic}
+        view = {"phase": "refine", "attempts": n, "new_hard": new_hard, "time_capped": capped}
         return _Prepared(step_id, "refine", None, ("", "", "", ()), card, view, poses, rows=tuple(rows),
-                         time_capped=not res.deterministic, copper=tuple(_copper_refs(snap)))  # fmt: skip
+                         time_capped=capped, copper=tuple(_copper_refs(snap)))  # fmt: skip
 
     # ------------------------------------------------------------------ cards
 
@@ -1527,6 +1539,8 @@ class Assembler:
             "needs_person": _person_due(prog, prep.step_id.rsplit(":", 1)[0], view),
             "time_capped": bool(prep.time_capped), "note": prep.card.get("note", ""),
         }  # fmt: skip
+        if prep.time_capped:  # the wall-clock safety stop cut the step: say so first, the note may be cut
+            card["note"] = (TIME_NOTE + str(card["note"]))[:120]
         if dec.action == "choose" and dec.candidate is not None:
             card["default_index"] = dec.candidate
         if refs:
@@ -1684,6 +1698,10 @@ class Assembler:
         entry: dict[str, Any] = {"step_id": step_id, "answer": answer, "result": out["result"], "by": who}
         if login:
             entry["login"] = login
+        if prep.time_capped and out["result"] == "committed":
+            # the wall-clock safety stop cut what was committed: the board now depends on the machine's load
+            entry["time_capped"] = True
+            prog.setdefault("time_capped", []).append(step_id)
         prog["log"].append(entry)
         del prog["log"][:-LOG_KEEP]
         ctx.doc["progress"] = prog
@@ -1859,7 +1877,9 @@ class Assembler:
         self, max_steps: int, *, on_progress: Callable[[dict[str, Any]], None] | None = None,
         cancelled: Callable[[], bool] | None = None,
     ) -> dict[str, Any]:  # fmt: skip
-        """The default policy for up to ``max_steps`` steps."""
+        """The default policy for up to ``max_steps`` steps. ``time_capped`` lists the steps it committed
+        whose search the wall-clock safety stop cut (empty: the result depends only on the board, plan and
+        seed)."""
         res = {
             "steps": 0,
             "committed": 0,
@@ -1867,6 +1887,7 @@ class Assembler:
             "skipped": 0,
             "last_step_id": None,
             "stopped": "max_steps",
+            "time_capped": [],
         }
         for _ in range(max_steps):
             if cancelled is not None and cancelled():
@@ -1902,6 +1923,8 @@ class Assembler:
             res["last_step_id"] = card["step_id"]
             if out["result"] == "committed":
                 res["committed"] += 1
+                if card.get("time_capped"):  # committed a result the safety stop cut: not reproducible
+                    res["time_capped"].append(card["step_id"])
             elif out["result"] == "rolled_back":
                 res["rolled_back"] += 1
             elif out["result"] == "skipped":
@@ -1934,6 +1957,9 @@ class Assembler:
         }  # fmt: skip
         if ctx.plan.row_region:
             out["regions"] = self._region_summary(ctx)
+        capped = [str(s) for s in prog.get("time_capped") or []]
+        if capped:  # committed steps the wall-clock safety stop cut: the board is not reproducible
+            out["time_capped"] = {"steps": len(capped), "last": capped[-5:]}
         copper = _copper_refs(ctx.snap)
         if copper:  # parts no step moves: their tracks or vias hold them (remove those first to free one)
             out["copper_held"] = {"parts": len(copper), "refs": copper[:10]}

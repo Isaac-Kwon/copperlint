@@ -81,6 +81,33 @@ over the board edge on purpose counts only with what of it lies inside the board
 holds, the step says so and the fill waits for you rather than place a part outside. The summary lists the parts that
 lie outside their regions.
 
+## Same input, same board
+
+Every step stops on a *work budget*: the number of candidate placements its search may try, scaled by the number of
+parts for the fill and the refine. The same board, plan and seed therefore give the same board on any machine and
+under any load; a faster machine only gets there sooner. The budgets are plan parameters:
+
+| Parameter | Default | Meaning |
+| --- | --- | --- |
+| `split.stage_budget` | 200000 | candidates each placer run of a stage may try |
+| `place.settle_budget` | 50000 | candidates each settle of a floor candidate may try |
+| `work.fill_budget` | 400000 | candidates the fill may try, at least |
+| `work.refine_budget` | 1000000 | candidates each placer run of the refine may try, at least |
+| `work.part_budget` | 4000 | the fill and refine budgets grow to this many candidates per part they handle |
+| `split.stage_time_cap_s` | 3600 | wall-clock safety stop of a stage or floor step, seconds |
+
+Behind every step sits a wall-clock *safety stop* that only ends a search gone astray: `split.stage_time_cap_s` for
+a stage or floor step, a fixed hour for each placer run of the fill and the refine. When it fires, the step still applies the best result it found, but that result depends
+on the machine's speed and load, so it is not reproducible. It is never silent: the card says *stopped by time (not
+reproducible)* and has `time_capped: true`, the step's log entry is marked, `get_assembly view=summary` counts such
+steps under `time_capped`, and `auto` lists them under `time_capped`. Retry the step, or raise its work budget if it
+needs more.
+
+A plan file written before the work budgets carries `split.stage_time_cap_s: 30`, which was the stage's normal stop
+then. It is still honoured: on a large board or a busy machine it can cut stages (flagged as above). Set it to 3600
+with a `params` edit (`{"op": "params", "params": {"split": {"stage_time_cap_s": 3600}}}`) to make such a plan
+reproducible.
+
 ## The chat assembler role
 
 The chat in the window will get an assembler role that uses the same tools, so a local model can work through a plan
@@ -99,7 +126,8 @@ policy, and writes into the output folder:
 - the placed copy of the board;
 - the plan, `copperlint/assembly.yaml`;
 - a short report, `assembly-report.md` and `assembly-report.json`: steps, skipped clusters, HARD findings before and
-  after, and time.
+  after, and time. `time_capped` is true when `--time-cap` stopped the run or a step's safety stop cut it
+  (`steps.time_capped` counts those steps); the result is then not reproducible.
 
 | Option | Meaning |
 | --- | --- |

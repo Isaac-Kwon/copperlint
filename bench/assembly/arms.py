@@ -28,9 +28,11 @@ from copperlint.solver.place.constraints import build_constraints
 from .memory import MemoryBackend
 
 MAX_STEPS: Final = 2000
-ASSEMBLY_BOX: Final = 10
-"""The assembly arm's wall-clock box in scratch time caps: past it the remaining stage and floor steps are
-skipped (their parts go to fill), then fill and refine run as usual."""
+ASSEMBLY_BOX_S: Final = 7200.0
+"""The assembly arm's wall-clock safety box, seconds: past it the remaining stage and floor steps are skipped
+(their parts go to fill), then fill and refine run as usual. Every step ends on its work budget long before on
+a board of the bench's buckets, so a row is reproducible; a row the box cut says ``boxed`` (and
+``time_capped``) and is not."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -197,8 +199,10 @@ def _scratch(board: Path, cfg: RunCfg) -> dict[str, Any]:
 
 def _assembly(board: Path, cfg: RunCfg) -> dict[str, Any]:
     """The staged assembly run with the default policy (plan proposal, review skipped, ``auto`` to the end).
-    The plan's own caps apply per step (default parameters); the whole run is boxed at ``ASSEMBLY_BOX`` times
-    ``cfg.time_cap_s`` (then the clusters left are skipped, flagged ``boxed``)."""
+    Every step stops on the plan's work budgets (default parameters), so the row depends only on the board and
+    the seed; the runner's wall-clock safety stops, and the arm's ``ASSEMBLY_BOX_S`` over the whole run (then
+    the clusters left are skipped, flagged ``boxed``), only cut a run gone astray and flag the row
+    ``time_capped``. ``cfg.time_cap_s`` is the scratch arm's."""
     from copperlint.assembling import Assembler
 
     cfg.work.mkdir(parents=True, exist_ok=True)
@@ -221,7 +225,7 @@ def _assembly(board: Path, cfg: RunCfg) -> dict[str, Any]:
             break
         capped = capped or bool(card.get("time_capped"))
         phases[card["phase"]] = phases.get(card["phase"], 0) + 1
-        if card["phase"] in ("stage", "floor") and time.monotonic() - t0 > ASSEMBLY_BOX * cfg.time_cap_s:
+        if card["phase"] in ("stage", "floor") and time.monotonic() - t0 > ASSEMBLY_BOX_S:
             boxed = True
             _skip_open_clusters(be)  # one plan write; answering skip per step would prepare each next card
             asm = Assembler(be)
@@ -245,7 +249,7 @@ def _assembly(board: Path, cfg: RunCfg) -> dict[str, Any]:
         "hpwl_mm": hpwl_mm(out),
         "wall_s": round(wall, 2),
         "candidates": 0,
-        "time_capped": capped,
+        "time_capped": capped or boxed,
         "unplaceable": 0,
         "steps": sum(phases.values()),
         "phases": dict(sorted(phases.items())),
