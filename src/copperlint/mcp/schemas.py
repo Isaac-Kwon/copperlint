@@ -1126,6 +1126,7 @@ _ASM_CARD_KEYS = (
     "local",
     "candidates",
     "held_members",
+    "copper_held",
     "answers",
     "default",
     "default_index",

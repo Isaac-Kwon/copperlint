@@ -546,6 +546,13 @@ def _step_body(
             + ", ".join(held[:MAX_MEMBERS])
             + (f" +{len(held) - MAX_MEMBERS} more" if len(held) > MAX_MEMBERS else "")
         )
+    copper = [_clip(h, 16) for h in _seq(card.get("copper_held"))]
+    if copper:
+        lines.append(
+            "Held by their tracks (cannot move): "
+            + ", ".join(copper[:MAX_MEMBERS])
+            + (f" +{len(copper) - MAX_MEMBERS} more" if len(copper) > MAX_MEMBERS else "")
+        )
     if card.get("note"):
         lines.append("Note: " + _clip(card["note"], 80))
     lines.append("Options:")

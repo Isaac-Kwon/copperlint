@@ -310,3 +310,12 @@ def test_v3_step_says_whether_the_run_was_cut_short() -> None:
             assert ap.fit(
                 ap.system_text(style="v3"), ap.render_step(card, SUMMARY, menu, style="v3"), 8192, 512
             )[1]
+
+
+def test_a_card_names_the_parts_their_tracks_hold() -> None:
+    """A part the run never moves because its copper holds it is named, as a held part is; a card without
+    one reads as before."""
+    card = {**stage_card(hard=0), "copper_held": [f"C{i}" for i in range(1, 15)]}
+    text = _text(card)
+    assert "Held by their tracks (cannot move): C1, C2" in text
+    assert "Held by their tracks" not in _text(stage_card(hard=0))

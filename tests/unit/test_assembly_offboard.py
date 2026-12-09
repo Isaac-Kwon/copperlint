@@ -291,10 +291,13 @@ def test_floor_candidates_rank_as_fresh_keys_rank_them(tmp_path: Path, name: str
 def test_a_fixed_row_moved_in_a_floor_candidate_is_never_held(tmp_path: Path) -> None:
     """A floor candidate that names a locked lead at another pose: the commit leaves the lead where it is,
     and the body is stored from the poses committed, so no later step takes the lead for a part a person
-    moved (it would be added to ``progress.held``)."""
+    moved (it would be added to ``progress.held``). The routing is dropped: copper would hold the parts."""
     import numpy as np
 
+    from copperlint.core.model import Routing
+
     be = MemoryBackend.load(FIXTURES["i2c-moisture-sensor"], None)
+    be.routing = Routing()
     ic1 = next(i for i, fp in enumerate(be.static.footprints) if fp.ref == "IC1")
     locked = be.placement.locked.copy()
     locked[ic1] = True

@@ -1308,6 +1308,7 @@ function renderAsmStep() {
   }
   if (v.local) box.append(el("p", { id: "asm-local", text: `Local score: HARD ${v.local.hard}, soft ${fmt(v.local.soft, 2)}${v.local.byRule.length ? ` (${v.local.byRule.map((r) => `${r.rule} ${r.n}`).join(", ")})` : ""}` }));
   if (v.held.length) box.append(el("p", { class: "asm-hint", text: `Held members that stay: ${v.held.join(", ")}` }));
+  if (v.copper.length) box.append(el("p", { class: "asm-hint", text: `Stay where their tracks hold them (remove the tracks first to move them): ${v.copper.join(", ")}` }));
   if (v.note) box.append(el("p", { class: "muted", text: v.note }));
   if (v.timeCapped) box.append(el("p", { class: "asm-hint", text: "The search stopped at its time cap; the result may improve with a retry." }));
   if (v.candidates.length) {
