@@ -593,7 +593,8 @@ def check_plan(
             "all": len(rows_all),
             "mm2": mm2(area),
         }
-        reg = regions.get(grp.region) if isinstance(grp.region, str) else None
+        rid = _region_in_effect(plan, gid)
+        reg = regions.get(rid) if rid is not None else None
         ref_area = _region_area(reg, box) if reg is not None else box_area
         if ref_area:
             row["pct"] = round(100 * body / ref_area, 1)
@@ -734,6 +735,19 @@ ROWS: Final = ("none", "flagged", "all")
 def flagged(row: Mapping[str, Any]) -> bool:
     """A check row with something to act on: a flag or a warning (``misplaced_ok`` alone is not one)."""
     return bool(row.get("flags") or row.get("misplaced") or row.get("apart"))
+
+
+def _region_in_effect(plan: _Plan, gid: str) -> str | None:
+    """The region that holds a group: its own, else the nearest ancestor's (the runner reads it so)."""
+    cur: str | None = gid
+    seen: set[str] = set()
+    while cur is not None and cur in plan.groups and cur not in seen:
+        rid = plan.groups[cur].region
+        if isinstance(rid, str):
+            return rid
+        seen.add(cur)
+        cur = plan.groups[cur].parent
+    return None
 
 
 def _region_totals(

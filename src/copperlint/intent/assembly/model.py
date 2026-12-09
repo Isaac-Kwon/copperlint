@@ -11,6 +11,10 @@ Two hashes:
   review. It leaves out what the runner writes while it works (cluster ``status``, ``progress``), the
   ``changed`` stamp, the stored hashes and the display refs. ``propose_assembly``'s ``expected_doc_hash``
   compares with it, so a concurrent edit of any field is refused.
+
+A cluster's ``region`` holds it and everything under it: a cluster without one takes the nearest ancestor's
+(``Plan.cluster_region``), resolved when the plan is loaded, so the file and ``plan_hash`` carry only what was
+written. An edit that removes a cluster writes its region into the children that would lose it.
 """
 
 from __future__ import annotations
@@ -20,7 +24,7 @@ import hashlib
 import json
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Final
 
 import yaml
@@ -742,6 +746,14 @@ class Plan:
     """``(code, detail)`` sorted."""
     slack_table: Mapping[int, int]
     """Row to its effective slack in nm (before the stage multiplier)."""
+    cluster_region: Mapping[str, str] = field(default_factory=lambda: {})
+    """Cluster id to the region in effect: its own, else the nearest ancestor's (clusters with one only)."""
+    row_region: Mapping[int, str] = field(default_factory=lambda: {})
+    """Member row to the region in effect for its cluster (rows with one only)."""
+
+    def region_of(self, cid: str) -> str | None:
+        """The region that holds cluster ``cid``: its own, else the nearest ancestor's."""
+        return self.cluster_region.get(cid)
 
     def cluster(self, cid: str) -> Cluster | None:
         for c in self.clusters:
@@ -854,6 +866,18 @@ def load_plan(
                     break
                 cur = by_id.get(cur.parent) if cur.parent else None
             table[m.row] = value
+    cluster_region: dict[str, str] = {}
+    for c in clusters:  # by depth: a parent is resolved before its children
+        rid = c.region if c.region is not None else (cluster_region.get(c.parent) if c.parent else None)
+        if rid is not None:
+            cluster_region[c.id] = rid
+    row_region = {
+        m.row: cluster_region[c.id]
+        for c in clusters
+        if c.id in cluster_region
+        for m in c.members
+        if m.row is not None
+    }
     return Plan(
         doc=doc,
         params=params,
@@ -864,4 +888,6 @@ def load_plan(
         loose=loose,
         warnings=tuple(sorted(warnings)),
         slack_table=table,
+        cluster_region=cluster_region,
+        row_region=row_region,
     )

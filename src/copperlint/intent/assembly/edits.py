@@ -180,6 +180,34 @@ def _children(d: dict[str, Any], cid: str) -> list[dict[str, Any]]:
     return [c for c in d["clusters"] if c.get("parent") == cid]
 
 
+def _region_in_effect(d: dict[str, Any], cid: str | None) -> str | None:
+    """The region that holds cluster ``cid``: its own, else the nearest ancestor's (``model``)."""
+    by = _clusters(d)
+    seen: set[str] = set()
+    cur = by.get(cid) if cid is not None else None
+    while cur is not None and cur["id"] not in seen:
+        if cur.get("region") is not None:
+            return str(cur["region"])
+        seen.add(cur["id"])
+        parent = cur.get("parent")
+        cur = by.get(parent) if parent is not None else None
+    return None
+
+
+def _keep_region(d: dict[str, Any], kids: Sequence[dict[str, Any]], region: str | None, o: _Op) -> None:
+    """``kids`` leave a cluster whose region ``region`` held them: write it into those that would lose it
+    under their new parent, so removing or merging a group never frees its parts from its region."""
+    if region is None:
+        return
+    kept = [x["id"] for x in kids if x.get("region") is None and _region_in_effect(d, x["id"]) != region]
+    for x in kids:
+        if x["id"] in kept:
+            x["region"] = region
+    if kept:
+        o.touched |= set(kept)
+        o.extra["region_kept"] = sorted(kept)
+
+
 def _subtree(d: dict[str, Any], cid: str) -> set[str]:
     out = {cid}
     grew = True
@@ -340,11 +368,15 @@ def _remove(d: dict[str, Any], op: Mapping[str, Any], b: _Batch, o: _Op) -> None
         raise EditError("invalid_plan", "members_to must be parent or loose")
     parent_id = c.get("parent")
     o.touched |= {c["id"], *([parent_id] if parent_id else [])}
+    region = _region_in_effect(d, c["id"])
     d["clusters"] = [x for x in d["clusters"] if x is not c]
+    kids: list[dict[str, Any]] = []
     for x in d["clusters"]:
         if x.get("parent") == c["id"]:
             x["parent"] = parent_id
             o.touched.add(x["id"])
+            kids.append(x)
+    _keep_region(d, kids, region, o)
     parent = _clusters(d).get(parent_id) if to == "parent" and parent_id is not None else None
     if parent is not None:
         parent["members"].extend(c["members"])  # tie and via stay: the seed comes along
@@ -424,10 +456,12 @@ def _merge(d: dict[str, Any], op: Mapping[str, Any], b: _Batch, o: _Op) -> None:
         if not any(m["id"] == t["id"] for m in dst["members"]):
             dst["ties_lost"] = [x for x in dst.get("ties_lost") or [] if x["id"] != t["id"]] + [t]
     _merge_slack(dst, src.get("member_slack_mm"))
+    region = _region_in_effect(d, src["id"])
     kids = _children(d, src["id"])
     for x in kids:
         x["parent"] = dst["id"]
         o.touched.add(x["id"])
+    _keep_region(d, kids, region, o)
     if dst.get("seed") is None and not kids and not _children(d, dst["id"]):
         dst["seed"] = src.get("seed")
     d["clusters"] = [x for x in d["clusters"] if x is not src]
