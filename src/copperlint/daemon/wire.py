@@ -27,6 +27,8 @@ class Request:
     """``"none"``, ``"bearer"`` or ``"cookie"``."""
     csrf: str | None = None
     """The CSRF value of a cookie login (None for bearer or anonymous requests)."""
+    login_id: str | None = None
+    """The id of a cookie login (not a secret; None for bearer or anonymous requests)."""
 
     def header(self, name: str) -> str | None:
         return self.headers.get(name)

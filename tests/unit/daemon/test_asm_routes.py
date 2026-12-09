@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import pytest
@@ -57,13 +58,14 @@ def test_no_plan_is_a_clear_error(ui: Ui) -> None:
 def test_step_is_a_person_action(ui: Ui) -> None:
     sid, base, sess = live(ui)
     card = ui.get(base).json()
-    body = {"answer": "accept", "step_id": card["step_id"]}
+    body = {"answer": "accept", "step_id": card["step_id"], "expected_card": "card:0"}
     assert ui.run.request("POST", f"{base}/step", body=body).status == 403  # bearer only
     assert ui.send("POST", f"{base}/step", body, csrf=None).status in (401, 403)
     r = ui.post(f"{base}/step", body)
     assert r.status == 200 and r.json()["result"] == "committed"
     args, actor, source = [c for c in sess.asm_calls if c[0] == "step"][-1][1]
     assert (actor, source) == ("human:ui", "person") and args["answer"] == "accept"
+    assert args["expected_card"] == "card:0" and re.fullmatch(r"[0-9a-f]{8}", args["login"])  # the login's id
     assert ui.types("assembly")[-1]["counts"]["staged"] == 1
     stale = ui.post(f"{base}/step", body)
     assert stale.status == 409 and stale.json()["error"]["code"] == "stale_step"
@@ -75,6 +77,9 @@ def test_step_is_a_person_action(ui: Ui) -> None:
         {},
         {"answer": "dance", "step_id": "x"},
         {"answer": "accept"},
+        {"answer": "accept", "step_id": "x"},  # a person's answer names the card it was given on
+        {"answer": "accept", "step_id": "x", "expected_card": 7},
+        {"answer": "auto", "max_steps": 1, "expected_card": "card:0"},
         {"answer": "choose", "step_id": "x", "index": -1},
         {"answer": "choose", "step_id": "x", "index": True},
         {"answer": "auto", "max_steps": 0},
@@ -223,7 +228,7 @@ def test_which_assembly_routes_write(ui: Ui) -> None:
 
     card = ui.get(base).json()
     for tail, body, kind in (
-        ("/step", {"answer": "accept", "step_id": card["step_id"]}, "step"),
+        ("/step", {"answer": "accept", "step_id": card["step_id"], "expected_card": "card:0"}, "step"),
         ("/plan", {"ops": [{"op": "set", "cluster": "cl-2", "fields": {"slack_mm": 0.5}}]}, "plan"),
         ("/review", {"state": "skipped", "by": "Ann"}, "review"),
     ):

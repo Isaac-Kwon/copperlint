@@ -1,5 +1,5 @@
 ---
-translates: 49476ef7a7cc
+translates: 29a00b7f17cf
 ---
 
 # Vom Schaltplan zur platzierten Platine
@@ -141,7 +141,9 @@ Freigabeprotokoll neben der Intent-Datei (`design_intent.approvals.jsonl`) angeh
 `copperlint intent approve`.
 
 Freigeben, das Fertigerprofil wählen, einen Plan importieren und Datenblätter hinzufügen nimmt nur der eigene Login des
-Fensters an. Ein Coding-Agent, der den Daemon mit seinem Token erreicht, wird abgewiesen.
+Fensters an, nie das Token des Daemons. Damit wird ein Coding-Agent abgewiesen, der über MCP oder das Token arbeitet.
+Ein Programm, das unter Ihrem Benutzer läuft, hält das nicht auf: Es kann das Token lesen und einen eigenen
+Fenster-Login öffnen, den das Daemon-Log festhält (siehe [Sicherheit](daemon-mcp.md#sicherheit)).
 
 *Add datasheets* listet die wichtigen Bauteile mit und ohne gespeichertes Datenblatt. Laden Sie die PDF in Ihrem Browser
 herunter, drücken Sie neben dem Bauteil *Add its PDF* und wählen Sie die Datei: Die Bauteilnummer wird ausgefüllt. copperlint

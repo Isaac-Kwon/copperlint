@@ -366,3 +366,34 @@ def test_an_untrusted_placement_is_staged_fresh_and_locked_parts_stay(tmp_path: 
         assert "built in place" in notes
     else:
         assert "built in place" not in notes and notes
+
+
+def test_an_answer_to_a_card_prepared_before_a_hold_is_refused_as_stale(tmp_path: Path) -> None:
+    """A part of the waiting step is held after its card was prepared (as the window's hold does): an answer
+    that names no card id (an MCP client, the chat) is refused as stale, as after a board change, instead of
+    committing poses solved around other fixed parts. The card prepared again leaves the held part."""
+    from copperlint.assembling import AssemblyError
+
+    be = MemoryBackend.load(_board(tmp_path, "i2c-moisture-sensor", None))
+    asm = Assembler(be)
+    asm.propose(start="proposal", replace=False, ops=[FAST_PARAMS], expected=None, dry_run=False)
+    card = asm.card()
+    for _ in range(50):
+        if card["status"] != "ready" or (card["phase"] == "stage" and len(card["cluster"]["members"]) > 1):
+            break
+        assert asm.auto(1)["stopped"] in ("max_steps", "done")
+        card = asm.card()
+    assert card["phase"] == "stage", card
+    ref = card["cluster"]["members"][-1][0]
+    r = next(i for i, fp in enumerate(be.static.footprints) if fp.ref == ref)
+    be._snap = replace(be.snapshot(), frozen=frozenset({r}))  # pyright: ignore[reportPrivateUsage]
+    pl = be.placement
+    before = (int(pl.x[r]), int(pl.y[r]), int(pl.rot[r]))
+    with pytest.raises(AssemblyError) as exc:
+        asm.answer(card["step_id"], "accept", source="policy")
+    assert exc.value.code == "stale_state"
+    again = asm.card()
+    assert again["step_id"] == card["step_id"] and again["card_id"] != card["card_id"]
+    assert asm.answer(again["step_id"], "accept", source="policy")["result"] in ("committed", "rolled_back")
+    pl = be.placement
+    assert (int(pl.x[r]), int(pl.y[r]), int(pl.rot[r])) == before

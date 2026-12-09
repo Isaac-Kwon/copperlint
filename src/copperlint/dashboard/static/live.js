@@ -6,6 +6,7 @@ import { initTools, openTool } from "./tools.js";
 import {
   COLUMNS, PAGE_SIZE, REPORT_PAGE, MAX_REPORT_PAGES, accountingRow, boxOnPicture, chatArgsText,
   bulkBanner, chatExtras, chatJobTarget, chatNoticeExtra, chatQuick, chatRoleOptions, chatRunButtons, chatStepView, chatResultText, flowNextText, jobLines, connectionView, controlsState, endpointKind,
+  personAnswerError, personAnswers, personAnswersLive, personDefault,
   distinctRules, errorText, filterViolations, flowView, fmt, hitTest, jobLine, logEntryLine, lowMovable, newModel, overlayLayerOptions, pageOf,
   reduce, resultText, scoreView, selectedRowIds, sessionFromSearch, sessionLabel, sortViolations, trendLabel,
   trendSeries,
@@ -1272,7 +1273,7 @@ function renderAsmProgress() {
   const jobs = jobLines(S.jobIds, S.jobViews).filter((v) => /^Assembly/.test(v.text));
   for (const v of jobs) box.append(el("p", { class: "muted", text: v.text }));
   if (A.card?.needs_person || A.summary.needs_person || S.model.infos[sid()]?.assembly?.needs_person) {
-    const alert = el("div", { class: "alert bad", role: "alert", id: "asm-needs" }, el("span", { class: "grow", text: "Copperlint could not decide this step after repeated failures. Decide it below, or let copperlint decide." }));
+    const alert = el("div", { class: "alert bad", role: "alert", id: "asm-needs" }, el("span", { class: "grow", text: "This step takes a person's answer: copperlint failed there too often, or a region has no room for its parts. Decide it below, or take copperlint's pick as your answer." }));
     const focus = stepCluster(A.card?.step_id);
     if (focus) {
       const layer = info()?.overlays?.layer;
@@ -1346,6 +1347,15 @@ function renderAsmStep() {
       asmAct("asmStep", () => api.assemblyStep(sid(), b.body)).catch(() => {});
     });
     row.append(btn);
+  }
+  if (v.personPick) {
+    const pick = el("button", { type: "button", id: "asm-person-pick", class: "default", text: v.personPick.label, title: "Copperlint's pick for this step, sent as your answer" });
+    pick.addEventListener("click", () => {
+      A.chosen = null;
+      A.into = "";
+      asmAct("asmStep", () => api.assemblyStep(sid(), v.personPick.body)).catch(() => {});
+    });
+    row.append(pick);
   }
   box.append(row);
   if (v.auto) {
@@ -1642,6 +1652,9 @@ const CH = {
   presets: [], // services offered, from the daemon
   sentStep: "", // the step whose requests the "What was sent" window lists; empty: all
   sending: false, // a message is on its way (a second Enter must not send it twice)
+  waiting: null, // the latest needs_person item: the step the run waits at, for "Let copperlint decide"
+  answering: false, // your answer to a waiting step is on its way
+  personRows: [], // the answer buttons drawn on needs_person items: only the current wait's are enabled
 };
 
 function chatPrefs() {
@@ -1754,6 +1767,8 @@ function resetChatView() {
   CH.count = 0;
   CH.calls = {};
   CH.jobLines = {};
+  CH.waiting = null;
+  CH.personRows = [];
   clear($("chat-log"));
 }
 
@@ -1806,6 +1821,7 @@ async function chatSync() {
     } else {
       const node = chatItem(item);
       if (item.kind === "job" || item.kind === "job_end") CH.jobLines[item.job] = node;
+      if (item.role === "step" && item.kind === "needs_person") CH.waiting = item;
       log.append(node);
     }
     CH.count += 1;
@@ -1813,7 +1829,16 @@ async function chatSync() {
   if (atEnd) log.scrollTop = log.scrollHeight;
   clearTimeout(CH.poll);
   CH.poll = doc.status !== "idle" ? setTimeout(chatSync, 1000) : null;
+  refreshPersonRows();
   renderChat();
+}
+
+/** Enable the answer buttons of the card the run waits at only; every older card's stay disabled. */
+function refreshPersonRows() {
+  for (const row of CH.personRows) {
+    const live = !CH.answering && personAnswersLive(row.item, CH.waiting, CH.info);
+    for (const b of row.buttons) b.disabled = !live;
+  }
 }
 
 function chatItem(m) {
@@ -1865,6 +1890,17 @@ function chatStepItem(m) {
   const facts = [v.result && `result: ${v.result}`, v.hard, v.local, v.invalid ? `${v.invalid} invalid answer(s)` : ""].filter(Boolean);
   if (facts.length) box.append(el("div", { class: "meta", text: facts.join(" | ") }));
   if (v.reply) box.append(el("details", {}, el("summary", { text: "The model's reply" }), el("pre", { text: v.reply })));
+  const answers = personAnswers(m);
+  if (answers.length) {
+    const row = el("div", { class: "row-actions person-answers", role: "group", "aria-label": `Your answer to step ${v.stepId}` });
+    const buttons = answers.map((a) => el("button", { type: "button", class: a.isDefault ? "default" : "", text: a.label, title: a.isDefault ? "Copperlint's pick, sent as your answer" : "Your answer to this step", "data-answer": a.body.answer }));
+    buttons.forEach((btn, k) => btn.addEventListener("click", () => answerWaiting(answers[k].body, "resume", buttons)));
+    // drawn disabled: refreshPersonRows enables them when this is the card the run waits at
+    for (const b of buttons) b.disabled = true;
+    row.append(...buttons);
+    box.append(row);
+    CH.personRows.push({ item: m, buttons });
+  }
   if (v.stepId && m.kind === "step") {
     const sent = el("button", { type: "button", class: "link", text: "What was sent for this step" });
     sent.addEventListener("click", () => showSent(0, v.stepId));
@@ -1887,6 +1923,13 @@ function renderRun() {
   box.replaceChildren(...list.map((b) => {
     const btn = el("button", { type: "button", text: b.label, title: b.title, "data-run": b.action });
     btn.addEventListener("click", async () => {
+      if (b.person) {
+        // the run waits for you: copperlint's pick for that step goes out as your answer, then the run goes on
+        const body = personAnswersLive(CH.waiting, CH.waiting, CH.info) ? personDefault(CH.waiting) : null;
+        if (body) return answerWaiting(body, b.action === "decide" ? "resume" : "decide_rest", [btn]);
+        toast("The step on screen is not the one the run waits at. Press Resume to show the current step.", true);
+        return;
+      }
       btn.disabled = true;
       try {
         await api.chatRun(CH.id, b.action);
@@ -1897,6 +1940,47 @@ function renderRun() {
     });
     return btn;
   }));
+}
+
+/**
+ * Your answer to the step an assembler chat waits at: sent to the window-only step route as yours (the window's
+ * login; the chat and its model never hold it), then the chat is told to go on (`then`: resume or decide_rest).
+ * A card that is out of date (the board, the plan or the step changed since it was shown) is refused by the daemon;
+ * the chat then reads the card again and shows the current one (`refresh`: no step is taken).
+ */
+async function answerWaiting(body, then, buttons) {
+  const cid = CH.id;
+  const session = CH.info?.session ?? sid();
+  if (!cid || !session || CH.answering) return;
+  CH.answering = true;
+  for (const b of buttons) b.disabled = true;
+  try {
+    const res = await api.assemblyStep(session, body);
+    toast(resultText("asmStep", res));
+    try {
+      await api.chatRun(cid, then);
+    } catch (e) {
+      toast(errorText(e), true);
+    }
+  } catch (e) {
+    const err = personAnswerError(e);
+    toast(err.text, true);
+    if (!err.stale) for (const b of buttons) b.disabled = false; // a card's own buttons: refreshPersonRows decides
+    else {
+      try {
+        await api.chatRun(cid, "refresh");
+      } catch (e2) {
+        toast(errorText(e2), true);
+      }
+    }
+  } finally {
+    CH.answering = false;
+  }
+  if (S.tab === "asm") {
+    A.loadedAt = 0;
+    loadAssembly(true).then(renderAsm);
+  }
+  await chatSync();
 }
 
 function renderChat() {
