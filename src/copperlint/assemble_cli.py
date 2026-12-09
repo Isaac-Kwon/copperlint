@@ -307,9 +307,13 @@ def report_markdown(r: Mapping[str, Any]) -> str:
         f"{h['movable_before']} -> {h['movable_after']}",
         f"- Parts moved: {r['parts_moved']}",
         f"- Time: {r['wall_s']} s" + (" (time cap reached)" if r["time_capped"] else ""),
-        "",
     ]
-    return "\n".join(lines)
+    if s["stopped"] == "copper":
+        lines.append(f"- {COPPER_STOP}")
+    return "\n".join([*lines, ""])
+
+
+COPPER_STOP = "Tracks hold every part the run could move; remove those tracks in KiCad to let them move."
 
 
 def summary_text(r: Mapping[str, Any]) -> str:
@@ -319,7 +323,7 @@ def summary_text(r: Mapping[str, Any]) -> str:
         f"{s['rolled_back']} rolled back), stopped: {s['stopped']}\n"
         f"clusters {c['total']}, skipped {len(c['skipped'])}; parts moved {r['parts_moved']}\n"
         f"HARD {h['before']} -> {h['after']}   movable HARD {h['movable_before']} -> {h['movable_after']}   "
-        f"time {r['wall_s']} s\n"
+        f"time {r['wall_s']} s\n" + (f"{COPPER_STOP}\n" if s["stopped"] == "copper" else "")
     )
 
 

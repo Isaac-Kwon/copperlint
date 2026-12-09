@@ -35,6 +35,7 @@ test("progress text", () => {
   assert.equal(t, "todo 2, staged 1, placed 0, skipped 1, loose 4; next step stage:cl-1:1");
   assert.match(asmProgressText({ counts: {}, current: null }), /no step left/);
   assert.match(asmProgressText({ counts: {}, current: null, copper_held: { parts: 3, refs: ["C1"] } }), /no step left; 3 part\(s\) stay where their tracks hold them$/);
+  assert.match(asmProgressText({ counts: {}, current: "st:cl-1:1", blocked: "copper", copper_held: { parts: 5, refs: ["C1"] } }), /; stopped: nothing left to move; 5 part\(s\) stay where their tracks hold them$/);
 });
 
 const floor = {
@@ -79,6 +80,8 @@ test("the step card: merge needs a target, states without a step, needs_person",
   assert.match(asmCardView({ status: "preparing", job: "job-4" }).text, /job-4/);
   assert.match(asmCardView({ status: "blocked", blocked: "held" }).text, /held/);
   assert.match(asmCardView({ status: "blocked", blocked: "odd" }).text, /odd/);
+  const note = "5 parts stay where their tracks hold them; remove those tracks in KiCad to let them move";
+  assert.equal(asmCardView({ status: "blocked", blocked: "copper", note }).text, `Tracks hold every part copperlint could move, so the run stopped. ${note}.`);
   const np = asmCardView({ ...floor, needs_person: true });
   assert.equal(np.needsPerson, true);
   assert.match(np.needsPersonText, /cl-1/);

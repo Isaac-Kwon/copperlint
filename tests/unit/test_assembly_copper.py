@@ -11,9 +11,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from assembly_support import FAST_PARAMS, FIXTURES, stripped_text
+from assembly_support import FAST_PARAMS, FIXTURES, copper_freed, stripped_text
 
-from copperlint.assembling import Assembler
+from copperlint.assembling import Assembler, AssemblyError
 from copperlint.core.geometry import pad_center_on_board
 from copperlint.core.model import Routing, Track
 from copperlint.solver.place.constraints import copper_attached
@@ -26,9 +26,19 @@ from bench.assembly.memory import MemoryBackend  # noqa: E402
 Pose = tuple[int, int, int]
 
 
-def _routed(name: str, intent: dict[str, Any] | None = None) -> MemoryBackend:
-    """The fixture as found, with its routing."""
-    return MemoryBackend.load(FIXTURES[name], None, intent)
+FREED = {"n0183to2k": "R1", "i2c-moisture-sensor": "R9"}
+"""Both fixtures are fully routed: copper holds every part with a net, so the run would stop at once
+(``copper``). The tests remove the tracks on one part's pads, leaving a part the run may move (one the fill
+does not put back onto copper of its own nets, which would hold it again)."""
+
+
+def _routed(name: str, intent: dict[str, Any] | None = None, *, free: bool = True) -> MemoryBackend:
+    """The fixture as found, with its routing (less the copper on the ``FREED`` part's pads)."""
+    be = MemoryBackend.load(FIXTURES[name], None, intent)
+    if free:
+        be.routing = copper_freed(be.static, be.placement, be.routing, FREED[name])
+        be._snap = None  # pyright: ignore[reportPrivateUsage]
+    return be
 
 
 def _start(
@@ -84,8 +94,8 @@ def _skip_to(asm: Assembler, phase: str) -> dict[str, Any]:
 @pytest.mark.parametrize("placement", ["trusted", "untrusted"])
 @pytest.mark.parametrize("name", ["i2c-moisture-sensor", "n0183to2k"])
 def test_a_full_run_leaves_every_part_its_copper_holds(name: str, placement: str) -> None:
-    """The routed fixtures as found: a full run with the default policy moves none of the parts their copper
-    holds (22 of 24 on the sensor, 37 of 41 on n0183to2k), and the summary names them."""
+    """The routed fixtures (one part freed): a full run with the default policy moves none of the parts their
+    copper holds (21 of 24 on the sensor, 36 of 41 on n0183to2k), and the summary names them."""
     be = _routed(name)
     cu = _copper(be)
     assert len(cu) >= 20
@@ -149,7 +159,8 @@ def _stripped_with_track_on(tmp_path: Path, ref: str) -> MemoryBackend:
     x, y = (
         int(v) for v in pad_center_on_board(pad, int(pl.x[r]), int(pl.y[r]), int(pl.rot[r]), int(pl.side[r]))
     )
-    be.routing = Routing(tracks=(Track((x, y), (x + 1_000_000, y), 250_000, "F.Cu", pad.net),))
+    layer = "B.Cu" if int(pl.side[r]) else "F.Cu"  # the pad's own copper layer
+    be.routing = Routing(tracks=(Track((x, y), (x + 1_000_000, y), 250_000, layer, pad.net),))
     be._snap = None  # pyright: ignore[reportPrivateUsage]
     return be
 
@@ -283,4 +294,104 @@ def test_the_commit_never_moves_a_part_its_copper_holds() -> None:
     x, y, rot = before[r]
     prep.candidates = (replace(c0, poses={**c0.poses, r: (x + 5_000_000, y, rot)}), *prep.candidates[1:])
     assert asm.answer(card["step_id"], "choose", index=0, source="policy")["result"] == "committed"
+    assert _moved(be, before) == []
+
+
+@pytest.mark.parametrize("name", ["i2c-moisture-sensor", "n0183to2k"])
+def test_a_board_its_copper_holds_whole_stops_with_copper(name: str) -> None:
+    """The fixtures as found are fully routed: copper holds every part with a net (the rest are holes and
+    logos). The run has nothing to move, so the card is blocked with ``copper`` and a plain note instead of
+    walking empty steps to done; ``auto`` stops with ``copper``, a step answer is refused, nothing moves."""
+    be = _routed(name, free=False)
+    cu = _copper(be)
+    before = _poses(be, list(range(be.placement.n)))
+    asm = _start(be)
+    card = asm.card()
+    assert card["status"] == "blocked" and card["blocked"] == "copper", card
+    n = len(cu)
+    assert card["note"] == (
+        f"{n} parts stay where their tracks hold them; remove those tracks in KiCad to let them move"
+    )
+    assert card["copper_held"] == sorted(be.static.footprints[r].ref for r in cu)[:12]
+    res = asm.auto(400)
+    assert res["stopped"] == "copper" and res["steps"] == 0, res
+    assert asm.summary()["blocked"] == "copper"
+    with pytest.raises(AssemblyError) as exc:
+        asm.answer("st:x:1", "accept", source="policy")
+    assert "blocked: copper" in exc.value.message
+    assert _moved(be, before) == []
+
+
+def test_an_anchor_step_runs_before_the_copper_stop() -> None:
+    """Fully routed, with mounting hole H1 anchored elsewhere: the anchor step still puts H1 on its anchor
+    (it has no copper), then the run stops with ``copper``."""
+    anchors = [{"id": "A_H1", "status": "approved", "by": "human", "component": "H1", "at_mm": [130, 100]}]
+    be = _routed("n0183to2k", {"anchors": anchors}, free=False)
+    asm = _start(be)
+    card = asm.card()
+    assert card["phase"] == "anchor" and card["status"] == "ready", card
+    res = asm.auto(400)
+    assert res["stopped"] == "copper" and res["committed"] == 1, res
+
+
+def _stripped(tmp_path: Path) -> MemoryBackend:
+    src = FIXTURES["n0183to2k"]
+    path = tmp_path / src.name
+    path.write_text(stripped_text(src.read_text(encoding="utf-8")), encoding="utf-8", newline="")
+    return MemoryBackend.load(path)
+
+
+def test_stray_copper_on_the_board_never_holds_a_part_placed_over_it(tmp_path: Path) -> None:
+    """Every part beside the board and a grid of stray stubs on it (no net, or a net no pad has): the run
+    places parts over them, and none becomes held by that copper (it would be frozen for every later step)."""
+    from copperlint.solver.place.geom import outline_box
+
+    be = _stripped(tmp_path)
+    x0, y0, x1, y1 = outline_box(be.placement.outline)
+    step = 2_000_000
+    stubs: list[Track] = []
+    for k, y in enumerate(range(y0 + step, y1, step)):
+        for j, x in enumerate(range(x0 + step, x1, step)):
+            net = None if (j + k) % 2 else "stray"
+            layer = "F.Cu" if j % 2 else "B.Cu"
+            stubs.append(Track((x, y), (x + 300_000, y), 200_000, layer, net))
+    be.routing = Routing(tracks=tuple(stubs))
+    be._snap = None  # pyright: ignore[reportPrivateUsage]
+    asm = _start(be)
+    res = asm.auto(400)
+    assert res["stopped"] == "done", res
+    assert res["committed"] >= 10
+    assert _copper(be) == [] and "copper_held" not in asm.summary()
+
+
+def test_another_net_s_copper_never_holds_a_part_placed_over_it(tmp_path: Path) -> None:
+    """Every part beside the board except U3, back at its pose with a +5V stub on its pad (on the pad's
+    layer): U3 is held and stays, the run places the rest around it, and no other part becomes held (before,
+    the floor put J1's GND through-hole pad over the +5V stub and J1 was frozen for every later step)."""
+    src = MemoryBackend.load(FIXTURES["n0183to2k"])
+    be = _stripped(tmp_path)
+    u3 = _row(be, "U3")
+    pl = be.placement
+    x, y, rot = pl.x.copy(), pl.y.copy(), pl.rot.copy()
+    x[u3], y[u3], rot[u3] = src.placement.x[u3], src.placement.y[u3], src.placement.rot[u3]
+    be.placement = replace(pl, x=x, y=y, rot=rot)
+    pl = be.placement
+    pad = be.static.footprints[u3].pads[0]
+    px, py = (
+        int(v)
+        for v in pad_center_on_board(pad, int(pl.x[u3]), int(pl.y[u3]), int(pl.rot[u3]), int(pl.side[u3]))
+    )
+    layer = "B.Cu" if int(pl.side[u3]) else "F.Cu"
+    be.routing = Routing(tracks=(Track((px, py), (px + 200_000, py), 200_000, layer, pad.net),))
+    be._snap = None  # pyright: ignore[reportPrivateUsage]
+    assert _copper(be) == [u3]
+    before = _poses(be, [u3])
+    asm = _start(be, "untrusted")
+    for _ in range(300):
+        card = asm.card()
+        if card["status"] != "ready":
+            break
+        assert asm.auto(1)["stopped"] in ("max_steps", "done")
+        assert _copper(be) == [u3], card["step_id"]
+    assert asm.card()["status"] == "done"
     assert _moved(be, before) == []

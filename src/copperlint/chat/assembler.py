@@ -700,6 +700,8 @@ class AssemblerRun:
             "held": "Only some parts can move; see the banner at the top of the window (hold or leave the "
             "bulk change, or Release all holds). " + note,
             "no_outline": "Draw the outline in KiCad, then press Continue.",
+            "copper": "Tracks hold every part copperlint could move, so the assembly stopped. "
+            + (f"{note}." if note else "Remove those tracks in KiCad to let them move, then press Continue."),
             "no_plan": "Make a plan in the Assembly tab, or ask Claude Code to plan; then press Continue.",
         }.get(reason, f"The assembly is blocked ({reason or 'unknown'}). {note}")
         self._notice("blocked", text.strip(), reason=reason)

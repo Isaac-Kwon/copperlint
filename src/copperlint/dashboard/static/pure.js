@@ -885,7 +885,8 @@ export function asmProgressText(summary) {
   bits.push(`loose ${summary.loose ?? 0}`);
   const cu = summary.copper_held;
   const copper = cu?.parts ? `; ${cu.parts} part(s) stay where their tracks hold them` : "";
-  return `${bits.join(", ")}${summary.current ? `; next step ${summary.current}` : "; no step left"}${copper}`;
+  const next = summary.blocked === "copper" ? "; stopped: nothing left to move" : summary.current ? `; next step ${summary.current}` : "; no step left";
+  return `${bits.join(", ")}${next}${copper}`;
 }
 
 const PHASES = { stage: "Stage the cluster beside the board", floor: "Place the staged cluster on the board", fill: "Place the loose parts" };
@@ -893,6 +894,7 @@ const BLOCKED = {
   no_plan: "There is no plan yet. Make one from the proposal first.",
   no_outline: "The board has no outline, so there is nowhere to stage clusters.",
   held: "Most parts are held or locked, so there is little to move. Release holds first.",
+  copper: "Tracks hold every part copperlint could move, so the run stopped.",
 };
 const BUTTONS = { accept: "Accept", choose: "Place at the chosen candidate", retry: "Retry", split: "Split", skip: "Skip", merge_into: "Merge into..." };
 
@@ -911,6 +913,7 @@ export function asmCardView(card, { chosen = null, into = "" } = {}) {
   }
   if (card.status === "blocked") {
     v.text = BLOCKED[card.blocked] ?? `The next step is blocked: ${card.blocked ?? "unknown reason"}.`;
+    if (card.blocked === "copper" && card.note) v.text += ` ${card.note}.`;
     return v;
   }
   if (card.status === "done") {

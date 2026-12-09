@@ -9,7 +9,7 @@ from typing import Any
 import numpy as np
 
 from copperlint.core.geometry import pad_box_on_board, point_in
-from copperlint.core.model import BoardStatic, Placement, Polygon, Routing
+from copperlint.core.model import BoardStatic, Pad, PadKind, Placement, Polygon, Routing
 from copperlint.core.units import deg_to_mdeg, div_round, mm_to_nm
 from copperlint.rules.builtin._intent import approved
 from copperlint.rules.builtin.hard_anchor import Anchor, parse_anchors
@@ -174,26 +174,55 @@ def _area(static: BoardStatic, row: int) -> int:
     return best
 
 
+_SIDE_SWAP = {"F.Cu": "B.Cu", "B.Cu": "F.Cu"}
+
+
+def _pad_copper_layers(pad: Pad, side: int) -> frozenset[str] | None:
+    """Copper layers of a pad on the board; ``None`` for a pad on every copper layer (plated through-hole,
+    ``*.Cu``). A bottom part's ``F.Cu`` pad is on ``B.Cu``."""
+    if pad.kind is PadKind.THT or "*.Cu" in pad.layers:
+        return None
+    names = (n for n in pad.layers if n.endswith(".Cu"))
+    return frozenset(_SIDE_SWAP.get(n, n) if side == 1 else n for n in names)
+
+
 def copper_attached(static: BoardStatic, placement: Placement, routing: Routing) -> set[int]:
-    """Rows with a track / arc end point or via centre inside one of their pad boxes."""
-    pts: list[tuple[int, int]] = []
+    """Rows their copper holds: a track or arc end point, or a via centre, inside one of their pad boxes, on
+    the pad's own net (copper or pad without a net never holds) and on a layer of the pad (a via, a plated
+    through-hole pad and a ``*.Cu`` pad span every layer). Zones never hold. Stray or other-net copper under
+    a pad does not hold the part, so a part placed over it stays movable."""
+    by_net: dict[str, list[tuple[int, int, str | None]]] = {}
     for t in routing.tracks:
-        pts += [t.start, t.end]
+        if t.net is not None:
+            by_net.setdefault(t.net, []).extend(((*t.start, t.layer), (*t.end, t.layer)))
     for a in routing.arcs:
-        pts += [a.start, a.end]
-    pts += [v.at for v in routing.vias]
-    if not pts:
+        if a.net is not None:
+            by_net.setdefault(a.net, []).extend(((*a.start, a.layer), (*a.end, a.layer)))
+    for v in routing.vias:
+        if v.net is not None:
+            by_net.setdefault(v.net, []).append((*v.at, None))
+    if not by_net:
         return set()
-    arr = np.array(pts, dtype=np.int64)
+    arrs = {
+        net: (np.array([(x, y) for x, y, _ in pts], dtype=np.int64), [lay for _, _, lay in pts])
+        for net, pts in by_net.items()
+    }
     found: set[int] = set()
     for i, fp in enumerate(static.footprints):
         x, y = int(placement.x[i]), int(placement.y[i])
         rot, side = int(placement.rot[i]), int(placement.side[i])
         for pad in fp.pads:
+            if pad.net is None or pad.kind is PadKind.NPTH or pad.net not in arrs:
+                continue
+            arr, lays = arrs[pad.net]
+            on = _pad_copper_layers(pad, side)
             box = pad_box_on_board(pad, x, y, rot, side)
             lo, hi = box.pts.min(axis=0), box.pts.max(axis=0)
             inside = (arr[:, 0] >= lo[0]) & (arr[:, 0] <= hi[0]) & (arr[:, 1] >= lo[1]) & (arr[:, 1] <= hi[1])
             for k in np.flatnonzero(inside).tolist():  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+                lay = lays[k]
+                if on is not None and lay is not None and lay not in on:
+                    continue
                 if point_in((int(arr[k, 0]), int(arr[k, 1])), box) >= 0:
                     found.add(i)
                     break
@@ -227,6 +256,19 @@ def _rot_sets(
         base = int(placement.rot[i]) % step
         out.append(tuple(base + k * step for k in range(360_000 // step)))
     return tuple(out)
+
+
+def mechanical_rows(static: BoardStatic, facts: Mapping[str, Any]) -> set[int]:
+    """Rows the placer keeps in place unless ``move_mechanical``: a ``mechanical`` role in the facts, a
+    board-only footprint, or one with no pads and no courtyard."""
+    roles = {str(c["id"]): str(c.get("role", "")) for c in facts.get("components", ())}
+    return {
+        i
+        for i, fp in enumerate(static.footprints)
+        if roles.get(fp.key) == "mechanical"
+        or "board_only" in fp.attributes
+        or (not fp.pads and not fp.courtyard_mount and not fp.courtyard_opposite)
+    }
 
 
 def build_constraints(
@@ -266,15 +308,9 @@ def build_constraints(
     for i, fp in enumerate(static.footprints):
         if fp.edge_tab is not None:
             why[i].add("edge_tab")  # stage 0 puts it on the edge; the later stages test sites it hangs over
-    roles = {str(c["id"]): str(c.get("role", "")) for c in facts.get("components", ())}
     if not config.move_mechanical:
-        for i, fp in enumerate(static.footprints):
-            if (
-                roles.get(fp.key) == "mechanical"
-                or "board_only" in fp.attributes
-                or (not fp.pads and not fp.courtyard_mount and not fp.courtyard_opposite)
-            ):
-                why[i].add("mechanical")
+        for i in mechanical_rows(static, facts):
+            why[i].add("mechanical")
     if not config.move_routed and (routing.tracks or routing.arcs or routing.vias):
         for i in copper_attached(static, placement, routing):
             why[i].add("routed_copper")
