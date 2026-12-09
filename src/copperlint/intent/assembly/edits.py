@@ -738,11 +738,11 @@ def carry_over(old: Mapping[str, Any] | None, new: dict[str, Any]) -> list[str]:
     clusters nested with the same parts pair up by depth, inner with inner and outer with outer. A matched
     cluster keeps a ``todo`` or ``skipped`` status. It keeps ``staged`` or ``placed``, and its progress
     entries (body, attempts, fails, seeds, renamed to the new id), only when it is unchanged as a whole: the
-    same seed, region, slack and per-member slack, and every cluster below it matched and unchanged the same
-    way, child for child. Otherwise it starts over at ``todo`` without its body: a placed body over parts
-    the runner would stage again would leave them beside the outline and read the runner's own moves as a
-    person's. Returns the ids of old staged or placed clusters that start over. Board holds (``held``) and
-    the run's seed and log stay."""
+    same seed, slack and per-member slack, the same region holding it (its own or inherited, drawn the
+    same), and every cluster below it matched and unchanged the same way, child for child. Otherwise it
+    starts over at ``todo`` without its body: a placed body over parts the runner would stage again would
+    leave them beside the outline and read the runner's own moves as a person's. Returns the ids of old
+    staged or placed clusters that start over. Board holds (``held``) and the run's seed and log stay."""
     if not old:
         return []
     old_parts, old_depth = _part_sets(old)
@@ -780,6 +780,7 @@ def carry_over(old: Mapping[str, Any] | None, new: dict[str, Any]) -> list[str]:
                 o is not None
                 and depth <= model.MAX_DEPTH
                 and all(_same(old_by[o].get(f), new_by[n].get(f)) for f in _KEPT_FIELDS)
+                and _region_held(old, o) == _region_held(new, n)
                 and {rename.get(k) for k in old_kids[o]} == new_kids[n]
                 and all(unchanged(k, depth + 1) for k in new_kids[n])
             )
@@ -826,8 +827,18 @@ def carry_over(old: Mapping[str, Any] | None, new: dict[str, Any]) -> list[str]:
     )
 
 
-_KEPT_FIELDS: Final = ("seed", "region", "slack_mm", "member_slack_mm")
-"""Fields that must not change for a staged or placed cluster to stay so across a replace."""
+_KEPT_FIELDS: Final = ("seed", "slack_mm", "member_slack_mm")
+"""Fields that must not change for a staged or placed cluster to stay so across a replace (and the region
+that holds it, see ``_region_held``)."""
+
+
+def _region_held(d: Mapping[str, Any], cid: str) -> tuple[str, Any] | None:
+    """The region in effect for ``cid`` (its own, else the nearest ancestor's) with its definition: a placed
+    body stays only while the same region, drawn the same way, holds it."""
+    rid = _region_in_effect({"clusters": list(d.get("clusters") or [])}, cid)
+    if rid is None:
+        return None
+    return (rid, next((r for r in d.get("regions") or [] if r.get("id") == rid), None))
 
 
 def _same(a: Any, b: Any) -> bool:

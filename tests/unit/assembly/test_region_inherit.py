@@ -141,3 +141,39 @@ def test_merging_a_regioned_group_reports_the_members_that_leave_its_region() ->
     same = [*ops[:1], {"op": "set", "cluster": "dst", "fields": {"region": "east"}}, ops[1]]
     _after, results = apply_ops(out, same, static, intent, "person")
     assert results[2]["ok"] and "region_lost" not in results[2]
+
+
+def test_a_replaced_plan_restarts_a_placed_group_whose_region_in_effect_changed() -> None:
+    """carry_over keeps a placed leaf only while the same region holds it: its parent's region (inherited,
+    nothing written on the leaf) changing, or the region redrawn, starts it over; writing the inherited
+    region onto the leaf keeps it."""
+    from copy import deepcopy
+
+    from copperlint.intent.assembly.edits import carry_over
+
+    static, intent, doc, ids = _setup()
+    old, _ = _block(static, intent, doc, ids)
+    leaf = ids["U1"]
+    for c in old["clusters"]:
+        if c["id"] == leaf:
+            c["status"] = "placed"
+
+    def replaced(change: Any) -> str:
+        new = deepcopy(old)
+        change(new)
+        carry_over(old, new)
+        return next(c["status"] for c in new["clusters"] if c["id"] == leaf)
+
+    def to_west(d: dict[str, Any]) -> None:
+        next(c for c in d["clusters"] if c["id"] == "blk")["region"] = "west"
+
+    def redraw(d: dict[str, Any]) -> None:
+        next(r for r in d["regions"] if r["id"] == "east")["edge_band"] = {"edge": "E", "depth_mm": 20}
+
+    def write_it(d: dict[str, Any]) -> None:
+        next(c for c in d["clusters"] if c["id"] == leaf)["region"] = "east"
+
+    assert replaced(lambda d: None) == "placed"
+    assert replaced(to_west) == "todo"
+    assert replaced(redraw) == "todo"
+    assert replaced(write_it) == "placed"
