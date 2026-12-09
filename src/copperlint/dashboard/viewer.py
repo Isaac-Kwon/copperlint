@@ -1,8 +1,9 @@
 """The report viewer: static files plus a thin wrapper that opens a report through the daemon.
 
 The viewer no longer has its own server. ``view`` checks the report, makes sure the daemon runs,
-opens the report as a read-only session and opens a one-time launch URL (code -> cookie), so no
-long-lived secret appears in a URL.
+opens the report as a read-only session and asks the daemon to open the window: the daemon puts a one-time
+launch link (code -> cookie) in the browser itself, so neither a long-lived secret nor the link reaches the
+command's output.
 """
 
 from __future__ import annotations
@@ -21,7 +22,7 @@ def load_report(path: Path) -> bytes:
     return data
 
 
-def view(report: Path, open_browser: bool = True) -> int:
+def view(report: Path) -> int:
     try:
         load_report(report)
     except (OSError, ValueError) as err:
@@ -29,4 +30,4 @@ def view(report: Path, open_browser: bool = True) -> int:
         return 2
     from copperlint.daemon.cli import open_ui
 
-    return open_ui(report, open_browser=open_browser, print_only=not open_browser)
+    return open_ui(report)

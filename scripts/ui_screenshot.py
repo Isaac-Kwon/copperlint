@@ -10,8 +10,10 @@ from __future__ import annotations
 
 import base64
 import importlib.util
+import io
 import json
 import os
+import re
 import secrets
 import shutil
 import socket
@@ -127,7 +129,20 @@ def load_fake() -> Any:
     return mod
 
 
-def start_daemon(tmp: Path) -> tuple[Any, Any, str]:
+class Console(io.StringIO):
+    """The daemon's console in ``--launch-url-on-console`` mode: the window link is read from it."""
+
+    def link(self) -> str:
+        m = re.search(r"http://127\.0\.0\.1:\d+/launch\?code=[A-Za-z0-9_-]+", self.getvalue())
+        if m is None:
+            raise RuntimeError("the daemon printed no window link")
+        return m.group(0)
+
+
+def start_daemon(tmp: Path) -> tuple[Any, Any, str, Console]:
+    """The daemon in this process (it serves the fake KiCad session, which a separate ``serve`` process could
+    not), in ``--launch-url-on-console`` mode: asking for a window prints the link on ``console`` and opens no
+    browser."""
     from copperlint.daemon.runtime import Config, Paths
     from copperlint.daemon.server import DaemonServer
     from copperlint.daemon.service import Daemon
@@ -135,10 +150,12 @@ def start_daemon(tmp: Path) -> tuple[Any, Any, str]:
     fake = load_fake()
     paths = Paths(tmp / "run", tmp / "data", tmp / "config.toml")
     daemon = Daemon(paths, Config(), instance_id="shot", session_factory=fake.create_live_fake)
+    daemon.kicad_instances = lambda: {"instances": [], "probing": False}  # never probe a real KiCad
     token = secrets.token_urlsafe(32)
-    server = DaemonServer(daemon, token)
+    console = Console()
+    server = DaemonServer(daemon, token, launch_url_on_console=True, console=console)
     server.start_in_thread()
-    return daemon, server, token
+    return daemon, server, token, console
 
 
 def api(server: Any, token: str, method: str, path: str, body: dict[str, Any] | None = None) -> Any:
@@ -213,11 +230,12 @@ def main(argv: list[str]) -> int:
         print("no Edge / Chrome found")
         return 2
     tmp = Path(tempfile.mkdtemp(prefix="copperlint-shot-"))
-    daemon, server, token = start_daemon(tmp)
+    daemon, server, token, console = start_daemon(tmp)
     api(server, token, "POST", "/api/v1/sessions", {"mode": "live", "kicad_socket": "ipc://fake"})
     sess = daemon.get_session("s1")
     dress_session(daemon, sess)
-    code = api(server, token, "POST", "/api/v1/launch-code", {"session": "s1"})["code"]
+    api(server, token, "POST", "/api/v1/window", {"session": "s1"})
+    link = console.link()
 
     port = 9300 + secrets.randbelow(500)
     proc = subprocess.Popen(
@@ -254,7 +272,7 @@ def main(argv: list[str]) -> int:
             {"width": 1600, "height": 1000, "deviceScaleFactor": 1, "mobile": False},
             events,
         )
-        ws.call("Page.navigate", {"url": f"http://127.0.0.1:{server.port}/launch?code={code}"}, events)
+        ws.call("Page.navigate", {"url": link}, events)
         ws.pump(4.0, events)
         # events from KiCad after the page is up: selection of the first violation's parts, an agent step
         v = next(v for v in sess.report(drc=False)["body"]["violations"] if v.get("refs"))
@@ -281,6 +299,17 @@ def main(argv: list[str]) -> int:
                 ws.pump(1.0, events)
             png = ws.call("Page.captureScreenshot", {"format": "png"}, events)["data"]
             (out / f"{name}.png").write_bytes(base64.b64decode(png))
+        # another browser logs in: the window shows a notice, and the Active logins list
+        other = server.auth.new_launch_code("s1")
+        urllib.request.urlopen(f"http://127.0.0.1:{server.port}/launch?code={other}", timeout=10).read()
+        ws.pump(1.5, events)
+        png = ws.call("Page.captureScreenshot", {"format": "png"}, events)["data"]
+        (out / "live-login-notice.png").write_bytes(base64.b64decode(png))
+        ws.call("Runtime.evaluate", {"expression": "document.getElementById('logins-btn').click()"}, events)
+        ws.pump(1.0, events)
+        png = ws.call("Page.captureScreenshot", {"format": "png"}, events)["data"]
+        (out / "live-logins.png").write_bytes(base64.b64decode(png))
+        ws.call("Runtime.evaluate", {"expression": "document.getElementById('logins-close').click()"}, events)
         ws.call(
             "Runtime.evaluate",
             {

@@ -43,6 +43,7 @@
     <button id="b-pause" type="button">Pause agents</button>
     <button id="b-resume" type="button">Resume agents</button>
     <button id="theme-btn2" type="button" title="Toggle dark / light">Theme</button>
+    <button id="logins-btn" type="button" aria-haspopup="dialog" title="Browsers logged in to copperlint (a)">Logins</button>
     <button id="help-btn" type="button" aria-haspopup="dialog">Keys</button>
   </header>
   <div id="alerts"></div>
@@ -211,6 +212,21 @@
     <p id="sent-note" class="muted"></p>
     <pre id="sent-body" class="sent-body"></pre>
     <p class="end"><button id="sent-prev" type="button">Older</button> <button id="sent-next" type="button">Newer</button> <button id="sent-close" type="button">Close</button></p>
+  </dialog>
+  <dialog id="logins-dlg" aria-labelledby="logins-title" class="wide">
+    <h2 id="logins-title">Active logins</h2>
+    <p class="muted">Every browser logged in to this copperlint daemon. A login acts as you: it can answer steps, approve the plan and release holds. If one is not yours, sign it out; its id is in the Action log and the daemon log.</p>
+    <table class="mini">
+      <thead><tr><th scope="col">Login</th><th scope="col">How it came</th><th scope="col">Started</th><th scope="col">Last seen</th><th scope="col">Person actions</th><th scope="col"><span class="sr">Sign out</span></th></tr></thead>
+      <tbody id="logins-body"></tbody>
+    </table>
+    <p id="logins-note" class="muted" role="status"></p>
+    <h3>Link for another browser</h3>
+    <p class="muted">A one-time link that logs another browser in as you. It works once, for two minutes. Give it to no one.</p>
+    <p class="row-actions"><button id="link-make" type="button">Make a link</button>
+      <input id="link-url" type="text" readonly hidden aria-label="One-time link" spellcheck="false" class="grow">
+      <button id="link-copy" type="button" hidden>Copy</button></p>
+    <p class="end"><button id="logins-close" type="button">Close</button></p>
   </dialog>
   <dialog id="help-dlg" aria-labelledby="help-title">
     <h2 id="help-title">Keyboard</h2>

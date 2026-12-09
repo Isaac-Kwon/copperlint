@@ -1,4 +1,8 @@
-"""CLI commands that talk to a real background daemon: status, app, view, mcp-config, stop."""
+"""CLI commands that talk to a real daemon process: status, app, view, mcp-config, stop.
+
+The daemon runs in the foreground with ``--launch-url-on-console``, so asking for a window prints the one-time
+link on the daemon's own stderr (read here) instead of opening a browser on the test machine.
+"""
 
 from __future__ import annotations
 
@@ -16,9 +20,14 @@ import pytest
 from copperlint.daemon.runtime import Paths, read_info
 
 from .conftest import EXAMPLE_REPORT
+from .serve_proc import Served
+
+LINK = re.compile(r"http://127\.0\.0\.1:\d+/launch\?code=[A-Za-z0-9_-]+")
 
 
 class Cli:
+    served: Served | None = None
+
     def __init__(self, tmp: Path) -> None:
         self.env = {k: v for k, v in os.environ.items() if not k.startswith("COPPERLINT_")}
         self.env.update(
@@ -47,12 +56,22 @@ class Cli:
         conn.close()
         return out
 
+    def link(self) -> str:
+        """The next window link the daemon printed on its console."""
+        assert self.served is not None
+        m = LINK.search(self.served.console_line("/launch?code="))
+        assert m
+        return m.group(0)
+
 
 @pytest.fixture(scope="module")
 def cli(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Cli]:
-    c = Cli(tmp_path_factory.mktemp("cli"))
+    root = tmp_path_factory.mktemp("cli")
+    c = Cli(root)
+    c.served = Served(root, "--launch-url-on-console", console=True)
+    c.served.wait_ready()
     yield c
-    c.run("stop")
+    c.served.stop()
 
 
 def test_status_without_daemon(tmp_path: Path) -> None:
@@ -60,45 +79,59 @@ def test_status_without_daemon(tmp_path: Path) -> None:
     assert out.returncode == 1 and "no daemon" in out.stdout
 
 
-def test_p4_app_print_url_gives_a_once_only_launch_url(cli: Cli) -> None:
-    out = cli.run("app", str(EXAMPLE_REPORT), "--print-url")
+def test_p4_app_asks_the_daemon_for_the_window_and_prints_no_link(cli: Cli) -> None:
+    out = cli.run("app", str(EXAMPLE_REPORT))
     assert out.returncode == 0, out.stderr
-    url = out.stdout.strip()
-    assert re.fullmatch(r"http://127\.0\.0\.1:\d+/launch\?code=[A-Za-z0-9_-]+", url)
+    assert "/launch" not in out.stdout + out.stderr and "code=" not in out.stdout + out.stderr
+    assert "link for the copperlint window (s1) is on the daemon's console" in out.stdout
+    url = cli.link()
     status, headers, _ = cli.get(url)
     assert status == 303 and headers["Location"] == "/?session=s1"
     cookie = headers["Set-Cookie"].split(";")[0]
-    assert cli.get(url)[0] == 403
+    status, _, body = cli.get(url)
+    assert status == 403 and b"already used" in body
     base = url.split("/launch")[0]
     st, _, body = cli.get(base + "/api/v1/sessions/s1/report.json", cookie)
     assert st == 200 and json.loads(body) == json.loads(EXAMPLE_REPORT.read_text(encoding="utf-8"))
-    out2 = cli.run("app", str(EXAMPLE_REPORT), "--print-url")  # same daemon, same session
-    assert "report=" not in out2.stdout and out2.returncode == 0
+
+
+def test_removed_link_flags_say_where_links_are_now(cli: Cli) -> None:
+    for args in (
+        ("app", "--print-url"),
+        ("app", "--no-browser"),
+        ("view", str(EXAMPLE_REPORT), "--no-browser"),
+    ):
+        out = cli.run(*args)
+        assert out.returncode == 2 and "was removed" in out.stderr, args
+        assert "Link for another browser" in out.stderr and "--launch-url-on-console" in out.stderr
+        assert "/launch" not in out.stdout + out.stderr
 
 
 def test_p3_status_prints_no_token(cli: Cli) -> None:
-    cli.run("app", "--print-url")
     out = cli.run("status")
     assert out.returncode == 0, out.stderr
     info = read_info(cli.paths)
     assert info is not None
     assert info.token not in out.stdout + out.stderr
     assert info.url in out.stdout and "sessions:" in out.stdout
+    assert "windows:    links printed on the daemon's console (--launch-url-on-console)" in out.stdout
 
 
 def test_view_goes_through_the_daemon(cli: Cli) -> None:
-    out = cli.run("view", str(EXAMPLE_REPORT), "--no-browser")
+    import time
+
+    time.sleep(2.1)  # the daemon opens at most one window per 2 s
+    out = cli.run("view", str(EXAMPLE_REPORT))
     assert out.returncode == 0, out.stderr
-    url = out.stdout.strip().splitlines()[-1]
-    assert "/launch?code=" in url
-    status, headers, _ = cli.get(url)
+    assert "/launch" not in out.stdout + out.stderr
+    status, headers, _ = cli.get(cli.link())
     assert status == 303 and "token" not in headers["Location"]
 
 
 def test_app_rejects_unknown_file_types(cli: Cli, tmp_path: Path) -> None:
     f = tmp_path / "x.txt"
     f.write_text("x")
-    assert cli.run("app", str(f), "--print-url").returncode == 2
+    assert cli.run("app", str(f)).returncode == 2
 
 
 def test_mcp_config_prints_the_interpreter_form_when_copperlint_is_not_on_path(

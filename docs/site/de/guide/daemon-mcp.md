@@ -1,5 +1,5 @@
 ---
-translates: abcc98014912
+translates: 615c5fa74a20
 ---
 
 # Daemon und MCP für Coding-Agenten
@@ -8,7 +8,7 @@ Pro Benutzer läuft ein Daemon-Prozess. Er verwaltet die Board-Sitzungen (live, 
 führt Jobs aus (DRC, manuelle Checkpoints) und stellt sowohl das Dashboard als auch den MCP-Server bereit.
 
 ```bash
-copperlint serve [--port PORT] [--detach] [--idle-exit MIN]
+copperlint serve [--port PORT] [--detach] [--idle-exit MIN] [--launch-url-on-console]
 copperlint status      # shows the running daemon, never the token
 copperlint stop
 ```
@@ -16,16 +16,41 @@ copperlint stop
 ## Sicherheit
 
 Der Daemon bindet sich ausschließlich an die Loopback-Schnittstelle. Anfragen benötigen ein sitzungsbezogenes Bearer-Token (oder
-ein Login-Cookie, das über einen Einmal-Startcode bezogen wird); die Header Host und Origin werden geprüft. Board-Daten werden
-nirgendwohin gesendet; ausgehender Datenverkehr ist nur zu einem LLM-Endpunkt erlaubt, den Sie selbst konfiguriert haben.
+das Login-Cookie eines copperlint-Fensters); die Header Host und Origin werden geprüft. Board-Daten werden nirgendwohin
+gesendet; ausgehender Datenverkehr ist nur zu einem LLM-Endpunkt erlaubt, den Sie selbst konfiguriert haben.
 
-Handlungen einer Person (Intent freigeben, einen Assembly-Schritt beantworten, die Lauf-Schaltflächen des Chats) nehmen nur
-den Login des Fensters an, nie das Bearer-Token. Das hält MCP-Clients und Chat-Modelle fern. Ein Programm, das unter Ihrem
-Benutzer läuft, hält es nicht fern: Die Token-Datei im Run-Ordner des Daemons ist für jedes Programm Ihres Benutzers
-lesbar, und mit dem Token lässt sich ein Startcode anfordern, also kann ein solches Programm einen eigenen Fenster-Login
-öffnen. Das Daemon-Log hält jeden erzeugten Startcode und jeden Fenster-Login mit einer kurzen Login-ID fest (nie den Code,
-das Token, das Cookie oder den CSRF-Wert), und das Schrittprotokoll des Plans vermerkt diese Login-ID bei jeder Antwort,
-die als Person gegeben wurde. So fällt ein Login auf, den Sie nicht geöffnet haben.
+Handlungen einer Person (Intent freigeben, einen Assembly-Schritt beantworten, die Lauf-Schaltflächen des Chats, Holds
+freigeben) nehmen nur den Login eines Fensters an, nie das Bearer-Token. Das hält MCP-Clients und Chat-Modelle fern.
+
+### Wie sich ein Fenster anmeldet
+
+Der Daemon öffnet das Fenster selbst in Ihrem Browser, mit einem Einmal-Link, der einmal und etwa 20 Sekunden lang gilt.
+`copperlint app`, `copperlint view` und die KiCad-Schaltfläche bitten den Daemon nur um ein Fenster; die Antwort sagt, ob
+er eines geöffnet hat, nie den Link. Ein Programm mit dem Bearer-Token (ein Coding-Agent, ein Skript) kann also ein Fenster
+erscheinen lassen, bekommt aber keinen Login. Der Daemon öffnet höchstens ein Fenster alle 2 Sekunden und sechs pro Minute.
+
+Jedes offene Fenster zeigt einen Hinweis, wenn sich ein anderer Browser anmeldet (*New window login 3fa2c1d0, 14:02*), mit
+*Sign out*. **Logins** in der Kopfzeile des Fensters (Taste `a`) listet die aktiven Logins: wie jeder zustande kam (von
+copperlint geöffnet, Link für einen anderen Browser, Link von der Daemon-Konsole), wann er begann, wann er zuletzt gesehen
+wurde und wie viele Handlungen als Person er ausgeführt hat. *Sign out* beendet einen Login sofort: Seine nächste Anfrage
+wird abgewiesen, und sein Ereignisstrom wird geschlossen. Ein zum zweiten Mal geöffneter Link zeigt *This link was already
+used*; der erste Login bleibt bestehen, prüfen Sie also die Liste.
+
+Um einen anderen Browser anzumelden (beides ist für Sie gedacht, nicht für einen Agenten):
+
+- *Link for another browser* in **Logins** erzeugt einen Einmal-Link, zwei Minuten gültig, und zeigt ihn in diesem Fenster.
+- `copperlint serve --launch-url-on-console` führt den Daemon im Vordergrund eines Terminals aus und gibt dort den Link
+  jedes Fensters aus, statt einen Browser zu öffnen; `copperlint status` und ein Hinweis im Fenster zeigen das an. Ein
+  Daemon im Hintergrund (`--detach` oder einer, den `copperlint app` gestartet hat) lehnt diese Option ab.
+
+`copperlint app --print-url` und `--no-browser` wurden entfernt: Ein ausgegebener Link ist ein Login für das, was den Befehl
+ausgeführt hat.
+
+Was das nicht verhindert: Ein Programm, das unter Ihrem Benutzer auf diesem Rechner läuft, kann weiterhin eingreifen. Es kann
+den Link von der Befehlszeile des Browsers lesen, während dieser startet, das Cookie des Browsers nehmen oder eine veränderte
+Kopie des Daemons ausführen. Ein solcher Login erscheint trotzdem in **Logins** und im Daemon-Log, das jedes geöffnete
+Fenster und jeden Login mit einer kurzen Login-ID festhält (nie den Code, das Token, das Cookie oder den CSRF-Wert). Das
+Schrittprotokoll des Plans vermerkt diese ID bei jeder Assembly-Antwort, die als Person gegeben wurde.
 
 ## MCP
 

@@ -48,6 +48,24 @@ class FakeClock:
         return self.now
 
 
+class FakeOpener:
+    """Stands in for the person's browser: records each launch link the daemon opens (no real browser)."""
+
+    def __init__(self) -> None:
+        self.urls: list[str] = []
+        self.fail = False
+
+    def __call__(self, url: str) -> str:
+        if self.fail:
+            raise OSError("no browser here")
+        self.urls.append(url)
+        return "fake-opener"
+
+    def path(self, i: int = -1) -> str:
+        """The link's path and query, to follow it on the test server."""
+        return "/" + self.urls[i].split("/", 3)[3]
+
+
 class FakeSession(StubSession):
     """Report-mode stub that records ``close`` and can pretend to be busy."""
 
@@ -70,6 +88,7 @@ class Running:
     token: str
     clock: FakeClock
     paths: Paths
+    opener: FakeOpener = field(default_factory=FakeOpener)
     sessions: list[FakeSession] = field(default_factory=lambda: [])
     responses: list[Resp] = field(default_factory=lambda: [])
     thread: threading.Thread | None = None
@@ -146,10 +165,8 @@ class Running:
         return resp
 
     def login(self, session: str | None = None) -> tuple[str, str]:
-        """Launch-code login: returns (cookie value, csrf)."""
-        code = self.request(
-            "POST", "/api/v1/launch-code", body={"session": session} if session else {}
-        ).json()["code"]
+        """A window login made in-process (no bearer route hands out a code): returns (cookie value, csrf)."""
+        code = self.server.auth.new_launch_code(session)
         r = self.request("GET", f"/launch?code={code}", bearer=None)
         assert r.status == 303, r.body
         m = re.match(
@@ -175,7 +192,9 @@ MakeServer = Callable[..., Running]
 def make_server(tmp_path: Path) -> Iterator[MakeServer]:
     started: list[Running] = []
 
-    def make(config: Config | None = None, factory: SessionFactory | None = None) -> Running:
+    def make(
+        config: Config | None = None, factory: SessionFactory | None = None, **server_kw: Any
+    ) -> Running:
         paths = Paths(tmp_path / f"run{len(started)}", tmp_path / "data", tmp_path / "config.toml")
         cfg = config or Config()
         clock = FakeClock()
@@ -190,8 +209,9 @@ def make_server(tmp_path: Path) -> Iterator[MakeServer]:
             paths, cfg, instance_id=secrets.token_hex(4), session_factory=factory or fac, clock=clock
         )
         token = secrets.token_urlsafe(32)
-        server = DaemonServer(daemon, token, clock=clock)
-        run = Running(server, daemon, token, clock, paths, box)
+        opener = FakeOpener()
+        server = DaemonServer(daemon, token, clock=clock, opener=opener, **server_kw)
+        run = Running(server, daemon, token, clock, paths, opener, box)
         run.thread = server.start_in_thread()
         started.append(run)
         return run

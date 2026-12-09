@@ -7,16 +7,18 @@ import logging
 import logging.handlers
 import re
 import socket
+import sys
 import threading
 import time
 import traceback
 from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, TextIO
 from urllib.parse import parse_qs
 
-from copperlint.daemon import api
+from copperlint.daemon import api, browser
+from copperlint.daemon.browser import Opener
 from copperlint.daemon.errors import ServiceError
 from copperlint.daemon.events import BusClosed, Event, TooManyStreams
 from copperlint.daemon.security import (
@@ -24,8 +26,11 @@ from copperlint.daemon.security import (
     FIXED_HEADERS,
     HTML_CSP,
     MAX_BODY,
+    ORIGIN_CONSOLE,
+    ORIGIN_DAEMON,
     AuthState,
     Login,
+    WindowRateLimit,
     host_ok,
     origin_ok,
 )
@@ -48,6 +53,9 @@ STATIC_TYPES = {
 _SID_RE = re.compile(r"s[1-9][0-9]*\Z")
 _JSON_CT = re.compile(r"application/json\s*(;.*)?\Z", re.I)
 MCP_PATH = "/mcp"
+LOGIN_EVENTS = frozenset({"login", "login_revoked"})
+"""Event types that name window logins: sent to the windows' streams only, never to a bearer stream."""
+CONSOLE_PRINTED = "daemon console"
 
 McpHandler = Callable[[Request], Response]
 
@@ -84,11 +92,21 @@ class DaemonServer(ThreadingHTTPServer):
         static_dir: Path | None = None,
         mcp_handler: McpHandler | None = None,
         clock: Callable[[], float] = time.monotonic,
+        wall: Callable[[], float] = time.time,
+        opener: Opener | None = None,
+        launch_url_on_console: bool = False,
+        console: TextIO | None = None,
     ) -> None:
         super().__init__((LOOPBACK, port), _Handler)
         self.daemon = daemon
         self.port: int = self.server_address[1]
-        self.auth = AuthState(token, self.port, clock)
+        self.auth = AuthState(token, self.port, clock, wall)
+        self.auth.listener = self._login_ended
+        self.window_limit = WindowRateLimit(clock)
+        self.opener = opener
+        """None: the OS opener (``browser.open_in_browser``). Tests inject a fake."""
+        self.launch_url_on_console = launch_url_on_console
+        self._console = console
         self.mcp_handler: McpHandler = mcp_handler or _default_mcp_handler(daemon)
         if static_dir is None:
             from copperlint.dashboard.viewer import STATIC_DIR
@@ -106,6 +124,11 @@ class DaemonServer(ThreadingHTTPServer):
         )
         self._log_handler.setFormatter(logging.Formatter("%(asctime)s %(message)s"))
         self.logger.addHandler(self._log_handler)
+        if launch_url_on_console:
+            self.logger.info(
+                "launch: launch links go to the daemon console (serve --launch-url-on-console); the daemon "
+                "opens no browser"
+            )
         daemon.on_shutdown = self._stop_serving
         self._idle_stop = threading.Event()
         self._chats: ChatManager | None = None
@@ -125,6 +148,50 @@ class DaemonServer(ThreadingHTTPServer):
     def chats(self, manager: ChatManager) -> None:
         with self._chats_lock:
             self._chats = manager
+
+    # ---- windows and logins
+    @property
+    def launch_mode(self) -> str:
+        return "console" if self.launch_url_on_console else "browser"
+
+    def launch_url(self, code: str) -> str:
+        return f"http://127.0.0.1:{self.port}/launch?code={code}"
+
+    def open_window(self, session: str | None) -> dict[str, Any]:
+        """Put a fresh launch link in the person's browser (or on the daemon's console). The answer never
+        holds the code, the link or a login id: a bearer client asks for a window, it never gets the login."""
+        self.window_limit.take()
+        if self.launch_url_on_console:
+            code = self.auth.new_launch_code(session, ORIGIN_CONSOLE)
+            out = self._console or sys.stderr
+            print(
+                f"copperlint: open the copperlint window with this one-time link: {self.launch_url(code)}",
+                file=out,
+                flush=True,
+            )
+            self.logger.info(
+                "launch: a launch link was printed on the daemon console (session %s)", session or "-"
+            )
+            return {"opened": False, "printed": CONSOLE_PRINTED}
+        code = self.auth.new_launch_code(session, ORIGIN_DAEMON)
+        try:
+            used = (self.opener or browser.open_in_browser)(self.launch_url(code))
+        except OSError as exc:
+            self.auth.drop_code(code)
+            self.logger.info("launch: the browser could not be opened: %s", type(exc).__name__)
+            raise ServiceError(
+                "unavailable",
+                "copperlint could not open your browser. Press Logins in an open copperlint window and "
+                "make a Link for another browser there; or run copperlint serve --launch-url-on-console in a "
+                "terminal and open the link it prints there",
+            ) from None
+        # an audit line per window opened for a bearer client (never the code)
+        self.logger.info("launch: opened a browser window with %s (session %s)", used, session or "-")
+        return {"opened": True}
+
+    def _login_ended(self, what: str, login: Login, reason: str) -> None:
+        self.logger.info("launch: window login %s ended (%s)", login.id, reason)
+        self.daemon.bus.publish("login_revoked", {"login": login.id, "reason": reason})
 
     # ---- lifecycle
     def _stop_serving(self) -> None:
@@ -362,7 +429,16 @@ class _Handler(BaseHTTPRequestHandler):
         if kind == "mcp":
             return srv.mcp_handler(req)
         assert route is not None and match is not None
-        return route.handler(srv, req, match)
+        resp = route.handler(srv, req, match)
+        if (
+            route.auth == "window"
+            and mutating
+            and login is not None
+            and resp.status < 400
+            and route.handler not in api.LOGIN_ROUTES
+        ):
+            srv.auth.count_action(login)
+        return resp
 
     @staticmethod
     def _only(method: str, allowed: tuple[str, ...]) -> None:
@@ -410,23 +486,37 @@ class _Handler(BaseHTTPRequestHandler):
         return data
 
     def _launch(self, query: dict[str, list[str]]) -> Response:
-        auth = self.server.auth
+        srv = self.server
+        auth = srv.auth
         code = (query.get("code") or [""])[-1]
-        hit = auth.redeem(code) if code else None
-        if hit is None:
+        hit = auth.present(code) if code else None
+        if hit is None or hit.login is None:
+            if hit is not None and hit.used_by is not None:
+                # the same code twice: the first browser to present it holds the login. Logged, not revoked:
+                # the person sees the login in Active logins and decides
+                srv.logger.info("launch: launch code presented twice (login %s)", hit.used_by)
+                page = (
+                    b"<!DOCTYPE html><title>copperlint</title>"
+                    b"<p>This link was already used. If you did not open another copperlint window, "
+                    b"check Active logins.</p>"
+                )
+                return Response(403, page, "text/html; charset=utf-8", csp=HTML_CSP)
             # an audit line, never the code itself
-            self.server.logger.info("launch: a launch code was refused (unknown, used or expired)")
+            srv.logger.info("launch: a launch code was refused (unknown or expired)")
             page = (
                 b"<!DOCTYPE html><title>copperlint</title>"
                 b"<p>This launch link is not valid or has expired. Start again from copperlint.</p>"
             )
             return Response(403, page, "text/html; charset=utf-8", csp=HTML_CSP)
-        login, session = hit
+        login, session = hit.login, hit.session
         # an audit line per window login: its id (also kept on each answer the login gives as the person),
         # never the code, the cookie or the CSRF value
-        self.server.logger.info(
-            "launch: window login %s started from a launch code (session %s)", login.id, session or "-"
-        )
+        srv.logger.info(
+            "launch: window login %s started from a launch code (%s, session %s)",
+            login.id, login.origin, session or "-",
+        )  # fmt: skip
+        # every open window shows a notice with a Sign out button
+        srv.daemon.bus.publish("login", login.view())
         location = "/"
         if session and _SID_RE.match(session):
             location = f"/?session={session}"
@@ -481,8 +571,19 @@ class _Handler(BaseHTTPRequestHandler):
                     ev = sub.get(srv.sse_ping_s)
                 except BusClosed:
                     break
+                if ev is not None and login is not None and ev.type == "login_revoked":
+                    if ev.data.get("login") == login.id:
+                        self.wfile.write(
+                            ev.encode()
+                        )  # this window's login ended: tell it, then end the stream
+                        self.wfile.flush()
+                        break
+                if login is not None and not srv.auth.active(login):
+                    break  # revoked meanwhile (its event may have been dropped): the stream ends too
                 if ev is None:
                     self.wfile.write(b": ping\n\n")
+                elif ev.type in LOGIN_EVENTS and login is None:
+                    continue  # login ids are for the windows, not for a bearer client
                 else:
                     self.wfile.write(ev.encode())
                     if ev.type == "bye":

@@ -164,3 +164,4 @@ dialog.wide { max-width: min(900px, 94vw); width: 94vw; }
 .asm-card table { font-size: 12px; }
 .asm-slack { max-width: 100%; }
 .msg button.link { font-size: 12px; margin-top: 4px; }
+#link-url { flex: 1; min-width: 20em; font-family: var(--mono, monospace); }

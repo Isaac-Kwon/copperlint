@@ -191,7 +191,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     v = sub.add_parser("view", help="open a lint report in the copperlint window (through the daemon)")
     v.add_argument("report", type=Path)
-    v.add_argument("--no-browser", action="store_true", help="only print the URL")
+    v.add_argument("--no-browser", action="store_true", help=argparse.SUPPRESS)  # removed: see view()
     lt = sub.add_parser("lint", help="lint a .kicad_pcb file")
     lt.add_argument("board", type=Path)
     lt.add_argument("--fab", help="fab profile name (from fab_profiles/) or path to a profile file")
@@ -308,7 +308,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     if ns.command == "view":
         from copperlint.dashboard.viewer import view
 
-        return view(ns.report, open_browser=not ns.no_browser)
+        if ns.no_browser:
+            from copperlint.daemon.cli import NO_URL_HELP
+
+            print(f"error: --no-browser was removed. {NO_URL_HELP}", file=sys.stderr)
+            return EXIT_ERROR
+        return view(ns.report)
     if ns.command == "lint":
         return _cmd_lint(ns)
     if ns.command == "facts":

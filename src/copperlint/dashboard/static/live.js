@@ -6,7 +6,7 @@ import { initTools, openTool } from "./tools.js";
 import {
   COLUMNS, PAGE_SIZE, REPORT_PAGE, MAX_REPORT_PAGES, accountingRow, boxOnPicture, chatArgsText,
   bulkBanner, chatExtras, chatJobTarget, chatNoticeExtra, chatQuick, chatRoleOptions, chatRunButtons, chatStepView, chatResultText, flowNextText, jobLines, connectionView, controlsState, endpointKind,
-  personAnswerError, personAnswers, personAnswersLive, personDefault,
+  personAnswerError, personAnswers, personAnswersLive, personDefault, loginNotice, loginRows,
   distinctRules, errorText, filterViolations, flowView, fmt, hitTest, jobLine, logEntryLine, lowMovable, newModel, overlayLayerOptions, pageOf,
   reduce, resultText, scoreView, selectedRowIds, sessionFromSearch, sessionLabel, sortViolations, trendLabel,
   trendSeries,
@@ -41,6 +41,9 @@ const S = {
   flow: null, // copperlint/flow@0 of the active session
   flowOpen: {}, // stage id -> opened or closed by the person
   name: "",
+  login: null, // this window's login id (not a secret)
+  launch: "browser", // "console" when the daemon prints window links on its own console
+  loginNotices: [], // logins other browsers made since this page loaded: {id, text}
 };
 
 let api = createApi({ getCsrf: () => S.csrf });
@@ -598,6 +601,17 @@ function renderAlerts() {
   if (S.stream === "lost") root.append(alertBox("warn", "The event stream was lost; reconnecting. Values may be out of date."));
   if (S.stream === "expired") root.append(alertBox("bad", "This window is no longer logged in to the daemon. Start again from KiCad or run copperlint app."));
   if (S.stream === "gone") root.append(alertBox("bad", "The copperlint daemon stopped. Session state is kept on disk; start it again to continue."));
+  if (S.stream === "signed_out") root.append(alertBox("bad", "This window was signed out in Active logins. Start again from KiCad or run copperlint app."));
+  if (S.launch === "console") root.append(alertBox("info", "Window links are printed on the daemon's console (copperlint serve --launch-url-on-console); copperlint opens no browser itself."));
+  for (const n of S.loginNotices) {
+    const out = el("button", { type: "button", text: "Sign out" });
+    const ok = el("button", { type: "button", text: "It is mine" });
+    out.addEventListener("click", () => revokeLogin(n.id));
+    ok.addEventListener("click", () => dropNotice(n.id));
+    const box = alertBox("warn", n.text, out, ok);
+    box.dataset.login = n.id;
+    root.append(box);
+  }
   if (!i) return;
   if (i.base_file_changed) root.append(alertBox("warn", "The board file changed on disk since this session read it."));
   if (i.agents?.escalated) root.append(alertBox("warn", "An agent was stopped after repeated non-improving steps or rollbacks. Resume agents to clear."));
@@ -2239,10 +2253,97 @@ async function openByPath(mode, field) {
   }
 }
 
+// ---- active logins -------------------------------------------------------------------------------------------
+
+function dropNotice(id) {
+  S.loginNotices = S.loginNotices.filter((n) => n.id !== id);
+  renderAlerts();
+}
+
+async function revokeLogin(id) {
+  try {
+    const r = await api.revokeLogin(id);
+    dropNotice(id);
+    if (r.this) return signedOut();
+    toast(`Login ${id} signed out`);
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 404) dropNotice(id);
+    toast(errorText(e), true);
+  }
+  if ($("logins-dlg").open) renderLogins();
+}
+
+function signedOut() {
+  S.events?.close();
+  stopProbe();
+  S.stream = "signed_out";
+  if ($("logins-dlg").open) $("logins-dlg").close();
+  renderHeader();
+  renderAlerts();
+}
+
+async function renderLogins() {
+  const body = $("logins-body");
+  let doc;
+  try {
+    doc = await api.logins();
+  } catch (e) {
+    $("logins-note").textContent = errorText(e);
+    return;
+  }
+  clear(body);
+  for (const row of loginRows(doc.logins, S.login)) {
+    const tr = el("tr", { class: row.mine ? "mine" : null }, ...row.cells.map((t, k) => el("td", { class: k === 0 ? "mono" : k === 4 ? "num" : null, text: t })));
+    const b = el("button", { type: "button", text: row.mine ? "Sign out this window" : "Sign out" });
+    if (row.mine) armed(b, "sign out this window", () => revokeLogin(row.id));
+    else b.addEventListener("click", () => revokeLogin(row.id));
+    tr.append(el("td", {}, b));
+    body.append(tr);
+  }
+  const n = doc.logins.length;
+  $("logins-note").textContent = `${n} login${n === 1 ? "" : "s"}.`;
+}
+
+function openLogins() {
+  const d = $("logins-dlg");
+  if (d.open) return;
+  $("link-url").hidden = true;
+  $("link-copy").hidden = true;
+  $("link-url").value = "";
+  d.showModal();
+  renderLogins();
+}
+
+async function makeLink() {
+  try {
+    const r = await api.launchLink(sid());
+    const box = $("link-url");
+    box.value = r.url;
+    box.hidden = false;
+    $("link-copy").hidden = false;
+    box.focus();
+    box.select();
+    renderLogins();
+  } catch (e) {
+    toast(errorText(e), true);
+  }
+}
+
+function onLoginEvent(type, data) {
+  if (type === "login") {
+    const n = loginNotice(data, S.login);
+    if (n && !S.loginNotices.some((x) => x.id === n.id)) S.loginNotices.push(n);
+  } else if (type === "login_revoked") {
+    if (data.login === S.login) return signedOut();
+    S.loginNotices = S.loginNotices.filter((x) => x.id !== data.login);
+  }
+  if ($("logins-dlg").open) renderLogins();
+}
+
 // ---- event stream ----------------------------------------------------------------------------------------------
 
 function setStream(state) {
-  if (S.stream === state) return;
+  if (S.stream === state || S.stream === "signed_out") return;
   S.stream = state === "open" ? "open" : state;
   if (state === "lost" || state === "connecting") startProbe();
   else if (state === "open") stopProbe();
@@ -2270,6 +2371,8 @@ function stopProbe() {
 }
 
 function onEvent(type, data) {
+  if (S.stream === "signed_out") return;
+  if (type === "login" || type === "login_revoked") onLoginEvent(type, data);
   if (type === "chat") {
     if (data.session === sid() && (data.chat === CH.id || !CH.list.some((c) => c.chat === data.chat))) {
       if (data.chat === CH.id) chatSync();
@@ -2345,10 +2448,14 @@ function wire() {
   $("l-prev").addEventListener("click", () => selectRow((S.page - 1) * PAGE_SIZE));
   $("l-next").addEventListener("click", () => selectRow((S.page + 1) * PAGE_SIZE));
   $("theme-btn2").addEventListener("click", () => $("theme-btn").click());
-  const keys = [["/", "Focus the ref filter"], ["j / k", "Next / previous violation"], ["Enter or s", "Select the violation in KiCad and zoom"], ["l", "Lint now"], ["p", "Pause or resume agents"], ["1 - 8", "Flow, Assembly, Detail, Action log, History, Controls, Agents, AI chat"], ["?", "This list"], ["Esc", "Close a dialog"]];
+  const keys = [["/", "Focus the ref filter"], ["j / k", "Next / previous violation"], ["Enter or s", "Select the violation in KiCad and zoom"], ["l", "Lint now"], ["p", "Pause or resume agents"], ["1 - 8", "Flow, Assembly, Detail, Action log, History, Controls, Agents, AI chat"], ["a", "Active logins"], ["?", "This list"], ["Esc", "Close a dialog"]];
   $("help-list").append(...keys.flatMap(([k, d]) => [el("dt", { text: k }), el("dd", { text: d })]));
   $("flow-open").addEventListener("click", () => setTab("flow", true));
   $("help-btn").addEventListener("click", () => $("help-dlg").showModal());
+  $("logins-btn").addEventListener("click", openLogins);
+  $("logins-close").addEventListener("click", () => $("logins-dlg").close());
+  $("link-make").addEventListener("click", makeLink);
+  $("link-copy").addEventListener("click", () => copyText($("link-url").value));
   $("help-close").addEventListener("click", () => $("help-dlg").close());
   const tabs = $("tabs");
   tabs.addEventListener("click", (e) => {
@@ -2373,6 +2480,7 @@ function wire() {
     else if (k === "l") C.lint.click();
     else if (k === "p") (info()?.agents?.paused ? $("b-resume") : $("b-pause")).click();
     else if (k === "?") $("help-dlg").showModal();
+    else if (k === "a") openLogins();
     else if (/^[1-8]$/.test(k)) setTab(TABS[Number(k) - 1]);
     else return;
     e.preventDefault();
@@ -2385,6 +2493,8 @@ function wire() {
 /** Called by app.js with the bootstrap document when the daemon accepted the login. */
 export async function start(boot, { fetchImpl } = {}) {
   S.csrf = boot.csrf;
+  S.login = boot.login ?? null;
+  S.launch = boot.launch ?? "browser";
   if (fetchImpl) api = createApi({ fetchImpl, getCsrf: () => S.csrf });
   for (const s of boot.sessions) S.model.infos[s.session] = s;
   S.model.active = sessionFromSearch(location.search) ?? boot.active ?? Object.keys(S.model.infos).sort().at(-1) ?? null;

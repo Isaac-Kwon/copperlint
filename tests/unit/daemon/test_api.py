@@ -13,7 +13,7 @@ from copperlint.rules.report import page
 
 from .conftest import BOARD, EXAMPLE_REPORT, Running
 
-PARAMS = {"sid": "s1", "job": "job-1", "n": "1", "cid": "c1"}
+PARAMS = {"sid": "s1", "job": "job-1", "n": "1", "cid": "c1", "lid": "0123abcd"}
 
 
 def _concrete(pattern: str) -> str:
@@ -57,15 +57,21 @@ def test_health_bootstrap_launch(running: Running) -> None:
     cookie, csrf = running.login()
     b = running.request("GET", "/api/v1/bootstrap", bearer=None, cookie=cookie).json()
     assert b["csrf"] == csrf and b["limits"]["page_limit_max"] == 500 and b["active"] is None
-    assert running.request("GET", "/api/v1/bootstrap").json()["csrf"] is None  # bearer: no login
+    bearer = running.request("GET", "/api/v1/bootstrap").json()
+    assert bearer["csrf"] is None and bearer["login"] is None  # bearer: no login, no login id
+    assert b["login"] and b["launch"] == "browser" and h["launch"] == "browser"
 
 
-def test_launch_redirect_opens_the_report_session(running: Running) -> None:
+def test_the_daemon_opens_the_window_on_the_report_session(running: Running) -> None:
     sid = running.open_report_session()
-    code = running.request("POST", "/api/v1/launch-code", body={"session": sid}).json()["code"]
-    r = running.request("GET", f"/launch?code={code}", bearer=None)
-    assert r.headers["Location"] == f"/?session={sid}"
-    assert running.request("POST", "/api/v1/launch-code", body={"session": "s99"}).status == 404
+    r = running.request("POST", "/api/v1/window", body={"session": sid})
+    assert r.status == 200 and r.json() == {"opened": True}
+    assert len(running.opener.urls) == 1
+    r = running.request("GET", running.opener.path(), bearer=None)
+    assert r.status == 303 and r.headers["Location"] == f"/?session={sid}"
+    running.clock.now += 3
+    assert running.request("POST", "/api/v1/window", body={"session": "s99"}).status == 404
+    assert len(running.opener.urls) == 1
 
 
 def test_h2_same_board_same_sid(running: Running) -> None:

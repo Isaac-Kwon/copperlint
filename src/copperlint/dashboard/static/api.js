@@ -90,6 +90,9 @@ export function createApi({ fetchImpl = (...a) => fetch(...a), getCsrf = () => n
     agentSetupClaude: () => call("POST", "/api/v1/agent-setup/claude"),
     agentSetupSkills: (force) => call("POST", "/api/v1/agent-setup/skills", { force: !!force }),
     shutdown: () => call("POST", "/api/v1/shutdown"),
+    logins: () => call("GET", "/api/v1/logins"),
+    revokeLogin: (id) => call("POST", `/api/v1/logins/${encodeURIComponent(id)}/revoke`),
+    launchLink: (sid) => call("POST", "/api/v1/launch-link", sid ? { session: sid } : {}),
     job: (sid, job) => call("GET", `${S(sid)}/jobs/${encodeURIComponent(job)}`),
     checkpoint: (sid, job, decision, note) =>
       call("POST", `${S(sid)}/checkpoints/${encodeURIComponent(job)}`, note ? { decision, note } : { decision }),

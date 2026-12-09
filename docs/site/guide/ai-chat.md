@@ -145,13 +145,13 @@ What stops an agent from answering for you, and what does not:
   cookie with its CSRF value) and records the answer as `human:ui` with source `person`. A request that carries
   the bearer token is refused there, and the MCP `assembly_step` tool refuses source `person`. This holds against
   MCP clients and chat models that stay inside their tools.
-- It does not hold against a program that runs as your user on this machine. Such a program can read the bearer
-  token from the daemon's run folder, ask for a launch code with it and open a window login of its own, exactly as
-  copperlint does when it opens the window for you. So a coding agent that can run commands on your machine can,
-  if it sets out to, answer as you. To make that visible, the daemon log records every launch code made and every
-  window login, with a short login id (never the code, the token, the cookie or the CSRF value), and the plan's
-  step log keeps that login id on every answer given as the person (`login`). A login you did not open shows
-  there.
+- It does not fully hold against a program that runs as your user on this machine. Such a program can read the
+  bearer token, but the token gives no window login: it can only ask the daemon to open a window, and the daemon puts
+  the one-time link in your browser itself. A determined program can still race the link off the browser's command
+  line, take the browser's cookie or run a changed daemon. To make that visible, every open window announces each
+  new login and lists the active ones (**Logins**, with *Sign out*), the daemon log records every window opened and
+  every login with a short login id (never the code, the token, the cookie or the CSRF value), and the plan's step
+  log keeps that login id on every answer given as the person (`login`). A login you did not open shows there.
 - The chat never holds anything that speaks for you: the button does not go through the chat or its model, so
   there is nothing to leak into a model request, a tool result or a log. The model only picks a number from a
   menu; the chat sends its pick as the model's (or the policy's) answer, which the plan refuses on these steps.

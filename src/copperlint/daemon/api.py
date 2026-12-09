@@ -8,7 +8,13 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from copperlint.daemon.errors import ServiceError
-from copperlint.daemon.security import MAX_BODY, validate_client_path, validate_export_dest
+from copperlint.daemon.security import (
+    MAX_BODY,
+    ORIGIN_LINK,
+    WINDOW_LINK_TTL_S,
+    validate_client_path,
+    validate_export_dest,
+)
 from copperlint.daemon.service import SessionSpec
 from copperlint.daemon.wire import Request, Response
 from copperlint.io.documents import MAX_BYTES as MAX_DOCUMENT_BYTES
@@ -66,7 +72,12 @@ def _result(doc: dict[str, Any]) -> Response:
 def _health(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
     d = s.daemon
     return Response.json(
-        {"instance_id": d.instance_id, "version": d.version, "sessions": len(d.session_ids())}
+        {
+            "instance_id": d.instance_id,
+            "version": d.version,
+            "sessions": len(d.session_ids()),
+            "launch": s.launch_mode,
+        }
     )
 
 
@@ -76,6 +87,8 @@ def _bootstrap(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
     return Response.json(
         {
             "csrf": req.csrf,
+            "login": req.login_id,
+            "launch": s.launch_mode,
             "version": d.version,
             "sessions": d.session_infos(),
             "active": ids[-1] if ids else None,
@@ -84,18 +97,44 @@ def _bootstrap(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
     )
 
 
-def _launch_code(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
-    doc = req.json_object()
+def _session_arg(s: DaemonServer, doc: dict[str, Any]) -> str | None:
     sid = doc.get("session")
     if sid is not None:
         if not isinstance(sid, str):
             raise ServiceError("invalid_arguments", "session must be a string")
         s.daemon.get_session(sid)
-    code = s.auth.new_launch_code(sid)
-    # an audit line per launch code: whoever holds the bearer token can mint one and become a window login,
-    # so each mint is logged (never the code)
-    s.logger.info("launch: a launch code was made for a bearer client (session %s)", sid or "-")
-    return Response.json({"code": code, "url": f"http://127.0.0.1:{s.port}/launch?code={code}"})
+    return sid
+
+
+def _window(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    """A bearer client (the CLI, the KiCad plugin) asks the daemon to open a window; the daemon puts the
+    launch link in the person's browser itself and answers only whether it did, never with the code, the link
+    or a login id."""
+    return Response.json(s.open_window(_session_arg(s, req.json_object())))
+
+
+def _launch_link(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    """Window only: a one-time link for another browser, shown to the person in the window that asked."""
+    sid = _session_arg(s, req.json_object())
+    code = s.auth.new_launch_code(sid, ORIGIN_LINK)
+    s.logger.info(
+        "launch: window login %s made a link for another browser (session %s)",
+        req.login_id or "-",
+        sid or "-",
+    )
+    return Response.json({"url": s.launch_url(code), "expires_s": int(WINDOW_LINK_TTL_S)})
+
+
+def _logins(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    return Response.json({"logins": s.auth.logins(), "this": req.login_id, "launch": s.launch_mode})
+
+
+def _revoke_login(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    lid = m["lid"]
+    reason = "signed out" if lid == req.login_id else f"revoked by window login {req.login_id or '-'}"
+    if s.auth.revoke(lid, reason) is None:
+        raise ServiceError("not_found", f"no active login {lid}")
+    return Response.json({"ok": True, "login": lid, "this": lid == req.login_id})
 
 
 def _shutdown(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
@@ -401,9 +440,10 @@ def _assembly_step(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
     if req.login_id:
         args["login"] = req.login_id
     # this route is window-only (the cookie login with its CSRF value, never the bearer token), so no MCP
-    # client or chat model reaches it. A process of the same OS user that reads the bearer token can still
-    # make a launch code and log in as a window: each login is in the daemon log with its id, and the id is
-    # kept on every answer it gives here (the step log's ``login``), so an unexpected login shows.
+    # client or chat model reaches it. No bearer route hands out a launch code (the daemon opens the browser
+    # itself), but a process of the same OS user can still tamper with this machine: each login is in the
+    # daemon log and in the windows' Active logins with its id, and the id is kept on every answer it gives
+    # here (the step log's ``login``), so an unexpected login shows.
     try:
         out = _sess(s, m).assembly_step(args, ACTOR, "person")
     except ServiceError as exc:
@@ -747,6 +787,10 @@ def _chat_close(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
     return Response.json(s.chats.close(m["cid"]))
 
 
+LOGIN_ROUTES: frozenset[Handler] = frozenset({_launch_link, _revoke_login})
+"""Window-only routes that manage logins: not counted as the person's actions on a board."""
+
+
 def _r(method: str, path: str, handler: Handler, auth: str = "api", max_body: int = MAX_BODY) -> Route:
     pattern = re.sub(r"\{(\w+)\}", lambda mm: _PARAMS[mm.group(1)], path)
     return Route(method, re.compile(pattern + r"\Z"), handler, auth, max_body)
@@ -761,6 +805,7 @@ _PARAMS = {
     "job": r"(?P<job>[A-Za-z0-9_-]{1,64})",
     "n": r"(?P<n>[0-9]{1,9})",
     "cid": r"(?P<cid>c[1-9][0-9]{0,8})",
+    "lid": r"(?P<lid>[0-9a-f]{8})",
 }
 S = "/api/v1/sessions/{sid}"
 C = "/api/v1/chats/{cid}"
@@ -768,7 +813,10 @@ C = "/api/v1/chats/{cid}"
 ROUTES: tuple[Route, ...] = (
     _r("GET", "/api/v1/health", _health),
     _r("GET", "/api/v1/bootstrap", _bootstrap),
-    _r("POST", "/api/v1/launch-code", _launch_code, "bearer"),
+    _r("POST", "/api/v1/window", _window, "bearer"),
+    _r("POST", "/api/v1/launch-link", _launch_link, "window"),
+    _r("GET", "/api/v1/logins", _logins, "window"),
+    _r("POST", "/api/v1/logins/{lid}/revoke", _revoke_login, "window"),
     _r("POST", "/api/v1/shutdown", _shutdown),
     _r("GET", "/api/v1/kicad/instances", _instances),
     _r("GET", "/api/v1/sessions", _list_sessions),

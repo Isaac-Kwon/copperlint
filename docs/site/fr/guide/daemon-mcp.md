@@ -1,5 +1,5 @@
 ---
-translates: abcc98014912
+translates: 615c5fa74a20
 ---
 
 # Démon et MCP pour les agents de codage
@@ -8,25 +8,54 @@ Le démon est un processus unique par utilisateur. Il héberge les sessions de c
 exécute des tâches (DRC, points de contrôle humains) et expose à la fois le tableau de bord et le serveur MCP.
 
 ```bash
-copperlint serve [--port PORT] [--detach] [--idle-exit MIN]
+copperlint serve [--port PORT] [--detach] [--idle-exit MIN] [--launch-url-on-console]
 copperlint status      # shows the running daemon, never the token
 copperlint stop
 ```
 
 ## Sécurité
 
-Le démon écoute uniquement sur l'interface de bouclage (loopback). Les requêtes exigent un jeton Bearer propre à la session (ou un cookie de connexion obtenu
-à partir d'un code de lancement à usage unique), et les en-têtes Host et Origin sont validés. Les données de la carte ne sont envoyées nulle part ; le
-seul trafic sortant autorisé est destiné à un point de terminaison LLM que vous avez vous-même configuré.
+Le démon écoute uniquement sur l'interface de bouclage (loopback). Les requêtes exigent un jeton Bearer propre à la session
+(ou le cookie de connexion d'une fenêtre copperlint), et les en-têtes Host et Origin sont validés. Les données de la carte ne
+sont envoyées nulle part ; le seul trafic sortant autorisé est destiné à un point de terminaison LLM que vous avez vous-même
+configuré.
 
-Les actions d'une personne (approuver l'intention, répondre à une étape d'assemblage, les boutons d'exécution du chat)
-n'acceptent que la connexion de la fenêtre, jamais le jeton Bearer. Cela tient à l'écart les clients MCP et les modèles du
-chat. Cela ne tient pas à l'écart un programme qui tourne sous votre utilisateur : le fichier du jeton, dans le dossier
-d'exécution du démon, est lisible par tous les programmes de votre utilisateur, et le jeton permet de demander un code de
-lancement ; un tel programme peut donc ouvrir sa propre connexion de fenêtre. Le journal du démon enregistre chaque code de
-lancement créé et chaque connexion de fenêtre avec un court identifiant de connexion (jamais le code, le jeton, le cookie ni
-la valeur CSRF), et le journal des étapes du plan garde cet identifiant sur chaque réponse donnée en tant que personne :
-une connexion que vous n'avez pas ouverte s'y voit.
+Les actions d'une personne (approuver l'intention, répondre à une étape d'assemblage, les boutons d'exécution du chat,
+libérer les holds) n'acceptent que la connexion d'une fenêtre, jamais le jeton Bearer. Cela tient à l'écart les clients MCP
+et les modèles du chat.
+
+### Comment une fenêtre se connecte
+
+Le démon ouvre lui-même la fenêtre dans votre navigateur, avec un lien à usage unique valable une fois, pendant une
+vingtaine de secondes. `copperlint app`, `copperlint view` et le bouton de KiCad ne font que demander une fenêtre au démon ;
+la réponse dit s'il en a ouvert une, jamais le lien. Un programme qui détient le jeton Bearer (un agent de codage, un script)
+peut donc faire apparaître une fenêtre, mais il n'obtient pas de connexion. Le démon ouvre au plus une fenêtre toutes les
+2 secondes et six par minute.
+
+Chaque fenêtre ouverte affiche un avis quand un autre navigateur se connecte (*New window login 3fa2c1d0, 14:02*), avec
+*Sign out*. **Logins**, dans l'en-tête de la fenêtre (touche `a`), liste les connexions actives : leur provenance (ouverte
+par copperlint, lien pour un autre navigateur, lien de la console du démon), leur début, leur dernière activité et le nombre
+d'actions faites en tant que personne. *Sign out* met fin à une connexion aussitôt : sa requête suivante est refusée et son
+flux d'événements se ferme. Un lien ouvert une deuxième fois affiche *This link was already used* ; la première connexion
+reste, vérifiez donc la liste.
+
+Pour connecter un autre navigateur (ces deux moyens sont pour vous, pas pour un agent) :
+
+- *Link for another browser*, dans **Logins**, crée un lien à usage unique, valable deux minutes, et l'affiche dans cette
+  fenêtre.
+- `copperlint serve --launch-url-on-console` exécute le démon au premier plan d'un terminal et y affiche le lien de chaque
+  fenêtre au lieu d'ouvrir un navigateur ; `copperlint status` et un bandeau dans la fenêtre l'indiquent. Un démon en
+  arrière-plan (`--detach`, ou démarré par `copperlint app`) refuse cette option.
+
+`copperlint app --print-url` et `--no-browser` ont été supprimés : un lien affiché est une connexion pour ce qui a lancé la
+commande.
+
+Ce que cela n'empêche pas : un programme qui tourne sous votre utilisateur sur cette machine peut encore intervenir. Il peut
+lire le lien sur la ligne de commande du navigateur pendant son démarrage, prendre le cookie du navigateur ou exécuter une
+copie modifiée du démon. Une telle connexion apparaît quand même dans **Logins** et dans le journal du démon, qui enregistre
+chaque fenêtre ouverte et chaque connexion avec un court identifiant de connexion (jamais le code, le jeton, le cookie ni la
+valeur CSRF). Le journal des étapes du plan garde cet identifiant sur chaque réponse d'assemblage donnée en tant que
+personne.
 
 ## MCP
 

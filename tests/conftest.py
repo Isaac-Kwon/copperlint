@@ -7,6 +7,7 @@ reproducible; ``thorough`` runs far more examples for the scheduled CI job. Sele
 
 import os
 
+import pytest
 from hypothesis import settings
 
 settings.register_profile(
@@ -23,3 +24,15 @@ settings.register_profile(
     deadline=None,
 )
 settings.load_profile(os.environ.get("HYPOTHESIS_PROFILE", "gate"))
+
+
+@pytest.fixture(autouse=True)
+def _no_real_browser(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A daemon made in a test never opens the person's browser: a test that opens a window injects a fake
+    opener (``DaemonServer(opener=...)``); reaching the OS opener fails the test instead."""
+    from copperlint.daemon import browser
+
+    def refuse(url: str) -> str:
+        raise AssertionError("a test tried to open a real browser window; inject a fake opener")
+
+    monkeypatch.setattr(browser, "open_in_browser", refuse)
