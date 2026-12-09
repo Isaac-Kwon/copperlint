@@ -19,7 +19,7 @@ from copperlint.intent.facts import extract_facts
 from copperlint.io.kicad_file.reader import parse_board
 from copperlint.solver.place.geom import outline_box
 
-from .boards import build, cap, clusters_by_seed, conn, entry, hole, ic, refs, res, xtal
+from .boards import build, cap, clusters_by_seed, conn, entry, hole, ic, ind, refs, res, xtal
 
 ROOT = Path(__file__).resolve().parents[3]
 FIXTURES = sorted((ROOT / "fixtures" / "boards").glob("*/*.kicad_pcb"))
@@ -223,6 +223,21 @@ def test_a_cluster_takes_at_most_a_leaf_of_wired_parts() -> None:
     block = _by_id(d.doc)[by["U1"]["parent"]]
     assert len(block["members"]) == 12 and len(d.loose) == 14
     assert by["U2"]["parent"] is None and by["U2"]["note"].startswith("split from sheet sB: 26 parts")
+
+
+def test_a_split_sheet_keeps_the_parts_on_an_ics_rail_with_it() -> None:
+    parts = [ic("U1", ["+3V3"], ["S1"], sheet="A/B"), ic("U2", ["+5V"], ["S2"], sheet="A/B")]
+    parts += [res(f"R{i}", f"N{i}", f"M{i}", sheet="A/B") for i in range(1, 24)]  # wired to nothing
+    parts += [cap("C1", "+5V", sheet="A/B", value="100u")]  # a bulk capacitor no rule ties
+    parts += [ind("L1", "+3V3", "VA", sheet="A/B"), cap("C2", "VA", sheet="A/B")]  # a ferrite and its filter
+    static, d = _draft(parts)
+    by = clusters_by_seed(d.doc)
+    ids = _by_id(d.doc)
+    b1, b2 = ids[by["U1"]["parent"]], ids[by["U2"]["parent"]]
+    assert {m["ref"]: m["via"] for m in b1["members"]} == {"L1": "rail:+3V3", "C2": "wired:VA"}
+    assert {m["ref"]: m["via"] for m in b2["members"]} == {"C1": "rail:+5V"}
+    assert len(d.loose) == 23 and "3 of its 26 untied parts" in d.notes[-1]
+    model.validate(d.doc)
 
 
 def test_a_split_sub_sheet_leaves_its_clusters_in_the_parent_sheet() -> None:

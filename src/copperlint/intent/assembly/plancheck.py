@@ -7,12 +7,13 @@ body area against the board or the group's region, internal net weight against t
 strongly to another group (``misplaced``, by cause), dependents a group holds apart from their master
 (``apart``), depth, a leaf with a lone part, and size flags that follow how the runner builds a plan: every
 leaf is staged from scratch as one body (``parts>N``: more parts than the proposer puts in one leaf), every
-block is staged from its children's bodies as one body, and every root is placed on the board as one rigid
-body (``wide``: wider than ``split.max_body_share`` of the outline's shorter side; nothing splits by itself,
-a step that finds no site asks, and its ``split`` answer halves a leaf or dissolves a block). Plan-wide:
-unassigned parts, the total cut, the deepest chains, the limits used, per region the body area of every
-group in it against the region (``over_region`` on the sum), and the planner's ``assume:``, ``ask:`` and
-``change:`` notes (every marker in a note starts a new item, wherever it stands).
+block is staged from its children's bodies and its own parts as one body (``own>N``: more own parts, outside
+any leaf, than the proposer leaves in a block before it splits one), and every root is placed on the board
+as one rigid body (``wide``: wider than ``split.max_body_share`` of the outline's shorter side; nothing
+splits by itself, a step that finds no site asks, and its ``split`` answer halves a leaf or dissolves a
+block). Plan-wide: unassigned parts, the total cut, the deepest chains, the limits used, per region the body
+area of every group in it against the region (``over_region`` on the sum), and the planner's ``assume:``,
+``ask:`` and ``change:`` notes (every marker in a note starts a new item, wherever it stands).
 
 Nothing here reads part positions: the graph is the netlist, the intent and the footprints' own geometry.
 Only ``pct``, ``fill_pct`` and ``wide`` use the board outline's box (the head's ``board`` says so). All
@@ -36,6 +37,7 @@ from copperlint.intent.assembly import mirror, model
 from copperlint.intent.assembly import regions as rg
 from copperlint.intent.assembly.graph import Graph, block_rows, mm2, natural, w_out
 from copperlint.intent.assembly.params import ParamError, Params, from_doc
+from copperlint.intent.assembly.propose import block_own_parts
 from copperlint.rules.tokens import resolve
 
 SCHEMA: Final = "copperlint/plancheck@0"
@@ -390,10 +392,11 @@ def board_info(
 
 
 def limits(params: Params, box: Box | None) -> dict[str, Any]:
-    """The thresholds in force (heuristics): parts per leaf, the wide share and what it means on this board,
-    the area factor, the deep depth, the misplaced minimum."""
+    """The thresholds in force (heuristics): parts per leaf, own parts per block, the wide share and what it
+    means on this board, the area factor, the deep depth, the misplaced minimum."""
     out: dict[str, Any] = {
         "leaf_parts": params.split_start_parts,
+        "block_own_parts": block_own_parts(params),
         "wide_share": params.split_max_body_share_permille / 1000,
         "area_factor": params.area_factor_permille / 1000,
         "deep": DEEP,
@@ -603,6 +606,8 @@ def check_plan(
         leaf = not grp.children
         if leaf and len(rows_all) > params.split_start_parts:
             f.append(f"parts>{params.split_start_parts}")
+        if not leaf and len(grp.own) > block_own_parts(params):
+            f.append(f"own>{block_own_parts(params)}")
         if grp.parent is None and short is not None and len(rows_all) >= 2:
             width = isqrt(body)
             row["w_mm"] = round(width / 1e6, 1)
@@ -619,6 +624,7 @@ def check_plan(
             f.append("cut>in")
         for x in f:
             code = {"wide": "wide_root"}.get(x, "big_leaf" if x.startswith("parts>") else x)
+            code = "big_block" if x.startswith("own>") else code
             add(code, None, gid)
         if f:
             row["flags"] = f
@@ -639,7 +645,8 @@ def check_plan(
         warn["unassigned"] = unassigned
     chains = sorted((chain[gid] for gid in plan.order if not G[gid].children), key=lambda c: (-len(c), c))[:3]
     order = [
-        "wide_root", "big_leaf", "over_region", "apart", "misplaced", "lone", "deep", "cut>in", "unassigned",
+        "wide_root", "big_leaf", "big_block", "over_region", "apart", "misplaced", "lone", "deep", "cut>in",
+        "unassigned",
     ]  # fmt: skip
     out: dict[str, Any] = {
         "schema": SCHEMA,

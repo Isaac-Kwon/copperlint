@@ -53,6 +53,12 @@ WIRE_UNIT: Final = 1000
 """Weight of a two-part signal net when an oversized sheet block's untied parts join its clusters."""
 
 
+def block_own_parts(params: Params) -> int:
+    """The most parts outside any leaf a block holds before the proposer splits it (``SHEET_OWN_LEAVES``
+    leaves' worth); the plan check reports it as ``limits.block_own_parts`` and flags a block past it."""
+    return SHEET_OWN_LEAVES * params.split_start_parts
+
+
 @dataclass(frozen=True, slots=True)
 class Draft:
     plan: model.Plan
@@ -451,7 +457,7 @@ class _Proposer:
         side. Both come from the numbers the plan check reports as its ``limits`` (``leaf_parts``,
         ``wide_mm``)."""
         p = self.params
-        most = SHEET_OWN_LEAVES * p.split_start_parts
+        most = block_own_parts(p)
         if len(b.own) > most:
             return f"{len(b.own)} parts outside any leaf, over {most} ({SHEET_OWN_LEAVES} leaves)"
         if self.box is not None:
@@ -503,6 +509,45 @@ class _Proposer:
             and self.net_pads.get(p.net, 0) <= MAX_NET_PADS
         }
 
+    def _rail_nets(self, row: int) -> set[str]:
+        """The part's power rails (no ground)."""
+        nets = (p.net for p in self.fps[row].pads if p.net is not None)
+        return {n for n in nets if self.net_kind.get(n) == "power"}
+
+    def _on_rails(
+        self, kids: list[_N], home: Mapping[int, tuple[int, int, int, str]]
+    ) -> dict[str, dict[int, int]]:
+        """Rail -> child -> the child's pads on it (its parts and the parts that joined it)."""
+        out: dict[str, dict[int, int]] = {}
+        for i, c in enumerate(kids):
+            for r in [*c.rows(), *(r for r, h in home.items() if h[0] == i)]:
+                for n in (p.net for p in self.fps[r].pads if p.net is not None):
+                    if self.net_kind.get(n) == "power":
+                        k = out.setdefault(n, {})
+                        k[i] = k.get(i, 0) + 1
+        return out
+
+    def _wire_round(
+        self, left: list[int], rnd: int, nets: Mapping[int, set[str]], reach: Mapping[str, Mapping[int, int]]
+    ) -> dict[int, tuple[int, int, int, str]]:
+        """One round of ``_wire``: each part in ``left`` and the child it shares the most weight with over
+        ``nets`` (a net of ``k`` pads weighs ``1000 // (k - 1)`` times the child's count in ``reach``),
+        ties to the child listed first, and the net that weighs most."""
+        got: dict[int, tuple[int, int, int, str]] = {}
+        for r in left:
+            weight: dict[int, int] = {}
+            via: dict[int, tuple[int, str]] = {}
+            for n in sorted(nets[r]):
+                for i, k in reach.get(n, {}).items():
+                    w = k * WIRE_UNIT // max(1, self.net_pads[n] - 1)
+                    weight[i] = weight.get(i, 0) + w
+                    if w > via.get(i, (0, ""))[0]:
+                        via[i] = (w, n)
+            if weight:
+                i = max(weight, key=lambda i: (weight[i], -i))
+                got[r] = (i, rnd, -weight[i], via[i][1])
+        return got
+
     def _wire(self, b: _N, why: str) -> tuple[list[_N], int, int]:
         """The clusters that take an oversized sheet block's place, the number of its own parts they hold
         and the number left to the fill. A part joins the child it shares the most signal net weight with
@@ -510,39 +555,36 @@ class _Proposer:
         nets the child's parts are on, or, round by round, through a part that already joined it; ties go to
         the child listed first. Each child keeps at most ``split.start_parts`` of them, strongest first (an
         earlier round, then more weight, then the key); its member ``via`` names the net (``wired:<net>``).
-        A child that is itself the block of an earlier split takes them as its own parts; any other child
-        is wrapped in a new block with them."""
+        When no signal net places another part, the power rails do, for one round: a part joins the child
+        with the most pads on its rails (each weighs ``1000 // (k - 1)`` on a rail of ``k`` pads; ground
+        is not a rail; ``rail:<net>``), so a bulk or filter capacitor or a ferrite goes with the IC it feeds,
+        and the signal nets go on from there. A child that is itself the block of an earlier split takes
+        them as its own parts; any other child is wrapped in a new block with them."""
         limit = self.params.split_start_parts
         kids = list(b.children)
-        reach: dict[str, set[int]] = {}
+        reach: dict[str, dict[int, int]] = {}
+        """Net -> the children it reaches (by signal nets each counts once)."""
         for i, c in enumerate(kids):
             for r in c.rows():
                 for n in self._signal_nets(r):
-                    reach.setdefault(n, set()).add(i)
+                    reach.setdefault(n, {})[i] = 1
         home: dict[int, tuple[int, int, int, str]] = {}
         """Row -> (child, round, -weight, net)."""
+        rails: set[int] = set()
         left = sorted(b.own, key=lambda r: self.fps[r].key)
         rnd = 0
         while left:
-            got: dict[int, tuple[int, int, int, str]] = {}
-            for r in left:
-                weight: dict[int, int] = {}
-                via: dict[int, tuple[int, str]] = {}
-                for n in sorted(self._signal_nets(r)):
-                    w = WIRE_UNIT // max(1, self.net_pads[n] - 1)
-                    for i in reach.get(n, ()):
-                        weight[i] = weight.get(i, 0) + w
-                        if w > via.get(i, (0, ""))[0]:
-                            via[i] = (w, n)
-                if weight:
-                    i = max(weight, key=lambda i: (weight[i], -i))
-                    got[r] = (i, rnd, -weight[i], via[i][1])
+            got = self._wire_round(left, rnd, {r: self._signal_nets(r) for r in left}, reach)
+            if not got:  # no signal net reaches a child: the rails decide, then the signal nets go on
+                on_rails = self._on_rails(kids, home)
+                got = self._wire_round(left, rnd, {r: self._rail_nets(r) for r in left}, on_rails)
+                rails.update(got)
             if not got:
                 break
             for r, h in got.items():
                 home[r] = h
                 for n in self._signal_nets(r):
-                    reach.setdefault(n, set()).add(h[0])
+                    reach.setdefault(n, {})[h[0]] = 1
             left = [r for r in left if r not in got]
             rnd += 1
         loose = len(left)
@@ -556,7 +598,7 @@ class _Proposer:
             take = mine[:room]
             loose += len(mine) - len(take)
             wired += len(take)
-            vias = {r: f"wired:{home[r][3]}" for r in take}
+            vias = {r: f"{'rail' if r in rails else 'wired'}:{home[r][3]}" for r in take}
             if not take:
                 c.note = c.note or f"split from {b.label}: {why}"
                 out.append(c)

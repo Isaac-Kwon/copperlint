@@ -19,7 +19,7 @@ from copperlint.intent.facts import extract_facts
 from copperlint.io.kicad_file.reader import parse_board
 from copperlint.solver.place.geom import outline_box
 
-from .boards import build, cap, hole, ic, part
+from .boards import build, cap, hole, ic, part, res
 from .test_graph import FIXTURES, mcu_board
 
 SPEC = """
@@ -109,6 +109,22 @@ def test_size_flags_follow_how_the_runner_builds_a_plan() -> None:
     lim = out["limits"]
     assert (lim["leaf_parts"], lim["wide_share"], lim["deep"], lim["misplaced_min"]) == (12, 0.5, 4, 1.0)
     assert lim["wide_mm"] == 0.5 and out["board"]["w_mm"] == 1.0 and "outline" in out["board"]["from"]
+
+
+def test_a_block_with_more_own_parts_than_the_proposer_keeps_is_flagged() -> None:
+    most = DEFAULT.split_start_parts * 2
+    extra = [res(f"R{10 + i}", f"N{i}", f"M{i}") for i in range(most + 1)]
+
+    def spec(n: int) -> str:
+        names = ", ".join(f"R{10 + i}" for i in range(n))
+        return SPEC.replace("  - id: mcu\n", f"  - id: mcu\n    members: [{names}]\n")
+
+    out = _check(spec(most + 1), [*mcu_board(), *extra])
+    rows = _rows(out)
+    assert rows["mcu"]["n"] == most + 1 and rows["mcu"]["flags"] == [f"own>{most}"]
+    assert _warn(out)["big_block"] == ["mcu"] and out["limits"]["block_own_parts"] == most
+    out = _check(spec(most), [*mcu_board(), *extra[:most]])
+    assert "flags" not in _rows(out)["mcu"] and "big_block" not in _warn(out)
 
 
 def test_spec_errors_are_reported_and_the_rest_is_still_checked() -> None:

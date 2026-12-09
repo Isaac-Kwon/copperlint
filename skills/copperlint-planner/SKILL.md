@@ -101,7 +101,8 @@ the parts may sit anywhere.
    next to each other in `order`.
    **Check before you propose**: `get_netgraph view=check plan=<your spec>` reports per group the size, area
    (`pct` of the board or region), internal and cut net weight, `parts>N` (a leaf larger than the proposer
-   makes), `wide` (roots), `lone`, `deep`, `misplaced` (a part tied more strongly to an unrelated group) and
+   makes), `own>N` (a block with more parts of its own, outside any leaf, than the proposer keeps in one),
+   `wide` (roots), `lone`, `deep`, `misplaced` (a part tied more strongly to an unrelated group) and
    `apart` (a dependent away from its master), and plan-wide the unassigned parts, the cut and your notes'
    `assume:`/`ask:`/`change:` lines, and per region the summed root area against the region's
    (`over_region` when the roots it holds outgrow it; a head too long for a page keeps the `over_region`
