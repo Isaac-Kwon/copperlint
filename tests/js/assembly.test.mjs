@@ -34,13 +34,14 @@ test("progress text", () => {
   const t = asmProgressText({ counts: { todo: 2, staged: 1, placed: 0, skipped: 1 }, loose: 4, current: "stage:cl-1:1" });
   assert.equal(t, "todo 2, staged 1, placed 0, skipped 1, loose 4; next step stage:cl-1:1");
   assert.match(asmProgressText({ counts: {}, current: null }), /no step left/);
+  assert.match(asmProgressText({ counts: {}, current: null, copper_held: { parts: 3, refs: ["C1"] } }), /no step left; 3 part\(s\) stay where their tracks hold them$/);
 });
 
 const floor = {
   status: "ready", step_id: "floor:cl-1:1", phase: "floor", n: 2, of: 5, attempt: 1, answers: ["choose", "retry", "split", "skip"], default: "choose", default_index: 1,
   cluster: { id: "cl-1", label: "Buck", kind: "block", parts: 4, members: [["U1", "TPS", "QFN"]], more: 3, ext_nets: ["VIN"], slack_mm: 1 },
   candidates: [{ i: 0, at_mm: [10.5, 20], rot_deg: 90, d: { hard: 0, soft: -1.5 }, new_hard: 0, out_of_slack: 0, near: "J1" }, { i: 1, at_mm: [11, 21], rot_deg: 0, d: { hard: 1, soft: 0 }, new_hard: 1, out_of_slack: 2, near: null }],
-  needs_person: false, held_members: ["C9"],
+  needs_person: false, held_members: ["C9"], copper_held: ["C1", "U2"],
 };
 
 test("the step card: buttons only from answers, Place needs a candidate", () => {
@@ -60,6 +61,8 @@ test("the step card: buttons only from answers, Place needs a candidate", () => 
   assert.equal(v.candidates[1].chosen, true);
   assert.equal(v.candidates[1].isDefault, true);
   assert.deepEqual(v.held, ["C9"]);
+  assert.deepEqual(v.copper, ["C1", "U2"]);
+  assert.deepEqual(asmCardView({ ...floor, copper_held: undefined }).copper, []);
   assert.equal(v.auto.max, 1000);
   assert.equal(v.needsPerson, false);
 });

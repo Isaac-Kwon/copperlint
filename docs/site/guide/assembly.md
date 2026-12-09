@@ -15,10 +15,14 @@ together, then whatever is left.
   decided by the lint (for example the decoupling-capacitor distance). A capacitor that has to sit farther away for a
   plane or a via gets a proposed per-part limit that you approve.
 - **Staging beside the outline.** A cluster is first built beside the board outline, where there is room, and then put
-  on the board. The only exception is a cluster whose main part is locked or held: it is built around that part where
-  it stands.
+  on the board. The only exception is a cluster whose main part is locked, held or routed: it is built around that
+  part where it stands.
 - **Every step is checked.** Each step is one undoable change (one undo in KiCad). If it would raise the HARD count, it
   is rolled back. Locked and held parts are never moved.
+- **Routed parts stay.** A part with a track end or a via on one of its pads is held by its copper: no step moves it,
+  because its tracks would stay behind. The placer does the same (`--move-routed` is off by default). Each step card
+  lists such parts of the step, and the summary counts them. There is no switch to move them anyway: to let the run
+  move a routed part, delete its tracks and vias in KiCad first.
 
 The plan is a file, `copperlint/assembly.yaml`, beside the design intent. It is not design intent and needs no
 approval. The board file is never written by it.

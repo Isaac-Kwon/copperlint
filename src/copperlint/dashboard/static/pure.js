@@ -883,7 +883,9 @@ export function asmProgressText(summary) {
   const c = summary.counts || {};
   const bits = ["todo", "staged", "placed", "skipped"].map((k) => `${k} ${c[k] ?? 0}`);
   bits.push(`loose ${summary.loose ?? 0}`);
-  return `${bits.join(", ")}${summary.current ? `; next step ${summary.current}` : "; no step left"}`;
+  const cu = summary.copper_held;
+  const copper = cu?.parts ? `; ${cu.parts} part(s) stay where their tracks hold them` : "";
+  return `${bits.join(", ")}${summary.current ? `; next step ${summary.current}` : "; no step left"}${copper}`;
 }
 
 const PHASES = { stage: "Stage the cluster beside the board", floor: "Place the staged cluster on the board", fill: "Place the loose parts" };
@@ -929,6 +931,7 @@ export function asmCardView(card, { chosen = null, into = "" } = {}) {
   const loc = card.local;
   v.local = loc ? { hard: loc.hard ?? 0, soft: loc.soft ?? 0, byRule: Object.entries(loc.by_rule || {}).map(([rule, n]) => ({ rule, n })) } : null;
   v.held = card.held_members || [];
+  v.copper = card.copper_held || [];
   v.candidates = (card.candidates || []).map((c) => ({
     i: c.i, at: `${fmt(c.at_mm?.[0], 2)}, ${fmt(c.at_mm?.[1], 2)}`, rot: `${fmt(c.rot_deg, 1)} deg`,
     dHard: signed(c.d?.hard ?? 0), dSoft: signed(c.d?.soft ?? 0), newHard: c.new_hard ?? 0, outOfSlack: c.out_of_slack ?? 0, near: c.near || "-",

@@ -301,12 +301,24 @@ def test_a_pinned_seed_s_member_outside_the_region_is_brought_in(tmp_path: Path)
     assert asm.summary()["regions"]["outside"] == 0
 
 
+def _to_stage(asm: Assembler, cid: str) -> dict[str, Any]:
+    """Run the default policy up to the stage card of cluster ``cid`` (every seed its copper holds is pinned,
+    so the roots go in plan order) and return that card."""
+    for _ in range(100):
+        card = asm.card()
+        if card["status"] != "ready" or card["step_id"].startswith(f"st:{cid}:"):
+            return card
+        assert asm.auto(1)["stopped"] in ("max_steps", "done")
+    raise AssertionError(f"no stage card of {cid}")
+
+
 def test_a_member_its_copper_holds_outside_the_region_is_said_so(tmp_path: Path) -> None:
     """With the board's routing, C5 is held by its copper: the stage cannot move it and says it stays out."""
     be = _placed(tmp_path, routed=True)
     asm = _zone_on_u3(be)
-    card = asm.card()
+    card = _to_stage(asm, _seeded(be)["U3"])
     assert "stays out of its region: C5 6.9 mm outside zone" in card["note"], card
+    assert "C5" in card["copper_held"], card
     assert asm.auto(1)["committed"] == 1
 
 
@@ -318,8 +330,9 @@ def test_an_untrusted_stage_never_lifts_a_member_its_copper_holds(tmp_path: Path
     _regroup(asm, [{"op": "params", "params": {"placement": "untrusted"}}])
     c5, u3 = (next(i for i, fp in enumerate(be.static.footprints) if fp.ref == ref) for ref in ("C5", "U3"))
     start = be.snapshot().placement
-    card = asm.card()
+    card = _to_stage(asm, _seeded(be)["U3"])
     assert card["step_id"].startswith("st:") and card["cluster"]["id"] == _seeded(be)["U3"], card
+    assert "C5" in card["copper_held"], card
     assert asm.auto(1)["committed"] == 1
     pl = be.snapshot().placement
     assert _pose_of(pl, c5) == _pose_of(start, c5) and _pose_of(pl, u3) == _pose_of(start, u3)
