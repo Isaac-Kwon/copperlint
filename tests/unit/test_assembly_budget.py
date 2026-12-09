@@ -10,9 +10,11 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+import pytest
 from assembly_support import FIXTURES, stripped_text
 
-from copperlint.assembling import TIME_NOTE, Assembler
+from copperlint.assembling import TIME_NOTE, Assembler, AssemblyError, card_id, prep_key
+from copperlint.core.model import Placement
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
@@ -104,3 +106,63 @@ def test_the_safety_stop_flags_what_it_cut(tmp_path: Path) -> None:
     assert all(e["result"] == "committed" for e in log if e.get("time_capped"))
     assert summary["time_capped"]["steps"] == len(capped)
     assert summary["time_capped"]["last"] == capped[-5:]
+
+
+def _nudged(be: MemoryBackend) -> Placement:
+    """The board with its first part 1 mm right (a person's move, undone by putting ``be.placement`` back)."""
+    pl = be.placement
+    x = pl.x.copy()
+    x[0] += 1_000_000
+    return Placement(x, pl.y, pl.rot, pl.side, pl.locked, pl.outline)
+
+
+def _set(be: MemoryBackend, pl: Placement) -> None:
+    be.placement = pl
+    be._snap = None  # pyright: ignore[reportPrivateUsage]
+
+
+def test_a_cut_step_prepared_again_after_an_undo_gets_a_new_card_id(tmp_path: Path) -> None:
+    be = MemoryBackend.load(_board(tmp_path))
+    asm = Assembler(be, clock=FastClock(3600.0))  # every safety stop cuts at once
+    asm.propose(start="proposal", replace=False, ops=[WORK], expected=None, dry_run=False)
+    card = asm.card()
+    assert card["status"] == "ready" and card["time_capped"]
+    start = be.placement
+    _set(be, _nudged(be))  # a person moves a part: another card
+    assert asm.card()["card_id"] != card["card_id"]
+    _set(be, start)  # and undoes it: the same board, plan, step and holds
+    # the step is prepared again on a less loaded machine: its search goes further
+    asm.clock = FastClock(100.0)
+    again = asm.card()
+    assert again["step_id"] == card["step_id"] and again["state_hash"] == card["state_hash"]
+    assert again["plan_hash"] == card["plan_hash"] and again["time_capped"]
+    assert again["card_id"] != card["card_id"]  # another result: the chat shows a new card
+    with pytest.raises(AssemblyError) as err:
+        asm.answer(card["step_id"], "accept", source="person", expected_card=card["card_id"])
+    assert err.value.code == "stale_state" and err.value.details == {"current_card": again["card_id"]}
+    out = asm.answer(again["step_id"], "accept", source="person", expected_card=again["card_id"])
+    assert out["result"] == "committed"
+
+
+def test_a_cut_step_with_the_same_result_and_a_whole_step_keep_their_card_id(tmp_path: Path) -> None:
+    be = MemoryBackend.load(_board(tmp_path))
+    asm = Assembler(be, clock=FastClock(3600.0))
+    asm.propose(start="proposal", replace=False, ops=[WORK], expected=None, dry_run=False)
+    card = asm.card()
+    start = be.placement
+    _set(be, _nudged(be))
+    asm.card()
+    _set(be, start)
+    assert asm.card()["card_id"] == card["card_id"]  # cut at the same point: the same result, the same card
+    # a step no safety stop cut is reproducible: its id is the key's, before and after a change and its undo
+    asm.clock = time.monotonic
+    _set(be, _nudged(be))
+    asm.card()
+    _set(be, start)
+    whole = asm.card()
+    assert not whole["time_capped"]
+    assert whole["card_id"] == card_id(prep_key(be.snapshot(), asm._load().plan, whole["step_id"]))  # pyright: ignore[reportOptionalMemberAccess, reportPrivateUsage]
+    _set(be, _nudged(be))
+    asm.card()
+    _set(be, start)
+    assert asm.card()["card_id"] == whole["card_id"]

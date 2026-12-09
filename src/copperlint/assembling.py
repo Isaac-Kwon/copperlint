@@ -36,6 +36,7 @@ Work budgets: every search stops on a count of candidates (the plan's ``split.st
 seed. The wall clock is only a safety stop behind them (``split.stage_time_cap_s`` for a stage or floor step,
 ``Assembler.max_step_cap_s`` for each fill and refine run). A step it cut is still committed, but flagged: the
 card's ``time_capped`` and note, its log entry, ``progress.time_capped``, ``summary`` and the ``auto`` result.
+Its card id also names its result (``card_id``): preparing it again may give another.
 
 New HARD findings: the commit gate counts (a step commits when the board's HARD count does not rise), so a
 step may add findings while it clears more. Its card names them (``new_hard_refs``; a floor candidate's row
@@ -337,10 +338,16 @@ def prep_key(snap: Snapshot, plan: Plan, step_id: str) -> PrepKey:
     return (snap.state_hash, plan.plan_hash, step_id, tuple(sorted(snap.frozen)))
 
 
-def card_id(key: PrepKey) -> str:
+def card_id(key: PrepKey, result: str | None = None) -> str:
     """The id of the card prepared under ``key``: the same id for the same board state, plan, step and holds,
-    another one as soon as any of them changes. An answer that names a card id is taken only for that card."""
-    raw = json.dumps([key[0], key[1], key[2], list(key[3])], separators=(",", ":"))
+    another one as soon as any of them changes. An answer that names a card id is taken only for that card.
+    ``result``: the digest of a prepared result that is not reproducible (``_result_digest``; the wall-clock
+    safety stop cut its search), so preparing it again, say after a board change and its undo, gives a new id
+    when it gives another result."""
+    parts: list[Any] = [key[0], key[1], key[2], list(key[3])]
+    if result is not None:
+        parts.append(result)
+    raw = json.dumps(parts, separators=(",", ":"))
     return "card:" + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
 
@@ -382,6 +389,21 @@ def _record_on_copper(prog: dict[str, Any], snap: Snapshot, final: Placement, mo
 
 def _pose(pl: Placement, r: int) -> Pose:
     return (int(pl.x[r]), int(pl.y[r]), int(pl.rot[r]))
+
+
+def _result_digest(prep: _Prepared) -> str:
+    """A digest of what a prepared step would commit: its poses, and each floor candidate's."""
+    data = [
+        sorted([r, *(int(v) for v in p)] for r, p in prep.poses.items()),
+        [[k.index, sorted([r, *(int(v) for v in p)] for r, p in k.poses.items())] for k in prep.candidates],
+    ]
+    return hashlib.sha256(json.dumps(data, separators=(",", ":")).encode("utf-8")).hexdigest()[:16]
+
+
+def _prep_card_id(prep: _Prepared) -> str:
+    """The card id of ``prep``: a step the safety stop cut adds the digest of its result (another search
+    may give another result under the same key); any other step is reproducible, its key names it."""
+    return card_id(prep.key, _result_digest(prep) if prep.time_capped else None)
 
 
 def _moves(snap: Snapshot, poses: Mapping[int, Pose]) -> dict[int, Pose]:
@@ -1609,7 +1631,7 @@ class Assembler:
             default = answers[0]
         attempt = int(view.get("attempts", 0)) + 1
         card: dict[str, Any] = {
-            "step_id": prep.step_id, "card_id": card_id(prep.key), "n": n, "of": of, "phase": prep.phase,
+            "step_id": prep.step_id, "card_id": _prep_card_id(prep), "n": n, "of": of, "phase": prep.phase,
             "status": "ready",
             **{k: v for k, v in prep.card.items()},
             "answers": answers, "default": default, "attempt": attempt,
@@ -1683,9 +1705,10 @@ class Assembler:
     ) -> dict[str, Any]:  # fmt: skip
         """Answer the current step. ``expected_plan_hash`` / ``expected_card`` (optional): the plan hash and
         the card id of the card the answer was given on, compared with this load's plan and with the card
-        the current board state, plan, step and holds give (``stale_plan`` / ``stale_state``). Without a
-        card id an answer is checked only against the card this engine prepared last (``stale_state`` when
-        the board, the plan or the holds changed since), which a card read in between rebuilds. Parts their
+        the current board state, plan, step and holds give (``stale_plan`` / ``stale_state``; a step the
+        wall-clock safety stop cut also names its result, see ``card_id``). Without a card id an answer is
+        checked only against the card this engine prepared last (``stale_state`` when the board, the plan or
+        the holds changed since), which a card read in between rebuilds. Parts their
         copper holds need no key of their own: the board state hash covers the routing. ``login``: the
         window login that sent a person's answer, kept in the step's log entry (an id, never a secret)."""
         ctx = self._load()
@@ -1712,7 +1735,11 @@ class Assembler:
                 "stale_step", f"step {step_id} is not current", details={"current_step_id": cur_id}
             )
         if expected_card is not None:
-            current_card = card_id(prep_key(ctx.snap, ctx.plan, cur_id))
+            # the card prepared now (the one prepared last when the key still matches): a step the safety stop
+            # cut names its result, so a card of another such result is refused
+            now = self.prepare(ctx)
+            assert now is not None
+            current_card = _prep_card_id(now)
             if expected_card != current_card:
                 raise AssemblyError(
                     "stale_state",

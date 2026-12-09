@@ -104,7 +104,8 @@ a stage or floor step, a fixed hour for each placer run of the fill and the refi
 on the machine's speed and load, so it is not reproducible. It is never silent: the card says *stopped by time (not
 reproducible)* and has `time_capped: true`, the step's log entry is marked, `get_assembly view=summary` counts such
 steps under `time_capped`, and `auto` lists them under `time_capped`. Retry the step, or raise its work budget if it
-needs more.
+needs more. Such a card's id also names its result: prepared again (say after you undo a change), the search may end
+elsewhere, and the card then gets a new id, so the chat shows it as a new card and refuses an answer to the old one.
 
 A plan file written before the work budgets carries `split.stage_time_cap_s: 30`, which was the stage's normal stop
 then. It is still honoured: on a large board or a busy machine it can cut stages (flagged as above). Set it to 3600
