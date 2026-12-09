@@ -683,6 +683,24 @@ def test_a_board_change_at_the_waiting_step_shows_a_new_card_on_refresh() -> Non
     assert sim.answers() == [] and len(sim.asked) == 0
 
 
+def test_refresh_waits_for_the_card_being_prepared_on_the_changed_board() -> None:
+    """After a refused answer the card is prepared again on the changed board (a solve that can outlast the
+    card wait): the refresh waits for that job and shows the new card at the same step, never says the step
+    moved on, and takes no step."""
+    c = card_n(1, cluster="a")
+    c["needs_person"] = True
+    c["card_id"] = "card:1"
+    sim = Sim([c])
+    run = sim.run()
+    run.start("go")
+    sim.cards[0] = {**c, "card_id": "card:2", "status": "preparing", "job": "job-9"}
+    run.refresh()
+    assert sim.jobs_waited == ["job-9"] and sim.notices("answered") == []
+    assert [m["card_id"] for m in sim.notices("needs_person")] == ["card:1", "card:2"]
+    assert run.state == "waiting_person" and run.waiting_card == "card:2"
+    assert sim.answers() == [] and len(sim.asked) == 0
+
+
 def test_refresh_after_the_step_moved_on_pauses_without_a_step() -> None:
     c = card_n(1, cluster="a")
     c["needs_person"] = True

@@ -256,9 +256,26 @@ class AssemblerRun:
     def _refresh(self) -> None:
         if self.state != "waiting_person" or self.waiting_step is None:
             return
-        card, ok = self._read_card()
-        if not ok:
-            return
+        self._busy = 0
+        while True:
+            card, ok = self._read_card()
+            if not ok:
+                return
+            if card.get("status") != "preparing":
+                break
+            # the card is prepared again on the changed board (a stage or floor solve can outlast the card
+            # wait): wait for it, it is no sign that the step moved on
+            job = card.get("job")
+            if not isinstance(job, str) or not job:
+                if not self._busy_wait():
+                    return
+                continue
+            view = self.host.wait_job(job, False)
+            if self.host.stopped():
+                raise _Stop
+            if view.get("status") not in ("done", "failed", "cancelled", "unknown"):
+                self._notice("paused", f"{job} is still running. Press Resume to go on.")
+                return self._end("paused")
         if card.get("status") == "ready" and card.get("step_id") == self.waiting_step:
             cid = _cluster_of(card)["id"] or "fill"
             if card.get("needs_person") or self.failures.get(cid, 0) >= self.budgets.escalate_after:
