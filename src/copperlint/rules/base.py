@@ -141,7 +141,8 @@ class OverrideIndex:
 @dataclass(frozen=True, slots=True)
 class FixAction:
     tool: str
-    args: Mapping[str, str | float | int]
+    args: Mapping[str, Any]
+    """JSON values only, as `schemas/report.schema.json` allows them."""
 
 
 class FrozenDict(dict[str, Any]):

@@ -271,7 +271,8 @@ class TableRule:
 
     def fix_actions(self, v: Violation) -> list[FixAction]:
         if v.extra.get("generated"):
-            args = {"entry": v.extra.get("entry"), "channels": [v.extra.get("channel")]}
+            entry, channel = str(v.extra.get("entry")), str(v.extra.get("channel"))
+            args = {"entry": entry, "channels": [channel]}
             return [FixAction("apply_pattern", args)]
         return [FixAction("flip" if v.extra.get("check") == "side" else "nudge", {"ref": v.refs[0]})]
 
