@@ -675,11 +675,15 @@ def mine_board(
     sch_texts: Mapping[str, str] | None = None,
     root_sch: str | None = None,
     mixed: bool = False,
+    patterns: bool = False,
+    intent: Mapping[str, Any] | None = None,
 ) -> MiningResult:
     """Mine one board. Deterministic: same texts give the same result.
 
     ``mixed`` also drafts the ``data_converters``, ``references`` and ``ground_domains`` sections
-    (``tools.mixed_proposer``); off by default so existing drafts stay byte-identical."""
+    (``tools.mixed_proposer``); off by default so existing drafts stay byte-identical. ``patterns`` also
+    drafts ``layout_patterns`` (``intent.patterns.detect``); ``intent`` is the board's current intent, read
+    for the edge rails only."""
     # legacy (KiCad 4 / 5) schematics and symbol libraries only feed the pin names of the mixed proposer
     legacy_sch = {k: v for k, v in (sch_texts or {}).items() if k.lower().endswith(".sch")}
     legacy_lib = {k: v for k, v in (sch_texts or {}).items() if k.lower().endswith(".lib")}
@@ -1175,6 +1179,14 @@ def mine_board(
             if v
         }
 
+    layout_patterns: list[dict[str, Any]] = []
+    if patterns:
+        from copperlint.intent.patterns.detect import detect_patterns
+
+        found = detect_patterns(static, intent)
+        layout_patterns = list(found.entries)
+        unmapped.extend(found.listed)
+
     # ---- assemble -----------------------------------------------------------------------------
     copper = len(static.stackup.copper_layers)
     doc: dict[str, Any] = {
@@ -1194,6 +1206,8 @@ def mine_board(
     if net_classes:
         doc["net_classes"] = net_classes
     doc.update(mixed_sections)
+    if layout_patterns:
+        doc["layout_patterns"] = layout_patterns
     if matched:
         doc["matched_groups"] = matched
     if diff_pairs:
@@ -1226,6 +1240,8 @@ def mine_board(
         "notes": len(notes),
     }
     counts.update({k: len(v) for k, v in mixed_sections.items()})
+    if patterns:
+        counts["layout_patterns"] = len(layout_patterns)
     if hier.missing_files:
         unmapped.append("schematic sheet files not available: " + ", ".join(hier.missing_files))
     if not pro_text:
