@@ -102,6 +102,7 @@ def _status(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
             }
         )
     busy = d.busy_sessions()
+    mcp = d.mcp_sessions.snapshot()
     return Response.json(
         {
             "busy": bool(busy),
@@ -110,7 +111,8 @@ def _status(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
             "host": d.host,
             "instance_id": d.instance_id,
             "live_sessions": sum(x["mode"] == "live" for x in sessions),
-            "mcp_clients": len(d.mcp_sessions.snapshot()),
+            "mcp_chats": sum(x.get("protocol_version") == "chat" for x in mcp),
+            "mcp_clients": len(mcp),
             "open_in": d.config.window_open_in,
             "pid": os.getpid(),
             "port": s.port,

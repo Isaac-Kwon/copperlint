@@ -2,10 +2,11 @@
 
 use crate::files::{self, DaemonInfo, Paths};
 use crate::loopback::{self, Response, TIMEOUT};
+use crate::update::{Connections, Status};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -115,28 +116,55 @@ pub fn shutdown(info: &DaemonInfo, body: &Value) -> Shutdown {
     }
 }
 
-/// MCP clients connected to the daemon. An older daemon, or one that does not answer, counts none.
-fn mcp_clients(info: &DaemonInfo) -> u64 {
-    call(info, "GET", "/api/v1/status", None)
+/// What the daemon is doing. One that does not answer counts as idle: it is asked again to stop.
+pub fn status(info: &DaemonInfo) -> Status {
+    let doc = call(info, "GET", "/api/v1/status", None)
         .filter(|r| r.status == 200)
-        .and_then(|r| json_of(&r)["mcp_clients"].as_u64())
-        .unwrap_or(0)
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ForUpdate {
-    /// An AI tool is connected: the daemon was not asked to stop.
-    McpConnected,
-    Asked(Shutdown),
-}
-
-/// Stop the daemon for an update, only when it is idle and unused.
-pub fn stop_for_update(info: &DaemonInfo) -> ForUpdate {
-    if mcp_clients(info) > 0 {
-        return ForUpdate::McpConnected;
+        .map_or(Value::Null, |r| json_of(&r));
+    let count = |key: &str| doc[key].as_u64().unwrap_or(0);
+    Status {
+        busy: doc["busy"].as_bool().unwrap_or(false),
+        live_sessions: count("live_sessions"),
+        mcp_clients: count("mcp_clients"),
+        mcp_chats: count("mcp_chats"),
     }
-    let body = json!({ "if_idle": true, "if_no_live": true });
-    ForUpdate::Asked(shutdown(info, &body))
+}
+
+/// Stop the daemon for an update, only when it is idle and has no live session.
+pub fn stop_for_update(info: &DaemonInfo) -> Shutdown {
+    shutdown(info, &json!({ "if_idle": true, "if_no_live": true }))
+}
+
+fn run_connections(sidecar: &Path, extra: &[&str]) -> std::io::Result<Output> {
+    let mut command = Command::new(sidecar);
+    command
+        .arg("mcp-connections")
+        .args(extra)
+        .stdin(Stdio::null());
+    no_window(&mut command);
+    command.output()
+}
+
+fn no_window(_command: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        _command.creation_flags(CREATE_NO_WINDOW);
+    }
+}
+
+/// The MCP processes of this install; nothing is changed.
+pub fn mcp_connections(sidecar: &Path) -> Connections {
+    run_connections(sidecar, &[]).map_or(Connections::Unknown, |out| {
+        Connections::parse(out.status.code(), &String::from_utf8_lossy(&out.stdout))
+    })
+}
+
+/// End those with these process ids and no others. `true` when none of them is left.
+pub fn close_mcp_connections(sidecar: &Path, pids: &[u32]) -> bool {
+    let pids: Vec<String> = pids.iter().map(u32::to_string).collect();
+    run_connections(sidecar, &["--close", &pids.join(",")]).is_ok_and(|out| out.status.success())
 }
 
 /// Start the bundled daemon and wait (30 s at most) until it answers.
@@ -148,12 +176,7 @@ pub fn start_sidecar(paths: &Paths, sidecar: &Path) -> Result<DaemonInfo, String
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
+    no_window(&mut command);
     let mut child = command
         .spawn()
         .map_err(|e| format!("The background program could not be run ({}).", e.kind()))?;
@@ -255,14 +278,13 @@ mod tests {
     }
 
     #[test]
-    fn a_connected_mcp_client_keeps_the_daemon_for_an_update() {
-        let (port, seen) = serve(|_| (200, files::testing::STATUS.into()));
-        assert_eq!(stop_for_update(&info(port)), ForUpdate::McpConnected);
-        assert_eq!(seen.lock().unwrap().len(), 1, "no shutdown request");
+    fn an_update_reads_the_status_and_stops_only_an_idle_daemon() {
+        let got = status(&fake(200, files::testing::STATUS));
+        assert_eq!((got.live_sessions, got.mcp_clients), (1, 2));
+        assert_eq!(status(&fake(500, "{}")), Status::default());
 
-        let (port, seen) = serve(|_| (200, r#"{"mcp_clients":0}"#.into()));
-        let accepted = ForUpdate::Asked(Shutdown::Accepted);
-        assert_eq!(stop_for_update(&info(port)), accepted);
+        let (port, seen) = serve(|_| (200, r#"{"ok":true}"#.into()));
+        assert_eq!(stop_for_update(&info(port)), Shutdown::Accepted);
         let last = seen.lock().unwrap().last().cloned().unwrap();
         assert!(last.contains("/api/v1/shutdown"));
         assert!(last.ends_with(r#"{"if_idle":true,"if_no_live":true}"#));
