@@ -58,6 +58,8 @@ def _read(path: Path, schema: str) -> dict[str, Any] | None:
 def _program(value: Any, name: str) -> str | None:
     if not isinstance(value, str) or "\x00" in value:
         return None
+    if value.replace("/", "\\").startswith("\\\\"):  # no program from a network (UNC) or device path
+        return None
     path = Path(value)
     if not path.is_absolute() or path.name.lower() != name or not path.is_file():
         return None

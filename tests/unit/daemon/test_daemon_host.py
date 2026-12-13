@@ -47,6 +47,7 @@ def test_start_command_inside_the_bundled_program(
     app = install(paths)
     freeze(monkeypatch, app["sidecar"])
     assert runtime.start_command(paths, None) == serve([app["sidecar"]], "app")
+    assert runtime.start_command(paths, "plugin") == serve([app["sidecar"]], "app")
     desktop.write_host_setting(paths, "app", "app")
     assert runtime.start_command(paths, None) == serve([app["sidecar"]], "app")  # itself, not a loop
     other = str(tmp_path / "other" / "copperlint.exe")

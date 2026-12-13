@@ -4,6 +4,7 @@ fixtures: the plugin and the app embed the same ones."""
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -91,6 +92,16 @@ def test_each_broken_rule_makes_the_app_file_absent(paths: Paths, changes: dict[
         "MISSING": str(paths.data_dir / "no" / "copperlint-desktop.exe"),
     }
     install(paths, **{k: swap.get(v, v) if isinstance(v, str) else v for k, v in changes.items()})
+    assert desktop.desktop_state(paths) == (None, "invalid desktop.json")
+
+
+@pytest.mark.parametrize("key", ["exe", "sidecar"])
+def test_a_network_path_is_not_a_program(paths: Paths, key: str) -> None:
+    good = install(paths)
+    # another spelling of the same existing file that starts like a network path
+    unc = ("\\\\?\\" if os.name == "nt" else "/") + good[key]
+    assert Path(unc).is_file()
+    install(paths, **{key: unc})
     assert desktop.desktop_state(paths) == (None, "invalid desktop.json")
 
 

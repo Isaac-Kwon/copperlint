@@ -353,7 +353,9 @@ def start_command(paths: Paths, hosted_by: str | None) -> list[str]:
             return [app.sidecar, "serve", "--hosted-by", "app"]
     elif setting == "plugin" and is_frozen():
         raise RuntimeError(PLUGIN_HOST_REFUSAL)
-    return [*self_command(), "serve", "--hosted-by", hosted_by or ("app" if is_frozen() else "cli")]
+    # the bundled program is the app's, whoever asks it to start (the plugin's hand-off runs it too)
+    host = "app" if is_frozen() else hosted_by or "cli"
+    return [*self_command(), "serve", "--hosted-by", host]
 
 
 def spawn_daemon(paths: Paths, extra_args: list[str] | None = None, *, hosted_by: str | None = None) -> None:
