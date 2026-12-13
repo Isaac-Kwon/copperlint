@@ -40,6 +40,9 @@ uv run copperlint --help
 The `lint` command only needs the board file. `lint --drc` additionally needs `kicad-cli` on the `PATH`.
 The live bridge needs a running KiCad with the IPC API enabled (the `live` dependency group, installed by default).
 
+On Windows there will also be a [desktop app](guide/desktop-app.md) with an installer; its first release is not
+published yet.
+
 ## Quick start
 
 ```bash

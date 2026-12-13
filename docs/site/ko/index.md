@@ -1,5 +1,5 @@
 ---
-translates: 17465eb4cf6b
+translates: dda3d5719095
 ---
 
 # copperlint
@@ -43,6 +43,8 @@ uv run copperlint --help
 
 `lint` 명령은 보드 파일만 있으면 됩니다. `lint --drc`는 추가로 `PATH`에 `kicad-cli`가 있어야 합니다.
 라이브 브리지를 쓰려면 IPC API를 활성화한 KiCad가 실행 중이어야 합니다(`live` 의존성 그룹, 기본으로 설치됨).
+
+Windows용으로는 설치 파일이 있는 [데스크톱 앱](guide/desktop-app.md)도 제공할 예정이며, 첫 릴리스는 아직 게시되지 않았습니다.
 
 ## 빠른 시작
 

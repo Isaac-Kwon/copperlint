@@ -1,5 +1,5 @@
 ---
-translates: 17465eb4cf6b
+translates: dda3d5719095
 ---
 
 # copperlint
@@ -43,6 +43,9 @@ uv run copperlint --help
 
 La commande `lint` n'a besoin que du fichier de la carte. `lint --drc` nécessite en plus `kicad-cli` dans le `PATH`.
 Le pont en direct nécessite une instance de KiCad en cours d'exécution avec l'API IPC activée (le groupe de dépendances `live`, installé par défaut).
+
+Sous Windows, il y aura aussi une [application de bureau](guide/desktop-app.md) avec un installateur ; sa première
+version n'est pas encore publiée.
 
 ## Démarrage rapide
 

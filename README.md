@@ -72,6 +72,14 @@ https://isaac-kwon.github.io/copperlint/pcm/repository.json
 Open a board in the PCB editor and press **copperlint: start session** in the top toolbar. The
 [KiCad quickstart](https://isaac-kwon.github.io/copperlint/guide/quickstart-kicad/) walks through it step by step.
 
+### Desktop app (Windows)
+
+A Windows app that shows the copperlint window and brings its own copy of copperlint, so it needs no Python.
+**The first desktop release is not published yet.** It will be `copperlint_<version>_x64-setup.exe` on the
+[GitHub Releases page](https://github.com/Isaac-Kwon/copperlint/releases). The installer is not code-signed: in the
+SmartScreen notice choose **More info**, then **Run anyway**. See
+[Desktop app (Windows)](https://isaac-kwon.github.io/copperlint/guide/desktop-app/).
+
 ### From a checkout
 
 copperlint needs Python 3.11 or newer and is managed with [uv](https://docs.astral.sh/uv/):

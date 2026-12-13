@@ -1,5 +1,5 @@
 ---
-translates: 17465eb4cf6b
+translates: dda3d5719095
 ---
 
 # copperlint
@@ -43,6 +43,9 @@ uv run copperlint --help
 
 Il comando `lint` richiede soltanto il file della scheda. `lint --drc` richiede inoltre `kicad-cli` nel `PATH`.
 Il bridge live richiede un'istanza di KiCad in esecuzione con l'API IPC abilitata (il gruppo di dipendenze `live`, installato per impostazione predefinita).
+
+Per Windows ci sarà anche un'[app desktop](guide/desktop-app.md) con programma di installazione; la prima versione non è
+ancora pubblicata.
 
 ## Avvio rapido
 
