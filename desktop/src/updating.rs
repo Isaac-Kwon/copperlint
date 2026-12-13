@@ -146,7 +146,11 @@ fn release_own_daemon(app: &AppHandle, version: &str, why: Why) -> bool {
             }
             false
         }
-        Shutdown::Failed => false,
+        Shutdown::Failed => {
+            let text = "copperlint could not be stopped, so it was not updated.";
+            dialogs::info(app, text);
+            false
+        }
     }
 }
 
@@ -157,6 +161,8 @@ fn install(app: &AppHandle, mut found: Update, why: Why) {
     set_pending(app, None);
     // The 10 s limit is for the check; the installer download may take longer.
     found.timeout = Some(Duration::from_secs(600));
+    let host = found.download_url.host_str().unwrap_or("-");
+    log::line(&format!("update: downloading from {host}"));
     let result = tauri::async_runtime::block_on(found.download_and_install(|_, _| {}, || {}));
     match result {
         // On Windows the installer ends this process and starts the new version itself.

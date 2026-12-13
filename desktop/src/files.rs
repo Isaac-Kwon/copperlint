@@ -90,11 +90,26 @@ pub struct Registration {
     pub exe: String,
     pub schema: String,
     pub sidecar: String,
+    #[serde(default)]
     pub updated_at: String,
     pub version: String,
 }
 
+/// A network or device path: `\\server\share`, `\\?\UNC\...`, `\\.\...`.
+/// A verbatim drive path (`\\?\C:\...`) is local.
+fn is_unc(path: &str) -> bool {
+    let path = path.replace('/', "\\");
+    let verbatim_drive = path
+        .strip_prefix(r"\\?\")
+        .is_some_and(|rest| rest.as_bytes().get(1) == Some(&b':'));
+    path.starts_with(r"\\") && !verbatim_drive
+}
+
 fn is_program(path: &str, name: &str) -> bool {
+    // Refused before the file system is asked, so that no network host is contacted.
+    if is_unc(path) {
+        return false;
+    }
     let path = Path::new(path);
     path.is_absolute()
         && path.is_file()
@@ -382,6 +397,28 @@ mod tests {
             put(&p.desktop(), bad);
             assert_eq!(read_registration(&p), None);
         }
+    }
+
+    #[test]
+    fn network_paths_are_refused() {
+        for path in [
+            r"\\server\share\copperlint.exe",
+            "//server/share/copperlint.exe",
+            r"\\?\UNC\server\share\copperlint.exe",
+            r"\\.\pipe\copperlint.exe",
+        ] {
+            assert!(is_unc(path), "{path}");
+        }
+        assert!(!is_unc(r"C:\a\copperlint.exe"));
+        assert!(!is_unc(r"\\?\C:\a\copperlint.exe"));
+    }
+
+    #[test]
+    fn updated_at_is_optional() {
+        let mut doc: Value = serde_json::from_str(DESKTOP).unwrap();
+        doc.as_object_mut().unwrap().remove("updated_at");
+        let doc: Registration = serde_json::from_value(doc).unwrap();
+        assert!(doc.updated_at.is_empty());
     }
 
     #[test]

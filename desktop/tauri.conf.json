@@ -1,5 +1,5 @@
 {
-  "productName": "copperlint",
+  "productName": "copperlint desktop",
   "mainBinaryName": "copperlint-desktop",
   "identifier": "dev.isaack.copperlint.desktop",
   "build": {
