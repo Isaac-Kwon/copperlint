@@ -51,14 +51,14 @@ import copy
 import hashlib
 import json
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import cached_property
 from typing import Any, Final, Protocol
 
 import numpy as np
 
-from copperlint.core.geometry import point_in
+from copperlint.core.geometry import point_in, point_locator
 from copperlint.core.model import BoardStatic, PadKind, Placement, Polygon, Routing
 from copperlint.core.units import mm_to_nm, nm_to_mm
 from copperlint.intent.assembly import edits, model
@@ -66,6 +66,7 @@ from copperlint.intent.assembly.model import Cluster, Plan, PlanError
 from copperlint.intent.assembly.params import OLD_STAGE_CAP_NOTE
 from copperlint.intent.assembly.params import from_doc as params_from_doc
 from copperlint.intent.assembly.propose import part_area, propose_plan
+from copperlint.rules.builtin import _pattern as pat
 from copperlint.rules.registry import RuleSet
 from copperlint.solver.actions import frozen_rows
 from copperlint.solver.assemble import policy
@@ -73,6 +74,7 @@ from copperlint.solver.assemble.body import (
     BodyRequest,
     Candidate,
     ChildBody,
+    Frame,
     Region,
     body_box,
     body_candidates,
@@ -224,6 +226,48 @@ class Backend(Protocol):
         self, poses: Mapping[int, Pose], label: str, release: Sequence[int], expected_state: str
     ) -> Commit: ...
     def now(self) -> str | None: ...
+
+
+def pattern_site(
+    static: BoardStatic,
+    placement: Placement,
+    intent: Mapping[str, Any],
+    body: ChildBody,
+    entry_id: str,
+    channel: str,
+    unplaced: Collection[int] = (),
+) -> tuple[ChildBody, Frame] | None:
+    """The body and its only site when it is channel ``channel`` of the approved array ``entry_id``: the
+    reference channel's arrangement, held exactly, at the channel's lattice site. ``None`` (the body is
+    placed like any other) without a lattice, for the reference channel itself, when the body holds another
+    part, or while the reference channel is not placed (a member off the outline or in ``unplaced``)."""
+    found = [e for e in pat.pattern_entries(static, intent, ("array",)) if e.get("id") == entry_id]
+    if not found:
+        return None
+    table, unresolved = pat.channel_table(static, intent, found[0])
+    if table is None or unresolved or table.lattice is None or channel not in table.channel_ids:
+        return None
+    k, ref = table.channel_ids.index(channel), table.reference
+    lead = table.lead_row(ref)
+    column = {r: j for j, r in table.members(k)}
+    source = dict(table.members(ref))
+    if k == ref or lead is None or not all(r in column and column[r] in source for r in body.rows):
+        return None
+    inside = point_locator(placement.outline.outer)
+    needed = {lead, *(source[column[r]] for r in body.rows)}
+    if any(r in unplaced or inside((int(placement.x[r]), int(placement.y[r]))) < 0 for r in needed):
+        return None
+
+    def at(row: int) -> Frame:
+        return int(placement.x[row]), int(placement.y[row]), int(placement.rot[row])
+
+    frame = at(lead)
+    x, y = pat.site(table.lattice, frame[:2], ref, k)
+    anchor = source[column[body.lead_row]]
+    rel = {r: pat.rel_of(at(anchor), at(source[column[r]])) for r in body.rows}
+    target = pat.compose((x, y, frame[2]), pat.rel_of(frame, at(anchor)))
+    exact = dict.fromkeys(body.rows, 0)  # no slack: the settle must not bend the copy
+    return ChildBody(body.id, body.lead_row, body.rows, rel, exact), target
 
 
 def step_seed(base: int, step_id: str, override: int | None = None) -> int:
@@ -1147,6 +1191,13 @@ class Assembler:
             view = {"phase": "floor", "attempts": n, "candidates": [], "has_children": bool(c.children)}
             return _Prepared(step_id, "floor", c.id, ("", "", "", ()), {**base, "note": "no body"}, view, {})
         body = kids[0]
+        sites: tuple[Frame, ...] = ()
+        if c.pattern is not None and c.channel is not None:
+            at = pattern_site(
+                snap.static, snap.placement, snap.intent, body, c.pattern, c.channel, self._unplaced(plan)
+            )
+            if at is not None:
+                body, sites = at[0], (at[1],)
         pinned_rows = tuple(sorted(_pinned_rows(snap)))
         regs = self._regions(ctx)
         held_in: dict[str, set[int]] = {}
@@ -1174,6 +1225,7 @@ class Assembler:
             copper_in_frozen=True,
             time_cap_s=p.stage_cap_ms / 1000.0,
             evict=n > 0,
+            sites_only=sites,
         )
         cands = body_candidates(
             snap.static,
@@ -1235,6 +1287,17 @@ class Assembler:
         return _Prepared(step_id, "floor", c.id, ("", "", "", ()), card, view, {}, rows=body.rows,
                          time_capped=capped, candidates=cands, copper=tuple(copper),
                          cand_found=cand_found)  # fmt: skip
+
+    @staticmethod
+    def _unplaced(plan: Plan) -> set[int]:
+        """Rows under a top cluster the run has still to place."""
+        out: set[int] = set()
+        stack = [c for c in plan.clusters if c.parent is None and c.status in ("todo", "staged")]
+        while stack:
+            c = stack.pop()
+            out |= set(c.rows)
+            stack += [x for x in (plan.cluster(i) for i in c.children) if x is not None]
+        return out
 
     # -- anchor
 

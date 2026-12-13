@@ -378,7 +378,7 @@
       "$defs": {
         "action": {
           "additionalProperties": false,
-          "description": "Like a fix entry; part by ref or id. args: move_to {x_mm,y_mm,rot_deg?}; nudge|move_inward|move_out {dx_mm,dy_mm}; rotate {rot_deg}; place_adjacent {target_ref|target_id,target_pin?,side?}; swap {target_ref|target_id}; snap_to_edge {side}; legalise {max_radius_mm?}; lock {}.",
+          "description": "Like a fix entry; part by ref or id. args: move_to {x_mm,y_mm,rot_deg?}; nudge|move_inward|move_out {dx_mm,dy_mm}; rotate {rot_deg}; place_adjacent {target_ref|target_id,target_pin?,side?}; swap {target_ref|target_id}; snap_to_edge {side}; legalise {max_radius_mm?}; lock {}; apply_pattern {entry,channels?,conflict?} (no part).",
           "properties": {
             "args": {
               "type": "object"
@@ -397,6 +397,7 @@
                 "lock",
                 "flip",
                 "pack_and_lock_group",
+                "apply_pattern",
                 "resize_outline",
                 "adjust_region",
                 "run_placer"
@@ -752,6 +753,14 @@
             "scratch",
             "improve",
             "readjust"
+          ]
+        },
+        "patterns": {
+          "default": "rigid",
+          "description": "rigid: an approved array or mirror already in shape moves as one body.",
+          "enum": [
+            "rigid",
+            "off"
           ]
         },
         "scope": {

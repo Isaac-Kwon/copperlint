@@ -1673,7 +1673,13 @@ class BoardSession:
             self._on_board_changed(live)
 
     def _prepare(
-        self, actions: Sequence[Mapping[str, Any]], expected: str | None, auto_legalise: bool, *, fresh: bool
+        self,
+        actions: Sequence[Mapping[str, Any]],
+        expected: str | None,
+        auto_legalise: bool,
+        *,
+        fresh: bool,
+        preview: bool = False,
     ) -> _Prep:
         self._require_board()
         if not actions:
@@ -1698,6 +1704,7 @@ class BoardSession:
             held=held_keys,
             auto_legalise=auto_legalise,
             agent_held=agent_keys & held_keys,
+            preview=preview,
         )
         final = res.final
         locks = res.locks()
@@ -1761,6 +1768,8 @@ class BoardSession:
                     "error": err,
                 }
             )
+            if r.pattern is not None:
+                resolved[-1]["pattern"] = dict(r.pattern)
         refused = res.refused
         failed_rows = res.legalise_failed_rows()
         failed_refs = [static.footprints[r].ref for r in failed_rows]
@@ -1804,7 +1813,8 @@ class BoardSession:
         def run() -> JsonDict:
             if self.mode == "report":
                 raise ServiceError("read_only", "report sessions are read only")
-            return self._preview_view(self._prepare(actions, expected_state_hash, auto_legalise, fresh=False))
+            prep = self._prepare(actions, expected_state_hash, auto_legalise, fresh=False, preview=True)
+            return self._preview_view(prep)
 
         return self._call(run, AGENT_PRIORITY)
 
@@ -2497,6 +2507,7 @@ class BoardSession:
         time_cap_s: float | None = None,
         scope: Mapping[str, Any] | None = None,
         slack: str = "plan",
+        patterns: str = "rigid",
     ) -> str:
         """Start a placer job on the board as it is now; the result is applied as one undoable step.
 
@@ -2510,8 +2521,11 @@ class BoardSession:
         (unless it belongs to a pending bulk change, which stays held until the person decides),
         and once placed it is no longer held. When the board changes while the placer runs, the job fails
         with ``stale_state`` and nothing is applied."""
+        from copperlint.placing import PATTERN_MODES
         from copperlint.solver.place.config import MODES
 
+        if patterns not in PATTERN_MODES:
+            raise ServiceError("invalid_arguments", f"patterns must be one of {', '.join(PATTERN_MODES)}")
         if mode is not None and mode not in MODES:
             raise ServiceError("invalid_arguments", f"mode must be one of {', '.join(MODES)}")
         if time_cap_s is not None and not 0 < time_cap_s <= 3600:
@@ -2530,7 +2544,7 @@ class BoardSession:
                 self._ensure_fresh()
             assert self._read is not None and self._live is not None and self._session is not None
             from copperlint.flow.inputs import off_board_rows
-            from copperlint.placing import DEFAULT_BUDGET, choose_mode
+            from copperlint.placing import DEFAULT_BUDGET, choose_mode, with_pattern_bodies
             from copperlint.solver.place import PlaceConfig
             from copperlint.solver.place.constraints import build_constraints
 
@@ -2558,6 +2572,11 @@ class BoardSession:
                 launch = {"mode": cfg.mode, "mode_chosen": False, "mode_reason": "given by the caller"}
             if scope is not None:
                 cfg = self._scoped_config(cfg, scope, slack, static, placement)
+            cfg, notes = with_pattern_bodies(static, placement, self._lint_intent, cfg, patterns)
+            if cfg.bodies:
+                launch["patterns_held"] = [b.id for b in cfg.bodies]
+            if notes:
+                launch["pattern_notes"] = list(notes)
             start = str(self._report["body"]["state_hash"])
             job = self._jobs.new("place", self.sid, mode=cfg.mode, seed=seed, actor=actor, launch=launch)
             self._place_running = job.id

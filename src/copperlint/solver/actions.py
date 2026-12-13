@@ -11,6 +11,10 @@ exact) or ``ref`` (must be unique); ``id`` wins when both are given and it match
 
 Never moved: footprints locked in KiCad, footprints named by approved intent locks or anchors (``locked``)
 and footprints held by the session (``held``). Side changes are refused (``flip_unsupported``).
+
+``apply_pattern`` expands one ``layout_patterns`` entry into one ``Move`` through its generator
+(``solver.patterns``): frozen parts are skipped, not errors, and the parts it moves are never legalised one
+by one (that would break the copies). An entry that is not approved is taken by a preview only.
 """
 
 from __future__ import annotations
@@ -81,8 +85,10 @@ MOVE_TOOLS: Final = frozenset(
     }
 )
 LATER_TOOLS: Final = frozenset({"resize_outline", "adjust_region", "run_placer"})
-ALL_TOOLS: Final = MOVE_TOOLS | LATER_TOOLS | {"lock", "flip", "pack_and_lock_group"}
+ALL_TOOLS: Final = MOVE_TOOLS | LATER_TOOLS | {"lock", "flip", "pack_and_lock_group", "apply_pattern"}
 MAX_GROUP_MEMBERS: Final = 40
+MAX_PATTERN_MOVES: Final = 2_000
+"""Parts one ``apply_pattern`` may move (heuristic)."""
 
 Pose = tuple[int, int, int]
 """(x, y, rot) board-local nm / mdeg."""
@@ -128,6 +134,8 @@ class ActionResult:
     error: ActionError | None = None
     row: int | None = None
     """The part a legalise / place_adjacent action worked on."""
+    pattern: Mapping[str, Any] | None = None
+    """``apply_pattern``: ``{entry, moved, skipped: [{ref, reason}], notes}``."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -366,7 +374,9 @@ class _Ctx:
         fab: Mapping[str, Any],
         start: Placement,
         agent_held: Collection[str] = (),
+        preview: bool = False,
     ) -> None:
+        self.preview = preview
         self.ev = ev
         self.static = ev.static
         self.held = frozenset(held)
@@ -629,6 +639,8 @@ class _Ctx:
             )
         if tool == "pack_and_lock_group":
             return self.pack_group(index, args, path)
+        if tool == "apply_pattern":
+            return self.apply_pattern(index, args, path)
         if tool in LATER_TOOLS:
             raise ActionError("not_implemented", f"{tool} is not available yet")
         if tool not in ALL_TOOLS:
@@ -739,6 +751,50 @@ class _Ctx:
             row=lead,
         )
 
+    def apply_pattern(self, index: int, args: Mapping[str, Any], path: str) -> ActionResult:
+        """``apply_pattern``: the generator's targets, screened against HARD, applied as one move."""
+        # Imported here: the package imports every generator, and a generator may use this module.
+        from copperlint.solver.patterns import base
+
+        entry = args.get("entry")
+        if not isinstance(entry, str) or not entry:
+            raise ActionError("invalid_arguments", f"{path}.entry must name a layout_patterns entry")
+        channels = args.get("channels", [])
+        if not isinstance(channels, list) or not all(isinstance(c, str) for c in channels):  # pyright: ignore[reportUnknownVariableType]
+            raise ActionError("invalid_arguments", f"{path}.channels must be a list of channel ids")
+        conflict = args.get("conflict", "skip")
+        if conflict not in ("skip", "move"):
+            raise ActionError("invalid_arguments", f"{path}.conflict must be skip or move")
+        p = self.ev.placement
+        frozen = dict(self.frozen)
+        for row, fp in enumerate(self.static.footprints):
+            if fp.key in self.held:
+                frozen.setdefault(row, "held")
+        try:
+            base.require_applicable(self.static, self.intent, entry, preview=self.preview)
+            opts = base.GenOptions(tuple(channels), conflict)  # pyright: ignore[reportUnknownArgumentType]
+            found = base.generate(self.static, p, self.intent, entry, frozen, opts)
+            found = base.screen(self.ev, found, conflict)
+        except base.PatternError as exc:
+            raise ActionError(exc.code, exc.message) from exc
+        if len(found.moves) > MAX_PATTERN_MOVES:
+            raise ActionError(
+                "pattern_too_large",
+                f"{entry} would move {len(found.moves)} parts; at most {MAX_PATTERN_MOVES} "
+                "(name fewer channels)",
+            )
+        moves: tuple[RowMove, ...] = ()
+        if found.moves:
+            rows = [m[0] for m in found.moves]
+            moves = self.apply(rows, [(m[1], m[2], m[3]) for m in found.moves])
+        block = {
+            "entry": entry,
+            "moved": len(moves),
+            "skipped": [{"ref": s.ref, "reason": s.reason} for s in found.skipped],
+            "notes": list(found.notes),
+        }
+        return ActionResult(index, "apply_pattern", moves, pattern=block)
+
     def snap(self, row: int, edge: str) -> Pose:
         p = self.ev.placement
         x, y, rot = _pose(p, row)
@@ -841,15 +897,17 @@ def resolve_actions(
     held: Collection[str] = (),
     auto_legalise: bool = True,
     agent_held: Collection[str] = (),
+    preview: bool = False,
 ) -> Resolution:
     """Resolve ``actions`` in order on ``ev`` (which is advanced to the final placement).
 
     ``held``: component keys held by the session; ``agent_held`` (a subset) are those a lock action of an
     agent holds, which only changes the message. An action that fails is skipped (its error recorded) and
     the following actions still run, so a preview lists every problem; an apply refuses the whole list when
-    any action failed."""
+    any action failed. ``preview``: nothing will be written, so ``apply_pattern`` also takes an entry that
+    is not approved."""
     start = ev.placement
-    ctx = _Ctx(ev, held, ev.intent, ev.fab, start, agent_held)
+    ctx = _Ctx(ev, held, ev.intent, ev.fab, start, agent_held, preview)
     results: list[ActionResult] = []
     for i, raw in enumerate(actions):
         action = raw if isinstance(raw, Action) else Action.of(raw)
@@ -861,7 +919,8 @@ def resolve_actions(
     done: list[int] = []
     failed: list[int] = []
     if auto_legalise:
-        packed = {m.row for r in results if r.tool == "pack_and_lock_group" for m in r.moves}
+        kept = ("pack_and_lock_group", "apply_pattern")  # placed as a set
+        packed = {m.row for r in results if r.tool in kept for m in r.moves}
         moved = {m.row for r in results for m in r.moves} - packed
         for row in sorted(moved, key=lambda r: (ctx.ref(r), r)):
             if not ctx.involved(row):

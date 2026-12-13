@@ -634,6 +634,7 @@ class FakeBoard:
         time_cap_s: float | None = None,
         scope: Mapping[str, Any] | None = None,
         slack: str = "plan",
+        patterns: str = "rigid",
     ) -> str:
         self.placer_calls.append((mode, seed, actor, time_cap_s))
         return "job-1"
