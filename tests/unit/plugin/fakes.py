@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.machinery
 import importlib.util
 import json
 import sys
@@ -14,6 +15,31 @@ from urllib.parse import urlsplit
 
 PLUGIN = Path(__file__).resolve().parents[3] / "plugin"
 TOKEN = "SECRET-BEARER-TOKEN"
+
+
+class HostsSys:
+    """``sys`` as hosts.py sees it. Its ``platform`` can be set for a test without touching the real one,
+    which would send the standard library down another system's branches (``ssl`` does so for any urllib
+    opener)."""
+
+    platform = sys.platform
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(sys, name)
+
+
+HOSTS_SYS = HostsSys()
+_exec_module = importlib.machinery.SourceFileLoader.exec_module
+
+
+def _exec_with_hosts_sys(loader: Any, module: ModuleType) -> None:
+    """The plugin loads hosts.py by path, many times over: every copy gets the same ``HOSTS_SYS``."""
+    _exec_module(loader, module)
+    if module.__file__ == str(PLUGIN / "hosts.py"):
+        module.__dict__["sys"] = HOSTS_SYS
+
+
+importlib.machinery.SourceFileLoader.exec_module = _exec_with_hosts_sys  # type: ignore[method-assign]
 
 # The contract examples, verbatim (the daemon and the desktop app test against the same ones).
 C2_DESKTOP = r"""{

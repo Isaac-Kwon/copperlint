@@ -1,20 +1,19 @@
 from __future__ import annotations
 
-import sys
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from .fakes import FakeDaemon, isolate
+from .fakes import HOSTS_SYS, FakeDaemon, isolate
 
 
 @pytest.fixture
 def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
     """Contract folders inside tmp_path, so that nothing of the machine's own copperlint is read."""
     values = isolate(tmp_path)
-    monkeypatch.setattr(sys, "platform", "win32")  # the desktop app exists on Windows only
+    monkeypatch.setattr(HOSTS_SYS, "platform", "win32")  # the desktop app exists on Windows only
     for key, value in values.items():
         monkeypatch.setenv(key, value)
     for key in ("KICAD_API_SOCKET", "KICAD_API_TOKEN"):

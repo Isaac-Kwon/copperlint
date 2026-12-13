@@ -419,6 +419,13 @@ def make_server(window, token):
                 self._send(404, "text/plain", b"not found")
 
         def do_POST(self):
+            # Read the body before any refusal: closing with unread bytes resets the connection on Windows,
+            # and the caller then gets an error instead of the answer.
+            try:
+                length = int(self.headers.get("Content-Length", ""))
+            except ValueError:
+                length = 0
+            data = self.rfile.read(length) if 0 < length <= 4096 else b""
             path = self._path()
             if path is None:
                 return
@@ -427,8 +434,7 @@ def make_server(window, token):
             if path != "act":
                 return self._send(404, "text/plain", b"not found")
             try:
-                length = int(self.headers.get("Content-Length", ""))
-                doc = json.loads(self.rfile.read(length)) if 0 < length <= 4096 else None
+                doc = json.loads(data)
             except ValueError:
                 doc = None
             if not isinstance(doc, dict):

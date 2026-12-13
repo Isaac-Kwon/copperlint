@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import sys
 from pathlib import Path
 from typing import Any
 
@@ -24,7 +23,7 @@ def test_registered_app_is_read(env: dict[str, str], tmp_path: Path) -> None:
 
 def test_no_app_outside_windows(env: dict[str, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     register_app(tmp_path)
-    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(hosts.sys, "platform", "linux")
     assert hosts.read_desktop() is None
 
 
