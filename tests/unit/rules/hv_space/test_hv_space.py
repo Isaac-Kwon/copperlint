@@ -117,7 +117,8 @@ def test_band_edges_are_inclusive_upper_bounds(dv: float, band: int) -> None:
         (ipc.A5, 101, "0.4"),
         (ipc.A5, 500, "0.8"),
         (ipc.B4, 15, "0.05"),
-        (ipc.B4, 16, "0.13"),
+        (ipc.B4, 30, "0.05"),
+        (ipc.B4, 31, "0.13"),
         (ipc.B4, 300, "0.4"),
     ],
 )

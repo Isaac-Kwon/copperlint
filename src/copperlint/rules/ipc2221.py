@@ -72,7 +72,7 @@ B4: Final = SpacingTable(
     "external conductors, permanent polymer coating",
     (
         (15, "0.05"),
-        (30, "0.13"),
+        (30, "0.05"),
         (50, "0.13"),
         (100, "0.13"),
         (150, "0.4"),
