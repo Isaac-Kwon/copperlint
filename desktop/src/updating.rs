@@ -1,10 +1,10 @@
 //! Checking for, offering and installing an update.
 
 use crate::dialogs;
-use crate::shell::Shell;
+use crate::shell::{self, Shell};
 use copperlint_desktop::client::{self, Shutdown};
 use copperlint_desktop::files::DaemonInfo;
-use copperlint_desktop::update::{AtStart, Connections, Freed, Release};
+use copperlint_desktop::update::{AtStart, Connections, ExitHold, Freed, Release};
 use copperlint_desktop::{files, log, update};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -24,6 +24,38 @@ pub enum Why {
 
 static RUNNING: AtomicBool = AtomicBool::new(false);
 static PENDING_TRIED: AtomicBool = AtomicBool::new(false);
+static HOLD: ExitHold = ExitHold::new();
+
+/// The last window was closed. `true`: an update is being installed, so the app keeps running
+/// without a window and quits when the update flow ends. Called on the main thread: never blocks.
+pub fn window_closed(app: &AppHandle) -> bool {
+    if !HOLD.window_closed() {
+        return false;
+    }
+    log::line("update: the window was closed; the update continues");
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        dialogs::info(
+            &handle,
+            "The update continues. copperlint closes by itself once the update is installed or \
+             stopped.",
+        );
+    });
+    true
+}
+
+/// Held for an install flow. When it ends without the installer taking over and its window was
+/// closed meanwhile, the app quits: nobody is left in a windowless app.
+struct Installing<'a>(&'a AppHandle);
+
+impl Drop for Installing<'_> {
+    fn drop(&mut self) {
+        if HOLD.end() {
+            log::line("update: ended after the window was closed; quitting");
+            self.0.exit(0);
+        }
+    }
+}
 
 pub fn after_window(app: &AppHandle) {
     let settings = files::read_settings(&app.state::<Shell>().paths);
@@ -253,6 +285,11 @@ fn install_failed(app: &AppHandle, debug: &str) {
 /// The installer is downloaded and its signature checked while the daemon still runs, so that a
 /// failed download or a bad signature leaves copperlint as it was.
 fn install(app: &AppHandle, mut found: Update, why: Why) {
+    // The watch must not report the daemon stopped here. A put-off update is installed from inside
+    // the start flow, which already holds the lock.
+    let _flow = (why != Why::Pending).then(|| shell::flow_lock(app));
+    HOLD.begin();
+    let _installing = Installing(app);
     // The 10 s limit is for the check; the installer download may take longer.
     found.timeout = Some(Duration::from_secs(600));
     let host = found.download_url.host_str().unwrap_or("-");

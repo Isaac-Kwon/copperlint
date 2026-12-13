@@ -3,6 +3,46 @@
 use crate::client::Shutdown;
 use crate::files::{self, DaemonInfo};
 use std::path::Path;
+use std::sync::{Mutex, PoisonError};
+
+/// Whether closing the last window may end the app. Not while an update is being installed: that
+/// would end it half way without a word. The app then runs without a window until the update flow
+/// ends, and quits there unless the installer has taken over.
+#[derive(Debug, Default)]
+pub struct ExitHold {
+    /// (an install is running, the last window was closed during it)
+    state: Mutex<(bool, bool)>,
+}
+
+impl ExitHold {
+    pub const fn new() -> Self {
+        Self {
+            state: Mutex::new((false, false)),
+        }
+    }
+
+    fn with<T>(&self, f: impl FnOnce(&mut (bool, bool)) -> T) -> T {
+        f(&mut self.state.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    pub fn begin(&self) {
+        self.with(|s| *s = (true, false));
+    }
+
+    /// The last window was closed. `true`: keep the app running; the end of the flow quits it.
+    pub fn window_closed(&self) -> bool {
+        self.with(|s| {
+            s.1 = s.0;
+            s.0
+        })
+    }
+
+    /// The install flow ended without the installer taking over. `true`: its window was closed
+    /// meanwhile, so the app quits now.
+    pub fn end(&self) -> bool {
+        self.with(|s| std::mem::take(s).1)
+    }
+}
 
 /// An update can only be verified with the owner's public key.
 pub fn is_configured(pubkey: &str) -> bool {
@@ -308,6 +348,25 @@ mod tests {
                 "{status:?} {other} {connections:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_closed_window_waits_for_the_install_flow_and_never_longer() {
+        let hold = ExitHold::new();
+        // No install: closing the last window ends the app.
+        assert!(!hold.window_closed());
+        assert!(!hold.end());
+        // Closed while installing: kept, and the end of the flow quits.
+        hold.begin();
+        assert!(hold.window_closed());
+        assert!(hold.end());
+        // Once the flow has ended, nothing is held any more.
+        assert!(!hold.window_closed());
+        assert!(!hold.end());
+        // An install with its window still open: the end of the flow does not quit.
+        hold.begin();
+        assert!(!hold.end());
+        assert!(!hold.window_closed());
     }
 
     #[test]

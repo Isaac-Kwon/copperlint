@@ -47,8 +47,13 @@ fn main() {
         log::line("start: the window system could not start");
         std::process::exit(1);
     };
-    app.run(|_, event| {
-        if let tauri::RunEvent::ExitRequested { code, .. } = event {
+    app.run(|app, event| {
+        if let tauri::RunEvent::ExitRequested { code, api, .. } = event {
+            // Closing the last window must not end an install half way.
+            if code.is_none() && updating::window_closed(app) {
+                api.prevent_exit();
+                return;
+            }
             log::line(&log::exit_line(code));
         }
     });
