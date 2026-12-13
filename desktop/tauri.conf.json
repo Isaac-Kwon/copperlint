@@ -32,6 +32,7 @@
     "updater": {
       "endpoints": ["https://github.com/Isaac-Kwon/copperlint/releases/latest/download/latest.json"],
       "pubkey": "",
+      "requireSignedVersion": true,
       "windows": {
         "installMode": "passive"
       }

@@ -1,6 +1,7 @@
 """Build the Windows installer of the desktop app.
 
     uv run --group sidecar python scripts/build_desktop.py [--native] [--skip-sidecar] [--out DIR]
+    python scripts/build_desktop.py --sign-only [--out DIR]
 
 Needs cargo and tauri-cli (``cargo install tauri-cli --version 2.13.1 --locked``). The result is
 ``DIR/copperlint_<version>_x64-setup.exe`` (default ``build/desktop``).
@@ -8,7 +9,9 @@ Needs cargo and tauri-cli (``cargo install tauri-cli --version 2.13.1 --locked``
 The update signature (``.sig``) and the update manifest (``latest.json``) are written only when
 ``TAURI_SIGNING_PRIVATE_KEY`` is set (with ``TAURI_SIGNING_PRIVATE_KEY_PASSWORD``, empty if the key has none)
 and the app is configured with the public key of the same pair. Otherwise only the installer is built.
-The private key is given to the signing command only, not to the build.
+The private key is given to the signing command only, not to the build. ``--sign-only`` signs an installer
+built before and needs only Python and tauri-cli; the release workflow does this in a job of its own.
+The signature names the app version, and the app refuses one that does not match latest.json.
 """
 
 import argparse
@@ -115,6 +118,13 @@ def key_id(encoded: str) -> bytes:
     return base64.b64decode(line)[2:10]
 
 
+def signed_version(signature: str) -> str | None:
+    """The app version in the trusted comment of a signature, which the signature itself covers."""
+    comment = base64.b64decode(signature).decode("utf-8").splitlines()[2]
+    fields = comment.removeprefix("trusted comment: ").split("\t")
+    return next((f.removeprefix("version:") for f in fields if f.startswith("version:")), None)
+
+
 def manifest_json(version: str, signature: str, url: str, notes: str, date: str) -> str:
     platform = {"signature": signature, "url": url}
     data = {"version": version, "notes": notes, "pub_date": date, "platforms": {"windows-x86_64": platform}}
@@ -132,12 +142,21 @@ def sign(installer: Path, version: str, conf: dict[str, Any], secrets: dict[str,
         return
     env = dict(os.environ, **secrets)
     env.setdefault(PASSWORD_VAR, "")  # without it the signing command asks on the terminal
-    subprocess.run(["cargo", "tauri", "signer", "sign", str(installer)], check=True, cwd=DESKTOP, env=env)
+    subprocess.run(
+        ["cargo", "tauri", "signer", "sign", "--app-version", version, str(installer)],
+        check=True,
+        cwd=DESKTOP,
+        env=env,
+    )
     signature_file = installer.with_name(installer.name + ".sig")
     signature = signature_file.read_text(encoding="utf-8").strip()
     if key_id(signature) != key_id(pubkey):
         signature_file.unlink()
         raise SystemExit("error: the private key does not belong to the app's public key; nothing to publish")
+    # the app refuses a signature that does not name the version that latest.json announces
+    if signed_version(signature) != version:
+        signature_file.unlink()
+        raise SystemExit(f"error: the signature is not bound to version {version}; nothing to publish")
     releases = updater["endpoints"][0].split("/releases/")[0] + "/releases"
     url = f"{releases}/download/v{version}/{installer.name}"
     date = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -160,6 +179,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, default=ROOT / "build" / "desktop", help="folder for the results")
     parser.add_argument("--config", type=Path, help="JSON file merged over desktop/tauri.conf.json")
     parser.add_argument("--notes-file", type=Path, help="release notes to put into latest.json")
+    parser.add_argument("--sign-only", action="store_true", help="sign the installer already in --out")
     ns = parser.parse_args(argv)
 
     secrets = {name: os.environ.pop(name) for name in (KEY_VAR, PASSWORD_VAR) if name in os.environ}
@@ -170,6 +190,15 @@ def main(argv: list[str] | None = None) -> int:
     if ns.config:
         conf = merge(conf, json.loads(ns.config.read_text(encoding="utf-8")))
         extra = ["--config", str(ns.config.resolve())]
+
+    out: Path = ns.out.resolve()
+    installer = out / f"copperlint_{version}_x64-setup.exe"
+    notes = ns.notes_file.read_text(encoding="utf-8") if ns.notes_file else ""
+    if ns.sign_only:
+        if not installer.is_file():
+            raise SystemExit(f"error: no installer to sign at {installer}")
+        sign(installer, version, conf, secrets, notes)
+        return 0
 
     if not ns.skip_sidecar:
         cmd = [sys.executable, str(ROOT / "scripts" / "build_sidecar.py")]
@@ -186,13 +215,10 @@ def main(argv: list[str] | None = None) -> int:
     target = Path(json.loads(found.stdout)["target_directory"])
     built = target / "release" / "bundle" / "nsis" / f"{conf['productName']}_{version}_x64-setup.exe"
 
-    out: Path = ns.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
     for old in [*out.glob("copperlint_*_x64-setup.exe*"), out / "latest.json"]:
         old.unlink(missing_ok=True)
-    installer = out / f"copperlint_{version}_x64-setup.exe"
     shutil.copy(built, installer)
-    notes = ns.notes_file.read_text(encoding="utf-8") if ns.notes_file else ""
     sign(installer, version, conf, secrets, notes)
     for file in sorted([*out.glob("copperlint_*_x64-setup.exe*"), *out.glob("latest.json")]):
         print(f"{file} ({file.stat().st_size} bytes)")
