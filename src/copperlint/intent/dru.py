@@ -572,6 +572,7 @@ class _Builder:
             "supply_chains",
             "ldos",
             "decap_requirements",
+            "layout_patterns",
         ):
             n = len(self.approved(section))
             if n:

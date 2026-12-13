@@ -362,7 +362,7 @@ def intent(*, approved: bool, sheets: bool = True) -> dict[str, Any]:
             "ctl_bank",
             "bank",
             source=t["U0"],
-            source_pins=[str(10 + k) for k in ks],
+            source_pins=[f"{t['U0']}.{10 + k}" for k in ks],
             parts=[t[f"RB{k}"] for k in ks],
         ),
         entry(

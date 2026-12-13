@@ -488,3 +488,13 @@ def test_cli_never_writes_the_board_file(tmp_path: Path) -> None:
     pro = tmp_path / "b.kicad_pro"
     assert main(["dru", str(board), "--fab", FAB2, "--out", str(pro), "--quiet"]) == 2
     assert not pro.exists()
+
+
+def test_layout_patterns_are_reported_as_having_no_drc_equivalent(static: BoardStatic) -> None:
+    entries = [{"id": "LP", "status": "approved"}, {"id": "LQ", "status": "proposed"}]
+    res = compile_dru(_intent(layout_patterns=entries), None, static)
+    assert res.rule_names == ()
+    assert [(s.origin, s.reason) for s in res.skipped] == [
+        ("layout_patterns", "1 approved entries: no KiCad DRC equivalent")
+    ]
+    assert res.ignored == ("layout_patterns/LQ",)
