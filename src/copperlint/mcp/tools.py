@@ -286,8 +286,8 @@ def check_actions(actions: Sequence[Mapping[str, Any]]) -> None:
             else:
                 text = f"{base}.{text}"
             raise _bad_args(text)
-        if tool == "pack_and_lock_group":
-            continue  # who / members name the parts
+        if tool in ("pack_and_lock_group", "apply_pattern"):
+            continue  # who / members or the pattern entry name the parts
         if sum(k in args for k in ("ref", "id")) != 1:
             raise _bad_args(f"{base}: exactly one of ref or id is required")
         pair = schemas.XOR_TARGET.get(tool)
@@ -2025,6 +2025,7 @@ def t_run_placer(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
         time_cap_s=float(cap),
         scope=args.get("scope"),
         slack=str(args.get("slack", "plan")),
+        patterns=str(args.get("patterns", "rigid")),
     )
     launch = s.job(job).get("launch") or {}
     b = info.get("board", {})

@@ -1673,7 +1673,13 @@ class BoardSession:
             self._on_board_changed(live)
 
     def _prepare(
-        self, actions: Sequence[Mapping[str, Any]], expected: str | None, auto_legalise: bool, *, fresh: bool
+        self,
+        actions: Sequence[Mapping[str, Any]],
+        expected: str | None,
+        auto_legalise: bool,
+        *,
+        fresh: bool,
+        preview: bool = False,
     ) -> _Prep:
         self._require_board()
         if not actions:
@@ -1698,6 +1704,7 @@ class BoardSession:
             held=held_keys,
             auto_legalise=auto_legalise,
             agent_held=agent_keys & held_keys,
+            preview=preview,
         )
         final = res.final
         locks = res.locks()
@@ -1761,6 +1768,8 @@ class BoardSession:
                     "error": err,
                 }
             )
+            if r.pattern is not None:
+                resolved[-1]["pattern"] = dict(r.pattern)
         refused = res.refused
         failed_rows = res.legalise_failed_rows()
         failed_refs = [static.footprints[r].ref for r in failed_rows]
@@ -1804,7 +1813,8 @@ class BoardSession:
         def run() -> JsonDict:
             if self.mode == "report":
                 raise ServiceError("read_only", "report sessions are read only")
-            return self._preview_view(self._prepare(actions, expected_state_hash, auto_legalise, fresh=False))
+            prep = self._prepare(actions, expected_state_hash, auto_legalise, fresh=False, preview=True)
+            return self._preview_view(prep)
 
         return self._call(run, AGENT_PRIORITY)
 
@@ -2497,6 +2507,7 @@ class BoardSession:
         time_cap_s: float | None = None,
         scope: Mapping[str, Any] | None = None,
         slack: str = "plan",
+        patterns: str = "rigid",
     ) -> str:
         """Start a placer job on the board as it is now; the result is applied as one undoable step.
 

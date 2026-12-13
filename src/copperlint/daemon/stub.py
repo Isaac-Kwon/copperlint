@@ -268,6 +268,7 @@ class StubSession:
         time_cap_s: float | None = None,
         scope: Mapping[str, Any] | None = None,
         slack: str = "plan",
+        patterns: str = "rigid",
     ) -> str:
         _nope("the placer")
 

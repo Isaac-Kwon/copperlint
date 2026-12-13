@@ -186,6 +186,7 @@ DEFS: Final[dict[str, Schema]] = {
                     "lock",
                     "flip",
                     "pack_and_lock_group",
+                    "apply_pattern",
                     "resize_outline",
                     "adjust_region",
                     "run_placer",
@@ -197,7 +198,7 @@ DEFS: Final[dict[str, Schema]] = {
             "Like a fix entry; part by ref or id. args: move_to {x_mm,y_mm,rot_deg?}; "
             "nudge|move_inward|move_out {dx_mm,dy_mm}; rotate {rot_deg}; place_adjacent "
             "{target_ref|target_id,target_pin?,side?}; swap {target_ref|target_id}; snap_to_edge {side}; "
-            "legalise {max_radius_mm?}; lock {}."
+            "legalise {max_radius_mm?}; lock {}; apply_pattern {entry,channels?,conflict?} (no part)."
         ),
     },
 }
@@ -229,6 +230,14 @@ ACTION_ARGS: Final[dict[str, Schema]] = {
         ["who", "members"],
     ),
     "flip": obj({**_WHO, "side": {"enum": ["top", "bottom"]}}),
+    "apply_pattern": obj(
+        {
+            "entry": {"type": "string", "minLength": 1, "maxLength": 128},
+            "channels": arr({"type": "string", "minLength": 1, "maxLength": 32}, minItems=1, maxItems=64),
+            "conflict": {"enum": ["skip", "move"], "default": "skip"},
+        },
+        ["entry"],
+    ),
 }
 """Branches with a known shape. The ``not_implemented`` tools take any object."""
 
@@ -348,6 +357,15 @@ _PREVIEW_PROPS: dict[str, Schema] = {
                 "legalised": _B,
                 "legalise_failed": _B,
                 "error": nullable(obj({"code": _S, "message": _S}, ["code", "message"])),
+                "pattern": obj(
+                    {
+                        "entry": _S,
+                        "moved": _I,
+                        "skipped": arr(obj({"ref": _S, "reason": _S}, ["ref", "reason"])),
+                        "notes": _STRS,
+                    },
+                    ["entry", "moved", "skipped", "notes"],
+                ),
             },
             ["index", "tool", "moves", "legalised", "legalise_failed", "error"],
         )
@@ -871,6 +889,11 @@ TOOLS: tuple[ToolDef, ...] = (
                     ]
                 },
                 "slack": {"enum": ["plan", "none"], "default": "plan"},
+                "patterns": {
+                    "enum": ["rigid", "off"],
+                    "default": "rigid",
+                    "description": "rigid: an approved array or mirror already in shape moves as one body.",
+                },
             }
         ),
         _out(

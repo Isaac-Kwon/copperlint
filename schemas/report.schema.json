@@ -321,7 +321,7 @@
           "enum": [
             "place_adjacent", "nudge", "move_to", "move_inward", "move_out", "rotate", "flip", "swap",
             "legalise", "snap_to_edge", "pack_and_lock_group", "resize_outline", "adjust_region",
-            "run_placer", "move_via", "widen_track", "reroute_hint", "add_tuning", "change_layer",
+            "run_placer", "apply_pattern", "move_via", "widen_track", "reroute_hint", "add_tuning", "change_layer",
             "change_footprint", "add_pour", "add_via", "add_part"
           ]
         },
@@ -343,6 +343,9 @@
             "members": {"description": "pack_and_lock_group: parts packed beside the lead.", "type": "array", "items": {"type": "string"}},
             "lock": {"type": "boolean"},
             "region": {"type": "string"},
+            "entry": {"description": "apply_pattern: the layout_patterns entry.", "type": "string"},
+            "channels": {"description": "apply_pattern: only these channels.", "type": "array", "items": {"type": "string"}},
+            "conflict": {"enum": ["skip", "move"]},
             "uuid": {"description": "Via or track to act on (move_via, widen_track).", "type": "string"},
             "net": {"type": "string"},
             "width_mm": {"type": "number", "exclusiveMinimum": 0},
