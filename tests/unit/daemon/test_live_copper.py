@@ -150,9 +150,11 @@ def test_overlays_are_not_redrawn_after_user_edits_by_default(tmp_path: Path) ->
     try:
         wait_for(lambda: s.stats["copper_polls"] >= 2)
         commits = len(backend.commits)
+        before = s.info()["state_hash"]
         backend.user_edit_copper("tracks", [TRACK])
-        wait_for(lambda: ev.of("copper_changed"), timeout=3.0)
-        time.sleep(0.6)
+        # "copper_changed" is sent before the board is read and linted again: wait for the new state
+        wait_for(lambda: s.info()["state_hash"] != before)
+        time.sleep(0.6)  # longer than the settle time: a redraw would have happened
         assert len(backend.commits) == commits
         assert s.info()["overlays"]["stale"] is True
         assert s.info()["overlays"]["auto"] is False
