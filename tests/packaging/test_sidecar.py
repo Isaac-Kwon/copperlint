@@ -12,6 +12,9 @@ import urllib.request
 from pathlib import Path
 
 import pytest
+from support.mkpdf import make_pdf
+
+from copperlint.io.documents import DEFAULT_EXTRACTOR, DocStore
 
 ROOT = Path(__file__).resolve().parents[2]
 DIST = ROOT / "packaging" / "sidecar" / "dist" / "copperlint"
@@ -157,3 +160,25 @@ def test_install_plugin_copies_the_plugin_files(tmp_path: Path) -> None:
     assert expected <= {f.name for f in target.iterdir()}
     for name in expected - {"launcher.json"}:
         assert (target / name).read_bytes() == (source / name).read_bytes()
+
+
+def test_pdf_text_is_extracted_by_the_executable(tmp_path: Path) -> None:
+    pdf = tmp_path / "note ü.pdf"
+    pdf.write_bytes(make_pdf([["Place the capacitor close to the pin."], ["Second page"]]))
+    # what DEFAULT_EXTRACTOR is inside the frozen program, where sys.executable is the exe
+    store = DocStore(tmp_path / "docs", extractor=(str(EXE), *DEFAULT_EXTRACTOR[1:]), timeout_s=60)
+    text = store.text(store.register_file(pdf).doc)
+    assert text is not None and text.error is None, text
+    assert len(text.pages) == 2
+    assert "Place the capacitor close to the pin." in text.pages[0]
+    assert "Second page" in text.pages[1]
+    # the project documents view adds -X utf8
+    res = _run([str(EXE), "-X", "utf8", *DEFAULT_EXTRACTOR[1:], str(pdf)], tmp_path)
+    assert res.returncode == 0, res.stderr
+    assert len(json.loads(res.stdout.decode("utf-8"))["pages"]) == 2
+
+
+def test_the_executable_runs_no_other_module(tmp_path: Path) -> None:
+    res = _run([str(EXE), "-I", "-m", "platform"], tmp_path)
+    assert res.returncode == 2
+    assert res.stdout == b""
