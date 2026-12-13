@@ -316,6 +316,7 @@ async function openAgentSetup() {
   const again = el("button", { type: "button", text: "Check again" });
   again.addEventListener("click", () => openAgentSetup());
   claudeBox.append(el("div", { class: "row-actions" }, again));
+  if (v.note) claudeBox.append(el("p", { class: "muted small", text: v.note }));
   body.push(claudeBox);
 
   const skillBox = el("div", { class: "group" }, el("h3", { text: "2. Install the copperlint skills" }),

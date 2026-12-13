@@ -48,6 +48,7 @@ CODES: dict[str, tuple[bool, int]] = {
     "shutting_down": (True, 503),
     "provider_error": (True, 502),
     "chat_busy": (True, 409),
+    "daemon_busy": (True, 409),
     "unknown_chat": (False, 404),
     "not_in_profile": (False, 403),
     "internal": (False, 500),

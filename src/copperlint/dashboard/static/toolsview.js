@@ -104,6 +104,15 @@ const SETTING_TEXT = {
       dynamic: "Follow the flow: as On, and an agent connected without a profile sees the tools of the board's current stage",
     },
   },
+  "window.open_in": {
+    label: "Open the copperlint window in",
+    help: "Where the next window opens. Without the desktop app it is always the browser.",
+    options: {
+      auto: "Automatic: the desktop app when it is installed and copperlint is not run by the KiCad plugin",
+      app: "The desktop app",
+      browser: "The web browser",
+    },
+  },
   "chat.stage_tools": {
     label: "AI chat: offer each role only the tools of its stage",
     help: "Off: each role is offered every tool it may use. The Flow role follows the board's current stage. Applies from the next message.",
@@ -130,6 +139,41 @@ export function settingsRows(doc) {
   });
 }
 
+const HOST_LABELS = { plugin: "KiCad plugin", app: "desktop app", cli: "command line", unknown: "older copperlint" };
+
+/** The "copperlint daemon" section of the Settings dialog, from the `daemon` block of GET /api/v1/settings. */
+export function daemonView(doc) {
+  const d = doc?.daemon;
+  if (!d) return null;
+  const setting = d.setting_host;
+  const appVersion = d.app_version ? `version ${d.app_version}` : "not installed on this computer";
+  let problem = "";
+  if (d.mismatch === "host") problem = `The running copperlint comes from the ${HOST_LABELS[d.host] ?? d.host}, not the one you chose. Stop it to switch.`;
+  else if (d.mismatch === "version") problem = `The running copperlint has another version than the desktop app (${d.app_version}). Stop it to switch.`;
+  return {
+    running: `Running now: ${HOST_LABELS[d.host] ?? d.host}.`,
+    chosen: setting ? `Your choice: ${HOST_LABELS[setting] ?? setting}.` : "You have not chosen yet.",
+    problem,
+    explain: [
+      `Desktop app (recommended): the desktop app starts copperlint's background program from its own copy (${appVersion}). The KiCad button, this app and AI coding tools (MCP) all use it.`,
+      "KiCad plugin: KiCad's plugin starts copperlint's background program from KiCad's plugin environment (version as installed in KiCad). The app only shows its window, when the versions match.",
+      "You can change this later in copperlint's Settings or in the copperlint status window in KiCad.",
+    ],
+    choices: [
+      { host: "app", label: "Use the desktop app", disabled: setting === "app" || !d.app_installed },
+      { host: "plugin", label: "Use the KiCad plugin", disabled: setting === "plugin" },
+    ],
+    stopHost: problem ? setting : null,
+  };
+}
+
+/** What to tell the person after POST /api/v1/daemon-host. */
+export function daemonHostResult(res) {
+  if (res?.busy) return "Saved. copperlint is busy with a board: press Stop now again when it finishes.";
+  if (res?.stopped) return "Saved. copperlint is stopping.";
+  return "Saved.";
+}
+
 /** The coding agent setup panel from GET /api/v1/agent-setup. */
 export function agentSetupView(st) {
   if (!st) return null;
@@ -141,6 +185,7 @@ export function agentSetupView(st) {
   else claude = { state: "todo", text: "Claude Code is installed but does not have copperlint yet." };
   return {
     claude,
+    note: st.note || "",
     skills: missing.length
       ? { state: "todo", text: `Skills not installed: ${missing.join(", ")}.`, missing }
       : { state: "done", text: skills.length ? "Every copperlint skill is installed." : "No skills found in this copperlint.", missing },

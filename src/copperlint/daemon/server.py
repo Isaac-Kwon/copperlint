@@ -157,8 +157,9 @@ class DaemonServer(ThreadingHTTPServer):
     def launch_url(self, code: str) -> str:
         return f"http://127.0.0.1:{self.port}/launch?code={code}"
 
-    def open_window(self, session: str | None) -> dict[str, Any]:
-        """Put a fresh launch link in the person's browser (or on the daemon's console). The answer never
+    def open_window(self, session: str | None, open_in: str | None = None) -> dict[str, Any]:
+        """Put a fresh launch link in the person's browser or desktop app (or on the daemon's console).
+        ``open_in`` overrides the setting. The answer never
         holds the code, the link or a login id: a bearer client asks for a window, it never gets the login."""
         self.window_limit.take()
         if self.launch_url_on_console:
@@ -175,7 +176,12 @@ class DaemonServer(ThreadingHTTPServer):
             return {"opened": False, "printed": CONSOLE_PRINTED}
         code = self.auth.new_launch_code(session, ORIGIN_DAEMON)
         try:
-            used = (self.opener or browser.open_in_browser)(self.launch_url(code))
+            where, used, unused = browser.open_link(
+                self.launch_url(code),
+                self.daemon.paths,
+                open_in or self.daemon.config.window_open_in,
+                browser=self.opener,
+            )
         except OSError as exc:
             self.auth.drop_code(code)
             self.logger.info("launch: the browser could not be opened: %s", type(exc).__name__)
@@ -186,8 +192,13 @@ class DaemonServer(ThreadingHTTPServer):
                 "terminal and open the link it prints there",
             ) from None
         # an audit line per window opened for a bearer client (never the code)
-        self.logger.info("launch: opened a browser window with %s (session %s)", used, session or "-")
-        return {"opened": True}
+        if unused:
+            self.logger.info("launch: the desktop app was not used (%s); opened the browser instead", unused)
+        if where == "app":
+            self.logger.info("launch: opened a window in the desktop app (session %s)", session or "-")
+        else:
+            self.logger.info("launch: opened a browser window with %s (session %s)", used, session or "-")
+        return {"opened": True, "in": where}
 
     def _login_ended(self, what: str, login: Login, reason: str) -> None:
         self.logger.info("launch: window login %s ended (%s)", login.id, reason)

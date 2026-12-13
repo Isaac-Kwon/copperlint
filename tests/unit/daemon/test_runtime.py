@@ -87,13 +87,25 @@ def test_d1_serve_writes_daemon_json_and_answers_health(tmp_path: Path, paths: P
     try:
         info, first_line = srv.wait_ready()
         doc = json.loads(paths.info_path.read_text(encoding="utf-8"))
-        assert set(doc) == {"schema", "instance_id", "pid", "port", "url", "token", "version", "started_at"}
+        assert set(doc) == {
+            "schema",
+            "instance_id",
+            "pid",
+            "port",
+            "url",
+            "token",
+            "version",
+            "started_at",
+            "host",
+            "exe",
+        }
         assert doc["schema"] == "copperlint/daemon@0"
         assert doc["url"] == f"http://127.0.0.1:{doc['port']}"
         if os.name != "nt":  # on Windows the venv launcher is a separate parent process
             assert doc["pid"] == srv.proc.pid
         h = client.call(info, "GET", "/api/v1/health")
         assert h == {
+            "host": "cli",
             "instance_id": doc["instance_id"],
             "sessions": 0,
             "version": doc["version"],

@@ -16,15 +16,18 @@ from typing import Any
 
 from copperlint.daemon import client
 from copperlint.daemon.runtime import (
+    DAEMON_HOSTS,
     ConfigError,
     DaemonInfo,
     InstanceLock,
     Paths,
     ensure_daemon,
     healthy_info,
+    is_frozen,
     load_config,
     read_info,
     remove_info_if_ours,
+    self_command,
     spawn_daemon,
     wait_for_daemon,
 )
@@ -58,7 +61,17 @@ def add_parsers(sub: Any) -> None:
         action="store_true",
         help="foreground only: print each window's one-time link on this console, open no browser",
     )
-    sub.add_parser("stop", help="stop the running daemon")
+    s.add_argument(
+        "--hosted-by",
+        choices=DAEMON_HOSTS,
+        default=None,
+        help="who runs this daemon (default: app for the desktop app's program, else cli)",
+    )
+    st = sub.add_parser("stop", help="stop the running daemon")
+    st.add_argument("--if-idle", action="store_true", help="do not stop a daemon that is working on a board")
+    st.add_argument(
+        "--if-host", choices=DAEMON_HOSTS, default=None, help="stop only a daemon that is run by this host"
+    )
     sub.add_parser("status", help="show the running daemon (never prints the token)")
     a = sub.add_parser("app", help="open the copperlint window in the browser")
     a.add_argument("file", nargs="?", type=Path, help=".kicad_pcb to open offline, or a report .json")
@@ -102,9 +115,15 @@ def add_parsers(sub: Any) -> None:
 
 def run(ns: argparse.Namespace) -> int:
     if ns.command == "serve":
-        return cmd_serve(ns.port, ns.detach, ns.idle_exit, getattr(ns, "launch_url_on_console", False))
+        return cmd_serve(
+            ns.port,
+            ns.detach,
+            ns.idle_exit,
+            getattr(ns, "launch_url_on_console", False),
+            getattr(ns, "hosted_by", None),
+        )
     if ns.command == "stop":
-        return cmd_stop()
+        return cmd_stop(getattr(ns, "if_idle", False), getattr(ns, "if_host", None))
     if ns.command == "status":
         return cmd_status()
     if ns.command == "app":
@@ -140,7 +159,11 @@ def _print(doc: dict[str, Any]) -> None:
 
 
 def cmd_serve(
-    port: int | None, detach: bool, idle_exit: float | None, launch_url_on_console: bool = False
+    port: int | None,
+    detach: bool,
+    idle_exit: float | None,
+    launch_url_on_console: bool = False,
+    hosted_by: str | None = None,
 ) -> int:
     from copperlint.daemon.server import DaemonServer
     from copperlint.daemon.service import Daemon
@@ -178,8 +201,12 @@ def cmd_serve(
                 args += ["--port", str(port)]
             if idle_exit is not None:
                 args += ["--idle-exit", str(idle_exit)]
-            spawn_daemon(paths, args)
-            existing = wait_for_daemon(paths, 10.0)
+            try:
+                spawn_daemon(paths, args, hosted_by=hosted_by)
+            except (RuntimeError, OSError) as exc:
+                print(f"error: {exc}", file=sys.stderr)
+                return EXIT_ERROR
+            existing = wait_for_daemon(paths, 30.0)  # the bundled program can be slow to start
         if existing is None:
             print(f"error: the daemon did not start; see {paths.log_path}", file=sys.stderr)
             return EXIT_LOCKED
@@ -195,13 +222,15 @@ def cmd_serve(
         _print(other.public())
         return EXIT_OK
 
-    info = DaemonInfo.new(0)
+    info = DaemonInfo.new(0, host=hosted_by or ("app" if is_frozen() else "cli"))
     server: DaemonServer | None = None
     try:
         import shutil
 
         shutil.rmtree(paths.tmp_dir, ignore_errors=True)
-        daemon = Daemon(paths, config, instance_id=info.instance_id)
+        daemon = Daemon(
+            paths, config, instance_id=info.instance_id, host=info.host, started_at=info.started_at
+        )
         server = DaemonServer(
             daemon, info.token, port=config.port, launch_url_on_console=launch_url_on_console
         )
@@ -237,14 +266,24 @@ def cmd_serve(
     return EXIT_OK
 
 
-def cmd_stop() -> int:
+def cmd_stop(if_idle: bool = False, if_host: str | None = None) -> int:
     paths = Paths.from_env()
     info = read_info(paths)
     if info is None or client.health(info) is None:
         print("no daemon is running")
         return EXIT_OK
+    if if_host is not None and info.host != if_host:
+        print(f"not stopped: the running daemon is hosted by {info.host}")
+        return EXIT_OK
+    if if_idle and info.host == "unknown":  # it would ignore the condition and stop while busy
+        print(
+            "error: not stopped: this older copperlint cannot tell whether it is busy; "
+            "run copperlint stop to stop it anyway",
+            file=sys.stderr,
+        )
+        return EXIT_ERROR
     try:
-        client.call(info, "POST", "/api/v1/shutdown", {})
+        client.call(info, "POST", "/api/v1/shutdown", {"if_idle": True} if if_idle else {})
     except (OSError, client.DaemonHttpError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_ERROR
@@ -318,7 +357,8 @@ def open_ui(file: Path | None, *, intent: Path | None = None, fab: str | None = 
         return EXIT_ERROR
     where = f" ({session})" if session else ""
     if out.get("opened"):
-        print(f"copperlint: the daemon opened the copperlint window{where} in your browser", flush=True)
+        target = "the desktop app" if out.get("in") == "app" else "your browser"
+        print(f"copperlint: the daemon opened the copperlint window{where} in {target}", flush=True)
     else:
         print(f"copperlint: the link for the copperlint window{where} is on the daemon's console", flush=True)
     return EXIT_OK
@@ -331,6 +371,8 @@ def mcp_stdio_command(
     the interpreter form that also works from a ``uv`` checkout, where the script is not on ``PATH``.
     ``profile`` adds ``--profile NAME`` (one stage's tool set)."""
     tail = ["--profile", profile] if profile else []
+    if is_frozen():
+        return [*self_command(), "mcp-stdio", *tail]
     if which("copperlint"):
         return ["copperlint", "mcp-stdio", *tail]
     return [sys.executable, "-m", "copperlint", "mcp-stdio", *tail]

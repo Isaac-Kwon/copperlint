@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, Final
 
 from copperlint.daemon.errors import ServiceError
-from copperlint.daemon.runtime import STAGE_PROFILE_MODES, Config, Paths
+from copperlint.daemon.runtime import OPEN_IN_MODES, STAGE_PROFILE_MODES, Config, Paths
 
 SETTINGS_SCHEMA: Final = "copperlint/settings@0"
 FILE_NAME: Final = "settings.json"
@@ -54,6 +54,15 @@ USER_SETTINGS: Final = (
         "Stage tool sets in the AI chat. On: each role is offered only the tools of its stage (the Flow "
         "role: those of the board's current stage), within what the role may do. Off: each role is "
         "offered every tool it may use. Applies to the next message.",
+    ),
+    Setting(
+        "window.open_in",
+        "window_open_in",
+        "auto",
+        OPEN_IN_MODES,
+        "Where copperlint opens its window. auto: in the desktop app when it is installed, unless the KiCad "
+        "plugin is chosen to run copperlint; else in the browser. app: in the desktop app (the browser when "
+        "it is not installed). browser: always in the browser. Applies to the next window.",
     ),
 )
 BY_KEY: Final = {s.key: s for s in USER_SETTINGS}

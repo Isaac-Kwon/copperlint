@@ -15,11 +15,19 @@ from pathlib import Path
 from typing import Any
 
 from copperlint import __version__
-from copperlint.daemon import client
+from copperlint.daemon import client, desktop
 
 DAEMON_SCHEMA = "copperlint/daemon@0"
 ALLOWED_HOSTS = ("127.0.0.1", "localhost")
 STAGE_PROFILE_MODES = ("off", "connect", "dynamic")
+OPEN_IN_MODES = ("auto", "app", "browser")
+DAEMON_HOSTS = ("plugin", "app", "cli")
+"""How a daemon was started: by the KiCad plugin, as the desktop app's own program, or any other way."""
+PLUGIN_HOST_REFUSAL = (
+    "copperlint is set to run its background program from the KiCad plugin. Start it from KiCad "
+    "(copperlint: start session), or choose the desktop app in copperlint's Settings or the copperlint "
+    "status window in KiCad."
+)
 
 
 class ConfigError(ValueError):
@@ -119,6 +127,8 @@ class Config:
     kicad_cli: str = ""
     project_exclusions: bool = True
     ui_queue_busy_minutes: float = 5.0
+    window_open_in: str = "auto"
+    """``[window] open_in``: where the daemon opens the copperlint window (``auto``, ``app``, ``browser``)."""
     documents_fetch: str = "never"  # [documents] fetch; "never" is the only value this build honours
     warnings: list[str] = field(default_factory=lambda: [])
 
@@ -165,6 +175,9 @@ def load_config(path: Path | None) -> Config:
     if cfg.mcp_stage_profiles not in STAGE_PROFILE_MODES:
         cfg.warnings.append(f"mcp.stage_profiles must be one of {', '.join(STAGE_PROFILE_MODES)}; using off")
         cfg.mcp_stage_profiles = "off"
+    if cfg.window_open_in not in OPEN_IN_MODES:
+        cfg.warnings.append(f"window.open_in must be one of {', '.join(OPEN_IN_MODES)}; using auto")
+        cfg.window_open_in = "auto"
     return cfg
 
 
@@ -223,6 +236,10 @@ class DaemonInfo:
     token: str
     version: str
     started_at: str
+    host: str = "cli"
+    """One of ``DAEMON_HOSTS``, or ``unknown`` for a file written by an older copperlint."""
+    exe: str = ""
+    """The program that runs the daemon."""
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -234,10 +251,12 @@ class DaemonInfo:
             "token": self.token,
             "version": self.version,
             "started_at": self.started_at,
+            "host": self.host,
+            "exe": self.exe,
         }
 
     @staticmethod
-    def new(port: int, token: str | None = None) -> DaemonInfo:
+    def new(port: int, token: str | None = None, host: str = "cli") -> DaemonInfo:
         return DaemonInfo(
             instance_id=secrets.token_hex(8),
             pid=os.getpid(),
@@ -246,6 +265,8 @@ class DaemonInfo:
             token=token or secrets.token_urlsafe(32),
             version=__version__,
             started_at=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            host=host,
+            exe=sys.executable,
         )
 
     def public(self) -> dict[str, Any]:
@@ -269,6 +290,8 @@ def read_info(paths: Paths) -> DaemonInfo | None:
         doc = json.loads(paths.info_path.read_text(encoding="utf-8"))
         if doc.get("schema") != DAEMON_SCHEMA:
             return None
+        host = doc.get("host")
+        exe = doc.get("exe")
         return DaemonInfo(
             instance_id=str(doc["instance_id"]),
             pid=int(doc["pid"]),
@@ -277,6 +300,8 @@ def read_info(paths: Paths) -> DaemonInfo | None:
             token=str(doc["token"]),
             version=str(doc["version"]),
             started_at=str(doc["started_at"]),
+            host=host if isinstance(host, str) and host in DAEMON_HOSTS else "unknown",
+            exe=exe if isinstance(exe, str) else "",
         )
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return None
@@ -305,12 +330,40 @@ def healthy_info(paths: Paths) -> DaemonInfo | None:
     return info
 
 
-def spawn_daemon(paths: Paths, extra_args: list[str] | None = None) -> None:
+def is_frozen() -> bool:
+    """True inside the desktop app's bundled ``copperlint.exe``."""
+    return bool(getattr(sys, "frozen", False))
+
+
+def self_command() -> list[str]:
+    """How to run this copperlint again: the bundled program itself, or this Python with ``-m``."""
+    return [sys.executable] if is_frozen() else [sys.executable, "-m", "copperlint"]
+
+
+def _same_file(a: str, b: str) -> bool:
+    return os.path.normcase(os.path.realpath(a)) == os.path.normcase(os.path.realpath(b))
+
+
+def start_command(paths: Paths, hosted_by: str | None) -> list[str]:
+    """The command that starts a daemon, honouring the person's choice of host. Raises ``RuntimeError``."""
+    setting = desktop.read_host_setting(paths)
+    if setting == "app":
+        app = desktop.read_desktop(paths)
+        if app is not None and not (is_frozen() and _same_file(sys.executable, app.sidecar)):
+            return [app.sidecar, "serve", "--hosted-by", "app"]
+    elif setting == "plugin" and is_frozen():
+        raise RuntimeError(PLUGIN_HOST_REFUSAL)
+    # the bundled program is the app's, whoever asks it to start (the plugin's hand-off runs it too)
+    host = "app" if is_frozen() else hosted_by or "cli"
+    return [*self_command(), "serve", "--hosted-by", host]
+
+
+def spawn_daemon(paths: Paths, extra_args: list[str] | None = None, *, hosted_by: str | None = None) -> None:
     """Start ``copperlint serve`` as a background process without a console."""
     paths.ensure_run_dir()
     if "--launch-url-on-console" in (extra_args or []):
         raise ValueError("--launch-url-on-console is for a daemon in the foreground, not a background one")
-    args = [sys.executable, "-m", "copperlint", "serve", *(extra_args or [])]
+    args = [*start_command(paths, hosted_by), *(extra_args or [])]
     log = open(paths.log_path, "ab")  # noqa: SIM115 - handed to the child
     try:
         kwargs: dict[str, Any] = {}
@@ -341,7 +394,9 @@ def wait_for_daemon(paths: Paths, timeout_s: float = 10.0) -> DaemonInfo | None:
     return None
 
 
-def ensure_daemon(paths: Paths, *, start: bool = True, timeout_s: float = 30.0) -> DaemonInfo:
+def ensure_daemon(
+    paths: Paths, *, start: bool = True, timeout_s: float = 30.0, hosted_by: str | None = None
+) -> DaemonInfo:
     """A running daemon for these paths, started in the background if needed. Never talks to a daemon whose
     instance id differs from the file's."""
     info = healthy_info(paths)
@@ -349,7 +404,10 @@ def ensure_daemon(paths: Paths, *, start: bool = True, timeout_s: float = 30.0) 
         return info
     if not start:
         raise RuntimeError("no copperlint daemon is running")
-    spawn_daemon(paths)
+    try:
+        spawn_daemon(paths, hosted_by=hosted_by)
+    except OSError as exc:
+        raise RuntimeError(f"cannot start the copperlint daemon: {exc}") from None
     info = wait_for_daemon(paths, timeout_s)
     if info is None:
         raise RuntimeError(f"daemon did not start within {timeout_s:g} s; see {paths.log_path}")
