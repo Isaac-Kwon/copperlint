@@ -51,7 +51,10 @@ def test_no_bearer_route_answers_with_a_launch_code_link_or_login_id(running: Ru
     assert sid == "s1"
     cookie, _ = running.login()  # a login exists, so a leaked id would show
     login_ids = [v["id"] for v in running.server.auth.logins()]
-    assert running.request("POST", "/api/v1/window", body={"session": sid}).json() == {"opened": True}
+    assert running.request("POST", "/api/v1/window", body={"session": sid}).json() == {
+        "opened": True,
+        "in": "browser",
+    }
     seen: list[str] = []
     # closing the session last keeps the session routes reachable
     routes = sorted(

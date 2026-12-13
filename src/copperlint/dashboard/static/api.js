@@ -92,6 +92,7 @@ export function createApi({ fetchImpl = (...a) => fetch(...a), getCsrf = () => n
     settings: () => call("GET", "/api/v1/settings"),
     settingsSet: (values) => call("POST", "/api/v1/settings", { values }),
     shutdown: () => call("POST", "/api/v1/shutdown"),
+    daemonHost: (host, stopNow) => call("POST", "/api/v1/daemon-host", { host, stop_now: !!stopNow }),
     logins: () => call("GET", "/api/v1/logins"),
     revokeLogin: (id) => call("POST", `/api/v1/logins/${encodeURIComponent(id)}/revoke`),
     launchLink: (sid) => call("POST", "/api/v1/launch-link", sid ? { session: sid } : {}),

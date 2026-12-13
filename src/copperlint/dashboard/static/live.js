@@ -3,7 +3,7 @@
 import { ApiError, createApi, openEvents } from "./api.js";
 import { $, clear, dl, el } from "./dom.js";
 import { initTools, openTool } from "./tools.js";
-import { settingsRows } from "./toolsview.js";
+import { daemonHostResult, daemonView, settingsRows } from "./toolsview.js";
 import {
   COLUMNS, PAGE_SIZE, REPORT_PAGE, MAX_REPORT_PAGES, accountingRow, boxOnPicture, chatArgsText,
   bulkBanner, chatExtras, chatJobTarget, chatNoticeExtra, chatQuick, chatRoleOptions, chatRunButtons, chatStepView, chatResultText, flowNextText, jobLines, connectionView, controlsState, endpointKind,
@@ -172,7 +172,36 @@ function renderSettings(doc) {
     body.append(el("div", { class: "group" }, label,
       el("p", { class: "muted small", text: `${r.help} ${r.defaultText} (${r.key})` })));
   }
+  renderDaemonSection(body, doc);
   $("settings-file").textContent = doc.file ? `Saved in ${doc.file}; it wins over the same key in config.toml.` : "";
+}
+
+function renderDaemonSection(body, doc) {
+  const v = daemonView(doc);
+  if (!v) return;
+  const choose = (label, host, stopNow, disabled) => {
+    const b = el("button", { type: "button", text: label });
+    b.disabled = !!disabled;
+    b.addEventListener("click", async () => {
+      b.disabled = true;
+      try {
+        const res = await api.daemonHost(host, stopNow);
+        toast(daemonHostResult(res));
+        if (!res.stopped) renderSettings(await api.settings());
+      } catch (e) {
+        toast(errorText(e), true);
+        b.disabled = false;
+      }
+    });
+    return b;
+  };
+  const buttons = v.choices.map((c) => choose(c.label, c.host, false, c.disabled));
+  if (v.stopHost) buttons.push(choose("Stop now", v.stopHost, true, false));
+  body.append(el("div", { class: "group" }, el("h3", { text: "copperlint daemon" }),
+    el("p", { text: `${v.running} ${v.chosen}` }),
+    ...(v.problem ? [el("p", { class: "finding warning", text: v.problem })] : []),
+    ...v.explain.map((text) => el("p", { class: "muted small", text })),
+    el("div", { class: "row-actions" }, ...buttons)));
 }
 
 // ---- effects scheduled by events ----------------------------------------------------------------------

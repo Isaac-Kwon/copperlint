@@ -63,7 +63,7 @@ def test_p2_start_twice_gives_one_session_and_two_windows(harness: Harness) -> N
     assert len(harness.sessions()) == 1
     assert len(harness.urls) == 2 and all("/launch?code=" in u for u in harness.urls)
     assert harness.urls[0] != harness.urls[1]
-    assert harness.answers == [{"opened": True}, {"opened": True}]  # the plugin never gets the link
+    assert harness.answers == [{"opened": True, "in": "browser"}] * 2  # the plugin never gets the link
     info = client.call(harness.ensure(Paths(Path("."), Path("."), Path("."))), "GET", "/api/v1/sessions")
     assert [s["session"] for s in info["sessions"]] == ["s1"]
     assert harness.messages == []

@@ -65,7 +65,7 @@ def test_health_bootstrap_launch(running: Running) -> None:
 def test_the_daemon_opens_the_window_on_the_report_session(running: Running) -> None:
     sid = running.open_report_session()
     r = running.request("POST", "/api/v1/window", body={"session": sid})
-    assert r.status == 200 and r.json() == {"opened": True}
+    assert r.status == 200 and r.json() == {"opened": True, "in": "browser"}
     assert len(running.opener.urls) == 1
     r = running.request("GET", running.opener.path(), bearer=None)
     assert r.status == 303 and r.headers["Location"] == f"/?session={sid}"

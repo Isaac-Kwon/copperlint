@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import os
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from copperlint.daemon import desktop
 from copperlint.daemon.errors import ServiceError
 from copperlint.daemon.security import (
     MAX_BODY,
@@ -77,6 +79,47 @@ def _health(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
             "version": d.version,
             "sessions": len(d.session_ids()),
             "launch": s.launch_mode,
+            "host": d.host,
+        }
+    )
+
+
+def _status(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    """Counts and states for the app and the plugin's status page: no login id, MCP session id or token."""
+    d = s.daemon
+    sock = req.q1("kicad_socket")
+    if sock is not None and (len(sock) > 1024 or "\x00" in sock):
+        raise ServiceError("invalid_arguments", "kicad_socket must be a string of at most 1024 characters")
+    sessions: list[dict[str, Any]] = []
+    for info in d.session_infos():
+        board: Any = info.get("board")
+        sessions.append(
+            {
+                "board": board.get("name") if isinstance(board, dict) else None,  # pyright: ignore[reportUnknownMemberType]
+                "connection": info.get("connection"),
+                "mode": info.get("mode"),
+                "session": info.get("session"),
+            }
+        )
+    busy = d.busy_sessions()
+    return Response.json(
+        {
+            "busy": bool(busy),
+            "busy_sessions": busy,
+            "exe": d.exe,
+            "host": d.host,
+            "instance_id": d.instance_id,
+            "live_sessions": sum(x["mode"] == "live" for x in sessions),
+            "mcp_clients": len(d.mcp_sessions.snapshot()),
+            "open_in": d.config.window_open_in,
+            "pid": os.getpid(),
+            "port": s.port,
+            "sessions": sessions,
+            "setting_host": desktop.read_host_setting(d.paths),
+            "started_at": d.started_at,
+            "this_kicad_session": d.live_session_for(sock) if sock else None,
+            "version": d.version,
+            "window_logins": len(s.auth.logins()),
         }
     )
 
@@ -108,9 +151,13 @@ def _session_arg(s: DaemonServer, doc: dict[str, Any]) -> str | None:
 
 def _window(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
     """A bearer client (the CLI, the KiCad plugin) asks the daemon to open a window; the daemon puts the
-    launch link in the person's browser itself and answers only whether it did, never with the code, the link
-    or a login id."""
-    return Response.json(s.open_window(_session_arg(s, req.json_object())))
+    launch link in the person's browser or desktop app itself and answers only whether and where it did, never
+    with the code, the link or a login id."""
+    doc = req.json_object()
+    open_in = doc.get("open_in")
+    if open_in not in (None, "app", "browser"):
+        raise ServiceError("invalid_arguments", "open_in must be app or browser")
+    return Response.json(s.open_window(_session_arg(s, doc), open_in))
 
 
 def _launch_link(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
@@ -137,9 +184,70 @@ def _revoke_login(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
     return Response.json({"ok": True, "login": lid, "this": lid == req.login_id})
 
 
+def _bool_field(doc: dict[str, Any], key: str) -> bool:
+    value = doc.get(key, False)
+    if not isinstance(value, bool):
+        raise ServiceError("invalid_arguments", f"{key} must be true or false")
+    return value
+
+
 def _shutdown(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
-    s.daemon.request_shutdown()
+    doc = req.json_object()
+    if_idle, if_no_live = _bool_field(doc, "if_idle"), _bool_field(doc, "if_no_live")
+    d = s.daemon
+    if if_idle or if_no_live:  # a plain stop asks no session anything: it must work on a broken one
+        busy = d.busy_sessions()
+        live = [str(x.get("session")) for x in d.session_infos() if x.get("mode") == "live"]
+        blocking = (busy if if_idle else []) or (live if if_no_live else [])
+        if blocking:
+            s.logger.info("shutdown: refused, busy (sessions %s)", ", ".join(blocking))
+            raise ServiceError(
+                "daemon_busy",
+                "copperlint is busy with a board; try again when it finishes",
+                details={"busy_sessions": busy, "live_sessions": len(live)},
+            )
+    s.logger.info("shutdown: requested (if_idle=%d, if_no_live=%d)", if_idle, if_no_live)
+    d.request_shutdown()
     return Response.json({"ok": True})
+
+
+def _daemon_host(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    """Window only: the person chooses which program runs the daemon."""
+    doc = req.json_object()
+    host = doc.get("host")
+    if not isinstance(host, str) or host not in desktop.HOST_CHOICES:
+        raise ServiceError("invalid_arguments", "host must be app or plugin")
+    stop_now = _bool_field(doc, "stop_now")
+    d = s.daemon
+    try:
+        desktop.write_host_setting(d.paths, host, "window")
+    except OSError as exc:
+        raise ServiceError("internal", f"cannot save the choice: {type(exc).__name__}") from None
+    s.logger.info("host: setting changed to %s by window login %s", host, req.login_id or "-")
+    app = desktop.read_desktop(d.paths)
+    wrong = desktop.mismatch(host, d.host, d.version, app.version if app else None)
+    stopped = busy = False
+    if stop_now and wrong:
+        busy = d.busy()
+        if not busy:
+            if host == "app" and app is not None:
+                exe = app.exe
+                d.before_exit.append(lambda: _start_app_after_switch(s, exe))
+            s.logger.info("shutdown: requested (if_idle=1, if_no_live=0)")
+            d.request_shutdown()
+            stopped = True
+    return Response.json(
+        {"setting_host": host, "daemon_host": d.host, "mismatch": wrong, "stopped": stopped, "busy": busy}
+    )
+
+
+def _start_app_after_switch(s: DaemonServer, exe: str) -> None:
+    try:
+        desktop.start_app(exe, ["--after-switch"])
+    except OSError as exc:
+        s.logger.info("host: the desktop app could not be started (%s)", type(exc).__name__)
+    else:
+        s.logger.info("host: started the desktop app after the switch")
 
 
 def _instances(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
@@ -619,7 +727,7 @@ def _documents_add(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
 def _agent_setup(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
     from copperlint.daemon import agent_setup
 
-    return Response.json(agent_setup.status())
+    return Response.json(agent_setup.status(host=s.daemon.host))
 
 
 def _agent_setup_claude(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
@@ -640,7 +748,7 @@ def _agent_setup_skills(s: DaemonServer, req: Request, m: re.Match[str]) -> Resp
 def _settings_get(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
     from copperlint.daemon import settings
 
-    return Response.json(settings.view(s.daemon.paths, s.daemon.config))
+    return Response.json(_settings_doc(s, settings.view(s.daemon.paths, s.daemon.config)))
 
 
 def _settings_set(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
@@ -650,7 +758,12 @@ def _settings_set(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
     if not isinstance(values, dict):
         raise ServiceError("invalid_arguments", "values must be an object of setting: value")
     doc = settings.update(s.daemon.paths, s.daemon.config, values)  # pyright: ignore[reportUnknownArgumentType]
-    return Response.json(doc)
+    return Response.json(_settings_doc(s, doc))
+
+
+def _settings_doc(s: DaemonServer, view: dict[str, Any]) -> dict[str, Any]:
+    d = s.daemon
+    return {**view, "daemon": desktop.view(d.paths, d.host, d.version)}
 
 
 def _place(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
@@ -828,12 +941,14 @@ C = "/api/v1/chats/{cid}"
 
 ROUTES: tuple[Route, ...] = (
     _r("GET", "/api/v1/health", _health),
+    _r("GET", "/api/v1/status", _status),
     _r("GET", "/api/v1/bootstrap", _bootstrap),
     _r("POST", "/api/v1/window", _window, "bearer"),
     _r("POST", "/api/v1/launch-link", _launch_link, "window"),
     _r("GET", "/api/v1/logins", _logins, "window"),
     _r("POST", "/api/v1/logins/{lid}/revoke", _revoke_login, "window"),
     _r("POST", "/api/v1/shutdown", _shutdown),
+    _r("POST", "/api/v1/daemon-host", _daemon_host, "window"),
     _r("GET", "/api/v1/kicad/instances", _instances),
     _r("GET", "/api/v1/sessions", _list_sessions),
     _r("POST", "/api/v1/sessions", _create_session),

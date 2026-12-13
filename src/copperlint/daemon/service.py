@@ -15,10 +15,12 @@ from __future__ import annotations
 import importlib
 import importlib.util
 import os
+import sys
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
@@ -322,11 +324,19 @@ class Daemon:
         bus: EventBus | None = None,
         clock: Callable[[], float] = time.monotonic,
         version: str = __version__,
+        host: str = "cli",
+        started_at: str | None = None,
     ) -> None:
         self.paths = paths
         self.config = config
         self.instance_id = instance_id
         self.version = version
+        self.host = host
+        """How this daemon was started (``plugin``, ``app`` or ``cli``)."""
+        self.exe = sys.executable
+        self.started_at = started_at or datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.before_exit: list[Callable[[], None]] = []
+        """Run by the shutdown sequence after the sessions are closed, just before the server stops."""
         self.bus = bus or EventBus()
         self.clock = clock
         self.mcp_sessions = McpSessionRegistry()
@@ -430,7 +440,24 @@ class Daemon:
 
         return {"instances": discover(), "probing": False}
 
+    def live_session_for(self, socket: str) -> str | None:
+        """The live session attached to the KiCad at ``socket``, if any."""
+        key = SessionSpec("live", kicad_socket=socket).key()
+        with self._lock:
+            sid = self._keys.get(key)
+            return sid if sid in self._sessions else None
+
     # ---- activity and shutdown
+    def busy_sessions(self) -> list[str]:
+        """Sessions with a job running, a transaction open or a command queued."""
+        ids = self.session_ids()
+        with self._lock:
+            sessions = dict(self._sessions)
+        return [sid for sid in ids if sid in sessions and not sessions[sid].is_idle()]
+
+    def busy(self) -> bool:
+        return bool(self.busy_sessions())
+
     def touch(self) -> None:
         self._last_activity = self.clock()
 
@@ -461,6 +488,11 @@ class Daemon:
             try:
                 s.close()
             except Exception:  # noqa: BLE001 - keep closing the others
+                pass
+        for hook in self.before_exit:
+            try:
+                hook()
+            except Exception:  # noqa: BLE001 - the daemon stops anyway
                 pass
         if self.on_shutdown is not None:
             self.on_shutdown()

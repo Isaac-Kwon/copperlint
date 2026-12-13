@@ -1,4 +1,5 @@
-"""Opening the copperlint window: the daemon puts a fresh launch link in the person's browser itself.
+"""Opening the copperlint window: the daemon hands a fresh launch link to an opener itself, the person's
+browser or the registered desktop app.
 
 The link carries a one-time code, so no bearer client ever gets it back. The OS opener is used directly
 (Windows ``os.startfile``, macOS ``/usr/bin/open``, Linux ``xdg-open``) and never Python's ``webbrowser``,
@@ -13,6 +14,12 @@ import subprocess
 import sys
 import threading
 from collections.abc import Callable
+from typing import TYPE_CHECKING
+
+from copperlint.daemon import desktop
+
+if TYPE_CHECKING:
+    from copperlint.daemon.runtime import Paths
 
 Opener = Callable[[str], str]
 """Opens a URL in the person's browser and returns the name of the opener used; raises ``OSError`` when it
@@ -55,3 +62,23 @@ def open_in_browser(url: str) -> str:
     if code != 0:
         raise OSError(f"xdg-open exited with code {code}")
     return xdg
+
+
+def open_link(
+    url: str, paths: Paths, open_in: str, *, browser: Opener | None = None
+) -> tuple[str, str, str | None]:
+    """Hand ``url`` to the desktop app or the browser, as ``open_in`` (``auto``, ``app``, ``browser``) says.
+    Returns where it went (``app`` or ``browser``), the opener's name, and why the app was not used when it
+    should have been. Raises ``OSError`` when the browser was needed and could not be opened."""
+    app, reason = desktop.desktop_state(paths)
+    wanted = open_in == "app"
+    if open_in == "auto" and desktop.read_host_setting(paths) != "plugin":
+        wanted = app is not None or reason == desktop.INVALID_FILE
+    if wanted and app is not None:
+        try:
+            desktop.start_app(app.exe, ["--open", url])
+            return "app", "the desktop app", None
+        except OSError as exc:
+            reason = type(exc).__name__
+    used = (browser or open_in_browser)(url)
+    return "browser", used, reason if wanted else None

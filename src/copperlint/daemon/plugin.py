@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from copperlint.daemon import client
-from copperlint.daemon.runtime import DaemonInfo, Paths, ensure_daemon
+from copperlint.daemon.runtime import DaemonInfo, Paths, ensure_daemon, self_command
 
 # KiCad skips a plugin whose identifier is not reverse-DNS (it searches for [\w\d]{2,}\.[\w\d]+\.[\w\d]+):
 # no environment, no button, no message. Same as the PCM package identifier.
@@ -120,7 +120,7 @@ def install_plugin(
     for f in sorted(src.iterdir()):
         if f.is_file() and f.suffix in (".json", ".py", ".png") and f.name != "launcher.json":
             shutil.copyfile(f, target / f.name)
-    cmd = command or [sys.executable, "-m", "copperlint"]
+    cmd = command or self_command()
     (target / "launcher.json").write_text(
         json.dumps({"schema": LAUNCHER_SCHEMA, "command": cmd}, indent=2) + "\n", encoding="utf-8"
     )
@@ -174,7 +174,7 @@ def run_action(
     *,
     notify: Notify = _message_box,
     warn: Notify = _warning_box,
-    ensure: Callable[[Paths], DaemonInfo] = ensure_daemon,
+    ensure: Callable[[Paths], DaemonInfo] | None = None,
     step: Step = _no_step,
     window: WindowHeard = _no_window,
 ) -> int:
@@ -192,7 +192,8 @@ def run_action(
         return EXIT_ERROR
     step("daemon", "Starting the copperlint background program")
     try:
-        info = ensure(paths or Paths.from_env())
+        where = paths or Paths.from_env()
+        info = ensure(where) if ensure else ensure_daemon(where, hosted_by="plugin")
     except RuntimeError as exc:
         notify(f"copperlint daemon did not start: {exc}")
         return EXIT_ERROR

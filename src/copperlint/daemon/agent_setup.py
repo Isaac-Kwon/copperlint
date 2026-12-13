@@ -18,9 +18,11 @@ from pathlib import Path
 from typing import Any, Final
 
 from copperlint.daemon.errors import ServiceError
+from copperlint.daemon.runtime import is_frozen
 from copperlint.mcp.schemas import PROFILE_NAMES
 
 SERVER_NAME: Final = "copperlint"
+HOST_NOTE: Final = "MCP clients set up earlier keep working: copperlint starts the daemon of the chosen host."
 CLAUDE_TIMEOUT_S: Final = 60.0
 
 Which = Callable[[str], str | None]
@@ -48,11 +50,14 @@ def _run(cmd: list[str], timeout: float) -> tuple[int, str]:
     return p.returncode, (p.stdout + p.stderr).strip()
 
 
-def stdio_command(executable: str = sys.executable) -> list[str]:
-    """What an MCP client runs to reach copperlint: this Python, by its full path, so it works whatever the
+def stdio_command(executable: str | None = None) -> list[str]:
+    """What an MCP client runs to reach copperlint: the program running the daemon (the desktop app's bundled
+    ``copperlint.exe``, or this Python), by its full path, so it works whatever the
     client's ``PATH`` is. A windowless ``pythonw`` (KiCad starts the daemon that way on Windows) is replaced
     by the console ``python`` next to it, which stdio needs."""
-    exe = Path(executable)
+    if is_frozen():
+        return [executable or sys.executable, "mcp-stdio"]
+    exe = Path(executable or sys.executable)
     if exe.stem.lower() == "pythonw":
         console = exe.with_name("python" + exe.suffix)
         if console.is_file():
@@ -64,7 +69,9 @@ def _quoted(word: str) -> str:
     return f'"{word}"' if any(c in word for c in " \t&()^'") else word
 
 
-def status(*, which: Which = shutil.which, run: Runner = _run, check: bool = True) -> dict[str, Any]:
+def status(
+    *, which: Which = shutil.which, run: Runner = _run, check: bool = True, host: str = "cli"
+) -> dict[str, Any]:
     """Whether Claude Code is installed and has copperlint registered, which skills are installed, and the
     configuration for other MCP clients (to copy)."""
     from copperlint.tools.skills_cli import available, default_dest
@@ -83,6 +90,8 @@ def status(*, which: Which = shutil.which, run: Runner = _run, check: bool = Tru
     return {
         "claude": claude,
         "registered": registered,
+        "host": host,
+        "note": HOST_NOTE,
         "command": cmd,
         "claude_command": f"claude mcp add --scope user {SERVER_NAME} -- "
         + " ".join(_quoted(w) for w in cmd),
