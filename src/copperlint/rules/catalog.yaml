@@ -107,9 +107,9 @@ rules:
   # layout pattern: even, forward hops of a daisy chain
   - {id: CHAIN-HOP, tier: SOFT, stage: placement, milestone: M5, status: implemented}
   # layout pattern: resistor bank in source pin order
-  - {id: BANK-CROSS, tier: SOFT, stage: placement, milestone: M5, status: planned}
+  - {id: BANK-CROSS, tier: SOFT, stage: placement, milestone: M5, status: implemented}
   # layout pattern: connector rail pitch and alignment
-  - {id: EDGE-PITCH, tier: SOFT, stage: placement, milestone: M5, status: planned}
+  - {id: EDGE-PITCH, tier: SOFT, stage: placement, milestone: M5, status: implemented}
   # layout pattern: stages progress in the signal direction
   - {id: FLOW, tier: SOFT, stage: placement, milestone: M5, status: implemented}
   # layout pattern: parts of a row aligned
