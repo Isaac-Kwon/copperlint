@@ -38,7 +38,7 @@ import re
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Final, Protocol
+from typing import Any, Final, Literal, Protocol
 
 from copperlint.core.model import BoardStatic
 from copperlint.intent.assembly import model
@@ -175,6 +175,50 @@ def expand(groups: list[Any], static: BoardStatic, intent: Mapping[str, Any], si
 
     out.groups = [rebuild(g, 0) for g in groups]
     return out
+
+
+@dataclass(frozen=True)
+class Counterparts:
+    pairs: dict[int, int]
+    """Source row -> counterpart row; a part without exactly one counterpart is left out."""
+    problems: tuple[str, ...]
+    """Why parts are left out or look odd, in the order found."""
+
+
+class _Collect:
+    def __init__(self) -> None:
+        self.problems: list[str] = []
+
+    def err(self, path: str, message: str, code: str = "invalid_plan") -> None:
+        self.problems.append(message)
+
+    def warn(self, code: str, detail: str) -> None:
+        self.problems.append(detail)
+
+    def tick(self, path: str) -> None:
+        pass
+
+
+def counterparts(
+    static: BoardStatic,
+    rows: Sequence[int],
+    *,
+    by: Literal["sheet", "offset"] = "sheet",
+    sheet: str | None = None,
+    offset: int = 0,
+) -> Counterparts:
+    """The counterpart of each of ``rows`` in another channel, mapped as a mirror group is: the same symbol
+    in another sheet instance (``by="sheet"``; ``sheet`` names the instance when there are several) or the
+    reference number plus ``offset``."""
+    sink = _Collect()
+    mirror = _Mirror({}, "", _Board(static), static, {}, sink, {}, Expanded([]), [0], {})
+    pairs: dict[int, int] = {}
+    if by == "offset":
+        mirror.by_offset(list(rows), offset, pairs)
+    else:
+        mirror.by_sheet(list(rows), sheet, pairs)
+    mirror.check(list(rows), pairs, by)
+    return Counterparts(pairs, tuple(sink.problems))
 
 
 _GROUP_BUDGET: Final = 2000

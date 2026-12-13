@@ -96,6 +96,30 @@ rules:
   - {id: PWR-GATE-ROUTE, tier: SOFT, stage: routing, milestone: M4, status: implemented}
   - {id: PWR-CIN-ORDER, tier: SOFT, stage: placement, milestone: M4, status: implemented}
   - {id: PWR-FB-NODE, tier: SOFT, stage: both, milestone: M4, status: implemented}
+  # layout pattern: identical channels of an array or mirror
+  - {id: SYM-CHANNEL, tier: SOFT, stage: both, milestone: M5, status: planned}
+  # layout pattern: channels on the lattice or mirror axis
+  - {id: PAT-GRID, tier: SOFT, stage: placement, milestone: M5, status: planned}
+  # layout pattern: channel blocks do not interleave
+  - {id: PAT-BLOCK, tier: SOFT, stage: placement, milestone: M5, status: planned}
+  # layout pattern: channels in traversal order
+  - {id: PAT-ORDER, tier: SOFT, stage: placement, milestone: M5, status: planned}
+  # layout pattern: even, forward hops of a daisy chain
+  - {id: CHAIN-HOP, tier: SOFT, stage: placement, milestone: M5, status: planned}
+  # layout pattern: resistor bank in source pin order
+  - {id: BANK-CROSS, tier: SOFT, stage: placement, milestone: M5, status: planned}
+  # layout pattern: connector rail pitch and alignment
+  - {id: EDGE-PITCH, tier: SOFT, stage: placement, milestone: M5, status: planned}
+  # layout pattern: stages progress in the signal direction
+  - {id: FLOW, tier: SOFT, stage: placement, milestone: M5, status: planned}
+  # layout pattern: parts of a row aligned
+  - {id: ROW-ALIGN, tier: SOFT, stage: placement, milestone: M5, status: planned}
+  # layout pattern: origins on the placement grid
+  - {id: GRID-SNAP, tier: SOFT, stage: placement, milestone: M5, status: planned}
+  # layout pattern: test point side and spacing
+  - {id: TESTPOINT, tier: SOFT, stage: placement, milestone: M5, status: planned}
+  # layout pattern: channel labels and references per channel
+  - {id: SILK-CHAN, tier: SOFT, stage: placement, milestone: M5, status: planned}
   - id: MANUAL-TIDY
     tier: MANUAL
     stage: placement

@@ -14,6 +14,7 @@ Checks, by code:
   ``net-in-two-classes``, ``current-path-net-mismatch``, ``lead-not-member``, ``macro-overlap``
 * frame: ``position-outside-board``, ``position-off-outline``, ``region-outside-board``
 * parameters: ``unknown-rule``, ``rule-not-implemented``, ``unknown-param``, ``bad-param-value``
+* ``layout_patterns`` entries: see ``patterns.model`` (``pattern_width``, ``chain_path``, ...)
 * attestations: ``attestation-stale``, ``attestation-by-ai``, ``unknown-manual-item``
 * approval state: ``approved-without-approver``, ``priorities-missing``, ``priorities-proposed``
 * ``constraints`` entries: see ``constraint_lint`` (``constraint-field``, ``primitive-duplicates-rule``,
@@ -57,6 +58,7 @@ from copperlint.intent.entries import (
     status_of,
 )
 from copperlint.intent.evidence import CitationCheck
+from copperlint.intent.patterns.model import pattern_findings
 from copperlint.rules.base import Rule
 from copperlint.rules.params import ParamError, analyse_overrides, check_value, selector_kind
 from copperlint.rules.tokens import resolve
@@ -343,6 +345,7 @@ class _Checker:
             self.doc,
             Names(self.static, self.identity, self.row, self.board_facts, self.soft),
         )
+        self.out += pattern_findings(self.doc, self.static, self.identity, self.row)
         return sort_findings(self.out)
 
     # ---- timestamps and ids

@@ -360,6 +360,27 @@ decap_requirements:              # PDN-CAPSET
     provenance: {by: human}
     status: proposed
 
+layout_patterns:                 # repeated and ordered layouts: a channel array and its daisy chain
+  - id: adc
+    kind: array
+    status: proposed
+    provenance: {by: auto, source: patterns-detect@1, evidence: "3 instances of sheet adc_ch (/CH1/../CH3/)"}
+    roles: [adc, r_in, c_filt, c_dec]
+    channels:
+      - {id: CH1, parts: [/s1/u, /s1/r, /s1/c1, /s1/c2]}
+      - {id: CH2, parts: [/s2/u, /s2/r, null, /s2/c2]}
+      - {id: CH3, parts: [/s3/u, /s3/r, /s3/c1, /s3/c2]}
+    lattice: {pitch_mm: [0, 7.5]}
+    order_from: {chain: adc_chain}
+  - id: adc_chain
+    kind: chain
+    status: proposed
+    provenance: {by: auto, source: patterns-detect@1, evidence: "DOUT to DIN nets"}
+    links:
+      - {from: /s1/u.DOUT, to: /s2/u.DIN}
+      - {from: /s2/u.DOUT, to: /s3/u.DIN}
+    array: adc
+
 locks:
   - id: LOCK_HOLES
     components: [MH1]
