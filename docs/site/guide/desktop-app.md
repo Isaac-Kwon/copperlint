@@ -100,8 +100,8 @@ Closing the app's last window quits the app. The daemon keeps running until its 
   **Update on next start**.
   At that start the app installs it before starting the daemon. If a daemon is already running, the app asks first
   (**Install now** or **Later**). A busy daemon is never stopped.
-- Updates are signed, and the app refuses a download whose signature does not match. A build without an update key
-  has updating switched off.
+- Updates are signed, and the app refuses a download whose signature does not match the project's update
+  key, which the app carries.
 - The update check and download are the app's only outbound requests besides the LLM endpoint you configure yourself.
   They carry no board data.
 - If an AI coding tool is connected to copperlint (MCP), the app says what it has to close and asks first. **Yes**

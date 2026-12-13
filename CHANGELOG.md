@@ -12,8 +12,11 @@ User-facing changes per release.
   app, the KiCad buttons hand over to it. The app asks before acting on a daemon that does not match your choice or
   its version.
 - New **copperlint: status** button in KiCad: see the daemon, switch who runs it, or stop an idle one.
-- The app checks GitHub for a newer release and installs nothing without asking. Updating works only in builds
-  that carry an update signing key.
+- The app checks GitHub for a newer release and installs nothing without asking. It installs only updates
+  signed with the project's update key.
+- Closing the window while an update installs no longer ends it half way: the app says the update continues and
+  closes by itself when it is done or stopped. The "background program has stopped" message no longer appears
+  during an update.
 - An update put off to the next start is offered for installing at that start even when the background program is
   already running. A busy one is not stopped.
 - Updating, installing over or uninstalling the app can close the MCP connections of AI coding tools itself, after
