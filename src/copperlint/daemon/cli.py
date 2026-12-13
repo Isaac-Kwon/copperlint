@@ -88,6 +88,10 @@ def add_parsers(sub: Any) -> None:
         default=None,
         help="list only one stage's tools (while the setting mcp.stage_profiles is on); default all",
     )
+    mc = sub.add_parser(
+        "mcp-connections", help="list or close this program's MCP connections (used by the installer)"
+    )
+    mc.add_argument("--close", action="store_true", help="end them; the AI tool then has to reconnect")
     pa = sub.add_parser("plugin-action", help="run one KiCad toolbar action (called by the plugin scripts)")
     pa.add_argument("action", choices=("start", "lint", "show", "clear"))
     pa.add_argument(
@@ -138,6 +142,10 @@ def run(ns: argparse.Namespace) -> int:
         from copperlint.mcp.stdio import main as stdio_main
 
         return stdio_main(start=not ns.no_start, profile=ns.profile)
+    if ns.command == "mcp-connections":
+        from copperlint.daemon.mcp_processes import cmd_mcp_connections
+
+        return cmd_mcp_connections(ns.close)
     if ns.command == "mcp-config":
         return cmd_mcp_config(ns.http, profile=ns.profile)
     if ns.command == "plugin-action":

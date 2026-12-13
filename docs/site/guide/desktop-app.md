@@ -102,8 +102,9 @@ Closing the app's last window quits the app. The daemon keeps running until its 
   has updating switched off.
 - The update check and download are the app's only outbound requests besides the LLM endpoint you configure yourself.
   They carry no board data.
-- Before an update, close any AI coding tool that is connected to copperlint (MCP): the app and the installer
-  ask you to, and nothing is replaced while it is connected.
+- If an AI coding tool is connected to copperlint (MCP), the app says what it has to close and asks first. **Yes**
+  closes those connections, and you reconnect the tool afterwards; **No** changes nothing. A silent run of the
+  installer closes nothing and stops.
 
 The app updates only itself. The KiCad plugin is updated in KiCad's Plugin and Content Manager.
 
@@ -118,7 +119,7 @@ The app updates only itself. The KiCad plugin is updated in KiCad's Plugin and C
 Uninstall **copperlint desktop** in Windows *Settings*, *Apps*. This removes the app and its registration and keeps
 your copperlint data folder and your boards. If the app's daemon is busy, the uninstaller asks you to retry or cancel.
 If an AI coding tool is connected to copperlint (MCP), the
-uninstaller first asks you to close it.
+uninstaller, like an installer run over an earlier version, asks before it closes that connection.
 
 Afterwards, if you had chosen **Desktop app**, the KiCad button opens the status window; press
 **Use the KiCad plugin**. Register coding agents again if they pointed to the program inside the app's folder.

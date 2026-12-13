@@ -14,8 +14,8 @@ User-facing changes per release.
 - New **copperlint: status** button in KiCad: see the daemon, switch who runs it, or stop an idle one.
 - The app checks GitHub for a newer release and installs nothing without asking. Updating works only in builds
   that carry an update signing key.
-- Before you update or uninstall the app, close any AI coding tool connected to copperlint (MCP). The app and the
-  installer ask you to, and nothing is replaced or removed while it is connected.
+- Updating, installing over or uninstalling the app can close the MCP connections of AI coding tools itself, after
+  saying what it will close and getting your yes. The tool then has to reconnect. A silent run closes nothing.
 - The installer is not code-signed, so Windows SmartScreen warns before running it.
 - See the [desktop app guide](docs/site/guide/desktop-app.md). The app does not add the KiCad buttons; install the
   plugin for those.

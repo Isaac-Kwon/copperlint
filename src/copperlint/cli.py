@@ -341,6 +341,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "app",
         "mcp-config",
         "mcp-stdio",
+        "mcp-connections",
         "plugin-action",
         "install-plugin",
     ):

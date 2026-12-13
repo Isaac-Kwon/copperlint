@@ -2,7 +2,8 @@
 
 use crate::dialogs;
 use crate::shell::Shell;
-use copperlint_desktop::client::{self, ForUpdate, Shutdown};
+use copperlint_desktop::client::{self, Shutdown};
+use copperlint_desktop::update::{Connections, Release};
 use copperlint_desktop::{files, log, update};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -123,31 +124,69 @@ fn check_once(app: &AppHandle, why: Why) {
     }
 }
 
-/// Stop the app's own daemon if it is idle and unused. `false`: do not install now.
-fn release_own_daemon(app: &AppHandle, version: &str, why: Why) -> bool {
+/// Tells the passive installer that the person agreed to close the MCP connections.
+const CLOSE_MCP_VAR: &str = "COPPERLINT_CLOSE_MCP";
+
+/// Make the program free for the installer: stop the app's own daemon, and close this install's MCP
+/// connections if the person agrees. `false`: do not install now; then nothing was stopped or closed
+/// unless the person agreed to it.
+fn release_program(app: &AppHandle, version: &str, why: Why) -> bool {
     let state = app.state::<Shell>();
-    let Some(info) = client::healthy_daemon(&state.paths) else {
+    let sidecar = state.sidecar.as_deref();
+    let own = client::healthy_daemon(&state.paths)
+        .filter(|info| sidecar.is_some_and(|s| update::is_own_daemon(info, s)));
+    let status = own.as_ref().map(client::status).unwrap_or_default();
+    let connections = sidecar.map_or(Connections::None, client::mcp_connections);
+    match update::release(status, &connections) {
+        Release::Go => {}
+        Release::Ask(found) => {
+            let text = format!(
+                "copperlint has to close this before it can update:\n\n{found}\n\nThe AI tool \
+                 stays open, but it loses its connection to copperlint: reconnect it (or restart \
+                 it) after the update."
+            );
+            if !dialogs::confirm(app, &text, "Close and update", "Cancel") {
+                return false;
+            }
+            if !sidecar.is_some_and(client::close_mcp_connections) {
+                let text = "The connections could not be closed, so copperlint was not updated.";
+                dialogs::info(app, text);
+                return false;
+            }
+            std::env::set_var(CLOSE_MCP_VAR, "1");
+        }
+        Release::InUse => return refuse(app, IN_USE, version, why),
+        Release::Chat => {
+            let text = "A chat is open in copperlint's window, so copperlint cannot be updated \
+                        now. End the chat first (AI chat tab, End).";
+            return refuse(app, text, version, why);
+        }
+        Release::AiTool => {
+            let text = "An AI tool is connected to copperlint (MCP), so it cannot be updated now. \
+                        Close that tool first.";
+            return refuse(app, text, version, why);
+        }
+    }
+    let Some(info) = own else {
         return true;
     };
-    let sidecar = state.sidecar.as_deref();
-    if !sidecar.is_some_and(|s| update::is_own_daemon(&info, s)) {
-        return true;
-    }
-    let text = match client::stop_for_update(&info) {
-        ForUpdate::Asked(Shutdown::Accepted) => {
-            return client::wait_gone(&state.paths, &info.instance_id, Duration::from_secs(15));
+    match client::stop_for_update(&info) {
+        Shutdown::Accepted => {
+            client::wait_gone(&state.paths, &info.instance_id, Duration::from_secs(15))
         }
-        ForUpdate::Asked(Shutdown::Failed) => {
+        Shutdown::Busy(_) => refuse(app, IN_USE, version, why),
+        Shutdown::Failed => {
             let text = "copperlint could not be stopped, so it was not updated.";
             dialogs::info(app, text);
-            return false;
+            false
         }
-        ForUpdate::Asked(Shutdown::Busy(_)) => "copperlint is in use, so it cannot be updated now.",
-        ForUpdate::McpConnected => {
-            "An AI tool is connected to copperlint (MCP), so it cannot be updated now. Close that \
-             tool first."
-        }
-    };
+    }
+}
+
+const IN_USE: &str = "copperlint is in use, so it cannot be updated now.";
+
+/// Say why not, and offer to install at the next start. Always `false`.
+fn refuse(app: &AppHandle, text: &str, version: &str, why: Why) -> bool {
     if why != Why::Pending && dialogs::confirm(app, text, "Update on next start", "Cancel") {
         set_pending(app, Some(version.to_owned()));
     }
@@ -171,13 +210,16 @@ fn install(app: &AppHandle, mut found: Update, why: Why) {
         Ok(bytes) => bytes,
         Err(error) => return install_failed(app, &format!("{error:?}")),
     };
-    if !release_own_daemon(app, &found.version, why) {
+    if !release_program(app, &found.version, why) {
         return;
     }
     set_pending(app, None);
     match found.install(bytes) {
         // On Windows the installer ends this process and starts the new version itself.
         Ok(()) => app.restart(),
-        Err(error) => install_failed(app, &format!("{error:?}")),
+        Err(error) => {
+            std::env::remove_var(CLOSE_MCP_VAR);
+            install_failed(app, &format!("{error:?}"));
+        }
     }
 }

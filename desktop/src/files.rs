@@ -290,7 +290,8 @@ pub mod testing {
  "port": 52311, "schema": "copperlint/daemon@0", "started_at": "2026-12-13T10:00:00Z", "token": "<secret>",
  "url": "http://127.0.0.1:52311", "version": "0.2.0"}"#;
     pub const STATUS: &str = r#"{"busy": false, "busy_sessions": [], "exe": "C:\\...\\copperlint.exe", "host": "app",
- "instance_id": "7f2a03657e662dc4", "live_sessions": 1, "mcp_clients": 2, "open_in": "auto", "pid": 16004,
+ "instance_id": "7f2a03657e662dc4", "live_sessions": 1, "mcp_chats": 0, "mcp_clients": 2,
+ "open_in": "auto", "pid": 16004,
  "port": 52311, "sessions": [{"board": "demo", "connection": "connected", "mode": "live", "session": "s1"}],
  "setting_host": "app", "started_at": "2026-12-13T10:00:00Z", "this_kicad_session": "s1", "version": "0.2.0",
  "window_logins": 1}"#;
