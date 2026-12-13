@@ -138,11 +138,14 @@ def _cmd_place(ns: argparse.Namespace) -> int:
             overwrite_copy=ns.overwrite_copy,
             keep_routing=ns.keep_routing,
             split_edge_tabs_in_copy=ns.split_edge_tabs,
+            patterns=ns.patterns,
         )
     except (PipelineError, ValueError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_ERROR
     sys.stdout.write(place_summary(outcome.result))
+    for note in outcome.pattern_notes:
+        sys.stdout.write(f"  pattern {note}\n")
     sys.stdout.write(f"wrote {outcome.out} and {outcome.result_path}\n")
     # findings that involve only locked or anchored parts are not the placer's to fix
     return EXIT_HARD if outcome.result["body"]["hard_split"]["after"]["movable"] else EXIT_CLEAN
@@ -248,6 +251,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         action="store_true",
         help="cut the board edge between the ends of each edge connector tab that sits on it, so the tab "
         "closes the outline (in the copy only)",
+    )
+    pl.add_argument(
+        "--patterns",
+        choices=("rigid", "off"),
+        default="rigid",
+        help="rigid (default): an approved array or mirror already in shape moves as one body",
     )
     pl.add_argument("--result", type=Path, help="result file (default: <out>.place.json)")
     pl.add_argument("--moves", type=Path, help="write the accepted-move log (JSON lines) here")

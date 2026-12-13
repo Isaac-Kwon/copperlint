@@ -122,6 +122,8 @@ class BodyRequest:
     """Members that hang over the board edge on purpose: their boxes are cut to the outline's box."""
     fences: tuple[FenceSpec, ...] = ()
     """Fences of the settles: the members' regions and those of any part an eviction may move."""
+    sites_only: tuple[Frame, ...] = ()
+    """When set, the only frames tried (those that fit), such as the lattice site of a channel."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -282,6 +284,7 @@ def _sites(
     sides = {r: int(placement.side[r]) for r in body.rows}
     lead_rot = int(placement.rot[body.lead_row])
     rots = [(lead_rot + q * 90_000) % FULL_TURN_MDEG for q in range(4)]
+    rots += sorted({f[2] for f in req.sites_only} - set(rots))
     grid, (gox, goy) = grid_of(static, obj.intent)
     gap = dfa_base_gap(obj, fab)
     rel_box = {rot: body_box(shapes, sides, rigid_poses((0, 0, rot), body.rel)) for rot in rots}
@@ -302,6 +305,9 @@ def _sites(
         if not (ob[0] + inset <= x0 and ob[1] + inset <= y0 and x1 <= ob[2] - inset and y1 <= ob[3] - inset):
             return False
         return fits(frame)
+
+    if req.sites_only:
+        return [(f, None) for f in req.sites_only if inside(f)]
 
     # (a) abutting sites beside each connected part, four sides, then each rotation
     for t in req.near_rows:

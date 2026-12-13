@@ -7,6 +7,8 @@ to a result file in the ``copperlint/place@0`` shape.
 
 from __future__ import annotations
 
+import importlib
+import importlib.util
 import json
 import time
 from collections.abc import Mapping
@@ -29,6 +31,7 @@ from copperlint.pipeline import (
     load_intent,
 )
 from copperlint.rules.builtin._edge_tab import tab_points
+from copperlint.rules.builtin._intent import approved
 from copperlint.rules.engine import lint
 from copperlint.rules.report import body_hash
 from copperlint.solver.place import PlaceConfig, PlaceResult, place
@@ -55,6 +58,8 @@ class PlaceOutcome:
     result_path: Path
     moves: bytes
     text: str
+    pattern_notes: tuple[str, ...] = ()
+    """Why layout pattern entries or parts were not held rigid."""
 
 
 def check_output_path(board: Path, out: Path, overwrite_copy: bool) -> None:
@@ -117,6 +122,40 @@ def _split_json(sp: HardSplit) -> dict[str, Any]:
         "fixed_only": rows(sp.fixed_only),
         "unattributed": rows(sp.unattributed),
     }
+
+
+PATTERN_MODES: Final = ("rigid", "off")
+_CONSTRAINT_MODULE: Final = "copperlint.solver.patterns.constraint"
+
+
+def _pattern_constraint() -> Any:
+    """The array / mirror constraint of the layout patterns, or ``None`` while there is none."""
+    if importlib.util.find_spec(_CONSTRAINT_MODULE) is None:
+        return None
+    return importlib.import_module(_CONSTRAINT_MODULE)
+
+
+def with_pattern_bodies(
+    static: BoardStatic,
+    placement: Placement,
+    intent: Mapping[str, Any],
+    config: PlaceConfig,
+    patterns: str = "rigid",
+) -> tuple[PlaceConfig, tuple[str, ...]]:
+    """``config`` with one rigid body for every approved array / mirror entry that is already in shape
+    (``patterns="rigid"``), and why entries or parts were left out. A board without approved
+    ``layout_patterns`` entries keeps ``config`` itself."""
+    if patterns not in PATTERN_MODES:
+        raise ValueError(f"patterns must be one of {', '.join(PATTERN_MODES)}")
+    if patterns == "off" or not approved(intent, "layout_patterns"):
+        return config, ()
+    module = _pattern_constraint()
+    if module is None:
+        return config, ()
+    bodies, notes = module.pattern_bodies(static, placement, intent, config.bodies)
+    if bodies:
+        config = replace(config, bodies=(*config.bodies, *bodies))
+    return config, tuple(notes)
 
 
 def build_body(
@@ -198,6 +237,7 @@ def place_board(
     overwrite_copy: bool = False,
     keep_routing: bool = False,
     split_edge_tabs_in_copy: bool = False,
+    patterns: str = "rigid",
 ) -> PlaceOutcome:
     """Place ``board`` and write the patched copy ``out``, the result file and optionally the move log.
 
@@ -223,6 +263,7 @@ def place_board(
     fab_doc, intent_doc = load_fab(fab), load_intent(intent)
     rs = default_ruleset()
     facts = _board_provider(raw, read, None)(static, start, routing, intent_doc)
+    cfg, pattern_notes = with_pattern_bodies(static, start, intent_doc, cfg, patterns)
     t0 = time.monotonic()
     clock = time.monotonic if cfg.time_cap_s is not None else None
     res = place(static, start, routing, intent_doc, fab_doc, rs, facts, cfg, clock=clock, started=t_begin)
@@ -267,7 +308,7 @@ def place_board(
     log = res.recorder.move_log_bytes()
     if moves_path is not None:
         moves_path.write_bytes(log)
-    return PlaceOutcome(doc, out, rp, log, patched)
+    return PlaceOutcome(doc, out, rp, log, patched, pattern_notes)
 
 
 def _tab_ends(

@@ -80,6 +80,7 @@ GROUP_KEYS: Final = (
     "single",
     "single_reason",
     "mirror",
+    *mirror.PATTERN_KEYS,
 )
 MAX_ERRORS: Final = 50
 """The check stops at this many problems (the work runs under the session's write lock)."""
@@ -816,6 +817,8 @@ def _build(
         if single:
             c["single"] = True
             c["single_reason"] = str(reason)
+        if raw.get("pattern") is not None:
+            c["pattern"], c["channel"] = str(raw["pattern"]), str(raw.get("channel"))
         clusters[gid] = c
     return clusters, ok_rows, params
 

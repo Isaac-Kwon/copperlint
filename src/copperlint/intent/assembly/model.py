@@ -64,6 +64,7 @@ EDGES: Final = ("N", "E", "S", "W")
 MAX_DEPTH: Final = 8
 MAX_SLACK_MM: Final = 50
 TEXT_MAX: Final = 200
+PATTERN_TEXT_MAX: Final = 128
 """Longest member ``reason``, ``single_reason`` and ``unassigned_ok`` reason."""
 NOTE_MAX: Final = 1000
 """Longest cluster ``note`` (a planner cites the documentation there)."""
@@ -107,6 +108,8 @@ CLUSTER_KEYS: Final = (
     "single",
     "single_reason",
     "ties_lost",
+    "pattern",
+    "channel",
 )
 MEMBER_KEYS: Final = ("id", "ref", "tie", "via", "reason")
 TIE_LOST_KEYS: Final = ("id", "ref", "tie", "via", "to")
@@ -335,6 +338,9 @@ def validate(doc: Any) -> Params:
             raise _bad(f"{p}.single", "must be true or false")
         if obj.get("single_reason") is not None:
             _str(obj["single_reason"], f"{p}.single_reason", max_len=TEXT_MAX)
+        for k in ("pattern", "channel"):
+            if obj.get(k) is not None:
+                _str(obj[k], f"{p}.{k}", max_len=PATTERN_TEXT_MAX)
         if obj.get("single") and not (obj.get("single_reason") or "").strip():
             raise _bad(f"{p}.single_reason", "single needs a reason")
         lost = obj.get("ties_lost") or []
@@ -648,6 +654,9 @@ def normalize(doc: Mapping[str, Any], static: BoardStatic | None = None) -> dict
         if c.get("single"):  # written only when set: plans without provenance stay byte-identical
             item_c["single"] = True
             item_c["single_reason"] = c.get("single_reason")
+        for k in ("pattern", "channel"):  # written only when set, as above
+            if c.get(k) is not None:
+                item_c[k] = c[k]
         lost = c.get("ties_lost") or []
         if lost:
             item_c["ties_lost"] = [
@@ -724,6 +733,9 @@ class Cluster:
     note: str
     depth: int
     children: tuple[str, ...]
+    pattern: str | None = None
+    """The ``layout_patterns`` entry this cluster is a channel of."""
+    channel: str | None = None
 
     @property
     def rows(self) -> tuple[int, ...]:
@@ -848,6 +860,8 @@ def load_plan(
                 note=c.get("note", ""),
                 depth=depth[c["id"]],
                 children=tuple(kids[c["id"]]),
+                pattern=c.get("pattern"),
+                channel=c.get("channel"),
             )
         )
     clusters.sort(key=lambda c: (c.depth, c.order, c.id))

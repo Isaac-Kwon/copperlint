@@ -19,7 +19,9 @@ before the method: the exceptions), ``skip`` (source parts not copied, e.g. a pa
 ``rename`` (``{text: replacement}`` applied to the copied labels; to the copied notes too only with
 ``rename_notes: true``, since a note's ``assume:``/``ask:`` text usually names the source on purpose),
 ``geometry`` (free text, such as the mirror axis or side: written into the note only; no placement
-behaviour).
+behaviour), ``pattern`` and ``channel`` (together: the copy is that channel of an approved ``layout_patterns``
+array entry, so the assembler puts it on its lattice site with the reference channel's arrangement; the
+lattice itself lives only in the intent entry).
 
 *By sheet*: in KiCad every instance of a hierarchical sheet holds the same symbols under its own sheet path,
 so the counterpart of a part is the part with the same symbol at the same place in the other instance. The
@@ -44,7 +46,19 @@ from copperlint.core.model import BoardStatic
 from copperlint.intent.assembly import model
 from copperlint.rules.tokens import resolve
 
-MIRROR_KEYS: Final = ("of", "by", "sheet", "offset", "map", "skip", "rename", "rename_notes", "geometry")
+PATTERN_KEYS: Final = ("pattern", "channel")
+MIRROR_KEYS: Final = (
+    "of",
+    "by",
+    "sheet",
+    "offset",
+    "map",
+    "skip",
+    "rename",
+    "rename_notes",
+    "geometry",
+    *PATTERN_KEYS,
+)
 OWN_KEYS: Final = ("id", "mirror", "label", "note", "order", "region", "kind", "domain", "slack_mm")
 """Group fields allowed beside ``mirror``: they override the copied root's."""
 METHODS: Final = ("sheet", "offset", "map")
@@ -312,6 +326,11 @@ class _Mirror:
         geometry = spec.get("geometry")
         if geometry is not None and (not isinstance(geometry, str) or len(geometry) > GEOMETRY_MAX):
             self.err(f"{mp}.geometry", f"must be text of at most {GEOMETRY_MAX} characters")
+        named = [spec.get(k) for k in PATTERN_KEYS]
+        if any(v is not None for v in named) and not all(
+            isinstance(v, str) and 0 < len(v) <= model.PATTERN_TEXT_MAX for v in named
+        ):
+            self.err(f"{mp}.pattern", "pattern (an entry id) and channel (a channel id) go together, as text")
         rename = spec.get("rename")
         if rename is not None and not _rename_ok(rename):
             self.err(
@@ -616,6 +635,9 @@ class _Mirror:
         for k in OWN_KEYS[2:]:
             if k in self.raw:
                 root[k] = self.raw[k]
+        for k in PATTERN_KEYS:
+            if k in spec:
+                root[k] = spec[k]
         note = self.raw.get("note", root.get("note"))
         if note is None or isinstance(note, str):
             geometry = spec.get("geometry")

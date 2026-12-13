@@ -2521,8 +2521,11 @@ class BoardSession:
         (unless it belongs to a pending bulk change, which stays held until the person decides),
         and once placed it is no longer held. When the board changes while the placer runs, the job fails
         with ``stale_state`` and nothing is applied."""
+        from copperlint.placing import PATTERN_MODES
         from copperlint.solver.place.config import MODES
 
+        if patterns not in PATTERN_MODES:
+            raise ServiceError("invalid_arguments", f"patterns must be one of {', '.join(PATTERN_MODES)}")
         if mode is not None and mode not in MODES:
             raise ServiceError("invalid_arguments", f"mode must be one of {', '.join(MODES)}")
         if time_cap_s is not None and not 0 < time_cap_s <= 3600:
@@ -2541,7 +2544,7 @@ class BoardSession:
                 self._ensure_fresh()
             assert self._read is not None and self._live is not None and self._session is not None
             from copperlint.flow.inputs import off_board_rows
-            from copperlint.placing import DEFAULT_BUDGET, choose_mode
+            from copperlint.placing import DEFAULT_BUDGET, choose_mode, with_pattern_bodies
             from copperlint.solver.place import PlaceConfig
             from copperlint.solver.place.constraints import build_constraints
 
@@ -2569,6 +2572,11 @@ class BoardSession:
                 launch = {"mode": cfg.mode, "mode_chosen": False, "mode_reason": "given by the caller"}
             if scope is not None:
                 cfg = self._scoped_config(cfg, scope, slack, static, placement)
+            cfg, notes = with_pattern_bodies(static, placement, self._lint_intent, cfg, patterns)
+            if cfg.bodies:
+                launch["patterns_held"] = [b.id for b in cfg.bodies]
+            if notes:
+                launch["pattern_notes"] = list(notes)
             start = str(self._report["body"]["state_hash"])
             job = self._jobs.new("place", self.sid, mode=cfg.mode, seed=seed, actor=actor, launch=launch)
             self._place_running = job.id
