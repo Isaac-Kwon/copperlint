@@ -20,6 +20,10 @@ dist/
 build/
 *.egg-info/
 
+# Output of scripts/build_sidecar.py
+packaging/sidecar/build/
+packaging/sidecar/dist/
+
 # KiCad backups / locks / local state
 *-backups/
 *.kicad_prl

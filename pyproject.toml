@@ -37,6 +37,12 @@ docs = [
     "mkdocs-material>=9.5",
 ]
 live = ["kicad-python==0.9.3"]
+# the one-folder desktop build of the command line (scripts/build_sidecar.py)
+sidecar = [
+    "pyinstaller==6.22.3",
+    "kicad-python==0.9.3",
+    "pypdf>=7.3.0",
+]
 
 [tool.uv]
 default-groups = ["dev", "live"]
@@ -80,4 +86,5 @@ markers = [
     "bench: performance benchmarks",
     "live: needs a running KiCad with IPC enabled",
     "interop: needs the official MCP Python SDK installed (dev only, not a dependency)",
+    "sidecar: needs the program built by scripts/build_sidecar.py",
 ]
