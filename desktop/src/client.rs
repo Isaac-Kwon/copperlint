@@ -115,6 +115,30 @@ pub fn shutdown(info: &DaemonInfo, body: &Value) -> Shutdown {
     }
 }
 
+/// MCP clients connected to the daemon. An older daemon, or one that does not answer, counts none.
+fn mcp_clients(info: &DaemonInfo) -> u64 {
+    call(info, "GET", "/api/v1/status", None)
+        .filter(|r| r.status == 200)
+        .and_then(|r| json_of(&r)["mcp_clients"].as_u64())
+        .unwrap_or(0)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ForUpdate {
+    /// An AI tool is connected: the daemon was not asked to stop.
+    McpConnected,
+    Asked(Shutdown),
+}
+
+/// Stop the daemon for an update, only when it is idle and unused.
+pub fn stop_for_update(info: &DaemonInfo) -> ForUpdate {
+    if mcp_clients(info) > 0 {
+        return ForUpdate::McpConnected;
+    }
+    let body = json!({ "if_idle": true, "if_no_live": true });
+    ForUpdate::Asked(shutdown(info, &body))
+}
+
 /// Start the bundled daemon and wait (30 s at most) until it answers.
 /// The error text is for a dialog; it is not logged.
 pub fn start_sidecar(paths: &Paths, sidecar: &Path) -> Result<DaemonInfo, String> {
@@ -228,6 +252,20 @@ mod tests {
         let busy = r#"{"error":{"code":"daemon_busy","details":{"busy_sessions":["s1","s2"]}}}"#;
         assert_eq!(shutdown(&fake(409, busy), &body), Shutdown::Busy(2));
         assert_eq!(shutdown(&fake(409, "{}"), &body), Shutdown::Failed);
+    }
+
+    #[test]
+    fn a_connected_mcp_client_keeps_the_daemon_for_an_update() {
+        let (port, seen) = serve(|_| (200, files::testing::STATUS.into()));
+        assert_eq!(stop_for_update(&info(port)), ForUpdate::McpConnected);
+        assert_eq!(seen.lock().unwrap().len(), 1, "no shutdown request");
+
+        let (port, seen) = serve(|_| (200, r#"{"mcp_clients":0}"#.into()));
+        let accepted = ForUpdate::Asked(Shutdown::Accepted);
+        assert_eq!(stop_for_update(&info(port)), accepted);
+        let last = seen.lock().unwrap().last().cloned().unwrap();
+        assert!(last.contains("/api/v1/shutdown"));
+        assert!(last.ends_with(r#"{"if_idle":true,"if_no_live":true}"#));
     }
 
     #[test]
