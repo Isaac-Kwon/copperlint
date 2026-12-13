@@ -22,5 +22,7 @@ User-facing changes per release.
 
 ### Also in this release
 
+- Fixed: copies installed from the wheel (pip, uv, the KiCad plugin), including 0.1.1, lacked the fab profiles and
+  file schemas, so `--fab <name>` found nothing and checking an intent file failed.
 - Staged assembly for large boards, with an assembly tab in the window and a chat assistant that works on the board.
 - A guided path from a finished schematic to a placed board; every flow stage can be done from the window.

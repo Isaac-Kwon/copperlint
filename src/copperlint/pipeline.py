@@ -18,6 +18,7 @@ import yaml
 from jsonschema import Draft202012Validator
 
 from copperlint.core.model import BoardStatic, Placement, Routing
+from copperlint.data_files import data_dir
 from copperlint.intent.facts import extract_facts
 from copperlint.io.component_loader import ComponentKnowledge
 from copperlint.io.facts_inputs import component_infos
@@ -39,8 +40,8 @@ FactsProvider = Callable[[BoardStatic, Placement, Routing, Mapping[str, Any]], M
 """``(static, placement, routing, intent_doc) -> facts``."""
 
 ROOT: Final = Path(__file__).resolve().parents[2]
-FAB_DIR: Final = ROOT / "fab_profiles"
-SCHEMA_DIR: Final = ROOT / "schemas"
+FAB_DIR: Final = data_dir("fab_profiles")
+SCHEMA_DIR: Final = data_dir("schemas")
 RULESET_VERSION: Final = "0.1.0"
 """Part of the state hash. Change it whenever rules, weights or scales change."""
 NO_FAB: Final[Mapping[str, Any]] = {"schema": "copperlint/fab@0", "name": "none", "values": {}}

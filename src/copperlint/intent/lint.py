@@ -33,7 +33,6 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from fnmatch import fnmatchcase
-from pathlib import Path
 from typing import Any, Final, cast
 
 import yaml
@@ -42,6 +41,7 @@ from jsonschema import Draft202012Validator
 from copperlint.core.geometry import point_in
 from copperlint.core.model import BoardStatic, Footprint, Placement, document_hash
 from copperlint.core.units import mm_to_nm
+from copperlint.data_files import data_dir
 from copperlint.intent.citation_lint import citation_findings
 from copperlint.intent.constraint_lint import Names, constraint_findings
 from copperlint.intent.entries import (
@@ -61,8 +61,8 @@ from copperlint.rules.base import Rule
 from copperlint.rules.params import ParamError, analyse_overrides, check_value, selector_kind
 from copperlint.rules.tokens import resolve
 
-SCHEMA_PATH: Final = Path(__file__).resolve().parents[3] / "schemas" / "intent.schema.json"
-POLICY_SCHEMA_PATH: Final = Path(__file__).resolve().parents[3] / "schemas" / "approval-policy.schema.json"
+SCHEMA_PATH: Final = data_dir("schemas") / "intent.schema.json"
+POLICY_SCHEMA_PATH: Final = data_dir("schemas") / "approval-policy.schema.json"
 _MACHINE_NAMES: Final = re.compile(r"^(ai|claude|gpt|gemini|llm|bot|policy|auto|skill)([:_ -]|$)", re.I)
 
 
