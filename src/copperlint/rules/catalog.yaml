@@ -96,6 +96,7 @@ rules:
   - {id: PWR-GATE-ROUTE, tier: SOFT, stage: routing, milestone: M4, status: implemented}
   - {id: PWR-CIN-ORDER, tier: SOFT, stage: placement, milestone: M4, status: implemented}
   - {id: PWR-FB-NODE, tier: SOFT, stage: both, milestone: M4, status: implemented}
+  - {id: HV-SPACE, tier: SOFT, stage: both, milestone: M4, status: implemented}
   # layout pattern: identical channels of an array or mirror
   - {id: SYM-CHANNEL, tier: SOFT, stage: both, milestone: M5, status: planned}
   # layout pattern: channels on the lattice or mirror axis

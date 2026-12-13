@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
+from routed_path_support import BoardSpec
 
 from copperlint.cli import main
 from copperlint.core.model import BoardStatic
@@ -498,3 +499,88 @@ def test_layout_patterns_are_reported_as_having_no_drc_equivalent(static: BoardS
         ("layout_patterns", "1 approved entries: no KiCad DRC equivalent")
     ]
     assert res.ignored == ("layout_patterns/LQ",)
+
+
+# --------------------------------------------------------------------------- voltage spacing (HV-SPACE)
+
+
+def _hv_class(eid: str, nets: list[str], volts: float, status: str = "approved") -> dict[str, Any]:
+    return {"id": eid, "nets": nets, "voltage_v": volts, "provenance": _prov(), "status": status}
+
+
+def _hv_rules(res: Any) -> list[str]:
+    return [r.text for r in res.rules if r.name.startswith("copperlint_hv_")]
+
+
+def test_hv_spacing_rules_text_two_layers(static: BoardStatic) -> None:
+    intent = _intent(net_classes=[_hv_class("HV", ["+12V"], 48.0)])
+    res = compile_dru(intent, None, static)
+    # +3V3 and +5V come from the net names, GND is 0 V; the board has two copper layers: one rule per pair
+    assert _hv_rules(res) == [
+        "(rule copperlint_hv_0_3p3 (constraint clearance (min 0.1mm)) "
+        "(condition \"(A.NetName == 'GND') && (B.NetName == '+3V3')\"))",
+        "(rule copperlint_hv_0_5 (constraint clearance (min 0.1mm)) "
+        "(condition \"(A.NetName == 'GND') && (B.NetName == '+5V')\"))",
+        "(rule copperlint_hv_0_48 (constraint clearance (min 0.6mm)) "
+        "(condition \"(A.NetName == 'GND') && (B.NetName == '+12V')\"))",
+        "(rule copperlint_hv_3p3_5 (constraint clearance (min 0.1mm)) "
+        "(condition \"(A.NetName == '+3V3') && (B.NetName == '+5V')\"))",
+        "(rule copperlint_hv_3p3_48 (constraint clearance (min 0.6mm)) "
+        "(condition \"(A.NetName == '+3V3') && (B.NetName == '+12V')\"))",
+        "(rule copperlint_hv_5_48 (constraint clearance (min 0.6mm)) "
+        "(condition \"(A.NetName == '+5V') && (B.NetName == '+12V')\"))",
+    ]
+    assert check_syntax(res.block) == [] and find_block(res.block) is not None
+    assert compile_dru(intent, None, static).block == res.block
+
+
+def test_hv_spacing_is_dropped_at_or_below_the_fab_minimum(static: BoardStatic) -> None:
+    fab = load_fab(FAB2)  # smallest clearance 0.1 mm
+    res = compile_dru(_intent(net_classes=[_hv_class("HV", ["+12V"], 48.0)]), fab, static)
+    texts = _hv_rules(res)
+    assert len(texts) == 3 and all("(min 0.6mm)" in t for t in texts)
+
+
+def test_hv_spacing_needs_two_voltage_groups_and_approval(static: BoardStatic) -> None:
+    only = _intent(net_classes=[_hv_class("HV", ["+12V"], 48.0, "proposed")])
+    # a proposed voltage is not an opt-in: nothing is compiled
+    assert _hv_rules(compile_dru(only, None, static)) == []
+    assert _hv_rules(compile_dru({}, None, static)) == []
+    # no board: only the class voltages are known, one voltage group is no pair
+    assert _hv_rules(compile_dru(_intent(net_classes=[_hv_class("HV", ["+12V"], 48.0)]), None)) == []
+
+
+def test_hv_spacing_splits_outer_and_inner_on_a_four_layer_board(static: BoardStatic) -> None:
+    import dataclasses
+
+    stack = BoardSpec(copper=("F.Cu", "In1.Cu", "In2.Cu", "B.Cu")).build()[0].stackup
+    four = dataclasses.replace(static, stackup=stack)
+    res = compile_dru(_intent(net_classes=[_hv_class("HV", ["+12V"], 48.0)]), None, four)
+    by_name = {r.name: r.text for r in res.rules}
+    assert (
+        by_name["copperlint_hv_0_48_outer"]
+        == "(rule copperlint_hv_0_48_outer (layer outer) (constraint clearance (min 0.6mm)) "
+        "(condition \"(A.NetName == 'GND') && (B.NetName == '+12V')\"))"
+    )
+    assert "(layer inner) (constraint clearance (min 0.1mm))" in by_name["copperlint_hv_0_48_inner"]
+    coated = compile_dru(
+        _intent(net_classes=[_hv_class("HV", ["+12V"], 48.0)]), None, four, DruOptions(coating="conformal")
+    )
+    assert "(layer outer) (constraint clearance (min 0.13mm))" in next(
+        r.text for r in coated.rules if r.name == "copperlint_hv_0_48_outer"
+    )
+
+
+def test_hv_spacing_goes_before_class_clearance_and_stays_in_the_block(static: BoardStatic) -> None:
+    intent = _intent(
+        net_classes=[
+            _hv_class("HV", ["+12V"], 48.0),
+            {"id": "CL", "nets": ["+12V"], "clearance_mm": 0.8, "provenance": _prov(), "status": "approved"},
+        ]
+    )
+    res = compile_dru(intent, None, static)
+    names = res.rule_names
+    assert names.index("copperlint_hv_0_48") < names.index("copperlint_class_CL_clearance")
+    user = "(version 1)\n(rule mine (constraint clearance (min 1mm)))\n"
+    merged = merge_block(user, res.block)
+    assert remove_block(merged) == user

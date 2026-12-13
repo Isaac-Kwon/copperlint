@@ -27,6 +27,8 @@ from typing import Any, Final, cast
 
 from copperlint.core.model import BoardStatic
 from copperlint.core.units import mm_to_nm
+from copperlint.intent.facts import extract_facts
+from copperlint.rules import ipc2221
 from copperlint.rules.tokens import resolve_token
 
 BLOCK_VERSION: Final = "1"
@@ -90,6 +92,8 @@ class DruOptions:
     delta_t_c: float = DEFAULT_DELTA_T_C
     copper_nm: int | None = None
     """Copper thickness for current-derived widths; None = the board's outer copper layer, else 35 um."""
+    coating: str = "none"
+    """External layer surface for voltage spacing: ``none``, ``conformal`` or ``polymer``."""
 
 
 # --------------------------------------------------------------------------- formatting
@@ -115,6 +119,15 @@ def _net_condition(nets: Sequence[str]) -> str:
     if len(nets) == 1:
         return f"A.NetName == '{nets[0]}'"
     return "(" + " || ".join(f"A.NetName == '{n}'" for n in nets) + ")"
+
+
+def _group(nets: Sequence[str], side: str) -> str:
+    cond = " || ".join(f"{side}.NetName == '{n}'" for n in nets)
+    return f"({cond})"
+
+
+def _volt_slug(v: float) -> str:
+    return _slug(f"{v:g}".replace("-", "n").replace(".", "p"))
 
 
 def _rule_text(
@@ -384,6 +397,67 @@ class _Builder:
                     origin,
                     _rule_text(rname, f"{constraint} (min {fmt_mm(nm)})", condition=_net_condition(nets)),
                 )
+
+    # ---- voltage spacing (IPC-2221B), the compiled form of HV-SPACE
+    def hv_rules(self) -> None:
+        """One clearance rule per pair of voltage groups (nets at one working voltage) whose IPC-2221B spacing
+        is above the fab minimum, so KiCad's own DRC enforces it. Voltages: approved net class ``voltage_v``,
+        else a power net's name, else 0 for a ground net (the last two need the board).
+        Compiled only when an approved net class gives a ``voltage_v``. Functional spacing
+        only, not safety creepage or clearance. Emitted before the class rules: a net class ``clearance_mm``
+        is later and so wins for its nets."""
+        if not any(_num(e.get("voltage_v")) is not None for e in self.approved("net_classes")):
+            return  # opt in with at least one approved net class voltage
+        facts: Mapping[str, Any] = {}
+        if self.board is not None:
+            facts = extract_facts(self.board, None, self.intent, {})
+        volts = ipc2221.net_voltages(self.intent, facts)
+        known = self.net_names()
+        groups: dict[float, list[str]] = {}
+        for net in sorted(volts):
+            if known is not None and net not in known:
+                continue
+            if not self.usable_net("hv_space", net):
+                continue
+            groups.setdefault(round(volts[net], 6), []).append(net)
+        if len(groups) < 2:
+            return
+        fab = self.fab_min_nm.get("clearance", 0)
+        n_layers = len(self.board.stackup.copper_layers) if self.board is not None else 0
+        has_inner = self.board is None or n_layers > 2
+        coating = self.options.coating if self.options.coating in ipc2221.COATINGS else "none"
+        outer = ipc2221.table_for(True, coating)
+        inner = ipc2221.table_for(False, coating)
+        emitted = 0
+        order = sorted(groups)
+        for i, va in enumerate(order):
+            for vb in order[i + 1 :]:
+                dv = abs(va - vb)
+                need_out = ipc2221.spacing_nm(outer, dv)
+                need_in = ipc2221.spacing_nm(inner, dv)
+                cond = f"{_group(groups[va], 'A')} && {_group(groups[vb], 'B')}"
+                base = f"copperlint_hv_{_volt_slug(va)}_{_volt_slug(vb)}"
+                origin = f"hv_space/{inner.name}+{outer.name}"
+                specs: list[tuple[str, str | None, int]] = []
+                if not has_inner or need_in == need_out:
+                    specs.append((base, None, need_out))
+                else:
+                    specs.append((f"{base}_outer", "outer", need_out))
+                    specs.append((f"{base}_inner", "inner", need_in))
+                for rname, layer, nm in specs:
+                    if nm <= fab:
+                        continue
+                    emitted += 1
+                    self.add(
+                        rname,
+                        origin,
+                        _rule_text(rname, f"clearance (min {fmt_mm(nm)})", condition=cond, layer=layer),
+                    )
+        if emitted:
+            self.notes.append(
+                f"hv_space: {emitted} IPC-2221B voltage spacing rule(s); functional spacing, "
+                "not safety creepage or clearance"
+            )
 
     # ---- intent: keep-outs
     def keepout_rules(self) -> None:
@@ -690,6 +764,7 @@ def compile_dru(
     """Compile approved ``intent`` and ``fab`` into the managed block."""
     b = _Builder(intent, fab or {}, board, options or DruOptions())
     b.fab_rules()
+    b.hv_rules()
     b.class_rules()
     b.width_rules()
     b.pair_rules()

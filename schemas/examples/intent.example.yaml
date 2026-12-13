@@ -93,6 +93,7 @@ net_classes:
     nets: ["+3V3"]
     kind: power
     max_current_a: 0.8
+    voltage_v: 3.3               # working DC voltage; HV-SPACE reads the IPC-2221B spacing from it
     track_width_mm: 0.4          # smallest track on these nets; `copperlint dru` compiles it
     clearance_mm: 0.25           # smallest copper clearance of these nets
     source: U_BUCK.VOUT
