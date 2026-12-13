@@ -164,7 +164,7 @@
       "items": {"$ref": "#/$defs/sensorChain"}
     },
     "regulators": {
-      "description": "Switching regulators: the IC, its switch node, inductor, capacitors and feedback network (PWR-FB-ROUTE, PWR-FB-NODE, PWR-CIN-ORDER, PWR-SW-CLEAR, PWR-SW-SHIELD).",
+      "description": "Switching regulators: the IC, its switch node, inductor, capacitors and feedback network (PWR-FB-ROUTE, PWR-FB-NODE, PWR-CIN-ORDER, PWR-SW-CLEAR, PWR-SW-SHIELD, PWR-IND-CLEAR).",
       "type": "array",
       "items": {"$ref": "#/$defs/regulator"}
     },
@@ -881,6 +881,7 @@
         "topology": {"enum": ["buck", "boost", "buck_boost", "inverting", "flyback", "other"]},
         "switch_nets": {"description": "Nets of the switch node (the nets of the IC's SW / LX pins, the inductor's switched side).", "type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
         "inductor": {"$ref": "#/$defs/componentToken"},
+        "inductor_shielding": {"description": "How the inductor is shielded: `shielded`, `semi_shielded` or `unshielded`. PWR-IND-CLEAR judges the stray field of an unshielded or semi-shielded coil and a pour under an unshielded one. Absent: read from one unambiguous word (Unshielded, SemiShielded, Shielded) in the footprint name, value or description, else unknown; an inductor of unknown shielding is listed as unjudged and only checked for signal copper under it.", "enum": ["shielded", "semi_shielded", "unshielded"]},
         "input_net": {"type": "string", "minLength": 1},
         "output_net": {"description": "The regulated output net where the divider senses it.", "type": "string", "minLength": 1},
         "input_caps": {"type": "array", "items": {"$ref": "#/$defs/componentToken"}},
