@@ -1,0 +1,23 @@
+{
+  "by_rule": null,
+  "rule": "CHAIN-HOP",
+  "ruleset_entry": {
+    "params": {
+      "backtrack_tol_mm": {
+        "source": "(heuristic) how far the next part of a chain with an axis may lie behind the one before it",
+        "value": 0.0
+      },
+      "hop_ratio_max": {
+        "source": "(heuristic) longest hop of a daisy chain against the median hop; no document gives a number",
+        "value": 1.5
+      }
+    },
+    "priority": "P3",
+    "reason": "no approved layout_patterns entry of kind chain",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 1.0
+  },
+  "violations": []
+}

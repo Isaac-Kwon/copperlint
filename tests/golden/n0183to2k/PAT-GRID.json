@@ -1,0 +1,23 @@
+{
+  "by_rule": null,
+  "rule": "PAT-GRID",
+  "ruleset_entry": {
+    "params": {
+      "pitch_tol_mm": {
+        "source": "(heuristic) largest distance of a channel lead from its lattice site or mirrored position",
+        "value": 0.05
+      },
+      "rot_tol_deg": {
+        "source": "(heuristic) channel leads keep the reference rotation exactly",
+        "value": 0.0
+      }
+    },
+    "priority": "P3",
+    "reason": "no approved layout_patterns entry of kind array with a lattice or mirror with axis_mm",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 1.0
+  },
+  "violations": []
+}

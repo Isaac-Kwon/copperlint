@@ -1,0 +1,27 @@
+{
+  "by_rule": null,
+  "rule": "EDGE-PITCH",
+  "ruleset_entry": {
+    "params": {
+      "align_tol_mm": {
+        "source": "(heuristic) largest offset of a rail part across the edge from the first part",
+        "value": 0.05
+      },
+      "pitch_tol_mm": {
+        "source": "(heuristic) largest deviation of a rail part from its place along the edge",
+        "value": 0.05
+      },
+      "rot_tol_deg": {
+        "source": "(heuristic) rail parts face the same way",
+        "value": 0.0
+      }
+    },
+    "priority": "P3",
+    "reason": "no approved layout_patterns entry of kind edge_rail",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 1.0
+  },
+  "violations": []
+}
