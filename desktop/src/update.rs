@@ -135,6 +135,43 @@ pub fn release(status: Status, other_busy: bool, connections: &Connections) -> R
     }
 }
 
+/// One log line for the decision taken before an install: what the app saw and what it chose, so
+/// that a log tells an install nobody was asked about from one the person approved. No process
+/// names or ids.
+pub fn release_line(
+    sidecar: bool,
+    own: bool,
+    status: Status,
+    other_busy: bool,
+    connections: &Connections,
+    decision: &Release,
+) -> String {
+    let connections = match connections {
+        Connections::None => "none".to_owned(),
+        Connections::Found { pids, .. } => format!("found-{}", pids.len()),
+        Connections::Busy => "busy".to_owned(),
+        Connections::Unknown => "unknown".to_owned(),
+    };
+    let decision = match decision {
+        Release::Go => "go",
+        Release::Ask { .. } => "ask",
+        Release::InUse => "in-use",
+        Release::Chat => "chat",
+        Release::AiTool => "ai-tool",
+    };
+    let Status {
+        busy,
+        live_sessions,
+        mcp_clients,
+        mcp_chats,
+    } = status;
+    format!(
+        "update: release sidecar={sidecar} own={own} busy={busy} live={live_sessions} \
+         clients={mcp_clients} chats={mcp_chats} other-busy={other_busy} \
+         connections={connections} -> {decision}"
+    )
+}
+
 /// How far making the program free for the installer came.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Freed {
@@ -271,6 +308,38 @@ mod tests {
                 "{status:?} {other} {connections:?}"
             );
         }
+    }
+
+    #[test]
+    fn the_release_decision_is_logged_without_process_details() {
+        let found = Connections::Found {
+            pids: vec![812, 4020],
+            text: "2 MCP connections (copperlint.exe mcp-stdio), started by claude.exe".to_owned(),
+        };
+        let ask = Release::Ask {
+            text: String::new(),
+            pids: vec![812, 4020],
+        };
+        let status = Status {
+            mcp_clients: 1,
+            ..Status::default()
+        };
+        let line = release_line(true, true, status, false, &found, &ask);
+        assert_eq!(
+            line,
+            "update: release sidecar=true own=true busy=false live=0 clients=1 chats=0 \
+             other-busy=false connections=found-2 -> ask"
+        );
+        for secret in ["812", "claude"] {
+            assert!(!line.contains(secret), "{secret} in {line}");
+        }
+        // A build without a bundled program sees no connections and asks nobody.
+        let none = Connections::None;
+        let line = release_line(false, false, Status::default(), false, &none, &Release::Go);
+        assert!(line.ends_with(
+            "sidecar=false own=false busy=false live=0 clients=0 chats=0 \
+                                other-busy=false connections=none -> go"
+        ));
     }
 
     #[test]

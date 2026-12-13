@@ -42,9 +42,14 @@ fn main() {
             shell::setup(app.handle(), paths.clone(), first.clone())?;
             Ok(())
         })
-        .run(context);
-    if app.is_err() {
+        .build(context);
+    let Ok(app) = app else {
         log::line("start: the window system could not start");
         std::process::exit(1);
-    }
+    };
+    app.run(|_, event| {
+        if let tauri::RunEvent::ExitRequested { code, .. } = event {
+            log::line(&log::exit_line(code));
+        }
+    });
 }

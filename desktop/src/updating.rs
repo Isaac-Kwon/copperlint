@@ -160,7 +160,16 @@ fn release_program(app: &AppHandle, version: &str, why: Why) -> bool {
     let status = own.as_ref().map(client::status).unwrap_or_default();
     let other_busy = other.is_some_and(|info| client::status(&info).busy);
     let connections = sidecar.map_or(Connections::None, client::mcp_connections);
-    let approved = match update::release(status, other_busy, &connections) {
+    let decision = update::release(status, other_busy, &connections);
+    log::line(&update::release_line(
+        sidecar.is_some(),
+        own.is_some(),
+        status,
+        other_busy,
+        &connections,
+        &decision,
+    ));
+    let approved = match decision {
         Release::Go => None,
         Release::Ask { text, pids } => {
             let text = format!(
@@ -168,7 +177,13 @@ fn release_program(app: &AppHandle, version: &str, why: Why) -> bool {
                  stays open, but it loses its connection to copperlint: reconnect it (or restart \
                  it) after the update."
             );
-            if !dialogs::confirm(app, &text, "Close and update", "Cancel") {
+            let yes = dialogs::confirm(app, &text, "Close and update", "Cancel");
+            log::line(if yes {
+                "update: closing the connections approved"
+            } else {
+                "update: closing the connections declined"
+            });
+            if !yes {
                 return false;
             }
             Some(pids)
@@ -200,7 +215,9 @@ fn release_program(app: &AppHandle, version: &str, why: Why) -> bool {
         }
     };
     let close = |pids: &[u32]| sidecar.is_some_and(|s| client::close_mcp_connections(s, pids));
-    match update::free_program(stop, approved.as_deref(), close) {
+    let freed = update::free_program(stop, approved.as_deref(), close);
+    log::line(&format!("update: freed {freed:?}"));
+    match freed {
         Freed::Yes => true,
         Freed::NotStopped(Shutdown::Busy(_)) => refuse(app, IN_USE, version, why),
         Freed::NotStopped(_) => {
@@ -221,6 +238,7 @@ const IN_USE: &str = "copperlint is in use, so it cannot be updated now.";
 /// Say why not, and offer to install at the next start. Always `false`.
 fn refuse(app: &AppHandle, text: &str, version: &str, why: Why) -> bool {
     if why != Why::Pending && dialogs::confirm(app, text, "Update on next start", "Cancel") {
+        log::line("update: put off to the next start");
         set_pending(app, Some(version.to_owned()));
     }
     false
@@ -243,6 +261,7 @@ fn install(app: &AppHandle, mut found: Update, why: Why) {
         Ok(bytes) => bytes,
         Err(error) => return install_failed(app, &format!("{error:?}")),
     };
+    log::line("update: downloaded");
     if !release_program(app, &found.version, why) {
         return;
     }
