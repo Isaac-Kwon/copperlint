@@ -1,0 +1,23 @@
+{
+  "by_rule": {
+    "cost": 0.0,
+    "count": 0,
+    "instances_checked": 9,
+    "instances_fired": 0
+  },
+  "rule": "HV-SPACE",
+  "ruleset_entry": {
+    "params": {
+      "coating": {
+        "source": "surface of the external layers: none (table B2, uncoated, sea level to 3050 m), conformal (table A5) or polymer (table B4); IPC-2221B Table 6-1, electrical conductor spacing (DC or AC peak) between conductors; sea level to 3050 m, tables B1 (internal), B2 (external uncoated), B4 (external, permanent polymer coating) and A5 (external, conformal coating over the assembly)",
+        "value": "none"
+      }
+    },
+    "priority": "P2",
+    "status": "ran",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": []
+}

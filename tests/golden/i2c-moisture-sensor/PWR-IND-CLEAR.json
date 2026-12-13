@@ -1,0 +1,27 @@
+{
+  "by_rule": null,
+  "rule": "PWR-IND-CLEAR",
+  "ruleset_entry": {
+    "params": {
+      "no_pour_under": {
+        "source": "(heuristic) which inductors may not have a pour under the body on their own layer: `unshielded` (default), `all` or `none`. Only the inductor's own outer layer is judged: converter data sheets often want a solid ground plane under shielded coils, so the default leaves them alone",
+        "value": "unshielded"
+      },
+      "stray_body_k": {
+        "source": "(heuristic) the stray field of a coil reaches about one body size from it, so a large coil keeps sensitive parts farther away; no document gives the factor",
+        "value": 1.0
+      },
+      "stray_radius_mm": {
+        "source": "(heuristic) smallest distance from the body of an unshielded or semi-shielded inductor to the courtyard of a sensitive part; vendor layout notes ask to keep sensitive circuits away from an open-core coil without giving a distance (secondary), so the value is a few millimetres, about one 3 mm coil body. The radius is the larger of this and stray_body_k times the body's larger dimension",
+        "value": 3.0
+      }
+    },
+    "priority": "P2",
+    "reason": "no approved regulators entry names an inductor",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": []
+}

@@ -1,0 +1,30 @@
+{
+  "by_rule": null,
+  "rule": "NOISE-3W",
+  "ruleset_entry": {
+    "needs": [
+      "tracks"
+    ],
+    "params": {
+      "max_parallel_mm": {
+        "source": "(heuristic) parallel run below the spacing that is still tolerated; coupled noise scales with the coupled length, and a short run past a pin or a via fan-out is not a crosstalk path; no standard gives a length, set it from the edge rate and the victim's tolerance",
+        "value": 5.0
+      },
+      "spacing_w": {
+        "source": "(heuristic) the 3W rule of thumb: centre-to-centre spacing of at least three widths of the wider track keeps most of the coupling away; the catalogue notes list 3W / 3H / 5W by class as partly verified, so no single source fixes the factor; raise it for a fast edge or a very small victim signal",
+        "value": 3.0
+      },
+      "victims": {
+        "source": "the set of nets judged as victims: sensitive (analog, sensitive-class, regulator feedback nets) or all_signal (every signal net)",
+        "value": "sensitive"
+      }
+    },
+    "priority": "P2",
+    "reason": "no aggressor net (a high_speed or clock net class, a clock or fast-signal name, a regulator switch node) or no victim net (analog nets, a sensitive net class, regulator feedback nets)",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": []
+}
