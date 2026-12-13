@@ -263,7 +263,48 @@ def cmd_serve(
     finally:
         remove_info_if_ours(paths, info.instance_id)
         lock.release()
+    if os.environ.get("COPPERLINT_DETACHED"):
+        _exit_now(EXIT_OK)
     return EXIT_OK
+
+
+def _exit_now(code: int) -> None:
+    """End a detached daemon without interpreter teardown, after everything is saved and closed.
+
+    Request threads of open windows are still alive then; one that writes to stderr during teardown aborts
+    the process, which Windows keeps (with its program files locked) while it collects an error report."""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.flush()
+        except (OSError, ValueError, AttributeError):
+            pass
+    os._exit(code)
+
+
+def _exit_waiter(pid: int) -> Callable[[float], bool]:
+    """``wait(seconds)`` is True once the process has exited. Call it while the process still runs.
+
+    Only Windows needs this: a program file cannot be replaced or removed while its process lives,
+    and the daemon releases its lock before the process is gone."""
+    if sys.platform == "win32" and pid != os.getpid():
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.WinDLL("kernel32")
+        kernel32.OpenProcess.restype = wintypes.HANDLE
+        kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+        kernel32.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+        kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+        handle = kernel32.OpenProcess(0x00100000, False, pid)  # SYNCHRONIZE
+        if handle:
+
+            def wait(seconds: float) -> bool:
+                done = kernel32.WaitForSingleObject(handle, int(max(seconds, 0.0) * 1000)) == 0
+                kernel32.CloseHandle(handle)
+                return done
+
+            return wait
+    return lambda seconds: True
 
 
 def cmd_stop(if_idle: bool = False, if_host: str | None = None) -> int:
@@ -282,6 +323,7 @@ def cmd_stop(if_idle: bool = False, if_host: str | None = None) -> int:
             file=sys.stderr,
         )
         return EXIT_ERROR
+    exited = _exit_waiter(info.pid)
     try:
         client.call(info, "POST", "/api/v1/shutdown", {"if_idle": True} if if_idle else {})
     except (OSError, client.DaemonHttpError) as exc:
@@ -292,6 +334,8 @@ def cmd_stop(if_idle: bool = False, if_host: str | None = None) -> int:
         lock = InstanceLock(paths.lock_path)
         if not paths.info_path.exists() and lock.acquire():
             lock.release()
+            if not exited(deadline - time.monotonic()):
+                break
             print("stopped")
             return EXIT_OK
         time.sleep(0.1)

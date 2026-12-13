@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
 from typing import Any
 
 import pytest
@@ -80,3 +82,29 @@ def test_copperlint_stop_conditions(
     assert calls == ([] if sent is None else [sent])
     out = capsys.readouterr()
     assert says in out.out + out.err
+
+
+def test_stop_waits_for_the_daemon_process_to_exit() -> None:
+    child = subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE)
+    try:
+        wait = cli._exit_waiter(child.pid)
+        if sys.platform == "win32":
+            assert not wait(0.05)
+            wait = cli._exit_waiter(child.pid)
+    finally:
+        child.communicate(b"\n", timeout=10)
+    assert wait(10)
+
+
+def test_a_failed_connection_is_not_written_to_stderr(
+    running: Running, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = running.server
+    for error in (ConnectionResetError(), ValueError("boom")):
+        try:
+            raise error
+        except (ConnectionResetError, ValueError):
+            server.handle_error(None, ("127.0.0.1", 1))
+    assert capsys.readouterr().err == ""
+    log = running.paths.log_path.read_text("utf-8")
+    assert "ValueError: boom" in log and "ConnectionResetError" not in log

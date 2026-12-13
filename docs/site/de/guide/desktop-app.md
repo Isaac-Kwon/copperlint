@@ -1,5 +1,5 @@
 ---
-translates: d4144d13f92a
+translates: b34f986c492c
 ---
 
 # Desktop-App (Windows)
@@ -114,6 +114,8 @@ Leerlaufzeit weiter. Das Menü **copperlint** der App enthält *Open in the brow
   Update-Schlüssel sind Updates abgeschaltet.
 - Update-Prüfung und Download sind neben dem LLM-Endpunkt, den Sie selbst konfigurieren, die einzigen ausgehenden
   Anfragen der App. Sie enthalten keine Board-Daten.
+- Schließen Sie vor einem Update das KI-Coding-Werkzeug, das mit copperlint verbunden ist (MCP): App und
+  Installationsprogramm fordern Sie dazu auf, und solange es verbunden ist, wird nichts ersetzt.
 
 Die App aktualisiert nur sich selbst. Das KiCad-Plugin aktualisieren Sie im Plugin and Content Manager von KiCad.
 
@@ -128,6 +130,8 @@ Die App aktualisiert nur sich selbst. Das KiCad-Plugin aktualisieren Sie im Plug
 Deinstallieren Sie **copperlint desktop** in den Windows-*Einstellungen* unter *Apps*. Entfernt werden die App und ihre
 Registrierung; Ihr copperlint-Datenordner und Ihre Boards bleiben erhalten. Ist der Daemon der App beschäftigt, bietet
 das Deinstallationsprogramm an, es erneut zu versuchen oder abzubrechen.
+Ist ein KI-Coding-Werkzeug mit copperlint verbunden (MCP),
+fordert das Deinstallationsprogramm Sie zuerst auf, es zu schließen.
 
 Hatten Sie **Desktop-App** gewählt, öffnet die KiCad-Schaltfläche danach das Statusfenster; drücken Sie
 **Use the KiCad plugin**. Registrieren Sie Coding-Agenten neu, wenn sie auf das Programm im App-Ordner zeigten.

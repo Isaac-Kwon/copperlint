@@ -9,7 +9,9 @@ name: release
 # switch; see scripts/build_pcm.py --with-native for the trade-offs).
 #
 # The Windows installer of the desktop app is built and attached afterwards, so that a failure there leaves the
-# other assets released. Its update signature and update manifest (latest.json) are made only when the secret
+# other assets released. One job builds it; another, which alone sees the signing key, takes the built file,
+# signs it with a freshly installed signer and uploads it. The signing job runs on tag pushes only.
+# The update signature and update manifest (latest.json) are made only when the secret
 # TAURI_SIGNING_PRIVATE_KEY (and TAURI_SIGNING_PRIVATE_KEY_PASSWORD, if the key has a password) exists and
 # desktop/tauri.conf.json holds the matching public key; otherwise the installer is attached alone, unsigned,
 # and installed apps are not offered it as an update.
@@ -21,8 +23,9 @@ on:
     tags: ["v[0-9]+.[0-9]+.[0-9]+"]
   workflow_dispatch:
 
+# only the two jobs that write to the release get more than this
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   native:
@@ -33,13 +36,17 @@ jobs:
     needs: native
     if: ${{ !cancelled() && github.event_name == 'push' }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     defaults:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
         with:
           enable-cache: true
 
@@ -54,7 +61,7 @@ jobs:
       # Skipped, not failed, when the native build did not succeed: the release goes out without them.
       - name: Get the native wheels (optional)
         if: ${{ needs.native.result == 'success' }}
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: native-wheels
           path: build/native
@@ -87,9 +94,11 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
 
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
         with:
           enable-cache: true
           python-version: "3.12"
@@ -100,32 +109,51 @@ jobs:
       - name: Install dependencies
         run: uv sync --locked --group sidecar
 
-      - name: Release notes for the update manifest
-        if: github.event_name == 'push'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          mkdir -p build
-          gh release view "$GITHUB_REF_NAME" --json body --jq .body > build/notes.md
-
       - name: Build the installer
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: |
-          notes=""
-          if [ -f build/notes.md ]; then notes="--notes-file build/notes.md"; fi
-          uv run --no-sync python scripts/build_desktop.py --native $notes
+        run: uv run --no-sync python scripts/build_desktop.py --native
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: desktop-installer
           path: build/desktop/
           if-no-files-found: error
 
+  desktop-publish:
+    needs: desktop
+    if: ${{ !cancelled() && github.event_name == 'push' && needs.desktop.result == 'success' }}
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      # no cache: the program that reads the key is built here, in this job
+      - name: Install the signer
+        run: cargo install tauri-cli --version 2.13.1 --locked
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: desktop-installer
+          path: build/desktop
+
+      - name: Release notes for the update manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release view "$GITHUB_REF_NAME" --json body --jq .body > build/notes.md
+
+      - name: Sign the installer
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: python scripts/build_desktop.py --sign-only --notes-file build/notes.md
+
       # latest.json goes last: it must never name a file that is not there yet.
       - name: Attach to the release
-        if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

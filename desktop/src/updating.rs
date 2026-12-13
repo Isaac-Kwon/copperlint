@@ -2,9 +2,8 @@
 
 use crate::dialogs;
 use crate::shell::Shell;
-use copperlint_desktop::client::{self, Shutdown};
+use copperlint_desktop::client::{self, ForUpdate, Shutdown};
 use copperlint_desktop::{files, log, update};
-use serde_json::json;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tauri::{AppHandle, Manager, Url};
@@ -134,43 +133,51 @@ fn release_own_daemon(app: &AppHandle, version: &str, why: Why) -> bool {
     if !sidecar.is_some_and(|s| update::is_own_daemon(&info, s)) {
         return true;
     }
-    match client::shutdown(&info, &json!({ "if_idle": true, "if_no_live": true })) {
-        Shutdown::Accepted => {
-            client::wait_gone(&state.paths, &info.instance_id, Duration::from_secs(15))
+    let text = match client::stop_for_update(&info) {
+        ForUpdate::Asked(Shutdown::Accepted) => {
+            return client::wait_gone(&state.paths, &info.instance_id, Duration::from_secs(15));
         }
-        Shutdown::Busy(_) => {
-            let text = "copperlint is in use, so it cannot be updated now.";
-            if why != Why::Pending && dialogs::confirm(app, text, "Update on next start", "Cancel")
-            {
-                set_pending(app, Some(version.to_owned()));
-            }
-            false
-        }
-        Shutdown::Failed => {
+        ForUpdate::Asked(Shutdown::Failed) => {
             let text = "copperlint could not be stopped, so it was not updated.";
             dialogs::info(app, text);
-            false
+            return false;
         }
+        ForUpdate::Asked(Shutdown::Busy(_)) => "copperlint is in use, so it cannot be updated now.",
+        ForUpdate::McpConnected => {
+            "An AI tool is connected to copperlint (MCP), so it cannot be updated now. Close that \
+             tool first."
+        }
+    };
+    if why != Why::Pending && dialogs::confirm(app, text, "Update on next start", "Cancel") {
+        set_pending(app, Some(version.to_owned()));
     }
+    false
 }
 
+fn install_failed(app: &AppHandle, debug: &str) {
+    let kind = update::error_kind(debug);
+    log::line(&format!("update: install failed, error {kind}"));
+    dialogs::info(app, "The update could not be installed.");
+}
+
+/// The installer is downloaded and its signature checked while the daemon still runs, so that a
+/// failed download or a bad signature leaves copperlint as it was.
 fn install(app: &AppHandle, mut found: Update, why: Why) {
-    if !release_own_daemon(app, &found.version, why) {
-        return;
-    }
-    set_pending(app, None);
     // The 10 s limit is for the check; the installer download may take longer.
     found.timeout = Some(Duration::from_secs(600));
     let host = found.download_url.host_str().unwrap_or("-");
     log::line(&format!("update: downloading from {host}"));
-    let result = tauri::async_runtime::block_on(found.download_and_install(|_, _| {}, || {}));
-    match result {
+    let bytes = match tauri::async_runtime::block_on(found.download(|_, _| {}, || {})) {
+        Ok(bytes) => bytes,
+        Err(error) => return install_failed(app, &format!("{error:?}")),
+    };
+    if !release_own_daemon(app, &found.version, why) {
+        return;
+    }
+    set_pending(app, None);
+    match found.install(bytes) {
         // On Windows the installer ends this process and starts the new version itself.
         Ok(()) => app.restart(),
-        Err(error) => {
-            let kind = update::error_kind(&format!("{error:?}"));
-            log::line(&format!("update: install failed, error {kind}"));
-            dialogs::info(app, "The update could not be installed.");
-        }
+        Err(error) => install_failed(app, &format!("{error:?}")),
     }
 }

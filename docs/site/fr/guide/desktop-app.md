@@ -1,5 +1,5 @@
 ---
-translates: d4144d13f92a
+translates: b34f986c492c
 ---
 
 # Application de bureau (Windows)
@@ -117,6 +117,8 @@ habituel. Le menu **copperlint** de l'application contient *Open in the browser*
   build sans clé de mise à jour a les mises à jour désactivées.
 - La vérification et le téléchargement des mises à jour sont les seules requêtes sortantes de l'application, en dehors
   du point d'accès LLM que vous configurez vous-même. Elles ne contiennent aucune donnée de carte.
+- Avant une mise à jour, fermez l'outil de programmation avec IA connecté à copperlint (MCP) : l'application et
+  l'installateur vous le demandent, et rien n'est remplacé tant qu'il est connecté.
 
 L'application ne met à jour qu'elle-même. Le plugin KiCad se met à jour dans le Plugin and Content Manager de KiCad.
 
@@ -131,6 +133,8 @@ L'application ne met à jour qu'elle-même. Le plugin KiCad se met à jour dans 
 Désinstallez **copperlint desktop** dans les *Paramètres* de Windows, *Applications*. L'application et son
 enregistrement sont supprimés ; votre dossier de données copperlint et vos cartes sont conservés. Si le démon de
 l'application est occupé, le désinstallateur vous propose de réessayer ou d'annuler.
+Si un outil de programmation avec IA est connecté à copperlint
+(MCP), le désinstallateur vous demande d'abord de le fermer.
 
 Ensuite, si vous aviez choisi **Application de bureau**, le bouton de KiCad ouvre la fenêtre d'état ; appuyez sur
 **Use the KiCad plugin**. Enregistrez de nouveau les agents de programmation s'ils pointaient vers le programme situé
