@@ -136,3 +136,21 @@ def test_declared_invariants() -> None:
     doc = intent(approved=True)
     doc["layout_patterns"] = [e for e in doc["layout_patterns"] if e["kind"] == "array"]
     assert check_invariants(model, ruleset, RULE, intent_doc=doc) == []
+
+
+def test_fix_actions_offer_apply_pattern_where_the_generator_can_act() -> None:
+    board = read()
+
+    def offered(placement: Any, doc: dict[str, Any] | None = None) -> list[tuple[str, dict[str, Any]]]:
+        (v,) = run(board, placement, doc)[0]
+        return [(a.tool, dict(a.args)) for a in RULE.fix_actions(v)]
+
+    ref = board.static.footprints[row(board, "CH3/C1")].ref
+    apply = [("apply_pattern", {"entry": "adc", "channels": ["CH3"]})]
+    assert offered(moved(board, "CH3/C1", dx=500_000)) == apply
+    assert offered(moved(board, "CH3/R", rot=90_000)) == apply
+    # the generator does not flip a part, and cannot run on an array without a lattice
+    assert offered(moved(board, "CH3/C1", side=Side.BOTTOM)) == [("flip", {"ref": ref})]
+    doc = intent(approved=True)
+    del doc["layout_patterns"][0]["lattice"]
+    assert offered(moved(board, "CH3/C1", dx=500_000), doc) == [("nudge", {"ref": ref})]

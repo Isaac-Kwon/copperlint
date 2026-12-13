@@ -180,6 +180,8 @@ class TableRule:
         fps = static.footprints
         out: list[Violation] = []
         for entry in entries:
+            table = entry.table
+            generated = table.kind == "mirror" or table.lattice is not None
             for f in self.findings(entry, poses.at, cache):
                 first = f.rows[0]
                 channel = entry.table.channel_ids[f.channel]
@@ -196,7 +198,13 @@ class TableRule:
                         (x, y),
                         cost=f.cost,
                         side=px.pair_side(side, side),
-                        extra={"entry": entry.eid, "channel": channel, "check": f.check},
+                        extra={
+                            "entry": entry.eid,
+                            "channel": channel,
+                            "check": f.check,
+                            # the generator never moves the reference channel and never flips a part
+                            "generated": generated and f.channel != table.reference and f.check != "side",
+                        },
                         limit_ref=entry.limits[f.param] if f.param else None,
                     )
                 )
@@ -262,9 +270,10 @@ class TableRule:
         return sum(self.checked(e) for e in self._build(static, intent, ctx)), len(violations)
 
     def fix_actions(self, v: Violation) -> list[FixAction]:
-        check = v.extra.get("check")
-        tool = "flip" if check == "side" else "rotate" if check == "rotation" else "nudge"
-        return [FixAction(tool, {"ref": v.refs[0]})]
+        if v.extra.get("generated"):
+            args = {"entry": v.extra.get("entry"), "channels": [v.extra.get("channel")]}
+            return [FixAction("apply_pattern", args)]
+        return [FixAction("flip" if v.extra.get("check") == "side" else "nudge", {"ref": v.refs[0]})]
 
 
 PARAMS: Mapping[str, Param] = {

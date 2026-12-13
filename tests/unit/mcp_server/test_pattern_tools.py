@@ -109,3 +109,15 @@ def test_the_action_takes_an_entry_and_no_part(approved: Ctx) -> None:
 def test_run_placer_lists_patterns() -> None:
     prop = schemas.BY_NAME["run_placer"].input["properties"]["patterns"]
     assert (prop["enum"], prop["default"]) == (["rigid", "off"], "rigid")
+
+
+def test_run_placer_holds_the_patterns_that_are_in_shape(approved: Ctx) -> None:
+    """The real constraint module on the ideal board: the array and the mirror stay rigid."""
+    job = approved.c.ok("run_placer", session=approved.sid, mode="improve")["job"]
+    out = approved.c.ok("get_job", job=job, wait_s=60)
+    while out["status"] in ("queued", "running"):
+        out = approved.c.ok("get_job", job=job, wait_s=60)
+    assert out["status"] == "done", out
+    assert out["result"]["patterns_held"] == ["pattern:adc", "pattern:outs"]
+    report = approved.c.ok("get_lint_report", session=approved.sid, rule=["SYM-CHANNEL"])
+    assert report["violations"] == []
