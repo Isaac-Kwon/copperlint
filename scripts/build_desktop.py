@@ -27,6 +27,8 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 DESKTOP = ROOT / "desktop"
 NOTICES = ROOT / "THIRD_PARTY_NOTICES"
+# licence texts of the native components, verbatim from their projects
+LICENCE_TEXTS = ROOT / "packaging" / "sidecar" / "licences"
 DIST = ROOT / "packaging" / "sidecar" / "dist" / "copperlint"
 KEY_VAR = "TAURI_SIGNING_PRIVATE_KEY"
 PASSWORD_VAR = "TAURI_SIGNING_PRIVATE_KEY_PASSWORD"
@@ -79,6 +81,7 @@ def add_licences(dist: Path) -> None:
     out = dist / "licences"
     shutil.rmtree(out, ignore_errors=True)
     out.mkdir()
+    shutil.copytree(LICENCE_TEXTS, out, dirs_exist_ok=True)
     python_licence = Path(sys.base_prefix) / "LICENSE.txt"
     if python_licence.is_file():
         shutil.copy(python_licence, out / "CPython-LICENSE.txt")

@@ -42,15 +42,42 @@ Bundled inside `copperlint.exe` and its `_internal` folder, unmodified.
 | typing_extensions | 4.16.0 | PSF-2.0 |
 | zstandard | 0.25.0 | BSD-3-Clause |
 
-## Native libraries of the bundled program
+## Native libraries
 
-| Library | Licence |
-| --- | --- |
-| OpenSSL (libcrypto, libssl) | Apache-2.0 |
-| libffi | MIT |
-| OpenBLAS (shipped with numpy) | BSD-3-Clause |
-| nng and Mbed TLS (linked into pynng) | MIT and Apache-2.0 |
-| Microsoft Visual C++ and Universal C run-time DLLs | Microsoft redistributable terms |
+Compiled code that is not listed as a Python package or a Rust crate of this project. The licence texts are the files
+named here, in `copperlint/licences`, taken unchanged from each project.
+
+| Component | Where | Licence | Licence text |
+| --- | --- | --- | --- |
+| OpenSSL 3.5 | libcrypto, libssl | Apache-2.0 | `OpenSSL-LICENSE.txt` |
+| libffi | libffi DLL, cffi | MIT | `libffi-LICENSE.txt` |
+| Expat 2.9 | pyexpat | MIT | `expat-COPYING.txt` |
+| mpdecimal 2.5 | _decimal | BSD-2-Clause | `mpdecimal-LICENSE.txt` |
+| zlib | CPython, PyInstaller bootloader | Zlib | `zlib-LICENSE.txt` |
+| bzip2 1.0.8 | _bz2 | bzip2-1.0.6 | `bzip2-LICENSE.txt` |
+| XZ Utils (liblzma) | _lzma | 0BSD | `xz-COPYING.0BSD.txt` |
+| Other code incorporated into CPython (HACL*, mimalloc and others) | python312.dll and modules | various | `CPython-incorporated-software.rst` |
+| OpenBLAS and LAPACK | shipped with numpy | BSD-3-Clause | `numpy-licenses-LICENSE.txt` |
+| GCC runtime library (libgfortran) | linked into OpenBLAS | GPL-3.0-or-later with GCC exception 3.1 | `numpy-licenses-LICENSE.txt` |
+| nng 1.11 | linked into pynng | MIT | `nng-LICENSE.txt` |
+| Mbed TLS 3.6 | linked into pynng | Apache-2.0 OR GPL-2.0-or-later | `MbedTLS-LICENSE.txt` |
+| libyaml | linked into PyYAML | MIT | `libyaml-License.txt` |
+| Zstandard | linked into zstandard | BSD-3-Clause | `zstd-LICENSE.txt` |
+| utf8_range | linked into protobuf | MIT | `utf8_range-LICENSE.txt` |
+| rpds 1.2.1 (Rust) | linked into rpds-py | MIT | `rpds-LICENSE.md` |
+| archery 1.2.3 (Rust) | linked into rpds-py | MIT | `archery-LICENSE.md` |
+| triomphe 0.1.16 (Rust) | linked into rpds-py | MIT OR Apache-2.0 | `triomphe-LICENSE-MIT.txt` |
+| pyo3 0.29.3 (Rust) | linked into rpds-py | MIT OR Apache-2.0 | `pyo3-LICENSE-MIT.txt` |
+| pyo3-ffi 0.29.3 (Rust) | linked into rpds-py | MIT OR Apache-2.0 | `pyo3-ffi-LICENSE-MIT.txt` |
+| libc 0.2.177 (Rust) | linked into rpds-py | MIT OR Apache-2.0 | `libc-LICENSE-MIT.txt` |
+| once_cell 1.21.3 (Rust) | linked into rpds-py | MIT OR Apache-2.0 | `once_cell-LICENSE-MIT.txt` |
+| smallvec 1.15.1 (Rust) | linked into rpds-py | MIT OR Apache-2.0 | `smallvec-LICENSE-MIT.txt` |
+| Rust standard library | the app, the native module, rpds-py | MIT OR Apache-2.0 | `Rust-std-LICENSE-MIT.txt`, `Rust-std-COPYRIGHT.txt` |
+| selectors (Rust; its crate has no licence file) | the app | MPL-2.0 | `MPL-2.0.txt` |
+| webview2-com, webview2-com-sys (Rust; no licence file) | the app | MIT | `webview2-rs-LICENSE.txt` |
+| alloc-stdlib (Rust; no licence file) | the app | BSD-3-Clause | `alloc-stdlib-LICENSE.txt` |
+| Microsoft Edge WebView2 loader | linked into the app | BSD-3-Clause | `WebView2Loader-LICENSE.txt` |
+| Microsoft Visual C++ and Universal C run-time DLLs | beside the program | Microsoft redistributable terms | `Microsoft-runtime.txt` |
 
 ## Rust crates under MPL-2.0
 
