@@ -1,5 +1,5 @@
 ---
-translates: c60cf36d6815
+translates: 0bdd392c87b9
 ---
 
 # App desktop (Windows)
@@ -109,6 +109,8 @@ inattività. Il menu
   nel menu **copperlint**; *Check for updates...*, nello stesso menu, controlla quando vuoi.
 - Nulla viene installato senza chiedere: scegli **Install now** o **Later**. Se copperlint è in uso, puoi scegliere
   **Update on next start**.
+  A quell'avvio l'app lo installa prima di avviare il daemon. Se un daemon è già in esecuzione, prima chiede
+  (**Install now** o **Later**). Un daemon occupato non viene mai fermato.
 - Gli aggiornamenti sono firmati e l'app rifiuta un download la cui firma non corrisponde. Una build senza chiave di
   aggiornamento ha gli aggiornamenti disattivati.
 - Il controllo e il download degli aggiornamenti sono le uniche richieste in uscita dell'app, oltre all'endpoint LLM
