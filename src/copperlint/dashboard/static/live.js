@@ -570,17 +570,23 @@ async function updatePictures() {
   const img = $("board-img");
   const note = $("pic-note");
   if (!id) {
+    // An image without a picture shows as a broken one, so it stays hidden until one has loaded.
+    img.hidden = true;
     img.removeAttribute("src");
+    S.meta = null;
+    renderHits();
     note.hidden = false;
     note.textContent = "No board open.";
     return;
   }
   const h = (info()?.state_hash || "").slice(0, 12);
   img.onerror = () => {
+    img.hidden = true;
     note.hidden = false;
     note.textContent = "The board picture is not available for this session.";
   };
   img.onload = () => {
+    img.hidden = false;
     note.hidden = true;
     renderHits();
   };

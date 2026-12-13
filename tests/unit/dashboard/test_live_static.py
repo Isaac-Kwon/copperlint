@@ -35,6 +35,13 @@ def test_meta_csp_is_no_looser_than_the_header_and_allows_blob_images() -> None:
         assert header.get(name) == value, name
 
 
+def test_the_board_picture_is_hidden_until_one_has_loaded() -> None:
+    html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    img = re.search(r'<img id="board-img"[^>]*>', html)
+    assert img and " hidden>" in img.group(0) and " src=" not in img.group(0)
+    assert '<p id="pic-note" class="muted pad">No board open.</p>' in html
+
+
 @pytest.mark.parametrize("path", JS_FILES, ids=lambda p: p.name)
 def test_no_html_string_or_eval_paths(path: Path) -> None:
     text = path.read_text(encoding="utf-8")

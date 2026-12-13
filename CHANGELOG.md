@@ -17,6 +17,7 @@ User-facing changes per release.
 - Updating, installing over or uninstalling the app can close the MCP connections of AI coding tools itself, after
   saying what it will close and getting your yes. The tool then has to reconnect. A silent run closes nothing.
 - When the running daemon does not match your choice, the message names versions only where they differ.
+- With no board open, the window says so instead of showing a broken picture.
 - The installer is not code-signed, so Windows SmartScreen warns before running it.
 - See the [desktop app guide](docs/site/guide/desktop-app.md). The app does not add the KiCad buttons; install the
   plugin for those.
