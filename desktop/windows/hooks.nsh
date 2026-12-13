@@ -23,12 +23,34 @@
   ${EndIf}
 !macroend
 
+; The same program also runs for as long as an AI coding tool keeps its MCP connection. Replacing or
+; removing its files then fails file by file and leaves a mix of two versions, so nothing is touched
+; until it has been closed. Silent runs cancel; passive runs (updates) ask, because a person is there.
+!macro COPPERLINT_REQUIRE_PROGRAM_CLOSED
+  ${If} ${FileExists} "$INSTDIR\copperlint\copperlint.exe"
+    ${Do}
+      ; A running program cannot be opened for writing. Opening to append changes nothing.
+      ClearErrors
+      FileOpen $0 "$INSTDIR\copperlint\copperlint.exe" a
+      ${IfNot} ${Errors}
+        FileClose $0
+        ${ExitDo}
+      ${EndIf}
+      ${If} ${Cmd} `MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "copperlint is still running, for example in an AI coding tool that is connected to it (MCP). Close that program and retry, or cancel." /SD IDCANCEL IDCANCEL`
+        Abort "copperlint is still running."
+      ${EndIf}
+    ${Loop}
+  ${EndIf}
+!macroend
+
 !macro NSIS_HOOK_PREINSTALL
   !insertmacro COPPERLINT_STOP_OWN_DAEMON
+  !insertmacro COPPERLINT_REQUIRE_PROGRAM_CLOSED
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
   !insertmacro COPPERLINT_STOP_OWN_DAEMON
+  !insertmacro COPPERLINT_REQUIRE_PROGRAM_CLOSED
 !macroend
 
 !macro NSIS_HOOK_POSTUNINSTALL
