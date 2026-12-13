@@ -49,6 +49,7 @@ LIST_KINDS: Final = (
     "supply_chains",
     "ldos",
     "decap_requirements",
+    "layout_patterns",
 )
 SINGLETON_KINDS: Final = ("board", "decap")
 RULES_KIND: Final = "rules"
@@ -141,6 +142,16 @@ TOKEN_SPECS: Final[dict[str, tuple[_Spec, ...]]] = {
         (("loads", "*"), "pin"),
     ),
     "decap_requirements": ((("ic",), "tok"),),
+    "layout_patterns": (
+        (("channels", "*", "parts", "*"), "tok"),
+        (("links", "*", "from"), "pin"),
+        (("links", "*", "to"), "pin"),
+        (("stages", "*", "*"), "tok"),
+        (("source",), "tok"),
+        (("source_pins", "*"), "pin"),
+        (("parts", "*"), "tok"),
+        (("blocks", "*", "parts", "*"), "tok"),
+    ),
     "constraints": (
         (("a",), "any"),
         (("b",), "any"),
