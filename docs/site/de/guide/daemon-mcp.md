@@ -1,5 +1,5 @@
 ---
-translates: 018f9527e4d6
+translates: d1e4a2b2d844
 ---
 
 # Daemon und MCP für Coding-Agenten
@@ -24,7 +24,7 @@ freigeben) nehmen nur den Login eines Fensters an, nie das Bearer-Token. Das hä
 
 ### Wie sich ein Fenster anmeldet
 
-Der Daemon öffnet das Fenster selbst in Ihrem Browser, mit einem Einmal-Link, der einmal und etwa 20 Sekunden lang gilt.
+Der Daemon öffnet das Fenster selbst, in Ihrem Browser oder in der [Desktop-App](desktop-app.md), mit einem Einmal-Link, der einmal und etwa 20 Sekunden lang gilt.
 `copperlint app`, `copperlint view` und die KiCad-Schaltfläche bitten den Daemon nur um ein Fenster; die Antwort sagt, ob
 er eines geöffnet hat, nie den Link. Ein Programm mit dem Bearer-Token (ein Coding-Agent, ein Skript) kann also ein Fenster
 erscheinen lassen, bekommt aber keinen Login. Der Daemon öffnet höchstens ein Fenster alle 2 Sekunden und sechs pro Minute.

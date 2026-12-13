@@ -20,7 +20,7 @@ a window's login, never the bearer token. That keeps MCP clients and chat models
 
 ### How a window logs in
 
-The daemon opens the window in your browser itself, with a one-time link that works once, for about 20 seconds.
+The daemon opens the window itself, in your browser or in the [desktop app](desktop-app.md), with a one-time link that works once, for about 20 seconds.
 `copperlint app`, `copperlint view` and the KiCad button only ask the daemon for a window; the answer says whether it
 opened one, never the link. So a program that holds the bearer token (a coding agent, a script) can make a window
 appear, but it does not get a login. The daemon opens at most one window every 2 seconds and six a minute.

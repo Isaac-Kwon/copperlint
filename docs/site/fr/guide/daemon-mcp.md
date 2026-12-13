@@ -1,5 +1,5 @@
 ---
-translates: 018f9527e4d6
+translates: d1e4a2b2d844
 ---
 
 # Démon et MCP pour les agents de codage
@@ -26,7 +26,7 @@ et les modèles du chat.
 
 ### Comment une fenêtre se connecte
 
-Le démon ouvre lui-même la fenêtre dans votre navigateur, avec un lien à usage unique valable une fois, pendant une
+Le démon ouvre lui-même la fenêtre, dans votre navigateur ou dans l'[application de bureau](desktop-app.md), avec un lien à usage unique valable une fois, pendant une
 vingtaine de secondes. `copperlint app`, `copperlint view` et le bouton de KiCad ne font que demander une fenêtre au démon ;
 la réponse dit s'il en a ouvert une, jamais le lien. Un programme qui détient le jeton Bearer (un agent de codage, un script)
 peut donc faire apparaître une fenêtre, mais il n'obtient pas de connexion. Le démon ouvre au plus une fenêtre toutes les

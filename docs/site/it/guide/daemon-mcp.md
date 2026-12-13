@@ -1,5 +1,5 @@
 ---
-translates: 018f9527e4d6
+translates: d1e4a2b2d844
 ---
 
 # Daemon e MCP per agenti di coding
@@ -26,7 +26,7 @@ modelli della chat.
 
 ### Come accede una finestra
 
-Il daemon apre da sé la finestra nel tuo browser, con un link monouso che vale una volta, per circa 20 secondi.
+Il daemon apre da sé la finestra, nel tuo browser o nell'[app desktop](desktop-app.md), con un link monouso che vale una volta, per circa 20 secondi.
 `copperlint app`, `copperlint view` e il pulsante di KiCad chiedono soltanto una finestra al daemon; la risposta dice se ne
 ha aperta una, mai il link. Un programma che ha il bearer token (un agente di coding, uno script) può quindi far comparire
 una finestra, ma non ottiene un accesso. Il daemon apre al massimo una finestra ogni 2 secondi e sei al minuto.
