@@ -149,6 +149,13 @@ class DaemonServer(ThreadingHTTPServer):
         with self._chats_lock:
             self._chats = manager
 
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        """A failed connection goes to the daemon log, never to stderr: a request thread that writes there
+        while the interpreter exits aborts the process, which then lingers and keeps its files locked."""
+        if isinstance(sys.exc_info()[1], OSError):
+            return  # the client went away
+        self.logger.info("request failed: %s", traceback.format_exc())
+
     # ---- windows and logins
     @property
     def launch_mode(self) -> str:

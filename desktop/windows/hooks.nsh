@@ -3,7 +3,9 @@
 ; busy, or too old to say; then the user retries or cancels. Silent and passive runs cancel.
 
 !macro COPPERLINT_STOP_OWN_DAEMON
+  ; A half removed program cannot start and so cannot stop anything: it must not block a reinstall.
   ${If} ${FileExists} "$INSTDIR\copperlint\copperlint.exe"
+  ${AndIf} ${FileExists} "$INSTDIR\copperlint\_internal\base_library.zip"
     ${Do}
       nsExec::Exec /TIMEOUT=30000 '"$INSTDIR\copperlint\copperlint.exe" stop --if-idle --if-host app'
       Pop $0
