@@ -7,21 +7,31 @@ name: release
 # The release does not depend on the native wheels: when that build fails the release is made without them.
 # The KiCad package only requires them when the repository variable PCM_NATIVE is "true" (the owner's
 # switch; see scripts/build_pcm.py --with-native for the trade-offs).
+#
+# The Windows installer of the desktop app is built and attached afterwards, so that a failure there leaves the
+# other assets released. Its update signature and update manifest (latest.json) are made only when the secret
+# TAURI_SIGNING_PRIVATE_KEY (and TAURI_SIGNING_PRIVATE_KEY_PASSWORD, if the key has a password) exists and
+# desktop/tauri.conf.json holds the matching public key; otherwise the installer is attached alone, unsigned,
+# and installed apps are not offered it as an update.
+#
+# Run by hand (workflow_dispatch), only the desktop app is built, and its files are kept as a workflow artifact.
 
 on:
   push:
     tags: ["v[0-9]+.[0-9]+.[0-9]+"]
+  workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
   native:
+    if: github.event_name == 'push'
     uses: ./.github/workflows/native-wheels.yml
 
   release:
     needs: native
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && github.event_name == 'push' }}
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -68,3 +78,61 @@ jobs:
             "build/pcm/copperlint-${GITHUB_REF_NAME#v}-py3-none-any.whl" \
             "build/pcm/copperlint-pcm-${GITHUB_REF_NAME#v}.zip" \
             build/native/*.whl
+
+  desktop:
+    needs: release
+    if: ${{ !cancelled() && (needs.release.result == 'success' || github.event_name == 'workflow_dispatch') }}
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          python-version: "3.12"
+
+      - name: Install the Tauri command line
+        run: cargo install tauri-cli --version 2.13.1 --locked
+
+      - name: Install dependencies
+        run: uv sync --locked --group sidecar
+
+      - name: Release notes for the update manifest
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p build
+          gh release view "$GITHUB_REF_NAME" --json body --jq .body > build/notes.md
+
+      - name: Build the installer
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          notes=""
+          if [ -f build/notes.md ]; then notes="--notes-file build/notes.md"; fi
+          uv run --no-sync python scripts/build_desktop.py --native $notes
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-installer
+          path: build/desktop/
+          if-no-files-found: error
+
+      # latest.json goes last: it must never name a file that is not there yet.
+      - name: Attach to the release
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          shopt -s nullglob
+          gh release upload "$GITHUB_REF_NAME" --clobber build/desktop/copperlint_*_x64-setup.exe*
+          if [ -f build/desktop/latest.json ]; then
+            gh release upload "$GITHUB_REF_NAME" --clobber build/desktop/latest.json
+          else
+            echo "::warning::unsigned build: no .sig and no latest.json on this release"
+          fi
