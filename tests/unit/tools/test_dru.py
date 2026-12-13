@@ -541,6 +541,19 @@ def test_hv_spacing_is_dropped_at_or_below_the_fab_minimum(static: BoardStatic) 
     assert len(texts) == 3 and all("(min 0.6mm)" in t for t in texts)
 
 
+def test_hv_spacing_takes_the_coating_of_the_approved_lint_param(static: BoardStatic) -> None:
+    classes = [_hv_class("HV", ["+12V"], 48.0)]
+
+    def rules(status: str) -> dict[str, Any]:
+        return {"HV-SPACE": {"provenance": _prov(), "status": status, "params": {"coating": "conformal"}}}
+
+    coated = _hv_rules(compile_dru(_intent(net_classes=classes, rules=rules("approved")), None, static))
+    # A5 (conformal) gives 0.13 mm for 31-100 V where B2 (uncoated) gives 0.6 mm
+    assert "(rule copperlint_hv_0_48 (constraint clearance (min 0.13mm))" in "\n".join(coated)
+    proposed = _hv_rules(compile_dru(_intent(net_classes=classes, rules=rules("proposed")), None, static))
+    assert "(rule copperlint_hv_0_48 (constraint clearance (min 0.6mm))" in "\n".join(proposed)
+
+
 def test_hv_spacing_needs_two_voltage_groups_and_approval(static: BoardStatic) -> None:
     only = _intent(net_classes=[_hv_class("HV", ["+12V"], 48.0, "proposed")])
     # a proposed voltage is not an opt-in: nothing is compiled

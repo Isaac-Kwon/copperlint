@@ -399,6 +399,24 @@ class _Builder:
                 )
 
     # ---- voltage spacing (IPC-2221B), the compiled form of HV-SPACE
+    def _hv_coating(self) -> str:
+        """External surface for the voltage tables: the option when set, else the approved
+        ``rules.HV-SPACE.params.coating`` of the intent (so DRC and lint use the same table), else none."""
+        if self.options.coating in ipc2221.COATINGS and self.options.coating != "none":
+            return self.options.coating
+        rules: object = self.intent.get("rules")
+        entry: object = (
+            cast(Mapping[str, object], rules).get("HV-SPACE") if isinstance(rules, Mapping) else None
+        )
+        if isinstance(entry, Mapping):
+            entry_map = cast(Mapping[str, object], entry)
+            params: object = entry_map.get("params")
+            if entry_map.get("status") == "approved" and isinstance(params, Mapping):
+                value = cast(Mapping[str, object], params).get("coating")
+                if isinstance(value, str) and value in ipc2221.COATINGS:
+                    return value
+        return "none"
+
     def hv_rules(self) -> None:
         """One clearance rule per pair of voltage groups (nets at one working voltage) whose IPC-2221B spacing
         is above the fab minimum, so KiCad's own DRC enforces it. Voltages: approved net class ``voltage_v``,
@@ -425,7 +443,7 @@ class _Builder:
         fab = self.fab_min_nm.get("clearance", 0)
         n_layers = len(self.board.stackup.copper_layers) if self.board is not None else 0
         has_inner = self.board is None or n_layers > 2
-        coating = self.options.coating if self.options.coating in ipc2221.COATINGS else "none"
+        coating = self._hv_coating()
         outer = ipc2221.table_for(True, coating)
         inner = ipc2221.table_for(False, coating)
         emitted = 0
