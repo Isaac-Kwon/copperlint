@@ -487,6 +487,7 @@
         "impedance_ohm": {"description": "Target single-ended characteristic impedance of the nets, in ohm (IMPEDANCE). Judged against the stack-up with closed forms (about 5 % accurate) or the fab width table.", "type": "number", "exclusiveMinimum": 0},
         "diff_impedance_ohm": {"description": "Target differential impedance of the differential pairs among the nets, in ohm (IMPEDANCE).", "type": "number", "exclusiveMinimum": 0},
         "impedance_tol_pct": {"description": "Tolerance of either target in percent; default the fab's or the rule's.", "type": "number", "exclusiveMinimum": 0},
+        "voltage_v": {"description": "Working DC voltage of the class's nets against board ground, in V. HV-SPACE takes the IPC-2221B spacing between two nets from the difference of their voltages; a net without a voltage here, in its name or as a ground net is not judged. Functional spacing only, not safety creepage or clearance.", "type": "number"},
         "max_current_a": {"type": "number", "minimum": 0},
         "max_ir_drop_mv": {"type": "number", "minimum": 0},
         "source": {"description": "Pin that feeds the net (regulator output, connector supply pin).", "$ref": "#/$defs/pinToken"},
