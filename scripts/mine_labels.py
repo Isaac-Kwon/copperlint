@@ -8,8 +8,10 @@ draft intent per board to bench/results/local/intent/<board>.intent.yaml (git-ig
 table to the file given by --report. Fetched files are untrusted data: they are parsed, never run.
 
 usage: mine_labels.py [--only NAME ...] [--out DIR] [--report FILE] [--include-committed] [--mixed]
+                      [--patterns]
 
 --mixed also drafts the mixed-signal sections (data_converters, references, ground_domains), all proposed.
+--patterns also drafts layout_patterns (arrays, mirrors, chains, banks, edge rails), all proposed.
 """
 
 import argparse
@@ -58,6 +60,7 @@ def main() -> int:
     ap.add_argument(
         "--mixed", action="store_true", help="also propose data_converters, references, ground_domains"
     )
+    ap.add_argument("--patterns", action="store_true", help="also propose layout_patterns")
     ap.add_argument(
         "--manifest", type=Path, default=ROOT / "fixtures" / "manifest.toml", help="manifest to read"
     )
@@ -91,7 +94,13 @@ def main() -> int:
             skipped.append(name)
             continue
         try:
-            res = mine_board(name, pcb.read_text(encoding="utf-8"), mixed=args.mixed, **collect(pcb, sch))
+            res = mine_board(
+                name,
+                pcb.read_text(encoding="utf-8"),
+                mixed=args.mixed,
+                patterns=args.patterns,
+                **collect(pcb, sch),
+            )
         except Exception as exc:  # one bad board must not stop the run
             failed[name] = f"{type(exc).__name__}: {exc}"
             continue
