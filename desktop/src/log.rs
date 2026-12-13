@@ -23,6 +23,16 @@ pub fn line(message: &str) {
     }
 }
 
+/// The line for an exit through the window system. `code` is `None` when the person closed the
+/// last window, and the app's own code otherwise. The updater ends the process without one: its
+/// line is `update: running the installer`.
+pub fn exit_line(code: Option<i32>) -> String {
+    match code {
+        None => "exit: the last window was closed".to_owned(),
+        Some(code) => format!("exit: requested by the app ({code})"),
+    }
+}
+
 fn numbered(path: &Path, n: u32) -> PathBuf {
     let mut name = path.as_os_str().to_owned();
     name.push(format!(".{n}"));
@@ -129,6 +139,12 @@ mod tests {
         }
         assert!(out.contains("example.com") && !out.contains('\n'));
         assert_eq!(redact("shutdown: requested"), "shutdown: requested");
+    }
+
+    #[test]
+    fn exits_say_who_asked() {
+        assert_eq!(exit_line(None), "exit: the last window was closed");
+        assert_eq!(exit_line(Some(0)), "exit: requested by the app (0)");
     }
 
     #[test]

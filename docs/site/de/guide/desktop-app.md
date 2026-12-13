@@ -112,8 +112,8 @@ Leerlaufzeit weiter. Das Menü **copperlint** der App enthält *Open in the brow
   können Sie **Update on next start** wählen.
   Bei diesem Start installiert die App es, bevor sie den Daemon startet. Läuft bereits ein Daemon, fragt die App
   zuerst (**Install now** oder **Later**). Ein beschäftigter Daemon wird nie gestoppt.
-- Updates sind signiert, und die App lehnt einen Download ab, dessen Signatur nicht passt. Bei einem Build ohne
-  Update-Schlüssel sind Updates abgeschaltet.
+- Updates sind signiert, und die App lehnt einen Download ab, dessen Signatur nicht zum Update-Schlüssel
+  des Projekts passt, den die App mitbringt.
 - Update-Prüfung und Download sind neben dem LLM-Endpunkt, den Sie selbst konfigurieren, die einzigen ausgehenden
   Anfragen der App. Sie enthalten keine Board-Daten.
 - Ist ein KI-Coding-Werkzeug mit copperlint verbunden (MCP), nennt die App, was sie schließen muss, und fragt

@@ -111,8 +111,8 @@ inattività. Il menu
   **Update on next start**.
   A quell'avvio l'app lo installa prima di avviare il daemon. Se un daemon è già in esecuzione, prima chiede
   (**Install now** o **Later**). Un daemon occupato non viene mai fermato.
-- Gli aggiornamenti sono firmati e l'app rifiuta un download la cui firma non corrisponde. Una build senza chiave di
-  aggiornamento ha gli aggiornamenti disattivati.
+- Gli aggiornamenti sono firmati e l'app rifiuta un download la cui firma non corrisponde alla chiave di
+  aggiornamento del progetto, contenuta nell'app.
 - Il controllo e il download degli aggiornamenti sono le uniche richieste in uscita dell'app, oltre all'endpoint LLM
   che configuri tu. Non contengono dati della scheda.
 - Se uno strumento di programmazione con IA è collegato a copperlint (MCP), l'app dice che cosa deve chiudere e

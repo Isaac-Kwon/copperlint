@@ -1,10 +1,10 @@
 //! Checking for, offering and installing an update.
 
 use crate::dialogs;
-use crate::shell::Shell;
+use crate::shell::{self, Shell};
 use copperlint_desktop::client::{self, Shutdown};
 use copperlint_desktop::files::DaemonInfo;
-use copperlint_desktop::update::{AtStart, Connections, Freed, Release};
+use copperlint_desktop::update::{AtStart, Connections, ExitHold, Freed, Release};
 use copperlint_desktop::{files, log, update};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -24,6 +24,38 @@ pub enum Why {
 
 static RUNNING: AtomicBool = AtomicBool::new(false);
 static PENDING_TRIED: AtomicBool = AtomicBool::new(false);
+static HOLD: ExitHold = ExitHold::new();
+
+/// The last window was closed. `true`: an update is being installed, so the app keeps running
+/// without a window and quits when the update flow ends. Called on the main thread: never blocks.
+pub fn window_closed(app: &AppHandle) -> bool {
+    if !HOLD.window_closed() {
+        return false;
+    }
+    log::line("update: the window was closed; the update continues");
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        dialogs::info(
+            &handle,
+            "The update continues. copperlint closes by itself once the update is installed or \
+             stopped.",
+        );
+    });
+    true
+}
+
+/// Held for an install flow. When it ends without the installer taking over and its window was
+/// closed meanwhile, the app quits: nobody is left in a windowless app.
+struct Installing<'a>(&'a AppHandle);
+
+impl Drop for Installing<'_> {
+    fn drop(&mut self) {
+        if HOLD.end() {
+            log::line("update: ended after the window was closed; quitting");
+            self.0.exit(0);
+        }
+    }
+}
 
 pub fn after_window(app: &AppHandle) {
     let settings = files::read_settings(&app.state::<Shell>().paths);
@@ -160,7 +192,16 @@ fn release_program(app: &AppHandle, version: &str, why: Why) -> bool {
     let status = own.as_ref().map(client::status).unwrap_or_default();
     let other_busy = other.is_some_and(|info| client::status(&info).busy);
     let connections = sidecar.map_or(Connections::None, client::mcp_connections);
-    let approved = match update::release(status, other_busy, &connections) {
+    let decision = update::release(status, other_busy, &connections);
+    log::line(&update::release_line(
+        sidecar.is_some(),
+        own.is_some(),
+        status,
+        other_busy,
+        &connections,
+        &decision,
+    ));
+    let approved = match decision {
         Release::Go => None,
         Release::Ask { text, pids } => {
             let text = format!(
@@ -168,7 +209,13 @@ fn release_program(app: &AppHandle, version: &str, why: Why) -> bool {
                  stays open, but it loses its connection to copperlint: reconnect it (or restart \
                  it) after the update."
             );
-            if !dialogs::confirm(app, &text, "Close and update", "Cancel") {
+            let yes = dialogs::confirm(app, &text, "Close and update", "Cancel");
+            log::line(if yes {
+                "update: closing the connections approved"
+            } else {
+                "update: closing the connections declined"
+            });
+            if !yes {
                 return false;
             }
             Some(pids)
@@ -200,7 +247,9 @@ fn release_program(app: &AppHandle, version: &str, why: Why) -> bool {
         }
     };
     let close = |pids: &[u32]| sidecar.is_some_and(|s| client::close_mcp_connections(s, pids));
-    match update::free_program(stop, approved.as_deref(), close) {
+    let freed = update::free_program(stop, approved.as_deref(), close);
+    log::line(&format!("update: freed {freed:?}"));
+    match freed {
         Freed::Yes => true,
         Freed::NotStopped(Shutdown::Busy(_)) => refuse(app, IN_USE, version, why),
         Freed::NotStopped(_) => {
@@ -221,6 +270,7 @@ const IN_USE: &str = "copperlint is in use, so it cannot be updated now.";
 /// Say why not, and offer to install at the next start. Always `false`.
 fn refuse(app: &AppHandle, text: &str, version: &str, why: Why) -> bool {
     if why != Why::Pending && dialogs::confirm(app, text, "Update on next start", "Cancel") {
+        log::line("update: put off to the next start");
         set_pending(app, Some(version.to_owned()));
     }
     false
@@ -235,6 +285,11 @@ fn install_failed(app: &AppHandle, debug: &str) {
 /// The installer is downloaded and its signature checked while the daemon still runs, so that a
 /// failed download or a bad signature leaves copperlint as it was.
 fn install(app: &AppHandle, mut found: Update, why: Why) {
+    // The watch must not report the daemon stopped here. A put-off update is installed from inside
+    // the start flow, which already holds the lock.
+    let _flow = (why != Why::Pending).then(|| shell::flow_lock(app));
+    HOLD.begin();
+    let _installing = Installing(app);
     // The 10 s limit is for the check; the installer download may take longer.
     found.timeout = Some(Duration::from_secs(600));
     let host = found.download_url.host_str().unwrap_or("-");
@@ -243,6 +298,7 @@ fn install(app: &AppHandle, mut found: Update, why: Why) {
         Ok(bytes) => bytes,
         Err(error) => return install_failed(app, &format!("{error:?}")),
     };
+    log::line("update: downloaded");
     if !release_program(app, &found.version, why) {
         return;
     }

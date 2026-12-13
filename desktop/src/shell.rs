@@ -10,7 +10,7 @@ use copperlint_desktop::{log, APP_VERSION};
 use serde_json::json;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::webview::{DownloadEvent, NewWindowResponse};
@@ -380,9 +380,18 @@ fn ask_app_window(app: &AppHandle, info: &DaemonInfo) {
     app.exit(0);
 }
 
+/// Taken by every flow that talks to the user or changes the daemon, the update included, so that
+/// the watch does not report a daemon stopped on purpose. Not reentrant.
+pub fn flow_lock(app: &AppHandle) -> MutexGuard<'_, ()> {
+    shell(app)
+        .inner()
+        .flow
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+}
+
 fn run_flow(app: &AppHandle, mode: Mode) {
-    let state = shell(app);
-    let _flow = state.flow.lock().unwrap_or_else(PoisonError::into_inner);
+    let _flow = flow_lock(app);
     flow(app, mode);
 }
 
@@ -489,7 +498,8 @@ fn flow(app: &AppHandle, mut mode: Mode) {
     }
 }
 
-/// While a window shows the dashboard, check every 3 s that its daemon is still there.
+/// While a window shows the dashboard, check every 3 s that its daemon is still there. Silent while
+/// a flow or an update holds the flow lock.
 fn watch(app: &AppHandle) {
     let mut misses = 0;
     loop {

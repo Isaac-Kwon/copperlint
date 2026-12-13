@@ -42,9 +42,19 @@ fn main() {
             shell::setup(app.handle(), paths.clone(), first.clone())?;
             Ok(())
         })
-        .run(context);
-    if app.is_err() {
+        .build(context);
+    let Ok(app) = app else {
         log::line("start: the window system could not start");
         std::process::exit(1);
-    }
+    };
+    app.run(|app, event| {
+        if let tauri::RunEvent::ExitRequested { code, api, .. } = event {
+            // Closing the last window must not end an install half way.
+            if code.is_none() && updating::window_closed(app) {
+                api.prevent_exit();
+                return;
+            }
+            log::line(&log::exit_line(code));
+        }
+    });
 }
