@@ -1,0 +1,30 @@
+[package]
+name = "copperlint-desktop"
+# Must equal [project] version in ../pyproject.toml; build.rs fails the build otherwise.
+version = "0.1.1"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[lib]
+name = "copperlint_desktop"
+path = "src/lib.rs"
+
+[[bin]]
+name = "copperlint-desktop"
+path = "src/main.rs"
+# Unit tests live in the library, which links no window or dialog code.
+test = false
+
+[build-dependencies]
+tauri-build = { version = "=2.8.1", features = [] }
+
+[dependencies]
+rfd = { version = "0.17", default-features = false, features = ["common-controls-v6"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "=2.13.1", features = [] }
+tauri-plugin-opener = "=2.7.3"
+tauri-plugin-single-instance = "=2.5.5"
+tauri-plugin-updater = "=2.14.1"
+url = "2"
