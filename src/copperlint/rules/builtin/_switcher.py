@@ -126,17 +126,25 @@ def read_regulators(
     return sorted(out, key=lambda r: r.id)
 
 
-def sensitive_nets(
-    static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext, reg: Regulator
-) -> frozenset[str]:
-    """Nets the switch node must stay away from: the analog nets of the mixed-signal sections, nets of an
-    intent class of kind sensitive or analog, the entry's own ``sensitive_nets`` and its feedback net. Power
-    stage nets (switch, input, output, ignored), ground nets and plane nets are never judged."""
+def board_sensitive_nets(static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext) -> frozenset[str]:
+    """Nets sensitive to noise on their own account: the analog nets of the mixed-signal sections and the
+    nets of an intent class of kind sensitive or analog."""
     known = {n.name for n in static.nets}
-    found: set[str] = set(analog_nets(static, intent, ctx)) | set(reg.extra_sensitive)
+    found: set[str] = set(analog_nets(static, intent, ctx))
     for c in approved(intent, "net_classes"):
         if c.get("kind") in SENSITIVE_CLASS_KINDS:
             found.update(str(x) for x in as_list(c.get("nets")) if str(x) in known)
+    return frozenset(found)
+
+
+def sensitive_nets(
+    static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext, reg: Regulator
+) -> frozenset[str]:
+    """Nets the switch node must stay away from: the board's sensitive nets (``board_sensitive_nets``), the
+    entry's own ``sensitive_nets`` and its feedback net. Power stage nets (switch, input, output, ignored),
+    ground nets and plane nets are never judged."""
+    known = {n.name for n in static.nets}
+    found: set[str] = set(board_sensitive_nets(static, intent, ctx)) | set(reg.extra_sensitive)
     if reg.feedback_net is not None:
         found.add(reg.feedback_net)
     kinds = net_kinds(ctx)
