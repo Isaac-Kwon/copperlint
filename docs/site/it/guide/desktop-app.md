@@ -1,5 +1,5 @@
 ---
-translates: d4144d13f92a
+translates: b34f986c492c
 ---
 
 # App desktop (Windows)
@@ -113,6 +113,8 @@ inattività. Il menu
   aggiornamento ha gli aggiornamenti disattivati.
 - Il controllo e il download degli aggiornamenti sono le uniche richieste in uscita dell'app, oltre all'endpoint LLM
   che configuri tu. Non contengono dati della scheda.
+- Prima di un aggiornamento, chiudi lo strumento di programmazione con IA collegato a copperlint (MCP): l'app e il
+  programma di installazione te lo chiedono, e nulla viene sostituito finché resta collegato.
 
 L'app aggiorna solo se stessa. Il plugin KiCad si aggiorna nel Plugin and Content Manager di KiCad.
 
@@ -127,6 +129,8 @@ L'app aggiorna solo se stessa. Il plugin KiCad si aggiorna nel Plugin and Conten
 Disinstalla **copperlint desktop** dalle *Impostazioni* di Windows, *App*. Vengono rimosse l'app e la sua
 registrazione; la cartella dati di copperlint e le tue schede restano. Se il daemon dell'app è occupato, il programma
 di disinstallazione chiede di riprovare o annullare.
+Se uno strumento di programmazione con IA è collegato a copperlint
+(MCP), il programma di disinstallazione chiede prima di chiuderlo.
 
 Dopo, se avevi scelto **App desktop**, il pulsante in KiCad apre la finestra di stato; premi
 **Use the KiCad plugin**. Registra di nuovo gli agenti di programmazione se puntavano al programma nella cartella
