@@ -430,11 +430,13 @@ def make_server(window, token):
 
 
 def claim_path():
+    """One window per user and KiCad instance: a window keeps the KiCad environment it started with."""
     try:
         user = getpass.getuser()
     except Exception:
         user = "user"
-    tag = hashlib.sha256(user.encode("utf-8")).hexdigest()[:12]
+    kicad = os.environ.get("KICAD_API_SOCKET", "")
+    tag = "-".join(hashlib.sha256(text.encode("utf-8")).hexdigest()[:12] for text in (user, kicad))
     return Path(tempfile.gettempdir()) / f"copperlint-status-{tag}.json"
 
 

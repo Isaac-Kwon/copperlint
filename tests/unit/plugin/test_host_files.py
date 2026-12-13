@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +19,25 @@ def test_registered_app_is_read(env: dict[str, str], tmp_path: Path) -> None:
     doc = register_app(tmp_path)
     assert hosts.read_desktop() == doc
     Path(doc["sidecar"]).unlink()  # uninstalled: seen at once
+    assert hosts.read_desktop() is None
+
+
+def test_no_app_outside_windows(env: dict[str, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    register_app(tmp_path)
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert hosts.read_desktop() is None
+
+
+@pytest.mark.parametrize("key", ["exe", "sidecar"])
+@pytest.mark.parametrize("start", ["\\\\", "//", "\\/"])
+def test_a_program_on_a_network_share_is_refused(
+    env: dict[str, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, key: str, start: str
+) -> None:
+    doc = register_app(tmp_path)
+    doc[key] = f"{start}server/share/{Path(doc[key]).name}"
+    put(tmp_path / "data" / "desktop.json", doc)
+    monkeypatch.setattr(Path, "is_file", lambda self: True)  # even a share that answers
+    monkeypatch.setattr(Path, "is_absolute", lambda self: True)
     assert hosts.read_desktop() is None
 
 

@@ -49,13 +49,16 @@ def _read(path, schema):
 
 
 def read_desktop(env=None):
-    """The registered desktop app, or None. Read on every use, so an uninstall is seen at once."""
+    """The registered desktop app, or None. Read on every use, so an uninstall is seen at once. The app is
+    Windows only, and a program on a network share is never started."""
+    if sys.platform != "win32":
+        return None
     doc = _read(dirs(env)[0] / "desktop.json", DESKTOP_SCHEMA)
     if doc is None:
         return None
     for key, name in (("exe", "copperlint-desktop.exe"), ("sidecar", "copperlint.exe")):
         value = doc.get(key)
-        if not isinstance(value, str):
+        if not isinstance(value, str) or value[:2].replace("\\", "/") == "//":
             return None
         path = Path(value)
         if not (path.is_absolute() and path.name.lower() == name and path.is_file()):

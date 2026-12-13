@@ -120,3 +120,13 @@ def test_main_serves_until_closed_and_releases_its_claim(
     monkeypatch.setattr(page.progress, "open_browser", browser)
     assert page.main([]) == 0
     assert len(opened) == 1 and not lock.exists()
+
+
+def test_each_kicad_has_its_own_window(monkeypatch: pytest.MonkeyPatch) -> None:
+    paths = []
+    for socket in ("ipc://first.sock", "ipc://second.sock", "ipc://first.sock"):
+        monkeypatch.setenv("KICAD_API_SOCKET", socket)
+        monkeypatch.setenv("KICAD_API_TOKEN", "KICAD-SECRET")
+        paths.append(page.claim_path())
+    assert paths[0] == paths[2] != paths[1]
+    assert not any("sock" in p.name or "SECRET" in p.name for p in paths)
