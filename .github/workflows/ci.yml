@@ -8,6 +8,12 @@ on:
 permissions:
   contents: read
 
+# A new commit on a branch or pull request cancels the older run. Tag runs and runs started by hand get a
+# group of their own, so nothing cancels them.
+concurrency:
+  group: ci-${{ (startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch') && github.run_id || github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
 jobs:
   gates:
     name: gates (${{ matrix.os }})
@@ -39,7 +45,7 @@ jobs:
         run: uv run pyright
 
       - name: Tests
-        run: uv run pytest -m "not kicad and not bench and not live" -q
+        run: uv run pytest -m "not kicad and not bench and not live" -q -n auto
 
       - name: Property tests (thorough)
         if: matrix.os == 'ubuntu-latest'
@@ -51,7 +57,11 @@ jobs:
     # Additive: the gates above run without the native module. This job builds it and runs the same tests with
     # it, plus the tests that compare every native kernel with its Python code (tests/native) and the crate's
     # own tests. Without it nothing else changes: the module is optional.
+    # The full suite runs only when the changes job finds native code, or Python that calls it, among the changes.
     name: native kernels (${{ matrix.os }})
+    needs: changes
+    # also when the changes job failed: then there is no answer, and the full suite runs
+    if: ${{ !cancelled() }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -80,7 +90,8 @@ jobs:
           uv run --no-sync python -c "from copperlint import _native; assert _native.NATIVE is not None"
 
       - name: Tests with the native module
-        run: uv run --no-sync pytest -m "not kicad and not bench and not live" -q
+        if: needs.changes.outputs.native != 'false'
+        run: uv run --no-sync pytest -m "not kicad and not bench and not live" -q -n auto
 
       - name: Native against Python (thorough)
         env:
@@ -88,11 +99,15 @@ jobs:
         run: uv run --no-sync pytest tests/native -q
 
   changes:
-    # Says whether the slow desktop job below has anything to check.
+    # Says whether the slow steps (the native full suite, the desktop job) have anything to check.
     name: changed files
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     outputs:
       desktop: ${{ steps.diff.outputs.desktop }}
+      native: ${{ steps.diff.outputs.native }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -101,16 +116,36 @@ jobs:
       - id: diff
         shell: bash
         env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           desktop=true
-          # a run by hand, a new branch or a rewritten history has no base to compare with: build then
-          if [ "$GITHUB_EVENT_NAME" != "workflow_dispatch" ] && git cat-file -e "$BASE^{commit}" 2>/dev/null; then
-            git diff --name-only "$BASE...HEAD" > changed.txt
+          native=true
+          base="$PR_BASE"
+          # A push compares with the last commit of this branch that passed, not with the previous push:
+          # the run of the previous push may have been cancelled or have failed.
+          if [ "$GITHUB_EVENT_NAME" = "push" ]; then
+            base=$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" -f branch="$GITHUB_REF_NAME" \
+              -f event=push -f status=success -f per_page=1 -q '.workflow_runs[0].head_sha') || base=
+          fi
+          # A tag, a run by hand, a new branch, a shallow clone or a rewritten history has nothing to compare
+          # with: everything stays on then.
+          if [ "$GITHUB_EVENT_NAME" != "workflow_dispatch" ] && [[ "$GITHUB_REF" != refs/tags/* ]] \
+            && [ -n "$base" ] && git cat-file -e "$base^{commit}" 2>/dev/null \
+            && git -c core.quotePath=false diff --no-renames --name-only "$base" HEAD > changed.txt; then
             paths='^(desktop/|packaging/|scripts/build_(sidecar|desktop)\.py|src/copperlint/daemon/(browser|desktop|runtime)\.py|THIRD_PARTY_NOTICES|\.github/workflows/(ci|release)\.yml)'
             grep -qE "$paths" changed.txt || desktop=false
+
+            paths='^(native/|tests/native/|tests/native_support\.py|src/copperlint/_native\.py|pyproject\.toml|uv\.lock|\.github/workflows/)'
+            # the modules that use the native kernels, before and after the change ("commit:path" lines);
+            # none found means the search is wrong, so native stays on then
+            if ! grep -qE "$paths" changed.txt && git grep -lw _native "$base" HEAD -- 'src/*.py' > callers.txt \
+              && ! cut -d: -f2- callers.txt | grep -qxFf - changed.txt; then
+              native=false
+            fi
           fi
           echo "desktop=$desktop" >> "$GITHUB_OUTPUT"
+          echo "native=$native" >> "$GITHUB_OUTPUT"
 
   desktop:
     name: desktop app (windows)
