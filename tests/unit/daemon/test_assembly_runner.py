@@ -35,6 +35,16 @@ def wait_job(s: BoardSession, job: str, timeout: float = 240.0) -> dict[str, Any
     raise AssertionError("job did not end")
 
 
+def ready_card(s: BoardSession) -> dict[str, Any]:
+    """The current card once its step is prepared: preparing runs as a job, and one that takes over 2 s (a
+    loaded machine) is answered ``preparing``, without the step's fields."""
+    card = s.get_assembly("card", None, None, ACTOR)
+    while card.get("status") == "preparing":
+        wait_job(s, card["job"])
+        card = s.get_assembly("card", None, None, ACTOR)
+    return card
+
+
 def start(s: BoardSession) -> dict[str, Any]:
     out = s.propose_assembly({"start": "proposal", "ops": [FAST_PARAMS]}, ACTOR)
     assert out["written"]
@@ -57,12 +67,12 @@ def sizes(card: dict[str, Any]) -> int:
 def test_card_and_summary_fit_and_are_deterministic(live: tuple[BoardSession, Any, Path]) -> None:
     s, _b, _p = live
     start(s)
-    a = s.get_assembly("card", None, None, ACTOR)
+    a = ready_card(s)
     assert a["status"] == "ready" and a["phase"] == "stage" and a["answers"] and a["default"] in a["answers"]
     assert sizes(a) <= 1500
     assert sizes(s.get_assembly("summary", None, None, ACTOR)) <= 1000
     s._assembly()._asm._prep = None  # pyright: ignore[reportPrivateUsage, reportOptionalMemberAccess]
-    b = s.get_assembly("card", None, None, ACTOR)
+    b = ready_card(s)
     assert json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True)
 
 
@@ -100,7 +110,7 @@ def test_every_applied_step_is_one_commit_and_undo_restores(live: tuple[BoardSes
     s, backend, _p = live
     start(s)
     before = {p.uuid: (p.x, p.y, p.rot) for p in backend.footprints()}
-    card = s.get_assembly("card", None, None, ACTOR)
+    card = ready_card(s)
     n0 = len(backend.commits)
     out = s.assembly_step({"answer": "accept", "step_id": card["step_id"]}, ACTOR)
     assert out["result"] == "committed" and out["moved"] > 0
@@ -137,7 +147,7 @@ def test_a_rolled_back_step_leaves_the_status_and_counts_an_attempt(
 def test_stale_step_stale_state_and_open_transaction(live: tuple[BoardSession, Any, Path]) -> None:
     s, backend, _p = live
     start(s)
-    card = s.get_assembly("card", None, None, ACTOR)
+    card = ready_card(s)
     with pytest.raises(ServiceError) as exc:
         s.assembly_step({"answer": "accept", "step_id": "st:old:1"}, ACTOR)
     assert exc.value.code == "stale_step" and exc.value.details == {"current_step_id": card["step_id"]}
@@ -149,7 +159,7 @@ def test_stale_step_stale_state_and_open_transaction(live: tuple[BoardSession, A
     with pytest.raises(ServiceError) as exc:
         s.assembly_step({"answer": "accept", "step_id": card["step_id"]}, ACTOR)
     assert exc.value.code == "stale_state" and exc.value.retryable
-    card = s.get_assembly("card", None, None, ACTOR)
+    card = ready_card(s)
     s.begin("mine", ACTOR)
     with pytest.raises(ServiceError) as exc:
         s.assembly_step({"answer": "accept", "step_id": card["step_id"]}, ACTOR)
@@ -188,7 +198,7 @@ def test_propose_dry_run_stale_plan_failing_op_review_and_status_writes(
     assert rv["state"] == "reviewed" and rv["by"] == "Ann" and rv["at"]
     # a status write by the runner keeps the plan hash
     h2 = s.get_assembly("summary", None, None, ACTOR)["plan_hash"]
-    card = s.get_assembly("card", None, None, ACTOR)
+    card = ready_card(s)
     s.assembly_step({"answer": "skip", "step_id": card["step_id"]}, ACTOR)
     sm = s.get_assembly("summary", None, None, ACTOR)
     assert sm["plan_hash"] == h2 and sm["counts"]["skipped"] == 1 and sm["review"] == rv
@@ -197,7 +207,7 @@ def test_propose_dry_run_stale_plan_failing_op_review_and_status_writes(
 def test_locked_seed_is_built_in_place_and_never_moves(live: tuple[BoardSession, Any, Path]) -> None:
     s, backend, _p = live
     start(s)
-    card = s.get_assembly("card", None, None, ACTOR)
+    card = ready_card(s)
     cid = card["cluster"]["id"]
     seed_ref = next(r for r in s.get_assembly("plan", None, None, ACTOR)["clusters"] if r["id"] == cid)[
         "seed_ref"
@@ -206,10 +216,7 @@ def test_locked_seed_is_built_in_place_and_never_moves(live: tuple[BoardSession,
     s.lock([comp["id"]], "human:ui")
     uuid = next(p.uuid for p in backend.footprints() if p.ref == seed_ref)
     pose = backend.pose(uuid)
-    card = s.get_assembly("card", None, None, ACTOR)
-    if card["status"] == "preparing":  # the lock voids the prepared step; a slow machine takes over 2 s
-        wait_job(s, card["job"])
-        card = s.get_assembly("card", None, None, ACTOR)
+    card = ready_card(s)  # the lock voids the prepared step
     out = s.assembly_step({"answer": "accept", "step_id": card["step_id"]}, ACTOR)
     assert out["result"] == "committed"
     now = backend.pose(uuid)
@@ -221,7 +228,7 @@ def test_a_part_the_person_moved_is_listed_and_a_mostly_held_board_is_blocked(
 ) -> None:
     s, backend, _p = live
     start(s)
-    card = s.get_assembly("card", None, None, ACTOR)
+    card = ready_card(s)
     s.assembly_step({"answer": "accept", "step_id": card["step_id"]}, ACTOR)
     body = s.get_assembly(
         "cluster",
@@ -238,7 +245,7 @@ def test_a_part_the_person_moved_is_listed_and_a_mostly_held_board_is_blocked(
     import time
 
     time.sleep(0.5)
-    nxt = s.get_assembly("card", None, None, ACTOR)
+    nxt = ready_card(s)
     assert ref in nxt.get("held_members", [])
 
 
@@ -248,7 +255,7 @@ def test_blocked_when_under_a_tenth_is_movable(tmp_path: Path) -> None:
         start(s)
         ids = [c["id"] for c in s.components()]
         s.lock(ids[:-2], "human:ui")
-        card = s.get_assembly("card", None, None, ACTOR)
+        card = ready_card(s)
         assert card["status"] == "blocked" and card["blocked"] == "held" and card["answers"] == []
     finally:
         s.close()
@@ -290,7 +297,7 @@ def test_only_the_plan_file_is_written_and_a_second_session_finishes_the_run(tmp
         import builtins
 
         start(s)
-        first = s.get_assembly("card", None, None, ACTOR)
+        first = ready_card(s)
         s.assembly_step({"answer": "skip", "step_id": first["step_id"]}, ACTOR)
     finally:
         s.close()
