@@ -166,11 +166,12 @@ fn release_program(app: &AppHandle, version: &str, why: Why) -> bool {
             return refuse(app, text, version, why);
         }
     };
+    // Looked up each time: a connection may have started a new daemon since the last call.
     let stop = || {
-        let Some(info) = &own else {
+        let Some(info) = client::healthy_daemon(&state.paths).filter(&is_own) else {
             return Shutdown::Accepted;
         };
-        match client::stop_for_update(info) {
+        match client::stop_for_update(&info) {
             Shutdown::Accepted
                 if !client::wait_gone(&state.paths, &info.instance_id, Duration::from_secs(15)) =>
             {

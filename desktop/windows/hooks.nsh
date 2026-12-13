@@ -54,12 +54,16 @@ Var CopperlintPids
         Pop $1
       ${EndIf}
       ; Compared as text: nsExec also answers "error" or "timeout".
+      ; Only after the daemon stopped, and only what the person was just asked about.
       ${If} $1 S== "0"
-        ; Only after the daemon stopped, and only what the person was just asked about.
-        ${If} $CopperlintPids S!= ""
-          nsExec::Exec /TIMEOUT=30000 '"$INSTDIR\copperlint\copperlint.exe" mcp-connections --close $CopperlintPids'
-          Pop $3
-        ${EndIf}
+      ${AndIf} $CopperlintPids S!= ""
+        nsExec::Exec /TIMEOUT=30000 '"$INSTDIR\copperlint\copperlint.exe" mcp-connections --close $CopperlintPids'
+        Pop $3
+        ; A connection may have started the daemon again before it was closed.
+        nsExec::Exec /TIMEOUT=30000 '"$INSTDIR\copperlint\copperlint.exe" stop --if-idle --if-host app'
+        Pop $1
+      ${EndIf}
+      ${If} $1 S== "0"
         ; A running program cannot be opened for writing. Opening to append changes nothing.
         ClearErrors
         FileOpen $0 "$INSTDIR\copperlint\copperlint.exe" a

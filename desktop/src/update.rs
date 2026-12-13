@@ -124,16 +124,24 @@ pub enum Freed {
 }
 
 /// The daemon stops first, only when idle; the approved connections are ended only after that.
+/// One of them may have started the daemon again in between, so `stop` runs once more after `close`.
 pub fn free_program(
-    stop: impl FnOnce() -> Shutdown,
+    mut stop: impl FnMut() -> Shutdown,
     approved: Option<&[u32]>,
     close: impl FnOnce(&[u32]) -> bool,
 ) -> Freed {
+    let first = stop();
+    if first != Shutdown::Accepted {
+        return Freed::NotStopped(first);
+    }
+    let Some(pids) = approved else {
+        return Freed::Yes;
+    };
+    if !close(pids) {
+        return Freed::NotClosed;
+    }
     match stop() {
-        Shutdown::Accepted => match approved {
-            Some(pids) if !close(pids) => Freed::NotClosed,
-            _ => Freed::Yes,
-        },
+        Shutdown::Accepted => Freed::Yes,
         refused => Freed::NotStopped(refused),
     }
 }
@@ -249,7 +257,7 @@ mod tests {
             true
         });
         assert_eq!(got, Freed::Yes);
-        assert_eq!(order, ["stop", "close [7, 9]"]);
+        assert_eq!(order, ["stop", "close [7, 9]", "stop"]);
         let accepted = || Shutdown::Accepted;
         assert_eq!(
             free_program(accepted, None, |_| panic!("closed")),
@@ -258,6 +266,12 @@ mod tests {
         assert_eq!(
             free_program(accepted, Some(&[7]), |_| false),
             Freed::NotClosed
+        );
+        // Started again by a connection, and working by the time it is asked.
+        let mut answers = [Shutdown::Accepted, Shutdown::Busy(1)].into_iter();
+        assert_eq!(
+            free_program(|| answers.next().unwrap(), Some(&[7]), |_| true),
+            Freed::NotStopped(Shutdown::Busy(1))
         );
     }
 
