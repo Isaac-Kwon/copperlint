@@ -41,6 +41,16 @@
       "show-button": false,
       "scopes": ["pcb"],
       "entrypoint": "clear.py"
+    },
+    {
+      "identifier": "status",
+      "name": "copperlint: status",
+      "description": "Show whether copperlint runs, who started it and where its window opens.",
+      "show-button": true,
+      "scopes": ["pcb"],
+      "entrypoint": "status.py",
+      "icons-light": ["icon-status-24.png", "icon-status-48.png"],
+      "icons-dark": ["icon-status-24.png", "icon-status-48.png"]
     }
   ]
 }

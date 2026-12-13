@@ -64,7 +64,7 @@ def test_manifest_matches_kicad_rules() -> None:
     assert re.fullmatch(r"^[a-zA-Z][-_a-zA-Z0-9.]{0,98}[a-zA-Z0-9]$", doc["identifier"])
     assert doc["runtime"]["type"] in ("python", "exec")
     ids = [a["identifier"] for a in doc["actions"]]
-    assert ids == list(plugin.ACTIONS) and len(set(ids)) == len(ids)
+    assert ids == [*plugin.ACTIONS, "status"] and len(set(ids)) == len(ids)
     for a in doc["actions"]:
         assert re.fullmatch(r"^[a-zA-Z][-_a-zA-Z0-9.]{0,48}[a-zA-Z0-9]$", a["identifier"])
         assert len(a["name"]) <= 200 and len(a["description"]) <= 500
@@ -72,7 +72,7 @@ def test_manifest_matches_kicad_rules() -> None:
         assert a["scopes"] == ["pcb"]
         for icon in a.get("icons-light", []) + a.get("icons-dark", []):
             assert icon.endswith(".png") and (PLUGIN / icon).read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"
-    assert sum(1 for a in doc["actions"] if a.get("show-button")) == 1
+    assert [a["identifier"] for a in doc["actions"] if a.get("show-button")] == ["start", "status"]
 
 
 @pytest.mark.skipif(not KICAD_SCHEMA, reason="KiCad's api.v1 schema is not installed here")

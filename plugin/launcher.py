@@ -4,7 +4,8 @@ KiCad runs an action script with KICAD_API_SOCKET and KICAD_API_TOKEN in its env
 ``show``, and every action while copperlint is not installed yet, start progress.py: it opens a progress
 window in the browser at once, installs copperlint on first use and then becomes the copperlint window.
 ``lint`` and ``clear`` start `copperlint plugin-action <action>`. Both run detached and inherit that
-environment (never argv), and this returns at once.
+environment (never argv), and this returns at once. hosts.py says when the desktop app's program or the status
+window (status_window.py, also the ``status`` action) is started instead.
 The command comes from launcher.json next to this file: `copperlint install-plugin` writes an absolute
 interpreter; the Plugin and Content Manager package ships "{python}", this script's own interpreter
 (KiCad's plugin venv), and names in "requirements" the file progress.py installs into that venv.
@@ -66,15 +67,24 @@ def command_of(doc):
     return [sys.executable if part == "{python}" else part for part in doc["command"]]
 
 
+def sibling(name):
+    """Another file of this plugin, loaded by path."""
+    spec = importlib.util.spec_from_file_location(f"copperlint_plugin_{name}", HERE / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def run(action, here=HERE, popen=subprocess.Popen):
     try:
         doc = load(here)
     except (OSError, ValueError):
         message("copperlint is not set up for this plugin. Run: copperlint install-plugin")
         return 2
-    if action in ("start", "show") or not installed(here, doc):
+    args = sibling("hosts").route(action)
+    if args is None and (action in ("start", "show") or not installed(here, doc)):
         args = [sys.executable, str(here / "progress.py"), action]
-    else:
+    elif args is None:
         args = [*command_of(doc), "plugin-action", action]
     flags = 0
     if os.name == "nt":
