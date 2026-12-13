@@ -26,6 +26,7 @@ from copperlint.rules.tokens import resolve_token
 
 SECTION = "regulators"
 SENSITIVE_CLASS_KINDS = frozenset({"sensitive", "analog"})
+SHIELDINGS = ("shielded", "semi_shielded", "unshielded")
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,6 +45,8 @@ class Regulator:
     ignore: frozenset[str]
     extra_sensitive: frozenset[str]
     input_caps: tuple[int, ...] = ()
+    inductor_shielding: str | None = None
+    """``shielded`` / ``semi_shielded`` / ``unshielded`` as the entry states it; None when absent."""
 
     @property
     def direct_sense(self) -> bool:
@@ -121,6 +124,7 @@ def read_regulators(
                 frozenset(nets("ignore_nets")),
                 frozenset(nets("sensitive_nets")),
                 tuple(_rows(static, intent, e, "input_caps")),
+                str(e["inductor_shielding"]) if e.get("inductor_shielding") in SHIELDINGS else None,
             )
         )
     return sorted(out, key=lambda r: r.id)
