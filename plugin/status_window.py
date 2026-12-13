@@ -102,10 +102,27 @@ def status_model(setting, desktop, daemon_info, health, status, plugin_version, 
         "setting": setting,
         "setting_label": HOST_LABELS.get(setting),
         "mismatch": differs,
+        "mismatch_text": mismatch_text(differs, host, version, app_version, setting),
         "can_stop": running and not older,
         "app_text": APP_TEXT.format(version=app_version) if desktop else None,
         "plugin_text": PLUGIN_TEXT.format(version=plugin_version or "as installed in KiCad"),
     }
+
+
+def mismatch_text(differs, host, version, app_version, setting):
+    """The page's sentence about a daemon that does not fit: it names versions only where they differ."""
+    if differs is None:
+        return None
+    running = HOST_LABELS.get(host, HOST_LABELS["unknown"])
+    if differs == "version":
+        return (
+            f"The running copperlint ({running}) is version {version}; "
+            f"the desktop app is version {app_version}."
+        )
+    text = f"The running copperlint comes from the {running}, but you chose the {HOST_LABELS[setting]}."
+    if setting == "app" and app_version and version != app_version:
+        text += f" It is version {version}; the desktop app is version {app_version}."
+    return text
 
 
 def plugin_version():
@@ -292,8 +309,7 @@ function render(s) {{
   if (s.view === "first_run") top.append(el("p", "Who should run copperlint's background program?"),
     el("p", s.app_text), el("p", s.plugin_text), el("p", s.later));
   if (s.view === "no_app") top.append(el("div", "The desktop app is not installed.", "box"));
-  if (s.view === "mismatch") top.append(el("div", "The running copperlint (" + s.host_label + ", version " +
-    s.daemon_version + ") is not the one you chose (" + s.setting_label + ").", "box"),
+  if (s.view === "mismatch") top.append(el("div", s.mismatch_text, "box"),
     el("p", s.app_text), el("p", s.plugin_text), el("p", s.later));
   const row = (k, v) => rows.append(el("dt", k), el("dd", v));
   row("Background program", s.running ? "running" : "not running");

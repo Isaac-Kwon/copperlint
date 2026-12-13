@@ -103,6 +103,21 @@ pub fn host_label(host: &str) -> &'static str {
     }
 }
 
+/// The question for [`Action::MismatchApp`]: it names the version only where the versions differ.
+pub fn mismatch_app_text(host: &str, version: &str, app_version: &str) -> String {
+    let set_to = "copperlint is set to use the desktop app's background program";
+    let from = host_label(host);
+    if version == app_version {
+        format!("{set_to}, but the one from the {from} is running.")
+    } else if host == "app" {
+        format!("{set_to} (version {app_version}), but the running one is version {version}.")
+    } else {
+        format!(
+            "{set_to} (version {app_version}), but version {version} from the {from} is running."
+        )
+    }
+}
+
 pub fn window_title(
     setting: Option<HostChoice>,
     daemon: Option<(&str, &str)>,
@@ -192,6 +207,17 @@ mod tests {
         let mode = Mode::AfterSwitch;
         assert_eq!(decide(mode, APP, Some(&daemon), V), Action::WaitForExit);
         assert_eq!(decide(mode, APP, None, V), Action::StartSidecar);
+    }
+
+    #[test]
+    fn mismatch_text_says_only_what_differs() {
+        let same = mismatch_app_text("plugin", V, V);
+        assert!(same.ends_with("but the one from the KiCad plugin is running."));
+        assert!(!same.contains(V));
+        let version = mismatch_app_text("app", "0.1.0", V);
+        assert!(version.ends_with("(version 0.2.0), but the running one is version 0.1.0."));
+        let both = mismatch_app_text("plugin", "0.1.0", V);
+        assert!(both.ends_with("but version 0.1.0 from the KiCad plugin is running."));
     }
 
     #[test]

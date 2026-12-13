@@ -1,5 +1,5 @@
 ---
-translates: c60cf36d6815
+translates: 0bdd392c87b9
 ---
 
 # Desktop-App (Windows)
@@ -110,6 +110,8 @@ Leerlaufzeit weiter. Das Menü **copperlint** der App enthält *Open in the brow
   *Check for updates on start* im Menü **copperlint**; *Check for updates...* dort prüft auf Wunsch.
 - Nichts wird ohne Nachfrage installiert: Sie wählen **Install now** oder **Later**. Ist copperlint in Benutzung,
   können Sie **Update on next start** wählen.
+  Bei diesem Start installiert die App es, bevor sie den Daemon startet. Läuft bereits ein Daemon, fragt die App
+  zuerst (**Install now** oder **Later**). Ein beschäftigter Daemon wird nie gestoppt.
 - Updates sind signiert, und die App lehnt einen Download ab, dessen Signatur nicht passt. Bei einem Build ohne
   Update-Schlüssel sind Updates abgeschaltet.
 - Update-Prüfung und Download sind neben dem LLM-Endpunkt, den Sie selbst konfigurieren, die einzigen ausgehenden

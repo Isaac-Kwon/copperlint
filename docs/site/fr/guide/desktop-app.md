@@ -1,5 +1,5 @@
 ---
-translates: c60cf36d6815
+translates: 0bdd392c87b9
 ---
 
 # Application de bureau (Windows)
@@ -113,6 +113,8 @@ habituel. Le menu **copperlint** de l'application contient *Open in the browser*
   le voulez.
 - Rien n'est installé sans demander : vous choisissez **Install now** ou **Later**. Si copperlint est en cours
   d'utilisation, vous pouvez choisir **Update on next start**.
+  À ce démarrage, l'application l'installe avant de lancer le démon. Si un démon tourne déjà, elle demande d'abord
+  (**Install now** ou **Later**). Un démon occupé n'est jamais arrêté.
 - Les mises à jour sont signées, et l'application refuse un téléchargement dont la signature ne correspond pas. Une
   build sans clé de mise à jour a les mises à jour désactivées.
 - La vérification et le téléchargement des mises à jour sont les seules requêtes sortantes de l'application, en dehors

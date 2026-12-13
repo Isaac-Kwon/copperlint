@@ -4,7 +4,7 @@ use crate::dialogs;
 use crate::shell::Shell;
 use copperlint_desktop::client::{self, Shutdown};
 use copperlint_desktop::files::DaemonInfo;
-use copperlint_desktop::update::{Connections, Freed, Release};
+use copperlint_desktop::update::{AtStart, Connections, Freed, Release};
 use copperlint_desktop::{files, log, update};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -16,15 +16,23 @@ pub enum Why {
     /// The check after start: silent unless there is an update.
     Start,
     Menu,
-    /// The user asked earlier to install at the next start.
+    /// The user asked earlier to install at the next start, and no daemon runs yet.
     Pending,
+    /// The same, but a daemon was already up: ask before installing.
+    PutOff,
 }
 
 static RUNNING: AtomicBool = AtomicBool::new(false);
+static PENDING_TRIED: AtomicBool = AtomicBool::new(false);
 
 pub fn after_window(app: &AppHandle) {
-    if files::read_settings(&app.state::<Shell>().paths).update_check {
-        check(app, Why::Start);
+    let settings = files::read_settings(&app.state::<Shell>().paths);
+    let put_off = settings.pending_update.is_some();
+    let tried = PENDING_TRIED.load(Ordering::SeqCst);
+    match update::at_start(put_off, tried, settings.update_check) {
+        AtStart::PutOff => check(app, Why::PutOff),
+        AtStart::Check => check(app, Why::Start),
+        AtStart::Nothing => {}
     }
 }
 
@@ -32,6 +40,7 @@ pub fn after_window(app: &AppHandle) {
 pub fn pending(app: &AppHandle) {
     let settings = files::read_settings(&app.state::<Shell>().paths);
     if settings.pending_update.is_some() {
+        PENDING_TRIED.store(true, Ordering::SeqCst);
         check(app, Why::Pending);
     }
 }
@@ -99,7 +108,7 @@ fn check_once(app: &AppHandle, why: Why) {
             log::line(&format!("update: {host} none"));
             match why {
                 Why::Menu => dialogs::info(app, "copperlint is up to date."),
-                Why::Pending => set_pending(app, None),
+                Why::Pending | Why::PutOff => set_pending(app, None),
                 Why::Start => {}
             }
         }
@@ -110,9 +119,19 @@ fn check_once(app: &AppHandle, why: Why) {
                 return;
             }
             let notes = update::short_notes(found.body.as_deref().unwrap_or_default());
-            let text = format!("copperlint {} is available.\n\n{notes}", found.version);
+            let put_off = if why == Why::PutOff {
+                " You chose to install it at this start."
+            } else {
+                ""
+            };
+            let text = format!(
+                "copperlint {} is available.{put_off}\n\n{notes}",
+                found.version
+            );
             if dialogs::confirm(app, &text, "Install now", "Later") {
                 install(app, found, why);
+            } else if why == Why::PutOff {
+                set_pending(app, None);
             }
         }
         Err(error) => {

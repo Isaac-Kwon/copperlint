@@ -9,6 +9,27 @@ pub fn is_configured(pubkey: &str) -> bool {
     !pubkey.trim().is_empty()
 }
 
+/// What to do about updates once the window is up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AtStart {
+    /// Offer to install the update that was put off.
+    PutOff,
+    Check,
+    Nothing,
+}
+
+/// `tried`: this run already went for the put-off update, before it started the daemon. A put-off
+/// update is offered even with the check on start switched off: the user asked for it.
+pub fn at_start(put_off: bool, tried: bool, check_on_start: bool) -> AtStart {
+    if put_off && !tried {
+        AtStart::PutOff
+    } else if check_on_start {
+        AtStart::Check
+    } else {
+        AtStart::Nothing
+    }
+}
+
 /// The first 600 characters of the release notes.
 pub fn short_notes(notes: &str) -> String {
     notes.chars().take(600).collect()
@@ -160,6 +181,18 @@ mod tests {
             "Reqwest"
         );
         assert_eq!(error_kind("ReleaseNotFound"), "ReleaseNotFound");
+    }
+
+    #[test]
+    fn a_put_off_update_is_offered_when_the_daemon_was_already_up() {
+        for check_on_start in [false, true] {
+            assert_eq!(at_start(true, false, check_on_start), AtStart::PutOff);
+        }
+        // Already gone for before the daemon started: not asked about a second time as put off.
+        assert_eq!(at_start(true, true, true), AtStart::Check);
+        assert_eq!(at_start(true, true, false), AtStart::Nothing);
+        assert_eq!(at_start(false, false, true), AtStart::Check);
+        assert_eq!(at_start(false, false, false), AtStart::Nothing);
     }
 
     #[test]

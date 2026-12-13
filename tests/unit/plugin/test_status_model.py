@@ -63,6 +63,19 @@ def test_mismatch_and_choice_views() -> None:
     assert model(setting="app", desktop=None)["view"] == "no_app"
 
 
+def test_mismatch_text_names_versions_only_where_they_differ() -> None:
+    same = model(setting="plugin")["mismatch_text"]
+    assert same == "The running copperlint comes from the desktop app, but you chose the KiCad plugin."
+    host = {**STATUS, "host": "plugin"}
+    assert "0.2.0" not in model(status=host)["mismatch_text"]
+    both = model(status={**host, "version": "0.1.0"})["mismatch_text"]
+    assert both.endswith("It is version 0.1.0; the desktop app is version 0.2.0.")
+    version = model(status={**STATUS, "version": "0.1.0"})["mismatch_text"]
+    assert version.startswith("The running copperlint (desktop app) is version 0.1.0;")
+    assert version.endswith("the desktop app is version 0.2.0.")
+    assert model()["mismatch_text"] is None
+
+
 def test_older_daemon_has_no_stop() -> None:
     m = model(
         status=None, health={"instance_id": "x", "version": "0.1.0"}, daemon_info={**INFO, "host": "unknown"}
