@@ -3,6 +3,7 @@ name: ci
 on:
   push:
   pull_request:
+  workflow_dispatch:
 
 jobs:
   gates:
@@ -82,3 +83,71 @@ jobs:
         env:
           HYPOTHESIS_PROFILE: thorough
         run: uv run --no-sync pytest tests/native -q
+
+  changes:
+    # Says whether the slow desktop job below has anything to check.
+    name: changed files
+    runs-on: ubuntu-latest
+    outputs:
+      desktop: ${{ steps.diff.outputs.desktop }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - id: diff
+        shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          desktop=true
+          # a run by hand, a new branch or a rewritten history has no base to compare with: build then
+          if [ "$GITHUB_EVENT_NAME" != "workflow_dispatch" ] && git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            git diff --name-only "$BASE...HEAD" > changed.txt
+            paths='^(desktop/|packaging/|scripts/build_(sidecar|desktop)\.py|src/copperlint/daemon/(browser|desktop|runtime)\.py|THIRD_PARTY_NOTICES|\.github/workflows/(ci|release)\.yml)'
+            grep -qE "$paths" changed.txt || desktop=false
+          fi
+          echo "desktop=$desktop" >> "$GITHUB_OUTPUT"
+
+  desktop:
+    name: desktop app (windows)
+    needs: changes
+    if: needs.changes.outputs.desktop == 'true'
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          python-version: "3.12"
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-tauri.exe
+          key: tauri-cli-2.13.1-${{ runner.os }}
+
+      - name: Install the Tauri command line
+        run: test -f ~/.cargo/bin/cargo-tauri.exe || cargo install tauri-cli --version 2.13.1 --locked
+
+      - name: Install dependencies
+        run: uv sync --locked --group sidecar
+
+      # no signing key here: this checks that the installer builds, hooks included
+      - name: Build the installer
+        run: uv run --no-sync python scripts/build_desktop.py --native
+
+      - name: Tests of the bundled program
+        run: uv run --no-sync pytest -m sidecar -q
+
+      - name: Tests of the app
+        run: cargo test --manifest-path desktop/Cargo.toml --locked
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-installer
+          path: build/desktop/
+          if-no-files-found: error
