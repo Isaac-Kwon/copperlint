@@ -429,12 +429,7 @@ fn flow(app: &AppHandle, mut mode: Mode) {
             }
             (Action::AskWindow, Some(info)) => return ask_app_window(app, &info),
             (Action::MismatchApp, Some(info)) => {
-                let text = format!(
-                    "copperlint is set to use the desktop app's background program (version \
-                     {APP_VERSION}), but version {} from the {} is running.",
-                    info.version,
-                    decide::host_label(&info.host)
-                );
+                let text = decide::mismatch_app_text(&info.host, &info.version, APP_VERSION);
                 let labels = [
                     "Switch: stop it and start the app's",
                     "Open it in the browser",
