@@ -161,9 +161,10 @@ pub fn mcp_connections(sidecar: &Path) -> Connections {
     })
 }
 
-/// End them. `true` when none is left.
-pub fn close_mcp_connections(sidecar: &Path) -> bool {
-    run_connections(sidecar, &["--close"]).is_ok_and(|out| out.status.success())
+/// End those with these process ids and no others. `true` when none of them is left.
+pub fn close_mcp_connections(sidecar: &Path, pids: &[u32]) -> bool {
+    let pids: Vec<String> = pids.iter().map(u32::to_string).collect();
+    run_connections(sidecar, &["--close", &pids.join(",")]).is_ok_and(|out| out.status.success())
 }
 
 /// Start the bundled daemon and wait (30 s at most) until it answers.

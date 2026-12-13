@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 from copperlint.daemon import mcp_processes as m
@@ -42,7 +44,39 @@ def test_the_description_counts_and_names_the_parents() -> None:
     assert m.describe(two) == "2 MCP connections (copperlint.exe mcp-stdio), started by claude.exe"
 
 
+def test_only_the_named_connections_may_be_ended() -> None:
+    found = [proc(10, "mcp-stdio"), proc(11, "mcp-stdio")]
+    assert m.approved(found, m.parse_pids("11,999")) == [found[1]]
+    for bad in ("", "0", "-1", "1,", "all", "copperlint.exe"):
+        with pytest.raises(ValueError):
+            m.parse_pids(bad)
+
+
+@pytest.mark.parametrize("host", ["app", "plugin", "cli"])
+@pytest.mark.parametrize(
+    ("answer", "busy"),
+    [({"busy": True}, True), ({"busy": False}, False), ({}, True), (OSError("no"), True)],
+)
+def test_a_busy_daemon_of_any_host_refuses(
+    monkeypatch: pytest.MonkeyPatch, host: str, answer: dict[str, bool] | OSError, busy: bool
+) -> None:
+    def call(*args: object) -> dict[str, bool]:
+        if isinstance(answer, OSError):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(m, "read_info", lambda paths: SimpleNamespace(host=host))
+    monkeypatch.setattr(m.client, "health", lambda info: {})
+    monkeypatch.setattr(m.client, "call", call)
+    assert m._daemon_busy() is busy  # noqa: SLF001
+
+
+def test_no_daemon_is_not_busy(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(m, "read_info", lambda paths: None)
+    assert m._daemon_busy() is False  # noqa: SLF001
+
+
 def test_from_source_nothing_is_listed_or_closed(capsys: pytest.CaptureFixture[str]) -> None:
     # the executable is then the Python interpreter, which must never be treated as this program
-    assert m.cmd_mcp_connections(close=True) == m.EXIT_ERROR
+    assert m.cmd_mcp_connections(close=frozenset({1})) == m.EXIT_ERROR
     assert capsys.readouterr().out == ""

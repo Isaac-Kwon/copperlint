@@ -1,5 +1,6 @@
 //! The parts of updating that need no window.
 
+use crate::client::Shutdown;
 use crate::files::{self, DaemonInfo};
 use std::path::Path;
 
@@ -41,7 +42,7 @@ pub struct Status {
 pub enum Connections {
     None,
     Found {
-        count: u64,
+        pids: Vec<u32>,
         /// For a dialog: how many, and what started them.
         text: String,
     },
@@ -51,19 +52,26 @@ pub enum Connections {
 }
 
 impl Connections {
-    /// The exit codes of `copperlint mcp-connections`.
+    /// The answer of `copperlint mcp-connections`: its exit code and the line `pids|description`.
     pub fn parse(code: Option<i32>, stdout: &str) -> Self {
         let line = stdout.lines().next().unwrap_or_default().trim();
-        let count = line.split(' ').next().and_then(|n| n.parse().ok());
-        match (code, count) {
-            (Some(0), _) => Self::None,
-            (Some(10), Some(count)) => Self::Found {
-                count,
-                text: line.to_owned(),
-            },
-            (Some(11), _) => Self::Busy,
+        match code {
+            Some(0) => Self::None,
+            Some(10) => Self::found(line).unwrap_or(Self::Unknown),
+            Some(11) => Self::Busy,
             _ => Self::Unknown,
         }
+    }
+
+    fn found(line: &str) -> Option<Self> {
+        let (pids, text) = line.split_once('|')?;
+        Some(Self::Found {
+            pids: pids
+                .split(',')
+                .map(|p| p.parse().ok())
+                .collect::<Option<_>>()?,
+            text: text.to_owned(),
+        })
     }
 }
 
@@ -72,8 +80,8 @@ impl Connections {
 pub enum Release {
     /// Stop the daemon, if it runs, and install.
     Go,
-    /// Ask the person to close the MCP processes named here.
-    Ask(String),
+    /// Ask the person to close the MCP processes named here; only these may then be ended.
+    Ask { text: String, pids: Vec<u32> },
     /// A job or a live session.
     InUse,
     /// The chat in copperlint's window.
@@ -82,7 +90,9 @@ pub enum Release {
     AiTool,
 }
 
-pub fn release(status: Status, connections: &Connections) -> Release {
+/// `status` is of the app's own daemon. `other_busy`: a daemon run by somebody else, which the
+/// connections may be using, has a job or a transaction.
+pub fn release(status: Status, other_busy: bool, connections: &Connections) -> Release {
     if status.busy || status.live_sessions > 0 || *connections == Connections::Busy {
         return Release::InUse;
     }
@@ -90,13 +100,41 @@ pub fn release(status: Status, connections: &Connections) -> Release {
         return Release::Chat;
     }
     match connections {
+        Connections::Found { .. } if other_busy => Release::InUse,
         // More sessions than processes here: something else is connected too.
-        Connections::Found { count, text } if status.mcp_clients <= *count => {
-            Release::Ask(text.clone())
+        Connections::Found { pids, text } if status.mcp_clients <= pids.len() as u64 => {
+            Release::Ask {
+                text: text.clone(),
+                pids: pids.clone(),
+            }
         }
         Connections::Found { .. } => Release::AiTool,
         _ if status.mcp_clients > 0 => Release::AiTool,
         _ => Release::Go,
+    }
+}
+
+/// How far making the program free for the installer came.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Freed {
+    Yes,
+    /// The daemon did not stop. Nothing was closed.
+    NotStopped(Shutdown),
+    NotClosed,
+}
+
+/// The daemon stops first, only when idle; the approved connections are ended only after that.
+pub fn free_program(
+    stop: impl FnOnce() -> Shutdown,
+    approved: Option<&[u32]>,
+    close: impl FnOnce(&[u32]) -> bool,
+) -> Freed {
+    match stop() {
+        Shutdown::Accepted => match approved {
+            Some(pids) if !close(pids) => Freed::NotClosed,
+            _ => Freed::Yes,
+        },
+        refused => Freed::NotStopped(refused),
     }
 }
 
@@ -118,18 +156,23 @@ mod tests {
 
     #[test]
     fn connection_answers() {
-        let line = "2 MCP connections (copperlint.exe mcp-stdio), started by claude.exe";
+        let text = "2 MCP connections (copperlint.exe mcp-stdio), started by claude.exe";
         let found = Connections::Found {
-            count: 2,
-            text: line.to_owned(),
+            pids: vec![812, 4020],
+            text: text.to_owned(),
         };
-        assert_eq!(Connections::parse(Some(10), &format!("{line}\r\n")), found);
+        assert_eq!(
+            Connections::parse(Some(10), &format!("812,4020|{text}\r\n")),
+            found
+        );
         assert_eq!(Connections::parse(Some(0), ""), Connections::None);
         assert_eq!(Connections::parse(Some(11), "busy"), Connections::Busy);
         for (code, out) in [
             (Some(2), "usage"),
             (Some(10), ""),
-            (Some(12), line),
+            (Some(10), "x|y"),
+            (Some(10), "|y"),
+            (Some(12), "1|y"),
             (None, ""),
         ] {
             assert_eq!(Connections::parse(code, out), Connections::Unknown);
@@ -146,40 +189,76 @@ mod tests {
         };
         let idle = Status::default();
         let found = Connections::Found {
-            count: 1,
+            pids: vec![7],
             text: "1 MCP connection".to_owned(),
         };
-        let ask = Release::Ask("1 MCP connection".to_owned());
+        let ask = Release::Ask {
+            text: "1 MCP connection".to_owned(),
+            pids: vec![7],
+        };
         let none = Connections::None;
         let cases = [
-            (idle, &none, Release::Go),
-            (idle, &Connections::Unknown, Release::Go),
+            (idle, false, &none, Release::Go),
+            (idle, false, &Connections::Unknown, Release::Go),
             // No daemon, or a shim that has not said hello yet: still asked about.
-            (idle, &found, ask.clone()),
-            (status(false, 0, 1, 0), &found, ask),
+            (idle, false, &found, ask.clone()),
+            (status(false, 0, 1, 0), false, &found, ask),
             // A job or a live session is never closed.
-            (status(true, 0, 1, 0), &found, Release::InUse),
-            (status(false, 1, 1, 0), &found, Release::InUse),
-            (idle, &Connections::Busy, Release::InUse),
+            (status(true, 0, 1, 0), false, &found, Release::InUse),
+            (status(false, 1, 1, 0), false, &found, Release::InUse),
+            (idle, false, &Connections::Busy, Release::InUse),
+            // Somebody else's daemon is working: it matters only if there is something to close.
+            (idle, true, &found, Release::InUse),
+            (idle, true, &none, Release::Go),
             // The chat is not an AI tool, and closing processes would not end it.
-            (status(false, 0, 1, 1), &none, Release::Chat),
-            (status(false, 0, 2, 1), &found, Release::Chat),
+            (status(false, 0, 1, 1), false, &none, Release::Chat),
+            (status(false, 0, 2, 1), false, &found, Release::Chat),
             // Somebody else is connected: nothing of ours is closed for nothing.
-            (status(false, 0, 2, 0), &found, Release::AiTool),
-            (status(false, 0, 1, 0), &none, Release::AiTool),
+            (status(false, 0, 2, 0), false, &found, Release::AiTool),
+            (status(false, 0, 1, 0), false, &none, Release::AiTool),
             (
                 status(false, 0, 1, 0),
+                false,
                 &Connections::Unknown,
                 Release::AiTool,
             ),
         ];
-        for (status, connections, want) in cases {
+        for (status, other, connections, want) in cases {
             assert_eq!(
-                release(status, connections),
+                release(status, other, connections),
                 want,
-                "{status:?} {connections:?}"
+                "{status:?} {other} {connections:?}"
             );
         }
+    }
+
+    #[test]
+    fn nothing_is_closed_unless_the_daemon_stopped() {
+        for refused in [Shutdown::Busy(1), Shutdown::Failed] {
+            let got = free_program(|| refused, Some(&[7]), |_| panic!("closed"));
+            assert_eq!(got, Freed::NotStopped(refused));
+        }
+        let mut order = Vec::new();
+        let log = std::cell::RefCell::new(&mut order);
+        let stop = || {
+            log.borrow_mut().push("stop".to_owned());
+            Shutdown::Accepted
+        };
+        let got = free_program(stop, Some(&[7, 9]), |pids| {
+            log.borrow_mut().push(format!("close {pids:?}"));
+            true
+        });
+        assert_eq!(got, Freed::Yes);
+        assert_eq!(order, ["stop", "close [7, 9]"]);
+        let accepted = || Shutdown::Accepted;
+        assert_eq!(
+            free_program(accepted, None, |_| panic!("closed")),
+            Freed::Yes
+        );
+        assert_eq!(
+            free_program(accepted, Some(&[7]), |_| false),
+            Freed::NotClosed
+        );
     }
 
     #[test]

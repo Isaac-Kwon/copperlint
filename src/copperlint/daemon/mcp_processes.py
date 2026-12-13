@@ -52,6 +52,19 @@ def select_mcp(processes: Iterable[Proc], program: str, own_pid: int) -> list[Pr
     return sorted(found, key=lambda p: p.pid)
 
 
+def parse_pids(text: str) -> frozenset[int]:
+    """``--close`` takes the process ids that the person was asked about: ``"812,4020"``."""
+    pids = frozenset(int(part) for part in text.split(","))
+    if min(pids) <= 0:
+        raise ValueError(text)
+    return pids
+
+
+def approved(found: Iterable[Proc], pids: frozenset[int]) -> list[Proc]:
+    """The connections of ``found`` that may be ended: those the person was asked about, no others."""
+    return [p for p in found if p.pid in pids]
+
+
 def describe(found: Sequence[Proc]) -> str:
     """One line for a dialog; it starts with the number of connections."""
     n = len(found)
@@ -61,16 +74,19 @@ def describe(found: Sequence[Proc]) -> str:
 
 
 def _daemon_busy() -> bool:
+    """Whether the daemon the connections use, whoever hosts it, has a job or a transaction. One that answers
+    but cannot say counts as busy."""
     info = read_info(Paths.from_env())
-    if info is None or info.host != "app" or client.health(info) is None:
+    if info is None or client.health(info) is None:
         return False
     try:
-        return client.call(info, "GET", "/api/v1/status").get("busy") is True
+        return client.call(info, "GET", "/api/v1/status").get("busy") is not False
     except (OSError, http.client.HTTPException, client.DaemonHttpError):
-        return False  # stopping the daemon asks it again
+        return True
 
 
-def cmd_mcp_connections(close: bool) -> int:
+def cmd_mcp_connections(close: frozenset[int] | None) -> int:
+    """List (``close`` is None: ``pids|description``) or end the connections with the ids in ``close``."""
     if sys.platform != "win32" or not is_frozen():
         print("error: only the installed Windows program has connections to close", file=sys.stderr)
         return EXIT_ERROR
@@ -78,17 +94,19 @@ def cmd_mcp_connections(close: bool) -> int:
 
     program = os.path.realpath(sys.executable)
     found = select_mcp(win_processes.running(program), program, os.getpid())
+    if close is not None:
+        found = approved(found, close)
     if not found:
         return EXIT_NONE
     if _daemon_busy():
         print("busy")
         return EXIT_BUSY
-    if not close:
-        print(describe(found))
+    if close is None:
+        print(f"{','.join(str(p.pid) for p in found)}|{describe(found)}")
         return EXIT_FOUND
     for proc in found:
         win_processes.terminate(proc.pid, program)
-    left = select_mcp(win_processes.running(program), program, os.getpid())
+    left = approved(select_mcp(win_processes.running(program), program, os.getpid()), close)
     if left:
         print(describe(left))
         return EXIT_LEFT
