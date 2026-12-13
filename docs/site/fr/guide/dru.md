@@ -1,5 +1,5 @@
 ---
-translates: 4bdd619affa4
+translates: b127d9bed565
 ---
 
 # Règles personnalisées KiCad (`.kicad_dru`)
@@ -18,6 +18,8 @@ l'ingénieur a approuvé. Par défaut, le bloc géré est affiché.
 - `--out OUT` écrit un fichier de règles ailleurs (fusionné à l'aide des marqueurs s'il existe déjà).
 - `--check` exécute `kicad-cli pcb drc` sur une copie temporaire avec les règles et une règle sentinelle, et indique si KiCad
   a chargé le fichier en entier (`kicad-cli` ignore silencieusement un fichier de règles contenant une erreur de syntaxe).
+
+Lorsqu'une classe de réseaux approuvée indique une `voltage_v`, le bloc contient aussi des isolements entre réseaux selon la tension, tirés du tableau d'espacement IPC-2221B : couches internes, et couches externes sans revêtement ou avec le revêtement fixé dans les paramètres approuvés de la règle `HV-SPACE`. La règle de lint HV-SPACE utilise le même tableau. Il s'agit d'espacements fonctionnels, pas de lignes de fuite ni de distances d'isolement de sécurité.
 
 `--copper-oz` et `--delta-t` définissent l'épaisseur de cuivre et l'élévation de température utilisées pour les largeurs de piste calculées à partir du courant.
 Les fichiers `.kicad_pcb` et `.kicad_pro` ne sont jamais modifiés. Codes de sortie : `0` succès, `1` la vérification a détecté que les règles n'ont pas été

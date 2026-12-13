@@ -15,6 +15,11 @@ the engineer approved. By default the managed block is printed.
 - `--check` runs `kicad-cli pcb drc` on a temporary copy with the rules and a canary rule, and tells you whether KiCad
   loaded the whole file (`kicad-cli` silently drops a rules file with a syntax error).
 
+When an approved net class gives a `voltage_v`, the block also holds voltage-based clearances between nets from
+the IPC-2221B spacing table: inner layers, and outer layers uncoated or with the coating set in the approved
+`HV-SPACE` rule parameters. The HV-SPACE lint rule uses the same table. This is functional spacing, not safety
+creepage or clearance.
+
 `--copper-oz` and `--delta-t` choose the copper weight and the temperature rise used for current-derived widths.
 The `.kicad_pcb` and `.kicad_pro` files are never written. Exit codes: `0` fine, `1` the check found the rules not
 loaded, `2` usage or input error.
