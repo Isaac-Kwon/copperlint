@@ -1,0 +1,67 @@
+{
+  "by_rule": {
+    "cost": 0.093427,
+    "count": 1,
+    "instances_checked": 7,
+    "instances_fired": 1
+  },
+  "rule": "ISLAND",
+  "ruleset_entry": {
+    "needs": [
+      "zones"
+    ],
+    "params": {
+      "min_links": {
+        "source": "(heuristic) a pour piece needs at least two distinct ties (pads, vias, tracks) to the rest of its net, so that one failed joint does not float it",
+        "value": 2
+      },
+      "weak_min_area_mm2": {
+        "source": "(heuristic) a pour piece smaller than this is a fragment, not a plane worth tying down twice; no standard gives a number",
+        "value": 20.0
+      }
+    },
+    "priority": "P3",
+    "status": "ran",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 1.0
+  },
+  "violations": [
+    {
+      "at_mm": [
+        100.295,
+        131.401504
+      ],
+      "cost": 0.093427,
+      "fix": [],
+      "hint": "/+5V pour piece of 237.2 mm2 on B.Cu is tied to its net by 1 attachment(s), fewer than 2 wanted: add a via or a track to the main copper.",
+      "id": "ISLAND:969956692d6d",
+      "ids": [
+        "/00000000-0000-0000-0000-00005c2ff5d5"
+      ],
+      "limit": 20.0,
+      "limit_source": {
+        "keys": [
+          "net:/+5V"
+        ],
+        "layer": "default",
+        "param": "weak_min_area_mm2"
+      },
+      "measured": 237.190596,
+      "nets": [
+        "/+5V"
+      ],
+      "pins": [
+        "U3.9"
+      ],
+      "priority": "P3",
+      "refs": [
+        "U3"
+      ],
+      "rule": "ISLAND",
+      "side": "bottom",
+      "tier": "SOFT",
+      "unit": "mm2"
+    }
+  ]
+}

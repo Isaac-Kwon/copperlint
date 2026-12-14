@@ -208,6 +208,59 @@ class KicadCli:
             raise KicadCliError("DRC output has an unexpected shape")
         return DrcRun(report=report, returncode=res.returncode, stdout=res.stdout)
 
+    def refill(self, text: str, *, project_json: str | None = None, timeout_s: float | None = None) -> str:
+        """``text`` with every zone refilled: ``pcb drc --refill-zones --save-board`` on a temporary copy with
+        a copperlint project (``project_json``: e.g. to carry the net classes). Returns the saved board text
+        with the input's line endings. The caller's files are never touched."""
+        return self.refill_drc(text, project_json=project_json, timeout_s=timeout_s)[0]
+
+    def refill_drc(
+        self, text: str, *, project_json: str | None = None, timeout_s: float | None = None
+    ) -> tuple[str, DrcRun]:
+        """``refill`` plus the DRC report of the refilled board (every check, as ``run_drc``)."""
+        size_mb = len(text) / 1e6
+        limit = timeout_s if timeout_s is not None else DRC_BASE_TIMEOUT_S + DRC_PER_MB_TIMEOUT_S * size_mb
+        with tempfile.TemporaryDirectory(prefix="copperlint-refill-") as tmp:
+            work = Path(tmp)
+            copy = work / "board.kicad_pcb"
+            copy.write_bytes(text.encode("utf-8"))
+            pj = project_json if project_json is not None else minimal_project_json()
+            (work / "board.kicad_pro").write_text(pj, encoding="utf-8")
+            out = work / "drc.json"
+            res = self._run(
+                [
+                    "pcb",
+                    "drc",
+                    "--refill-zones",
+                    "--save-board",
+                    "--format",
+                    "json",
+                    "--severity-all",
+                    "--units",
+                    "mm",
+                    "-o",
+                    out,
+                    copy,
+                ],
+                timeout_s=limit,
+            )
+            if res.returncode == 3 or not out.is_file():
+                raise KicadCliError(
+                    f"kicad-cli could not refill the zones (exit {res.returncode}): {res.stdout[-300:]}"
+                )
+            saved = copy.read_bytes().decode("utf-8")
+            try:
+                report = json.loads(out.read_text(encoding="utf-8"))
+            except ValueError as exc:
+                raise KicadCliError(f"DRC output is not JSON: {exc}") from exc
+        if not isinstance(report, dict):
+            raise KicadCliError("DRC output has an unexpected shape")
+        # kicad-cli writes the platform's line ending; keep the input's so the copy does not depend on the OS
+        saved = saved.replace("\r\n", "\n")
+        if "\r\n" in text:
+            saved = saved.replace("\n", "\r\n")
+        return saved, DrcRun(report=report, returncode=res.returncode, stdout=res.stdout)
+
     def export_pos(self, board: Path) -> list[PosRow]:
         """Footprint positions as kicad-cli prints them (mm, Y negated). Cross-check only."""
         with tempfile.TemporaryDirectory(prefix="copperlint-pos-") as tmp:

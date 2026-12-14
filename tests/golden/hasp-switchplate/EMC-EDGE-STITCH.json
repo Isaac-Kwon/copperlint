@@ -1,0 +1,39 @@
+{
+  "by_rule": null,
+  "rule": "EMC-EDGE-STITCH",
+  "ruleset_entry": {
+    "needs": [
+      "vias",
+      "zones"
+    ],
+    "params": {
+      "band_mm": {
+        "source": "(heuristic) how far inside the outline a pour counts as reaching the edge and a via counts as part of its fence",
+        "value": 2.0
+      },
+      "er": {
+        "source": "relative permittivity for the wavelength (FR-4 laminate, as the stack-up default)",
+        "value": 4.2
+      },
+      "max_freq_mhz": {
+        "source": "highest frequency of concern (a declaration of the board, not a number to guess); 0 = not given, then the rule needs pitch_mm",
+        "value": 0.0
+      },
+      "pitch_mm": {
+        "source": "fence via pitch; 0 = lambda / 20 of max_freq_mhz (lambda = c / (f * sqrt(er)); about 3 mm at 2.45 GHz on FR-4; the common rule of thumb for a stitching fence, candidates-citations M31 / A23)",
+        "value": 0.0
+      },
+      "sample_mm": {
+        "source": "(heuristic) step of the walk along the outline and of the pour raster",
+        "value": 0.5
+      }
+    },
+    "priority": "P3",
+    "reason": "neither max_freq_mhz nor pitch_mm is given for the board",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 1.0
+  },
+  "violations": []
+}

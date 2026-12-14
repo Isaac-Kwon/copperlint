@@ -1,5 +1,5 @@
 ---
-translates: c19b92d3ce08
+translates: ef6d5548cdaf
 ---
 
 # Lint und Berichte
@@ -61,5 +61,6 @@ fügt einen `kicad-cli`-Export als Hintergrundebene hinzu.
 
 ## Weitere Befehle
 
+- `copperlint pour` und `copperlint refill` schreiben Ground-Pours in eine separate Kopie des Boards, und die Ground-Plane-Regeln beurteilen sie; siehe [Ground-Planes](ground.md).
 - `copperlint facts BOARD` gibt die aus dem Board abgeleiteten Fakten (Netzarten, Bauteilrollen, Abblock-Kandidaten) als JSON aus.
 - `copperlint view REPORT` und `copperlint app` öffnen den [Berichts-Viewer und das Dashboard](plugin-dashboard.md).

@@ -298,7 +298,12 @@ def test_perturbation_cut_across_the_inner_plane_adds_one_slot() -> None:
     cut = rows(dataclasses.replace(res.routing, zones=tuple(zones)))
     assert "RET-PATH" not in base
     assert [(v["measured"], v["nets"]) for v in cut["RET-PATH"]] == [(0.5, ["/SCK/SCL"])]
-    assert {r: v for r, v in cut.items() if r != "RET-PATH"} == base
+    # the cut plane is also a split plane with a weakly tied piece, which PLANE-FRAG and ISLAND report,
+    # and its two halves face the other ground pours as new pieces, which STITCH judges again
+    other = ("RET-PATH", "PLANE-FRAG", "ISLAND", "STITCH")
+    assert {r: v for r, v in cut.items() if r not in other} == {
+        r: v for r, v in base.items() if r not in other
+    }
 
 
 @settings(max_examples=30, deadline=None, suppress_health_check=[HealthCheck.function_scoped_fixture])

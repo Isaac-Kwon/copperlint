@@ -1,0 +1,188 @@
+{
+  "by_rule": {
+    "cost": 31.738804,
+    "count": 4,
+    "instances_checked": 2,
+    "instances_fired": 2
+  },
+  "rule": "PLANE-FRAG",
+  "ruleset_entry": {
+    "needs": [
+      "tracks",
+      "zones"
+    ],
+    "params": {
+      "judge_outer_cuts": {
+        "source": "(heuristic) an outer-layer pour on a board shares the layer with part escapes and routing, so long tracks through it are normal; only inner planes are dedicated references",
+        "value": false
+      },
+      "max_cut_mm": {
+        "source": "(heuristic) most length of another net's track that may run through a ground plane on its own layer; a short crossing at a pad escape is normal, a long run cuts the return path",
+        "value": 5.0
+      },
+      "min_island_mm2": {
+        "source": "(heuristic) a piece of plane smaller than this is a fragment left by clearances, not a split plane",
+        "value": 4.0
+      },
+      "min_plane_share": {
+        "source": "provisional default, as RET-PATH: a layer is a plane of a net only if its plane pours cover at least this share of the board outline area",
+        "value": 0.5
+      }
+    },
+    "priority": "P2",
+    "status": "ran",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": [
+    {
+      "at_mm": [
+        95.0,
+        122.0
+      ],
+      "cost": 27.245616,
+      "fix": [
+        {
+          "args": {
+            "net": "/SENSOR_TRACK",
+            "uuid": "4822364c-6c5c-4852-b86b-60c2f5d139cf"
+          },
+          "tool": "reroute_hint"
+        }
+      ],
+      "hint": "/SENSOR_TRACK runs 133.90 mm through the GND plane on In1.Cu (limit 5.00 mm): move the track to a signal layer.",
+      "id": "PLANE-FRAG:3f7dd00be810",
+      "ids": [],
+      "limit": 5.0,
+      "limit_source": {
+        "keys": [
+          "net:GND"
+        ],
+        "layer": "default",
+        "param": "max_cut_mm"
+      },
+      "measured": 133.898107,
+      "nets": [
+        "/SENSOR_TRACK",
+        "GND"
+      ],
+      "priority": "P2",
+      "refs": [],
+      "rule": "PLANE-FRAG",
+      "tier": "SOFT",
+      "unit": "mm"
+    },
+    {
+      "at_mm": [
+        97.192199,
+        40.737199
+      ],
+      "cost": 1.662223,
+      "fix": [
+        {
+          "args": {
+            "net": "VCC",
+            "uuid": "65d5a631-11b3-4d97-99b0-2c309012af99"
+          },
+          "tool": "reroute_hint"
+        }
+      ],
+      "hint": "VCC runs 8.17 mm through the GND plane on In1.Cu (limit 5.00 mm): move the track to a signal layer.",
+      "id": "PLANE-FRAG:0ffc7936d03b",
+      "ids": [],
+      "limit": 5.0,
+      "limit_source": {
+        "keys": [
+          "net:GND"
+        ],
+        "layer": "default",
+        "param": "max_cut_mm"
+      },
+      "measured": 8.168965,
+      "nets": [
+        "GND",
+        "VCC"
+      ],
+      "priority": "P2",
+      "refs": [],
+      "rule": "PLANE-FRAG",
+      "tier": "SOFT",
+      "unit": "mm"
+    },
+    {
+      "at_mm": [
+        91.05,
+        51.849999
+      ],
+      "cost": 1.491788,
+      "fix": [
+        {
+          "args": {
+            "net": "/EXCITATION",
+            "uuid": "0ad5a977-eb16-4e55-a109-79b76b942d99"
+          },
+          "tool": "reroute_hint"
+        }
+      ],
+      "hint": "/EXCITATION runs 7.33 mm through the GND plane on In2.Cu (limit 5.00 mm): move the track to a signal layer.",
+      "id": "PLANE-FRAG:755292dfec49",
+      "ids": [],
+      "limit": 5.0,
+      "limit_source": {
+        "keys": [
+          "net:GND"
+        ],
+        "layer": "default",
+        "param": "max_cut_mm"
+      },
+      "measured": 7.331365,
+      "nets": [
+        "/EXCITATION",
+        "GND"
+      ],
+      "priority": "P2",
+      "refs": [],
+      "rule": "PLANE-FRAG",
+      "tier": "SOFT",
+      "unit": "mm"
+    },
+    {
+      "at_mm": [
+        94.074,
+        50.038
+      ],
+      "cost": 1.339178,
+      "fix": [
+        {
+          "args": {
+            "net": "Net-(IC1-Pad11)",
+            "uuid": "3798d70c-0414-4fe1-a0ef-e322cc90364c"
+          },
+          "tool": "reroute_hint"
+        }
+      ],
+      "hint": "Net-(IC1-Pad11) runs 6.58 mm through the GND plane on In2.Cu (limit 5.00 mm): move the track to a signal layer.",
+      "id": "PLANE-FRAG:e7cf3dacccba",
+      "ids": [],
+      "limit": 5.0,
+      "limit_source": {
+        "keys": [
+          "net:GND"
+        ],
+        "layer": "default",
+        "param": "max_cut_mm"
+      },
+      "measured": 6.581366,
+      "nets": [
+        "GND",
+        "Net-(IC1-Pad11)"
+      ],
+      "priority": "P2",
+      "refs": [],
+      "rule": "PLANE-FRAG",
+      "tier": "SOFT",
+      "unit": "mm"
+    }
+  ]
+}

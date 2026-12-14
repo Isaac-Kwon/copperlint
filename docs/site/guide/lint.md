@@ -57,5 +57,6 @@ Draws the board, and the findings of a report, as SVG (or PNG). `--focus` crops 
 
 ## Other commands
 
+- `copperlint pour` and `copperlint refill` write ground pours into a separate copy of the board, and the ground-plane rules judge them; see [Ground planes](ground.md).
 - `copperlint facts BOARD` prints the facts derived from the board (net kinds, part roles, decoupling candidates) as JSON.
 - `copperlint view REPORT` and `copperlint app` open the [report viewer and dashboard](plugin-dashboard.md).

@@ -1,0 +1,35 @@
+{
+  "by_rule": null,
+  "rule": "STITCH",
+  "ruleset_entry": {
+    "needs": [
+      "vias",
+      "zones"
+    ],
+    "params": {
+      "edge_margin_mm": {
+        "source": "(heuristic) samples closer than this to the board edge or a cut-out are not judged; a pour is pulled back from the edge by the fab rule anyway",
+        "value": 1.0
+      },
+      "min_overlap_mm2": {
+        "source": "(heuristic) pour islands that face each other over less than this area are not judged; a small overlap carries no cavity of interest",
+        "value": 25.0
+      },
+      "pitch_mm": {
+        "source": "(heuristic) stitching via pitch of a square grid; a point of the overlap is judged against pitch / sqrt(2), the farthest any point lies from the nearest via of such a grid; no standard fixes the pitch (lambda / 20 of the highest frequency of concern is the usual rule of thumb, see EMC-EDGE-STITCH)",
+        "value": 10.0
+      },
+      "sample_mm": {
+        "source": "(heuristic) sampling grid of the overlap; finer than 0.1 mm is raised to what a board can afford",
+        "value": 0.5
+      }
+    },
+    "priority": "P2",
+    "reason": "no ground pours on two copper layers overlap by min_overlap_mm2",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": []
+}

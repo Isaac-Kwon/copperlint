@@ -45,7 +45,7 @@ from copperlint.copper.kernels import (
 )
 from copperlint.copper.values import PadRef
 from copperlint.core.geometry import pad_abs_angle, rotate
-from copperlint.core.model import BoardStatic, PadKind, Placement, Routing, Track
+from copperlint.core.model import BoardStatic, PadKind, Placement, Routing, Track, Via
 from copperlint.solver.evaluate import Pose
 from copperlint.solver.place.config import PlaceConfig
 from copperlint.solver.place.constraints import build_constraints
@@ -330,6 +330,11 @@ class _Obstacles:
         li = self.model.layer_of(t.layer)
         if li is not None:
             self._add(_Item("track", t.net, "new track", a=t.start, b=t.end, width=t.width), (li,))
+
+    def add_via(self, v: Via) -> None:
+        """A via placed earlier in a run: its copper and its hole are obstacles for later items."""
+        self._add(_Item("via", v.net, "new via", a=v.at, b=v.at, width=v.size), self.model.via_span(v))
+        self._add(_Item("via_hole", v.net, "hole of new via", a=v.at, b=v.at, width=v.drill, hole=True), ())
 
     # -- queries -------------------------------------------------------------------------------------
     def _pair_clearance(self, item: _Item, own: NetRule) -> int:

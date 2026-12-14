@@ -42,6 +42,7 @@ rules:
   - {id: STUB, tier: SOFT, stage: routing, milestone: M2, status: implemented}
   - {id: KELVIN, tier: SOFT, stage: routing, milestone: M2, status: implemented}
   - {id: CONGEST, tier: SOFT, stage: placement, milestone: M4, status: planned}
+  # LAYER-ROUTE keeps only bottom-side track length; ground plane cuts and splits are PLANE-FRAG
   - {id: LAYER-ROUTE, tier: SOFT, stage: routing, milestone: M6, status: planned}
   - {id: RET-PATH, tier: SOFT, stage: routing, milestone: M2, status: implemented}
   - {id: IMPEDANCE, tier: SOFT, stage: routing, milestone: M2, status: implemented}
@@ -49,6 +50,8 @@ rules:
   - {id: ACCAP-SYM, tier: SOFT, stage: placement, milestone: M2, status: implemented}
   - {id: RET-VIA, tier: SOFT, stage: routing, milestone: M2, status: implemented}
   - {id: ANTIPAD-WEB, tier: SOFT, stage: routing, milestone: M2, status: implemented}
+  - {id: STITCH, tier: SOFT, stage: routing, milestone: M5, status: implemented}
+  - {id: EMC-EDGE-STITCH, tier: SOFT, stage: routing, milestone: M5, status: implemented}
   - {id: NOISE-IR, tier: SOFT, stage: routing, milestone: M2, status: implemented}
   - {id: NOISE-3W, tier: SOFT, stage: routing, milestone: M4, status: implemented}
   - {id: AN-DIG-UNDER, tier: SOFT, stage: routing, milestone: M4, status: implemented}
@@ -81,6 +84,9 @@ rules:
   - {id: PWR-SW-CLEAR, tier: SOFT, stage: routing, milestone: M4, status: implemented}
   - {id: PWR-SW-SHIELD, tier: SOFT, stage: routing, milestone: M4, status: implemented}
   - {id: PWR-NECK, tier: SOFT, stage: routing, milestone: M4, status: implemented}
+  - {id: ISLAND, tier: SOFT, stage: routing, milestone: M5, status: implemented}
+  - {id: PLANE-FRAG, tier: SOFT, stage: routing, milestone: M5, status: implemented}
+  - {id: GND-POLICY, tier: SOFT, stage: routing, milestone: M5, status: implemented}
   - {id: PWR-IND-CLEAR, tier: SOFT, stage: both, milestone: M4, status: implemented}
   - {id: MS-CLK-ADC, tier: SOFT, stage: routing, milestone: M4, status: implemented}
   - {id: CLK-FANOUT, tier: SOFT, stage: routing, milestone: M4, status: implemented}

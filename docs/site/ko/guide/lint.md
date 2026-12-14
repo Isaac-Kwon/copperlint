@@ -1,5 +1,5 @@
 ---
-translates: c19b92d3ce08
+translates: ef6d5548cdaf
 ---
 
 # 린트와 리포트
@@ -59,5 +59,6 @@ copperlint render BOARD [--report REPORT] [--focus VIOLATION_ID] [--side top|bot
 
 ## 그 밖의 명령
 
+- `copperlint pour`와 `copperlint refill`은 보드의 별도 사본에 그라운드 pour를 기록하고, 그라운드 플레인 룰이 이를 검사합니다. [그라운드 플레인](ground.md)을 참고하세요.
 - `copperlint facts BOARD`는 보드에서 도출한 정보(넷 종류, 부품 역할, 디커플링 후보)를 JSON으로 출력합니다.
 - `copperlint view REPORT`와 `copperlint app`은 [리포트 뷰어와 대시보드](plugin-dashboard.md)를 엽니다.
