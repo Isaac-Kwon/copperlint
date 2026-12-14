@@ -60,6 +60,7 @@ nav:
       - AI chat in the window: guide/ai-chat.md
       - Performance: guide/performance.md
       - KiCad custom rules: guide/dru.md
+      - Ground planes: guide/ground.md
   - Rules: rules/index.md
   - Schemas: schemas/index.md
   - Demo: demo/index.md

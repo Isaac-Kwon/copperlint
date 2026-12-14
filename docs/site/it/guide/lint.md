@@ -1,5 +1,5 @@
 ---
-translates: c19b92d3ce08
+translates: ef6d5548cdaf
 ---
 
 # Lint e report
@@ -60,5 +60,6 @@ Disegna la scheda e le segnalazioni di un report in formato SVG (o PNG). `--focu
 
 ## Altri comandi
 
+- `copperlint pour` e `copperlint refill` scrivono i pour di massa in una copia separata della scheda, e le regole sul piano di massa li giudicano; vedi [Piani di massa](ground.md).
 - `copperlint facts BOARD` stampa in JSON i fatti derivati dalla scheda (tipi di net, ruoli dei componenti, candidati al disaccoppiamento).
 - `copperlint view REPORT` e `copperlint app` aprono il [visualizzatore di report e la dashboard](plugin-dashboard.md).

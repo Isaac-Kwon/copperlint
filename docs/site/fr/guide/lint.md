@@ -1,5 +1,5 @@
 ---
-translates: c19b92d3ce08
+translates: ef6d5548cdaf
 ---
 
 # Lint et rapports
@@ -61,5 +61,6 @@ export `kicad-cli` comme couche d'arrière-plan.
 
 ## Autres commandes
 
+- `copperlint pour` et `copperlint refill` écrivent des remplissages de masse dans une copie séparée de la carte, et les règles de plan de masse les jugent ; voir [Plans de masse](ground.md).
 - `copperlint facts BOARD` affiche en JSON les faits dérivés de la carte (types de nets, rôles des composants, candidats de découplage).
 - `copperlint view REPORT` et `copperlint app` ouvrent la [visionneuse de rapports et le tableau de bord](plugin-dashboard.md).
