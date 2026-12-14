@@ -200,3 +200,21 @@ def test_smoke_committed_boards(name: str) -> None:
     assert a == b and len(a) <= 1
     if a:
         assert a[0].cost is not None and a[0].cost > 0
+
+
+def test_a_pin_of_a_part_off_the_board_is_left_out() -> None:
+    parts = [*two_pads(3 * MM, 0), Part("R3", [("1", 0, 0, "A")], at=(0, 4 * MM))]
+    static, pl, _ = build(parts)
+    on = run(RULE, static, pl)[0][0]
+    assert on.measured == 7 * MM and "off_board" not in on.extra
+    off = run(RULE, static, pl.with_pose(2, x=300 * MM))[0][0]
+    assert off.measured == 3 * MM and off.extra == {"off_board": 1}
+    assert prepared(RULE, static, pl).norm == prepared(RULE, static, pl.with_pose(2, x=300 * MM)).norm  # type: ignore[attr-defined]
+    assert run(RULE, static, pl.with_pose(1, x=300 * MM).with_pose(2, x=300 * MM))[0] == []
+
+
+@settings(max_examples=60, deadline=None, suppress_health_check=[HealthCheck.too_slow])
+@given(st.lists(st.tuples(st.integers(0, 2), st.sampled_from([-300, -100, 0, 5, 100, 300])), max_size=10))
+def test_full_equals_sum_of_deltas_across_the_outline(seq: list[tuple[int, int]]) -> None:
+    static, pl, _ = build([*two_pads(3 * MM, 0), Part("R3", [("1", 0, 0, "A")], at=(0, 4 * MM))])
+    check_deltas(RULE, static, pl, [move_of(pl, r, x=x * MM) for r, x in seq])

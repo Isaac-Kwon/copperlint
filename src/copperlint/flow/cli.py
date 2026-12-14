@@ -19,7 +19,8 @@ from pathlib import Path
 from typing import Any
 
 from copperlint.flow.model import STAGES, evaluate
-from copperlint.flow.state import StateError, load, set_skip
+from copperlint.flow.signoff import drc_items, open_hard
+from copperlint.flow.state import StateError, load_state, set_skip
 
 EXIT_OK = 0
 EXIT_ERROR = 2
@@ -59,6 +60,7 @@ def flow_for_board(
     from copperlint.io.documents import DocStore
     from copperlint.io.kicad_file.reader import ReadError, load_board
     from copperlint.pipeline import PipelineError, default_ruleset, lint_board, overlap_enabled, run_drc
+    from copperlint.rules.allowance import allowance_specs, resolve_allowances
     from copperlint.tools.intent_cli import _context  # pyright: ignore[reportPrivateUsage]
 
     try:
@@ -83,13 +85,22 @@ def flow_for_board(
     except PipelineError:
         res = lint_board(board, fab=fab_spec)
         errors = max(errors, 1)
+    state = load_state(board)
     drc_hard: int | None = None
+    excluded = 0
     if drc:
         rs = default_ruleset()
+        details: dict[str, Any] = {}
         vs, _, _ = run_drc(
-            board, read.static, read.placement, drop_overlap=overlap_enabled(rs, doc or {"attestations": []})
+            board,
+            read.static,
+            read.placement,
+            drop_overlap=overlap_enabled(rs, doc or {"attestations": []}),
+            details=details,
         )
-        drc_hard = sum(1 for v in vs if v.get("tier") == "HARD")
+        allowances = resolve_allowances(read.static, doc or {}, allowance_specs(rs.catalog))
+        kept = allowances.split_drc(vs)[0]
+        drc_hard, excluded = open_hard(drc_items(kept, details), state.drc_exclusions)
     fi = build(
         mode="file",
         board_path=str(board),
@@ -102,7 +113,9 @@ def flow_for_board(
         intent_errors=errors,
         records=DocStore.from_env().records(),
         drc_hard=drc_hard,
-        skipped=load(board),
+        skipped=state.skipped,
+        drc_excluded=excluded,
+        signoff=state.signoff,
     )
     return evaluate(fi)
 

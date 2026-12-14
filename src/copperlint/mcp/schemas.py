@@ -655,7 +655,9 @@ TOOLS: tuple[ToolDef, ...] = (
     ),
     ToolDef(
         "get_components",
-        "Component poses (KiCad board mm, degrees), locks, holds, boxes; by refs or near a point; paged.",
+        "Component poses (KiCad board mm, degrees), locks, holds, boxes; by refs or near a point; paged. "
+        "selected: KiCad's selection (schematic picks count under the project manager; deselects there "
+        "do not).",
         _in(
             {
                 "refs": arr(ref("ref"), maxItems=50),
@@ -667,6 +669,7 @@ TOOLS: tuple[ToolDef, ...] = (
                     },
                     ["x_mm", "y_mm", "radius_mm"],
                 ),
+                "selected": _B,
                 "include_ids": {"type": "boolean", "default": True},
                 "cursor": ref("cursor"),
             }
@@ -674,6 +677,7 @@ TOOLS: tuple[ToolDef, ...] = (
         _out(
             {
                 "state_hash": ref("hash"),
+                "selection": {"type": "object"},
                 "components": arr(
                     obj(
                         {
@@ -693,7 +697,8 @@ TOOLS: tuple[ToolDef, ...] = (
                     )
                 ),
                 "page": ref("page"),
-            }
+            },
+            ["state_hash", "components", "page"],
         ),
     ),
     ToolDef(
@@ -822,17 +827,23 @@ TOOLS: tuple[ToolDef, ...] = (
     ),
     ToolDef(
         "select_in_kicad",
-        "Select and zoom to parts in KiCad (live sessions only).",
+        "Select and zoom to parts in KiCad (live sessions only); cluster: a plan cluster with its "
+        "subgroups; sheet: only that sheet. The schematic shows one sheet at a time.",
         _in(
             {
                 "refs": arr(ref("ref"), maxItems=50),
                 "ids": arr(ref("cid"), maxItems=50),
                 "violation_id": ref("violationId"),
+                "cluster": ref("clusterId"),
+                "sheet": {"type": "string", "minLength": 1, "maxLength": 8},
                 "zoom": {"type": "boolean", "default": True},
             },
-            oneOf=[{"required": ["refs"]}, {"required": ["ids"]}, {"required": ["violation_id"]}],
+            oneOf=[{"required": [k]} for k in ("refs", "ids", "violation_id", "cluster")],
         ),
-        _out({"selected_refs": _STRS, "zoomed": _B}),
+        _out(
+            {"selected_refs": _STRS, "zoomed": _B, "sheets": arr({"type": "object"})},
+            ["selected_refs", "zoomed"],
+        ),
         writes=True,
         idempotent=True,
     ),
@@ -1589,6 +1600,7 @@ STAGE_OF_FLOW: Final[dict[str, tuple[str, ...]]] = {
     "refine": ("placer",),
     "edges": ("placer",),
     "check": ("placer",),
+    "signoff": ("placer",),
 }
 """The profiles a flow stage (``get_flow`` ``current``) needs; a finished board (``current`` null) is the
 placer's (polish and DRC)."""

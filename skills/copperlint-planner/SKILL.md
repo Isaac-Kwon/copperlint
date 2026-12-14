@@ -102,6 +102,8 @@ Groups marked `origin: person` are the person's. Do not change or remove them: `
 `change:` lines in a group note). Pass `override_person: true` only when the person asked you to replace their
 groups. A replace keeps person groups and lists them in `kept_person`. `get_assembly {kind: tree}` shows the
 plan with its parts and the loose parts by sheet; `start: sheets` starts from the schematic sheets.
+`get_components {selected: true}` reads what the person selected in KiCad (a pick in the schematic counts when
+both editors run under the KiCad project manager).
 `select_in_kicad {cluster}` shows a group, and the schematic follows one sheet at a time.
 
 1. **Read first.** The grouping is yours, not the proposer's. Read the project documentation

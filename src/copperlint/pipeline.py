@@ -203,8 +203,10 @@ def run_drc(
     *,
     drop_overlap: bool,
     cli_path: Path | None = None,
+    details: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, int], str]:
-    """DRC on a temporary copy, imported as report violations."""
+    """DRC on a temporary copy, imported as report violations. ``details``, when given, receives ``items``:
+    violation id to the KiCad type and item uuids."""
     from copperlint.io.kicad_file.kicad_cli import KicadCli, KicadCliError
 
     try:
@@ -224,6 +226,8 @@ def run_drc(
     ]
     pads = {pad.uuid: fp.ref for fp in static.footprints for pad in fp.pads if pad.uuid}
     imported = import_drc(run.report, refs, pads, ImportOptions(drop_courtyards_overlap=drop_overlap))
+    if details is not None:
+        details["items"] = imported.items
     return imported.violations, dict(imported.dropped), imported.kicad_version
 
 

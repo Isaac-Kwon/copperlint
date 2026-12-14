@@ -15,6 +15,7 @@ from copperlint.core.geometry import point_in, to_board
 from copperlint.core.model import BoardStatic, Placement
 from copperlint.core.units import nm_to_mm
 from copperlint.flow.model import DEFAULT_ASSEMBLE_MIN_PARTS, AssemblyInputs, EdgeTab, FlowInputs, Mode, Skip
+from copperlint.flow.signoff import Signoff
 from copperlint.intent.entries import as_map, entries_by_ref, priorities_status, status_of
 from copperlint.intent.found import found_placement
 from copperlint.io.documents import DocInfo
@@ -187,6 +188,8 @@ def build(
     skipped: Mapping[str, Skip],
     assembly_path: str | None = None,
     assembly_doc: Mapping[str, Any] | None = None,
+    drc_excluded: int = 0,
+    signoff: Signoff | None = None,
 ) -> FlowInputs:
     """``warnings``: the reader's warning kinds (``outline_missing`` when there is no Edge.Cuts outline).
     ``unlinked`` lists parts with copper on a net but no schematic symbol (logos and mounting holes are not
@@ -229,4 +232,8 @@ def build(
         assemble_min_parts=assemble_min_parts(assembly_doc),
         found_placement=found_placement(intent_doc),
         unlocked=unlocked_count(static, placement),
+        drc_excluded=drc_excluded,
+        signoff=signoff,
+        state_hash=str(report_body.get("state_hash", "")),
+        attestations_hash=str(as_map(report_body.get("inputs")).get("attestations_hash", "")),
     )

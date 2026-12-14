@@ -132,6 +132,9 @@ class BoardSessionService(Protocol):
     def log(self, after_seq: int, limit: int) -> list[JsonDict]: ...
     def job(self, job: str) -> JsonDict: ...
     def selection(self) -> list[str]: ...
+    def kicad_selection(self) -> JsonDict:
+        """``{ids, at, schematic_open}``: the parts selected in KiCad now (live sessions)."""
+        ...
 
     # -- actions (spec section 7; resolved moves in KiCad board coordinates)
     def preview(
@@ -180,7 +183,13 @@ class BoardSessionService(Protocol):
         ...
 
     def select(
-        self, ids: Sequence[str], refs: Sequence[str], violation_id: str | None, zoom: bool
+        self,
+        ids: Sequence[str],
+        refs: Sequence[str],
+        violation_id: str | None,
+        zoom: bool,
+        cluster: str | None = None,
+        sheet: str | None = None,
     ) -> JsonDict: ...
     def lock(self, ids: Sequence[str], actor: str) -> JsonDict: ...
     def lint_now(self) -> JsonDict: ...
@@ -260,9 +269,18 @@ class BoardSessionService(Protocol):
         and the session's held parts on the board."""
         ...
 
+    def write_intent(self, write: Callable[[], JsonDict]) -> JsonDict:
+        """Run a person's ``write`` of the intent file on the session, so that no transaction can begin
+        meanwhile; raises ``transaction_open``, before ``write`` runs, while one is open."""
+        ...
+
     def intent_written(self, path: Path) -> None:
         """The intent file ``path`` was written by the planner tools: adopt it as the session's intent
         file when it had none, read it again and re-lint."""
+        ...
+
+    def note_person(self, event: str, **fields: Any) -> None:
+        """One line in the session log for a person's action made outside the session."""
         ...
 
     # -- human-only operations

@@ -55,9 +55,9 @@ def stage(out: dict[str, Any], sid: str) -> dict[str, Any]:
 def test_a_placed_and_checked_board_has_nothing_left() -> None:
     out = flow(DONE)
     assert out["current"] is None
-    assert {k: v for k, v in status(out).items() if k != "assemble"} == dict.fromkeys(
-        [k for k in status(out) if k != "assemble"], "done"
-    )
+    rest = [k for k in status(out) if k not in ("assemble", "signoff")]
+    assert {k: status(out)[k] for k in rest} == dict.fromkeys(rest, "done")
+    assert status(out)["signoff"] == "optional"
     assert status(out)["assemble"] == "optional"
     assert [s["id"] for s in out["stages"]] == list(STAGES)
     assert "route it in KiCad" in out["next"]

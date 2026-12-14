@@ -293,7 +293,10 @@ export function reduce(model, type, d, now = "") {
       model.instanceId = d.instance_id;
       break;
     case "connection":
-      if (info) info.connection = d.state;
+      if (info) {
+        info.connection = d.state;
+        if (d.schematic_open !== undefined) info.kicad = { ...info.kicad, schematic_open: d.schematic_open };
+      }
       break;
     case "state":
       if (info) {
@@ -648,6 +651,7 @@ export function conditionOf(v, meta) {
 
 export function errorText(err) {
   if (!err) return t("common.request-failed", "Request failed");
+  if (err.code === "transaction_open") return `${t("error.transaction-open", "A transaction is open on this board: commit or roll it back first.")} (${err.code})`;
   const base = err.message || err.code || t("common.request-failed", "Request failed");
   return err.code && !base.includes(err.code) ? `${base} (${err.code})` : base;
 }
@@ -852,6 +856,7 @@ export function stageNames() {
     refine: t("chat.stage-name.refine", "Clear the HARD findings"),
     edges: t("chat.stage-name.edges", "Edge connectors"),
     check: t("chat.stage-name.check", "DRC check"),
+    signoff: t("chat.stage-name.signoff", "Sign-off"),
   };
 }
 
@@ -1736,6 +1741,31 @@ export function planSelectionText(sel) {
     groups ? (groups === 1 ? t("plan.bar.group-one", "1 group") : t("plan.bar.groups", "{n} groups", { n: groups })) : "",
   ].filter(Boolean).join(", ");
   return sel.source === "kicad" ? t("plan.bar.kicad", "Selected in KiCad: {what}, at {at}", { what, at: sel.at ?? "-" }) : t("plan.bar.here", "Picked here: {what}", { what });
+}
+
+/** Whether a `selection` event replaces the picks: follow is on, and KiCad (not copperlint) selected. */
+export function planFollows(data, { on = false, live = false } = {}) {
+  return on && live && data?.origin === "kicad";
+}
+
+/** The schematic hint: until dismissed, and always while no open schematic is known. */
+export function planHintShown({ live = false, open = null, dismissed = false } = {}) {
+  return live && (open !== true || !dismissed);
+}
+
+/**
+ * The parts `ids` of the tree by sheet instance, [{sheet, ids}] in the order they appear, when they lie on more
+ * than one; else []. Parts only on the board belong to no sheet.
+ */
+export function planSheetSelects(rows, ids) {
+  const wanted = new Set(ids);
+  const by = new Map();
+  for (const r of rows) {
+    if (r.t !== "p" || !r.sheet || !wanted.has(planRowId(r))) continue;
+    if (!by.has(r.sheet)) by.set(r.sheet, []);
+    by.get(r.sheet).push(planRowId(r));
+  }
+  return by.size > 1 ? [...by].map(([sheet, list]) => ({ sheet, ids: list })) : [];
 }
 
 /** The counts line of the tree view's head. */

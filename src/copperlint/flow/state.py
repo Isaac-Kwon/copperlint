@@ -27,6 +27,7 @@ from typing import Any, Final, cast
 import yaml
 
 from copperlint.flow.model import SKIPPABLE, STAGES, Skip
+from copperlint.flow.signoff import DrcExclusion, Signoff
 
 STATE_SCHEMA: Final = "copperlint/flow-state@0"
 STATE_RELATIVE: Final = Path("copperlint") / "flow.yaml"
@@ -40,31 +41,6 @@ class StateError(ValueError):
 
 def state_path(board: Path) -> Path:
     return Path(board).resolve().parent / STATE_RELATIVE
-
-
-@dataclass(frozen=True, slots=True)
-class Signoff:
-    """A person's sign-off of one board state."""
-
-    by: str
-    at: str
-    state_hash: str
-    attestations_hash: str
-    counts: Mapping[str, float] = field(default_factory=lambda: {})
-    note: str = ""
-
-
-@dataclass(frozen=True, slots=True)
-class DrcExclusion:
-    """A DRC item a person set aside. ``items`` are KiCad item uuids."""
-
-    id: str
-    type: str
-    refs: tuple[str, ...]
-    items: tuple[str, ...]
-    by: str
-    at: str
-    reason: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -231,6 +207,21 @@ def _write(path: Path, text: str) -> None:
         except OSError:
             pass
         raise
+
+
+def set_signoff(board: Path, signoff: Signoff) -> None:
+    """Record a person's sign-off (the caller checked the name and the state hash)."""
+    state = load_state(board)
+    _write(state_path(board), dumps(state.skipped, signoff, state.drc_exclusions))
+
+
+def set_exclusions(board: Path, exclusions: Sequence[DrcExclusion]) -> None:
+    state = load_state(board)
+    _write(state_path(board), dumps(state.skipped, state.signoff, exclusions))
+
+
+def now() -> str:
+    return _now()
 
 
 def set_skip(

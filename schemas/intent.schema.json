@@ -417,7 +417,10 @@
       "allOf": [
         {"$ref": "#/$defs/entryBase"},
         {"if": {"required": ["allowance"]},
-         "then": {"properties": {"param": {"const": "allow"}, "value": {"const": true}}}}
+         "then": {"properties": {"param": {"const": "allow"}, "value": {"const": true}}}},
+        {"if": {"properties": {"rule": {"const": "VIA-IN-PAD"}, "param": {"const": "required"}},
+                "required": ["rule", "param"]},
+         "then": {"required": ["citations"], "properties": {"citations": {"minItems": 1}}}}
       ],
       "type": "object",
       "required": ["rule", "param", "value", "on"],

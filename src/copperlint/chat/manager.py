@@ -154,7 +154,7 @@ FLOW_STAGE_NOTE = (
 ROLE_STAGES: dict[str, tuple[str, ...]] = {
     "planner": ("parts", "outline", "fab", "datasheets", "plan", "approve"),
     "assembler": ("assemble",),
-    "placer": ("place", "refine", "edges", "check"),
+    "placer": ("place", "refine", "edges", "check", "signoff"),
 }
 """The flow stages whose model a role chat takes while the board is at that stage. A planner chat during
 ``assemble`` keeps its home stage's model: the assembly plan is not written by the assemble stage's model."""

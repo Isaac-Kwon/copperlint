@@ -5,7 +5,8 @@ context per step exactly as the chat does, and measures invalid answers, agreeme
 tokens and latency. It touches no board, no daemon and no KiCad. The endpoint rules are the chat's: this
 machine, a Tailscale peer or https; plain http to another host only with ``--allow-http``.
 
-``record`` needs the assembly runner, which is another branch; for now it only says so.
+``record`` writes such a step log from an offline run on a copy of a board, with every option of every step
+scored by a roll-out (``copperlint.asm_record``).
 
 Exit codes: 0 ok, 2 usage, 3 endpoint unreachable at the first request, 4 a gate was missed (``--gate``).
 """
@@ -42,13 +43,6 @@ PHASES: Final = ("stage", "floor", "fill")
 VOLATILE: Final = ("created", "result_hash", "latency_ms_p50", "latency_ms_p95", "latency_ms")
 
 EXIT_OK, EXIT_USAGE, EXIT_UNREACHABLE, EXIT_GATE = 0, 2, 3, 4
-
-RECORD_STUB: Final = (
-    "record is not available yet: it runs an offline assembly session on a copy of the board, which "
-    "needs the "
-    "assembly runner (another branch). Until then, download the step log of an assembler chat from the "
-    "copperlint window and pass it to 'replay'."
-)
 
 JsonDict = dict[str, Any]
 
@@ -596,13 +590,22 @@ def _parser() -> argparse.ArgumentParser:
     r.add_argument("--out", type=Path, default=None, metavar="RESULT.json")
     r.add_argument("--sent-log", type=Path, default=None, metavar="SENT.jsonl")
     r.add_argument("--mock-replies", type=Path, default=None, help="JSON list of replies for --provider mock")
-    c = sub.add_parser("record", help="record step cards from a board (needs the assembly runner)")
-    c.add_argument("board", nargs="?")
+    c = sub.add_parser("record", help="record step cards from a board and score every option")
+    c.add_argument("board", nargs="?", type=Path)
     c.add_argument("--out", type=Path, default=None)
-    c.add_argument("--intent", default=None)
-    c.add_argument("--plan", default=None)
+    c.add_argument("--intent", type=Path, default=None)
+    c.add_argument("--plan", type=Path, default=None)
+    c.add_argument("--propose", action="store_true", help="make a new plan, ignore any plan file")
+    c.add_argument("--fab", default=None, help="fab profile name or path")
     c.add_argument("--seed", type=int, default=None)
-    c.add_argument("--max-steps", type=int, default=None)
+    c.add_argument("--max-steps", type=int, default=100_000, help="stop after this many steps")
+    c.add_argument(
+        "--horizon",
+        type=int,
+        default=None,
+        metavar="N",
+        help="policy steps run after an option before it is scored (default: to the end)",
+    )
     return p
 
 
@@ -632,8 +635,9 @@ def main(argv: Sequence[str] | None = None, *, clock: Callable[[], float] = time
     except SystemExit as exc:
         return EXIT_USAGE if exc.code else EXIT_OK
     if args.cmd == "record":
-        print(RECORD_STUB, file=sys.stderr)
-        return EXIT_USAGE
+        from copperlint import asm_record  # reads boards: not imported for replay
+
+        return asm_record.run(args)
     try:
         if args.repeat < 1 or (args.limit is not None and args.limit < 1) or args.num_ctx < 512:
             raise UsageError("--repeat and --limit must be at least 1, --num-ctx at least 512")

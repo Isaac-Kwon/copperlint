@@ -29,6 +29,7 @@ from itertools import product
 from typing import Any, Final, Literal, cast
 
 from copperlint.core.model import BoardStatic, Footprint
+from copperlint.intent.approval import is_human
 from copperlint.intent.evidence import stale_parts
 from copperlint.rules.base import (
     InstanceKey,
@@ -71,6 +72,7 @@ __all__ = [
     "part_key",
     "pin_key",
     "resolve_params",
+    "selector_keys",
     "selector_kind",
     "validate_overrides",
     "with_overrides",
@@ -384,7 +386,7 @@ def _group_exists(intent: Mapping[str, Any], ref: str) -> bool:
     return any(_mapping(e).get("id") == ident for e in _list(intent.get(section)))
 
 
-def _selector_keys(static: BoardStatic, intent: Mapping[str, Any], on: object) -> _Selected:
+def selector_keys(static: BoardStatic, intent: Mapping[str, Any], on: object) -> _Selected:
     """Instance keys an ``instanceSelector`` names, or why it names none."""
     sel = _mapping(on)
     found = [k for k in ("part", "pin", "net", "pair", "group") if k in sel]
@@ -487,6 +489,14 @@ def _limit_cands(static: BoardStatic, intent: Mapping[str, Any], statuses: Seque
         e = _mapping(raw)
         if not e or e.get("status") not in statuses:
             continue
+        if e.get("param") == "allow":  # an allowance, not a limit: ``rules.allowance`` reads it
+            continue
+        if (
+            e.get("param") == "required"
+            and e.get("status") == "approved"
+            and not is_human(str(_mapping(e.get("provenance")).get("approved_by", "")))
+        ):
+            continue  # a required HARD case is a person's decision
         out.append(
             _Cand(
                 _entry_ref("limits", e),
@@ -494,7 +504,7 @@ def _limit_cands(static: BoardStatic, intent: Mapping[str, Any], statuses: Seque
                 str(e.get("rule", "")),
                 str(e.get("param", "")),
                 e.get("value"),
-                _selector_keys(static, intent, e.get("on")),
+                selector_keys(static, intent, e.get("on")),
                 _source_of(e),
                 bool(_list(e.get("citations"))),
                 tuple(stale_parts(e, static)),

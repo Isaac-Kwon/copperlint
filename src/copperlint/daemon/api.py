@@ -393,7 +393,16 @@ def _select(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
     zoom = doc.get("zoom", False)
     if not isinstance(zoom, bool):
         raise ServiceError("invalid_arguments", "zoom must be a boolean")
-    return _result(_sess(s, m).select(_str_list(doc, "ids"), _str_list(doc, "refs"), vid, zoom))
+    narrow: dict[str, str] = {}
+    for key in ("cluster", "sheet"):
+        value = doc.get(key)
+        if value is None:
+            continue
+        if not isinstance(value, str) or not value:
+            raise ServiceError("invalid_arguments", f"{key} must be a non-empty string")
+        narrow[key] = value
+    ids, refs = _str_list(doc, "ids"), _str_list(doc, "refs")
+    return _result(_sess(s, m).select(ids, refs, vid, zoom, **narrow))
 
 
 def _pause(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
@@ -734,18 +743,29 @@ def _intent_approve(s: DaemonServer, req: Request, m: re.Match[str]) -> Response
     every = doc.get("all_proposed", False)
     if not isinstance(every, bool):
         raise ServiceError("invalid_arguments", "all_proposed must be true or false")
-    out = intent_ui.approve(_sess(s, m).planner_inputs(), _str_list(doc, "refs"), every, doc.get("by"))
-    if out["approved"]:
-        _wrote_intent(s, m, out["path"])
-    return Response.json(out)
+    sess = _sess(s, m)
+
+    def write() -> dict[str, Any]:
+        out = intent_ui.approve(sess.planner_inputs(), _str_list(doc, "refs"), every, doc.get("by"))
+        if out["approved"]:
+            _wrote_intent(s, m, out["path"])
+        return out
+
+    return Response.json(sess.write_intent(write))
 
 
 def _intent_fab(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
     from copperlint.daemon import intent_ui
 
-    out = intent_ui.set_fab_profile(_sess(s, m).planner_inputs(), req.json_object().get("profile"))
-    _wrote_intent(s, m, out["path"])
-    return Response.json(out)
+    profile = req.json_object().get("profile")
+    sess = _sess(s, m)
+
+    def write() -> dict[str, Any]:
+        out = intent_ui.set_fab_profile(sess.planner_inputs(), profile)
+        _wrote_intent(s, m, out["path"])
+        return out
+
+    return Response.json(sess.write_intent(write))
 
 
 def _intent_found_placement(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
@@ -756,9 +776,14 @@ def _intent_found_placement(s: DaemonServer, req: Request, m: re.Match[str]) -> 
     doc = req.json_object()
     release = _str_list(doc, "release") if "release" in doc else []
     sess = _sess(s, m)
-    out = intent_ui.set_found_placement(sess.planner_inputs(), doc.get("mode"))
-    if out["changed"]:
-        _wrote_intent(s, m, out["path"])
+
+    def write() -> dict[str, Any]:
+        out = intent_ui.set_found_placement(sess.planner_inputs(), doc.get("mode"))
+        if out["changed"]:
+            _wrote_intent(s, m, out["path"])
+        return out
+
+    out = sess.write_intent(write)
     out["released"] = sess.release_hold(release)["released"] if release else []
     return Response.json(out)
 
@@ -774,10 +799,15 @@ def _clear_board(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
     sess = _sess(s, m)
     out = sess.clear_board(release, ACTOR)
     if out.get("committed"):
-        try:
+
+        def switch() -> dict[str, Any]:
             sw = intent_ui.set_found_placement(sess.planner_inputs(), "ignore")
             if sw["changed"]:
                 _wrote_intent(s, m, sw["path"])
+            return sw
+
+        try:
+            sess.write_intent(switch)
             out["found_placement"] = "ignore"
         except ServiceError as exc:
             out["found_placement"] = "keep"
@@ -792,10 +822,15 @@ def _intent_merge(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
     write = doc.get("write", False)
     if not isinstance(write, bool):
         raise ServiceError("invalid_arguments", "write must be true or false")
-    out = intent_ui.merge_plan(_sess(s, m).planner_inputs(), doc.get("text"), write)
-    if out["written"]:
-        _wrote_intent(s, m, out["path"])
-    return Response.json(out)
+    sess = _sess(s, m)
+
+    def run() -> dict[str, Any]:
+        out = intent_ui.merge_plan(sess.planner_inputs(), doc.get("text"), write)
+        if out["written"]:
+            _wrote_intent(s, m, out["path"])
+        return out
+
+    return Response.json(sess.write_intent(run) if write else run())
 
 
 def _documents(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
@@ -1010,8 +1045,125 @@ def _chat_close(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
     return Response.json(s.chats.close(m["cid"]))
 
 
+def _review_post(action: str) -> Handler:
+    """A review action on the intent file (``daemon.review_ui``), logged with the person's name."""
+
+    def handler(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+        from copperlint.daemon import review_ui
+
+        sess = _sess(s, m)
+        doc = req.json_object()
+
+        def write() -> dict[str, Any]:
+            out = getattr(review_ui, action)(sess.planner_inputs(), doc)
+            _wrote_intent(s, m, out["path"])
+            sess.note_person(f"intent_{action}", actor=ACTOR, name=out["by"], refs=out["refs"])
+            return out
+
+        return Response.json(sess.write_intent(write))
+
+    return handler
+
+
+def _priorities_get(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    from copperlint.daemon import review_ui
+
+    return Response.json(review_ui.priorities_view(_sess(s, m).planner_inputs()))
+
+
+def _policy_get(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    from copperlint.daemon import review_ui
+
+    return Response.json(review_ui.policy_view(_sess(s, m).planner_inputs()))
+
+
+# ---- DRC exclusions, attestation and sign-off: a person's actions, window login only ----------------------
+
+
+def _signoff_page(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    from copperlint.daemon import signoff
+
+    return Response.json(signoff.page(_sess(s, m)))
+
+
+def _signoff(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    from copperlint.daemon import signoff
+
+    doc = req.json_object()
+    return Response.json(signoff.sign(_sess(s, m), doc.get("by"), doc.get("note"), doc.get("state_hash")))
+
+
+def _attest(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    from copperlint.daemon import signoff
+
+    return Response.json(signoff.attest(_sess(s, m), req.json_object()))
+
+
+def _drc_items(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    from copperlint.daemon import signoff
+
+    raw = req.q1("baseline")
+    baseline = None if raw is None else frozenset(x for x in raw.split(",") if x)
+    return Response.json(signoff.drc_items(_sess(s, m), baseline))
+
+
+def _drc_exclude(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    from copperlint.daemon import signoff
+
+    doc = req.json_object()
+    return Response.json(signoff.exclude(_sess(s, m), doc.get("id"), doc.get("reason"), doc.get("by")))
+
+
+def _drc_unexclude(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    from copperlint.daemon import signoff
+
+    doc = req.json_object()
+    return Response.json(signoff.unexclude(_sess(s, m), doc.get("id"), doc.get("by")))
+
+
 LOGIN_ROUTES: frozenset[Handler] = frozenset({_launch_link, _revoke_login})
 """Window-only routes that manage logins: not counted as the person's actions on a board."""
+
+
+def _facts(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    from copperlint.daemon import facts_ui
+
+    return Response.json(facts_ui.view(_sess(s, m).planner_inputs()))
+
+
+def _fact_override(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    from copperlint.daemon import facts_ui
+
+    doc = req.json_object()
+    sess = _sess(s, m)
+
+    def write() -> dict[str, Any]:
+        out = facts_ui.override(
+            sess.planner_inputs(),
+            doc.get("on"),
+            doc.get("field"),
+            doc.get("value"),
+            doc.get("reason"),
+            doc.get("by"),
+        )
+        _wrote_intent(s, m, out["path"])
+        return out
+
+    return Response.json(sess.write_intent(write))
+
+
+def _fact_override_remove(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    from copperlint.daemon import facts_ui
+
+    doc = req.json_object()
+    sess = _sess(s, m)
+
+    def write() -> dict[str, Any]:
+        out = facts_ui.remove(sess.planner_inputs(), doc.get("ref"), doc.get("by"))
+        _wrote_intent(s, m, out["path"])
+        return out
+
+    return Response.json(sess.write_intent(write))
 
 
 def _r(method: str, path: str, handler: Handler, auth: str = "api", max_body: int = MAX_BODY) -> Route:
@@ -1117,4 +1269,25 @@ ROUTES: tuple[Route, ...] = (
     _r("POST", S + "/agents/approve-commits", _approve_commits, "window"),
     _r("POST", S + "/txn/accept", _txn_accept, "window"),
     _r("POST", S + "/txn/reject", _txn_reject, "window"),
+    # what copperlint classified, and a person's corrections of it
+    _r("GET", S + "/facts", _facts),
+    _r("POST", S + "/intent/fact-override", _fact_override, "window"),
+    _r("POST", S + "/intent/fact-override/remove", _fact_override_remove, "window"),
+    # review of the intent file: edit, reject, revoke, citations, priorities, approval policy
+    _r("POST", S + "/intent/edit-approve", _review_post("edit_approve"), "window"),
+    _r("POST", S + "/intent/reject", _review_post("reject"), "window"),
+    _r("POST", S + "/intent/unreject", _review_post("unreject"), "window"),
+    _r("POST", S + "/intent/revoke", _review_post("revoke"), "window"),
+    _r("POST", S + "/intent/cite-check", _review_post("cite_check"), "window"),
+    _r("GET", S + "/intent/priorities", _priorities_get, "window"),
+    _r("POST", S + "/intent/priorities", _review_post("priorities"), "window"),
+    _r("GET", S + "/intent/policy", _policy_get, "window"),
+    _r("POST", S + "/intent/policy", _review_post("policy"), "window"),
+    # DRC exclusions, attestation and sign-off
+    _r("GET", S + "/drc/items", _drc_items, "window"),
+    _r("POST", S + "/drc/exclude", _drc_exclude, "window"),
+    _r("POST", S + "/drc/unexclude", _drc_unexclude, "window"),
+    _r("GET", S + "/signoff", _signoff_page, "window"),
+    _r("POST", S + "/signoff", _signoff, "window"),
+    _r("POST", S + "/attest", _attest, "window"),
 )

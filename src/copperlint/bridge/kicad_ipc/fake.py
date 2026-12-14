@@ -85,6 +85,8 @@ class FakeBackend:
         self.commits: list[str] = []
         self.update_log: list[tuple[str, ...]] = []
         self.selected: list[str] = []
+        self.schematic: bool | None = None
+        """What ``schematic_open`` answers."""
         self.saved_copies: list[str] = []
         self.actions: list[str] = []
         self.board_text_calls = 0
@@ -294,6 +296,10 @@ class FakeBackend:
     def selection(self) -> list[str]:
         self._check_connected()  # answers while a modal is open
         return list(self.selected)
+
+    def schematic_open(self) -> bool | None:
+        self._check_connected()
+        return self.schematic
 
     def run_action(self, name: str) -> bool:
         self._check_connected()

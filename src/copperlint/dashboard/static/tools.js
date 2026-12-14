@@ -4,6 +4,7 @@
 import { $, clear, el } from "./dom.js";
 import { t } from "./i18n.js";
 import { clearConfirmText, clearToast, heldChoices, heldConfirmText, heldRelease } from "./pure.js";
+import { citationRows, filterChips, openPolicy, openPriorities, rowActions, statusBadge } from "./review.js";
 import { agentSetupView, documentFileProblem, documentRows, mergeView, reviewHeadline, reviewRows } from "./toolsview.js";
 
 let ctx = null;
@@ -213,9 +214,23 @@ function renderReview(review, show) {
     if (f.severity !== "info") body.push(el("p", { class: `finding ${f.severity}`, text: f.severity === "error" ? t("tools.review.file-error", "Error in {path}: {message}", { path: f.path, message: f.message }) : t("tools.review.file-warning", "Warning in {path}: {message}", { path: f.path, message: f.message }) }));
   }
   body.push(who.label);
-  const toggle = el("label", { class: "chk" }, el("input", { type: "checkbox", ...(show === "all" ? { checked: true } : {}) }), ` ${t("tools.review.show-all", "Show approved entries too")}`);
-  toggle.firstChild.addEventListener("change", (ev) => renderReview(review, ev.target.checked ? "all" : "proposed"));
-  body.push(el("div", { class: "row-actions" }, toggle));
+  const person = () => {
+    const name = who.input.value.trim();
+    if (name) ctx.setName(name);
+    else {
+      ctx.toast(t("tools.review.need-name", "Enter your name first: it is recorded with each approval."), true);
+      who.input.focus();
+    }
+    return name;
+  };
+  const rc = { ...ctx, person, attempt, reopen: (to = show) => openReview(to) };
+  const settings = el("div", { class: "row-actions" });
+  for (const [id, text, open] of [["review-policy", t("review.policy.open", "Approval policy..."), openPolicy], ["review-priorities", t("review.pri.open", "Rule priorities..."), openPriorities]]) {
+    const b = el("button", { type: "button", id, text });
+    b.addEventListener("click", () => open(rc));
+    settings.append(b);
+  }
+  body.push(filterChips(review, show, (to) => renderReview(review, to)), settings);
   const count = el("span", { class: "muted" });
   const approveSel = el("button", { type: "button", class: "primary", text: t("tools.review.approve-selected", "Approve selected") });
   const update = () => {
@@ -223,7 +238,7 @@ function renderReview(review, show) {
     count.textContent = picked.size ? t("tools.review.selected", "{n} selected", { n: picked.size }) : "";
   };
   const list = el("ul", { class: "plain review-list" });
-  if (!rows.length) list.append(el("li", { class: "muted", text: show === "all" ? t("tools.review.no-entries", "The intent file has no entries.") : t("tools.review.no-proposed", "No proposed entries.") }));
+  if (!rows.length) list.append(el("li", { class: "muted", text: show === "all" ? t("tools.review.no-entries", "The intent file has no entries.") : show === "proposed" ? t("tools.review.no-proposed", "No proposed entries.") : t("review.none", "No entries of this kind.") }));
   for (const r of rows) {
     const box = el("input", { type: "checkbox", "aria-label": t("tools.review.approve-ref", "Approve {ref}", { ref: r.ref }) });
     box.disabled = !r.checkable;
@@ -233,13 +248,15 @@ function renderReview(review, show) {
       update();
     });
     const main = el("div", { class: "grow" },
-      el("div", {}, el("span", { class: "mono", text: r.ref }), " ", el("span", { class: `badge ${r.status === "approved" ? "ok" : "idle"}`, text: r.status === "approved" ? (r.approvedBy ? t("tools.review.approved-by", "approved by {name}", { name: r.approvedBy }) : t("tools.review.approved", "approved")) : (r.by ? t("tools.review.proposed-by", "proposed by {name}", { name: r.by }) : t("tools.review.proposed", "proposed")) })),
+      el("div", {}, el("span", { class: "mono", text: r.ref }), " ", statusBadge(r)),
       el("div", { text: r.summary }));
     if (r.note) main.append(el("div", { class: "muted", text: r.note }));
-    for (const c of r.cites) main.append(el("div", { class: "cite", text: c }));
+    if (r.citations.length) main.append(...citationRows(r, rc));
+    else for (const c of r.cites) main.append(el("div", { class: "cite", text: c }));
     for (const f of r.findings) main.append(el("div", { class: `finding ${f.level}`, text: f.text }));
     if (r.why && r.status === "proposed") main.append(el("div", { class: "muted", text: t("tools.review.cannot", "Cannot be approved yet ({why}).", { why: r.why }) }));
     if (r.text) main.append(el("details", {}, el("summary", { text: t("tools.review.show-entry", "Show the entry") }), el("pre", { class: "entry-text", text: r.text })));
+    main.append(rowActions(r, rc));
     list.append(el("li", {}, box, main));
   }
   body.push(list);

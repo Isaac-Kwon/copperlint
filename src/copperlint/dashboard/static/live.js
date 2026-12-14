@@ -3,11 +3,13 @@
 import { ApiError, createApi, openEvents } from "./api.js";
 import { t } from "./i18n.js";
 import { $, clear, dl, el } from "./dom.js";
+import { factsBlock, initFacts, invalidateFacts, resetFacts } from "./facts.js";
 import { initTools, openTool, useCurrentPlacement } from "./tools.js";
 import { initPlan, planEvent, renderPlan } from "./plan.js";
 import { fetchJob, initWhy, noteJob, resetWhy, setWhyReport, whyDetail, whyFlow, whyJobs } from "./why.js";
 import { initIntentView, renderIntent } from "./intentview.js";
 import { confirmSend, editingLimits, initPending, renderGovernance, renderPendingCard } from "./pending.js";
+import { initSignoff, openSignoff } from "./signoff.js";
 import { daemonHostResult, daemonView, settingsRows } from "./toolsview.js";
 import {
   COLUMNS, PAGE_SIZE, REPORT_PAGE, MAX_REPORT_PAGES, accountingRow, boxOnPicture, chatArgsText,
@@ -283,6 +285,7 @@ async function loadReport() {
   S.rows = rows;
   S.reportTotal = total;
   if (body) setWhyReport(id, body, rows);
+  invalidateFacts();
   fillRuleFilter();
   applyFilters(keep);
 }
@@ -315,6 +318,7 @@ async function refreshAll() {
   S.jobIds.clear();
   S.jobViews = {};
   resetWhy();
+  resetFacts();
   Object.assign(A, { summary: null, card: null, pages: [], tree: [], proposal: null, noPlan: false, selected: "", detail: null, chosen: null, into: "", shapes: null, seen: "", editOk: false, sig: "", loadedAt: 0 });
   if (id) await Promise.all([loadState(), loadReport(), loadHistory(), loadLog()]);
   const list = await guarded(api.sessions());
@@ -1458,6 +1462,7 @@ function flowButton(b) {
     if (b.op === "place") act("place", () => api.place(sid(), b.args.mode || "improve", b.args.seed ?? 1)).then(() => schedule("flow"));
     else if (b.op === "drc") act("drc", () => api.drc(sid()));
     else if (b.op === "found_placement" && b.args.mode === "keep") useCurrentPlacement();
+    else if (b.op === "signoff") openSignoff();
     else openTool(b.op);
   });
   return btn;
@@ -1516,6 +1521,7 @@ function renderFlow() {
     det.addEventListener("toggle", () => {
       S.flowOpen[s.id] = det.open;
     });
+    if (s.n === 1) det.append(factsBlock());
     if (s.needs) det.append(el("p", { class: "muted", text: s.needs }));
     if (s.skippedText) det.append(el("p", { class: "muted", text: s.skippedText }));
     const row = el("div", { class: "row-actions" }, ...s.buttons.map(flowButton));
@@ -3181,7 +3187,34 @@ export async function start(boot, { fetchImpl } = {}) {
     copyText,
     refresh: () => schedule("flow", "state"),
   });
+  initSignoff({
+    api: () => api,
+    sid,
+    name: () => S.name,
+    setName: (n) => {
+      S.name = n;
+      try {
+        localStorage.setItem(NAME_KEY, n);
+      } catch { /* storage may be disabled */ }
+    },
+    toast,
+    refresh: () => schedule("flow", "state"),
+  });
   initPlan({ api, sid, info, toast, act, guarded, setTab, selection: () => S.model.selection });
+  initFacts({
+    api: () => api,
+    sid,
+    name: () => S.name,
+    setName: (n) => {
+      S.name = n;
+      try {
+        localStorage.setItem(NAME_KEY, n);
+      } catch { /* storage may be disabled */ }
+    },
+    toast,
+    errorText,
+    redraw: () => renderFlow(),
+  });
   initWhy({ api, sid, guarded, redrawLog: renderLog, openReview: () => openTool("review_all") });
   renderHead();
   wire();

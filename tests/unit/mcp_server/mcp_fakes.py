@@ -75,9 +75,12 @@ class FakeBoard:
         self.commits_pushed = 0
         self.mutations = 0
         self.log_calls: list[str] = []
+        self.person_notes: list[tuple[str, dict[str, Any]]] = []
         self.steps = 0
         self.overlay_layer: str | None = None
         self.closed = False
+        self.picked: list[str] = []
+        self.narrowed: tuple[str | None, str | None] = (None, None)
         self._job = 0
         self.cap_refs = lambda: sorted(r for r in self.parts if r.startswith("C"))
 
@@ -287,6 +290,10 @@ class FakeBoard:
                 else "5 of 6 movable parts lie outside the board outline",
             }
         return out
+
+    def kicad_selection(self) -> JsonDict:
+        ids = [self.parts[r]["id"] for r in self.picked]
+        return {"ids": ids, "at": "2026-01-01T00:00:00.000Z", "schematic_open": True}
 
     def selection(self) -> list[str]:
         return []
@@ -585,10 +592,20 @@ class FakeBoard:
         return self.info()
 
     def select(
-        self, ids: Sequence[str], refs: Sequence[str], violation_id: str | None, zoom: bool
+        self,
+        ids: Sequence[str],
+        refs: Sequence[str],
+        violation_id: str | None,
+        zoom: bool,
+        cluster: str | None = None,
+        sheet: str | None = None,
     ) -> JsonDict:
         sel = list(refs) or [r for r, p in self.parts.items() if p["id"] in ids]
-        return {"selected": [self.parts[r]["id"] for r in sel], "zoomed": False}
+        out: JsonDict = {"selected": [self.parts[r]["id"] for r in sel], "zoomed": False}
+        self.narrowed = (cluster, sheet)
+        if cluster is not None:
+            out["sheets"] = [{"sheet": "aaaa", "name": "a", "n": 1}, {"sheet": "bbbb", "name": "b", "n": 2}]
+        return out
 
     def lock(self, ids: Sequence[str], actor: str) -> JsonDict:
         return {}
@@ -707,6 +724,9 @@ class FakeBoard:
             state_hash=self.state_hash(),
         )
 
+    def write_intent(self, write: Any) -> Any:
+        return write()
+
     def intent_written(self, path: Path) -> None:
         self.log_calls.append(f"intent_written {path.name}")
 
@@ -721,6 +741,9 @@ class FakeBoard:
 
     def limit_hit(self, actor: str, which: str, value: int) -> None:
         pass
+
+    def note_person(self, event: str, **fields: Any) -> None:
+        self.person_notes.append((event, dict(fields)))
 
     def pause_agents(self) -> JsonDict:
         self.paused = True

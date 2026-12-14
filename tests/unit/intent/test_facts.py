@@ -554,7 +554,7 @@ def test_crystal_with_signal_and_ground_pads_stays_a_crystal() -> None:
 
 
 def test_extractor_version_and_decap_reach_are_pinned() -> None:
-    assert facts_of(cap("C1", "100n", "+3V3", "GND"))["extractor"]["version"] == "0.4.0"
+    assert facts_of(cap("C1", "100n", "+3V3", "GND"))["extractor"]["version"] == "0.5.0"
     assert DECAP_REACH_MM == 6.0
 
 

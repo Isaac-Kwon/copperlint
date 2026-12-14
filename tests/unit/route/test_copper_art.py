@@ -10,7 +10,7 @@ from copperlint.copper import CopperModel
 from copperlint.copper.kernels import capsules_overlap
 from copperlint.core.model import BoardStatic, CopperArt, LocalClearance, Placement, Routing, static_hash
 from copperlint.io.kicad_file.reader import parse_board
-from copperlint.solver.route import route_board
+from copperlint.solver.route import RouteOptions, route_board
 from copperlint.solver.wire import Obstacles, WireRules
 
 
@@ -79,3 +79,43 @@ def test_the_reader_collects_art_and_clearances() -> None:
         (False, None, ("Margin",), False, None),
     }
     assert [(c.pad, c.clearance) for c in static.local_clearances] == [(0, nm(0.6))]
+
+
+def test_a_solder_mask_opening_keeps_other_nets_out() -> None:
+    static, pl, rt = board()
+    opening = art([(6, 4), (8, 4), (8, 6), (6, 6)], filled=True, layer="F.Mask")
+    opened = replace(static, copper_art=(opening,))
+    obs = Obstacles(opened, pl, rt, CopperModel(opened, pl, rt), WireRules())
+    assert "mask opening" in str(obs.blocker(0, (P(5, 5), P(9, 5)), nm(0.2), "A", ()))
+    assert obs.blocker(1, (P(5, 5), P(9, 5)), nm(0.2), "A", ()) is None
+    assert "mask opening" in str(obs.via_blocker(P(7, 5), nm(0.6), nm(0.3), (0, 1), "A"))
+    res = route_board(opened, pl, rt, {}, {}, {"nets": []}, WireRules())
+    assert res.nets[0].status == "routed"
+    for t in res.tracks:
+        if t.layer == "F.Cu":
+            assert obs.blocker(0, (t.start, t.end), t.width, "A", ()) is None
+
+
+MASKED = """(kicad_pcb (version 20241229)
+ (setup (pad_to_mask_clearance 0.3))
+ (net 0 "") (net 1 "A")
+ (footprint "x:r" (layer "F.Cu") (uuid "u1") (at 5 5)
+  (property "Reference" "R1" (at 0 0) (layer "F.SilkS"))
+  (pad "1" smd rect (at -1 0) (size 1 1) (layers "F.Cu" "F.Mask") (net 1 "A"))
+  (pad "2" smd rect (at 1 0) (size 1 1) (layers "F.Cu" "F.Mask") (solder_mask_margin 0.5))
+  (pad "3" smd rect (at 0 2) (size 1 1) (layers "F.Cu")))
+ (gr_rect (start 1 1) (end 9 9) (stroke (width 0.1)) (fill no) (layer "Edge.Cuts")))
+"""
+
+
+def test_the_mask_margin_of_a_pad_is_a_clearance() -> None:
+    found = parse_board(MASKED).static.local_clearances
+    assert sorted((c.pad, c.clearance) for c in found) == [(0, nm(0.3)), (1, nm(0.5))]
+
+
+def test_trace_only_routes_a_poured_net_with_tracks() -> None:
+    static, pl, rt = board()
+    facts = {"nets": [{"name": "A", "kind": "ground"}]}
+    res = route_board(static, pl, rt, {}, {}, facts, WireRules(), RouteOptions(trace_only=True))
+    assert res.nets[0].method == "trace" and res.nets[0].status == "routed"
+    assert res.tracks and not res.zones

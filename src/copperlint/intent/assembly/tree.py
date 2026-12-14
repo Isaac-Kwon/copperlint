@@ -23,8 +23,9 @@ _CODE: Final = {"wide": "wide_root"}
 
 
 def sheet_id(path: str) -> str:
-    """The id of the sheet instance at ``path`` (``root`` for the root sheet)."""
-    return path.rsplit("/", 1)[-1][:SHORT_LEN] if path else "root"
+    """The id of the sheet instance at ``path`` (``root`` for the root sheet): the short id of every sheet on
+    the path, so the sheets inside a reused sheet differ per instance."""
+    return "/".join(s[:SHORT_LEN] for s in path.split("/") if s) or "root"
 
 
 def short_id(key: str) -> str:

@@ -25,6 +25,7 @@ from copperlint.solver.place.legalise import fence_strays, legalise
 from copperlint.solver.place.moves import Mover
 from copperlint.solver.place.objective import Objective
 from copperlint.solver.place.polish import Polisher, tolerance
+from copperlint.solver.place.route_score import RouteScore, route_score
 from copperlint.solver.rng import Rng
 
 FROZEN_BY_USER = ("locked", "intent_lock", "held")
@@ -55,6 +56,8 @@ class PlaceResult:
     """Rows of the groups a scratch run packed (movable members only): what ``lock_packed_groups`` locks."""
     notes: tuple[str, ...] = ()
     """Why the run fell back to earlier poses or moved nothing, in plain words (empty otherwise)."""
+    route_score: RouteScore | None = None
+    """Set only with ``config.route_score``, and not on a run that was capped or cancelled."""
 
 
 def _into_span(
@@ -255,6 +258,9 @@ def place(
     result = obj.current_placement()
     key_after = obj.key()
     moved = tuple(i for i in range(obj.n) if obj.pose(i) != out.start_poses[i])
+    score = None
+    if config.route_score and not rec.halted():
+        score = route_score(static, result, routing, intent, fab, facts, config)
     return PlaceResult(
         result,
         placement,
@@ -277,6 +283,7 @@ def place(
             sorted({r for g in groups if config.mode == "scratch" for r in g.members if not cons.frozen(r)})
         ),
         tuple(out.notes),
+        score,
     )
 
 

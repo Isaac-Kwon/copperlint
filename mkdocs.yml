@@ -55,8 +55,10 @@ nav:
       - Daemon and MCP: guide/daemon-mcp.md
       - Placer: guide/placer.md
       - Placer agent: guide/placer-agent.md
+      - Routing a copy: guide/route.md
       - Planning a large board: guide/planning.md
       - Staged assembly: guide/assembly.md
+      - The Plan tab: guide/plan-tab.md
       - AI chat in the window: guide/ai-chat.md
       - Performance: guide/performance.md
       - KiCad custom rules: guide/dru.md

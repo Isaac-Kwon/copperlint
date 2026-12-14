@@ -45,6 +45,7 @@ from copperlint.rules.base import (
 )
 from copperlint.rules.engine import ActiveRule, Score, active_rules, rule_context, score_violations
 from copperlint.rules.registry import RuleSet
+from copperlint.solver.allowed import allowances_of, with_allowances
 
 SLOW_HARD_RULES = frozenset({"HARD-OUTLINE"})
 
@@ -190,6 +191,7 @@ class Evaluator:
         self.frozen_cost = []
         runs: dict[str, list[Violation]] = {}
         weights: dict[str, float] = {}
+        allowances = allowances_of(self.static, self.intent, self.ruleset)
         for act in self.actives:
             rule = act.rule
             if act.status != "ran":
@@ -198,7 +200,7 @@ class Evaluator:
             if self.loop_only and (rule.needs or holds_routing(rule)):
                 self.frozen_cost.append(rule.id)
                 continue
-            fresh = fresh_rule(rule)
+            fresh = with_allowances(fresh_rule(rule), self.static, allowances)
             ctx = rule_context(act, self.fab, self.facts)
             vs = fresh.violations(self.static, placement, self.routing, self.intent, ctx)
             if ctx.not_applicable_reason is not None:

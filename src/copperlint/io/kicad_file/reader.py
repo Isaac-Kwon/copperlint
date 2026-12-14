@@ -426,6 +426,8 @@ class _Reader:
         self.degenerate = 0
         self.art: list[CopperArt] = []
         self.local_clearances: list[LocalClearance] = []
+        self.mask_margin = 0
+        """The board's ``pad_to_mask_clearance``."""
         self.nets_by_num: dict[int, str] = {}
         self.net_names: set[str] = set()
         self.ox = 0
@@ -832,6 +834,7 @@ class _Reader:
             read_pads,
             _swap_layer,
             self.art_net,
+            self.mask_margin,
             arc_points=_arc_points,
             circle_points=_circle_points,
             hull=_convex_hull,
@@ -1162,6 +1165,9 @@ def parse_board(text: str) -> ReadResult:
         raise UnsupportedVersion(f"board file version {ver} is older than KiCad 8.0 ({MIN_VERSION})")
 
     rd = _Reader()
+    setup = find(root, "setup")
+    clearance = arg(find(setup, "pad_to_mask_clearance")) if setup is not None else None
+    rd.mask_margin = _nonneg_nm(clearance) or 0
     fps: list[list[Node]] = []
     segs: list[list[Node]] = []
     arcs: list[list[Node]] = []

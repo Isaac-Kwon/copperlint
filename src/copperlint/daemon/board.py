@@ -71,6 +71,7 @@ from copperlint.core.model import (
     static_hash,
 )
 from copperlint.core.units import mm_to_nm, nm_to_mm
+from copperlint.daemon import kicad_link
 from copperlint.daemon.errors import ServiceError
 from copperlint.daemon.jobs import JobRegistry
 from copperlint.daemon.service import PlannerInputs
@@ -424,6 +425,8 @@ class BoardSession:
         self._ui_visible = False
         self._selection: tuple[str, ...] = ()
         self._select_echo: tuple[tuple[str, ...], float] | None = None
+        self._schematic_open: bool | None = None
+        self._next_schematic = 0.0
         self._queued: OrderedDict[int, _Queued] = OrderedDict()
         self._queued_seq = itertools.count(1)
         self._drc: dict[str, JsonDict] = {}
@@ -591,6 +594,9 @@ class BoardSession:
             self._refresh_overlay_layers()
             self._update_current(self._session.live(), source="initial")
             self._warm_evaluator()
+        if self.mode == "live":
+            self._read_schematic()
+            self._publish_snapshot()
         if self.mode == "offline" and self._board_path is not None:
             self._board_sig = _file_sig(self._board_path)
         self._next_poll = self._clock() + self._opts.poll_min_s
@@ -1063,6 +1069,7 @@ class BoardSession:
             "queued_commands": len(self._queued),
             "moved_refs": self._moved_refs(self._placement_of(live)) if live is not None else [],
             "routing_rules": sorted(self._routing_rules()),
+            "kicad": {"schematic_open": self._schematic_open},
         }
 
     def _pending_view(self, held: frozenset[str]) -> JsonDict:
@@ -2568,15 +2575,45 @@ class BoardSession:
 
         return self._call(run, HUMAN_PRIORITY)
 
+    def kicad_selection(self) -> JsonDict:
+        """The parts selected in KiCad now, read on request (the poll only runs while a window shows)."""
+
+        def run() -> JsonDict:
+            if self.mode != "live":
+                raise ServiceError("unavailable", "the KiCad selection needs a live KiCad session")
+            assert self._bridge is not None
+            with self._errors():
+                selected = self._bridge.selection()
+            self._refresh_schematic()
+            keys = {fp.fp_uuid: fp.key for fp in self._static.footprints}
+            return {
+                "ids": [keys[u] for u in selected if u in keys],
+                "at": _iso(_utc_now()),
+                "schematic_open": self._schematic_open,
+            }
+
+        return self._call(run)
+
     def select(
-        self, ids: Sequence[str], refs: Sequence[str], violation_id: str | None, zoom: bool
+        self,
+        ids: Sequence[str],
+        refs: Sequence[str],
+        violation_id: str | None,
+        zoom: bool,
+        cluster: str | None = None,
+        sheet: str | None = None,
     ) -> JsonDict:
         def run() -> JsonDict:
             if self.mode != "live":
                 raise ServiceError("unavailable", "selection needs a live KiCad session")
             assert self._bridge is not None
             static = self._static
+            if sheet is not None and not (ids or refs or violation_id or cluster):
+                raise ServiceError("invalid_arguments", "sheet only narrows ids, refs or a cluster")
             uuids = self._uuids_of(ids) if ids else []
+            if cluster is not None:
+                doc = self._assembly_doc_or_none()
+                uuids += self._uuids_of(kicad_link.cluster_ids(doc, static, cluster))
             for ref in refs:
                 rows = [i for i, fp in enumerate(static.footprints) if fp.ref == ref]
                 if not rows:
@@ -2593,17 +2630,24 @@ class BoardSession:
                 if not hit:
                     raise ServiceError("unknown_violation", f"{violation_id} is not in the current report")
                 uuids += self._uuids_of([i for i in hit[0].get("ids", []) if i in static.index])
+            uuids = list(dict.fromkeys(uuids))
+            if sheet is not None:
+                uuids = kicad_link.on_sheet(static, uuids, sheet)
             with self._errors():
                 self._bridge.select(uuids)
                 zoomed = bool(zoom and uuids and self._bridge.zoom_selection())
             self._select_echo = (tuple(sorted(uuids)), self._clock())
             keys = {fp.fp_uuid: fp.key for fp in static.footprints}
-            return {
+            out: JsonDict = {
                 "session": self.sid,
                 "selected": [keys.get(u, u) for u in uuids],
                 "selected_refs": self._refs_of(uuids),
                 "zoomed": zoomed,
             }
+            sheets = kicad_link.sheet_counts(static, uuids)
+            if len(sheets) > 1:
+                out["sheets"] = sheets
+            return out
 
         return self._call(run, HUMAN_PRIORITY)
 
@@ -2661,22 +2705,40 @@ class BoardSession:
 
         return self._call(run, HUMAN_PRIORITY)
 
+    def _log_drc_allowed(
+        self, report: Mapping[str, Any], violations: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        """The DRC items that still count; each one a person allowed is logged with its entry."""
+        entries = {str(a["id"]): str(a["entry"]) for a in report["body"].get("allowed", [])}
+        kept: list[dict[str, Any]] = []
+        for v in violations:
+            entry = entries.get(str(v["id"]))
+            if entry is None:
+                kept.append(v)
+            elif self._log is not None:
+                self._log.append("drc_allowed", id=v["id"], entry=entry)
+        return kept
+
     def _drc_job(
         self, job: Any, folder: Path, copy: Path, static: BoardStatic, placement: Placement, h: str
     ) -> None:
+        from copperlint.flow.signoff import drc_items
         from copperlint.pipeline import PipelineError, overlap_enabled, run_drc
 
         assert self._ruleset is not None
         try:
             cli = Path(self._opts.kicad_cli) if self._opts.kicad_cli else None
+            details: dict[str, Any] = {}
             violations, dropped, version = run_drc(
                 copy,
                 static,
                 placement,
                 drop_overlap=overlap_enabled(self._ruleset, self._lint_intent),
                 cli_path=cli,
+                details=details,
             )
             report = self._call(lambda: self._lint(placement, external=violations), TICK_PRIORITY)
+            violations = self._call(lambda: self._log_drc_allowed(report, violations), TICK_PRIORITY)
             by_rule: dict[str, int] = {}
             for v in violations:
                 by_rule[str(v["rule"])] = by_rule.get(str(v["rule"]), 0) + 1
@@ -2688,7 +2750,13 @@ class BoardSession:
                 "dropped": dict(dropped),
             }
             with self._snap_lock:
-                self._drc[h] = {"job": job.id, "kicad_version": version, "hard": result["drc_hard"]}
+                self._drc[h] = {
+                    "job": job.id,
+                    "kicad_version": version,
+                    "hard": result["drc_hard"],
+                    "items": drc_items(violations, details),
+                    "dropped": dict(dropped),
+                }
                 self._drc_reports[h] = report
             self._jobs.update(job, "done", result=result)
         except (PipelineError, ServiceError, OSError) as exc:
@@ -2713,8 +2781,8 @@ class BoardSession:
             from copperlint.daemon import planner
             from copperlint.flow.inputs import build
             from copperlint.flow.model import evaluate
-            from copperlint.flow.state import StateError
-            from copperlint.flow.state import load as load_skips
+            from copperlint.flow.signoff import open_hard
+            from copperlint.flow.state import FlowState, StateError, load_state
             from copperlint.intent.lint import check, counts
 
             assert self._read is not None
@@ -2730,9 +2798,14 @@ class BoardSession:
             state = body.get("state_hash")
             drc = self._drc.get(state) if isinstance(state, str) else None
             try:
-                skips = load_skips(self._board_path) if self._board_path is not None else {}
+                kept = load_state(self._board_path) if self._board_path is not None else FlowState()
             except StateError:
-                skips = {}
+                kept = FlowState()
+            drc_hard, excluded = None, 0
+            if drc is not None:
+                drc_hard, excluded = int(drc["hard"]), 0
+                if "items" in drc:
+                    drc_hard, excluded = open_hard(drc["items"], kept.drc_exclusions)
             intent = self._intent_path
             if intent is None and self._board_path is not None:
                 intent = self._board_path.parent / "copperlint" / "design_intent.yaml"
@@ -2747,8 +2820,10 @@ class BoardSession:
                 intent_doc=self._intent_doc if has_intent else None,
                 intent_errors=errors,
                 records=records,
-                drc_hard=int(drc["hard"]) if drc is not None else None,
-                skipped=skips,
+                drc_hard=drc_hard,
+                drc_excluded=excluded,
+                signoff=kept.signoff,
+                skipped=kept.skipped,
                 assembly_path=None if (plan_path := self.assembly_plan_path()) is None else str(plan_path),
                 assembly_doc=self._assembly_doc_or_none(),
             )
@@ -3595,6 +3670,8 @@ class BoardSession:
             self._auto_refresh_overlays(now)
         if self._ui_visible and self.mode == "live" and now >= self._next_sel:
             self._poll_selection(now)
+        if self.mode == "live" and now >= self._next_schematic:
+            self._refresh_schematic()
         if now >= self._next_file:
             self._watch_files(now)
         tx = self._session.open_transaction
@@ -3851,6 +3928,25 @@ class BoardSession:
             self._revert_notices[actor] = notice
         self._emit("revert_detected", checkpoint=cp.id, label=cp.label)
 
+    def _read_schematic(self) -> None:
+        """Ask whether a schematic is open in the board's KiCad; a busy or lost KiCad keeps the answer."""
+        assert self._bridge is not None
+        self._next_schematic = self._clock() + kicad_link.SCHEMATIC_EVERY_S
+        try:
+            self._schematic_open = self._bridge.schematic_open()
+        except (KiCadBusy, BusyTimeout, Disconnected):
+            return
+        except BridgeError:
+            self._schematic_open = None
+
+    def _refresh_schematic(self) -> None:
+        """``_read_schematic``, and tell the windows when the answer changed."""
+        before = self._schematic_open
+        self._read_schematic()
+        if self._schematic_open != before:
+            self._publish_snapshot()
+            self._emit("connection", state=self._connection, schematic_open=self._schematic_open)
+
     def _poll_selection(self, now: float) -> None:
         assert self._bridge is not None
         self._next_sel = now + self._opts.poll_selection_s
@@ -3860,13 +3956,7 @@ class BoardSession:
             return
         if sel != self._selection:
             self._selection = sel
-            origin = "kicad"
-            if (
-                self._select_echo is not None
-                and tuple(sorted(sel)) == self._select_echo[0]
-                and now - self._select_echo[1] <= 1.0
-            ):
-                origin = "ui"
+            origin = "ui" if kicad_link.is_echo(sel, self._select_echo, now) else "kicad"
             keys = {fp.fp_uuid: fp.key for fp in self._static.footprints}
             self._emit("selection", ids=[keys.get(u, u) for u in sel], refs=self._refs_of(sel), origin=origin)
 
@@ -3945,12 +4035,38 @@ class BoardSession:
         snap = self.assembly_snapshot()
         return frozenset(frozen_rows(snap.static, snap.placement, snap.intent)) | snap.frozen
 
+    def refuse_open_transaction(self) -> None:
+        """Raise ``transaction_open`` while a transaction is open or waits for a person: its HARD gate
+        compares counts taken under one intent."""
+        if self._session is not None and self._session.open_transaction is not None:
+            raise ServiceError(
+                "transaction_open",
+                "commit or roll back the open transaction first",
+                details={"owner": self._tx_owner},
+            )
+
+    def write_intent(self, write: Callable[[], JsonDict]) -> JsonDict:
+        def run() -> JsonDict:
+            self.refuse_open_transaction()
+            return write()
+
+        return self._call(run, HUMAN_PRIORITY)
+
     def intent_written(self, path: Path) -> None:
         def run() -> None:
             if self._intent_path is None:
                 self._intent_path = Path(path)
             self._intent_sig = _file_sig(self._intent_path)
             self._reload_intent()
+
+        self._call(run)
+
+    def note_person(self, event: str, **fields: Any) -> None:
+        """One line in the session log for a person's action that was made outside this object."""
+
+        def run() -> None:
+            if self._log is not None:
+                self._log.append(event, **fields)
 
         self._call(run)
 

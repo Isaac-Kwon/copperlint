@@ -12,17 +12,20 @@ from __future__ import annotations
 import base64
 import binascii
 from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final
 
 import yaml
 
+from copperlint.core.model import Placement
 from copperlint.daemon import planner
 from copperlint.daemon.errors import ServiceError
 from copperlint.daemon.service import PlannerInputs
 from copperlint.intent import found
 from copperlint.intent.approval import check_log, is_human, parse_log
 from copperlint.intent.entries import (
+    LIST_KINDS,
     as_map,
     entries_by_ref,
     priorities_status,
@@ -30,7 +33,14 @@ from copperlint.intent.entries import (
     status_of,
 )
 from copperlint.intent.evidence import citations_of
-from copperlint.intent.lint import check, counts, dumps_intent, entry_findings, loads_intent
+from copperlint.intent.lint import (
+    check,
+    counts,
+    dumps_intent,
+    entry_findings,
+    loads_intent,
+    make_scope,
+)
 from copperlint.io.documents import MAX_BYTES, DocStore, DocumentError
 
 SUMMARY_KEYS: Final = (
@@ -48,6 +58,7 @@ SUMMARY_KEYS: Final = (
     "b",
 )
 SUMMARY_MAX = 160
+NOT_EDITABLE: Final = ("id", "provenance", "status", "reject", "bound", "citations")
 MAX_ENTRIES_SHOWN = 500
 
 
@@ -128,6 +139,7 @@ def review(inputs: PlannerInputs, store: DocStore) -> dict[str, Any]:
                 "page": c.get("page"),
                 "mpn": c.get("mpn"),
                 "quote": _clip(str(c.get("quote") or c.get("ref_text") or ""), 300),
+                "checked_by": str(c.get("checked_by", "")),
                 "in_store": bool(c.get("doc") and c.get("doc") in in_store),
             }
             for c in citations_of(e.entry)
@@ -145,6 +157,10 @@ def review(inputs: PlannerInputs, store: DocStore) -> dict[str, Any]:
                 "findings": [f.as_dict() for f in fs],
                 "blocked": any(f.severity == "error" for f in fs),
                 "citations": cites,
+                "checkable_citations": bool(e.entry.get("citations")),
+                "reject": dict(as_map(e.entry.get("reject"))),
+                "fields": {k: v for k, v in e.entry.items() if k not in NOT_EDITABLE},
+                "editable": e.kind in LIST_KINDS and e.kind != "fact_overrides",
             }
         )
     rows.sort(key=lambda r: (r["status"] != "proposed", r["kind"], r["ref"]))
@@ -352,3 +368,56 @@ def add_document(store: DocStore, doc: Mapping[str, Any]) -> dict[str, Any]:
         "pages": len(text.pages) if text is not None and text.error is None else 0,
         "text_error": text.error if text is not None else None,
     }
+
+
+VERDICTS: Final = ("pass", "fail", "waived")
+
+
+def _names(raw: object, key: str) -> list[str]:
+    if raw is None:
+        return []
+    if not isinstance(raw, list) or not all(isinstance(x, str) and x for x in raw):  # pyright: ignore[reportUnknownVariableType]
+        raise ServiceError("invalid_arguments", f"scope.{key} must be a list of names")
+    return list(raw)  # pyright: ignore[reportUnknownArgumentType]
+
+
+def attest(
+    inputs: PlannerInputs, placement: Placement, request: Mapping[str, Any], state_hash: str, items: set[str]
+) -> dict[str, Any]:
+    """Append to ``attestations`` what a person checked: ``{item, verdict, note?, scope?, by}``, at the board
+    state ``state_hash``. ``items`` are the MANUAL items of the current report."""
+    name = _person(request.get("by"))
+    item, verdict, note = request.get("item"), request.get("verdict"), request.get("note")
+    if not isinstance(item, str) or item not in items:
+        raise ServiceError("invalid_arguments", "item must be a MANUAL item of the current report")
+    if verdict not in VERDICTS:
+        raise ServiceError("invalid_arguments", f"verdict must be one of {', '.join(VERDICTS)}")
+    if note is not None and (not isinstance(note, str) or len(note) > 500):
+        raise ServiceError("invalid_arguments", "note must be at most 500 characters")
+    if not state_hash:
+        raise ServiceError("unavailable", "the board has not been linted yet")
+    path = _path(inputs)
+    if path.is_file():
+        doc = _read(path)
+    else:
+        board = inputs.board_path.stem if inputs.board_path is not None else "board"
+        doc = {"schema": "copperlint/intent@0", "project": {"name": board}}
+    record: dict[str, Any] = {
+        "item": item,
+        "by": name,
+        "at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "state_hash": state_hash,
+        "verdict": verdict,
+    }
+    scope = as_map(request.get("scope"))
+    components, nets = _names(scope.get("components"), "components"), _names(scope.get("nets"), "nets")
+    if components or nets:
+        record["scope"] = make_scope(inputs.static, placement, doc, components, nets)
+    if note and note.strip():
+        record["note"] = note.strip()
+    doc["attestations"] = [*(doc.get("attestations") or []), record]
+    try:
+        planner._atomic_write(path, dumps_intent(doc), inputs.board_path)  # pyright: ignore[reportPrivateUsage]
+    except OSError as exc:
+        raise ServiceError("internal", f"cannot write the intent file: {exc}") from exc
+    return {"item": item, "verdict": verdict, "by": name, "state_hash": state_hash, "path": str(path)}

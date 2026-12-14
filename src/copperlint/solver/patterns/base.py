@@ -20,6 +20,7 @@ from copperlint.rules.base import Violation
 from copperlint.rules.builtin._pattern import SECTION
 from copperlint.rules.builtin._prox import as_list, as_map
 from copperlint.rules.engine import rule_context
+from copperlint.solver.allowed import allowances_of
 from copperlint.solver.evaluate import Evaluator
 
 __all__ = [
@@ -156,13 +157,14 @@ def _ordered(skipped: set[Skipped]) -> tuple[Skipped, ...]:
 
 def _hard_violations(ev: Evaluator, placement: Placement) -> list[Violation]:
     out: list[Violation] = []
+    allowances = allowances_of(ev.static, ev.intent, ev.ruleset)
     for act in ev.actives:
         if act.rule.tier != "HARD" or act.status != "ran":
             continue
         ctx = rule_context(act, ev.fab, ev.facts)
         found = act.rule.violations(ev.static, placement, ev.routing, ev.intent, ctx)
         if ctx.not_applicable_reason is None:
-            out += found
+            out += allowances.split(found)[0]
     return out
 
 

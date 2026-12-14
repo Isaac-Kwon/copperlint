@@ -174,6 +174,9 @@ class StubSession:
     def selection(self) -> list[str]:
         return []
 
+    def kicad_selection(self) -> JsonDict:
+        raise ServiceError("unavailable", "the KiCad selection needs a live KiCad session")
+
     # ---- writes
     def preview(
         self, actions: Sequence[Mapping[str, Any]], expected_state_hash: str | None, auto_legalise: bool
@@ -231,7 +234,13 @@ class StubSession:
         _nope("overlays")
 
     def select(
-        self, ids: Sequence[str], refs: Sequence[str], violation_id: str | None, zoom: bool
+        self,
+        ids: Sequence[str],
+        refs: Sequence[str],
+        violation_id: str | None,
+        zoom: bool,
+        cluster: str | None = None,
+        sheet: str | None = None,
     ) -> JsonDict:
         raise ServiceError("unavailable", "selection needs a live KiCad session")
 
@@ -337,8 +346,14 @@ class StubSession:
     def planner_inputs(self) -> PlannerInputs:
         _nope("planner tools")
 
+    def write_intent(self, write: Callable[[], JsonDict]) -> JsonDict:
+        _nope("planner tools")
+
     def intent_written(self, path: Path) -> None:
         _nope("planner tools")
+
+    def note_person(self, event: str, **fields: Any) -> None:
+        _nope("the session log")
 
     def pause_agents(self) -> JsonDict:
         _nope("pause")
