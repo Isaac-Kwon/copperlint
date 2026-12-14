@@ -6,6 +6,8 @@ User-facing changes per release.
 
 ### Desktop and window
 
+- The desktop app no longer shows its window through a background program started by another copy of the app
+  or before the app was last built or installed (same version, older files): it offers to stop it and start its own.
 - New: the copperlint window can show Korean. Choose the language in Settings (`window.language`: auto, en, ko);
   the default follows the system language. Texts from the daemon, such as rule messages, stay English.
 - New: the desktop app's menu, dialogs, window titles, splash page and installer are available in Korean. The

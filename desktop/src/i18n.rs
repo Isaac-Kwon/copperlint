@@ -113,6 +113,16 @@ pub fn btn_kicad_plugin(l: Lang) -> &'static str {
 pub fn btn_stop_it(l: Lang) -> &'static str {
     text!(l, "Stop it", "중지")
 }
+pub fn stale_app_daemon(l: Lang) -> &'static str {
+    text!(
+        l,
+        "The copperlint background program that is running was started by another copy of the desktop app, or \
+         before this app was last built or installed, so the window would show its older files.",
+        "실행 중인 copperlint 백그라운드 프로그램은 다른 사본의 데스크톱 앱이 시작했거나 이 앱을 마지막으로 \
+         빌드 또는 설치하기 전에 시작되어, 창에 예전 파일이 표시됩니다."
+    )
+}
+
 pub fn btn_switch_stop_start(l: Lang) -> &'static str {
     text!(
         l,

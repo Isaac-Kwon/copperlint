@@ -1,7 +1,9 @@
 //! What the app does, as pure functions of the mode, the host choice and the running daemon.
 
-use crate::files::HostChoice;
+use crate::files::{self, HostChoice};
 use crate::i18n::{self, Lang};
+use std::path::Path;
+use std::time::SystemTime;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -15,6 +17,9 @@ pub struct Daemon {
     pub host: String,
     pub version: String,
     pub port: u16,
+    /// The app's daemon, but from another copy of the app or started before this app's program was
+    /// built or installed: its window would show older files although the version matches.
+    pub stale: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,7 +27,7 @@ pub enum Action {
     FirstRun,
     StartSidecar,
     AskWindow,
-    /// Setting "app", but the daemon has another host or version.
+    /// Setting "app", but the daemon has another host or version, or is a stale one of the app's.
     MismatchApp,
     /// Setting "plugin" and no daemon.
     PluginNotRunning,
@@ -77,7 +82,8 @@ pub fn decide(
             (None, _) => Action::FirstRun,
             (Some(HostChoice::App), None) => Action::StartSidecar,
             (Some(HostChoice::App), Some(d)) => {
-                if mismatch(setting, Some((&d.host, &d.version)), app_version).is_some() {
+                if d.stale || mismatch(setting, Some((&d.host, &d.version)), app_version).is_some()
+                {
                     Action::MismatchApp
                 } else {
                     Action::AskWindow
@@ -93,6 +99,27 @@ pub fn decide(
             (Some(HostChoice::Plugin), Some(_)) => Action::AskWindow,
         },
     }
+}
+
+/// Whether a daemon of the app (`host` "app") is not this app's own current one: it runs another program file
+/// (`daemon_exe`, from daemon.json) than the app's bundled `own` one, or it started (`daemon_started`, the time
+/// daemon.json was written) before the bundled program file was last written (`own_built`). Unknown values
+/// never count as stale.
+pub fn stale(
+    host: &str,
+    daemon_exe: &str,
+    own: Option<&Path>,
+    own_built: Option<SystemTime>,
+    daemon_started: Option<SystemTime>,
+) -> bool {
+    let Some(own) = own else { return false };
+    if host != "app" {
+        return false;
+    }
+    if !daemon_exe.is_empty() && !files::same_file_path(daemon_exe, own) {
+        return true;
+    }
+    matches!((own_built, daemon_started), (Some(built), Some(started)) if built > started)
 }
 
 pub fn host_label(lang: Lang, host: &str) -> &'static str {
@@ -129,7 +156,37 @@ mod tests {
             host: host.into(),
             version: version.into(),
             port: 8,
+            stale: false,
         }
+    }
+
+    #[test]
+    fn a_stale_app_daemon_is_a_mismatch_for_the_app() {
+        let mut daemon = d("app", V);
+        daemon.stale = true;
+        assert_eq!(start(APP, Some(daemon.clone())), Action::MismatchApp);
+        assert_eq!(start(PLUGIN, Some(daemon)), Action::PluginSettingAppDaemon);
+    }
+
+    #[test]
+    fn stale_table() {
+        use std::time::Duration;
+        let own =
+            Path::new(r"C:\Users\me\AppData\Local\copperlint desktop\copperlint\copperlint.exe");
+        let same = r"c:/users/me/appdata/local/copperlint desktop/copperlint/copperlint.exe";
+        let other = r"C:\build\desktop\target\release\copperlint\copperlint.exe";
+        let t0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000);
+        let t1 = t0 + Duration::from_secs(60);
+        // the same file, started after it was built: current
+        assert!(!stale("app", same, Some(own), Some(t0), Some(t1)));
+        // another copy of the app
+        assert!(stale("app", other, Some(own), Some(t0), Some(t1)));
+        // the program was rebuilt or reinstalled after the daemon started
+        assert!(stale("app", same, Some(own), Some(t1), Some(t0)));
+        // not the app's daemon, no bundled program, or nothing known: never stale
+        assert!(!stale("plugin", other, Some(own), Some(t1), Some(t0)));
+        assert!(!stale("app", other, None, Some(t1), Some(t0)));
+        assert!(!stale("app", "", Some(own), None, Some(t0)));
     }
 
     fn start(setting: Option<HostChoice>, daemon: Option<Daemon>) -> Action {
