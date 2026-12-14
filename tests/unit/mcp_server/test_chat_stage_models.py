@@ -73,20 +73,20 @@ def staged(
     return s, log, configs
 
 
-SPARK = "http://100.64.0.7:11434"
+TAILNET = "http://100.64.0.7:11434"
 
 
 def test_the_setting_is_checked_and_normalised() -> None:
     out = parse_stage_models(
         {
-            "assemble": {"provider": "ollama", "endpoint": SPARK + " ", "model": "asm-3b", "num_ctx": 8192},
+            "assemble": {"provider": "ollama", "endpoint": TAILNET + " ", "model": "asm-3b", "num_ctx": 8192},
             "plan": {"provider": "anthropic", "model": "claude-x", "api_key_env": "ANTHROPIC_API_KEY"},
             "place": None,
             "refine": {},
         }
     )
     assert list(out) == ["plan", "assemble"]  # flow order; empty entries dropped
-    assert out["assemble"] == {"provider": "ollama", "endpoint": SPARK, "model": "asm-3b", "num_ctx": 8192}
+    assert out["assemble"] == {"provider": "ollama", "endpoint": TAILNET, "model": "asm-3b", "num_ctx": 8192}
     assert out["plan"] == {"provider": "anthropic", "model": "claude-x", "api_key_env": "ANTHROPIC_API_KEY"}
 
 
@@ -142,11 +142,11 @@ def test_the_window_setting_is_saved_and_read_back(make_env: MakeEnv) -> None:
     view = settings.update(
         d.paths,
         d.config,
-        {"chat.stage_models": {"assemble": {"provider": "ollama", "model": "a", "endpoint": SPARK}}},
+        {"chat.stage_models": {"assemble": {"provider": "ollama", "model": "a", "endpoint": TAILNET}}},
     )
     row = next(r for r in view["settings"] if r["key"] == "chat.stage_models")
     assert row["kind"] == "table" and row["saved"] is True
-    assert row["value"] == {"assemble": {"provider": "ollama", "model": "a", "endpoint": SPARK}}
+    assert row["value"] == {"assemble": {"provider": "ollama", "model": "a", "endpoint": TAILNET}}
     assert d.config.chat_stage_models == row["value"]
     with pytest.raises(ServiceError, match="unknown flow stage"):  # all or nothing
         settings.update(d.paths, d.config, {"chat.stage_tools": False, "chat.stage_models": {"x": {}}})
@@ -160,7 +160,7 @@ def test_a_flow_chat_switches_model_with_the_stage_and_says_where_data_goes(make
     s, log, _ = staged(
         make_env,
         [reply("a"), reply("b"), reply("c")],
-        {"place": {"provider": "ollama", "endpoint": SPARK, "model": "small-3b", "num_ctx": 8192}},
+        {"place": {"provider": "ollama", "endpoint": TAILNET, "model": "small-3b", "num_ctx": 8192}},
     )
     env = s.env
     assert env.board.flow()["current"] != "place"
@@ -173,7 +173,7 @@ def test_a_flow_chat_switches_model_with_the_stage_and_says_where_data_goes(make
     assert log == ["own-model", "small-3b"]
     said = [m["text"] for m in items if m["role"] == "notice" and "now uses" in m.get("text", "")]
     assert said == [
-        f"The stage place: this chat now uses small-3b at {SPARK} over your Tailscale network "
+        f"The stage place: this chat now uses small-3b at {TAILNET} over your Tailscale network "
         "(encrypted by Tailscale)."
     ]
     view = s.chats.view(cid)
@@ -181,7 +181,7 @@ def test_a_flow_chat_switches_model_with_the_stage_and_says_where_data_goes(make
     rows = s.chats.sent(cid)["requests"]
     assert [(r["model"], r["stage"], r["endpoint"]) for r in rows] == [
         ("own-model", None, "http://127.0.0.1:11434"),
-        ("small-3b", "place", SPARK),
+        ("small-3b", "place", TAILNET),
     ]
     env.board.flow = lambda: {**real(), "current": "refine"}  # type: ignore[method-assign]
     items = s.say(cid, "and now")
@@ -197,7 +197,7 @@ def test_a_planner_chat_keeps_the_plan_model_during_assembly(make_env: MakeEnv) 
         [reply("ok")],
         {
             "plan": {"provider": "ollama", "model": "big-plan"},
-            "assemble": {"provider": "ollama", "endpoint": SPARK, "model": "small-asm", "num_ctx": 8192},
+            "assemble": {"provider": "ollama", "endpoint": TAILNET, "model": "small-asm", "num_ctx": 8192},
         },
     )
     real = s.env.board.flow
@@ -212,14 +212,14 @@ def test_an_assembler_chat_starts_on_the_assemble_model(make_env: MakeEnv) -> No
     s, _log, configs = staged(
         make_env,
         [],
-        {"assemble": {"provider": "ollama", "endpoint": SPARK, "model": "small-asm", "num_ctx": 8192}},
+        {"assemble": {"provider": "ollama", "endpoint": TAILNET, "model": "small-asm", "num_ctx": 8192}},
     )
     cid = s.start(role="assembler", model="own", num_ctx=8192)
     view = s.chats.view(cid)
     assert (view["model"], view["model_stage"]) == ("small-asm", "assemble")
     assert [c.model for c in configs] == ["own", "small-asm"]
     notes = [m["text"] for m in view["items"] if m["role"] == "notice"]
-    assert any(f"sent to {SPARK}" in n and "the model of the stage assemble" in n for n in notes)
+    assert any(f"sent to {TAILNET}" in n and "the model of the stage assemble" in n for n in notes)
 
 
 def test_a_chat_may_keep_its_own_model(make_env: MakeEnv) -> None:

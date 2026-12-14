@@ -11,3 +11,6 @@
   `https://integrate.api.nvidia.com/v1`, `NVIDIA_API_KEY`) for chat models, and *NVIDIA API decision model* for
   the assembler with `perplexity-ai/pplx-decider-v1.3`. The chat sends `max_tokens` to NVIDIA, whose default
   reply limit is 1024 tokens.
+- `scripts/decider_server.py`: a small server for a decision model on your own GPU machine. It wraps the
+  model's `pplx_decider` package, answers `POST /decisions` and `GET /models` in the shape the chat sends,
+  and can require a bearer key. It runs on that machine and imports nothing from copperlint.
