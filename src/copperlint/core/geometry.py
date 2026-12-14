@@ -927,9 +927,17 @@ def penetration_py(a: Polygon, b: Polygon) -> Nm:
 def _rings_cross(ra: Sequence[_Pt], rb: Sequence[_Pt]) -> bool:
     ax, ay = ra[-1]
     for cx, cy in ra:
+        xlo, xhi = (ax, cx) if ax < cx else (cx, ax)
+        ylo, yhi = (ay, cy) if ay < cy else (cy, ay)
         bx, by = rb[-1]
         for dx, dy in rb:
-            if segments_cross((ax, ay), (cx, cy), (bx, by), (dx, dy)):
+            # edges whose boxes are apart cannot cross; most pairs end here without the orientations
+            if not (
+                (bx < xlo and dx < xlo)
+                or (bx > xhi and dx > xhi)
+                or (by < ylo and dy < ylo)
+                or (by > yhi and dy > yhi)
+            ) and segments_cross((ax, ay), (cx, cy), (bx, by), (dx, dy)):
                 return True
             bx, by = dx, dy
         ax, ay = cx, cy
@@ -937,16 +945,33 @@ def _rings_cross(ra: Sequence[_Pt], rb: Sequence[_Pt]) -> bool:
 
 
 def _ring_gap2(ra: Sequence[_Pt], rb: Sequence[_Pt]) -> tuple[_Num, _Num]:
-    best: tuple[_Num, _Num] | None = None
+    """Smallest squared distance from a vertex of one ring to an edge of the other, as ``(num, den)``."""
+    bn: _Num | None = None
+    bd: _Num = 1
     for src, dst in ((ra, rb), (rb, ra)):
+        edges: list[tuple[int, int, int, int, _Pt, _Pt]] = []
+        u = dst[-1]
+        for v in dst:
+            xlo, xhi = (u[0], v[0]) if u[0] < v[0] else (v[0], u[0])
+            ylo, yhi = (u[1], v[1]) if u[1] < v[1] else (v[1], u[1])
+            edges.append((xlo, xhi, ylo, yhi, u, v))
+            u = v
         for p in src:
-            cand = _min_d2_to_ring(p, dst)
-            if best is None or _less(cand, best):
-                best = cand
-                if best[0] == 0:
-                    return best
-    assert best is not None
-    return best
+            px, py = p
+            for xlo, xhi, ylo, yhi, a, b in edges:
+                if bn is not None:
+                    # the edge's box is a lower bound: skip an edge that cannot be nearer than the best
+                    ex = xlo - px if px < xlo else px - xhi if px > xhi else 0
+                    ey = ylo - py if py < ylo else py - yhi if py > yhi else 0
+                    if (ex * ex + ey * ey) * bd >= bn:
+                        continue
+                n, d = _pt_seg_d2(p, a, b)
+                if bn is None or n * bd < bn * d:
+                    bn, bd = n, d
+            if bn == 0:
+                return bn, bd
+    assert bn is not None
+    return bn, bd
 
 
 def gap_py(a: Polygon, b: Polygon) -> Nm:
@@ -1085,11 +1110,14 @@ def _edge_hits(p: _Pt, q: _Pt, b0: _Pt, b1: _Pt) -> list[tuple[int, int]]:
 
 def polygon_boxes(polys: Sequence[Polygon]) -> NDArray[np.int64]:
     """``(n, 4)`` int64 boxes ``(xmin, ymin, xmax, ymax)``."""
-    out = np.empty((len(polys), 4), dtype=np.int64)
-    for i, p in enumerate(polys):
-        out[i, 0:2] = p.pts.min(axis=0)
-        out[i, 2:4] = p.pts.max(axis=0)
-    return out
+    if not polys:
+        return np.empty((0, 4), dtype=np.int64)
+    # one reduction over all points: a min and max call per polygon costs more than the work
+    pts = np.concatenate([p.pts for p in polys])
+    starts = np.cumsum([0, *(len(p) for p in polys[:-1])])
+    lo = np.minimum.reduceat(pts, starts, axis=0)
+    hi = np.maximum.reduceat(pts, starts, axis=0)
+    return np.concatenate((lo, hi), axis=1).astype(np.int64, copy=False)
 
 
 def aabb_pairs_py(boxes: NDArray[np.int64], margin: Nm = 0) -> NDArray[np.int64]:
