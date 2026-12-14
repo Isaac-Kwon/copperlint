@@ -1,4 +1,5 @@
-"""Fixed-part rules and move constraints: frozen rows, macros, anchors, grid, rotation sets, side policy."""
+"""Fixed-part rules and move constraints: frozen rows, macros, anchors, edge slides, grid, rotation sets,
+side policy."""
 
 from __future__ import annotations
 
@@ -57,12 +58,19 @@ class Constraints:
     """Rigid bodies from the config (``IntentGroup`` with ``macro=True``), sorted by id."""
     fence: Mapping[int, Fence] = field(default_factory=lambda: {})
     """Row to the region its courtyard box stays in (``PlaceConfig.fences``)."""
+    slide: Mapping[int, tuple[int, int]] = field(default_factory=lambda: {})
+    """Rows that slide along a board edge (an edge anchor without a position), as ``(axis, value)``: the
+    origin coordinate ``axis`` (0 = x, 1 = y) stays at ``value``; the rotation is fixed too (``rot_sets``)."""
 
     def tether_ok(self, row: int, x: int, y: int, rot: int | None = None) -> bool:
-        """True when ``(x, y)`` respects the row's tether (always true without one) and, at rotation ``rot``,
+        """True when ``(x, y)`` is on the row's edge line (``slide``) and respects the row's tether
+        (always true without one) and, at rotation ``rot``,
         its fence (without ``rot``: the origin must be in the fence). A row that starts outside its tether
         may go to any point no farther from the tether point than where it started; a fence holds for every
         new pose, wherever the row starts."""
+        s = self.slide.get(row)
+        if s is not None and (x, y)[s[0]] != s[1]:
+            return False
         f = self.fence.get(row)
         if f is not None and not f.ok(x, y, rot):
             return False
@@ -82,6 +90,13 @@ class Constraints:
         if f is None or point_in((x, y), f.poly) >= 0:
             return None
         return f.centre()
+
+    def project(self, row: int, x: int, y: int) -> tuple[int, int]:
+        """``(x, y)`` moved onto the row's edge line; unchanged for a row without one."""
+        s = self.slide.get(row)
+        if s is None:
+            return x, y
+        return (s[1], y) if s[0] == 0 else (x, s[1])
 
     def frozen(self, row: int) -> bool:
         return bool(self.reasons[row])
@@ -120,6 +135,52 @@ class Constraints:
     def floor_y(self, v: int) -> int:
         o = self.grid_origin[1]
         return o + ((v - o) // self.grid) * self.grid
+
+
+def on_edge(
+    shapes: Shapes, a: Anchor, ob: tuple[int, int, int, int], x: int, y: int, rot: int, side: int
+) -> tuple[int, int]:
+    """``(x, y)`` moved across the anchor's edge so that the courtyard meets it with the anchor's overhang;
+    unchanged without an edge or a mount-side courtyard."""
+    assert a.row is not None
+    box = None if a.edge is None else shapes.mount_box(a.row, x, y, rot, side)
+    if box is None:
+        return x, y
+    if a.edge == "N":
+        return x, y + (ob[1] - a.overhang) - box[1]
+    if a.edge == "S":
+        return x, y + (ob[3] + a.overhang) - box[3]
+    if a.edge == "W":
+        return x + (ob[0] - a.overhang) - box[0], y
+    return x + (ob[2] + a.overhang) - box[2], y
+
+
+def _slides(
+    static: BoardStatic, placement: Placement, anchors: Sequence[Anchor], why: Sequence[set[str]]
+) -> dict[int, tuple[int, int, int]]:
+    """Rows whose only anchor names an edge and no position, and that nothing but the anchor (or an edge tab)
+    holds, as ``(axis, value, rotation)`` (see ``Constraints.slide``)."""
+    if len(placement.outline.outer.pts) < 3:
+        return {}
+    shapes = Shapes(static)
+    ob = outline_box(placement.outline)
+    count: dict[int, int] = {}
+    for a in anchors:
+        assert a.row is not None
+        count[a.row] = count.get(a.row, 0) + 1
+    out: dict[int, tuple[int, int, int]] = {}
+    for a in anchors:
+        r = a.row
+        assert r is not None
+        if a.edge is None or a.at is not None or count[r] > 1 or why[r] - {"anchor", "edge_tab"}:
+            continue
+        rot = int(placement.rot[r]) if a.rot is None else a.rot
+        side = int(placement.side[r])
+        if shapes.mount_box(r, 0, 0, rot, side) is None:
+            continue
+        x, y = on_edge(shapes, a, ob, 0, 0, rot, side)
+        out[r] = (0, x, rot) if a.edge in ("W", "E") else (1, y, rot)
+    return out
 
 
 def _board_section(intent: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -351,6 +412,9 @@ def build_constraints(
     for g in macros:
         for r in g.members:
             macro_of.setdefault(r, g.id)
+    slides = {r: s for r, s in _slides(static, placement, anchors, why).items() if r not in macro_of}
+    for r in slides:
+        why[r].clear()  # held across its edge only (``slide``)
     for g in macros:
         if any(why[r] for r in g.members):
             for r in g.members:
@@ -368,12 +432,15 @@ def build_constraints(
     pinned = {r for r, t in tether.items() if t[2] == 0}
     grid, origin = grid_of(static, intent)
     fence = _fences(static, placement, config, anchors)
+    rot_sets = list(_rot_sets(static, placement, intent, groups, pinned))
+    for r, s in slides.items():
+        rot_sets[r] = (s[2],)
     return Constraints(
         n,
         tuple(tuple(sorted(w)) for w in why),
         grid,
         origin,
-        _rot_sets(static, placement, intent, groups, pinned),
+        tuple(rot_sets),
         config.allow_side,
         anchors,
         groups,
@@ -382,6 +449,7 @@ def build_constraints(
         start_d2,
         bodies,
         fence,
+        {r: (s[0], s[1]) for r, s in slides.items()},
     )
 
 

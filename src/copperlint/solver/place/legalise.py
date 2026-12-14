@@ -247,13 +247,14 @@ def _centre(cons: Constraints, x: int, y: int, oline: Box, row: int | None = Non
     """Where a site search starts: the row's pose snapped to the grid; a pose outside the outline box
     (a part parked beside the board) starts at the nearest point of the box instead, because the rings
     reach only a board's width from the centre and the enumeration limit ends them sooner still. A row
-    outside its fence starts at the fence's centre."""
+    outside its fence starts at the fence's centre.
+    A row that slides along an edge starts on its edge line."""
     fc = cons.fence_centre(row, x, y) if row is not None else None
     if fc is not None:
         x, y = fc
     cx = cons.snap_x(min(max(x, oline[0]), oline[2]))
     cy = cons.snap_y(min(max(y, oline[1]), oline[3]))
-    return cx, cy
+    return (cx, cy) if row is None else cons.project(row, cx, cy)
 
 
 def _on_board(

@@ -66,7 +66,7 @@ class Mover:
         if not self.cons.movable(row):
             return None
         cx, cy, crot, side = self.obj.pose(row)
-        nx, ny = self.cons.snap_x(x), self.cons.snap_y(y)
+        nx, ny = self.cons.project(row, self.cons.snap_x(x), self.cons.snap_y(y))
         nrot = crot if rot is None else rot
         if not (_ok(nx) and _ok(ny)):
             return None
@@ -117,8 +117,8 @@ class Mover:
             return None
         if rb not in self.cons.rot_sets[b] and rb != pb[2]:
             return None
-        ax, ay = self.cons.snap_x(pb[0]), self.cons.snap_y(pb[1])
-        bx, by = self.cons.snap_x(pa[0]), self.cons.snap_y(pa[1])
+        ax, ay = self.cons.project(a, self.cons.snap_x(pb[0]), self.cons.snap_y(pb[1]))
+        bx, by = self.cons.project(b, self.cons.snap_x(pa[0]), self.cons.snap_y(pa[1]))
         if (ax, ay, ra) == pa[:3] and (bx, by, rb) == pb[:3]:
             return None
         if not (self.cons.tether_ok(a, ax, ay, ra) and self.cons.tether_ok(b, bx, by, rb)):
@@ -136,10 +136,11 @@ class Mover:
     # ------------------------------------------------------------------ groups
 
     def group_move(self, g: Group, dx: int, dy: int, drot: int = 0) -> Move | None:
-        """Rigid move of the unfrozen members: the lead goes to the snapped target, every member shifts by
+        """Rigid move of the unfrozen members (a member that slides along an edge stays
+        where it is): the lead goes to the snapped target, every member shifts by
         the same vector (and turns by ``drot`` about the lead's origin)."""
         cons = self.cons
-        members = tuple(r for r in g.members if not cons.frozen(r))
+        members = tuple(r for r in g.members if not cons.frozen(r) and r not in cons.slide)
         if len(members) < 2 or g.lead not in members:
             return None
         lx, ly, _, _ = self.obj.pose(g.lead)
@@ -226,6 +227,7 @@ class Mover:
                 else:
                     y = cons.floor_y(tbox[1] - rel[3])
                     x = cons.snap_x(px - cx2 // 2 + s)
+                x, y = cons.project(row, x, y)
                 if not (_ok(x) and _ok(y)):
                     continue
                 if (x, y, rot) == (rx, ry, rrot) or not cons.tether_ok(row, x, y, rot):
