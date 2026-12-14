@@ -79,7 +79,7 @@ def test_gap_limit_is_strict_to_the_micrometre(pitch: float, fires: bool) -> Non
         assert v.measured == 12_374_368 and v.limit is not None and v.measured > v.limit
         assert v.at == (nm(1.25), nm(1.25))
         assert v.cost is not None and v.cost > 0
-        assert v.extra["layers"] == "F.Cu-B.Cu" and v.extra["connectors"] == 1
+        assert v.extra["layer_pairs"] == ("F.Cu-B.Cu",) and v.extra["connectors"] == 1
         assert 0 < float(v.extra["uncovered_mm2"]) <= 18 * 18
 
 
@@ -101,7 +101,25 @@ def test_a_via_that_does_not_span_both_layers_does_not_join_them() -> None:
     spec = board([], copper=FOUR)
     spec.vias = [via(10, 10, net="GND", layers=("F.Cu", "In1.Cu"))]
     (v,) = lint(spec)[0]
-    assert v.extra["problem"] == "none" and v.extra["layers"] == "F.Cu-B.Cu"
+    assert v.extra["problem"] == "none" and v.extra["layer_pairs"] == ("F.Cu-B.Cu",)
+
+
+def test_one_far_point_on_four_ground_layers_is_one_finding() -> None:
+    spec = BoardSpec(
+        vias=[via(10, 10, net="GND", layers=("F.Cu", "B.Cu"))],
+        zones=[zone(layer, "GND", OUT) for layer in FOUR],
+        copper=FOUR,
+        outline=OUT,
+    )
+    (v,) = lint(spec, pitch_mm=17.499)[0]
+    assert v.extra["layers"] == "F.Cu, In1.Cu, In2.Cu, B.Cu"
+    assert v.extra["layer_pairs"] == (
+        "F.Cu-In1.Cu", "F.Cu-In2.Cu", "F.Cu-B.Cu", "In1.Cu-In2.Cu", "In1.Cu-B.Cu", "In2.Cu-B.Cu",
+    )  # fmt: skip
+    assert v.measured == 12_374_368 and v.at == (nm(1.25), nm(1.25))
+    assert "GND pours on F.Cu, In1.Cu, In2.Cu, B.Cu" in RULE.hint(v)
+    spec.zones.reverse()
+    assert lint(spec, pitch_mm=17.499)[0] == [v]
 
 
 def test_a_through_hole_pin_is_a_connector() -> None:
@@ -245,5 +263,7 @@ def test_big_poured_board_is_fast() -> None:
     t0 = time.perf_counter()
     vs = RULE.violations(static, pl, routing, {}, ctx)
     took = time.perf_counter() - t0
-    assert len(vs) == 6 and all(v.extra["problem"] == "gap" for v in vs)
+    assert (
+        len(vs) == 1 and len(vs[0].extra["layer_pairs"]) == 6 and all(v.extra["problem"] == "gap" for v in vs)
+    )
     assert took < 5.0, f"STITCH with gaps took {took:.2f} s"
