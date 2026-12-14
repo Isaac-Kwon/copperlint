@@ -119,9 +119,9 @@ rules:
   # layout pattern: stages progress in the signal direction
   - {id: FLOW, tier: SOFT, stage: placement, milestone: M5, status: implemented}
   # layout pattern: parts of a row aligned
-  - {id: ROW-ALIGN, tier: SOFT, stage: placement, milestone: M5, status: planned}
+  - {id: ROW-ALIGN, tier: SOFT, stage: placement, milestone: M5, status: implemented}
   # layout pattern: origins on the placement grid
-  - {id: GRID-SNAP, tier: SOFT, stage: placement, milestone: M5, status: planned}
+  - {id: GRID-SNAP, tier: SOFT, stage: placement, milestone: M5, status: implemented}
   # layout pattern: test point side and spacing
   - {id: TESTPOINT, tier: SOFT, stage: placement, milestone: M5, status: planned}
   # layout pattern: channel labels and references per channel
