@@ -14,7 +14,9 @@ import numpy as np
 
 from copperlint.core.geometry import area2, pad_box_on_board, point_to_board, to_board
 from copperlint.core.model import BoardStatic, Footprint, Outline, Placement, Point, Polygon
+from copperlint.core.units import KERNEL_LIMIT_NM
 from copperlint.rules.base import RuleContext
+from copperlint.rules.builtin._outline import OutlineIndex
 
 Pose = tuple[int, int, int, int]
 """``(x, y, rot, side)`` of one footprint row, board-local nm / mdeg / 0 top, 1 bottom."""
@@ -44,6 +46,37 @@ def mount_polygons(fp: Footprint, pose: Pose) -> tuple[Polygon, ...]:
     """Mount-side courtyard of ``fp`` on the board (it lies on the part's own side)."""
     x, y, rot, side = pose
     return tuple(Polygon(to_board(p.pts, x, y, rot, side)) for p in fp.courtyard_mount)
+
+
+def outline_index(outline: Outline) -> OutlineIndex | None:
+    """Index for ``off_board``; ``None`` when the board has no outline."""
+    return None if len(outline.outer.pts) < 3 else OutlineIndex(outline)
+
+
+def off_board(fp: Footprint, pose: Pose, idx: OutlineIndex | None) -> bool:
+    """True when the area ``fp`` covers at ``pose`` meets no point of the outline's region.
+
+    A covering box that comes near any edge counts as on the board (conservative), and so does a part
+    that covers nothing. Without an outline nothing is off the board.
+    """
+    if idx is None:
+        return False
+    # imported here: _extent builds on this module
+    from copperlint.rules.builtin._extent import cover
+
+    polys = cover(fp, pose)
+    return bool(polys) and all(_box_off(polygon_box((p,)), idx) for p in polys)
+
+
+def _box_off(box: tuple[int, int, int, int], idx: OutlineIndex) -> bool:
+    x0, y0, x1, y1 = box
+    ox0, oy0, ox1, oy1 = idx.bbox
+    if x1 < ox0 or x0 > ox1 or y1 < oy0 or y0 > oy1:
+        return True
+    # not disjoint from the outer box: off only when no edge is near and a corner is outside the region
+    if not idx.fast or max(abs(x0), abs(y0)) >= KERNEL_LIMIT_NM // 2:
+        return False
+    return not idx.near_edges(box, 1) and not idx.inside_region((x0, y0))
 
 
 def polygon_box(polys: Sequence[Polygon]) -> tuple[int, int, int, int]:
