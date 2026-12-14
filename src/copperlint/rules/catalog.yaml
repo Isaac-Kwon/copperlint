@@ -123,7 +123,7 @@ rules:
   # layout pattern: origins on the placement grid
   - {id: GRID-SNAP, tier: SOFT, stage: placement, milestone: M5, status: implemented}
   # layout pattern: test point side and spacing
-  - {id: TESTPOINT, tier: SOFT, stage: placement, milestone: M5, status: planned}
+  - {id: TESTPOINT, tier: SOFT, stage: placement, milestone: M5, status: implemented}
   # layout pattern: channel labels and references per channel
   - {id: SILK-CHAN, tier: SOFT, stage: placement, milestone: M5, status: planned}
   - id: MANUAL-TIDY
