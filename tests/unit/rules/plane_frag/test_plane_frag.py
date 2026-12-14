@@ -188,3 +188,19 @@ def test_translation_rename_and_local_invariance() -> None:
     base = perturb_run(model, ruleset)
     assert base["ruleset"]["rules"]["PLANE-FRAG"]["status"] == "ran"
     assert check_invariants(model, ruleset, RULE) == []
+
+
+def test_outer_layer_cut_is_judged_only_when_asked() -> None:
+    spec = board([zone("B.Cu", "GND", BIG, uuid="z1")], [sig(5, 15, layer="B.Cu")])
+    assert lint(spec)[0] == []
+    vs, _ = lint(spec, {"judge_outer_cuts": True})
+    assert [(v.extra["kind"], v.extra["layer"], v.measured) for v in vs] == [("cut", "B.Cu", nm(10))]
+    top = board([zone("F.Cu", "GND", BIG, uuid="z1")], [sig(5, 15, layer="F.Cu")])
+    assert lint(top)[0] == [] and len(lint(top, {"judge_outer_cuts": True})[0]) == 1
+
+
+def test_inner_layer_cut_still_fires_and_outer_split_still_reported() -> None:
+    inner = board([zone("In2.Cu", "GND", BIG, uuid="z1")], [sig(5, 15, layer="In2.Cu")])
+    assert [v.extra["kind"] for v in lint(inner)[0]] == ["cut"]
+    outer = board([zone("B.Cu", "GND", BIG, rect(0, 8.5, 3, 10.5), uuid="z1")])
+    assert [v.extra["kind"] for v in lint(outer)[0]] == ["split"]
