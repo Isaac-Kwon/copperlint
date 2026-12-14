@@ -2054,6 +2054,9 @@ def t_run_placer(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
         "held": held,
         "pending_bulk_change": pending,
     }
+    for key in ("patterns_held", "pattern_notes"):
+        if key in launch:
+            out[key] = list(launch[key])
     if total and movable * 100 < total * LOW_MOVABLE_PERCENT:
         if pending:
             cause = f"{pending['count']} parts changed in KiCad at once and wait for the person's decision"

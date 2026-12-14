@@ -63,6 +63,7 @@ function nameField() {
 /** Open the tool for a flow button's `op`. */
 export function openTool(op) {
   if (op === "approve") return openReview();
+  if (op === "review_all") return openReview("all");
   if (op === "fab") return openFab();
   if (op === "import_plan") return openImport();
   if (op === "documents") return openDocuments();

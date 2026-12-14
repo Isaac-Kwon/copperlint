@@ -908,6 +908,8 @@ TOOLS: tuple[ToolDef, ...] = (
                 "held": _I,
                 "pending_bulk_change": nullable(_BULK_OUT),
                 "warning": _S,
+                "patterns_held": _STRS,
+                "pattern_notes": _STRS,
             },
             ["job", "mode", "mode_reason", "time_cap_s", "movable", "held"],
         ),

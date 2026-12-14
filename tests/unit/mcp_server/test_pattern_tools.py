@@ -113,7 +113,9 @@ def test_run_placer_lists_patterns() -> None:
 
 def test_run_placer_holds_the_patterns_that_are_in_shape(approved: Ctx) -> None:
     """The real constraint module on the ideal board: the array and the mirror stay rigid."""
-    job = approved.c.ok("run_placer", session=approved.sid, mode="improve")["job"]
+    started = approved.c.ok("run_placer", session=approved.sid, mode="improve")
+    assert started["patterns_held"] == ["pattern:adc", "pattern:outs"]  # known before the job ends
+    job = started["job"]
     out = approved.c.ok("get_job", job=job, wait_s=60)
     while out["status"] in ("queued", "running"):
         out = approved.c.ok("get_job", job=job, wait_s=60)
