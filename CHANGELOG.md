@@ -6,7 +6,14 @@ User-facing changes per release.
 
 ### Desktop and window
 
-- New: the desktop app's menu, dialogs, window titles, splash page and installer are available in Korean. The language follows the window's language setting (`auto` uses the Windows display language).
+- New: the desktop app's menu, dialogs, window titles, splash page and installer are available in Korean. The
+  language follows the window's language setting (`auto` uses the Windows display language).
+- New: the board picture in the copperlint window is an interactive board view. The wheel zooms at the pointer, drag
+  pans, buttons and the keys + - 0 and arrows zoom, fit and move. Parts show their reference, value where there is room
+  and a tint by kind; hovering one shows its details and findings. Every part with a finding is marked by its worst
+  tier (switch it off with "Mark findings"), clicking one selects its finding in the list, and the selected finding
+  is drawn with what its rule measured (gap, overlap or limit ring) next to a panel with the numbers. A legend says
+  what the picture and its colours mean.
 
 ### Layout patterns
 
@@ -21,15 +28,6 @@ User-facing changes per release.
 - The planner agent can draft arrays, mirrors, chains, banks and connector rails from the netlist and the sheets.
 - KiCad's Repeat Layout is not used, and no copper is copied.
 - See the [layout patterns guide](docs/site/guide/patterns.md).
-
-### Desktop and window
-
-- New: the board picture in the copperlint window is an interactive board view. The wheel zooms at the pointer, drag
-  pans, buttons and the keys + - 0 and arrows zoom, fit and move. Parts show their reference, value where there is room
-  and a tint by kind; hovering one shows its details and findings. Every part with a finding is marked by its worst
-  tier (switch it off with "Mark findings"), clicking one selects its finding in the list, and the selected finding
-  is drawn with what its rule measured (gap, overlap or limit ring) next to a panel with the numbers. A legend says
-  what the picture and its colours mean.
 
 ### Fixes
 
