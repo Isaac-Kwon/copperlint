@@ -19,6 +19,12 @@ the document store and the last lint and DRC; nothing records which tool ran. So
 - parts the person placed by hand make the placement stage done;
 - a stage the person skipped is out of the way.
 
+One switch changes how a placed board counts: when the flow says `found_placement: ignore`, the person is
+starting fresh. The positions found on the board then carry no intent: the place stage is `todo` (scratch)
+and refine waits for it, new assembly plans use `placement: untrusted`, and a plan written as trusted is read
+as untrusted while the switch is on. The switch and every hold release are the person's actions in the
+window; you never flip the switch or release a hold. Locked parts and the holds the person kept stay put.
+
 Never redo a stage that is done. Read the flow again after every stage.
 
 ## The stages and who does them

@@ -63,6 +63,8 @@ export function createApi({ fetchImpl = (...a) => fetch(...a), getCsrf = () => n
     rollback: (sid) => call("POST", `${S(sid)}/txn/rollback`),
     revert: (sid, checkpoint) => call("POST", `${S(sid)}/revert`, { checkpoint }),
     lock: (sid, ids) => call("POST", `${S(sid)}/lock`, { ids }),
+    holds: (sid) => call("GET", `${S(sid)}/holds`),
+    foundPlacement: (sid, mode, release) => call("POST", `${S(sid)}/intent/found-placement`, release?.length ? { mode, release } : { mode }),
     release: (sid, ids) => call("POST", `${S(sid)}/holds/release`, { ids }),
     releaseAll: (sid) => call("POST", `${S(sid)}/holds/release-all`),
     bulkDecide: (sid, decision) => call("POST", `${S(sid)}/holds/bulk`, { decision }),

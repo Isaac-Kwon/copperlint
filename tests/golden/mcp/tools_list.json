@@ -727,7 +727,7 @@
       "openWorldHint": false,
       "readOnlyHint": false
     },
-    "description": "Placer job (wait: get_job wait_s; stop: cancel_job), one undoable step. scratch: first placement; improve: lower the cost; no mode: scratch when over half the movable parts lie off the outline, else improve (mode_reason). time_cap_s (default 120): the best so far is applied (time_capped). scope (refs, cluster ids or one cluster) places only those; slack plan keeps the plan's room. Locked, held and routed parts stay.",
+    "description": "Placer job (wait: get_job wait_s; stop: cancel_job), one undoable step. scratch: first placement; improve: lower the cost; no mode: scratch when over half the movable parts lie off the outline or get_flow says found_placement: ignore, else improve (mode_reason). time_cap_s (default 120): the best so far is applied (time_capped). scope (refs, cluster ids or one cluster) places only those; slack plan keeps the plan's room. Locked, held and routed parts stay.",
     "inputSchema": {
       "$defs": {
         "cid": {

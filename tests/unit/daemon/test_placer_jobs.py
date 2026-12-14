@@ -23,6 +23,13 @@ def test_choose_mode_follows_the_share_of_parts_outside_the_outline() -> None:
     assert choose_mode(10, 6)[0] == "scratch"
     assert choose_mode(10, 5)[0] == "improve"  # exactly half is not more than half
     assert choose_mode(10, 0)[0] == "improve"
+
+
+def test_choose_mode_is_scratch_while_the_found_placement_is_ignored() -> None:
+    mode, why = choose_mode(10, 0, True)  # a placed board: nothing lies outside the outline
+    assert mode == "scratch" and "found_placement" in why and "ignore" in why
+    assert choose_mode(10, 10, True)[0] == "scratch"
+    assert choose_mode(10, 0, False)[0] == "improve"
     assert choose_mode(0, 0)[0] == "improve"
     assert choose_mode(640, 600) == ("scratch", "600 of 640 movable parts lie outside the board outline")
 
@@ -259,5 +266,34 @@ def test_the_placer_leaves_an_off_board_part_of_a_pending_bulk_change_alone(tmp_
         assert not set(out["moved_refs"]) & set(OFF_BOARD)
         assert set(uuids) <= sess.held()
         assert sess.pending_bulk is not None
+    finally:
+        s.close()
+
+
+def test_no_mode_picks_scratch_while_the_switch_is_on(tmp_path: Path) -> None:
+    (tmp_path / "keep").mkdir()
+    s, _ev, _board = _unrouted_session(tmp_path / "keep")
+    try:
+        j = _job_done(s, s.run_placer(None, 1, "human:ui"))
+        assert j["result"]["mode"] == "improve"  # three parts beside the board: not over half
+    finally:
+        s.close()
+    (tmp_path / "ignore").mkdir()
+    s, _ev, board = _unrouted_session(tmp_path / "ignore")
+    try:
+        intent = board.parent / "copperlint" / "design_intent.yaml"
+        intent.parent.mkdir()
+        intent.write_text(
+            "schema: copperlint/intent@0\nproject: {name: t, found_placement: ignore}\n", encoding="utf-8"
+        )
+        s.intent_written(intent)
+        j = _job_done(s, s.run_placer(None, 1, "human:ui"))
+        assert j["status"] == "done", j
+        r = j["result"]
+        assert r["mode"] == "scratch" and r["mode_chosen"] is True
+        assert "found_placement" in r["mode_reason"]
+        assert (
+            _job_done(s, s.run_placer("improve", 1, "human:ui"))["result"]["mode"] == "improve"
+        )  # a given mode wins
     finally:
         s.close()

@@ -3,13 +3,13 @@
 import { ApiError, createApi, openEvents } from "./api.js";
 import { t } from "./i18n.js";
 import { $, clear, dl, el } from "./dom.js";
-import { initTools, openTool } from "./tools.js";
+import { initTools, openTool, useCurrentPlacement } from "./tools.js";
 import { daemonHostResult, daemonView, settingsRows } from "./toolsview.js";
 import {
   COLUMNS, PAGE_SIZE, REPORT_PAGE, MAX_REPORT_PAGES, accountingRow, boxOnPicture, chatArgsText,
   bulkBanner, chatExtras, chatJobTarget, chatNoticeExtra, chatQuick, chatRoleOptions, chatRunButtons, chatStepView, chatResultText, flowNextText, jobLines, connectionView, controlsState, endpointKind,
   personAnswerError, personAnswers, personAnswersLive, personDefault, loginNotice, loginRows,
-  distinctRules, errorText, filterViolations, flowView, fmt, hitTest, jobLine, logEntryLine, lowMovable, newModel, overlayLayerOptions, pageOf,
+  distinctRules, errorText, filterViolations, flowView, freshView, fmt, hitTest, jobLine, logEntryLine, lowMovable, newModel, overlayLayerOptions, pageOf,
   reduce, resultText, scoreView, selectedRowIds, sessionFromSearch, sessionLabel, sortViolations, trendLabel,
   trendSeries,
   ASM_REVIEW_KEY, asmAutoBody, asmCardView, asmEscalationFocus, asmProgressText, asmRows, asmTree, reviewOf, reviewView, shapesOnPicture, slackOp, slackText, stepCluster,
@@ -1435,9 +1435,22 @@ function flowButton(b) {
   btn.addEventListener("click", () => {
     if (b.op === "place") act("place", () => api.place(sid(), b.args.mode || "improve", b.args.seed ?? 1)).then(() => schedule("flow"));
     else if (b.op === "drc") act("drc", () => api.drc(sid()));
+    else if (b.op === "found_placement" && b.args.mode === "keep") useCurrentPlacement();
     else openTool(b.op);
   });
   return btn;
+}
+
+/** The "Start fresh" block: the switch that makes the found placement carry no intent. */
+function freshBlock() {
+  const v = freshView(S.flow);
+  const btn = el("button", { type: "button", id: "fresh-switch", text: v.action, "aria-pressed": v.on ? "true" : "false" });
+  btn.addEventListener("click", () => (v.on ? useCurrentPlacement() : openTool("found_placement")));
+  return el("section", { class: `flow-fresh${v.on ? " on" : ""}`, id: "flow-fresh", "aria-labelledby": "fresh-title" },
+    el("h3", { id: "fresh-title", text: v.title }),
+    el("p", {}, el("strong", { text: v.state })),
+    el("p", { class: "muted", text: v.hint }),
+    el("div", { class: "row-actions" }, btn));
 }
 
 function renderFlow() {
@@ -1466,6 +1479,7 @@ function renderFlow() {
     renderFlow();
   });
   root.append(el("label", { class: "flow-name lbl" }, `${t("flow.name-label", "Your name (recorded with skips and approvals)")} `, name));
+  root.append(freshBlock());
   for (const s of v.stages) {
     const det = el("details", { class: `flow-stage ${s.level}${s.current ? " current" : ""}` },
       el("summary", {}, el("span", { class: `badge ${s.level}`, text: s.label }), el("span", { class: "flow-title", text: `${s.n}. ${s.title}` }),

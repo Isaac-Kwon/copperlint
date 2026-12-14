@@ -218,6 +218,9 @@ class LiveFakeSession(StubSession):
 
         return self._write("lock", go)
 
+    def held_parts(self) -> JsonDict:
+        return {"session": self.sid, "parts": [{"id": i, "ref": i} for i in sorted(self.held)], "pending": 0}
+
     def release_hold(self, ids: Sequence[str]) -> JsonDict:
         def go() -> JsonDict:
             gone = [i for i in ids if i in self.held]

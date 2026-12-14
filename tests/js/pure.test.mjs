@@ -9,6 +9,7 @@ import {
   flowNextText,
   jobLines,
   lowMovable,
+  freshView, heldChoices, heldConfirmText, heldRelease,
   boxOnPicture, connectionView, controlsState, filterViolations, flowCopyText, flowView, hitTest, logEntryLine, newModel, pictureToBoard,
   overlayLayerOptions, reduce, resultText, scoreView, selectedRowIds, sessionFromSearch, sortViolations, trendSeries,
 } from "../../src/copperlint/dashboard/static/pure.js";
@@ -359,4 +360,36 @@ test("a closing job notice goes to the line already drawn for that job", () => {
   assert.equal(chatJobTarget({ kind: "job_end", job: "job-1" }, { "job-1": line }), line);
   assert.equal(chatJobTarget({ kind: "job_end", job: "job-2" }, { "job-1": line }), null);
   assert.equal(chatJobTarget({ kind: "job", job: "job-1" }, { "job-1": line }), null);
+});
+
+test("the start-fresh block follows the flow's found_placement", () => {
+  const off = freshView({ stages: [] });
+  assert.equal(off.on, false);
+  assert.match(off.action, /Ignore the current placement/);
+  assert.match(off.hint, /nothing moves/);
+  const on = freshView({ found_placement: "ignore", stages: [] });
+  assert.equal(on.on, true);
+  assert.match(on.state, /Ignoring/);
+  assert.match(on.action, /Use the current placement again/);
+  assert.match(on.hint, /Nothing moved by itself/);
+  assert.equal(freshView(null).on, false);
+  assert.equal(freshView({ found_placement: "keep" }).on, false); // only `ignore` is ever sent
+});
+
+test("the held parts of the question are rows by reference, and the release list is the picked ones in order", () => {
+  const doc = { parts: [{ id: "u-a", ref: "C1" }, { id: "u-b", ref: "C2" }, { id: "u-c", ref: "C3" }, { nope: 1 }], pending: 0 };
+  const { rows, pending } = heldChoices(doc);
+  assert.deepEqual(rows.map((r) => r.ref), ["C1", "C2", "C3"]);
+  assert.equal(pending, 0);
+  assert.deepEqual(heldRelease(rows, new Set()), []); // select none: every hold stays
+  assert.deepEqual(heldRelease(rows, new Set(rows.map((r) => r.id))), ["u-a", "u-b", "u-c"]); // select all
+  assert.deepEqual(heldRelease(rows, new Set(["u-c", "u-a", "gone"])), ["u-a", "u-c"]); // only listed parts
+  assert.deepEqual(heldChoices(null), { rows: [], pending: 0 });
+  assert.equal(heldChoices({ parts: [], pending: 4 }).pending, 4);
+});
+
+test("the confirm button says what happens to the holds", () => {
+  assert.equal(heldConfirmText(0, 0), "Ignore the current placement");
+  assert.equal(heldConfirmText(0, 3), "Ignore the placement, keep all holds");
+  assert.equal(heldConfirmText(2, 3), "Ignore the placement, release 2 of 3");
 });

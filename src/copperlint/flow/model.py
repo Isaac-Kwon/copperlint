@@ -92,6 +92,8 @@ class AssemblyInputs:
     review_effective: str = "none"
     """``none``, ``reviewed`` or ``skipped``; the run never waits on it."""
     warnings: tuple[str, ...] = ()
+    placement: str = "trusted"
+    """The plan's own ``params.placement`` (the switch overrides it while it is on)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -130,6 +132,12 @@ class FlowInputs:
     assembly: AssemblyInputs | None = None
     assemble_min_parts: int = DEFAULT_ASSEMBLE_MIN_PARTS
     """Boards with fewer movable parts are placed directly (the plan's ``params.assemble_min_parts``)."""
+    found_placement: str = "keep"
+    """The person's switch (intent ``project.found_placement``): ``ignore`` treats the positions found on the
+    board as carrying no intent."""
+    unlocked: int = 0
+    """Parts the placer may move wherever they are (not locked, not an edge connector tab): what a fresh start
+    places (``found_placement: ignore``)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -376,6 +384,8 @@ def evaluate(fi: FlowInputs) -> dict[str, Any]:
     )
     asm_actions = (asm_agent, asm_plan)
     asm = fi.assembly
+    fresh = fi.found_placement == "ignore"
+    movable = fi.unlocked if fresh else fi.movable
     counts = dict(asm.counts) if asm is not None and asm.exists else {}
     total = sum(counts.values())
     open_n = counts.get("todo", 0) + counts.get("staged", 0)
@@ -392,21 +402,26 @@ def evaluate(fi: FlowInputs) -> dict[str, Any]:
             asm_actions,
             details={"counts": counts},
         )
-    elif fi.movable < fi.assemble_min_parts and not total:
+    elif movable < fi.assemble_min_parts and not total:
         stages["assemble"] = _Stage(
             "assemble",
             "optional",
-            f"Small board ({_n(fi.movable, 'unplaced movable part')}, the stage starts at "
+            f"Small board ({_n(movable, 'unplaced movable part')}, the stage starts at "
             f"{fi.assemble_min_parts}): place it directly.",
             asm_actions,
         )
     elif total:
         done_n = counts.get("placed", 0) + counts.get("skipped", 0)
         extra = (asm_review,) if asm is not None and asm.review_effective == "none" else ()
+        over = (
+            " Starting fresh overrides the plan's placement (trusted): every unlocked part is staged anew."
+            if fresh and asm is not None and asm.placement == "trusted"
+            else ""
+        )
         stages["assemble"] = _Stage(
             "assemble",
             "todo",
-            f"{done_n} of {_n(total, 'cluster')} placed or skipped.",
+            f"{done_n} of {_n(total, 'cluster')} placed or skipped.{over}",
             (*asm_actions, *extra),
             needs=("outline",),
             details={"counts": counts},
@@ -419,8 +434,9 @@ def evaluate(fi: FlowInputs) -> dict[str, Any]:
         stages["assemble"] = _Stage(
             "assemble",
             "todo",
-            f"{_n(fi.movable, 'movable part')}: too many to place in one run. Make an assembly plan, "
-            "then place it cluster by cluster.",
+            f"{_n(movable, 'movable part')}: too many to place in one run. Make an assembly plan, "
+            "then place it cluster by cluster."
+            + (" The plan is made for a fresh start: placement untrusted." if fresh else ""),
             asm_actions,
             needs=("outline",),
         )
@@ -439,6 +455,11 @@ def evaluate(fi: FlowInputs) -> dict[str, Any]:
         command=f"copperlint place {board} -o placed.kicad_pcb --mode scratch --split-edge-tabs",
     )
     place_actions = ((place_ui,) if window else ()) + (place_agent, place_cli)
+    keep_ui = (
+        (Action("ui", "Use the current placement again", op="found_placement", args={"mode": "keep"}),)
+        if window
+        else ()
+    )
     tabs_off = [t.ref for t in fi.edge_tabs if not t.on_edge]
     unplaced = sorted({*fi.off_board, *tabs_off})
     if not fi.outline:
@@ -447,6 +468,23 @@ def evaluate(fi: FlowInputs) -> dict[str, Any]:
         )
     elif fi.footprints == 0:
         stages["place"] = _Stage("place", "waiting", "No parts to place.", place_actions, needs=("parts",))
+    elif fresh:
+        if fi.unlocked:
+            stages["place"] = _Stage(
+                "place",
+                "todo",
+                f"Starting fresh: {_n(fi.unlocked, 'unlocked part')} to place (current positions ignored). "
+                "Turn the switch off in the window when the new placement should count.",
+                (*place_actions, *keep_ui),
+                details={"found_placement": "ignore", "unlocked": fi.unlocked},
+            )
+        else:
+            stages["place"] = _Stage(
+                "place",
+                "done",
+                "Starting fresh, but no part is unlocked: nothing to place.",
+                (*place_actions, *keep_ui),
+            )
     elif unplaced:
         stages["place"] = _Stage(
             "place",
@@ -589,7 +627,7 @@ def evaluate(fi: FlowInputs) -> dict[str, Any]:
         else "The board is placed and checked: route it in KiCad (copperlint wire joins pad pairs inside "
         "approved groups)."
     )
-    return {
+    doc: dict[str, Any] = {
         "schema": FLOW_SCHEMA,
         "mode": fi.mode,
         "board": fi.board_path,
@@ -598,6 +636,9 @@ def evaluate(fi: FlowInputs) -> dict[str, Any]:
         "next": nxt,
         "stages": out,
     }
+    if fresh:
+        doc["found_placement"] = "ignore"
+    return doc
 
 
 def _status_after_skip(st: _Stage, fi: FlowInputs) -> Status:

@@ -83,6 +83,7 @@ from copperlint.daemon.views import (
     violation_diff,
 )
 from copperlint.daemon.watcher import Backoff, BoxWatch, Debouncer, placement_interval
+from copperlint.intent.found import found_placement
 from copperlint.io.kicad_file.reader import ReadError, ReadResult, parse_board
 from copperlint.rules.base import Move, holds_routing
 from copperlint.rules.engine import lint
@@ -2235,6 +2236,22 @@ class BoardSession:
 
         return self._human_or_agent(run, actor, run)
 
+    def held_parts(self) -> JsonDict:
+        """The parts copperlint holds now (a person moved them in KiCad or held them; never a KiCad lock), as
+        ``{id, ref}`` rows by reference: what the window asks about before a fresh start, so the person
+        chooses which holds to give up. ``pending`` counts the parts of a bulk change nobody decided yet."""
+
+        def run() -> JsonDict:
+            self._require_board()
+            assert self._session is not None
+            held = frozenset(self._session.session_held)
+            rows = [{"id": fp.key, "ref": fp.ref} for fp in self._static.footprints if fp.fp_uuid in held]
+            rows.sort(key=lambda r: (natural_key(r["ref"]), r["id"]))
+            pending = self._session.pending_bulk
+            return {"session": self.sid, "parts": rows, "pending": len(pending.uuids) if pending else 0}
+
+        return self._call(run, HUMAN_PRIORITY)
+
     def release_hold(self, ids: Sequence[str]) -> JsonDict:
         def run() -> JsonDict:
             self._require_board()
@@ -2572,7 +2589,11 @@ class BoardSession:
                 )
                 movable = [i for i in range(len(static.footprints)) if not cons.frozen(i)]
                 outside = set(off_board_rows(static, placement))
-                chosen, why = choose_mode(len(movable), sum(1 for i in movable if i in outside))
+                chosen, why = choose_mode(
+                    len(movable),
+                    sum(1 for i in movable if i in outside),
+                    found_placement(self._intent_doc) == "ignore",
+                )
                 cfg = replace(cfg, mode=chosen)  # pyright: ignore[reportArgumentType]
                 launch: JsonDict = {"mode": chosen, "mode_chosen": True, "mode_reason": why}
             else:

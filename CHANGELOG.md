@@ -19,6 +19,18 @@ User-facing changes per release.
   is drawn with what its rule measured (gap, overlap or limit ring) next to a panel with the numbers. A legend says
   what the picture and its colours mean.
 
+### Placement
+
+- New: a per-board switch, "Ignore the current placement" (Flow tab, Start fresh), for a board that is partly
+  placed. While it is on (`project.found_placement: ignore` in the design intent file), the positions found on the
+  board carry no intent: the flow shows the place stage as a fresh start (the placer from scratch) and refine waits
+  for it, `run_placer` without a mode starts from scratch, the assembly stages every part that is not locked or held
+  anew (a plan written as trusted is read as untrusted, and its file and plan hash stay as they are; new plans are
+  written untrusted), and coding agents are told the positions carry no intent. The switch moves nothing by itself and
+  the lint report judges the same findings. Only a person sets it, in the window; an agent sees it read-only. Turning
+  it on asks which held parts to release (select all or none); released parts become like any other unlocked part,
+  kept holds stay where they are. Locked parts never move.
+
 ### Layout patterns
 
 - New: the design intent has a `layout_patterns` section for channel arrays, mirrored pairs, daisy chains, signal

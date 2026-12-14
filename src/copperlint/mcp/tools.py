@@ -33,6 +33,7 @@ from copperlint.daemon.security import validate_client_path, validate_export_des
 from copperlint.daemon.service import BoardSessionService, Daemon, SessionSpec
 from copperlint.intent.assembly import report as asm_report
 from copperlint.intent.entries import LIST_KINDS
+from copperlint.intent.found import IGNORE_NOTE, found_placement
 from copperlint.mcp import schemas
 from copperlint.mcp.paging import (
     BUDGET,
@@ -2018,6 +2019,8 @@ def t_get_flow(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
         },
         "pending_bulk_change": _pending_bulk(info),
     }
+    if raw.get("found_placement") == "ignore":  # read only: the person's switch in the window
+        out["found_placement"] = "ignore"
     if only is None:
         _trim_flow(out)
     return out
@@ -2156,6 +2159,8 @@ def t_get_planner_context(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonD
         raise planner.refuse_fetch(env.config.documents_fetch, inputs)
     store = planner.doc_store(env.daemon.paths.data_dir)
     extra: JsonDict = {}
+    if found_placement(inputs.intent_doc) == "ignore":  # read only: a person's switch in the window
+        extra["found_placement"] = {"mode": "ignore", "note": IGNORE_NOTE}
     state_key = inputs.state_hash or planner.intent_hash_of(inputs.intent_doc)
 
     def mk() -> JsonDict:

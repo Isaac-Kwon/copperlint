@@ -423,6 +423,10 @@ def _lock(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
     return _result(_sess(s, m).lock(ids, ACTOR))
 
 
+def _holds_list(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    return Response.json(_sess(s, m).held_parts())
+
+
 def _holds_release(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
     return _result(_sess(s, m).release_hold(_str_list(req.json_object(), "ids")))
 
@@ -695,6 +699,21 @@ def _intent_fab(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
 
     out = intent_ui.set_fab_profile(_sess(s, m).planner_inputs(), req.json_object().get("profile"))
     _wrote_intent(s, m, out["path"])
+    return Response.json(out)
+
+
+def _intent_found_placement(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    """The person's switch "ignore the current placement", with the question about held parts: ``release``
+    lists the holds the person chose to give up (the rest stay held and are respected)."""
+    from copperlint.daemon import intent_ui
+
+    doc = req.json_object()
+    release = _str_list(doc, "release") if "release" in doc else []
+    sess = _sess(s, m)
+    out = intent_ui.set_found_placement(sess.planner_inputs(), doc.get("mode"))
+    if out["changed"]:
+        _wrote_intent(s, m, out["path"])
+    out["released"] = sess.release_hold(release)["released"] if release else []
     return Response.json(out)
 
 
@@ -973,6 +992,7 @@ ROUTES: tuple[Route, ...] = (
     _r("POST", S + "/txn/rollback", _txn_rollback),
     _r("POST", S + "/revert", _revert),
     _r("POST", S + "/lock", _lock),
+    _r("GET", S + "/holds", _holds_list),
     _r("POST", S + "/holds/release", _holds_release, "window"),
     _r("POST", S + "/holds/release-all", _holds_release_all, "window"),
     _r("POST", S + "/holds/bulk", _holds_bulk, "window"),
@@ -992,6 +1012,7 @@ ROUTES: tuple[Route, ...] = (
     _r("GET", S + "/intent/review", _intent_review),
     _r("POST", S + "/intent/approve", _intent_approve, "window"),
     _r("POST", S + "/intent/fab", _intent_fab, "window"),
+    _r("POST", S + "/intent/found-placement", _intent_found_placement, "window"),
     _r("POST", S + "/intent/merge", _intent_merge, "window"),
     _r("GET", S + "/documents", _documents),
     _r("POST", S + "/documents", _documents_add, "window", DOCUMENT_BODY),

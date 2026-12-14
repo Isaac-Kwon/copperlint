@@ -19,13 +19,21 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
-from copperlint.assembling import Assembler, AssemblyError, AssemblyHalted, Commit, Pose, Snapshot, prep_key
+from copperlint.assembling import (
+    Assembler,
+    AssemblyError,
+    AssemblyHalted,
+    Commit,
+    Pose,
+    Snapshot,
+    plan_params,
+    prep_key,
+)
 from copperlint.daemon import readviews as rv
 from copperlint.daemon.assembly_store import PlanStore
 from copperlint.daemon.errors import ServiceError
 from copperlint.intent.assembly import author, edits, model
 from copperlint.intent.assembly.params import ParamError
-from copperlint.intent.assembly.params import from_doc as params_from_doc
 from copperlint.solver.actions import frozen_rows
 
 if TYPE_CHECKING:
@@ -353,13 +361,12 @@ class AssemblyService:
         hit = self._draft
         if hit is not None and hit[0] == draft_hash:
             return hit[1]
-        from copperlint.intent.assembly.params import from_doc as params_from_doc
         from copperlint.intent.assembly.propose import propose_plan
         from copperlint.solver.place.geom import outline_box
 
         snap = backend.snapshot()
         old = backend.store.read()
-        params = params_from_doc((old or {}).get("params"))
+        params = plan_params(snap, old)
         draft = propose_plan(
             snap.static, snap.facts, snap.intent, params, outline_box(snap.placement.outline),
             board_file=snap.board_file, at=backend.now(),
@@ -396,12 +403,11 @@ class AssemblyService:
     def _ties_page(self, backend: SessionBackend, cursor: str | None) -> JsonDict:
         """The proposer's schematic-based ties (``basis: schematic``): which part a placement rule binds to
         which seed, however the board is placed now. Lost ties name the seed the part went to."""
-        from copperlint.intent.assembly.params import from_doc as params_from_doc
         from copperlint.intent.assembly.ties import derive_ties
 
         snap = backend.snapshot()
         old = backend.store.read()
-        ts = derive_ties(snap.static, snap.facts, snap.intent, params_from_doc((old or {}).get("params")))
+        ts = derive_ties(snap.static, snap.facts, snap.intent, plan_params(snap, old))
         fps = snap.static.footprints
         rows: list[JsonDict] = []
         for t in (*ts.ties, *ts.lost):
@@ -840,9 +846,9 @@ class AssemblyService:
             raise ServiceError("stale_plan", "the plan changed", details={"current_plan_hash": before})
         snap = backend.snapshot()
         try:
-            params = params_from_doc((old or {}).get("params"))
+            params = plan_params(snap, old)
         except ParamError:
-            params = params_from_doc(None)
+            params = plan_params(snap, None)
         try:
             res = author.author(
                 args["plan"], snap.static, snap.facts, snap.intent, params, board_file=snap.board_file,
