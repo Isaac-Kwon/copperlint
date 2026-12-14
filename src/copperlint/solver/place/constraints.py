@@ -13,7 +13,7 @@ from copperlint.core.geometry import pad_box_on_board, point_in
 from copperlint.core.model import BoardStatic, Pad, PadKind, Placement, Polygon, Routing, ViaKind
 from copperlint.core.units import deg_to_mdeg, div_round, mm_to_nm
 from copperlint.rules.builtin._intent import approved
-from copperlint.rules.builtin.hard_anchor import Anchor, parse_anchors
+from copperlint.rules.builtin.hard_anchor import Anchor, edge_offset, parse_anchors
 from copperlint.rules.tokens import resolve_token
 from copperlint.solver.place.config import PlaceConfig
 from copperlint.solver.place.fence import Fence, rect_of
@@ -146,13 +146,8 @@ def on_edge(
     box = None if a.edge is None else shapes.mount_box(a.row, x, y, rot, side)
     if box is None:
         return x, y
-    if a.edge == "N":
-        return x, y + (ob[1] - a.overhang) - box[1]
-    if a.edge == "S":
-        return x, y + (ob[3] + a.overhang) - box[3]
-    if a.edge == "W":
-        return x + (ob[0] - a.overhang) - box[0], y
-    return x + (ob[2] + a.overhang) - box[2], y
+    d = edge_offset(a, box, ob)
+    return (x, y + d) if a.edge in ("N", "S") else (x + d, y)
 
 
 def _slides(

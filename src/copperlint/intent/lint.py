@@ -565,11 +565,16 @@ class _Checker:
                 by_part.setdefault(self.identity(str(e.entry.get("component"))), []).append(e)
         for ident, es in sorted(by_part.items()):
             if len(es) > 1:
+                # one entry with the edge and another with the position say what one entry with both says
+                split = any("edge" in x.entry and "at_mm" not in x.entry for x in es) and any(
+                    "at_mm" in x.entry and "edge" not in x.entry for x in es
+                )
                 self.add(
                     "error",
                     "anchor-conflict",
                     es[1].path,
-                    f"{', '.join(x.ref for x in es)} anchor the same part ({ident})",
+                    f"{', '.join(x.ref for x in es)} anchor the same part ({ident})"
+                    + ("; merge into one entry" if split else ""),
                     es[1].ref,
                 )
         if self.static is None:

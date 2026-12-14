@@ -4,6 +4,9 @@ Each approved anchor entry gives up to four independent checks (``pos``, ``edge`
 its own violation with the discriminator ``<entry id>/<check>``. Positions in an entry are KiCad board
 coordinates in mm (file frame, y down); they are converted with the board origin. The ``edge`` check uses the
 mount-side courtyard, so a part without one is listed as unknown for that check.
+
+In an entry with both ``edge`` and ``at_mm``, ``edge`` sets the coordinate across the edge and ``at_mm`` only
+the one along it (x for N / S, y for E / W): ``pos`` measures the along-edge distance of the origin.
 """
 
 from __future__ import annotations
@@ -116,6 +119,14 @@ def parse_anchors(static: BoardStatic, intent: Mapping[str, Any]) -> list[Anchor
     return out
 
 
+def edge_offset(a: Anchor, mount_box: Sequence[int], outline_box: tuple[int, int, int, int]) -> int:
+    """The shift across the anchor's edge (y for N / S, x for E / W) that puts the mount-side courtyard box
+    on the edge line with the anchor's overhang. The rule and the placer both use it."""
+    k = "WNES".index(a.edge or "")
+    target = outline_box[k] - a.overhang if k < 2 else outline_box[k] + a.overhang
+    return target - mount_box[k]
+
+
 def resolve_limits(
     static: BoardStatic, anchors: Sequence[Anchor], ctx: RuleContext, params: Mapping[str, Param]
 ) -> list[Anchor]:
@@ -171,25 +182,28 @@ def check_anchor(
     rot_tol = a.rot_tol if a.rot_tol is not None else rot_tol
     out: list[_Result] = []
     if a.at is not None:
-        dx, dy = x - a.at[0], y - a.at[1]
+        # with an edge, the position fixes the along-edge coordinate only
+        at = a.at
+        if a.edge is not None:
+            at = (a.at[0], y) if a.edge in ("N", "S") else (x, a.at[1])
+        dx, dy = x - at[0], y - at[1]
         if dx * dx + dy * dy > tol * tol:
-            d = dist((x, y), a.at)
+            d = dist((x, y), at)
             if d > tol:
-                out.append(_Result("pos", d, tol, "mm", a.at, d - tol))
+                out.append(_Result("pos", d, tol, "mm", at, d - tol))
     if a.edge is not None:
         box = group_box(cache.place(i, x, y, rot, side).side(side))
         if box is not None:
             ex0, ey0, ex1, ey1 = outline_box
-            ov = a.overhang
             if a.edge == "N":
-                target, actual, at = ey0 - ov, box[1], (div_round(box[0] + box[2], 2), ey0)
+                at = (div_round(box[0] + box[2], 2), ey0)
             elif a.edge == "S":
-                target, actual, at = ey1 + ov, box[3], (div_round(box[0] + box[2], 2), ey1)
+                at = (div_round(box[0] + box[2], 2), ey1)
             elif a.edge == "W":
-                target, actual, at = ex0 - ov, box[0], (ex0, div_round(box[1] + box[3], 2))
+                at = (ex0, div_round(box[1] + box[3], 2))
             else:
-                target, actual, at = ex1 + ov, box[2], (ex1, div_round(box[1] + box[3], 2))
-            d = abs(actual - target)
+                at = (ex1, div_round(box[1] + box[3], 2))
+            d = abs(edge_offset(a, box, outline_box))
             if d > tol:
                 out.append(_Result("edge", d, tol, "mm", at, d - tol))
     if a.rot is not None:
@@ -305,7 +319,9 @@ class HardAnchor:
                 )
             for r in check_anchor(a, st.cache, pose, st.outline_box, st.tol, st.rot_tol):
                 disc = f"{a.entry}/{r.check}"
-                at_kicad = None if a.at is None else (a.at[0] + static.origin[0], a.at[1] + static.origin[1])
+                # a position finding aims at the point it measured to (see ``check_anchor``)
+                aim = r.at if r.check == "pos" else a.at
+                at_kicad = None if aim is None else (aim[0] + static.origin[0], aim[1] + static.origin[1])
                 out.append(
                     Violation(
                         self.id,
@@ -391,7 +407,13 @@ class HardAnchor:
         if not f:
             return f"{ref} does not match its anchor ({v.discriminator})."
         measured = f"{nm_to_mm(v.measured):g}"
-        if f["check"] == "pos" and f["at"] is not None:
+        if f["check"] == "pos" and f["at"] is not None and f["edge"] is not None:
+            k = 0 if f["edge"] in ("N", "S") else 1
+            text = (
+                f"{ref} is {measured} mm along the {f['edge']} edge from its anchor position "
+                f"({'xy'[k]} {nm_to_mm(f['at'][k]):g} mm)."
+            )
+        elif f["check"] == "pos" and f["at"] is not None:
             text = (
                 f"{ref} is {measured} mm from its anchor position "
                 f"({nm_to_mm(f['at'][0]):g}, {nm_to_mm(f['at'][1]):g}) mm."
