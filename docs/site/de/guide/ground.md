@@ -1,5 +1,5 @@
 ---
-translates: 197d9987cc29
+translates: e5f5cca0fbe7
 ---
 
 # Ground-Planes: Lint, Pour und Refill
@@ -26,8 +26,8 @@ unbekannt gemeldet („Zonen in KiCad neu füllen“), nie als sauber: Die Regel
 `er` 4,2) oder `pitch_mm` angibt; ohne beides meldet die Regel „nicht anwendbar“. `GND-POLICY` braucht eine freigegebene
 Partition mit `ground_policy` und einer Region.
 
-Die Schwellen sind heuristische Vorgaben, keine Norm legt sie fest. Beispiele: `ISLAND` nennt ein Stück schwach unter
-`weak_min_area_mm2` (20) oder mit weniger als `min_links` (2) Verbindungen; `STITCH` beurteilt gegen ein quadratisches Raster
+Die Schwellen sind heuristische Vorgaben, keine Norm legt sie fest. Beispiele: `ISLAND` nennt ein Stück ab
+`weak_min_area_mm2` (20) schwach, wenn es weniger als `min_links` (2) Verbindungen hat; `STITCH` beurteilt gegen ein quadratisches Raster
 mit `pitch_mm` (10); `PLANE-FRAG` toleriert `max_cut_mm` (5) fremde Leiterbahn und beurteilt Pours der Außenlagen nur mit
 `judge_outer_cuts`. Überschreiben lässt sich wie bei jedem Parameter: für das ganze Board mit `--param RULE.name=value` oder
 `rules.<RULE-ID>.params`, für ein Netz mit einem freigegebenen `limits`-Eintrag, siehe [Design Intent](intent.md). Jeder
@@ -125,4 +125,5 @@ Stitching-Vias, bleiben als Lint-Befunde zum Beheben stehen. Siehe die [Schemas]
 - Vorhandene Zonen bleiben, wie sie sind. Eine Lage mit eigener Zone der Priorität 0 wird nicht gegossen.
 - Schwellen sowie Raster- und Zaunabstände sind heuristische Vorgaben. Sie sind ein Ausgangspunkt, den man pro Board oder
   pro Netz überschreibt, keine Freigabe.
-- Refill und Stitching brauchen `kicad-cli` im `PATH`.
+- Refill und Stitching brauchen `kicad-cli`: `COPPERLINT_KICAD_CLI` setzen, es in den `PATH` legen oder KiCad im
+  Standard-Installationsordner lassen.

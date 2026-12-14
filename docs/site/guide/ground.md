@@ -22,8 +22,8 @@ KiCad"), never as clean: the rules do not refill anything themselves.
 FR-4, with `er` 4.2) or `pitch_mm`; without either it reports "not applicable". `GND-POLICY` needs an approved
 partition that has a `ground_policy` and a region.
 
-The thresholds are heuristic defaults, no standard fixes them. Examples: `ISLAND` calls a piece weak below
-`weak_min_area_mm2` (20) or with fewer than `min_links` (2) ties; `STITCH` judges against a square grid of `pitch_mm`
+The thresholds are heuristic defaults, no standard fixes them. Examples: `ISLAND` calls a piece of at least
+`weak_min_area_mm2` (20) weak when it has fewer than `min_links` (2) ties; `STITCH` judges against a square grid of `pitch_mm`
 (10); `PLANE-FRAG` tolerates `max_cut_mm` (5) of foreign track and judges outer-layer pours only with
 `judge_outer_cuts`. Override them like any other parameter, for the whole board with `--param RULE.name=value` or
 `rules.<RULE-ID>.params`, and for one net with an approved `limits` entry, see [Design intent](intent.md#limits).
@@ -119,4 +119,5 @@ stay as lint findings for you to fix. See the [schemas](../schemas/index.md).
 - Existing zones are left as they are. A layer with your zone at priority 0 is not poured.
 - The thresholds and the grid and fence pitches are heuristic defaults. They are a starting point to override per
   board or per net, not a sign-off.
-- The refill and the stitching need `kicad-cli` on `PATH`.
+- The refill and the stitching need `kicad-cli`: set `COPPERLINT_KICAD_CLI`, put it on `PATH`, or keep KiCad in its
+  default install folder.

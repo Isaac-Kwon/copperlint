@@ -1,5 +1,5 @@
 ---
-translates: 197d9987cc29
+translates: e5f5cca0fbe7
 ---
 
 # Plans de masse : lint, pour et refill
@@ -26,8 +26,8 @@ comme inconnue (« remplissez à nouveau les zones dans KiCad »), jamais comme 
 FR-4, `er` 4,2) ou `pitch_mm` ; sans l'un ni l'autre, elle indique « non applicable ». `GND-POLICY` demande une partition
 approuvée avec un `ground_policy` et une région.
 
-Les seuils sont des valeurs par défaut heuristiques, aucune norme ne les fixe. Exemples : `ISLAND` juge un morceau faible
-sous `weak_min_area_mm2` (20) ou avec moins de `min_links` (2) liaisons ; `STITCH` juge contre une grille carrée de
+Les seuils sont des valeurs par défaut heuristiques, aucune norme ne les fixe. Exemples : `ISLAND` juge faible un morceau
+d'au moins `weak_min_area_mm2` (20) qui a moins de `min_links` (2) liaisons ; `STITCH` juge contre une grille carrée de
 `pitch_mm` (10) ; `PLANE-FRAG` tolère `max_cut_mm` (5) de piste étrangère et ne juge les remplissages des couches externes
 qu'avec `judge_outer_cuts`. On les remplace comme tout paramètre : pour toute la carte avec `--param RULE.name=value` ou
 `rules.<RULE-ID>.params`, pour un net avec une entrée `limits` approuvée, voir [Intention de conception](intent.md). Chaque
@@ -126,4 +126,5 @@ qui gêne un via de couture, restent des constats de lint à corriger. Voir les 
 - Les zones existantes restent telles quelles. Une couche avec votre zone de priorité 0 n'est pas remplie.
 - Les seuils et les pas de grille et de clôture sont des valeurs heuristiques par défaut. C'est un point de départ à remplacer
   par carte ou par net, pas une validation.
-- Le remplissage et la couture demandent `kicad-cli` dans le `PATH`.
+- Le remplissage et la couture demandent `kicad-cli` : définissez `COPPERLINT_KICAD_CLI`, mettez-le dans le `PATH`
+  ou laissez KiCad dans son dossier d'installation par défaut.

@@ -1,5 +1,5 @@
 ---
-translates: 197d9987cc29
+translates: e5f5cca0fbe7
 ---
 
 # Piani di massa: lint, pour e refill
@@ -26,8 +26,8 @@ le regole giudicano quindi solo schede instradate. Una zona tratteggiata o senza
 FR-4, `er` 4,2) o `pitch_mm`; senza nessuno dei due risponde «non applicabile». `GND-POLICY` richiede una partizione
 approvata con un `ground_policy` e una regione.
 
-Le soglie sono valori predefiniti euristici, nessuna norma le fissa. Esempi: `ISLAND` giudica debole un pezzo sotto
-`weak_min_area_mm2` (20) o con meno di `min_links` (2) collegamenti; `STITCH` giudica rispetto a una griglia quadrata di
+Le soglie sono valori predefiniti euristici, nessuna norma le fissa. Esempi: `ISLAND` giudica debole un pezzo di almeno
+`weak_min_area_mm2` (20) con meno di `min_links` (2) collegamenti; `STITCH` giudica rispetto a una griglia quadrata di
 `pitch_mm` (10); `PLANE-FRAG` tollera `max_cut_mm` (5) di pista estranea e giudica i pour degli strati esterni solo con
 `judge_outer_cuts`. Si sovrascrivono come ogni parametro: per l'intera scheda con `--param RULE.name=value` o
 `rules.<RULE-ID>.params`, per un net con una voce `limits` approvata, vedi [Design intent](intent.md). Ogni rilievo dice da
@@ -125,4 +125,5 @@ restano come rilievi di lint da correggere. Vedi gli [schemi](../schemas/index.m
 - Le zone esistenti restano come sono. Uno strato con una zona propria a priorità 0 non viene riempito.
 - Soglie, passi di griglia e di recinzione sono valori predefiniti euristici: un punto di partenza da sovrascrivere per
   scheda o per net, non un'approvazione.
-- Riempimento e cucitura richiedono `kicad-cli` nel `PATH`.
+- Riempimento e cucitura richiedono `kicad-cli`: impostate `COPPERLINT_KICAD_CLI`, mettetelo nel `PATH` o lasciate
+  KiCad nella cartella di installazione predefinita.
