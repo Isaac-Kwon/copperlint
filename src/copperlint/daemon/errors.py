@@ -42,6 +42,7 @@ CODES: dict[str, tuple[bool, int]] = {
     "documents_not_allowed": (False, 403),
     "unknown_document": (False, 404),
     "intent_refused": (False, 409),
+    "would_raise_hard": (False, 409),
     "stale_intent": (False, 409),
     "no_intent": (False, 409),
     "bad_path": (False, 400),
