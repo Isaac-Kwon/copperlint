@@ -12,7 +12,6 @@
 .score b { font-size: 18px; } .score b.hard { color: var(--hard); } .score b.ok { color: var(--ok); }
 .tag { font-size: 11px; border: 1px solid var(--soft); color: var(--soft); border-radius: 8px; padding: 0 6px; }
 .trend { font-weight: 700; } .trend.better { color: var(--ok); } .trend.worse { color: var(--hard); } .trend.same { color: var(--muted); }
-.trend.better::before { content: "\2193 better"; } .trend.worse::before { content: "\2191 worse"; } .trend.same::before { content: "= same"; }
 #trend { border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-2); }
 
 #alerts { display: flex; flex-direction: column; gap: 4px; padding: 0 12px; }
