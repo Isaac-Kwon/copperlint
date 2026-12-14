@@ -48,6 +48,7 @@
     <button id="help-btn" type="button" aria-haspopup="dialog" data-i18n="live.keys">Keys</button>
   </header>
   <div id="alerts"></div>
+  <div id="pending-card" class="alert info" role="status" hidden></div>
   <div id="job-lines"></div>
   <div id="flow-next" class="alert info flow-next" role="status" aria-live="polite" hidden>
     <span id="flow-next-text" class="grow"></span>
@@ -249,6 +250,12 @@
     <p id="sent-note" class="muted"></p>
     <pre id="sent-body" class="sent-body"></pre>
     <p class="end"><button id="sent-prev" type="button" data-i18n="sent.older">Older</button> <button id="sent-next" type="button" data-i18n="sent.newer">Newer</button> <button id="sent-close" type="button" data-i18n="common.close">Close</button></p>
+  </dialog>
+  <dialog id="send-dlg" aria-labelledby="send-title" class="wide">
+    <h2 id="send-title" data-i18n="send.title">What would be sent to the model</h2>
+    <p id="send-note" class="muted"></p>
+    <pre id="send-body" class="sent-body"></pre>
+    <p class="end"><button id="send-go" type="button" data-i18n="send.go">Send</button> <button id="send-cancel" type="button" data-i18n="common.cancel">Cancel</button></p>
   </dialog>
   <dialog id="logins-dlg" aria-labelledby="logins-title" class="wide">
     <h2 id="logins-title" data-i18n="logins.title">Active logins</h2>

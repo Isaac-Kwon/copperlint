@@ -188,6 +188,7 @@ class StubSession:
         auto_legalise: bool,
         actor: str,
         allow_hard_increase: bool = False,
+        note: str | None = None,
     ) -> JsonDict:
         if self._spec.mode == "report":
             raise ServiceError("read_only", "report sessions are read only")
@@ -196,8 +197,20 @@ class StubSession:
     def begin(self, label: str | None, actor: str) -> JsonDict:
         _nope("begin")
 
-    def commit(self, actor: str) -> JsonDict:
+    def commit(self, actor: str, note: str | None = None) -> JsonDict:
         _nope("commit")
+
+    def approve_commits(self, on: bool) -> JsonDict:
+        _nope("commit approval")
+
+    def accept_txn(self, txn: int) -> JsonDict:
+        _nope("commit approval")
+
+    def reject_txn(self, txn: int, reason: str) -> JsonDict:
+        _nope("commit approval")
+
+    def limit_hit(self, actor: str, which: str, value: int) -> None:
+        pass
 
     def rollback(self, actor: str) -> JsonDict:
         _nope("rollback")
@@ -269,6 +282,7 @@ class StubSession:
         scope: Mapping[str, Any] | None = None,
         slack: str = "plan",
         patterns: str = "rigid",
+        note: str | None = None,
     ) -> str:
         _nope("the placer")
 

@@ -412,6 +412,7 @@ class FakeBoard:
         auto_legalise: bool,
         actor: str,
         allow_hard_increase: bool = False,
+        note: str | None = None,
     ) -> JsonDict:
         self._check_expected(expected_state_hash)
         if self.txn is not None and self.txn["owner"] != actor:
@@ -526,7 +527,7 @@ class FakeBoard:
             "score": self._score(),
         }
 
-    def commit(self, actor: str) -> JsonDict:
+    def commit(self, actor: str, note: str | None = None) -> JsonDict:
         return self._finish(actor)
 
     def rollback(self, actor: str) -> JsonDict:
@@ -635,6 +636,7 @@ class FakeBoard:
         scope: Mapping[str, Any] | None = None,
         slack: str = "plan",
         patterns: str = "rigid",
+        note: str | None = None,
     ) -> str:
         self.placer_calls.append((mode, seed, actor, time_cap_s))
         return "job-1"

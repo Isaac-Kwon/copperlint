@@ -189,7 +189,7 @@ class LiveFakeSession(StubSession):
 
         return self._write("resume", go)
 
-    def commit(self, actor: str) -> JsonDict:
+    def commit(self, actor: str, note: str | None = None) -> JsonDict:
         if not self.txn:
             raise ServiceError("no_transaction", "no open transaction")
         txn, self.txn = self.txn, None

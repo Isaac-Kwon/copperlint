@@ -148,7 +148,7 @@ DEFS: Final[dict[str, Schema]] = {
     "txn": obj(
         {
             "id": _I,
-            "state": {"enum": ["open", "committed", "rolled_back", "reverted", "interrupted"]},
+            "state": {"enum": ["open", "pending", "committed", "rolled_back", "reverted", "interrupted"]},
             "steps": _I,
             "auto": _B,
             "hard_before": _I,
@@ -401,7 +401,7 @@ _PREVIEW_PROPS: dict[str, Schema] = {
 _PREVIEW_REQUIRED = [k for k in _PREVIEW_PROPS if k not in ("truncated", "stale_routing")]
 _APPLY_PROPS: dict[str, Schema] = {
     "applied": _B,
-    "txn_state": {"enum": ["none", "open", "committed", "rolled_back"]},
+    "txn_state": {"enum": ["none", "open", "pending", "committed", "rolled_back"]},
     "predicted": obj({"state_hash": ref("hash"), "score": ref("score")}, ["state_hash", "score"]),
     "step": obj({"moved_refs": _STRS, "unchanged_refs": _STRS}, ["moved_refs", "unchanged_refs"]),
     "txn": nullable(ref("txn")),
@@ -416,6 +416,8 @@ _ACTION_INPUT: dict[str, Schema] = {
     "expected_state_hash": ref("hash"),
     "auto_legalise": {"type": "boolean", "default": True},
 }
+_NOTE: dict[str, Schema] = {"note": {"type": "string", "maxLength": 200}}
+"""Why the agent does this, for the person: logged and shown in the window."""
 _ALLOW_RAISE: dict[str, Schema] = {"allow_hard_increase": {"type": "boolean", "default": False}}
 _COMMIT_PROPS: dict[str, Schema] = {
     "txn": ref("txn"),
@@ -569,7 +571,7 @@ _APPLY_OUT = _out(
     [*_PREVIEW_REQUIRED, *(k for k in _APPLY_PROPS if k != "rollback")],
 )
 _BEGIN_OUT = _out({"txn": ref("txn"), "checkpoint": _I, **_SCORE_STATE})
-_COMMIT_OUT = _out(_COMMIT_PROPS)
+_COMMIT_OUT = _out({**_COMMIT_PROPS, "pending": _B, "hard_now": _I}, list(_COMMIT_PROPS))
 _ROLLBACK_OUT = _out(
     {k: v for k, v in _COMMIT_PROPS.items() if k not in ("committed", "hard_before", "hard_after")}
     | {"rollback": ref("rollback")}
@@ -751,6 +753,7 @@ TOOLS: tuple[ToolDef, ...] = (
                 **_ALLOW_RAISE,
                 "message": {"type": "string", "maxLength": 80},
                 "dry_run": {"type": "boolean", "default": False},
+                **_NOTE,
             },
             ["actions"],
         ),
@@ -769,6 +772,7 @@ TOOLS: tuple[ToolDef, ...] = (
                 "expected_state_hash": ref("hash"),
                 "auto_legalise": {"type": "boolean", "default": True},
                 **_ALLOW_RAISE,
+                **_NOTE,
             },
             ["violation_id"],
         ),
@@ -793,6 +797,7 @@ TOOLS: tuple[ToolDef, ...] = (
                 "op": {"enum": list(TXN_OPS)},
                 "label": {"type": "string", "maxLength": 80},
                 "checkpoint": {"type": "integer", "minimum": 0},
+                **_NOTE,
             },
             ["op"],
         ),
@@ -896,6 +901,7 @@ TOOLS: tuple[ToolDef, ...] = (
                     "default": "rigid",
                     "description": "rigid: an approved array or mirror already in shape moves as one body.",
                 },
+                **_NOTE,
             }
         ),
         _out(
@@ -1297,6 +1303,7 @@ TOOLS = TOOLS + (
                 "max_steps": {"type": "integer", "minimum": 1, "maximum": 1000, "default": 1},
                 "wait_s": {"type": "number", "minimum": 0, "maximum": 55, "default": 25},
                 "source": {"enum": ["model", "policy"]},
+                **_NOTE,
             },
             ["answer"],
             allOf=[
@@ -1426,7 +1433,7 @@ OP_OUTPUT: Final[dict[str, Schema]] = {
 OP_ARGS: Final[dict[str, tuple[tuple[str, ...], tuple[str, ...]]]] = {
     "get_violation": (("violation", "since_hash"), ("violation",)),
     "begin": (("label",), ()),
-    "commit": ((), ()),
+    "commit": (("note",), ()),
     "rollback": ((), ()),
     "revert_to": (("checkpoint",), ("checkpoint",)),
     "render_overlays": (("tiers", "rules", "top"), ()),
@@ -1463,7 +1470,7 @@ ALIASES: Final[dict[str, Alias]] = {
     "preview_actions": Alias(
         "apply_actions",
         {"dry_run": True},
-        drop=("message", "allow_hard_increase"),
+        drop=("message", "allow_hard_increase", "note"),
         description="Dry run, nothing changes: resolved moves, score before/after, would_raise_hard, "
         "legalise_failed (+ refs), violation diff. Actions are report fix entries (not those with "
         "executable:false).",

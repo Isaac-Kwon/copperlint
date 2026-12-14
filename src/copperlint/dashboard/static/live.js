@@ -4,6 +4,7 @@ import { ApiError, createApi, openEvents } from "./api.js";
 import { t } from "./i18n.js";
 import { $, clear, dl, el } from "./dom.js";
 import { initTools, openTool, useCurrentPlacement } from "./tools.js";
+import { confirmSend, editingLimits, initPending, renderGovernance, renderPendingCard } from "./pending.js";
 import { daemonHostResult, daemonView, settingsRows } from "./toolsview.js";
 import {
   COLUMNS, PAGE_SIZE, REPORT_PAGE, MAX_REPORT_PAGES, accountingRow, boxOnPicture, chatArgsText,
@@ -328,6 +329,7 @@ function renderAll() {
   renderTable();
   renderDetail();
   renderAlerts();
+  renderPendingCard();
   renderControls();
   renderLog();
   renderHistory();
@@ -1353,19 +1355,22 @@ function renderHistory() {
     body.append(el("tr", {}, el("td", { class: "num", text: String(p.seq) }), el("td", { text: p.source }),
       el("td", { class: "num", text: String(p.hard) }), el("td", { class: "num", text: fmt(p.hard_magnitude_mm, 2) }),
       el("td", { class: "num", text: fmt(p.soft_cost, 2) }), el("td", { class: "mono", text: (p.t || "").slice(11, 19) })));
+    if (p.note) body.lastChild.setAttribute("title", p.note);
   }
   root.append(el("table", { class: "mini" }, el("thead", {}, head), body));
 }
 
 async function renderAgents() {
   const root = $("p-agents");
-  const doc = await guarded(api.mcpSessions());
+  const [doc, settings] = await Promise.all([guarded(api.mcpSessions()), guarded(api.settings())]);
+  if (editingLimits()) return;
   clear(root);
   const connect = el("button", { type: "button", text: t("agents.connect", "Connect a coding agent...") });
   connect.addEventListener("click", () => openTool("agent_setup"));
   root.append(el("div", { class: "row-actions" }, connect));
   const i = info();
   root.append(el("p", { text: i?.agents?.paused ? t("agents.paused", "Agents are paused.") : i?.agents?.escalated ? t("agents.escalated", "An agent is escalated; resume to clear.") : t("agents.may-act", "Agents may act.") }));
+  renderGovernance(root, settings);
   const list = doc?.mcp_sessions ?? [];
   if (!list.length) {
     root.append(el("p", { class: "muted", text: t("agents.none", "No agent has connected.") }));
@@ -2596,7 +2601,15 @@ async function sendChat(text) {
   CH.sending = true;
   if (text === undefined) $("chat-text").value = "";
   try {
-    await api.chatSend(CH.id, msg);
+    const cid = CH.id;
+    const out = await api.chatSend(cid, msg);
+    if (out.confirm_required) {
+      if (!(await confirmSend(out))) {
+        if (text === undefined && !$("chat-text").value) $("chat-text").value = msg;
+        return;
+      }
+      await api.chatSend(cid, msg, true);
+    }
     await chatSync();
   } catch (e) {
     if (text === undefined && !$("chat-text").value) $("chat-text").value = msg;
@@ -3113,6 +3126,7 @@ export async function start(boot, { fetchImpl } = {}) {
   S.login = boot.login ?? null;
   S.launch = boot.launch ?? "browser";
   if (fetchImpl) api = createApi({ fetchImpl, getCsrf: () => S.csrf });
+  initPending({ api: () => api, sid, info, act, toast, changed: async () => { await loadState(); renderAll(); await renderAgents(); } });
   for (const s of boot.sessions) S.model.infos[s.session] = s;
   S.model.active = sessionFromSearch(location.search) ?? boot.active ?? Object.keys(S.model.infos).sort().at(-1) ?? null;
   if (!S.model.infos[S.model.active]) S.model.active = boot.active ?? null;

@@ -169,10 +169,11 @@ class AssemblyError(Exception):
 
 
 class AssemblyHalted(AssemblyError):
-    """The backend refused a commit because the session paused or escalated. Not a failed attempt: ``answer``
+    """The backend refused a commit because the session paused or escalated, a commit waits for the person or
+    an agent limit was reached. Not a failed attempt: ``answer``
     lets it through with nothing saved or counted, ``auto`` stops with ``stopped="escalated"``."""
 
-    CODES: Final = frozenset({"escalated", "paused"})
+    CODES: Final = frozenset({"escalated", "paused", "pending_commit", "limit_reached"})
 
     def __init__(self, code: str, message: str) -> None:
         super().__init__(code, message, retryable=True)

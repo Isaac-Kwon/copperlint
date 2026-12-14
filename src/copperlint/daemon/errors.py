@@ -30,6 +30,8 @@ CODES: dict[str, tuple[bool, int]] = {
     "no_transaction": (False, 409),
     "no_pending_bulk_change": (False, 409),
     "transaction_open": (False, 409),
+    "pending_commit": (True, 409),
+    "limit_reached": (False, 429),
     "revert_detected": (False, 409),
     "budget_exhausted": (False, 429),
     "rate_limited": (True, 429),
