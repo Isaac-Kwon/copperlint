@@ -93,6 +93,7 @@ net_classes:
     nets: ["+3V3"]
     kind: power
     max_current_a: 0.8
+    voltage_v: 3.3               # working DC voltage; HV-SPACE reads the IPC-2221B spacing from it
     track_width_mm: 0.4          # smallest track on these nets; `copperlint dru` compiles it
     clearance_mm: 0.25           # smallest copper clearance of these nets
     source: U_BUCK.VOUT
@@ -278,12 +279,13 @@ sensor_chains:                   # SENSE-PAIR
     provenance: {by: human}
     status: proposed
 
-regulators:                      # PWR-FB-ROUTE, PWR-FB-NODE, PWR-CIN-ORDER, PWR-SW-CLEAR, PWR-SW-SHIELD
+regulators:                      # PWR-FB-ROUTE, PWR-FB-NODE, PWR-CIN-ORDER, PWR-SW-CLEAR, PWR-SW-SHIELD, PWR-IND-CLEAR
   - id: REG_5V
     ic: U_ADC
     topology: buck
     switch_nets: [SW]
     inductor: R_SHUNT
+    inductor_shielding: unshielded   # PWR-IND-CLEAR; absent = read from the footprint name, else unknown
     input_net: VIN
     input_caps: [C_IN_SMALL, C_IN_BULK]
     cin_order_tol_mm: 0.5

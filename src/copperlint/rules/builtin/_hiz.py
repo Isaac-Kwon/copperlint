@@ -128,6 +128,56 @@ def gap(a: Shape, b: Shape) -> int:
     return 0 if best is None else max(0, _root(best) - cap.width // 2)
 
 
+def _min_d2(best: Fraction | None, d: Fraction) -> Fraction:
+    return d if best is None or d < best else best
+
+
+def gap_below(a: Shape, b: Shape, reach: int) -> int | None:
+    """``gap(a, b)`` when it is below ``reach``, else ``None``.
+
+    The same value as ``gap``, but each ring is asked only for the edges near the other shape, so a large
+    pour next to a pad or a track costs a few edges, not all of them."""
+    if isinstance(a, Capsule) and isinstance(b, Capsule):
+        g = gap(a, b)
+        return g if g < reach else None
+    if isinstance(a, Ring) and isinstance(b, Ring):
+        small, big = (a, b) if a.n <= b.n else (b, a)
+        if rings_touch(
+            small, big
+        ):  # complete: a shared point is a vertex of one inside the other or a crossing
+            return 0 if reach > 0 else None
+        r = reach + 1  # the rounded root of a distance at least this far is not below reach
+        best: Fraction | None = None
+        for p in small.pts:
+            for x0, y0, x1, y1 in big.edges_in_box(p[0] - r, p[1] - r, p[0] + r, p[1] + r):
+                best = _min_d2(best, point_segment_dist2(p, (x0, y0), (x1, y1)))
+        sb = small.bbox
+        for qx, qy, _x1, _y1 in big.edges_in_box(sb[0] - r, sb[1] - r, sb[2] + r, sb[3] + r):
+            for x0, y0, x1, y1 in small.edge_list():
+                best = _min_d2(best, point_segment_dist2((qx, qy), (x0, y0), (x1, y1)))
+        if best is None:
+            return None
+        g = _root(best)
+        return g if g < reach else None
+    cap, ring = (a, b) if isinstance(a, Capsule) else (b, a)
+    assert isinstance(cap, Capsule) and isinstance(ring, Ring)
+    if capsule_polygon_overlap(cap.a, cap.b, cap.width, ring):
+        return 0 if reach > 0 else None
+    r = reach + cap.width // 2 + 1
+    best = None
+    for x0, y0, x1, y1 in ring.edges_in_box(
+        min(cap.a[0], cap.b[0]) - r,
+        min(cap.a[1], cap.b[1]) - r,
+        max(cap.a[0], cap.b[0]) + r,
+        max(cap.a[1], cap.b[1]) + r,
+    ):
+        best = _min_d2(best, segment_segment_dist2(cap.a, cap.b, (x0, y0), (x1, y1)))
+    if best is None:
+        return None
+    g = max(0, _root(best) - cap.width // 2)
+    return g if g < reach else None
+
+
 def min_gap(mine: list[Shape], other: list[Shape], reach: int) -> tuple[int, Pt] | None:
     """Smallest gap between any shape of ``mine`` and any of ``other`` that is below ``reach``, with a
     point on the first shape; ``None`` when none is."""
@@ -145,8 +195,8 @@ def min_gap(mine: list[Shape], other: list[Shape], reach: int) -> tuple[int, Pt]
                 or tb[3] < sb[1] - reach
             ):
                 continue
-            g = gap(s, t)
-            if g < reach and (best is None or g < best[0]):
+            g = gap_below(s, t, reach)
+            if g is not None and (best is None or g < best[0]):
                 at = s.a if isinstance(s, Capsule) else s.pts[0]
                 best = (g, at)
     return best

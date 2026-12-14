@@ -1,0 +1,38 @@
+{
+  "by_rule": {
+    "cost": 0.0,
+    "count": 0,
+    "instances_checked": 8,
+    "instances_fired": 0
+  },
+  "rule": "MEANDER-UNMATCHED",
+  "ruleset_entry": {
+    "needs": [
+      "tracks"
+    ],
+    "params": {
+      "exempt_nets": {
+        "source": "comma-separated net names that are matched outside the intent; empty by default",
+        "value": ""
+      },
+      "max_amplitude_mm": {
+        "source": "heuristic default: the connecting leg of a serpentine turn is a few track pitches long, a longer one is a route, not a turn; candidate (unverified) source",
+        "value": 3.0
+      },
+      "min_leg_mm": {
+        "source": "heuristic default: shorter legs are corners, pad escapes and jogs, not serpentine runs; candidate (unverified) source",
+        "value": 0.3
+      },
+      "min_reversals": {
+        "source": "heuristic default: one detour makes at most two reversals, so three in a row are a serpentine",
+        "value": 3
+      }
+    },
+    "priority": "P3",
+    "status": "ran",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 1.0
+  },
+  "violations": []
+}

@@ -164,7 +164,7 @@
       "items": {"$ref": "#/$defs/sensorChain"}
     },
     "regulators": {
-      "description": "Switching regulators: the IC, its switch node, inductor, capacitors and feedback network (PWR-FB-ROUTE, PWR-FB-NODE, PWR-CIN-ORDER, PWR-SW-CLEAR, PWR-SW-SHIELD).",
+      "description": "Switching regulators: the IC, its switch node, inductor, capacitors and feedback network (PWR-FB-ROUTE, PWR-FB-NODE, PWR-CIN-ORDER, PWR-SW-CLEAR, PWR-SW-SHIELD, PWR-IND-CLEAR).",
       "type": "array",
       "items": {"$ref": "#/$defs/regulator"}
     },
@@ -487,6 +487,7 @@
         "impedance_ohm": {"description": "Target single-ended characteristic impedance of the nets, in ohm (IMPEDANCE). Judged against the stack-up with closed forms (about 5 % accurate) or the fab width table.", "type": "number", "exclusiveMinimum": 0},
         "diff_impedance_ohm": {"description": "Target differential impedance of the differential pairs among the nets, in ohm (IMPEDANCE).", "type": "number", "exclusiveMinimum": 0},
         "impedance_tol_pct": {"description": "Tolerance of either target in percent; default the fab's or the rule's.", "type": "number", "exclusiveMinimum": 0},
+        "voltage_v": {"description": "Working DC voltage of the class's nets against board ground, in V. HV-SPACE takes the IPC-2221B spacing between two nets from the difference of their voltages; a net without a voltage here, in its name or as a ground net is not judged. Functional spacing only, not safety creepage or clearance.", "type": "number"},
         "max_current_a": {"type": "number", "minimum": 0},
         "max_ir_drop_mv": {"type": "number", "minimum": 0},
         "source": {"description": "Pin that feeds the net (regulator output, connector supply pin).", "$ref": "#/$defs/pinToken"},
@@ -881,6 +882,7 @@
         "topology": {"enum": ["buck", "boost", "buck_boost", "inverting", "flyback", "other"]},
         "switch_nets": {"description": "Nets of the switch node (the nets of the IC's SW / LX pins, the inductor's switched side).", "type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
         "inductor": {"$ref": "#/$defs/componentToken"},
+        "inductor_shielding": {"description": "How the inductor is shielded: `shielded`, `semi_shielded` or `unshielded`. PWR-IND-CLEAR judges the stray field of an unshielded or semi-shielded coil and a pour under an unshielded one. Absent: read from one unambiguous word (Unshielded, SemiShielded, Shielded) in the footprint name, value or description, else unknown; an inductor of unknown shielding is listed as unjudged and only checked for signal copper under it.", "enum": ["shielded", "semi_shielded", "unshielded"]},
         "input_net": {"type": "string", "minLength": 1},
         "output_net": {"description": "The regulated output net where the divider senses it.", "type": "string", "minLength": 1},
         "input_caps": {"type": "array", "items": {"$ref": "#/$defs/componentToken"}},

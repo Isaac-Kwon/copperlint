@@ -1,0 +1,30 @@
+{
+  "by_rule": null,
+  "rule": "PWR-NECK",
+  "ruleset_entry": {
+    "needs": [
+      "tracks"
+    ],
+    "params": {
+      "min_neck_mm": {
+        "source": "(heuristic) shortest narrow run reported; a shorter one is a joint or a pad entry, not a neck",
+        "value": 0.2
+      },
+      "min_ratio": {
+        "source": "(heuristic) a piece narrower than this share of the path's median width is a neck; at half the width a piece has twice the resistance per length and a quarter of the cross-section margin of the rest, no standard fixes the share",
+        "value": 0.5
+      },
+      "pad_taper_mm": {
+        "source": "(heuristic) narrow copper this close to the edge of a thin pad of the path is a pin entry, not a neck; only a pad whose smaller dimension is below the reference width qualifies",
+        "value": 1.0
+      }
+    },
+    "priority": "P2",
+    "reason": "no current path to judge: no approved current_paths, net class max_current_a or loads",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": []
+}

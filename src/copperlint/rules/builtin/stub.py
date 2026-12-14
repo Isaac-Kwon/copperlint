@@ -13,7 +13,6 @@ its start value. Back-drilling is not modelled; the hint says so.
 
 from __future__ import annotations
 
-import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -32,8 +31,8 @@ from copperlint.rules.base import (
     Violation,
 )
 from copperlint.rules.builtin import _paths as pp
-from copperlint.rules.builtin._intent import approved, as_map
-from copperlint.rules.builtin._prox import as_list, fmt_mm
+from copperlint.rules.builtin._hs_scope import hs_scope
+from copperlint.rules.builtin._prox import fmt_mm
 from copperlint.rules.params import net_key, with_overrides
 from copperlint.rules.registry import REGISTRY
 
@@ -71,14 +70,6 @@ PARAMS: Mapping[str, Param] = {
     ),
 }
 
-# Names of nets that carry fast edges: clocks, USB, Ethernet, MIPI, SD / QSPI, LVDS. Provisional.
-_HS_NAME = re.compile(
-    r"(?:^|[/_.\-])(?:\w*CLK\w*|SCK|SCLK|MCLK|BCLK|XTAL\d?|USB_?D[PM+\-]?|D[PM]|ETH\w*|RMII\w*|RGMII\w*|MDI\w*"
-    r"|MIPI\w*|CSI\w*|DSI\w*|SDIO\w*|QSPI\w*|LVDS\w*|TMDS\w*|HDMI\w*|PCIE\w*|SATA\w*)(?:[_.\-]|\d|$)",
-    re.IGNORECASE,
-)
-_HS_CLASSES = frozenset({"high_speed", "clock"})
-
 
 class _Empty(RuleState):
     """Routed-only rules keep no placement state."""
@@ -90,23 +81,6 @@ class _Checked:
     fired: bool
 
 
-def _scope(static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext) -> list[str]:
-    """Scope nets, sorted: signal nets with a fast-signal name, facts diff-pair candidates, and the nets of
-    approved intent classes of kind high_speed or clock (and approved intent pairs)."""
-    names = {n.name for n in static.nets}
-    kinds = {str(n.get("name")): str(n.get("kind")) for n in as_list(ctx.facts.get("nets"))}
-    chosen = {n for n in names if _HS_NAME.search(n)}
-    for cand in as_list(ctx.facts.get("diff_pair_candidates")):
-        c = as_map(cand)
-        chosen.update(x for x in (str(c.get("p")), str(c.get("n"))) if x in names)
-    for entry in approved(intent, "net_classes"):
-        if entry.get("kind") in _HS_CLASSES:
-            chosen.update(str(x) for x in as_list(entry.get("nets")) if str(x) in names)
-    for entry in approved(intent, "diff_pairs"):
-        chosen.update(x for x in (str(entry.get("p")), str(entry.get("n"))) if x in names)
-    return sorted(n for n in chosen if kinds.get(n, "signal") == "signal")
-
-
 def _cost(measured: int, limit: int) -> float:
     return (measured - limit) / (limit if limit > 0 else 1_000_000)
 
@@ -115,7 +89,7 @@ def _evaluate(
     static: BoardStatic, placement: Placement, routing: Routing, intent: Mapping[str, Any], ctx: RuleContext
 ) -> tuple[list[Violation], list[_Checked], int]:
     model = pp.copper_of(ctx, static, placement, routing)
-    scope = _scope(static, intent, ctx)
+    scope = hs_scope(static, intent, ctx)
     ctx = with_overrides(ctx, static, intent, PARAMS)
     exempt = mm_to_nm(float(ctx.param("pad_exempt_mm", PARAMS)))
     loops = int(ctx.param("report_loops", PARAMS)) != 0

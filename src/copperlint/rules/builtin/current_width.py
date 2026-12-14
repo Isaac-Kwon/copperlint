@@ -20,7 +20,7 @@ holds this rule at its starting value.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from fractions import Fraction
 from typing import Any, cast
@@ -94,7 +94,7 @@ class CurrentWidthState(RuleState):
 
 
 @dataclass(slots=True)
-class _Source:
+class Source:
     """One place a current was given: a current path, or a net of a net class."""
 
     key: str
@@ -132,7 +132,7 @@ PieceKey = tuple[str, str, int, int]
 several edges, each judged with the current that flows through it)."""
 
 
-def _pkey(net: str, step: Step) -> PieceKey:
+def piece_key(net: str, step: Step) -> PieceKey:
     return (net, step.item, min(step.a, step.b), max(step.a, step.b))
 
 
@@ -162,10 +162,10 @@ def _terminals(
 
 def _sources(
     static: BoardStatic, model: CopperModel, intent: Mapping[str, Any], ctx: RuleContext
-) -> list[_Source]:
+) -> list[Source]:
     ctx = with_overrides(ctx, static, intent, PARAMS)
     roles = fact_components(ctx.facts)
-    out: list[_Source] = []
+    out: list[Source] = []
     class_nets: set[str] = set()
 
     def resolve(token: object, what: str, entry: str) -> PadRef | None:
@@ -190,7 +190,7 @@ def _sources(
                 "CURRENT-WIDTH:net_mismatch", f"{entry.get('id')}: the pins are not on one net", (), ()
             )
             continue
-        out.append(_Source(f"current_paths:{entry.get('id')}", "current_paths", na, [(a, b, cur)]))
+        out.append(Source(f"current_paths:{entry.get('id')}", "current_paths", na, [(a, b, cur)]))
 
     for entry in sorted(approved(intent.get("net_classes")), key=lambda e: str(e.get("id", ""))):
         eid = str(entry.get("id"))
@@ -213,7 +213,7 @@ def _sources(
                     continue
                 pairs.append((src, dst, cur))
             if pairs and net is not None:
-                out.append(_Source(f"net_classes:{eid}:loads", "loads", net, pairs))
+                out.append(Source(f"net_classes:{eid}:loads", "loads", net, pairs))
         for net in nets:
             class_nets.add(net)
             cur_ref = ctx.limit_for("max_current_a", PARAMS, (net_key(net),))
@@ -231,7 +231,7 @@ def _sources(
                 )
                 terms = terms[:MAX_TERMINALS]
             pairs = [(a, b, cur) for i, a in enumerate(terms) for b in terms[i + 1 :]]
-            out.append(_Source(f"net_classes:{eid}:{net}", "max_current_a", net, pairs, cur_ref))
+            out.append(Source(f"net_classes:{eid}:{net}", "max_current_a", net, pairs, cur_ref))
 
     # a limits entry may state the current of a net no net class lists
     stated = sorted(
@@ -256,8 +256,49 @@ def _sources(
             continue
         terms = terms[:MAX_TERMINALS]
         pairs = [(a, b, cur) for i, a in enumerate(terms) for b in terms[i + 1 :]]
-        out.append(_Source(f"limits:{net}", "max_current_a", net, pairs, cur_ref))
+        out.append(Source(f"limits:{net}", "max_current_a", net, pairs, cur_ref))
     return out
+
+
+def widest_routes(
+    model: CopperModel, sources: Sequence[Source], ctx: RuleContext
+) -> list[tuple[Source, CopperPath, Decimal]]:
+    """The widest route between the two end pads of every pair of every source, in source order, with the
+    current it carries. A pair whose end pads copper does not join is left out and listed as an unknown on
+    ``ctx`` once per source."""
+    routes: list[tuple[Source, CopperPath, Decimal]] = []
+    for src in sources:
+        graph = model.net(src.net)
+        missing = False
+        for a, b, cur in src.pairs:
+            wp = graph.widest_path(a, b)
+            if wp is None:
+                missing = True
+                continue
+            routes.append((src, wp.path, cur))
+        if missing:
+            ctx.unknown(
+                "CURRENT-WIDTH:unrouted",
+                f"{src.key}: some end points are not joined by copper on net {src.net}",
+                (),
+                (),
+            )
+    return routes
+
+
+def current_routes(
+    static: BoardStatic,
+    placement: Placement,
+    routing: Routing,
+    intent: Mapping[str, Any],
+    ctx: RuleContext,
+) -> tuple[CopperModel, list[tuple[Source, CopperPath, Decimal]]]:
+    """The copper model and the routes CURRENT-WIDTH judges, for rules that read the same current paths
+    (the currents are CURRENT-WIDTH's: nothing here reads a current of its own). Problems with the current
+    sources are CURRENT-WIDTH's to report, so this reads them on a view whose unknowns are dropped."""
+    view = replace(ctx, rule_id="CURRENT-WIDTH", unknowns=[])
+    model = copper_of(view, static, placement, routing)
+    return model, widest_routes(model, _sources(static, model, intent, view), view)
 
 
 def _thickness_nm(model: CopperModel, layer: int, ctx: RuleContext) -> int:
@@ -308,33 +349,18 @@ def _evaluate(
         )
 
     # routes of every source, in order; pieces collect the current of every route they lie on
-    routes: list[tuple[_Source, CopperPath, Decimal]] = []
+    routes = widest_routes(model, sources, ctx)
     pieces: dict[PieceKey, _Piece] = {}
-    for src in sources:
-        graph = model.net(src.net)
-        missing = False
-        for a, b, cur in src.pairs:
-            wp = graph.widest_path(a, b)
-            if wp is None:
-                missing = True
+    for src, rpath, cur in routes:
+        for step in rpath.steps:
+            if step.kind not in ("track", "arc"):
                 continue
-            routes.append((src, wp.path, cur))
-            for step in wp.path.steps:
-                if step.kind not in ("track", "arc"):
-                    continue
-                piece = pieces.setdefault(_pkey(src.net, step), _Piece(src.net, step.layer, step.width))
-                if src.kind == "max_current_a":
-                    piece.coarse = max(piece.coarse, cur)
-                else:
-                    piece.precise += cur
-                piece.source = piece.source or src.key
-        if missing:
-            ctx.unknown(
-                "CURRENT-WIDTH:unrouted",
-                f"{src.key}: some end points are not joined by copper on net {src.net}",
-                (),
-                (),
-            )
+            piece = pieces.setdefault(piece_key(src.net, step), _Piece(src.net, step.layer, step.width))
+            if src.kind == "max_current_a":
+                piece.coarse = max(piece.coarse, cur)
+            else:
+                piece.precise += cur
+            piece.source = piece.source or src.key
 
     # required width per piece
     required: dict[PieceKey, int | None] = {}
@@ -363,7 +389,7 @@ def _evaluate(
         runs: list[list[int]] = []
         run: list[int] = []
         for si, step in enumerate(path.steps):
-            key = _pkey(src.net, step)
+            key = piece_key(src.net, step)
             req = required.get(key)
             if step.kind in ("track", "arc") and req is not None and step.width < req and key not in claimed:
                 run.append(si)
@@ -376,7 +402,7 @@ def _evaluate(
             v = _violation(static, model, ctx, src, path, r, pieces, required, rise(src.net), use_table, last)
             out.append(v)
             fired.add(src.key)
-            claimed.update(_pkey(src.net, path.steps[i]) for i in r)
+            claimed.update(piece_key(src.net, path.steps[i]) for i in r)
     return out, len(sources), len(fired)
 
 
@@ -384,7 +410,7 @@ def _violation(
     static: BoardStatic,
     model: CopperModel,
     ctx: RuleContext,
-    src: _Source,
+    src: Source,
     path: CopperPath,
     run: list[int],
     pieces: Mapping[PieceKey, _Piece],
@@ -398,15 +424,15 @@ def _violation(
 
     def shortfall(i: int) -> Fraction:
         s = path.steps[i]
-        req = required[_pkey(src.net, s)]
+        req = required[piece_key(src.net, s)]
         assert req is not None
         return Fraction(req - s.width, req)
 
     worst = max(run, key=lambda i: (shortfall(i), -i))
     ws = path.steps[worst]
-    req = required[_pkey(src.net, ws)]
+    req = required[piece_key(src.net, ws)]
     assert req is not None
-    piece = pieces[_pkey(src.net, ws)]
+    piece = pieces[piece_key(src.net, ws)]
     graph = model.net(src.net)
     x, y = graph.point(steps[0].a)
     a_fp, b_fp = static.footprints[path.src.fp], static.footprints[path.dst.fp]

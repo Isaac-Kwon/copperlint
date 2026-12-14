@@ -50,7 +50,7 @@ rules:
   - {id: RET-VIA, tier: SOFT, stage: routing, milestone: M2, status: implemented}
   - {id: ANTIPAD-WEB, tier: SOFT, stage: routing, milestone: M2, status: implemented}
   - {id: NOISE-IR, tier: SOFT, stage: routing, milestone: M2, status: implemented}
-  - {id: NOISE-3W, tier: SOFT, stage: routing, milestone: M6, status: planned}
+  - {id: NOISE-3W, tier: SOFT, stage: routing, milestone: M4, status: implemented}
   - {id: AN-DIG-UNDER, tier: SOFT, stage: routing, milestone: M4, status: implemented}
   - {id: MS-DIG-AWAY, tier: SOFT, stage: routing, milestone: M2, status: implemented}
   - {id: MS-STACK-OVERLAP, tier: SOFT, stage: routing, milestone: M4, status: implemented}
@@ -80,6 +80,8 @@ rules:
   - {id: PWR-FB-ROUTE, tier: SOFT, stage: routing, milestone: M4, status: implemented}
   - {id: PWR-SW-CLEAR, tier: SOFT, stage: routing, milestone: M4, status: implemented}
   - {id: PWR-SW-SHIELD, tier: SOFT, stage: routing, milestone: M4, status: implemented}
+  - {id: PWR-NECK, tier: SOFT, stage: routing, milestone: M4, status: implemented}
+  - {id: PWR-IND-CLEAR, tier: SOFT, stage: both, milestone: M4, status: implemented}
   - {id: MS-CLK-ADC, tier: SOFT, stage: routing, milestone: M4, status: implemented}
   - {id: CLK-FANOUT, tier: SOFT, stage: routing, milestone: M4, status: implemented}
   - {id: MS-SUPPLY-SPLIT, tier: SOFT, stage: placement, milestone: M4, status: implemented}
@@ -96,6 +98,10 @@ rules:
   - {id: PWR-GATE-ROUTE, tier: SOFT, stage: routing, milestone: M4, status: implemented}
   - {id: PWR-CIN-ORDER, tier: SOFT, stage: placement, milestone: M4, status: implemented}
   - {id: PWR-FB-NODE, tier: SOFT, stage: both, milestone: M4, status: implemented}
+  # Sources of the next two rows: candidate (unverified).
+  - {id: HS-BEND, tier: SOFT, stage: routing, milestone: M4, status: implemented}
+  - {id: MEANDER-UNMATCHED, tier: SOFT, stage: routing, milestone: M4, status: implemented}
+  - {id: HV-SPACE, tier: SOFT, stage: both, milestone: M4, status: implemented}
   # layout pattern: identical channels of an array or mirror
   - {id: SYM-CHANNEL, tier: SOFT, stage: both, milestone: M5, status: implemented}
   # layout pattern: channels on the lattice or mirror axis
