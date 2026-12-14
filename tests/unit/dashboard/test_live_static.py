@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import shutil
 import subprocess
+from html.parser import HTMLParser
 from pathlib import Path
 
 import pytest
@@ -85,6 +86,48 @@ def test_every_live_button_and_field_has_an_accessible_name_in_the_page() -> Non
         before = html[: html.index(tag)]
         in_label = before.rfind("<label") > before.rfind("</label>")
         assert in_label or "aria-label" in tag or 'for="' + ident.group(1) in html, tag
+
+
+class _Nesting(HTMLParser):
+    """Records each element's open ancestors, for the block tags whose end tag is never optional."""
+
+    TAGS = frozenset(
+        {"dialog", "div", "section", "aside", "header", "main", "table", "details", "label", "dl"}
+    )
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.stack: list[tuple[str, str]] = []
+        self.parents: dict[str, list[str]] = {}
+        self.errors: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        ident = dict(attrs).get("id") or ""
+        if ident:
+            self.parents[ident] = [t for t, _ in self.stack]
+        if tag in self.TAGS:
+            self.stack.append((tag, ident))
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag not in self.TAGS:
+            return
+        if not self.stack or self.stack[-1][0] != tag:
+            self.errors.append(f"</{tag}> closes {self.stack[-1] if self.stack else 'nothing'}")
+            return
+        self.stack.pop()
+
+
+def test_page_block_tags_are_balanced_and_no_dialog_sits_in_another() -> None:
+    # A dialog inside another, closed dialog opens with showModal(), makes the page inert, and is never drawn.
+    parser = _Nesting()
+    parser.feed((STATIC_DIR / "index.html").read_text(encoding="utf-8"))
+    parser.close()
+    assert not parser.errors, parser.errors
+    assert not parser.stack, parser.stack
+    dialogs = [i for i, p in parser.parents.items() if i.endswith("-dlg")]
+    assert len(dialogs) >= 6
+    for ident in dialogs:
+        assert "dialog" not in parser.parents[ident], ident
 
 
 NODE = shutil.which("node")

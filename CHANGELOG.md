@@ -18,6 +18,11 @@ User-facing changes per release.
 - KiCad's Repeat Layout is not used, and no copper is copied.
 - See the [layout patterns guide](docs/site/guide/patterns.md).
 
+### Fixes
+
+- Settings and Keys in the copperlint window opened nothing and left the window unclickable until Esc. They open
+  again.
+
 ## 0.2.0
 
 ### Desktop app (Windows)
