@@ -1,0 +1,411 @@
+# Korean text of the generated documentation pages (rule index, schema index, demo), used by
+# scripts/build_docs.py. `src` is the short hash of the English text an entry translates; the build warns
+# when it no longer matches. `uv run python scripts/build_docs.py --generated-todo ko` lists what to add or update.
+page:
+  demo.columns:
+    src: 0403a5c8b70c
+    text: 보드 | 리포트 | 라이선스 | 출처 | 커밋 | 저작권자 | 변경 사항
+  demo.intro:
+    src: e57df5ac543f
+    text: 아래 리포트 뷰어는 `copperlint view`가 여는 것과 같은 정적 페이지이며, 데몬 없이 동작합니다. 리포트는 이 사이트를 빌드할 때 저장소에 커밋된 예제 보드에 `copperlint lint`를
+      실행해 만든 것입니다. 각 보드는 원래의 라이선스를 따릅니다.
+  demo.open:
+    src: 0c0c56681309
+    text: 뷰어에서 열기
+  demo.own:
+    src: b7521b05b31c
+    text: '[뷰어](viewer/index.html)만 따로 열어 직접 생성한 리포트를 끌어다 놓을 수도 있습니다. 파일은 브라우저 안에서만 처리되며 외부로 전송되지 않습니다.'
+  demo.text:
+    src: 982d9e3eb996
+    text: 전문
+  demo.title:
+    src: 8a2cc0673b1c
+    text: 데모
+  rules.columns:
+    src: 42244994a4ef
+    text: ID | 티어 | 단계 | 상태 | 요약
+  rules.intro:
+    src: cfdc41153704
+    text: 카탈로그의 모든 룰입니다. HARD 룰은 반드시 고쳐야 하는 결함을, SOFT 룰은 줄여야 할 비용을 보고하며, MANUAL 항목은 사람의 판단이 필요합니다. *planned*로 표시된 행은 ID만 예약되어
+      있고 아직 구현되지 않았습니다. 각 페이지의 파라미터, 기본값, 출처는 코드에서 생성되므로 룰 페이지 본문은 영어로 표시됩니다.
+  rules.planned:
+    src: f4e367a5a04a
+    text: 계획됨.
+  rules.title:
+    src: 9e391d529753
+    text: 룰 레퍼런스
+  schemas.columns:
+    src: e4c4f4832fd3
+    text: 파일 | 설명
+  schemas.examples:
+    src: e68ee04dff59
+    text: 예시
+  schemas.intro:
+    src: 30267539ba6b
+    text: copperlint가 읽고 쓰는 파일은 버전이 붙은 규격(계약)입니다. `schema` 필드가 종류와 주 버전(`copperlint/<kind>@<n>`)을 나타냅니다. JSON 스키마는 이 페이지 하위의
+      고정 경로에 게시됩니다.
+  schemas.title:
+    src: bdae3cfc11ac
+    text: 스키마
+rules:
+  ACCAP-POS:
+    src: 0925f59e7de6
+    text: 직렬 링크 차동 쌍의 AC 결합 커패시터가 선로의 한쪽 끝단 바로 옆에 있다.
+  ACCAP-SYM:
+    src: 9c12156ba186
+    text: 직렬 링크 차동 쌍의 AC 결합 커패시터 두 개가 대칭으로(동일하게) 배치되어 있다.
+  ACNET-CHECK:
+    src: 6bb7eac087e4
+    text: AC 결합 네트워크(직렬 커패시터와 기준 전압에 연결된 바이어스 저항)가 빠짐없이 갖춰져 있고, 올바른 기준 전압으로 바이어스되며, 차단 주파수가 신호 대역보다 낮고, 지정된 끝단에 배치되어 있다.
+  AN-DIG-UNDER:
+    src: 4278c67d4fdf
+    text: 컨버터나 기준 전압원의 패키지 아래에 디지털·클록·스위칭 동박이 없다.
+  ANTIPAD-WEB:
+    src: 276575b91fc7
+    text: 기준 플레인에서 인접한 안티패드 사이에 남은 동박 웹이 너무 얇거나 끊겨 있다.
+  AREA:
+    src: eba96a7c0773
+    text: 보드 크기가 부품에 필요한 크기를 넘지 않고, 설계 의도에 지정된 경계 상자 안에 들어간다.
+  BANK-CROSS:
+    src: bf3e9984047a
+    text: 2단자 부품 뱅크가 자신이 연결된 IC의 핀 순서를 따른다.
+  CHAIN-HOP:
+    src: b250c848c06c
+    text: 데이지 체인의 홉 간격이 균일하고 한 방향으로 진행한다.
+  CLK-FANOUT:
+    src: a5de8d43b4a6
+    text: 여러 수신단을 구동하는 클록은 데이지 체인이 아니라 길이가 같은 스타 형태로 분배되고, 긴 선로는 소스 종단(직렬 종단)된다.
+  CON-DIST:
+    src: 8a2e0ddb78ca
+    text: 플래너가 지정한, 두 부품 또는 두 핀 사이의 거리.
+  CON-NET-LEN:
+    src: 606b9daa88cb
+    text: 네트 또는 그 네트의 두 핀 사이 경로가 주어진 길이보다 길지 않다.
+  CON-NET-VIAS:
+    src: 3eb4af534c25
+    text: 네트의 비아 수가 주어진 개수를 넘지 않는다.
+  CON-ORIENT:
+    src: db70ef201b2b
+    text: 부품이 플래너가 지정한 방향을 유지한다.
+  CON-REGION:
+    src: d365e9fa6096
+    text: 부품이 플래너가 지정한 영역을 피하거나 그 안에 위치한다.
+  CON-SIDE:
+    src: a884a81dda34
+    text: 부품이 지정된 보드 면에 놓인다.
+  CON-SPREAD:
+    src: 2e340e0aee64
+    text: 부품 집합이 지정된 크기의 경계 상자 안에 들어간다.
+  CROSS:
+    src: 44c4b39d5177
+    text: 플레인이 아닌 네트의 래츠네스트 사이의 교차(단일 층 근사).
+  CURRENT-WIDTH:
+    src: 97d41b2be945
+    text: 흐르는 전류에 필요한 폭보다 좁은 트랙(IPC-2221, 또는 제공된 IPC-2152 표 기준).
+  DFA-SPACE:
+    src: 1e47089439b2
+    text: 같은 면에서 이웃한 부품 사이의 조립 간격.
+  DIFF-COUPLE:
+    src: 2d56deb0e4e2
+    text: 차동 쌍이 결합을 유지하고, 길이가 정합되며, 비아가 대칭이다.
+  DIFF-POLARITY:
+    src: a3bdffe2f52b
+    text: 차동 쌍이 처음부터 끝까지 극성을 유지한다.
+  EDGE-COURTYARD:
+    src: 43ddc409610d
+    text: 모든 패드 동박은 보드 안에 있지만 코트야드가 보드 가장자리 밖으로 돌출되어 있다.
+  EDGE-PITCH:
+    src: 580db2baa3bf
+    text: 보드 가장자리 레일의 커넥터들이 레일의 피치와 직선 정렬을 유지한다.
+  ESD-CAP:
+    src: 9ef8789b1283
+    text: 보호 소자의 정전용량을 해당 인터페이스에서 허용되는 선로 정전용량 한도와 비교한다.
+  ESD-FIRST:
+    src: 0104c9e31f16
+    text: 커넥터를 통해 보드 밖과 연결되는 모든 선로에서 커넥터 쪽에 보호 소자가 가장 먼저 온다.
+  ESD-RETURN:
+    src: 0e734a686836
+    text: 보호 소자의 그라운드 귀환 경로가 짧고 곧게 연결된다.
+  FLOW:
+    src: e8d4360d9bf5
+    text: 신호 경로의 각 단(stage)이 한 방향으로 진행한다.
+  GRID-SNAP:
+    src: f52e76b56f3b
+    text: 정렬 대상 부품들이 배치 그리드 위에 있고, 요청된 경우 한 방향을 향한다.
+  GUARD-NET:
+    src: 37941f793730
+    text: 고임피던스 노드의 가드가 설계 의도에 선언된 네트에 연결되어 있고, 선언대로 구동된다.
+  GUARD-RING:
+    src: 98401964ee7f
+    text: 가드가 지정된 고임피던스 네트의 동박 양옆을 따라 가드 동박이 있다.
+  GUARD-VIA:
+    src: 6f9301f04c55
+    text: 여러 동박층에 걸친 가드가 층 사이에서 비아로 스티칭되어 있고 핀까지 이어진다.
+  HARD-ANCHOR:
+    src: 0c816b9ee4ac
+    text: 고정(anchor)된 부품이 지정된 가장자리, 위치, 회전각 또는 면에서 벗어나 있다.
+  HARD-EDGE-TAB:
+    src: 77c561902471
+    text: 에지 커넥터의 탭이 보드 가장자리에 있지 않다.
+  HARD-KEEPOUT:
+    src: b0da3bcb995d
+    text: 풋프린트나 그 패드가, 그것의 배치를 금지하는 보드 룰 영역(킵아웃) 안에 있다.
+  HARD-OUTLINE:
+    src: 95c87df838d9
+    text: 풋프린트의 패드 동박이 보드 가장자리를 넘거나 허용된 안쪽 이격 거리보다 가까이 있다.
+  HARD-OVERLAP:
+    src: 7ef1e466d232
+    text: 같은 보드 면에서 두 풋프린트의 코트야드가 겹친다.
+  HARD-PAD-SHORT:
+    src: 042a2002516a
+    text: 도금 스루홀 패드가 다른 네트에 속한 다른 부품의 동박 패드와 겹친다.
+  HIZ-SPACE:
+    src: 259e9965f72a
+    text: 고임피던스 네트가 다른 전위의 동박과 이격 거리를 유지한다.
+  HIZ-UNDER:
+    src: 92d90346f2c1
+    text: 고임피던스 트랙 바로 아래 동박층에 다른 전위의 동박이 없다.
+  HPWL:
+    src: 4e4b8bb2913f
+    text: 플레인이 아닌 네트들의 가중 반둘레 배선 길이(HPWL). 보드 상수로만 정규화한다.
+  HS-BEND:
+    src: 3eba5db48beb
+    text: 라우팅된 동박에 급격한 꺾임(예각·직각 모서리)이 없다.
+  HV-SPACE:
+    src: 2db2835da001
+    text: 서로 다른 DC 전압의 네트 동박이 두 네트 사이 전위차에 해당하는 IPC-2221B 이격 거리를 지킨다.
+  IMPEDANCE:
+    src: bd1f56ddfad9
+    text: 임피던스 제어 네트의 트랙 폭이 설계 의도에 지정된 목표 임피던스를 만족한다.
+  KELVIN:
+    src: 84740b036466
+    text: 감지 배선은 션트로 들어가기 전의 전류 경로 도중이 아니라 션트 패드에서 직접 인출한다.
+  LOOP-AREA:
+    src: 32e7af826612
+    text: 설계 의도에 지정된 스위칭 핫 루프의 면적.
+  MANUAL-ENCLOSURE:
+    src: 45d8b46ee9d6
+    text: 보드가 인클로저, 커넥터, 고정(마운팅) 위치에 맞는다
+  MANUAL-SILK:
+    src: 77b3472e3e5a
+    text: 조립 후에도 레퍼런스 지정자와 극성 표시를 읽을 수 있다
+  MANUAL-SOLDER:
+    src: 4f5ab7aa9865
+    text: 부품 방향과 간격이 선택한 납땜 공정에 맞다
+  MANUAL-TESTPOINT:
+    src: a81bcea32254
+    text: 의도한 테스트 방식으로 테스트 포인트에 접근할 수 있다
+  MANUAL-TIDY:
+    src: 1172ed20d32c
+    text: 설계가 허용하는 곳에서는 부품이 행과 열로 정렬되어 있다
+  MEANDER-UNMATCHED:
+    src: 45553b07e05a
+    text: 길이 목표가 없는 네트에 들어간 미앤더(serpentine) 동박.
+  MS-CLK-ADC:
+    src: fea31bb60b88
+    text: 컨버터의 샘플링 클록이 단일 소스에서, 비아 없이 짧게, 아날로그 입력 및 다른 디지털 동박과 떨어져 라우팅된다.
+  MS-DIG-AWAY:
+    src: 5a6823afff67
+    text: 디지털·클록 동박이 컨버터의 아날로그 입력 및 기준 전압 배선과 나란히 지나가지 않는다.
+  MS-IC-ORIENT:
+    src: 586aa3f4e8c3
+    text: 컨버터가 아날로그 핀은 아날로그 영역을, 디지털 핀은 디지털 영역을 향하도록 회전되어 있다.
+  MS-INPUT-CHAIN:
+    src: 21d677794df4
+    text: 아날로그 입력 체인이 커넥터에서 컨버터까지 신호 순서대로 짧고 조밀하게 배치된다.
+  MS-OUT-DAMP:
+    src: 0f1cfc2f005e
+    text: 컨버터의 각 디지털 데이터 출력 핀 바로 옆에 직렬 댐핑 저항이 있다.
+  MS-PIN-GND:
+    src: 84d99f72cdc6
+    text: 컨버터의 그라운드 핀이 데이터시트가 정한 곳에 연결된다.
+  MS-STACK-OVERLAP:
+    src: fd842e8f5bdc
+    text: 디지털 동박이 인접한 동박층의 아날로그 동박과 위아래로 겹치지 않는다.
+  MS-SUPPLY-SPLIT:
+    src: 48e555733651
+    text: 컨버터의 아날로그 전원과 디지털 전원이 별도 레일이고, 설계 의도대로 디커플링·필터링된다.
+  NOISE-3W:
+    src: 5cdc84bd73c3
+    text: 노이즈원(aggressor) 선로와 피해(victim) 선로가 트랙 폭의 3배(3W)보다 가깝게 나란히 지나가지 않는다.
+  NOISE-IR:
+    src: 338a22eef096
+    text: 1차원 경로 모델로 구한, 전원에서 각 부하까지의 DC 전압 강하.
+  ORIENT:
+    src: 2026f1aba737
+    text: 같은 종류의 극성 부품이 같은 방향을 향한다.
+  PART-AD:
+    src: 02f14d75dead
+    text: 아날로그 부품과 디지털 부품을 떨어뜨려 배치한다(배치 기준. 이미 라우팅된 네트는 실제 배선대로 측정한다).
+  PAT-BLOCK:
+    src: f22059c52677
+    text: 어레이나 미러의 채널 블록이 서로의 영역을 침범하지 않는다.
+  PAT-GRID:
+    src: def9fd1f6387
+    text: 채널이 어레이의 격자 위에, 또는 미러 대칭축의 반대편 대칭 위치에 놓인다.
+  PAT-ORDER:
+    src: f1989bbbf1c3
+    text: 어레이의 채널이 순회 순서대로 놓인다.
+  PDN-CAPSET:
+    src: 1bb6823f72fc
+    text: 레일의 커패시터가 단순히 “핀마다 하나”가 아니라 제조사가 요구하는 구성과 맞는다.
+  PROX-CRIT:
+    src: c48294805431
+    text: 중요 부품이 자신과 관련된 핀 가까이 있다.
+  PROX-DECAP:
+    src: e91508de1497
+    text: 디커플링 커패시터가 자신이 담당하는 전원 핀 가까이 있다.
+  PROX-DECAP-HOME:
+    src: '933210666538'
+    text: 디커플링 커패시터가 배정된 IC로부터 허용 거리 안에 있다.
+  PROX-DECAP-TOPO:
+    src: c6426f0c6a4e
+    text: 디커플링 커패시터가 담당 핀에 어떻게 연결되는지와 그 루프의 길이.
+  PROX-GROUP:
+    src: c60e0bd1d072
+    text: 그룹의 부품들이 함께 모여 있다.
+  PSU-AN-FILTER:
+    src: 1d150d03f881
+    text: 아날로그 전원 필터가 우회되지 않고 실제로 필터링하며, 그 부하는 필터 후단에 있다.
+  PSU-AN-LDO:
+    src: aeedbc42038f
+    text: 아날로그 부하에 전원을 공급하는 선형 레귤레이터는 커패시터를 핀 바로 옆에 두고, 그라운드는 아날로그 그라운드에 연결하며, 노이즈가 많은 전원보다 부하에 더 가까이 있다.
+  PSU-AN-ORDER:
+    src: e9feb20b191c
+    text: 민감한 부하는 필터 후단에서, 노이즈가 많은 부하는 필터 전단에서 전원을 받는다.
+  PWR-CIN-ORDER:
+    src: 25bf47a9ca2e
+    text: 스위칭 레귤레이터에서 용량이 가장 작은 입력 커패시터가 입력 핀에 가장 가깝다.
+  PWR-FB-NODE:
+    src: 20daefd38b9e
+    text: 스위칭 레귤레이터의 고임피던스 피드백 노드 동박이 최소한으로 작게 유지된다.
+  PWR-FB-ROUTE:
+    src: 5218f38a4ddb
+    text: 스위칭 레귤레이터의 피드백 경로가 짧고, 노이즈원과 떨어져 있으며, 출력에서 직접 인출된다.
+  PWR-GATE-ROUTE:
+    src: f01e9a5da9c9
+    text: 개별 소자 전력단의 게이트 구동 배선이 짧고, 비아가 없으며, 충분히 넓다.
+  PWR-IND-CLEAR:
+    src: df195a30a943
+    text: 전력 인덕터 아래의 동박, 그리고 비차폐 인덕터의 누설 자계 안에 있는 민감한 부품.
+  PWR-LOOP-IMAGE:
+    src: 6784dc7f0f2a
+    text: 핫 루프가 인접 층의 끊김 없는 그라운드 플레인 위를 지난다.
+  PWR-LOOP-VIA:
+    src: 002be47961fe
+    text: 핫 루프 안의 층 전환이 적다.
+  PWR-NECK:
+    src: dc882f0fed3a
+    text: 전력 경로가 국부적으로 좁아지지 않는다.
+  PWR-SW-CLEAR:
+    src: 84563b999151
+    text: 스위치 노드와 인덕터가 민감한 네트와 거리를 유지한다.
+  PWR-SW-SHIELD:
+    src: 8f951e49591c
+    text: 스위치 노드나 인덕터의 바로 위나 아래층에 민감한 동박이 없다.
+  REF-KELVIN:
+    src: 4ae2d4898f4d
+    text: 기준 전압원의 그라운드 귀환이 다른 전류가 흐르는 그라운드의 분기가 아니라 켈빈 트리로 구성된다.
+  REF-STRESS:
+    src: 7d836f2b3752
+    text: 기준 전압원이 출력을 변동시키는 기계적 응력과 열원에서 떨어져 있다.
+  REF-TOPO:
+    src: 637413e4835d
+    text: 기준 전압원의 바이패스 커패시터가 출력 핀과 컨버터의 기준 핀에 있고, 핀과 커패시터 사이에 비아가 없으며, 기준 네트는 선언된 부하에만 공급한다.
+  RET-PATH:
+    src: 3e9c7d7b1a00
+    text: 고속 신호가 기준 플레인의 보이드(구멍), 분할, 슬롯 위를 지나간다.
+  RET-VIA:
+    src: 3f31c98f4b2a
+    text: 고속 신호가 옆에 귀환(그라운드) 비아 없이 층을 바꾼다.
+  ROW-ALIGN:
+    src: c2e8097722d2
+    text: 한 행의 부품이 한 직선 위에 고른 간격으로 같은 방향을 향해 놓인다.
+  SENSE-PAIR:
+    src: 7bd787e49203
+    text: 전류 션트의 두 감지선이 하나의 결합된 쌍으로 증폭기까지 배선된다.
+  SIDE:
+    src: f5c1ebd16e46
+    text: 바닥면에 놓인 부품(단면 조립 기준).
+  STACK-REF:
+    src: c24cba1bd9eb
+    text: 임피던스 제어 네트나 고속 네트가 지나는 모든 층에 인접한 끊김 없는 기준 플레인이 있다.
+  STAR-RETURN:
+    src: b8c8a9c25132
+    text: 디지털 부하나 대전류 부하의 귀환 전류가 아날로그 그라운드 감지점이 의존하는 동박을 지나지 않는다.
+  STAR-TIE:
+    src: d4f661186599
+    text: 분리된 그라운드 도메인들이 단 한 지점에서만 연결되고, 그 연결이 선언된 스타 포인트에 있다.
+  STUB:
+    src: d2717342c9d8
+    text: 고속 네트에 분기나 비아 스텁이 없다.
+  SYM-CHANNEL:
+    src: 9f72d8a3e6af
+    text: 어레이나 미러의 채널이 기준 채널의 복제본이다.
+  SYM-DIFF:
+    src: 5f97ad43471b
+    text: 차동 아날로그 경로의 두 레그가 대칭으로(동일하게) 구성된다.
+  SYM-PLACE:
+    src: 5d067bf9df90
+    text: 아날로그 쌍의 두 레그에서 짝을 이루는 부품이 대칭으로(동일하게) 배치된다.
+  TESTPOINT:
+    src: 5af276008099
+    text: '``testpoints`` 항목의 테스트 포인트에 프로브를 댈 수 있다.'
+  THERM-SEP:
+    src: 952fadd55fc0
+    text: 발열원이 열에 민감한 부품과 떨어져 있다.
+  TIMING-DELAY:
+    src: f8eda9032d68
+    text: 정합 그룹의 전파 지연과 지연 편차를 설계 의도가 정한 한계와 비교한다.
+  TIMING-LEN:
+    src: 5c8e43479c83
+    text: 정합 그룹의 라우팅 길이와 길이 편차를 설계 의도가 정한 한계와 비교한다.
+  TIMING-PROXY:
+    src: 2d72866df8b1
+    text: 'TIMING-PROXY와 TIMING-PROXY-MAX: 배치로부터 추정한 정합 그룹의 길이 편차.'
+  TIMING-PROXY-MAX:
+    src: 2d72866df8b1
+    text: 'TIMING-PROXY와 TIMING-PROXY-MAX: 배치로부터 추정한 정합 그룹의 길이 편차.'
+  TOMBSTONE:
+    src: 06ea8bbc77f4
+    text: 작은 칩 부품의 두 패드에 닿는 동박은 면적이 비슷해야 한다.
+  VIA-IN-PAD:
+    src: 229cda771cf7
+    text: SMD 패드 안의 비아 홀을 제조사(fab)의 비아 인 패드 정책과 비교한다.
+schemas:
+  approval-policy.schema.json:
+    src: 6846ad9fa0e6
+    text: copperlint 승인 정책
+  assembly-eval.schema.json:
+    src: 6a12636d2c0b
+    text: copperlint 조립 평가 결과
+  assembly-steps.schema.json:
+    src: ec58d4d7aaf4
+    text: copperlint 조립 단계 로그(한 줄에 JSON 하나)
+  assembly.schema.json:
+    src: b2fbc7f25e86
+    text: 'copperlint 조립 계획: 대형 보드의 단계별 배치'
+  fab.schema.json:
+    src: 4584da8bb006
+    text: copperlint 제조사(fab) 프로파일
+  facts.schema.json:
+    src: c3f58eb86510
+    text: copperlint 보드 정보(facts)
+  flow-state.schema.json:
+    src: 6456955f9739
+    text: copperlint 흐름 상태
+  flow.schema.json:
+    src: 938078c9d720
+    text: 'copperlint 흐름: 회로도에서 부품 배치가 끝난 보드까지'
+  intent.schema.json:
+    src: ebaa6f4d8129
+    text: copperlint 설계 의도
+  place.schema.json:
+    src: 4b76d9a2c665
+    text: copperlint 플레이서 결과
+  report.schema.json:
+    src: e2eec7e8884b
+    text: copperlint 린트 리포트
+  wire.schema.json:
+    src: 018eb5d6d712
+    text: copperlint 로컬 배선 결과
