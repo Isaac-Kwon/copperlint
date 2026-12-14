@@ -4,6 +4,7 @@ asks for one), leaves the input alone, refuses unsafe targets and gives the same
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -13,10 +14,11 @@ from jsonschema import Draft202012Validator, FormatChecker
 from route_cli_support import board_text
 
 from copperlint.cli import main
+from copperlint.core.model import Track, Via
 from copperlint.io.kicad_file.kicad_cli import ENV_VAR
 from copperlint.io.kicad_file.reader import parse_board
 from copperlint.pipeline import PipelineError
-from copperlint.routing import route_file
+from copperlint.routing import _prune_dangling, route_file  # pyright: ignore[reportPrivateUsage]
 from copperlint.solver.route import RouteOptions
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -132,3 +134,26 @@ def test_the_result_file_cannot_replace_project_or_existing_files(src: Path, tmp
     with pytest.raises(PipelineError, match="--overwrite-copy"):
         route_file(src, out, result_path=notes)
     assert notes.read_text(encoding="utf-8") == "keep" and not out.exists()
+
+
+def test_a_dangling_via_goes_with_its_stub() -> None:
+    stub = Track((0, 0), (1_000_000, 0), 200_000, "F.Cu", "GND", "stub")
+    other = Track((0, 0), (0, 1_000_000), 200_000, "F.Cu", "SIG", "other")
+    drop = Via((1_000_000, 0), 600_000, 300_000, ("F.Cu", "B.Cu"), net="GND", uuid="drop")
+
+    def report(kind: str, uid: str) -> dict[str, Any]:
+        return {"violations": [{"type": kind, "items": [{"uuid": uid}]}]}
+
+    # the second finding names a track that is not one of the new items, so it stays
+    rounds = iter([report("track_dangling", "stub"), report("track_dangling", "of-the-input")])
+    calls: list[tuple[int, int]] = []
+
+    def refill(tracks: Sequence[Track], vias: Sequence[Via]) -> tuple[str, dict[str, Any]]:
+        calls.append((len(tracks), len(vias)))
+        return f"round {len(calls)}", next(rounds)
+
+    text, _, tracks, vias = _prune_dangling(
+        refill, "first", report("via_dangling", "drop"), [stub, other], [drop]
+    )
+    assert calls == [(2, 0), (1, 0)]
+    assert (text, tracks, vias) == ("round 2", [other], [])
