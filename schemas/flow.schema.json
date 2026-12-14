@@ -61,7 +61,7 @@
         "kind": {"enum": ["kicad", "ui", "cli", "agent", "file"]},
         "label": {"type": "string"},
         "text": {"type": "string"},
-        "op": {"enum": ["place", "drc", "fab", "documents", "import_plan", "approve", "assemble", "found_placement"]},
+        "op": {"enum": ["place", "drc", "fab", "documents", "import_plan", "approve", "assemble", "found_placement", "signoff"]},
         "args": {"type": "object"},
         "command": {"type": "string"},
         "prompt": {"type": "string"},

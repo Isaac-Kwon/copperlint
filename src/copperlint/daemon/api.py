@@ -1010,6 +1010,50 @@ def _chat_close(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
     return Response.json(s.chats.close(m["cid"]))
 
 
+# ---- DRC exclusions, attestation and sign-off: a person's actions, window login only ----------------------
+
+
+def _signoff_page(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    from copperlint.daemon import signoff
+
+    return Response.json(signoff.page(_sess(s, m)))
+
+
+def _signoff(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    from copperlint.daemon import signoff
+
+    doc = req.json_object()
+    return Response.json(signoff.sign(_sess(s, m), doc.get("by"), doc.get("note"), doc.get("state_hash")))
+
+
+def _attest(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    from copperlint.daemon import signoff
+
+    return Response.json(signoff.attest(_sess(s, m), req.json_object()))
+
+
+def _drc_items(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    from copperlint.daemon import signoff
+
+    raw = req.q1("baseline")
+    baseline = None if raw is None else frozenset(x for x in raw.split(",") if x)
+    return Response.json(signoff.drc_items(_sess(s, m), baseline))
+
+
+def _drc_exclude(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    from copperlint.daemon import signoff
+
+    doc = req.json_object()
+    return Response.json(signoff.exclude(_sess(s, m), doc.get("id"), doc.get("reason"), doc.get("by")))
+
+
+def _drc_unexclude(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    from copperlint.daemon import signoff
+
+    doc = req.json_object()
+    return Response.json(signoff.unexclude(_sess(s, m), doc.get("id"), doc.get("by")))
+
+
 LOGIN_ROUTES: frozenset[Handler] = frozenset({_launch_link, _revoke_login})
 """Window-only routes that manage logins: not counted as the person's actions on a board."""
 
@@ -1117,4 +1161,11 @@ ROUTES: tuple[Route, ...] = (
     _r("POST", S + "/agents/approve-commits", _approve_commits, "window"),
     _r("POST", S + "/txn/accept", _txn_accept, "window"),
     _r("POST", S + "/txn/reject", _txn_reject, "window"),
+    # DRC exclusions, attestation and sign-off
+    _r("GET", S + "/drc/items", _drc_items, "window"),
+    _r("POST", S + "/drc/exclude", _drc_exclude, "window"),
+    _r("POST", S + "/drc/unexclude", _drc_unexclude, "window"),
+    _r("GET", S + "/signoff", _signoff_page, "window"),
+    _r("POST", S + "/signoff", _signoff, "window"),
+    _r("POST", S + "/attest", _attest, "window"),
 )

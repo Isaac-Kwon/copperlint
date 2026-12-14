@@ -8,6 +8,7 @@ import { initPlan, planEvent, renderPlan } from "./plan.js";
 import { fetchJob, initWhy, noteJob, resetWhy, setWhyReport, whyDetail, whyFlow, whyJobs } from "./why.js";
 import { initIntentView, renderIntent } from "./intentview.js";
 import { confirmSend, editingLimits, initPending, renderGovernance, renderPendingCard } from "./pending.js";
+import { initSignoff, openSignoff } from "./signoff.js";
 import { daemonHostResult, daemonView, settingsRows } from "./toolsview.js";
 import {
   COLUMNS, PAGE_SIZE, REPORT_PAGE, MAX_REPORT_PAGES, accountingRow, boxOnPicture, chatArgsText,
@@ -1458,6 +1459,7 @@ function flowButton(b) {
     if (b.op === "place") act("place", () => api.place(sid(), b.args.mode || "improve", b.args.seed ?? 1)).then(() => schedule("flow"));
     else if (b.op === "drc") act("drc", () => api.drc(sid()));
     else if (b.op === "found_placement" && b.args.mode === "keep") useCurrentPlacement();
+    else if (b.op === "signoff") openSignoff();
     else openTool(b.op);
   });
   return btn;
@@ -3179,6 +3181,19 @@ export async function start(boot, { fetchImpl } = {}) {
     toast,
     errorText,
     copyText,
+    refresh: () => schedule("flow", "state"),
+  });
+  initSignoff({
+    api: () => api,
+    sid,
+    name: () => S.name,
+    setName: (n) => {
+      S.name = n;
+      try {
+        localStorage.setItem(NAME_KEY, n);
+      } catch { /* storage may be disabled */ }
+    },
+    toast,
     refresh: () => schedule("flow", "state"),
   });
   initPlan({ api, sid, info, toast, act, guarded, setTab, selection: () => S.model.selection });
