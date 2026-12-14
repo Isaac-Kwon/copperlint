@@ -817,8 +817,12 @@ def _build(
         if single:
             c["single"] = True
             c["single_reason"] = str(reason)
-        if raw.get("pattern") is not None:
-            c["pattern"], c["channel"] = str(raw["pattern"]), str(raw.get("channel"))
+        pattern, channel = raw.get("pattern"), raw.get("channel")
+        if (pattern is None) != (channel is None):
+            missing = "channel" if channel is None else "pattern"
+            b.err(f"{g.path}.{missing}", "pattern and channel go together: give both or neither")
+        elif pattern is not None:
+            c["pattern"], c["channel"] = str(pattern), str(channel)
         clusters[gid] = c
     return clusters, ok_rows, params
 

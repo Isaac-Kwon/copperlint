@@ -140,3 +140,22 @@ def test_entries_that_name_each_other_are_judged_together(ctx: Ctx) -> None:
     good = ctx.c.ok("propose_intent", session=ctx.sid, entries=_pair(slice(None)))
     assert [r["state"] for r in good["results"]] == ["proposed", "proposed"], good
     assert [e["id"] for e in intent_doc(ctx)["layout_patterns"]] == ["adc", "adc_chain"]
+
+
+def test_a_refused_array_takes_the_entries_that_name_it_along(ctx: Ctx) -> None:
+    # the chain comes first and waits; the array then passes on its own, until the chain is refused
+    out = ctx.c.ok("propose_intent", session=ctx.sid, entries=_pair(slice(1, None))[::-1])
+    assert [r["state"] for r in out["results"]] == ["refused", "refused"], out
+    assert not out["written"] and not ctx.intent.exists()
+
+
+def test_a_refused_replacement_leaves_the_file_as_it_was(ctx: Ctx) -> None:
+    ctx.c.ok("propose_intent", session=ctx.sid, entries=_pair(slice(None)))
+    before = ctx.intent.read_bytes()
+    # the replaced array, first in the file, names a new chain that does not cover it
+    array, chain = _pair(slice(1, None))
+    array["entry"]["order_from"] = {"chain": "other_chain"}
+    chain["entry"]["id"] = "other_chain"
+    out = ctx.c.ok("propose_intent", session=ctx.sid, entries=[array, chain])
+    assert [r["state"] for r in out["results"]] == ["refused", "refused"], out
+    assert not out["written"] and ctx.intent.read_bytes() == before

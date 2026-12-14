@@ -474,6 +474,23 @@ def _without(doc: Mapping[str, Any], kind: str, ref: str) -> dict[str, Any]:
     return out
 
 
+def _in_place(
+    doc: dict[str, Any], base: Mapping[str, Any], restored: Sequence[tuple[str, str, Mapping[str, Any]]]
+) -> dict[str, Any]:
+    """``doc`` with every ``(section, ref, entry)`` of ``restored`` back at its index in ``base``."""
+
+    def index(item: tuple[str, str, Mapping[str, Any]]) -> int:
+        section, ref, _ = item
+        return [entry_ref(section, as_map(x)) for x in as_list(base.get(section))].index(ref)
+
+    for item in sorted(restored, key=lambda item: (item[0], index(item))):
+        section, ref, entry = item
+        kept = [x for x in as_list(doc.get(section)) if entry_ref(section, as_map(x)) != ref]
+        kept.insert(index(item), dict(entry))
+        doc[section] = kept
+    return doc
+
+
 def _same_as(text: str, ref: str) -> str:
     """The ref a duplicate message names: ``"<ref> (same as <other>)"`` gives ``<other>``, else ``ref``."""
     marker = "(same as "
@@ -594,7 +611,8 @@ def propose(
     patterns = "layout_patterns"
     call_ids = {str(as_map(raw).get("id")) for section, raw in entries if section == patterns}
     call_ids |= {ref.partition("/")[2] for ref in accept if ref.startswith(f"{patterns}/")}
-    waiting: list[tuple[str, str, Mapping[str, Any] | None, dict[str, Any]]] = []
+    # Entries of this call that name a pattern, by ref: (section, the entry it replaced, its result rows)
+    naming: dict[str, tuple[str, Mapping[str, Any] | None, list[dict[str, Any]]]] = {}
 
     def add_one(section: str, entry: dict[str, Any], aliases: Mapping[str, Any], row: dict[str, Any]) -> None:
         nonlocal doc
@@ -634,15 +652,17 @@ def propose(
         findings = check(res.doc, ctx)
         bad = [f for f in findings if f.code == "schema" or (f.entry == ref and _blocks(f))]
         named = {str(entry.get("array")), *(str(v) for v in as_map(entry.get("order_from")).values())}
-        if section == patterns and bad and named & call_ids and all(f.code in _NAMES_ENTRY for f in bad):
-            waiting.append((ref, old.kind if old else section, old.entry if old else None, row))
-        elif bad:
+        later = section == patterns and named & call_ids and all(f.code in _NAMES_ENTRY for f in bad)
+        if bad and not later:
             row.update(
                 state="refused",
                 reasons=[_clip(f"{f.code}: {f.path}: {f.message}", 240) for f in bad[:3]],
             )
             return
         doc = res.doc
+        if section == patterns and ("array" in entry or "order_from" in entry):
+            _, first, rows = naming.get(ref, (section, old.entry if old else None, []))
+            naming[ref] = (section, first, [*rows, row])
         row["state"] = "proposed"
         if old is not None:
             row["replaced"] = True
@@ -694,26 +714,29 @@ def propose(
         section, entry, aliases = found
         add_one(section, entry, aliases, arow)
 
-    while waiting:
+    restored: list[tuple[str, str, Mapping[str, Any]]] = []
+    while naming:
         findings = check(doc, ctx)
-        failed = [
-            (item, bad)
-            for item in waiting
-            if (bad := [f for f in findings if f.entry == item[0] and _blocks(f)])
-        ]
+        failed = {
+            ref: bad for ref in naming if (bad := [f for f in findings if f.entry == ref and _blocks(f)])
+        }
         if not failed:
             break
-        for item, bad in failed:
-            ref, section, old_entry, row = item
+        for ref, bad in failed.items():
+            section, old_entry, rows = naming.pop(ref)
             doc = _without(doc, section, ref)
             if old_entry is not None:
                 doc[section] = [*as_list(doc.get(section)), dict(old_entry)]
-            waiting.remove(item)
-            row.pop("replaced", None)
-            row.pop("findings", None)
-            row.update(
-                state="refused", reasons=[_clip(f"{f.code}: {f.path}: {f.message}", 240) for f in bad[:3]]
-            )
+                restored.append((section, ref, old_entry))
+            for row in rows:
+                row.pop("replaced", None)
+                row.pop("findings", None)
+                row.update(
+                    state="refused", reasons=[_clip(f"{f.code}: {f.path}: {f.message}", 240) for f in bad[:3]]
+                )
+    doc = _in_place(doc, base, restored)
+    if not any(r.get("state") in ("proposed", "withdrawn") for r in results):
+        doc = copy.deepcopy(base)
 
     if approved_hits:
         raise ServiceError(

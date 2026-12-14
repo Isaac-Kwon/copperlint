@@ -12,12 +12,14 @@ from pattern_board_builder import CHANNEL_ROLES, board_text, intent, tokens
 from copperlint.core.model import Placement, Side
 from copperlint.io.kicad_file.reader import parse_board
 from copperlint.pipeline import default_ruleset, load_fab, load_intent
+from copperlint.placing import with_pattern_bodies
 from copperlint.rules.base import RuleContext, Violation
 from copperlint.rules.registry import REGISTRY
 from copperlint.solver.evaluate import Evaluator
 from copperlint.solver.patterns import base
 from copperlint.solver.patterns.constraint import pattern_bodies
-from copperlint.solver.place.config import BodySpec
+from copperlint.solver.place.config import BodySpec, PlaceConfig
+from copperlint.solver.place.constraints import build_constraints
 
 IDS = ("SYM-CHANNEL", "PAT-GRID", "PAT-BLOCK", "PAT-ORDER")
 BOARD = parse_board(board_text(placement="reference"))
@@ -136,3 +138,19 @@ def test_bodies_only_for_entries_that_agree() -> None:
     bodies, notes = pattern_bodies(BOARD.static, after, doc, (taken,))
     assert len(bodies[0].members) == 31 and len(notes) == 1
     assert pattern_bodies(BOARD.static, after, intent(approved=False)) == ((), ())
+
+
+def test_a_locked_macro_partner_keeps_an_array_part_frozen() -> None:
+    doc = intent(approved=True)
+    pair = [TOKENS["CH3/U"], TOKENS["U0"]]
+    group = {"id": "g3", "status": "approved", "provenance": {"by": "human"}, "macro": True}
+    doc["groups"] = [{**group, "components": pair, "lead": TOKENS["U0"]}]
+    doc = load_intent(doc)
+    static = BOARD.static
+    _, after = apply("adc", BOARD.placement)
+    locked = np.array(after.locked)
+    locked[ROWS["U0"]] = True
+    after = replace(after, locked=locked)
+    cfg, _ = with_pattern_bodies(static, after, doc, PlaceConfig(), "rigid")
+    cons = build_constraints(static, after, BOARD.routing, doc, {}, cfg)
+    assert cfg.bodies and "macro" in cons.reasons[ROWS["CH3/U"]]
