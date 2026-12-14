@@ -62,6 +62,8 @@ class PlaceOutcome:
     text: str
     pattern_notes: tuple[str, ...] = ()
     """Why layout pattern entries or parts were not held rigid."""
+    warnings: tuple[str, ...] = ()
+    """What the person should know about the result; not part of the result file."""
 
 
 def check_output_path(board: Path, out: Path, overwrite_copy: bool) -> None:
@@ -299,7 +301,25 @@ def place_board(
     log = res.recorder.move_log_bytes()
     if moves_path is not None:
         moves_path.write_bytes(log)
-    return PlaceOutcome(doc, out, rp, log, patched, pattern_notes)
+    warnings = _decap_warnings(after["body"]) if cfg.mode == "scratch" else ()
+    return PlaceOutcome(doc, out, rp, log, patched, pattern_notes, warnings)
+
+
+def _decap_warnings(report_body: Mapping[str, Any]) -> tuple[str, ...]:
+    """One warning naming the capacitors PROX-DECAP left out because no supply pin is within its reach."""
+    refs = [
+        str(ref)
+        for u in report_body["summary"]["unknowns"]
+        if u["kind"] == "decap_out_of_reach"
+        for ref in u.get("refs", ())
+    ]
+    if not refs:
+        return ()
+    names = ", ".join(dict.fromkeys(refs))
+    return (
+        f"PROX-DECAP did not judge {names}: no supply pin within reach. Declare their ICs as PROX-DECAP "
+        "targets in the intent (the planner suggests them from the netlist), approve them and place again.",
+    )
 
 
 def _tab_ends(

@@ -337,7 +337,7 @@ def mined_doc(inputs: PlannerInputs) -> dict[str, Any]:
     from copperlint.tools.label_miner import mine_board
 
     kw, sig = _sibling_inputs(inputs.board_path)
-    read = [inputs.intent_doc.get(k) for k in ("components", "anchors", "layout_patterns")]
+    read = [inputs.intent_doc.get(k) for k in ("components", "anchors", "layout_patterns", "proximity_rules")]
     text = "\0".join((inputs.board_text, sig, repr(read)))
     key = hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()
     hit = _MINED.get(key)
