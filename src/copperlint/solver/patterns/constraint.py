@@ -13,6 +13,7 @@ from copperlint.rules.builtin import _pattern as pat
 from copperlint.rules.builtin.sym_channel import SymChannel
 from copperlint.solver.patterns.array import on_board
 from copperlint.solver.place.config import BodySpec
+from copperlint.solver.place.constraints import intent_groups
 
 __all__ = ["pattern_bodies"]
 
@@ -24,9 +25,11 @@ def pattern_bodies(
     existing: Sequence[BodySpec] = (),
 ) -> tuple[tuple[BodySpec, ...], tuple[str, ...]]:
     """One body ``pattern:<id>`` per approved array / mirror entry that may be held rigid, and a note for
-    every entry or part left out. Parts of ``existing`` bodies are not taken."""
+    every entry or part left out. Parts of ``existing`` bodies and of approved ``macro`` groups are not
+    taken: a body over them would drop the macro, and with it the freeze of a locked partner."""
     fps = static.footprints
     taken = {key for body in existing for key in (body.lead, *body.members)}
+    taken |= {fps[r].key for g in intent_groups(static, intent) if g.macro for r in g.members}
     rule = SymChannel()
     bodies: list[BodySpec] = []
     notes: list[str] = []
@@ -47,7 +50,9 @@ def pattern_bodies(
         keys = {fps[r].key for k in range(len(table.rows)) for _, r in table.members(k)}
         members = tuple(sorted(keys - taken))
         if keys & taken:
-            notes.append(f"{eid}: {len(keys & taken)} part(s) already belong to another body")
+            notes.append(
+                f"{eid}: {len(keys & taken)} part(s) already belong to another body or a macro group"
+            )
         if fps[lead].key not in members or len(members) < 2:
             notes.append(f"{eid}: not held rigid, too few free parts or the lead is taken")
             continue
