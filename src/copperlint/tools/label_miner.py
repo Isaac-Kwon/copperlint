@@ -681,9 +681,10 @@ def mine_board(
     """Mine one board. Deterministic: same texts give the same result.
 
     ``mixed`` also drafts the ``data_converters``, ``references`` and ``ground_domains`` sections
-    (``tools.mixed_proposer``); off by default so existing drafts stay byte-identical. ``patterns`` also
-    drafts ``layout_patterns`` (``intent.patterns.detect``); ``intent`` is the board's current intent, read
-    for the edge rails only."""
+    (``tools.mixed_proposer``) and the decoupling targets of ``proximity_rules`` (``tools.decap_proposer``);
+    off by default so existing drafts stay byte-identical. ``patterns`` also drafts ``layout_patterns``
+    (``intent.patterns.detect``); ``intent`` is the board's current intent, read for the edge rails and for
+    the capacitors an approved entry already names."""
     # legacy (KiCad 4 / 5) schematics and symbol libraries only feed the pin names of the mixed proposer
     legacy_sch = {k: v for k, v in (sch_texts or {}).items() if k.lower().endswith(".sch")}
     legacy_lib = {k: v for k, v in (sch_texts or {}).items() if k.lower().endswith(".lib")}
@@ -1165,6 +1166,7 @@ def mine_board(
     mixed_sections: dict[str, list[dict[str, Any]]] = {}
     if mixed:
         from copperlint.intent.facts import extract_facts
+        from copperlint.tools.decap_proposer import propose_decap_targets
         from copperlint.tools.mixed_proposer import propose_mixed
         from copperlint.tools.sch_pins import schematic_pin_names
 
@@ -1178,6 +1180,9 @@ def mine_board(
             ).sections.items()
             if v
         }
+        targets = propose_decap_targets(static, facts, intent, alias)
+        if targets:
+            mixed_sections["proximity_rules"] = targets
 
     layout_patterns: list[dict[str, Any]] = []
     if patterns:

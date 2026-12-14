@@ -146,6 +146,8 @@ def _cmd_place(ns: argparse.Namespace) -> int:
     sys.stdout.write(place_summary(outcome.result))
     for note in outcome.pattern_notes:
         sys.stdout.write(f"  pattern {note}\n")
+    for warning in outcome.warnings:
+        print(f"warning: {warning}", file=sys.stderr)
     sys.stdout.write(f"wrote {outcome.out} and {outcome.result_path}\n")
     # findings that involve only locked or anchored parts are not the placer's to fix
     return EXIT_HARD if outcome.result["body"]["hard_split"]["after"]["movable"] else EXIT_CLEAN
