@@ -117,6 +117,9 @@ rules:
   EDGE-PITCH:
     src: 580db2baa3bf
     text: 보드 가장자리 레일의 커넥터들이 레일의 피치와 직선 정렬을 유지한다.
+  EMC-EDGE-STITCH:
+    src: 4131ff2779ac
+    text: 그라운드 pour가 닿는 보드 가장자리를 따라 비아 펜스가 있다.
   ESD-CAP:
     src: 9ef8789b1283
     text: 보호 소자의 정전용량을 해당 인터페이스에서 허용되는 선로 정전용량 한도와 비교한다.
@@ -129,6 +132,9 @@ rules:
   FLOW:
     src: e8d4360d9bf5
     text: 신호 경로의 각 단(stage)이 한 방향으로 진행한다.
+  GND-POLICY:
+    src: d9b3dc00468e
+    text: 그라운드 플레인이 파티션에 선언된 그라운드 정책을 따른다.
   GRID-SNAP:
     src: f52e76b56f3b
     text: 정렬 대상 부품들이 배치 그리드 위에 있고, 요청된 경우 한 방향을 향한다.
@@ -177,6 +183,9 @@ rules:
   IMPEDANCE:
     src: bd1f56ddfad9
     text: 임피던스 제어 네트의 트랙 폭이 설계 의도에 지정된 목표 임피던스를 만족한다.
+  ISLAND:
+    src: c4aee935cd10
+    text: pour 동박이 고립되어 있거나 약한 연결 하나에만 매달려 있다.
   KELVIN:
     src: 84740b036466
     text: 감지 배선은 션트로 들어가기 전의 전류 경로 도중이 아니라 션트 패드에서 직접 인출한다.
@@ -249,6 +258,9 @@ rules:
   PDN-CAPSET:
     src: 1bb6823f72fc
     text: 레일의 커패시터가 단순히 “핀마다 하나”가 아니라 제조사가 요구하는 구성과 맞는다.
+  PLANE-FRAG:
+    src: 2b1ac87cbf77
+    text: 그라운드 플레인이 여러 조각으로 갈라지거나 다른 네트의 트랙에 잘려 있다.
   PROX-CRIT:
     src: c48294805431
     text: 중요 부품이 자신과 관련된 핀 가까이 있다.
@@ -336,6 +348,9 @@ rules:
   STAR-TIE:
     src: d4f661186599
     text: 분리된 그라운드 도메인들이 단 한 지점에서만 연결되고, 그 연결이 선언된 스타 포인트에 있다.
+  STITCH:
+    src: ab3719e63ca8
+    text: 두 동박층의 그라운드 pour가 충분히 촘촘한 비아로 서로 이어져 있다.
   STUB:
     src: d2717342c9d8
     text: 고속 네트에 분기나 비아 스텁이 없다.
@@ -403,6 +418,9 @@ schemas:
   place.schema.json:
     src: 4b76d9a2c665
     text: copperlint 플레이서 결과
+  pour.schema.json:
+    src: 2b7a7c8e40e2
+    text: copperlint 그라운드 pour 결과
   report.schema.json:
     src: e2eec7e8884b
     text: copperlint 린트 리포트
