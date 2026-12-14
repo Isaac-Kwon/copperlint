@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import datetime as _dt
 import hashlib
+import logging
 import threading
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -62,6 +63,9 @@ WAIT_SLICE_S: Final = 0.2
 CLOSE_WAIT_S: Final = 40.0
 """How long closing the session waits for a cancelled run, or a single step, to end the step in hand
 (heuristic: a floor settle is capped at 30 s, plus a margin)."""
+_log = logging.getLogger("copperlint.daemon.assembly")
+RECORD_WAIT_S: Final = 5.0
+"""How long an accept waits for the lock before it leaves the plan record to the next write."""
 CHAT_ACTOR_PREFIX: Final = "agent:chat-"
 READ_KINDS: Final = ("summary", "plan", "cluster", "proposal", "ties", "tree")
 TIE_ROWS: Final = 60
@@ -164,6 +168,8 @@ class AssemblyService:
         """Plan changes of steps whose commit waits for the person, by transaction."""
         self._settled: dict[int, bool] = {}
         """Decisions that arrived before the step handed its plan changes over."""
+        self._ready: list[Deferred] = []
+        """Accepted steps to write to the plan: written under ``lock``, never by the session worker."""
         self._waiting_guard = threading.Lock()
         self._asm: Assembler | None = None
         self._store: PlanStore | None = None
@@ -246,26 +252,44 @@ class AssemblyService:
             decided = self._settled.pop(step.txn, None)
             if decided is None:
                 self._waiting[step.txn] = step
-        if decided:
-            self._record(step)
+            elif decided:
+                self._ready.append(step)
+        self._flush()
 
     def settle(self, txn: int, committed: bool) -> None:
-        """The waiting commit ``txn`` was closed: record its step, or forget it."""
+        """The waiting commit ``txn`` of an assembly step was closed. Memory only: the session worker calls
+        this, and it must not block on ``lock`` (the lock's holder may be waiting for the worker)."""
         with self._waiting_guard:
             step = self._waiting.pop(txn, None)
             if step is None:
                 self._settled[txn] = committed
-        if step is not None and committed:
-            self._record(step)
+            elif committed:
+                self._ready.append(step)
 
-    def _record(self, step: Deferred) -> None:
-        store = self._store_for()
-        doc = store.read()
-        if doc is None:
-            return
-        apply_deferred(doc, step)
-        store.write(doc)
-        self._emit(self._reader("human:ui")[0])
+    def record_ready(self) -> None:
+        """Write accepted steps to the plan now. When another write keeps ``lock``, the next one does it."""
+        if self.lock.acquire(timeout=RECORD_WAIT_S):
+            try:
+                self._flush()
+            finally:
+                self.lock.release()
+
+    def _flush(self) -> None:
+        """Write the accepted steps. Only with ``lock`` held. A failure is logged, never raised: the commit
+        itself is done, and an unrecorded step is only offered again."""
+        with self._waiting_guard:
+            steps, self._ready = self._ready, []
+        for step in steps:
+            try:
+                store = self._store_for()
+                doc = store.read()
+                if doc is None:
+                    continue
+                apply_deferred(doc, step)
+                store.write(doc)
+                self._emit(self._reader("human:ui")[0])
+            except Exception:  # noqa: BLE001
+                _log.exception("the accepted assembly step of transaction %d was not recorded", step.txn)
 
     def _emit(self, asm: Assembler) -> None:
         try:
@@ -638,6 +662,7 @@ class AssemblyService:
             if time.monotonic() >= deadline or (should_yield is not None and should_yield()):
                 raise self._busy()
         try:
+            self._flush()
             yield
         finally:
             self.lock.release()
@@ -743,6 +768,7 @@ class AssemblyService:
         reg = self.s._jobs  # pyright: ignore[reportPrivateUsage]
         try:
             with self.lock:
+                self._flush()
                 status, result = body(job)
             reg.update(job, status, result=result)
         except (AssemblyError, ServiceError) as exc:
