@@ -23,6 +23,7 @@ from copperlint.daemon.service import PlannerInputs
 from copperlint.intent import found
 from copperlint.intent.approval import check_log, is_human, parse_log
 from copperlint.intent.entries import (
+    LIST_KINDS,
     as_map,
     entries_by_ref,
     priorities_status,
@@ -48,6 +49,7 @@ SUMMARY_KEYS: Final = (
     "b",
 )
 SUMMARY_MAX = 160
+NOT_EDITABLE: Final = ("id", "provenance", "status", "reject", "bound", "citations")
 MAX_ENTRIES_SHOWN = 500
 
 
@@ -128,6 +130,7 @@ def review(inputs: PlannerInputs, store: DocStore) -> dict[str, Any]:
                 "page": c.get("page"),
                 "mpn": c.get("mpn"),
                 "quote": _clip(str(c.get("quote") or c.get("ref_text") or ""), 300),
+                "checked_by": str(c.get("checked_by", "")),
                 "in_store": bool(c.get("doc") and c.get("doc") in in_store),
             }
             for c in citations_of(e.entry)
@@ -145,6 +148,10 @@ def review(inputs: PlannerInputs, store: DocStore) -> dict[str, Any]:
                 "findings": [f.as_dict() for f in fs],
                 "blocked": any(f.severity == "error" for f in fs),
                 "citations": cites,
+                "checkable_citations": bool(e.entry.get("citations")),
+                "reject": dict(as_map(e.entry.get("reject"))),
+                "fields": {k: v for k, v in e.entry.items() if k not in NOT_EDITABLE},
+                "editable": e.kind in LIST_KINDS and e.kind != "fact_overrides",
             }
         )
     rows.sort(key=lambda r: (r["status"] != "proposed", r["kind"], r["ref"]))

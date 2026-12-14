@@ -4013,6 +4013,15 @@ class BoardSession:
 
         self._call(run)
 
+    def note_person(self, event: str, **fields: Any) -> None:
+        """One line in the session log for a person's action that was made outside this object."""
+
+        def run() -> None:
+            if self._log is not None:
+                self._log.append(event, **fields)
+
+        self._call(run)
+
     def _on_busy(self, event: BusyEvent) -> None:
         self._emit("busy", busy=event.busy, operation=event.operation)
 
