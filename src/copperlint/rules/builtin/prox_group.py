@@ -41,8 +41,8 @@ RULE_ID = "PROX-GROUP"
 SECTION = "groups"
 PPM = 1_000_000
 PLAN_SPREAD_RATIO = 2.5
-"""Default for a group an approved plan made: IC + decaps p50 2.09. The mined sheet and board groups
-keep the declared default (``PARAMS``)."""
+"""Default for a group a planner (``provenance.by: ai``) proposed: IC + decaps p50 2.09. Groups from a
+person, a skill, a policy or with no provenance keep the declared default (``PARAMS``, 8.0)."""
 
 PARAMS: Mapping[str, Param] = {
     "max_spread_ratio": Param(
@@ -86,9 +86,10 @@ class _State(RuleState):
     weight: float
 
 
-def _from_plan(entry: Mapping[str, Any]) -> bool:
-    """True for a group a plan approved. The miner's sheet and board groups carry ``provenance.by: auto``."""
-    return as_map(entry.get("provenance")).get("by") != "auto"
+def _from_planner(entry: Mapping[str, Any]) -> bool:
+    """True only for a group the planner proposed (``provenance.by: ai``). Human, skill, policy, miner
+    (``auto``) and missing provenance keep the declared default."""
+    return as_map(entry.get("provenance")).get("by") == "ai"
 
 
 def _groups(static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext, record: bool) -> list[_Group]:
@@ -109,7 +110,13 @@ def _groups(static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext, re
             if record and len(rows) >= 2:
                 ctx.unknown("courtyard_missing", f"group {gid}: no member has a courtyard or pads")
             continue
-        fallback = Limit("max_spread_ratio", PLAN_SPREAD_RATIO, "default") if _from_plan(entry) else None
+        fallback = (
+            Limit(
+                "max_spread_ratio", PLAN_SPREAD_RATIO, "default", entry="planner default (PLAN_SPREAD_RATIO)"
+            )
+            if _from_planner(entry)
+            else None
+        )
         ref = ctx.limit_for("max_spread_ratio", PARAMS, (group_key(f"{SECTION}/{gid}"),), fallback=fallback)
         ppm = round(float(ref.value) * PPM)
         out.append(_Group(gid, tuple(sorted(rows)), base, div_round(base * ppm, PPM), ref))
