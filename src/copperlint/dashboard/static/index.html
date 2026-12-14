@@ -85,6 +85,7 @@
         <button id="b-overlay" type="button" aria-pressed="false">Overlays: off</button>
         <span id="b-status" class="muted"></span>
       </div>
+      <div id="b-intent" class="bar" role="group" aria-label="Approved intent" data-i18n-aria-label="board.intent.title" hidden></div>
       <div id="b-warn" class="alert bad" role="alert" hidden></div>
       <details id="b-legend" open>
         <summary data-i18n="board.legend.title">What this picture shows</summary>
@@ -104,6 +105,7 @@
         <div id="pic-stage">
           <img id="board-img" alt="Board view with violation markers" draggable="false" hidden>
           <svg id="pic-parts" aria-hidden="true" focusable="false"></svg>
+          <svg id="pic-intent" aria-hidden="true" focusable="false"></svg>
           <div id="pic-hits" aria-hidden="true"></div>
           <svg id="pic-lint" aria-hidden="true" focusable="false"></svg>
           <svg id="pic-shapes" aria-hidden="true" focusable="false"></svg>

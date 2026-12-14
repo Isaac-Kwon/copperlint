@@ -148,7 +148,7 @@ class StubSession:
             self._svg_cache[key] = svg
         return svg
 
-    def board_meta(self, side: str) -> JsonDict:
+    def board_meta(self, side: str, shapes: str | None = None) -> JsonDict:
         _nope("board-meta")
 
     def history(self) -> list[JsonDict]:

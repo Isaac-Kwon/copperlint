@@ -110,7 +110,7 @@ class LiveFakeSession(StubSession):
     def selection(self) -> list[str]:
         return list(self.selected)
 
-    def board_meta(self, side: str) -> JsonDict:
+    def board_meta(self, side: str, shapes: str | None = None) -> JsonDict:
         import re
 
         from copperlint.render.svg import footprint_bbox

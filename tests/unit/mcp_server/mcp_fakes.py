@@ -262,7 +262,7 @@ class FakeBoard:
     def board_svg(self, side: str, focus: str | None, width: int) -> str:
         return "<svg/>"
 
-    def board_meta(self, side: str) -> JsonDict:
+    def board_meta(self, side: str, shapes: str | None = None) -> JsonDict:
         return {}
 
     def history(self) -> list[JsonDict]:

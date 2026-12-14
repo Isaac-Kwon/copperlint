@@ -1272,7 +1272,7 @@ class BoardSession:
                 self._svg_cache.popitem(last=False)
         return svg
 
-    def board_meta(self, side: str) -> JsonDict:
+    def board_meta(self, side: str, shapes: str | None = None) -> JsonDict:
         from copperlint.render import svg as svgmod
 
         snap = self._snap_static
@@ -1290,7 +1290,7 @@ class BoardSession:
         ox, oy = static.origin
         with self._snap_lock:
             comps = {c["id"]: c for c in self._snap_components}
-        return {
+        meta: JsonDict = {
             "frame": {
                 "origin_mm": [nm_to_mm(ox), nm_to_mm(oy)],
                 "mirror": side == "bottom",
@@ -1319,6 +1319,12 @@ class BoardSession:
                 if static.footprints[i].key in comps
             ],
         }
+        if shapes == "intent":
+            from copperlint.render.intent_shapes import intent_shapes, to_wire
+
+            found = intent_shapes(static, placement, self._lint_intent)
+            meta["intent_shapes"] = to_wire(static, found)
+        return meta
 
     def _require_board(self) -> None:
         if self.mode == "report":
