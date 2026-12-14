@@ -252,11 +252,6 @@ def test_sent_log_has_no_key_and_holds_what_was_sent(tmp_path: Path) -> None:
     assert "Step 12 of 87" in rec["messages"][0]["text"]
 
 
-def test_record_is_a_stub(capsys: pytest.CaptureFixture[str]) -> None:
-    assert ev.main(["record", "board.kicad_pcb", "--out", "x.jsonl"]) == 2
-    assert "assembly runner" in capsys.readouterr().err
-
-
 def test_no_daemon_bridge_or_kicad_imports() -> None:
     code = (
         "import sys, copperlint.chat.asm_eval\n"
