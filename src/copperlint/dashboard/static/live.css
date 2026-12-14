@@ -37,6 +37,8 @@ tr.row.kicad .tier::after { content: " (in KiCad)"; font-weight: 400; color: var
 #pic-stage { position: absolute; left: 0; top: 0; overflow: hidden; }
 #pic-stage[hidden] { display: none; }
 .pic img { display: block; max-width: none; height: auto; background: #fff; }
+/* The browser's own image drag would take the pointer away from panning (pointercancel). */
+.pic img, .pic svg { -webkit-user-drag: none; user-drag: none; }
 #pic-hits, #pic-parts, #pic-lint { position: absolute; left: 0; top: 0; pointer-events: none; }
 .hit { position: absolute; border: 2px solid var(--accent); background: rgba(77, 163, 255, 0.18); box-sizing: border-box; }
 .hit.kicad { border-color: var(--manual); background: rgba(143, 155, 255, 0.22); }

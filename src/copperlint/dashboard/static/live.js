@@ -951,6 +951,8 @@ function dragMove(e) {
 
 function onPicDown(e) {
   if (e.button !== 0 || !S.meta || !B.size.w || e.target.closest?.("#pic-tools, #pic-callout")) return;
+  // No default action: the browser would start dragging the picture itself and cancel this pointer.
+  e.preventDefault();
   B.drag = { id: e.pointerId, x: e.clientX, y: e.clientY, tx: B.view.tx, ty: B.view.ty, moved: false };
   $("pic").focus({ preventScroll: true });
   try {
@@ -1065,6 +1067,7 @@ function initBoardView() {
     } catch { /* storage may be disabled */ }
   });
   pic.addEventListener("pointerdown", onPicDown);
+  pic.addEventListener("dragstart", (e) => e.preventDefault());
   pic.addEventListener("pointermove", onPicMove);
   pic.addEventListener("pointerup", onPicUp);
   pic.addEventListener("pointercancel", onPicUp);
