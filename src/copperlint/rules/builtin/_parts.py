@@ -42,10 +42,10 @@ def is_marker(fp: Footprint, role: str | None, board_has_nets: bool) -> bool:
 
 
 def copper_pieces(cache: ShapeCache, row: int, x: int, y: int, rot: int, side: int) -> tuple[Piece, ...]:
-    """Boxes of the pads that carry copper (not the non-plated holes) of ``row`` placed at the pose."""
+    """Outlines of the pads that carry copper (not the non-plated holes) of ``row`` placed at the pose."""
     fp = cache.static.footprints[row]
     return tuple(
         pc
-        for pad, (sides, pc) in zip(fp.pads, cache.pads(row, x, y, rot, side), strict=True)
+        for pad, (sides, pc) in zip(fp.pads, cache.pad_outlines(row, x, y, rot, side), strict=True)
         if sides and pad.kind is not PadKind.NPTH
     )
