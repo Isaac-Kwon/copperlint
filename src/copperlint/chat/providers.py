@@ -3,8 +3,8 @@
 Three wire formats cover the usual endpoints:
 
 - ``ollama``: Ollama's native ``POST /api/chat`` (lets the panel set the context length, ``num_ctx``).
-- ``openai``: OpenAI-compatible chat completions (OpenAI, LM Studio, vLLM, llama.cpp server, Gemini's and
-  OpenRouter's compatible endpoints, Ollama's ``/v1``).
+- ``openai``: OpenAI-compatible chat completions (OpenAI, LM Studio, vLLM, llama.cpp server, Gemini's,
+  OpenRouter's and NVIDIA's compatible endpoints, Ollama's ``/v1``).
 - ``anthropic``: the Anthropic Messages API (Claude).
 - ``decisions``: a decision model (``POST /decisions``, OpenRouter's shape; ``copperlint.chat.decisions``).
   It returns probabilities over a step's options instead of text, so only the assembler uses it.
@@ -28,6 +28,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol
+from urllib.parse import urlsplit
 
 from copperlint.placer_agent.providers import (
     ANTHROPIC_VERSION,
@@ -86,12 +87,28 @@ PRESETS: tuple[JsonDict, ...] = (
         "key_env": "OPENROUTER_API_KEY",
     },
     {
+        "id": "nvidia",
+        "label": "NVIDIA API (build.nvidia.com)",
+        "provider": "openai",
+        "endpoint": "https://integrate.api.nvidia.com/v1",
+        "key_env": "NVIDIA_API_KEY",
+    },
+    {
         "id": "openrouter-decisions",
         "label": "OpenRouter decision model (assembler only)",
         "provider": "decisions",
         "endpoint": "https://openrouter.ai/api/alpha",
         "key_env": "OPENROUTER_API_KEY",
         "model": "perplexity/pplx-decider-v1.2",
+        "roles": ["assembler"],
+    },
+    {
+        "id": "nvidia-decisions",
+        "label": "NVIDIA API decision model (assembler only)",
+        "provider": "decisions",
+        "endpoint": "https://integrate.api.nvidia.com/v1",
+        "key_env": "NVIDIA_API_KEY",
+        "model": "perplexity-ai/pplx-decider-v1.3",
         "roles": ["assembler"],
     },
     {
@@ -119,6 +136,9 @@ PRESETS: tuple[JsonDict, ...] = (
 """Services the chat panel offers (served to the page: its static files carry no URL). A preset with
 ``key_env`` asks for a key; one with ``roles`` serves only those chat roles."""
 _THINK = re.compile(r"<think>(.*?)</think>", re.DOTALL)
+MAX_TOKENS_HOSTS = ("integrate.api.nvidia.com",)
+"""OpenAI-compatible hosts whose default reply limit is small (NVIDIA's API reference: 1024 tokens), so the
+chat sends ``max_tokens`` there; every other server keeps its own limit."""
 
 
 @dataclass(slots=True)
@@ -329,6 +349,15 @@ class OpenAIChat(_Recording):
 
     name = "openai"
 
+    def __init__(self, cfg: ProviderConfig, *, require_model: bool = True) -> None:
+        super().__init__(cfg, require_model=require_model)
+        self.max_tokens_headroom: int | None = (
+            THINK_HEADROOM if urlsplit(self.endpoint).hostname in MAX_TOKENS_HOSTS else None
+        )
+        """``None``: no ``max_tokens`` is sent. Else ``max_tokens`` is the reply budget plus this room for a
+        model that thinks; a server that refuses the number (HTTP 400 naming ``max_tokens``) gets the request
+        once more with the bare budget, and the room stays 0 from then on."""
+
     def _headers(self) -> dict[str, str]:
         return {"Authorization": f"Bearer {self._key}"} if self._key else {}
 
@@ -365,18 +394,28 @@ class OpenAIChat(_Recording):
             if self.endpoint.endswith("/chat/completions")
             else self.endpoint + "/chat/completions"
         )
-        # No max_tokens: newer OpenAI models refuse it (they want max_completion_tokens) and the other
-        # servers fall back to the model's own limit.
-        del max_tokens
+        # No max_tokens by default: newer OpenAI models refuse it (they want max_completion_tokens) and the
+        # other servers fall back to the model's own limit. A host with a small default gets it
+        # (MAX_TOKENS_HOSTS).
         body: JsonDict = {
             "model": self.model,
             "messages": self.wire_messages(system, messages),
             "stream": False,
         }
+        if self.max_tokens_headroom is not None:
+            body["max_tokens"] = max_tokens + self.max_tokens_headroom
         if tools:
             body["tools"] = _wire_tools_openai(tools)
         headers = self._headers()
-        doc = self._post(url, headers, body)
+        try:
+            doc = self._post(url, headers, body)
+        except ProviderError as exc:
+            _head, sep, detail = str(exc).partition("HTTP 400")
+            if not (sep and self.max_tokens_headroom and "max_tokens" in detail):
+                raise
+            self.max_tokens_headroom = 0
+            body["max_tokens"] = max_tokens
+            doc = self._post(url, headers, body)
         try:
             msg = doc["choices"][0]["message"]
         except (KeyError, IndexError, TypeError):

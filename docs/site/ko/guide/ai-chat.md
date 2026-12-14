@@ -1,5 +1,5 @@
 ---
-translates: 568c5b93d9b5
+translates: d59f5b4da344
 ---
 
 # copperlint 창 안의 AI 채팅
@@ -57,11 +57,16 @@ legalise 3/5, 42 s`)이 표시되고, 모델은 최종 결과만 받습니다. �
 | OpenAI | OpenAI 호환 | `https://api.openai.com/v1` | `OPENAI_API_KEY` |
 | Gemini | OpenAI 호환 | `https://generativelanguage.googleapis.com/v1beta/openai` | `GEMINI_API_KEY` |
 | OpenRouter | OpenAI 호환 | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY` |
+| NVIDIA API | OpenAI 호환 | `https://integrate.api.nvidia.com/v1` | `NVIDIA_API_KEY` |
 | 기타 | OpenAI 호환 | vLLM, llama.cpp 서버, 다른 컴퓨터의 두 번째 Ollama (`/v1`) | 선택 |
 | OpenRouter 결정 모델 | Decisions (`POST /decisions`) | `https://openrouter.ai/api/alpha` | `OPENROUTER_API_KEY` |
+| NVIDIA API 결정 모델 | Decisions (`POST /decisions`) | `https://integrate.api.nvidia.com/v1` | `NVIDIA_API_KEY` |
 | 기타 결정 모델 서버 | Decisions (`POST /decisions`) | 그 서버의 기본 URL | 선택 |
 
-두 결정 모델 서비스는 어셈블러 단계에만 답합니다([아래](#a-decision-model-for-the-steps) 참고).
+결정 모델 서비스는 어셈블러 단계에만 응답합니다([아래](#a-decision-model-for-the-steps) 참고).
+
+NVIDIA API는 요청에서 따로 지정하지 않으면 응답을 1024토큰에서 자릅니다. 따라서 채팅은 NVIDIA API에 `max_tokens`를 보냅니다.
+이 값은 응답에 허용된 토큰 수에 추론 모델용 8192토큰을 더한 값입니다. 모델이 이 값을 거부하면 8192를 더하지 않은 원래 값으로 한 번 다시 요청합니다.
 
 Ollama에서는 *Context length*가 요청마다 `num_ctx`를 정합니다(기본 16384). 도구 목록과 시스템 프롬프트가 약 4000을 차지하고
 도구 결과도 금세 쌓이므로 8192 아래로 내리지 마세요. 대화가 컨텍스트를 넘으면 가장 오래된 도구 결과부터 버려지고, 모델에게는
@@ -194,7 +199,8 @@ Assembler 역할은 큰 보드의 단계별 조립 계획을 한 번에 한 단�
 Perplexity의 pplx-decider 같은 결정 모델은 텍스트를 생성하지 않습니다. 질문 하나와 정해진 답 목록을 받아 각 답의 확률을 돌려줍니다.
 어셈블러 단계가 바로 이런 형태입니다. 단계가 질문이고, 번호가 매겨진 선택지가 답입니다. 서비스(또는 `assemble` 단계의 서비스)로
 *OpenRouter decision model (assembler only)*을, 역할로 어셈블러를 고르세요. *모델 불러오기*를 누르면 OpenRouter가 제공하는 결정 모델 목록이 나오고,
-기본값으로 `perplexity/pplx-decider-v1.2`가 지정됩니다.
+기본값으로 `perplexity/pplx-decider-v1.2`가 지정됩니다. *NVIDIA API decision model (assembler only)*도 같은 방식으로
+동작하며 `perplexity-ai/pplx-decider-v1.3`(텍스트 전용)을 사용합니다. 이 서비스의 *모델 불러오기*는 NVIDIA 모델 중 `/decisions`를 지원하는 모델만 표시합니다.
 
 - 단계마다 요청은 한 번입니다. 선택 지침(응답 형식 안내 제외), 단계 내용, 선택지를 보냅니다. 응답에는 모델이 고른
   선택지, 각 선택지의 확률, 확신도가 담깁니다. 해석할 텍스트 응답이 없으므로 재요청도 하지 않습니다.

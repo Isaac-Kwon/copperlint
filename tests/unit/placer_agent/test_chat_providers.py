@@ -24,6 +24,7 @@ from copperlint.chat.providers import (
 )
 from copperlint.placer_agent.providers import ProviderConfig, ProviderError, is_local, is_tailnet, transport
 
+JsonDict = dict[str, Any]
 TOOLS = [{"name": "get_board_summary", "description": "Summary.", "parameters": {"type": "object"}}]
 CONVO: list[dict[str, Any]] = [
     {"role": "user", "text": "fix C3"},
@@ -466,3 +467,71 @@ def test_decision_models_default_to_openrouter_and_list_its_decision_models() ->
     assert p._models_url() == "https://openrouter.ai/api/v1/models?output_modalities=decisions"  # pyright: ignore[reportPrivateUsage]
     roles = {p["id"]: p.get("roles") for p in PRESETS}
     assert roles["openrouter-decisions"] == roles["decisions-custom"] == ["assembler"]
+
+
+# ---- NVIDIA's API ------------------------------------------------------------------------------------------
+
+
+def test_max_tokens_goes_only_to_hosts_with_a_small_default(fake: Fake) -> None:
+    fake.reply = {"choices": [{"message": {"content": "ok"}}]}
+    p = build_chat_provider(_cfg(fake, "openai"))
+    p.chat("S", CONVO, [], 512)
+    assert "max_tokens" not in fake.requests[-1]["body"]
+    nv = build_chat_provider(
+        ProviderConfig(
+            provider="openai", endpoint="https://integrate.api.nvidia.com/v1", model="m", api_key="k"
+        )
+    )
+    assert isinstance(nv, OpenAIChat) and nv.max_tokens_headroom == THINK_HEADROOM
+
+
+def test_a_refused_max_tokens_is_sent_once_more_without_the_thinking_room(fake: Fake) -> None:
+    p = build_chat_provider(_cfg(fake, "openai"))
+    assert isinstance(p, OpenAIChat)
+    p.max_tokens_headroom = THINK_HEADROOM  # as for NVIDIA's host
+    sent: list[JsonDict] = []
+    answers: list[Any] = [
+        ProviderError(f"{fake.url}/chat/completions: HTTP 400: max_tokens is too large for this model"),
+        {"choices": [{"message": {"content": "ok"}}]},
+    ]
+
+    def post(url: str, headers: dict[str, str], body: JsonDict) -> JsonDict:
+        sent.append(dict(body))
+        a = answers.pop(0)
+        if isinstance(a, Exception):
+            raise a
+        return a
+
+    p._post = post  # type: ignore[method-assign]
+    assert p.chat("S", CONVO, [], 512).text == "ok"
+    assert [b["max_tokens"] for b in sent] == [512 + THINK_HEADROOM, 512]
+    assert p.max_tokens_headroom == 0
+
+
+def test_nvidia_presets_and_its_decision_model_list(fake: Fake) -> None:
+    ids = {p["id"]: p for p in PRESETS}
+    assert ids["nvidia"]["provider"] == "openai" and ids["nvidia"]["key_env"] == "NVIDIA_API_KEY"
+    d = ids["nvidia-decisions"]
+    assert (d["provider"], d["model"], d["roles"]) == (
+        "decisions",
+        "perplexity-ai/pplx-decider-v1.3",
+        ["assembler"],
+    )
+    p = build_chat_provider(
+        ProviderConfig(provider="decisions", endpoint=d["endpoint"], model=d["model"], api_key="k")
+    )
+    assert isinstance(p, DecisionsChat)
+    assert p._url() == "https://integrate.api.nvidia.com/v1/decisions"  # pyright: ignore[reportPrivateUsage]
+    assert p._models_url() == "https://integrate.api.nvidia.com/v1/models"  # pyright: ignore[reportPrivateUsage]
+    fake.reply = {
+        "data": [
+            {
+                "id": "perplexity-ai/pplx-decider-v1.3",
+                "supported_endpoints": ["/v1/decisions", "/v1/systemone"],
+            },
+            {"id": "google/gemma-3-4b-it", "supported_endpoints": ["/v1/chat/completions"]},
+            {"id": "plain-server-model"},
+        ]
+    }
+    local = build_chat_provider(_cfg(fake, "decisions"))
+    assert local.list_models() == ["perplexity-ai/pplx-decider-v1.3", "plain-server-model"]

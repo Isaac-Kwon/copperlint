@@ -1,8 +1,8 @@
 """Decision models for the assembler: a model that returns probabilities over a fixed set of answers instead
 of text (Perplexity's pplx-decider and the other models OpenRouter lists with the output ``decisions``).
 
-Wire format: OpenRouter's ``POST {endpoint}/decisions`` (alpha), the shape a local decision server may also
-speak::
+Wire format: ``POST {endpoint}/decisions`` as OpenRouter (alpha) and NVIDIA's API
+(``https://integrate.api.nvidia.com/v1``) serve it, the shape a local decision server may also speak::
 
     {"model": "...", "state": "<the step>", "questions": {"step": {"type": "choice",
      "instructions": "<how to choose>", "criteria": {"0": "<option 0>", "1": "..."}}}}
@@ -11,7 +11,8 @@ speak::
 
 A decision model writes no text and calls no tools, so it can only answer the assembler's numbered menu;
 every other chat role needs a chat model. The model list comes from OpenRouter's
-``GET /api/v1/models?output_modalities=decisions``, or ``GET {endpoint}/models`` on another server.
+``GET /api/v1/models?output_modalities=decisions``, or ``GET {endpoint}/models`` on another server, where a
+model that lists its ``supported_endpoints`` (NVIDIA) is kept only when one of them is ``/decisions``.
 """
 
 from __future__ import annotations
@@ -148,9 +149,15 @@ class DecisionsChat(_Recording):
     def list_models(self) -> list[str]:
         doc = self._get(self._models_url(), self._headers())
         rows = doc.get("data")
-        names = [
-            str(r["id"])  # pyright: ignore[reportUnknownArgumentType]
-            for r in (rows if isinstance(rows, list) else [])  # pyright: ignore[reportUnknownVariableType]
-            if isinstance(r, dict) and r.get("id")  # pyright: ignore[reportUnknownMemberType]
-        ]
+        names: list[str] = []
+        for r in rows if isinstance(rows, list) else []:  # pyright: ignore[reportUnknownVariableType]
+            if not isinstance(r, dict) or not r.get("id"):  # pyright: ignore[reportUnknownMemberType]
+                continue
+            ends = r.get("supported_endpoints")  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+            if isinstance(ends, list) and not any(
+                isinstance(e, str) and e.rstrip("/").endswith("/decisions")
+                for e in ends  # pyright: ignore[reportUnknownVariableType]
+            ):
+                continue
+            names.append(str(r["id"]))  # pyright: ignore[reportUnknownArgumentType]
         return sorted(set(names))

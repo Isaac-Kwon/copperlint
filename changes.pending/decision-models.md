@@ -7,3 +7,7 @@
   (`policy:unsure` in the step log). *Load models* lists the decision models OpenRouter offers. A decision model
   can be the model of the `assemble` stage only; other roles refuse it. The evaluation harness takes
   `--provider decisions` and `--min-confidence`.
+- NVIDIA's API (build.nvidia.com): the new service *NVIDIA API* (OpenAI-compatible,
+  `https://integrate.api.nvidia.com/v1`, `NVIDIA_API_KEY`) for chat models, and *NVIDIA API decision model* for
+  the assembler with `perplexity-ai/pplx-decider-v1.3`. The chat sends `max_tokens` to NVIDIA, whose default
+  reply limit is 1024 tokens.

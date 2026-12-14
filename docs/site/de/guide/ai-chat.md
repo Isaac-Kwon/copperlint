@@ -1,5 +1,5 @@
 ---
-translates: 568c5b93d9b5
+translates: d59f5b4da344
 ---
 
 # KI-Chat im Fenster
@@ -62,11 +62,17 @@ abgebrochen wurde. Auch das Modell darf einen Placer-Job abbrechen.
 | OpenAI | OpenAI-kompatibel | `https://api.openai.com/v1` | `OPENAI_API_KEY` |
 | Gemini | OpenAI-kompatibel | `https://generativelanguage.googleapis.com/v1beta/openai` | `GEMINI_API_KEY` |
 | OpenRouter | OpenAI-kompatibel | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY` |
+| NVIDIA API | OpenAI-kompatibel | `https://integrate.api.nvidia.com/v1` | `NVIDIA_API_KEY` |
 | Other | OpenAI-kompatibel | vLLM, llama.cpp-Server, ein zweites Ollama auf einem anderen Rechner (`/v1`) | optional |
 | OpenRouter-Entscheidungsmodell | Decisions (`POST /decisions`) | `https://openrouter.ai/api/alpha` | `OPENROUTER_API_KEY` |
+| NVIDIA-API-Entscheidungsmodell | Decisions (`POST /decisions`) | `https://integrate.api.nvidia.com/v1` | `NVIDIA_API_KEY` |
 | Anderer Server für Entscheidungsmodelle | Decisions (`POST /decisions`) | seine Basis-URL | optional |
 
-Die beiden Dienste für Entscheidungsmodelle beantworten nur die Schritte des Assemblers (siehe [unten](#a-decision-model-for-the-steps)).
+Die Dienste für Entscheidungsmodelle beantworten nur die Schritte des Assemblers (siehe [unten](#a-decision-model-for-the-steps)).
+
+Die NVIDIA-API beendet eine Antwort nach 1024 Tokens, wenn die Anfrage nichts anderes sagt. Deshalb sendet der Chat
+dort `max_tokens`: das Antwortbudget plus 8192 für ein Modell, das nachdenkt. Lehnt ein Modell diese Zahl ab, geht die
+Anfrage noch einmal mit dem reinen Budget hinaus.
 
 Bei Ollama setzt *Context length* `num_ctx` für jede Anfrage (Standard 16384). Die Werkzeugliste und der System-Prompt
 brauchen davon etwa 4000, und Werkzeugergebnisse summieren sich schnell; gehen Sie also nicht unter 8192. Wächst ein
@@ -215,7 +221,8 @@ Ein Entscheidungsmodell wie Perplexitys pplx-decider schreibt keinen Text. Es be
 Menge von Antworten und gibt für jede Antwort eine Wahrscheinlichkeit zurück. Das passt zu einem Assembler-Schritt:
 Der Schritt ist die Frage, seine nummerierten Optionen sind die Antworten. Wählen Sie *OpenRouter decision model (assembler only)*
 als Dienst (oder als Dienst der Stufe `assemble`) und die Rolle Assembler. *Load models* listet die
-Entscheidungsmodelle, die OpenRouter anbietet; `perplexity/pplx-decider-v1.2` ist vorausgefüllt.
+Entscheidungsmodelle, die OpenRouter anbietet; `perplexity/pplx-decider-v1.2` ist vorausgefüllt. *NVIDIA API decision model (assembler only)* funktioniert genauso mit
+`perplexity-ai/pplx-decider-v1.3` (nur Text); sein *Load models* behält die NVIDIA-Modelle, die `/decisions` anbieten.
 
 - Jeder Schritt ist eine Anfrage: die Anleitung (wie gewählt wird, ohne das Antwortformat), der Schritttext und die
   Optionen. Die Antwort ist die gewählte Option, die Wahrscheinlichkeit jeder Option und eine Konfidenz. Es gibt
