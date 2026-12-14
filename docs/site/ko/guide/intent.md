@@ -1,5 +1,5 @@
 ---
-translates: a1bf935f465d
+translates: 8bd6fa5f4ba3
 ---
 
 # 설계 의도 (Design intent)
@@ -77,3 +77,6 @@ SOFT 룰입니다.
 `current_paths`, `kelvin`, `decap`, `thermal_pairs`, `locks`는 룰과 플레이서에 입력됩니다. 부품은 `components`
 테이블로 해석되는 별칭으로 지정합니다. 심볼 경로가 먼저, 보드에만 있는 항목은 풋프린트 UUID, 레퍼런스 지정자(reference
 designator)는 마지막이며 경고가 붙습니다. 모든 필드는 스키마에 문서화되어 있습니다.
+
+`layout_patterns`는 채널 배열, 데이지 체인, 커넥터 줄처럼 반복되거나 순서가 있는 배치를 선언합니다.
+[레이아웃 패턴](patterns.md)을 참고하세요.

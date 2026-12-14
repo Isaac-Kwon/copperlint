@@ -1,5 +1,5 @@
 ---
-translates: a1bf935f465d
+translates: 8bd6fa5f4ba3
 ---
 
 # Design intent
@@ -77,3 +77,6 @@ Vincoli e limiti possono riportare `citations` (hash del documento, pagina, cita
 `current_paths`, `kelvin`, `decap`, `thermal_pairs` e `locks` forniscono dati alle regole e al placer. I componenti sono indicati
 tramite alias che si risolvono attraverso la tabella `components`: prima il percorso del simbolo, poi l'UUID del footprint per gli elementi presenti solo sulla scheda,
 infine il reference designator (con un avviso). Lo schema documenta ogni campo.
+
+`layout_patterns` dichiara layout ripetuti e ordinati, come array di canali, daisy chain e file di connettori; vedi
+[pattern di layout](patterns.md).

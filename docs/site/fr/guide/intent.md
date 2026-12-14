@@ -1,5 +1,5 @@
 ---
-translates: a1bf935f465d
+translates: 8bd6fa5f4ba3
 ---
 
 # Intention de conception
@@ -77,3 +77,6 @@ Les contraintes et les limites peuvent comporter des `citations` (hachage du doc
 `current_paths`, `kelvin`, `decap`, `thermal_pairs` et `locks` alimentent les règles et le placeur. Les composants sont désignés
 par des alias résolus via la table `components` : chemin du symbole d'abord, UUID de l'empreinte pour les éléments présents uniquement sur la carte,
 désignateur de référence en dernier (avec un avertissement). Le schéma documente chaque champ.
+
+`layout_patterns` déclare des placements répétés ou ordonnés, comme des réseaux de voies, des daisy chains et des
+rangées de connecteurs ; voir les [motifs de placement](patterns.md).

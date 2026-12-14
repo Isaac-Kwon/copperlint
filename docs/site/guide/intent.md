@@ -73,3 +73,6 @@ Constraints and limits may carry `citations` (document hash, page, quote) so a n
 `current_paths`, `kelvin`, `decap`, `thermal_pairs` and `locks` feed the rules and the placer. Components are named
 by aliases that resolve through the `components` table: symbol path first, footprint UUID for board-only items,
 reference designator last (with a warning). The schema documents every field.
+
+`layout_patterns` states repeated and ordered layouts, such as channel arrays, daisy chains and connector rails; see
+[layout patterns](patterns.md).
