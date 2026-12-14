@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   boxOnPicture, clampView, conditionOf, findingsByRef, fitSize, fitView, hitTest, labelPlan, panBy, panToBoxes,
-  partInfo, partKind, pointOnPicture, viewHit, visibleParts, worseTier, zoomAt, ZOOM_MAX,
+  partInfo, partKind, pointOnPicture, shapesOnPicture, viewHit, visibleParts, worseTier, zoomAt, ZOOM_MAX,
 } from "../../src/copperlint/dashboard/static/pure.js";
 
 const meta = (mirror = false) => ({
@@ -147,5 +147,24 @@ test("points map like boxes", () => {
     const b = boxOnPicture(m, [10, 10, 10, 10], 300);
     const p = pointOnPicture(m, [10, 10], 300);
     assert.ok(Math.abs(p[0] - b.left) < 1e-9 && Math.abs(p[1] - b.top) < 1e-9);
+  }
+});
+
+test("boxes, points, hits and shapes in KiCad coordinates land on a picture drawn relative to the board origin", () => {
+  // As the daemon sends it: the picture's view box is board-local, the boxes are KiCad coordinates.
+  for (const mirror of [false, true]) {
+    const m = {
+      frame: { origin_mm: [130, 120], mirror, view_box: [-30, -20, 60, 40] },
+      footprints: [{ ref: "U2", bbox_mm: [100, 100, 110, 110] }],
+    };
+    const b = boxOnPicture(m, m.footprints[0].bbox_mm, 600);
+    assert.deepEqual(b, { left: mirror ? 500 : 0, top: 0, width: 100, height: 100 });
+    assert.deepEqual(pointOnPicture(m, [105, 105], 600), [mirror ? 550 : 50, 50]);
+    assert.deepEqual(hitTest(m, mirror ? 550 : 50, 50, 600).map((f) => f.ref), ["U2"]);
+    const size = fitSize(m, { w: 600, h: 400 }, 0);
+    const parts = visibleParts(m, fitView(size, { w: 600, h: 400 }), size, { w: 600, h: 400 });
+    assert.deepEqual(parts.map((p) => p.fp.ref), ["U2"]);
+    const [shape] = shapesOnPicture(m, [{ kind: "slot", points_mm: [[100, 100], [110, 100], [110, 110]] }], 600);
+    assert.deepEqual(shape.points[0], [mirror ? 600 : 0, 0]);
   }
 });

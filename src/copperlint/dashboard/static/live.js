@@ -366,6 +366,7 @@ function renderHeader() {
   $("s-exact").hidden = sc.exact;
   const tr = $("s-trend");
   tr.className = `trend ${sc.trend}`;
+  tr.textContent = sc.trend === "better" ? `\u2193 ${t("score.better", "better")}` : sc.trend === "worse" ? `\u2191 ${t("score.worse", "worse")}` : `= ${t("score.same", "same")}`;
   tr.setAttribute("aria-label", sc.trend === "better" ? t("score.trend-better", "Trend: better") : sc.trend === "worse" ? t("score.trend-worse", "Trend: worse") : t("score.trend-same", "Trend: unchanged"));
   drawTrend();
   const st = controlsState(i, { selection: selectionCount() });

@@ -380,10 +380,20 @@ export function reduce(model, type, d, now = "") {
  */
 export function pictureToBoard(meta, px, py, width) {
   const [vx, vy, vw] = meta.frame.view_box;
+  const [ox, oy] = originOf(meta);
   const k = vw / width;
   let x = vx + px * k;
   if (meta.frame.mirror) x = 2 * vx + vw - x;
-  return [x, vy + py * k];
+  return [x + ox, vy + py * k + oy];
+}
+
+/**
+ * The picture is drawn in the board-local frame (KiCad coordinates minus `frame.origin_mm`, render.svg), while
+ * footprint boxes, finding locations and overlay shapes are KiCad board coordinates: every mapping goes through here.
+ */
+function originOf(meta) {
+  const o = meta.frame.origin_mm;
+  return Array.isArray(o) && o.length === 2 ? o : [0, 0];
 }
 
 /** Footprints under a picture point, smallest box first (a part sitting inside a bigger one wins). */
@@ -399,10 +409,12 @@ const area = (b) => (b[2] - b[0]) * (b[3] - b[1]);
 /** Pixel box {left, top, width, height} of a footprint box on the picture. */
 export function boxOnPicture(meta, bbox, width) {
   const [vx, vy, vw] = meta.frame.view_box;
+  const [ox, oy] = originOf(meta);
   const k = width / vw;
-  const x0 = meta.frame.mirror ? 2 * vx + vw - bbox[2] : bbox[0];
-  const x1 = meta.frame.mirror ? 2 * vx + vw - bbox[0] : bbox[2];
-  return { left: (x0 - vx) * k, top: (bbox[1] - vy) * k, width: (x1 - x0) * k, height: (bbox[3] - bbox[1]) * k };
+  const b = [bbox[0] - ox, bbox[1] - oy, bbox[2] - ox, bbox[3] - oy];
+  const x0 = meta.frame.mirror ? 2 * vx + vw - b[2] : b[0];
+  const x1 = meta.frame.mirror ? 2 * vx + vw - b[0] : b[2];
+  return { left: (x0 - vx) * k, top: (b[1] - vy) * k, width: (x1 - x0) * k, height: (b[3] - b[1]) * k };
 }
 
 // ---- board view: zoom, pan, parts, findings, conditions -------------------------------------------------
@@ -456,8 +468,10 @@ export function viewHit(meta, view, size, px, py) {
 /** Stage pixel of a board point in mm (the transform of `boxOnPicture`). */
 export function pointOnPicture(meta, pt, width) {
   const [vx, vy, vw] = meta.frame.view_box;
+  const [ox, oy] = originOf(meta);
   const k = width / vw;
-  return [((meta.frame.mirror ? 2 * vx + vw - pt[0] : pt[0]) - vx) * k, (pt[1] - vy) * k];
+  const x = pt[0] - ox;
+  return [((meta.frame.mirror ? 2 * vx + vw - x : x) - vx) * k, (pt[1] - oy - vy) * k];
 }
 
 /** Footprints whose box meets the viewport grown by `margin` pixels, each with its stage box. */
@@ -1420,10 +1434,8 @@ export function slackOp(cluster, value, planHash, member = null) {
 
 /** Overlay shapes in mm to polygons in pixels on the picture (the transform of `boxOnPicture`). */
 export function shapesOnPicture(meta, shapes, width) {
-  const [vx, vy, vw] = meta.frame.view_box;
-  const k = width / vw;
   return (shapes || []).filter((s) => Array.isArray(s.points_mm) && s.points_mm.length >= 3).map((s) => {
-    const pts = s.points_mm.map(([x, y]) => [((meta.frame.mirror ? 2 * vx + vw - x : x) - vx) * k, (y - vy) * k]);
+    const pts = s.points_mm.map((p) => pointOnPicture(meta, p, width));
     const cluster = s.cluster ?? s.id ?? "";
     return { kind: s.kind, cluster, focus: !!s.focus, label: s.label || `${s.kind} ${cluster}`.trim(), points: pts, attr: pts.map(([x, y]) => `${x.toFixed(2)},${y.toFixed(2)}`).join(" ") };
   });
