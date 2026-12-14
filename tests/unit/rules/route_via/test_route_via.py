@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import replace
 from typing import Any
 
-from routed_board_builder import BoardSpec, PadSpec, PartSpec, nm, trk, via
+from routed_board_builder import BoardSpec, PadSpec, PartSpec, nm, rect, trk, via, zone
 from soft_board_builder import run
 
 import copperlint.rules.builtin  # noqa: F401
@@ -64,6 +65,13 @@ def test_ratio_is_per_routed_connection_in_ppm() -> None:
 def test_stitching_vias_are_not_counted() -> None:
     stitched = [via(x, 0, uuid=stitch_uuid("N", nm(x), 0)) for x in (6, 7, 8)]
     assert lint(board(vias_at(2, 4) + stitched))[0] == []
+
+
+def test_unfilled_zone_is_unknown_and_skips_the_net() -> None:
+    bare = replace(zone("F.Cu", "N", rect(-2, -2, 12, 2), uuid="z1"), filled=(), is_filled=False)
+    vs, ctx = lint(board(vias_at(2, 4, 6), zones=[bare]))
+    assert vs == []
+    assert [u.kind for u in ctx.unknowns] == ["ROUTE-VIA:zone_unfilled"]
 
 
 def test_plane_nets_are_left_out_unless_asked() -> None:

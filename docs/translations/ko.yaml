@@ -336,6 +336,12 @@ rules:
   RET-VIA:
     src: 3f31c98f4b2a
     text: 고속 신호가 옆에 귀환(그라운드) 비아 없이 층을 바꾼다.
+  ROUTE-OPEN:
+    src: a9a97221f7ad
+    text: 네트의 패드 중 아직 구리로 연결되지 않은 것이 있다.
+  ROUTE-VIA:
+    src: 12b2d2f516aa
+    text: 네트가 배선한 연결 수에 비해 비아를 많이 쓴다.
   ROW-ALIGN:
     src: c2e8097722d2
     text: 한 행의 부품이 한 직선 위에 고른 간격으로 같은 방향을 향해 놓인다.

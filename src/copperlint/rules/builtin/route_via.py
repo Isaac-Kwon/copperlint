@@ -5,7 +5,7 @@ the vias of the net, without stitching vias, are divided by the routed connectio
 the ratio is more than ``max_vias_per_connection``; the cost is ``ratio / limit - 1``. Plane nets reach their
 plane through a via at every pad, so they are left out unless ``count_plane_nets`` is set. A board without
 tracks and vias has nothing to count and the rule is not applicable. CON-NET-VIAS is different: an intent cap
-on the via count of one net.
+on the via count of one net. A net with a zone the file does not call filled is listed as unknown and skipped.
 
 Routing-only rule: placement moves do not move copper, so ``delta_cost`` returns no change and the placer
 holds this rule at its starting value.
@@ -29,6 +29,7 @@ from copperlint.rules.params import net_key, with_overrides
 from copperlint.rules.registry import REGISTRY
 
 RULE_ID = "ROUTE-VIA"
+MAX_REFS = 10
 PPM = 1_000_000
 
 PARAMS: Mapping[str, Param] = {
@@ -51,15 +52,30 @@ class _Net:
     routed: int
 
 
-def _nets(static: BoardStatic, placement: Placement, routing: Routing, ctx: RuleContext) -> list[_Net]:
-    """Nets with at least one routed connection that the rule judges, with their non-stitching vias."""
+def _nets(
+    static: BoardStatic, placement: Placement, routing: Routing, ctx: RuleContext, *, record: bool
+) -> list[_Net]:
+    """Nets with at least one routed connection that the rule judges, with their non-stitching vias.
+
+    ``record``: list the nets skipped for an unfilled zone as unknowns."""
     model = copper_of(ctx, static, placement, routing)
-    skip = frozenset() if ctx.param("count_plane_nets", PARAMS) else plane_nets(ctx, static)
+    skip: frozenset[str] = frozenset()
+    if not ctx.param("count_plane_nets", PARAMS):
+        skip = plane_nets(ctx, static)
+    unfilled = {routing.zones[i].net for i in model.unfilled_zones}
     ox, oy = static.origin
     out: list[_Net] = []
     for net in model.net_names:
         pads = model.net_pads(net)
         if net in skip or len(pads) < 2:
+            continue
+        if net in unfilled:
+            if record:
+                ctx.unknown(
+                    "ROUTE-VIA:zone_unfilled",
+                    f"a zone of net {net} has no fill; its routed connections cannot be counted",
+                    tuple(sorted({static.footprints[r.fp].ref for r in pads})[:MAX_REFS]),
+                )
             continue
         routed = len(pads) - len(model.net(net).pad_components())
         if routed < 1:
@@ -92,7 +108,7 @@ class RouteVia(RoutingOnly):
             return []
         ctx = with_overrides(ctx, static, intent, PARAMS)
         out: list[Violation] = []
-        for n in _nets(static, placement, routing, ctx):
+        for n in _nets(static, placement, routing, ctx, record=True):
             limit_ref = ctx.limit_for("max_vias_per_connection", PARAMS, (net_key(n.name),))
             limit = Fraction(str(limit_ref.value))
             ratio = Fraction(len(n.vias), n.routed)
@@ -126,7 +142,7 @@ class RouteVia(RoutingOnly):
         violations: Sequence[Violation],
     ) -> tuple[int, int]:
         """Instances are the judged nets with at least one routed connection."""
-        return len(_nets(static, placement, routing, ctx)), len(violations)
+        return len(_nets(static, placement, routing, ctx, record=False)), len(violations)
 
     def hint(self, v: Violation) -> str:
         return (
