@@ -21,8 +21,9 @@ from copperlint.core.model import BoardStatic, Footprint, Pad, PadKind, Routing,
 from copperlint.core.units import Nm, mm_to_nm, nm_to_mm
 from copperlint.intent.components import split_lib_id
 from copperlint.intent.evidence import field_ci, mpn_of
+from copperlint.intent.fact_overrides import FactOverrides
 
-EXTRACTOR_VERSION: Final = "0.4.0"
+EXTRACTOR_VERSION: Final = "0.5.0"
 PACKAGE_TABLE_VERSION: Final = "copperlint/package_classes@1"
 
 DECAP_REACH_MM: Final = 6.0
@@ -226,10 +227,17 @@ def classify_net(name: str, pads: Sequence[tuple[Footprint, Pad]]) -> tuple[str,
 
 def classify_role(fp: Footprint) -> str | None:
     """Part role from footprint library id, ref prefix and pads; None when nothing matches (unknown)."""
+    return role_with_evidence(fp)[0]
+
+
+def role_with_evidence(fp: Footprint) -> tuple[str | None, str]:
+    """``classify_role`` and the reason: what about the footprint decided it."""
     lib, name = split_lib_id(fp.lib_id)
     prefix = ref_prefix(fp.ref)
     netted = _netted(fp)
     types = {p.pintype for p in fp.pads}
+    ref = f"reference prefix {prefix}" if prefix else "no reference prefix"
+    where = f"library {lib}" if lib else "footprint name"
     lib_l = lib.lower()
     if (
         "board_only" in fp.attributes
@@ -237,9 +245,9 @@ def classify_role(fp: Footprint) -> str | None:
         or _MECH_NAME_RE.search(name)
         or all(p.kind is PadKind.NPTH or not p.number for p in fp.pads)
     ):
-        return "mechanical"
+        return "mechanical", f"mechanical footprint ({where}, {ref})"
     if lib_l == "testpoint" or prefix == "TP" or re.search(r"TestPoint", name, _I):
-        return "test_point"
+        return "test_point", f"test point ({where}, {ref})"
     specific_lib = (
         re.match(r"(Capacitor|Resistor|Inductor|Diode|LED|Connector|Package_)", lib, _I) is not None
     )
@@ -248,35 +256,43 @@ def classify_role(fp: Footprint) -> str | None:
         or _CRYSTAL_NAME_RE.search(name)
         or (prefix in ("Y", "X", "XTAL") and not specific_lib)
     ) and 2 <= len(fp.pads) <= 4:
-        return "ic" if "power_in" in types else "crystal"
+        if "power_in" in types:
+            return "ic", "crystal footprint with a power input pin"
+        return "crystal", f"crystal footprint ({where}, {ref})"
     passive_lib = re.match(r"(Capacitor|Resistor)_", lib, _I) is not None
     if prefix in ("POT", "F", "XF", "FUSE") or re.match(r"Pot(entiometer)?_", name, _I):
-        return "passive"  # potentiometers and fuses: two or three terminals, no placement role of their own
+        # potentiometers and fuses: two or three terminals, no placement role of their own
+        return "passive", f"potentiometer or fuse ({where}, {ref})"
     if prefix == "R" and _SHUNT_NAME_RE.search(name):
-        return "passive"  # four-pad Kelvin shunt
+        return "passive", f"shunt footprint {name}"  # four-pad Kelvin shunt
     if (
         lib_l.startswith("connector")
         or _CONNECTOR_NAME_RE.search(name)
         or prefix in ("J", "P")
         or (prefix == "CN" and not passive_lib)
     ):
-        return "connector"
+        return "connector", f"connector ({where}, {ref})"
     if passive_lib or prefix in ("C", "R", "RN", "CN"):
         if len(netted) <= 2 or (prefix in ("RN", "CN") and 4 <= len(fp.pads) <= 8):
-            return "passive"
+            return "passive", f"{where}, {ref}, {len(netted)} connected pads"
     if lib_l.startswith("inductor_") or prefix in ("L", "FB"):
-        return "inductor"
+        return "inductor", f"{where}, {ref}"
     if re.match(r"(Diode|LED)_", lib, _I) or prefix in ("D", "LED", "ZD", "TVS"):
-        return "diode"
+        return "diode", f"{where}, {ref}"
     if prefix == "T" and not re.search(r"(^|[^A-Za-z])(SOT|TO)-?\d", name, _I):
-        return "inductor"  # transformer or balun (the schema has no transformer role)
+        # the schema has no transformer role
+        return "inductor", f"transformer or balun ({where}, {ref})"
     if prefix in ("Q", "T") and (
         lib_l.startswith("package_to_sot") or re.search(r"(^|[^A-Za-z])(SOT|TO)-?\d", name, _I)
     ):
-        return "transistor"
-    if prefix in ("U", "IC") or ("power_in" in types and len(netted) >= 3):
-        return "ic"
-    return "other" if prefix in _KNOWN_PREFIXES else None
+        return "transistor", f"transistor package ({where}, {ref})"
+    if prefix in ("U", "IC"):
+        return "ic", ref
+    if "power_in" in types and len(netted) >= 3:
+        return "ic", f"power input pin and {len(netted)} connected pads"
+    if prefix in _KNOWN_PREFIXES:
+        return "other", ref
+    return None, f"not classified ({where}, {ref})"
 
 
 def _is_capacitor(fp: Footprint, role: str) -> bool:
@@ -325,7 +341,8 @@ def extract_facts(
 
     ``components`` maps footprint key to component knowledge (package class, STEP height); missing keys fall
     back to the footprint's own ``package_class`` and ``height``. Approved intent ``net_classes`` entries of
-    kind ``power`` / ``ground`` override the net-kind heuristics.
+    kind ``power`` / ``ground`` override the net-kind heuristics, and approved ``fact_overrides`` have the
+    last word on the value they name.
     """
     unknowns: list[dict[str, Any]] = []
 
@@ -334,6 +351,7 @@ def extract_facts(
 
     zones = frozenset(z.net for z in routing.zones if z.net) if routing is not None else frozenset[str]()
     overrides = _approved_net_kinds(intent_doc)
+    said = FactOverrides(static, intent_doc)
 
     # nets
     by_net: dict[str, list[tuple[Footprint, Pad]]] = {n.name: [] for n in static.nets}
@@ -349,9 +367,14 @@ def extract_facts(
         # A ground-named net stays ground whatever net class lists it (a "Power" class often does).
         if name in overrides and not (kind == "ground" and evidence == "name"):
             kind, evidence = overrides[name][0], f"intent {overrides[name][1]}"
+        if (fix := said.net(name, "net_kind")) is not None:
+            kind, evidence = fix.value, fix.evidence
         kinds[name] = kind
         has_zone = name in zones
         plane = kind in ("ground", "power") and (has_zone or len(pads) >= PLANE_MIN_PINS)
+        plane_fix = said.net(name, "plane_net")
+        if plane_fix is not None:
+            plane = plane_fix.value
         nrow: dict[str, Any] = {
             "name": name,
             "kind": kind,
@@ -363,7 +386,9 @@ def extract_facts(
             v = parse_voltage(name)
             if v is not None:
                 nrow["voltage_v"] = v
-        if plane:
+        if plane_fix is not None:
+            evidence += f"; {plane_fix.evidence}"
+        elif plane:
             evidence += "; zone" if has_zone else f"; pins>={PLANE_MIN_PINS}"
         nrow["evidence"] = evidence
         nets_out.append(nrow)
@@ -373,11 +398,14 @@ def extract_facts(
     comps_out: list[dict[str, Any]] = []
     for fp in static.footprints:  # sorted by key
         info = components.get(fp.key)
-        role = classify_role(fp)
-        if role == "crystal" and any(kinds[p.net] == "power" for p in _netted(fp) if p.net is not None):
+        role, role_why = role_with_evidence(fp)
+        role_fix = said.part(fp.key, "role")
+        if role_fix is not None:
+            role, role_why = role_fix.value, role_fix.evidence
+        elif role == "crystal" and any(kinds[p.net] == "power" for p in _netted(fp) if p.net is not None):
             # a crystal has two signal terminals; a supply pad makes it an active oscillator. The facts
             # schema has no oscillator role, so it is an ic and the reason goes to the unknowns.
-            role = "ic"
+            role, role_why = "ic", "crystal footprint with a pad on a power net"
             unknowns.append(
                 {
                     "kind": "other",
@@ -390,7 +418,11 @@ def extract_facts(
             unknowns.append({"kind": "other", "component": cref(fp), "detail": "role not classified"})
         roles[fp.key] = role
         pkg = info.package_class if info is not None else fp.package_class
+        if (fix := said.part(fp.key, "package_class")) is not None:
+            pkg = fix.value
         h_nm, h_src = _height(fp, info)
+        if (fix := said.part(fp.key, "height_mm")) is not None:
+            h_nm, h_src = mm_to_nm(str(fix.value)), "override"
         if role != "mechanical":
             if pkg == "unknown":
                 unknowns.append(
@@ -425,6 +457,7 @@ def extract_facts(
             height_nm=h_nm,
             height_source=h_src,
             role=role,
+            role_evidence=role_why,
         )
         comps_out.append(crow)
 
@@ -485,7 +518,10 @@ def extract_facts(
         value = fp.field("Value") or ""
         farads = parse_capacitance(value)
         lib, name = split_lib_id(fp.lib_id)
-        if farads is None:
+        klass_fix = said.part(fp.key, "decap_class")
+        if klass_fix is not None:
+            klass = klass_fix.value
+        elif farads is None:
             klass = "other"
             unknowns.append({"kind": "other", "component": cref(fp), "detail": "value unparsed"})
         elif not pins:
@@ -504,6 +540,8 @@ def extract_facts(
             drow["value_f"] = float(farads)
         drow["pins"] = pins
         drow["evidence"] = f"{value} between {sup} and {gnd}; {pkg_of[fp.key]}"
+        if klass_fix is not None:
+            drow["evidence"] = f"{klass_fix.evidence}; {drow['evidence']}"
         decaps.append(drow)
 
     # crystals

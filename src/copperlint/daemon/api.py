@@ -1023,6 +1023,37 @@ LOGIN_ROUTES: frozenset[Handler] = frozenset({_launch_link, _revoke_login})
 """Window-only routes that manage logins: not counted as the person's actions on a board."""
 
 
+def _facts(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    from copperlint.daemon import facts_ui
+
+    return Response.json(facts_ui.view(_sess(s, m).planner_inputs()))
+
+
+def _fact_override(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    from copperlint.daemon import facts_ui
+
+    doc = req.json_object()
+    out = facts_ui.override(
+        _sess(s, m).planner_inputs(),
+        doc.get("on"),
+        doc.get("field"),
+        doc.get("value"),
+        doc.get("reason"),
+        doc.get("by"),
+    )
+    _wrote_intent(s, m, out["path"])
+    return Response.json(out)
+
+
+def _fact_override_remove(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    from copperlint.daemon import facts_ui
+
+    doc = req.json_object()
+    out = facts_ui.remove(_sess(s, m).planner_inputs(), doc.get("ref"), doc.get("by"))
+    _wrote_intent(s, m, out["path"])
+    return Response.json(out)
+
+
 def _r(method: str, path: str, handler: Handler, auth: str = "api", max_body: int = MAX_BODY) -> Route:
     pattern = re.sub(r"\{(\w+)\}", lambda mm: _PARAMS[mm.group(1)], path)
     return Route(method, re.compile(pattern + r"\Z"), handler, auth, max_body)
@@ -1126,4 +1157,8 @@ ROUTES: tuple[Route, ...] = (
     _r("POST", S + "/agents/approve-commits", _approve_commits, "window"),
     _r("POST", S + "/txn/accept", _txn_accept, "window"),
     _r("POST", S + "/txn/reject", _txn_reject, "window"),
+    # what copperlint classified, and a person's corrections of it
+    _r("GET", S + "/facts", _facts),
+    _r("POST", S + "/intent/fact-override", _fact_override, "window"),
+    _r("POST", S + "/intent/fact-override/remove", _fact_override_remove, "window"),
 )
