@@ -131,7 +131,7 @@ def test_priorities_turn_a_rule_off_in_the_report(win: Window) -> None:
     assert r.status == 200, r.body
     assert _doc(win)["priorities"]["status"] == "approved"
     report = json.loads(win.get("/report.json").body)
-    assert report["ruleset"]["rules"]["HPWL"]["status"] != "ran"
+    assert report["body"]["ruleset"]["rules"]["HPWL"]["status"] != "ran"
     assert win.post("/intent/priorities", {"rules": {"NOPE": "off"}, "by": WHO}).status == 400
 
 

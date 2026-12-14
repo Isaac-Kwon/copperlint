@@ -51,7 +51,7 @@ def allowance(on: dict[str, str]) -> dict[str, Any]:
 def test_pin_scope_allows_one_pad_and_not_the_next() -> None:
     got = body(spec(), FORBID, allowance({"pin": "C1.1"}))
     assert [v["pins"] for v in got["violations"]] == [["C1.2"]]
-    assert [a["key"] for a in got["allowed"]] == [InstanceKey("pin", "u00000#1").text()]
+    assert [a["key"] for a in got["allowed"]] == [InstanceKey("pin", "fp:u00000#1").text()]
     part = body(spec(), FORBID, allowance({"part": "C1"}))
     assert part["violations"] == [] and part["summary"]["allowed"] == 2
 
@@ -84,7 +84,7 @@ def test_an_uncited_or_policy_approved_requirement_does_nothing() -> None:
 
 def test_the_pads_a_router_may_use() -> None:
     static, _, _ = spec().build()
-    pin1 = frozenset({InstanceKey("pin", "u00000#1")})
+    pin1 = frozenset({InstanceKey("pin", "fp:u00000#1")})
     assert allowed_via_in_pad(static, {"limits": [allowance({"pin": "C1.1"})]}, FORBID) == pin1
     need = {"limits": [entry("required", {"pin": "C1.1"})]}
     assert allowed_via_in_pad(static, need, FILLED) == pin1
