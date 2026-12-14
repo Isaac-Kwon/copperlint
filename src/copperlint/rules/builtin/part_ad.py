@@ -43,6 +43,7 @@ from functools import lru_cache
 from typing import Any, cast
 
 import numpy as np
+from numpy.typing import NDArray
 
 from copperlint.copper.arcs import flatten_arc
 from copperlint.copper.kernels import Ring, polyline_covered_length
@@ -140,10 +141,15 @@ REGION_CACHE_SIZE = 1 << 10
 """A search asks for the same hulls and distances over and over; these pure results are kept by value."""
 
 
+def _unpack(data: bytes) -> NDArray[np.int64]:
+    """The ``(x, y)`` points packed in ``data``."""
+    return np.frombuffer(data, dtype=np.int64).reshape(-1, 2)  # pyright: ignore[reportUnknownMemberType]
+
+
 @lru_cache(maxsize=CACHE_SIZE)
 def _hull_of(points: bytes) -> Polygon | None:
     """Convex hull of the packed int64 ``(x, y)`` points, None when it has no area."""
-    pts = {(int(a), int(b)) for a, b in np.frombuffer(points, dtype=np.int64).reshape(-1, 2).tolist()}
+    pts = {(int(a), int(b)) for a, b in _unpack(points).tolist()}
     hull = convex_hull(sorted(pts))
     return Polygon(np.array(hull, dtype=np.int64)) if len(hull) >= 3 else None
 
@@ -152,8 +158,8 @@ def _hull_of(points: bytes) -> Polygon | None:
 def _outline_distance(a: bytes, b: bytes) -> int:
     """``boundary_distance`` of two rings given as packed int64 points."""
     return boundary_distance(
-        Polygon(np.frombuffer(a, dtype=np.int64).reshape(-1, 2)),
-        Polygon(np.frombuffer(b, dtype=np.int64).reshape(-1, 2)),
+        Polygon(_unpack(a)),
+        Polygon(_unpack(b)),
     )
 
 
@@ -166,7 +172,7 @@ def make_region(hulls: Sequence[Polygon]) -> Region | None:
 
 @lru_cache(maxsize=REGION_CACHE_SIZE)
 def _region_of(rings: tuple[bytes, ...]) -> Region:
-    hulls = tuple(Polygon(np.frombuffer(r, dtype=np.int64).reshape(-1, 2)) for r in rings)
+    hulls = tuple(Polygon(_unpack(r)) for r in rings)
     return Region(hulls, tuple(_box(h) for h in hulls), tuple(Ring(h) for h in hulls))
 
 
