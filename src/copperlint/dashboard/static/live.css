@@ -251,3 +251,6 @@ dialog.wide { max-width: min(900px, 94vw); width: 94vw; }
 .plan-badge.origin-person { border-color: var(--accent); color: var(--accent); }
 .plan-warn { color: var(--soft); }
 .plan-detail { flex-basis: 100%; color: var(--muted); padding-left: 1.5em; }
+#why-panel dd, #why-report dd, #why-jobs dd { overflow-wrap: anywhere; }
+#why-report details { margin: 0 0 4px 8px; } #why-report summary, #why-jobs summary { cursor: pointer; }
+table.why-table td { vertical-align: top; overflow-wrap: anywhere; }

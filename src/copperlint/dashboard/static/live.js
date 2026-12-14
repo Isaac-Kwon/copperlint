@@ -5,6 +5,7 @@ import { t } from "./i18n.js";
 import { $, clear, dl, el } from "./dom.js";
 import { initTools, openTool, useCurrentPlacement } from "./tools.js";
 import { initPlan, planEvent, renderPlan } from "./plan.js";
+import { fetchJob, initWhy, noteJob, resetWhy, setWhyReport, whyDetail, whyFlow, whyJobs } from "./why.js";
 import { daemonHostResult, daemonView, settingsRows } from "./toolsview.js";
 import {
   COLUMNS, PAGE_SIZE, REPORT_PAGE, MAX_REPORT_PAGES, accountingRow, boxOnPicture, chatArgsText,
@@ -265,9 +266,11 @@ async function loadReport() {
   const rows = [];
   let offset = 0;
   let total = 0;
+  let body = null;
   for (let n = 0; n < MAX_REPORT_PAGES; n++) {
     const p = await guarded(api.reportPage(id, offset, REPORT_PAGE, false));
     if (!p) return;
+    body = p.body;
     rows.push(...p.body.violations);
     total = p.body.page?.total ?? rows.length;
     if (p.body.page?.next_offset == null) break;
@@ -277,6 +280,7 @@ async function loadReport() {
   const keep = S.shown[S.selected]?.id;
   S.rows = rows;
   S.reportTotal = total;
+  if (body) setWhyReport(id, body, rows);
   fillRuleFilter();
   applyFilters(keep);
 }
@@ -308,6 +312,7 @@ async function refreshAll() {
   S.flow = null;
   S.jobIds.clear();
   S.jobViews = {};
+  resetWhy();
   Object.assign(A, { summary: null, card: null, pages: [], tree: [], proposal: null, noPlan: false, selected: "", detail: null, chosen: null, into: "", shapes: null, seen: "", editOk: false, sig: "", loadedAt: 0 });
   if (id) await Promise.all([loadState(), loadReport(), loadHistory(), loadLog()]);
   const list = await guarded(api.sessions());
@@ -572,6 +577,7 @@ function renderDetail() {
     img.addEventListener("error", () => img.replaceWith(el("p", { class: "muted", text: t("detail.no-closeup", "No close-up for this violation.") })));
     root.append(img);
   }
+  root.append(whyDetail(v));
   root.append(el("h2", { text: t("detail.fix-actions", "Fix actions") }));
   if (!v.fix?.length) root.append(el("p", { class: "muted", text: t("detail.no-fix", "No enumerated fix.") }));
   for (const f of v.fix || []) root.append(el("pre", { text: `${f.tool}(${JSON.stringify(f.args)})` }));
@@ -1199,6 +1205,10 @@ async function pollJobs() {
     if (!v || (v.status !== "running" && v.status !== "queued")) {
       S.jobIds.delete(job);
       delete S.jobViews[job];
+      if (v) {
+        noteJob(v);
+        renderLog();
+      }
     } else S.jobViews[job] = v;
   }
   renderJobLines();
@@ -1338,6 +1348,8 @@ function renderLog() {
   for (const e of S.earlier) root.append(line(e.t, logEntryLine(e), "earlier"));
   if (S.earlier.length && S.model.log.length) root.append(el("p", { class: "muted", text: t("log.since", "Since this window opened:") }));
   for (const e of S.model.log) root.append(line(e.t, e.text));
+  const jobs = whyJobs();
+  if (jobs) root.append(jobs);
   if (stick) root.scrollTop = root.scrollHeight;
 }
 
@@ -1468,6 +1480,8 @@ function renderFlow() {
   const i = info();
   if (!i || i.mode === "report") {
     root.append(el("p", { class: "muted", text: t("flow.needs-session", "The flow needs a board session: open a board live from KiCad or offline.") }));
+    const saved = whyFlow(); // a saved report has no flow but still has its summary
+    if (saved) root.append(saved);
     return;
   }
   const v = flowView(S.flow, { name: S.name, running: S.flow?.running || {} });
@@ -1526,6 +1540,8 @@ function renderFlow() {
     }
     root.append(det);
   }
+  const report = whyFlow();
+  if (report) root.append(report);
   root.scrollTop = keep;
 }
 
@@ -3014,6 +3030,7 @@ function onEvent(type, data) {
     } else {
       S.jobIds.delete(data.job);
       delete S.jobViews[data.job];
+      if (data.kind === "place") fetchJob(sid(), data.job);
     }
   }
   if (type === "job" && data.session === sid() && !S.jobsSeen[data.job + data.status]) {
@@ -3148,6 +3165,7 @@ export async function start(boot, { fetchImpl } = {}) {
     refresh: () => schedule("flow", "state"),
   });
   initPlan({ api, sid, info, toast, act, guarded, setTab, selection: () => S.model.selection });
+  initWhy({ api, sid, guarded, redrawLog: renderLog, openReview: () => openTool("review_all") });
   renderHead();
   wire();
   const fromHash = location.hash.slice(1);
