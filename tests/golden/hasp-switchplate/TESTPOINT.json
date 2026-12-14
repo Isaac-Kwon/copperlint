@@ -1,0 +1,19 @@
+{
+  "by_rule": null,
+  "rule": "TESTPOINT",
+  "ruleset_entry": {
+    "params": {
+      "pitch_mm": {
+        "source": "(heuristic) smallest distance between two test points on one side, for probe access",
+        "value": 2.54
+      }
+    },
+    "priority": "P3",
+    "reason": "no approved layout_patterns entry of kind testpoints",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 1.0
+  },
+  "violations": []
+}
