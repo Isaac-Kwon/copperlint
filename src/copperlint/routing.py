@@ -62,6 +62,8 @@ ROUTE_SCHEMA: Final = "copperlint/route@0"
 LINT_RULES: Final = ("ROUTE-OPEN", "ROUTE-VIA", "TOMBSTONE")
 """Counted before and after; an id this build does not register is left out."""
 DRC_TIMEOUT_S: Final = 600.0
+REPAIR_ROUNDS: Final = 2
+"""Heuristic: passes that join the pads a refilled pour left apart."""
 NO_RULES: Final = "(version 1)\n"
 
 __all__ = ["ROUTE_SCHEMA", "RouteOutcome", "route_file", "summary_text"]
@@ -160,6 +162,13 @@ def _prune_dangling(
         kept_vias = [v for v in kept_vias if v.uuid not in gone]
         text, report = refill(kept_tracks, kept_vias)
     return text, report, kept_tracks, kept_vias
+
+
+def _open_nets(text: str, nets: Sequence[str]) -> tuple[str, ...]:
+    """Which of ``nets`` still have pads apart on the board ``text``."""
+    now = parse_board(text)
+    model = CopperModel(now.static, now.placement, now.routing)
+    return tuple(n for n in sorted(nets) if len(model.net(n).pad_components()) > 1)
 
 
 # --------------------------------------------------------------------------- lint
@@ -402,19 +411,49 @@ def route_file(
             text, report, tracks, vias = _prune_dangling(
                 again, text, run.report, joined.tracks, (*result.vias, *stitched)
             )
-            after_drc = dict(report)
             pruned_vias = len(result.vias) + len(stitched) - len(vias)
             pruned_tracks = len(joined.tracks) - len(tracks)
+            # A pour does not reach every pad: tracks of other nets cut it up, and a drop via can land in an
+            # island the fill removes. What is still apart after the refill is joined with tracks.
+            repaired = 0
+            for _ in range(REPAIR_ROUNDS):
+                apart = _open_nets(text, tuple(layered))
+                if not apart:
+                    break
+                now = parse_board(text)
+                more = route_board(
+                    now.static,
+                    now.placement,
+                    now.routing,
+                    intent_doc,
+                    fab_doc,
+                    facts,
+                    rules,
+                    replace(options, nets=apart, exclude_nets=(), trace_only=True),
+                )
+                had = {t.uuid for t in tracks} | {v.uuid for v in vias}
+                new_tracks = [t for t in more.tracks if t.uuid not in had]
+                new_vias = [v for v in more.vias if v.uuid not in had]
+                if not new_tracks and not new_vias:
+                    break
+                tracks, vias = [*tracks, *new_tracks], [*vias, *new_vias]
+                text, report = again(tracks, vias)
+                text, report, tracks, vias = _prune_dangling(again, text, report, tracks, vias)
+                repaired += 1
+            after_drc = dict(report)
             if pruned_vias or pruned_tracks:
                 notes.append(
                     f"removed {pruned_vias} dangling via(s) and {pruned_tracks} track(s) after the refill"
                 )
-                kept = {v.uuid for v in vias}
-                joined = replace(joined, tracks=tuple(tracks))
-                result = replace(result, vias=tuple(v for v in result.vias if v.uuid in kept))
-                stitched = [v for v in stitched if v.uuid in kept]
-                if stitching is not None:
-                    stitching["placed"] = len(stitched)
+            if repaired:
+                notes.append("pads the refilled pour left apart were joined with tracks")
+            kept = {v.uuid for v in vias}
+            stitch_ids = {v.uuid for v in stitched}
+            stitched = [v for v in stitched if v.uuid in kept]
+            if stitching is not None:
+                stitching["placed"] = len(stitched)
+            joined = replace(joined, tracks=tuple(tracks))
+            result = replace(result, vias=tuple(v for v in vias if v.uuid not in stitch_ids))
         except KicadCliError as exc:
             raise PipelineError(str(exc)) from exc
 

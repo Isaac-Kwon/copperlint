@@ -47,6 +47,8 @@ class RouteOptions:
     vias: Mapping[str, tuple[int, int]] = field(default_factory=lambda: {})
     """Net -> (via diameter, drill) of its net class."""
     default_via: tuple[int, int] = DEFAULT_VIA
+    trace_only: bool = False
+    """Route every net with tracks: the repair of a poured net the refilled zone does not close."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -211,6 +213,8 @@ def make_plan(
                 how = POUR
             else:
                 how = TRACE
+        if options.trace_only:
+            how = TRACE
         if how == POUR:
             want = tuple(n for n in copper if n in set(assigned or default_pour))
             blocked = blocked_layers(routing, want)
