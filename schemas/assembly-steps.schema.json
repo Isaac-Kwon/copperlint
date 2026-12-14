@@ -39,6 +39,45 @@
         "index": {"type": ["integer", "null"], "minimum": 0}
       }
     },
+    "labels": {
+      "type": "object",
+      "description": "Written by 'asm_eval record': each menu option applied to its own copy of the session, the default policy run on, the result linted.",
+      "required": ["horizon", "before", "options", "best"],
+      "additionalProperties": false,
+      "properties": {
+        "horizon": {"type": ["integer", "null"], "minimum": 0, "description": "Policy steps run after the option, null for to the end."},
+        "before": {"$ref": "#/$defs/score"},
+        "options": {"type": "array", "items": {"$ref": "#/$defs/option"}},
+        "best": {"type": ["integer", "null"], "minimum": 0, "description": "Menu position with the lowest (hard, hard_magnitude, soft_cost)."},
+        "time_capped": {"type": "boolean", "description": "a search was cut by time: not reproducible"}
+      }
+    },
+    "score": {
+      "type": "object",
+      "required": ["hard", "hard_magnitude", "soft_cost"],
+      "additionalProperties": false,
+      "properties": {
+        "hard": {"type": "integer", "minimum": 0},
+        "hard_magnitude": {"type": "number"},
+        "soft_cost": {"type": "number"}
+      }
+    },
+    "option": {
+      "type": "object",
+      "description": "A score, or the error code of an answer the runner refused or a roll-out it could not finish.",
+      "required": ["i"],
+      "additionalProperties": false,
+      "properties": {
+        "i": {"type": "integer", "minimum": 0},
+        "error": {"type": "string"},
+        "hard": {"type": "integer", "minimum": 0},
+        "hard_magnitude": {"type": "number"},
+        "soft_cost": {"type": "number"},
+        "steps": {"type": "integer", "minimum": 0},
+        "stopped": {"type": "string"},
+        "time_capped": {"type": "boolean"}
+      }
+    },
     "step": {
       "type": "object",
       "required": ["kind", "step_id", "phase", "card", "default", "menu"],
@@ -57,6 +96,7 @@
         "by": {"type": "string", "description": "model, person, policy, policy:invalid, policy:abstain, policy:unsure (a decision model below min_confidence), policy:provider, policy:context"},
         "invalid": {"type": "integer", "minimum": 0},
         "result": {"type": ["string", "null"]},
+        "labels": {"$ref": "#/$defs/labels"},
         "hard_before": {"type": ["integer", "null"]},
         "hard_after": {"type": ["integer", "null"]},
         "tokens": {
