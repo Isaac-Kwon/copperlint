@@ -94,8 +94,9 @@ def sub_board(
 ) -> SubBoard:
     """Cut ``rows`` out of the board. Nets are cut to the pads left (a net with one pad left is dropped from
     that pad, unless that would leave the part with no net at all: a part with no pad on a net reads as a
-    marker, which HARD-OVERLAP exempts, so the local lint would miss its overlaps); net kinds, classes and
-    plane flags stay those of the full board. ``poses`` overrides the pose of parent rows
+    marker, which HARD-OVERLAP exempts unless it is a mounting hole, so the local lint would miss its
+    overlaps); net kinds, classes and plane flags stay those of the full board. ``poses`` overrides the pose
+    of parent rows
     (``(x, y, rot)``, board-local nm / mdeg). ``strict``: a decap candidate or crystal stays only when every
     part it names is in (so the local lint equals the full lint of the members); otherwise it stays with the
     parts that are in (a packing target, the lint may then be stricter)."""

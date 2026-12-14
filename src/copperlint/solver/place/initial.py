@@ -10,6 +10,7 @@ from typing import Any
 
 from copperlint.core.geometry import point_to_board
 from copperlint.rules.base import Move
+from copperlint.rules.builtin._parts import is_mounting_hole
 from copperlint.solver.place.constraints import Constraints
 from copperlint.solver.place.explain import Recorder
 from copperlint.solver.place.geom import Box, Shapes, boxes_overlap, outline_box
@@ -183,6 +184,46 @@ def spread(
             rec.commit(obj, "spread", mv, obj.evaluate(mv, exact=False))
 
 
+CORNERS = ((False, False), (True, False), (True, True), (False, True))
+"""``(east, south)`` of the outline box's corners in the order NW, NE, SE, SW."""
+
+
+def corner_holes(obj: Objective, cons: Constraints, shapes: Shapes, rec: Recorder) -> list[int]:
+    """Give the movable mounting holes (by reference) the corners of the outline box that no other frozen
+    courtyard or earlier hole takes, courtyard touching both edges. Returns the rows placed."""
+    fps = obj.static.footprints
+    holes = sorted(
+        (r for r in range(obj.n) if cons.movable(r) and is_mounting_hole(fps[r])),
+        key=lambda r: (fps[r].ref, r),
+    )
+    if not holes:
+        return []
+    ob = outline_box(obj.base.outline)
+    taken = [b for r in range(obj.n) if cons.frozen(r) and (b := shapes.both(r, *obj.pose(r))) is not None]
+    free = list(CORNERS)
+    done: list[int] = []
+    for r in holes:
+        if rec.halted():
+            break
+        x, y, rot, side = obj.pose(r)
+        box = shapes.mount_box(r, x, y, rot, side)
+        if box is None:
+            continue
+        while free:
+            east, south = free.pop(0)
+            cx = cons.floor_x(x + ob[2] - box[2]) if east else cons.ceil_x(x + ob[0] - box[0])
+            cy = cons.floor_y(y + ob[3] - box[3]) if south else cons.ceil_y(y + ob[1] - box[1])
+            new = shapes.both(r, cx, cy, rot, side)
+            if new is None or any(boxes_overlap(new, t) for t in taken) or not cons.tether_ok(r, cx, cy, rot):
+                continue
+            mv = Move((r,), (cx,), (cy,), (rot,), (side,))
+            rec.commit(obj, "spread", mv, obj.evaluate(mv, exact=False))
+            taken.append(new)
+            done.append(r)
+            break
+    return done
+
+
 def initial_stage(
     obj: Objective,
     cons: Constraints,
@@ -194,9 +235,10 @@ def initial_stage(
 ) -> None:
     pack_groups(obj, cons, mover, groups, rec)
     spread(obj, cons, mover, groups, facts, rec, obj.config.qp_iterations)
+    cornered = corner_holes(obj, cons, shapes, rec)
     area: dict[int, int] = {}
     for r in range(obj.n):
         b = mover.box_of(r)
         area[r] = 0 if b is None else (b[2] - b[0]) * (b[3] - b[1])
     held = reserve_sites(obj, cons, shapes, rec, area)
-    legalise(obj, cons, shapes, rec, by_area=area, hold=held)
+    legalise(obj, cons, shapes, rec, by_area=area, hold=[*held, *cornered])

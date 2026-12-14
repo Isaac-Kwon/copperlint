@@ -1,8 +1,12 @@
 """HARD-OUTLINE: pad copper of a footprint crosses the board edge or comes closer than the allowed inset.
 
+A footprint without any copper pad is judged by its non-plated holes, without holes by its mount-side
+courtyard (discriminators ``hole`` and ``body``); one with neither is not checked.
+
 Every copper pad (pad bounding boxes; non-plated holes carry no copper) is checked against the outline
-region, cut-outs counting as outside. A courtyard that only overhangs the edge is not a hard finding: the
-soft rule EDGE-COURTYARD reports it. An approved anchor with an overhang allowance lets its part's pads
+region, cut-outs counting as outside. The courtyard of a part with copper or holes that only overhangs the
+edge is not a hard finding: the soft rule EDGE-COURTYARD reports it. An approved anchor with an overhang
+allowance lets its part's pads
 extend that far beyond the edge. Pads inside a part's own edge tab (a card-edge connector's fingers) are not
 checked: they sit on the board material the tab adds, and HARD-EDGE-TAB puts the tab on the edge.
 """
@@ -15,7 +19,7 @@ from fractions import Fraction
 from typing import Any
 
 from copperlint.core.geometry import outside_distance, penetration, point_in
-from copperlint.core.model import BoardStatic, PadKind, Placement, Routing
+from copperlint.core.model import BoardStatic, Placement, Routing
 from copperlint.core.units import div_round, mm_to_nm, nm_to_mm
 from copperlint.rules.base import (
     Delta,
@@ -41,7 +45,7 @@ from copperlint.rules.builtin._outline import (
     ring_boundary_gap,
     round_sqrt,
 )
-from copperlint.rules.builtin._parts import copper_pieces
+from copperlint.rules.builtin._parts import copper_pieces, copperless_pieces
 from copperlint.rules.params import part_key, with_overrides
 from copperlint.rules.registry import REGISTRY
 
@@ -73,25 +77,53 @@ def anchor_overhangs(static: BoardStatic, intent: Mapping[str, Any]) -> dict[int
 
 
 def outline_pieces(cache: ShapeCache, row: int, x: int, y: int, rot: int, side: int) -> tuple[Piece, ...]:
-    """The copper pieces this rule checks: every copper pad except those inside the part's own edge tab."""
+    """The pieces this rule checks: every copper pad except those inside the part's own edge tab; for a part
+    without copper, what ``copperless_pieces`` gives."""
+    return checked_pieces(cache, row, x, y, rot, side)[1]
+
+
+def checked_pieces(
+    cache: ShapeCache, row: int, x: int, y: int, rot: int, side: int
+) -> tuple[str, tuple[Piece, ...]]:
+    """``outline_pieces`` with what they are: ``cy`` (copper), ``hole`` or ``body``."""
     pieces = copper_pieces(cache, row, x, y, rot, side)
+    if not pieces:
+        return copperless_pieces(cache, row, x, y, rot, side)
     fp = cache.static.footprints[row]
-    if fp.edge_tab is None or not pieces:
-        return pieces
+    if fp.edge_tab is None:
+        return "cy", pieces
     region = tab_region(fp, x, y, rot, side)
     if region is None:
-        return pieces
-    return tuple(pc for pc in pieces if not all(point_in(v, region) >= 0 for v in _ring(pc)))
+        return "cy", pieces
+    return "cy", tuple(pc for pc in pieces if not all(point_in(v, region) >= 0 for v in _ring(pc)))
 
 
-def evaluate(idx: OutlineIndex, pieces: Sequence[Piece], e: int, a: int) -> _Eval | None:
-    """Shortfall of one footprint's copper ``pieces``, or ``None`` when it is legal (or has none)."""
+def off_board_rows(static: BoardStatic, placement: Placement, rows: Collection[int]) -> set[int]:
+    """The rows of ``rows`` whose checked pieces are wholly or partly outside the board."""
+    if len(placement.outline.outer.pts) < 3:
+        return set()
+    cache = ShapeCache(static)
+    idx = OutlineIndex(placement.outline)
+    out: set[int] = set()
+    for r in rows:
+        kind, pieces = checked_pieces(
+            cache, r, int(placement.x[r]), int(placement.y[r]), int(placement.rot[r]), int(placement.side[r])
+        )
+        if outside_extent(idx, pieces, enclosed_holes=kind != "body") > 0:
+            out.add(r)
+    return out
+
+
+def evaluate(
+    idx: OutlineIndex, pieces: Sequence[Piece], e: int, a: int, *, enclosed_holes: bool = True
+) -> _Eval | None:
+    """Shortfall of one footprint's checked ``pieces``, or ``None`` when it is legal (or has none)."""
     box = group_box(pieces)
     if box is None:
         return None
     if idx.clear_of_edges(box, (pieces[0].x0, pieces[0].y0), e):
         return None
-    o = outside_extent(idx, pieces)
+    o = outside_extent(idx, pieces, enclosed_holes=enclosed_holes)
     if o > 0:
         m = max(0, o - a) if a > 0 else o + e
         return _Eval(m, o, a if a > 0 else e, True) if m > 0 else None
@@ -120,6 +152,19 @@ def outside_extent(idx: OutlineIndex, pieces: Sequence[Piece], *, enclosed_holes
     return o
 
 
+def _term(
+    cache: ShapeCache,
+    idx: OutlineIndex,
+    row: int,
+    pose: tuple[int, int, int, int],
+    e: int,
+    a: int,
+) -> int:
+    kind, pieces = checked_pieces(cache, row, *pose)
+    ev = evaluate(idx, pieces, e, a, enclosed_holes=kind != "body")
+    return ev.m if ev else 0
+
+
 def _ring(pc: Piece) -> list[Pt]:
     return [(int(x) + pc.ox, int(y) + pc.oy) for x, y in pc.rel.pts.tolist()]
 
@@ -143,8 +188,10 @@ class _State(RuleState):
     terms: tuple[int, ...]
 
 
-def _side_name(cache: ShapeCache, row: int, side: int) -> Side:
-    """Board sides the copper of ``row`` reaches (through-hole pads reach both)."""
+def _side_name(cache: ShapeCache, row: int, side: int, kind: str) -> Side:
+    """Board sides the checked pieces of ``row`` reach (through-hole pads and holes reach both)."""
+    if kind == "hole":
+        return "both"
     sides: set[int] = set()
     for pad_sides, _ in cache.pads(row, 0, 0, 0, side):
         sides.update(pad_sides)
@@ -193,12 +240,9 @@ class HardOutline:
         overhang = tuple(ov.get(i, 0) for i in range(n))
         xs, ys = placement.x.tolist(), placement.y.tolist()
         rots, sides = placement.rot.tolist(), placement.side.tolist()
-        terms: list[int] = []
-        for i in range(n):
-            ev = evaluate(
-                idx, outline_pieces(cache, i, xs[i], ys[i], rots[i], sides[i]), inset[i], overhang[i]
-            )
-            terms.append(ev.m if ev else 0)
+        terms = [
+            _term(cache, idx, i, (xs[i], ys[i], rots[i], sides[i]), inset[i], overhang[i]) for i in range(n)
+        ]
         return _State(cache, idx, inset, refs, overhang, tuple(terms))
 
     def violations(
@@ -217,8 +261,8 @@ class HardOutline:
         for i, fp in enumerate(static.footprints):
             if st.terms[i] <= 0:
                 continue
-            pieces = outline_pieces(st.cache, i, xs[i], ys[i], rots[i], sides[i])
-            ev = evaluate(st.idx, pieces, st.e[i], st.overhang[i])
+            kind, pieces = checked_pieces(st.cache, i, xs[i], ys[i], rots[i], sides[i])
+            ev = evaluate(st.idx, pieces, st.e[i], st.overhang[i], enclosed_holes=kind != "body")
             assert ev is not None
             at, fix = self._locate(st.idx, pieces, ev, fp.ref, st.overhang[i] > 0, bool(placement.locked[i]))
             out.append(
@@ -226,13 +270,13 @@ class HardOutline:
                     self.id,
                     (fp.key,),
                     (fp.ref,),
-                    "cy",
+                    kind,
                     ev.measured,
                     ev.limit,
                     "mm",
                     at,
                     magnitude=ev.m,
-                    side=_side_name(st.cache, i, sides[i]),
+                    side=_side_name(st.cache, i, sides[i], kind),
                     extra=fix,
                     limit_ref=st.refs[i] if st.overhang[i] <= 0 else None,
                 )
@@ -285,11 +329,10 @@ class HardOutline:
     # ------------------------------------------------------------------ search face
 
     def _new_terms(self, st: _State, move: Move) -> list[int]:
-        out: list[int] = []
-        for r, x, y, rot, sd in zip(move.rows, move.x, move.y, move.rot, move.side, strict=True):
-            ev = evaluate(st.idx, outline_pieces(st.cache, r, x, y, rot, sd), st.e[r], st.overhang[r])
-            out.append(ev.m if ev else 0)
-        return out
+        return [
+            _term(st.cache, st.idx, r, (x, y, rot, sd), st.e[r], st.overhang[r])
+            for r, x, y, rot, sd in zip(move.rows, move.x, move.y, move.rot, move.side, strict=True)
+        ]
 
     def delta_cost(self, state: RuleState, move: Move) -> Delta:
         assert isinstance(state, _State)
@@ -316,8 +359,9 @@ class HardOutline:
         ctx: RuleContext,
         violations: Sequence[Violation],
     ) -> tuple[int, int]:
-        """Instances are the parts with a copper pad; each is one check against the outline."""
-        checked = sum(1 for fp in static.footprints if any(p.kind is not PadKind.NPTH for p in fp.pads))
+        """Instances are the parts with a pad, hole or mount-side courtyard; each is one check against the
+        outline."""
+        checked = sum(1 for fp in static.footprints if fp.pads or fp.courtyard_mount)
         return checked, len(violations)
 
     # ------------------------------------------------------------------ report text
@@ -327,10 +371,11 @@ class HardOutline:
         ref = v.refs[0]
         measured = f"{nm_to_mm(v.measured):g}"
         limit = f"{nm_to_mm(v.limit or 0):g}"
+        what = {"hole": "hole", "body": "courtyard"}.get(v.discriminator, "pad copper")
         if fix and not fix["outside"]:
-            text = f"{ref} pad copper is {measured} mm from the edge; needs {limit} mm."
+            text = f"{ref} {what} is {measured} mm from the edge; needs {limit} mm."
         else:
-            text = f"{ref} pad copper extends {measured} mm beyond the board edge"
+            text = f"{ref} {what} extends {measured} mm beyond the board edge"
             if fix and fix["anchored"]:
                 text += f" (allowed overhang {limit} mm)"
             text += "."

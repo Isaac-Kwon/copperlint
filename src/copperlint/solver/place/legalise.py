@@ -23,7 +23,7 @@ from copperlint.core.model import Polygon
 from copperlint.core.units import mm_to_nm
 from copperlint.rules.base import Move
 from copperlint.rules.builtin._canopy import free_span, is_through_hole
-from copperlint.rules.builtin._parts import has_nets, is_marker
+from copperlint.rules.builtin._parts import has_nets, is_mounting_hole, is_overlap_exempt
 from copperlint.rules.builtin.hard_keepout import area_sides
 from copperlint.solver.evaluate import HardFindings
 from copperlint.solver.legalise import Site, ring_points, search_site
@@ -57,7 +57,8 @@ class Tolerance:
 
     ``marker``: never reported. ``canopy``: a through-hole body that stands over free area; a part with at
     most ``ratio`` of its courtyard area may sit under it (the exact check still looks at its pads).
-    ``tht``: through-hole rows (two of them may overlap up to the library margin)."""
+    ``tht``: through-hole rows (two of them may overlap up to the library margin). ``hole``: mounting holes,
+    which nothing may sit under; two of them may overlap."""
 
     marker: NDArray[np.bool_]
     canopy: NDArray[np.bool_]
@@ -66,14 +67,16 @@ class Tolerance:
     ratio: float
     tol: int
     tol_tht: int
+    hole: NDArray[np.bool_]
 
     def lax(self, row: int) -> NDArray[np.bool_]:
         """Rows the filter must not let block ``row`` (and that ``row`` must not be blocked by)."""
         m = self.marker | bool(self.marker[row])
         if self.canopy[row]:
-            m = m | (self.area <= self.ratio * self.area[row])
-        m = m | (self.canopy & (self.area[row] <= self.ratio * self.area))
-        return m
+            m = m | ((self.area <= self.ratio * self.area[row]) & ~self.hole)
+        if self.hole[row]:
+            return m | self.hole
+        return m | (self.canopy & (self.area[row] <= self.ratio * self.area))
 
     def margin(self, row: int) -> NDArray[np.int64]:
         """Per other row, the box penetration (nm) below which an overlap with ``row`` is noise."""
@@ -87,10 +90,11 @@ def tolerance(obj: Objective) -> Tolerance:
     has = has_nets(obj.static)
     fps = obj.static.footprints
     span = mm_to_nm(obj.param("HARD-OVERLAP", "stack_free_span_mm", 6.0))
-    tht = [is_through_hole(fp) for fp in fps]
+    hole = [is_mounting_hole(fp) for fp in fps]
+    tht = [is_through_hole(fp) and not h for fp, h in zip(fps, hole, strict=True)]
     tol = mm_to_nm(obj.param("HARD-OVERLAP", "min_penetration_mm", 0.05))
     return Tolerance(
-        np.array([is_marker(fp, roles.get(fp.key), has) for fp in fps], dtype=np.bool_),
+        np.array([is_overlap_exempt(fp, roles.get(fp.key), has) for fp in fps], dtype=np.bool_),
         np.array(
             [t and span > 0 and free_span(fp) >= span for fp, t in zip(fps, tht, strict=True)], dtype=np.bool_
         ),
@@ -102,6 +106,7 @@ def tolerance(obj: Objective) -> Tolerance:
         obj.param("HARD-OVERLAP", "stack_size_ratio", 0.5),
         tol,
         max(tol, mm_to_nm(obj.param("HARD-OVERLAP", "min_penetration_tht_mm", 1.0))),
+        np.array(hole, dtype=np.bool_),
     )
 
 

@@ -13,6 +13,7 @@ from copperlint.core.model import BoardStatic, Pad, PadKind, Placement, Polygon,
 from copperlint.core.units import deg_to_mdeg, div_round, mm_to_nm
 from copperlint.rules.builtin._intent import approved
 from copperlint.rules.builtin.hard_anchor import Anchor, parse_anchors
+from copperlint.rules.builtin.hard_outline import off_board_rows
 from copperlint.rules.tokens import resolve_token
 from copperlint.solver.place.config import PlaceConfig
 from copperlint.solver.place.fence import Fence, rect_of
@@ -338,7 +339,10 @@ def build_constraints(
         if fp.edge_tab is not None:
             why[i].add("edge_tab")  # stage 0 puts it on the edge; the later stages test sites it hangs over
     if not config.move_mechanical:
-        for i in mechanical_rows(static, facts):
+        fixed = mechanical_rows(static, facts)
+        if config.mode == "scratch":  # nobody put a part that is off the board there on purpose
+            fixed -= off_board_rows(static, placement, fixed)
+        for i in fixed:
             why[i].add("mechanical")
     if not config.move_routed and (routing.tracks or routing.arcs or routing.vias):
         for i in copper_attached(static, placement, routing):
