@@ -42,7 +42,8 @@ def test_fires_only_beyond_the_limit() -> None:
     assert go(board([ic(), pull("R1", 10 * MM - UM)]))[0] == []
     assert go(board([ic(), pull("R1", 10 * MM)]))[0] == []
     (v,) = go(board([ic(), pull("R1", 10 * MM + UM)]))[0]
-    assert (v.measured, v.limit, v.refs, v.discriminator) == (10 * MM + UM, 10 * MM, ("R1", "U1"), "part:R1")
+    assert (v.measured, v.limit, v.refs) == (10 * MM + UM, 10 * MM, ("R1", "U1"))
+    assert v.discriminator == f"part:{v.ids[0]}"
     assert v.extra["pin"] == "U1.1" and v.cost is not None and v.cost > 0
     (a,) = RULE.fix_actions(v)
     assert a.args == {"ref": "R1", "target_ref": "U1", "target_pin": "1"}

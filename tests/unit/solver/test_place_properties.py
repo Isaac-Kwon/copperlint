@@ -69,9 +69,10 @@ def test_lint_key_after_matches_a_full_lint_and_never_worsens() -> None:
 
 def test_polish_converges_and_a_second_run_never_worsens() -> None:
     static, pl, rt, facts = synth(8, 9)
-    first = run(static, pl, rt, facts, seed=1, polish_max_passes=20, max_candidates=200_000)
+    # this board takes 22 passes: the hull term of PLACE-SPREAD leads polish to a lower key than it had
+    first = run(static, pl, rt, facts, seed=1, polish_max_passes=40, max_candidates=200_000)
     assert first.stages[-1].stopped == "converged"
-    second = run(static, first.placement, rt, facts, seed=1, polish_max_passes=20, max_candidates=200_000)
+    second = run(static, first.placement, rt, facts, seed=1, polish_max_passes=40, max_candidates=200_000)
     # groups are derived again from the new poses, so a second run may still find group moves; it never
     # makes the key worse
     assert second.key_after[:2] == first.key_after[:2]

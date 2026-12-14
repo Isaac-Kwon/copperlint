@@ -198,8 +198,8 @@ class _State(RuleState):
 
 
 def _nearest(static: BoardStatic, t: _Term, pose: Mapping[int, Pose] | Sequence[Pose]) -> tuple[int, int]:
-    """``(distance, index into t.pairs)``. The pairs are sorted by (IC ref, pin), so the first of equal
-    distances wins."""
+    """``(distance, index into t.pairs)``. The pairs are sorted by (IC key, pin), so the first of equal
+    distances wins, whatever the references are called."""
     fps = static.footprints
     thickness = static.stackup.board_thickness
     own = pose[t.row]
@@ -230,7 +230,7 @@ def _terms(
         if not pairs:
             orphans += 1
             continue
-        pairs.sort(key=lambda p: (fps[p[1]].ref, fps[p[1]].pads[p[2]].number, p[1], p[2], p[0]))
+        pairs.sort(key=lambda p: (fps[p[1]].key, fps[p[1]].pads[p[2]].number, p[1], p[2], p[0]))
         ref = rctx.limit_for("max_distance_mm", PARAMS, (part_key(fps[c.row]),))
         nets = "/".join(sorted({net for _, net in c.pads}))
         terms.append(_Term(c.row, tuple(pairs), nets, mm_to_nm(float(ref.value)), ref))
@@ -292,7 +292,7 @@ class ProxPlaneHome:
                     RULE_ID,
                     (own_fp.key, ic_fp.key),
                     (own_fp.ref, ic_fp.ref),
-                    f"part:{own_fp.ref}",
+                    f"part:{own_fp.key}",
                     d,
                     t.limit,
                     "mm",
