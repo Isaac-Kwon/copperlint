@@ -170,3 +170,25 @@ def test_an_intent_file_created_after_the_session_started_is_adopted(tmp_path: P
         wait_for(lambda: [e for e in ev.of("file_changed") if e.get("path_kind") == "intent"], timeout=3.0)
     finally:
         s.close()
+
+
+def test_clear_the_board_refuses_report_sessions_and_writes_only_the_session_copy_offline(
+    tmp_path: Path,
+) -> None:
+    r = BoardSession("s4", "report", report_path=EXAMPLE_REPORT, options=FAST, job_registry=JobRegistry())
+    try:
+        with pytest.raises(ServiceError) as exc:
+            r.clear_board([], "human:ui")
+        assert exc.value.code == "read_only"
+    finally:
+        r.close()
+    s, _ev, board = offline_session(tmp_path)
+    try:
+        sha = _sha(board)
+        out = s.clear_board([], "human:ui")
+        assert out["committed"] and out["expected_hard_rise"] and out["hard_after"] > out["hard_before"]
+        assert len(out["moved"]) > 0
+        assert _sha(board) == sha  # the user's board file is never written
+        assert Path(s.export_copy(None)["path"]).is_file()
+    finally:
+        s.close()

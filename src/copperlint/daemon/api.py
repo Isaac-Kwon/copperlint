@@ -717,6 +717,28 @@ def _intent_found_placement(s: DaemonServer, req: Request, m: re.Match[str]) -> 
     return Response.json(out)
 
 
+def _clear_board(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    """The person's "Clear the board": window login only (no bearer token, so no agent, MCP tool or CLI). One
+    transaction that keeps the HARD rise, then the fresh-start switch is turned on through the same intent
+    write path as the switch."""
+    from copperlint.daemon import intent_ui
+
+    doc = req.json_object()
+    release = _str_list(doc, "release") if "release" in doc else []
+    sess = _sess(s, m)
+    out = sess.clear_board(release, ACTOR)
+    if out.get("committed"):
+        try:
+            sw = intent_ui.set_found_placement(sess.planner_inputs(), "ignore")
+            if sw["changed"]:
+                _wrote_intent(s, m, sw["path"])
+            out["found_placement"] = "ignore"
+        except ServiceError as exc:
+            out["found_placement"] = "keep"
+            out["found_placement_error"] = exc.message
+    return Response.json(out)
+
+
 def _intent_merge(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
     from copperlint.daemon import intent_ui
 
@@ -1013,6 +1035,7 @@ ROUTES: tuple[Route, ...] = (
     _r("POST", S + "/intent/approve", _intent_approve, "window"),
     _r("POST", S + "/intent/fab", _intent_fab, "window"),
     _r("POST", S + "/intent/found-placement", _intent_found_placement, "window"),
+    _r("POST", S + "/clear-board", _clear_board, "window"),
     _r("POST", S + "/intent/merge", _intent_merge, "window"),
     _r("GET", S + "/documents", _documents),
     _r("POST", S + "/documents", _documents_add, "window", DOCUMENT_BODY),

@@ -355,3 +355,85 @@ def test_a_bad_request_changes_nothing(win: Window) -> None:
     assert win.post("/intent/found-placement", {"mode": "ignore", "release": "C1"}).status == 400
     assert not win.intent.exists()
     assert [p["ref"] for p in win.get("/holds").json()["parts"]] == ["C1"]
+
+
+# ---- clear the board: the one commit that keeps a HARD rise, a person's action only ------------------------
+
+
+def _live_xy(win: Window) -> dict[str, tuple[int, int]]:
+    return {p.uuid: (p.x, p.y) for p in win.backend.footprints()}
+
+
+def test_clear_the_board_is_one_undo_step_and_keeps_the_hard_rise(win: Window) -> None:
+    before_file = win.board.read_bytes()
+    start = _live_xy(win)
+    locked = next(iter(start))
+    win.backend.user_edit(locked, locked=True)
+    time.sleep(0.2)
+    undo_before = len(win.backend.undo_stack)
+    r = win.post("/clear-board", {})
+    assert r.status == 200, r.body
+    out = r.json()
+    assert out["committed"] and out["expected_hard_rise"] and out["hard_after"] > out["hard_before"]
+    assert "on purpose" in out["note"]
+    assert out["found_placement"] == "ignore" and _project(win)["found_placement"] == "ignore"
+    now = _live_xy(win)
+    assert now[locked] == start[locked]  # a locked footprint never moves
+    moved = [u for u in start if now[u] != start[u]]
+    assert len(moved) == len(out["moved"]) == len(start) - 1
+    assert len(win.backend.undo_stack) == undo_before + 1  # one transaction, one undo step
+    assert win.get("/flow").json()["found_placement"] == "ignore"
+    # undo in KiCad puts every part back
+    win.backend.run_action("common.Interactive.undo")
+    assert _live_xy(win) == start
+    assert win.board.read_bytes() == before_file  # the user's board file is never written
+
+
+def test_clear_the_board_is_deterministic(win: Window) -> None:
+    first = win.post("/clear-board", {}).json()
+    grid = _live_xy(win)
+    win.backend.run_action("common.Interactive.undo")
+    second = win.post("/clear-board", {}).json()
+    assert first["moved"] == second["moved"] and _live_xy(win) == grid
+
+
+def test_clear_the_board_asks_about_held_parts_and_keeps_the_rest(win: Window) -> None:
+    c1, c2 = _keys(win.board, "C1", "C2")
+    _hold(win, "C1", "C2")
+    start = _live_xy(win)
+    r = win.post("/clear-board", {"release": [c2]})
+    assert r.status == 200, r.body
+    out = r.json()
+    assert "C1" not in out["moved"] and "C2" in out["moved"] and out["released"] == ["C2"]
+    assert [p["ref"] for p in win.get("/holds").json()["parts"]] == ["C1"]
+    by_ref = {p.ref: p.uuid for p in win.backend.footprints()}
+    assert _live_xy(win)[by_ref["C1"]] == start[by_ref["C1"]]
+    assert _live_xy(win)[by_ref["C2"]] != start[by_ref["C2"]]
+
+
+def test_clear_the_board_is_a_persons_action_never_an_agents(win: Window) -> None:
+    start = _live_xy(win)
+    for body in ({}, {"release": []}):
+        r = win.agent_post("/clear-board", body)
+        assert r.status == 403 and r.json()["error"]["code"] == "forbidden"
+    assert _live_xy(win) == start and not win.intent.exists()
+    # the session refuses an agent actor itself, as a second line
+    sess = win.run.daemon.get_session(win.sid)
+    with pytest.raises(ServiceError, match="only a person"):
+        sess.clear_board([], "agent:mcp1")
+    assert _live_xy(win) == start
+
+
+def test_clear_the_board_has_no_mcp_tool_cli_command_or_other_caller() -> None:
+    root = Path(__file__).resolve().parents[3] / "src" / "copperlint"
+    users = sorted(
+        p.relative_to(root).as_posix()
+        for p in root.rglob("*.py")
+        if "allow_hard_rise" in p.read_text(encoding="utf-8")
+    )
+    assert users == ["daemon/board.py", "session/transaction.py"]  # the exemption is named in two places only
+    for part in ("mcp", "cli.py", "__main__.py"):
+        for p in (root / part).rglob("*.py") if (root / part).is_dir() else [root / part]:
+            if p.is_file():
+                text = p.read_text(encoding="utf-8")
+                assert "clear_board" not in text and "clear-board" not in text, p

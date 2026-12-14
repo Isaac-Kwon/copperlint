@@ -522,7 +522,10 @@ class Transaction:
         )
         return result
 
-    def commit(self) -> CommitOutcome:
+    def commit(self, *, allow_hard_rise: str | None = None) -> CommitOutcome:
+        """Close the transaction. The HARD gate rolls it back when the count rose, with one narrow exception:
+        ``allow_hard_rise`` (a non-empty reason, passed only by the person's "Clear the board" action) keeps
+        the change although the count rose, and logs who allowed it and the counts."""
         self._require_open()
         self._sync_or_revert()
         s = self.session
@@ -530,9 +533,13 @@ class Transaction:
         hard_before = self.checkpoint.hard if self.checkpoint.hard is not None else 0
         hard_after = s.hard_count(live)
         if hard_after > hard_before:
-            s.log.append("hard_rose", txn=self.id, hard_before=hard_before, hard_after=hard_after)
-            rb = self.rollback(reason="hard_rose")
-            return CommitOutcome(False, hard_before, hard_after, rb)
+            if allow_hard_rise:
+                s.log.append("hard_rise_allowed", txn=self.id, reason=allow_hard_rise,
+                             hard_before=hard_before, hard_after=hard_after)  # fmt: skip
+            else:
+                s.log.append("hard_rose", txn=self.id, hard_before=hard_before, hard_after=hard_after)
+                rb = self.rollback(reason="hard_rose")
+                return CommitOutcome(False, hard_before, hard_after, rb)
         self.state = TxState.COMMITTED
         s._checkpoint(f"commit {self.id}", live, hard_after)  # pyright: ignore[reportPrivateUsage]
         s.log.append("commit", txn=self.id, steps=self.steps, hard_before=hard_before, hard_after=hard_after,

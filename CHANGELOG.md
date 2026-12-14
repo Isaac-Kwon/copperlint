@@ -21,6 +21,14 @@ User-facing changes per release.
 
 ### Placement
 
+- New: "Clear the board" (Flow tab, Start fresh block). A person presses it in the window and confirms; it moves every
+  part that is not locked into a grid beside the board outline, plus the held parts the person releases in the same
+  dialog (asked every time), and turns on ignoring the current placement. It is one transaction: one undo step in KiCad,
+  a change to the copy on an offline session, refused on a report session; the board file is never written. It is the
+  only change that keeps a rise of the HARD count (HARD-OUTLINE rises while the parts are off the board, which the
+  answer says is expected); every other change is still rolled back when HARD rises. The exemption is logged with who,
+  when, HARD before and after, and the parts moved. Window login only: no agent, MCP tool or command can start it.
+
 - New: a per-board switch, "Ignore the current placement" (Flow tab, Start fresh), for a board that is partly
   placed. While it is on (`project.found_placement: ignore` in the design intent file), the positions found on the
   board carry no intent: the flow shows the place stage as a fresh start (the placer from scratch) and refine waits
