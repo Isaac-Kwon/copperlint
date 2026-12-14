@@ -101,6 +101,22 @@ def _dru_text(path: Path, body: str) -> str | None:
     return None
 
 
+def _check_result(board: Path, path: Path, others: tuple[Path, ...], overwrite: bool) -> None:
+    """The result never replaces the copy, its rules or a file of the input board's project."""
+    target = path.resolve()
+    if target in tuple(p.resolve() for p in others):
+        raise PipelineError("the result file must not be the copy or its rules file")
+    name = target.name.casefold()
+    project = target.parent == board.resolve().parent and (
+        target.stem.casefold() == board.stem.casefold()
+        or target.suffix.casefold().startswith(".kicad_")
+        or name in ("fp-lib-table", "sym-lib-table")
+    )
+    if project:
+        raise PipelineError(f"the result file must not be a file of the input board's project: {path.name}")
+    check_output_path(board, path, overwrite)
+
+
 def _check_names(static: BoardStatic, options: RouteOptions) -> None:
     missing = [n for n in (*(options.nets or ()), *options.pour) if n != "all" and n not in static.net_index]
     if missing:
@@ -240,9 +256,7 @@ def route_file(
     check_output_path(board, out, overwrite_copy)
     dru_path = _dru_target(board, out)
     rp = result_path if result_path is not None else out.with_name(out.name + ".route.json")
-    if rp.resolve() in (board.resolve(), out.resolve()):
-        raise PipelineError("the result file must not be the input or the copy")
-    check_output_path(board, rp, True)
+    _check_result(board, rp, (out, dru_path), overwrite_copy)
     _text, read = _load_text_and_board(board)
     raw = board.read_bytes().decode("utf-8")
     static, placement, routing = read.static, read.placement, read.routing
