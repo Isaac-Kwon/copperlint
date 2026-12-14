@@ -7,8 +7,9 @@ import { createPlanDraft, DRAFT_ASK_SAVE } from "./plandraft.js";
 import {
   errorText, PLAN_DOMAINS, PLAN_KINDS, planAncestors, planCounts, planDissolveOps, planEditOps, planFirstRef,
   planGroupParts, planMatch, planMergeOps, planMoveOps, planNewGroupOps, planNewId, planOrderOps, planPick, planPool,
-  planRowId, planSelectionText, planSubtree, planTreeRows, planUnassignOps, planUnmarkOps,
+  planRowId, planSelectionText, planSheetSelects, planSubtree, planTreeRows, planUnassignOps, planUnmarkOps,
 } from "./pure.js";
+import { closeSheetMenu, drawSch, followsSelection, initSch, openSheetMenu } from "./plansch.js";
 
 const originText = (o) => ({
   planner: t("plan.origin.planner", "AI planner"), proposer: t("plan.origin.proposer", "proposer"),
@@ -477,6 +478,7 @@ function draw() {
   $("plan-pool-empty").hidden = !P.head || P.poolRows.length > 0;
   drawBar();
   drawDraft();
+  drawSch();
 }
 
 /** Show what the draft shows: the stored tree, or the dry run of the edits on it. */
@@ -529,6 +531,7 @@ function reset(id) {
   P.poolCollapsed.clear();
   P.tree.setPicks(null);
   P.pool.setPicks(null);
+  closeSheetMenu();
   drawDraft();
 }
 
@@ -571,7 +574,7 @@ export function renderPlan() {
   }
   if (!P.open) P.dirty = true;
   P.open = true;
-  const sig = `${id} ${P.deps.info()?.mode ?? ""}`;
+  const sig = `${id} ${P.deps.info()?.mode ?? ""} ${P.deps.info()?.kicad?.schematic_open}`;
   if (sig !== P.drawn) {
     P.drawn = sig;
     draw();
@@ -586,6 +589,9 @@ export function planEvent(type, data) {
     load();
   } else if (type === "selection" && data.session === P.deps.sid() && data.origin !== "ui") {
     P.kicadAt = clock();
+    if (followsSelection(data)) pickFromKiCad(data.ids ?? []);
+  } else if (type === "connection" && data.session === P.deps.sid()) {
+    drawSch();
   }
 }
 
@@ -956,14 +962,10 @@ async function replaceDialog() {
   });
 }
 
-/** Replace the picks with the parts selected in KiCad and open the groups that hold them. */
-function takeSelection() {
-  const wanted = new Set(P.deps.selection()?.ids ?? []);
+/** Replace the picks with the parts of `selected` (KiCad's) and open the groups that hold them. */
+function pickFromKiCad(selected) {
+  const wanted = new Set(selected);
   const found = P.rows.filter((r) => r.t === "p" && wanted.has(planRowId(r)));
-  if (!found.length) {
-    P.deps.toast(t("plan.msg.no-selection", "No part of this plan is selected in KiCad"), true);
-    return;
-  }
   const ids = new Set(found.map(planRowId));
   P.treeOpts.showParts = true;
   P.filter = $("plan-filter").value = "";
@@ -978,6 +980,15 @@ function takeSelection() {
   drawBar();
 }
 
+function takeSelection() {
+  const selected = P.deps.selection()?.ids ?? [];
+  if (!P.rows.some((r) => r.t === "p" && selected.includes(planRowId(r)))) {
+    P.deps.toast(t("plan.msg.no-selection", "No part of this plan is selected in KiCad"), true);
+    return;
+  }
+  pickFromKiCad(selected);
+}
+
 function selectRow(row) {
   if (!live()) {
     P.deps.toast(t("plan.msg.needs-live", "Selecting needs a board open live from KiCad"), true);
@@ -988,7 +999,11 @@ function selectRow(row) {
     P.deps.toast(t("plan.msg.no-parts", "This group has no parts to select"), true);
     return;
   }
-  P.deps.act("select", () => P.deps.api.select(P.deps.sid(), { ids, refs: [], zoom: true }));
+  const send = (list) => P.deps.act("select", () => P.deps.api.select(P.deps.sid(), { ids: list, refs: [], zoom: true }));
+  const sheets = row.t === "c" ? planSheetSelects(P.rows, ids) : [];
+  closeSheetMenu();
+  if (sheets.length) openSheetMenu(ids, sheets, sheetName, send);
+  else send(ids);
 }
 
 /** A button that asks once more before it runs. */
@@ -1015,6 +1030,7 @@ function armButton(button, fn) {
 /** `deps`: api, sid(), info(), toast, act, guarded, setTab, selection(). Called once. */
 export function initPlan(deps) {
   P.deps = deps;
+  initSch({ info: deps.info });
   const onPick = (other) => (_picks, { additive }) => {
     if (!additive) other().setPicks(null);
     P.source = "here";
