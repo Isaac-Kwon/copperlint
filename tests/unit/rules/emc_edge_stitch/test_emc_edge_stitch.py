@@ -182,3 +182,15 @@ def test_big_poured_board_is_fast() -> None:
     took = time.perf_counter() - t0
     assert vs == [] and n[0] >= 1
     assert took < 5.0, f"EMC-EDGE-STITCH took {took:.2f} s"
+
+
+@pytest.mark.parametrize(
+    ("vias", "pitch", "counts"), [(FENCE, 19.999, (4, 4)), (FENCE, 20.0, (4, 0)), (FENCE[:3], 10.0, (3, 3))]
+)
+def test_every_span_between_fence_vias_is_one_instance(
+    vias: Sequence[tuple[float, float]], pitch: float, counts: tuple[int, int]
+) -> None:
+    static, pl, routing = board(vias).build()
+    ctx = RuleContext(RULE.id, 1.0, {}, facts=simple_facts(static), params={"pitch_mm": pitch})
+    vs = RULE.violations(static, pl, routing, {}, ctx)
+    assert RULE.instance_counts(static, pl, routing, {}, ctx, vs) == counts

@@ -245,9 +245,10 @@ def _compute(
             continue
         positions = _fence_vias(cm, net, layers, edge, index, band)
         for lo, hi, full in _runs(fenced, n_samples):
-            checked += 1
             start, end = lo * step, hi * step
-            for pos, gap in _gaps(positions, start, end, full, edge.total):
+            spans = _gaps(positions, start, end, full, edge.total)
+            checked += max(len(spans), 1)
+            for pos, gap in spans:
                 if gap > pitch:
                     gaps.append(_Gap(net, pos, gap, pitch, edge.at(pos + gap // 2), len(positions), limit))
     for net, layer in sorted(unfilled):
@@ -384,7 +385,8 @@ class EmcEdgeStitch(RoutingOnly):
         ctx: RuleContext,
         violations: Sequence[Violation],
     ) -> tuple[int, int]:
-        """Instances: fenced runs of the edge (per ground net); fired: gaps over the pitch."""
+        """Instances: the spans between fence vias along the fenced edge runs (per ground net); fired: spans
+        over the pitch."""
         return _analyse(static, placement, routing, intent, ctx).checked, len(violations)
 
     def hint(self, v: Violation) -> str:
