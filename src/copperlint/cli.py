@@ -168,11 +168,61 @@ def _cmd_wire(ns: argparse.Namespace) -> int:
             overwrite_copy=ns.overwrite_copy,
             lint_after=ns.lint,
             verify_drc=ns.verify_drc,
+            refill=ns.refill,
         )
     except (PipelineError, ValueError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_ERROR
     sys.stdout.write(wire_summary(outcome.result))
+    sys.stdout.write(f"wrote {outcome.out} and {outcome.result_path}\n")
+    drc = outcome.result["body"].get("drc")
+    return EXIT_HARD if drc is not None and not drc["clean"] else EXIT_CLEAN
+
+
+def _cmd_refill(ns: argparse.Namespace) -> int:
+    from copperlint.pipeline import PipelineError
+    from copperlint.pouring import refill_board
+
+    try:
+        version = refill_board(ns.board, ns.out, overwrite_copy=ns.overwrite_copy)
+    except (PipelineError, ValueError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    sys.stdout.write(f"refilled with kicad-cli {version}; wrote {ns.out}\n")
+    return EXIT_CLEAN
+
+
+def _cmd_pour(ns: argparse.Namespace) -> int:
+    from copperlint.pipeline import PipelineError
+    from copperlint.pouring import pour_board
+    from copperlint.pouring import summary_text as pour_summary
+
+    nets = [n for item in ns.net for n in item.split(",") if n]
+    try:
+        outcome = pour_board(
+            ns.board,
+            ns.out,
+            nets=nets,
+            layers=ns.layers,
+            policy=ns.policy,
+            stitch=not ns.no_stitch,
+            pitch_mm=ns.stitch_pitch_mm,
+            edge_fence=ns.edge_fence,
+            max_freq_mhz=ns.max_freq_mhz,
+            fence_band_mm=ns.fence_band_mm,
+            split_gap_mm=ns.split_gap_mm,
+            bridge_margin_mm=ns.bridge_margin_mm,
+            replace=ns.replace,
+            refill=not ns.no_refill,
+            fab=ns.fab,
+            intent=ns.intent,
+            result_path=ns.result,
+            overwrite_copy=ns.overwrite_copy,
+        )
+    except (PipelineError, ValueError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    sys.stdout.write(pour_summary(outcome.result))
     sys.stdout.write(f"wrote {outcome.out} and {outcome.result_path}\n")
     drc = outcome.result["body"].get("drc")
     return EXIT_HARD if drc is not None and not drc["clean"] else EXIT_CLEAN
@@ -285,7 +335,67 @@ def main(argv: Sequence[str] | None = None) -> int:
         action="store_true",
         help="run kicad-cli DRC on input and copy; exit 1 on new findings",
     )
+    wi.add_argument(
+        "--refill",
+        action="store_true",
+        help="refill the zones of the copy with kicad-cli (on copperlint's own temporary copy)",
+    )
     wi.add_argument("--overwrite-copy", action="store_true", help="replace an existing output copy")
+    rf = sub.add_parser("refill", help="refill every zone of a board with kicad-cli; writes a separate copy")
+    rf.add_argument("board", type=Path)
+    rf.add_argument("-o", "--out", type=Path, required=True, help="path of the new .kicad_pcb copy")
+    rf.add_argument("--overwrite-copy", action="store_true", help="replace an existing output copy")
+    po = sub.add_parser(
+        "pour",
+        help="pour a ground net (zones, split keepouts, stitching vias); writes a separate copy",
+    )
+    po.add_argument("board", type=Path)
+    po.add_argument("-o", "--out", type=Path, required=True, help="path of the new .kicad_pcb copy")
+    po.add_argument(
+        "--net",
+        action="append",
+        required=True,
+        metavar="NET[,NET...]",
+        help="ground net to pour; a second net only with an approved two-domain ground_domains entry",
+    )
+    po.add_argument(
+        "--layers",
+        default="F.Cu,B.Cu",
+        help="copper layers to pour, comma separated, or 'all' (default F.Cu,B.Cu)",
+    )
+    po.add_argument(
+        "--policy",
+        choices=("auto", "solid", "split"),
+        default="auto",
+        help="auto (default): split when an approved partition asks for split_at_boundary, else solid",
+    )
+    po.add_argument("--split-gap-mm", type=float, help="width of the split keepouts (default 1)")
+    po.add_argument(
+        "--bridge-margin-mm",
+        type=float,
+        help="the split stays open this far around a boundary part's courtyard (default 1)",
+    )
+    po.add_argument("--stitch-pitch-mm", type=float, help="stitching via grid pitch (default 10)")
+    po.add_argument("--no-stitch", action="store_true", help="place no stitching vias")
+    po.add_argument(
+        "--edge-fence", action="store_true", help="also place a via fence along the board edge (lambda/20)"
+    )
+    po.add_argument(
+        "--max-freq-mhz", type=float, help="highest frequency on the board (sets the fence pitch)"
+    )
+    po.add_argument("--fence-band-mm", type=float, help="edge band the fence sits in (default 2)")
+    po.add_argument(
+        "--replace",
+        action="store_true",
+        help="first remove the zones, split areas and stitching vias an earlier pour run wrote",
+    )
+    po.add_argument(
+        "--no-refill", action="store_true", help="write the zones unfilled (no kicad-cli; no stitching)"
+    )
+    po.add_argument("--fab", help="fab profile name or path")
+    po.add_argument("--intent", type=Path, help="design intent YAML (partitions, ground domains)")
+    po.add_argument("--result", type=Path, help="result file (default: <out>.pour.json)")
+    po.add_argument("--overwrite-copy", action="store_true", help="replace an existing output copy")
     from copperlint.daemon.cli import add_parsers as add_daemon_parsers
 
     add_daemon_parsers(sub)
@@ -331,6 +441,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _cmd_place(ns)
     if ns.command == "wire":
         return _cmd_wire(ns)
+    if ns.command == "refill":
+        return _cmd_refill(ns)
+    if ns.command == "pour":
+        return _cmd_pour(ns)
     if ns.command == "agent-place":
         from copperlint.placer_agent.cli import run as agent_place
 
