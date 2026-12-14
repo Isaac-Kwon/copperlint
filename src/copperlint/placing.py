@@ -213,6 +213,7 @@ def build_body(
         "skipped_rules": dict(sorted(res.skipped_rules.items())),
         "routing_rules_worsened": False,
         "deterministic": res.deterministic,
+        **({"notes": list(res.notes)} if res.notes else {}),
     }
 
 
@@ -368,6 +369,8 @@ def summary_text(doc: Mapping[str, Any]) -> str:
             f"  routing removed in the copy ({len(r['removed_by_net'])} nets): {t['tracks']} tracks, "
             f"{t['vias']} vias, {t['zone_fills']} zone fills"
         )
+    for note in b.get("notes", ()):
+        lines.append(f"  note: {note}")
     for u in b["unplaceable"]:
         lines.append(f"  unplaceable {u['ref']}: {u['reason']}")
     return "\n".join(lines) + "\n"

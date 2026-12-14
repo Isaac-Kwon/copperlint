@@ -61,6 +61,7 @@
             }
           }
         },
+        "notes": {"type": "array", "description": "Why the run fell back to earlier poses, stopped early or moved nothing.", "items": {"type": "string"}},
         "locked": {"type": "array", "description": "Footprints given a KiCad lock in the copy because they belong to a packed group (only with `lock_packed_groups`).", "items": {"type": "object", "required": ["id", "ref"], "properties": {"id": {"type": "string"}, "ref": {"type": "string"}}}},
         "moved": {"type": "array", "items": {"type": "object", "required": ["id", "ref", "from", "to"], "properties": {"id": {"type": "string"}, "ref": {"type": "string"}, "from": {"$ref": "#/$defs/pose"}, "to": {"$ref": "#/$defs/pose"}}}},
         "unplaceable": {"type": "array", "items": {"type": "object", "required": ["id", "ref", "reason"], "properties": {"id": {"type": "string"}, "ref": {"type": "string"}, "reason": {"type": "string"}}}},
