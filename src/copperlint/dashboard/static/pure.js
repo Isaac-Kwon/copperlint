@@ -399,6 +399,215 @@ export function boxOnPicture(meta, bbox, width) {
   return { left: (x0 - vx) * k, top: (bbox[1] - vy) * k, width: (x1 - x0) * k, height: (bbox[3] - bbox[1]) * k };
 }
 
+// ---- board view: zoom, pan, parts, findings, conditions -------------------------------------------------
+// The picture sits in a "stage" of `size.w * view.z` pixels moved by (view.tx, view.ty) inside the viewport
+// `vp = {w, h}`. Every box, point and hit below is computed from that one transform, so nothing drifts.
+
+export const ZOOM_MIN = 1;
+export const ZOOM_MAX = 16;
+export const DRAG_SLOP_PX = 4;
+
+const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+
+/** The board at zoom 1: contained in the viewport (with `pad` pixels around), the aspect of the view box. */
+export function fitSize(meta, vp, pad = 8) {
+  const [, , vw, vh] = meta.frame.view_box;
+  if (!(vw > 0) || !(vh > 0) || !(vp.w > 0) || !(vp.h > 0)) return { w: 0, h: 0 };
+  const w = Math.max(1, Math.min(vp.w - 2 * pad, ((vp.h - 2 * pad) * vw) / vh));
+  return { w, h: (w * vh) / vw };
+}
+
+/** Zoom 1, centred. */
+export function fitView(size, vp) {
+  return { z: 1, tx: (vp.w - size.w) / 2, ty: (vp.h - size.h) / 2 };
+}
+
+/** Keep the picture on screen: a picture smaller than the viewport is centred, a larger one never leaves a gap. */
+export function clampView(view, size, vp) {
+  const z = clamp(view.z, ZOOM_MIN, ZOOM_MAX);
+  const w = size.w * z;
+  const h = size.h * z;
+  const axis = (t, stage, port) => (stage <= port ? (port - stage) / 2 : clamp(t, port - stage, 0));
+  return { z, tx: axis(view.tx, w, vp.w), ty: axis(view.ty, h, vp.h) };
+}
+
+/** Zoom by `factor` keeping the board point under the viewport point (px, py) where it is. */
+export function zoomAt(view, factor, px, py, size, vp) {
+  const z = clamp(view.z * factor, ZOOM_MIN, ZOOM_MAX);
+  const k = z / view.z;
+  return clampView({ z, tx: px - (px - view.tx) * k, ty: py - (py - view.ty) * k }, size, vp);
+}
+
+export function panBy(view, dx, dy, size, vp) {
+  return clampView({ ...view, tx: view.tx + dx, ty: view.ty + dy }, size, vp);
+}
+
+/** Footprints under a viewport point, smallest first (hitTest on the stage). */
+export function viewHit(meta, view, size, px, py) {
+  return hitTest(meta, px - view.tx, py - view.ty, size.w * view.z);
+}
+
+/** Stage pixel of a board point in mm (the transform of `boxOnPicture`). */
+export function pointOnPicture(meta, pt, width) {
+  const [vx, vy, vw] = meta.frame.view_box;
+  const k = width / vw;
+  return [((meta.frame.mirror ? 2 * vx + vw - pt[0] : pt[0]) - vx) * k, (pt[1] - vy) * k];
+}
+
+/** Footprints whose box meets the viewport grown by `margin` pixels, each with its stage box. */
+export function visibleParts(meta, view, size, vp, margin = 0) {
+  const width = size.w * view.z;
+  const out = [];
+  for (const f of meta.footprints) {
+    const b = boxOnPicture(meta, f.bbox_mm, width);
+    const l = b.left + view.tx;
+    const t = b.top + view.ty;
+    if (l > vp.w + margin || t > vp.h + margin || l + b.width < -margin || t + b.height < -margin) continue;
+    out.push({ fp: f, box: b });
+  }
+  return out;
+}
+
+/**
+ * The view that shows `bboxes` (mm boxes): unchanged when they are already on screen, centred when they fit,
+ * zoom 1 when they cannot fit at this zoom. Never zooms by itself otherwise.
+ */
+export function panToBoxes(meta, view, size, vp, bboxes, inset = 16) {
+  if (!bboxes.length) return view;
+  const width = size.w * view.z;
+  let x0 = Infinity;
+  let y0 = Infinity;
+  let x1 = -Infinity;
+  let y1 = -Infinity;
+  for (const bb of bboxes) {
+    const b = boxOnPicture(meta, bb, width);
+    x0 = Math.min(x0, b.left);
+    y0 = Math.min(y0, b.top);
+    x1 = Math.max(x1, b.left + b.width);
+    y1 = Math.max(y1, b.top + b.height);
+  }
+  const l = x0 + view.tx;
+  const t = y0 + view.ty;
+  const r = x1 + view.tx;
+  const bt = y1 + view.ty;
+  if (l >= 0 && t >= 0 && r <= vp.w && bt <= vp.h) return view;
+  if (x1 - x0 > vp.w - 2 * inset || y1 - y0 > vp.h - 2 * inset) return fitView(size, vp);
+  return clampView({ ...view, tx: vp.w / 2 - (x0 + x1) / 2, ty: vp.h / 2 - (y0 + y1) / 2 }, size, vp);
+}
+
+const TIER_RANK = { HARD: 3, SOFT: 2, MANUAL: 1 };
+
+/** Worst tier of two tier names (unknown tiers rank lowest). */
+export function worseTier(a, b) {
+  return (TIER_RANK[b] || 0) > (TIER_RANK[a] || 0) ? b : a;
+}
+
+/** ref -> {tier (worst), hard, soft, other, rules (distinct, first-seen order), ids} over the findings. */
+export function findingsByRef(rows) {
+  const out = new Map();
+  for (const v of rows || []) {
+    for (const ref of new Set(v.refs || [])) {
+      let e = out.get(ref);
+      if (!e) {
+        e = { tier: v.tier, hard: 0, soft: 0, other: 0, rules: [], ids: [] };
+        out.set(ref, e);
+      }
+      e.tier = worseTier(e.tier, v.tier);
+      if (v.tier === "HARD") e.hard += 1;
+      else if (v.tier === "SOFT") e.soft += 1;
+      else e.other += 1;
+      if (!e.rules.includes(v.rule)) e.rules.push(v.rule);
+      e.ids.push(v.id);
+    }
+  }
+  return out;
+}
+
+/** The kind of part from its reference prefix (what a person reads on a board): ic, cap, res, ind, diode ... */
+export function partKind(ref) {
+  const p = (/^[A-Za-z]+/.exec(String(ref)) || [""])[0].toUpperCase();
+  if (p === "FB" || p === "L") return "ind";
+  if (p === "C") return "cap";
+  if (p === "R" || p === "RN" || p === "RV" || p === "RT") return "res";
+  if (p === "D" || p === "LED" || p === "ZD") return "diode";
+  if (p === "Q" || p === "T") return "transistor";
+  if (p === "Y" || p === "XTAL" || p === "X") return "xtal";
+  if (p === "J" || p === "P" || p === "CN" || p === "K" || p === "H" || p === "JP") return "conn";
+  if (p === "U" || p === "IC") return "ic";
+  return "other";
+}
+
+/**
+ * The text of a part's label at its pixel box, or null when nothing readable fits. The reference goes first;
+ * the value follows (cut with an ellipsis) only when the box is tall enough for a second line.
+ */
+export function labelPlan(box, ref, value, minFs = 7, maxFs = 14) {
+  if (!ref) return null;
+  const fs = Math.min(maxFs, box.width / (ref.length * 0.62), box.height * 0.8);
+  if (!(fs >= minFs)) return null;
+  const out = { ref, value: null, fs, vfs: fs * 0.85 };
+  if (value && box.height >= fs * 2.3) {
+    const room = Math.floor(box.width / (out.vfs * 0.6));
+    if (room >= 3) out.value = value.length <= room ? value : `${value.slice(0, room - 1)}\u2026`;
+  }
+  return out;
+}
+
+/** What a tooltip says about a part: the meta's fields and the findings on it (rules: the first `maxRules`). */
+export function partInfo(fp, entry, maxRules = 3) {
+  return {
+    ref: fp.ref,
+    kind: partKind(fp.ref),
+    value: fp.value || "",
+    pkg: fp.pkg || "",
+    side: fp.side || "",
+    locked: !!fp.locked,
+    hard: entry?.hard || 0,
+    soft: entry?.soft || 0,
+    other: entry?.other || 0,
+    rules: entry ? entry.rules.slice(0, maxRules) : [],
+    moreRules: entry ? Math.max(0, entry.rules.length - maxRules) : 0,
+  };
+}
+
+const spanGap = (a0, a1, b0, b1) => {
+  if (a1 < b0) return [a1, b0];
+  if (b1 < a0) return [b1, a0];
+  const m = (Math.max(a0, b0) + Math.min(a1, b1)) / 2;
+  return [m, m];
+};
+
+/**
+ * What the rule measured, as geometry in mm drawn from the finding's own numbers (the report holds no per-rule
+ * shapes): a `gap` line between the two parts' nearest box edges, an `overlap` box where boxes intersect, a `ring`
+ * of the limit around the location of a one-part finding, a `point` at the location, or `parts` (only the
+ * parts and the numbers). `measured`, `limit` and `need` are for the label.
+ */
+export function conditionOf(v, meta) {
+  if (!v) return null;
+  const by = new Map((meta?.footprints || []).map((f) => [f.ref, f.bbox_mm]));
+  const boxes = (v.refs || []).map((r) => by.get(r)).filter(Boolean);
+  const num = (x) => (typeof x === "number" && Number.isFinite(x) ? x : null);
+  const base = {
+    tier: v.tier, rule: v.rule, refs: v.refs || [], unit: v.unit || "", measured: num(v.measured), limit: num(v.limit),
+    need: v.tier === "HARD" ? num(v.magnitude_mm) : null, at: Array.isArray(v.at_mm) ? v.at_mm : null,
+  };
+  if (v.unit === "mm" && boxes.length >= 2) {
+    const [a, b] = boxes;
+    const [gx0, gx1] = spanGap(a[0], a[2], b[0], b[2]);
+    const [gy0, gy1] = spanGap(a[1], a[3], b[1], b[3]);
+    if (gx0 === gx1 && gy0 === gy1 && a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]) {
+      return { ...base, kind: "overlap", box: [Math.max(a[0], b[0]), Math.max(a[1], b[1]), Math.min(a[2], b[2]), Math.min(a[3], b[3])] };
+    }
+    return { ...base, kind: "gap", from: [gx0, gy0], to: [gx1, gy1] };
+  }
+  if (base.at && v.unit === "mm" && (v.refs || []).length <= 1 && base.limit !== null && base.limit > 0) {
+    return { ...base, kind: "ring", radius: base.limit };
+  }
+  if (base.at) return { ...base, kind: "point" };
+  return { ...base, kind: "parts" };
+}
+
 // ---- misc ----------------------------------------------------------------------------------------------
 
 export function errorText(err) {
