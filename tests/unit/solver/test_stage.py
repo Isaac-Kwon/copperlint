@@ -20,7 +20,17 @@ from copperlint.solver.place import PlaceConfig, place
 from copperlint.solver.place.geom import Shapes, boxes_overlap, outline_box
 from copperlint.solver.place.objective import Objective
 
-GLOBAL_RULES = {"AREA", "CROSS", "HPWL", "SIDE", "VIA-IN-PAD", "ESD-RETURN", "ESD-FIRST"}
+GLOBAL_RULES = {
+    "AREA",
+    "CROSS",
+    "HPWL",
+    "SIDE",
+    "VIA-IN-PAD",
+    "ESD-RETURN",
+    "ESD-FIRST",
+    "PLACE-SPREAD",
+    "PROX-PLANE-HOME",  # the nearest IC of a rail may lie outside the cluster
+}
 """Board-wide, net-wide or routing rules: their findings depend on parts or copper outside the cluster."""
 
 
