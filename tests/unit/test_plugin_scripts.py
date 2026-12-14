@@ -24,6 +24,14 @@ SCRIPTS = ("start", "lint", "show", "clear")
 KICAD_SCHEMA = sorted(Path("C:/Program Files/KiCad").glob("*/share/kicad/schemas/api.v1.schema.json"))
 
 
+@pytest.fixture(autouse=True)
+def _own_data_folders(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The launcher reads the desktop app's registration: an app installed here must not leak in."""
+    base = tmp_path_factory.mktemp("copperlint-dirs")
+    monkeypatch.setenv("COPPERLINT_DATA_DIR", str(base / "data"))
+    monkeypatch.setenv("COPPERLINT_RUN_DIR", str(base / "run"))
+
+
 def load_launcher() -> ModuleType:
     spec = importlib.util.spec_from_file_location("cl_launcher", PLUGIN / "launcher.py")
     assert spec and spec.loader
