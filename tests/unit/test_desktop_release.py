@@ -52,3 +52,19 @@ def test_signed_version_is_read_from_the_trusted_comment() -> None:
 
     assert build_desktop.signed_version(signature("timestamp:1\tfile:a.exe\tversion:1.2.3")) == "1.2.3"
     assert build_desktop.signed_version(signature("timestamp:1\tfile:a.exe")) is None
+
+
+def test_the_portable_copy_holds_the_app_next_to_its_program_and_replaces_an_old_one(tmp_path: Path) -> None:
+    release = tmp_path / "release"
+    (release / "copperlint" / "_internal").mkdir(parents=True)
+    (release / "app.exe").write_bytes(b"new app")
+    (release / "copperlint" / "copperlint.exe").write_bytes(b"new program")
+    dest = tmp_path / "out" / "portable"
+    (dest / "copperlint").mkdir(parents=True)
+    (dest / "app.exe").write_bytes(b"old app")
+    (dest / "stale.txt").write_text("left from an older build")
+    assert build_desktop.portable(release, dest, "app.exe")
+    assert (dest / "app.exe").read_bytes() == b"new app"
+    assert (dest / "copperlint" / "copperlint.exe").read_bytes() == b"new program"
+    assert not (dest / "stale.txt").exists()
+    assert sorted(p.name for p in dest.parent.iterdir()) == ["portable"]
