@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import dataclasses
+import math
 from pathlib import Path
 
+import numpy as np
 import pytest
 from hard_boards import MM, build, move_of, pose_after, rect, row, run, smd_pad, totals
 from hard_boards import Part as _Part
@@ -12,7 +14,7 @@ from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
 import copperlint.rules.builtin  # noqa: F401  (registers the rules)
-from copperlint.core.model import Outline
+from copperlint.core.model import Outline, PadShape, Polygon
 from copperlint.rules.base import Move, RuleContext
 from copperlint.rules.builtin.hard_outline import HardOutline
 from copperlint.rules.engine import lint_body
@@ -336,3 +338,18 @@ def test_committed_boards_smoke_and_determinism(name: str) -> None:
         "HARD-OUTLINE"
         in lint_body(res.static, res.placement, res.routing, {}, {}, ruleset)["summary"]["by_rule"]
     )
+
+
+@pytest.mark.parametrize(("shape", "fired"), [("circle", False), ("rect", True)])
+def test_round_pad_in_a_cut_corner(shape: str, fired: bool) -> None:
+    """A 6 mm pad 0.05 mm inside a rounded board corner: the disc is on the board, its box is not."""
+    r = 3_050_000
+    arc = [
+        (r - round(r * math.cos(a)), r - round(r * math.sin(a)))
+        for a in (i * math.pi / 64 for i in range(33))
+    ]
+    board = Outline(Polygon(np.array([*arc, (10 * MM, 0), (10 * MM, 10 * MM), (0, 10 * MM)], dtype=np.int64)))
+    pad = dataclasses.replace(smd_pad("1", 0, 0, 6 * MM, 6 * MM), shape=PadShape(shape))
+    static, placement, _ = build([Part("H", 6 * MM, 6 * MM, r, r, pads=(pad,))], board)
+    vs, _ = run(HardOutline(), static, placement)
+    assert bool(vs) is fired

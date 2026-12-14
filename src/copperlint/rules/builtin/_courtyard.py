@@ -16,7 +16,13 @@ import numpy as np
 from numpy.typing import NDArray
 
 from copperlint import _native
-from copperlint.core.geometry import overlap_area, pad_box_on_board, penetration, to_board
+from copperlint.core.geometry import (
+    overlap_area,
+    pad_box_on_board,
+    pad_polygon_on_board,
+    penetration,
+    to_board,
+)
 from copperlint.core.model import BoardStatic, Footprint, Pad, PadKind, Polygon, Side
 
 EMPTY_BIG = 1 << 40
@@ -253,6 +259,7 @@ class ShapeCache:
         self.static = static
         self._rel: dict[tuple[int, int, int], RelShape] = {}
         self._pads: dict[tuple[int, int, int], tuple[tuple[tuple[int, ...], Rel], ...]] = {}
+        self._outlines: dict[tuple[int, int, int], tuple[tuple[tuple[int, ...], Rel], ...]] = {}
         self._reach: dict[int, int] = {}
 
     def rel(self, i: int, rot: int, side: int) -> RelShape:
@@ -288,6 +295,22 @@ class ShapeCache:
                 for p in fp.pads
             )
             self._pads[key] = hit
+        return [(sides, Piece(rel, x, y)) for sides, rel in hit]
+
+    def pad_outlines(
+        self, i: int, x: int, y: int, rot: int, side: int
+    ) -> list[tuple[tuple[int, ...], Piece]]:
+        """``pads`` with the true outline of round, oval, rounded and chamfered pads instead of the box
+        (custom and trapezoid pads stay boxes)."""
+        key = (i, rot, side)
+        hit = self._outlines.get(key)
+        if hit is None:
+            fp = self.static.footprints[i]
+            hit = tuple(
+                (pad_copper_sides(p, side), Rel(np.asarray(pad_polygon_on_board(p, 0, 0, rot, side).pts)))
+                for p in fp.pads
+            )
+            self._outlines[key] = hit
         return [(sides, Piece(rel, x, y)) for sides, rel in hit]
 
     def reach(self, i: int) -> int:

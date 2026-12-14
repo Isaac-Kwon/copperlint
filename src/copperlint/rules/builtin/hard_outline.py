@@ -3,12 +3,12 @@
 A footprint without any copper pad is judged by its non-plated holes, without holes by its mount-side
 courtyard (discriminators ``hole`` and ``body``); one with neither is not checked.
 
-Every copper pad (pad bounding boxes; non-plated holes carry no copper) is checked against the outline
-region, cut-outs counting as outside. The courtyard of a part with copper or holes that only overhangs the
-edge is not a hard finding: the soft rule EDGE-COURTYARD reports it. An approved anchor with an overhang
-allowance lets its part's pads
-extend that far beyond the edge. Pads inside a part's own edge tab (a card-edge connector's fingers) are not
-checked: they sit on the board material the tab adds, and HARD-EDGE-TAB puts the tab on the edge.
+Every copper pad (its outline, so a round pad's box corners do not count; non-plated holes carry no copper)
+is checked against the outline region, cut-outs counting as outside. The courtyard of a part with copper or
+holes that only overhangs the edge is not a hard finding: the soft rule EDGE-COURTYARD reports it. An approved
+anchor with an overhang allowance lets its part's pads extend that far beyond the edge. Pads inside a part's
+own edge tab (a card-edge connector's fingers) are not checked: they sit on the board material the tab adds,
+and HARD-EDGE-TAB puts the tab on the edge.
 """
 
 from __future__ import annotations
