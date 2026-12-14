@@ -171,7 +171,9 @@ def route_board(
     works: list[NetWork] = []
     pads: dict[str, int] = {}
     for i, n in enumerate(plan.nets):
-        on = frozenset(model.layer_index[name] for name in n.pour_layers)
+        # Only the last pour layer (the plane) joins a pad by itself. A pour on another layer is cut up by
+        # tracks, so its pads also drop to the plane.
+        on = frozenset(model.layer_index[name] for name in n.pour_layers[-1:])
         groups, pads[n.name] = _groups(static, obs, n, on)
         mask = sum(1 << li for li, b in enumerate(layers) if b in on)
         k = classes.index(keys[n.name])

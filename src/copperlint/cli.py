@@ -181,6 +181,48 @@ def _cmd_wire(ns: argparse.Namespace) -> int:
     return EXIT_HARD if drc is not None and not drc["clean"] else EXIT_CLEAN
 
 
+def _cmd_route(ns: argparse.Namespace) -> int:
+    from copperlint.pipeline import PipelineError
+    from copperlint.routing import pitch_from_mm, route_file
+    from copperlint.routing import summary_text as route_summary
+    from copperlint.solver.route import RouteOptions
+
+    def names(items: list[str] | None) -> tuple[str, ...]:
+        return tuple(n for item in items or [] for n in item.split(",") if n)
+
+    try:
+        options = RouteOptions(
+            nets=names(ns.nets) or None,
+            pour=names(ns.pour),
+            pour_layers=names(ns.pour_layers),
+            layers=names(ns.layers),
+            include_proposed=ns.include_proposed,
+            seed=ns.seed,
+            budget=ns.budget,
+            pitch=pitch_from_mm(ns.pitch),
+        )
+        outcome = route_file(
+            ns.board,
+            ns.out,
+            options=options,
+            fab=ns.fab,
+            intent=ns.intent,
+            refill=ns.refill,
+            verify_drc=ns.verify_drc,
+            lint_after=ns.lint,
+            result_path=ns.result,
+            overwrite_copy=ns.overwrite_copy,
+        )
+    except (PipelineError, ValueError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    sys.stdout.write(route_summary(outcome.result))
+    written = [outcome.out, outcome.result_path, *([outcome.dru_path] if outcome.dru_path else [])]
+    sys.stdout.write(f"wrote {', '.join(str(p) for p in written)}\n")
+    drc = outcome.result["body"].get("drc")
+    return EXIT_HARD if drc is not None and not drc["clean"] else EXIT_CLEAN
+
+
 def _cmd_refill(ns: argparse.Namespace) -> int:
     from copperlint.pipeline import PipelineError
     from copperlint.pouring import refill_board
@@ -343,6 +385,42 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="refill the zones of the copy with kicad-cli (on copperlint's own temporary copy)",
     )
     wi.add_argument("--overwrite-copy", action="store_true", help="replace an existing output copy")
+    ro = sub.add_parser("route", help="route a board with tracks, vias and pours; writes a separate copy")
+    ro.add_argument("board", type=Path)
+    ro.add_argument("-o", "--out", type=Path, required=True, help="path of the new .kicad_pcb copy")
+    ro.add_argument(
+        "--nets",
+        action="append",
+        metavar="all|NET[,NET...]",
+        help="nets to route (default: the intent's routing entries, else all)",
+    )
+    ro.add_argument(
+        "--pour", action="append", metavar="NET[,NET...]", help="also pour these nets (ground nets always)"
+    )
+    ro.add_argument(
+        "--pour-layers", action="append", metavar="LAYER[,...]", help="pour layers (default: last layer)"
+    )
+    ro.add_argument("--layers", action="append", metavar="LAYER[,...]", help="track layers (default all)")
+    ro.add_argument("--include-proposed", action="store_true", help="use proposed routing entries too")
+    ro.add_argument(
+        "--refill",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="refill the zones of the copy with kicad-cli (default on when it is found)",
+    )
+    ro.add_argument(
+        "--verify-drc",
+        action="store_true",
+        help="run kicad-cli DRC on input and copy; exit 1 on new findings",
+    )
+    ro.add_argument("--lint", action="store_true", help="also lint before and after")
+    ro.add_argument("--seed", type=int, default=0, help="recorded only")
+    ro.add_argument("--budget", type=int, default=0, help="cap on search expansions (default: none)")
+    ro.add_argument("--pitch", type=float, metavar="MM", help="grid pitch (default: from the rules)")
+    ro.add_argument("--fab", help="fab profile name or path")
+    ro.add_argument("--intent", type=Path, help="design intent YAML (routing entries)")
+    ro.add_argument("--result", type=Path, help="result file (default: <out>.route.json)")
+    ro.add_argument("--overwrite-copy", action="store_true", help="replace an existing output copy")
     rf = sub.add_parser("refill", help="refill every zone of a board with kicad-cli; writes a separate copy")
     rf.add_argument("board", type=Path)
     rf.add_argument("-o", "--out", type=Path, required=True, help="path of the new .kicad_pcb copy")
@@ -443,6 +521,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _cmd_place(ns)
     if ns.command == "wire":
         return _cmd_wire(ns)
+    if ns.command == "route":
+        return _cmd_route(ns)
     if ns.command == "refill":
         return _cmd_refill(ns)
     if ns.command == "pour":

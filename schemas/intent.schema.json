@@ -209,6 +209,11 @@
       "type": "array",
       "items": {"$ref": "#/$defs/layoutPattern"}
     },
+    "routing": {
+      "description": "What `copperlint route` routes and how: the nets in scope, per net method, layers, width and pour join, and single pad joins. Approved entries are binding; proposed ones count only with `--include-proposed` and never make a solid join.",
+      "type": "array",
+      "items": {"$ref": "#/$defs/routingEntry"}
+    },
     "attestations": {"type": "array", "items": {"$ref": "#/$defs/attestation"}}
   },
   "$defs": {
@@ -1082,6 +1087,71 @@
       "required": ["components"],
       "unevaluatedProperties": false,
       "properties": {"components": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/componentToken"}}}
+    },
+    "routingEntry": {
+      "allOf": [{"$ref": "#/$defs/entryBase"}],
+      "type": "object",
+      "required": ["scope"],
+      "unevaluatedProperties": false,
+      "properties": {
+        "scope": {
+          "description": "The union of the listed sets minus exclude_nets.",
+          "type": "object",
+          "additionalProperties": false,
+          "minProperties": 1,
+          "properties": {
+            "nets": {"anyOf": [{"const": "all"}, {"type": "array", "items": {"type": "string", "minLength": 1}}]},
+            "net_classes": {"description": "Ids of net_classes entries.", "type": "array", "items": {"$ref": "#/$defs/entryId"}},
+            "groups": {"description": "Placement group ids.", "type": "array", "items": {"type": "string", "minLength": 1}},
+            "exclude_nets": {"type": "array", "items": {"type": "string", "minLength": 1}}
+          }
+        },
+        "layers": {"description": "Track layers; default every copper layer.", "type": "array", "items": {"type": "string", "minLength": 1}},
+        "nets": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["net"],
+            "additionalProperties": false,
+            "properties": {
+              "net": {"type": "string", "minLength": 1},
+              "method": {"enum": ["trace", "pour", "auto"]},
+              "layers": {"type": "array", "items": {"type": "string", "minLength": 1}},
+              "width_mm": {"type": "number", "exclusiveMinimum": 0},
+              "critical": {"type": "boolean"},
+              "join": {"enum": ["thermal", "solid"]},
+              "spoke_width_mm": {"type": "number", "exclusiveMinimum": 0},
+              "reason": {"type": "string", "minLength": 1}
+            },
+            "if": {"required": ["join"], "properties": {"join": {"const": "solid"}}},
+            "then": {"required": ["reason"]}
+          }
+        },
+        "joins": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["pad", "join", "reason"],
+            "additionalProperties": false,
+            "properties": {
+              "pad": {"$ref": "#/$defs/pinToken"},
+              "join": {"enum": ["thermal", "solid", "none"]},
+              "spoke_width_mm": {"type": "number", "exclusiveMinimum": 0},
+              "reason": {"type": "string", "minLength": 1}
+            }
+          }
+        },
+        "params": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "grid_pitch_mm": {"type": "number", "minimum": 0.05},
+            "via_cost": {"type": "integer", "exclusiveMinimum": 0},
+            "iterations": {"type": "integer", "minimum": 1, "maximum": 200},
+            "budget": {"type": "integer", "minimum": 0}
+          }
+        }
+      }
     },
     "attestation": {
       "description": "A human's check of a MANUAL item at one state. Current only while the board's state hash equals state_hash.",

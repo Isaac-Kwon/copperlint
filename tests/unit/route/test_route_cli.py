@@ -1,0 +1,118 @@
+"""``copperlint route`` without KiCad: it writes only the copy and the result (and a rules file when a join
+asks for one), leaves the input alone, refuses unsafe targets and gives the same bytes twice."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+from jsonschema import Draft202012Validator, FormatChecker
+from route_cli_support import board_text
+
+from copperlint.cli import main
+from copperlint.io.kicad_file.kicad_cli import ENV_VAR
+from copperlint.io.kicad_file.reader import parse_board
+from copperlint.pipeline import PipelineError
+from copperlint.routing import route_file
+from copperlint.solver.route import RouteOptions
+
+ROOT = Path(__file__).resolve().parents[3]
+SCHEMA = json.loads((ROOT / "schemas" / "route.schema.json").read_text(encoding="utf-8"))
+
+
+def _valid(doc: dict[str, Any]) -> None:
+    Draft202012Validator.check_schema(SCHEMA)
+    errors = sorted(Draft202012Validator(SCHEMA, format_checker=FormatChecker()).iter_errors(doc), key=str)
+    assert not errors, "\n".join(f"{list(e.absolute_path)}: {e.message}" for e in errors)
+
+
+@pytest.fixture(autouse=True)
+def no_kicad(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(ENV_VAR, str(tmp_path / "missing" / "kicad-cli.exe"))
+
+
+@pytest.fixture
+def src(tmp_path: Path) -> Path:
+    d = tmp_path / "in"
+    d.mkdir()
+    p = d / "board.kicad_pcb"
+    p.write_bytes(board_text().encode("utf-8"))
+    return p
+
+
+def test_writes_only_the_copy_and_the_result(src: Path, tmp_path: Path) -> None:
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    before = (src.read_bytes(), src.stat().st_mtime_ns)
+    res = route_file(src, out_dir / "a.kicad_pcb")
+    assert (src.read_bytes(), src.stat().st_mtime_ns) == before
+    assert list(src.parent.iterdir()) == [src]
+    assert sorted(p.name for p in out_dir.iterdir()) == ["a.kicad_pcb", "a.kicad_pcb.route.json"]
+    assert res.dru_path is None
+    _valid(res.result)
+    b = res.result["body"]
+    nets = {n["net"]: n for n in b["nets"]}
+    assert nets["GND"]["method"] == "pour" and nets["GND"]["status"] == "poured_unverified"
+    assert nets["SIG"]["status"] == "routed" and nets["VCC"]["status"] == "routed"
+    assert b["counts"]["joins"] == {"thermal": 0, "solid": 0, "trace": 2}
+    back = parse_board(res.text)
+    assert [z.name for z in back.routing.zones] == ["copperlint:pour:GND:B.Cu"]
+    assert len(back.routing.tracks) == b["counts"]["tracks"]
+    assert len(back.routing.vias) == b["counts"]["vias"]
+
+    again = route_file(src, out_dir / "b.kicad_pcb")
+    assert again.text == res.text
+
+
+def test_a_solid_join_writes_the_rules_file(src: Path, tmp_path: Path) -> None:
+    intent = tmp_path / "intent.yaml"
+    entry = {
+        "id": "main",
+        "scope": {"nets": "all"},
+        "joins": [{"pad": "R2.2", "join": "solid", "reason": "carries the return current"}],
+        "provenance": {"by": "human"},
+        "status": "approved",
+    }
+    intent.write_text(
+        yaml.safe_dump({"schema": "copperlint/intent@0", "project": {"name": "t"}, "routing": [entry]}),
+        encoding="utf-8",
+    )
+    options = RouteOptions(pour_layers=("F.Cu",))
+    res = route_file(src, tmp_path / "o.kicad_pcb", intent=intent, options=options)
+    assert res.dru_path == tmp_path / "o.kicad_dru"
+    rules = res.dru_path.read_text(encoding="utf-8")
+    assert "A.Reference == 'R2' && A.Pad_Number == '2'" in rules
+    assert "(constraint zone_connection solid)" in rules
+    assert "(constraint min_resolved_spokes 2)" in rules
+    assert res.result["body"]["counts"]["joins"]["solid"] == 1
+
+
+def test_refuses_unsafe_targets(src: Path, tmp_path: Path) -> None:
+    with pytest.raises(PipelineError, match="input board"):
+        route_file(src, src)
+    out = tmp_path / "o.kicad_pcb"
+    out.write_text("x", encoding="utf-8")
+    with pytest.raises(PipelineError, match="--overwrite-copy"):
+        route_file(src, out)
+    with pytest.raises(PipelineError, match="private"):
+        route_file(src, ROOT / "private" / "o.kicad_pcb")
+    with pytest.raises(PipelineError, match="kicad_dru"):
+        route_file(src, src.with_suffix(".copy"))
+
+
+def test_command_line(src: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    out = tmp_path / "c.kicad_pcb"
+    assert main(["route", str(src), "-o", str(out), "--nets", "SIG", "--no-refill", "--lint"]) == 0
+    assert "routed 1 of 1 connections" in capsys.readouterr().out
+    assert main(["route", str(src), "-o", str(tmp_path / "d.kicad_pcb"), "--nets", "NOPE"]) == 2
+
+
+def test_with_two_pour_layers_surface_pads_still_drop_to_the_plane(src: Path, tmp_path: Path) -> None:
+    """A front pour is cut up by tracks, so it alone does not count as joining a pad."""
+    options = RouteOptions(pour_layers=("F.Cu", "B.Cu"))
+    res = route_file(src, tmp_path / "o.kicad_pcb", options=options)
+    back = parse_board(res.text)
+    assert len([v for v in back.routing.vias if v.net == "GND"]) == 2  # R2.2 and R3.2

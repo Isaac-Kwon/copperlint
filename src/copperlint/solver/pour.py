@@ -60,7 +60,7 @@ from copperlint.rules.builtin._mixed import expand_nets
 from copperlint.rules.builtin._soft_common import approved, convex_hull, poses
 from copperlint.rules.builtin.part_ad import cy_polys
 from copperlint.rules.tokens import resolve_token
-from copperlint.solver.wire import WireRules, _Obstacles  # pyright: ignore[reportPrivateUsage]
+from copperlint.solver.wire import Obstacles, WireRules
 
 Pt = tuple[int, int]
 Box = tuple[int, int, int, int]
@@ -582,7 +582,7 @@ def plan_stitching(
 ) -> StitchPlan:
     """Stitching vias of ``settings.net`` (see the module docstring)."""
     model = CopperModel(static, placement, routing)
-    obs = _Obstacles(static, placement, routing, model, rules)
+    obs = Obstacles(static, placement, routing, model, rules)
     net = settings.net
     pour_layers = [li for name in settings.layers if (li := model.layer_of(name)) is not None]
     copper = model.layers

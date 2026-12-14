@@ -50,6 +50,7 @@ LIST_KINDS: Final = (
     "ldos",
     "decap_requirements",
     "layout_patterns",
+    "routing",
 )
 SINGLETON_KINDS: Final = ("board", "decap")
 RULES_KIND: Final = "rules"
@@ -142,6 +143,7 @@ TOKEN_SPECS: Final[dict[str, tuple[_Spec, ...]]] = {
         (("loads", "*"), "pin"),
     ),
     "decap_requirements": ((("ic",), "tok"),),
+    "routing": ((("joins", "*", "pad"), "pin"),),
     "layout_patterns": (
         (("channels", "*", "parts", "*"), "tok"),
         (("links", "*", "from"), "pin"),
@@ -192,6 +194,9 @@ SET_FIELDS: Final = frozenset(
         "digital_ground_nets",
         "forbid",
         "layers",
+        "exclude_nets",
+        "net_classes",
+        "groups",
     }
 )
 """List fields whose order carries no meaning (compared sorted)."""

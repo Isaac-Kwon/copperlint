@@ -383,6 +383,19 @@ layout_patterns:                 # repeated and ordered layouts: a channel array
       - {from: /s2/u.DOUT, to: /s3/u.DIN}
     array: adc
 
+routing:                         # what `copperlint route` does with the nets
+  - id: main
+    scope: {nets: all, exclude_nets: [NC_TEST]}
+    layers: [F.Cu, B.Cu]
+    nets:
+      - {net: GND, method: pour, layers: [B.Cu]}
+      - {net: +3V3, width_mm: 0.4}
+    joins:
+      - {pad: J_USB.SH, join: solid, reason: "shield tab carries the ESD current"}
+    params: {iterations: 30}
+    provenance: {by: human}
+    status: approved
+
 locks:
   - id: LOCK_HOLES
     components: [MH1]

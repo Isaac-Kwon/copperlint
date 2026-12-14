@@ -13,7 +13,7 @@ from copperlint.intent.lint import loads_intent
 ROOT = Path(__file__).resolve().parents[2]
 SCHEMAS = ROOT / "schemas"
 EXAMPLES = SCHEMAS / "examples"
-KINDS = ("facts", "intent", "fab", "report", "approval-policy", "flow", "flow-state", "assembly")
+KINDS = ("facts", "intent", "fab", "report", "approval-policy", "flow", "flow-state", "assembly", "route")
 
 
 def load_schema(kind: str) -> dict[str, Any]:
