@@ -10,6 +10,11 @@ cannot be changed by the model.
 
 Board data goes only to the endpoint the person configured. The last requests are kept in memory and
 can be read back (``sent``); the API key is never part of them.
+
+Model per flow stage (the window setting ``chat.stage_models``): a chat may use another model for each flow
+stage. Flow and ask chats follow the board's current stage; planner, placer and assembler chats use the
+current stage when it is one of their role's stages, else their role's home stage. Every switch is
+announced with the endpoint it sends to.
 """
 
 from __future__ import annotations
@@ -48,6 +53,7 @@ from copperlint.chat.providers import (
 )
 from copperlint.daemon.errors import ServiceError
 from copperlint.daemon.service import Daemon
+from copperlint.flow.model import STAGES
 from copperlint.mcp import prompts, schemas
 from copperlint.mcp.protocol import INSTRUCTIONS
 from copperlint.mcp.tools import McpSession, ToolEnv, call_tool
@@ -141,6 +147,17 @@ FLOW_STAGE_NOTE = (
     "\n\nYour tools are those of the board's current flow stage (get_flow current). When a stage is done, "
     "the next request offers the tools of the next stage."
 )
+ROLE_STAGES: dict[str, tuple[str, ...]] = {
+    "planner": ("parts", "outline", "fab", "datasheets", "plan", "approve"),
+    "assembler": ("assemble",),
+    "placer": ("place", "refine", "edges", "check"),
+}
+"""The flow stages whose model a role chat takes while the board is at that stage. A planner chat during
+``assemble`` keeps its home stage's model: the assembly plan is not written by the assemble stage's model."""
+ROLE_HOME: dict[str, str] = {"planner": "plan", "assembler": "assemble", "placer": "place"}
+"""The stage whose model a role chat uses when the board is at a stage of another role."""
+STAGE_MODEL_FIELDS = ("provider", "endpoint", "model", "num_ctx", "think", "allow_http", "api_key_env")
+"""What one stage entry of ``chat.stage_models`` may hold: no key text is saved, only a variable name."""
 HIDDEN_ARGS = ("session", "allow_hard_increase", "source")
 """Never offered to the chat model: the session is fixed, a chat never asks to raise HARD, and only the
 harness says who answered a step (``source``)."""
@@ -181,6 +198,9 @@ class ChatSettings:
     """Assembler: ``choice`` (a numbered menu, no tool list) or ``tools``."""
     max_steps: int | None = None
     """Assembler: steps per run (1..1000); ``None`` runs to the end."""
+    stage_models: bool = True
+    """Use the model of the flow stage (setting ``chat.stage_models``) where one is set; off: always this
+    chat's own model."""
 
     def provider_config(self) -> ProviderConfig:
         return ProviderConfig(
@@ -261,6 +281,11 @@ class ChatSettings:
         key_env = text("api_key_env", 128)
         if key_env and not key_env.replace("_", "").isalnum():
             raise ServiceError("invalid_arguments", "api_key_env must be an environment variable name")
+        stage_models = doc.get("stage_models", True)
+        if stage_models is None:
+            stage_models = True
+        if not isinstance(stage_models, bool):
+            raise ServiceError("invalid_arguments", "stage_models must be true or false")
         return ChatSettings(
             provider=provider,
             model=model,
@@ -276,7 +301,97 @@ class ChatSettings:
             show_default=show_default,
             answer_mode=answer_mode,
             max_steps=max_steps,
+            stage_models=stage_models,
         )
+
+
+# ---- model per flow stage ----------------------------------------------------------------------------
+
+
+def parse_stage_models(value: Any) -> dict[str, JsonDict]:
+    """Check the setting ``chat.stage_models`` (flow stage -> provider, endpoint, model, ...) and return it
+    normalised: only the fields given, stages in flow order. An empty or ``null`` entry is dropped."""
+    if not isinstance(value, dict):
+        raise ServiceError("invalid_arguments", "chat.stage_models must be an object of flow stage: model")
+    table: dict[str, Any] = dict(value)  # pyright: ignore[reportUnknownArgumentType]
+    out: dict[str, JsonDict] = {}
+    for stage in table:
+        if stage not in STAGES:
+            raise ServiceError(
+                "invalid_arguments",
+                f"chat.stage_models: unknown flow stage {stage!r}; stages: {', '.join(STAGES)}",
+            )
+    for stage in STAGES:
+        raw = table.get(stage)
+        if raw is None or raw == {}:
+            continue
+        if not isinstance(raw, dict):
+            raise ServiceError("invalid_arguments", f"chat.stage_models.{stage} must be an object")
+        entry: dict[str, Any] = dict(raw)  # pyright: ignore[reportUnknownArgumentType]
+        if "api_key" in entry:
+            raise ServiceError(
+                "invalid_arguments",
+                f"chat.stage_models.{stage}: an API key is never saved; name an environment variable "
+                "(api_key_env), or use the chat's own service, whose key the stage then shares",
+            )
+        extra = sorted(k for k in entry if k not in STAGE_MODEL_FIELDS)
+        if extra:
+            raise ServiceError(
+                "invalid_arguments",
+                f"chat.stage_models.{stage}: unknown fields {', '.join(extra)}; allowed: "
+                f"{', '.join(STAGE_MODEL_FIELDS)}",
+            )
+        try:
+            s = ChatSettings.parse(entry)
+        except ServiceError as exc:
+            raise ServiceError(exc.code, f"chat.stage_models.{stage}: {exc.message}") from None
+        if stage == "assemble" and s.provider == "ollama" and s.num_ctx < ASM_MIN_NUM_CTX:
+            raise ServiceError(
+                "invalid_arguments",
+                f"chat.stage_models.assemble: num_ctx must be at least {ASM_MIN_NUM_CTX} for assembly steps",
+            )
+        norm: JsonDict = {"provider": s.provider, "model": s.model}
+        if s.endpoint:
+            norm["endpoint"] = s.endpoint
+        if "num_ctx" in entry and entry["num_ctx"] is not None:
+            norm["num_ctx"] = s.num_ctx
+        if s.think is not None:
+            norm["think"] = s.think
+        if s.allow_http:
+            norm["allow_http"] = True
+        if s.api_key_env:
+            norm["api_key_env"] = s.api_key_env
+        out[stage] = norm
+    return out
+
+
+def stage_of(role: str, current: str | None) -> str | None:
+    """The flow stage whose model a chat of ``role`` uses while the board is at ``current`` (``None``: the
+    chat's own model)."""
+    if role in ROLE_STAGES:
+        return current if current in ROLE_STAGES[role] else ROLE_HOME[role]
+    return current if current in STAGES else None
+
+
+def stage_settings(base: ChatSettings, entry: Mapping[str, Any]) -> ChatSettings:
+    """The chat's settings with a stage entry's service and model. The key typed for the chat goes along only
+    to the same service at the same endpoint; elsewhere the entry's variable, or the service's usual one, is
+    read."""
+    provider = str(entry["provider"])
+    endpoint = entry.get("endpoint") or None
+    key_env = entry.get("api_key_env") or None
+    same = provider == base.provider and endpoint == (base.endpoint or None)
+    return dataclasses.replace(
+        base,
+        provider=provider,
+        model=str(entry["model"]),
+        endpoint=endpoint,
+        num_ctx=int(entry.get("num_ctx") or DEFAULT_NUM_CTX),
+        think=entry.get("think"),
+        allow_http=bool(entry.get("allow_http", False)),
+        api_key=base.api_key if same else "",
+        api_key_env=key_env or (base.api_key_env if same else None),
+    )
 
 
 # ---- tools offered to the model --------------------------------------------------------------------
@@ -420,6 +535,26 @@ class Chat:
     stop: threading.Event = field(default_factory=threading.Event)
     lock: threading.Lock = field(default_factory=threading.Lock)
     thread: threading.Thread | None = None
+    own: ChatProvider | None = None
+    """The provider of the chat's own settings (``provider`` is the one in use now)."""
+    eff: ChatSettings | None = None
+    """The settings in use now: the chat's own, or those of the stage entry (``model_stage``)."""
+    model_stage: str | None = None
+    """The flow stage whose model is in use; ``None``: the chat's own model."""
+    model_key: str = ""
+    """The stage entry in use, as JSON (empty: the chat's own model)."""
+    providers: dict[str, ChatProvider] = field(default_factory=lambda: {})
+    """Providers of stage entries this chat has used, by entry JSON."""
+
+    def __post_init__(self) -> None:
+        if self.own is None:
+            self.own = self.provider
+        if self.eff is None:
+            self.eff = self.settings
+
+    def now(self) -> ChatSettings:
+        """The settings of the model in use now."""
+        return self.eff or self.settings
 
     def add(self, msg: JsonDict) -> int:
         with self.lock:
@@ -446,23 +581,26 @@ class Chat:
 
     def summary(self) -> JsonDict:
         s = self.settings
+        e = self.now()
         return {
             "chat": self.id,
             "session": self.session,
             "title": self.title(),
-            "provider": s.provider,
+            "provider": e.provider,
             "model": self.provider.model,
             "endpoint": self.provider.endpoint,
             "local": self.provider.transport == "local",
             "transport": self.provider.transport,
             "role": s.role,
-            "num_ctx": s.num_ctx if s.provider == "ollama" else None,
+            "num_ctx": e.num_ctx if e.provider == "ollama" else None,
+            "model_stage": self.model_stage,
+            "stage_models": s.stage_models,
             "status": self.status,
             "messages": len(self.messages),
             "usage": {"in": self.tokens_in, "out": self.tokens_out, "requests": self.requests},
             "egress": self.egress(),
             "job_cap_s": s.job_cap_s,
-            "think": s.think if s.provider == "ollama" else None,
+            "think": e.think if e.provider == "ollama" else None,
             "jobs": [
                 {"job": r.job, "kind": r.kind, "status": r.view.get("status", "running")}
                 for r in list(self.jobs.values())
@@ -503,6 +641,15 @@ def fit_context(messages: Sequence[JsonDict], budget_tokens: int, keep_last: int
             if total() <= budget_tokens:
                 break
     return out
+
+
+def _transport_text(transport: str) -> str | None:
+    """How board data travels to an endpoint, for a notice (``None``: it stays on this machine)."""
+    return {
+        "tailnet": " over your Tailscale network (encrypted by Tailscale)",
+        "https": " over https",
+        "http": " over plain http: unencrypted, readable on the network between",
+    }.get(transport)
 
 
 def explain(provider: ChatProvider, message: str) -> str:
@@ -611,28 +758,30 @@ class ChatManager:
             ms.touched.add(sid)
             chat = Chat(cid, sid, settings, provider, ms, now)
             self._offer(chat)
+            self._use_model(chat, announce=False)  # a bad stage entry refuses the chat before it exists
             if settings.role == "assembler":
                 chat.run = self._new_run(chat)
             self._chats[cid] = chat
         self.daemon.mcp_sessions.update(ms.id, ms.accounting(now))
-        how = {
-            "tailnet": " over your Tailscale network (encrypted by Tailscale)",
-            "https": " over https",
-            "http": " over plain http: unencrypted, readable on the network between",
-        }.get(provider.transport)
+        p = chat.provider
+        how = _transport_text(p.transport)
+        staged = f"; the model of the stage {chat.model_stage}" if chat.model_stage else ""
         if how is not None:
-            text = f"Board data in this chat is sent to {provider.endpoint}{how} ({provider.model})."
+            text = f"Board data in this chat is sent to {p.endpoint}{how} ({p.model}{staged})."
             chat.add({"role": "notice", "text": text})
-        low = settings.provider == "ollama"
-        if settings.role == "assembler" and low and settings.num_ctx < ASM_WARN_NUM_CTX:
+        elif chat.model_stage:
+            chat.add({"role": "notice", "text": self._model_text(chat)})
+        e = chat.now()
+        low = e.provider == "ollama"
+        if settings.role == "assembler" and low and e.num_ctx < ASM_WARN_NUM_CTX:
             chat.add(
                 {
                     "role": "notice",
                     "kind": "warning",
-                    "text": f"num_ctx {settings.num_ctx} is small; use {ASM_WARN_NUM_CTX} or more.",
+                    "text": f"num_ctx {e.num_ctx} is small; use {ASM_WARN_NUM_CTX} or more.",
                 }
             )
-        if settings.role == "planner" and low and settings.num_ctx < PLANNER_WARN_NUM_CTX:
+        if settings.role == "planner" and low and e.num_ctx < PLANNER_WARN_NUM_CTX:
             chat.add(
                 {
                     "role": "notice",
@@ -720,7 +869,8 @@ class ChatManager:
 
     # ---- the assembler run
     def _new_run(self, chat: Chat) -> AssemblerRun:
-        s = chat.settings
+        """The run keeps the model it starts with (the assemble stage's, when one is set)."""
+        s = chat.now()
 
         def ask(system: str, messages: list[JsonDict], step_id: str) -> ChatReply:
             try:
@@ -855,11 +1005,52 @@ class ChatManager:
         chat.stage_tools = on
         return chat.ops
 
+    def _current_stage(self, chat: Chat) -> str | None:
+        try:
+            current = self.daemon.get_session(chat.session).flow().get("current")
+        except Exception:  # noqa: BLE001 - no flow (a report): no stage
+            return None
+        return current if isinstance(current, str) else None
+
+    def _use_model(self, chat: Chat, *, announce: bool = True) -> None:
+        """Point the chat at the model for its stage now (setting ``chat.stage_models``); a switch is
+        announced with where board data now goes. A stage entry that cannot be used raises."""
+        table: Mapping[str, JsonDict] = (
+            self.daemon.config.chat_stage_models if chat.settings.stage_models else {}
+        )
+        stage = stage_of(chat.settings.role, self._current_stage(chat)) if table else None
+        entry = table.get(stage) if stage is not None else None
+        key = json.dumps(entry, sort_keys=True) if entry else ""
+        if key == chat.model_key:
+            return
+        if entry is None or stage is None:
+            provider, eff, stage = chat.own or chat.provider, chat.settings, None
+        else:
+            eff = stage_settings(chat.settings, entry)
+            provider = chat.providers.get(key)
+            if provider is None:
+                try:
+                    provider = self._provider(eff, True)
+                except ServiceError as exc:
+                    raise ServiceError(exc.code, f"the model of the stage {stage}: {exc.message}") from None
+                chat.providers[key] = provider
+        chat.provider, chat.eff, chat.model_key, chat.model_stage = provider, eff, key, stage
+        if announce:
+            chat.add({"role": "notice", "text": self._model_text(chat)})
+
+    def _model_text(self, chat: Chat) -> str:
+        p = chat.provider
+        how = _transport_text(p.transport) or " on this machine"
+        if chat.model_stage is None:
+            return f"This chat now uses its own model {p.model} at {p.endpoint}{how}."
+        return f"The stage {chat.model_stage}: this chat now uses {p.model} at {p.endpoint}{how}."
+
     def _budget_tokens(self, chat: Chat) -> int:
         if self.budgets.context_tokens:
             return self.budgets.context_tokens
-        if chat.settings.provider == "ollama":
-            return max(1024, int(chat.settings.num_ctx * 0.7))
+        e = chat.now()
+        if e.provider == "ollama":
+            return max(1024, int(e.num_ctx * 0.7))
         return 100_000
 
     def _turn(self, chat: Chat) -> None:
@@ -876,6 +1067,7 @@ class ChatManager:
                     system += FLOW_STAGE_NOTE
                 if before and chat.ops != before and chat.settings.role == "flow" and chat.stage_tools:
                     chat.add({"role": "notice", "text": self._offer_text(chat)})
+                self._use_model(chat)
                 if chat.stop.is_set():
                     self._stopped(chat)
                     return
@@ -953,7 +1145,14 @@ class ChatManager:
                     chat.tokens_out += reply.output_tokens
                 size = int(req.get("bytes") or 0) or len(json.dumps(req.get("body", {})).encode("utf-8"))
                 chat.bytes_out += size
-                row: JsonDict = {"request": chat.requests, **req, "bytes": size}
+                row: JsonDict = {
+                    "request": chat.requests,
+                    **req,
+                    "bytes": size,
+                    "model": chat.provider.model,
+                    "endpoint": chat.provider.endpoint,
+                    "stage": chat.model_stage,
+                }
                 if step_id is not None:
                     row["step_id"] = step_id
                 chat.sent.append(row)

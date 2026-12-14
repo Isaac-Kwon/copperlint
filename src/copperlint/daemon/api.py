@@ -861,8 +861,9 @@ def _chat_settings(req: Request, *, need_model: bool = True) -> ChatSettings:
 def _chat_presets(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
     from copperlint.chat.manager import ROLES
     from copperlint.chat.providers import PRESETS
+    from copperlint.flow.model import STAGES
 
-    return Response.json({"presets": list(PRESETS), "roles": list(ROLES)})
+    return Response.json({"presets": list(PRESETS), "roles": list(ROLES), "stages": list(STAGES)})
 
 
 def _chat_models(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:

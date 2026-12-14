@@ -153,6 +153,15 @@ input[type=text]:disabled { opacity: .5; }
 .chat-setup textarea, .chat-input textarea { width: 100%; box-sizing: border-box; font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 4px 8px; resize: vertical; }
 .chat-setup input[type=number], .chat-setup input[type=password] { font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 2px 8px; min-height: var(--row); }
 .chat-model { display: flex; gap: 6px; align-items: flex-end; }
+.chat-stages { margin: 4px 0; }
+.chat-stages > summary { cursor: pointer; padding: 3px 0; }
+.chat-stage-rows { display: flex; flex-direction: column; gap: 6px; }
+.chat-stage { display: flex; flex-direction: column; gap: 3px; padding-bottom: 6px; border-bottom: 1px solid var(--border); }
+.chat-stage-head, .chat-stage-more { display: flex; flex-wrap: wrap; gap: 4px 6px; align-items: center; }
+.chat-stage-head > span { flex: 1 1 9em; }
+.chat-stage-head > select { flex: 1 1 10em; min-width: 0; }
+.chat-stage-more > input[type=text] { flex: 1 1 11em; min-width: 0; }
+.chat-stage-more > input[type=number] { flex: 0 0 7.5em; min-width: 0; }
 .chat-model button { margin-bottom: 6px; }
 .chat-log { flex: 1; min-height: 120px; overflow: auto; display: flex; flex-direction: column; gap: 6px; padding: 2px; }
 .msg { border-radius: var(--radius); padding: 5px 8px; white-space: pre-wrap; overflow-wrap: anywhere; border: 1px solid var(--border); }

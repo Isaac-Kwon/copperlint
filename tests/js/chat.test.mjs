@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { chatArgsText, chatExtras, chatNoticeExtra, chatQuick, chatResultText, chatRoleOptions, chatRunButtons, chatStepView, endpointKind, isLocalEndpoint } from "../../src/copperlint/dashboard/static/pure.js";
+import { chatArgsText, chatExtras, chatNoticeExtra, chatQuick, chatResultText, chatRoleOptions, chatRunButtons, chatStepView, endpointKind, isLocalEndpoint, stageModelRows, stageModelTable } from "../../src/copperlint/dashboard/static/pure.js";
 
 test("local endpoint detection", () => {
   assert.ok(isLocalEndpoint("http://127.0.0.1:11434"));
@@ -103,4 +103,39 @@ test("the assemble quick buttons start an assembler chat from another role", () 
   const flow = { current: "assemble" };
   assert.ok(chatQuick(flow, "placer").some((q) => q.start === "assembler"));
   assert.ok(chatQuick(flow, "assembler").every((q) => !q.start || q.start !== "assembler"));
+});
+
+const PRESETS = [
+  { id: "ollama", label: "Ollama", provider: "ollama", endpoint: "http://127.0.0.1:11434" },
+  { id: "lmstudio", label: "LM Studio", provider: "openai", endpoint: "http://127.0.0.1:1234/v1" },
+  { id: "claude", label: "Claude", provider: "anthropic", endpoint: "https://api.anthropic.com", key_env: "ANTHROPIC_API_KEY", model: "claude-x" },
+];
+
+test("the model per stage table reads the saved setting, one row per flow stage", () => {
+  const table = {
+    plan: { provider: "anthropic", model: "claude-x", api_key_env: "ANTHROPIC_API_KEY" },
+    assemble: { provider: "ollama", endpoint: "http://100.64.0.7:11434", model: "asm-3b", num_ctx: 8192 },
+  };
+  const rows = stageModelRows(table, ["plan", "assemble", "place"], PRESETS);
+  assert.deepEqual(rows.map((r) => [r.stage, r.preset, r.model]), [["plan", "claude", "claude-x"], ["assemble", "ollama", "asm-3b"], ["place", "", ""]]);
+  assert.equal(rows[1].endpoint, "http://100.64.0.7:11434");
+  assert.equal(rows[1].numCtx, "8192");
+  assert.equal(rows[0].name, "Plan (design intent)");
+  assert.deepEqual(stageModelRows(null, null, PRESETS), []);
+});
+
+test("the model per stage table is saved without empty rows and with the service's key variable", () => {
+  const rows = [
+    { stage: "plan", preset: "claude", endpoint: "https://api.anthropic.com", model: " claude-x ", numCtx: "" },
+    { stage: "assemble", preset: "ollama", endpoint: "http://100.64.0.7:11434", model: "asm-3b", numCtx: "1024" },
+    { stage: "place", preset: "", endpoint: "", model: "kept out", numCtx: "" },
+    { stage: "refine", preset: "lmstudio", endpoint: "", model: "", numCtx: "" },
+  ];
+  assert.deepEqual(stageModelTable(rows, PRESETS), {
+    plan: { provider: "anthropic", model: "claude-x", endpoint: "https://api.anthropic.com", api_key_env: "ANTHROPIC_API_KEY" },
+    assemble: { provider: "ollama", model: "asm-3b", endpoint: "http://100.64.0.7:11434", num_ctx: 2048 },
+  });
+  // read back, the same table
+  const back = stageModelRows(stageModelTable(rows, PRESETS), ["plan", "assemble"], PRESETS);
+  assert.deepEqual(back.map((r) => r.preset), ["claude", "ollama"]);
 });

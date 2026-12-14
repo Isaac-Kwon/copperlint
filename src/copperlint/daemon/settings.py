@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
@@ -32,6 +32,19 @@ class Setting:
     choices: tuple[str, ...] = ()
     """For a text setting; empty for a boolean one."""
     description: str = ""
+    check: Callable[[Any], Any] | None = None
+    """For a structured setting (``kind`` ``table``): checks and normalises the value, raises
+    ``ServiceError``. The Settings dialog does not list such a setting; another panel edits it."""
+
+    @property
+    def kind(self) -> str:
+        return "table" if self.check is not None else "choice" if self.choices else "bool"
+
+
+def _stage_models(value: Any) -> Any:
+    from copperlint.chat.manager import parse_stage_models  # the chat imports the daemon: import late
+
+    return parse_stage_models(value)
 
 
 USER_SETTINGS: Final = (
@@ -72,6 +85,19 @@ USER_SETTINGS: Final = (
         "The language of the copperlint window. auto: the system language when the window has it, else "
         "English. en: English. ko: Korean. The window reloads to apply it.",
     ),
+    Setting(
+        "chat.stage_models",
+        "chat_stage_models",
+        {},
+        (),
+        "The model of each flow stage in the AI chat: flow stage -> provider, endpoint, model (and num_ctx, "
+        "think, allow_http, api_key_env). Flow and Ask chats follow the board's current stage; Planner, "
+        "Placer and Assembler chats use the current stage when it is theirs, else their home stage (plan, "
+        "place, assemble). A stage with no entry uses the chat's own model. No API key is saved: a stage "
+        "on the chat's own service and endpoint shares the chat's key, others read api_key_env. Edited in "
+        "the AI chat panel; applies from the next model request.",
+        _stage_models,
+    ),
 )
 BY_KEY: Final = {s.key: s for s in USER_SETTINGS}
 
@@ -81,6 +107,8 @@ def path(paths: Paths) -> Path:
 
 
 def _check(s: Setting, value: Any) -> Any:
+    if s.check is not None:
+        return s.check(value)
     if s.choices:
         if not isinstance(value, str) or value not in s.choices:
             raise ServiceError("invalid_arguments", f"{s.key} must be one of {', '.join(s.choices)}")
@@ -122,6 +150,7 @@ def view(paths: Paths, config: Config) -> dict[str, Any]:
                 "value": getattr(config, s.attr),
                 "default": s.default,
                 "choices": list(s.choices) or None,
+                "kind": s.kind,
                 "saved": s.key in saved,
                 "description": s.description,
             }

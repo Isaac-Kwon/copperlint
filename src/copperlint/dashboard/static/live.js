@@ -7,7 +7,7 @@ import { initTools, openTool, useCurrentPlacement } from "./tools.js";
 import { daemonHostResult, daemonView, settingsRows } from "./toolsview.js";
 import {
   COLUMNS, PAGE_SIZE, REPORT_PAGE, MAX_REPORT_PAGES, accountingRow, boxOnPicture, chatArgsText,
-  bulkBanner, chatExtras, chatJobTarget, chatNoticeExtra, chatQuick, chatRoleOptions, chatRunButtons, chatStepView, chatResultText, flowNextText, jobLines, connectionView, controlsState, endpointKind,
+  bulkBanner, chatExtras, stageModelRows, stageModelTable, chatJobTarget, chatNoticeExtra, chatQuick, chatRoleOptions, chatRunButtons, chatStepView, chatResultText, flowNextText, jobLines, connectionView, controlsState, endpointKind,
   personAnswerError, personAnswers, personAnswersLive, personDefault, loginNotice, loginRows,
   distinctRules, errorText, filterViolations, flowView, freshView, fmt, hitTest, jobLine, logEntryLine, lowMovable, newModel, overlayLayerOptions, pageOf,
   reduce, resultText, scoreView, selectedRowIds, sessionFromSearch, sessionLabel, sortViolations, trendLabel,
@@ -2177,6 +2177,8 @@ const CH = {
   sentAt: 0,
   sessionOf: null,
   presets: [], // services offered, from the daemon
+  stages: [], // the flow stages, from the daemon
+  stageRows: [], // the "Model per flow stage" table being edited
   sentStep: "", // the step whose requests the "What was sent" window lists; empty: all
   sending: false, // a message is on its way (a second Enter must not send it twice)
   waiting: null, // the latest needs_person item: the step the run waits at, for "Let copperlint decide"
@@ -2205,6 +2207,7 @@ function saveChatPrefs() {
     instructions: $("chat-instr").value,
     showDefault: $("chat-showdef").checked,
     maxSteps: $("chat-maxsteps").value,
+    useStages: $("chat-usestages").checked,
   };
   try {
     localStorage.setItem(CHAT_KEY, JSON.stringify(p));
@@ -2259,6 +2262,7 @@ function chatSettings() {
     model: $("chat-model").value.trim(),
     role: $("chat-role").value,
     instructions: $("chat-instr").value.trim(),
+    stage_models: $("chat-usestages").checked,
   };
   if (!$("chat-httprow").hidden && $("chat-http").checked) s.allow_http = true;
   Object.assign(s, chatExtras({ role: s.role, provider: p.provider, jobCap: $("chat-cap").value, think: $("chat-think").value, showDefault: $("chat-showdef").checked, maxSteps: $("chat-maxsteps").value }));
@@ -2638,7 +2642,93 @@ async function buildChat() {
   if (prefs.instructions) $("chat-instr").value = prefs.instructions;
   if (prefs.showDefault === false) $("chat-showdef").checked = false;
   if (prefs.maxSteps) $("chat-maxsteps").value = String(prefs.maxSteps);
+  if (prefs.useStages === false) $("chat-usestages").checked = false;
   renderChatSetup();
+  CH.stages = doc?.stages ?? [];
+  await loadStageModels();
+}
+
+// ---- model per flow stage (window setting chat.stage_models) ---------------------------------------------
+
+async function loadStageModels() {
+  let table = {};
+  try {
+    const doc = await api.settings();
+    table = doc.settings?.find((s) => s.key === "chat.stage_models")?.value ?? {};
+  } catch { /* an older daemon, or not the window's login: the table stays empty */ }
+  CH.stageRows = stageModelRows(table, CH.stages, CH.presets);
+  renderStageRows();
+}
+
+function renderStageRows() {
+  const box = clear($("chat-stage-rows"));
+  $("chat-stages").hidden = !CH.stages.length;
+  for (const r of CH.stageRows) {
+    const listId = `chat-stage-models-${r.stage}`;
+    const sel = el("select", { "aria-label": t("chat.stage-service", "Service for {stage}", { stage: r.name }) },
+      el("option", { value: "", text: t("chat.stage-own", "The chat's own model") }),
+      ...CH.presets.map((p) => el("option", { value: p.id, text: p.label })));
+    sel.value = r.preset;
+    const ep = el("input", { type: "text", autocomplete: "off", spellcheck: "false", "aria-label": t("chat.stage-endpoint", "Endpoint for {stage}", { stage: r.name }) });
+    ep.value = r.endpoint;
+    const model = el("input", { type: "text", list: listId, autocomplete: "off", spellcheck: "false", "aria-label": t("chat.stage-model", "Model for {stage}", { stage: r.name }) });
+    model.value = r.model;
+    const ctx = el("input", { type: "number", min: "2048", max: "1048576", step: "1024", placeholder: "num_ctx", "aria-label": t("chat.stage-ctx", "Context length for {stage}", { stage: r.name }) });
+    ctx.value = r.numCtx;
+    const load = el("button", { type: "button", text: t("chat.load-models", "Load models") });
+    const more = el("div", { class: "chat-stage-more" }, ep, model, ctx, load, el("datalist", { id: listId }));
+    const show = () => {
+      const p = CH.presets.find((x) => x.id === sel.value);
+      more.hidden = !p;
+      ctx.hidden = !p || p.provider !== "ollama";
+    };
+    sel.addEventListener("change", () => {
+      const p = CH.presets.find((x) => x.id === sel.value);
+      r.preset = sel.value;
+      r.endpoint = ep.value = p ? p.endpoint || "" : "";
+      r.model = model.value = p ? p.model || "" : "";
+      show();
+    });
+    ep.addEventListener("input", () => { r.endpoint = ep.value; });
+    model.addEventListener("input", () => { r.model = model.value; });
+    ctx.addEventListener("input", () => { r.numCtx = ctx.value; });
+    load.addEventListener("click", async () => {
+      const entry = stageModelTable([{ ...r, model: "-" }], CH.presets)[r.stage];
+      if (!entry) return;
+      load.disabled = true;
+      try {
+        const doc = await api.chatModels({ ...entry, model: "" });
+        const list = $(listId);
+        clear(list);
+        for (const m of doc.models) list.append(el("option", { value: m }));
+        toast(doc.models.length ? t("chat.models-found", "{n} models at {endpoint}", { n: doc.models.length, endpoint: doc.endpoint }) : t("chat.models-none", "No models at {endpoint}", { endpoint: doc.endpoint }));
+      } catch (e) {
+        toast(errorText(e), true);
+      } finally {
+        load.disabled = false;
+      }
+    });
+    show();
+    ep.placeholder = t("chat.endpoint", "Endpoint");
+    model.placeholder = t("chat.model", "Model");
+    box.append(el("div", { class: "chat-stage" }, el("div", { class: "chat-stage-head" }, el("span", { text: r.name }), sel), more));
+  }
+}
+
+async function saveStageModels() {
+  const btn = $("chat-stages-save");
+  btn.disabled = true;
+  try {
+    const doc = await api.settingsSet({ "chat.stage_models": stageModelTable(CH.stageRows, CH.presets) });
+    const table = doc.settings?.find((s) => s.key === "chat.stage_models")?.value ?? {};
+    CH.stageRows = stageModelRows(table, CH.stages, CH.presets);
+    renderStageRows();
+    toast(t("chat.stages-saved", "Stage models saved: {n} stages have their own model.", { n: Object.keys(table).length }));
+  } catch (e) {
+    toast(errorText(e), true);
+  } finally {
+    btn.disabled = false;
+  }
 }
 
 function wireChat() {
@@ -2651,6 +2741,7 @@ function wireChat() {
   $("chat-load").addEventListener("click", () => loadModels(false));
   $("chat-role").addEventListener("change", renderChatSetup);
   $("chat-start").addEventListener("click", startChat);
+  $("chat-stages-save").addEventListener("click", saveStageModels);
   $("chat-new").addEventListener("click", () => {
     $("chat-setup").open = true;
     $("chat-model").focus();

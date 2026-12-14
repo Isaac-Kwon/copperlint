@@ -411,6 +411,7 @@ def test_config_toml_and_the_window_settings(tmp_path: Path) -> None:
         "value": "connect",
         "default": "off",
         "choices": ["off", "connect", "dynamic"],
+        "kind": "choice",
         "saved": True,
         "description": settings.BY_KEY["mcp.stage_profiles"].description,
     }

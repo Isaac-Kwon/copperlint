@@ -122,6 +122,9 @@ class Config:
     stage tool set at connection) or ``dynamic`` (a client that names none follows the board's flow stage)."""
     chat_stage_tools: bool = True
     """``[chat] stage_tools``: each chat role is offered only its stage's tools (within its permissions)."""
+    chat_stage_models: dict[str, dict[str, Any]] = field(default_factory=lambda: {})
+    """Window setting ``chat.stage_models`` (``settings.json`` only): flow stage -> the service and model a
+    chat uses at that stage (``copperlint.chat.manager.parse_stage_models``)."""
     overlays_top: int = 50
     overlays_auto_refresh_on_step: bool = True
     overlays_auto_refresh_on_edit: bool = False

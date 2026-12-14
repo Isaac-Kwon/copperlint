@@ -141,10 +141,11 @@ function settingText() {
 }
 
 /** The rows of the Settings dialog from GET /api/v1/settings: a select for a setting with choices, else a
- * checkbox. Unknown settings show with the daemon's own description. */
+ * checkbox. Unknown settings show with the daemon's own description. A structured setting (kind `table`,
+ * such as the model of each flow stage) is edited in its own panel and is not listed. */
 export function settingsRows(doc) {
   if (!doc || !Array.isArray(doc.settings)) return [];
-  return doc.settings.map((s) => {
+  return doc.settings.filter((s) => s.kind !== "table").map((s) => {
     const text = settingText()[s.key] || {};
     const choices = Array.isArray(s.choices) ? s.choices : null;
     return {

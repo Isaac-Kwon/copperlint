@@ -1,5 +1,5 @@
 ---
-translates: 7ea169374187
+translates: 9d73a52e7b59
 ---
 
 # Chat IA nella finestra
@@ -141,6 +141,41 @@ Il ruolo Flow segue la scheda: quando una fase è finita, la richiesta successiv
 seguente, e la chat lo dice. Uno strumento non offerto viene rifiutato con un messaggio che indica la sua fase.
 Disattivato: a ogni ruolo viene offerto ogni strumento che può usare. Una modifica vale dal messaggio successivo.
 
+<a id="a-model-per-flow-stage"></a>
+
+### Un modello per fase del flusso
+
+*Model per flow stage* nella configurazione della chat dà a una fase del flusso un proprio servizio e un proprio
+modello: per esempio un modello grande per `plan` e uno piccolo su un'altra macchina per `assemble`. Il daemon
+salva la tabella (l'impostazione `chat.stage_models` in `settings.json`; solo la finestra può cambiarla), che vale
+dalla richiesta successiva al modello.
+
+| Ruolo della chat | Modello usato |
+| --- | --- |
+| Flow, Ask only | il modello della fase attuale del flusso della scheda |
+| Planner | la fase attuale se è tra `parts` e `approve`, altrimenti `plan` |
+| Assembler | il modello di `assemble`, scelto all'avvio della chat |
+| Placer | la fase attuale se è tra `place` e `check`, altrimenti `place` |
+
+Una fase senza modello, una scheda finita o una chat avviata con *Use the model set for the board's flow stage*
+disattivato usa il modello proprio della chat. Una chat planner mantiene il modello di `plan` mentre la scheda è a
+`assemble`, così il piccolo modello dei passi non scrive mai il piano di assemblaggio. Ogni cambio aggiunge un
+avviso che indica il modello, l'endpoint e come vi arrivano i dati della scheda, e *What was sent* registra la fase
+e il modello di ogni richiesta.
+
+Nella tabella non viene salvata alcuna chiave API. Una fase sullo stesso servizio e sullo stesso endpoint della chat
+usa la chiave inserita per la chat; ogni altra fase legge la variabile della chiave del proprio servizio, per
+esempio `ANTHROPIC_API_KEY`. Il valore in `settings.json` è così:
+
+```json
+"chat.stage_models": {
+  "plan": {"provider": "anthropic", "model": "claude-sonnet-5-5", "api_key_env": "ANTHROPIC_API_KEY"},
+  "assemble": {"provider": "ollama", "endpoint": "http://100.101.102.103:11434", "model": "qwen3:4b", "num_ctx": 8192}
+}
+```
+
+Claude Code e gli altri client MCP scelgono il proprio modello; la tabella vale per la chat nella finestra.
+
 <a id="assembler"></a>
 
 ### Assembler
@@ -233,6 +268,7 @@ e lo dice.
 | I tuoi messaggi, i risultati degli strumenti (riferimenti dei componenti, posizioni, violazioni, suggerimenti, citazioni dai datasheet che il planner legge) | **solo** l'endpoint che hai scelto | la configurazione dice quando non è questo computer, e la chat inizia con un avviso che dice come (Tailscale, https o http in chiaro) |
 | Chiave API | l'endpoint, come intestazione della richiesta | tenuta nella memoria del daemon fino alla fine della chat, oppure letta dalla variabile che hai indicato; mai mostrata, registrata o scritta; il browser non la memorizza |
 | Servizio, endpoint, modello, ruolo, lunghezza del contesto, istruzioni | la memoria locale del tuo browser | così la chat successiva parte con essi |
+| Il modello per fase del flusso (servizio, endpoint, modello, lunghezza del contesto, nome della variabile della chiave) | `settings.json` nella cartella dati del daemon | nessun testo di chiave |
 
 *What was sent* mostra le ultime 30 richieste della chat esattamente come sono partite: l'URL, i nomi delle intestazioni (non
 i loro valori), il corpo JSON e la sua dimensione in byte. La chat tiene anche un totale cumulativo di tutto ciò che ha inviato:
@@ -250,8 +286,8 @@ registra.
 | Metodo e percorso | Fa |
 | --- | --- |
 | `POST /api/v1/chat/models` | elenca i modelli di un servizio (`provider`, `endpoint`, campi della chiave) |
-| `GET /api/v1/chat/presets` | i servizi che la finestra offre |
-| `POST /api/v1/sessions/{sid}/chats` | avvia una chat: `provider` (`ollama`, `openai`, `anthropic`), `model`, `endpoint`, `api_key` o `api_key_env`, `role`, `num_ctx`, `job_cap_s`, `think` (Ollama: `false` chiede di non ragionare; il ruolo assembler invia `false` salvo diversa indicazione), `instructions`, `allow_http`; assembler: `show_default`, `answer_mode`, `max_steps` |
+| `GET /api/v1/chat/presets` | i servizi che la finestra offre, i ruoli e le fasi del flusso |
+| `POST /api/v1/sessions/{sid}/chats` | avvia una chat: `provider` (`ollama`, `openai`, `anthropic`), `model`, `endpoint`, `api_key` o `api_key_env`, `role`, `num_ctx`, `job_cap_s`, `think` (Ollama: `false` chiede di non ragionare; il ruolo assembler invia `false` salvo diversa indicazione), `instructions`, `allow_http`, `stage_models` (`false`: sempre il modello proprio della chat); assembler: `show_default`, `answer_mode`, `max_steps` |
 | `GET /api/v1/chats?session=s1` | le chat di una sessione |
 | `GET /api/v1/chats/{cid}?after=N` | la chat e i suoi elementi dall'elemento N (`user`, `assistant`, `tool`, `notice`) |
 | `POST /api/v1/chats/{cid}/messages` | invia `{"text": ...}`; il turno gira in background (202) |

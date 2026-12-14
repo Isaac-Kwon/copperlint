@@ -808,6 +808,64 @@ export function chatExtras({ role, provider, jobCap, think, showDefault, maxStep
   return out;
 }
 
+/** The names of the flow stages, for the "Model per stage" table. */
+export function stageNames() {
+  return {
+    parts: t("chat.stage-name.parts", "Parts from the schematic"),
+    outline: t("chat.stage-name.outline", "Board outline"),
+    fab: t("chat.stage-name.fab", "Fab profile"),
+    datasheets: t("chat.stage-name.datasheets", "Datasheets of the key parts"),
+    plan: t("chat.stage-name.plan", "Plan (design intent)"),
+    approve: t("chat.stage-name.approve", "Approve the plan"),
+    assemble: t("chat.stage-name.assemble", "Assemble large boards in steps"),
+    place: t("chat.stage-name.place", "First placement"),
+    refine: t("chat.stage-name.refine", "Clear the HARD findings"),
+    edges: t("chat.stage-name.edges", "Edge connectors"),
+    check: t("chat.stage-name.check", "DRC check"),
+  };
+}
+
+/**
+ * The rows of the "Model per stage" table from the saved setting `chat.stage_models`: one per flow stage,
+ * `preset` "" when the stage uses the chat's own model. A saved entry takes the service whose provider and
+ * endpoint match, else the first service of its provider.
+ */
+export function stageModelRows(table, stages, presets) {
+  const names = stageNames();
+  return (stages || []).map((stage) => {
+    const e = table?.[stage];
+    if (!e || !e.provider || !e.model) return { stage, name: names[stage] || stage, preset: "", endpoint: "", model: "", numCtx: "" };
+    const ep = e.endpoint || "";
+    const p = (presets || []).find((x) => x.provider === e.provider && (x.endpoint || "") === ep)
+      || (presets || []).find((x) => x.provider === e.provider);
+    return { stage, name: names[stage] || stage, preset: p ? p.id : "", endpoint: ep, model: e.model, numCtx: e.num_ctx ? String(e.num_ctx) : "" };
+  });
+}
+
+/**
+ * The setting `chat.stage_models` from the table rows: a row without a service or a model is left out.
+ * The service's key variable goes along (the daemon shares the chat's typed key only with a stage on the
+ * chat's own service and endpoint); num_ctx only for Ollama.
+ */
+export function stageModelTable(rows, presets) {
+  const out = {};
+  for (const r of rows || []) {
+    const p = (presets || []).find((x) => x.id === r.preset);
+    const model = (r.model || "").trim();
+    if (!p || !model) continue;
+    const e = { provider: p.provider, model };
+    const ep = (r.endpoint || "").trim();
+    if (ep) e.endpoint = ep;
+    if (p.provider === "ollama") {
+      const n = Math.round(Number(r.numCtx));
+      if (r.numCtx !== "" && Number.isFinite(n) && n > 0) e.num_ctx = Math.min(1048576, Math.max(2048, n));
+    }
+    if (p.key_env) e.api_key_env = p.key_env;
+    out[r.stage] = e;
+  }
+  return out;
+}
+
 const chatRoleLabels = () => ({
   placer: t("chat.role.placer", "Placer: fix the lint report in undoable steps"),
   planner: t("chat.role.planner", "Planner: propose cited design intent"),

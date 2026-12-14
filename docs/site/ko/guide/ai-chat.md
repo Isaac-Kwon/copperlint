@@ -1,5 +1,5 @@
 ---
-translates: 7ea169374187
+translates: 9d73a52e7b59
 ---
 
 # copperlint 창 안의 AI 채팅
@@ -129,6 +129,38 @@ Flow 역할은 보드를 따라갑니다. 한 단계가 끝나면 모델의 다�
 제공되지 않은 도구를 호출하면 그 도구가 속한 단계를 알려 주는 메시지와 함께 거부됩니다. 끄면 각 역할이 쓸 수 있는 모든 도구를
 제공받습니다. 변경은 다음 메시지부터 적용됩니다.
 
+<a id="a-model-per-flow-stage"></a>
+
+### 흐름 단계별 모델
+
+채팅 설정의 *Model per flow stage*에서 흐름 단계마다 서비스와 모델을 따로 지정할 수 있습니다. 예를 들어 `plan`에는 큰 모델을,
+`assemble`에는 다른 컴퓨터의 작은 모델을 쓰는 식입니다. 이 표는 데몬이 저장하고(`settings.json`의 `chat.stage_models` 설정.
+창에서만 바꿀 수 있음) 다음 모델 요청부터 적용됩니다.
+
+| 채팅 역할 | 사용하는 모델 |
+| --- | --- |
+| Flow, Ask only | 보드의 현재 흐름 단계에 지정된 모델 |
+| Planner | 현재 단계가 `parts`부터 `approve`까지이면 해당 단계의 모델, 아니면 `plan` 모델 |
+| Assembler | `assemble` 모델(채팅을 시작할 때 결정) |
+| Placer | 현재 단계가 `place`부터 `check`까지이면 해당 단계의 모델, 아니면 `place` 모델 |
+
+모델이 지정되지 않은 단계, 배치와 검사가 끝난 보드, 그리고 *Use the model set for the board's flow stage*를 끄고 시작한 채팅에서는
+채팅 자체 모델을 씁니다. Planner 채팅은 보드가 `assemble` 단계에 있어도 `plan` 모델을 유지하므로, 조립 단계에 하나씩 답하는 작은
+모델이 조립 계획을 작성하는 일은 없습니다. 모델이 바뀔 때마다 채팅에 모델과 엔드포인트, 그리고 보드 데이터가 전달되는 방식을 알리는 안내가 표시되고,
+*What was sent*에는 요청마다 단계와 모델이 기록됩니다.
+
+표에는 API 키를 저장하지 않습니다. 채팅과 같은 서비스, 같은 엔드포인트를 쓰는 단계는 채팅에 입력한 키를 그대로 쓰고, 그 외의 단계는
+그 서비스의 키 환경 변수(예: `ANTHROPIC_API_KEY`)를 읽습니다. `settings.json`에 저장되는 값은 다음과 같습니다.
+
+```json
+"chat.stage_models": {
+  "plan": {"provider": "anthropic", "model": "claude-sonnet-5-5", "api_key_env": "ANTHROPIC_API_KEY"},
+  "assemble": {"provider": "ollama", "endpoint": "http://100.101.102.103:11434", "model": "qwen3:4b", "num_ctx": 8192}
+}
+```
+
+Claude Code를 비롯한 MCP 클라이언트는 각자 사용할 모델을 직접 선택합니다. 이 표는 창 안의 채팅에만 적용됩니다.
+
 <a id="assembler"></a>
 
 ### Assembler
@@ -209,6 +241,7 @@ skipped로 표시하지 않습니다. 검토됨(reviewed)은 사용자만 표시
 | 사용자의 메시지, 도구 결과(부품 레퍼런스, 위치, 위반, 힌트, 플래너가 읽는 데이터시트 인용) | 선택한 엔드포인트**만** | 설정 화면은 그곳이 이 컴퓨터가 아니면 그렇다고 알려 주고, 채팅은 그 방식(Tailscale, https, 평문 http)을 밝히는 안내로 시작함 |
 | API 키 | 엔드포인트, 요청 헤더로 | 채팅이 끝날 때까지 데몬의 메모리에 보관되거나, 지정한 변수에서 읽음. 표시, 로그, 파일 기록은 없고 브라우저도 저장하지 않음 |
 | 서비스, 엔드포인트, 모델, 역할, 컨텍스트 길이, 지침 | 브라우저의 로컬 스토리지 | 다음 채팅이 그 값으로 시작하도록 |
+| 흐름 단계별 모델(서비스, 엔드포인트, 모델, 컨텍스트 길이, 키 환경 변수 이름) | 데몬 데이터 폴더의 `settings.json` | 키 값은 저장하지 않음 |
 
 *What was sent*는 채팅의 최근 요청 30개를 전송된 그대로 보여 줍니다. URL, 헤더 이름(값은 제외), JSON 본문과 바이트 크기입니다.
 채팅은 지금까지 전송한 모든 것의 누적 합계도 유지합니다. 요청 수, 바이트, 입력과 출력 토큰, 엔드포인트와 접속 방식(채팅 요약의
@@ -224,8 +257,8 @@ skipped로 표시하지 않습니다. 검토됨(reviewed)은 사용자만 표시
 | 메서드와 경로 | 하는 일 |
 | --- | --- |
 | `POST /api/v1/chat/models` | 서비스의 모델을 나열(`provider`, `endpoint`, 키 필드) |
-| `GET /api/v1/chat/presets` | 창이 제공하는 서비스 |
-| `POST /api/v1/sessions/{sid}/chats` | 채팅 시작: `provider`(`ollama`, `openai`, `anthropic`), `model`, `endpoint`, `api_key` 또는 `api_key_env`, `role`, `num_ctx`, `job_cap_s`, `think`(Ollama: `false`는 추론 생략 요청. assembler 역할은 따로 지정하지 않으면 `false`를 보냄), `instructions`, `allow_http`. assembler: `show_default`, `answer_mode`, `max_steps` |
+| `GET /api/v1/chat/presets` | 창이 제공하는 서비스, 역할, 흐름 단계 |
+| `POST /api/v1/sessions/{sid}/chats` | 채팅 시작: `provider`(`ollama`, `openai`, `anthropic`), `model`, `endpoint`, `api_key` 또는 `api_key_env`, `role`, `num_ctx`, `job_cap_s`, `think`(Ollama: `false`는 추론 생략 요청. assembler 역할은 따로 지정하지 않으면 `false`를 보냄), `instructions`, `allow_http`, `stage_models`(`false`: 항상 채팅 자체 모델). assembler: `show_default`, `answer_mode`, `max_steps` |
 | `GET /api/v1/chats?session=s1` | 세션의 채팅 |
 | `GET /api/v1/chats/{cid}?after=N` | 채팅과, 항목 N부터의 항목(`user`, `assistant`, `tool`, `notice`) |
 | `POST /api/v1/chats/{cid}/messages` | `{"text": ...}`를 전송. 턴은 백그라운드에서 실행됨(202) |
