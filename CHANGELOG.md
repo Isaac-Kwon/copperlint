@@ -39,6 +39,10 @@ User-facing changes per release.
   it on asks which held parts to release (select all or none); released parts become like any other unlocked part,
   kept holds stay where they are. Locked parts never move.
 
+- `copperlint place` is several times faster on boards with analog and digital partitions (PART-AD), with the
+  same results, and prints the stage and candidate count to stderr every 10 seconds (`--progress-every`).
+- A part held only by plane nets now starts beside its IC instead of at the board centre.
+
 ### Layout patterns
 
 - New: the design intent has a `layout_patterns` section for channel arrays, mirrored pairs, daisy chains, signal
@@ -52,6 +56,106 @@ User-facing changes per release.
 - The planner agent can draft arrays, mirrors, chains, banks and connector rails from the netlist and the sheets.
 - KiCad's Repeat Layout is not used, and no copper is copied.
 - See the [layout patterns guide](docs/site/guide/patterns.md).
+
+### Lint
+
+- New rule ISLAND: pour copper with no pad of its net in its piece (dead), and large pour pieces tied to their net
+  by fewer than two pads, vias or tracks (weak). Zones without a net are skipped, and hatched or unfilled zones are
+  reported as unknown until they are refilled in KiCad.
+- New rule PLANE-FRAG: a ground plane split into several pieces on one layer, and long runs of other nets' tracks
+  inside a ground plane on its own layer. Fix by joining the pieces or moving the track to a signal layer.
+- New rule GND-POLICY: the ground plane follows the ground policy declared for a partition. With
+  `split_at_boundary`, ground copper may cross the partition boundary only under the boundary parts; with
+  `solid_partitioned`, the plane under the partition must be one piece with the plane around it and must not
+  have a long slot along the boundary. Planes that are hatched or not filled are reported as unknown: refill
+  the zones in KiCad first. The rule needs an approved partition with a region or components.
+- New rule STITCH: ground pours on two copper layers that overlap but are not joined by enough vias. It checks that no
+  point of the overlap lies farther from a joining via or through-hole pin than a square grid of `pitch_mm` (default
+  10 mm) would leave, and reports the farthest point and the area beyond. A hatched or unfilled pour is reported as
+  unknown, not as clean.
+- New rule EMC-EDGE-STITCH: a via fence along the board edge where ground pours on two layers reach it. It only runs
+  when you give the board `max_freq_mhz` (the pitch is then one twentieth of the wavelength on FR-4) or `pitch_mm`;
+  without either it says it is not applicable.
+- New rule PROX-PLANE-HOME: a part connected only to power and ground planes (an LED with its resistor, a pull
+  resistor, a test point) more than 10 mm from an IC pin on one of its nets.
+- New rule PLACE-SPREAD: the hull of the free parts is more than twice the area of their courtyards.
+- New rule ROUTE-OPEN: nets whose pads are not all joined by copper, with the nearest open pad pair. Boards with
+  no copper are not judged, and nets with an unfilled zone are reported as unknown until they are refilled.
+- New rule ROUTE-VIA: signal nets that use more than 2 vias per routed connection. Plane nets and stitching vias
+  are not counted.
+- New rule HS-BEND: right-angle and sharper corners on fast nets, and acute corners on any signal net.
+- New rule MEANDER-UNMATCHED: serpentines on a net that has no length or timing target.
+- New rule NOISE-3W: a fast or switching net running alongside a sensitive net closer than three track widths.
+- New rule PWR-NECK: a power path that narrows well below its own width away from a small pin.
+- New rule PWR-IND-CLEAR: signal copper under a power inductor, pour under an unshielded one, and sensitive parts
+  in its stray field. Say whether an inductor is shielded with the new optional `inductor_shielding` field of a
+  `regulators` entry; it is never guessed from anything but an unambiguous word in the part's name.
+- New rule HV-SPACE: copper spacing between nets by their voltage difference, from the IPC-2221B table. Net
+  voltages come from the new optional `voltage_v` field of a net class, or from power net names such as `+24V`.
+  With an approved class voltage, `copperlint dru` also writes these clearances into the managed rules block.
+
+### Ground pours
+
+- New command `copperlint pour BOARD -o COPY --net GND`: writes a ground pour into a separate copy of the
+  board. It adds one copper zone per layer over the whole board, refills it with kicad-cli, and places
+  stitching vias on a grid (`--stitch-pitch-mm`, default 10) wherever both layers have ground fill with room
+  to spare. Your board file is never written, and your own zones are never changed.
+- `--edge-fence --max-freq-mhz F` also places a row of vias along the board edge, spaced a twentieth of the
+  wavelength at that frequency.
+- When an approved partition asks for `split_at_boundary`, the pour is split along the partition's edge with
+  copper-pour keepouts. The split stays open under the boundary parts (an ADC, an isolator). With two ground
+  nets in an approved `ground_domains` entry, name both with `--net`. The partition's own ground net then
+  gets its own zone over the partition. `--policy solid` or `--policy split` overrides the choice.
+- A layer that already has one of your zones at priority 0 is not poured, because KiCad needs different
+  priorities for zones that overlap. The result says which layer was skipped and why.
+- Every zone, keepout and via the command adds is listed in the result file (`<copy>.pour.json`), along with
+  the ground-plane lint before and after and the KiCad DRC change. `--replace` removes what an earlier run
+  added before pouring again, and leaves everything else alone. Run again with the same options and the copy
+  comes out byte for byte the same.
+- Without kicad-cli, or with `--no-refill`, the zones are written unfilled, no vias are placed, and the result
+  says so.
+- New command `copperlint refill BOARD -o COPY`: a copy of the board with every zone refilled by kicad-cli.
+- `copperlint wire ... --refill` refills the zones of the wired copy. The result's note then names the
+  kicad-cli version that did it.
+
+### Routing
+
+- `copperlint route BOARD -o COPY`: routes a board into a separate copy. Nets are joined with tracks and vias,
+  ground nets are poured, and every pad of a poured net gets a join (thermal relief by default, solid for
+  exposed pads or an approved entry), written as design rules next to the copy. With `kicad-cli` the zones of
+  the copy are refilled; `--verify-drc` and `--lint` compare the copy with the input. The result file is
+  `copperlint/route@0`.
+- Design intent has a `routing` section: nets in scope, method, layers, width, pad joins.
+- `copperlint route` keeps tracks and vias out of solder mask openings and honours pad mask margins.
+- Pads a refilled pour does not reach are joined with tracks.
+
+### AI chat
+
+- Decision models for assembly steps: the new services *OpenRouter decision model* and *Other decision model
+  server* let the Assembler role use a model that returns probabilities over the step's options instead of
+  text, such as Perplexity's pplx-decider (`POST /decisions` in OpenRouter's shape). Each step is one request; a
+  new setting *Lowest confidence* leaves a step to copperlint's default policy when the model is less sure
+  (`policy:unsure` in the step log). *Load models* lists the decision models OpenRouter offers. A decision model
+  can be the model of the `assemble` stage only; other roles refuse it. The evaluation harness takes
+  `--provider decisions` and `--min-confidence`.
+- NVIDIA's API (build.nvidia.com): the new service *NVIDIA API* (OpenAI-compatible,
+  `https://integrate.api.nvidia.com/v1`, `NVIDIA_API_KEY`) for chat models, and *NVIDIA API decision model* for
+  the assembler with `perplexity-ai/pplx-decider-v1.3`. The chat sends `max_tokens` to NVIDIA, whose default
+  reply limit is 1024 tokens.
+- `scripts/decider_server.py`: a small server for a decision model on your own GPU machine. It wraps the
+  model's `pplx_decider` package, answers `POST /decisions` and `GET /models` in the shape the chat sends,
+  and can require a bearer key. It runs on that machine and imports nothing from copperlint.
+- A model per flow stage: *Model per flow stage* in the chat setup gives each flow stage its own service and
+  model, for example a large model for the plan and a small one on another machine for assembly steps. Flow and
+  Ask chats follow the board's current stage; Planner, Placer and Assembler chats use the stages of their role.
+  Every switch is announced with the endpoint board data now goes to, and *What was sent* records the stage and
+  model of each request. The table is saved by the daemon (`chat.stage_models` in `settings.json`) without any
+  API key text.
+
+### Documentation
+
+- The Korean site shows the rule summaries in the rule reference, the schema descriptions and the demo page in
+  Korean. Each rule page itself stays in English.
 
 ### Fixes
 
