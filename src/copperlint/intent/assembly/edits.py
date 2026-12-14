@@ -820,8 +820,9 @@ def keep_person(
         return True
 
     for c in mine:
-        up = old_by[c["id"]].get("parent")
-        while up is not None and not (up in by and fits(c["id"], up)):
+        cid = str(c["id"])
+        up: str | None = old_by[cid].get("parent")
+        while up is not None and not (up in by and fits(cid, up)):
             up = old_by[up].get("parent")
         c["parent"] = up
     regions = {r["id"] for r in d.get("regions") or []}

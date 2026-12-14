@@ -89,7 +89,7 @@ def check_codes(check_out: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
             elif flag.startswith("own>"):
                 codes.append("big_block")
             else:
-                codes.append(_CODE.get(flag, flag))
+                codes.append(_CODE.get(flag) or str(flag))
         for code in ("apart", "misplaced"):
             listed = [str(x) for x in row.get(code) or ()]
             if not listed:
