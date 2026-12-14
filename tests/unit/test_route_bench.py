@@ -18,7 +18,8 @@ from bench.route.run import bench_board, history_entries, table  # noqa: E402
 @pytest.mark.kicad
 def test_route_bench_on_one_fixture(tmp_path: Path) -> None:
     source = FIXTURES / COMMITTED[1]
-    spec = BenchBoard("i2c-moisture-sensor", "public", source, source.with_suffix(".kicad_pro"))
+    project = source.with_suffix(".kicad_pro")  # not every committed board has one
+    spec = BenchBoard("i2c-moisture-sensor", "public", source, project if project.is_file() else None)
     before = source.read_bytes()
     record = bench_board(spec, tmp_path, timeout_s=600.0, repeat=1)
     assert "error" not in record, record
