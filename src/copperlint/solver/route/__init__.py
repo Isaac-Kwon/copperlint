@@ -22,7 +22,7 @@ from copperlint.rules.params import part_key, pin_key, with_overrides
 from copperlint.solver.pour import PourSettings, PourZone, plan_pour
 from copperlint.solver.route import maze
 from copperlint.solver.route.commit import NetWork, Session, Unrouted
-from copperlint.solver.route.grid import make_grid, pitch_for
+from copperlint.solver.route.grid import Grid, make_grid, pitch_for
 from copperlint.solver.route.obstacles import BLOCKED, RuleClass, rasterise, stencils
 from copperlint.solver.route.plan import POUR, PlanNet, RouteOptions, RoutingPlan, make_plan
 from copperlint.solver.route.tree import Group, pin_of, prim_order
@@ -130,7 +130,23 @@ def _groups(
     return prim_order(groups), pads
 
 
-def route_board(
+@dataclass(slots=True)
+class _Prepared:
+    plan: RoutingPlan
+    model: CopperModel
+    grid: Grid
+    classes: list[RuleClass]
+    zones: list[PourZone]
+    pads: dict[str, int]
+    works: list[NetWork]
+    costs: dict[str, int]
+    iterations: int
+    session: Session | None
+    """None when no net is in scope."""
+    notes: list[str]
+
+
+def _prepare(
     static: BoardStatic,
     placement: Placement,
     routing: Routing,
@@ -138,10 +154,8 @@ def route_board(
     fab: Mapping[str, Any],
     facts: Mapping[str, Any],
     rules: WireRules,
-    options: RouteOptions | None = None,
-) -> RouteResult:
-    """Route the board (see the module docstring). ``rules`` as ``copperlint wire`` builds them."""
-    options = options or RouteOptions()
+    options: RouteOptions,
+) -> _Prepared:
     model = CopperModel(static, placement, routing)
     obs = Obstacles(static, placement, routing, model, rules)
     plan = make_plan(static, placement, routing, intent, fab, facts, rules, model, options)
@@ -192,9 +206,6 @@ def route_board(
         "hist": maze.HIST,
     }
     iterations = plan.iterations or maze.ITERATIONS
-    tracks: list[Track] = []
-    vias: list[Via] = []
-    results: list[NetResult] = []
     session: Session | None = None
     if works:
         raster = rasterise(obs, grid, classes, layers, owners, allow)
@@ -216,6 +227,50 @@ def route_board(
             0,
         ]
         session = Session(static, placement, obs, grid, raster, works, mult, off, idx, params, allow)
+    return _Prepared(plan, model, grid, classes, zones, pads, works, costs, iterations, session, notes)
+
+
+def count_unrouted(
+    static: BoardStatic,
+    placement: Placement,
+    routing: Routing,
+    intent: Mapping[str, Any],
+    fab: Mapping[str, Any],
+    facts: Mapping[str, Any],
+    rules: WireRules,
+    options: RouteOptions,
+) -> tuple[int, int, int]:
+    """``(open connections, all connections, expansions)`` of the negotiation alone: nothing is exact
+    checked or committed, so it is an estimate for comparing placements, not a routing result."""
+    pre = _prepare(static, placement, routing, intent, fab, facts, rules, options)
+    total = sum(max(pre.pads[w.plan.name] - 1, 0) for w in pre.works)
+    if pre.session is None:
+        return 0, total, 0
+    open_ = 0
+    for pins, conns in pre.session.run(range(len(pre.works)), 0):
+        open_ += len(pins.missing) + sum(c.status != maze.ROUTED for c in conns)
+    return open_, total, pre.session.expansions
+
+
+def route_board(
+    static: BoardStatic,
+    placement: Placement,
+    routing: Routing,
+    intent: Mapping[str, Any],
+    fab: Mapping[str, Any],
+    facts: Mapping[str, Any],
+    rules: WireRules,
+    options: RouteOptions | None = None,
+) -> RouteResult:
+    """Route the board (see the module docstring). ``rules`` as ``copperlint wire`` builds them."""
+    pre = _prepare(static, placement, routing, intent, fab, facts, rules, options or RouteOptions())
+    plan, model, grid, classes, zones = pre.plan, pre.model, pre.grid, pre.classes, pre.zones
+    pads, works, costs, iterations = pre.pads, pre.works, pre.costs, pre.iterations
+    session, notes = pre.session, pre.notes
+    tracks: list[Track] = []
+    vias: list[Via] = []
+    results: list[NetResult] = []
+    if session is not None:
         for work, done in zip(works, session.commit_all(), strict=True):
             made = session.tracks_of(work, done, static.origin)
             holes = session.vias_of(work, done, static.origin)

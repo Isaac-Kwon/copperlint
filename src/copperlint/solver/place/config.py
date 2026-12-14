@@ -73,6 +73,14 @@ class PlaceConfig:
     """Regions the members' courtyards stay in (``fence``): a search restriction like a tether, never a
     finding. A row in several fences takes the first by id."""
 
+    route_score: bool = False
+    """Also count the connections a coarse route leaves open at the result (``route_score``), to rank seeds.
+    It never moves a part and is no part of the lint."""
+    route_score_pitch_nm: int = 500_000
+    """Heuristic: grid pitch of the coarse route."""
+    route_score_budget: int = 500_000
+    """Cap on the coarse route's search expansions, a count, so the score is deterministic."""
+
     def __post_init__(self) -> None:
         if self.mode not in MODES:
             raise ValueError(f"unknown mode {self.mode!r}")
@@ -89,6 +97,8 @@ class PlaceConfig:
             "anneal_levels",
             "anneal_moves_per_row",
             "max_parts_per_step",
+            "route_score_pitch_nm",
+            "route_score_budget",
         ):
             if getattr(self, name) < 1:
                 raise ValueError(f"{name} must be at least 1")
@@ -122,6 +132,8 @@ class PlaceConfig:
             del d["tethers"]
         else:
             d["tethers"] = sorted(list(t) for t in self.tethers)
+        if not self.route_score:
+            del d["route_score"], d["route_score_pitch_nm"], d["route_score_budget"]
         if self.polish_soft_fixes:
             del d["polish_soft_fixes"]
         if not self.bodies:
