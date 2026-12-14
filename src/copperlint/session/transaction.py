@@ -79,8 +79,6 @@ class Checkpoint:
     label: str
     state: LiveState
     hard: int | None = None
-    intent: str | None = None
-    """Hash of the intent in force when ``hard`` was counted."""
 
 
 # --------------------------------------------------------------------------- session log
@@ -263,12 +261,10 @@ class Session:
         hard_count: HardCounter,
         *,
         extra_held: Callable[[], Collection[str]] | None = None,
-        intent_hash: Callable[[], str] | None = None,
     ) -> None:
         self.bridge = bridge
         self.log = log
         self.hard_count = hard_count
-        self.intent_hash = intent_hash
         self._extra_held = extra_held
         self.session_held: set[str] = set()
         self.pending_bulk: BulkChange | None = None
@@ -341,8 +337,7 @@ class Session:
         return frozenset(self.session_held) | extra | pending
 
     def _checkpoint(self, label: str, state: LiveState, hard: int | None) -> Checkpoint:
-        intent = None if self.intent_hash is None else self.intent_hash()
-        cp = Checkpoint(len(self.checkpoints), label, state, hard, intent)
+        cp = Checkpoint(len(self.checkpoints), label, state, hard)
         self.checkpoints.append(cp)
         self._known = state
         return cp
@@ -578,10 +573,6 @@ class Transaction:
         live = s.live()
         hard_before = self.checkpoint.hard if self.checkpoint.hard is not None else 0
         hard_after = s.hard_count(live)
-        if s.intent_hash is not None and s.intent_hash() != self.checkpoint.intent:
-            # the intent changed during the transaction: count the start placement under it too
-            was, hard_before = hard_before, s.hard_count(self.checkpoint.state)
-            s.log.append("gate_rebased", txn=self.id, hard_before_was=was, hard_before=hard_before)
         if hard_after > hard_before:
             if allow_hard_rise:
                 s.log.append("hard_rise_allowed", txn=self.id, reason=allow_hard_rise,

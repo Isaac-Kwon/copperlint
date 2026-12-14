@@ -586,9 +586,7 @@ class BoardSession:
             stamp = _utc_now().strftime("%Y%m%dT%H%M%S")
             self._log = SessionLog(log_dir / f"{stamp}-{self.sid}.jsonl")
             self._log.append("attach", mode=self.mode, board=str(self._board_path or ""))
-            self._session = Session(
-                self._bridge, self._log, self._hard_count, intent_hash=lambda: self._hashes[2]
-            )
+            self._session = Session(self._bridge, self._log, self._hard_count)
             self._read_static()
             self._session.reset_known()
             self._restore_holds(log_dir)
@@ -3574,9 +3572,7 @@ class BoardSession:
                     self._bridge.set_overlay_layer(layer)
                 except Refused:
                     pass
-            self._session = Session(
-                self._bridge, self._log, self._hard_count, intent_hash=lambda: self._hashes[2]
-            )
+            self._session = Session(self._bridge, self._log, self._hard_count)
             self._reports.clear()
             self._read_static()
             self._session.reset_known()
