@@ -168,3 +168,8 @@ test("boxes, points, hits and shapes in KiCad coordinates land on a picture draw
     assert.deepEqual(shape.points[0], [mirror ? 600 : 0, 0]);
   }
 });
+
+test("a package class copperlint does not know is left out of the part's details", () => {
+  assert.equal(partInfo({ ref: "J1", pkg: "unknown" }, null).pkg, "");
+  assert.equal(partInfo({ ref: "U1", pkg: "LQFP" }, null).pkg, "LQFP");
+});

@@ -579,7 +579,7 @@ export function partInfo(fp, entry, maxRules = 3) {
     ref: fp.ref,
     kind: partKind(fp.ref),
     value: fp.value || "",
-    pkg: fp.pkg || "",
+    pkg: fp.pkg && fp.pkg !== "unknown" ? fp.pkg : "",
     side: fp.side || "",
     locked: !!fp.locked,
     hard: entry?.hard || 0,
