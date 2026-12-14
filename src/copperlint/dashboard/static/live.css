@@ -271,3 +271,5 @@ table.why-table td { vertical-align: top; overflow-wrap: anywhere; }
 #pic-intent path.partition { stroke: var(--manual); stroke-dasharray: 10 4; }
 #pic-intent path.region { stroke: var(--soft); stroke-dasharray: 4 3; }
 #pic-intent path.keepout { stroke: var(--hard); stroke-dasharray: 2 3; }
+.facts-row { border-top: 1px solid var(--border); padding: 4px 0; overflow-wrap: anywhere; }
+.facts-ovr { margin: 2px 0; }
