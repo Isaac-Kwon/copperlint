@@ -36,6 +36,7 @@ from copperlint.intent.constraint_lint import CONSTRAINT_FIELDS
 from copperlint.intent.entries import (
     LIST_KINDS,
     Finding,
+    as_list,
     as_map,
     content_hash,
     entries_by_ref,
@@ -452,6 +453,10 @@ def _new_id(section: str, entry: Mapping[str, Any]) -> str:
 UNRESOLVED: Final = frozenset({"override-unresolved", "ambiguous-ref", "override-bad-key"})
 
 
+_NAMES_ENTRY: Final = frozenset({"chain_path", "pattern_order_from", "rail_tie"})
+"""Intent-lint codes of a layout pattern that names another entry."""
+
+
 def _blocks(f: Finding) -> bool:
     """A finding that stops an agent's entry from being written: an error, or a name, pin, net or rule it
     cannot resolve (a warning for a person editing a file, but a proposal naming nothing is no proposal)."""
@@ -584,6 +589,12 @@ def propose(
     doc: dict[str, Any] = copy.deepcopy(base)
     results: list[dict[str, Any]] = []
     approved_hits: list[str] = []
+    # Layout patterns may name each other (an array and its chain), so a name of another entry of this call
+    # is judged once all of them are in.
+    patterns = "layout_patterns"
+    call_ids = {str(as_map(raw).get("id")) for section, raw in entries if section == patterns}
+    call_ids |= {ref.partition("/")[2] for ref in accept if ref.startswith(f"{patterns}/")}
+    waiting: list[tuple[str, str, Mapping[str, Any] | None, dict[str, Any]]] = []
 
     def add_one(section: str, entry: dict[str, Any], aliases: Mapping[str, Any], row: dict[str, Any]) -> None:
         nonlocal doc
@@ -622,7 +633,10 @@ def propose(
             return
         findings = check(res.doc, ctx)
         bad = [f for f in findings if f.code == "schema" or (f.entry == ref and _blocks(f))]
-        if bad:
+        named = {str(entry.get("array")), *(str(v) for v in as_map(entry.get("order_from")).values())}
+        if section == patterns and bad and named & call_ids and all(f.code in _NAMES_ENTRY for f in bad):
+            waiting.append((ref, old.kind if old else section, old.entry if old else None, row))
+        elif bad:
             row.update(
                 state="refused",
                 reasons=[_clip(f"{f.code}: {f.path}: {f.message}", 240) for f in bad[:3]],
@@ -679,6 +693,27 @@ def propose(
             continue
         section, entry, aliases = found
         add_one(section, entry, aliases, arow)
+
+    while waiting:
+        findings = check(doc, ctx)
+        failed = [
+            (item, bad)
+            for item in waiting
+            if (bad := [f for f in findings if f.entry == item[0] and _blocks(f)])
+        ]
+        if not failed:
+            break
+        for item, bad in failed:
+            ref, section, old_entry, row = item
+            doc = _without(doc, section, ref)
+            if old_entry is not None:
+                doc[section] = [*as_list(doc.get(section)), dict(old_entry)]
+            waiting.remove(item)
+            row.pop("replaced", None)
+            row.pop("findings", None)
+            row.update(
+                state="refused", reasons=[_clip(f"{f.code}: {f.path}: {f.message}", 240) for f in bad[:3]]
+            )
 
     if approved_hits:
         raise ServiceError(

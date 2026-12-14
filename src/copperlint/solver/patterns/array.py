@@ -1,8 +1,8 @@
 """Generator of the ``array`` and ``mirror`` kinds: copy the reference channel onto the others.
 
 An array channel goes to its lattice site, a mirrored copy across ``axis_mm`` (or about its lead where it
-is, without an axis). A locked or held lead stays and its channel is built about it. The reference channel
-never moves.
+is, without an axis). A locked or held lead, or one on the other side from the reference lead, stays and its
+channel is built about it. The reference channel never moves.
 """
 
 from __future__ import annotations
@@ -71,10 +71,12 @@ def _generate(
             skipped.append(base.Skipped(-1, channel, "missing_member"))
             continue
         here = pat.frame_of(pose, lead)
-        fixed = lead in frozen or bool(placement.locked[lead])
+        locked = lead in frozen or bool(placement.locked[lead])
+        # no side change: a lead on the other side cannot go to its site either
+        fixed = locked or pose(lead)[3] != pose(ref_lead)[3]
         if fixed:
             frame = here
-            skip(lead, "locked_lead")
+            skip(lead, "locked_lead" if locked else "side_mismatch")
         elif table.lattice is not None:
             x, y = pat.site(table.lattice, origin[:2], table.reference, k)
             frame = (x, y, origin[2])
@@ -91,11 +93,13 @@ def _generate(
                 if from_row is not None:
                     role = table.roles[j] if j < len(table.roles) else str(j)
                     skipped.append(base.Skipped(-1, f"{channel}:{role}", "missing_member"))
+            elif fixed and row == lead:
+                continue
             elif from_row is None:
                 skip(row, "missing_member")
             elif pose(row)[3] != pose(from_row)[3]:
                 skip(row, "side_mismatch")
-            elif not (fixed and row == lead):
+            else:
                 moves.append((row, *targets[row]))
     return proposal(moves)
 
