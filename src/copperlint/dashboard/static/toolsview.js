@@ -10,11 +10,11 @@ export function severityText(severity) {
   return String(severity);
 }
 
-/** Rows of the plan review. `show` is "proposed" (default) or "all". */
+/** Rows of the plan review. `show` is "proposed" (default), "approved", "rejected", "policy" or "all". */
 export function reviewRows(review, { show = "proposed" } = {}) {
   if (!review || !Array.isArray(review.entries)) return [];
   return review.entries
-    .filter((e) => show === "all" || e.status === "proposed")
+    .filter((e) => inFilter(e, show))
     .map((e) => {
       const errors = (e.findings || []).filter((f) => f.severity === "error");
       const proposed = e.status === "proposed";
@@ -28,11 +28,24 @@ export function reviewRows(review, { show = "proposed" } = {}) {
         note: e.note || "",
         text: e.text || "",
         checkable: proposed && !e.blocked,
+        policy: e.status === "approved" && (e.approved_by || "").startsWith("policy:") ? e.approved_by.slice("policy:".length) : "",
+        reject: e.reject?.reason ? e.reject : null,
+        fields: e.fields || {},
+        editable: proposed && !!e.editable,
+        rejectable: proposed && !["priorities", "board", "decap"].includes(e.kind),
+        citations: e.checkable_citations ? (e.citations || []).map((c, index) => ({ index, text: citeText(c), checkedBy: c.checked_by || "" })) : [],
         why: !proposed ? t("tools.review.already-approved", "already approved") : e.blocked ? t("tools.review.fix-first", "fix first: {errors}", { errors: errors.map((f) => f.message).join("; ") }) : "",
         findings: (e.findings || []).map((f) => ({ level: f.severity, text: t("tools.finding", "{severity}: {message}", { severity: severityText(f.severity), message: f.message }) })),
         cites: (e.citations || []).map((c) => citeText(c)),
       };
     });
+}
+
+/** Whether an entry of the review belongs under the filter `show`. */
+export function inFilter(e, show) {
+  if (show === "all") return true;
+  if (show === "policy") return e.status === "approved" && (e.approved_by || "").startsWith("policy:");
+  return e.status === show;
 }
 
 export function citeText(c) {

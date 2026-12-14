@@ -1010,6 +1010,33 @@ def _chat_close(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
     return Response.json(s.chats.close(m["cid"]))
 
 
+def _review_post(action: str) -> Handler:
+    """A review action on the intent file (``daemon.review_ui``), logged with the person's name."""
+
+    def handler(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+        from copperlint.daemon import review_ui
+
+        sess = _sess(s, m)
+        out = getattr(review_ui, action)(sess.planner_inputs(), req.json_object())
+        _wrote_intent(s, m, out["path"])
+        sess.note_person(f"intent_{action}", actor=ACTOR, name=out["by"], refs=out["refs"])
+        return Response.json(out)
+
+    return handler
+
+
+def _priorities_get(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    from copperlint.daemon import review_ui
+
+    return Response.json(review_ui.priorities_view(_sess(s, m).planner_inputs()))
+
+
+def _policy_get(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    from copperlint.daemon import review_ui
+
+    return Response.json(review_ui.policy_view(_sess(s, m).planner_inputs()))
+
+
 LOGIN_ROUTES: frozenset[Handler] = frozenset({_launch_link, _revoke_login})
 """Window-only routes that manage logins: not counted as the person's actions on a board."""
 
@@ -1117,4 +1144,14 @@ ROUTES: tuple[Route, ...] = (
     _r("POST", S + "/agents/approve-commits", _approve_commits, "window"),
     _r("POST", S + "/txn/accept", _txn_accept, "window"),
     _r("POST", S + "/txn/reject", _txn_reject, "window"),
+    # review of the intent file: edit, reject, revoke, citations, priorities, approval policy
+    _r("POST", S + "/intent/edit-approve", _review_post("edit_approve"), "window"),
+    _r("POST", S + "/intent/reject", _review_post("reject"), "window"),
+    _r("POST", S + "/intent/unreject", _review_post("unreject"), "window"),
+    _r("POST", S + "/intent/revoke", _review_post("revoke"), "window"),
+    _r("POST", S + "/intent/cite-check", _review_post("cite_check"), "window"),
+    _r("GET", S + "/intent/priorities", _priorities_get, "window"),
+    _r("POST", S + "/intent/priorities", _review_post("priorities"), "window"),
+    _r("GET", S + "/intent/policy", _policy_get, "window"),
+    _r("POST", S + "/intent/policy", _review_post("policy"), "window"),
 )

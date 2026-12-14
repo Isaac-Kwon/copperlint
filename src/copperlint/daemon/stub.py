@@ -340,6 +340,9 @@ class StubSession:
     def intent_written(self, path: Path) -> None:
         _nope("planner tools")
 
+    def note_person(self, event: str, **fields: Any) -> None:
+        _nope("the session log")
+
     def pause_agents(self) -> JsonDict:
         _nope("pause")
 
