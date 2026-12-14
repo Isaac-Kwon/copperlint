@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any, Final, TextIO
 
 from copperlint.chat import asm_prompt as ap
+from copperlint.chat.decisions import DecisionsChat
 from copperlint.chat.providers import ChatProvider, ChatReply, OllamaChat, build_chat_provider
 from copperlint.placer_agent.providers import ProviderConfig, ProviderError, estimate_tokens
 
@@ -241,6 +242,7 @@ def _ask(
     num_ctx: int,
     clock: Callable[[], float],
     first_request: bool,
+    min_confidence: float = 0.0,
 ) -> _Outcome:
     out = _Outcome(default, "policy")
     user, ok = ap.fit(system, user, num_ctx, ap.ASM_REPLY_TOKENS)
@@ -248,6 +250,8 @@ def _ask(
         out.over_budget = True
         out.by = "policy:context"
         return out
+    if isinstance(provider, DecisionsChat):
+        return _decide(provider, system, user, menu, out, clock, first_request, min_confidence)
     messages: list[JsonDict] = [{"role": "user", "text": user}]
     for attempt in range(2):
         out.sent.append({"system": system, "messages": [dict(m) for m in messages]})
@@ -292,6 +296,49 @@ def _ask(
     return out
 
 
+def _decide(
+    provider: DecisionsChat,
+    system: str,
+    user: str,
+    menu: Sequence[ap.MenuItem],
+    out: _Outcome,
+    clock: Callable[[], float],
+    first_request: bool,
+    min_confidence: float,
+) -> _Outcome:
+    """One ``choice`` question to a decision model (as ``AssemblerRun._ask_decider``); an answer below
+    ``min_confidence`` counts as an abstain."""
+    instructions, state, options = ap.decision_request(system, user, menu)
+    out.sent.append({"instructions": instructions, "state": state, "options": options})
+    t0 = clock()
+    try:
+        dec = provider.choose(instructions, state, options)
+    except ProviderError as exc:
+        out.requests += 1
+        out.latency_ms += round((clock() - t0) * 1000)
+        if first_request:
+            raise Unreachable(str(exc)) from None
+        out.provider_error = True
+        out.by = "policy:provider"
+        return out
+    out.requests += 1
+    out.latency_ms += round((clock() - t0) * 1000)
+    out.tokens_in += dec.reply.input_tokens
+    out.tokens_out += dec.reply.output_tokens
+    try:
+        pick = ap.decision_pick(dec.choice, menu)
+    except ap.ChoiceError:
+        out.invalid_first = out.invalid_final = True
+        out.by = "policy:invalid"
+        return out
+    if dec.confidence < min_confidence:
+        out.abstain = True
+        out.by = "policy:unsure"
+        return out
+    out.choice, out.by = pick, "model"
+    return out
+
+
 def _menu_from(rec: Mapping[str, Any]) -> tuple[ap.MenuItem, ...]:
     items: list[ap.MenuItem] = []
     for m in _seq(rec.get("menu")):
@@ -332,6 +379,7 @@ def replay(
     instructions: str = "",
     style: str = ap.DEFAULT_STYLE,
     shuffle: bool = False,
+    min_confidence: float = 0.0,
 ) -> JsonDict:
     """Replay recorded steps against a provider; returns the ``copperlint/assembly-eval@0`` result."""
     system = ap.system_text(instructions, style=style)
@@ -359,7 +407,17 @@ def replay(
             summary = _map(rec.get("summary"))
             user = ap.render_step(card, summary, menu, style=style)
         for _ in range(repeat):
-            o = _ask(provider, system, user, menu, default, num_ctx=num_ctx, clock=clock, first_request=first)
+            o = _ask(
+                provider,
+                system,
+                user,
+                menu,
+                default,
+                num_ctx=num_ctx,
+                clock=clock,
+                first_request=first,
+                min_confidence=min_confidence,
+            )
             first = False
             if sent_log is not None:
                 for s in o.sent:
@@ -507,7 +565,9 @@ def _parser() -> argparse.ArgumentParser:
     sub = p.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("replay", help="send recorded step cards to a model and measure it")
     r.add_argument("steps", type=Path, metavar="STEPS.jsonl")
-    r.add_argument("--provider", choices=("ollama", "openai", "anthropic", "mock"), required=True)
+    r.add_argument(
+        "--provider", choices=("ollama", "openai", "anthropic", "decisions", "mock"), required=True
+    )
     r.add_argument("--endpoint", default=None)
     r.add_argument("--model", default=None)
     r.add_argument("--num-ctx", type=int, default=8192)
@@ -520,6 +580,12 @@ def _parser() -> argparse.ArgumentParser:
         "--style", choices=ap.STYLES, default=ap.DEFAULT_STYLE, help="prompt text: v3, v2 or the first (v1)"
     )
     r.add_argument("--shuffle", action="store_true", help="send the options in a seeded random order")
+    r.add_argument(
+        "--min-confidence",
+        type=float,
+        default=0.0,
+        help="decisions: an answer below this confidence (0..1) counts as an abstain",
+    )
     r.add_argument("--think", choices=("off", "default"), default="off", help="Ollama: send think=false")
     r.add_argument("--as-recorded", action="store_true", help="send the recorded text and menu")
     r.add_argument("--limit", type=int, default=None)
@@ -612,6 +678,7 @@ def main(argv: Sequence[str] | None = None, *, clock: Callable[[], float] = time
             steps_file={"name": args.steps.name, "sha256": digest, "steps": len(steps)},
             style=args.style,
             shuffle=args.shuffle,
+            min_confidence=args.min_confidence,
         )
     except Unreachable as exc:
         print(f"asm_eval: endpoint unreachable: {exc}", file=sys.stderr)

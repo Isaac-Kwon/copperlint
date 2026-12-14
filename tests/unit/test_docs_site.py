@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -213,6 +214,48 @@ def test_committed_translations_are_current() -> None:
             assert "stale" not in line and "records no source hash" not in line, f"{code}: {line}"
 
 
+def test_generated_text_staleness_detection() -> None:
+    sources = {"page": {"a": "A", "b": "B"}, "rules": {"X": "x old", "Y": "y"}}
+    tr = build_docs.Translation(
+        {
+            "page": {"a": (build_docs.source_hash("A"), "가")},  # current; b missing
+            "rules": {"X": (build_docs.source_hash("x"), "엑스"), "Z": (build_docs.source_hash("z"), "제트")},
+            "other": {},
+        }
+    )
+    assert build_docs.stale_generated(sources, tr) == [
+        "generated page b: not translated (the English text is shown)",
+        "generated rules X: stale, the English text changed since it was translated",
+        "generated rules Y: not translated (the English text is shown)",
+        "generated rules Z: translation without an English text",
+        "generated other: unknown section",
+    ]
+    assert tr.text("rules", "X", "x old") == "엑스"  # a stale entry is still shown, like a stale page
+    assert tr.text("rules", "Y", "y") == "y"
+
+
+def test_korean_generated_pages_keep_every_row_and_link() -> None:
+    english = {
+        "rules/index.md": build_docs.rule_index(),
+        "schemas/index.md": build_docs.schema_index(),
+        "demo/index.md": build_docs.demo_page(build_docs.committed_boards(), build_docs.fixture_licences()),
+    }
+    korean = build_docs.generated_pages("ko")
+    assert set(korean) == set(english)
+    link = re.compile(r"\]\(([^)]+)\)")
+    for rel, text in english.items():
+        assert link.findall(korean[rel]) == link.findall(text), rel
+        assert len(korean[rel].splitlines()) == len(text.splitlines()), rel
+        assert korean[rel] != text, rel
+        assert check_site.scan_text(korean[rel], check_site._runtime_home()) == [], rel  # pyright: ignore[reportPrivateUsage]
+    assert build_docs.generated_pages("it") == {}  # no translation file: the English pages stay
+
+
+def test_generated_todo_is_empty_for_a_current_translation() -> None:
+    assert build_docs.generated_todo("ko") == ""
+    assert "src:" in build_docs.generated_todo("it")
+
+
 def test_every_language_config_lists_all_languages_with_relative_links() -> None:
     for code, spec in build_docs.LANGUAGES.items():
         cfg = build_docs.language_config(
@@ -237,9 +280,16 @@ def test_english_build_excludes_translation_sources(tmp_path: Path) -> None:
         build_docs.stage_language(out, "ko", out.with_name("test-docs-src-ko"))
         ko = out.with_name("test-docs-src-ko")
         assert (ko / "guide" / "lint.md").read_text(encoding="utf-8").startswith("---\ntranslates:")
-        assert (ko / "rules" / "index.md").is_file()  # generated page falls back to English
+        assert (ko / "rules" / "index.md").read_text(encoding="utf-8").startswith("# 룰 레퍼런스\n")
+        assert (
+            (ko / "rules" / "hpwl.md").read_text(encoding="utf-8").startswith("# HPWL\n")
+        )  # rule pages stay
+        build_docs.stage_language(out, "it", out.with_name("test-docs-src-it"))
+        it_index = out.with_name("test-docs-src-it") / "rules" / "index.md"
+        assert it_index.read_text(encoding="utf-8").startswith("# Rule reference\n")  # no file: English
     finally:
         import shutil
 
         shutil.rmtree(out, ignore_errors=True)
         shutil.rmtree(out.with_name("test-docs-src-ko"), ignore_errors=True)
+        shutil.rmtree(out.with_name("test-docs-src-it"), ignore_errors=True)

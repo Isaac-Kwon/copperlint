@@ -1,5 +1,5 @@
 ---
-translates: 9d73a52e7b59
+translates: 568c5b93d9b5
 ---
 
 # copperlint 창 안의 AI 채팅
@@ -58,6 +58,10 @@ legalise 3/5, 42 s`)이 표시되고, 모델은 최종 결과만 받습니다. �
 | Gemini | OpenAI 호환 | `https://generativelanguage.googleapis.com/v1beta/openai` | `GEMINI_API_KEY` |
 | OpenRouter | OpenAI 호환 | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY` |
 | 기타 | OpenAI 호환 | vLLM, llama.cpp 서버, 다른 컴퓨터의 두 번째 Ollama (`/v1`) | 선택 |
+| OpenRouter 결정 모델 | Decisions (`POST /decisions`) | `https://openrouter.ai/api/alpha` | `OPENROUTER_API_KEY` |
+| 기타 결정 모델 서버 | Decisions (`POST /decisions`) | 그 서버의 기본 URL | 선택 |
+
+두 결정 모델 서비스는 어셈블러 단계에만 답합니다([아래](#a-decision-model-for-the-steps) 참고).
 
 Ollama에서는 *Context length*가 요청마다 `num_ctx`를 정합니다(기본 16384). 도구 목록과 시스템 프롬프트가 약 4000을 차지하고
 도구 결과도 금세 쌓이므로 8192 아래로 내리지 마세요. 대화가 컨텍스트를 넘으면 가장 오래된 도구 결과부터 버려지고, 모델에게는
@@ -159,6 +163,9 @@ Flow 역할은 보드를 따라갑니다. 한 단계가 끝나면 모델의 다�
 }
 ```
 
+결정 모델은 `assemble` 단계의 모델로만 지정할 수 있습니다. 결정 모델은 대화를 하지 못하므로, `assemble` 단계에
+결정 모델이 지정되어 있으면 흐름·질문 채팅은 보드가 그 단계에 있는 동안 자기 모델을 그대로 씁니다.
+
 Claude Code를 비롯한 MCP 클라이언트는 각자 사용할 모델을 직접 선택합니다. 이 표는 창 안의 채팅에만 적용됩니다.
 
 <a id="assembler"></a>
@@ -181,6 +188,27 @@ Assembler 역할은 큰 보드의 단계별 조립 계획을 한 번에 한 단�
   위치, 계획 요약입니다. 실행이 시작될 때 채팅이 이를 알려 주며, *What was sent*에 모든 요청이 해당 단계와 함께 나열됩니다.
 
 <a id="a-step-that-waits-for-you"></a>
+
+#### 결정 모델로 단계에 답하기
+
+Perplexity의 pplx-decider 같은 결정 모델은 텍스트를 생성하지 않습니다. 질문 하나와 정해진 답 목록을 받아 각 답의 확률을 돌려줍니다.
+어셈블러 단계가 바로 이런 형태입니다. 단계가 질문이고, 번호가 매겨진 선택지가 답입니다. 서비스(또는 `assemble` 단계의 서비스)로
+*OpenRouter decision model (assembler only)*을, 역할로 어셈블러를 고르세요. *모델 불러오기*를 누르면 OpenRouter가 제공하는 결정 모델 목록이 나오고,
+기본값으로 `perplexity/pplx-decider-v1.2`가 지정됩니다.
+
+- 단계마다 요청은 한 번입니다. 선택 지침(응답 형식 안내 제외), 단계 내용, 선택지를 보냅니다. 응답에는 모델이 고른
+  선택지, 각 선택지의 확률, 확신도가 담깁니다. 해석할 텍스트 응답이 없으므로 재요청도 하지 않습니다.
+- *최소 확신도*(0~1, 기본값 0)보다 모델의 확신도가 낮으면 그 단계는 copperlint 기본 정책이 대신 답합니다. 단계 기록에는
+  `policy:unsure`로 남고, 모델이 반환한 확률이 응답 항목에 기록됩니다.
+- 오류가 나거나, 모델이 응답을 거절하거나, 단계의 선택지 목록에 없는 답을 반환하면 사용할 수 없는 응답과 똑같이 처리합니다.
+- 결정 모델은 도구를 호출하거나 대화하지 못합니다. 창에서는 어셈블러 역할과 `assemble` 단계에서만 결정 모델을
+  고를 수 있고, 데몬은 그 밖의 경우에 결정 모델 사용을 거부합니다.
+
+*Other decision model server (assembler only)*에는 `POST {endpoint}/decisions` 요청에 OpenRouter 형식으로 응답하는 서버라면 무엇이든 쓸 수 있습니다.
+예를 들어 tailnet 안의 컴퓨터에서 실행하는 결정 모델 서버도 됩니다. 이 서비스의 *모델 불러오기*는 `GET {endpoint}/models`를
+호출해 모델 목록을 가져옵니다.
+`python -m copperlint.chat.asm_eval replay --provider decisions`로 기록된 단계를 대상으로 결정 모델을 평가할 수 있으며,
+`--min-confidence`로 *최소 확신도*와 같은 기준값을 지정할 수 있습니다.
 
 #### 사용자를 기다리는 단계
 
@@ -242,6 +270,7 @@ skipped로 표시하지 않습니다. 검토됨(reviewed)은 사용자만 표시
 | API 키 | 엔드포인트, 요청 헤더로 | 채팅이 끝날 때까지 데몬의 메모리에 보관되거나, 지정한 변수에서 읽음. 표시, 로그, 파일 기록은 없고 브라우저도 저장하지 않음 |
 | 서비스, 엔드포인트, 모델, 역할, 컨텍스트 길이, 지침 | 브라우저의 로컬 스토리지 | 다음 채팅이 그 값으로 시작하도록 |
 | 흐름 단계별 모델(서비스, 엔드포인트, 모델, 컨텍스트 길이, 키 환경 변수 이름) | 데몬 데이터 폴더의 `settings.json` | 키 값은 저장하지 않음 |
+| 결정 모델에 보내는 어셈블러 단계 데이터(선택 지침, 단계 내용, 선택지) | 결정 모델의 엔드포인트**에만** | 채팅 모델에 보내는 단계 데이터와 같음, 단계당 약 2 kB |
 
 *What was sent*는 채팅의 최근 요청 30개를 전송된 그대로 보여 줍니다. URL, 헤더 이름(값은 제외), JSON 본문과 바이트 크기입니다.
 채팅은 지금까지 전송한 모든 것의 누적 합계도 유지합니다. 요청 수, 바이트, 입력과 출력 토큰, 엔드포인트와 접속 방식(채팅 요약의

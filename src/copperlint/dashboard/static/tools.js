@@ -3,7 +3,7 @@
 // the Flow tab can re-render underneath without losing what the person is typing.
 import { $, clear, el } from "./dom.js";
 import { t } from "./i18n.js";
-import { heldChoices, heldConfirmText, heldRelease } from "./pure.js";
+import { clearConfirmText, clearToast, heldChoices, heldConfirmText, heldRelease } from "./pure.js";
 import { agentSetupView, documentFileProblem, documentRows, mergeView, reviewHeadline, reviewRows } from "./toolsview.js";
 
 let ctx = null;
@@ -68,6 +68,7 @@ export function openTool(op) {
   if (op === "documents") return openDocuments();
   if (op === "agent_setup") return openAgentSetup();
   if (op === "found_placement") return openFresh();
+  if (op === "clear_board") return openClear();
   return null;
 }
 
@@ -102,34 +103,7 @@ async function openFresh() {
   const update = () => {
     confirm.textContent = heldConfirmText(picked.size, rows.length);
   };
-  if (rows.length) {
-    body.push(el("p", { text: rows.length === 1 ? t("fresh.held-one", "1 part is held (you moved it in KiCad). Release its hold to treat it like any other part, or keep it where it is.") : t("fresh.held-many", "{n} parts are held (you moved them in KiCad). Choose which holds to release; the rest stay where they are and are respected.", { n: rows.length }) }));
-    const list = el("ul", { class: "plain held-list" });
-    const boxes = [];
-    for (const r of rows) {
-      const box = el("input", { type: "checkbox", "aria-label": t("fresh.release-ref", "Release the hold of {ref}", { ref: r.ref }) });
-      box.addEventListener("change", () => {
-        if (box.checked) picked.add(r.id);
-        else picked.delete(r.id);
-        update();
-      });
-      boxes.push([r, box]);
-      list.append(el("li", {}, el("label", { class: "chk" }, box, ` ${r.ref}`)));
-    }
-    const all = el("button", { type: "button", text: t("fresh.select-all", "Select all") });
-    const none = el("button", { type: "button", text: t("fresh.select-none", "Select none") });
-    const set = (on) => {
-      for (const [r, box] of boxes) {
-        box.checked = on;
-        if (on) picked.add(r.id);
-        else picked.delete(r.id);
-      }
-      update();
-    };
-    all.addEventListener("click", () => set(true));
-    none.addEventListener("click", () => set(false));
-    body.push(el("div", { class: "row-actions" }, all, none), list);
-  }
+  body.push(...heldQuestion(rows, picked, update));
   update();
   confirm.addEventListener("click", async () => {
     const done = busy(confirm, t("fresh.saving", "Saving..."));
@@ -143,6 +117,77 @@ async function openFresh() {
   });
   body.push(el("div", { class: "row-actions" }, confirm));
   frame(t("fresh.dialog-title", "Ignore the current placement"), ...body);
+}
+
+/** The question about held parts, as checkbox rows: `[]` when nothing is held. `update` runs after each change. */
+function heldQuestion(rows, picked, update) {
+  if (!rows.length) return [];
+  const out = [el("p", { text: rows.length === 1 ? t("fresh.held-one", "1 part is held (you moved it in KiCad). Release its hold to treat it like any other part, or keep it where it is.") : t("fresh.held-many", "{n} parts are held (you moved them in KiCad). Choose which holds to release; the rest stay where they are and are respected.", { n: rows.length }) })];
+  const list = el("ul", { class: "plain held-list" });
+  const boxes = [];
+  for (const r of rows) {
+    const box = el("input", { type: "checkbox", "aria-label": t("fresh.release-ref", "Release the hold of {ref}", { ref: r.ref }) });
+    box.addEventListener("change", () => {
+      if (box.checked) picked.add(r.id);
+      else picked.delete(r.id);
+      update();
+    });
+    boxes.push([r, box]);
+    list.append(el("li", {}, el("label", { class: "chk" }, box, ` ${r.ref}`)));
+  }
+  const all = el("button", { type: "button", text: t("fresh.select-all", "Select all") });
+  const none = el("button", { type: "button", text: t("fresh.select-none", "Select none") });
+  const set = (on) => {
+    for (const [r, box] of boxes) {
+      box.checked = on;
+      if (on) picked.add(r.id);
+      else picked.delete(r.id);
+    }
+    update();
+  };
+  all.addEventListener("click", () => set(true));
+  none.addEventListener("click", () => set(false));
+  out.push(el("div", { class: "row-actions" }, all, none), list);
+  return out;
+}
+
+/**
+ * "Clear the board": a person's action only (the window; no agent, MCP tool or command can do it). Takes every
+ * part that may move off the board into a grid beside the outline, as one change (one undo step in KiCad, a
+ * change to the copy offline), and turns "ignore the current placement" on. Asks every time which held parts
+ * to release; locked parts never move. The HARD findings rise on purpose until the parts are placed again.
+ */
+async function openClear() {
+  const id = ctx.sid();
+  const title = t("clear.dialog-title", "Clear the board");
+  frame(title, el("p", { class: "muted", text: t("fresh.reading", "Reading the held parts...") }));
+  const doc = await attempt(() => ctx.api.holds(id));
+  if (!doc || id !== ctx.sid()) return;
+  const { rows, pending } = heldChoices(doc);
+  const picked = new Set();
+  const confirm = el("button", { type: "button", class: "primary" });
+  const body = [
+    el("p", { text: t("clear.explain", "Every part that is not locked moves off the board into a grid beside the outline. Locked parts never move.") }),
+    el("p", { class: "finding warning", text: t("clear.hard", "The parts will be off the board, so HARD-OUTLINE findings will rise until they are placed again. This is expected, and this is the only action that keeps such a rise.") }),
+    el("p", { class: "muted small", text: t("clear.undo", "In KiCad it is one undo step (Ctrl+Z). On an offline session it changes the copy; your board file is never written. It also turns on ignoring the current placement.") }),
+  ];
+  if (pending) body.push(el("p", { class: "finding warning", text: t("fresh.pending", "{n} parts of a bulk change still wait for your decision; decide that first.", { n: pending }) }));
+  const update = () => {
+    confirm.textContent = clearConfirmText(picked.size, rows.length);
+  };
+  body.push(...heldQuestion(rows, picked, update));
+  update();
+  confirm.addEventListener("click", async () => {
+    const done = busy(confirm, t("clear.working", "Clearing..."));
+    const res = await attempt(() => ctx.api.clearBoard(ctx.sid(), heldRelease(rows, picked)));
+    done();
+    if (!res) return;
+    ctx.toast(clearToast(res));
+    ctx.refresh();
+    dialog().close();
+  });
+  body.push(el("div", { class: "row-actions" }, confirm));
+  frame(title, ...body);
 }
 
 // ---- review and approve the plan ---------------------------------------------------------------------------

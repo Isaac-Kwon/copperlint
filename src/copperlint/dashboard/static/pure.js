@@ -790,9 +790,10 @@ export function flowCopyText(a) {
 
 /**
  * The chat setup fields that only some chats have: `job_cap_s` for every role but ask (10 to 600), `think`
- * (false = off, true = on) for Ollama only; absent when left at the default.
+ * (false = off, true = on) for Ollama only, the assembler's options (`min_confidence` applies when a decision
+ * model answers the steps); absent when left at the default.
  */
-export function chatExtras({ role, provider, jobCap, think, showDefault, maxSteps }) {
+export function chatExtras({ role, provider, jobCap, think, showDefault, maxSteps, minConfidence }) {
   const out = {};
   if (role !== "ask") {
     const n = Math.round(Number(jobCap));
@@ -804,8 +805,20 @@ export function chatExtras({ role, provider, jobCap, think, showDefault, maxStep
     out.answer_mode = "choice"; // the "tools" mode is not offered in the window
     const k = Math.round(Number(maxSteps));
     if (maxSteps !== "" && maxSteps !== null && maxSteps !== undefined && Number.isFinite(k) && k > 0) out.max_steps = Math.min(1000, Math.max(1, k));
+    const c = Number(minConfidence);
+    // also for a chat model: the assemble stage may have a decision model (setting chat.stage_models)
+    if (minConfidence !== "" && minConfidence != null && Number.isFinite(c) && c > 0) out.min_confidence = Math.min(1, c);
   }
   return out;
+}
+
+/**
+ * Whether a service may be the model of a flow stage: a service limited to some roles (a decision model, only
+ * the assembler) fits only the stages of those roles.
+ */
+export function presetFitsStage(preset, stage) {
+  if (!preset?.roles) return true;
+  return preset.roles.includes("assembler") && stage === "assemble";
 }
 
 /** The names of the flow stages, for the "Model per stage" table. */
@@ -1049,6 +1062,8 @@ export function freshView(flow) {
       ? t("fresh.hint-on", "The positions found on the board carry no intent: the placer starts from scratch and the assembly stages every part that is not locked or held anew. Nothing moved by itself.")
       : t("fresh.hint-off", "A partly placed board is taken as intent. To form the concept anew, ignore the current placement: nothing moves, but the placer, the assembly and the planners stop trusting the positions."),
     action: on ? t("fresh.turn-off", "Use the current placement again") : t("fresh.turn-on", "Ignore the current placement..."),
+    clear: t("clear.button", "Clear the board..."),
+    clearHint: t("clear.hint", "Takes every part that is not locked off the board into a grid beside it, in one undo step. HARD findings rise until the parts are placed again."),
   };
 }
 
@@ -1068,6 +1083,20 @@ export function heldConfirmText(released, total) {
   if (total === 0) return t("fresh.confirm", "Ignore the current placement");
   if (released === 0) return t("fresh.confirm-keep", "Ignore the placement, keep all holds");
   return t("fresh.confirm-release", "Ignore the placement, release {n} of {total}", { n: released, total });
+}
+
+/** What the confirm button of "Clear the board" says about the holds. */
+export function clearConfirmText(released, total) {
+  if (total === 0) return t("clear.confirm", "Clear the board");
+  if (released === 0) return t("clear.confirm-keep", "Clear the board, keep all holds");
+  return t("clear.confirm-release", "Clear the board, release {n} of {total}", { n: released, total });
+}
+
+/** The toast after "Clear the board" (`POST clear-board` result): how many parts moved and that the HARD rise is expected. */
+export function clearToast(res) {
+  const n = Array.isArray(res?.moved) ? res.moved.length : 0;
+  if (n === 0) return t("clear.toast-none", "Nothing to move: every part is locked or held.");
+  return t("clear.toast", "Moved {n} parts off the board. HARD findings are expected to rise until they are placed again.", { n });
 }
 
 /**

@@ -15,6 +15,9 @@ Model per flow stage (the window setting ``chat.stage_models``): a chat may use 
 stage. Flow and ask chats follow the board's current stage; planner, placer and assembler chats use the
 current stage when it is one of their role's stages, else their role's home stage. Every switch is
 announced with the endpoint it sends to.
+
+A decision model (provider ``decisions``) answers only the assembler's steps: other roles refuse it, it may be
+the model of the ``assemble`` stage only, and a flow or ask chat at that stage keeps its own model.
 """
 
 from __future__ import annotations
@@ -30,6 +33,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from copperlint.chat.assembler import AssemblerRun, Host
+from copperlint.chat.decisions import NOT_A_CHAT, Decision, DecisionsChat
 from copperlint.chat.jobs import (
     CANCELLABLE,
     JOB_KIND,
@@ -198,6 +202,9 @@ class ChatSettings:
     """Assembler: ``choice`` (a numbered menu, no tool list) or ``tools``."""
     max_steps: int | None = None
     """Assembler: steps per run (1..1000); ``None`` runs to the end."""
+    min_confidence: float = 0.0
+    """Assembler with a decision model: an answer below this confidence (0..1) is left to the default
+    policy."""
     stage_models: bool = True
     """Use the model of the flow stage (setting ``chat.stage_models``) where one is set; off: always this
     chat's own model."""
@@ -234,6 +241,13 @@ class ChatSettings:
         role = text("role", 16, "placer") or "placer"
         if role not in ROLES:
             raise ServiceError("invalid_arguments", f"role must be one of {', '.join(ROLES)}")
+        if provider == "decisions" and role != "assembler":
+            raise ServiceError("invalid_arguments", NOT_A_CHAT)
+        min_conf = doc.get("min_confidence", 0.0)
+        if min_conf is None:
+            min_conf = 0.0
+        if isinstance(min_conf, bool) or not isinstance(min_conf, int | float) or not 0.0 <= min_conf <= 1.0:
+            raise ServiceError("invalid_arguments", "min_confidence must be a number from 0 to 1")
         num_ctx = doc.get("num_ctx", DEFAULT_NUM_CTX)
         if num_ctx is None:
             num_ctx = DEFAULT_NUM_CTX
@@ -301,6 +315,7 @@ class ChatSettings:
             show_default=show_default,
             answer_mode=answer_mode,
             max_steps=max_steps,
+            min_confidence=float(min_conf),
             stage_models=stage_models,
         )
 
@@ -341,8 +356,15 @@ def parse_stage_models(value: Any) -> dict[str, JsonDict]:
                 f"chat.stage_models.{stage}: unknown fields {', '.join(extra)}; allowed: "
                 f"{', '.join(STAGE_MODEL_FIELDS)}",
             )
+        if entry.get("provider") == "decisions" and stage != "assemble":
+            raise ServiceError(
+                "invalid_arguments",
+                f"chat.stage_models.{stage}: a decision model can only be the model of the assemble stage",
+            )
         try:
-            s = ChatSettings.parse(entry)
+            s = ChatSettings.parse(
+                {**entry, "role": "assembler"} if entry.get("provider") == "decisions" else entry
+            )
         except ServiceError as exc:
             raise ServiceError(exc.code, f"chat.stage_models.{stage}: {exc.message}") from None
         if stage == "assemble" and s.provider == "ollama" and s.num_ctx < ASM_MIN_NUM_CTX:
@@ -611,6 +633,7 @@ class Chat:
                 "show_default": s.show_default,
                 "answer_mode": s.answer_mode,
                 "max_steps": s.max_steps,
+                "min_confidence": s.min_confidence,
             },
             "tools": role_tools(s.role, self.ops or None),
             "stage_tools": self.stage_tools,
@@ -742,6 +765,8 @@ class ChatManager:
         info = self.daemon.get_session(sid).info()
         if info.get("mode") == "report" and settings.role != "ask":
             settings.role = "ask"  # a saved report cannot change; only questions make sense
+        if settings.provider == "decisions" and settings.role != "assembler":
+            raise ServiceError("invalid_arguments", NOT_A_CHAT)
         if settings.role == "assembler":
             settings.timeout_s = min(settings.timeout_s, ASM_TIMEOUT_S)
         provider = self._provider(settings, True)
@@ -881,6 +906,22 @@ class ChatManager:
             self._record_sent(chat, reply, step_id)
             return reply
 
+        p = chat.provider
+        decide: Callable[[str, str, dict[str, str], str], Decision] | None = None
+        if isinstance(p, DecisionsChat):
+            dp = p
+
+            def decide_step(instructions: str, state: str, options: dict[str, str], step_id: str) -> Decision:
+                try:
+                    dec = dp.choose(instructions, state, options)
+                except ProviderError as exc:
+                    self._record_sent(chat, None, step_id)
+                    raise ProviderError(str(exc)) from None
+                self._record_sent(chat, dec.reply, step_id)
+                return dec
+
+            decide = decide_step
+
         def wait_job(job: str, own: bool) -> JsonDict:
             rec = chat.jobs.get(job)
             if rec is None:
@@ -900,6 +941,7 @@ class ChatManager:
             clock=self.clock,
             sleep=self._sleep,
             explain=lambda m: explain(chat.provider, m),
+            decide=decide,
         )
         return AssemblerRun(
             host,
@@ -914,6 +956,7 @@ class ChatManager:
             provider_name=s.provider,
             model_name=s.model,
             max_steps=s.max_steps,
+            min_confidence=s.min_confidence,
         )
 
     def _spawn(self, chat: Chat, work: Callable[[], None]) -> None:
@@ -1020,6 +1063,8 @@ class ChatManager:
         )
         stage = stage_of(chat.settings.role, self._current_stage(chat)) if table else None
         entry = table.get(stage) if stage is not None else None
+        if entry is not None and entry.get("provider") == "decisions" and chat.settings.role != "assembler":
+            entry = None  # a decision model cannot chat: a flow or ask chat keeps its own model
         key = json.dumps(entry, sort_keys=True) if entry else ""
         if key == chat.model_key:
             return

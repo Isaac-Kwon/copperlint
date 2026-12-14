@@ -1419,10 +1419,10 @@ class BoardSession:
             except (BusyTimeout, Disconnected, RevertDetected):
                 pass
 
-    def _commit_tx(self, tx: Transaction, actor: str) -> CommitOutcome:
+    def _commit_tx(self, tx: Transaction, actor: str, *, allow_hard_rise: str | None = None) -> CommitOutcome:
         assert self._session is not None
         self._refresh_static_if_old()
-        outcome = tx.commit()
+        outcome = tx.commit(allow_hard_rise=allow_hard_rise)
         owner = self._tx_owner or actor
         self._tx_owner = None
         live = self._session.known or self._session.live()
@@ -2896,6 +2896,97 @@ class BoardSession:
             )  # fmt: skip
 
         return self._call(run, AGENT_PRIORITY)
+
+    def clear_board(self, release: Sequence[str], actor: str) -> JsonDict:
+        """Take every part that may move off the board into a grid beside the outline, as ONE transaction (one
+        undo step in KiCad; the session copy offline). The only commit that keeps a HARD rise: the parts
+        are off the board on purpose, so HARD-OUTLINE rises until they are placed again.
+
+        A person's action: an agent actor is refused here as well as at the route. Never moves a part locked
+        in KiCad or by the intent, nor a held part the person did not release (``release``: component ids of
+        holds to give up, applied once the commit went through). Report sessions refuse."""
+        from copperlint.solver.actions import frozen_rows
+        from copperlint.solver.assemble.clear import clear_grid
+        from copperlint.solver.assemble.stage import NoStagingSpace
+
+        if is_agent(actor):
+            raise ServiceError("forbidden", "only a person can clear the board, in the copperlint window")
+
+        def run() -> JsonDict:
+            self._check_write(actor)
+            self._require_board()
+            with self._errors():
+                self._ensure_fresh()
+            assert self._session is not None and self._log is not None and self._live is not None
+            if self._session.open_transaction is not None:
+                raise ServiceError(
+                    "transaction_open", "a transaction is open; commit or roll it back first",
+                    details={"owner": self._tx_owner},
+                )  # fmt: skip
+            static = self._static
+            ox, oy = static.origin
+            placement = self._placement_of(self._live)
+            session_held = frozenset(self._session.session_held)
+            free = frozenset(u for u in self._uuids_of(release) if u in session_held)
+            blocked = self._session.held() - free
+            frozen = frozen_rows(static, placement, self._intent_doc)
+            rows = [
+                i for i, fp in enumerate(static.footprints) if i not in frozen and fp.fp_uuid not in blocked
+            ]
+            try:
+                grid = clear_grid(static, placement, rows)
+            except NoStagingSpace as exc:
+                raise ServiceError(exc.code, str(exc)) from exc
+            transforms = tuple(
+                FootprintTransform(static.footprints[r].fp_uuid, x=p[0] + ox, y=p[1] + oy)
+                for r, p in sorted(grid.items())
+            )
+            if not transforms:
+                return {"session": self.sid, "committed": True, "moved": [], "released": [],
+                        "hard_before": None, "hard_after": None, "expected_hard_rise": False}  # fmt: skip
+            step = Step(transforms=transforms, message="copperlint: clear the board")
+            with self._errors(), self._retry_for(actor):
+                tx = self._begin_tx("clear the board", actor, auto=False)
+            n_cp = len(self._session.checkpoints)
+            try:
+                with self._errors(), self._retry_for(actor):
+                    result = tx.step(step, release=sorted(free))
+            except BaseException:
+                self._tx_owner = None
+                if tx.state is TxState.OPEN and tx.steps == 0:
+                    tx.abandon("step_failed")
+                    self._emit("txn", id=tx.id, owner=None, state="empty")
+                raise
+            for cp in self._session.checkpoints[n_cp:]:
+                self._cp_actor[cp.id] = actor
+            with self._errors():
+                outcome = self._commit_tx(tx, actor, allow_hard_rise="clear_the_board")
+            moved_refs = self._refs_of(result.moved)
+            released = [u for u in sorted(free) if u in set(result.moved)]
+            if released:
+                self._session.session_held.difference_update(released)
+                self._agent_locks.difference_update(released)
+                self._held_on_purpose.difference_update(released)
+                self._log.append("hold_released", ids=released, reason="clear_the_board")
+            self._log.append(
+                "clear_the_board", actor=actor, txn=tx.id, hard_before=outcome.hard_before,
+                hard_after=outcome.hard_after, moved=moved_refs, released=self._refs_of(released),
+            )  # fmt: skip
+            self._publish_snapshot()
+            return {
+                "session": self.sid,
+                "committed": outcome.committed,
+                "moved": moved_refs,
+                "released": self._refs_of(released),
+                "hard_before": outcome.hard_before,
+                "hard_after": outcome.hard_after,
+                "txn": self._txn_view(tx, outcome),
+                "expected_hard_rise": outcome.hard_after > outcome.hard_before,
+                "note": "HARD findings (HARD-OUTLINE) rise on purpose: the parts are off the board until "
+                "they are placed again. One undo step in KiCad reverses it.",
+            }
+
+        return self._call(run, HUMAN_PRIORITY)
 
     def assembly_commit(
         self, poses: Mapping[int, tuple[int, int, int]], label: str, release: Sequence[int],

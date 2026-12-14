@@ -720,6 +720,9 @@ class FakeBoard:
     def held_parts(self) -> JsonDict:
         return {"session": self.sid, "parts": [], "pending": 0}
 
+    def clear_board(self, release: Sequence[str], actor: str) -> JsonDict:
+        return {}
+
     def release_hold(self, ids: Sequence[str]) -> JsonDict:
         return {}
 

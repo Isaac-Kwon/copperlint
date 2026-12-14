@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://isaac-kwon.github.io/copperlint/schemas/assembly-eval@0.json",
   "title": "copperlint assembly evaluation result",
-  "description": "What 'python -m copperlint.chat.asm_eval replay' measured for one model on a recorded step log: invalid answers, agreement with the default policy, tokens and latency. Rates are over steps x repeat; a step that fell back to the default (invalid, abstain, provider error, over budget) counts as the default answer. result_hash covers everything except created and the latency fields. Version @0 may change until the contracts freeze at @1.",
+  "description": "What 'python -m copperlint.chat.asm_eval replay' measured for one model on a recorded step log: invalid answers, agreement with the default policy, tokens and latency. Rates are over steps x repeat; a step that fell back to the default (invalid, abstain, provider error, over budget) counts as the default answer; a decision model's answer below --min-confidence counts as an abstain. result_hash covers everything except created and the latency fields. Version @0 may change until the contracts freeze at @1.",
   "type": "object",
   "required": ["schema", "created", "steps_file", "endpoint", "transport", "model", "num_ctx", "prompt_version", "show_default", "repeat", "metrics", "by_phase", "gates", "result_hash"],
   "additionalProperties": false,

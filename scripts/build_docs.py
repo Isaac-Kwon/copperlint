@@ -16,7 +16,14 @@ page without a translation is the English page, and the theme chrome is Korean. 
 (front matter ``translates``) a short hash of the English source it was written from; a stale or missing
 translation is reported as a warning, never a failure.
 
+The generated pages (rule index, schema index, demo) take their translated text from
+``docs/translations/<code>.yaml``: the page chrome, one summary per rule and one description per schema, each with
+the short hash of the English text it was written from. A language without that file gets the English pages; a
+missing or stale entry is reported the same way as a stale page. ``--generated-todo CODE`` prints the entries to
+add or update, with their English text and hash.
+
 Usage: uv run --group docs python scripts/build_docs.py [--site-url URL] [--no-mkdocs] [--out DIR]
+       uv run python scripts/build_docs.py --generated-todo ko
 """
 
 from __future__ import annotations
@@ -42,6 +49,7 @@ BOARDS = ROOT / "fixtures" / "boards"
 LICENSES = ROOT / "fixtures" / "LICENSES.md"
 GOLDEN = ROOT / "tests" / "golden"
 VIEWER = ROOT / "src" / "copperlint" / "dashboard" / "static"
+TRANSLATIONS = ROOT / "docs" / "translations"
 DEFAULT_OUT = ROOT / "build" / "docs-src"
 DEFAULT_SITE_URL = "https://example.invalid/copperlint/"  # as in mkdocs.yml
 IT_NAV: list[tuple[str, Any]] = [
@@ -104,6 +112,38 @@ KO_NAV: list[tuple[str, Any]] = [
 ]
 FIXED_TIME = "2026-01-01T00:00:00Z"
 SOURCE_HASH_LEN = 12
+
+# Fixed English text of the generated pages. A translation file overrides each key (section ``page``).
+PAGE_TEXT: dict[str, str] = {
+    "rules.title": "Rule reference",
+    "rules.intro": (
+        "Every rule in the catalogue. HARD rules report defects that must be fixed; SOFT rules report a cost to "
+        "reduce; MANUAL items need a person's judgment. Rows marked *planned* have a reserved ID and no "
+        "implementation yet. The parameters, defaults and sources on each page are generated from the code."
+    ),
+    "rules.columns": "ID | Tier | Stage | Status | Summary",
+    "rules.planned": "Planned.",
+    "schemas.title": "Schemas",
+    "schemas.intro": (
+        "Files that copperlint reads and writes are versioned contracts: the `schema` field names the kind and the "
+        "major version (`copperlint/<kind>@<n>`). The JSON Schemas are published at stable paths below this page."
+    ),
+    "schemas.columns": "File | Describes",
+    "schemas.examples": "Examples",
+    "demo.title": "Demo",
+    "demo.intro": (
+        "The report viewer below is the same static page that `copperlint view` opens, running without any "
+        "daemon. The reports were generated while this site was built, by running `copperlint lint` on the "
+        "example boards committed to the repository. Each board keeps its upstream licence."
+    ),
+    "demo.own": (
+        "You can also open the [viewer](viewer/index.html) on its own and drop a report of your own on it; the "
+        "file is read in your browser and goes nowhere."
+    ),
+    "demo.columns": "Board | Report | Licence | Source | Commit | Copyright holder | Changes",
+    "demo.open": "Open in viewer",
+    "demo.text": "text",
+}
 
 
 @dataclass(frozen=True)
@@ -208,6 +248,24 @@ LANGUAGES: dict[str, Language] = {
     ),
 }
 LANG_CODES = frozenset(LANGUAGES)
+
+
+@dataclass(frozen=True)
+class Translation:
+    """Translated text of the generated pages: section (``page``, ``rules``, ``schemas``) to key to
+    (short hash of the English source, translated text). Empty for English."""
+
+    entries: Mapping[str, Mapping[str, tuple[str, str]]]
+
+    def text(self, section: str, key: str, english: str) -> str:
+        got = self.entries.get(section, {}).get(key)
+        return got[1] if got else english
+
+    def page(self, key: str) -> str:
+        return self.text("page", key, PAGE_TEXT[key])
+
+
+ENGLISH = Translation({})
 
 sys.path.insert(0, str(ROOT / "src"))
 
@@ -335,59 +393,85 @@ def rule_page(entry: Any, rule: Any | None, golden: Path) -> str:
     return "\n".join(lines).rstrip() + "\n"
 
 
+def _header(columns: str) -> list[str]:
+    cells = [c.strip() for c in columns.split("|")]
+    return ["| " + " | ".join(cells) + " |", "|" + " --- |" * len(cells)]
+
+
+def rule_summaries() -> dict[str, str]:
+    """Catalogue ID to its one-line English summary; planned rules (no implementation) are left out."""
+    import copperlint.rules.builtin  # noqa: F401  (registers every rule)
+    from copperlint.rules.registry import REGISTRY, load_catalog
+
+    out: dict[str, str] = {}
+    for e in load_catalog():
+        if e.tier == "MANUAL":
+            out[e.id] = e.title
+        elif e.id in REGISTRY:
+            out[e.id] = re.sub(rf"^{re.escape(e.id)}:\s*", "", _first_sentence(_doc_of(REGISTRY.get(e.id))))
+    return out
+
+
+def rule_index(tr: Translation = ENGLISH) -> str:
+    from copperlint.rules.registry import load_catalog
+
+    summaries = rule_summaries()
+    index = [
+        f"# {tr.page('rules.title')}",
+        "",
+        tr.page("rules.intro"),
+        "",
+        *_header(tr.page("rules.columns")),
+    ]
+    for e in load_catalog():
+        if e.id in summaries:
+            summary = tr.text("rules", e.id, summaries[e.id])
+        else:
+            summary = tr.page("rules.planned")
+        index.append(
+            f"| [{e.id}]({rule_slug(e.id)}.md) | {e.tier} | {e.stage} | {e.status} | {_cell(_escape_angle(summary))} |"
+        )
+    return "\n".join(index) + "\n"
+
+
 def rule_pages(golden: Path = GOLDEN) -> dict[str, str]:
     """Relative path (below the docs folder) to page text: one page per catalogue row, plus the index."""
     import copperlint.rules.builtin  # noqa: F401  (registers every rule)
     from copperlint.rules.registry import REGISTRY, load_catalog
 
     pages: dict[str, str] = {}
-    catalog = load_catalog()
-    index = [
-        "# Rule reference",
-        "",
-        "Every rule in the catalogue. HARD rules report defects that must be fixed; SOFT rules report a cost to "
-        "reduce; MANUAL items need a person's judgment. Rows marked *planned* have a reserved ID and no "
-        "implementation yet. The parameters, defaults and sources on each page are generated from the code.",
-        "",
-        "| ID | Tier | Stage | Status | Summary |",
-        "| --- | --- | --- | --- | --- |",
-    ]
-    for e in catalog:
+    for e in load_catalog():
         rule = REGISTRY.get(e.id) if e.id in REGISTRY else None
         pages[f"rules/{rule_slug(e.id)}.md"] = rule_page(e, rule, golden)
-        if e.tier == "MANUAL":
-            summary = e.title
-        elif rule is None:
-            summary = "Planned."
-        else:
-            summary = re.sub(rf"^{re.escape(e.id)}:\s*", "", _first_sentence(_doc_of(rule)))
-        index.append(
-            f"| [{e.id}]({rule_slug(e.id)}.md) | {e.tier} | {e.stage} | {e.status} | {_cell(_escape_angle(summary))} |"
-        )
-    pages["rules/index.md"] = "\n".join(index) + "\n"
+    pages["rules/index.md"] = rule_index()
     return pages
 
 
 # ---- schemas ------------------------------------------------------------------------------------------
 
 
-def schema_index(schemas: Path = SCHEMAS) -> str:
-    lines = [
-        "# Schemas",
-        "",
-        "Files that copperlint reads and writes are versioned contracts: the `schema` field names the kind and the "
-        "major version (`copperlint/<kind>@<n>`). The JSON Schemas are published at stable paths below this page.",
-        "",
-        "| File | Describes |",
-        "| --- | --- |",
-    ]
+def schema_descriptions(schemas: Path = SCHEMAS) -> dict[str, str]:
+    """Schema file name to the first sentence of its title (or description)."""
+    out: dict[str, str] = {}
     for f in sorted(schemas.glob("*.schema.json")):
         doc = json.loads(f.read_text(encoding="utf-8"))
-        about = _first_sentence(str(doc.get("title") or doc.get("description") or ""))
-        lines.append(f"| [{f.name}]({f.name}) | {_cell(about)} |")
+        out[f.name] = _first_sentence(str(doc.get("title") or doc.get("description") or ""))
+    return out
+
+
+def schema_index(schemas: Path = SCHEMAS, tr: Translation = ENGLISH) -> str:
+    lines = [
+        f"# {tr.page('schemas.title')}",
+        "",
+        tr.page("schemas.intro"),
+        "",
+        *_header(tr.page("schemas.columns")),
+    ]
+    for name, about in schema_descriptions(schemas).items():
+        lines.append(f"| [{name}]({name}) | {_cell(tr.text('schemas', name, about))} |")
     examples = sorted((schemas / "examples").glob("*")) if (schemas / "examples").is_dir() else []
     if examples:
-        lines += ["", "## Examples", ""]
+        lines += ["", f"## {tr.page('schemas.examples')}", ""]
         lines += [f"- [{f.name}](examples/{f.name})" for f in examples]
     return "\n".join(lines) + "\n"
 
@@ -429,26 +513,25 @@ def lint_report_text(board: Path) -> str:
     return json.dumps(report, sort_keys=True, ensure_ascii=False, separators=(",", ":")) + "\n"
 
 
-def demo_page(boards: Mapping[str, Path], licences: Mapping[str, Mapping[str, str]]) -> str:
+def demo_page(
+    boards: Mapping[str, Path], licences: Mapping[str, Mapping[str, str]], tr: Translation = ENGLISH
+) -> str:
     lines = [
-        "# Demo",
+        f"# {tr.page('demo.title')}",
         "",
-        "The report viewer below is the same static page that `copperlint view` opens, running without any "
-        "daemon. The reports were generated while this site was built, by running `copperlint lint` on the "
-        "example boards committed to the repository. Each board keeps its upstream licence.",
+        tr.page("demo.intro"),
         "",
-        "You can also open the [viewer](viewer/index.html) on its own and drop a report of your own on it; the "
-        "file is read in your browser and goes nowhere.",
+        tr.page("demo.own"),
         "",
-        "| Board | Report | Licence | Source | Commit | Copyright holder | Changes |",
-        "| --- | --- | --- | --- | --- | --- | --- |",
+        *_header(tr.page("demo.columns")),
     ]
     for name in boards:
         lic = licences.get(name, {})
         lines.append(
-            f"| `{name}` | [Open in viewer](viewer/index.html?report=../reports/{name}.json) "
+            f"| `{name}` | [{tr.page('demo.open')}](viewer/index.html?report=../reports/{name}.json) "
             f"([JSON](reports/{name}.json)) | {_cell(lic.get('licence', ''))} "
-            f"([text](licenses/{name}.txt)) | {_cell(lic.get('source', ''))} | `{_cell(lic.get('commit', ''))[:12]}` | "
+            f"([{tr.page('demo.text')}](licenses/{name}.txt)) | {_cell(lic.get('source', ''))} | "
+            f"`{_cell(lic.get('commit', ''))[:12]}` | "
             f"{_cell(lic.get('holder', ''))} | {_cell(lic.get('modifications', ''))} |"
         )
     return "\n".join(lines) + "\n"
@@ -513,16 +596,93 @@ def _page_texts(root: Path) -> dict[str, str]:
     }
 
 
+def load_translation(code: str, root: Path = TRANSLATIONS) -> Translation | None:
+    """The generated-page text of a language from ``<root>/<code>.yaml``, or None without that file."""
+    import yaml
+
+    path = root / f"{code}.yaml"
+    if not path.is_file():
+        return None
+    doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    entries: dict[str, dict[str, tuple[str, str]]] = {}
+    for section, items in doc.items():
+        entries[str(section)] = {
+            str(key): (str(item["src"]), str(item["text"]))
+            for key, item in (items or {}).items()
+            if isinstance(item, dict) and item.get("text")
+        }
+    return Translation(entries)
+
+
+def generated_sources() -> dict[str, dict[str, str]]:
+    """Every translatable English text of the generated pages: section to key to text."""
+    return {"page": dict(PAGE_TEXT), "rules": rule_summaries(), "schemas": schema_descriptions()}
+
+
+def stale_generated(sources: Mapping[str, Mapping[str, str]], tr: Translation) -> list[str]:
+    """Warning lines for generated-page entries that are missing, stale, or have no English source."""
+    out: list[str] = []
+    for section, texts in sources.items():
+        have = tr.entries.get(section, {})
+        for key in sorted(texts):
+            where = f"generated {section} {key}"
+            if key not in have:
+                out.append(f"{where}: not translated (the English text is shown)")
+            elif have[key][0] != source_hash(texts[key]):
+                out.append(f"{where}: stale, the English text changed since it was translated")
+        out += [
+            f"generated {section} {key}: translation without an English text"
+            for key in sorted(set(have) - set(texts))
+        ]
+    out += [f"generated {section}: unknown section" for section in sorted(set(tr.entries) - set(sources))]
+    return out
+
+
+def generated_todo(code: str) -> str:
+    """YAML entries to add or update in ``docs/translations/<code>.yaml``: English text and its hash."""
+    import yaml
+
+    tr = load_translation(code) or ENGLISH
+    todo: dict[str, dict[str, dict[str, str]]] = {}
+    for section, texts in generated_sources().items():
+        for key in sorted(texts):
+            got = tr.entries.get(section, {}).get(key)
+            if got is None or got[0] != source_hash(texts[key]):
+                todo.setdefault(section, {})[key] = {"src": source_hash(texts[key]), "en": texts[key]}
+    return yaml.safe_dump(todo, allow_unicode=True, sort_keys=False, width=110) if todo else ""
+
+
+def generated_pages(code: str) -> dict[str, str]:
+    """The generated pages in a language that has a translation file; empty otherwise."""
+    tr = load_translation(code)
+    if tr is None:
+        return {}
+    return {
+        "rules/index.md": rule_index(tr),
+        "schemas/index.md": schema_index(tr=tr),
+        "demo/index.md": demo_page(committed_boards(), fixture_licences(), tr),
+    }
+
+
 def translation_warnings(code: str) -> list[str]:
     root = PAGES_SRC / code
     translated = _page_texts(root) if root.is_dir() else {}
-    if not translated:
-        return ["no translated pages yet (the English pages are shown)"]
-    return stale_translations(_page_texts(PAGES_SRC), translated)
+    out = (
+        stale_translations(_page_texts(PAGES_SRC), translated)
+        if translated
+        else ["no translated pages yet (the English pages are shown)"]
+    )
+    tr = load_translation(code)
+    if tr is None:
+        out.append("generated pages: no translation file (the English text is shown)")
+    else:
+        out += stale_generated(generated_sources(), tr)
+    return out
 
 
 def stage_language(english: Path, code: str, out: Path) -> None:
-    """A copy of the staged English tree with ``docs/site/<code>/`` laid over it (every page exists)."""
+    """A copy of the staged English tree with ``docs/site/<code>/`` laid over it (every page exists), and the
+    generated pages rewritten in the language when it has a translation file."""
     build_root = (ROOT / "build").resolve()
     if out.exists():
         if not out.resolve().is_relative_to(build_root):
@@ -535,6 +695,8 @@ def stage_language(english: Path, code: str, out: Path) -> None:
             dst = out / src.relative_to(root)
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(src, dst)
+    for rel, text in generated_pages(code).items():
+        _write(out / rel, text)
 
 
 def _nav_lines(items: list[tuple[str, Any]], indent: str = "  ") -> list[str]:
@@ -645,7 +807,17 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument(
         "--hash", type=Path, metavar="FILE", help="print the source hash of an English page and exit"
     )
+    ap.add_argument(
+        "--generated-todo",
+        metavar="CODE",
+        choices=sorted(LANGUAGES),
+        help="print the generated-page entries a language still lacks or has stale, and exit",
+    )
     ns = ap.parse_args(argv)
+    if ns.generated_todo:
+        sys.stdout.reconfigure(encoding="utf-8")  # type: ignore[union-attr]
+        print(generated_todo(ns.generated_todo), end="")
+        return 0
     if ns.hash:
         print(source_hash(ns.hash.read_text(encoding="utf-8")))
         return 0

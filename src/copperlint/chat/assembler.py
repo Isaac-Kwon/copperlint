@@ -5,6 +5,9 @@ one JSON choice. An answer that cannot be read is asked for once more, then copp
 answers that step. After several fallbacks in a row the policy runs the rest until the person hands the run
 back. Two failed steps on one cluster, or a card that needs a person, end the turn and wait for the person.
 
+A decision model (``Host.decide``) gets the same step as one ``choice`` question and returns probabilities
+instead of text: one request per step, and below ``min_confidence`` the default policy answers.
+
 The class holds no network and no KiCad code: the chat manager hands it a ``Host`` (tool calls, one model
 request, chat items, waiting for a job), so tests drive it with fakes. Numbers marked (heuristic) have no
 source.
@@ -17,11 +20,14 @@ import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
 from copperlint.chat import asm_prompt as ap
 from copperlint.chat.providers import ChatReply
 from copperlint.placer_agent.providers import ProviderError
+
+if TYPE_CHECKING:
+    from copperlint.chat.decisions import Decision
 
 JsonDict = dict[str, Any]
 
@@ -77,6 +83,9 @@ class Host:
     clock: Callable[[], float]
     sleep: Callable[[float], None]
     explain: Callable[[str], str] = lambda m: m  # noqa: E731
+    decide: Callable[[str, str, dict[str, str], str], Decision] | None = None
+    """Set when the model is a decision model: ``(instructions, state, options, step_id) -> decision``;
+    raises ``ProviderError``. Books the request in the ledger. ``ask`` is then not used."""
 
 
 class _Stop(Exception):
@@ -148,6 +157,8 @@ class AssemblerRun:
     transport: str = ""
     provider_name: str = ""
     model_name: str = ""
+    min_confidence: float = 0.0
+    """A decision model's answer below this confidence is left to the default policy (``policy:unsure``)."""
     budgets: AsmBudgets = field(default_factory=AsmBudgets)
 
     state: str = "idle"
@@ -481,6 +492,8 @@ class AssemblerRun:
         if not ok:
             self._fallback("policy:context")
             return "policy:context", d, "", 0, None, None
+        if h.decide is not None:
+            return self._ask_decider(h.decide, system, user, menu, d, step_id)
         messages: list[JsonDict] = [{"role": "user", "text": user}]
         tin = tout = 0
         t0 = h.clock()
@@ -520,6 +533,38 @@ class AssemblerRun:
             return "model", pick, text[:REPLY_KEEP], invalid, [tin, tout], ms
         self._fallback("policy:invalid")
         return "policy:invalid", d, text[:REPLY_KEEP], invalid, [tin, tout], int((h.clock() - t0) * 1000)
+
+    def _ask_decider(
+        self,
+        decide: Callable[[str, str, dict[str, str], str], Decision],
+        system: str,
+        user: str,
+        menu: Sequence[ap.MenuItem],
+        d: int,
+        step_id: str,
+    ) -> tuple[str, int, str, int, list[int] | None, int | None]:
+        """One request to a decision model: no reply to parse, so no second request."""
+        t0 = self.host.clock()
+        instructions, state, options = ap.decision_request(system, user, menu)
+        try:
+            dec = decide(instructions, state, options, step_id)
+        except ProviderError as exc:
+            return self._provider_error(str(exc), d, 0, 0, t0)
+        tokens = [dec.reply.input_tokens, dec.reply.output_tokens]
+        ms = int((self.host.clock() - t0) * 1000)
+        text = dec.reply.text[:REPLY_KEEP]
+        self.provider_run = 0
+        try:
+            pick = ap.decision_pick(dec.choice, menu)
+        except ap.ChoiceError:
+            self.invalid += 1
+            self._fallback("policy:invalid")
+            return "policy:invalid", d, text, 1, tokens, ms
+        if dec.confidence < self.min_confidence:
+            self._fallback("policy:unsure")
+            return "policy:unsure", d, text, 0, tokens, ms
+        self.fallback_run = 0
+        return "model", pick, text, 0, tokens, ms
 
     def _provider_error(
         self, message: str, d: int, tin: int, tout: int, t0: float
