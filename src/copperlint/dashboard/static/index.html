@@ -48,6 +48,7 @@
     <button id="help-btn" type="button" aria-haspopup="dialog" data-i18n="live.keys">Keys</button>
   </header>
   <div id="alerts"></div>
+  <div id="pending-card" class="alert info" role="status" hidden></div>
   <div id="job-lines"></div>
   <div id="flow-next" class="alert info flow-next" role="status" aria-live="polite" hidden>
     <span id="flow-next-text" class="grow"></span>
@@ -85,6 +86,7 @@
         <button id="b-overlay" type="button" aria-pressed="false">Overlays: off</button>
         <span id="b-status" class="muted"></span>
       </div>
+      <div id="b-intent" class="bar" role="group" aria-label="Approved intent" data-i18n-aria-label="board.intent.title" hidden></div>
       <div id="b-warn" class="alert bad" role="alert" hidden></div>
       <details id="b-legend" open>
         <summary data-i18n="board.legend.title">What this picture shows</summary>
@@ -104,6 +106,7 @@
         <div id="pic-stage">
           <img id="board-img" alt="Board view with violation markers" draggable="false" hidden>
           <svg id="pic-parts" aria-hidden="true" focusable="false"></svg>
+          <svg id="pic-intent" aria-hidden="true" focusable="false"></svg>
           <div id="pic-hits" aria-hidden="true"></div>
           <svg id="pic-lint" aria-hidden="true" focusable="false"></svg>
           <svg id="pic-shapes" aria-hidden="true" focusable="false"></svg>
@@ -124,6 +127,7 @@
       <div id="tabs" role="tablist" aria-label="Details" data-i18n-aria-label="tabs.aria">
         <button role="tab" id="tab-flow" aria-controls="p-flow" aria-selected="false" tabindex="-1" type="button" data-i18n="tabs.flow">Flow</button>
         <button role="tab" id="tab-asm" aria-controls="p-asm" aria-selected="false" tabindex="-1" type="button" data-i18n="tabs.asm">Assembly</button>
+        <button role="tab" id="tab-plan" aria-controls="p-plan" aria-selected="false" tabindex="-1" type="button" data-i18n="tabs.plan">Plan</button>
         <button role="tab" id="tab-detail" aria-controls="p-detail" aria-selected="true" type="button" data-i18n="tabs.detail">Detail</button>
         <button role="tab" id="tab-log" aria-controls="p-log" aria-selected="false" tabindex="-1" type="button" data-i18n="tabs.log">Action log</button>
         <button role="tab" id="tab-history" aria-controls="p-history" aria-selected="false" tabindex="-1" type="button" data-i18n="tabs.history">History</button>
@@ -133,6 +137,7 @@
       </div>
       <div id="p-flow" role="tabpanel" aria-labelledby="tab-flow" tabindex="0" hidden></div>
       <div id="p-asm" role="tabpanel" aria-labelledby="tab-asm" tabindex="0" hidden>
+        <p id="asm-to-plan"><span data-i18n="plan.msg.asm-link">To change the grouping, use the Plan tab.</span> <button id="asm-to-plan-go" type="button" data-i18n="plan.msg.asm-go">Open the Plan tab</button></p>
         <section id="asm-head" aria-label="Plan" data-i18n-aria-label="asm.plan"></section>
         <section id="asm-progress" aria-label="Progress" data-i18n-aria-label="job.progress"></section>
         <section id="asm-step" aria-label="Current step" data-i18n-aria-label="asm.current"></section>
@@ -142,6 +147,77 @@
           <div id="asm-detail" aria-live="polite"></div>
         </section>
         <section id="asm-overlays" aria-label="Overlays" data-i18n-aria-label="ctl.group.overlays"></section>
+      </div>
+      <div id="p-plan" role="tabpanel" aria-labelledby="tab-plan" tabindex="0" hidden>
+        <p id="plan-nosession" class="muted" data-i18n="plan.msg.needs-session" hidden>The assembly plan needs a board session: open a board live from KiCad or offline.</p>
+        <div id="plan-start" hidden>
+          <p data-i18n="plan.start.none">There is no plan yet. Choose how to start; the plan is written at once.</p>
+          <div class="row-actions">
+            <button id="plan-start-empty" type="button" data-i18n="plan.start.empty">Start empty</button>
+            <button id="plan-start-sheets" type="button" data-i18n="plan.start.sheets">One group per schematic sheet</button>
+            <button id="plan-start-proposal" type="button" data-i18n="plan.start.proposal">Start from the automatic proposal</button>
+          </div>
+          <label class="chk"><input id="plan-start-fill" type="checkbox" checked> <span data-i18n="plan.start.fill">Let copperlint form small groups inside each sheet (decaps, regulator parts)</span></label>
+          <p><span data-i18n="plan.start.ai-text">Or let a model propose the groups in the AI chat, with the planner role.</span> <button id="plan-start-ai" type="button" data-i18n="plan.start.ai">Ask the AI planner</button></p>
+        </div>
+        <div id="plan-bar" class="row-actions">
+          <span id="plan-bar-text" class="grow" role="status" aria-live="polite"></span>
+          <button id="plan-take" type="button" data-i18n="plan.bar.take">Take the KiCad selection</button>
+          <button id="plan-clear" type="button" data-i18n="plan.bar.clear">Clear</button>
+        </div>
+        <div id="plan-actions" class="row-actions" hidden>
+          <button id="plan-new" type="button" data-i18n="plan.actions.new">New group (n)</button>
+          <button id="plan-move" type="button" data-i18n="plan.actions.move">Move to... (m)</button>
+          <button id="plan-edit" type="button" data-i18n="plan.actions.edit">Edit (F2)</button>
+          <button id="plan-merge" type="button" data-i18n="plan.actions.merge">Merge into...</button>
+          <button id="plan-dissolve" type="button" data-i18n="plan.actions.dissolve">Dissolve (Del)</button>
+          <button id="plan-up" type="button" data-i18n="plan.actions.up">Up</button>
+          <button id="plan-down" type="button" data-i18n="plan.actions.down">Down</button>
+          <button id="plan-to-pool" type="button" data-i18n="plan.actions.to-pool">To the pool</button>
+          <button id="plan-mark" type="button" data-i18n="plan.actions.mark">Leave out on purpose</button>
+          <button id="plan-unmark" type="button" data-i18n="plan.actions.unmark">Remove the mark</button>
+        </div>
+        <div id="plan-draftbar" class="row-actions" hidden>
+          <span id="plan-draft-text" class="grow" role="status" aria-live="polite"></span>
+          <button id="plan-conflicts" type="button" data-i18n="plan.draft.conflicts" hidden>Resolve...</button>
+          <button id="plan-undo" type="button" data-i18n="plan.draft.undo">Undo</button>
+          <button id="plan-redo" type="button" data-i18n="plan.draft.redo">Redo</button>
+          <button id="plan-save" type="button" data-i18n="plan.draft.save">Save</button>
+          <button id="plan-discard" type="button" data-i18n="plan.draft.discard">Discard</button>
+        </div>
+        <div id="plan-body">
+          <section id="plan-left" aria-labelledby="plan-tree-title">
+            <h3 id="plan-tree-title" data-i18n="plan.tree.title">Plan</h3>
+            <div id="plan-tree-tools" class="row-actions">
+              <button id="plan-collapse" type="button" data-i18n="plan.tree.collapse">Collapse to groups</button>
+              <button id="plan-expand" type="button" data-i18n="plan.tree.expand">Expand to parts</button>
+              <button id="plan-replace" type="button" data-i18n="plan.replace.open" hidden>Replace the plan...</button>
+              <input id="plan-filter" type="search" autocomplete="off" aria-label="Filter the plan" data-i18n-aria-label="plan.tree.filter" placeholder="Filter" data-i18n-placeholder="plan.tree.filter-hint">
+            </div>
+            <p id="plan-counts" class="muted"></p>
+            <div id="plan-tree-top" class="plan-top muted" data-i18n="plan.tree.top">Drop groups here for the top level</div>
+            <p id="plan-tree-empty" class="muted" data-i18n="plan.tree.empty" hidden>The plan has no groups.</p>
+            <div id="plan-tree" class="plan-tree"></div>
+          </section>
+          <section id="plan-right" aria-labelledby="plan-pool-title">
+            <div id="plan-side" hidden></div>
+            <h3 id="plan-pool-title" data-i18n="plan.pool.title">Not in any group</h3>
+            <div class="row-actions">
+              <label class="lbl"><span data-i18n="plan.pool.by">Group by</span>
+                <select id="plan-pool-by">
+                  <option value="sheet" data-i18n="plan.pool.by-sheet">Sheet</option>
+                  <option value="kind" data-i18n="plan.pool.by-kind">Kind</option>
+                  <option value="value" data-i18n="plan.pool.by-value">Value</option>
+                  <option value="package" data-i18n="plan.pool.by-package">Package</option>
+                </select>
+              </label>
+              <input id="plan-pool-filter" type="search" autocomplete="off" aria-label="Filter the parts in no group" data-i18n-aria-label="plan.pool.filter" placeholder="Filter" data-i18n-placeholder="plan.tree.filter-hint">
+            </div>
+            <p id="plan-pool-empty" class="muted" data-i18n="plan.pool.empty" hidden>No part to show.</p>
+            <div id="plan-pool" class="plan-tree"></div>
+          </section>
+        </div>
+        <p id="plan-msg" class="muted" aria-live="polite"></p>
       </div>
       <div id="p-detail" role="tabpanel" aria-labelledby="tab-detail" tabindex="0"></div>
       <div id="p-log" role="tabpanel" aria-labelledby="tab-log" tabindex="0" hidden></div>
@@ -249,6 +325,12 @@
     <p id="sent-note" class="muted"></p>
     <pre id="sent-body" class="sent-body"></pre>
     <p class="end"><button id="sent-prev" type="button" data-i18n="sent.older">Older</button> <button id="sent-next" type="button" data-i18n="sent.newer">Newer</button> <button id="sent-close" type="button" data-i18n="common.close">Close</button></p>
+  </dialog>
+  <dialog id="send-dlg" aria-labelledby="send-title" class="wide">
+    <h2 id="send-title" data-i18n="send.title">What would be sent to the model</h2>
+    <p id="send-note" class="muted"></p>
+    <pre id="send-body" class="sent-body"></pre>
+    <p class="end"><button id="send-go" type="button" data-i18n="send.go">Send</button> <button id="send-cancel" type="button" data-i18n="common.cancel">Cancel</button></p>
   </dialog>
   <dialog id="logins-dlg" aria-labelledby="logins-title" class="wide">
     <h2 id="logins-title" data-i18n="logins.title">Active logins</h2>

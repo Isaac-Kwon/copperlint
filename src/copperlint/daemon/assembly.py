@@ -12,6 +12,8 @@ saved plan file (read under the store's lock), so the window and the flow are an
 from __future__ import annotations
 
 import datetime as _dt
+import hashlib
+import logging
 import threading
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -24,15 +26,20 @@ from copperlint.assembling import (
     AssemblyError,
     AssemblyHalted,
     Commit,
+    Deferred,
     Pose,
     Snapshot,
+    apply_deferred,
     plan_params,
     prep_key,
 )
+from copperlint.core.model import intent_hash, static_hash
 from copperlint.daemon import readviews as rv
 from copperlint.daemon.assembly_store import PlanStore
 from copperlint.daemon.errors import ServiceError
-from copperlint.intent.assembly import author, edits, model
+from copperlint.intent.assembly import author, edits, model, plancheck, sheetstart, tree
+from copperlint.intent.assembly import graph as ng
+from copperlint.intent.assembly.params import DEFAULT as DEFAULT_PARAMS
 from copperlint.intent.assembly.params import ParamError
 from copperlint.solver.actions import frozen_rows
 
@@ -56,8 +63,11 @@ WAIT_SLICE_S: Final = 0.2
 CLOSE_WAIT_S: Final = 40.0
 """How long closing the session waits for a cancelled run, or a single step, to end the step in hand
 (heuristic: a floor settle is capped at 30 s, plus a margin)."""
+_log = logging.getLogger("copperlint.daemon.assembly")
+RECORD_WAIT_S: Final = 5.0
+"""How long an accept waits for the lock before it leaves the plan record to the next write."""
 CHAT_ACTOR_PREFIX: Final = "agent:chat-"
-READ_KINDS: Final = ("summary", "plan", "cluster", "proposal", "ties")
+READ_KINDS: Final = ("summary", "plan", "cluster", "proposal", "ties", "tree")
 TIE_ROWS: Final = 60
 """Most tie rows on one page (the page also stops at ``PAGE_CHARS``)."""
 ERRORS_CHARS: Final = 3500
@@ -65,6 +75,11 @@ ERRORS_CHARS: Final = 3500
 MESSAGE_CHARS: Final = 300
 """Longest ``invalid_plan`` message (the errors themselves are in details)."""
 UNASSIGNED_SHOWN: Final = 200
+TREE_ROWS: Final = 400
+"""Most tree rows on one page (the page also stops at ``PAGE_CHARS``)."""
+TREE_SHEETS: Final = 60
+TREE_SHEETS_CHARS: Final = 2500
+"""Sheets on the first compact page: at most this many and this long; ``sheets_more`` counts the rest."""
 
 
 def to_service_error(exc: AssemblyError) -> ServiceError:
@@ -149,6 +164,13 @@ class AssemblyService:
         self.s = session
         self.lock = threading.RLock()
         """The writer engine and every write; the job thread holds it while the job runs."""
+        self._waiting: dict[int, Deferred] = {}
+        """Plan changes of steps whose commit waits for the person, by transaction."""
+        self._settled: dict[int, bool] = {}
+        """Decisions that arrived before the step handed its plan changes over."""
+        self._ready: list[Deferred] = []
+        """Accepted steps to write to the plan: written under ``lock``, never by the session worker."""
+        self._waiting_guard = threading.Lock()
         self._asm: Assembler | None = None
         self._store: PlanStore | None = None
         self._store_guard = threading.Lock()
@@ -158,6 +180,10 @@ class AssemblyService:
         self._thread: threading.Thread | None = None
         self._draft: tuple[str, Mapping[str, Any] | None] | None = None
         """The last proposer draft, by its hash (for the member lists of the proposal rows)."""
+        self._graph: tuple[tuple[str, str], Any, ng.Graph] | None = None
+        """The netlist graph of the plan check: ``(key, facts, graph)``."""
+        self._tree: tuple[tuple[Any, ...], JsonDict, list[JsonDict]] | None = None
+        """The tree built last (key, head, rows), for its further pages."""
 
     # ------------------------------------------------------------------ plumbing
 
@@ -216,6 +242,54 @@ class AssemblyService:
 
     def plan_path(self) -> Path:
         return self._store_for().path
+
+    def _hold(self, asm: Assembler) -> None:
+        """Keep the plan changes of a step that waits; the plan file is not touched until it is accepted."""
+        step, asm.deferred = asm.deferred, None
+        if step is None:
+            return
+        with self._waiting_guard:
+            decided = self._settled.pop(step.txn, None)
+            if decided is None:
+                self._waiting[step.txn] = step
+            elif decided:
+                self._ready.append(step)
+        self._flush()
+
+    def settle(self, txn: int, committed: bool) -> None:
+        """The waiting commit ``txn`` of an assembly step was closed. Memory only: the session worker calls
+        this, and it must not block on ``lock`` (the lock's holder may be waiting for the worker)."""
+        with self._waiting_guard:
+            step = self._waiting.pop(txn, None)
+            if step is None:
+                self._settled[txn] = committed
+            elif committed:
+                self._ready.append(step)
+
+    def record_ready(self) -> None:
+        """Write accepted steps to the plan now. When another write keeps ``lock``, the next one does it."""
+        if self.lock.acquire(timeout=RECORD_WAIT_S):
+            try:
+                self._flush()
+            finally:
+                self.lock.release()
+
+    def _flush(self) -> None:
+        """Write the accepted steps. Only with ``lock`` held. A failure is logged, never raised: the commit
+        itself is done, and an unrecorded step is only offered again."""
+        with self._waiting_guard:
+            steps, self._ready = self._ready, []
+        for step in steps:
+            try:
+                store = self._store_for()
+                doc = store.read()
+                if doc is None:
+                    continue
+                apply_deferred(doc, step)
+                store.write(doc)
+                self._emit(self._reader("human:ui")[0])
+            except Exception:  # noqa: BLE001
+                _log.exception("the accepted assembly step of transaction %d was not recorded", step.txn)
 
     def _emit(self, asm: Assembler) -> None:
         try:
@@ -281,6 +355,8 @@ class AssemblyService:
                     return self._cluster_page(view, cluster, cursor, ids) if compact else view
                 if kind == "ties":
                     return self._ties_page(backend, cursor)
+                if kind == "tree":
+                    return self._tree_page(backend, cursor, compact, ids)
                 head, rows, diff = asm.proposal()
                 if compact:
                     self._label_rows(rows, self._draft_doc(backend, head["draft_hash"]))
@@ -428,6 +504,91 @@ class AssemblyService:
             "ties", None, head, rows, cursor, snap.state_hash, first_only=False, key="ties", rows_per=TIE_ROWS
         )
 
+    # ------------------------------------------------------------------ the tree
+
+    def _plan_check(self, snap: Snapshot, doc: Mapping[str, Any]) -> dict[str, Any]:
+        """``plancheck.check_plan`` of ``doc`` on the board, with one cached graph."""
+        from copperlint.solver.place.geom import outline_box
+
+        key = (static_hash(snap.static), intent_hash(snap.intent))
+        hit = self._graph
+        if hit is not None and hit[0] == key and hit[1] is snap.facts:
+            graph = hit[2]
+        else:
+            graph = ng.build_graph(snap.static, snap.facts, snap.intent, DEFAULT_PARAMS)
+            self._graph = (key, snap.facts, graph)
+        doc = model.normalize(doc, snap.static)  # ids that are gone are found again by their ref
+        plan = plancheck.read_plan(snap.static, snap.facts, snap.intent, DEFAULT_PARAMS, doc=doc)
+        box = outline_box(snap.placement.outline) if len(snap.placement.outline.outer.pts) else None
+        return plancheck.check_plan(graph, snap.static, plan.params or DEFAULT_PARAMS, plan, box)
+
+    @staticmethod
+    def _tree_marks(snap: Snapshot) -> tuple[frozenset[int], frozenset[int]]:
+        """``(held, locked)`` rows: copperlint holds, and KiCad or intent locks."""
+        frozen = frozen_rows(snap.static, snap.placement, snap.intent)
+        locked = frozenset(r for r, why in frozen.items() if why in ("kicad_lock", "intent_lock"))
+        return frozenset(snap.frozen), locked
+
+    def _tree_page(self, backend: SessionBackend, cursor: str | None, compact: bool, ids: bool) -> JsonDict:
+        """One page of ``kind: tree``; it works without a plan. The cursor expires when the plan file, the
+        board's static part, the holds or the locks change, not when a part moves."""
+        snap = backend.snapshot()
+        doc = backend.read_plan()
+        held, locked = self._tree_marks(snap)
+        parts = [
+            "" if doc is None else model.doc_hash(doc),
+            static_hash(snap.static),
+            ",".join(map(str, sorted(held))),
+            ",".join(map(str, sorted(locked))),
+        ]
+        version = "sha256:" + hashlib.sha256("|".join(parts).encode()).hexdigest()
+        key = (version, intent_hash(snap.intent), id(snap.facts), compact, ids)
+        hit = self._tree
+        if hit is not None and hit[0] == key:
+            head, rows = hit[1], hit[2]
+        else:
+            try:
+                check = None if doc is None else self._plan_check(snap, doc)
+                head, rows = tree.build_tree(
+                    doc, snap.static, snap.facts, held=held, locked=locked, check=check,
+                    compact=compact, ids=ids,
+                )  # fmt: skip
+            except model.PlanError as exc:
+                raise AssemblyError(exc.code, f"{exc.path}: {exc.message}") from exc
+            if compact:
+                sheets: list[JsonDict] = head["sheets"]
+                shown = sheets[:TREE_SHEETS]
+                while shown and _size(shown) > TREE_SHEETS_CHARS:
+                    shown = shown[:-1]
+                head["sheets"] = shown
+                if len(sheets) > len(shown):
+                    head["sheets_more"] = len(sheets) - len(shown)
+            self._tree = (key, head, rows)
+        head = {**head, "state_hash": snap.state_hash}
+        return self._page(
+            "tree", None, head, rows, cursor, version, first_only=False, key="rows", rows_per=TREE_ROWS
+        )
+
+    def _extras(
+        self, backend: SessionBackend, args: Mapping[str, Any], out: JsonDict,
+        doc: Mapping[str, Any] | None,
+    ) -> None:  # fmt: skip
+        """``check`` and the window's ``view: tree`` of the plan after a write or a dry run."""
+        want_check, want_tree = bool(args.get("check")), args.get("view") == "tree"
+        if doc is None or not (want_check or want_tree):
+            return
+        snap = backend.snapshot()
+        check = self._plan_check(snap, doc) if want_check else None
+        if check is not None:
+            out["check"] = {
+                "warnings": [{"code": w["code"], "n": w["n"]} for w in check["warnings"]],
+                "clusters": {cid: v["codes"] for cid, v in tree.check_codes(check).items()},
+            }
+        if want_tree:
+            held, locked = self._tree_marks(snap)
+            head, rows = tree.build_tree(doc, snap.static, snap.facts, held=held, locked=locked, check=check)
+            out["tree"] = {"head": {**head, "state_hash": snap.state_hash}, "rows": rows}
+
     def fill_card_packages(self, out: JsonDict) -> JsonDict:
         """The card builder reads the package of a member from the footprint, which has none; the facts
         know it. Fill ``unknown`` from the facts (the card is built in ``copperlint.assembling``). A
@@ -501,6 +662,7 @@ class AssemblyService:
             if time.monotonic() >= deadline or (should_yield is not None and should_yield()):
                 raise self._busy()
         try:
+            self._flush()
             yield
         finally:
             self.lock.release()
@@ -560,6 +722,7 @@ class AssemblyService:
                     into=args.get("into"), source=source, expected_plan_hash=args.get("expected_plan_hash"),
                     expected_card=args.get("expected_card"), login=args.get("login"),
                 )  # fmt: skip
+                self._hold(asm)
                 self._emit(asm)
                 return self.fill_card_packages({"kind": "step", **out})
         except AssemblyError as exc:
@@ -605,6 +768,7 @@ class AssemblyService:
         reg = self.s._jobs  # pyright: ignore[reportPrivateUsage]
         try:
             with self.lock:
+                self._flush()
                 status, result = body(job)
             reg.update(job, status, result=result)
         except (AssemblyError, ServiceError) as exc:
@@ -642,6 +806,7 @@ class AssemblyService:
                 max_steps, on_progress=progress,
                 cancelled=lambda: job.cancel.is_set() or backend.halted is not None,
             )  # fmt: skip
+            self._hold(asm)
             try:
                 self._emit(asm)
                 holder["card"] = asm.card()
@@ -667,6 +832,8 @@ class AssemblyService:
         result = (
             "committed" if res.get("committed") else ("rolled_back" if res.get("rolled_back") else "skipped")
         )
+        if res.get("stopped") == "pending_commit":
+            result = "pending"
         card = holder.get("card") or {}
         return self.fill_card_packages(
             {"kind": "step", "step_id": res.get("last_step_id"), "answer": "auto", "result": result,
@@ -776,7 +943,7 @@ class AssemblyService:
                     )
                 start = args.get("start")
                 expected = args.get("expected_plan_hash")
-                if start in ("planner", "proposal") and before_doc is not None and args.get("replace"):
+                if start is not None and before_doc is not None and args.get("replace"):
                     if expected_doc is None:  # the plan hash alone misses the review, labels and notes
                         raise ServiceError(
                             "stale_plan", "replace needs expected_doc_hash (the doc_hash you last read)",
@@ -786,18 +953,31 @@ class AssemblyService:
                     expected = expected or _plan_hash_or_none(before_doc)  # the doc hash covers it
                 if start == "planner":
                     return self._author(asm, backend, args, actor, before_doc, doc_before)
+                if start == "sheets":
+                    if args.get("plan") is not None or args.get("ops"):
+                        raise ServiceError("invalid_arguments", "start sheets takes no plan and no ops")
+                    spec = sheetstart.sheet_spec(backend.snapshot().static)
+                    if spec["groups"]:
+                        return self._author(
+                            asm, backend, {**args, "plan": spec}, actor, before_doc, doc_before,
+                            origin="proposer",
+                        )  # fmt: skip
+                    start = "empty"  # no part has a schematic sheet
                 restarted: list[str] = []
 
                 def carry(doc: dict[str, Any]) -> None:
                     restarted[:] = edits.carry_over(before_doc, doc)
 
                 captured: list[dict[str, Any]] = []
-                backend.before_write = carry if start == "proposal" and before_doc is not None else None
+                fresh = start in ("proposal", "empty")
+                backend.before_write = carry if fresh and before_doc is not None else None
                 backend.capture = captured if dry_run else None
                 try:  # a dry run runs the same write into ``captured``: its hashes are the would-be ones
                     out = asm.propose(
                         start=start, replace=bool(args.get("replace", False)),
                         ops=list(args.get("ops", [])), expected=expected, dry_run=False,
+                        override_person=bool(args.get("override_person", False)),
+                        auto_seed=bool(args.get("auto_seed", False)),
                     )  # fmt: skip
                 finally:
                     backend.before_write = None
@@ -815,6 +995,7 @@ class AssemblyService:
                     out["warnings"] = [_restarted(restarted), *out.get("warnings", [])][:10]
                 if out["written"]:
                     self._emit(asm)
+                self._extras(backend, args, out, after_doc)
                 return out
         except AssemblyError as exc:
             err = to_service_error(exc)
@@ -828,7 +1009,7 @@ class AssemblyService:
 
     def _author(
         self, asm: Assembler, backend: SessionBackend, args: Mapping[str, Any], actor: str,
-        old: Mapping[str, Any] | None, doc_before: str | None,
+        old: Mapping[str, Any] | None, doc_before: str | None, origin: str = "planner",
     ) -> JsonDict:  # fmt: skip
         """``start: planner``: the planner's whole grouping in one call (``intent.assembly.author``), with
         the same replace rules as ``start: proposal``; with ``fill`` (default) the proposer forms small
@@ -854,7 +1035,7 @@ class AssemblyService:
                 args["plan"], snap.static, snap.facts, snap.intent, params, board_file=snap.board_file,
                 actor=actor, at=backend.now(), fill=author.fill_mode(args.get("fill", True)),
                 held=frozenset(frozen_rows(snap.static, snap.placement, snap.intent)) | snap.frozen,
-                outline=board_box(snap),
+                outline=board_box(snap), origin=origin,
             )  # fmt: skip
         except author.SpecError as exc:
             first = exc.errors[0] if exc.errors else {"path": "plan", "message": "invalid"}
@@ -875,6 +1056,24 @@ class AssemblyService:
                 details={"errors": shown, "count": len(exc.errors), "more": more, "stopped": exc.stopped},
             ) from exc  # fmt: skip
         doc = res.doc
+        kept: JsonDict = {}
+        unassigned, accepted = res.unassigned, res.accepted
+        if old is not None and args.get("override_person"):
+            gone = edits.person_ids(old)
+            kept = {"overridden": gone} if gone else {}
+        elif old is not None:
+            try:
+                doc, kept = edits.keep_person(old, doc, snap.static)
+            except model.PlanError as exc:
+                raise ServiceError(exc.code, f"{exc.path}: {exc.message}"[:MESSAGE_CHARS]) from exc
+            if kept:
+                grouped = {m["id"] for c in doc["clusters"] for m in c["members"]}
+                ok = {u["id"] for u in doc.get("unassigned_ok") or []}
+                unassigned = sorted(
+                    (fp.ref for fp in snap.static.footprints if fp.key not in grouped | ok),
+                    key=ng.natural,
+                )
+                accepted = len(ok)
         restarted = edits.carry_over(old, doc)
         written = False
         if not dry_run:
@@ -898,12 +1097,15 @@ class AssemblyService:
             "doc_hash_before": doc_before, "doc_hash_after": model.doc_hash(doc),
             "written": written, "dry_run": dry_run, "results": [], "diff": edits.diff(old, doc),
             "warnings": author.summary(report["warnings"]), "review": self._review_of(backend, "none"),
-            "unassigned": {"count": len(res.unassigned), "refs": res.unassigned[:UNASSIGNED_SHOWN],
-                           "accepted": res.accepted},
+            "unassigned": {"count": len(unassigned), "refs": unassigned[:UNASSIGNED_SHOWN],
+                           "accepted": accepted},
             "filled": res.filled, "report": report,
         }  # fmt: skip
         if restarted:
             out["restarted"] = restarted
+        if kept:
+            out["kept_person"] = kept
+        self._extras(backend, args, out, doc)
         return out
 
     @staticmethod

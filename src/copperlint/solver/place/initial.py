@@ -10,6 +10,8 @@ from typing import Any
 
 from copperlint.core.geometry import point_to_board
 from copperlint.rules.base import Move
+from copperlint.rules.builtin import prox_plane_home as ph
+from copperlint.rules.builtin._parts import is_courtyard_detached, is_mounting_hole
 from copperlint.solver.place.constraints import Constraints
 from copperlint.solver.place.explain import Recorder
 from copperlint.solver.place.geom import Box, Shapes, boxes_overlap, outline_box
@@ -73,7 +75,7 @@ def _units(obj: Objective, cons: Constraints, groups: Sequence[Group]) -> list[t
     in_group: set[int] = set()
     units: list[tuple[int, tuple[int, ...]]] = []
     for g in groups:
-        if any(cons.frozen(r) for r in g.members) or any(r in in_group for r in g.members):
+        if any(cons.frozen(r) or r in cons.slide or r in in_group for r in g.members):
             continue
         units.append((g.lead, g.members))
         in_group.update(g.members)
@@ -122,6 +124,8 @@ def quadratic_targets(
         for u, _, _ in nets[n]:
             if u >= 0 and n not in by_unit.setdefault(u, []):
                 by_unit[u].append(n)
+    if ph.RULE_ID in obj.rule_ids:
+        _plane_ties(obj, cons, facts, units, unit_of, nets, weight, by_unit)
     ob = outline_box(obj.base.outline)
     cx, cy = (ob[0] + ob[2]) / 2.0, (ob[1] + ob[3]) / 2.0
     for _ in range(sweeps):
@@ -149,13 +153,47 @@ def quadratic_targets(
             sy += 0.01 * cy
             sw += 0.01
             pos[ui][0], pos[ui][1] = sx / sw, sy / sw
+            s = cons.slide.get(units[ui][0])
+            if s is not None:
+                pos[ui][s[0]] = float(s[1])
     out: dict[int, tuple[int, int]] = {}
     lo_x, lo_y, hi_x, hi_y = ob
     for ui, (lead, _) in enumerate(units):
         x = min(max(round(pos[ui][0]), lo_x), hi_x)
         y = min(max(round(pos[ui][1]), lo_y), hi_y)
-        out[lead] = (cons.snap_x(x), cons.snap_y(y))
+        out[lead] = cons.project(lead, cons.snap_x(x), cons.snap_y(y))
     return out
+
+
+def _plane_ties(
+    obj: Objective,
+    cons: Constraints,
+    facts: Mapping[str, Any],
+    units: Sequence[tuple[int, tuple[int, ...]]],
+    unit_of: Mapping[int, int],
+    nets: dict[str, list[tuple[int, float, float]]],
+    weight: dict[str, float],
+    by_unit: dict[int, list[str]],
+) -> None:
+    """A part held by plane nets only is pulled to a pin of its IC as by a two-pin net. The pull acts on the
+    part's unit alone, so it does not drag the IC."""
+    static = obj.static
+
+    def pin(row: int, pad: int) -> tuple[int, float, float] | None:
+        x, y, rot, side = obj.pose(row)
+        px, py = point_to_board(static.footprints[row].pads[pad].at, x, y, rot, side)
+        if row in unit_of:
+            lead = units[unit_of[row]][0]
+            return (unit_of[row], float(px - obj.x[lead]), float(py - obj.y[lead]))
+        return (-1, float(px), float(py)) if cons.frozen(row) else None
+
+    for row, pad, ic, ic_pad in ph.home_pads(static, obj.intent, facts, obj.base.locked.tolist()):
+        own, home = pin(row, pad), pin(ic, ic_pad)
+        if own is None or home is None or own[0] < 0 or own[0] == home[0]:
+            continue
+        key = f"plane-home:{row}"
+        nets[key], weight[key] = [own, home], 1.0
+        by_unit.setdefault(own[0], []).append(key)
 
 
 def spread(
@@ -183,6 +221,50 @@ def spread(
             rec.commit(obj, "spread", mv, obj.evaluate(mv, exact=False))
 
 
+CORNERS = ((False, False), (True, False), (True, True), (False, True))
+"""``(east, south)`` of the outline box's corners in the order NW, NE, SE, SW."""
+
+
+def corner_holes(obj: Objective, cons: Constraints, shapes: Shapes, rec: Recorder) -> list[int]:
+    """Give the movable mounting holes (by reference) the corners of the outline box that no other frozen
+    courtyard or earlier hole takes, courtyard touching both edges. Returns the rows placed."""
+    fps = obj.static.footprints
+    holes = sorted(
+        (
+            r
+            for r in range(obj.n)
+            if cons.movable(r) and is_mounting_hole(fps[r]) and not is_courtyard_detached(fps[r])
+        ),
+        key=lambda r: (fps[r].ref, r),
+    )
+    if not holes:
+        return []
+    ob = outline_box(obj.base.outline)
+    taken = [b for r in range(obj.n) if cons.frozen(r) and (b := shapes.both(r, *obj.pose(r))) is not None]
+    free = list(CORNERS)
+    done: list[int] = []
+    for r in holes:
+        if rec.halted():
+            break
+        x, y, rot, side = obj.pose(r)
+        box = shapes.mount_box(r, x, y, rot, side)
+        if box is None:
+            continue
+        while free:
+            east, south = free.pop(0)
+            cx = cons.floor_x(x + ob[2] - box[2]) if east else cons.ceil_x(x + ob[0] - box[0])
+            cy = cons.floor_y(y + ob[3] - box[3]) if south else cons.ceil_y(y + ob[1] - box[1])
+            new = shapes.both(r, cx, cy, rot, side)
+            if new is None or any(boxes_overlap(new, t) for t in taken) or not cons.tether_ok(r, cx, cy, rot):
+                continue
+            mv = Move((r,), (cx,), (cy,), (rot,), (side,))
+            rec.commit(obj, "spread", mv, obj.evaluate(mv, exact=False))
+            taken.append(new)
+            done.append(r)
+            break
+    return done
+
+
 def initial_stage(
     obj: Objective,
     cons: Constraints,
@@ -194,9 +276,10 @@ def initial_stage(
 ) -> None:
     pack_groups(obj, cons, mover, groups, rec)
     spread(obj, cons, mover, groups, facts, rec, obj.config.qp_iterations)
+    cornered = corner_holes(obj, cons, shapes, rec)
     area: dict[int, int] = {}
     for r in range(obj.n):
         b = mover.box_of(r)
         area[r] = 0 if b is None else (b[2] - b[0]) * (b[3] - b[1])
     held = reserve_sites(obj, cons, shapes, rec, area)
-    legalise(obj, cons, shapes, rec, by_area=area, hold=held)
+    legalise(obj, cons, shapes, rec, by_area=area, hold=[*held, *cornered])

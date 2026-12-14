@@ -4,6 +4,10 @@ import { ApiError, createApi, openEvents } from "./api.js";
 import { t } from "./i18n.js";
 import { $, clear, dl, el } from "./dom.js";
 import { initTools, openTool, useCurrentPlacement } from "./tools.js";
+import { initPlan, planEvent, renderPlan } from "./plan.js";
+import { fetchJob, initWhy, noteJob, resetWhy, setWhyReport, whyDetail, whyFlow, whyJobs } from "./why.js";
+import { initIntentView, renderIntent } from "./intentview.js";
+import { confirmSend, editingLimits, initPending, renderGovernance, renderPendingCard } from "./pending.js";
 import { daemonHostResult, daemonView, settingsRows } from "./toolsview.js";
 import {
   COLUMNS, PAGE_SIZE, REPORT_PAGE, MAX_REPORT_PAGES, accountingRow, boxOnPicture, chatArgsText,
@@ -264,9 +268,11 @@ async function loadReport() {
   const rows = [];
   let offset = 0;
   let total = 0;
+  let body = null;
   for (let n = 0; n < MAX_REPORT_PAGES; n++) {
     const p = await guarded(api.reportPage(id, offset, REPORT_PAGE, false));
     if (!p) return;
+    body = p.body;
     rows.push(...p.body.violations);
     total = p.body.page?.total ?? rows.length;
     if (p.body.page?.next_offset == null) break;
@@ -276,6 +282,7 @@ async function loadReport() {
   const keep = S.shown[S.selected]?.id;
   S.rows = rows;
   S.reportTotal = total;
+  if (body) setWhyReport(id, body, rows);
   fillRuleFilter();
   applyFilters(keep);
 }
@@ -307,6 +314,7 @@ async function refreshAll() {
   S.flow = null;
   S.jobIds.clear();
   S.jobViews = {};
+  resetWhy();
   Object.assign(A, { summary: null, card: null, pages: [], tree: [], proposal: null, noPlan: false, selected: "", detail: null, chosen: null, into: "", shapes: null, seen: "", editOk: false, sig: "", loadedAt: 0 });
   if (id) await Promise.all([loadState(), loadReport(), loadHistory(), loadLog()]);
   const list = await guarded(api.sessions());
@@ -328,6 +336,7 @@ function renderAll() {
   renderTable();
   renderDetail();
   renderAlerts();
+  renderPendingCard();
   renderControls();
   renderLog();
   renderHistory();
@@ -336,6 +345,7 @@ function renderAll() {
   renderFlow();
   renderQuick();
   renderAsm();
+  renderPlan();
 }
 
 function renderSessions() {
@@ -570,6 +580,7 @@ function renderDetail() {
     img.addEventListener("error", () => img.replaceWith(el("p", { class: "muted", text: t("detail.no-closeup", "No close-up for this violation.") })));
     root.append(img);
   }
+  root.append(whyDetail(v));
   root.append(el("h2", { text: t("detail.fix-actions", "Fix actions") }));
   if (!v.fix?.length) root.append(el("p", { class: "muted", text: t("detail.no-fix", "No enumerated fix.") }));
   for (const f of v.fix || []) root.append(el("pre", { text: `${f.tool}(${JSON.stringify(f.args)})` }));
@@ -639,7 +650,7 @@ async function updatePictures() {
   };
   img.src = api.boardSvgUrl(id, { side, width: 1400, v: h });
   if (!B.key.startsWith(`${id}|${side}|`)) S.meta = null; // a new session or side: the old boxes would not fit
-  const meta = await guarded(api.boardMeta(id, side));
+  const meta = await guarded(api.boardMeta(id, side, "intent"));
   if (meta && id === sid()) {
     S.meta = meta;
     layoutBoard();
@@ -732,6 +743,7 @@ function renderHits() {
     B.byRef = findingsByRef(S.shown);
   }
   renderShapes();
+  renderIntent(S.meta, picWidth(), B.size.h * B.view.z);
   renderParts();
   renderLint();
   renderCallout();
@@ -1053,6 +1065,7 @@ function initBoardView() {
     B.marks = localStorage.getItem(MARKS_KEY) !== "0";
     $("b-legend").open = localStorage.getItem(LEGEND_KEY) !== "0";
   } catch { /* storage may be disabled */ }
+  initIntentView(renderHits);
   $("b-marks").checked = B.marks;
   $("b-marks").addEventListener("change", (e) => {
     B.marks = e.target.checked;
@@ -1197,6 +1210,10 @@ async function pollJobs() {
     if (!v || (v.status !== "running" && v.status !== "queued")) {
       S.jobIds.delete(job);
       delete S.jobViews[job];
+      if (v) {
+        noteJob(v);
+        renderLog();
+      }
     } else S.jobViews[job] = v;
   }
   renderJobLines();
@@ -1336,6 +1353,8 @@ function renderLog() {
   for (const e of S.earlier) root.append(line(e.t, logEntryLine(e), "earlier"));
   if (S.earlier.length && S.model.log.length) root.append(el("p", { class: "muted", text: t("log.since", "Since this window opened:") }));
   for (const e of S.model.log) root.append(line(e.t, e.text));
+  const jobs = whyJobs();
+  if (jobs) root.append(jobs);
   if (stick) root.scrollTop = root.scrollHeight;
 }
 
@@ -1353,19 +1372,22 @@ function renderHistory() {
     body.append(el("tr", {}, el("td", { class: "num", text: String(p.seq) }), el("td", { text: p.source }),
       el("td", { class: "num", text: String(p.hard) }), el("td", { class: "num", text: fmt(p.hard_magnitude_mm, 2) }),
       el("td", { class: "num", text: fmt(p.soft_cost, 2) }), el("td", { class: "mono", text: (p.t || "").slice(11, 19) })));
+    if (p.note) body.lastChild.setAttribute("title", p.note);
   }
   root.append(el("table", { class: "mini" }, el("thead", {}, head), body));
 }
 
 async function renderAgents() {
   const root = $("p-agents");
-  const doc = await guarded(api.mcpSessions());
+  const [doc, settings] = await Promise.all([guarded(api.mcpSessions()), guarded(api.settings())]);
+  if (editingLimits()) return;
   clear(root);
   const connect = el("button", { type: "button", text: t("agents.connect", "Connect a coding agent...") });
   connect.addEventListener("click", () => openTool("agent_setup"));
   root.append(el("div", { class: "row-actions" }, connect));
   const i = info();
   root.append(el("p", { text: i?.agents?.paused ? t("agents.paused", "Agents are paused.") : i?.agents?.escalated ? t("agents.escalated", "An agent is escalated; resume to clear.") : t("agents.may-act", "Agents may act.") }));
+  renderGovernance(root, settings);
   const list = doc?.mcp_sessions ?? [];
   if (!list.length) {
     root.append(el("p", { class: "muted", text: t("agents.none", "No agent has connected.") }));
@@ -1466,6 +1488,8 @@ function renderFlow() {
   const i = info();
   if (!i || i.mode === "report") {
     root.append(el("p", { class: "muted", text: t("flow.needs-session", "The flow needs a board session: open a board live from KiCad or offline.") }));
+    const saved = whyFlow(); // a saved report has no flow but still has its summary
+    if (saved) root.append(saved);
     return;
   }
   const v = flowView(S.flow, { name: S.name, running: S.flow?.running || {} });
@@ -1524,6 +1548,8 @@ function renderFlow() {
     }
     root.append(det);
   }
+  const report = whyFlow();
+  if (report) root.append(report);
   root.scrollTop = keep;
 }
 
@@ -2596,7 +2622,15 @@ async function sendChat(text) {
   CH.sending = true;
   if (text === undefined) $("chat-text").value = "";
   try {
-    await api.chatSend(CH.id, msg);
+    const cid = CH.id;
+    const out = await api.chatSend(cid, msg);
+    if (out.confirm_required) {
+      if (!(await confirmSend(out))) {
+        if (text === undefined && !$("chat-text").value) $("chat-text").value = msg;
+        return;
+      }
+      await api.chatSend(cid, msg, true);
+    }
     await chatSync();
   } catch (e) {
     if (text === undefined && !$("chat-text").value) $("chat-text").value = msg;
@@ -2791,7 +2825,9 @@ function wireChat() {
 
 // ---- tabs ----------------------------------------------------------------------------------------------------
 
-const TABS = ["flow", "asm", "detail", "log", "history", "controls", "agents", "chat"];
+const TABS = ["flow", "asm", "plan", "detail", "log", "history", "controls", "agents", "chat"];
+// digits 1-8 keep the tabs they had before the Plan tab; 9 opens it
+const DIGIT_TABS = [...TABS.filter((n) => n !== "plan"), "plan"];
 
 function setTab(name, focus = false) {
   S.tab = name;
@@ -2809,6 +2845,7 @@ function setTab(name, focus = false) {
   }
   if (name === "chat") refreshChats();
   if (name === "asm") loadAssembly(true).then(renderAsm);
+  renderPlan();
   renderLog();
   renderHistory();
   renderFlow();
@@ -2994,6 +3031,7 @@ function onEvent(type, data) {
   }
   const effects = reduce(S.model, type, data, new Date().toISOString());
   if (type === "assembly" && data.session === sid()) asmEscalate(data);
+  planEvent(type, data);
   if (type === "selection" && data.session === sid()) {
     applyFilters(S.shown[S.selected]?.id);
   }
@@ -3008,6 +3046,7 @@ function onEvent(type, data) {
     } else {
       S.jobIds.delete(data.job);
       delete S.jobViews[data.job];
+      if (data.kind === "place") fetchJob(sid(), data.job);
     }
   }
   if (type === "job" && data.session === sid() && !S.jobsSeen[data.job + data.status]) {
@@ -3061,7 +3100,7 @@ function wire() {
   $("theme-btn2").addEventListener("click", () => $("theme-btn").click());
   const keys = [
     ["/", t("keys.focus-ref", "Focus the ref filter")], ["j / k", t("keys.next-prev", "Next / previous violation")], ["Enter or s", t("keys.select", "Select the violation in KiCad and zoom")],
-    ["l", t("keys.lint", "Lint now")], ["p", t("keys.pause", "Pause or resume agents")], ["1 - 8", t("keys.tabs", "Flow, Assembly, Detail, Action log, History, Controls, Agents, AI chat")],
+    ["l", t("keys.lint", "Lint now")], ["p", t("keys.pause", "Pause or resume agents")], ["1 - 9", t("keys.tabs", "Flow, Assembly, Detail, Action log, History, Controls, Agents, AI chat, Plan")],
     ["a", t("keys.logins", "Active logins")], ["?", t("keys.this-list", "This list")], ["Esc", t("keys.close", "Close a dialog")],
   ];
   $("help-list").append(...keys.flatMap(([k, d]) => [el("dt", { text: k }), el("dd", { text: d })]));
@@ -3098,7 +3137,7 @@ function wire() {
     else if (k === "p") (info()?.agents?.paused ? $("b-resume") : $("b-pause")).click();
     else if (k === "?") $("help-dlg").showModal();
     else if (k === "a") openLogins();
-    else if (/^[1-8]$/.test(k)) setTab(TABS[Number(k) - 1]);
+    else if (/^[1-9]$/.test(k)) setTab(DIGIT_TABS[Number(k) - 1]);
     else return;
     e.preventDefault();
   });
@@ -3113,6 +3152,7 @@ export async function start(boot, { fetchImpl } = {}) {
   S.login = boot.login ?? null;
   S.launch = boot.launch ?? "browser";
   if (fetchImpl) api = createApi({ fetchImpl, getCsrf: () => S.csrf });
+  initPending({ api: () => api, sid, info, act, toast, changed: async () => { await loadState(); renderAll(); await renderAgents(); } });
   for (const s of boot.sessions) S.model.infos[s.session] = s;
   S.model.active = sessionFromSearch(location.search) ?? boot.active ?? Object.keys(S.model.infos).sort().at(-1) ?? null;
   if (!S.model.infos[S.model.active]) S.model.active = boot.active ?? null;
@@ -3141,6 +3181,8 @@ export async function start(boot, { fetchImpl } = {}) {
     copyText,
     refresh: () => schedule("flow", "state"),
   });
+  initPlan({ api, sid, info, toast, act, guarded, setTab, selection: () => S.model.selection });
+  initWhy({ api, sid, guarded, redrawLog: renderLog, openReview: () => openTool("review_all") });
   renderHead();
   wire();
   const fromHash = location.hash.slice(1);

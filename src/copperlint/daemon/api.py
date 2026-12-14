@@ -358,7 +358,10 @@ def _board_meta(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
     side = req.q1("side", "both")
     if side not in ("top", "bottom", "both"):
         raise ServiceError("invalid_arguments", "side must be top, bottom or both")
-    return Response.json(_sess(s, m).board_meta(side or "both"))
+    shapes = req.q1("shapes")
+    if shapes not in (None, "intent"):
+        raise ServiceError("invalid_arguments", "shapes must be intent")
+    return Response.json(_sess(s, m).board_meta(side or "both", shapes))
 
 
 def _history(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
@@ -398,6 +401,7 @@ def _pause(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
 
 
 def _resume(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    s.logger.info("agents: resumed by window login %s", req.login_id or "-")
     return _result(_sess(s, m).resume_agents())
 
 
@@ -407,6 +411,36 @@ def _txn_commit(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
 
 def _txn_rollback(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
     return _result(_sess(s, m).rollback(ACTOR))
+
+
+def _approve_commits(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    on = req.json_object().get("on")
+    if not isinstance(on, bool):
+        raise ServiceError("invalid_arguments", "on must be true or false")
+    s.logger.info("agents: approve commits %s by window login %s", on, req.login_id or "-")
+    return _result(_sess(s, m).approve_commits(on))
+
+
+def _txn_id(doc: dict[str, Any]) -> int:
+    txn = doc.get("txn")
+    if not isinstance(txn, int) or isinstance(txn, bool) or txn < 0:
+        raise ServiceError("invalid_arguments", "txn must be the id of the waiting commit")
+    return txn
+
+
+def _txn_accept(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    txn = _txn_id(req.json_object())
+    s.logger.info("agents: commit %d accepted by window login %s", txn, req.login_id or "-")
+    return _result(_sess(s, m).accept_txn(txn))
+
+
+def _txn_reject(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    doc = req.json_object()
+    txn, reason = _txn_id(doc), doc.get("reason", "")
+    if not isinstance(reason, str) or len(reason) > 300:
+        raise ServiceError("invalid_arguments", "reason must be a string of at most 300 characters")
+    s.logger.info("agents: commit %d rejected by window login %s", txn, req.login_id or "-")
+    return _result(_sess(s, m).reject_txn(txn, reason.strip()))
 
 
 def _revert(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
@@ -470,7 +504,8 @@ def _overlay_clear(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
 
 # ---- staged assembly ---------------------------------------------------------------------------------
 
-ASM_KINDS = ("card", "summary", "plan", "cluster", "proposal")
+ASM_KINDS = ("card", "summary", "plan", "cluster", "proposal", "tree")
+ASM_STARTS = ("proposal", "empty", "sheets")
 ASM_ANSWERS = ("accept", "choose", "retry", "split", "skip", "merge_into", "auto")
 ASM_PARTS = ("slots", "regions", "bodies")
 ASM_OPS_MAX = 200
@@ -513,7 +548,8 @@ def _assembly_get(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
             raise ServiceError("invalid_arguments", f"{name} is too long")
     if kind == "cluster" and cluster is None:
         raise ServiceError("invalid_arguments", "kind cluster needs a cluster id")
-    return Response.json(_sess(s, m).get_assembly(kind, cluster, cursor, ACTOR))
+    more: dict[str, Any] = {"ids": True} if kind == "tree" else {}
+    return Response.json(_sess(s, m).get_assembly(kind, cluster, cursor, ACTOR, **more))
 
 
 def _assembly_step(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
@@ -583,10 +619,20 @@ def _assembly_plan(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
     args: dict[str, Any] = {}
     start = doc.get("start")
     if start is not None:
-        if start != "proposal":
-            raise ServiceError("invalid_arguments", "start must be 'proposal'")
+        if start not in ASM_STARTS:
+            raise ServiceError("invalid_arguments", f"start must be one of {', '.join(ASM_STARTS)}")
         args["start"] = start
-    for key in ("replace", "dry_run"):
+    fill = doc.get("fill")
+    if fill is not None:
+        if start != "sheets" or not (isinstance(fill, bool) or fill == "graph"):
+            raise ServiceError("invalid_arguments", "fill is true, false or 'graph', with start sheets")
+        args["fill"] = fill
+    view = doc.get("view")
+    if view is not None:
+        if view != "tree":
+            raise ServiceError("invalid_arguments", "view must be 'tree'")
+        args["view"] = view
+    for key in ("replace", "dry_run", "override_person", "auto_seed", "check"):
         v = _opt_bool(doc, key)
         if v is not None:
             args[key] = v
@@ -906,10 +952,14 @@ def _chat_view(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
 
 
 def _chat_send(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
-    text = req.json_object().get("text")
+    doc = req.json_object()
+    text = doc.get("text")
     if not isinstance(text, str):
         raise ServiceError("invalid_arguments", "text must be a string")
-    return Response.json(s.chats.send(m["cid"], text), 202)
+    # only the window's person confirms a send (chat.confirm_send); a bearer client's "confirm" is ignored
+    confirm = _bool_field(doc, "confirm") and req.auth != "bearer"
+    out = s.chats.send(m["cid"], text, confirm=confirm)
+    return Response.json(out, 200 if out.get("confirm_required") else 202)
 
 
 def _chat_stop(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
@@ -1010,7 +1060,7 @@ ROUTES: tuple[Route, ...] = (
     _r("POST", S + "/lint", _lint),
     _r("POST", S + "/select", _select),
     _r("POST", S + "/agents/pause", _pause),
-    _r("POST", S + "/agents/resume", _resume),
+    _r("POST", S + "/agents/resume", _resume, "window"),  # lifts a pause, an escalation and the limits
     _r("POST", S + "/txn/commit", _txn_commit),
     _r("POST", S + "/txn/rollback", _txn_rollback),
     _r("POST", S + "/revert", _revert),
@@ -1063,4 +1113,8 @@ ROUTES: tuple[Route, ...] = (
     _r("GET", C + "/sent", _chat_sent),
     _r("POST", C + "/run", _chat_run, "window"),
     _r("GET", C + "/steps.jsonl", _chat_steps, "window"),
+    # agent commits that wait for the person
+    _r("POST", S + "/agents/approve-commits", _approve_commits, "window"),
+    _r("POST", S + "/txn/accept", _txn_accept, "window"),
+    _r("POST", S + "/txn/reject", _txn_reject, "window"),
 )

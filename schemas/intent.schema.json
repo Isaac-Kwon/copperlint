@@ -16,6 +16,7 @@
       "properties": {
         "name": {"type": "string", "minLength": 1},
         "fab_profile": {"description": "Fab profile name@date, resolved in fab_profiles/.", "type": "string"},
+        "fab_levels": {"description": "Per fab value name, which limit of the fab profile this board holds. Human-only.", "type": "object", "propertyNames": {"pattern": "^[a-z][a-z0-9_]*$"}, "additionalProperties": {"enum": ["hard_min", "preferred"]}},
         "found_placement": {"description": "Human-only switch, `keep` when absent. `ignore`: the positions found on the board carry no intent (the placer starts from scratch, the assembly stages every part that is not locked or held anew, a planner never reads a position as evidence). It moves nothing by itself; locked parts and kept holds never move. Set in the copperlint window.", "enum": ["keep", "ignore"], "default": "keep"},
         "documents": {
           "description": "Datasheet fetching opt-in for this project. Human-only. Fetching also needs the user setting `documents.fetch` (default `never`; the only value this build honours), so `allow` here has no effect yet.",
@@ -64,7 +65,7 @@
           "additionalProperties": {"enum": ["P1", "P2", "P3", "off"]}
         },
         "provenance": {"$ref": "#/$defs/provenance"},
-        "status": {"description": "An agent may propose priorities with `proposed`; they are not used until a person approves them. A section without a status is the owner's and counts as approved.", "$ref": "#/$defs/status"}
+        "status": {"description": "An agent may propose priorities with `proposed`; they are not used until a person approves them. A section without a status is the owner's and counts as approved.", "$ref": "#/$defs/liveStatus"}
       }
     },
     "rules": {
@@ -100,10 +101,11 @@
           }
         },
         "provenance": {"$ref": "#/$defs/provenance"},
-        "status": {"$ref": "#/$defs/status"}
+        "status": {"$ref": "#/$defs/liveStatus"}
       }
     },
     "groups": {"type": "array", "items": {"$ref": "#/$defs/group"}},
+    "fact_overrides": {"description": "Corrections of the board facts. Agents may propose them; no policy approves them.", "type": "array", "items": {"$ref": "#/$defs/factOverride"}},
     "anchors": {"type": "array", "items": {"$ref": "#/$defs/anchor"}},
     "partitions": {"type": "array", "items": {"$ref": "#/$defs/partition"}},
     "proximity_rules": {"type": "array", "items": {"$ref": "#/$defs/proximityRule"}},
@@ -124,7 +126,7 @@
       "properties": {
         "allow_bottom_under_ic": {"description": "A decoupling capacitor on the opposite side directly under its IC counts as adjacent.", "type": "boolean", "default": true},
         "provenance": {"$ref": "#/$defs/provenance"},
-        "status": {"$ref": "#/$defs/status"}
+        "status": {"$ref": "#/$defs/liveStatus"}
       }
     },
     "thermal_pairs": {"type": "array", "items": {"$ref": "#/$defs/thermalPair"}},
@@ -209,6 +211,11 @@
       "type": "array",
       "items": {"$ref": "#/$defs/layoutPattern"}
     },
+    "routing": {
+      "description": "What `copperlint route` routes and how: the nets in scope, per net method, layers, width and pour join, and single pad joins. Approved entries are binding; proposed ones count only with `--include-proposed` and never make a solid join.",
+      "type": "array",
+      "items": {"$ref": "#/$defs/routingEntry"}
+    },
     "attestations": {"type": "array", "items": {"$ref": "#/$defs/attestation"}}
   },
   "$defs": {
@@ -218,7 +225,28 @@
     "pinToken": {"description": "<component token>.<pad number or pin function>, split at the first dot.", "type": "string", "pattern": "^([A-Za-z_][A-Za-z0-9_+-]*|(/[0-9A-Za-z-]+)+|fp:[0-9A-Za-z-]+)\\.[^\\s]+$"},
     "entryId": {"type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_-]*$"},
     "ruleId": {"type": "string", "pattern": "^[A-Z][A-Z0-9]*(-[A-Za-z0-9_]+)*$"},
-    "status": {"enum": ["proposed", "approved"]},
+    "status": {"enum": ["proposed", "approved", "rejected"]},
+    "liveStatus": {"description": "For the sections a person edits or deletes instead of rejecting.", "enum": ["proposed", "approved"]},
+    "reject": {
+      "description": "Who rejected the entry, when and why.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["by", "at", "reason"],
+      "properties": {
+        "by": {"type": "string", "minLength": 1},
+        "at": {"type": "string", "format": "date-time"},
+        "reason": {"enum": ["wrong", "not_here", "later", "edited", "text"]},
+        "text": {"type": "string", "minLength": 1, "maxLength": 300},
+        "superseded_by": {"description": "<section>/<id> of the person's entry that replaces this one.", "type": "string", "pattern": "^[a-z_]+/[A-Za-z][A-Za-z0-9_-]*$"}
+      },
+      "if": {"properties": {"reason": {"const": "text"}}, "required": ["reason"]},
+      "then": {"required": ["text"]}
+    },
+    "rejectIffRejected": {
+      "if": {"properties": {"status": {"const": "rejected"}}, "required": ["status"]},
+      "then": {"required": ["reject"]},
+      "else": {"not": {"required": ["reject"]}}
+    },
     "polygonMm": {
       "type": "array",
       "minItems": 3,
@@ -239,7 +267,9 @@
       "type": "object",
       "required": ["provenance", "status", "params"],
       "additionalProperties": false,
+      "allOf": [{"$ref": "#/$defs/rejectIffRejected"}],
       "properties": {
+        "reject": {"$ref": "#/$defs/reject"},
         "provenance": {"$ref": "#/$defs/provenance"},
         "status": {"$ref": "#/$defs/status"},
         "note": {"type": "string"},
@@ -269,7 +299,9 @@
       "description": "Common fields of every intent entry.",
       "type": "object",
       "required": ["id", "provenance", "status"],
+      "allOf": [{"$ref": "#/$defs/rejectIffRejected"}],
       "properties": {
+        "reject": {"$ref": "#/$defs/reject"},
         "id": {"$ref": "#/$defs/entryId"},
         "provenance": {"$ref": "#/$defs/provenance"},
         "status": {"$ref": "#/$defs/status"},
@@ -291,8 +323,11 @@
         "mpn": {"description": "Part number the document is for.", "type": "string", "maxLength": 100},
         "page": {"description": "1-based PDF page index (not the printed page label); absent for HTML.", "type": "integer", "minimum": 1},
         "quote": {"description": "Verbatim text from that page.", "type": "string", "minLength": 12, "maxLength": 600},
-        "ref_text": {"description": "Bibliographic text when there is no document file; never auto-approvable.", "type": "string", "maxLength": 200}
-      }
+        "ref_text": {"description": "Bibliographic text when there is no document file; never auto-approvable.", "type": "string", "maxLength": 200},
+        "checked_by": {"description": "The person who checked the quote against the source. Never written by an agent.", "type": "string", "minLength": 1},
+        "checked_at": {"type": "string", "format": "date-time"}
+      },
+      "dependentRequired": {"checked_by": ["checked_at"], "checked_at": ["checked_by"]}
     },
     "binding": {
       "description": "What an entry that names parts is bound to: component id to part fingerprint. When a part no longer matches, the entry is stale and is not applied.",
@@ -326,8 +361,64 @@
         "group": {"type": "string", "pattern": "^[a-z_]+/[A-Za-z][A-Za-z0-9_-]*$"}
       }
     },
+    "allowance": {
+      "description": "Why a HARD case is allowed. fab_process and datasheet need a citation, mechanical and engineering a note of at least 12 characters.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["basis"],
+      "properties": {
+        "basis": {"enum": ["fab_process", "datasheet", "mechanical", "engineering"]},
+        "consequence": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["process"],
+          "properties": {"process": {"type": "string", "minLength": 1}, "extra_cost": {"type": "string"}, "note": {"type": "string"}}
+        },
+        "within": {"description": "A keep-out label or keepouts/<id>.", "type": "string", "minLength": 1}
+      }
+    },
+    "factOverride": {
+      "description": "A correction of what copperlint classified on one part or net. Never nets, pins or connectivity.",
+      "allOf": [
+        {"$ref": "#/$defs/entryBase"},
+        {"if": {"properties": {"field": {"enum": ["plane_net", "net_kind"]}}, "required": ["field"]},
+         "then": {"properties": {"on": {"required": ["net"]}}},
+         "else": {"properties": {"on": {"required": ["part"]}}}},
+        {"if": {"properties": {"field": {"const": "plane_net"}}, "required": ["field"]},
+         "then": {"properties": {"value": {"type": "boolean"}}}},
+        {"if": {"properties": {"field": {"const": "net_kind"}}, "required": ["field"]},
+         "then": {"properties": {"value": {"enum": ["ground", "power", "signal"]}}}},
+        {"if": {"properties": {"field": {"const": "decap_class"}}, "required": ["field"]},
+         "then": {"properties": {"value": {"enum": ["decap", "bulk", "other"]}}}},
+        {"if": {"properties": {"field": {"const": "role"}}, "required": ["field"]},
+         "then": {"properties": {"value": {"enum": ["ic", "passive", "connector", "crystal", "diode", "transistor", "inductor", "mechanical", "test_point", "other", "unknown"]}}}},
+        {"if": {"properties": {"field": {"const": "package_class"}}, "required": ["field"]},
+         "then": {"properties": {"value": {"type": "string", "minLength": 1}}}},
+        {"if": {"properties": {"field": {"const": "height_mm"}}, "required": ["field"]},
+         "then": {"properties": {"value": {"type": "number", "exclusiveMinimum": 0}}}}
+      ],
+      "type": "object",
+      "required": ["on", "field", "value", "reason"],
+      "unevaluatedProperties": false,
+      "properties": {
+        "on": {
+          "type": "object",
+          "additionalProperties": false,
+          "minProperties": 1,
+          "maxProperties": 1,
+          "properties": {"part": {"$ref": "#/$defs/componentToken"}, "net": {"type": "string", "minLength": 1}}
+        },
+        "field": {"enum": ["plane_net", "net_kind", "decap_class", "role", "package_class", "height_mm"]},
+        "value": {"type": ["number", "string", "boolean"]},
+        "reason": {"type": "string", "minLength": 1, "maxLength": 300}
+      }
+    },
     "limit": {
-      "allOf": [{"$ref": "#/$defs/entryBase"}],
+      "allOf": [
+        {"$ref": "#/$defs/entryBase"},
+        {"if": {"required": ["allowance"]},
+         "then": {"properties": {"param": {"const": "allow"}, "value": {"const": true}}}}
+      ],
       "type": "object",
       "required": ["rule", "param", "value", "on"],
       "unevaluatedProperties": false,
@@ -335,7 +426,8 @@
         "rule": {"$ref": "#/$defs/ruleId"},
         "param": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"},
         "value": {"description": "In the unit the rule's parameter declares.", "type": ["number", "string", "boolean"]},
-        "on": {"$ref": "#/$defs/instanceSelector"}
+        "on": {"$ref": "#/$defs/instanceSelector"},
+        "allowance": {"$ref": "#/$defs/allowance"}
       }
     },
     "constraint": {
@@ -414,8 +506,8 @@
       "unevaluatedProperties": false,
       "properties": {
         "component": {"$ref": "#/$defs/componentToken"},
-        "edge": {"enum": ["N", "E", "S", "W"]},
-        "at_mm": {"type": "array", "prefixItems": [{"type": "number"}, {"type": "number"}], "minItems": 2, "maxItems": 2},
+        "edge": {"description": "The board edge the part's courtyard meets, with `overhang_mm`.", "enum": ["N", "E", "S", "W"]},
+        "at_mm": {"description": "Position of the footprint origin (KiCad board coordinates). With `edge` in the same entry only the coordinate along the edge counts (x for N / S, y for E / W).", "type": "array", "prefixItems": [{"type": "number"}, {"type": "number"}], "minItems": 2, "maxItems": 2},
         "rot_deg": {"type": "number"},
         "side": {"enum": ["top", "bottom"]},
         "overhang_mm": {"description": "Allowed courtyard overhang beyond the outline at this anchor (connectors).", "type": "number", "minimum": 0, "default": 0},
@@ -1082,6 +1174,71 @@
       "required": ["components"],
       "unevaluatedProperties": false,
       "properties": {"components": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/componentToken"}}}
+    },
+    "routingEntry": {
+      "allOf": [{"$ref": "#/$defs/entryBase"}],
+      "type": "object",
+      "required": ["scope"],
+      "unevaluatedProperties": false,
+      "properties": {
+        "scope": {
+          "description": "The union of the listed sets minus exclude_nets.",
+          "type": "object",
+          "additionalProperties": false,
+          "minProperties": 1,
+          "properties": {
+            "nets": {"anyOf": [{"const": "all"}, {"type": "array", "items": {"type": "string", "minLength": 1}}]},
+            "net_classes": {"description": "Ids of net_classes entries.", "type": "array", "items": {"$ref": "#/$defs/entryId"}},
+            "groups": {"description": "Placement group ids.", "type": "array", "items": {"type": "string", "minLength": 1}},
+            "exclude_nets": {"type": "array", "items": {"type": "string", "minLength": 1}}
+          }
+        },
+        "layers": {"description": "Track layers; default every copper layer.", "type": "array", "items": {"type": "string", "minLength": 1}},
+        "nets": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["net"],
+            "additionalProperties": false,
+            "properties": {
+              "net": {"type": "string", "minLength": 1},
+              "method": {"enum": ["trace", "pour", "auto"]},
+              "layers": {"type": "array", "items": {"type": "string", "minLength": 1}},
+              "width_mm": {"type": "number", "exclusiveMinimum": 0},
+              "critical": {"type": "boolean"},
+              "join": {"enum": ["thermal", "solid"]},
+              "spoke_width_mm": {"type": "number", "exclusiveMinimum": 0},
+              "reason": {"type": "string", "minLength": 1}
+            },
+            "if": {"required": ["join"], "properties": {"join": {"const": "solid"}}},
+            "then": {"required": ["reason"]}
+          }
+        },
+        "joins": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["pad", "join", "reason"],
+            "additionalProperties": false,
+            "properties": {
+              "pad": {"$ref": "#/$defs/pinToken"},
+              "join": {"enum": ["thermal", "solid", "none"]},
+              "spoke_width_mm": {"type": "number", "exclusiveMinimum": 0},
+              "reason": {"type": "string", "minLength": 1}
+            }
+          }
+        },
+        "params": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "grid_pitch_mm": {"type": "number", "minimum": 0.05},
+            "via_cost": {"type": "integer", "exclusiveMinimum": 0},
+            "iterations": {"type": "integer", "minimum": 1, "maximum": 200},
+            "budget": {"type": "integer", "minimum": 0}
+          }
+        }
+      }
     },
     "attestation": {
       "description": "A human's check of a MANUAL item at one state. Current only while the board's state hash equals state_hash.",

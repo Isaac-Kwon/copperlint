@@ -444,6 +444,10 @@
           "maxLength": 80,
           "type": "string"
         },
+        "note": {
+          "maxLength": 200,
+          "type": "string"
+        },
         "session": {
           "pattern": "^s[1-9][0-9]{0,5}$",
           "type": "string"
@@ -498,6 +502,10 @@
           "minimum": 0,
           "type": "integer"
         },
+        "note": {
+          "maxLength": 200,
+          "type": "string"
+        },
         "session": {
           "pattern": "^s[1-9][0-9]{0,5}$",
           "type": "string"
@@ -530,6 +538,10 @@
         },
         "label": {
           "maxLength": 80,
+          "type": "string"
+        },
+        "note": {
+          "maxLength": 200,
           "type": "string"
         },
         "op": {
@@ -754,6 +766,10 @@
             "improve",
             "readjust"
           ]
+        },
+        "note": {
+          "maxLength": 200,
+          "type": "string"
         },
         "patterns": {
           "default": "rigid",
@@ -1323,7 +1339,7 @@
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "The assembly plan (staged placement for large boards). kind: card (the current step and its answers, at most 1.5 kB), summary, plan (clusters with label and first member refs, paged), cluster (members {ref, sid, tie, via, slack_mm}, paged; ids: full ids), proposal (the unwritten draft as plan rows, with a diff), ties (the proposer's schematic ties, paged).",
+    "description": "The assembly plan (staged placement for large boards). kind: card (the current step and its answers, at most 1.5 kB), summary, plan (clusters with label and first member refs, paged), cluster (members {ref, sid, tie, via, slack_mm}, paged; ids: full ids), proposal (the unwritten draft as plan rows, with a diff), ties (the proposer's schematic ties, paged), tree (plan and parts as one tree, loose parts by sheet; works without a plan).",
     "inputSchema": {
       "$defs": {
         "clusterId": {
@@ -1375,7 +1391,8 @@
             "plan",
             "cluster",
             "proposal",
-            "ties"
+            "ties",
+            "tree"
           ]
         },
         "session": {
@@ -1484,6 +1501,10 @@
           "minimum": 1,
           "type": "integer"
         },
+        "note": {
+          "maxLength": 200,
+          "type": "string"
+        },
         "seed": {
           "maximum": 2147483647,
           "minimum": 0,
@@ -1523,7 +1544,7 @@
       "openWorldHint": false,
       "readOnlyHint": false
     },
-    "description": "Create or edit the assembly plan. start 'planner': your grouping (plan); fill (default) forms leaves of decaps, regulator and dedicated-pin parts inside each group, 'graph' also graph dependents; parts no group names stay unassigned. start 'proposal': the automatic draft. Replacing needs replace + expected_doc_hash. ops (up to 200): all-or-nothing, valid after the last op; results per op, even on failure. expected_plan_hash guards the plan, expected_doc_hash every field. review: skipped only.",
+    "description": "Create or edit the assembly plan. start 'planner': your grouping (plan); fill (default) forms leaves of decaps, regulator and dedicated-pin parts inside each group, 'graph' also graph dependents; parts no group names stay unassigned. start 'proposal': the automatic draft; 'sheets': a group per schematic sheet; 'empty'. Replacing needs replace + expected_doc_hash. Groups of a person are kept and ops may not change them unless override_person (only if asked). auto_seed: seed leaves. check: warnings. ops (up to 200): all-or-nothing, valid after the last op; results per op, even on failure. expected_plan_hash guards the plan, expected_doc_hash every field. review: skipped only.",
     "inputSchema": {
       "$defs": {
         "asmDomain": {
@@ -1592,6 +1613,12 @@
         }
       ],
       "properties": {
+        "auto_seed": {
+          "type": "boolean"
+        },
+        "check": {
+          "type": "boolean"
+        },
         "cursor": {
           "$ref": "#/$defs/cursor"
         },
@@ -1683,6 +1710,9 @@
                   }
                 ]
               },
+              "ok": {
+                "type": "boolean"
+              },
               "op": {
                 "enum": [
                   "set",
@@ -1695,7 +1725,8 @@
                   "remove_region",
                   "reset",
                   "params",
-                  "review"
+                  "review",
+                  "set_unassigned"
                 ]
               },
               "order": {
@@ -1758,6 +1789,9 @@
           "maxItems": 200,
           "type": "array"
         },
+        "override_person": {
+          "type": "boolean"
+        },
         "plan": {
           "anyOf": [
             {
@@ -1768,7 +1802,7 @@
               "type": "object"
             }
           ],
-          "description": "start planner, YAML or object: order [root ids], groups [{id, label?, kind?, domain?, note?, region?, slack_mm?, members [ref|{ref, reason}], member_slack {ref: mm}?, order?, children?, seed?, single? + single_reason}], unassigned_ok [ref|{ref, reason}]?, params?, regions?. {id, mirror {of, ...}} copies a group"
+          "description": "start planner, YAML or object: order [root ids], groups [{id, label?, kind?, domain?, note?, region?, slack_mm?, members [ref|{ref, reason}], member_slack {ref: mm}?, order?, children?, seed?, block?, single? + single_reason}], unassigned_ok [ref|{ref, reason}]?, params?, regions?. {id, mirror {of, ...}} copies a group"
         },
         "preview_groups": {
           "items": {
@@ -1795,7 +1829,9 @@
         "start": {
           "enum": [
             "proposal",
-            "planner"
+            "planner",
+            "empty",
+            "sheets"
           ]
         }
       },

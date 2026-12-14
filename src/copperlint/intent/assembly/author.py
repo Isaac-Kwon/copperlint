@@ -24,6 +24,8 @@ The spec (YAML text or the same object)::
             members: [U1604, C1604, {ref: C1622, reason: AVDD12 output cap}]
             member_slack: {C1604: 2.0}
           - {id: edge, single: true, single_reason: card-edge anchor, members: [U1801]}
+      - {id: sh-io, block: true, members: [U7, C7]}   # a block without children: the fill may form
+                                 # leaves in it; none formed: a leaf, seeded after the fill
       - id: blk-ch2              # a mirror: a copy of blk-ch1 and its subtree (``mirror.py``)
         mirror: {of: blk-ch1}    # by sheet instance; or offset: 600; map: {R14: R17}; skip: [U9]
     unassigned_ok: [J5, {ref: MH1, reason: mounting hole}]   # parts meant to stay loose
@@ -77,6 +79,7 @@ GROUP_KEYS: Final = (
     "children",
     "seed",
     "leaf",
+    "block",
     "single",
     "single_reason",
     "mirror",
@@ -92,9 +95,6 @@ MAX_YAML_DEPTH: Final = 64
 QUOTE_MAX: Final = 80
 """Longest value or path an error message quotes."""
 TOKEN_MAX: Final = model.TOKEN_MAX
-IC_CLASSES: Final = frozenset({"soic", "ssop_tssop", "qfn_dfn", "qfp", "bga"})
-_IC_REF: Final = re.compile(r"^(U|IC)\d")
-_PASSIVE_REF: Final = re.compile(r"^(R|C|L|FB)\d")
 _ID_CHARS: Final = re.compile(r"[^A-Za-z0-9_.:-]")
 _GROUND: Final = re.compile(r"^/?(GND|[ADP]GND|GND[ADP]?|VSS|0V)$", re.IGNORECASE)
 """A ground net by name, for facts without net kinds (tests, a board read without them)."""
@@ -189,6 +189,8 @@ class _G:
     children: list[str] = field(default_factory=lambda: [])
     order: int = 0
     single: bool = False
+    block: bool = False
+    """``block: true``: the fill treats the group as a block even without children."""
 
 
 class _Builder:
@@ -325,7 +327,7 @@ def _fill_groups(b: _Builder) -> tuple[list[ties.Group], dict[int, str]]:
     leaf_of: dict[int, str] = {}
     for gid in b.listed:
         g = b.groups[gid]
-        if g.children or g.single:  # a leaf marked single takes no parts from the fill
+        if g.children or g.block or g.single:  # a leaf marked single takes no parts from the fill
             continue
         up = g.parent
         while up is not None and not b.groups[up].rows:
@@ -337,7 +339,7 @@ def _fill_groups(b: _Builder) -> tuple[list[ties.Group], dict[int, str]]:
     out: list[ties.Group] = []
     for gid in b.listed:
         g = b.groups[gid]
-        if g.children and g.rows:
+        if (g.children or g.block) and g.rows:
             pins = frozenset(pinned.get(gid, ()))
             out.append(ties.Group(gid, frozenset(g.rows) | pins, pins))
     return out, leaf_of
@@ -678,6 +680,7 @@ def _build(
     actor: str,
     held: frozenset[int],
     outline: rg.Box | None = None,
+    origin: str = "planner",
 ) -> tuple[dict[str, dict[str, Any]], dict[int, str | None], Params]:
     """The clusters, the ``unassigned_ok`` rows and the params of a spec; problems go to ``b``."""
     for k in sp:
@@ -760,6 +763,12 @@ def _build(
         if single and isinstance(reason, str) and len(reason) > model.TEXT_MAX:
             b.err(f"{g.path}.single_reason", f"longer than {model.TEXT_MAX} characters")
         g.single = bool(single)
+        block = raw.get("block", False)
+        if not isinstance(block, bool):
+            b.err(f"{g.path}.block", "must be true or false")
+        elif block and (seed is not None or raw.get("leaf") or single):
+            b.err(f"{g.path}.block", "a block takes no seed, leaf or single")
+        g.block = block is True
         if id(raw) in b.failed:
             continue
         region = raw.get("region")
@@ -781,10 +790,10 @@ def _build(
             r = b.row(f"{g.path}.member_slack.{tok}", tok)
             if r is not None:
                 ms[fps[r].key] = mm
-        if not g.children and g.rows and seed is None:
+        if not g.children and not g.block and g.rows and seed is None:
             # an untrusted placement: a part's being locked or held where it is says nothing of its role
-            seed = _pick_seed(static, g.rows, held if params.placement == "trusted" else frozenset())
-            if _passive(fps[seed]):
+            seed = edits.pick_seed(static, g.rows, held if params.placement == "trusted" else frozenset())
+            if edits.passive(fps[seed]):
                 b.warn("passive_seed", f"{gid}: {fps[seed].ref}")
         label = _text(b, raw, "label", g.path)
         if len(label) > model.LABEL_MAX:
@@ -808,7 +817,7 @@ def _build(
             "order": g.order,
             "slack_mm": raw.get("slack_mm"),
             "status": "todo",
-            "origin": "planner",
+            "origin": origin,
             "edited_by": actor[: model.ACTOR_MAX],
             "note": note,
         }
@@ -837,24 +846,19 @@ def _text(b: _Builder, raw: Mapping[str, Any], key: str, path: str) -> str:
     return v
 
 
-def _passive(fp: Any) -> bool:
-    return bool(_PASSIVE_REF.match(fp.ref)) or str(fp.package_class).startswith("chip_")
-
-
-def _pick_seed(static: BoardStatic, rows: Sequence[int], held: frozenset[int]) -> int:
-    """A leaf's seed when the spec names none: a locked or held member, else an IC (a U / IC reference or
-    an IC package), else a member that is not a passive, else the first member; ties keep spec order."""
-    fps = static.footprints
-
-    def rank(r: int) -> int:
-        fp = fps[r]
-        if r in held:
-            return 0
-        if _IC_REF.match(fp.ref) or fp.package_class in IC_CLASSES:
-            return 1
-        return 3 if _passive(fp) else 2
-
-    return min(rows, key=lambda r: (rank(r), rows.index(r)))
+def _seed_blocks(
+    clusters: dict[str, dict[str, Any]], b: _Builder, static: BoardStatic, held: frozenset[int]
+) -> None:
+    """A ``block: true`` group the fill gave no child ends as a leaf: seed it now."""
+    parents = {c["parent"] for c in clusters.values()}
+    for gid in b.listed:
+        c = clusters.get(gid)
+        if c is None or not b.groups[gid].block or gid in parents or not c["members"]:
+            continue
+        left = {m["id"] for m in c["members"]}
+        rows = [r for r in b.groups[gid].rows if static.footprints[r].key in left]
+        fp = static.footprints[edits.pick_seed(static, rows, held)]
+        c["seed"] = {"id": fp.key, "ref": fp.ref}
 
 
 def author(
@@ -872,16 +876,17 @@ def author(
     held: frozenset[int] = frozenset(),
     outline: rg.Box | None = None,
     graph: ng.Graph | None = None,
+    origin: str = "planner",
 ) -> Authored:
     """Build the plan document from a planner's spec (see the module text). ``fill``: ``True`` (the tie
     fill), ``"graph"`` (the tie fill, then the graph dependents) or ``False``. ``outline``: the board
     outline's bounding box in KiCad board nm, for the region forms. ``graph``: the netlist graph when the
     caller has it (built here for ``fill: graph`` otherwise). Raises ``SpecError`` with every problem found;
-    nothing is half built."""
+    nothing is half built. ``origin``: the origin written on the spec's groups."""
     sp = parse(spec)
     b = _Builder(static, intent)
     try:
-        clusters, ok_rows, params = _build(sp, b, static, params, actor, held, outline)
+        clusters, ok_rows, params = _build(sp, b, static, params, actor, held, outline, origin)
     except _Full:
         raise SpecError(b.errors, stopped=True) from None
     except RecursionError:
@@ -902,6 +907,7 @@ def author(
             if fill == "graph":
                 g = graph or ng.build_graph(static, facts, intent, params)
                 _graph_fill(clusters, b, leaf_of, rec, static, g, params.split_start_parts, out)
+    _seed_blocks(clusters, b, static, held if params.placement == "trusted" else frozenset())
     doc: dict[str, Any] = {
         "schema": model.SCHEMA,
         "board": {"file": board_file, "static_hash": str(facts.get("static_hash") or static_hash(static))},

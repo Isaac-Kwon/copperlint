@@ -136,7 +136,7 @@ def review(inputs: PlannerInputs, store: DocStore) -> dict[str, Any]:
             {
                 "ref": ref,
                 "kind": e.kind,
-                "status": status_of(e.entry) or "approved",
+                "status": status_of(e.entry) or "unknown",
                 "by": provenance_by(e.entry),
                 "approved_by": str(as_map(e.entry.get("provenance")).get("approved_by", "")),
                 "summary": _summary(e.kind, e.entry),

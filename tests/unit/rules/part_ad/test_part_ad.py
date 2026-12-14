@@ -487,3 +487,13 @@ def test_exact_fallback_matches_the_kernel_and_survives_huge_segments() -> None:
         assert abs(_covered_exact(a, b, region.rings) - _seg_inside((*a, *b, -1, -1), region)) <= 1
     far = (900_000_000, 1_000_000_007)
     assert _seg_inside((-far[0], -far[1], far[0], far[1] + 13, -1, -1), region) > 0
+
+
+def test_repeated_move_is_evaluated_once_per_state() -> None:
+    static, pl, intent = intruder_board(MM)
+    state = prepared(RULE, static, pl, intent=intent)
+    move = move_of(pl, 1, x=8 * MM, y=5 * MM)
+    first = RULE.apply(state, move)
+    assert RULE.apply(state, move) is first
+    assert isinstance(first, PartState)
+    assert first.last == []

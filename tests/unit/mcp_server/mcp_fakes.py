@@ -262,7 +262,7 @@ class FakeBoard:
     def board_svg(self, side: str, focus: str | None, width: int) -> str:
         return "<svg/>"
 
-    def board_meta(self, side: str) -> JsonDict:
+    def board_meta(self, side: str, shapes: str | None = None) -> JsonDict:
         return {}
 
     def history(self) -> list[JsonDict]:
@@ -412,6 +412,7 @@ class FakeBoard:
         auto_legalise: bool,
         actor: str,
         allow_hard_increase: bool = False,
+        note: str | None = None,
     ) -> JsonDict:
         self._check_expected(expected_state_hash)
         if self.txn is not None and self.txn["owner"] != actor:
@@ -526,7 +527,7 @@ class FakeBoard:
             "score": self._score(),
         }
 
-    def commit(self, actor: str) -> JsonDict:
+    def commit(self, actor: str, note: str | None = None) -> JsonDict:
         return self._finish(actor)
 
     def rollback(self, actor: str) -> JsonDict:
@@ -635,6 +636,7 @@ class FakeBoard:
         scope: Mapping[str, Any] | None = None,
         slack: str = "plan",
         patterns: str = "rigid",
+        note: str | None = None,
     ) -> str:
         self.placer_calls.append((mode, seed, actor, time_cap_s))
         return "job-1"
@@ -707,6 +709,18 @@ class FakeBoard:
 
     def intent_written(self, path: Path) -> None:
         self.log_calls.append(f"intent_written {path.name}")
+
+    def approve_commits(self, on: bool) -> JsonDict:
+        raise NotImplementedError
+
+    def accept_txn(self, txn: int) -> JsonDict:
+        raise NotImplementedError
+
+    def reject_txn(self, txn: int, reason: str) -> JsonDict:
+        raise NotImplementedError
+
+    def limit_hit(self, actor: str, which: str, value: int) -> None:
+        pass
 
     def pause_agents(self) -> JsonDict:
         self.paused = True

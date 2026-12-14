@@ -1,0 +1,575 @@
+"""The I/O side of the router (mirrors ``wiring.py``): route a board into a separate copy.
+
+``copperlint route BOARD -o COPY`` never writes ``BOARD``. It writes at most three files: the copy (refused
+when it is the input, exists without ``--overwrite-copy``, or lies in a private folder of this repository),
+a result file in the ``copperlint/route@0`` shape, and ``<copy stem>.kicad_dru`` with copperlint's managed
+block when some pad joins its pour differently from the zone's default.
+
+The copy gets the pour zones, then the tracks, then the vias; existing copper is never changed. With
+``kicad-cli`` the zones are refilled on copperlint's own temporary copy, with the join rules and a canary
+rule that proves KiCad read them; a net poured on two or more layers then gets stitching vias and a second
+refill, and the connections of every net are counted on the refilled copy. Without ``kicad-cli`` (or with
+``--no-refill``) the zones are written unfilled and poured nets are ``poured_unverified``.
+"""
+
+from __future__ import annotations
+
+import json
+import time
+from collections import Counter
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Final
+
+from copperlint import __version__
+from copperlint.copper import CopperModel
+from copperlint.copper.kernels import idist
+from copperlint.core.model import BoardStatic, Placement, Routing, Track, Via
+from copperlint.core.units import mm_to_nm, nm_to_mm
+from copperlint.intent.dru import DruError, find_block, merge_block, remove_block, wrap_block
+from copperlint.intent.entries import content_hash
+from copperlint.io.kicad_file.kicad_cli import KicadCli, KicadCliError, minimal_project_json
+from copperlint.io.kicad_file.reader import parse_board
+from copperlint.io.kicad_file.writer import add_tracks, add_vias, add_zones, named_zones
+from copperlint.pipeline import (
+    PipelineError,
+    _board_provider,  # pyright: ignore[reportPrivateUsage]
+    _load_text_and_board,  # pyright: ignore[reportPrivateUsage]
+    default_ruleset,
+    load_fab,
+    load_intent,
+)
+from copperlint.placing import check_output_path
+from copperlint.pouring import _via_rule  # pyright: ignore[reportPrivateUsage]
+from copperlint.rules.engine import lint
+from copperlint.rules.report import body_hash
+from copperlint.solver.pour import POUR_PREFIX, StitchSettings, plan_stitching
+from copperlint.solver.route import KERNEL_VERSION, RouteOptions, RouteResult, route_board
+from copperlint.solver.route.joins import Guard, Join, JoinPlan, plan_joins
+from copperlint.solver.route.plan import POUR
+from copperlint.solver.wire import WireRules
+from copperlint.tools.label_miner import ProjectNets, parse_project
+from copperlint.wiring import (
+    _project_doc,  # pyright: ignore[reportPrivateUsage]
+    build_rules,
+    drc_delta,
+    text_hash,
+)
+
+ROUTE_SCHEMA: Final = "copperlint/route@0"
+LINT_RULES: Final = ("ROUTE-OPEN", "ROUTE-VIA", "TOMBSTONE")
+"""Counted before and after; an id this build does not register is left out."""
+DRC_TIMEOUT_S: Final = 600.0
+NO_RULES: Final = "(version 1)\n"
+
+__all__ = ["ROUTE_SCHEMA", "RouteOutcome", "route_file", "summary_text"]
+
+
+@dataclass(slots=True)
+class RouteOutcome:
+    result: dict[str, Any]
+    out: Path
+    result_path: Path
+    dru_path: Path | None
+    text: str
+
+
+# --------------------------------------------------------------------------- inputs and files
+
+
+def _dru_target(board: Path, out: Path) -> Path:
+    path = out.with_suffix(".kicad_dru")
+    if path.resolve() == board.with_suffix(".kicad_dru").resolve():
+        raise PipelineError(
+            "the copy would share the input board's .kicad_dru; give the copy another name or folder"
+        )
+    return path
+
+
+def _dru_text(path: Path, body: str) -> str | None:
+    """The new content of the rules file next to the copy, or None when it is not to be written."""
+    existing = path.read_bytes().decode("utf-8") if path.is_file() else None
+    try:
+        if body:
+            return merge_block(existing, wrap_block(body))
+        if existing is not None and find_block(existing) is not None:
+            return remove_block(existing)  # an earlier run's rules no longer apply
+    except DruError as exc:
+        raise PipelineError(f"{path.name}: {exc}") from exc
+    return None
+
+
+def _check_result(board: Path, path: Path, others: tuple[Path, ...], overwrite: bool) -> None:
+    """The result never replaces the copy, its rules or a file of the input board's project."""
+    target = path.resolve()
+    if target in tuple(p.resolve() for p in others):
+        raise PipelineError("the result file must not be the copy or its rules file")
+    name = target.name.casefold()
+    project = target.parent == board.resolve().parent and (
+        target.stem.casefold() == board.stem.casefold()
+        or target.suffix.casefold().startswith(".kicad_")
+        or name in ("fp-lib-table", "sym-lib-table")
+    )
+    if project:
+        raise PipelineError(f"the result file must not be a file of the input board's project: {path.name}")
+    check_output_path(board, path, overwrite)
+
+
+def _check_names(static: BoardStatic, options: RouteOptions) -> None:
+    missing = [n for n in (*(options.nets or ()), *options.pour) if n != "all" and n not in static.net_index]
+    if missing:
+        raise PipelineError(f"net(s) not on the board: {', '.join(missing)}")
+    copper = static.stackup.copper_layers
+    bad = [n for n in (*options.layers, *options.pour_layers) if n not in copper]
+    if bad:
+        raise PipelineError(f"unknown copper layer(s) {', '.join(bad)}; the board has {', '.join(copper)}")
+
+
+def _cli() -> KicadCli | None:
+    try:
+        return KicadCli()
+    except KicadCliError:
+        return None
+
+
+def _dangling(report: Mapping[str, Any]) -> set[str]:
+    """Uuids of the items KiCad reports as dangling tracks or vias."""
+    return {
+        str(item.get("uuid", ""))
+        for v in report.get("violations") or []
+        if v.get("type") in ("via_dangling", "track_dangling")
+        for item in v.get("items") or []
+    }
+
+
+def _prune_dangling(
+    refill: Callable[[Sequence[Track], Sequence[Via]], tuple[str, Mapping[str, Any]]],
+    text: str,
+    report: Mapping[str, Any],
+    tracks: Sequence[Track],
+    vias: Sequence[Via],
+) -> tuple[str, Mapping[str, Any], list[Track], list[Via]]:
+    """Take out the new ``tracks`` and ``vias`` the refilled board leaves dangling (a drop via the fill does
+    not reach, then its stub), refilling after each round. ``refill`` builds and refills the board with the
+    items given. Items of the input are never removed."""
+    kept_tracks, kept_vias = list(tracks), list(vias)
+    while gone := _dangling(report) & {i.uuid for i in (*kept_tracks, *kept_vias) if i.uuid}:
+        kept_tracks = [t for t in kept_tracks if t.uuid not in gone]
+        kept_vias = [v for v in kept_vias if v.uuid not in gone]
+        text, report = refill(kept_tracks, kept_vias)
+    return text, report, kept_tracks, kept_vias
+
+
+# --------------------------------------------------------------------------- lint
+
+
+def _lint_row(
+    static: BoardStatic,
+    placement: Placement,
+    routing: Routing,
+    intent: Mapping[str, Any],
+    fab: Mapping[str, Any],
+    facts: Mapping[str, Any],
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    body = lint(static, placement, routing, intent, fab, default_ruleset(), facts=facts)["body"]
+    s = body["summary"]
+    row: dict[str, Any] = {"hard": s["hard"], "soft_cost": s["soft_cost"], "state_hash": body["state_hash"]}
+    for rid in LINT_RULES:
+        if rid in body["ruleset"]["rules"]:
+            row[rid] = int(s["by_rule"].get(rid, {}).get("count", 0))
+    tomb = [
+        {"ref": v["refs"][0], "ratio": v["measured"]}
+        for v in body["violations"]
+        if str(v.get("rule", "")) == "TOMBSTONE"
+    ]
+    return row, tomb
+
+
+# --------------------------------------------------------------------------- result body
+
+
+def _join_json(j: Join) -> dict[str, Any]:
+    d: dict[str, Any] = {"pad": j.pad, "path": j.path, "net": j.net, "join": j.join, "source": j.source}
+    if j.spoke_width is not None:
+        d["spoke_width_mm"] = nm_to_mm(j.spoke_width)
+    if j.gap is not None:
+        d["gap_mm"] = nm_to_mm(j.gap)
+    return d
+
+
+def _guard_json(g: Guard) -> dict[str, Any]:
+    d: dict[str, Any] = {"ref": g.ref, "ratio_pred": g.ratio_ppm / 1_000_000, "action": g.action}
+    if g.width is not None:
+        d["width_mm"] = nm_to_mm(g.width)
+    return d
+
+
+def _nets_json(
+    result: RouteResult,
+    joined: JoinPlan,
+    stitched: Sequence[Via],
+    model: CopperModel | None,
+    project: Mapping[str, Any] | None,
+    notes: list[str],
+) -> list[dict[str, Any]]:
+    """``model`` is the refilled copy's copper: connections are then counted there."""
+    classes = parse_project(json.dumps(project)) if project is not None else ProjectNets()
+    out: list[dict[str, Any]] = []
+    for n in result.nets:
+        tracks = [t for t in joined.tracks if t.net == n.name]
+        routed, status = n.routed_connections, n.status
+        if model is not None:
+            routed = len(model.net_pads(n.name)) - len(model.net(n.name).pad_components())
+            routed = max(min(routed, n.connections), 0)
+            if routed == n.connections:
+                status = "poured" if n.method == POUR else "routed"
+            else:
+                status = "partial" if routed else "unrouted"
+                if not n.unrouted:
+                    notes.append(
+                        f"net {n.name}: {n.connections - routed} connection(s) open after the refill"
+                    )
+        layers = {t.layer for t in tracks} | {z.layer for z in joined.zones if z.net == n.name}
+        unrouted: list[dict[str, Any]] = []
+        closed = model is not None and routed == n.connections  # the refilled pour reached them
+        for u in () if closed else n.unrouted:
+            row: dict[str, Any] = {
+                "from": u.from_pin,
+                "to": u.to_pin,
+                "reason": u.reason,
+                "blockers": list(u.blockers),
+            }
+            if u.nearest_nm is not None:
+                row["nearest_mm"] = nm_to_mm(u.nearest_nm)
+            unrouted.append(row)
+        out.append(
+            {
+                "net": n.name,
+                "class": next(iter(classes.classes_of(n.name)), "Default"),
+                "method": n.method,
+                "status": status,
+                "connections": n.connections,
+                "routed_connections": routed,
+                "segments": len(tracks),
+                "length_mm": nm_to_mm(sum(idist(t.start, t.end) for t in tracks)),
+                "vias": sum(1 for v in (*result.vias, *stitched) if v.net == n.name),
+                "layers": sorted(layers),
+                "width_mm": nm_to_mm(n.width_nm),
+                "unrouted": unrouted,
+            }
+        )
+    return out
+
+
+# --------------------------------------------------------------------------- entry point
+
+
+def route_file(
+    board: Path,
+    out: Path,
+    *,
+    options: RouteOptions | None = None,
+    fab: str | Path | None = None,
+    intent: Path | Mapping[str, Any] | None = None,
+    refill: bool = True,
+    verify_drc: bool = False,
+    lint_after: bool = False,
+    result_path: Path | None = None,
+    overwrite_copy: bool = False,
+) -> RouteOutcome:
+    """Route ``board`` into the copy ``out`` (see the module docstring)."""
+    options = options or RouteOptions()
+    check_output_path(board, out, overwrite_copy)
+    dru_path = _dru_target(board, out)
+    rp = result_path if result_path is not None else out.with_name(out.name + ".route.json")
+    _check_result(board, rp, (out, dru_path), overwrite_copy)
+    _text, read = _load_text_and_board(board)
+    raw = board.read_bytes().decode("utf-8")
+    static, placement, routing = read.static, read.placement, read.routing
+    fab_doc, intent_doc = load_fab(fab), load_intent(intent)
+    _check_names(static, options)
+    provider = _board_provider(raw, read, None)
+    facts = provider(static, placement, routing, intent_doc)
+    project = _project_doc(board)
+    rules: WireRules = build_rules(board, raw, static, routing, fab_doc, project)
+    sizes = {n.name: _via_rule(project, n.name, fab_doc)[:2] for n in static.nets}
+    options = RouteOptions(
+        nets=options.nets,
+        exclude_nets=options.exclude_nets,
+        pour=options.pour,
+        pour_layers=options.pour_layers,
+        layers=options.layers,
+        include_proposed=options.include_proposed,
+        seed=options.seed,
+        budget=options.budget,
+        pitch=options.pitch,
+        iterations=options.iterations,
+        via_cost=options.via_cost,
+        vias=sizes,
+        default_via=_via_rule(project, "", fab_doc)[:2],
+    )
+
+    t0 = time.monotonic()
+    result = route_board(static, placement, routing, intent_doc, fab_doc, facts, rules, options)
+    pour_nets = frozenset(n.name for n in result.nets if n.method == POUR)
+    joined = plan_joins(
+        static,
+        placement,
+        routing,
+        intent_doc,
+        fab_doc,
+        facts,
+        rules,
+        result.zones,
+        result.tracks,
+        result.vias,
+        pour_nets,
+        options.include_proposed,
+    )
+    wall = time.monotonic() - t0
+    notes = [*result.notes, *joined.notes]
+
+    # zones an earlier run wrote are reused, not added twice
+    present = {name for name, keepout in named_zones(raw, POUR_PREFIX) if not keepout}
+    zones = [z for z in joined.zones if z.name not in present]
+    for z in zones:
+        if any(
+            e.name.startswith(POUR_PREFIX) and e.net != z.net and e.priority == 0 and z.layer in e.layers
+            for e in routing.zones
+        ):
+            raise PipelineError(f"{z.layer} already has a copperlint pour of another net; remove it first")
+    if len(zones) != len(joined.zones):
+        notes.append("copperlint:pour zones already on the board are reused")
+    origin = static.origin
+    text = add_vias(add_tracks(add_zones(raw, zones, origin), joined.tracks, origin), result.vias, origin)
+
+    dru = _dru_text(dru_path, joined.rules)
+    rules_text = dru if dru is not None else NO_RULES
+    pj = minimal_project_json(project)
+    cli = _cli() if refill else None
+    after_drc: dict[str, Any] | None = None
+    stitched: list[Via] = []
+    stitching: dict[str, Any] | None = None
+    if cli is None:
+        why = "--no-refill" if not refill else "kicad-cli not found"
+        if joined.zones:
+            notes.append(f"zones are written unfilled ({why}): refill the copy in KiCad (press B)")
+    else:
+        try:
+            text, run = cli.refill_drc(text, project_json=pj, timeout_s=DRC_TIMEOUT_S, extra_rules=rules_text)
+            after_drc = run.report
+            layered: dict[str, list[str]] = {}
+            for z in joined.zones:
+                layered.setdefault(z.net, []).append(z.layer)
+            counts: Counter[str] = Counter()
+            for net, layers in sorted(layered.items()):
+                if len(layers) < 2:
+                    continue
+                now = parse_board(text)
+                size, drill = sizes[net]
+                plan = plan_stitching(
+                    now.static,
+                    now.placement,
+                    now.routing,
+                    rules,
+                    StitchSettings(net, tuple(layers), size, drill, origin=now.static.origin),
+                )
+                text = add_vias(text, plan.vias, now.static.origin)
+                stitched += plan.vias
+                counts["placed"] += len(plan.vias)
+                counts["candidates"] += sum(plan.candidates.values())
+                counts["rejected"] += sum(plan.rejected.values())
+            if counts:
+                stitching = {k: counts[k] for k in ("candidates", "placed", "rejected")}
+            if stitched:
+                text, run = cli.refill_drc(
+                    text, project_json=pj, timeout_s=DRC_TIMEOUT_S, extra_rules=rules_text
+                )
+                after_drc = run.report
+
+            def again(tracks: Sequence[Track], vias: Sequence[Via]) -> tuple[str, Mapping[str, Any]]:
+                board_text = add_tracks(add_zones(raw, zones, origin), tracks, origin)
+                done, run = cli.refill_drc(
+                    add_vias(board_text, vias, origin),
+                    project_json=pj,
+                    timeout_s=DRC_TIMEOUT_S,
+                    extra_rules=rules_text,
+                )
+                return done, run.report
+
+            text, report, tracks, vias = _prune_dangling(
+                again, text, run.report, joined.tracks, (*result.vias, *stitched)
+            )
+            after_drc = dict(report)
+            pruned_vias = len(result.vias) + len(stitched) - len(vias)
+            pruned_tracks = len(joined.tracks) - len(tracks)
+            if pruned_vias or pruned_tracks:
+                notes.append(
+                    f"removed {pruned_vias} dangling via(s) and {pruned_tracks} track(s) after the refill"
+                )
+                kept = {v.uuid for v in vias}
+                joined = replace(joined, tracks=tuple(tracks))
+                result = replace(result, vias=tuple(v for v in result.vias if v.uuid in kept))
+                stitched = [v for v in stitched if v.uuid in kept]
+                if stitching is not None:
+                    stitching["placed"] = len(stitched)
+        except KicadCliError as exc:
+            raise PipelineError(str(exc)) from exc
+
+    read_after = parse_board(text)
+    facts_after = _board_provider(text, read_after, None)(
+        read_after.static, read_after.placement, read_after.routing, intent_doc
+    )
+    model = None
+    if cli is not None:
+        model = CopperModel(read_after.static, read_after.placement, read_after.routing)
+    nets = _nets_json(result, joined, stitched, model, project, notes)
+
+    out.write_bytes(text.encode("utf-8"))
+    if dru is not None:
+        dru_path.write_bytes(dru.encode("utf-8"))
+        if board.with_suffix(".kicad_dru").is_file():
+            notes.append("the input's own .kicad_dru is not copied next to the copy")
+
+    connections = sum(n["connections"] for n in nets)
+    routed = sum(n["routed_connections"] for n in nets)
+    kinds = Counter(j.join for j in joined.joins)
+    files = {"copy": out.name, "result": rp.name}
+    if dru is not None:
+        files["dru"] = dru_path.name
+    intent_body = {k: v for k, v in intent_doc.items() if k != "attestations"}
+    costs = {k: v for k, v in result.costs.items() if k not in ("iterations", "budget")}
+    body: dict[str, Any] = {
+        "input_hash": text_hash(raw),
+        "intent_hash": content_hash(intent_body),
+        "fab": str(fab_doc.get("name", "none")),
+        "seed": options.seed,
+        "kernel_version": KERNEL_VERSION,
+        "reproducible": True,
+        "params": {
+            "pitch_mm": nm_to_mm(result.pitch_nm),
+            "costs": costs,
+            "iterations": result.costs["iterations"],
+            "budget": result.costs["budget"],
+            "classes": [
+                {
+                    "width_mm": nm_to_mm(c.width),
+                    "clearance_mm": nm_to_mm(c.clearance),
+                    "via_mm": nm_to_mm(c.via),
+                    "drill_mm": nm_to_mm(c.drill),
+                }
+                for c in result.classes
+            ],
+        },
+        "stats": {
+            "iterations_run": result.iterations_run,
+            "expansions_used": result.expansions_used,
+            "overused_final": result.overused_final,
+            "exact_rejects": result.exact_rejects,
+            "retries": result.retries,
+        },
+        "counts": {
+            "nets": len(nets),
+            "connections": connections,
+            "routed": routed,
+            "unrouted": connections - routed,
+            "partial_nets": sum(1 for n in nets if n["status"] == "partial"),
+            "tracks": len(joined.tracks),
+            "vias": len(result.vias) + len(stitched),
+            "zones": len(zones),
+            "joins": {k: kinds[k] for k in ("thermal", "solid", "trace")},
+        },
+        "nets": nets,
+        "joins": [_join_json(j) for j in joined.joins],
+        "tombstone": {"guarded": [_guard_json(g) for g in joined.guards]},
+        "pours": [{"name": z.name, "net": z.net, "layer": z.layer} for z in joined.zones],
+        "files": files,
+    }
+    if stitching is not None:
+        body["stitching"] = stitching
+
+    if verify_drc:
+        new = [t.uuid for t in joined.tracks if t.uuid] + [z.uuid for z in zones]
+        new += [v.uuid for v in (*result.vias, *stitched) if v.uuid]
+        try:
+            checker = cli or KicadCli()
+            if after_drc is not None:
+                before = checker.refill_drc(
+                    raw, project_json=pj, timeout_s=DRC_TIMEOUT_S, extra_rules=NO_RULES
+                )[1].report
+                after = after_drc
+            else:
+                before = checker.run_drc(board, project_json=pj, timeout_s=DRC_TIMEOUT_S).report
+                after = checker.run_drc(out, project_json=pj, timeout_s=DRC_TIMEOUT_S, extra_rules=dru).report
+        except KicadCliError as exc:
+            raise PipelineError(str(exc)) from exc
+        body["drc"] = drc_delta(before, after, new)
+        body["drc"]["kicad_version"] = str(after.get("kicad_version", ""))
+    if lint_after:
+        body["lint_before"] = _lint_row(static, placement, routing, intent_doc, fab_doc, facts)[0]
+        row, tomb = _lint_row(
+            read_after.static, read_after.placement, read_after.routing, intent_doc, fab_doc, facts_after
+        )
+        body["lint_after"] = row
+        if cli is not None:
+            body["tombstone"]["after"] = tomb
+    body["notes"] = list(dict.fromkeys(notes))
+
+    doc: dict[str, Any] = {
+        "schema": ROUTE_SCHEMA,
+        "envelope": {
+            "generated_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "wall_s": round(wall, 3),
+            "tool": {"name": "copperlint", "version": __version__},
+            "native": False,
+            "body_hash": body_hash(body),
+        },
+        "body": body,
+    }
+    rp.write_text(json.dumps(doc, sort_keys=True, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    return RouteOutcome(doc, out, rp, dru_path if dru is not None else None, text)
+
+
+def pitch_from_mm(mm: float | None) -> int:
+    """``--pitch`` in nm (0: derived from the rule classes)."""
+    if mm is None:
+        return 0
+    if mm < 0.05:
+        raise PipelineError("--pitch is at least 0.05 mm")
+    return mm_to_nm(mm)
+
+
+def summary_text(doc: Mapping[str, Any]) -> str:
+    b = doc["body"]
+    c = b["counts"]
+    j = c["joins"]
+    lines = [
+        f"routed {c['routed']} of {c['connections']} connections on {c['nets']} nets "
+        f"({c['tracks']} tracks, {c['vias']} vias, {c['zones']} zones)",
+        f"pad joins: {j['thermal']} thermal, {j['solid']} solid, {j['trace']} by track",
+    ]
+    for n in b["nets"]:
+        if n["status"] not in ("routed", "poured"):
+            lines.append(
+                f"  {n['net']}: {n['status']}, {n['routed_connections']}/{n['connections']} ({n['method']})"
+            )
+        for u in n["unrouted"]:
+            lines.append(f"    {u['from'] or n['net']} -> {u['to']}: {u['reason']}")
+    for g in b["tombstone"]["guarded"]:
+        if g["action"] != "none":
+            lines.append(
+                f"  tombstone guard {g['ref']}: {g['action']} (predicted ratio {g['ratio_pred']:.1f})"
+            )
+    if "drc" in b:
+        d = b["drc"]
+        lines.append(f"DRC: {'clean' if d['clean'] else 'NEW FINDINGS'}; changed types {d['changed_types']}")
+    if "lint_after" in b:
+        for k in ("lint_before", "lint_after"):
+            row = b[k]
+            found = ", ".join(f"{r} {row[r]}" for r in LINT_RULES if r in row)
+            lines.append(f"lint {k[5:]}: HARD {row['hard']}, SOFT cost {row['soft_cost']}; {found}")
+    for n in b["notes"]:
+        lines.append(f"note: {n}")
+    return "\n".join(lines) + "\n"

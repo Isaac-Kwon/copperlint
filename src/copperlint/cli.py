@@ -6,11 +6,16 @@ Exit codes: 0 clean, 1 HARD violations found, 2 usage or input error.
 import argparse
 import json
 import sys
-from collections.abc import Sequence
+import threading
+import time
+from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from copperlint import __version__
+
+if TYPE_CHECKING:
+    from copperlint.solver.place.explain import Recorder
 
 EXIT_CLEAN = 0
 EXIT_HARD = 1
@@ -111,6 +116,39 @@ def _cmd_facts(ns: argparse.Namespace) -> int:
     return EXIT_CLEAN
 
 
+class _Progress:
+    """Writes where a placer run is to stderr every ``every`` seconds (0: never), from its own thread."""
+
+    def __init__(self, every: float, write: Callable[[str], object] | None = None) -> None:
+        self.every = every
+        self.write = write
+        self.done = threading.Event()
+        self.thread: threading.Thread | None = None
+        self.progress: Callable[[], dict[str, Any]] | None = None
+        self.started = time.monotonic()
+        if every > 0:
+            self.thread = threading.Thread(target=self._run, daemon=True)
+            self.thread.start()
+
+    def watch(self, recorder: "Recorder") -> None:
+        self.progress = recorder.progress
+
+    def line(self) -> str:
+        p = self.progress() if self.progress else {"stage": "preparing", "stage_index": 0}
+        where = f"{p['stage']} ({p['stage_index']}/{p['stages']})" if p["stage_index"] else p["stage"]
+        count = f", {p['candidates_used']} candidates" if "candidates_used" in p else ""
+        return f"place: {where}{count}, {time.monotonic() - self.started:.0f} s\n"
+
+    def _run(self) -> None:
+        while not self.done.wait(self.every):
+            (self.write or sys.stderr.write)(self.line())
+
+    def close(self) -> None:
+        self.done.set()
+        if self.thread is not None:
+            self.thread.join()
+
+
 def _cmd_place(ns: argparse.Namespace) -> int:
     from copperlint.pipeline import PipelineError
     from copperlint.placing import DEFAULT_BUDGET, place_board
@@ -126,6 +164,7 @@ def _cmd_place(ns: argparse.Namespace) -> int:
         lock_packed_groups=ns.lock_packed_groups,
         time_cap_s=ns.time_cap,
     )
+    report = _Progress(ns.progress_every)
     try:
         outcome = place_board(
             ns.board,
@@ -139,13 +178,18 @@ def _cmd_place(ns: argparse.Namespace) -> int:
             keep_routing=ns.keep_routing,
             split_edge_tabs_in_copy=ns.split_edge_tabs,
             patterns=ns.patterns,
+            on_recorder=report.watch,
         )
     except (PipelineError, ValueError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_ERROR
+    finally:
+        report.close()
     sys.stdout.write(place_summary(outcome.result))
     for note in outcome.pattern_notes:
         sys.stdout.write(f"  pattern {note}\n")
+    for warning in outcome.warnings:
+        print(f"warning: {warning}", file=sys.stderr)
     sys.stdout.write(f"wrote {outcome.out} and {outcome.result_path}\n")
     # findings that involve only locked or anchored parts are not the placer's to fix
     return EXIT_HARD if outcome.result["body"]["hard_split"]["after"]["movable"] else EXIT_CLEAN
@@ -175,6 +219,48 @@ def _cmd_wire(ns: argparse.Namespace) -> int:
         return EXIT_ERROR
     sys.stdout.write(wire_summary(outcome.result))
     sys.stdout.write(f"wrote {outcome.out} and {outcome.result_path}\n")
+    drc = outcome.result["body"].get("drc")
+    return EXIT_HARD if drc is not None and not drc["clean"] else EXIT_CLEAN
+
+
+def _cmd_route(ns: argparse.Namespace) -> int:
+    from copperlint.pipeline import PipelineError
+    from copperlint.routing import pitch_from_mm, route_file
+    from copperlint.routing import summary_text as route_summary
+    from copperlint.solver.route import RouteOptions
+
+    def names(items: list[str] | None) -> tuple[str, ...]:
+        return tuple(n for item in items or [] for n in item.split(",") if n)
+
+    try:
+        options = RouteOptions(
+            nets=names(ns.nets) or None,
+            pour=names(ns.pour),
+            pour_layers=names(ns.pour_layers),
+            layers=names(ns.layers),
+            include_proposed=ns.include_proposed,
+            seed=ns.seed,
+            budget=ns.budget,
+            pitch=pitch_from_mm(ns.pitch),
+        )
+        outcome = route_file(
+            ns.board,
+            ns.out,
+            options=options,
+            fab=ns.fab,
+            intent=ns.intent,
+            refill=ns.refill,
+            verify_drc=ns.verify_drc,
+            lint_after=ns.lint,
+            result_path=ns.result,
+            overwrite_copy=ns.overwrite_copy,
+        )
+    except (PipelineError, ValueError, OSError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    sys.stdout.write(route_summary(outcome.result))
+    written = [outcome.out, outcome.result_path, *([outcome.dru_path] if outcome.dru_path else [])]
+    sys.stdout.write(f"wrote {', '.join(str(p) for p in written)}\n")
     drc = outcome.result["body"].get("drc")
     return EXIT_HARD if drc is not None and not drc["clean"] else EXIT_CLEAN
 
@@ -292,6 +378,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="stop searching after this many seconds (the result is then not reproducible and says so)",
     )
     pl.add_argument(
+        "--progress-every",
+        type=float,
+        default=10.0,
+        metavar="SECONDS",
+        help="print the stage and candidate count to stderr this often (default 10; 0: never)",
+    )
+    pl.add_argument(
         "--lock-packed-groups",
         action="store_true",
         help="write a KiCad lock on the parts of the groups a scratch run packed (in the copy only)",
@@ -341,6 +434,42 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="refill the zones of the copy with kicad-cli (on copperlint's own temporary copy)",
     )
     wi.add_argument("--overwrite-copy", action="store_true", help="replace an existing output copy")
+    ro = sub.add_parser("route", help="route a board with tracks, vias and pours; writes a separate copy")
+    ro.add_argument("board", type=Path)
+    ro.add_argument("-o", "--out", type=Path, required=True, help="path of the new .kicad_pcb copy")
+    ro.add_argument(
+        "--nets",
+        action="append",
+        metavar="all|NET[,NET...]",
+        help="nets to route (default: the intent's routing entries, else all)",
+    )
+    ro.add_argument(
+        "--pour", action="append", metavar="NET[,NET...]", help="also pour these nets (ground nets always)"
+    )
+    ro.add_argument(
+        "--pour-layers", action="append", metavar="LAYER[,...]", help="pour layers (default: last layer)"
+    )
+    ro.add_argument("--layers", action="append", metavar="LAYER[,...]", help="track layers (default all)")
+    ro.add_argument("--include-proposed", action="store_true", help="use proposed routing entries too")
+    ro.add_argument(
+        "--refill",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="refill the zones of the copy with kicad-cli (default on when it is found)",
+    )
+    ro.add_argument(
+        "--verify-drc",
+        action="store_true",
+        help="run kicad-cli DRC on input and copy; exit 1 on new findings",
+    )
+    ro.add_argument("--lint", action="store_true", help="also lint before and after")
+    ro.add_argument("--seed", type=int, default=0, help="recorded only")
+    ro.add_argument("--budget", type=int, default=0, help="cap on search expansions (default: none)")
+    ro.add_argument("--pitch", type=float, metavar="MM", help="grid pitch (default: from the rules)")
+    ro.add_argument("--fab", help="fab profile name or path")
+    ro.add_argument("--intent", type=Path, help="design intent YAML (routing entries)")
+    ro.add_argument("--result", type=Path, help="result file (default: <out>.route.json)")
+    ro.add_argument("--overwrite-copy", action="store_true", help="replace an existing output copy")
     rf = sub.add_parser("refill", help="refill every zone of a board with kicad-cli; writes a separate copy")
     rf.add_argument("board", type=Path)
     rf.add_argument("-o", "--out", type=Path, required=True, help="path of the new .kicad_pcb copy")
@@ -441,6 +570,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _cmd_place(ns)
     if ns.command == "wire":
         return _cmd_wire(ns)
+    if ns.command == "route":
+        return _cmd_route(ns)
     if ns.command == "refill":
         return _cmd_refill(ns)
     if ns.command == "pour":

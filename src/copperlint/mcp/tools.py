@@ -335,7 +335,7 @@ def _txn(t: Mapping[str, Any]) -> JsonDict:
     return out
 
 
-NEEDS_ROUTING: Final = frozenset({"move_via", "widen_track", "reroute_hint"})
+NEEDS_ROUTING: Final = frozenset({"move_via", "widen_track", "reroute_hint", "route_net"})
 """Report fix tools that change copper; no placement action does that."""
 
 
@@ -520,8 +520,32 @@ def _not_report(info: Mapping[str, Any]) -> None:
         raise ServiceError("read_only", "report sessions are read only")
 
 
-def _write_gate(env: ToolEnv, ms: McpSession, info: Mapping[str, Any], *, step: bool = False) -> None:
+def _noted(args: Mapping[str, Any]) -> dict[str, str]:
+    """``note=`` for the session call, only when the agent gave one (an omitted note changes nothing)."""
+    return {"note": str(args["note"])} if args.get("note") else {}
+
+
+def _write_gate(
+    env: ToolEnv,
+    ms: McpSession,
+    info: Mapping[str, Any],
+    *,
+    step: bool = False,
+    board: BoardSessionService | None = None,
+) -> None:
     _not_report(info)
+    chars = env.config.agents_limits_max_chars
+    if chars > 0 and board is not None:
+        with ms.lock:
+            used = sum(ms.chars_in.values()) + sum(ms.chars_out.values())
+        if used >= chars:
+            board.limit_hit(ms.actor, "max_chars", chars)
+            raise ServiceError(
+                "limit_reached",
+                f"this agent used its {chars} tool characters",
+                details={"which": "max_chars", "value": chars},
+                hint="ask the human to raise the limit",
+            )
     agents = info.get("agents") or {}
     if agents.get("escalated"):
         raise ServiceError(
@@ -1757,13 +1781,14 @@ def _apply(
     auto: bool,
     tool: str,
     allow_hard_increase: bool = False,
+    note: Mapping[str, str] | None = None,
 ) -> JsonDict:
     info = s.info()
     if ms.explicit_txn and not info.get("txn"):
         _reset_txn(ms)  # the board session committed it after the idle timeout
-    _write_gate(env, ms, info, step=True)
+    _write_gate(env, ms, info, step=True, board=s)
     refuse_unsupported(actions)
-    raw = s.apply(actions, message, expected, auto, ms.actor, allow_hard_increase)
+    raw = s.apply(actions, message, expected, auto, ms.actor, allow_hard_increase, **(note or {}))
     ms.session_steps += 1
     if ms.explicit_txn:
         ms.txn_steps += 1
@@ -1786,6 +1811,7 @@ def t_apply_actions(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
         auto,
         "apply_actions",
         bool(args.get("allow_hard_increase", False)),
+        _noted(args),
     )
 
 
@@ -1826,6 +1852,7 @@ def t_apply_fix(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
             auto,
             "apply_fix",
             bool(args.get("allow_hard_increase", False)),
+            _noted(args),
         )
     out["fix"] = fix
     if members:
@@ -1848,6 +1875,8 @@ def t_begin(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
     info = s.info()
     _not_report(info)
     if info.get("txn"):
+        if info["txn"].get("state") == "pending":
+            raise ServiceError("pending_commit", "a commit is waiting for the person", retryable=True)
         owner = info["txn"].get("owner")
         raise ServiceError(
             "transaction_open",
@@ -1873,8 +1902,11 @@ def _finish_txn(ms: McpSession, tool: str, out: JsonDict) -> None:
 def t_commit(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
     s = _session(env, ms, args)
     _not_report(s.info())
-    out = _txn_out("commit", s, s.commit(ms.actor))
-    _finish_txn(ms, "commit", out)
+    out = _txn_out("commit", s, s.commit(ms.actor, **_noted(args)))
+    if out.get("pending"):  # neither a commit nor a rollback until the person decides
+        _reset_txn(ms)
+    else:
+        _finish_txn(ms, "commit", out)
     env.note_state(s.sid, out.get("state_hash"))
     return out
 
@@ -1890,7 +1922,7 @@ def t_rollback(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
 
 def t_revert_to(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
     s = _session(env, ms, args)
-    _write_gate(env, ms, s.info())
+    _write_gate(env, ms, s.info(), board=s)
     out = _txn_out("revert_to", s, s.revert_to(int(args["checkpoint"]), ms.actor))
     _finish_txn(ms, "revert_to", out)
     env.note_state(s.sid, out.get("state_hash"))
@@ -1902,7 +1934,7 @@ def t_revert_to(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
 
 def t_render_overlays(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
     s = _session(env, ms, args)
-    _write_gate(env, ms, s.info())
+    _write_gate(env, ms, s.info(), board=s)
     spec: JsonDict = {k: args[k] for k in ("tiers", "rules") if k in args}
     spec["top"] = args.get("top", env.config.overlays_top)
     out = _shape("render_overlays", s.sid, s.render_overlays(spec, ms.actor))
@@ -1912,7 +1944,7 @@ def t_render_overlays(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
 
 def t_clear_overlays(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
     s = _session(env, ms, args)
-    _write_gate(env, ms, s.info())
+    _write_gate(env, ms, s.info(), board=s)
     return _shape("clear_overlays", s.sid, s.clear_overlays(ms.actor))
 
 
@@ -2029,7 +2061,7 @@ def t_get_flow(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
 def t_run_placer(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
     s = _session(env, ms, args)
     info = s.info()
-    _write_gate(env, ms, info, step=True)
+    _write_gate(env, ms, info, step=True, board=s)
     cap = int(args.get("time_cap_s", DEFAULT_TIME_CAP_S))
     job = s.run_placer(
         args.get("mode"),
@@ -2039,6 +2071,7 @@ def t_run_placer(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
         scope=args.get("scope"),
         slack=str(args.get("slack", "plan")),
         patterns=str(args.get("patterns", "rigid")),
+        **_noted(args),
     )
     launch = s.job(job).get("launch") or {}
     b = info.get("board", {})
@@ -2054,6 +2087,9 @@ def t_run_placer(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
         "held": held,
         "pending_bulk_change": pending,
     }
+    for key in ("patterns_held", "pattern_notes"):
+        if key in launch:
+            out[key] = list(launch[key])
     if total and movable * 100 < total * LOW_MOVABLE_PERCENT:
         if pending:
             cause = f"{pending['count']} parts changed in KiCad at once and wait for the person's decision"
@@ -2327,7 +2363,7 @@ def t_get_assembly(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
 
 def t_assembly_step(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
     s = _session(env, ms, args)
-    _write_gate(env, ms, s.info(), step=True)
+    _write_gate(env, ms, s.info(), step=True, board=s)
     auto = args["answer"] == "auto"
     if auto:  # an auto run may take many steps: cap it to what the session budget has left
         left = max(0, env.config.mcp_max_steps_per_session - ms.session_steps)
@@ -2340,7 +2376,7 @@ def t_assembly_step(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
     out = s.assembly_step(
         args, ms.actor, args.get("source"), count if auto else None, should_yield=ms.should_yield
     )
-    if not auto and out.get("result") in ("committed", "rolled_back"):
+    if not auto and out.get("result") in ("committed", "pending", "rolled_back"):
         with ms.lock:
             ms.session_steps += 1
     if ms.explicit_txn:
@@ -2367,10 +2403,36 @@ class _BatchFailed(ServiceError):
         }
 
 
+CHECK_CLUSTERS: Final = 60
+"""Most cluster entries of a ``check`` in a ``propose_assembly`` result."""
+
+
+def _cap_check(out: JsonDict, most: int) -> None:
+    check: Any = out.get("check")
+    if not isinstance(check, dict):
+        return
+    clusters: dict[str, Any] = check.get("clusters") or {}  # pyright: ignore[reportUnknownVariableType]
+    if len(clusters) > most:
+        check["clusters"] = dict(list(clusters.items())[:most])
+        out["check_more"] = int(out.get("check_more", 0)) + len(clusters) - most
+
+
+def _cap_kept(out: JsonDict, most: int) -> None:
+    kept: Any = out.get("kept_person")
+    if not isinstance(kept, dict):
+        return
+    for key, items in list(kept.items()):  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]
+        if isinstance(items, list) and len(items) > most:  # pyright: ignore[reportUnknownArgumentType]
+            kept[key] = items[:most]
+            kept["truncated"] = True
+
+
 def _shrink_assembly(out: JsonDict) -> None:
     """Fit a ``propose_assembly`` result in the budget: first the plain ``ok`` results go (counted in
     ``results_omitted``; the ops that failed or report something stay), then the diff lists are cut, then
-    only the first failing ops are kept."""
+    only the first failing ops are kept. A ``check`` lists at most ``CHECK_CLUSTERS`` clusters; it and
+    ``kept_person`` are cut further when the result is still too long."""
+    _cap_check(out, CHECK_CLUSTERS)
     if size(out) <= BUDGET:
         return
     results: list[JsonDict] = list(out.get("results") or [])
@@ -2386,6 +2448,11 @@ def _shrink_assembly(out: JsonDict) -> None:
             if isinstance(items, list) and len(items) > cap:  # pyright: ignore[reportUnknownArgumentType]
                 diff[k] = items[:cap]
                 diff["truncated"] = True
+    for most in (30, 10, 0):
+        if size(out) <= BUDGET:
+            break
+        _cap_check(out, most)
+        _cap_kept(out, most)
     while size(out) > BUDGET and out["results"]:
         out["results"].pop()
         out["results_omitted"] += 1
@@ -2488,10 +2555,12 @@ def t_propose_assembly(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict
     s = _session(env, ms, args)
     if "cursor" in args:
         return _propose_page(env, s, args)
-    _write_gate(env, ms, s.info())
+    _write_gate(env, ms, s.info(), board=s)
     try:
         out = s.propose_assembly(args, ms.actor, should_yield=ms.should_yield)
         report = out.pop("report", None)
+        if "check" in out or "kept_person" in out:
+            _shrink_assembly(out)
         if isinstance(report, dict):
             _shrink_assembly(out)  # the rest of the result first; the report pages
             _attach_report(env, s.sid, out, report, args)  # pyright: ignore[reportUnknownArgumentType]

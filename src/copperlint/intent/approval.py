@@ -11,8 +11,11 @@
   entries be approved without a visit (``auto_approve``); the default policy approves nothing. Entries
   approved that way carry ``approved_by: policy:<rule name>``. An agent cannot approve, by policy or
   otherwise: the policy is the owner's decision.
-* Every approval is appended to a hash-chained log. ``check_log`` reports a log that was cut or edited, and
-  an approved entry that no longer matches what was approved.
+* A person may reject a proposal (``reject``). A rejected entry has no effect, an agent can neither change
+  nor propose it again, and ``unreject`` brings it back as a proposal. ``edit_approve`` approves an edited
+  copy and rejects the proposal; ``revoke`` turns a policy approval back into a proposal.
+* Every approval and each of these actions is appended to a hash-chained log. ``check_log`` reports a log
+  that was cut or edited, and an approved entry that no longer matches what was approved.
 
 Pure: nothing here reads or writes files; the caller supplies times and persists the log.
 """
@@ -31,21 +34,32 @@ from copperlint.intent.entries import (
     ENTRY_KINDS,
     HUMAN_ONLY_SECTIONS,
     PRIORITIES,
+    REJECT_REASONS,
+    REJECTABLE_KINDS,
+    RULES_KIND,
+    SINGLETON_KINDS,
     Finding,
     approved_entry_hash,
     as_list,
     as_map,
+    content_hash,
     entries_by_ref,
     equal_docs,
+    fresh_name,
     priorities_status,
     provenance_by,
     status_of,
+    without_citation_checks,
 )
 
 MACHINE_ACTORS: Final = frozenset({"ai", "auto", "skill", "policy"})
 """Provenance / actor names that are not a person."""
 HUMAN: Final = "human"
 LOG_SCHEMA: Final = "copperlint/approval-log@0"
+_ENDS_APPROVAL: Final = frozenset({"reject", "unreject", "revoke"})
+"""Log actions after which the entry is no longer compared with what was approved."""
+MAX_REJECT_TEXT: Final = 300
+_NOT_CONTENT: Final = ("id", "provenance", "status", "reject", "bound")
 _MACHINE_NAME: Final = re.compile(r"^(ai|auto|skill|claude|gemini|gpt|llm|bot)(?![a-z])")
 GENESIS: Final = "sha256:" + "0" * 64
 
@@ -151,6 +165,8 @@ def parse_policy(name: str, doc: Mapping[str, Any]) -> Policy:
         rk = frozenset(str(k) for k in as_list(r.get("kinds")))
         if not rk or not rk <= frozenset(ENTRY_KINDS) | CITED_KINDS:  # never priorities
             raise ApprovalError([f"auto_approve[{i}]: kinds must be a non-empty list of entry kinds"])
+        if "fact_overrides" in rk:
+            raise ApprovalError([f"auto_approve[{i}]: fact_overrides are always approved by a person"])
         by = frozenset(str(b) for b in as_list(r.get("by")))
         if not by or "human" in by:
             raise ApprovalError([f"auto_approve[{i}]: by must name machine provenance (ai, auto, skill)"])
@@ -203,17 +219,22 @@ def verify_agent_change(
     reasons: list[str] = []
     old_e, new_e = entries_by_ref(old), entries_by_ref(new)
     for ref, e in old_e.items():
-        if status_of(e.entry) == "approved":
+        status = status_of(e.entry)
+        if status in ("approved", "rejected"):
             n = new_e.get(ref)
             if n is None:
-                reasons.append(f"{ref} is approved and was removed")
+                reasons.append(f"{ref} is {status} and was removed")
             elif not equal_docs(e.entry, n.entry):
-                reasons.append(f"{ref} is approved and was changed")
+                reasons.append(f"{ref} is {status} and was changed")
     for ref, n in new_e.items():
         before = old_e.get(ref)
         if status_of(n.entry) == "approved" and (before is None or status_of(before.entry) != "approved"):
             reasons.append(f"{ref} is marked approved; only a person or the owner's policy approves")
         if before is None or not equal_docs(before.entry, n.entry):
+            if status_of(n.entry) == "rejected" or "reject" in n.entry:
+                reasons.append(f"{ref} carries a rejection; only a person rejects")
+            if dict(n.entry) != without_citation_checks(n.entry):
+                reasons.append(f"{ref} marks a citation checked; only a person checks")
             if not agent_may_propose(n.kind, policy):
                 reasons.append(f"{ref}: agents may not propose {n.kind} entries")
         prov = as_map(n.entry.get("provenance"))
@@ -245,7 +266,7 @@ def verify_agent_change(
 def _priorities_reasons(old: Mapping[str, Any], new: Mapping[str, Any], policy: Policy) -> list[str]:
     if equal_docs(old.get(PRIORITIES), new.get(PRIORITIES)):
         return []
-    if priorities_status(old) == "approved":
+    if priorities_status(old) not in ("", "proposed"):
         return ["priorities are approved and cannot be changed by an agent"]
     if priorities_status(new) == "":
         return []  # withdrawing proposed priorities
@@ -285,6 +306,12 @@ class Approval:
     entry_hash: str
     checks: tuple[Mapping[str, Any], ...] = ()
     """Citation checks made for the approval (``CitationCheck.as_log()`` rows); empty when none were run."""
+    action: str = "approve"
+    """What the person did; ``approved_by`` names who, whatever the action."""
+
+
+LogAction = Approval
+"""One line to add to the approval log."""
 
 
 def approve(
@@ -324,6 +351,11 @@ def approve_by_policy(
     picks: list[tuple[str, str]] = []
     for ref, e in entries_by_ref(doc).items():
         if status_of(e.entry) != "proposed" or ref not in clean:
+            continue
+        # a fact override and a HARD case allowed or required are a person's decision, whatever the policy
+        if e.kind == "fact_overrides" or (
+            e.kind == "limits" and ("allowance" in e.entry or e.entry.get("param") in ("allow", "required"))
+        ):
             continue
         prov = as_map(e.entry.get("provenance"))
         for rule in policy.auto:
@@ -374,6 +406,9 @@ def _stamp(
             continue
         if status_of(e.entry) == "approved":
             continue
+        if status_of(e.entry) != "proposed":
+            reasons.append(f"{ref} is {status_of(e.entry) or 'without status'}, not proposed")
+            continue
         entry = cast("dict[str, Any]", e.entry)
         entry["status"] = "approved"
         prov = entry.setdefault("provenance", {})
@@ -383,6 +418,155 @@ def _stamp(
     if reasons:
         raise ApprovalError(reasons)
     return out, done
+
+
+# --------------------------------------------------------------------------- rejecting, editing, revoking
+
+
+def _need_person(by: str, what: str) -> None:
+    if not is_human(by):
+        raise ApprovalError([f"{by!r} cannot {what}: only a person's name is accepted"])
+
+
+def _picked(doc: Mapping[str, Any], refs: Sequence[str], status: str) -> list[tuple[str, dict[str, Any]]]:
+    """``(ref, entry)`` of the rejectable entries ``refs`` of ``doc``, each with ``status``."""
+    index = entries_by_ref(doc)
+    out: list[tuple[str, dict[str, Any]]] = []
+    reasons: list[str] = []
+    for ref in dict.fromkeys(refs):
+        e = index.get(ref)
+        if ref == PRIORITIES or ref in SINGLETON_KINDS:
+            reasons.append(f"{ref} cannot be rejected; edit or delete it")
+        elif e is None or e.kind not in REJECTABLE_KINDS:
+            reasons.append(f"no entry {ref}")
+        elif status_of(e.entry) != status:
+            reasons.append(f"{ref} is {status_of(e.entry) or 'without status'}, not {status}")
+        else:
+            out.append((ref, cast("dict[str, Any]", e.entry)))
+    if reasons:
+        raise ApprovalError(reasons)
+    return out
+
+
+def _rejection(by: str, at: str, reason: str, text: str | None) -> dict[str, Any]:
+    if reason not in REJECT_REASONS:
+        raise ApprovalError([f"reason must be one of {', '.join(REJECT_REASONS)}"])
+    words = (text or "").strip()
+    if reason == "text" and not words:
+        raise ApprovalError(["reason text needs a text"])
+    if len(words) > MAX_REJECT_TEXT:
+        raise ApprovalError([f"the text is longer than {MAX_REJECT_TEXT} characters"])
+    return {"by": by, "at": at, "reason": reason, **({"text": words} if words else {})}
+
+
+def reject(
+    doc: Mapping[str, Any],
+    refs: Sequence[str],
+    *,
+    by: str,
+    at: str,
+    reason: str,
+    text: str | None = None,
+) -> tuple[dict[str, Any], list[LogAction]]:
+    """Reject the proposed entries ``refs`` as the person ``by``."""
+    _need_person(by, "reject")
+    record = _rejection(by, at, reason, text)
+    out = copy.deepcopy(dict(doc))
+    done: list[LogAction] = []
+    for ref, entry in _picked(out, refs, "proposed"):
+        entry["status"] = "rejected"
+        entry["reject"] = dict(record)
+        done.append(Approval(ref, by, content_hash(entry), action="reject"))
+    return out, done
+
+
+def unreject(
+    doc: Mapping[str, Any], refs: Sequence[str], *, by: str, at: str
+) -> tuple[dict[str, Any], list[LogAction]]:
+    """Turn the rejected entries ``refs`` back into proposals. ``at`` is the time the caller logs with the
+    actions."""
+    _need_person(by, "un-reject")
+    out = copy.deepcopy(dict(doc))
+    done: list[LogAction] = []
+    for ref, entry in _picked(out, refs, "rejected"):
+        entry["status"] = "proposed"
+        entry.pop("reject", None)
+        done.append(Approval(ref, by, content_hash(entry), action="unreject"))
+    return out, done
+
+
+def revoke(
+    doc: Mapping[str, Any], refs: Sequence[str], *, by: str, at: str
+) -> tuple[dict[str, Any], list[LogAction]]:
+    """Turn entries the policy approved back into proposals. A person's approval is not revoked."""
+    _need_person(by, "revoke")
+    out = copy.deepcopy(dict(doc))
+    index = entries_by_ref(out)
+    reasons: list[str] = []
+    done: list[LogAction] = []
+    for ref in dict.fromkeys(refs):
+        e = index.get(ref)
+        prov = as_map(e.entry.get("provenance") if e else None)
+        if e is None:
+            reasons.append(f"no entry {ref}")
+        elif status_of(e.entry) != "approved" or not str(prov.get("approved_by", "")).startswith("policy:"):
+            reasons.append(f"{ref} was not approved by the policy")
+        else:
+            entry = cast("dict[str, Any]", e.entry)
+            entry["status"] = "proposed"
+            for k in ("approved_by", "approved_at"):
+                cast("dict[str, Any]", entry["provenance"]).pop(k, None)
+            done.append(Approval(ref, by, content_hash(entry), action="revoke"))
+    if reasons:
+        raise ApprovalError(reasons)
+    return out, done
+
+
+def edit_approve(
+    doc: Mapping[str, Any], ref: str, changes: Mapping[str, Any], *, by: str, at: str
+) -> tuple[dict[str, Any], str, list[LogAction]]:
+    """Approve an edited copy of the proposed entry ``ref`` as the person's own entry ``<id>_h`` and reject
+    the proposal (``edited``). ``changes`` sets content fields (``None`` removes one). Returns the new
+    document, the new entry's ref and the log actions."""
+    from copperlint.intent.lint import schema_findings
+
+    _need_person(by, "approve")
+    out = copy.deepcopy(dict(doc))
+    ((_, old),) = _picked(out, [ref], "proposed")
+    kind = entries_by_ref(out)[ref].kind
+    if kind == RULES_KIND:
+        raise ApprovalError([f"{ref} has no id to copy under; reject it and write the value"])
+    fixed = sorted(set(changes) & set(_NOT_CONTENT))
+    if fixed or not changes:
+        named = f": not {', '.join(fixed)}" if fixed else ""
+        raise ApprovalError([f"changes must set content fields{named}"])
+    new = without_citation_checks(old)
+    for k, v in changes.items():
+        if v is None:
+            new.pop(k, None)
+        else:
+            new[k] = copy.deepcopy(v)
+    if set(changes) & {"on", "a", "b", "component", "components", "net"}:
+        new.pop("bound", None)  # it names the parts of the proposal
+    taken = {str(as_map(e).get("id")) for e in as_list(out[kind])}
+    new_id = f"{old['id']}_h"
+    if new_id in taken:
+        new_id = fresh_name(taken, new_id)
+    new["id"] = new_id
+    new["status"] = "approved"
+    new["provenance"] = {"by": HUMAN, "source": by, "at": at, "approved_by": by, "approved_at": at}
+    new_ref = f"{kind}/{new_id}"
+    old["status"] = "rejected"
+    old["reject"] = {"by": by, "at": at, "reason": "edited", "superseded_by": new_ref}
+    cast("list[Any]", out[kind]).append(new)
+    problems = schema_findings(out)
+    if problems:
+        raise ApprovalError([f"{f.path}: {f.message}" for f in problems])
+    actions = [
+        Approval(new_ref, by, approved_entry_hash(new), action="edit_approve"),
+        Approval(ref, by, content_hash(old), action="reject"),
+    ]
+    return out, new_ref, actions
 
 
 # --------------------------------------------------------------------------- the log
@@ -414,6 +598,8 @@ def log_records(
             "entry_hash": a.entry_hash,
             "prev": prev,
         }
+        if a.action != "approve":
+            rec["action"] = a.action
         if a.checks:
             rec["checks"] = [dict(c) for c in a.checks]
             rec["checks_version"] = checks_version or ""
@@ -469,7 +655,13 @@ def check_log(doc: Mapping[str, Any], records: Sequence[Mapping[str, Any]]) -> l
     out = [Finding("error", "approval-log-broken", "approval log", p) for p in verify_log(records)]
     last: dict[str, Mapping[str, Any]] = {}
     for r in records:
-        last[str(r.get("entry"))] = r
+        action = r.get("action", "approve")
+        if action == "cite_check":
+            continue  # changes nothing that was approved
+        if action in _ENDS_APPROVAL:
+            last.pop(str(r.get("entry")), None)
+        else:
+            last[str(r.get("entry"))] = r
     approved = {
         ref: (e.path, e.entry) for ref, e in entries_by_ref(doc).items() if status_of(e.entry) == "approved"
     }

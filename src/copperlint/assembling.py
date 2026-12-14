@@ -59,7 +59,15 @@ from typing import Any, Final, Protocol
 import numpy as np
 
 from copperlint.core.geometry import point_in, point_locator
-from copperlint.core.model import BoardStatic, PadKind, Placement, Polygon, Routing
+from copperlint.core.model import (
+    BoardStatic,
+    PadKind,
+    Placement,
+    Polygon,
+    Routing,
+    intent_hash,
+    static_hash,
+)
 from copperlint.core.units import mm_to_nm, nm_to_mm
 from copperlint.intent.assembly import edits, model
 from copperlint.intent.assembly.model import Cluster, Plan, PlanError
@@ -161,10 +169,11 @@ class AssemblyError(Exception):
 
 
 class AssemblyHalted(AssemblyError):
-    """The backend refused a commit because the session paused or escalated. Not a failed attempt: ``answer``
+    """The backend refused a commit because the session paused or escalated, a commit waits for the person or
+    an agent limit was reached. Not a failed attempt: ``answer``
     lets it through with nothing saved or counted, ``auto`` stops with ``stopped="escalated"``."""
 
-    CODES: Final = frozenset({"escalated", "paused"})
+    CODES: Final = frozenset({"escalated", "paused", "pending_commit", "limit_reached"})
 
     def __init__(self, code: str, message: str) -> None:
         super().__init__(code, message, retryable=True)
@@ -215,6 +224,38 @@ class Commit:
     hard_after: int | None
     moved: int
     txn: dict[str, Any] | None = None
+    pending: bool = False
+    """The move is on the board and waits for the person: the plan must not record it yet."""
+
+
+@dataclass(frozen=True)
+class Deferred:
+    """What a step will write to the plan if the person accepts its waiting commit ``txn``."""
+
+    txn: int
+    before: dict[str, Any]
+    after: dict[str, Any]
+
+
+def apply_deferred(doc: dict[str, Any], step: Deferred) -> None:
+    """Carry what ``step`` changed (cluster statuses and progress) into the plan document as it is now."""
+    was = {c["id"]: c.get("status") for c in step.before["clusters"]}
+    now = {c["id"]: c.get("status") for c in step.after["clusters"]}
+    for c in doc["clusters"]:
+        if c["id"] in now and now[c["id"]] != was.get(c["id"]):
+            c["status"] = now[c["id"]]
+    old, new = step.before.get("progress") or {}, step.after.get("progress") or {}
+    prog = doc.setdefault("progress", {})
+    for key in sorted(set(old) | set(new)):
+        if old.get(key) == new.get(key):
+            continue
+        if key == "log":
+            added = [e for e in new.get(key, []) if e not in old.get(key, [])]
+            prog[key] = [*prog.get(key, []), *added]
+        elif key in new:
+            prog[key] = copy.deepcopy(new[key])
+        else:
+            prog.pop(key, None)
 
 
 class Backend(Protocol):
@@ -536,6 +577,8 @@ class Assembler:
     clock: Callable[[], float] = field(default=time.monotonic, repr=False)
     """The clock of the safety stops (tests pass a fast one to stand for a slow or loaded machine)."""
     _prep: _Prepared | None = field(default=None, repr=False)
+    deferred: Deferred | None = field(default=None, repr=False)
+    """The plan changes of the last step while its commit waits for the person (the session takes them)."""
 
     # ------------------------------------------------------------------ loading
 
@@ -1895,20 +1938,24 @@ class Assembler:
             prog = self._prog(ctx.doc, ctx.plan)
             out["result"] = "edited"
         else:  # accept / choose: a board step
+            unrecorded, before = ctx, copy.deepcopy(ctx.doc)
             self._board_step(ctx, prep, answer, index, out, prog, key, n)
             failed = out["result"] == "rolled_back"
         if failed and model_agent:
             prog["fails"][key] = int(prog["fails"].get(key, 0)) + 1
         elif not failed and answer in ("accept", "choose", "skip", "split", "merge_into"):
             prog["fails"].pop(key, None)
-        entry: dict[str, Any] = {"step_id": step_id, "answer": answer, "result": out["result"], "by": who}
+        # a waiting commit is written to the plan only when accepted, and then it reads as committed
+        waits = out["result"] == "pending"
+        recorded = "committed" if waits else out["result"]
+        entry: dict[str, Any] = {"step_id": step_id, "answer": answer, "result": recorded, "by": who}
         if login:
             entry["login"] = login
-        if prep.time_capped and out["result"] == "committed":
+        if prep.time_capped and recorded == "committed":
             # the wall-clock safety stop cut what was committed: the board now depends on the machine's load
             entry["time_capped"] = True
             prog.setdefault("time_capped", []).append(step_id)
-        if out["result"] == "committed" and (n_new := sum(self._chosen_found(ctx, prep, index).values())):
+        if recorded == "committed" and (n_new := sum(self._chosen_found(ctx, prep, index).values())):
             # committed (the board's HARD count did not rise) with findings it did not have before
             entry["new_hard"] = n_new
             prog.setdefault("new_hard", []).append([step_id, n_new])
@@ -1916,7 +1963,14 @@ class Assembler:
         del prog["log"][:-LOG_KEEP]
         ctx.doc["progress"] = prog
         self._prep = None
-        ctx = self._save(ctx)
+        if waits:
+            after = model.normalize(ctx.doc, ctx.snap.static)
+            self.deferred = Deferred(int(out["txn"]["id"]), model.normalize(before, ctx.snap.static), after)
+            ctx = unrecorded
+            ctx.doc.clear()
+            ctx.doc.update(before)
+        else:
+            ctx = self._save(ctx)
         out["plan_hash"] = ctx.plan.plan_hash
         out["card"] = self._card_of(self._load() or ctx)
         return out
@@ -1944,11 +1998,12 @@ class Assembler:
             res = self.backend.commit(move, label, release, snap.state_hash)
         else:
             res = Commit(True, snap.hard, snap.hard, 0)
-        out.update(result="committed" if res.committed else "rolled_back", hard_before=res.hard_before,
-                   hard_after=res.hard_after, moved=len(move) if res.committed else 0)  # fmt: skip
+        result = "pending" if res.pending else "committed" if res.committed else "rolled_back"
+        out.update(result=result, hard_before=res.hard_before,
+                   hard_after=res.hard_after, moved=len(move) if result != "rolled_back" else 0)  # fmt: skip
         if res.txn:
             out["txn"] = res.txn
-        if not res.committed:
+        if result == "rolled_back":
             prog["attempts"][key] = n + 1
             return
         prog["attempts"].pop(key, None)
@@ -2142,6 +2197,9 @@ class Assembler:
                 on_progress(
                     {"steps": res["steps"], "step_id": card["step_id"], "of": card["of"], "n": card["n"]}
                 )
+            if out["result"] == "pending":  # the run waits for the person as well
+                res["stopped"] = "pending_commit"
+                break
         else:
             if self.card()["status"] == "done":
                 res["stopped"] = "done"
@@ -2290,7 +2348,7 @@ class Assembler:
 
     def propose(
         self, *, start: str | None, replace: bool, ops: Sequence[Mapping[str, Any]], expected: str | None,
-        dry_run: bool,
+        dry_run: bool, override_person: bool = False, auto_seed: bool = False,
     ) -> dict[str, Any]:  # fmt: skip
         snap = self.backend.snapshot()
         old = self.backend.read_plan()
@@ -2300,7 +2358,8 @@ class Assembler:
                 before = model.plan_hash(old)
             except PlanError as exc:
                 raise AssemblyError(exc.code, f"{exc.path}: {exc.message}") from exc
-        if start == "proposal":
+        fresh = start in ("proposal", "empty")
+        if fresh:
             if old is not None and not replace:
                 raise AssemblyError("plan_exists", "a plan exists; pass replace with expected_plan_hash")
             if old is not None and expected is None:
@@ -2314,17 +2373,43 @@ class Assembler:
             draft = propose_plan(snap.static, snap.facts, snap.intent, params, outline_box(snap.placement.outline),  # noqa: E501
                                  board_file=snap.board_file, at=self.backend.now())  # fmt: skip
             base: dict[str, Any] = model.normalize(draft.doc, snap.static)
+        elif start == "empty":
+            empty = {
+                "schema": model.SCHEMA,
+                "board": {
+                    "file": snap.board_file,
+                    "static_hash": str(snap.facts.get("static_hash") or static_hash(snap.static)),
+                },
+                "intent_hash": intent_hash(snap.intent),
+                "params": plan_params(snap, old).to_doc(),
+                "clusters": [],
+                "changed": {"by": self.backend.actor, "at": self.backend.now(), "tool": "propose_assembly"},
+            }
+            base = model.normalize(empty, snap.static)
         elif old is not None:
             base = model.normalize(old, snap.static)
         else:
             raise AssemblyError("no_plan", "there is no plan to edit; start with start: proposal")
+        kept: dict[str, Any] = {}
+        if fresh and old is not None:
+            if override_person:
+                gone = edits.person_ids(old)
+                kept = {"overridden": gone} if gone else {}
+            else:
+                try:
+                    base, kept = edits.keep_person(old, base, snap.static)
+                except PlanError as exc:
+                    raise AssemblyError(exc.code, f"{exc.path}: {exc.message}") from exc
         results: list[dict[str, Any]] = []
         doc = base
         if ops:
             try:
+                actor = self.backend.actor
                 doc, results = edits.apply_ops(
-                    base, list(ops), snap.static, snap.intent, self.backend.actor, at=self.backend.now()
-                )
+                    base, list(ops), snap.static, snap.intent, actor, at=self.backend.now(),
+                    protect_person=edits.origin_of(actor) != "person" and not override_person,
+                    auto_seed=auto_seed,
+                )  # fmt: skip
             except PlanError as exc:
                 raise AssemblyError(exc.code, f"{exc.path}: {exc.message}") from exc
             bad = next((r for r in results if not r["ok"]), None)
@@ -2332,14 +2417,14 @@ class Assembler:
                 code = str(bad["error"]["code"])
                 raise AssemblyError(code if code in _OP_CODES else "invalid_plan", str(bad["error"]["message"]),  # noqa: E501
                                     details={"results": results})  # fmt: skip
-        if start == "proposal" and old is not None:
+        if fresh and old is not None:
             doc.setdefault("progress", None)
             doc.pop("progress", None)
         elif old is not None and old.get("progress") is not None:
             doc["progress"] = old["progress"]
         after = doc["plan_hash"]
         written = False
-        if not dry_run and (start == "proposal" or after != before or ops):
+        if not dry_run and (fresh or after != before or ops):
             self.backend.write_plan(doc)
             written = True
         self._prep = None
@@ -2354,6 +2439,7 @@ class Assembler:
             "written": written, "dry_run": dry_run,
             "results": [{k: v for k, v in r.items()} for r in results] or [],
             "diff": edits.diff(old, doc), "warnings": warnings, "review": review,
+            **({"kept_person": kept} if kept else {}),
         }  # fmt: skip
 
     def set_review(self, state: str, by: str, human: bool) -> dict[str, Any]:
@@ -2420,5 +2506,12 @@ class Assembler:
 
 
 _OP_CODES: Final = frozenset(
-    {"unknown_cluster", "unknown_component", "ambiguous_ref", "forbidden_review", "invalid_plan"}
+    {
+        "unknown_cluster",
+        "unknown_component",
+        "ambiguous_ref",
+        "forbidden_review",
+        "invalid_plan",
+        "person_cluster",
+    }
 )

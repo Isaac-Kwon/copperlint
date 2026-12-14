@@ -1,9 +1,9 @@
 {
   "by_rule": {
-    "count": 1,
-    "instances_checked": 7,
-    "instances_fired": 2,
-    "magnitude": 1.14
+    "count": 2,
+    "instances_checked": 8,
+    "instances_fired": 4,
+    "magnitude": 1.668
   },
   "rule": "HARD-OVERLAP",
   "ruleset_entry": {
@@ -13,7 +13,7 @@
         "value": false
       },
       "exempt_markers": {
-        "source": "mechanical parts, fiducials, unnamed REF** placeholders and parts with no netted pad carry no electrical placement; about 14 of 84 overlaps on 15 public boards involved one",
+        "source": "mechanical parts, fiducials, unnamed REF** placeholders and parts with no netted pad carry no electrical placement; about 14 of 84 overlaps on 15 public boards involved one; except mounting holes, whose courtyard is the screw clearance",
         "value": true
       },
       "min_area_nm2": {
@@ -79,6 +79,49 @@
       "refs": [
         "U2",
         "U1"
+      ],
+      "rule": "HARD-OVERLAP",
+      "side": "top",
+      "tier": "HARD",
+      "unit": "mm2"
+    },
+    {
+      "at_mm": [
+        103.964,
+        102.0
+      ],
+      "fix": [
+        {
+          "args": {
+            "dx_mm": 0.529,
+            "dy_mm": 0.0,
+            "id": "/00000000-0000-0000-0000-00005ab13587"
+          },
+          "tool": "nudge"
+        },
+        {
+          "args": {
+            "id": "/00000000-0000-0000-0000-00005ab13587"
+          },
+          "tool": "legalise"
+        }
+      ],
+      "hint": "J3 and REF** courtyards overlap on top by 1.07516 mm² (needs 0.528 mm separation).",
+      "id": "HARD-OVERLAP:6559a32db580",
+      "ids": [
+        "/00000000-0000-0000-0000-00005ab13587",
+        "fp:00000000-0000-0000-0000-00005c3cc7e3"
+      ],
+      "limit": 0.0,
+      "limit_source": {
+        "layer": "default",
+        "param": "min_penetration_mm"
+      },
+      "magnitude_mm": 0.528,
+      "measured": 1.075165,
+      "refs": [
+        "J3",
+        "REF**"
       ],
       "rule": "HARD-OVERLAP",
       "side": "top",

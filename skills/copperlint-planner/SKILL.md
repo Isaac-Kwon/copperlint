@@ -58,13 +58,25 @@ its tools. Field lists and tables are in `references/`.
    `get_planner_context kind=verify`: every cited entry must be `ok`.
 8. **Hand over** (see below). Stop. Placing is not yours.
 
+## Outline and anchors
+
+- **Outline.** On a board fresh from the schematic, `kind: "suggestions"` adds an `advice/outline` row: a size
+  from the parts' area (about 1.3 to 1.6 times it). It is not an entry; give it to the person, who draws
+  Edge.Cuts. A documented size, an enclosure or a connector that needs the length wins over it.
+- **Mounting holes** go in the outline's corners (`anchors` with `at_mm`), once the outline exists.
+- **Connectors.** Where the parts are parked is no evidence of an edge. Do not anchor connectors on opposite
+  edges (N and S, or E and W) without a reason from a document or the person: it stretches the board. Write
+  the reason in the anchor's `provenance.evidence`; with none, keep them on one edge or on two that meet.
+
 ## Repeated layouts
 
-Channel arrays, mirrored pairs, daisy chains, signal-flow stages, resistor banks and connector rails go in
+When channels repeat (the same parts per channel: input filters, drivers, LED strings), propose an array
+pattern for them, so they are laid out alike. Channel arrays, mirrored pairs, daisy chains, signal-flow stages, resistor banks and connector rails go in
 `layout_patterns`. Detect: `get_planner_context {kind: "suggestions", sections: ["layout_patterns"]}`.
 Review each proposal against the netlist (members per channel, channel order, reference channel). Propose it
 with `propose_intent`; the proposers never read positions, so a lattice pitch usually has to come from you:
-take it from the documents or a connector pitch, else choose one and write `assume: ...` in the note. A
+take it from the documents or a connector pitch, else choose one and write `assume: ...` in the note.
+An array is generated only with a `lattice` (pitch and `per_row`), so give one. A
 person approves; you can preview a proposed entry with `apply_actions {dry_run: true}` and `apply_pattern`.
 
 ## Make an assembly plan
@@ -84,6 +96,13 @@ several fit in one note). The current placement is never evidence:
 the parts may sit anywhere. When `get_flow` or `get_planner_context` says `found_placement: ignore`, the
 person switched the board to a fresh start: no position carries intent, and a new assembly plan is written
 with `placement: untrusted` (the switch is theirs; you never flip it).
+
+Groups marked `origin: person` are the person's. Do not change or remove them: `propose_assembly` refuses with
+`person_cluster`. Write the changes you would make to them as a short list for the person (in your answer, or as
+`change:` lines in a group note). Pass `override_person: true` only when the person asked you to replace their
+groups. A replace keeps person groups and lists them in `kept_person`. `get_assembly {kind: tree}` shows the
+plan with its parts and the loose parts by sheet; `start: sheets` starts from the schematic sheets.
+`select_in_kicad {cluster}` shows a group, and the schematic follows one sheet at a time.
 
 1. **Read first.** The grouping is yours, not the proposer's. Read the project documentation
    (`get_project_docs`: design notes, README, the schematic's sheet names and notes) and the datasheets of the

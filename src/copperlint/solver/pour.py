@@ -51,6 +51,7 @@ from fractions import Fraction
 from typing import Any, Final, cast
 
 from copperlint.copper import CopperModel, Ring
+from copperlint.copper.ids import STITCH_KEY, stitch_uuid
 from copperlint.copper.kernels import capsule_polygon_overlap, idist, pt_seg_d2n
 from copperlint.copper.values import PadRef
 from copperlint.core.model import BoardStatic, Placement, Polygon, Routing, Via
@@ -59,14 +60,13 @@ from copperlint.rules.builtin._mixed import expand_nets
 from copperlint.rules.builtin._soft_common import approved, convex_hull, poses
 from copperlint.rules.builtin.part_ad import cy_polys
 from copperlint.rules.tokens import resolve_token
-from copperlint.solver.wire import WireRules, _Obstacles  # pyright: ignore[reportPrivateUsage]
+from copperlint.solver.wire import Obstacles, WireRules
 
 Pt = tuple[int, int]
 Box = tuple[int, int, int, int]
 
 POUR_PREFIX: Final = "copperlint:pour:"
 SPLIT_PREFIX: Final = "copperlint:split:"
-STITCH_KEY: Final = "copperlint:stitch"
 
 DEFAULT_VIA_SIZE_NM: Final = 600_000
 DEFAULT_VIA_DRILL_NM: Final = 300_000
@@ -83,12 +83,6 @@ SPEED_OF_LIGHT_NM_PER_S: Final = 299_792_458 * 10**9
 POLICIES: Final = ("auto", "solid", "split")
 
 _ZONE_NS: Final = uuid.UUID("0b8f3f0e-5a7d-4c1e-9c3a-6d2f4e8a1b57")
-_STITCH_NS: Final = uuid.UUID("3c6e2a9d-1f4b-4b8e-a0d7-9e5c7f1b2a64")
-
-
-def stitch_uuid(net: str, x: int, y: int) -> str:
-    """Id of a stitching via of ``net`` at board coordinates ``(x, y)`` nm."""
-    return str(uuid.uuid5(_STITCH_NS, f"{STITCH_KEY}|{net}|{x}|{y}"))
 
 
 def item_uuid(name: str) -> str:
@@ -588,7 +582,7 @@ def plan_stitching(
 ) -> StitchPlan:
     """Stitching vias of ``settings.net`` (see the module docstring)."""
     model = CopperModel(static, placement, routing)
-    obs = _Obstacles(static, placement, routing, model, rules)
+    obs = Obstacles(static, placement, routing, model, rules)
     net = settings.net
     pour_layers = [li for name in settings.layers if (li := model.layer_of(name)) is not None]
     copper = model.layers

@@ -148,7 +148,7 @@ DEFS: Final[dict[str, Schema]] = {
     "txn": obj(
         {
             "id": _I,
-            "state": {"enum": ["open", "committed", "rolled_back", "reverted", "interrupted"]},
+            "state": {"enum": ["open", "pending", "committed", "rolled_back", "reverted", "interrupted"]},
             "steps": _I,
             "auto": _B,
             "hard_before": _I,
@@ -401,7 +401,7 @@ _PREVIEW_PROPS: dict[str, Schema] = {
 _PREVIEW_REQUIRED = [k for k in _PREVIEW_PROPS if k not in ("truncated", "stale_routing")]
 _APPLY_PROPS: dict[str, Schema] = {
     "applied": _B,
-    "txn_state": {"enum": ["none", "open", "committed", "rolled_back"]},
+    "txn_state": {"enum": ["none", "open", "pending", "committed", "rolled_back"]},
     "predicted": obj({"state_hash": ref("hash"), "score": ref("score")}, ["state_hash", "score"]),
     "step": obj({"moved_refs": _STRS, "unchanged_refs": _STRS}, ["moved_refs", "unchanged_refs"]),
     "txn": nullable(ref("txn")),
@@ -416,6 +416,8 @@ _ACTION_INPUT: dict[str, Schema] = {
     "expected_state_hash": ref("hash"),
     "auto_legalise": {"type": "boolean", "default": True},
 }
+_NOTE: dict[str, Schema] = {"note": {"type": "string", "maxLength": 200}}
+"""Why the agent does this, for the person: logged and shown in the window."""
 _ALLOW_RAISE: dict[str, Schema] = {"allow_hard_increase": {"type": "boolean", "default": False}}
 _COMMIT_PROPS: dict[str, Schema] = {
     "txn": ref("txn"),
@@ -569,7 +571,7 @@ _APPLY_OUT = _out(
     [*_PREVIEW_REQUIRED, *(k for k in _APPLY_PROPS if k != "rollback")],
 )
 _BEGIN_OUT = _out({"txn": ref("txn"), "checkpoint": _I, **_SCORE_STATE})
-_COMMIT_OUT = _out(_COMMIT_PROPS)
+_COMMIT_OUT = _out({**_COMMIT_PROPS, "pending": _B, "hard_now": _I}, list(_COMMIT_PROPS))
 _ROLLBACK_OUT = _out(
     {k: v for k, v in _COMMIT_PROPS.items() if k not in ("committed", "hard_before", "hard_after")}
     | {"rollback": ref("rollback")}
@@ -751,6 +753,7 @@ TOOLS: tuple[ToolDef, ...] = (
                 **_ALLOW_RAISE,
                 "message": {"type": "string", "maxLength": 80},
                 "dry_run": {"type": "boolean", "default": False},
+                **_NOTE,
             },
             ["actions"],
         ),
@@ -769,6 +772,7 @@ TOOLS: tuple[ToolDef, ...] = (
                 "expected_state_hash": ref("hash"),
                 "auto_legalise": {"type": "boolean", "default": True},
                 **_ALLOW_RAISE,
+                **_NOTE,
             },
             ["violation_id"],
         ),
@@ -793,6 +797,7 @@ TOOLS: tuple[ToolDef, ...] = (
                 "op": {"enum": list(TXN_OPS)},
                 "label": {"type": "string", "maxLength": 80},
                 "checkpoint": {"type": "integer", "minimum": 0},
+                **_NOTE,
             },
             ["op"],
         ),
@@ -896,6 +901,7 @@ TOOLS: tuple[ToolDef, ...] = (
                     "default": "rigid",
                     "description": "rigid: an approved array or mirror already in shape moves as one body.",
                 },
+                **_NOTE,
             }
         ),
         _out(
@@ -908,6 +914,8 @@ TOOLS: tuple[ToolDef, ...] = (
                 "held": _I,
                 "pending_bulk_change": nullable(_BULK_OUT),
                 "warning": _S,
+                "patterns_held": _STRS,
+                "pattern_notes": _STRS,
             },
             ["job", "mode", "mode_reason", "time_cap_s", "movable", "held"],
         ),
@@ -1181,6 +1189,10 @@ _ASM_CARD_KEYS = (
     "notes",
     "doc_hash",
     "single_part_leaves",
+    "rows",
+    "sheets",
+    "sheets_more",
+    "check",
 )
 _ASM_OUT_COMMON: dict[str, Schema] = {
     "kind": _S,
@@ -1202,8 +1214,10 @@ _ASM_OP = obj(
                 "reset",
                 "params",
                 "review",
+                "set_unassigned",
             ]
         },
+        "ok": _B,
         "cluster": ref("clusterId"),
         "id": ref("clusterId"),
         "parent": nullable(ref("clusterId")),
@@ -1243,7 +1257,8 @@ _ASM_OP = obj(
 which reports each failing op in ``results``): set: cluster, fields. add: id, kind, parent?, seed?, members?,
 children?, order?, reason?. remove: cluster, members_to? (parent by default). reset: cluster. move_members:
 members, to, new_seed?, reason?. merge_into: cluster, into, reason?. set_parent: cluster, parent. set_region:
-region. remove_region: id. params: params. review: state."""
+region. remove_region: id. params: params. review: state.
+set_unassigned: members, ok, reason?."""
 
 TOOLS = TOOLS + (
     ToolDef(
@@ -1251,11 +1266,12 @@ TOOLS = TOOLS + (
         "The assembly plan (staged placement for large boards). kind: card (the current step and its "
         "answers, at most 1.5 kB), summary, plan (clusters with label and first member refs, paged), "
         "cluster (members {ref, sid, tie, via, slack_mm}, paged; ids: full ids), proposal (the unwritten "
-        "draft as plan rows, with a diff), ties (the proposer's schematic ties, paged).",
+        "draft as plan rows, with a diff), ties (the proposer's schematic ties, paged), tree (plan and parts "
+        "as one tree, loose parts by sheet; works without a plan).",
         _in(
             {
                 "kind": {
-                    "enum": ["card", "summary", "plan", "cluster", "proposal", "ties"],
+                    "enum": ["card", "summary", "plan", "cluster", "proposal", "ties", "tree"],
                     "default": "card",
                 },
                 "cluster": ref("clusterId"),
@@ -1289,6 +1305,7 @@ TOOLS = TOOLS + (
                 "max_steps": {"type": "integer", "minimum": 1, "maximum": 1000, "default": 1},
                 "wait_s": {"type": "number", "minimum": 0, "maximum": 55, "default": 25},
                 "source": {"enum": ["model", "policy"]},
+                **_NOTE,
             },
             ["answer"],
             allOf=[
@@ -1311,7 +1328,7 @@ TOOLS = TOOLS + (
                 "session": ref("session"),
                 **{k: _ANY for k in ("step_id", "job", "txn", "auto", "hard_before", "hard_after", "kind")},
                 "answer": _S,
-                "result": {"enum": ["committed", "rolled_back", "edited", "skipped", "running"]},
+                "result": {"enum": ["committed", "pending", "rolled_back", "edited", "skipped", "running"]},
                 "moved": _I,
                 "plan_hash": {"type": ["string", "null"]},
                 "card": _ASM_CARD,
@@ -1325,18 +1342,23 @@ TOOLS = TOOLS + (
         "Create or edit the assembly plan. start 'planner': your grouping (plan); fill (default) "
         "forms leaves of decaps, regulator and dedicated-pin parts inside each group, 'graph' also "
         "graph dependents; parts no group names stay unassigned. "
-        "start 'proposal': the automatic draft. Replacing needs replace + "
-        "expected_doc_hash. ops (up to 200): all-or-nothing, valid after the last op; results "
+        "start 'proposal': the automatic draft; 'sheets': a group per schematic sheet; 'empty'. "
+        "Replacing needs replace + expected_doc_hash. Groups of a person are kept and ops may not "
+        "change them unless override_person (only if asked). auto_seed: seed leaves. check: warnings. "
+        "ops (up to 200): all-or-nothing, valid after the last op; results "
         "per op, even on failure. expected_plan_hash guards the plan, expected_doc_hash every field. "
         "review: skipped only.",
         _in(
             {
-                "start": {"enum": ["proposal", "planner"]},
+                "start": {"enum": ["proposal", "planner", "empty", "sheets"]},
+                "override_person": _B,
+                "auto_seed": _B,
+                "check": _B,
                 "plan": {
                     "anyOf": [{"type": "string", "maxLength": 262144}, {"type": "object"}],
                     "description": "start planner, YAML or object: order [root ids], groups [{id, "
                     "label?, kind?, domain?, note?, region?, slack_mm?, members [ref|{ref, reason}], "
-                    "member_slack {ref: mm}?, order?, children?, seed?, single? + single_reason}], "
+                    "member_slack {ref: mm}?, order?, children?, seed?, block?, single? + single_reason}], "
                     "unassigned_ok [ref|{ref, reason}]?, params?, regions?. {id, mirror {of, ...}} "
                     "copies a group",
                 },
@@ -1363,6 +1385,7 @@ TOOLS = TOOLS + (
                 "doc_hash_after": {"type": ["string", "null"]},
                 "results_omitted": _I,
                 **{k: _ANY for k in ("unassigned", "filled", "restarted")},
+                **{k: _ANY for k in ("kept_person", "check", "check_more")},
                 "written": _B,
                 "error": obj(
                     {"code": _S, "message": _S, "retryable": _B, "hint": _S, "details": {"type": "object"}},
@@ -1412,7 +1435,7 @@ OP_OUTPUT: Final[dict[str, Schema]] = {
 OP_ARGS: Final[dict[str, tuple[tuple[str, ...], tuple[str, ...]]]] = {
     "get_violation": (("violation", "since_hash"), ("violation",)),
     "begin": (("label",), ()),
-    "commit": ((), ()),
+    "commit": (("note",), ()),
     "rollback": ((), ()),
     "revert_to": (("checkpoint",), ("checkpoint",)),
     "render_overlays": (("tiers", "rules", "top"), ()),
@@ -1449,7 +1472,7 @@ ALIASES: Final[dict[str, Alias]] = {
     "preview_actions": Alias(
         "apply_actions",
         {"dry_run": True},
-        drop=("message", "allow_hard_increase"),
+        drop=("message", "allow_hard_increase", "note"),
         description="Dry run, nothing changes: resolved moves, score before/after, would_raise_hard, "
         "legalise_failed (+ refs), violation diff. Actions are report fix entries (not those with "
         "executable:false).",

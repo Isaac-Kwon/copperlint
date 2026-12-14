@@ -34,6 +34,7 @@ OPS: Final = (
     "reset",
     "params",
     "review",
+    "set_unassigned",
 )
 SET_FIELDS: Final = (
     "kind",
@@ -85,6 +86,13 @@ _EDIT_VIEW: Final = (
     "single",
     "single_reason",
 )
+IC_CLASSES: Final = frozenset({"soic", "ssop_tssop", "qfn_dfn", "qfp", "bga"})
+_IC_REF: Final = re.compile(r"^(U|IC)\d")
+_PASSIVE_REF: Final = re.compile(r"^(R|C|L|FB)\d")
+UNASSIGNED_MAX: Final = 500
+"""Most parts one ``set_unassigned`` op names."""
+KEPT_REFS: Final = 50
+"""Most loosened refs a ``keep_person`` report lists."""
 _PATH_RE: Final = re.compile(r"^(clusters|regions)\[(\d+)\](?:\.(\w+))?")
 
 
@@ -116,6 +124,29 @@ class _Batch:
     """Clusters made by this batch: one left empty is an error, not dissolved."""
     moved: set[str] = field(default_factory=lambda: set())
     """Parts an op moved: a per-member slack that no longer covers one of them is dropped at the end."""
+    auto_seed: bool = False
+    seeded: list[str] = field(default_factory=lambda: [])
+    """Leaves the end of the batch gave a seed (``auto_seed``)."""
+
+
+def passive(fp: Any) -> bool:
+    return bool(_PASSIVE_REF.match(fp.ref)) or str(fp.package_class).startswith("chip_")
+
+
+def pick_seed(static: BoardStatic, rows: Sequence[int], held: frozenset[int]) -> int:
+    """A leaf's seed when none is named: a locked or held member, else an IC (a U / IC reference or an IC
+    package), else a member that is not a passive, else the first member; ties keep the given order."""
+    fps = static.footprints
+
+    def rank(r: int) -> int:
+        fp = fps[r]
+        if r in held:
+            return 0
+        if _IC_REF.match(fp.ref) or fp.package_class in IC_CLASSES:
+            return 1
+        return 3 if passive(fp) else 2
+
+    return min(rows, key=lambda r: (rank(r), rows.index(r)))
 
 
 def origin_of(actor: str) -> str:
@@ -260,6 +291,42 @@ def _reparent(d: dict[str, Any], cid: str, parent: Any) -> None:
 # --------------------------------------------------------------------------- ops
 
 
+def _drop_ok(d: dict[str, Any], static: BoardStatic, keys: Sequence[str], o: _Op) -> None:
+    """Parts put into a cluster are no longer "unassigned on purpose": drop their marks and say so."""
+    put = set(keys)
+    gone = [u for u in d.get("unassigned_ok") or [] if u["id"] in put]
+    if gone:
+        d["unassigned_ok"] = [u for u in d["unassigned_ok"] if u["id"] not in put]
+        o.extra["unassigned_dropped"] = sorted(_ref(static, u["id"]) or u["id"] for u in gone)
+
+
+def _set_unassigned(d: dict[str, Any], op: Mapping[str, Any], b: _Batch, o: _Op) -> None:
+    tokens = op.get("members")
+    if not isinstance(tokens, list) or not 0 < len(tokens) <= UNASSIGNED_MAX:
+        raise EditError("invalid_plan", f"set_unassigned needs 1 to {UNASSIGNED_MAX} members")
+    ok = op.get("ok")
+    if not isinstance(ok, bool):
+        raise EditError("invalid_plan", "set_unassigned needs ok: true or false")
+    reason = _reason(op)
+    keys = list(dict.fromkeys(_key(b.static, b.intent, t) for t in tokens))
+    marks = {u["id"]: u for u in d.get("unassigned_ok") or []}
+    for k in keys:
+        if not ok:
+            marks.pop(k, None)
+            continue
+        holder = _holder(d, k)
+        if holder is not None:
+            raise EditError(
+                "invalid_plan",
+                f"{_ref(b.static, k) or k} is in {holder['id']}; move it to the pool first",
+            )
+        mark = dict(marks.get(k) or {"id": k, "ref": _ref(b.static, k)})
+        if reason:
+            mark["reason"] = reason
+        marks[k] = mark
+    d["unassigned_ok"] = list(marks.values())
+
+
 def _set(d: dict[str, Any], op: Mapping[str, Any], b: _Batch, o: _Op) -> None:
     c = _cluster(d, op.get("cluster"))
     o.touched.add(c["id"])
@@ -357,6 +424,7 @@ def _add(d: dict[str, Any], op: Mapping[str, Any], b: _Batch, o: _Op) -> None:
         }
     )
     b.added.add(cid)
+    _drop_ok(d, b.static, keys, o)
     for child in op.get("children") or []:
         old = _cluster(d, child).get("parent")
         _reparent(d, child, cid)
@@ -421,6 +489,8 @@ def _move(d: dict[str, Any], op: Mapping[str, Any], b: _Batch, o: _Op) -> None:
         if target is not None:
             _forget_lost(target, k)
             target["members"].append(_member(b.static, k, reason))
+    if target is not None:
+        _drop_ok(d, b.static, keys, o)
     new_seed = op.get("new_seed")
     for tok in [new_seed] if isinstance(new_seed, str) else list(new_seed or []):
         key = _key(b.static, b.intent, tok)
@@ -528,6 +598,8 @@ def _apply_one(d: dict[str, Any], op: Mapping[str, Any], b: _Batch, o: _Op) -> N
         _drop_body(d, c["id"])
     elif name == "params":
         _params(d, op)
+    elif name == "set_unassigned":
+        _set_unassigned(d, op, b, o)
     elif name == "review":
         if op.get("state") == "reviewed":
             raise EditError(
@@ -578,6 +650,12 @@ def _settle(d: dict[str, Any], b: _Batch) -> list[str]:
         if c.get("single") and (len(c["members"]) != 1 or c["id"] in parents):
             c.pop("single", None)
             c.pop("single_reason", None)
+        if c.get("seed") is None and c["id"] not in parents and b.auto_seed:
+            rows = [b.static.index[m["id"]] for m in c["members"] if m["id"] in b.static.index]
+            if rows:
+                key = b.static.footprints[pick_seed(b.static, rows, frozenset())].key
+                c["seed"] = {"id": key, "ref": _ref(b.static, key)}
+                b.seeded.append(c["id"])
         if c.get("seed") is None and c["id"] not in parents:
             raise EditError(
                 "invalid_plan",
@@ -626,6 +704,8 @@ def apply_ops(
     *,
     at: str | None = None,
     tool: str = "propose_assembly",
+    protect_person: bool = False,
+    auto_seed: bool = False,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Apply ``ops`` in order on a copy of ``plan_doc`` as one sequence (see the module text). All or
     nothing: when any op fails the returned document is the input (normalised) and ``results[i].error``
@@ -633,11 +713,15 @@ def apply_ops(
     stamped), the clusters an op changed carry ``edited_by`` (and ``origin`` of the actor unless it is the
     proposer), and a ``review: skipped`` op is bound to the final plan hash. ``results`` has one
     ``{index, op, ok, error?}`` per op, plus what the op did when that is not obvious (``members_to``,
-    ``moved``, ``unseeded``, ``dissolved``)."""
+    ``moved``, ``unseeded``, ``dissolved``, ``seeded``, ``unassigned_dropped``).
+
+    ``protect_person``: a batch that removes or changes a person's cluster fails (``person_cluster``).
+    ``auto_seed``: a leaf left with members and no seed gets one by ``pick_seed``."""
     base = model.normalize(plan_doc, static)
     d = copy.deepcopy(base)
     before = {c["id"]: _view(c) for c in d["clusters"]}
-    b = _Batch(static, intent, actor)
+    persons = sorted(c["id"] for c in d["clusters"] if c.get("origin") == "person")
+    b = _Batch(static, intent, actor, auto_seed=auto_seed)
     results: list[dict[str, Any]] = []
     touched: list[set[str]] = []
     skipped_by_actor = False
@@ -658,6 +742,20 @@ def apply_ops(
         return base, results
     try:
         dissolved = _settle(d, b)
+        if protect_person:
+            after = _clusters(d)
+            changed = [c for c in persons if c not in after or _view(after[c]) != before[c]]
+            for cid in changed:
+                results[_blame(touched, {cid})].update(
+                    ok=False,
+                    error={
+                        "code": "person_cluster",
+                        "message": f"{cid} is a person's group; list the change for the person, or pass "
+                        "override_person: true if the person asked for it",
+                    },
+                )
+            if changed:
+                return base, results
         model.validate(d)
     except EditError as exc:
         results[_blame(touched, exc.subjects)].update(
@@ -671,6 +769,9 @@ def apply_ops(
     for cid in dissolved:
         res = results[_blame(touched, {cid})]
         res["dissolved"] = [*res.get("dissolved", []), cid]
+    for cid in b.seeded:
+        res = results[_blame(touched, {cid})]
+        res["seeded"] = [*res.get("seeded", []), cid]
     if origin_of(actor) != "proposer":
         for c in d["clusters"]:
             if c["id"] not in before or before[c["id"]] != _view(c):
@@ -681,6 +782,109 @@ def apply_ops(
     if skipped_by_actor:
         out["review"] = {"state": "skipped", "by": actor, "at": at, "plan_hash": out["plan_hash"]}
     return out, results
+
+
+def keep_person(
+    old: Mapping[str, Any], new: Mapping[str, Any], static: BoardStatic
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Carry the person's clusters of ``old`` (``origin: person``) into the replacing plan ``new``. Each
+    keeps its own members and fields and hangs under its old parent, else the nearest old ancestor that
+    exists, else nothing. New clusters with such an id are dropped, their parts loosened; parts a person's
+    cluster holds leave the new clusters; a leaf that lost its seed gets one and an emptied cluster
+    dissolves. Returns the plan (normalised) and the report, empty when there is no person cluster."""
+    base = model.normalize(old, static)
+    kept = [c for c in base["clusters"] if c.get("origin") == "person"]
+    if not kept:
+        return dict(new), {}
+    old_by = _clusters(base)
+    d = copy.deepcopy(dict(new))
+    ids = [c["id"] for c in kept]
+    held = {m["id"] for c in kept for m in c["members"]}
+    dropped = [c for c in d["clusters"] if c["id"] in set(ids)]
+    loosened = {m["id"] for c in dropped for m in c["members"]} - held
+    d["clusters"] = [c for c in d["clusters"] if c["id"] not in set(ids)]
+    for c in d["clusters"]:
+        c["members"] = [m for m in c["members"] if m["id"] not in held]
+    mine = [{**copy.deepcopy(c), "parent": None} for c in kept]
+    d["clusters"].extend(mine)
+    by = _clusters(d)
+
+    def fits(cid: str, parent: str) -> bool:
+        seen = {cid}
+        cur: str | None = parent
+        while cur is not None:
+            if cur in seen:
+                return False
+            seen.add(cur)
+            cur = by[cur].get("parent") if cur in by else None
+        return True
+
+    for c in mine:
+        cid = str(c["id"])
+        up: str | None = old_by[cid].get("parent")
+        while up is not None and not (up in by and fits(cid, up)):
+            up = old_by[up].get("parent")
+        c["parent"] = up
+    regions = {r["id"] for r in d.get("regions") or []}
+    wanted = {c["region"] for c in mine if c.get("region") is not None} - regions
+    d["regions"] = [
+        *(d.get("regions") or []),
+        *(copy.deepcopy(r) for r in base.get("regions") or [] if r["id"] in wanted),
+    ]
+    dissolved: list[str] = []
+    while True:
+        parents = {c.get("parent") for c in d["clusters"]}
+        empty = {c["id"] for c in d["clusters"] if not c["members"] and c["id"] not in parents}
+        if not empty:
+            break
+        dissolved.extend(sorted(empty))
+        d["clusters"] = [c for c in d["clusters"] if c["id"] not in empty]
+    by = _clusters(d)
+    for c in d["clusters"]:  # the two plans' nesting together may be too deep
+        depth, cur = 0, c.get("parent")
+        while cur is not None and depth <= model.MAX_DEPTH:
+            depth, cur = depth + 1, by[cur].get("parent")
+        if depth > model.MAX_DEPTH:
+            c["parent"] = None
+    parents = {c.get("parent") for c in d["clusters"]}
+    for c in d["clusters"]:
+        own = {m["id"] for m in c["members"]}
+        seed = (c.get("seed") or {}).get("id")
+        if seed is not None and seed not in own:
+            c["seed"] = seed = None
+        if seed is None and c["id"] not in parents:
+            rows = [static.index[m["id"]] for m in c["members"] if m["id"] in static.index]
+            key = (
+                static.footprints[pick_seed(static, rows, frozenset())].key if rows else c["members"][0]["id"]
+            )
+            c["seed"] = {"id": key, "ref": _ref(static, key)}
+        if c.get("single") and (len(c["members"]) != 1 or c["id"] in parents):
+            c.pop("single", None)
+            c.pop("single_reason", None)
+    own_of = {c["id"]: {m["id"] for m in c["members"]} for c in d["clusters"]}
+    for c in d["clusters"]:
+        ms = c.get("member_slack_mm")
+        if ms:
+            below = set().union(*(own_of[x] for x in _subtree(d, c["id"])))
+            c["member_slack_mm"] = {k: v for k, v in ms.items() if k in below}
+    used = set().union(*own_of.values()) if own_of else set()
+    if d.get("unassigned_ok"):
+        d["unassigned_ok"] = [u for u in d["unassigned_ok"] if u["id"] not in used]
+    survivors = [c for c in ids if c in own_of]
+    report = {
+        "clusters": survivors,
+        "parts": len(held),
+        "loosened": sorted((_ref(static, k) or k for k in loosened - used), key=str)[:KEPT_REFS],
+        "dissolved": sorted(dissolved),
+        "dropped_new": sorted(c["id"] for c in dropped),
+    }
+    return model.normalize(d, static), report
+
+
+def person_ids(doc: Mapping[str, Any] | None) -> list[str]:
+    """Ids of the person's clusters in ``doc``, sorted."""
+    clusters = (doc or {}).get("clusters") or []
+    return sorted(str(c.get("id")) for c in clusters if c.get("origin") == "person")
 
 
 def diff(old: Mapping[str, Any] | None, new: Mapping[str, Any]) -> dict[str, Any]:

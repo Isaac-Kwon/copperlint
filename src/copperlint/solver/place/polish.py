@@ -78,8 +78,7 @@ class Polisher:
 
     def _candidates(self, a: FixAction) -> list[Move] | str:
         args = a.args
-        ref = args.get("ref")
-        row = self.refs.get(str(ref)) if ref is not None else None
+        row = self._row_of(a)
         if row is None:
             return []
         m = self.mover
@@ -109,6 +108,13 @@ class Polisher:
         if a.tool == "legalise":
             return "legalise"
         return []
+
+    def _row_of(self, a: FixAction) -> int | None:
+        """The row the action moves, named by ``id`` or by ``ref``."""
+        cid, ref = a.args.get("id"), a.args.get("ref")
+        if cid is not None:
+            return self.obj.static.index.get(str(cid))
+        return self.refs.get(str(ref)) if ref is not None else None
 
     def _try_first(self, cands: Sequence[Move], kind: str) -> bool:
         tau = tolerance(self.obj.soft)
@@ -159,13 +165,13 @@ class Polisher:
                 break
             for a in rule.fix_actions(v):
                 if self.rows is not None:
-                    ref = self.refs.get(str(a.args.get("ref")))
+                    ref = self._row_of(a)
                     if ref is None or ref not in self.rows:
                         continue
                 cands = self._candidates(a)
                 if cands == "legalise":
-                    row = self.refs[str(a.args["ref"])]
-                    if self.cons.movable(row) and len(self.found):
+                    row = self._row_of(a)
+                    if row is not None and self.cons.movable(row) and len(self.found):
                         before = obj.key()
                         res = legalise_row(
                             obj,

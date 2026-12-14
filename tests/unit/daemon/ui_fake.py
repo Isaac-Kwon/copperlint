@@ -110,7 +110,7 @@ class LiveFakeSession(StubSession):
     def selection(self) -> list[str]:
         return list(self.selected)
 
-    def board_meta(self, side: str) -> JsonDict:
+    def board_meta(self, side: str, shapes: str | None = None) -> JsonDict:
         import re
 
         from copperlint.render.svg import footprint_bbox
@@ -189,7 +189,7 @@ class LiveFakeSession(StubSession):
 
         return self._write("resume", go)
 
-    def commit(self, actor: str) -> JsonDict:
+    def commit(self, actor: str, note: str | None = None) -> JsonDict:
         if not self.txn:
             raise ServiceError("no_transaction", "no open transaction")
         txn, self.txn = self.txn, None

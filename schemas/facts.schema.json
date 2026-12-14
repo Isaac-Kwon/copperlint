@@ -74,7 +74,8 @@
         "height_mm": {"type": ["number", "null"]},
         "height_nm": {"type": ["integer", "null"]},
         "height_source": {"enum": ["field", "model", "table", "none"]},
-        "role": {"enum": ["ic", "passive", "connector", "crystal", "diode", "transistor", "inductor", "mechanical", "test_point", "other", "unknown"]}
+        "role": {"enum": ["ic", "passive", "connector", "crystal", "diode", "transistor", "inductor", "mechanical", "test_point", "other", "unknown"]},
+        "role_evidence": {"description": "Why the part has this role.", "type": "string"}
       }
     },
     "decap": {

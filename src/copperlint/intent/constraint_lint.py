@@ -409,7 +409,7 @@ class _Ctx:
         if e.entry.get("side") != "top":
             return
         board: Mapping[str, Any] = as_map(self.doc.get("board"))
-        if board.get("status") == "proposed":
+        if board.get("status") not in (None, "approved"):
             board = {}
         if board.get("single_sided_assembly", True) is True:
             self.add(

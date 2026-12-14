@@ -87,7 +87,8 @@ def test_a_good_limits_entry_is_clean() -> None:
         limit("L1", "max_distance_mm", 1.5, {"pin": "U_MCU.1"}),
         limit("L2", "exempt", True, {"pair": ["U_MCU", "C_DEC"]}, rule="HARD-OVERLAP"),
     )
-    assert [c for c in codes(d) if not c.startswith("citation-")] == ["priorities-missing"]
+    found = [c for c in codes(d) if not c.startswith("citation-")]
+    assert found == ["hard-case-without-basis", "priorities-missing"]  # L2 exempts a HARD pair
 
 
 def test_the_checks_the_issue_asks_for() -> None:

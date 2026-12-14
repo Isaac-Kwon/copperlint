@@ -44,6 +44,7 @@ from copperlint.intent.entries import (
     entry_tokens,
     iter_entries,
     status_of,
+    without_citation_checks,
 )
 from copperlint.intent.evidence import (
     CitationCheck,
@@ -337,7 +338,7 @@ def mined_doc(inputs: PlannerInputs) -> dict[str, Any]:
     from copperlint.tools.label_miner import mine_board
 
     kw, sig = _sibling_inputs(inputs.board_path)
-    read = [inputs.intent_doc.get(k) for k in ("components", "anchors", "layout_patterns")]
+    read = [inputs.intent_doc.get(k) for k in ("components", "anchors", "layout_patterns", "proximity_rules")]
     text = "\0".join((inputs.board_text, sig, repr(read)))
     key = hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()
     hit = _MINED.get(key)
@@ -345,10 +346,36 @@ def mined_doc(inputs: PlannerInputs) -> dict[str, Any]:
         return hit
     name = inputs.board_path.stem if inputs.board_path is not None else "board"
     doc = mine_board(name, inputs.board_text, mixed=True, patterns=True, intent=inputs.intent_doc, **kw).doc
+    doc = _without_parked_positions(doc, inputs)
     while len(_MINED) >= _MINED_CAP:
         _MINED.pop(next(iter(_MINED)))
     _MINED[key] = doc
     return doc
+
+
+def _without_parked_positions(doc: Mapping[str, Any], inputs: PlannerInputs) -> dict[str, Any]:
+    """The miner's draft with no anchor taken from where a part is parked on a fresh board."""
+    from copperlint.intent.fresh_board import fix_fresh_anchors
+    from copperlint.io.kicad_file.reader import parse_board
+
+    read = parse_board(inputs.board_text)
+    return fix_fresh_anchors(doc, read.static, read.placement, inputs.outline_box)
+
+
+def outline_rows(inputs: PlannerInputs, sections: Sequence[str], refs: Sequence[str]) -> list[dict[str, Any]]:
+    """The outline size advice for a fresh board, listed with the anchors. Not an intent entry: it cannot be
+    accepted."""
+    from copperlint.intent.fresh_board import outline_advice
+    from copperlint.io.kicad_file.reader import parse_board
+
+    ref = "advice/outline"
+    if (sections and "anchors" not in sections) or (refs and ref not in refs):
+        return []
+    read = parse_board(inputs.board_text)
+    text = outline_advice(read.static, read.placement, inputs.outline_box)
+    if text is None:
+        return []
+    return [{"ref": ref, "section": "outline", "change": "advice", "evidence": text}]
 
 
 def _entry_summary(kind: str, e: Mapping[str, Any]) -> str:
@@ -383,7 +410,7 @@ def suggestion_rows(
             if full:
                 row["entry"] = copy.deepcopy(dict(e.entry))
             out.append(row)
-    return sorted(out, key=lambda r: (r["section"], r["ref"]))
+    return sorted(out, key=lambda r: (r["section"], r["ref"])) + outline_rows(inputs, sections, refs)
 
 
 def _accept_proposal(
@@ -516,6 +543,8 @@ def _approved_attempt(entry: Mapping[str, Any]) -> list[str]:
     prov = as_map(entry.get("provenance"))
     if "approved_by" in prov or "approved_at" in prov:
         out.append("provenance.approved_by / approved_at are written only by the approve command")
+    if "reject" in entry or dict(entry) != without_citation_checks(entry):
+        out.append("a rejection and a citation check are written only by a person")
     return out
 
 
@@ -623,7 +652,9 @@ def propose(
             approved_hits.append(f"{ref}: approved; propose a new entry under a new id")
             row.update(state="refused", reasons=["an approved entry has this id"])
             return
-        trial = _without(doc, old.kind, ref) if old is not None else doc
+        # a rejected entry stays, so the merge refuses with the rejection
+        mine = old is not None and status_of(old.entry) == "proposed"
+        trial = _without(doc, old.kind, ref) if old is not None and mine else doc
         proposal: dict[str, Any] = {"schema": doc.get("schema", "copperlint/intent@0"), section: [entry]}
         if aliases:
             proposal["components"] = dict(aliases)
@@ -678,9 +709,10 @@ def propose(
         have = entries_by_ref(doc).get(ref)
         if have is None:
             row.update(state="refused", reasons=["no such entry"])
-        elif status_of(have.entry) == "approved":
-            approved_hits.append(f"{ref}: approved; an agent cannot withdraw it")
-            row.update(state="refused", reasons=["approved entries are never changed by an agent"])
+        elif status_of(have.entry) in ("approved", "rejected"):
+            st = status_of(have.entry)
+            approved_hits.append(f"{ref}: {st}; an agent cannot withdraw it")
+            row.update(state="refused", reasons=[f"{st} entries are never changed by an agent"])
         elif have.kind not in LIST_KINDS:
             row.update(state="refused", reasons=["only entries of list sections can be withdrawn"])
         else:

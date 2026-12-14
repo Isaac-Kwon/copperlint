@@ -27,8 +27,10 @@ from copperlint.core.geometry import DEC_PI, DEC_TWO_PI, arc_segments, dec_sinco
 from copperlint.core.model import (
     Arc,
     BoardStatic,
+    CopperArt,
     FilledPolygon,
     Footprint,
+    LocalClearance,
     Net,
     Outline,
     Pad,
@@ -58,6 +60,7 @@ from copperlint.core.units import (
     mm_to_nm,
     nm_to_mm,
 )
+from copperlint.io.kicad_file.copper_art import board_art, footprint_art
 from copperlint.io.kicad_file.sexpr import Node, QStr, SExprError, arg, atoms, find, head, lists, parse
 
 MIN_VERSION = 20240108
@@ -421,6 +424,8 @@ class _Reader:
         self.warnings: list[ReadWarning] = []
         self.unknown: Counter[str] = Counter()
         self.degenerate = 0
+        self.art: list[CopperArt] = []
+        self.local_clearances: list[LocalClearance] = []
         self.nets_by_num: dict[int, str] = {}
         self.net_names: set[str] = set()
         self.ox = 0
@@ -518,6 +523,13 @@ class _Reader:
             return None
         name = str(name)
         self.net_names.add(name)
+        return name
+
+    def art_net(self, node: list[Node]) -> str | None:
+        """The net a graphic names, without adding it to the board's nets."""
+        before = set(self.net_names)
+        name = self.net_name(node)
+        self.net_names = before
         return name
 
     # -- primitives on a layer (outline, courtyards)
@@ -806,10 +818,26 @@ class _Reader:
             elif hv.strip():
                 self.warn("height_unparsed", f"Height {hv!r} not understood", key, ref)
         pads: list[Pad] = []
+        read_pads: list[tuple[list[Node], IPt, int, tuple[str, ...], str | None]] = []
         for p in lists(node, "pad"):
             pad = self.pad(p, bottom, rot, ref, key)
             if pad is not None:
                 pads.append(pad)
+                read_pads.append((p, pad.at, pad.angle, pad.layers, pad.net))
+        art, clearances = footprint_art(
+            node,
+            key,
+            rot,
+            bottom,
+            read_pads,
+            _swap_layer,
+            self.art_net,
+            arc_points=_arc_points,
+            circle_points=_circle_points,
+            hull=_convex_hull,
+        )
+        self.art += art
+        self.local_clearances += clearances
         mount, opposite = self.courtyards(node, bottom, ref, key)
         for z in lists(node, "zone"):
             if find(z, "keepout") is not None:
@@ -1140,6 +1168,7 @@ def parse_board(text: str) -> ReadResult:
     vias: list[list[Node]] = []
     zones: list[list[Node]] = []
     edge: list[list[Node]] = []
+    graphics: list[list[Node]] = []
     for c in root[1:]:
         if not isinstance(c, list) or not c:
             continue
@@ -1161,6 +1190,10 @@ def parse_board(text: str) -> ReadResult:
                 rd.net_names.add(str(a[1]))
         elif isinstance(h, str) and h.startswith("gr_") and arg(find(c, "layer")) == "Edge.Cuts":
             edge.append(c)
+        elif isinstance(h, str) and h.startswith("gr_"):
+            graphics.append(c)
+            if h not in _TOP_KNOWN:
+                rd.unknown[f"board.{h}"] += 1
         elif h not in _TOP_KNOWN:
             rd.unknown[f"board.{h}"] += 1
 
@@ -1215,6 +1248,21 @@ def parse_board(text: str) -> ReadResult:
             rule_areas=tuple(areas),
             origin=(rd.ox, rd.oy),
             grid_origin=rd.grid_origin(root),
+            copper_art=tuple(
+                sorted(
+                    rd.art
+                    + board_art(
+                        graphics,
+                        (rd.ox, rd.oy),
+                        rd.art_net,
+                        arc_points=_arc_points,
+                        circle_points=_circle_points,
+                        hull=_convex_hull,
+                    ),
+                    key=repr,
+                )
+            ),
+            local_clearances=tuple(sorted(rd.local_clearances, key=repr)),
         )
         placement = Placement(
             x=np.array([b[1] - rd.ox for b in built], dtype=np.int64),

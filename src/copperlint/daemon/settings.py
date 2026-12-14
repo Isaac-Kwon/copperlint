@@ -47,7 +47,61 @@ def _stage_models(value: Any) -> Any:
     return parse_stage_models(value)
 
 
+def _count(key: str) -> Callable[[Any], Any]:
+    def check(value: Any) -> Any:
+        if not isinstance(value, int) or isinstance(value, bool) or not 0 <= value <= 1_000_000_000:
+            raise ServiceError("invalid_arguments", f"{key} must be a whole number, 0 or more")
+        return value
+
+    return check
+
+
+def _limit(name: str, attr: str, default: int, description: str) -> Setting:
+    """A number of the agent limits. Its ``check`` keeps it out of the Settings dialog (the Agents tab)."""
+    key = f"agents.limits.{name}"
+    return Setting(key, attr, default, (), description, _count(key))
+
+
 USER_SETTINGS: Final = (
+    Setting(
+        "chat.confirm_send",
+        "chat_confirm_send",
+        False,
+        (),
+        "Ask before the AI chat sends: on the first message of a board session and the first one to an "
+        "endpoint not used before, the window shows what would be sent; Cancel sends nothing.",
+    ),
+    _limit("max_steps", "agents_limits_max_steps", 0, "Board steps one agent may apply (0: no limit)."),
+    _limit(
+        "max_wall_s",
+        "agents_limits_max_wall_s",
+        0,
+        "Seconds after its first write during which an agent may write (0: no limit).",
+    ),
+    _limit(
+        "max_chars",
+        "agents_limits_max_chars",
+        0,
+        "Tool characters in and out one agent connection may use (0: no limit).",
+    ),
+    _limit(
+        "stall_steps",
+        "agents_limits_stall_steps",
+        0,
+        "Stop an agent after this many steps in a row without the HARD count going down (0: no limit).",
+    ),
+    _limit(
+        "escalate_nonimproving",
+        "mcp_escalate_non_improving",
+        5,
+        "Stop agent writes after this many commits in a row that did not improve the score.",
+    ),
+    _limit(
+        "escalate_rollbacks",
+        "mcp_escalate_rollbacks",
+        3,
+        "Stop agent writes after this many rollbacks in a row.",
+    ),
     Setting(
         "mcp.stage_profiles",
         "mcp_stage_profiles",

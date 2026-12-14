@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -35,6 +35,7 @@ from copperlint.rules.report import body_hash
 from copperlint.solver.patterns.constraint import pattern_bodies
 from copperlint.solver.place import PlaceConfig, PlaceResult, place
 from copperlint.solver.place.classify import HardSplit, split_hard
+from copperlint.solver.place.explain import Recorder
 
 PLACE_SCHEMA: Final = "copperlint/place@0"
 DEFAULT_BUDGET: Final = 2_000_000
@@ -62,6 +63,8 @@ class PlaceOutcome:
     text: str
     pattern_notes: tuple[str, ...] = ()
     """Why layout pattern entries or parts were not held rigid."""
+    warnings: tuple[str, ...] = ()
+    """What the person should know about the result; not part of the result file."""
 
 
 def check_output_path(board: Path, out: Path, overwrite_copy: bool) -> None:
@@ -213,6 +216,7 @@ def build_body(
         "skipped_rules": dict(sorted(res.skipped_rules.items())),
         "routing_rules_worsened": False,
         "deterministic": res.deterministic,
+        **({"notes": list(res.notes)} if res.notes else {}),
     }
 
 
@@ -229,6 +233,7 @@ def place_board(
     keep_routing: bool = False,
     split_edge_tabs_in_copy: bool = False,
     patterns: str = "rigid",
+    on_recorder: Callable[[Recorder], None] | None = None,
 ) -> PlaceOutcome:
     """Place ``board`` and write the patched copy ``out``, the result file and optionally the move log.
 
@@ -236,7 +241,8 @@ def place_board(
     fills of the nets whose parts moved (the old copper no longer fits the new placement); the result lists
     what was removed. ``keep_routing`` keeps the old copper in the copy and needs ``move_routed``.
     ``split_edge_tabs_in_copy`` cuts the board edge between the ends of every edge tab that sits on it, in the
-    copy only, so the tab closes the outline in KiCad; the result lists what was cut (``edge_splits``)."""
+    copy only, so the tab closes the outline in KiCad; the result lists what was cut (``edge_splits``).
+    ``on_recorder`` receives the run's recorder, for progress reports."""
     t_begin = time.monotonic()
     cfg = config or PlaceConfig()
     check_output_path(board, out, overwrite_copy)
@@ -257,7 +263,19 @@ def place_board(
     cfg, pattern_notes = with_pattern_bodies(static, start, intent_doc, cfg, patterns)
     t0 = time.monotonic()
     clock = time.monotonic if cfg.time_cap_s is not None else None
-    res = place(static, start, routing, intent_doc, fab_doc, rs, facts, cfg, clock=clock, started=t_begin)
+    res = place(
+        static,
+        start,
+        routing,
+        intent_doc,
+        fab_doc,
+        rs,
+        facts,
+        cfg,
+        clock=clock,
+        started=t_begin,
+        on_recorder=on_recorder,
+    )
     wall = time.monotonic() - t0
     before = lint(static, start, routing, intent_doc, fab_doc, rs, facts=facts)
     removed: dict[str, dict[str, int]] = {}
@@ -299,7 +317,25 @@ def place_board(
     log = res.recorder.move_log_bytes()
     if moves_path is not None:
         moves_path.write_bytes(log)
-    return PlaceOutcome(doc, out, rp, log, patched, pattern_notes)
+    warnings = _decap_warnings(after["body"]) if cfg.mode == "scratch" else ()
+    return PlaceOutcome(doc, out, rp, log, patched, pattern_notes, warnings)
+
+
+def _decap_warnings(report_body: Mapping[str, Any]) -> tuple[str, ...]:
+    """One warning naming the capacitors PROX-DECAP left out because no supply pin is within its reach."""
+    refs = [
+        str(ref)
+        for u in report_body["summary"]["unknowns"]
+        if u["kind"] == "decap_out_of_reach"
+        for ref in u.get("refs", ())
+    ]
+    if not refs:
+        return ()
+    names = ", ".join(dict.fromkeys(refs))
+    return (
+        f"PROX-DECAP did not judge {names}: no supply pin within reach. Declare their ICs as PROX-DECAP "
+        "targets in the intent (the planner suggests them from the netlist), approve them and place again.",
+    )
 
 
 def _tab_ends(
@@ -368,6 +404,8 @@ def summary_text(doc: Mapping[str, Any]) -> str:
             f"  routing removed in the copy ({len(r['removed_by_net'])} nets): {t['tracks']} tracks, "
             f"{t['vias']} vias, {t['zone_fills']} zone fills"
         )
+    for note in b.get("notes", ()):
+        lines.append(f"  note: {note}")
     for u in b["unplaceable"]:
         lines.append(f"  unplaceable {u['ref']}: {u['reason']}")
     return "\n".join(lines) + "\n"

@@ -1,7 +1,7 @@
 {
   "by_rule": {
     "count": 0,
-    "instances_checked": 37,
+    "instances_checked": 41,
     "instances_fired": 0,
     "magnitude": 0.0
   },
@@ -13,7 +13,7 @@
         "value": false
       },
       "exempt_markers": {
-        "source": "mechanical parts, fiducials, unnamed REF** placeholders and parts with no netted pad carry no electrical placement; about 14 of 84 overlaps on 15 public boards involved one",
+        "source": "mechanical parts, fiducials, unnamed REF** placeholders and parts with no netted pad carry no electrical placement; about 14 of 84 overlaps on 15 public boards involved one; except mounting holes, whose courtyard is the screw clearance",
         "value": true
       },
       "min_area_nm2": {

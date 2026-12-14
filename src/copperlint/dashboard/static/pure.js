@@ -171,7 +171,7 @@ export function controlsState(info, ctx = {}) {
   return {
     select: reachable ? yes : no(live ? why("") : needsLive),
     pause: readOnly ? no(readOnlyWhy) : info.agents?.paused ? no(t("ctl.already-paused", "Already paused")) : yes,
-    resume: readOnly ? no(readOnlyWhy) : info.agents?.paused || info.agents?.escalated ? yes : no(t("ctl.not-paused", "Agents are not paused")),
+    resume: readOnly ? no(readOnlyWhy) : info.agents?.paused || info.agents?.escalated || info.agents?.limits_hit ? yes : no(t("ctl.not-paused", "Agents are not paused")),
     commit: txn ? yes : no(noTxn),
     rollback: txn ? yes : no(noTxn),
     revert: !live ? no(needsLive) : !(info.checkpoints || []).length ? no(t("ctl.no-checkpoints", "No checkpoints yet")) : yes,
@@ -218,6 +218,11 @@ const clip = (s, n = 160) => (typeof s === "string" && s.length > n ? `${s.slice
 
 /** One line of the action log from an SSE event (null when it needs none) or a /log entry. */
 export function logLine(type, d) {
+  const line = eventLine(type, d);
+  return line && d.note ? `${line} ${t("pending.log-note", "(note: {note})", { note: clip(d.note, 200) })}` : line;
+}
+
+function eventLine(type, d) {
   const who = d.actor ? `${d.actor} ` : "";
   switch (type) {
     case "step":
@@ -231,6 +236,8 @@ export function logLine(type, d) {
     case "command":
       return t("log.command", "queued command {n} {status}{error}", { n: d.n, status: d.status, error: d.error ? `: ${clip(d.error)}` : "" });
     case "agents":
+      if (d.limit) return t("limits.log-hit", "{actor} reached the limit {which} ({value})", { actor: d.limit.actor, which: d.limit.which, value: d.limit.value });
+      if (d.approve_commits !== undefined) return d.approve_commits ? t("pending.log-on", "you approve agent commits now") : t("pending.log-off", "agent commits no longer wait for you");
       return d.paused ? t("log.agents-paused", "agents paused") : d.escalated ? t("log.agent-escalated", "agent escalated{reason}", { reason: d.reason ? `: ${clip(d.reason)}` : "" }) : t("log.agents-resumed", "agents resumed");
     case "job":
       return t("log.job", "job {job} ({kind}) {status}", { job: d.job, kind: d.kind, status: d.status });
@@ -315,10 +322,12 @@ export function reduce(model, type, d, now = "") {
       break;
     case "txn":
       if (info) {
-        info.txn = d.state === "open" ? { id: d.id, owner: d.owner, steps: info.txn?.steps ?? 0, state: "open" } : null;
+        info.txn = d.state === "open" || d.state === "pending" ? { id: d.id, owner: d.owner, steps: info.txn?.steps ?? 0, state: d.state } : null;
       }
       effects.push("state");
-      if (d.state === "rolled_back") effects.push(`toast:${t("toast.rolled-back", "Transaction rolled back (HARD count rose).")}`);
+      if (d.state === "pending") effects.push(`toast:${t("pending.toast-waiting", "An agent commit waits for your decision.")}`);
+      else if (d.state === "rolled_back" && d.reason === "person_rejected") effects.push(`toast:${t("pending.toast-rejected", "Commit rejected; the changes were undone.")}`);
+      else if (d.state === "rolled_back") effects.push(`toast:${t("toast.rolled-back", "Transaction rolled back (HARD count rose).")}`);
       break;
     case "step":
       if (info?.txn) info.txn.steps = (info.txn.steps ?? 0) + 1;
@@ -328,7 +337,13 @@ export function reduce(model, type, d, now = "") {
       if (mine) model.busy = d.busy ? d.operation || "busy" : null;
       break;
     case "agents":
-      if (info) info.agents = { ...info.agents, paused: !!d.paused, escalated: !!d.escalated };
+      if (info) {
+        info.agents = { ...info.agents, paused: !!d.paused, escalated: !!d.escalated };
+        if (d.approve_commits !== undefined) info.agents.approve_commits = d.approve_commits;
+        if (d.limit) info.agents.limits_hit = { ...info.agents.limits_hit, [d.limit.actor]: { which: d.limit.which, value: d.limit.value } };
+        else if (!d.paused && !d.escalated && d.approve_commits === undefined) delete info.agents.limits_hit;
+      }
+      if (d.limit || d.approve_commits !== undefined) effects.push("state");
       break;
     case "overlays":
       if (info) info.overlays = { ...info.overlays, layer: d.layer, count: d.count, stale: !!d.stale, ...(Array.isArray(d.layers) ? { layers: d.layers } : {}), ...("suggested" in d ? { suggested: d.suggested } : {}), ...("auto" in d ? { auto: !!d.auto } : {}) };
@@ -344,7 +359,8 @@ export function reduce(model, type, d, now = "") {
       if (mine) effects.push("flow");
       break;
     case "assembly":
-      if (info) info.assembly = { plan_hash: d.plan_hash ?? null, current: d.current ?? null, counts: d.counts || {}, needs_person: !!d.needs_person };
+      // a change of holds or locks alone says nothing about the run
+      if (info && !d.holds) info.assembly = { plan_hash: d.plan_hash ?? null, current: d.current ?? null, counts: d.counts || {}, needs_person: !!d.needs_person };
       if (mine) effects.push("assembly");
       break;
     case "command": {
@@ -639,13 +655,14 @@ export function errorText(err) {
 export function resultText(kind, res) {
   if (res?.queued) return t("result.queued", "Queued behind a busy KiCad (command {command})", { command: res.command });
   switch (kind) {
+    case "accept":
     case "commit":
     case "rollback":
     case "revert": {
       if (res?.rollback) return t("result.hard-rose", "HARD count rose ({before} to {after}): rolled back", { before: res.hard_before, after: res.hard_after });
       if (res?.committed === false) return t("result.nothing-to-commit", "Nothing to commit");
       const delta = res?.hard_before != null ? ` (HARD ${res.hard_before} to ${res.hard_after})` : "";
-      if (kind === "commit") return t("result.committed", "Committed{delta}", { delta });
+      if (kind === "commit" || kind === "accept") return t("result.committed", "Committed{delta}", { delta });
       return kind === "rollback" ? t("result.rolled-back", "Rolled back{delta}", { delta }) : t("result.reverted", "Reverted{delta}", { delta });
     }
     case "select":
@@ -1511,6 +1528,7 @@ export function asmStepText(res) {
   }
   const step = res.step_id ?? "";
   if (res.result === "committed") return (res.moved ? t("asm.step.committed-moved", "Step {step} committed ({moved} part(s) moved)", { step, moved: res.moved }) : t("asm.step.committed", "Step {step} committed", { step })).replace("  ", " ");
+  if (res.result === "pending") return t("pending.step", "Step {step} waits for you to accept its commit", { step }).replace("  ", " ");
   if (res.result === "rolled_back") return t("asm.step.rolled-back", "Step {step} rolled back: the HARD count would have risen", { step }).replace("  ", " ");
   if (res.result === "skipped") return t("asm.step.skipped", "Step {step} skipped", { step }).replace("  ", " ");
   return t("common.done", "Done");
@@ -1576,4 +1594,367 @@ export function asmEscalationFocus(d, seen) {
   if (!focus) return null;
   const key = `${d.plan_hash}|${d.current}`;
   return seen === key ? null : { key, focus };
+}
+
+// ---- plan tab -----------------------------------------------------------------------------------------------
+// Rows of the daemon's `tree` view: groups {t:"c", id, parent, ...}, parts {t:"p", key|sid, ref, in, ...}, and,
+// in the pool only, header rows {t:"h", id, label, n} with their parts carrying `under`.
+
+export const planRowId = (r) => (r.t === "p" ? r.key ?? r.sid : r.id);
+const planParentId = (r) => (r.t === "c" ? r.parent ?? null : r.t === "p" ? r.under ?? r.in ?? null : null);
+
+/**
+ * The visible rows of a tree, depth first, each with `rid`, `pid`, `level`, `setsize`, `posinset`, `expandable` and
+ * `expanded`. A part with no group is not part of a tree. `filter(row)` keeps a row and every group above it.
+ */
+export function planTreeRows(rows, { collapsed = new Set(), showParts = true, filter } = {}) {
+  const groups = new Map(rows.filter((r) => r.t !== "p").map((r) => [r.id, r]));
+  const roots = [];
+  const kids = new Map();
+  for (const r of rows) {
+    const pid = planParentId(r);
+    if (pid !== null && groups.has(pid)) {
+      if (!kids.has(pid)) kids.set(pid, []);
+      kids.get(pid).push(r);
+    } else if (r.t !== "p") roots.push(r);
+  }
+  let kept = null;
+  if (filter) {
+    kept = new Set();
+    for (const r of rows) {
+      if (!filter(r)) continue;
+      for (let n = r; n && !kept.has(n); n = groups.get(planParentId(n))) kept.add(n);
+    }
+  }
+  const out = [];
+  const seen = (list) => (kept ? list.filter((r) => kept.has(r)) : list);
+  const shown = (list) => (showParts ? seen(list) : seen(list).filter((r) => r.t !== "p"));
+  const walk = (list, level, pid) => {
+    list.forEach((r, i) => {
+      const rid = planRowId(r);
+      const under = r.t === "p" ? [] : shown(kids.get(rid) ?? []);
+      const expandable = under.length > 0;
+      const expanded = expandable && !collapsed.has(rid);
+      out.push({ ...r, rid, pid, level, setsize: list.length, posinset: i + 1, expandable, expanded });
+      if (expanded) walk(under, level + 1, rid);
+    });
+  };
+  walk(shown(roots), 1, null);
+  return out;
+}
+
+/** The part ids of a group and of every group below it, in row order. */
+export function planGroupParts(rows, id) {
+  const inside = new Set([id]);
+  for (const r of rows) if (r.t === "c" && inside.has(r.parent)) inside.add(r.id); // rows come in pre-order
+  return rows.filter((r) => r.t === "p" && inside.has(r.in)).map(planRowId);
+}
+
+/** The ids of every group (or pool header) above the given parts. */
+export function planAncestors(rows, partIds) {
+  const groups = new Map(rows.filter((r) => r.t !== "p").map((r) => [r.id, r]));
+  const out = new Set();
+  for (const r of rows) {
+    if (r.t !== "p" || !partIds.has(planRowId(r))) continue;
+    for (let n = groups.get(planParentId(r)); n && !out.has(n.id); n = groups.get(planParentId(n))) out.add(n.id);
+  }
+  return out;
+}
+
+/** Does a row hold the filter text? */
+export function planMatch(row, text, sheetName = (id) => id) {
+  const q = String(text ?? "").trim().toLowerCase();
+  if (!q) return true;
+  const fields = row.t === "c" ? [row.id, row.label, row.kind, row.domain]
+    : row.t === "p" ? [row.ref, row.value, row.fp, row.pkg, row.sheet ? sheetName(row.sheet) : "", row.tie, row.via, row.reason, typeof row.ok === "string" ? row.ok : ""]
+      : [row.label];
+  return fields.some((f) => String(f ?? "").toLowerCase().includes(q));
+}
+
+const planKindNames = () => ({
+  ic: t("plan.pool.kind.ic", "IC"), cap: t("plan.pool.kind.cap", "Capacitors"), res: t("plan.pool.kind.res", "Resistors"),
+  ind: t("plan.pool.kind.ind", "Inductors and ferrites"), conn: t("plan.pool.kind.conn", "Connectors"), xtal: t("plan.pool.kind.xtal", "Crystals"),
+  diode: t("plan.pool.kind.diode", "Diodes"), transistor: t("plan.pool.kind.transistor", "Transistors"), other: t("plan.pool.kind.other", "Other"),
+});
+
+/**
+ * The pool: the parts in no group under header rows, `by` sheet, kind, value or package. Board-only parts have a
+ * bucket of their own, the last one.
+ */
+export function planPool(rows, sheets = [], { by = "sheet", text = "" } = {}) {
+  const names = new Map(sheets.map((s) => [s.sheet, s.name || s.sheet]));
+  const rank = new Map(sheets.map((s, i) => [s.sheet, i]));
+  const sheetName = (id) => names.get(id) ?? id;
+  const kinds = planKindNames();
+  const buckets = new Map();
+  for (const r of rows) {
+    if (r.t !== "p" || r.in || !planMatch(r, text, sheetName)) continue;
+    const boardOnly = String(planRowId(r)).startsWith("fp:") || (by === "sheet" && !r.sheet);
+    let key;
+    let label;
+    if (boardOnly) [key, label] = ["", t("plan.pool.board-only", "Only on the board")];
+    else if (by === "kind") [key, label] = [partKind(r.ref), kinds[partKind(r.ref)]];
+    else if (by === "value") [key, label] = [r.value ?? "", r.value || t("plan.pool.no-value", "No value")];
+    else if (by === "package") [key, label] = [r.fp ?? r.pkg ?? "", r.fp || r.pkg || t("plan.pool.no-package", "No footprint name")];
+    else [key, label] = [r.sheet, sheetName(r.sheet)];
+    const id = boardOnly ? "board-only" : `${by}:${key}`;
+    if (!buckets.has(id)) buckets.set(id, { id, label, order: rank.get(r.sheet) ?? sheets.length, parts: [] });
+    buckets.get(id).parts.push(r);
+  }
+  const last = (b) => (b.id === "board-only" ? 1 : 0);
+  const list = [...buckets.values()].sort((a, b) => last(a) - last(b)
+    || (by === "sheet" ? a.order - b.order : String(a.label).localeCompare(String(b.label), "en", { numeric: true })));
+  return list.flatMap((b) => [{ t: "h", id: b.id, label: b.label, n: b.parts.length }, ...b.parts.map((p) => ({ ...p, under: b.id }))]);
+}
+
+/**
+ * The picks after a click or a pick key on `id`: plain picks that row only (or unpicks it when it is the only one),
+ * ctrl toggles it, shift takes the range from the anchor over `visibleIds` (added to the picks with ctrl).
+ */
+export function planPick(picks, id, { shift = false, ctrl = false } = {}, visibleIds = [], anchor = null) {
+  const old = new Set(picks);
+  const from = visibleIds.indexOf(anchor);
+  const to = visibleIds.indexOf(id);
+  if (shift && from >= 0 && to >= 0) {
+    const range = visibleIds.slice(Math.min(from, to), Math.max(from, to) + 1);
+    return { picks: new Set(ctrl ? [...old, ...range] : range), anchor };
+  }
+  if (ctrl) {
+    if (!old.delete(id)) old.add(id);
+    return { picks: old, anchor: id };
+  }
+  return { picks: new Set(old.size === 1 && old.has(id) ? [] : [id]), anchor: id };
+}
+
+/** The selection bar's text. `sel` = {source: "here" | "kicad", parts, groups, at}. */
+export function planSelectionText(sel) {
+  const parts = sel?.parts ?? 0;
+  const groups = sel?.groups ?? 0;
+  if (!parts && !groups) return t("plan.bar.none", "Nothing picked");
+  const what = [
+    parts ? (parts === 1 ? t("plan.bar.part-one", "1 part") : t("plan.bar.parts", "{n} parts", { n: parts })) : "",
+    groups ? (groups === 1 ? t("plan.bar.group-one", "1 group") : t("plan.bar.groups", "{n} groups", { n: groups })) : "",
+  ].filter(Boolean).join(", ");
+  return sel.source === "kicad" ? t("plan.bar.kicad", "Selected in KiCad: {what}, at {at}", { what, at: sel.at ?? "-" }) : t("plan.bar.here", "Picked here: {what}", { what });
+}
+
+/** The counts line of the tree view's head. */
+export function planCounts(head) {
+  const c = head?.counts;
+  if (!c) return "";
+  return t("plan.msg.counts", "Groups: {clusters}. Parts: {parts}, in groups {grouped}, not in a group {loose}, left out on purpose {accepted}.", {
+    clusters: c.clusters ?? 0, parts: c.parts ?? 0, grouped: c.grouped ?? 0, loose: c.loose ?? 0, accepted: c.accepted ?? 0,
+  });
+}
+
+// ---- plan tab: editing ---------------------------------------------------------------------------------------
+// Each gesture of the Plan tab as the ops it sends (`propose_assembly`). Members are part keys.
+
+export const PLAN_CHUNK = 60;
+export const PLAN_KINDS = [
+  "block", "power", "clock", "analog_fe", "converter", "reference", "digital", "connector", "glue", "protection",
+  "switch", "relay", "driver", "indicator", "passive_network",
+];
+export const PLAN_DOMAINS = ["analog", "digital", "power", "mixed"];
+
+const planChunks = (list, n = PLAN_CHUNK) => Array.from({ length: Math.ceil(list.length / n) }, (_, i) => list.slice(i * n, (i + 1) * n));
+const planMoves = (ids, to) => planChunks(ids).map((members) => ({ op: "move_members", members, to }));
+const planGroups = (rows) => new Map(rows.filter((r) => r.t === "c").map((r) => [r.id, r]));
+const planParts = (rows) => new Map(rows.filter((r) => r.t === "p").map((r) => [planRowId(r), r]));
+
+/** A group and every group below it. */
+export function planSubtree(rows, id) {
+  const inside = new Set([id]);
+  // group rows come parents first, so one pass is enough
+  for (const r of rows) if (r.t === "c" && inside.has(r.parent)) inside.add(r.id);
+  return inside;
+}
+
+/** The picks without what already travels with a picked group: {clusters: topmost ids, parts: ids outside them}. */
+function planTop(rows, picks) {
+  const groups = planGroups(rows);
+  const parts = planParts(rows);
+  const picked = new Set((picks?.clusters ?? []).filter((id) => groups.has(id)));
+  const under = (id) => {
+    for (let n = id; n; n = groups.get(n)?.parent) if (picked.has(n)) return true;
+    return false;
+  };
+  return {
+    clusters: [...picked].filter((id) => !under(groups.get(id).parent)),
+    parts: [...new Set(picks?.parts ?? [])].filter((id) => parts.has(id) && !under(parts.get(id).in)),
+  };
+}
+
+export const planSlug = (text) => String(text ?? "").toLowerCase().replace(/[^a-z0-9_.:]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);
+
+/** A free group id from the label, else from the first part's reference. */
+export function planNewId(rows, label, firstRef = "") {
+  const taken = planGroups(rows);
+  const stem = `g-${planSlug(label) || planSlug(firstRef) || "group"}`;
+  let id = stem;
+  for (let n = 2; taken.has(id); n++) id = `${stem}-${n}`;
+  return id;
+}
+
+export const planFirstRef = (rows, picks) => planParts(rows).get(picks?.parts?.[0])?.ref ?? "";
+
+/** A new group from the picks: parts in other groups go to the pool first, picked groups become its children. */
+export function planNewGroupOps(rows, { id, label = "", kind = "block", domain = null, parent = null }, picks) {
+  const top = planTop(rows, picks);
+  if (!top.parts.length && !top.clusters.length) return [];
+  const parts = planParts(rows);
+  const grouped = top.parts.filter((p) => parts.get(p).in);
+  const [first = [], ...rest] = planChunks(top.parts);
+  const add = { op: "add", id, parent, kind, members: first };
+  const children = top.clusters.slice(0, PLAN_CHUNK);
+  if (children.length) add.children = children;
+  const fields = { ...(label ? { label } : {}), ...(domain ? { domain } : {}) };
+  return [
+    ...planMoves(grouped, null),
+    add,
+    ...rest.map((members) => ({ op: "move_members", members, to: id })),
+    ...top.clusters.slice(PLAN_CHUNK).map((cluster) => ({ op: "set_parent", cluster, parent: id })),
+    ...(Object.keys(fields).length ? [{ op: "set", cluster: id, fields }] : []),
+  ];
+}
+
+/** Picked groups under `to` and picked parts into it (`to` null: groups to the top level, parts to the pool). */
+export function planMoveOps(rows, picks, to) {
+  const top = planTop(rows, picks);
+  const groups = planGroups(rows);
+  const parts = planParts(rows);
+  return [
+    ...top.clusters.filter((id) => id !== to && (groups.get(id).parent ?? null) !== to).map((cluster) => ({ op: "set_parent", cluster, parent: to })),
+    ...planMoves(top.parts.filter((id) => (parts.get(id).in ?? null) !== to), to),
+  ];
+}
+
+/** `set` with the fields of `next` that differ from the row; `note` is not in the rows, so only a new one is sent. */
+export function planEditOps(row, next) {
+  const fields = {};
+  for (const name of ["label", "kind", "domain", "region", "slack_mm"]) {
+    if (name in next && (next[name] ?? null) !== (row[name] ?? (name === "label" ? "" : null))) fields[name] = next[name];
+  }
+  if (next.note) fields.note = next.note;
+  return Object.keys(fields).length ? [{ op: "set", cluster: row.id, fields }] : [];
+}
+
+/** One place up (-1) or down (+1) among the siblings; equal orders renumber them 10, 20, ... */
+export function planOrderOps(rows, id, step) {
+  const groups = planGroups(rows);
+  const row = groups.get(id);
+  if (!row) return [];
+  const sibs = [...groups.values()].filter((r) => (r.parent ?? null) === (row.parent ?? null));
+  const at = sibs.findIndex((r) => r.id === id);
+  const to = at + step;
+  if (to < 0 || to >= sibs.length) return [];
+  const distinct = sibs.every((r, i) => i === 0 || (r.order ?? 0) > (sibs[i - 1].order ?? 0));
+  const next = [...sibs];
+  [next[at], next[to]] = [next[to], next[at]];
+  const set = (cluster, order) => ({ op: "set", cluster, fields: { order } });
+  if (distinct) return [set(row.id, sibs[to].order ?? 0), set(sibs[to].id, row.order ?? 0)];
+  return next.map((r, i) => [r, (i + 1) * 10]).filter(([r, order]) => (r.order ?? 0) !== order).map(([r, order]) => set(r.id, order));
+}
+
+export const planMergeOps = (cluster, into) => [{ op: "merge_into", cluster, into }];
+export const planDissolveOps = (cluster, membersTo) => [{ op: "remove", cluster, members_to: membersTo }];
+
+/** Leave parts out of every group on purpose: those in a group go to the pool first. */
+export function planUnassignOps(rows, ids, reason = "") {
+  const parts = planParts(rows);
+  const known = ids.filter((id) => parts.has(id));
+  if (!known.length) return [];
+  return [
+    ...planMoves(known.filter((id) => parts.get(id).in), null),
+    ...planChunks(known, 500).map((members) => ({ op: "set_unassigned", members, ok: true, ...(reason ? { reason } : {}) })),
+  ];
+}
+
+export function planUnmarkOps(rows, ids) {
+  const parts = planParts(rows);
+  return planChunks(ids.filter((id) => parts.get(id)?.ok), 500).map((members) => ({ op: "set_unassigned", members, ok: false }));
+}
+
+/** What tells each group apart between two trees: its own fields and members, not what is derived from others. */
+function planSignatures(rows) {
+  const members = new Map();
+  for (const r of rows) if (r.t === "p" && r.in) members.set(r.in, [...(members.get(r.in) ?? []), planRowId(r)]);
+  return new Map(rows.filter((r) => r.t === "c").map((r) => [r.id, JSON.stringify([
+    r.parent ?? null, r.label ?? "", r.kind, r.domain ?? null, r.region ?? null, r.order ?? 0, r.slack_mm ?? null,
+    r.seed ?? null, !!r.single, r.origin ?? null, (members.get(r.id) ?? []).sort(),
+  ])]));
+}
+
+/** Ids of the groups added, removed or changed between two trees. */
+export function planTreeDiff(oldRows, newRows) {
+  const a = planSignatures(oldRows);
+  const b = planSignatures(newRows);
+  return new Set([...a.keys(), ...b.keys()].filter((id) => a.get(id) !== b.get(id)));
+}
+
+/** The groups a step concerns: those its ops name and those it changed. */
+export function planTouched(ops, before, after) {
+  const out = planTreeDiff(before, after);
+  for (const op of ops) {
+    for (const id of [op.cluster, op.into, op.to, op.parent, op.id, ...(op.children ?? [])]) if (id) out.add(id);
+  }
+  return [...out].sort();
+}
+
+export const INTENT_KINDS = ["group", "anchor", "partition", "region", "keepout"];
+
+/** The kinds that have a shape, in the order of the toggles. */
+export function intentKinds(shapes) {
+  const found = new Set((shapes || []).map((s) => s.kind));
+  return INTENT_KINDS.filter((k) => found.has(k));
+}
+
+/** Path data of the approved-intent shapes on the picture, without the hidden kinds. */
+export function intentOnPicture(meta, shapes, width, hidden = new Set()) {
+  return (shapes || []).filter((s) => !hidden.has(s.kind)).map((s) => {
+    const pts = s.points_mm.map((p) => pointOnPicture(meta, p, width).map((v) => v.toFixed(2)).join(" "));
+    return { kind: s.kind, entry: s.entry, d: `M${pts.join("L")}${s.closed ? "Z" : ""}` };
+  });
+}
+
+
+// ---- agents: waiting commit, limits, confirm before send ---------------------------------------------------
+
+/** The names of the agent limits and their settings. */
+export const LIMIT_KEYS = Object.freeze(
+  Object.fromEntries(["max_steps", "max_wall_s", "max_chars", "stall_steps", "escalate_nonimproving", "escalate_rollbacks"].map((n) => [n, `agents.limits.${n}`])),
+);
+
+/** `{setting key: number}` of the limits form's texts, or null when one is not a whole number, 0 or more. */
+export function limitValues(texts) {
+  const out = {};
+  for (const [name, text] of Object.entries(texts)) {
+    const n = Number(text);
+    if (!String(text).trim() || !Number.isInteger(n) || n < 0 || !LIMIT_KEYS[name]) return null;
+    out[LIMIT_KEYS[name]] = n;
+  }
+  return out;
+}
+
+/** The card of the commit that waits for the person, from SessionInfo, or null when none waits. */
+export function pendingView(info) {
+  const p = info?.txn?.state === "pending" ? info.txn.pending : null;
+  if (!p) return null;
+  const refs = (list) => (list || []).join(", ");
+  const soft = (s) => (s?.soft_cost === undefined ? "?" : Number(s.soft_cost).toFixed(2));
+  const lines = [
+    t("pending.moved", "Moved: {refs}", { refs: refs(p.moved_refs) || "-" }),
+    t("pending.score", "HARD {before} to {after}; soft {softbefore} to {softafter}", { before: p.hard_before, after: p.hard_now, softbefore: soft(p.score_before), softafter: soft(p.score_now) }),
+  ];
+  if (p.note) lines.push(t("pending.note", "The agent's note: {note}", { note: p.note }));
+  if (p.moved_since_refs?.length) lines.push(t("pending.moved-since", "You moved {refs} since; they stay where you put them.", { refs: refs(p.moved_since_refs) }));
+  return { txn: p.txn, title: t("pending.title", "{owner} asks you to accept its commit", { owner: p.owner }), lines };
+}
+
+/** The texts of the dialog that asks before a chat message is sent. */
+export function sendPreview(doc) {
+  return {
+    note: t("send.note", "Nothing is sent yet. Send gives this to {endpoint}; Cancel sends nothing.", { endpoint: doc.endpoint }),
+    body: JSON.stringify(doc.body, null, 1),
+  };
 }

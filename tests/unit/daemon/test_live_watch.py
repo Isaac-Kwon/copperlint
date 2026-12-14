@@ -118,6 +118,11 @@ def test_disconnect_and_reattach(tmp_path: Path) -> None:
         s.close()
 
 
+def _held_cost(s: Any) -> float:
+    by_rule = s._report["body"]["summary"]["by_rule"]
+    return math.fsum(by_rule[r]["cost"] for r in s._routing_rules() if r in by_rule)
+
+
 def test_provisional_score_equals_the_exact_one(tmp_path: Path) -> None:
     opts = dataclasses.replace(FAST, provisional_after_s=0.0)
     s, backend, ev, _board = live_session(tmp_path, opts)
@@ -125,6 +130,7 @@ def test_provisional_score_equals_the_exact_one(tmp_path: Path) -> None:
         s.apply(_nudge("C2"), None, None, True, "agent:t")  # builds the evaluator
         s.preview(_nudge("C1"), None, False)
         uuid = uuid_of(s, "C1")
+        held_before = _held_cost(s)
         backend.user_edit(uuid, x=backend.pose(uuid).x + 1_500_000)
         prov = wait_for(lambda: [d for d in ev.of("state") if not d["exact"]], timeout=3.0)[-1]
         exact = wait_for(
@@ -133,7 +139,9 @@ def test_provisional_score_equals_the_exact_one(tmp_path: Path) -> None:
         a, b = prov["score"], exact[-1]["score"]
         assert prov["state_hash"] == exact[-1]["state_hash"]
         assert a["hard"] == b["hard"]
-        assert math.isclose(a["soft_cost"], b["soft_cost"], rel_tol=1e-6)
+        # copper-reading rules keep their last value until the exact lint: the part left its tracks
+        held_change = _held_cost(s) - held_before
+        assert math.isclose(a["soft_cost"] + held_change, b["soft_cost"], rel_tol=1e-6)
     finally:
         s.close()
 

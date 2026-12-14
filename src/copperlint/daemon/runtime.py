@@ -117,9 +117,17 @@ class Config:
     mcp_escalate_non_improving: int = 5
     mcp_escalate_rollbacks: int = 3
     mcp_structured_content: bool = True
+    agents_limits_max_steps: int = 0
+    """``[agents.limits]``: limits per agent and board session, on top of the MCP budgets; 0 is no limit."""
+    agents_limits_max_wall_s: int = 0
+    agents_limits_max_chars: int = 0
+    agents_limits_stall_steps: int = 0
     mcp_stage_profiles: str = "off"
     """``[mcp] stage_profiles``: ``off`` (every client lists every tool), ``connect`` (a client may ask for a
     stage tool set at connection) or ``dynamic`` (a client that names none follows the board's flow stage)."""
+    chat_confirm_send: bool = False
+    """``[chat] confirm_send``: the window shows what would be sent and asks before the first send of a board
+    session and before the first send to a new endpoint."""
     chat_stage_tools: bool = True
     """``[chat] stage_tools``: each chat role is offered only its stage's tools (within its permissions)."""
     chat_stage_models: dict[str, dict[str, Any]] = field(default_factory=lambda: {})

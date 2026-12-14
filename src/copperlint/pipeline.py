@@ -19,6 +19,7 @@ from jsonschema import Draft202012Validator
 
 from copperlint.core.model import BoardStatic, Placement, Routing
 from copperlint.data_files import data_dir
+from copperlint.intent.entries import without_rejected
 from copperlint.intent.facts import extract_facts
 from copperlint.io.component_loader import ComponentKnowledge
 from copperlint.io.facts_inputs import component_infos
@@ -153,12 +154,13 @@ def load_fab(spec: str | Path | None) -> dict[str, Any]:
 
 
 def load_intent(path: Path | Mapping[str, Any] | None) -> dict[str, Any]:
-    """An intent file, or an intent document already in memory (checked against the schema)."""
+    """An intent file, or an intent document already in memory (checked against the schema), without its
+    rejected entries. For readers only: a writer reads the file itself."""
     if path is None:
         return {"schema": "copperlint/intent@0", "attestations": []}
     if isinstance(path, Mapping):
-        return _validated(dict(path), "(in memory)", "intent")
-    return _load_document(path, "intent")
+        return without_rejected(_validated(dict(path), "(in memory)", "intent"))
+    return without_rejected(_load_document(path, "intent"))
 
 
 def default_ruleset() -> RuleSet:
@@ -239,7 +241,7 @@ def lint_model(
 ) -> Report:
     """Lint an in-memory board: facts from the provider, then the engine. No file access."""
     rs = ruleset if ruleset is not None else default_ruleset()
-    intent = intent_doc if intent_doc is not None else load_intent(None)
+    intent = without_rejected(intent_doc) if intent_doc is not None else load_intent(None)
     facts = (facts_provider or DEFAULT_FACTS_PROVIDER)(static, placement, routing, intent)
     return lint(
         static,

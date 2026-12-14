@@ -116,6 +116,10 @@ function settingText() {
         dynamic: t("settings.stage-profiles.dynamic", "Follow the flow: as On, and an agent connected without a profile sees the tools of the board's current stage"),
       },
     },
+    "chat.confirm_send": {
+      label: t("settings.confirm-send.label", "AI chat: ask before sending"),
+      help: t("settings.confirm-send.help", "On the first message of a board session and the first one to an endpoint not used before, the window shows what would be sent. Cancel sends nothing."),
+    },
     "window.open_in": {
       label: t("settings.open-in.label", "Open the copperlint window in"),
       help: t("settings.open-in.help", "Where the next window opens. Without the desktop app it is always the browser."),

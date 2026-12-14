@@ -1,0 +1,23 @@
+{
+  "by_rule": {
+    "cost": 0.0,
+    "count": 0,
+    "instances_checked": 1,
+    "instances_fired": 0
+  },
+  "rule": "PLACE-SPREAD",
+  "ruleset_entry": {
+    "params": {
+      "max_spread_ratio": {
+        "source": "(heuristic) just above the corpus 85th percentile 1.86 of outline area / sum of courtyard areas used by AREA, so a board that fits an outline of that size passes",
+        "value": 2.0
+      }
+    },
+    "priority": "P3",
+    "status": "ran",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 1.0
+  },
+  "violations": []
+}

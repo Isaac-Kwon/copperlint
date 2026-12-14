@@ -1,0 +1,27 @@
+{
+  "by_rule": {
+    "cost": 0.0,
+    "count": 0,
+    "instances_checked": 13,
+    "instances_fired": 0
+  },
+  "rule": "ROUTE-VIA",
+  "ruleset_entry": {
+    "params": {
+      "count_plane_nets": {
+        "source": "(heuristic) a plane net drops a via at every pad by design",
+        "value": false
+      },
+      "max_vias_per_connection": {
+        "source": "(heuristic) a connection on a 2-layer board seldom needs more than one down-and-up pair of vias",
+        "value": 2.0
+      }
+    },
+    "priority": "P3",
+    "status": "ran",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 1.0
+  },
+  "violations": []
+}

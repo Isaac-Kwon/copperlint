@@ -13,7 +13,7 @@ from copperlint.intent.lint import loads_intent
 ROOT = Path(__file__).resolve().parents[2]
 SCHEMAS = ROOT / "schemas"
 EXAMPLES = SCHEMAS / "examples"
-KINDS = ("facts", "intent", "fab", "report", "approval-policy", "flow", "flow-state", "assembly")
+KINDS = ("facts", "intent", "fab", "report", "approval-policy", "flow", "flow-state", "assembly", "route")
 
 
 def load_schema(kind: str) -> dict[str, Any]:
@@ -70,6 +70,7 @@ def test_report_body_hash_matches_canonical_body() -> None:
         "add_pour",
         "add_via",
         "add_part",
+        "route_net",
     ],
 )
 def test_routing_fix_actions_accepted(tool: str) -> None:

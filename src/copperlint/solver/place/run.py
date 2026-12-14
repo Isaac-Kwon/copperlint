@@ -9,14 +9,16 @@ from typing import Any
 
 from copperlint.core.model import BoardStatic, Placement, Routing
 from copperlint.core.units import mm_to_nm
+from copperlint.rules.builtin.hard_anchor import Anchor
 from copperlint.rules.registry import RuleSet
+from copperlint.solver.evaluate import HardFindings
 from copperlint.solver.place.anneal import _better, anneal  # pyright: ignore[reportPrivateUsage]
 from copperlint.solver.place.config import PlaceConfig
-from copperlint.solver.place.constraints import Constraints, build_constraints
+from copperlint.solver.place.constraints import Constraints, build_constraints, on_edge
 from copperlint.solver.place.edge_tabs import off_edge_rows, tab_site
 from copperlint.solver.place.evaluator import Key, Pose
 from copperlint.solver.place.explain import Recorder, StageRecord
-from copperlint.solver.place.geom import Shapes, outline_box
+from copperlint.solver.place.geom import Box, Shapes, outline_box
 from copperlint.solver.place.groups import Group, derive
 from copperlint.solver.place.initial import initial_stage
 from copperlint.solver.place.legalise import fence_strays, legalise
@@ -51,6 +53,34 @@ class PlaceResult:
     moved: tuple[int, ...] = field(default=())
     packed: tuple[int, ...] = field(default=())
     """Rows of the groups a scratch run packed (movable members only): what ``lock_packed_groups`` locks."""
+    notes: tuple[str, ...] = ()
+    """Why the run fell back to earlier poses or moved nothing, in plain words (empty otherwise)."""
+
+
+def _into_span(
+    cons: Constraints, shapes: Shapes, a: Anchor, ob: Box, x: int, y: int, rot: int, side: int
+) -> tuple[int, int]:
+    """``(x, y)`` moved along the anchor's edge so that the courtyard lies within the edge's span (centred
+    when it is longer than the edge); unchanged when it does already."""
+    assert a.row is not None
+    box = shapes.mount_box(a.row, x, y, rot, side)
+    if box is None:
+        return x, y
+    k = 0 if a.edge in ("N", "S") else 1
+    under, over = ob[k] - box[k], box[k + 2] - ob[k + 2]
+    if under <= 0 and over <= 0:
+        return x, y
+    v = x if k == 0 else y
+    snap, ceil, floor = (
+        (cons.snap_x, cons.ceil_x, cons.floor_x) if k == 0 else (cons.snap_y, cons.ceil_y, cons.floor_y)
+    )
+    if box[k + 2] - box[k] > ob[k + 2] - ob[k]:
+        v = snap(v + (under - over) // 2)
+    elif under > 0:
+        v = ceil(v + under)
+    else:
+        v = floor(v - over)
+    return (v, y) if k == 0 else (x, v)
 
 
 def snap_anchors(
@@ -77,16 +107,9 @@ def snap_anchors(
         if a.at is not None:
             x, y = a.at
         if a.edge is not None:
-            box = shapes.mount_box(r, x, y, rot, side)
-            if box is not None:
-                if a.edge == "N":
-                    y += (ob[1] - a.overhang) - box[1]
-                elif a.edge == "S":
-                    y += (ob[3] + a.overhang) - box[3]
-                elif a.edge == "W":
-                    x += (ob[0] - a.overhang) - box[0]
-                else:
-                    x += (ob[2] + a.overhang) - box[2]
+            x, y = on_edge(shapes, a, ob, x, y, rot, side)
+            if a.at is None:
+                x, y = _into_span(cons, shapes, a, ob, x, y, rot, side)
         if (x, y, rot) == obj.pose(r)[:3]:
             continue
         from copperlint.rules.base import Move
@@ -112,7 +135,7 @@ def snap_edge_tabs(obj: Objective, cons: Constraints, rec: Recorder) -> tuple[li
         if any(why in FROZEN_BY_USER for why in cons.reasons[r]):
             notes.append(f"{ref}: edge tab is off the board edge; not moved, part is locked or held")
             continue
-        if "anchor" in cons.reasons[r]:
+        if "anchor" in cons.reasons[r] or r in cons.slide:
             continue
         x, y, rot, side = obj.pose(r)
         site = tab_site(fps[r], outline, x, y, rot, side)
@@ -253,6 +276,7 @@ def place(
         tuple(
             sorted({r for g in groups if config.mode == "scratch" for r in g.members if not cons.frozen(r)})
         ),
+        tuple(out.notes),
     )
 
 
@@ -265,6 +289,11 @@ class StagesOut:
     unplaceable: list[tuple[int, str]]
     snapped: list[int]
     anchor_notes: list[str]
+    notes: list[str] = field(default_factory=lambda: [])
+
+
+def _score(key: Key) -> str:
+    return f"HARD {key[0]}, placement SOFT {key[2]:.2f}"
 
 
 def goto_poses(obj: Objective, poses: Sequence[Pose]) -> None:
@@ -319,6 +348,7 @@ def run_stages(
     snapped: list[int] = []
     anchor_notes: list[str] = []
     mode = config.mode
+    notes: list[str] = []
 
     def close(stopped: str = "converged") -> None:
         nonlocal inc_key, inc_shape, inc_poses, inc_strays
@@ -356,6 +386,10 @@ def run_stages(
         rec.begin("initial", obj, int(config.max_candidates * config.initial_share))
         initial_stage(obj, cons, shapes, mover, groups, facts, rec)
         if obj.key()[:2] > before_key[:2]:
+            notes.append(
+                f"the constructive start was undone: it gave {_score(obj.key())} "
+                f"against {_score(before_key)} before it"
+            )
             obj.set_poses(before)
             rec.records[-1].status = "rejected"
         close()
@@ -387,8 +421,23 @@ def run_stages(
     close(why)
     # incumbent
     if better(inc_strays, inc_key, inc_shape, len(fence_strays(obj, cons)), obj.key(), obj.shape()):
+        what = "the input positions" if inc_poses == start_poses else "the poses of an earlier stage"
+        notes.append(f"kept {what} ({_score(inc_key)}): the {mode} result scored worse ({_score(obj.key())})")
         (restore or obj.set_poses)(inc_poses)
-    return StagesOut(start_poses, key_before, unplaceable, snapped, anchor_notes)
+    if rec.exhausted:
+        why = {"budget": "the candidate budget was used up", "time_cap": "the time cap was reached"}
+        notes.append(f"the search stopped early: {why.get(rec.stop_reason(), 'the run was cancelled')}")
+    if obj.snapshot() == start_poses:
+        if not any(cons.movable(r) for r in range(obj.n)):
+            notes.append("nothing moved: every part is frozen (locked, held, anchored or out of scope)")
+        elif not notes:
+            notes.append("nothing moved: no stage found a pose that scores better than the input")
+    if unplaceable:
+        # the polish may have freed a part the legaliser gave up on: only parts still at fault are reported
+        left = {key for _rule, ids, _m in HardFindings(obj).findings() for key in ids}
+        strays = set(fence_strays(obj, cons))
+        unplaceable = [(r, why) for r, why in unplaceable if static.footprints[r].key in left or r in strays]
+    return StagesOut(start_poses, key_before, unplaceable, snapped, anchor_notes, notes)
 
 
 def _side_proposals(obj: Objective, cons: Constraints) -> list[tuple[int, float]]:
