@@ -240,7 +240,7 @@ fn set_title(app: &AppHandle, title: &str) {
 /// Load a launch link in the main window. `false`: the link was not for the current daemon.
 fn open_link(app: &AppHandle, link: &LaunchLink) -> bool {
     let state = shell(app);
-    let daemon = files::read_daemon(&state.paths).map(|info| as_daemon(&info));
+    let daemon = files::read_daemon(&state.paths).map(|info| as_daemon(&state, &info));
     let setting = files::read_host(&state.paths);
     let mode = Mode::Open {
         link_port: link.port,
@@ -280,11 +280,21 @@ fn open_link(app: &AppHandle, link: &LaunchLink) -> bool {
     true
 }
 
-fn as_daemon(info: &DaemonInfo) -> Daemon {
+fn as_daemon(state: &Shell, info: &DaemonInfo) -> Daemon {
+    let modified = |p: &std::path::Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    let own = state.sidecar.as_deref();
+    let stale = decide::stale(
+        &info.host,
+        &info.exe,
+        own,
+        own.and_then(modified),
+        modified(&state.paths.daemon()),
+    );
     Daemon {
         host: info.host.clone(),
         version: info.version.clone(),
         port: info.port,
+        stale,
     }
 }
 
@@ -402,7 +412,7 @@ fn flow(app: &AppHandle, mut mode: Mode) {
     loop {
         let setting = files::read_host(&state.paths);
         let info = client::healthy_daemon(&state.paths);
-        let daemon = info.as_ref().map(as_daemon);
+        let daemon = info.as_ref().map(|i| as_daemon(&state, i));
         let action = decide::decide(mode, setting, daemon.as_ref(), APP_VERSION);
         log::line(&format!("flow: {action:?}"));
         match (action, info) {
@@ -439,7 +449,18 @@ fn flow(app: &AppHandle, mut mode: Mode) {
             (Action::AskWindow, Some(info)) => return ask_app_window(app, &info),
             (Action::MismatchApp, Some(info)) => {
                 let l = lang(app);
-                let text = decide::mismatch_app_text(l, &info.host, &info.version, APP_VERSION);
+                let text = if decide::mismatch(
+                    setting,
+                    Some((&info.host, &info.version)),
+                    APP_VERSION,
+                )
+                .is_some()
+                {
+                    decide::mismatch_app_text(l, &info.host, &info.version, APP_VERSION)
+                } else {
+                    log::line("flow: the running daemon is another copy's or older than this app's program");
+                    i18n::stale_app_daemon(l).to_owned()
+                };
                 let labels = [
                     i18n::btn_switch_stop_start(l),
                     i18n::btn_open_browser(l),
