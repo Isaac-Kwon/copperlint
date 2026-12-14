@@ -166,7 +166,7 @@ class Session:
         )
         if stream is None:
             raise ValueError("the routing kernel does not support this input (more than 16 rule classes?)")
-        data: list[int] = np.frombuffer(stream, dtype=np.int64).tolist()
+        data: list[int] = np.frombuffer(stream, dtype=np.int64).tolist()  # pyright: ignore[reportUnknownMemberType]
         _fmt, iterations, used, overused, count = data[:5]
         if mode == 0:
             self.iterations_run, self.overused = iterations, overused
@@ -196,12 +196,13 @@ class Session:
         out: list[NetDone] = []
         for index, work in enumerate(self.nets):
             pins, conns = first[index]
-            for attempt in range(MAX_RETRIES + 1):
-                done, rejected = self._check(work, pins, conns)
-                if not rejected or attempt == MAX_RETRIES:
+            done, rejected = self._check(work, pins, conns)
+            for _ in range(MAX_RETRIES):
+                if not rejected:
                     break
                 self.retries += 1
                 ((pins, conns),) = self.run([index], 1)
+                done, rejected = self._check(work, pins, conns)
             self._add(work, done)
             out.append(done)
         return out

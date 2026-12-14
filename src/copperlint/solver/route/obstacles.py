@@ -59,12 +59,12 @@ def segment_mask(g: Grid, w: Window, a: Pt, b: Pt, width: int) -> Mask:
     dx, dy = float(b[0] - a[0]), float(b[1] - a[1])
     dd = dx * dx + dy * dy
     wx, wy = xs - a[0], ys - a[1]
-    t = np.clip((wx * dx + wy * dy) / dd, 0.0, 1.0) if dd else np.zeros((ys.size, xs.size))
+    t = np.clip((wx * dx + wy * dy) / dd, 0.0, 1.0) if dd else np.zeros((ys.size, xs.size))  # pyright: ignore[reportUnknownMemberType]
     dist = np.sqrt((wx - t * dx) ** 2 + (wy - t * dy) ** 2)
     half = width / 2.0
     mask: Mask = dist <= half - _BAND
     edge = (dist <= half + _BAND) & ~mask
-    for j, i in np.argwhere(edge).tolist():
+    for j, i in np.argwhere(edge).tolist():  # pyright: ignore[reportUnknownMemberType]
         p = (g.x0 + (w[2] + i) * g.p, g.y0 + (w[0] + j) * g.p)
         n, d = pt_seg_d2n(p, a, b)
         mask[j, i] = 4 * n <= width * width * d
@@ -113,8 +113,8 @@ def merge(target: Cells, hit: tuple[Window, Mask], value: int) -> None:
     """Block the cells of ``hit`` in the 2-D ``target`` for ``value`` (two different owners block all)."""
     (j0, j1, i0, i1), mask = hit
     cur = target[j0:j1, i0:i1]
-    new = np.where((cur == 0) | (cur == value), np.uint32(value), np.uint32(BLOCKED))
-    cur[...] = np.where(mask, new, cur)
+    new = np.where((cur == 0) | (cur == value), np.uint32(value), np.uint32(BLOCKED))  # pyright: ignore[reportUnknownMemberType]
+    cur[...] = np.where(mask, new, cur)  # pyright: ignore[reportUnknownMemberType]
 
 
 @dataclass(slots=True)

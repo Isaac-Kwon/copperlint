@@ -194,7 +194,7 @@ def route_grid_py(
             for layer in range(nl):
                 cover(vias, other, layer, offsets(VT, k, other, NO_DIR))
             cover(vias, other, nl, offsets(VV, k, other, NO_DIR))
-        stamp = np.unique(np.concatenate(parts)) if parts else np.zeros(0, dtype=np.int64)
+        stamp = np.unique(np.concatenate(parts)) if parts else np.zeros(0, dtype=np.int64)  # pyright: ignore[reportUnknownMemberType]
         return np.fromiter(sorted(used), dtype=np.int64), stamp
 
     results: list[list[_Conn]] = [[] for _ in range(n_nets)]
@@ -217,7 +217,7 @@ def route_grid_py(
                 mine = prints[net]
                 assert mine is not None
                 cells, stamp = mine
-                others = occ[cells].astype(np.int64) - np.isin(cells, stamp, assume_unique=True)
+                others = occ[cells].astype(np.int64) - np.isin(cells, stamp, assume_unique=True)  # pyright: ignore[reportUnknownMemberType]
                 over.update((cells[others > 0] % per_class).tolist())
             overused = len(over)
             if not over:
