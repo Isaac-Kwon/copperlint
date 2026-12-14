@@ -10,6 +10,7 @@ from typing import Any
 
 from copperlint.core.geometry import point_to_board
 from copperlint.rules.base import Move
+from copperlint.rules.builtin import prox_plane_home as ph
 from copperlint.rules.builtin._parts import is_mounting_hole
 from copperlint.solver.place.constraints import Constraints
 from copperlint.solver.place.explain import Recorder
@@ -123,6 +124,8 @@ def quadratic_targets(
         for u, _, _ in nets[n]:
             if u >= 0 and n not in by_unit.setdefault(u, []):
                 by_unit[u].append(n)
+    if ph.RULE_ID in obj.rule_ids:
+        _plane_ties(obj, cons, facts, units, unit_of, nets, weight, by_unit)
     ob = outline_box(obj.base.outline)
     cx, cy = (ob[0] + ob[2]) / 2.0, (ob[1] + ob[3]) / 2.0
     for _ in range(sweeps):
@@ -160,6 +163,37 @@ def quadratic_targets(
         y = min(max(round(pos[ui][1]), lo_y), hi_y)
         out[lead] = cons.project(lead, cons.snap_x(x), cons.snap_y(y))
     return out
+
+
+def _plane_ties(
+    obj: Objective,
+    cons: Constraints,
+    facts: Mapping[str, Any],
+    units: Sequence[tuple[int, tuple[int, ...]]],
+    unit_of: Mapping[int, int],
+    nets: dict[str, list[tuple[int, float, float]]],
+    weight: dict[str, float],
+    by_unit: dict[int, list[str]],
+) -> None:
+    """A part held by plane nets only is pulled to a pin of its IC as by a two-pin net. The pull acts on the
+    part's unit alone, so it does not drag the IC."""
+    static = obj.static
+
+    def pin(row: int, pad: int) -> tuple[int, float, float] | None:
+        x, y, rot, side = obj.pose(row)
+        px, py = point_to_board(static.footprints[row].pads[pad].at, x, y, rot, side)
+        if row in unit_of:
+            lead = units[unit_of[row]][0]
+            return (unit_of[row], float(px - obj.x[lead]), float(py - obj.y[lead]))
+        return (-1, float(px), float(py)) if cons.frozen(row) else None
+
+    for row, pad, ic, ic_pad in ph.home_pads(static, obj.intent, facts, obj.base.locked.tolist()):
+        own, home = pin(row, pad), pin(ic, ic_pad)
+        if own is None or home is None or own[0] < 0 or own[0] == home[0]:
+            continue
+        key = f"plane-home:{row}"
+        nets[key], weight[key] = [own, home], 1.0
+        by_unit.setdefault(own[0], []).append(key)
 
 
 def spread(

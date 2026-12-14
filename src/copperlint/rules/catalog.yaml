@@ -31,6 +31,8 @@ rules:
   - {id: CURRENT-WIDTH, tier: SOFT, stage: routing, milestone: M2, status: implemented}
   - {id: THERM-SEP, tier: SOFT, stage: placement, milestone: M2, status: implemented}
   - {id: AREA, tier: SOFT, stage: placement, milestone: M2, status: implemented}
+  - {id: PROX-PLANE-HOME, tier: SOFT, stage: placement, milestone: M4, status: implemented}
+  - {id: PLACE-SPREAD, tier: SOFT, stage: placement, milestone: M4, status: implemented}
   - {id: ORIENT, tier: SOFT, stage: placement, milestone: M2, status: implemented}
   - {id: TIMING-LEN, tier: HARD, stage: routing, milestone: M2, status: implemented}
   - {id: TIMING-DELAY, tier: SOFT, stage: routing, milestone: M4, status: implemented}
