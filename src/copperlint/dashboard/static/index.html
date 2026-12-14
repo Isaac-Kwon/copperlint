@@ -124,6 +124,7 @@
       <div id="tabs" role="tablist" aria-label="Details" data-i18n-aria-label="tabs.aria">
         <button role="tab" id="tab-flow" aria-controls="p-flow" aria-selected="false" tabindex="-1" type="button" data-i18n="tabs.flow">Flow</button>
         <button role="tab" id="tab-asm" aria-controls="p-asm" aria-selected="false" tabindex="-1" type="button" data-i18n="tabs.asm">Assembly</button>
+        <button role="tab" id="tab-plan" aria-controls="p-plan" aria-selected="false" tabindex="-1" type="button" data-i18n="tabs.plan">Plan</button>
         <button role="tab" id="tab-detail" aria-controls="p-detail" aria-selected="true" type="button" data-i18n="tabs.detail">Detail</button>
         <button role="tab" id="tab-log" aria-controls="p-log" aria-selected="false" tabindex="-1" type="button" data-i18n="tabs.log">Action log</button>
         <button role="tab" id="tab-history" aria-controls="p-history" aria-selected="false" tabindex="-1" type="button" data-i18n="tabs.history">History</button>
@@ -133,6 +134,7 @@
       </div>
       <div id="p-flow" role="tabpanel" aria-labelledby="tab-flow" tabindex="0" hidden></div>
       <div id="p-asm" role="tabpanel" aria-labelledby="tab-asm" tabindex="0" hidden>
+        <p id="asm-to-plan"><span data-i18n="plan.msg.asm-link">To change the grouping, use the Plan tab.</span> <button id="asm-to-plan-go" type="button" data-i18n="plan.msg.asm-go">Open the Plan tab</button></p>
         <section id="asm-head" aria-label="Plan" data-i18n-aria-label="asm.plan"></section>
         <section id="asm-progress" aria-label="Progress" data-i18n-aria-label="job.progress"></section>
         <section id="asm-step" aria-label="Current step" data-i18n-aria-label="asm.current"></section>
@@ -142,6 +144,49 @@
           <div id="asm-detail" aria-live="polite"></div>
         </section>
         <section id="asm-overlays" aria-label="Overlays" data-i18n-aria-label="ctl.group.overlays"></section>
+      </div>
+      <div id="p-plan" role="tabpanel" aria-labelledby="tab-plan" tabindex="0" hidden>
+        <p id="plan-nosession" class="muted" data-i18n="plan.msg.needs-session" hidden>The assembly plan needs a board session: open a board live from KiCad or offline.</p>
+        <div id="plan-start" hidden>
+          <p><span data-i18n="plan.start.none">There is no plan yet. Make one from the proposal in the Assembly tab.</span> <button id="plan-start-go" type="button" data-i18n="plan.start.go">Open the Assembly tab</button></p>
+        </div>
+        <div id="plan-bar" class="row-actions">
+          <span id="plan-bar-text" class="grow" role="status" aria-live="polite"></span>
+          <button id="plan-take" type="button" data-i18n="plan.bar.take">Take the KiCad selection</button>
+          <button id="plan-clear" type="button" data-i18n="plan.bar.clear">Clear</button>
+        </div>
+        <div id="plan-draftbar" hidden></div>
+        <div id="plan-body">
+          <section id="plan-left" aria-labelledby="plan-tree-title">
+            <h3 id="plan-tree-title" data-i18n="plan.tree.title">Plan</h3>
+            <div id="plan-tree-tools" class="row-actions">
+              <button id="plan-collapse" type="button" data-i18n="plan.tree.collapse">Collapse to groups</button>
+              <button id="plan-expand" type="button" data-i18n="plan.tree.expand">Expand to parts</button>
+              <input id="plan-filter" type="search" autocomplete="off" aria-label="Filter the plan" data-i18n-aria-label="plan.tree.filter" placeholder="Filter" data-i18n-placeholder="plan.tree.filter-hint">
+            </div>
+            <p id="plan-counts" class="muted"></p>
+            <p id="plan-tree-empty" class="muted" data-i18n="plan.tree.empty" hidden>The plan has no groups.</p>
+            <div id="plan-tree" class="plan-tree"></div>
+          </section>
+          <section id="plan-right" aria-labelledby="plan-pool-title">
+            <div id="plan-side" hidden></div>
+            <h3 id="plan-pool-title" data-i18n="plan.pool.title">Not in any group</h3>
+            <div class="row-actions">
+              <label class="lbl"><span data-i18n="plan.pool.by">Group by</span>
+                <select id="plan-pool-by">
+                  <option value="sheet" data-i18n="plan.pool.by-sheet">Sheet</option>
+                  <option value="kind" data-i18n="plan.pool.by-kind">Kind</option>
+                  <option value="value" data-i18n="plan.pool.by-value">Value</option>
+                  <option value="package" data-i18n="plan.pool.by-package">Package</option>
+                </select>
+              </label>
+              <input id="plan-pool-filter" type="search" autocomplete="off" aria-label="Filter the parts in no group" data-i18n-aria-label="plan.pool.filter" placeholder="Filter" data-i18n-placeholder="plan.tree.filter-hint">
+            </div>
+            <p id="plan-pool-empty" class="muted" data-i18n="plan.pool.empty" hidden>No part to show.</p>
+            <div id="plan-pool" class="plan-tree"></div>
+          </section>
+        </div>
+        <p id="plan-msg" class="muted" aria-live="polite"></p>
       </div>
       <div id="p-detail" role="tabpanel" aria-labelledby="tab-detail" tabindex="0"></div>
       <div id="p-log" role="tabpanel" aria-labelledby="tab-log" tabindex="0" hidden></div>
