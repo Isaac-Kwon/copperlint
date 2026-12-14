@@ -64,8 +64,9 @@ EDGES: Final = ("N", "E", "S", "W")
 MAX_DEPTH: Final = 8
 MAX_SLACK_MM: Final = 50
 TEXT_MAX: Final = 200
-PATTERN_TEXT_MAX: Final = 128
 """Longest member ``reason``, ``single_reason`` and ``unassigned_ok`` reason."""
+PATTERN_TEXT_MAX: Final = 128
+"""Longest cluster ``pattern`` and ``channel``."""
 NOTE_MAX: Final = 1000
 """Longest cluster ``note`` (a planner cites the documentation there)."""
 LABEL_MAX: Final = 60
