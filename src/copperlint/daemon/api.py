@@ -401,6 +401,7 @@ def _pause(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
 
 
 def _resume(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    s.logger.info("agents: resumed by window login %s", req.login_id or "-")
     return _result(_sess(s, m).resume_agents())
 
 
@@ -1059,7 +1060,7 @@ ROUTES: tuple[Route, ...] = (
     _r("POST", S + "/lint", _lint),
     _r("POST", S + "/select", _select),
     _r("POST", S + "/agents/pause", _pause),
-    _r("POST", S + "/agents/resume", _resume),
+    _r("POST", S + "/agents/resume", _resume, "window"),  # lifts a pause, an escalation and the limits
     _r("POST", S + "/txn/commit", _txn_commit),
     _r("POST", S + "/txn/rollback", _txn_rollback),
     _r("POST", S + "/revert", _revert),

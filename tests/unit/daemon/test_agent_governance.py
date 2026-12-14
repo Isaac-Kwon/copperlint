@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +23,10 @@ Live = tuple[Running, ModelBackend, str, tuple[str, str]]
 AGENT = "agent:a"
 
 
+SKEW = [0.0]
+"""Seconds the sessions' clock runs ahead, moved by the wall-time test."""
+
+
 def _serve(make_server: MakeServer, board: Path) -> Live:
     backend = ModelBackend(board)
 
@@ -37,6 +42,7 @@ def _serve(make_server: MakeServer, board: Path) -> Live:
             tmp_dir=ctx.paths.tmp_dir,
             options=FAST,
             config=ctx.config,
+            clock=lambda: time.monotonic() + SKEW[0],
             backend_factory=lambda: backend,
             job_registry=JobRegistry(),
         )
@@ -276,3 +282,67 @@ def test_a_note_is_logged_and_kept_in_history(live: Live) -> None:
     _apply(live, note="why I moved it")
     assert [e["note"] for e in _named(live, "step")] == ["why I moved it"]
     assert any(h.get("note") == "why I moved it" for h in _session(live).history())
+
+
+def test_the_daemon_token_may_not_resume_agents(live: Live) -> None:
+    run, _backend, sid, _auth = live
+    assert _ui(live, "/agents/pause", {}).status == 200
+    r = run.request("POST", f"/api/v1/sessions/{sid}/agents/resume", body={})
+    assert r.status == 403, r.body
+    assert _session(live).info()["agents"]["paused"] is True
+
+
+def test_wall_time_counts_neither_refused_writes_nor_waiting(live: Live) -> None:
+    SKEW[0] = 0.0
+    live[0].daemon.config.agents_limits_max_wall_s = 50
+    with pytest.raises(ServiceError) as exc:
+        _session(live).apply(_nudge("C1"), None, "sha256:other", False, AGENT, True)
+    assert exc.value.code == "stale_state"
+    SKEW[0] += 100
+    _apply(live)  # the refused write did not start the clock
+    _switch_on(live)
+    _apply(live)
+    SKEW[0] += 100
+    r = _ui(live, "/txn/accept", {"txn": _session(live).info()["txn"]["id"]})
+    assert r.status == 200, r.body
+    _apply(live)  # nor did the wait count
+    _session(live).rollback(AGENT)
+    SKEW[0] += 100
+    with pytest.raises(ServiceError) as exc:
+        _apply(live)
+    assert exc.value.details == {"which": "max_wall_s", "value": 50}
+
+
+def test_only_assembly_commits_reach_the_assembly_service(live: Live) -> None:
+    svc = _session(live)._assembly()  # pyright: ignore[reportPrivateUsage]
+    _switch_on(live)
+    _apply(live)
+    r = _ui(live, "/txn/accept", {"txn": _session(live).info()["txn"]["id"]})
+    assert r.status == 200, r.body
+    assert svc._settled == {} and svc._waiting == {}
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_the_plan_record_is_written_under_the_lock_and_may_fail(
+    unplaced: Live, monkeypatch: pytest.MonkeyPatch, fails: bool
+) -> None:
+    saved = _plan(unplaced)
+    _switch_on(unplaced)
+    before, out = _assemble_until_pending(unplaced)
+    svc = _session(unplaced)._assembly()  # pyright: ignore[reportPrivateUsage]
+    store = svc._store_for()  # pyright: ignore[reportPrivateUsage]
+    write, held = store.write, []
+
+    def spy(doc: dict[str, Any]) -> None:
+        held.append(svc.lock._is_owned())  # pyright: ignore[reportAttributeAccessIssue]
+        if fails:
+            raise OSError("disk full")
+        write(doc)
+
+    monkeypatch.setattr(store, "write", spy)
+    r = _ui(unplaced, "/txn/accept", {"txn": out["txn"]["id"]})
+    assert r.status == 200 and r.json()["committed"], r.body
+    assert held == [True]
+    info = _session(unplaced).info()
+    assert info["txn"] is None and info["state_hash"] == r.json()["state_hash"]
+    assert (_progress(saved()) == _progress(before)) is fails

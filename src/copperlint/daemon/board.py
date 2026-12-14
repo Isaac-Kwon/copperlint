@@ -391,6 +391,10 @@ class BoardSession:
         self._tx_note: str | None = None
         self._history_note: str | None = None
         self._asm_notes: dict[str, str | None] = {}
+        self._asm_txn: int | None = None
+        """The waiting commit when it is an assembly step's."""
+        self._wait_from: float | None = None
+        """When the waiting commit began to wait."""
         self._pending_release: tuple[str, ...] = ()
         """Holds a waiting assembly step ended: restored unless the person accepts it."""
         self._limit_steps: dict[str, int] = {}
@@ -1390,8 +1394,8 @@ class BoardSession:
         return int(getattr(self._config, attr, default))
 
     def _check_limits(self, actor: str) -> None:
-        now = self._clock()
-        since = self._limit_since.setdefault(actor, now)
+        now = self._clock() if self._wait_from is None else self._wait_from
+        since = self._limit_since.get(actor, now)  # starts at the first write that was applied
         for which, used in (
             ("max_steps", self._limit_steps.get(actor, 0)),
             ("max_wall_s", now - since),
@@ -1449,6 +1453,7 @@ class BoardSession:
     def _hold_tx(self, tx: Transaction, owner: str, note: str | None) -> CommitOutcome:
         assert self._session is not None
         outcome = tx.hold_for_approval(note)
+        self._wait_from = self._clock()
         live = self._session.known or self._session.live()
         self._history_note = note
         self._update_current(live, source="agent")
@@ -1505,7 +1510,11 @@ class BoardSession:
                 outcome = self._commit_tx(tx, "human:ui", accept=True, note=note)
             return self._commit_view(tx, outcome)
 
-        return self._call(run, HUMAN_PRIORITY)
+        out = self._call(run, HUMAN_PRIORITY)
+        svc = getattr(self, "_asm_service", None)
+        if svc is not None:  # on this thread: the plan is written under the assembly lock
+            svc.record_ready()
+        return out
 
     def reject_txn(self, txn: int, reason: str) -> JsonDict:
         def run() -> JsonDict:
@@ -1524,8 +1533,12 @@ class BoardSession:
         release, self._pending_release = self._pending_release, ()
         if release and not committed and self._session is not None:
             self._session.session_held.update(release)
+        if self._wait_from is not None:  # time waiting for the person is not an agent's wall time
+            waited, self._wait_from = self._clock() - self._wait_from, None
+            self._limit_since = {a: since + waited for a, since in self._limit_since.items()}
         svc = getattr(self, "_asm_service", None)
-        if svc is not None:
+        if svc is not None and txn == self._asm_txn:
+            self._asm_txn = None
             svc.settle(txn, committed)
 
     def _rolled_back(
@@ -1738,6 +1751,7 @@ class BoardSession:
         self._update_current(live, source="agent" if is_agent(actor) else "human")
         self._history_note = None
         if result.committed and is_agent(actor):
+            self._limit_since.setdefault(actor, self._clock())
             self._limit_steps[actor] = self._limit_steps.get(actor, 0) + 1
             if result.moved:
                 lower = score_view(self._report["body"]["summary"])["hard"] < hard_was
@@ -3305,7 +3319,7 @@ class BoardSession:
             waits = outcome is not None and outcome.pending
             ok = outcome is None or outcome.committed
             if waits:
-                self._pending_release = tuple(placed)
+                self._pending_release, self._asm_txn = tuple(placed), tx.id
             if placed and (ok or waits):
                 self._session.session_held.difference_update(placed)
                 if self._log is not None:
