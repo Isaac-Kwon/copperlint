@@ -1,6 +1,7 @@
 // Live mode of the copperlint window: one daemon session, one event stream. DOM code only; the rules of
 // what is enabled, how events fold into state and how a picture maps to the board live in pure.js.
 import { ApiError, createApi, openEvents } from "./api.js";
+import { t } from "./i18n.js";
 import { $, clear, dl, el } from "./dom.js";
 import { initTools, openTool } from "./tools.js";
 import { daemonHostResult, daemonView, settingsRows } from "./toolsview.js";
@@ -12,6 +13,10 @@ import {
   reduce, resultText, scoreView, selectedRowIds, sessionFromSearch, sessionLabel, sortViolations, trendLabel,
   trendSeries,
   ASM_REVIEW_KEY, asmAutoBody, asmCardView, asmEscalationFocus, asmProgressText, asmRows, asmTree, reviewOf, reviewView, shapesOnPicture, slackOp, slackText, stepCluster,
+} from "./pure.js";
+import {
+  DRAG_SLOP_PX, clampView, conditionOf, findingsByRef, fitSize, fitView, labelPlan, panBy, panToBoxes, partInfo, partKind,
+  pointOnPicture, viewHit, visibleParts, zoomAt,
 } from "./pure.js";
 
 const S = {
@@ -490,6 +495,7 @@ function selectRow(i, { follow = true } = {}) {
   renderTable();
   renderDetail();
   renderHits();
+  boardFollowSelection();
   $(`lrow-${S.selected}`)?.scrollIntoView({ block: "nearest" });
   const v = S.shown[S.selected];
   if (follow && $("l-auto").checked && v.id !== was && controlsState(info()).select.enabled) sendSelect({ violation_id: v.id }, false);
@@ -564,6 +570,37 @@ function renderDetail() {
 }
 
 // ---- rendering: pictures -----------------------------------------------------------------------------------
+// The board picture is a stage moved and scaled by the view (zoom, pan) in pure.js. The layers on it (part tints and
+// labels, finding marks, what the selected rule measured, hit boxes, assembly shapes) are drawn in the stage's own
+// pixels from the same transform, so they follow every zoom and pan exactly.
+
+const MARKS_KEY = "copperlint-board-marks";
+const LEGEND_KEY = "copperlint-board-legend";
+const B = {
+  view: { z: 1, tx: 0, ty: 0 },
+  size: { w: 0, h: 0 }, // the board at zoom 1
+  key: "", // session, side and frame of the loaded picture: a new one starts fitted
+  marks: true, // mark every part that has a finding
+  byRef: new Map(), // ref -> findings on it (of S.shown)
+  shownOf: null,
+  hover: "",
+  mx: null,
+  my: null,
+  over: false, // the pointer is over a button or the callout, not the board
+  drag: null,
+  raf: 0,
+  hoverRaf: 0,
+  cullTimer: 0,
+};
+const vpOf = () => ({ w: $("pic").clientWidth, h: $("pic").clientHeight });
+const picWidth = () => B.size.w * B.view.z;
+
+function svgEl(tag, attrs = {}, text = "") {
+  const n = document.createElementNS($("pic-parts").namespaceURI, tag);
+  for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, String(v));
+  if (text) n.textContent = text;
+  return n;
+}
 
 async function updatePictures() {
   const id = sid();
@@ -574,29 +611,100 @@ async function updatePictures() {
     img.hidden = true;
     img.removeAttribute("src");
     S.meta = null;
-    renderHits();
+    B.key = "";
+    layoutBoard();
     note.hidden = false;
-    note.textContent = "No board open.";
+    note.textContent = t("board.empty", "No board open. Choose a session above or start one from KiCad to see the board here.");
     return;
   }
   const h = (info()?.state_hash || "").slice(0, 12);
+  const side = $("b-side").value;
+  img.alt = t("board.alt", "Board view with violation markers");
   img.onerror = () => {
     img.hidden = true;
     note.hidden = false;
-    note.textContent = "The board picture is not available for this session.";
+    note.textContent = t("board.unavailable", "The board picture is not available for this session.");
+    layoutBoard();
   };
   img.onload = () => {
     img.hidden = false;
     note.hidden = true;
-    renderHits();
+    layoutBoard();
   };
-  img.src = api.boardSvgUrl(id, { side: $("b-side").value, width: 1400, v: h });
-  S.meta = null;
-  const meta = await guarded(api.boardMeta(id, $("b-side").value));
+  img.src = api.boardSvgUrl(id, { side, width: 1400, v: h });
+  if (!B.key.startsWith(`${id}|${side}|`)) S.meta = null; // a new session or side: the old boxes would not fit
+  const meta = await guarded(api.boardMeta(id, side));
   if (meta && id === sid()) {
     S.meta = meta;
-    renderHits();
+    layoutBoard();
   }
+}
+
+/** Size the stage for the viewport and the meta; a picture that is new starts fitted, a refreshed one keeps its view. */
+function layoutBoard() {
+  const meta = S.meta;
+  const img = $("board-img");
+  const vp = vpOf();
+  const ok = !!meta && !img.hidden && vp.w > 0 && vp.h > 0;
+  $("pic-stage").hidden = !ok;
+  $("pic-tools").hidden = !ok;
+  if (!ok) {
+    B.size = { w: 0, h: 0 };
+    renderHits();
+    return;
+  }
+  const key = `${sid()}|${$("b-side").value}|${meta.frame.view_box.join(",")}`;
+  const size = fitSize(meta, vp);
+  const keep = key === B.key && B.size.w > 0 && B.view.z > 1;
+  B.key = key;
+  B.size = size;
+  B.view = keep ? clampView(B.view, size, vp) : fitView(size, vp);
+  applyView();
+}
+
+/** Move and scale the stage, then redraw the layers. */
+function applyView() {
+  B.raf = 0;
+  const stage = $("pic-stage");
+  const w = picWidth();
+  const h = B.size.h * B.view.z;
+  Object.assign(stage.style, { width: `${w}px`, height: `${h}px` });
+  $("board-img").style.width = `${w}px`;
+  moveStage();
+  $("z-pct").textContent = `${Math.round(B.view.z * 100)}%`;
+  $("pic").classList.toggle("zoomed", B.view.z > 1);
+  hideHover();
+  renderHits();
+}
+
+function moveStage() {
+  $("pic-stage").style.transform = `translate(${B.view.tx}px, ${B.view.ty}px)`;
+}
+
+/** One redraw per frame however many wheel events arrive. */
+function scheduleView(view) {
+  B.view = view;
+  if (!B.raf) B.raf = requestAnimationFrame(applyView);
+}
+
+function zoomBy(factor, px, py) {
+  if (!S.meta || !B.size.w) return;
+  const vp = vpOf();
+  scheduleView(zoomAt(B.view, factor, px ?? vp.w / 2, py ?? vp.h / 2, B.size, vp));
+}
+
+function fitBoard() {
+  if (S.meta && B.size.w) scheduleView(fitView(B.size, vpOf()));
+}
+
+/** A selected finding whose parts are off screen is brought into view; the zoom is left as it is. */
+function boardFollowSelection() {
+  const v = S.shown[S.selected];
+  if (!v || !S.meta || !B.size.w) return;
+  const by = new Map(S.meta.footprints.map((f) => [f.ref, f.bbox_mm]));
+  const boxes = (v.refs || []).map((r) => by.get(r)).filter(Boolean);
+  const next = panToBoxes(S.meta, B.view, B.size, vpOf(), boxes);
+  if (next !== B.view) scheduleView(next);
 }
 
 function highlightRefs() {
@@ -610,30 +718,281 @@ function highlightRefs() {
 
 function renderHits() {
   const layer = $("pic-hits");
-  const img = $("board-img");
   clear(layer);
-  renderShapes();
   const pic = $("pic");
   pic.classList.toggle("pickable", !!S.meta);
-  if (!S.meta || !img.clientWidth) return;
-  layer.style.width = `${img.clientWidth}px`;
-  layer.style.height = `${img.clientHeight}px`;
+  if (B.shownOf !== S.shown) {
+    B.shownOf = S.shown;
+    B.byRef = findingsByRef(S.shown);
+  }
+  renderShapes();
+  renderParts();
+  renderLint();
+  renderCallout();
+  if (!S.meta || !B.size.w) return;
+  const width = picWidth();
+  layer.style.width = `${width}px`;
+  layer.style.height = `${B.size.h * B.view.z}px`;
   const h = highlightRefs();
   for (const f of S.meta.footprints) {
     const kind = h.parts.has(f.ref) ? "" : h.kicad.has(f.ref) ? "kicad" : h.focus.has(f.ref) ? "focus" : null;
     if (kind === null) continue;
-    const b = boxOnPicture(S.meta, f.bbox_mm, img.clientWidth);
+    const b = boxOnPicture(S.meta, f.bbox_mm, width);
     const d = el("div", { class: `hit ${kind}`, title: f.ref });
     Object.assign(d.style, { left: `${b.left}px`, top: `${b.top}px`, width: `${b.width}px`, height: `${b.height}px` });
     layer.append(d);
   }
 }
 
+function kindLabel(kind) {
+  switch (kind) {
+    case "ic": return t("board.kind.ic", "IC");
+    case "cap": return t("board.kind.cap", "capacitor");
+    case "res": return t("board.kind.res", "resistor");
+    case "ind": return t("board.kind.ind", "inductor or ferrite");
+    case "diode": return t("board.kind.diode", "diode");
+    case "transistor": return t("board.kind.transistor", "transistor");
+    case "xtal": return t("board.kind.xtal", "crystal");
+    case "conn": return t("board.kind.conn", "connector");
+    default: return t("board.kind.other", "part");
+  }
+}
+
+/** Parts in view: a tint by kind, finding marks by worst tier, and a label where one fits. */
+function renderParts() {
+  const svg = $("pic-parts");
+  clear(svg);
+  if (!S.meta || !B.size.w) return;
+  const vp = vpOf();
+  svg.setAttribute("width", String(picWidth()));
+  svg.setAttribute("height", String(B.size.h * B.view.z));
+  const kinds = {};
+  const marks = {};
+  const labels = [];
+  const rect = (x, y, w, h) => `M${x.toFixed(1)} ${y.toFixed(1)}h${w.toFixed(1)}v${h.toFixed(1)}h${(-w).toFixed(1)}z`;
+  for (const { fp, box } of visibleParts(S.meta, B.view, B.size, vp, Math.max(vp.w, vp.h) / 2)) {
+    const k = partKind(fp.ref);
+    kinds[k] = (kinds[k] || "") + rect(box.left, box.top, box.width, box.height);
+    const e = B.marks ? B.byRef.get(fp.ref) : null;
+    if (e) {
+      const w = Math.max(box.width, 7);
+      const h = Math.max(box.height, 7);
+      marks[e.tier] = (marks[e.tier] || "") + rect(box.left + (box.width - w) / 2, box.top + (box.height - h) / 2, w, h);
+    }
+    const lp = labelPlan(box, fp.ref, fp.value);
+    if (lp) labels.push({ lp, cx: box.left + box.width / 2, cy: box.top + box.height / 2 });
+  }
+  for (const [k, d] of Object.entries(kinds)) svg.append(svgEl("path", { class: `k-${k}`, d }));
+  for (const [tier, d] of Object.entries(marks)) svg.append(svgEl("path", { class: `mark ${tier}`, d }));
+  for (const { lp, cx, cy } of labels) {
+    svg.append(svgEl("text", { x: cx.toFixed(1), y: (lp.value ? cy - lp.fs * 0.55 : cy).toFixed(1), "font-size": lp.fs.toFixed(1) }, lp.ref));
+    if (lp.value) svg.append(svgEl("text", { class: "val", x: cx.toFixed(1), y: (cy + lp.fs * 0.7).toFixed(1), "font-size": lp.vfs.toFixed(1) }, lp.value));
+  }
+}
+
+const num = (x) => (typeof x === "number" ? fmt(x) : "-");
+
+/** "2.4 mm vs limit 1.5 mm", from the finding's numbers. */
+function measuredText(c) {
+  const unit = c.unit && c.unit !== "none" ? ` ${c.unit}` : "";
+  if (c.measured === null) return "";
+  if (c.limit === null) return t("board.cond.measured", "measured {measured}{unit}", { measured: num(c.measured), unit });
+  return t("board.cond.vs", "{measured}{unit} vs limit {limit}{unit}", { measured: num(c.measured), limit: num(c.limit), unit });
+}
+
+/** What the selected finding's rule measured, drawn on the picture from the numbers in the report. */
+function renderLint() {
+  const svg = $("pic-lint");
+  clear(svg);
+  const c = conditionOf(S.shown[S.selected], S.meta);
+  if (!c || !B.size.w) return;
+  const width = picWidth();
+  const k = width / S.meta.frame.view_box[2]; // pixels per mm
+  svg.setAttribute("width", String(width));
+  svg.setAttribute("height", String(B.size.h * B.view.z));
+  const px = (p) => pointOnPicture(S.meta, p, width);
+  const text = (x, y, s) => svg.append(svgEl("text", { x: x.toFixed(1), y: y.toFixed(1) }, s));
+  const label = measuredText(c);
+  if (c.kind === "gap") {
+    const [x0, y0] = px(c.from);
+    const [x1, y1] = px(c.to);
+    svg.append(svgEl("line", { class: `cond dash ${c.tier}`, x1: x0, y1: y0, x2: x1, y2: y1 }));
+    svg.append(svgEl("circle", { class: `dot ${c.tier}`, cx: x0, cy: y0, r: 3.5 }), svgEl("circle", { class: `dot ${c.tier}`, cx: x1, cy: y1, r: 3.5 }));
+    if (label) text((x0 + x1) / 2, (y0 + y1) / 2 - 12, label);
+  } else if (c.kind === "overlap") {
+    const [x0, y0] = px([c.box[0], c.box[1]]);
+    const [x1, y1] = px([c.box[2], c.box[3]]);
+    const l = Math.min(x0, x1);
+    const t0 = Math.min(y0, y1);
+    const w = Math.max(Math.abs(x1 - x0), 4);
+    const h = Math.max(Math.abs(y1 - y0), 4);
+    svg.append(svgEl("rect", { class: "fillbox", x: l, y: t0, width: w, height: h }), svgEl("rect", { class: `cond ${c.tier}`, x: l, y: t0, width: w, height: h }));
+    if (label) text(l + w / 2, t0 - 10, label);
+  } else if (c.kind === "ring") {
+    const [x, y] = px(c.at);
+    svg.append(svgEl("circle", { class: `cond dash ${c.tier}`, cx: x, cy: y, r: Math.max(c.radius * k, 4) }), svgEl("circle", { class: `dot ${c.tier}`, cx: x, cy: y, r: 3.5 }));
+    if (label) text(x, y - Math.max(c.radius * k, 4) - 10, label);
+  } else if (c.kind === "point") {
+    const [x, y] = px(c.at);
+    svg.append(svgEl("circle", { class: `cond ${c.tier}`, cx: x, cy: y, r: 10 }));
+    if (label) text(x, y - 22, label);
+  }
+}
+
+/** The small panel on the picture for the selected finding: its words and numbers, and what is drawn for it. */
+function renderCallout() {
+  const box = $("pic-callout");
+  const v = S.shown[S.selected];
+  const c = S.meta && B.size.w ? conditionOf(v, S.meta) : null;
+  box.hidden = !c;
+  clear(box);
+  if (!c) return;
+  box.className = c.tier;
+  box.append(el("div", { class: "c-head" }, el("span", { class: `tier ${c.tier}`, text: c.tier }), el("span", { class: "mono", text: c.rule }), el("span", { class: "muted", text: c.refs.join(", ") })));
+  if (v.hint) box.append(el("p", { text: v.hint }));
+  const bits = [measuredText(c)];
+  if (c.need !== null) bits.push(t("board.cond.need", "{need} mm more needed", { need: num(c.need) }));
+  const line = bits.filter(Boolean).join("; ");
+  if (line) box.append(el("p", { text: line }));
+  let how;
+  switch (c.kind) {
+    case "gap": how = t("board.cond.gap", "Dashed line: the gap between the closest edges of the two part boxes."); break;
+    case "overlap": how = t("board.cond.overlap", "Shaded: where the part boxes overlap."); break;
+    case "ring": how = t("board.cond.ring", "Dashed ring: the limit distance around the finding's location."); break;
+    case "point": how = t("board.cond.point", "Circle: where the finding is."); break;
+    default: how = t("board.cond.parts", "No shape for this rule: its parts are outlined.");
+  }
+  box.append(el("p", { class: "muted", text: how }));
+}
+
+function hideHover() {
+  B.hover = "";
+  $("pic-hover").hidden = true;
+  $("pic-tip").hidden = true;
+}
+
+function tipLines(fp) {
+  const i = partInfo(fp, B.byRef.get(fp.ref));
+  const out = [];
+  const what = [kindLabel(i.kind), i.value, i.pkg].filter(Boolean).join(" | ");
+  if (what) out.push(what);
+  const side = i.side === "bottom" ? t("board.side.bottom", "bottom side") : i.side === "top" ? t("board.side.top", "top side") : "";
+  const lock = i.locked ? t("board.locked", "locked in KiCad") : "";
+  const place = [side, lock].filter(Boolean).join(" | ");
+  if (place) out.push(place);
+  if (i.hard + i.soft + i.other === 0) out.push(t("board.tip.none", "No findings"));
+  else {
+    const counts = [i.hard ? `HARD ${i.hard}` : "", i.soft ? `SOFT ${i.soft}` : "", i.other ? `MANUAL ${i.other}` : ""].filter(Boolean).join(", ");
+    const more = i.moreRules ? t("board.tip.more", "and {n} more", { n: i.moreRules }) : "";
+    out.push(`${counts}: ${i.rules.join(", ")}${more ? ` ${more}` : ""}`);
+  }
+  return { ref: i.ref, lines: out };
+}
+
+/** The part under the pointer is outlined and described; one frame at most per pointer move burst. */
+function updateHover() {
+  B.hoverRaf = 0;
+  const tip = $("pic-tip");
+  if (!S.meta || !B.size.w || B.mx === null || B.over || B.drag) return hideHover();
+  const r = $("pic").getBoundingClientRect();
+  const px = B.mx - r.left;
+  const py = B.my - r.top;
+  const f = viewHit(S.meta, B.view, B.size, px, py)[0];
+  if (!f) return hideHover();
+  if (B.hover !== f.ref) {
+    B.hover = f.ref;
+    const b = boxOnPicture(S.meta, f.bbox_mm, picWidth());
+    const hv = $("pic-hover");
+    hv.hidden = false;
+    Object.assign(hv.style, { left: `${b.left}px`, top: `${b.top}px`, width: `${b.width}px`, height: `${b.height}px` });
+    const d = tipLines(f);
+    clear(tip);
+    tip.append(el("b", { text: d.ref }), ...d.lines.map((l) => el("span", { class: "t-line", text: l })));
+    tip.hidden = false;
+  }
+  const vp = vpOf();
+  const x = px + 14 + tip.offsetWidth > vp.w ? Math.max(0, px - 14 - tip.offsetWidth) : px + 14;
+  const y = py + 14 + tip.offsetHeight > vp.h ? Math.max(0, py - 14 - tip.offsetHeight) : py + 14;
+  Object.assign(tip.style, { left: `${x}px`, top: `${y}px` });
+}
+
+function onPicMove(e) {
+  if (B.drag) return dragMove(e);
+  B.mx = e.clientX;
+  B.my = e.clientY;
+  B.over = !!e.target.closest?.("#pic-tools, #pic-callout");
+  if (!B.hoverRaf) B.hoverRaf = requestAnimationFrame(updateHover);
+}
+
+function dragMove(e) {
+  const d = B.drag;
+  const dx = e.clientX - d.x;
+  const dy = e.clientY - d.y;
+  if (!d.moved && Math.hypot(dx, dy) < DRAG_SLOP_PX) return;
+  if (!d.moved) {
+    d.moved = true;
+    $("pic").classList.add("dragging");
+    hideHover();
+  }
+  B.view = panBy({ ...B.view, tx: d.tx, ty: d.ty }, dx, dy, B.size, vpOf());
+  moveStage();
+  // Parts a long way off screen are not drawn; fill in the newly exposed ones now and then.
+  if (!B.cullTimer) B.cullTimer = setTimeout(() => {
+    B.cullTimer = 0;
+    renderParts();
+  }, 120);
+}
+
+function onPicDown(e) {
+  if (e.button !== 0 || !S.meta || !B.size.w || e.target.closest?.("#pic-tools, #pic-callout")) return;
+  B.drag = { id: e.pointerId, x: e.clientX, y: e.clientY, tx: B.view.tx, ty: B.view.ty, moved: false };
+  $("pic").focus({ preventScroll: true });
+  try {
+    $("pic").setPointerCapture(e.pointerId);
+  } catch { /* the pointer is gone already */ }
+}
+
+function onPicUp(e) {
+  const d = B.drag;
+  if (!d || d.id !== e.pointerId) return;
+  B.drag = null;
+  $("pic").classList.remove("dragging");
+  try {
+    $("pic").releasePointerCapture(e.pointerId);
+  } catch { /* already released */ }
+  if (e.type === "pointercancel") return renderParts();
+  if (d.moved) {
+    clearTimeout(B.cullTimer);
+    B.cullTimer = 0;
+    renderParts();
+  } else onPictureClick(e);
+}
+
+function onPicWheel(e) {
+  if (!S.meta || !B.size.w) return;
+  e.preventDefault();
+  const r = $("pic").getBoundingClientRect();
+  const lines = e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 400 : 1;
+  zoomBy(Math.exp(-e.deltaY * lines * 0.0016), e.clientX - r.left, e.clientY - r.top);
+}
+
+function onPicKey(e) {
+  if (e.ctrlKey || e.altKey || e.metaKey || !S.meta || !B.size.w) return;
+  const step = e.shiftKey ? 200 : 60;
+  const pan = { ArrowLeft: [step, 0], ArrowRight: [-step, 0], ArrowUp: [0, step], ArrowDown: [0, -step] }[e.key];
+  if (pan) scheduleView(panBy(B.view, pan[0], pan[1], B.size, vpOf()));
+  else if (e.key === "+" || e.key === "=") zoomBy(1.5);
+  else if (e.key === "-" || e.key === "_") zoomBy(1 / 1.5);
+  else if (e.key === "0") fitBoard();
+  else return;
+  e.preventDefault();
+  e.stopPropagation();
+}
+
 function onPictureClick(e) {
-  if (!S.meta) return;
-  const img = $("board-img");
-  const r = img.getBoundingClientRect();
-  const hits = hitTest(S.meta, e.clientX - r.left, e.clientY - r.top, r.width);
+  if (!S.meta || !B.size.w) return;
+  const r = $("pic").getBoundingClientRect();
+  const hits = viewHit(S.meta, B.view, B.size, e.clientX - r.left, e.clientY - r.top);
   if (!hits.length) {
     S.partSel = { ids: [], refs: [] };
     renderAll();
@@ -645,7 +1004,10 @@ function onPictureClick(e) {
   S.partSel = add
     ? { ids: [...new Set([...S.partSel.ids, pick.id])], refs: [...new Set([...S.partSel.refs, pick.ref])] }
     : { ids: [pick.id], refs: [pick.ref] };
-  const idx = S.shown.findIndex((v) => (v.refs || []).includes(pick.ref));
+  // The list follows to the worst finding on the part (the list is sorted worst first, so the first match of the top tier).
+  const tier = B.byRef.get(pick.ref)?.tier;
+  const onPart = (v) => (v.refs || []).includes(pick.ref);
+  const idx = S.shown.findIndex((v) => onPart(v) && v.tier === tier);
   if (idx >= 0 && !add) {
     S.selected = idx;
     S.page = pageOf(idx);
@@ -660,19 +1022,56 @@ function renderBoardBar() {
   sel.disabled = !st.select.enabled;
   sel.title = st.select.reason;
   const ov = $("b-overlay");
-  const on = (info()?.overlays?.count ?? 0) > 0;
-  ov.textContent = `Overlays: ${on ? `on (${info().overlays.count})` : "off"}`;
+  const n = info()?.overlays?.count ?? 0;
+  const on = n > 0;
+  ov.textContent = on ? t("board.overlays.on", "Overlays: on ({n})", { n }) : t("board.overlays.off", "Overlays: off");
   ov.setAttribute("aria-pressed", String(on));
   ov.disabled = !st.overlayToggle.enabled;
   ov.title = st.overlayToggle.reason;
   const warn = $("b-warn");
-  const n = info()?.overlays?.count ?? 0;
   warn.hidden = n === 0;
-  warn.textContent = n === 0 ? "" : `${n} copperlint marker(s) are on the board${info().overlays.layer ? ` (${info().overlays.layer})` : ""} and are saved with it. Clear overlays before you save.`;
+  warn.textContent = n === 0 ? "" : info().overlays.layer
+    ? t("board.warn.layer", "{n} copperlint marker(s) are on the board ({layer}) and are saved with it. Clear overlays before you save.", { n, layer: info().overlays.layer })
+    : t("board.warn", "{n} copperlint marker(s) are on the board and are saved with it. Clear overlays before you save.", { n });
   const bits = [];
-  if (S.model.busy) bits.push(`busy: ${S.model.busy}`);
-  if (S.model.selection.refs.length) bits.push(`KiCad selection: ${S.model.selection.refs.join(", ")}`);
+  if (S.model.busy) bits.push(t("board.busy", "busy: {what}", { what: S.model.busy }));
+  if (S.model.selection.refs.length) bits.push(t("board.kicadsel", "KiCad selection: {refs}", { refs: S.model.selection.refs.join(", ") }));
   $("b-status").textContent = bits.join(" | ");
+}
+
+function initBoardView() {
+  const pic = $("pic");
+  try {
+    B.marks = localStorage.getItem(MARKS_KEY) !== "0";
+    $("b-legend").open = localStorage.getItem(LEGEND_KEY) !== "0";
+  } catch { /* storage may be disabled */ }
+  $("b-marks").checked = B.marks;
+  $("b-marks").addEventListener("change", (e) => {
+    B.marks = e.target.checked;
+    try {
+      localStorage.setItem(MARKS_KEY, B.marks ? "1" : "0");
+    } catch { /* storage may be disabled */ }
+    renderParts();
+  });
+  $("b-legend").addEventListener("toggle", (e) => {
+    try {
+      localStorage.setItem(LEGEND_KEY, e.target.open ? "1" : "0");
+    } catch { /* storage may be disabled */ }
+  });
+  pic.addEventListener("pointerdown", onPicDown);
+  pic.addEventListener("pointermove", onPicMove);
+  pic.addEventListener("pointerup", onPicUp);
+  pic.addEventListener("pointercancel", onPicUp);
+  pic.addEventListener("pointerleave", () => {
+    B.mx = null;
+    if (!B.drag) hideHover();
+  });
+  pic.addEventListener("wheel", onPicWheel, { passive: false });
+  pic.addEventListener("keydown", onPicKey);
+  $("z-in").addEventListener("click", () => zoomBy(1.5));
+  $("z-out").addEventListener("click", () => zoomBy(1 / 1.5));
+  $("z-fit").addEventListener("click", fitBoard);
+  new ResizeObserver(() => layoutBoard()).observe(pic);
 }
 
 // ---- rendering: alerts -------------------------------------------------------------------------------------
@@ -1699,12 +2098,11 @@ function renderAsmOverlays() {
 
 function renderShapes() {
   const svg = $("pic-shapes");
-  const img = $("board-img");
   clear(svg);
-  if (!A.shapes || !S.meta || !img.clientWidth) return;
-  const w = img.clientWidth;
+  if (!A.shapes || !S.meta || !B.size.w) return;
+  const w = picWidth();
   svg.setAttribute("width", String(w));
-  svg.setAttribute("height", String(img.clientHeight));
+  svg.setAttribute("height", String(B.size.h * B.view.z));
   for (const s of shapesOnPicture(S.meta, A.shapes.shapes, w)) {
     const poly = document.createElementNS(svg.namespaceURI, "polygon");
     poly.setAttribute("points", s.attr);
@@ -2518,8 +2916,7 @@ function wire() {
     return act("overlays", () => api.overlayRefresh(sid()));
   });
   $("b-side").addEventListener("change", updatePictures);
-  $("board-img").addEventListener("click", onPictureClick);
-  new ResizeObserver(() => renderHits()).observe($("pic"));
+  initBoardView();
   for (const id of ["l-tier", "l-rule", "l-prio", "l-only"]) $(id).addEventListener("change", () => applyFilters(S.shown[S.selected]?.id));
   $("l-ref").addEventListener("input", () => applyFilters(S.shown[S.selected]?.id));
   $("l-auto").addEventListener("change", (e) => {

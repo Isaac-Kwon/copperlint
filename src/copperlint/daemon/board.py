@@ -1294,6 +1294,13 @@ class BoardSession:
                     "id": static.footprints[i].key,
                     "side": comps[static.footprints[i].key]["side"],
                     "bbox_mm": comps[static.footprints[i].key]["bbox_mm"],
+                    "locked": comps[static.footprints[i].key]["locked"],
+                    "pkg": comps[static.footprints[i].key]["pkg"],
+                    **(
+                        {"value": comps[static.footprints[i].key]["value"]}
+                        if "value" in comps[static.footprints[i].key]
+                        else {}
+                    ),
                 }
                 for i in rows
                 if static.footprints[i].key in comps

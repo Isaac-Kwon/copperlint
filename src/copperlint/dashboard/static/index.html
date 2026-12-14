@@ -77,19 +77,47 @@
         <button id="l-next" type="button">Next</button>
       </div>
     </section>
-    <section id="boardpane" aria-label="Board">
+    <section id="boardpane" aria-label="Board" data-i18n-aria-label="board.pane">
       <div class="bar">
-        <label>View <select id="b-side"><option>both</option><option>top</option><option>bottom</option></select></label>
-        <button id="b-select" type="button">Select in KiCad</button>
+        <label><span data-i18n="board.view">View</span> <select id="b-side"><option>both</option><option>top</option><option>bottom</option></select></label>
+        <label><input type="checkbox" id="b-marks" checked> <span data-i18n="board.marks">Mark findings</span></label>
+        <button id="b-select" type="button" data-i18n="board.select">Select in KiCad</button>
         <button id="b-overlay" type="button" aria-pressed="false">Overlays: off</button>
         <span id="b-status" class="muted"></span>
       </div>
       <div id="b-warn" class="alert bad" role="alert" hidden></div>
-      <div id="pic" class="pic">
-        <img id="board-img" alt="Board view with violation markers" hidden>
-        <div id="pic-hits" aria-hidden="true"></div>
-        <svg id="pic-shapes" aria-hidden="true" focusable="false"></svg>
-        <p id="pic-note" class="muted pad">No board open.</p>
+      <details id="b-legend" open>
+        <summary data-i18n="board.legend.title">What this picture shows</summary>
+        <p class="muted" data-i18n="board.legend.what">The board as copperlint read it from the file: outline, pads and part boxes, with each finding marked on the parts it concerns. Moving parts is done in KiCad.</p>
+        <ul class="legend">
+          <li><i class="sw hard"></i><span data-i18n="board.legend.hard">HARD finding: a rule that must hold</span></li>
+          <li><i class="sw soft"></i><span data-i18n="board.legend.soft">SOFT finding: a placement preference</span></li>
+          <li><i class="sw focus"></i><span data-i18n="board.legend.focus">Parts of the finding selected in the list, with what it measured</span></li>
+          <li><i class="sw pick"></i><span data-i18n="board.legend.pick">Parts you picked here</span></li>
+          <li><i class="sw kicad"></i><span data-i18n="board.legend.kicad">Parts selected in KiCad</span></li>
+          <li><i class="sw shape"></i><span data-i18n="board.legend.shape">Assembly regions, shown from the Assembly tab</span></li>
+          <li><i class="sw k-ic"></i><span data-i18n="board.legend.ic">IC</span> <i class="sw k-cap"></i><span data-i18n="board.legend.cap">capacitor</span> <i class="sw k-res"></i><span data-i18n="board.legend.res">resistor</span> <i class="sw k-ind"></i><span data-i18n="board.legend.ind">inductor or ferrite</span> <i class="sw k-conn"></i><span data-i18n="board.legend.conn">connector</span> <i class="sw k-xtal"></i><span data-i18n="board.legend.xtal">crystal</span> <i class="sw k-diode"></i><span data-i18n="board.legend.diode">diode</span> <i class="sw k-transistor"></i><span data-i18n="board.legend.transistor">transistor</span></li>
+        </ul>
+        <p class="muted" data-i18n="board.legend.how">Wheel zooms at the pointer, drag moves, click picks a part, Ctrl or Shift plus click adds. Keys when the picture has focus: + and - zoom, 0 fits, arrows move.</p>
+      </details>
+      <div id="pic" class="pic" tabindex="0" role="group" aria-label="Board picture. Plus and minus zoom, 0 fits, arrow keys move." data-i18n-aria-label="board.pic.aria">
+        <div id="pic-stage">
+          <img id="board-img" alt="Board view with violation markers" hidden>
+          <svg id="pic-parts" aria-hidden="true" focusable="false"></svg>
+          <div id="pic-hits" aria-hidden="true"></div>
+          <svg id="pic-lint" aria-hidden="true" focusable="false"></svg>
+          <svg id="pic-shapes" aria-hidden="true" focusable="false"></svg>
+          <div id="pic-hover" class="hit hover" aria-hidden="true" hidden></div>
+        </div>
+        <div id="pic-tools" hidden>
+          <button id="z-in" type="button" title="Zoom in" aria-label="Zoom in" data-i18n-title="board.zoom.in" data-i18n-aria-label="board.zoom.in">+</button>
+          <button id="z-out" type="button" title="Zoom out" aria-label="Zoom out" data-i18n-title="board.zoom.out" data-i18n-aria-label="board.zoom.out">-</button>
+          <button id="z-fit" type="button" title="Fit the board" data-i18n-title="board.zoom.fit" data-i18n="board.fit">Fit</button>
+          <span id="z-pct" class="muted"></span>
+        </div>
+        <div id="pic-callout" hidden></div>
+        <div id="pic-tip" role="tooltip" hidden></div>
+        <p id="pic-note" class="muted pad" data-i18n="board.empty">No board open. Choose a session above or start one from KiCad to see the board here.</p>
       </div>
     </section>
     <aside id="sidepane">

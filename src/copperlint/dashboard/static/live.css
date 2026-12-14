@@ -33,13 +33,64 @@ tr.row.kicad td:first-child { box-shadow: inset 3px 0 0 var(--manual); }
 tr.row.kicad .tier::after { content: " (in KiCad)"; font-weight: 400; color: var(--manual); }
 .pad { padding: 10px; }
 .bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; padding: 6px 8px; border-bottom: 1px solid var(--border); }
-.pic { position: relative; flex: 1; overflow: auto; }
-.pic img { display: block; width: 100%; height: auto; background: #fff; }
-#pic-hits { position: absolute; left: 0; top: 0; pointer-events: none; }
+.pic { position: relative; flex: 1; min-height: 160px; overflow: hidden; touch-action: none; user-select: none; background: var(--surface-2); }
+.pic:focus-visible { outline: 2px solid var(--focus, var(--accent)); outline-offset: -2px; }
+#pic-stage { position: absolute; left: 0; top: 0; overflow: hidden; }
+#pic-stage[hidden] { display: none; }
+.pic img { display: block; max-width: none; height: auto; background: #fff; }
+#pic-hits, #pic-parts, #pic-lint { position: absolute; left: 0; top: 0; pointer-events: none; }
 .hit { position: absolute; border: 2px solid var(--accent); background: rgba(77, 163, 255, 0.18); box-sizing: border-box; }
 .hit.kicad { border-color: var(--manual); background: rgba(143, 155, 255, 0.22); }
 .hit.focus { border-color: var(--hard); background: rgba(255, 107, 107, 0.2); }
-#pic.pickable img { cursor: crosshair; }
+.hit.hover { border: 2px solid var(--text); background: rgba(255, 255, 255, 0.16); pointer-events: none; z-index: 2; }
+.hit.hover[hidden] { display: none; }
+#pic.pickable { cursor: crosshair; }
+#pic.pickable.zoomed { cursor: grab; }
+#pic.dragging, #pic.dragging.pickable { cursor: grabbing; }
+#pic-parts path { stroke: none; }
+#pic-parts .k-ic { fill: rgba(60, 120, 220, 0.20); } #pic-parts .k-cap { fill: rgba(40, 170, 110, 0.22); }
+#pic-parts .k-res { fill: rgba(190, 130, 40, 0.22); } #pic-parts .k-ind { fill: rgba(150, 80, 200, 0.22); }
+#pic-parts .k-conn { fill: rgba(220, 90, 150, 0.22); } #pic-parts .k-xtal { fill: rgba(40, 170, 190, 0.26); }
+#pic-parts .k-diode { fill: rgba(220, 70, 70, 0.20); } #pic-parts .k-transistor { fill: rgba(120, 120, 60, 0.26); }
+#pic-parts .k-other { fill: rgba(130, 130, 130, 0.14); }
+#pic-parts path.mark { fill: none; stroke-width: 2; }
+#pic-parts path.mark.HARD { stroke: var(--hard); fill: rgba(255, 107, 107, 0.14); }
+#pic-parts path.mark.SOFT { stroke: var(--soft); fill: rgba(232, 176, 74, 0.14); }
+#pic-parts path.mark.MANUAL { stroke: var(--manual); fill: rgba(143, 155, 255, 0.14); }
+#pic-parts text { font-family: sans-serif; text-anchor: middle; dominant-baseline: central; fill: #111; stroke: #fff; stroke-width: 3px; paint-order: stroke; stroke-linejoin: round; }
+#pic-parts text.val { fill: #333; }
+#pic-lint .cond { fill: none; stroke-width: 2.5; }
+#pic-lint .cond.HARD, #pic-lint .dot.HARD { stroke: var(--hard); } #pic-lint .cond.SOFT, #pic-lint .dot.SOFT { stroke: var(--soft); } #pic-lint .cond.MANUAL, #pic-lint .dot.MANUAL { stroke: var(--manual); }
+#pic-lint .dash { stroke-dasharray: 7 4; }
+#pic-lint .dot { fill: #fff; stroke-width: 2; }
+#pic-lint .fillbox { fill: rgba(255, 107, 107, 0.3); }
+#pic-lint text { font: 600 12px sans-serif; text-anchor: middle; dominant-baseline: central; fill: #111; stroke: #fff; stroke-width: 4px; paint-order: stroke; stroke-linejoin: round; }
+#pic-tools { position: absolute; right: 8px; top: 8px; display: flex; gap: 4px; align-items: center; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 3px 5px; z-index: 3; }
+#pic-tools[hidden] { display: none; }
+#pic-tools button { min-width: 2em; }
+#pic-callout { position: absolute; left: 8px; bottom: 8px; max-width: min(26em, calc(100% - 16px)); background: var(--surface); border: 1px solid var(--border); border-left: 4px solid var(--accent); border-radius: var(--radius); padding: 5px 8px; z-index: 3; user-select: text; }
+#pic-callout.HARD { border-left-color: var(--hard); } #pic-callout.SOFT { border-left-color: var(--soft); } #pic-callout.MANUAL { border-left-color: var(--manual); }
+#pic-callout[hidden], #pic-tip[hidden] { display: none; }
+#pic-callout .c-head { display: flex; gap: 8px; align-items: baseline; font-weight: 600; }
+#pic-callout { max-height: 45%; overflow: auto; }
+#pic-callout p { margin: 2px 0 0; overflow-wrap: anywhere; }
+#pic-tip { position: absolute; z-index: 4; pointer-events: none; max-width: 22em; background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: var(--radius); padding: 4px 8px; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3); }
+#pic-tip b { display: block; }
+#pic-tip .t-line { display: block; color: var(--muted); }
+#b-legend { border-bottom: 1px solid var(--border); padding: 4px 8px; }
+#b-legend summary { cursor: pointer; font-weight: 600; }
+#b-legend p { margin: 4px 0; }
+ul.legend { list-style: none; margin: 4px 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.legend .sw { display: inline-block; width: 14px; height: 10px; margin-right: 6px; border: 2px solid var(--muted); box-sizing: border-box; vertical-align: middle; }
+.legend li > .sw ~ .sw { margin-left: 8px; }
+.sw.hard { border-color: var(--hard); background: rgba(255, 107, 107, 0.25); } .sw.soft { border-color: var(--soft); background: rgba(232, 176, 74, 0.25); }
+.sw.focus { border-color: var(--hard); border-style: dashed; } .sw.pick { border-color: var(--accent); background: rgba(77, 163, 255, 0.25); }
+.sw.kicad { border-color: var(--manual); background: rgba(143, 155, 255, 0.25); } .sw.shape { border-color: var(--ok); border-style: dashed; }
+.sw.k-ic { background: rgba(60, 120, 220, 0.5); } .sw.k-cap { background: rgba(40, 170, 110, 0.5); } .sw.k-res { background: rgba(190, 130, 40, 0.5); }
+.sw.k-ind { background: rgba(150, 80, 200, 0.5); } .sw.k-conn { background: rgba(220, 90, 150, 0.5); } .sw.k-xtal { background: rgba(40, 170, 190, 0.5); }
+.sw.k-diode { background: rgba(220, 70, 70, 0.5); } .sw.k-transistor { background: rgba(120, 120, 60, 0.5); }
+#pic-note { position: absolute; left: 0; top: 0; right: 0; margin: 0; z-index: 1; }
+#pic-note[hidden] { display: none; }
 #tabs { display: flex; border-bottom: 1px solid var(--border); flex-wrap: wrap; }
 #tabs [role=tab] { border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; }
 #tabs [role=tab][aria-selected=true] { border-bottom-color: var(--accent); color: var(--accent); }
