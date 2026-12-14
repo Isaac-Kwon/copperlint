@@ -12,6 +12,7 @@ raises `OverflowError` for a number beyond 128 bits). Results are the same eithe
 | `site_scan` | `solver/place/legalise._native_ring_mask` (via `search_site(ring_mask=...)`) | `_on_board` + `Occupancy.free` |
 | `Ring.contains`, `Ring.edges_in_box` | `copper/kernels.Ring` | the numpy / `_contains_edges` code in the same class |
 | `overlap_area`, `penetration`, `gap`, `aabb_pairs`, `overlap_pen`, `rows_overlapping` | `core/geometry`, `rules/builtin/_courtyard` | `*_py` in `core/geometry`, numpy mask |
+| `route_grid` | `solver/route/maze.route_grid` | `negotiate.route_grid_py` with `maze.search` |
 | `hungarian` | `rules/builtin/_prox.hungarian` | `hungarian_py` |
 | `to_board`, `rotate`, `pad_box` | `core/geometry.to_board`, `rotate`, `pad_box_on_board` | the numpy / Python integer code in the same functions |
 
