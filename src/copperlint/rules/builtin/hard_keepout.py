@@ -240,6 +240,7 @@ class HardKeepout:
                             "dy": dy,
                             "flip": flip,
                             "side": _SIDE_NAME[f.side],
+                            "allow_areas": (a.label, a.name),
                         },
                     )
                 )

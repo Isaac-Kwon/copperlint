@@ -101,6 +101,7 @@ def _clip(text: object, n: int) -> str:
 
 def check_context(inputs: PlannerInputs) -> CheckContext:
     import copperlint.rules.builtin  # noqa: F401  (registers the built-in rules)
+    from copperlint.rules.allowance import allowance_specs
     from copperlint.rules.registry import REGISTRY, load_catalog
 
     catalog = load_catalog()
@@ -109,6 +110,8 @@ def check_context(inputs: PlannerInputs) -> CheckContext:
         rules=REGISTRY.rules(),
         catalog_ids=frozenset(e.id for e in catalog),
         manual_items=frozenset(e.id for e in catalog if e.tier == "MANUAL"),
+        allowable={k: s.bases for k, s in allowance_specs(catalog).items()},
+        allow_scopes={k: s.scopes for k, s in allowance_specs(catalog).items()},
         state_hash=inputs.state_hash or None,
         facts=inputs.facts,
     )

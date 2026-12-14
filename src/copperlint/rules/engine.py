@@ -23,6 +23,7 @@ from copperlint.core.model import (
 from copperlint.core.units import mm_to_nm, nm_to_mm, round_cost
 from copperlint.intent.entries import without_rejected
 from copperlint.intent.lint import CheckContext, attestation_state
+from copperlint.rules.allowance import allowance_specs, match_keys, resolve_allowances
 from copperlint.rules.base import (
     CountingRule,
     Limit,
@@ -30,6 +31,7 @@ from copperlint.rules.base import (
     OverrideIndex,
     ParamValue,
     Priority,
+    RequiringRule,
     ResolvedParam,
     Rule,
     RuleContext,
@@ -282,6 +284,9 @@ def lint_body(
     matched: set[tuple[str, str, str, str]] = set()
     ran: set[str] = set()
     limit_units = {r.id: {n: p.unit for n, p in r.params.items()} for r in ruleset.rules}
+    allowances = resolve_allowances(static, intent_doc, allowance_specs(ruleset.catalog))
+    unknowns.extend(allowances.issues)
+    allowed: list[dict[str, Any]] = []
     for act in active_rules(ruleset, intent_doc, routing):
         rule = act.rule
         entry: dict[str, Any] = {"version": rule.version, "tier": rule.tier}
@@ -320,6 +325,24 @@ def lint_body(
             continue
         entry["status"] = "ran"
         ran.add(rule.id)
+        if rule.tier == "HARD":
+            vs, passed = allowances.split(vs)
+            allowed.extend(passed)
+            if isinstance(rule, RequiringRule):
+                scratch = replace(ctx, unknowns=[], fab_applied=dict(fab_applied))
+                for v, ref, cited in rule.required_instances(static, placement, routing, intent_doc, scratch):
+                    allowed.append(
+                        {
+                            "id": violation_id(v.rule, v.ids, v.discriminator),
+                            "rule": v.rule,
+                            "refs": list(v.refs),
+                            "ids": list(v.ids),
+                            "key": match_keys(v)[0],
+                            "basis": "datasheet",
+                            "entry": ref,
+                            "cited": cited,
+                        }
+                    )
         found[rule.id] = vs
         if isinstance(rule, CountingRule):
             scratch = replace(
@@ -347,7 +370,8 @@ def lint_body(
             by_rule[rule.id] = {"count": len(vs), "cost": round_cost(math.fsum(terms))}
         if rule.id in counts:
             by_rule[rule.id]["instances_checked"], by_rule[rule.id]["instances_fired"] = counts[rule.id]
-    ext_rows = [dict(v) for v in external]
+    ext_rows, ext_allowed = allowances.split_drc(external)
+    allowed = sorted([*allowed, *ext_allowed], key=lambda a: str(a["id"]))
     ext_count = 0
     ext_magnitude = 0
     ext_terms: list[float] = []
@@ -379,6 +403,11 @@ def lint_body(
             raise DuplicateViolationId(f"duplicate violation id {row['id']}; fix the rule's discriminator")
         seen.add(row["id"])
 
+    for a in allowed:
+        if a["id"] in seen:
+            raise DuplicateViolationId(f"duplicate violation id {a['id']}; fix the rule's discriminator")
+        seen.add(a["id"])
+
     native = score_violations(found, weights)
     score = Score(
         native.hard_count + ext_count,
@@ -399,7 +428,9 @@ def lint_body(
         "overrides": override_counts,
         "top": [row["id"] for row in items[:TOP_K]],
     }
-    return {
+    if allowed:
+        summary["allowed"] = len(allowed)
+    body: dict[str, Any] = {
         "state_hash": state,
         "inputs": inputs,
         "ruleset": {
@@ -415,6 +446,9 @@ def lint_body(
         "overrides": override_rows,
         "manual": manual,
     }
+    if allowed:
+        body["allowed"] = allowed
+    return body
 
 
 def lint(

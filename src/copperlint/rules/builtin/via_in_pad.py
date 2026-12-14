@@ -9,6 +9,10 @@ Exempt: the whole rule when the policy allows via-in-pad; filled and capped vias
 ``filled_capped_only``; microvias (parameter); exposed / thermal pads (parameter); pairs on different nets
 (a short, which the DRC reports; listed as unknown here).
 
+A part or pin may be marked ``required`` (from its datasheet, with a citation): its vias then pass and are
+listed as allowed. When the board's policy cannot make such a via (forbidden, or filled and capped only and
+the via is not), that is one finding per pad.
+
 Vias are copper and do not move with a placement move, but the pads do: ``delta_cost`` recomputes the
 pads of the moved footprints against the fixed vias, so a move that slides a pad over a via, or off it,
 changes the count and the magnitude exactly as a full evaluation would.
@@ -41,9 +45,11 @@ from copperlint.core.model import (
     ViaKind,
 )
 from copperlint.core.units import Nm, div_round, nm_to_mm
+from copperlint.rules.allowance import allowance_specs, resolve_allowances
 from copperlint.rules.base import (
     Delta,
     FixAction,
+    InstanceKey,
     Limit,
     Move,
     Param,
@@ -53,8 +59,8 @@ from copperlint.rules.base import (
     Tier,
     Violation,
 )
-from copperlint.rules.params import part_key, with_overrides
-from copperlint.rules.registry import REGISTRY
+from copperlint.rules.params import part_key, pin_key, with_overrides
+from copperlint.rules.registry import REGISTRY, load_catalog
 
 POLICIES = ("fab", "forbidden", "allowed", "filled_capped_only")
 
@@ -76,6 +82,13 @@ PARAMS: Mapping[str, Param] = {
         keys=frozenset({"part"}),
     ),
     "ep_area_factor": Param(4.0, "ratio", "provisional default", minimum=1.0),
+    "required": Param(
+        False,
+        "none",
+        "via-in-pad required by the part's datasheet; an approved limit with a citation sets it",
+        keys=frozenset({"part", "pin"}),
+        board=False,
+    ),
 }
 
 _EP_FUNCTION = re.compile(r"^(EP|PAD|THERMAL|GND|VSS)", re.IGNORECASE)
@@ -266,6 +279,9 @@ class ViaPadState(RuleState):
     """Per via in ``vias``: filled and capped."""
     n_counted: int = 0
     """Vias that count under the board-wide policy (the instance count)."""
+    board_policy: str = "forbidden"
+    required: tuple[Mapping[int, Limit], ...] = ()
+    """Per footprint row: pads that require via-in-pad, with the limit that says so."""
 
 
 def _policy(ctx: RuleContext, chosen: str | None = None) -> str:
@@ -357,21 +373,56 @@ def _build(
         policy_refs,
         tuple(protected),
         n_counted,
+        policy,
+        tuple(_required_pads(ctx, fp) for fp in static.footprints),
     )
     rows = tuple(_row_total(state, r, pose[r]) for r in range(len(pose)))
     return replace(state, per_row=rows)
 
 
-def _row_hits(state: ViaPadState, row: int, pose: tuple[int, int, int, int]) -> list[tuple[Hit, bool]]:
-    """Hits of footprint ``row`` at ``pose``: ``(hit, net_mismatch)`` sorted by (via, pad)."""
+def _required_pads(ctx: RuleContext, fp: Footprint) -> dict[int, Limit]:
+    out: dict[int, Limit] = {}
+    for i, pad in enumerate(fp.pads):
+        if pad.kind not in (PadKind.SMD, PadKind.CONNECT):
+            continue
+        keys = ((pin_key(fp, i),) if pad.number else ()) + (part_key(fp),)
+        lim = ctx.limit_for("required", PARAMS, keys)
+        if not lim.value:
+            continue
+        if not lim.cited:
+            ctx.unknown(
+                "VIA-IN-PAD:required_uncited",
+                f"{lim.entry}: a required via-in-pad needs a citation; not applied",
+                (fp.ref,),
+                (fp.key,),
+            )
+            continue
+        out[i] = lim
+    return out
+
+
+@dataclass(frozen=True, slots=True)
+class _Seen:
+    hit: Hit
+    mismatch: bool
+    counts: bool
+    """A finding under the pad's own policy (on a required pad, one the requirement lets pass)."""
+    blocked: bool
+    """A required pad whose via the board's policy cannot make."""
+
+
+def _row_hits(state: ViaPadState, row: int, pose: tuple[int, int, int, int]) -> list[_Seen]:
+    """Hits of footprint ``row`` at ``pose``, sorted by (via, pad)."""
     fp = state.fps[row]
-    out: list[tuple[Hit, bool]] = []
+    out: list[_Seen] = []
     if not state.vias:
         return out
     for pi, pad in enumerate(fp.pads):
         if pad.kind not in (PadKind.SMD, PadKind.CONNECT):
             continue
-        if state.exempt_row[row] and pi in state.exposed[row]:
+        exempt = state.exempt_row[row] and pi in state.exposed[row]
+        required = pi in state.required[row]
+        if exempt and not required:
             continue
         layers = pad_layers(pad, pose[3], state.copper)
         if not layers:
@@ -388,7 +439,13 @@ def _row_hits(state: ViaPadState, row: int, pose: tuple[int, int, int, int]) -> 
         )[0]
         policy = state.policy_row[row]
         for k in near.tolist():
-            if policy == "allowed" or (policy == "filled_capped_only" and state.protected[k]):
+            passes = policy == "allowed" or (policy == "filled_capped_only" and state.protected[k])
+            board = state.board_policy
+            blocked = required and (
+                board == "forbidden" or (board == "filled_capped_only" and not state.protected[k])
+            )
+            counts = not exempt and not passes
+            if not counts and not blocked:
                 continue
             if not (state.via_span[k] & layers):
                 continue
@@ -396,14 +453,66 @@ def _row_hits(state: ViaPadState, row: int, pose: tuple[int, int, int, int]) -> 
             if found is None:
                 continue
             mismatch = state.vias[k].net != pad.net
-            out.append((Hit(state.via_index[k], pi, found[0], found[1]), mismatch))
-    out.sort(key=lambda t: (t[0].via, t[0].pad))
+            out.append(_Seen(Hit(state.via_index[k], pi, found[0], found[1]), mismatch, counts, blocked))
+    out.sort(key=lambda t: (t.hit.via, t.hit.pad))
     return out
 
 
 def _row_total(state: ViaPadState, row: int, pose: tuple[int, int, int, int]) -> tuple[int, int]:
-    live = [h for h, mismatch in _row_hits(state, row, pose) if not mismatch]
-    return len(live), sum(h.magnitude for h in live)
+    seen = [s for s in _row_hits(state, row, pose) if not s.mismatch]
+    live = [s.hit for s in seen if s.counts and s.hit.pad not in state.required[row]]
+    pads = state.fps[row].pads
+    blocked = {pads[s.hit.pad].number or f"#{s.hit.pad}" for s in seen if s.blocked}
+    return len(live) + len(blocked), sum(h.magnitude for h in live)
+
+
+def _violation(static: BoardStatic, routing: Routing, state: ViaPadState, row: int, hit: Hit) -> Violation:
+    fp = static.footprints[row]
+    pose = state.pose[row]
+    via = routing.vias[hit.via]
+    pad = fp.pads[hit.pad]
+    vid = via.uuid or f"via#{hit.via}"
+    dup = sum(1 for p in fp.pads if p.number == pad.number) > 1
+    pad_id = f"{fp.key}:{pad.number}" + (f"#{hit.pad}" if dup else "")
+    layers = pad_layers(pad, pose[3], state.copper)
+    keys = ((pin_key(fp, hit.pad).text(),) if pad.number else ()) + (part_key(fp).text(),)
+    return Violation(
+        "VIA-IN-PAD",
+        (fp.key,),
+        (fp.ref,),
+        f"via:{vid}|pad:{pad_id}",
+        hit.magnitude,
+        0,
+        "mm",
+        via.at,
+        magnitude=hit.magnitude,
+        limit_ref=state.policy_ref[row],
+        side="bottom" if "B.Cu" in layers and "F.Cu" not in layers else "top",
+        nets=(via.net,) if via.net else (),
+        pins=(f"{fp.ref}.{pad.number}",),
+        extra={
+            "via": vid,
+            "drill": via.drill,
+            "to_x": hit.to[0],
+            "to_y": hit.to[1],
+            "origin_x": static.origin[0],
+            "origin_y": static.origin[1],
+            "pad_number": pad.number,
+            "policy": state.policy_row[row],
+            "allow_keys": keys,
+        },
+    )
+
+
+def _cited_text(intent: Mapping[str, Any], entry: str | None) -> str:
+    for e in intent.get("limits") or []:
+        if f"limits/{e.get('id')}" != entry:
+            continue
+        for c in e.get("citations") or []:
+            where = str(c.get("doc") or c.get("ref_text") or "")
+            page = f" page {c['page']}" if c.get("page") is not None else ""
+            return f"{where}{page}".strip()
+    return ""
 
 
 # --------------------------------------------------------------------------- rule
@@ -428,52 +537,68 @@ class ViaInPad:
         state = _build(static, placement, routing, ctx, intent)
         out: list[Violation] = []
         for row, fp in enumerate(static.footprints):
-            pose = state.pose[row]
-            for hit, mismatch in _row_hits(state, row, pose):
-                via = routing.vias[hit.via]
-                pad = fp.pads[hit.pad]
-                if mismatch:
+            blocked: dict[str, Hit] = {}
+            for s in _row_hits(state, row, state.pose[row]):
+                pad = fp.pads[s.hit.pad]
+                if s.mismatch:
+                    net = routing.vias[s.hit.via].net
                     ctx.unknown(
                         "VIA-IN-PAD:net_mismatch",
-                        f"via on {via.net!r} overlaps pad {fp.ref}.{pad.number} on {pad.net!r}",
+                        f"via on {net!r} overlaps pad {fp.ref}.{pad.number} on {pad.net!r}",
                         (fp.ref,),
                         (fp.key,),
                     )
                     continue
-                vid = via.uuid or f"via#{hit.via}"
-                dup = sum(1 for p in fp.pads if p.number == pad.number) > 1
-                pad_id = f"{fp.key}:{pad.number}" + (f"#{hit.pad}" if dup else "")
-                on_bottom = ("B.Cu" in pad_layers(pad, pose[3], state.copper)) and (
-                    "F.Cu" not in pad_layers(pad, pose[3], state.copper)
-                )
+                if s.blocked:
+                    blocked.setdefault(pad.number or f"#{s.hit.pad}", s.hit)
+                if s.counts and s.hit.pad not in state.required[row]:
+                    out.append(_violation(static, routing, state, row, s.hit))
+            for name, hit in sorted(blocked.items()):
+                lim = state.required[row][hit.pad]
+                via = routing.vias[hit.via]
+                number = fp.pads[hit.pad].number
                 out.append(
                     Violation(
                         self.id,
                         (fp.key,),
                         (fp.ref,),
-                        f"via:{vid}|pad:{pad_id}",
-                        hit.magnitude,
+                        f"requires:{fp.key}#{name.lstrip('#')}",
+                        0,
                         0,
                         "mm",
                         via.at,
-                        magnitude=hit.magnitude,
-                        limit_ref=state.policy_ref[row],
-                        side="bottom" if on_bottom else "top",
+                        magnitude=0,
+                        limit_ref=lim,
                         nets=(via.net,) if via.net else (),
-                        pins=(f"{fp.ref}.{pad.number}",),
+                        pins=(f"{fp.ref}.{number}",),
                         extra={
-                            "via": vid,
-                            "drill": via.drill,
-                            "to_x": hit.to[0],
-                            "to_y": hit.to[1],
-                            "origin_x": static.origin[0],
-                            "origin_y": static.origin[1],
-                            "pad_number": pad.number,
-                            "policy": state.policy_row[row],
+                            "allow_keys": (),  # the conflict itself cannot be allowed
+                            "requires": lim.entry,
+                            "cited_text": _cited_text(intent, lim.entry),
+                            "pad_number": number,
+                            "policy": state.board_policy,
                         },
                     )
                 )
         out.sort(key=lambda v: (v.discriminator, v.ids))
+        return out
+
+    def required_instances(
+        self,
+        static: BoardStatic,
+        placement: Placement,
+        routing: Routing,
+        intent: Mapping[str, Any],
+        ctx: RuleContext,
+    ) -> list[tuple[Violation, str, bool]]:
+        state = _build(static, placement, routing, ctx, intent)
+        out: list[tuple[Violation, str, bool]] = []
+        for row in range(len(static.footprints)):
+            for s in _row_hits(state, row, state.pose[row]):
+                lim = state.required[row].get(s.hit.pad)
+                if lim is None or s.mismatch or not s.counts:
+                    continue
+                out.append((_violation(static, routing, state, row, s.hit), str(lim.entry), lim.cited))
         return out
 
     def instance_counts(
@@ -487,7 +612,7 @@ class ViaInPad:
     ) -> tuple[int, int]:
         """Instances are the counted vias (not exempt by policy, protection or microvia type)."""
         state = _build(static, placement, routing, ctx, intent)
-        return state.n_counted, len({v.extra["via"] for v in violations})
+        return state.n_counted, len({v.extra["via"] for v in violations if "via" in v.extra})
 
     def prepare(
         self,
@@ -520,6 +645,14 @@ class ViaInPad:
         return replace(state, pose=tuple(pose), per_row=tuple(rows))
 
     def hint(self, v: Violation) -> str:
+        if "requires" in v.extra:
+            cited = f" ({v.extra['cited_text']})" if v.extra["cited_text"] else ""
+            return (
+                f"{v.refs[0]} pad {v.extra['pad_number']} requires via-in-pad by "
+                f"{v.extra['requires']}{cited}, "
+                f"and the board's via-in-pad policy is {v.extra['policy']}. Choose a fab profile that offers "
+                "via-in-pad filled and capped (IPC-4761 type VII), or fill and cap these vias."
+            )
         x, y = v.at[0] + int(v.extra["origin_x"]), v.at[1] + int(v.extra["origin_y"])  # KiCad board frame
         drill = nm_to_mm(int(v.extra["drill"]))
         inside = nm_to_mm(int(v.measured))
@@ -532,6 +665,8 @@ class ViaInPad:
         return base + "the fab policy forbids via-in-pad."
 
     def fix_actions(self, v: Violation) -> list[FixAction]:
+        if "requires" in v.extra:
+            return []
         return [
             FixAction(
                 "move_via",
@@ -542,6 +677,26 @@ class ViaInPad:
                 },
             )
         ]
+
+
+def allowed_via_in_pad(
+    static: BoardStatic, intent: Mapping[str, Any], fab: Mapping[str, Any]
+) -> frozenset[InstanceKey]:
+    """Pin keys of the pads a new via may sit in by a person's decision (for a router): pads with an
+    approved allowance, and pads that require via-in-pad unless the board's policy forbids it."""
+    allowances = resolve_allowances(static, intent, allowance_specs(load_catalog()))
+    ctx = with_overrides(RuleContext("VIA-IN-PAD", 1.0, fab), static, intent, PARAMS)
+    makeable = _policy(ctx) != "forbidden"
+    out: set[InstanceKey] = set()
+    for fp in static.footprints:
+        required = _required_pads(ctx, fp) if makeable else {}
+        for i, pad in enumerate(fp.pads):
+            if not pad.number or pad.kind not in (PadKind.SMD, PadKind.CONNECT):
+                continue
+            key = pin_key(fp, i)
+            if i in required or allowances.find("VIA-IN-PAD", (key.text(), part_key(fp).text())):
+                out.add(key)
+    return frozenset(out)
 
 
 REGISTRY.register(ViaInPad())

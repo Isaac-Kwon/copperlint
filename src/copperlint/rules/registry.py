@@ -69,6 +69,16 @@ REGISTRY: Final = Registry()
 
 
 @dataclass(frozen=True, slots=True)
+class AllowanceSpec:
+    """A HARD rule that a person may allow by specification: the bases, the selector kinds an entry may use
+    and the KiCad DRC types that report the same case."""
+
+    bases: tuple[str, ...]
+    scopes: tuple[str, ...]
+    drc: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
 class CatalogEntry:
     id: str
     tier: str
@@ -77,6 +87,20 @@ class CatalogEntry:
     status: str
     title: str = ""
     how_to_check: str = ""
+    allowance: AllowanceSpec | None = None
+
+
+def _allowance(raw: object, rule: str) -> AllowanceSpec:
+    if not isinstance(raw, Mapping):
+        raise RegistryError(f"{rule}: allowance must be a mapping")
+    m: Mapping[str, Any] = raw  # pyright: ignore[reportUnknownVariableType]
+    if set(m) - {"bases", "scopes", "drc"} or not m.get("bases") or not m.get("scopes"):
+        raise RegistryError(f"{rule}: allowance has bases, scopes and optionally drc")
+    return AllowanceSpec(
+        tuple(str(x) for x in m["bases"]),
+        tuple(str(x) for x in m["scopes"]),
+        tuple(str(x) for x in m.get("drc", ())),
+    )
 
 
 def parse_catalog(doc: Mapping[str, Any]) -> tuple[CatalogEntry, ...]:
@@ -88,7 +112,14 @@ def parse_catalog(doc: Mapping[str, Any]) -> tuple[CatalogEntry, ...]:
     for row in raw:  # pyright: ignore[reportUnknownVariableType]
         if not isinstance(row, Mapping):
             raise RegistryError("catalogue rows must be mappings")
-        e = CatalogEntry(**{k: str(v) for k, v in row.items()})  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType, reportUnknownMemberType]
+        data: dict[str, Any] = {str(k): v for k, v in row.items()}  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]
+        spec = data.pop("allowance", None)
+        fields: dict[str, Any] = {k: str(v) for k, v in data.items()}
+        if spec is not None:
+            fields["allowance"] = _allowance(spec, str(data.get("id")))
+        e = CatalogEntry(**fields)
+        if e.allowance is not None and e.tier != "HARD":
+            raise RegistryError(f"{e.id}: only a HARD rule takes an allowance")
         pattern = MANUAL_ID_RE if e.tier == "MANUAL" else RULE_ID_RE
         if not pattern.match(e.id) or e.id.startswith("MANUAL-") != (e.tier == "MANUAL"):
             raise RegistryError(f"bad catalogue id {e.id!r} for tier {e.tier!r}")

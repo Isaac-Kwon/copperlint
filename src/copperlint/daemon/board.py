@@ -586,7 +586,9 @@ class BoardSession:
             stamp = _utc_now().strftime("%Y%m%dT%H%M%S")
             self._log = SessionLog(log_dir / f"{stamp}-{self.sid}.jsonl")
             self._log.append("attach", mode=self.mode, board=str(self._board_path or ""))
-            self._session = Session(self._bridge, self._log, self._hard_count)
+            self._session = Session(
+                self._bridge, self._log, self._hard_count, intent_hash=lambda: self._hashes[2]
+            )
             self._read_static()
             self._session.reset_known()
             self._restore_holds(log_dir)
@@ -2705,6 +2707,20 @@ class BoardSession:
 
         return self._call(run, HUMAN_PRIORITY)
 
+    def _log_drc_allowed(
+        self, report: Mapping[str, Any], violations: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        """The DRC items that still count; each one a person allowed is logged with its entry."""
+        entries = {str(a["id"]): str(a["entry"]) for a in report["body"].get("allowed", [])}
+        kept: list[dict[str, Any]] = []
+        for v in violations:
+            entry = entries.get(str(v["id"]))
+            if entry is None:
+                kept.append(v)
+            elif self._log is not None:
+                self._log.append("drc_allowed", id=v["id"], entry=entry)
+        return kept
+
     def _drc_job(
         self, job: Any, folder: Path, copy: Path, static: BoardStatic, placement: Placement, h: str
     ) -> None:
@@ -2721,6 +2737,7 @@ class BoardSession:
                 cli_path=cli,
             )
             report = self._call(lambda: self._lint(placement, external=violations), TICK_PRIORITY)
+            violations = self._call(lambda: self._log_drc_allowed(report, violations), TICK_PRIORITY)
             by_rule: dict[str, int] = {}
             for v in violations:
                 by_rule[str(v["rule"])] = by_rule.get(str(v["rule"]), 0) + 1
@@ -3541,7 +3558,9 @@ class BoardSession:
                     self._bridge.set_overlay_layer(layer)
                 except Refused:
                     pass
-            self._session = Session(self._bridge, self._log, self._hard_count)
+            self._session = Session(
+                self._bridge, self._log, self._hard_count, intent_hash=lambda: self._hashes[2]
+            )
             self._reports.clear()
             self._read_static()
             self._session.reset_known()

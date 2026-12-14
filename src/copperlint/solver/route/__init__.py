@@ -17,8 +17,8 @@ from copperlint.copper.values import PadRef
 from copperlint.core.model import BoardStatic, Placement, Routing, Track, Via
 from copperlint.rules.base import RuleContext
 from copperlint.rules.builtin.via_in_pad import PARAMS as VIA_IN_PAD_PARAMS
-from copperlint.rules.builtin.via_in_pad import exposed_pads
-from copperlint.rules.params import part_key, with_overrides
+from copperlint.rules.builtin.via_in_pad import allowed_via_in_pad, exposed_pads
+from copperlint.rules.params import part_key, pin_key, with_overrides
 from copperlint.solver.pour import PourSettings, PourZone, plan_pour
 from copperlint.solver.route import maze
 from copperlint.solver.route.commit import NetWork, Session, Unrouted
@@ -74,11 +74,13 @@ class RouteResult:
 def _allow_in_pads(
     static: BoardStatic, intent: Mapping[str, Any], fab: Mapping[str, Any], pour_nets: frozenset[str]
 ) -> frozenset[PadRef]:
-    """Pads a via may sit in: those of a part whose approved VIA-IN-PAD policy is ``allowed``, and exposed
-    pads on a pour net where VIA-IN-PAD exempts thermal pads."""
+    """Pads a via may sit in: those of a part whose approved VIA-IN-PAD policy is ``allowed``, exposed pads
+    on a pour net where VIA-IN-PAD exempts thermal pads, and pads a person allowed or required."""
     ctx = with_overrides(RuleContext("VIA-IN-PAD", 1.0, fab), static, intent, VIA_IN_PAD_PARAMS)
     out: set[PadRef] = set()
+    by_person = allowed_via_in_pad(static, intent, fab)
     for row, fp in enumerate(static.footprints):
+        out |= {PadRef(row, j) for j, pad in enumerate(fp.pads) if pad.number and pin_key(fp, j) in by_person}
         key = (part_key(fp),)
         if ctx.limit_for("policy", VIA_IN_PAD_PARAMS, key).value == "allowed":
             out |= {PadRef(row, j) for j in range(len(fp.pads))}
