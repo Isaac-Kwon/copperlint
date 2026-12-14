@@ -11,6 +11,7 @@ from copperlint.core.model import BoardStatic, Placement, Routing
 from copperlint.core.units import mm_to_nm
 from copperlint.rules.builtin.hard_anchor import Anchor
 from copperlint.rules.registry import RuleSet
+from copperlint.solver.evaluate import HardFindings
 from copperlint.solver.place.anneal import _better, anneal  # pyright: ignore[reportPrivateUsage]
 from copperlint.solver.place.config import PlaceConfig
 from copperlint.solver.place.constraints import Constraints, build_constraints, on_edge
@@ -52,6 +53,8 @@ class PlaceResult:
     moved: tuple[int, ...] = field(default=())
     packed: tuple[int, ...] = field(default=())
     """Rows of the groups a scratch run packed (movable members only): what ``lock_packed_groups`` locks."""
+    notes: tuple[str, ...] = ()
+    """Why the run fell back to earlier poses or moved nothing, in plain words (empty otherwise)."""
 
 
 def _into_span(
@@ -273,6 +276,7 @@ def place(
         tuple(
             sorted({r for g in groups if config.mode == "scratch" for r in g.members if not cons.frozen(r)})
         ),
+        tuple(out.notes),
     )
 
 
@@ -285,6 +289,11 @@ class StagesOut:
     unplaceable: list[tuple[int, str]]
     snapped: list[int]
     anchor_notes: list[str]
+    notes: list[str] = field(default_factory=lambda: [])
+
+
+def _score(key: Key) -> str:
+    return f"HARD {key[0]}, placement SOFT {key[2]:.2f}"
 
 
 def goto_poses(obj: Objective, poses: Sequence[Pose]) -> None:
@@ -339,6 +348,7 @@ def run_stages(
     snapped: list[int] = []
     anchor_notes: list[str] = []
     mode = config.mode
+    notes: list[str] = []
 
     def close(stopped: str = "converged") -> None:
         nonlocal inc_key, inc_shape, inc_poses, inc_strays
@@ -376,6 +386,10 @@ def run_stages(
         rec.begin("initial", obj, int(config.max_candidates * config.initial_share))
         initial_stage(obj, cons, shapes, mover, groups, facts, rec)
         if obj.key()[:2] > before_key[:2]:
+            notes.append(
+                f"the constructive start was undone: it gave {_score(obj.key())} "
+                f"against {_score(before_key)} before it"
+            )
             obj.set_poses(before)
             rec.records[-1].status = "rejected"
         close()
@@ -407,8 +421,23 @@ def run_stages(
     close(why)
     # incumbent
     if better(inc_strays, inc_key, inc_shape, len(fence_strays(obj, cons)), obj.key(), obj.shape()):
+        what = "the input positions" if inc_poses == start_poses else "the poses of an earlier stage"
+        notes.append(f"kept {what} ({_score(inc_key)}): the {mode} result scored worse ({_score(obj.key())})")
         (restore or obj.set_poses)(inc_poses)
-    return StagesOut(start_poses, key_before, unplaceable, snapped, anchor_notes)
+    if rec.exhausted:
+        why = {"budget": "the candidate budget was used up", "time_cap": "the time cap was reached"}
+        notes.append(f"the search stopped early: {why.get(rec.stop_reason(), 'the run was cancelled')}")
+    if obj.snapshot() == start_poses:
+        if not any(cons.movable(r) for r in range(obj.n)):
+            notes.append("nothing moved: every part is frozen (locked, held, anchored or out of scope)")
+        elif not notes:
+            notes.append("nothing moved: no stage found a pose that scores better than the input")
+    if unplaceable:
+        # the polish may have freed a part the legaliser gave up on: only parts still at fault are reported
+        left = {key for _rule, ids, _m in HardFindings(obj).findings() for key in ids}
+        strays = set(fence_strays(obj, cons))
+        unplaceable = [(r, why) for r, why in unplaceable if static.footprints[r].key in left or r in strays]
+    return StagesOut(start_poses, key_before, unplaceable, snapped, anchor_notes, notes)
 
 
 def _side_proposals(obj: Objective, cons: Constraints) -> list[tuple[int, float]]:

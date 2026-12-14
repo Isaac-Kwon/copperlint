@@ -2761,6 +2761,7 @@ class BoardSession:
             "score_before": score_before,
             "unplaceable": [static.footprints[i].ref for i, _ in res.unplaceable],
             "frozen": _frozen_counts(res),
+            **({"notes": list(res.notes)} if res.notes else {}),
         }
         if not transforms:
             return {
