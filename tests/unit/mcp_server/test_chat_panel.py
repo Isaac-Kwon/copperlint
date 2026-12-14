@@ -358,3 +358,22 @@ def test_an_unreachable_remote_ollama_names_the_usual_cause() -> None:
     assert explain(p, "HTTP 404: model not found") == "HTTP 404: model not found"
     p.transport = "local"
     assert "OLLAMA_HOST" not in explain(p, "connection refused")
+
+
+def test_confirm_send_asks_first_and_cancel_sends_nothing(make_env: MakeEnv) -> None:
+    env = make_env()
+    env.daemon.config.chat_confirm_send = True
+    s = Setup(env, [reply("hello")])
+    cid = s.start()
+    path = f"/api/v1/chats/{cid}/messages"
+    # this client holds the daemon token, so its "confirm" is ignored: only the window's person confirms
+    for body in ({"text": "hi"}, {"text": "hi", "confirm": True}):
+        status, out = s.api("POST", path, body)
+        assert status == 200 and out["confirm_required"], out
+        assert out["endpoint"] == s.provider.endpoint and out["body"]["messages"][-1]["text"] == "hi"
+    assert s.provider.seen == []
+    s.chats.send(cid, "hi", confirm=True)
+    s.chats.wait(cid)
+    assert len(s.provider.seen) == 1
+    s.say(cid, "again")  # same board session and endpoint: not asked again
+    assert len(s.provider.seen) == 2

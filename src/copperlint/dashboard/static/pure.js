@@ -171,7 +171,7 @@ export function controlsState(info, ctx = {}) {
   return {
     select: reachable ? yes : no(live ? why("") : needsLive),
     pause: readOnly ? no(readOnlyWhy) : info.agents?.paused ? no(t("ctl.already-paused", "Already paused")) : yes,
-    resume: readOnly ? no(readOnlyWhy) : info.agents?.paused || info.agents?.escalated ? yes : no(t("ctl.not-paused", "Agents are not paused")),
+    resume: readOnly ? no(readOnlyWhy) : info.agents?.paused || info.agents?.escalated || info.agents?.limits_hit ? yes : no(t("ctl.not-paused", "Agents are not paused")),
     commit: txn ? yes : no(noTxn),
     rollback: txn ? yes : no(noTxn),
     revert: !live ? no(needsLive) : !(info.checkpoints || []).length ? no(t("ctl.no-checkpoints", "No checkpoints yet")) : yes,
@@ -218,6 +218,11 @@ const clip = (s, n = 160) => (typeof s === "string" && s.length > n ? `${s.slice
 
 /** One line of the action log from an SSE event (null when it needs none) or a /log entry. */
 export function logLine(type, d) {
+  const line = eventLine(type, d);
+  return line && d.note ? `${line} ${t("pending.log-note", "(note: {note})", { note: clip(d.note, 200) })}` : line;
+}
+
+function eventLine(type, d) {
   const who = d.actor ? `${d.actor} ` : "";
   switch (type) {
     case "step":
@@ -231,6 +236,8 @@ export function logLine(type, d) {
     case "command":
       return t("log.command", "queued command {n} {status}{error}", { n: d.n, status: d.status, error: d.error ? `: ${clip(d.error)}` : "" });
     case "agents":
+      if (d.limit) return t("limits.log-hit", "{actor} reached the limit {which} ({value})", { actor: d.limit.actor, which: d.limit.which, value: d.limit.value });
+      if (d.approve_commits !== undefined) return d.approve_commits ? t("pending.log-on", "you approve agent commits now") : t("pending.log-off", "agent commits no longer wait for you");
       return d.paused ? t("log.agents-paused", "agents paused") : d.escalated ? t("log.agent-escalated", "agent escalated{reason}", { reason: d.reason ? `: ${clip(d.reason)}` : "" }) : t("log.agents-resumed", "agents resumed");
     case "job":
       return t("log.job", "job {job} ({kind}) {status}", { job: d.job, kind: d.kind, status: d.status });
@@ -315,10 +322,12 @@ export function reduce(model, type, d, now = "") {
       break;
     case "txn":
       if (info) {
-        info.txn = d.state === "open" ? { id: d.id, owner: d.owner, steps: info.txn?.steps ?? 0, state: "open" } : null;
+        info.txn = d.state === "open" || d.state === "pending" ? { id: d.id, owner: d.owner, steps: info.txn?.steps ?? 0, state: d.state } : null;
       }
       effects.push("state");
-      if (d.state === "rolled_back") effects.push(`toast:${t("toast.rolled-back", "Transaction rolled back (HARD count rose).")}`);
+      if (d.state === "pending") effects.push(`toast:${t("pending.toast-waiting", "An agent commit waits for your decision.")}`);
+      else if (d.state === "rolled_back" && d.reason === "person_rejected") effects.push(`toast:${t("pending.toast-rejected", "Commit rejected; the changes were undone.")}`);
+      else if (d.state === "rolled_back") effects.push(`toast:${t("toast.rolled-back", "Transaction rolled back (HARD count rose).")}`);
       break;
     case "step":
       if (info?.txn) info.txn.steps = (info.txn.steps ?? 0) + 1;
@@ -328,7 +337,13 @@ export function reduce(model, type, d, now = "") {
       if (mine) model.busy = d.busy ? d.operation || "busy" : null;
       break;
     case "agents":
-      if (info) info.agents = { ...info.agents, paused: !!d.paused, escalated: !!d.escalated };
+      if (info) {
+        info.agents = { ...info.agents, paused: !!d.paused, escalated: !!d.escalated };
+        if (d.approve_commits !== undefined) info.agents.approve_commits = d.approve_commits;
+        if (d.limit) info.agents.limits_hit = { ...info.agents.limits_hit, [d.limit.actor]: { which: d.limit.which, value: d.limit.value } };
+        else if (!d.paused && !d.escalated && d.approve_commits === undefined) delete info.agents.limits_hit;
+      }
+      if (d.limit || d.approve_commits !== undefined) effects.push("state");
       break;
     case "overlays":
       if (info) info.overlays = { ...info.overlays, layer: d.layer, count: d.count, stale: !!d.stale, ...(Array.isArray(d.layers) ? { layers: d.layers } : {}), ...("suggested" in d ? { suggested: d.suggested } : {}), ...("auto" in d ? { auto: !!d.auto } : {}) };
@@ -640,13 +655,14 @@ export function errorText(err) {
 export function resultText(kind, res) {
   if (res?.queued) return t("result.queued", "Queued behind a busy KiCad (command {command})", { command: res.command });
   switch (kind) {
+    case "accept":
     case "commit":
     case "rollback":
     case "revert": {
       if (res?.rollback) return t("result.hard-rose", "HARD count rose ({before} to {after}): rolled back", { before: res.hard_before, after: res.hard_after });
       if (res?.committed === false) return t("result.nothing-to-commit", "Nothing to commit");
       const delta = res?.hard_before != null ? ` (HARD ${res.hard_before} to ${res.hard_after})` : "";
-      if (kind === "commit") return t("result.committed", "Committed{delta}", { delta });
+      if (kind === "commit" || kind === "accept") return t("result.committed", "Committed{delta}", { delta });
       return kind === "rollback" ? t("result.rolled-back", "Rolled back{delta}", { delta }) : t("result.reverted", "Reverted{delta}", { delta });
     }
     case "select":
@@ -1512,6 +1528,7 @@ export function asmStepText(res) {
   }
   const step = res.step_id ?? "";
   if (res.result === "committed") return (res.moved ? t("asm.step.committed-moved", "Step {step} committed ({moved} part(s) moved)", { step, moved: res.moved }) : t("asm.step.committed", "Step {step} committed", { step })).replace("  ", " ");
+  if (res.result === "pending") return t("pending.step", "Step {step} waits for you to accept its commit", { step }).replace("  ", " ");
   if (res.result === "rolled_back") return t("asm.step.rolled-back", "Step {step} rolled back: the HARD count would have risen", { step }).replace("  ", " ");
   if (res.result === "skipped") return t("asm.step.skipped", "Step {step} skipped", { step }).replace("  ", " ");
   return t("common.done", "Done");
@@ -1898,4 +1915,46 @@ export function intentOnPicture(meta, shapes, width, hidden = new Set()) {
     const pts = s.points_mm.map((p) => pointOnPicture(meta, p, width).map((v) => v.toFixed(2)).join(" "));
     return { kind: s.kind, entry: s.entry, d: `M${pts.join("L")}${s.closed ? "Z" : ""}` };
   });
+}
+
+
+// ---- agents: waiting commit, limits, confirm before send ---------------------------------------------------
+
+/** The names of the agent limits and their settings. */
+export const LIMIT_KEYS = Object.freeze(
+  Object.fromEntries(["max_steps", "max_wall_s", "max_chars", "stall_steps", "escalate_nonimproving", "escalate_rollbacks"].map((n) => [n, `agents.limits.${n}`])),
+);
+
+/** `{setting key: number}` of the limits form's texts, or null when one is not a whole number, 0 or more. */
+export function limitValues(texts) {
+  const out = {};
+  for (const [name, text] of Object.entries(texts)) {
+    const n = Number(text);
+    if (!String(text).trim() || !Number.isInteger(n) || n < 0 || !LIMIT_KEYS[name]) return null;
+    out[LIMIT_KEYS[name]] = n;
+  }
+  return out;
+}
+
+/** The card of the commit that waits for the person, from SessionInfo, or null when none waits. */
+export function pendingView(info) {
+  const p = info?.txn?.state === "pending" ? info.txn.pending : null;
+  if (!p) return null;
+  const refs = (list) => (list || []).join(", ");
+  const soft = (s) => (s?.soft_cost === undefined ? "?" : Number(s.soft_cost).toFixed(2));
+  const lines = [
+    t("pending.moved", "Moved: {refs}", { refs: refs(p.moved_refs) || "-" }),
+    t("pending.score", "HARD {before} to {after}; soft {softbefore} to {softafter}", { before: p.hard_before, after: p.hard_now, softbefore: soft(p.score_before), softafter: soft(p.score_now) }),
+  ];
+  if (p.note) lines.push(t("pending.note", "The agent's note: {note}", { note: p.note }));
+  if (p.moved_since_refs?.length) lines.push(t("pending.moved-since", "You moved {refs} since; they stay where you put them.", { refs: refs(p.moved_since_refs) }));
+  return { txn: p.txn, title: t("pending.title", "{owner} asks you to accept its commit", { owner: p.owner }), lines };
+}
+
+/** The texts of the dialog that asks before a chat message is sent. */
+export function sendPreview(doc) {
+  return {
+    note: t("send.note", "Nothing is sent yet. Send gives this to {endpoint}; Cancel sends nothing.", { endpoint: doc.endpoint }),
+    body: JSON.stringify(doc.body, null, 1),
+  };
 }

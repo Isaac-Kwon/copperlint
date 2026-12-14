@@ -25,8 +25,10 @@ from copperlint.assembling import (
     AssemblyError,
     AssemblyHalted,
     Commit,
+    Deferred,
     Pose,
     Snapshot,
+    apply_deferred,
     plan_params,
     prep_key,
 )
@@ -158,6 +160,11 @@ class AssemblyService:
         self.s = session
         self.lock = threading.RLock()
         """The writer engine and every write; the job thread holds it while the job runs."""
+        self._waiting: dict[int, Deferred] = {}
+        """Plan changes of steps whose commit waits for the person, by transaction."""
+        self._settled: dict[int, bool] = {}
+        """Decisions that arrived before the step handed its plan changes over."""
+        self._waiting_guard = threading.Lock()
         self._asm: Assembler | None = None
         self._store: PlanStore | None = None
         self._store_guard = threading.Lock()
@@ -229,6 +236,36 @@ class AssemblyService:
 
     def plan_path(self) -> Path:
         return self._store_for().path
+
+    def _hold(self, asm: Assembler) -> None:
+        """Keep the plan changes of a step that waits; the plan file is not touched until it is accepted."""
+        step, asm.deferred = asm.deferred, None
+        if step is None:
+            return
+        with self._waiting_guard:
+            decided = self._settled.pop(step.txn, None)
+            if decided is None:
+                self._waiting[step.txn] = step
+        if decided:
+            self._record(step)
+
+    def settle(self, txn: int, committed: bool) -> None:
+        """The waiting commit ``txn`` was closed: record its step, or forget it."""
+        with self._waiting_guard:
+            step = self._waiting.pop(txn, None)
+            if step is None:
+                self._settled[txn] = committed
+        if step is not None and committed:
+            self._record(step)
+
+    def _record(self, step: Deferred) -> None:
+        store = self._store_for()
+        doc = store.read()
+        if doc is None:
+            return
+        apply_deferred(doc, step)
+        store.write(doc)
+        self._emit(self._reader("human:ui")[0])
 
     def _emit(self, asm: Assembler) -> None:
         try:
@@ -660,6 +697,7 @@ class AssemblyService:
                     into=args.get("into"), source=source, expected_plan_hash=args.get("expected_plan_hash"),
                     expected_card=args.get("expected_card"), login=args.get("login"),
                 )  # fmt: skip
+                self._hold(asm)
                 self._emit(asm)
                 return self.fill_card_packages({"kind": "step", **out})
         except AssemblyError as exc:
@@ -742,6 +780,7 @@ class AssemblyService:
                 max_steps, on_progress=progress,
                 cancelled=lambda: job.cancel.is_set() or backend.halted is not None,
             )  # fmt: skip
+            self._hold(asm)
             try:
                 self._emit(asm)
                 holder["card"] = asm.card()
@@ -767,6 +806,8 @@ class AssemblyService:
         result = (
             "committed" if res.get("committed") else ("rolled_back" if res.get("rolled_back") else "skipped")
         )
+        if res.get("stopped") == "pending_commit":
+            result = "pending"
         card = holder.get("card") or {}
         return self.fill_card_packages(
             {"kind": "step", "step_id": res.get("last_step_id"), "answer": "auto", "result": result,

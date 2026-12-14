@@ -190,6 +190,9 @@ input[type=text]:disabled { opacity: .5; }
 .chat-working::after { content: " ..."; }
 dialog.wide { max-width: min(900px, 94vw); width: 94vw; }
 .sent-body { max-height: 60vh; }
+#pending-card p { margin: 0; flex-basis: 100%; overflow-wrap: anywhere; }
+#limits-form .lbl { display: flex; justify-content: space-between; gap: 8px; margin: 4px 0; }
+#limits-form input { width: 8em; }
 
 .alert.warn { border-color: var(--soft); }
 .alert progress { width: 10em; }

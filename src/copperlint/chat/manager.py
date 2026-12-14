@@ -710,6 +710,10 @@ class ChatManager:
         self._lock = threading.Lock()
         self._chats: dict[str, Chat] = {}
         self._next = 1
+        self._confirmed_sessions: set[str] = set()
+        self._confirmed_endpoints: set[str] = set()
+        """Board sessions and endpoints the person has let a chat send to, since the daemon started
+        (setting ``chat.confirm_send``)."""
 
     # ---- lookup
     def get(self, cid: str) -> Chat:
@@ -868,13 +872,41 @@ class ChatManager:
             self._emit(chat)
         return {"chat": cid, "job": job, "view": view}
 
-    def send(self, cid: str, text: str) -> JsonDict:
+    def _needs_confirm(self, chat: Chat) -> bool:
+        return (
+            chat.session not in self._confirmed_sessions
+            or chat.provider.endpoint not in self._confirmed_endpoints
+        )
+
+    def _preview(self, chat: Chat, text: str) -> JsonDict:
+        """What the send of ``text`` would give the model, built without sending anything."""
+        p = chat.provider
+        body: JsonDict = {"model": p.model}
+        if chat.run is not None:
+            body["message"] = text
+            body["steps"] = "then one card of the assembly plan per request (board data of that step)"
+        else:
+            info = self.daemon.get_session(chat.session).info()
+            body["system"] = system_prompt(chat.settings.role, chat.session, info, chat.settings.instructions)
+            history = [*chat.messages, {"role": "user", "text": text}]
+            body["messages"] = fit_context(history, self._budget_tokens(chat))
+            body["tools"] = tool_specs(chat.settings.role, self._offer(chat))
+        return {"endpoint": p.endpoint, "transport": p.transport, "body": body}
+
+    def send(self, cid: str, text: str, *, confirm: bool = False) -> JsonDict:
         chat = self.get(cid)
         text = text.strip()
         if not text:
             raise ServiceError("invalid_arguments", "text must not be empty")
         if len(text) > MAX_TEXT:
             raise ServiceError("invalid_arguments", f"text must be at most {MAX_TEXT} characters")
+        if self.daemon.config.chat_confirm_send and chat.status == "idle":
+            if chat.run is None:
+                self._use_model(chat)  # ask about the endpoint this message would go to
+            if not confirm and self._needs_confirm(chat):
+                return {"confirm_required": True, **self._preview(chat, text)}
+            self._confirmed_sessions.add(chat.session)
+            self._confirmed_endpoints.add(chat.provider.endpoint)
         with chat.lock:
             if chat.status != "idle":
                 raise ServiceError("chat_busy", "the model is still working; wait or stop it")
@@ -1118,6 +1150,18 @@ class ChatManager:
                     return
                 if self.clock() - t0 - chat.job_wait_s > b.wall_s:
                     chat.add({"role": "notice", "text": f"Stopped after {b.wall_s:.0f} s (time budget)."})
+                    return
+                if (
+                    self.daemon.config.chat_confirm_send
+                    and chat.provider.endpoint not in self._confirmed_endpoints
+                ):
+                    chat.add(
+                        {
+                            "role": "notice",
+                            "text": f"Stopped before sending to {chat.provider.endpoint}, not used before. "
+                            "Send a message to see what would be sent and confirm.",
+                        }
+                    )
                     return
                 msgs = fit_context(chat.messages, self._budget_tokens(chat))
                 try:

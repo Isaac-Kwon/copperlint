@@ -299,6 +299,7 @@ class BoardSession:
         job_registry: JobRegistry | None = None,
         ruleset: RuleSet | None = None,
         knowledge: Any = None,
+        config: Any = None,
         clock: Callable[[], float] = time.monotonic,
         bridge_sleep: Callable[[float], None] = time.sleep,
     ) -> None:
@@ -319,6 +320,8 @@ class BoardSession:
         self._fab_spec = fab
         self._report_path = Path(report_path) if report_path is not None else None
         self._knowledge = knowledge
+        self._config = config
+        """The daemon's ``Config``, read at each use: a limit changed in the window applies at once."""
         self._ruleset_arg = ruleset
         # worker state ------------------------------------------------------
         self._q: queue.PriorityQueue[_Cmd] = queue.PriorityQueue()
@@ -381,6 +384,19 @@ class BoardSession:
         self._escalated = False
         self._esc: dict[str, list[int]] = {}
         self._actor_steps: dict[str, int] = {}
+        self._approve_commits = False
+        """Set by the person for this session only (not saved): agent commits wait for them."""
+        self._pending: JsonDict | None = None
+        """What the person sees of the commit that waits (``session.open_transaction`` is ``PENDING``)."""
+        self._tx_note: str | None = None
+        self._history_note: str | None = None
+        self._asm_notes: dict[str, str | None] = {}
+        self._pending_release: tuple[str, ...] = ()
+        """Holds a waiting assembly step ended: restored unless the person accepts it."""
+        self._limit_steps: dict[str, int] = {}
+        self._limit_since: dict[str, float] = {}
+        self._limit_stall: dict[str, int] = {}
+        self._limits_hit: dict[str, JsonDict] = {}
         self._overlay_shown = False
         self._overlay_state: str | None = None
         self._connection = "offline" if mode == "offline" else ("report" if mode == "report" else "connected")
@@ -866,6 +882,7 @@ class BoardSession:
                     "soft_cost": score["soft_cost"],
                     "source": source,
                     "t": _iso(_utc_now()),
+                    **({"note": self._history_note} if self._history_note else {}),
                 }
             )
             self._emit(
@@ -1026,11 +1043,15 @@ class BoardSession:
                 "paused": self._paused,
                 "escalated": self._escalated,
                 **({"owner_txn": self._tx_owner} if tx is not None and self._tx_owner else {}),
+                "approve_commits": self._approve_commits,
+                **({"limits_hit": dict(self._limits_hit)} if self._limits_hit else {}),
             },
             "state_hash": body.get("state_hash"),
             "placement_hash": live.hash if live is not None else None,
             "score": score_view(summary) if summary is not None else None,
-            "txn": {**self._txn_view(tx), "owner": self._tx_owner} if tx is not None else None,
+            "txn": {**self._txn_view(tx), "owner": self._tx_owner, **self._pending_view(held)}
+            if tx is not None
+            else None,
             "checkpoints": self._checkpoint_views(10),
             "overlays": overlays,
             "drc": self._drc_view(),
@@ -1039,6 +1060,14 @@ class BoardSession:
             "moved_refs": self._moved_refs(self._placement_of(live)) if live is not None else [],
             "routing_rules": sorted(self._routing_rules()),
         }
+
+    def _pending_view(self, held: frozenset[str]) -> JsonDict:
+        """``pending`` of the waiting commit, with the parts of it the person moved since (now held)."""
+        tx = self._session.open_transaction if self._session is not None else None
+        if self._pending is None or tx is None:
+            return {}
+        mine = set(tx.moved_uuids)
+        return {"pending": {**self._pending, "moved_since_refs": self._refs_of(sorted(mine & held))}}
 
     def _outline_bbox_mm(self) -> list[float] | None:
         if self._read is None:
@@ -1353,6 +1382,173 @@ class BoardSession:
                 raise ServiceError("paused", "the human paused agent writes")
             if self._escalated:
                 raise ServiceError("escalated", "agent writes stopped after repeated non-improving steps")
+            self._check_limits(actor)
+
+    # ------------------------------------------------------------------ agent limits and waiting commits
+
+    def _cfg(self, attr: str, default: int = 0) -> int:
+        return int(getattr(self._config, attr, default))
+
+    def _check_limits(self, actor: str) -> None:
+        now = self._clock()
+        since = self._limit_since.setdefault(actor, now)
+        for which, used in (
+            ("max_steps", self._limit_steps.get(actor, 0)),
+            ("max_wall_s", now - since),
+            ("stall_steps", self._limit_stall.get(actor, 0)),
+        ):
+            value = self._cfg(f"agents_limits_{which}")
+            if value > 0 and used >= value:
+                self.limit_hit(actor, which, value)
+                raise ServiceError(
+                    "limit_reached",
+                    f"this agent reached the limit {which} ({value}); the person can resume or raise it",
+                    details={"which": which, "value": value},
+                )
+
+    def limit_hit(self, actor: str, which: str, value: int) -> None:
+        def run() -> None:
+            hit: JsonDict = {"which": which, "value": value}
+            if self._limits_hit.get(actor) == hit:
+                return
+            self._limits_hit[actor] = hit
+            if self._log is not None:
+                self._log.append("limit_reached", actor=actor, **hit)
+            self._emit(
+                "agents", paused=self._paused, escalated=self._escalated, limit={"actor": actor, **hit}
+            )
+            self._publish_snapshot()
+
+        self._call(run, HUMAN_PRIORITY)
+
+    def _waiting(self) -> Transaction | None:
+        """The transaction that waits for the person, if any."""
+        tx = self._session.open_transaction if self._session is not None else None
+        return tx if tx is not None and tx.state is TxState.PENDING else None
+
+    def _refuse_pending(self, actor: str) -> None:
+        if is_agent(actor) and self._pending is not None:
+            raise self._pending_error("waiting for the person to accept or reject the commit")
+
+    def _pending_error(self, message: str) -> ServiceError:
+        return ServiceError("pending_commit", message, details={"owner": self._tx_owner}, retryable=True)
+
+    def _must_hold(self, tx: Transaction, owner: str) -> bool:
+        """Whether this commit of ``owner`` waits for the person. Only commits that moved or locked parts
+        do; an automatic transaction that raised HARD is rolled back at once (nothing to approve)."""
+        if not self._approve_commits or not is_agent(owner) or tx.state is not TxState.OPEN:
+            return False
+        if not tx.moved_uuids:
+            return False
+        if not self._tx_auto:
+            return True
+        assert self._session is not None
+        before = tx.checkpoint.hard or 0
+        return self._session.hard_count(self._session.live()) <= before
+
+    def _hold_tx(self, tx: Transaction, owner: str, note: str | None) -> CommitOutcome:
+        assert self._session is not None
+        outcome = tx.hold_for_approval(note)
+        live = self._session.known or self._session.live()
+        self._history_note = note
+        self._update_current(live, source="agent")
+        self._history_note = None
+        self._pending = {
+            "txn": tx.id,
+            "owner": owner,
+            "moved_refs": self._refs_of(tx.moved_uuids),
+            "hard_before": outcome.hard_before,
+            "hard_now": outcome.hard_after,
+            "score_before": self._tx_score_before,
+            "score_now": score_view(self._report["body"]["summary"]),
+            "note": note,
+            "at": _iso(_utc_now()),
+        }
+        self._emit(
+            "txn", id=tx.id, owner=owner, state="pending",
+            hard_before=outcome.hard_before, hard_after=outcome.hard_after,
+            **({"note": note} if note else {}),
+        )  # fmt: skip
+        self._publish_snapshot()
+        return outcome
+
+    def approve_commits(self, on: bool) -> JsonDict:
+        """The person's switch "I approve agent commits", for this session only."""
+
+        def run() -> JsonDict:
+            self._require_board()
+            self._approve_commits = bool(on)
+            if self._log is not None:
+                self._log.append("approve_commits", on=bool(on), actor="human:ui")
+            self._publish_snapshot()
+            self._emit("agents", paused=self._paused, escalated=self._escalated, approve_commits=bool(on))
+            return self._snap_info
+
+        return self._call(run, HUMAN_PRIORITY)
+
+    def _waiting_txn(self, txn: int) -> Transaction:
+        self._check_write("human:ui")
+        tx = self._waiting()
+        if tx is None:
+            raise ServiceError("no_transaction", "no commit is waiting")
+        if tx.id != txn:
+            raise ServiceError("stale_state", "another commit is waiting now", details={"txn": tx.id})
+        return tx
+
+    def accept_txn(self, txn: int) -> JsonDict:
+        def run() -> JsonDict:
+            tx = self._waiting_txn(txn)
+            note = None if self._pending is None else self._pending.get("note")
+            if self._log is not None:
+                self._log.append("txn_accepted", txn=tx.id, actor="human:ui")
+            with self._errors(), self._retry_for("human:ui"):
+                outcome = self._commit_tx(tx, "human:ui", accept=True, note=note)
+            return self._commit_view(tx, outcome)
+
+        return self._call(run, HUMAN_PRIORITY)
+
+    def reject_txn(self, txn: int, reason: str) -> JsonDict:
+        def run() -> JsonDict:
+            tx = self._waiting_txn(txn)
+            owner = self._tx_owner or "cli"
+            if self._log is not None:
+                self._log.append("txn_rejected", txn=tx.id, actor="human:ui", reason=reason)
+            with self._errors(), self._retry_for("human:ui"):
+                rb = tx.rollback(reason="person_rejected")
+            return self._rolled_back(tx, owner, rb, rejected=True)
+
+        return self._call(run, HUMAN_PRIORITY)
+
+    def _settle(self, txn: int, committed: bool) -> None:
+        """A commit that waited was closed: its assembly step is recorded only when it was committed."""
+        release, self._pending_release = self._pending_release, ()
+        if release and not committed and self._session is not None:
+            self._session.session_held.update(release)
+        svc = getattr(self, "_asm_service", None)
+        if svc is not None:
+            svc.settle(txn, committed)
+
+    def _rolled_back(
+        self, tx: Transaction, owner: str, rb: RollbackOutcome, *, rejected: bool = False
+    ) -> JsonDict:
+        assert self._session is not None
+        self._tx_owner = None
+        if self._pending is not None:
+            self._pending = None
+            self._settle(tx.id, False)
+        live = self._session.known or self._session.live()
+        self._update_current(live, source="agent" if is_agent(owner) else "human")
+        self._account(owner, CommitOutcome(False, 0, 0, rb))
+        why: JsonDict = {"reason": "person_rejected"} if rejected else {}
+        self._emit("txn", id=tx.id, owner=owner, state="rolled_back", **why)
+        self._publish_snapshot()
+        return {
+            "session": self.sid,
+            "txn": {**self._txn_view(tx), "auto": False},
+            "rollback": self._rollback_view(rb),
+            "state_hash": self._report["body"]["state_hash"],
+            "score": score_view(self._report["body"]["summary"]),
+        }
 
     def take_revert_notice(self, actor: str) -> JsonDict | None:
         """The pending revert notice of an agent (consumed), for the MCP layer to report once."""
@@ -1364,6 +1560,7 @@ class BoardSession:
         tx = self._session.open_transaction
         if tx is None:
             return None
+        self._refuse_pending(actor)
         if self._tx_owner != actor:
             raise ServiceError(
                 "transaction_open",
@@ -1417,6 +1614,7 @@ class BoardSession:
         self._tx_auto = auto
         self._tx_last = self._clock()
         self._tx_interrupted = False
+        self._tx_note = None
         self._tx_score_before = score_view(self._report["body"]["summary"])
         self._cp_actor[tx.checkpoint.id] = actor
         self._emit("txn", id=tx.id, owner=actor, state="open", auto=auto)
@@ -1437,14 +1635,32 @@ class BoardSession:
             except (BusyTimeout, Disconnected, RevertDetected):
                 pass
 
-    def _commit_tx(self, tx: Transaction, actor: str, *, allow_hard_rise: str | None = None) -> CommitOutcome:
+    def _commit_tx(
+        self,
+        tx: Transaction,
+        actor: str,
+        *,
+        allow_hard_rise: str | None = None,
+        note: str | None = None,
+        accept: bool = False,
+        force: bool = False,
+    ) -> CommitOutcome:
+        """Commit through the HARD gate, or hold the commit for the person (``_must_hold``). ``accept``: the
+        person said yes to the waiting commit. ``force``: do not hold (the session is closing)."""
         assert self._session is not None
         self._refresh_static_if_old()
-        outcome = tx.commit(allow_hard_rise=allow_hard_rise)
         owner = self._tx_owner or actor
+        if not accept and not force and self._must_hold(tx, owner):
+            return self._hold_tx(tx, owner, note or self._tx_note)
+        outcome = tx.commit(allow_hard_rise=allow_hard_rise, accept=accept, note=note)
         self._tx_owner = None
+        if self._pending is not None:
+            self._pending = None
+            self._settle(tx.id, outcome.committed)
         live = self._session.known or self._session.live()
+        self._history_note = note
         self._update_current(live, source="human" if not is_agent(owner) else "agent")
+        self._history_note = None
         self._account(owner, outcome)
         self._emit(
             "txn",
@@ -1453,7 +1669,10 @@ class BoardSession:
             state="committed" if outcome.committed else "rolled_back",
             hard_before=outcome.hard_before,
             hard_after=outcome.hard_after,
+            **({"note": note} if note else {}),
         )
+        if accept:
+            self._publish_snapshot()
         return outcome
 
     def _account(self, actor: str, outcome: CommitOutcome) -> None:
@@ -1471,7 +1690,9 @@ class BoardSession:
                 counts[0] = 0
             else:
                 counts[0] += 1
-        if counts[0] >= self._opts.escalate_non_improving or counts[1] >= self._opts.escalate_rollbacks:
+        most = self._cfg("mcp_escalate_non_improving", self._opts.escalate_non_improving)
+        backs = self._cfg("mcp_escalate_rollbacks", self._opts.escalate_rollbacks)
+        if (most > 0 and counts[0] >= most) or (backs > 0 and counts[1] >= backs):
             self._escalated = True
             if self._log is not None:
                 self._log.append("escalated", actor=actor, non_improving=counts[0], rollbacks=counts[1])
@@ -1484,7 +1705,7 @@ class BoardSession:
             self._publish_snapshot()
 
     def _run_step(
-        self, step: Step, actor: str, label: str, *, release: Sequence[str] = ()
+        self, step: Step, actor: str, label: str, *, release: Sequence[str] = (), note: str | None = None
     ) -> tuple[StepResult, Transaction, CommitOutcome | None]:
         """One step in the actor's open transaction, else in an automatic one (committed with the gate)."""
         assert self._session is not None
@@ -1498,9 +1719,10 @@ class BoardSession:
             with self._errors(), self._retry_for(actor):
                 tx = self._begin_tx(label, actor, auto=True)
         n_cp = len(self._session.checkpoints)
+        hard_was = score_view(self._report["body"]["summary"])["hard"]
         try:
             with self._errors(), self._retry_for(actor):
-                result = tx.step(step, release=release)
+                result = tx.step(step, release=release, note=note)
         except BaseException:
             if auto:
                 self._close_failed_auto(tx)
@@ -1511,7 +1733,15 @@ class BoardSession:
         if result.committed:
             self._actor_steps[actor] = self._actor_steps.get(actor, 0) + 1
         live = self._session.known or self._session.live()
+        self._tx_note = note or self._tx_note
+        self._history_note = note
         self._update_current(live, source="agent" if is_agent(actor) else "human")
+        self._history_note = None
+        if result.committed and is_agent(actor):
+            self._limit_steps[actor] = self._limit_steps.get(actor, 0) + 1
+            if result.moved:
+                lower = score_view(self._report["body"]["summary"])["hard"] < hard_was
+                self._limit_stall[actor] = 0 if lower else self._limit_stall.get(actor, 0) + 1
         self._emit(
             "step",
             txn=tx.id,
@@ -1519,6 +1749,7 @@ class BoardSession:
             moved_refs=self._refs_of(result.moved),
             message=step.message,
             score=score_view(self._report["body"]["summary"]),
+            **({"note": note} if note else {}),
         )
         outcome = None
         if auto:
@@ -1550,7 +1781,9 @@ class BoardSession:
         }
 
     def _commit_view(self, tx: Transaction, outcome: CommitOutcome) -> JsonDict:
+        waits: JsonDict = {"pending": True, "hard_now": outcome.hard_after} if outcome.pending else {}
         return {
+            **waits,
             "session": self.sid,
             "txn": {**self._txn_view(tx, outcome), "auto": False},
             "committed": outcome.committed,
@@ -1566,6 +1799,7 @@ class BoardSession:
     def begin(self, label: str | None, actor: str) -> JsonDict:
         def run() -> JsonDict:
             self._check_write(actor)
+            self._refuse_pending(actor)
             assert self._session is not None
             if self._session.open_transaction is not None:
                 raise ServiceError(
@@ -1602,13 +1836,15 @@ class BoardSession:
             )
         return tx
 
-    def commit(self, actor: str) -> JsonDict:
+    def commit(self, actor: str, note: str | None = None) -> JsonDict:
         def run() -> JsonDict:
             if self.mode == "report":
                 raise ServiceError("read_only", "report sessions are read only")
             tx = self._open_for(actor)
+            if tx.state is TxState.PENDING:
+                raise self._pending_error("this commit already waits for the person")
             with self._errors(), self._retry_for(actor):
-                outcome = self._commit_tx(tx, actor)
+                outcome = self._commit_tx(tx, actor, note=note)
             return self._commit_view(tx, outcome)
 
         return self._call(run, _priority(actor))
@@ -1617,29 +1853,20 @@ class BoardSession:
         def run() -> JsonDict:
             if self.mode == "report":
                 raise ServiceError("read_only", "report sessions are read only")
-            assert self._session is not None
             tx = self._open_for(actor)
+            if tx.state is TxState.PENDING and not is_agent(actor):
+                raise self._pending_error("accept or reject the waiting commit instead")
             owner = self._tx_owner or actor
             with self._errors(), self._retry_for(actor):
                 rb = tx.rollback(reason="requested")
-            self._tx_owner = None
-            live = self._session.known or self._session.live()
-            self._update_current(live, source="agent" if is_agent(owner) else "human")
-            self._account(owner, CommitOutcome(False, 0, 0, rb))
-            self._emit("txn", id=tx.id, owner=owner, state="rolled_back")
-            return {
-                "session": self.sid,
-                "txn": {**self._txn_view(tx), "auto": False},
-                "rollback": self._rollback_view(rb),
-                "state_hash": self._report["body"]["state_hash"],
-                "score": score_view(self._report["body"]["summary"]),
-            }
+            return self._rolled_back(tx, owner, rb)
 
         return self._call(run, _priority(actor))
 
     def revert_to(self, checkpoint: int, actor: str) -> JsonDict:
         def run() -> JsonDict:
             self._check_write(actor)
+            self._refuse_pending(actor)
             assert self._session is not None
             if self._session.open_transaction is not None:
                 raise ServiceError(
@@ -1651,12 +1878,18 @@ class BoardSession:
                 self._ensure_fresh()
                 self._session.checkpoint(checkpoint)
                 self._tx_score_before = score_view(self._report["body"]["summary"])
-                result = self._session.revert_to(checkpoint)
+
+                def hold(tx: Transaction) -> CommitOutcome:
+                    self._tx_owner, self._tx_auto, self._tx_note = actor, True, None
+                    return self._commit_tx(tx, actor)
+
+                finish = hold if self._approve_commits and is_agent(actor) else None
+                result = self._session.revert_to(checkpoint, finish=finish)
             live = self._session.known or self._session.live()
             self._update_current(live, source="human" if not is_agent(actor) else "agent")
             tx_view = {
                 "id": result.txn,
-                "state": "committed" if result.commit.committed else "rolled_back",
+                "state": _txn_state(result.commit),
                 "steps": 1 if result.restored else 0,
                 "auto": True,
                 "hard_before": result.commit.hard_before,
@@ -1676,6 +1909,7 @@ class BoardSession:
                 "session": self.sid,
                 "txn": tx_view,
                 "committed": result.commit.committed,
+                **({"pending": True, "hard_now": result.commit.hard_after} if result.commit.pending else {}),
                 "hard_before": result.commit.hard_before,
                 "hard_after": result.commit.hard_after,
                 "rollback": rb,
@@ -1889,15 +2123,18 @@ class BoardSession:
         auto_legalise: bool,
         actor: str,
         allow_hard_increase: bool = False,
+        note: str | None = None,
     ) -> JsonDict:
         def run() -> JsonDict:
             self._check_write(actor)
             return self._apply(
-                actions, message, expected_state_hash, auto_legalise, actor, allow_hard_increase
+                actions, message, expected_state_hash, auto_legalise, actor, allow_hard_increase, note
             )
 
         return self._human_or_agent(
-            run, actor, lambda: self._apply(actions, message, None, auto_legalise, actor, allow_hard_increase)
+            run,
+            actor,
+            lambda: self._apply(actions, message, None, auto_legalise, actor, allow_hard_increase, note),
         )
 
     def _apply(
@@ -1908,6 +2145,7 @@ class BoardSession:
         auto_legalise: bool,
         actor: str,
         allow_hard_increase: bool = False,
+        note: str | None = None,
     ) -> JsonDict:
         assert self._session is not None and self._bridge is not None
         self._txn_for(actor)  # fail early on someone else's transaction
@@ -2003,7 +2241,7 @@ class BoardSession:
                 unchanged=refs,
                 overlays=(False, len(self._overlay_ids())),
             )
-        result, tx, outcome = self._run_step(step, actor, text, release=release)
+        result, tx, outcome = self._run_step(step, actor, text, release=release, note=note)
         self._adopt_evaluator(prep.resolution.evaluator)
         if create:
             self._overlay_state = prep.after["body"]["state_hash"]
@@ -2013,8 +2251,8 @@ class BoardSession:
         out = self._applied_view(
             view,
             prep,
-            applied=outcome is None or outcome.committed,
-            txn_state="open" if outcome is None else ("committed" if outcome.committed else "rolled_back"),
+            applied=outcome is None or outcome.committed or outcome.pending,
+            txn_state=_txn_state(outcome),
             txn=txn,
             checkpoint=self._session.checkpoints[-1].id,
             moved=self._refs_of(result.moved),
@@ -2550,6 +2788,7 @@ class BoardSession:
         scope: Mapping[str, Any] | None = None,
         slack: str = "plan",
         patterns: str = "rigid",
+        note: str | None = None,
     ) -> str:
         """Start a placer job on the board as it is now; the result is applied as one undoable step.
 
@@ -2578,6 +2817,7 @@ class BoardSession:
         def run() -> str:
             self._require_board()
             self._check_write(actor)
+            self._refuse_pending(actor)
             if self._place_running is not None:
                 raise ServiceError(
                     "unavailable", "the placer is already running", details={"job": self._place_running}
@@ -2630,7 +2870,7 @@ class BoardSession:
             self._emit("job", job=job.id, kind="place", status="running")
             threading.Thread(
                 target=self._place_job,
-                args=(job, cfg, static, placement, self._read.routing, start, actor, parked),
+                args=(job, cfg, static, placement, self._read.routing, start, actor, parked, note),
                 daemon=True,
                 name=f"copperlint-place-{job.id}",
             ).start()
@@ -2648,6 +2888,7 @@ class BoardSession:
         start: str,
         actor: str,
         parked: frozenset[str] = frozenset(),
+        note: str | None = None,
     ) -> None:
         from copperlint.solver.place import place
 
@@ -2682,7 +2923,7 @@ class BoardSession:
             def apply() -> JsonDict:
                 if job.cancel.is_set():  # last look before the step starts; once it starts it is whole
                     raise _PlaceCancelled
-                return self._apply_placed(res, cfg, start, actor, parked)
+                return self._apply_placed(res, cfg, start, actor, parked, note)
 
             result = self._call(apply, AGENT_PRIORITY if is_agent(actor) else HUMAN_PRIORITY)
             capped = bool(res.recorder.time_capped)
@@ -2738,7 +2979,13 @@ class BoardSession:
         return found.view()
 
     def _apply_placed(
-        self, res: Any, cfg: Any, start: str, actor: str, parked: frozenset[str] = frozenset()
+        self,
+        res: Any,
+        cfg: Any,
+        start: str,
+        actor: str,
+        parked: frozenset[str] = frozenset(),
+        note: str | None = None,
     ) -> JsonDict:
         """Worker thread: send the placer's poses to KiCad as one step, if the board is still as it was.
 
@@ -2793,19 +3040,19 @@ class BoardSession:
         text = f"copperlint: placer {cfg.mode}, {len(transforms)} parts"[:80]
         placed = sorted(u for u in (t.uuid for t in transforms) if u in parked)
         result, tx, outcome = self._run_step(
-            Step(transforms=transforms, message=text), actor, text, release=placed
+            Step(transforms=transforms, message=text), actor, text, release=placed, note=note
         )
-        if placed and (outcome is None or outcome.committed):
+        if placed and (outcome is None or outcome.committed or outcome.pending):
             # placed by the placer now, not by the user: an agent may move them from here
             self._session.session_held.difference_update(placed)
             if self._log is not None:
                 self._log.append("hold_released", ids=placed, reason="parked_part_placed")
             self._publish_snapshot()
         now = self._report["body"]
-        txn_state = "open" if outcome is None else ("committed" if outcome.committed else "rolled_back")
+        txn_state = _txn_state(outcome)
         return {
             **out,
-            "applied": outcome is None or outcome.committed,
+            "applied": outcome is None or outcome.committed or outcome.pending,
             "moved_refs": self._refs_of(result.moved),
             "score_after": score_view(now["summary"]),
             "state_hash_after": now["state_hash"],
@@ -3052,10 +3299,14 @@ class BoardSession:
                 return Commit(True, None, None, 0)
             placed = sorted(free & {t.uuid for t in transforms})
             result, tx, outcome = self._run_step(
-                Step(transforms=transforms, message=label), actor, label, release=placed
-            )
+                Step(transforms=transforms, message=label), actor, label, release=placed,
+                note=self._asm_notes.get(actor),
+            )  # fmt: skip
+            waits = outcome is not None and outcome.pending
             ok = outcome is None or outcome.committed
-            if placed and ok:
+            if waits:
+                self._pending_release = tuple(placed)
+            if placed and (ok or waits):
                 self._session.session_held.difference_update(placed)
                 if self._log is not None:
                     self._log.append("hold_released", ids=placed, reason="parked_part_placed")
@@ -3063,6 +3314,7 @@ class BoardSession:
             return Commit(
                 ok, None if outcome is None else outcome.hard_before,
                 None if outcome is None else outcome.hard_after, len(result.moved), self._txn_view(tx, outcome),  # noqa: E501
+                waits,
             )  # fmt: skip
 
         return self._call(run, AGENT_PRIORITY if is_agent(actor) else HUMAN_PRIORITY)
@@ -3094,6 +3346,9 @@ class BoardSession:
         on_step: Callable[[], None] | None = None, should_yield: Callable[[], bool] | None = None,
     ) -> JsonDict:  # fmt: skip
         self._require_board()
+        if self._pending is not None:  # the person too: the plan does not yet show the waiting step
+            raise self._pending_error("accept or reject the waiting commit first")
+        self._asm_notes[actor] = args.get("note")
         return {"session": self.sid, **self._assembly().step(args, actor, source, on_step, should_yield)}
 
     def propose_assembly(
@@ -3259,6 +3514,10 @@ class BoardSession:
             self._paused = False
             self._escalated = False
             self._esc.clear()
+            self._limit_steps.clear()
+            self._limit_since.clear()
+            self._limit_stall.clear()
+            self._limits_hit.clear()
             if self._log is not None:
                 self._log.append("agents_resumed")
             self._emit("agents", paused=False, escalated=False)
@@ -3325,7 +3584,8 @@ class BoardSession:
         if now >= self._next_file:
             self._watch_files(now)
         tx = self._session.open_transaction
-        if tx is not None and now - self._tx_last > self._opts.txn_idle_commit_s:
+        idle = tx is not None and tx.state is TxState.OPEN  # a commit that waits has no timeout
+        if tx is not None and idle and now - self._tx_last > self._opts.txn_idle_commit_s:
             if self._log is not None:
                 self._log.append("txn_idle_commit", txn=tx.id)
             try:
@@ -3398,7 +3658,8 @@ class BoardSession:
         if not self._copper_watched(now) or self._queued or self._session is None:
             self._next_copper = now + self._opts.copper_min_s
             return
-        if self._connection != "connected" or self._session.open_transaction is not None:
+        busy_tx = self._session.open_transaction is not None and self._waiting() is None
+        if self._connection != "connected" or busy_tx:
             self._next_copper = now + self._copper_busy.next()
             return
         t0 = self._clock()
@@ -3558,6 +3819,16 @@ class BoardSession:
         tx = self._session.mark_reverted(cp)
         notice = {"checkpoint": cp.id, "label": cp.label}
         owners = {a for c, a in self._cp_actor.items() if c > cp.id and is_agent(a)}
+        if self._pending is not None:
+            # the transaction may already be marked reverted by its own sync: close the waiting commit here
+            if self._log is not None:
+                self._log.append("txn_pending_reverted", txn=self._pending["txn"], checkpoint=cp.id)
+            if tx is None:
+                self._emit("txn", id=self._pending["txn"], owner=self._tx_owner, state="reverted")
+                self._tx_owner = None
+            owners.add(self._pending["owner"])
+            txn, self._pending = self._pending["txn"], None
+            self._settle(txn, False)
         if tx is not None and self._tx_owner is not None:
             owners.add(self._tx_owner) if is_agent(self._tx_owner) else None
             self._emit("txn", id=tx.id, owner=self._tx_owner, state="reverted")
@@ -3682,7 +3953,7 @@ class BoardSession:
 
     def _on_disconnect(self) -> None:
         assert self._session is not None
-        if self._session.open_transaction is not None:
+        if self._session.open_transaction is not None and self._waiting() is None:
             self._tx_interrupted = True
             if self._log is not None:
                 self._log.append("txn_interrupted", txn=self._session.open_transaction.id)
@@ -3731,7 +4002,7 @@ class BoardSession:
         self._log.append("reattached", hash=live.hash)
         self._emit("connection", state="connected")
         tx = self._session.open_transaction
-        if tx is not None and self._tx_interrupted:
+        if tx is not None and tx.state is TxState.OPEN and self._tx_interrupted:
             try:
                 with self._errors():
                     self._commit_tx(tx, self._tx_owner or "cli")
@@ -3812,10 +4083,18 @@ class BoardSession:
             if self._session is not None and self._log is not None:
                 tx = self._session.open_transaction
                 if tx is not None:
+                    waited = tx.state is TxState.PENDING
+                    if waited:
+                        self._log.append("txn_pending_dropped", txn=tx.id)
                     try:
                         with self._errors():
-                            outcome = self._commit_tx(tx, self._tx_owner or "cli")
-                        self._log.append("close_commit", txn=tx.id, committed=outcome.committed)
+                            owner = self._tx_owner or "cli"
+                            if waited or self._must_hold(tx, owner):  # never commit without their yes
+                                self._rolled_back(tx, owner, tx.rollback(reason="session_closed"))
+                                self._log.append("close_rollback", txn=tx.id)
+                            else:
+                                outcome = self._commit_tx(tx, owner, force=True)
+                                self._log.append("close_commit", txn=tx.id, committed=outcome.committed)
                     except ServiceError as exc:
                         self._log.append("txn_interrupted", txn=tx.id, reason=exc.code)
                 for n in list(self._queued):
@@ -3832,6 +4111,14 @@ class BoardSession:
             self._closed = True
             if self._worker is not None:
                 self._worker.join(timeout=15)
+
+
+def _txn_state(outcome: CommitOutcome | None) -> str:
+    if outcome is None:
+        return "open"
+    if outcome.pending:
+        return "pending"
+    return "committed" if outcome.committed else "rolled_back"
 
 
 def _priority(actor: str) -> int:
@@ -3896,5 +4183,6 @@ def create_session(spec: Any, ctx: Any, *, backend_factory: BackendFactory | Non
         intent_path=spec.intent_path,
         fab=spec.fab,
         report_path=spec.report_path,
+        config=ctx.config,
         clock=ctx.clock,
     )

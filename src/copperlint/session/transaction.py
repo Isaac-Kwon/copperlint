@@ -84,6 +84,11 @@ class Checkpoint:
 # --------------------------------------------------------------------------- session log
 
 
+def _noted(note: str | None) -> dict[str, str]:
+    """The log field of an agent's optional ``note``: absent, not empty, when none was given."""
+    return {"note": note} if note else {}
+
+
 def _jsonable(obj: Any) -> Any:
     if isinstance(obj, FootprintPose):
         return {"uuid": obj.uuid, "ref": obj.ref, "x": obj.x, "y": obj.y, "rot": obj.rot,
@@ -185,6 +190,9 @@ class RevertDetected(TransactionError):
 
 class TxState(Enum):
     OPEN = "open"
+    PENDING = "pending"
+    """The commit waits for a person's decision: no more steps; accept commits it (with the HARD gate),
+    reject rolls it back."""
     COMMITTED = "committed"
     ROLLED_BACK = "rolled_back"
     REVERTED = "reverted"
@@ -223,6 +231,8 @@ class CommitOutcome:
     hard_before: int
     hard_after: int
     rollback: RollbackOutcome | None = None
+    pending: bool = False
+    """The commit waits for a person; ``hard_after`` is then the count now, not yet gated."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -363,7 +373,7 @@ class Session:
     # ------------------------------------------------------------------ transactions
 
     def begin(self, label: str = "") -> Transaction:
-        if self._open is not None and self._open.state is TxState.OPEN:
+        if self.open_transaction is not None:
             raise TransactionError("a transaction is already open")
         self.sync()
         state = self._known if self._known is not None else self.live()
@@ -376,8 +386,9 @@ class Session:
 
     @property
     def open_transaction(self) -> Transaction | None:
+        """The transaction not yet closed: open, or waiting for a person (``PENDING``)."""
         tx = self._open
-        return tx if tx is not None and tx.state is TxState.OPEN else None
+        return tx if tx is not None and tx.state in (TxState.OPEN, TxState.PENDING) else None
 
     def clear_overlays(self) -> StepResult:
         """Remove every overlay / rule area the bridge knows copperlint created, as one commit.
@@ -406,7 +417,13 @@ class Session:
             raise TransactionError(f"no checkpoint {checkpoint_id}")
         return self.checkpoints[checkpoint_id]
 
-    def revert_to(self, checkpoint_id: int, label: str = "") -> RevertOutcome:
+    def revert_to(
+        self,
+        checkpoint_id: int,
+        label: str = "",
+        *,
+        finish: Callable[[Transaction], CommitOutcome] | None = None,
+    ) -> RevertOutcome:
         """Move footprints back to their poses at a checkpoint, as one gated transaction.
 
         Footprints the user changed or locked since (held or locked now), and side differences, are
@@ -436,7 +453,7 @@ class Session:
             if tx.steps == 0 and tx.state is TxState.OPEN:
                 tx.abandon("step_failed")
             raise
-        outcome = tx.commit()
+        outcome = tx.commit() if finish is None else finish(tx)
         self.log.append(
             "revert_to", checkpoint=cp.id, txn=tx.id, restored=list(restored), conflicts=conflicts
         )
@@ -458,8 +475,13 @@ class Transaction:
     def id(self) -> int:
         return self.checkpoint.id
 
-    def _require_open(self) -> None:
-        if self.state is not TxState.OPEN:
+    @property
+    def moved_uuids(self) -> tuple[str, ...]:
+        """Footprints the steps of this transaction changed."""
+        return tuple(sorted(self._after))
+
+    def _require_open(self, *, pending_too: bool = False) -> None:
+        if self.state is not TxState.OPEN and not (pending_too and self.state is TxState.PENDING):
             raise TransactionError(f"transaction {self.id} is {self.state.value}")
 
     def _sync_or_revert(self) -> None:
@@ -478,7 +500,21 @@ class Transaction:
         self.state = TxState.EMPTY
         self.session.log.append("txn_empty", txn=self.id, reason=reason)
 
-    def step(self, step: Step, *, release: Collection[str] = ()) -> StepResult:
+    def hold_for_approval(self, note: str | None = None) -> CommitOutcome:
+        """Turn a commit into one that waits for a person. Nothing changes in KiCad (the steps already are
+        KiCad commits) and no HARD gate runs until ``commit(accept=True)``."""
+        self._require_open()
+        self._sync_or_revert()
+        s = self.session
+        live = s.live()
+        hard_before = self.checkpoint.hard if self.checkpoint.hard is not None else 0
+        hard_now = s.hard_count(live)
+        self.state = TxState.PENDING
+        s.log.append("txn_pending", txn=self.id, steps=self.steps, hard_before=hard_before,
+                     hard_now=hard_now, hash=live.hash, **_noted(note))  # fmt: skip
+        return CommitOutcome(False, hard_before, hard_now, pending=True)
+
+    def step(self, step: Step, *, release: Collection[str] = (), note: str | None = None) -> StepResult:
         """Apply one step (one KiCad commit). ``release``: held footprints this step may still change
         (a human locking a part the session holds); KiCad locks are never released."""
         self._require_open()
@@ -519,14 +555,19 @@ class Transaction:
             deleted=list(result.deleted),
             missing=list(result.missing),
             hash=live.hash,
+            **_noted(note),
         )
         return result
 
-    def commit(self, *, allow_hard_rise: str | None = None) -> CommitOutcome:
+    def commit(
+        self, *, allow_hard_rise: str | None = None, accept: bool = False, note: str | None = None
+    ) -> CommitOutcome:
         """Close the transaction. The HARD gate rolls it back when the count rose, with one narrow exception:
         ``allow_hard_rise`` (a non-empty reason, passed only by the person's "Clear the board" action) keeps
-        the change although the count rose, and logs who allowed it and the counts."""
-        self._require_open()
+        the change although the count rose, and logs who allowed it and the counts.
+
+        ``accept``: also close a transaction that waits for a person (their yes); the gate is the same."""
+        self._require_open(pending_too=accept)
         self._sync_or_revert()
         s = self.session
         live = s.live()
@@ -543,12 +584,12 @@ class Transaction:
         self.state = TxState.COMMITTED
         s._checkpoint(f"commit {self.id}", live, hard_after)  # pyright: ignore[reportPrivateUsage]
         s.log.append("commit", txn=self.id, steps=self.steps, hard_before=hard_before, hard_after=hard_after,
-                     hash=live.hash)  # fmt: skip
+                     hash=live.hash, **_noted(note))  # fmt: skip
         return CommitOutcome(True, hard_before, hard_after)
 
     def rollback(self, reason: str = "requested") -> RollbackOutcome:
         """Undo this transaction's effects with one compensating commit (never forcing anything)."""
-        self._require_open()
+        self._require_open(pending_too=True)
         s = self.session
         live = s.live()
         now = live.by_uuid()

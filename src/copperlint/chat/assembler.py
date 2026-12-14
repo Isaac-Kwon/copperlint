@@ -477,6 +477,10 @@ class AssemblerRun:
         self.last_note = _result_note(result, out)
         self._busy = 0
         self._run_steps += 1
+        if result == "pending":
+            self._notice("paused", "A commit waits for you. Accept or reject it, then press Continue.")
+            self._end("paused")
+            return False
         return True
 
     def _ask_model(
@@ -638,6 +642,10 @@ class AssemblerRun:
             return self._busy_wait()
         if code in ("paused", "escalated"):
             self._notice("paused", "Agents are paused in the window. Resume agents, then press Continue.")
+            self._end("paused")
+            return False
+        if code in ("pending_commit", "limit_reached"):
+            self._notice("paused", f"{message} Then press Continue.")
             self._end("paused")
             return False
         if code == "transaction_open":

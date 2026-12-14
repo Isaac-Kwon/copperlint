@@ -412,6 +412,36 @@ def _txn_rollback(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
     return _result(_sess(s, m).rollback(ACTOR))
 
 
+def _approve_commits(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    on = req.json_object().get("on")
+    if not isinstance(on, bool):
+        raise ServiceError("invalid_arguments", "on must be true or false")
+    s.logger.info("agents: approve commits %s by window login %s", on, req.login_id or "-")
+    return _result(_sess(s, m).approve_commits(on))
+
+
+def _txn_id(doc: dict[str, Any]) -> int:
+    txn = doc.get("txn")
+    if not isinstance(txn, int) or isinstance(txn, bool) or txn < 0:
+        raise ServiceError("invalid_arguments", "txn must be the id of the waiting commit")
+    return txn
+
+
+def _txn_accept(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    txn = _txn_id(req.json_object())
+    s.logger.info("agents: commit %d accepted by window login %s", txn, req.login_id or "-")
+    return _result(_sess(s, m).accept_txn(txn))
+
+
+def _txn_reject(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    doc = req.json_object()
+    txn, reason = _txn_id(doc), doc.get("reason", "")
+    if not isinstance(reason, str) or len(reason) > 300:
+        raise ServiceError("invalid_arguments", "reason must be a string of at most 300 characters")
+    s.logger.info("agents: commit %d rejected by window login %s", txn, req.login_id or "-")
+    return _result(_sess(s, m).reject_txn(txn, reason.strip()))
+
+
 def _revert(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
     cp = req.json_object().get("checkpoint")
     if not isinstance(cp, int) or isinstance(cp, bool) or cp < 0:
@@ -921,10 +951,14 @@ def _chat_view(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
 
 
 def _chat_send(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
-    text = req.json_object().get("text")
+    doc = req.json_object()
+    text = doc.get("text")
     if not isinstance(text, str):
         raise ServiceError("invalid_arguments", "text must be a string")
-    return Response.json(s.chats.send(m["cid"], text), 202)
+    # only the window's person confirms a send (chat.confirm_send); a bearer client's "confirm" is ignored
+    confirm = _bool_field(doc, "confirm") and req.auth != "bearer"
+    out = s.chats.send(m["cid"], text, confirm=confirm)
+    return Response.json(out, 200 if out.get("confirm_required") else 202)
 
 
 def _chat_stop(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
@@ -1078,4 +1112,8 @@ ROUTES: tuple[Route, ...] = (
     _r("GET", C + "/sent", _chat_sent),
     _r("POST", C + "/run", _chat_run, "window"),
     _r("GET", C + "/steps.jsonl", _chat_steps, "window"),
+    # agent commits that wait for the person
+    _r("POST", S + "/agents/approve-commits", _approve_commits, "window"),
+    _r("POST", S + "/txn/accept", _txn_accept, "window"),
+    _r("POST", S + "/txn/reject", _txn_reject, "window"),
 )
