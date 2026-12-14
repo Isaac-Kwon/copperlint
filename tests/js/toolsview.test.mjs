@@ -84,8 +84,10 @@ test("the settings dialog shows a select for a choice and a checkbox for on or o
       { key: "mcp.stage_profiles", value: "connect", default: "off", choices: ["off", "connect", "dynamic"], saved: true, description: "d1" },
       { key: "chat.stage_tools", value: true, default: true, choices: null, saved: false, description: "d2" },
       { key: "x.new", value: false, default: false, choices: null, saved: false, description: "from the daemon" },
+      { key: "chat.stage_models", value: {}, default: {}, choices: null, kind: "table", saved: false, description: "edited in the chat panel" },
     ],
   };
+  assert.equal(settingsRows(doc).length, 3); // a structured setting has its own panel
   const [mcp, chat, other] = settingsRows(doc);
   assert.equal(mcp.kind, "select");
   assert.equal(mcp.value, "connect");

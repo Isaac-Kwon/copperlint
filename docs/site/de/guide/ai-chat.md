@@ -1,5 +1,5 @@
 ---
-translates: 7ea169374187
+translates: 9d73a52e7b59
 ---
 
 # KI-Chat im Fenster
@@ -139,6 +139,41 @@ Stufe an, und der Chat meldet das. Ein Werkzeug außerhalb des Angebots wird mit
 nennt. Aus: Jeder Rolle wird jedes Werkzeug angeboten, das sie verwenden darf. Eine Änderung gilt ab der nächsten
 Nachricht.
 
+<a id="a-model-per-flow-stage"></a>
+
+### Ein Modell pro Flow-Stufe
+
+*Model per flow stage* in der Chat-Einrichtung gibt einer Flow-Stufe einen eigenen Dienst und ein eigenes Modell:
+zum Beispiel ein großes Modell für `plan` und ein kleines auf einem anderen Rechner für `assemble`. Der Daemon
+speichert die Tabelle (die Einstellung `chat.stage_models` in `settings.json`; nur das Fenster kann sie ändern),
+und sie gilt ab der nächsten Modellanfrage.
+
+| Chat-Rolle | Verwendetes Modell |
+| --- | --- |
+| Flow, Ask only | das Modell der aktuellen Flow-Stufe der Platine |
+| Planner | die aktuelle Stufe, wenn sie zwischen `parts` und `approve` liegt, sonst `plan` |
+| Assembler | das Modell von `assemble`, beim Start des Chats gewählt |
+| Placer | die aktuelle Stufe, wenn sie zwischen `place` und `check` liegt, sonst `place` |
+
+Eine Stufe ohne Modell, eine fertige Platine oder ein Chat, der mit ausgeschaltetem *Use the model set for the
+board's flow stage* gestartet wurde, verwendet das eigene Modell des Chats. Ein Planner-Chat behält das
+`plan`-Modell, während die Platine bei `assemble` steht, sodass das kleine Schrittmodell nie den Bestückungsplan
+schreibt. Jeder Wechsel fügt einen Hinweis mit Modell, Endpunkt und dem Weg der Platinendaten hinzu, und *What was
+sent* hält Stufe und Modell jeder Anfrage fest.
+
+In der Tabelle wird kein API-Schlüssel gespeichert. Eine Stufe mit demselben Dienst und Endpunkt wie der Chat
+verwendet den für den Chat eingegebenen Schlüssel; jede andere Stufe liest die Schlüsselvariable ihres Dienstes,
+etwa `ANTHROPIC_API_KEY`. Der Wert in `settings.json` sieht so aus:
+
+```json
+"chat.stage_models": {
+  "plan": {"provider": "anthropic", "model": "claude-sonnet-5-5", "api_key_env": "ANTHROPIC_API_KEY"},
+  "assemble": {"provider": "ollama", "endpoint": "http://100.101.102.103:11434", "model": "qwen3:4b", "num_ctx": 8192}
+}
+```
+
+Claude Code und andere MCP-Clients wählen ihr Modell selbst; die Tabelle gilt für den Chat im Fenster.
+
 <a id="assembler"></a>
 
 ### Assembler
@@ -233,6 +268,7 @@ und meldet das.
 | Ihre Nachrichten, die Werkzeugergebnisse (Bauteilreferenzen, Positionen, Befunde, Hinweise, Datenblattzitate, die der Planner liest) | **nur** den Endpunkt, den Sie gewählt haben | die Einrichtung meldet, wenn das nicht dieser Rechner ist, und der Chat beginnt mit einem Hinweis, wie (Tailscale, https oder unverschlüsseltes http) |
 | API-Schlüssel | den Endpunkt, als Request-Header | bis zum Ende des Chats im Speicher des Daemons gehalten oder aus der von Ihnen genannten Variable gelesen; nie angezeigt, protokolliert oder geschrieben; der Browser speichert ihn nicht |
 | Dienst, Endpunkt, Modell, Rolle, Kontextlänge, Anweisungen | den lokalen Speicher Ihres Browsers | damit der nächste Chat mit ihnen beginnt |
+| Das Modell pro Flow-Stufe (Dienst, Endpunkt, Modell, Kontextlänge, Name der Schlüsselvariable) | `settings.json` im Datenordner des Daemons | kein Schlüsseltext |
 
 *What was sent* zeigt die letzten 30 Anfragen des Chats genau so, wie sie hinausgingen: die URL, die Header-Namen (nicht
 ihre Werte), den JSON-Body und seine Größe in Bytes. Der Chat führt außerdem eine laufende Summe von allem, was er gesendet
@@ -249,8 +285,8 @@ trotzdem einen eigenen Fenster-Login öffnen (siehe [oben](#a-step-that-waits-fo
 | Methode und Pfad | Tut |
 | --- | --- |
 | `POST /api/v1/chat/models` | die Modelle eines Dienstes auflisten (`provider`, `endpoint`, Schlüsselfelder) |
-| `GET /api/v1/chat/presets` | die Dienste, die das Fenster anbietet |
-| `POST /api/v1/sessions/{sid}/chats` | einen Chat starten: `provider` (`ollama`, `openai`, `anthropic`), `model`, `endpoint`, `api_key` oder `api_key_env`, `role`, `num_ctx`, `job_cap_s`, `think` (Ollama: `false` bittet um kein Denken; die Rolle Assembler sendet `false`, sofern Sie nichts anderes sagen), `instructions`, `allow_http`; Assembler: `show_default`, `answer_mode`, `max_steps` |
+| `GET /api/v1/chat/presets` | die Dienste, die das Fenster anbietet, die Rollen und die Flow-Stufen |
+| `POST /api/v1/sessions/{sid}/chats` | einen Chat starten: `provider` (`ollama`, `openai`, `anthropic`), `model`, `endpoint`, `api_key` oder `api_key_env`, `role`, `num_ctx`, `job_cap_s`, `think` (Ollama: `false` bittet um kein Denken; die Rolle Assembler sendet `false`, sofern Sie nichts anderes sagen), `instructions`, `allow_http`, `stage_models` (`false`: immer das eigene Modell des Chats); Assembler: `show_default`, `answer_mode`, `max_steps` |
 | `GET /api/v1/chats?session=s1` | die Chats einer Sitzung |
 | `GET /api/v1/chats/{cid}?after=N` | der Chat und seine Einträge ab Eintrag N (`user`, `assistant`, `tool`, `notice`) |
 | `POST /api/v1/chats/{cid}/messages` | `{"text": ...}` senden; der Durchgang läuft im Hintergrund (202) |

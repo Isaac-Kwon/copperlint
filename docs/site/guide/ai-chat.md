@@ -127,6 +127,37 @@ The Flow role follows the board: when a stage is done, the model's next request 
 and the chat says so. A tool outside the offer is refused with a message that names its stage. Off: each role is
 offered every tool it may use. A change applies from the next message.
 
+### A model per flow stage
+
+*Model per flow stage* in the chat setup gives a flow stage its own service and model: for example a large model
+for `plan` and a small one on another machine for `assemble`. The daemon saves the table (the setting
+`chat.stage_models` in `settings.json`; only the window can change it), and it applies from the next model request.
+
+| Chat role | Model it uses |
+| --- | --- |
+| Flow, Ask only | the model of the board's current flow stage |
+| Planner | the current stage when it is one of `parts` to `approve`, else `plan` |
+| Assembler | the model of `assemble`, chosen when the chat starts |
+| Placer | the current stage when it is one of `place` to `check`, else `place` |
+
+A stage with no model, a finished board, or a chat started with *Use the model set for the board's flow stage*
+turned off uses the chat's own model. A planner chat keeps the `plan` model while the board is at `assemble`, so
+the small step model never writes the assembly plan. Each switch adds a notice that names the model, the endpoint
+and how board data reaches it, and *What was sent* records the stage and model of every request.
+
+No API key is saved in the table. A stage on the same service and endpoint as the chat uses the key typed for the
+chat; any other stage reads its service's key variable, such as `ANTHROPIC_API_KEY`. The value in `settings.json`
+looks like this:
+
+```json
+"chat.stage_models": {
+  "plan": {"provider": "anthropic", "model": "claude-sonnet-5-5", "api_key_env": "ANTHROPIC_API_KEY"},
+  "assemble": {"provider": "ollama", "endpoint": "http://100.101.102.103:11434", "model": "qwen3:4b", "num_ctx": 8192}
+}
+```
+
+Claude Code and other MCP clients pick their own model; the table is for the chat in the window.
+
 ### Assembler
 
 The assembler role runs the staged assembly plan of a large board one step at a time, so a small
@@ -210,6 +241,7 @@ Per message, the model may make up to 30 requests and 60 tool calls within 20 mi
 | Your messages, the tool results (part references, positions, findings, hints, datasheet quotes the planner reads) | **only** the endpoint you chose | the setup says when that is not this machine, and the chat starts with a notice that says how (Tailscale, https or plain http) |
 | API key | the endpoint, as a request header | kept in the daemon's memory until the chat ends, or read from the variable you named; never shown, logged or written; the browser does not store it |
 | Service, endpoint, model, role, context length, instructions | your browser's local storage | so the next chat starts with them |
+| The model per flow stage (service, endpoint, model, context length, key variable name) | `settings.json` in the daemon's data folder | no key text |
 
 *What was sent* shows the last 30 requests of the chat exactly as they went out: the URL, the header names (not
 their values), the JSON body and its size in bytes. The chat also keeps a running total of everything it has sent:
@@ -226,8 +258,8 @@ login of its own (see [above](#a-step-that-waits-for-you)), which the daemon log
 | Method and path | Does |
 | --- | --- |
 | `POST /api/v1/chat/models` | list the models of a service (`provider`, `endpoint`, key fields) |
-| `GET /api/v1/chat/presets` | the services the window offers |
-| `POST /api/v1/sessions/{sid}/chats` | start a chat: `provider` (`ollama`, `openai`, `anthropic`), `model`, `endpoint`, `api_key` or `api_key_env`, `role`, `num_ctx`, `job_cap_s`, `think` (Ollama: `false` asks for no thinking; the assembler role sends `false` unless you say otherwise), `instructions`, `allow_http`; assembler: `show_default`, `answer_mode`, `max_steps` |
+| `GET /api/v1/chat/presets` | the services the window offers, the roles and the flow stages |
+| `POST /api/v1/sessions/{sid}/chats` | start a chat: `provider` (`ollama`, `openai`, `anthropic`), `model`, `endpoint`, `api_key` or `api_key_env`, `role`, `num_ctx`, `job_cap_s`, `think` (Ollama: `false` asks for no thinking; the assembler role sends `false` unless you say otherwise), `instructions`, `allow_http`, `stage_models` (`false`: always the chat's own model); assembler: `show_default`, `answer_mode`, `max_steps` |
 | `GET /api/v1/chats?session=s1` | the chats of a session |
 | `GET /api/v1/chats/{cid}?after=N` | the chat and its items from item N (`user`, `assistant`, `tool`, `notice`) |
 | `POST /api/v1/chats/{cid}/messages` | send `{"text": ...}`; the turn runs in the background (202) |

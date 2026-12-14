@@ -189,6 +189,13 @@
           </select></label>
           <label id="chat-caprow" class="col"><span data-i18n="chat.cap">Job time cap (s)</span> <input id="chat-cap" type="number" min="10" max="600" step="10" value="120"></label>
           <label class="col"><span data-i18n="chat.instr">Standing instructions (optional)</span> <textarea id="chat-instr" rows="2" maxlength="4000" spellcheck="false"></textarea></label>
+          <label class="chk"><input id="chat-usestages" type="checkbox" checked> <span data-i18n="chat.use-stages">Use the model set for the board's flow stage, where one is set below</span></label>
+          <details id="chat-stages" class="chat-stages">
+            <summary data-i18n="chat.stages">Model per flow stage</summary>
+            <p class="muted small" data-i18n="chat.stages-help">Flow and Ask chats follow the board's current stage. Planner, Placer and Assembler chats use the current stage when it is one of theirs, else their own stage (plan, place, assemble). A stage left on the chat's own model uses the model above. No API key is saved: a stage on the same service and endpoint as the chat shares the key typed above; another service reads its key variable.</p>
+            <div id="chat-stage-rows" class="chat-stage-rows"></div>
+            <p class="end"><button id="chat-stages-save" type="button" data-i18n="chat.stages-save">Save the stage models</button></p>
+          </details>
           <p id="chat-where" class="muted"></p>
           <p id="chat-models-note" class="muted" role="status"></p>
           <p class="end"><button id="chat-start" type="button" data-i18n="chat.start">Start chat</button></p>
