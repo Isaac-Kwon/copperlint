@@ -1,0 +1,99 @@
+"""Which boards the router bench runs, and the private working copy each run reads.
+
+Two sets:
+
+- ``synthetic``: generated boards ``<corpus>/synthetic/<name>/`` (never committed), taken at the placement
+  in ``<placed>/<name>/plan.kicad_pcb``, with the board's own project file and ``plan.yaml`` intent;
+- ``public``: the committed fixtures and the fetched boards of the manifests that are not holdouts, with
+  every track, via and zone fill removed. The placement stays the person's.
+
+Sources are only read. Every run works on a copy under the output folder.
+"""
+
+from __future__ import annotations
+
+import shutil
+import tomllib
+from collections.abc import Sequence
+from dataclasses import dataclass
+from pathlib import Path
+
+from copperlint.pipeline import ROOT
+
+FIXTURES = ROOT / "fixtures" / "boards"
+COMMITTED = (
+    "n0183to2k/n0183to2k.kicad_pcb",
+    "i2c-moisture-sensor/i2c-moist-sensor.kicad_pcb",
+    "hasp-switchplate/HASwitchPlate.kicad_pcb",
+)
+
+
+@dataclass(frozen=True)
+class BenchBoard:
+    name: str
+    set: str
+    """``synthetic`` or ``public``."""
+    board: Path
+    project: Path | None
+    intent: Path | None = None
+
+
+def _project(board: Path) -> Path | None:
+    pro = board.with_suffix(".kicad_pro")
+    return pro if pro.is_file() else None
+
+
+def synthetic(corpus: Path, placed: Path | None) -> list[BenchBoard]:
+    out: list[BenchBoard] = []
+    for folder in sorted((corpus / "synthetic").glob("t*")):
+        source = folder / f"{folder.name}.kicad_pcb"
+        if not source.is_file():
+            continue
+        board = source
+        if placed is not None and (placed / folder.name / "plan.kicad_pcb").is_file():
+            board = placed / folder.name / "plan.kicad_pcb"
+        intent = folder / "plan.yaml"
+        out.append(
+            BenchBoard(
+                folder.name, "synthetic", board, _project(source), intent if intent.is_file() else None
+            )
+        )
+    return out
+
+
+def public(manifests: Sequence[tuple[Path, Path]]) -> list[BenchBoard]:
+    """The committed fixtures, then every fetched non-holdout board of each (manifest, fetch folder)."""
+    out: list[BenchBoard] = []
+    for rel in COMMITTED:
+        board = FIXTURES / rel
+        if board.is_file():
+            out.append(BenchBoard(board.parent.name, "public", board, _project(board)))
+    seen = {b.name for b in out}
+    for manifest, fetched in manifests:
+        if not manifest.is_file():
+            continue
+        for row in tomllib.loads(manifest.read_text(encoding="utf-8")).get("board", []):
+            name = str(row["name"])
+            board = fetched / name / Path(str(row["pcb"])).name
+            if row.get("holdout") or name in seen or not board.is_file():
+                continue
+            seen.add(name)
+            out.append(BenchBoard(name, "public", board, _project(board)))
+    return out
+
+
+def working_copy(spec: BenchBoard, folder: Path) -> Path:
+    """``<folder>/<name>.kicad_pcb`` (with the project file and ``<name>.intent.yaml``) as a copy of the
+    sources, so that an edit of a source during a run does not change what the run reads."""
+    folder.mkdir(parents=True, exist_ok=True)
+    board = folder / f"{spec.name}.kicad_pcb"
+    shutil.copyfile(spec.board, board)
+    if spec.project is not None:
+        shutil.copyfile(spec.project, board.with_suffix(".kicad_pro"))
+    if spec.intent is not None:
+        shutil.copyfile(spec.intent, intent_copy(board))
+    return board
+
+
+def intent_copy(board: Path) -> Path:
+    return board.with_suffix(".intent.yaml")
