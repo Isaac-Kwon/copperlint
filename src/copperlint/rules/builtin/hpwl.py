@@ -1,5 +1,7 @@
 """HPWL: weighted half-perimeter wirelength of the non-plane nets, normalised by board constants only.
 
+Pins of a part that lies wholly outside the outline are left out (HARD-OUTLINE reports the part).
+
 One aggregate violation carries the whole cost; there is no per-net limit. The below-limit shaping term
 of distance rules does not apply here and the report never contains one.
 """
@@ -24,10 +26,13 @@ from copperlint.rules.base import (
     Tier,
     Violation,
 )
+from copperlint.rules.builtin._outline import OutlineIndex
 from copperlint.rules.builtin._soft_common import (
     Pose,
     approved,
     courtyard_l0,
+    off_board,
+    outline_index,
     pad_centres,
     poses,
     routable_nets,
@@ -44,6 +49,8 @@ PARAMS: Mapping[str, Param] = {
 
 
 def _bbox_hpwl(points: list[Point]) -> int:
+    if len(points) < 2:
+        return 0
     xs = [p[0] for p in points]
     ys = [p[1] for p in points]
     return (max(xs) - min(xs)) + (max(ys) - min(ys))
@@ -64,6 +71,9 @@ class HpwlState(RuleState):
     weight: float
     excluded: tuple[str, ...]
     fps: tuple[Any, ...]
+    outline: OutlineIndex | None
+    on: tuple[bool, ...]
+    """Per row: the part is on the board (always True for a row without a counted pin)."""
 
 
 def _net_weights(intent: Mapping[str, Any], ctx: RuleContext, names: list[str]) -> list[int]:
@@ -111,7 +121,9 @@ def build_state(
     for ni, pads in enumerate(net_pads):
         for row in sorted({r for r, _ in pads}):
             row_nets.setdefault(row, []).append(ni)
-    hp = tuple(_bbox_hpwl([centres[r][p] for r, p in pads]) for pads in net_pads)
+    idx = outline_index(placement.outline)
+    on = tuple(r not in row_nets or not off_board(fp, pose[r], idx) for r, fp in enumerate(static.footprints))
+    hp = tuple(_bbox_hpwl([centres[r][p] for r, p in pads if on[r]]) for pads in net_pads)
     numerator = sum(w * h for w, h in zip(weights, hp, strict=True))
     l0 = courtyard_l0(static, placement.outline)
     norm = 0.0
@@ -130,30 +142,41 @@ def build_state(
         ctx.weight,
         tuple(excluded),
         static.footprints,
+        idx,
+        on,
     )
 
 
-def _moved(state: HpwlState, move: Move) -> tuple[dict[int, tuple[Point, ...]], dict[int, int], int]:
-    """New centres of the moved rows, new HPWL of the affected nets, change of the numerator."""
+def _moved(
+    state: HpwlState, move: Move
+) -> tuple[dict[int, tuple[Point, ...]], dict[int, bool], dict[int, int], int]:
+    """New centres and on-board flags of the moved rows, new HPWL of the affected nets, change of the
+    numerator."""
     new_centres: dict[int, tuple[Point, ...]] = {}
+    new_on: dict[int, bool] = {}
     for k, row in enumerate(move.rows):
         new_pose: Pose = (move.x[k], move.y[k], move.rot[k], move.side[k])
         new_centres[row] = pad_centres(state.fps[row], new_pose)
+        new_on[row] = row not in state.row_nets or not off_board(state.fps[row], new_pose, state.outline)
     affected = sorted({ni for row in move.rows for ni in state.row_nets.get(row, ())})
     new_hp: dict[int, int] = {}
     dnum = 0
     for ni in affected:
-        pts = [new_centres[r][p] if r in new_centres else state.centres[r][p] for r, p in state.net_pads[ni]]
+        pts = [
+            new_centres[r][p] if r in new_centres else state.centres[r][p]
+            for r, p in state.net_pads[ni]
+            if new_on.get(r, state.on[r])
+        ]
         h = _bbox_hpwl(pts)
         new_hp[ni] = h
         dnum += state.net_weight[ni] * (h - state.hp[ni])
-    return new_centres, new_hp, dnum
+    return new_centres, new_on, new_hp, dnum
 
 
 class Hpwl:
     id = "HPWL"
     tier: Tier = "SOFT"
-    version = 1
+    version = 2
     default_priority: Priority | None = Priority.P2
     params: Mapping[str, Param] = PARAMS
     needs: frozenset[str] = frozenset()
@@ -178,7 +201,8 @@ class Hpwl:
             return []
         ranked = sorted(range(len(s.net_names)), key=lambda i: (-s.net_weight[i] * s.hp[i], s.net_names[i]))
         top = ranked[:TOP_NETS]
-        pts = [s.centres[r][p] for r, p in s.net_pads[top[0]]]
+        pts = [s.centres[r][p] for r, p in s.net_pads[top[0]] if s.on[r]]
+        off = s.on.count(False)
         xs, ys = [p[0] for p in pts], [p[1] for p in pts]
         at = (div_round(min(xs) + max(xs), 2), div_round(min(ys) + max(ys), 2))
         return [
@@ -193,6 +217,7 @@ class Hpwl:
                 at,
                 cost=s.numerator / s.norm,
                 nets=tuple(s.net_names[i] for i in top),
+                extra={"off_board": off} if off else {},
             )
         ]
 
@@ -223,17 +248,19 @@ class Hpwl:
         assert isinstance(state, HpwlState)
         if state.norm <= 0:
             return Delta()
-        _, _, dnum = _moved(state, move)
+        *_, dnum = _moved(state, move)
         return Delta(0, 0, state.weight * dnum / state.norm)
 
     def apply(self, state: RuleState, move: Move) -> RuleState:
         assert isinstance(state, HpwlState)
-        new_centres, new_hp, dnum = _moved(state, move)
+        new_centres, new_on, new_hp, dnum = _moved(state, move)
         pose = list(state.pose)
         centres = list(state.centres)
+        on = list(state.on)
         for k, row in enumerate(move.rows):
             pose[row] = (move.x[k], move.y[k], move.rot[k], move.side[k])
             centres[row] = new_centres[row]
+            on[row] = new_on[row]
         hp = list(state.hp)
         for ni, h in new_hp.items():
             hp[ni] = h
@@ -250,6 +277,8 @@ class Hpwl:
             state.weight,
             state.excluded,
             state.fps,
+            state.outline,
+            tuple(on),
         )
 
     def hint(self, v: Violation) -> str:
