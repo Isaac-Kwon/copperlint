@@ -1,4 +1,4 @@
-//! Optional native kernels for copperlint: exact integer geometry, box broad phase, Hungarian assignment.
+//! Optional native kernels for copperlint: exact integer geometry, box broad phase, Hungarian assignment, routing search.
 //! Every function returns `None` outside its supported range so the caller can use the Python code.
 
 use pyo3::buffer::PyBuffer;
@@ -9,6 +9,7 @@ pub mod broad;
 pub mod geom;
 pub mod hungarian;
 pub mod ring;
+pub mod route;
 pub mod scan;
 pub mod sexpr;
 pub mod xform;
@@ -16,6 +17,12 @@ pub mod xform;
 fn i64s(obj: &Bound<'_, PyAny>) -> PyResult<Vec<i64>> {
     let buf = PyBuffer::<i64>::get(obj)?;
     buf.to_vec(obj.py())
+}
+
+/// The values of a C-contiguous buffer and its shape.
+fn array<T: pyo3::buffer::Element>(obj: &Bound<'_, PyAny>) -> PyResult<(Vec<T>, Vec<usize>)> {
+    let buf = PyBuffer::<T>::get(obj)?;
+    Ok((buf.to_vec(obj.py())?, buf.shape().to_vec()))
 }
 
 fn bytes_of_i64(py: Python<'_>, v: &[i64]) -> Py<PyByteArray> {
@@ -32,7 +39,7 @@ mod copperlint_native {
 
     /// Version of the native kernels (semantic contract with the Python code).
     #[pymodule_export]
-    const KERNEL_VERSION: u32 = 3;
+    const KERNEL_VERSION: u32 = 4;
 
     /// `aabb_pairs(boxes, margin=0, strict=False)`: boxes is a C-contiguous int64 `(n, 4)` buffer. Returns
     /// a bytearray of int64 `(k, 2)` pairs, sorted.
@@ -277,6 +284,77 @@ mod copperlint_native {
     fn rotate(u: i64, v: i64, s: i64, c: i64) -> Option<(i64, i64)> {
         let (a, b) = xform::rotate(u as i128, v as i128, s as i128, c as i128);
         Some((i64::try_from(a).ok()?, i64::try_from(b).ok()?))
+    }
+
+    /// `route_grid(...)`: the routing search (negotiation, then a legal pass), see `route.rs` and
+    /// `solver/route/negotiate.route_grid_py`. A bytearray of the int64 result stream, or `None` when the
+    /// shapes, indices or numbers are not supported.
+    #[pyfunction]
+    #[allow(clippy::too_many_arguments)]
+    fn route_grid(
+        py: Python<'_>,
+        nx: usize,
+        ny: usize,
+        nl: usize,
+        nk: usize,
+        blk: &Bound<'_, PyAny>,
+        via_ok: &Bound<'_, PyAny>,
+        layer_mult: &Bound<'_, PyAny>,
+        stencil_off: &Bound<'_, PyAny>,
+        stencil_idx: &Bound<'_, PyAny>,
+        access: &Bound<'_, PyAny>,
+        pin_ptr: &Bound<'_, PyAny>,
+        net_ptr: &Bound<'_, PyAny>,
+        net_meta: &Bound<'_, PyAny>,
+        order: &Bound<'_, PyAny>,
+        occ_init: &Bound<'_, PyAny>,
+        params: &Bound<'_, PyAny>,
+    ) -> PyResult<Option<Py<PyByteArray>>> {
+        let (blk, blk_shape) = array::<u32>(blk)?;
+        let (via_ok, via_shape) = array::<u32>(via_ok)?;
+        let (layer_mult, mult_shape) = array::<i64>(layer_mult)?;
+        let (stencil_off, off_shape) = array::<i32>(stencil_off)?;
+        let (stencil_idx, idx_shape) = array::<i64>(stencil_idx)?;
+        let (access, access_shape) = array::<i64>(access)?;
+        let (pin_ptr, pin_shape) = array::<i64>(pin_ptr)?;
+        let (net_ptr, net_shape) = array::<i64>(net_ptr)?;
+        let (net_meta, meta_shape) = array::<i64>(net_meta)?;
+        let (order, order_shape) = array::<i64>(order)?;
+        let (occ_init, occ_shape) = array::<u16>(occ_init)?;
+        let (params, params_shape) = array::<i64>(params)?;
+        if blk_shape != [nk, nl, ny, nx]
+            || via_shape != [nk, ny, nx]
+            || occ_shape != [2, nk, nl.saturating_add(1), ny, nx]
+            || idx_shape != [4, nk, nk, 9, 2]
+            || off_shape.len() != 2
+            || off_shape[1] != 2
+            || access_shape.len() != 2
+            || access_shape[1] != 3
+            || meta_shape.len() != 2
+            || meta_shape[1] != 4
+            || [mult_shape, pin_shape, net_shape, order_shape, params_shape].iter().any(|s| s.len() != 1)
+        {
+            return Ok(None);
+        }
+        let input = route::Input {
+            nx,
+            ny,
+            nl,
+            nk,
+            blk: &blk,
+            via_ok: &via_ok,
+            layer_mult: &layer_mult,
+            stencil_off: &stencil_off,
+            stencil_idx: &stencil_idx,
+            access: &access,
+            pin_ptr: &pin_ptr,
+            net_ptr: &net_ptr,
+            net_meta: &net_meta,
+            order: &order,
+            occ_init: &occ_init,
+            params: &params,
+        };
+        Ok(route::route_grid(&input).map(|v| bytes_of_i64(py, &v)))
     }
 
     /// Call-overhead probe: returns its argument.
