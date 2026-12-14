@@ -39,6 +39,7 @@ import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from fractions import Fraction
+from functools import lru_cache
 from typing import Any, cast
 
 import numpy as np
@@ -130,21 +131,48 @@ class Region:
     hulls: tuple[Polygon, ...]
     boxes: tuple[tuple[int, int, int, int], ...]
     rings: tuple[Ring, ...]
+    lengths: dict[tuple[int, int, int, int], int] = field(default_factory=lambda: {}, compare=False)
+    """Length of a segment inside this region, filled as asked (the region does not change)."""
 
 
-def make_region(hulls: Sequence[Polygon]) -> Region | None:
-    if not hulls:
-        return None
-    return Region(
-        tuple(hulls),
-        tuple(_box(h) for h in hulls),
-        tuple(Ring(h) for h in hulls),
+CACHE_SIZE = 1 << 16
+REGION_CACHE_SIZE = 1 << 10
+"""A search asks for the same hulls and distances over and over; these pure results are kept by value."""
+
+
+@lru_cache(maxsize=CACHE_SIZE)
+def _hull_of(points: bytes) -> Polygon | None:
+    """Convex hull of the packed int64 ``(x, y)`` points, None when it has no area."""
+    pts = {(int(a), int(b)) for a, b in np.frombuffer(points, dtype=np.int64).reshape(-1, 2).tolist()}
+    hull = convex_hull(sorted(pts))
+    return Polygon(np.array(hull, dtype=np.int64)) if len(hull) >= 3 else None
+
+
+@lru_cache(maxsize=CACHE_SIZE)
+def _outline_distance(a: bytes, b: bytes) -> int:
+    """``boundary_distance`` of two rings given as packed int64 points."""
+    return boundary_distance(
+        Polygon(np.frombuffer(a, dtype=np.int64).reshape(-1, 2)),
+        Polygon(np.frombuffer(b, dtype=np.int64).reshape(-1, 2)),
     )
 
 
+def make_region(hulls: Sequence[Polygon]) -> Region | None:
+    """The region of ``hulls``; equal hulls give the same object, so its ``lengths`` are reused."""
+    if not hulls:
+        return None
+    return _region_of(tuple(h.pts.astype(np.int64, copy=False).tobytes() for h in hulls))
+
+
+@lru_cache(maxsize=REGION_CACHE_SIZE)
+def _region_of(rings: tuple[bytes, ...]) -> Region:
+    hulls = tuple(Polygon(np.frombuffer(r, dtype=np.int64).reshape(-1, 2)) for r in rings)
+    return Region(hulls, tuple(_box(h) for h in hulls), tuple(Ring(h) for h in hulls))
+
+
 def _box(p: Polygon) -> tuple[int, int, int, int]:
-    lo, hi = p.pts.min(axis=0), p.pts.max(axis=0)
-    return (int(lo[0]), int(lo[1]), int(hi[0]), int(hi[1]))
+    xs, ys = zip(*p.pts.tolist(), strict=True)  # quicker than two array reductions on a few points
+    return (min(xs), min(ys), max(xs), max(ys))
 
 
 def _hit(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -> bool:
@@ -203,18 +231,22 @@ def derive_region(members: Sequence[int], polys: Sequence[Sequence[Polygon]], li
         groups.setdefault(find(i), []).append(i)
     hulls: list[Polygon] = []
     for root in sorted(groups):
-        pts = {(int(a), int(b)) for i in groups[root] for a, b in flat[i].pts.tolist()}
-        hull = convex_hull(sorted(pts))
-        if len(hull) >= 3:
-            hulls.append(Polygon(np.array(hull, dtype=np.int64)))
+        hull = _hull_of(b"".join(flat[i].pts.astype(np.int64, copy=False).tobytes() for i in groups[root]))
+        if hull is not None:
+            hulls.append(hull)
     return make_region(hulls)
 
 
-def depth_in(polys: Sequence[Polygon], region: Region) -> int:
+def _boxes(polys: Sequence[Polygon]) -> tuple[tuple[int, int, int, int], ...]:
+    return tuple(_box(p) for p in polys)
+
+
+def depth_in(
+    polys: Sequence[Polygon], region: Region, boxes: Sequence[tuple[int, int, int, int]] | None = None
+) -> int:
     """Largest penetration of any courtyard polygon into any hull of the region (nm)."""
     best = 0
-    for poly in polys:
-        pb = _box(poly)
+    for poly, pb in zip(polys, _boxes(polys) if boxes is None else boxes, strict=True):
         for hull, hb in zip(region.hulls, region.boxes, strict=True):
             if _hit(pb, hb):
                 d = penetration(poly, hull)
@@ -283,6 +315,14 @@ def _covered_exact(a: Point, b: Point, rings: Sequence[Ring]) -> int:
 
 
 def _seg_inside(s: Seg, region: Region) -> int:
+    ends = s[:4]
+    found = region.lengths.get(ends)
+    if found is None:
+        found = region.lengths[ends] = _seg_length(s, region)
+    return found
+
+
+def _seg_length(s: Seg, region: Region) -> int:
     sb = (min(s[0], s[2]), min(s[1], s[3]), max(s[0], s[2]), max(s[1], s[3]))
     if not any(
         sb[0] <= hb[2] and hb[0] <= sb[2] and sb[1] <= hb[3] and hb[1] <= sb[3] for hb in region.boxes
@@ -300,7 +340,13 @@ def length_in(segs: Sequence[Seg], region: Region) -> int:
 
 def boundary_gap(polys: Sequence[Polygon], own: Region, others: Sequence[Region]) -> int:
     """``max(distance to own outline, gap to the other regions)`` of a boundary part (nm)."""
-    d_own = min(boundary_distance(p, h) for p in polys for h in own.hulls)
+    d_own = min(
+        _outline_distance(
+            p.pts.astype(np.int64, copy=False).tobytes(), h.pts.astype(np.int64, copy=False).tobytes()
+        )
+        for p in polys
+        for h in own.hulls
+    )
     d_other = 0
     if others:
         d_other = min(gap(p, h) for p in polys for o in others for h in o.hulls)
@@ -355,6 +401,8 @@ class PartState(RuleState):
     specs: tuple[Spec, ...]
     pose: tuple[Pose, ...]
     polys: tuple[tuple[Polygon, ...], ...]
+    boxes: tuple[tuple[tuple[int, int, int, int], ...], ...]
+    """Bounding box of each polygon of ``polys``."""
     regions: tuple[Region | None, ...]
     segs: Mapping[str, tuple[Seg, ...]]
     dynamic: frozenset[str]
@@ -380,6 +428,8 @@ class PartState(RuleState):
     tol_refs: Mapping[int, Limit] = field(default_factory=lambda: {})
     """Where each boundary row's tolerance came from."""
     tol_ref: Limit | None = None
+    last: list[tuple[Move, PartState]] = field(default_factory=lambda: [], compare=False)
+    """One-slot cache: the last move evaluated on this state and the state it gives."""
 
     def tol_of(self, row: int) -> int:
         return self.tol_row.get(row, self.tol)
@@ -476,6 +526,7 @@ def build_state(
     pose = poses(placement)
     fps = static.footprints
     polys = tuple(cy_polys(fp, pose[i]) for i, fp in enumerate(fps))
+    boxes = tuple(_boxes(p) for p in polys)
     entries = _entries(intent, bool(ctx.param("validity_include_proposed", PARAMS)))
     link_gap = mm_to_nm(float(ctx.param("link_gap_mm", PARAMS)))
     tol_ref = ctx.limit_for("boundary_tol_mm", PARAMS)
@@ -644,7 +695,7 @@ def build_state(
         dn: dict[str, int] = {}
         if reg is not None:
             for r in sp.eligible:
-                d = depth_in(polys[r], reg)
+                d = depth_in(polys[r], reg, boxes[r])
                 if d > 0:
                     di[r] = d
             for n in sp.foreign:
@@ -668,6 +719,7 @@ def build_state(
         tuple(specs),
         pose,
         polys,
+        boxes,
         tuple(regions),
         segs,
         frozenset(dynamic),
@@ -690,13 +742,14 @@ def build_state(
         tol_refs,
         tol_ref,
     )
-    bd = _boundary(state, state.regions, state.polys, None, None)
+    bd = _boundary(state, state.regions, state.polys, None, set(), {})
     return _replace(state, bdist=bd)
 
 
 def _replace(s: PartState, **kw: Any) -> PartState:
     vals = {f: getattr(s, f) for f in s.__dataclass_fields__}
     vals.update(kw)
+    vals["last"] = []
     return PartState(**vals)
 
 
@@ -704,16 +757,19 @@ def _boundary(
     s: PartState,
     regions: Sequence[Region | None],
     polys: Sequence[Sequence[Polygon]],
-    only_rows: set[int] | None,
-    old: Mapping[tuple[int, int], int] | None,
+    moved: set[int] | None,
+    changed: set[int],
+    old: Mapping[tuple[int, int], int],
 ) -> dict[tuple[int, int], int]:
-    """Boundary distances of every boundary part (``only_rows`` None) or of those rows, others kept."""
-    out: dict[tuple[int, int], int] = {} if old is None or only_rows is None else dict(old)
+    """Boundary distances of every boundary part (``moved`` None), or ``old`` with those recomputed that
+    the move can change: the part moved, or its own or an opposite region is in ``changed``."""
+    out: dict[tuple[int, int], int] = dict(old)
     for i, sp in enumerate(s.specs):
         own = regions[i]
         others = [regions[j] for j in sp.opposite if regions[j] is not None]
+        all_rows = moved is None or i in changed or any(j in changed for j in sp.opposite)
         for r in sp.boundary:
-            if only_rows is not None and r not in only_rows:
+            if not all_rows and moved is not None and r not in moved:
                 continue
             out.pop((i, r), None)
             if own is None or not polys[r]:
@@ -723,13 +779,26 @@ def _boundary(
 
 
 def _evaluate(s: PartState, move: Move) -> PartState:
-    """The state after ``move``: hulls only of the partitions the moved parts belong to."""
+    """The state after ``move``. A search asks for one move several times (cost, shaping, apply), so the
+    last answer is kept."""
+    if s.last and s.last[0][0] == move:
+        return s.last[0][1]
+    nxt = _moved(s, move)
+    s.last[:] = [(move, nxt)]
+    return nxt
+
+
+def _moved(s: PartState, move: Move) -> PartState:
+    """``_evaluate`` without the cache: hulls only of the partitions the moved parts belong to, and a
+    partition whose hulls come out as before is updated like one the move does not touch."""
     pose = list(s.pose)
     polys = list(s.polys)
+    boxes = list(s.boxes)
     centres: dict[int, tuple[Point, ...]] = {}
     for k, r in enumerate(move.rows):
         pose[r] = (move.x[k], move.y[k], move.rot[k], move.side[k])
         polys[r] = cy_polys(s.fps[r], pose[r])
+        boxes[r] = _boxes(polys[r])
         centres[r] = pad_centres(s.fps[r], pose[r])
     moved = set(move.rows)
     regions = list(s.regions)
@@ -737,8 +806,10 @@ def _evaluate(s: PartState, move: Move) -> PartState:
     for i, sp in enumerate(s.specs):
         if sp.fixed is None and moved & sp.member_set:
             placed = [r for r in sp.members if polys[r]]
-            regions[i] = derive_region(placed, polys, s.link_gap) if len(placed) >= 2 else None
-            changed.add(i)
+            new = derive_region(placed, polys, s.link_gap) if len(placed) >= 2 else None
+            if new is not regions[i]:  # equal hulls give the same object
+                regions[i] = new
+                changed.add(i)
     moved_nets = {n for r in moved for n in s.row_nets.get(r, ()) if n in s.dynamic}
     segs = dict(s.segs)
     for n in moved_nets:
@@ -764,7 +835,7 @@ def _evaluate(s: PartState, move: Move) -> PartState:
                 dn.pop(n, None)
         if reg is not None:
             for r in rows:
-                d = depth_in(polys[r], reg)
+                d = depth_in(polys[r], reg, boxes[r])
                 if d > 0:
                     di[r] = d
             for n in nets:
@@ -772,15 +843,12 @@ def _evaluate(s: PartState, move: Move) -> PartState:
                 if ln > s.min_net:
                     dn[n] = ln
         intr[i], netin[i] = di, dn
-    if changed or any(r in sp.boundary for sp in s.specs for r in moved):
-        only = None if changed else moved
-        bd = _boundary(s, regions, polys, only, s.bdist)
-    else:
-        bd = s.bdist
+    bd = _boundary(s, regions, polys, moved, changed, s.bdist)
     return _replace(
         s,
         pose=tuple(pose),
         polys=tuple(polys),
+        boxes=tuple(boxes),
         regions=tuple(regions),
         segs=segs,
         intr=tuple(intr),

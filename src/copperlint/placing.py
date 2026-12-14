@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -35,6 +35,7 @@ from copperlint.rules.report import body_hash
 from copperlint.solver.patterns.constraint import pattern_bodies
 from copperlint.solver.place import PlaceConfig, PlaceResult, place
 from copperlint.solver.place.classify import HardSplit, split_hard
+from copperlint.solver.place.explain import Recorder
 
 PLACE_SCHEMA: Final = "copperlint/place@0"
 DEFAULT_BUDGET: Final = 2_000_000
@@ -229,6 +230,7 @@ def place_board(
     keep_routing: bool = False,
     split_edge_tabs_in_copy: bool = False,
     patterns: str = "rigid",
+    on_recorder: Callable[[Recorder], None] | None = None,
 ) -> PlaceOutcome:
     """Place ``board`` and write the patched copy ``out``, the result file and optionally the move log.
 
@@ -236,7 +238,8 @@ def place_board(
     fills of the nets whose parts moved (the old copper no longer fits the new placement); the result lists
     what was removed. ``keep_routing`` keeps the old copper in the copy and needs ``move_routed``.
     ``split_edge_tabs_in_copy`` cuts the board edge between the ends of every edge tab that sits on it, in the
-    copy only, so the tab closes the outline in KiCad; the result lists what was cut (``edge_splits``)."""
+    copy only, so the tab closes the outline in KiCad; the result lists what was cut (``edge_splits``).
+    ``on_recorder`` receives the run's recorder, for progress reports."""
     t_begin = time.monotonic()
     cfg = config or PlaceConfig()
     check_output_path(board, out, overwrite_copy)
@@ -257,7 +260,19 @@ def place_board(
     cfg, pattern_notes = with_pattern_bodies(static, start, intent_doc, cfg, patterns)
     t0 = time.monotonic()
     clock = time.monotonic if cfg.time_cap_s is not None else None
-    res = place(static, start, routing, intent_doc, fab_doc, rs, facts, cfg, clock=clock, started=t_begin)
+    res = place(
+        static,
+        start,
+        routing,
+        intent_doc,
+        fab_doc,
+        rs,
+        facts,
+        cfg,
+        clock=clock,
+        started=t_begin,
+        on_recorder=on_recorder,
+    )
     wall = time.monotonic() - t0
     before = lint(static, start, routing, intent_doc, fab_doc, rs, facts=facts)
     removed: dict[str, dict[str, int]] = {}

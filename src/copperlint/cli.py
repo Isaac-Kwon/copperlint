@@ -6,11 +6,16 @@ Exit codes: 0 clean, 1 HARD violations found, 2 usage or input error.
 import argparse
 import json
 import sys
-from collections.abc import Sequence
+import threading
+import time
+from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from copperlint import __version__
+
+if TYPE_CHECKING:
+    from copperlint.solver.place.explain import Recorder
 
 EXIT_CLEAN = 0
 EXIT_HARD = 1
@@ -111,6 +116,39 @@ def _cmd_facts(ns: argparse.Namespace) -> int:
     return EXIT_CLEAN
 
 
+class _Progress:
+    """Writes where a placer run is to stderr every ``every`` seconds (0: never), from its own thread."""
+
+    def __init__(self, every: float, write: Callable[[str], object] | None = None) -> None:
+        self.every = every
+        self.write = write
+        self.done = threading.Event()
+        self.thread: threading.Thread | None = None
+        self.progress: Callable[[], dict[str, Any]] | None = None
+        self.started = time.monotonic()
+        if every > 0:
+            self.thread = threading.Thread(target=self._run, daemon=True)
+            self.thread.start()
+
+    def watch(self, recorder: "Recorder") -> None:
+        self.progress = recorder.progress
+
+    def line(self) -> str:
+        p = self.progress() if self.progress else {"stage": "preparing", "stage_index": 0}
+        where = f"{p['stage']} ({p['stage_index']}/{p['stages']})" if p["stage_index"] else p["stage"]
+        count = f", {p['candidates_used']} candidates" if "candidates_used" in p else ""
+        return f"place: {where}{count}, {time.monotonic() - self.started:.0f} s\n"
+
+    def _run(self) -> None:
+        while not self.done.wait(self.every):
+            (self.write or sys.stderr.write)(self.line())
+
+    def close(self) -> None:
+        self.done.set()
+        if self.thread is not None:
+            self.thread.join()
+
+
 def _cmd_place(ns: argparse.Namespace) -> int:
     from copperlint.pipeline import PipelineError
     from copperlint.placing import DEFAULT_BUDGET, place_board
@@ -126,6 +164,7 @@ def _cmd_place(ns: argparse.Namespace) -> int:
         lock_packed_groups=ns.lock_packed_groups,
         time_cap_s=ns.time_cap,
     )
+    report = _Progress(ns.progress_every)
     try:
         outcome = place_board(
             ns.board,
@@ -139,10 +178,13 @@ def _cmd_place(ns: argparse.Namespace) -> int:
             keep_routing=ns.keep_routing,
             split_edge_tabs_in_copy=ns.split_edge_tabs,
             patterns=ns.patterns,
+            on_recorder=report.watch,
         )
     except (PipelineError, ValueError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_ERROR
+    finally:
+        report.close()
     sys.stdout.write(place_summary(outcome.result))
     for note in outcome.pattern_notes:
         sys.stdout.write(f"  pattern {note}\n")
@@ -290,6 +332,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         type=float,
         metavar="SECONDS",
         help="stop searching after this many seconds (the result is then not reproducible and says so)",
+    )
+    pl.add_argument(
+        "--progress-every",
+        type=float,
+        default=10.0,
+        metavar="SECONDS",
+        help="print the stage and candidate count to stderr this often (default 10; 0: never)",
     )
     pl.add_argument(
         "--lock-packed-groups",
