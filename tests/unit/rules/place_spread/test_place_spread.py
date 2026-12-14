@@ -11,9 +11,14 @@ from copperlint.rules.registry import REGISTRY
 RULE = PlaceSpread()
 
 
+def part(ref: str, x: int = 0, y: int = 0, locked: bool = False) -> Part:
+    """With a pad: a footprint without one is a mechanical part, which the rule leaves out."""
+    return Part(ref, [("1", 0, 0, None)], at=(x, y), locked=locked)
+
+
 def row(*xs: int):  # noqa: ANN201
     """1 x 1 mm courtyards on one line: the hull is ``(max - min + 1 mm) x 1 mm``."""
-    return build([Part(f"R{i + 1}", at=(x, 0)) for i, x in enumerate(xs)])
+    return build([part(f"R{i + 1}", x) for i, x in enumerate(xs)])
 
 
 def test_registered() -> None:
@@ -31,7 +36,7 @@ def test_fires_only_beyond_the_ratio() -> None:
 
 
 def test_needs_three_free_parts() -> None:
-    static, pl, _ = build([Part("R1"), Part("R2", at=(50 * MM, 0)), Part("R3", locked=True)])
+    static, pl, _ = build([part("R1"), part("R2", 50 * MM), part("R3", locked=True)])
     vs, ctx = run(RULE, static, pl)
     assert vs == [] and ctx.not_applicable_reason
 
@@ -51,7 +56,7 @@ MOVE = st.tuples(st.integers(0, 6), st.integers(-12, 12), st.integers(-12, 12), 
 def test_full_equals_sum_of_deltas(seq: list[tuple[int, int, int, int]]) -> None:
     # four outer parts make a hull that the three inner ones move inside of
     corners = [(-10, -10), (10, -10), (10, 10), (-10, 10), (0, 0), (2, 1), (-1, 3)]
-    static, pl, _ = build([Part(f"R{i + 1}", at=(x * MM, y * MM)) for i, (x, y) in enumerate(corners)])
+    static, pl, _ = build([part(f"R{i + 1}", x * MM, y * MM) for i, (x, y) in enumerate(corners)])
     moves = [move_of(pl, r, x=x * MM, y=y * MM, rot=rot) for r, x, y, rot in seq]
     check_deltas(RULE, static, pl, moves)
     state = prepared(RULE, static, pl)
