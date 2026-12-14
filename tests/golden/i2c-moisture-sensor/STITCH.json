@@ -1,0 +1,114 @@
+{
+  "by_rule": {
+    "cost": 9.698934,
+    "count": 2,
+    "instances_checked": 6,
+    "instances_fired": 2
+  },
+  "rule": "STITCH",
+  "ruleset_entry": {
+    "needs": [
+      "vias",
+      "zones"
+    ],
+    "params": {
+      "edge_margin_mm": {
+        "source": "(heuristic) samples closer than this to the board edge or a cut-out are not judged; a pour is pulled back from the edge by the fab rule anyway",
+        "value": 1.0
+      },
+      "min_overlap_mm2": {
+        "source": "(heuristic) pour islands that face each other over less than this area are not judged; a small overlap carries no cavity of interest",
+        "value": 25.0
+      },
+      "pitch_mm": {
+        "source": "(heuristic) stitching via pitch of a square grid; a point of the overlap is judged against pitch / sqrt(2), the farthest any point lies from the nearest via of such a grid; no standard fixes the pitch (lambda / 20 of the highest frequency of concern is the usual rule of thumb, see EMC-EDGE-STITCH)",
+        "value": 10.0
+      },
+      "sample_mm": {
+        "source": "(heuristic) sampling grid of the overlap; finer than 0.1 mm is raised to what a board can afford",
+        "value": 0.5
+      }
+    },
+    "priority": "P2",
+    "status": "ran",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": [
+    {
+      "at_mm": [
+        94.75,
+        159.25
+      ],
+      "cost": 9.150328,
+      "fix": [
+        {
+          "args": {
+            "net": "GND",
+            "x_mm": -0.25,
+            "y_mm": 71.25
+          },
+          "tool": "add_via"
+        }
+      ],
+      "hint": "the GND pours on In1.Cu, In2.Cu are 105.061 mm from the nearest joining via at (-0.25, 71.25) (limit 7.071 mm for a 10.0 mm pitch), 663.0 mm2 beyond it; add a GND via near (-0.25, 71.25).",
+      "id": "STITCH:2fcef83bb54f",
+      "ids": [],
+      "limit": 7.071067,
+      "limit_source": {
+        "keys": [
+          "net:GND"
+        ],
+        "layer": "default",
+        "param": "pitch_mm"
+      },
+      "measured": 105.061434,
+      "nets": [
+        "GND"
+      ],
+      "priority": "P2",
+      "refs": [],
+      "rule": "STITCH",
+      "tier": "SOFT",
+      "unit": "mm"
+    },
+    {
+      "at_mm": [
+        100.75,
+        27.25
+      ],
+      "cost": 0.548606,
+      "fix": [
+        {
+          "args": {
+            "net": "GND",
+            "x_mm": 5.75,
+            "y_mm": -60.75
+          },
+          "tool": "add_via"
+        }
+      ],
+      "hint": "the GND pours on F.Cu, In1.Cu, In2.Cu, B.Cu are 10.398 mm from the nearest joining via at (5.75, -60.75) (limit 7.071 mm for a 10.0 mm pitch), 39.8 mm2 beyond it; add a GND via near (5.75, -60.75).",
+      "id": "STITCH:017c15a32978",
+      "ids": [],
+      "limit": 7.071067,
+      "limit_source": {
+        "keys": [
+          "net:GND"
+        ],
+        "layer": "default",
+        "param": "pitch_mm"
+      },
+      "measured": 10.398317,
+      "nets": [
+        "GND"
+      ],
+      "priority": "P2",
+      "refs": [],
+      "rule": "STITCH",
+      "tier": "SOFT",
+      "unit": "mm"
+    }
+  ]
+}

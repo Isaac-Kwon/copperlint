@@ -1,0 +1,69 @@
+{
+  "by_rule": {
+    "cost": 0.022691,
+    "count": 1,
+    "instances_checked": 1,
+    "instances_fired": 1
+  },
+  "rule": "PLANE-FRAG",
+  "ruleset_entry": {
+    "needs": [
+      "tracks",
+      "zones"
+    ],
+    "params": {
+      "judge_outer_cuts": {
+        "source": "(heuristic) an outer-layer pour on a board shares the layer with part escapes and routing, so long tracks through it are normal; only inner planes are dedicated references",
+        "value": false
+      },
+      "max_cut_mm": {
+        "source": "(heuristic) most length of another net's track that may run through a ground plane on its own layer; a short crossing at a pad escape is normal, a long run cuts the return path",
+        "value": 5.0
+      },
+      "min_island_mm2": {
+        "source": "(heuristic) a piece of plane smaller than this is a fragment left by clearances, not a split plane",
+        "value": 4.0
+      },
+      "min_plane_share": {
+        "source": "provisional default, as RET-PATH: a layer is a plane of a net only if its plane pours cover at least this share of the board outline area",
+        "value": 0.5
+      }
+    },
+    "priority": "P2",
+    "status": "ran",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": [
+    {
+      "at_mm": [
+        144.215,
+        89.92093
+      ],
+      "cost": 0.022691,
+      "fix": [],
+      "hint": "GND plane on B.Cu split: piece 2 of 2, 15.1 mm2; join the pieces with a wider neck or stitching vias, or remove what cuts the plane.",
+      "id": "PLANE-FRAG:1797d0a8d0e9",
+      "ids": [],
+      "limit": 4.0,
+      "limit_source": {
+        "keys": [
+          "net:GND"
+        ],
+        "layer": "default",
+        "param": "min_island_mm2"
+      },
+      "measured": 15.123966,
+      "nets": [
+        "GND"
+      ],
+      "priority": "P2",
+      "refs": [],
+      "rule": "PLANE-FRAG",
+      "side": "bottom",
+      "tier": "SOFT",
+      "unit": "mm2"
+    }
+  ]
+}

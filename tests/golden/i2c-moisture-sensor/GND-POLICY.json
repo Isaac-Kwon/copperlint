@@ -1,0 +1,46 @@
+{
+  "by_rule": null,
+  "rule": "GND-POLICY",
+  "ruleset_entry": {
+    "needs": [
+      "zones"
+    ],
+    "params": {
+      "bridge_margin_mm": {
+        "source": "(heuristic) a boundary component's courtyard grown by this is where the planes may meet",
+        "value": 1.0
+      },
+      "max_bridge_mm": {
+        "source": "(heuristic) ground copper may cross the boundary of a split_at_boundary partition over at most this length outside the bridge windows per layer",
+        "value": 0.5
+      },
+      "max_gap_mm": {
+        "source": "(heuristic) longest slot along the boundary of a solid_partitioned partition outside the bridge windows",
+        "value": 5.0
+      },
+      "min_cover_share": {
+        "source": "(heuristic) an island counts as covering the region (or the outside next to it) when it holds this share of the probes",
+        "value": 0.25
+      },
+      "min_plane_share": {
+        "source": "(heuristic) a layer is a ground plane when its ground fill covers this share of the board outline (same default as RET-PATH min_ref_coverage)",
+        "value": 0.5
+      },
+      "probe_mm": {
+        "source": "(heuristic) distance of the inner and outer probe from the region boundary, beyond a typical clearance gap so that a slot on the boundary is seen",
+        "value": 0.5
+      },
+      "sample_mm": {
+        "source": "(heuristic) spacing of the boundary samples; run ends are refined to 1 nm, a feature shorter than this that falls between two samples can be missed",
+        "value": 0.25
+      }
+    },
+    "priority": "P2",
+    "reason": "no approved partition declares a ground policy",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": []
+}

@@ -1,0 +1,30 @@
+{
+  "by_rule": {
+    "cost": 0.0,
+    "count": 0,
+    "instances_checked": 2,
+    "instances_fired": 0
+  },
+  "rule": "ISLAND",
+  "ruleset_entry": {
+    "needs": [
+      "zones"
+    ],
+    "params": {
+      "min_links": {
+        "source": "(heuristic) a pour piece needs at least two distinct ties (pads, vias, tracks) to the rest of its net, so that one failed joint does not float it",
+        "value": 2
+      },
+      "weak_min_area_mm2": {
+        "source": "(heuristic) a pour piece smaller than this is a fragment, not a plane worth tying down twice; no standard gives a number",
+        "value": 20.0
+      }
+    },
+    "priority": "P3",
+    "status": "ran",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 1.0
+  },
+  "violations": []
+}
