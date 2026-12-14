@@ -4,7 +4,9 @@
     python scripts/build_desktop.py --sign-only [--out DIR]
 
 Needs cargo and tauri-cli (``cargo install tauri-cli --version 2.13.1 --locked``). The result is
-``DIR/copperlint_<version>_x64-setup.exe`` (default ``build/desktop``).
+``DIR/copperlint_<version>_x64-setup.exe`` (default ``build/desktop``), and ``DIR/portable/``: the app next to
+its bundled program, which runs without installing (for trying a build; it registers itself as the desktop app
+while it runs, as the installed one does).
 
 The update signature (``.sig``) and the update manifest (``latest.json``) are written only when
 ``TAURI_SIGNING_PRIVATE_KEY`` is set (with ``TAURI_SIGNING_PRIVATE_KEY_PASSWORD``, empty if the key has none)
@@ -164,6 +166,28 @@ def sign(installer: Path, version: str, conf: dict[str, Any], secrets: dict[str,
     (installer.parent / "latest.json").write_text(text, encoding="utf-8", newline="\n")
 
 
+def portable(release: Path, dest: Path, exe_name: str) -> bool:
+    """Copy the built app and its bundled program (``copperlint/`` next to the app, where it looks for it) to
+    ``dest``. A running copy cannot be replaced: it is left whole with a warning, never half deleted."""
+    if dest.exists():
+        old = dest.with_name(dest.name + ".old")
+        if old.exists():
+            shutil.rmtree(old, ignore_errors=True)
+        try:
+            dest.rename(old)  # fails while a file in it is in use, before anything is removed
+        except OSError:
+            warn(f"the portable copy in {dest} is in use and was not updated: close it and build again")
+            return False
+        shutil.rmtree(old, ignore_errors=True)
+    staging = dest.with_name(dest.name + ".new")
+    shutil.rmtree(staging, ignore_errors=True)
+    staging.mkdir(parents=True)
+    shutil.copy2(release / exe_name, staging / exe_name)
+    shutil.copytree(release / "copperlint", staging / "copperlint")
+    staging.rename(dest)
+    return True
+
+
 def merge(base: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
     out = dict(base)
     for key, value in patch.items():
@@ -220,6 +244,8 @@ def main(argv: list[str] | None = None) -> int:
         old.unlink(missing_ok=True)
     shutil.copy(built, installer)
     sign(installer, version, conf, secrets, notes)
+    if portable(target / "release", out / "portable", f"{conf['mainBinaryName']}.exe"):
+        print(f"{out / 'portable' / (conf['mainBinaryName'] + '.exe')} (runs without installing)")
     for file in sorted([*out.glob("copperlint_*_x64-setup.exe*"), *out.glob("latest.json")]):
         print(f"{file} ({file.stat().st_size} bytes)")
     return 0
