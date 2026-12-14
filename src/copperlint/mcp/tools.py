@@ -1236,10 +1236,15 @@ def t_get_components(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
             "refs": list(args.get("refs", [])),
             "near": args.get("near"),
             "include_ids": bool(args.get("include_ids", True)),
+            **({"selected": _kicad_selection(s)} if args.get("selected") else {}),
         }
 
     filters, state_hash, offset, fh, ignored = _paged_current(env, "get_components", s, args, mk)
     comps = list(s.components())
+    selected: JsonDict | None = filters.get("selected")
+    if selected is not None:
+        picked = set(selected["ids"])
+        comps = [c for c in comps if c.get("id") in picked]
     if filters["refs"]:
         wanted = set(filters["refs"])
         comps = [c for c in comps if c["ref"] in wanted]
@@ -1263,12 +1268,25 @@ def t_get_components(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
                 else None,
             },
         }
+        if selected is not None:
+            out["selection"] = {
+                "source": "kicad",
+                "parts": len(selected["ids"]),
+                "at": selected["at"],
+                "schematic_open": selected["schematic_open"],
+            }
         if ignored:
             out["ignored_args"] = ignored
         return out
 
     _, out, _ = fit_rows(build, rows, 500)
     return out
+
+
+def _kicad_selection(s: BoardSessionService) -> JsonDict:
+    if s.info().get("mode") != "live":
+        raise ServiceError("unavailable", "selected needs a live KiCad session")
+    return s.kicad_selection()
 
 
 def t_get_pins(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
@@ -1957,12 +1975,20 @@ def t_select_in_kicad(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
         list(args.get("refs", [])),
         args.get("violation_id"),
         bool(args.get("zoom", True)),
+        **{k: args[k] for k in ("cluster", "sheet") if k in args},
     )
     refs = res.get("selected_refs")
     if refs is None:
         ids = set(res.get("selected", []))
         refs = sorted((c["ref"] for c in s.components() if c.get("id") in ids), key=_natural)
-    return {"session": s.sid, "selected_refs": list(refs), "zoomed": bool(res.get("zoomed", False))}
+    out: JsonDict = {
+        "session": s.sid,
+        "selected_refs": list(refs),
+        "zoomed": bool(res.get("zoomed", False)),
+    }
+    if res.get("sheets"):
+        out["sheets"] = [{"sheet": x["sheet"], "n": x["n"]} for x in res["sheets"]]
+    return out
 
 
 def t_run_drc(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:

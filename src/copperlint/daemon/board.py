@@ -71,6 +71,7 @@ from copperlint.core.model import (
     static_hash,
 )
 from copperlint.core.units import mm_to_nm, nm_to_mm
+from copperlint.daemon import kicad_link
 from copperlint.daemon.errors import ServiceError
 from copperlint.daemon.jobs import JobRegistry
 from copperlint.daemon.service import PlannerInputs
@@ -424,6 +425,8 @@ class BoardSession:
         self._ui_visible = False
         self._selection: tuple[str, ...] = ()
         self._select_echo: tuple[tuple[str, ...], float] | None = None
+        self._schematic_open: bool | None = None
+        self._next_schematic = 0.0
         self._queued: OrderedDict[int, _Queued] = OrderedDict()
         self._queued_seq = itertools.count(1)
         self._drc: dict[str, JsonDict] = {}
@@ -591,6 +594,9 @@ class BoardSession:
             self._refresh_overlay_layers()
             self._update_current(self._session.live(), source="initial")
             self._warm_evaluator()
+        if self.mode == "live":
+            self._read_schematic()
+            self._publish_snapshot()
         if self.mode == "offline" and self._board_path is not None:
             self._board_sig = _file_sig(self._board_path)
         self._next_poll = self._clock() + self._opts.poll_min_s
@@ -1063,6 +1069,7 @@ class BoardSession:
             "queued_commands": len(self._queued),
             "moved_refs": self._moved_refs(self._placement_of(live)) if live is not None else [],
             "routing_rules": sorted(self._routing_rules()),
+            "kicad": {"schematic_open": self._schematic_open},
         }
 
     def _pending_view(self, held: frozenset[str]) -> JsonDict:
@@ -2568,15 +2575,45 @@ class BoardSession:
 
         return self._call(run, HUMAN_PRIORITY)
 
+    def kicad_selection(self) -> JsonDict:
+        """The parts selected in KiCad now, read on request (the poll only runs while a window shows)."""
+
+        def run() -> JsonDict:
+            if self.mode != "live":
+                raise ServiceError("unavailable", "the KiCad selection needs a live KiCad session")
+            assert self._bridge is not None
+            with self._errors():
+                selected = self._bridge.selection()
+            self._refresh_schematic()
+            keys = {fp.fp_uuid: fp.key for fp in self._static.footprints}
+            return {
+                "ids": [keys[u] for u in selected if u in keys],
+                "at": _iso(_utc_now()),
+                "schematic_open": self._schematic_open,
+            }
+
+        return self._call(run)
+
     def select(
-        self, ids: Sequence[str], refs: Sequence[str], violation_id: str | None, zoom: bool
+        self,
+        ids: Sequence[str],
+        refs: Sequence[str],
+        violation_id: str | None,
+        zoom: bool,
+        cluster: str | None = None,
+        sheet: str | None = None,
     ) -> JsonDict:
         def run() -> JsonDict:
             if self.mode != "live":
                 raise ServiceError("unavailable", "selection needs a live KiCad session")
             assert self._bridge is not None
             static = self._static
+            if sheet is not None and not (ids or refs or violation_id or cluster):
+                raise ServiceError("invalid_arguments", "sheet only narrows ids, refs or a cluster")
             uuids = self._uuids_of(ids) if ids else []
+            if cluster is not None:
+                doc = self._assembly_doc_or_none()
+                uuids += self._uuids_of(kicad_link.cluster_ids(doc, static, cluster))
             for ref in refs:
                 rows = [i for i, fp in enumerate(static.footprints) if fp.ref == ref]
                 if not rows:
@@ -2593,17 +2630,24 @@ class BoardSession:
                 if not hit:
                     raise ServiceError("unknown_violation", f"{violation_id} is not in the current report")
                 uuids += self._uuids_of([i for i in hit[0].get("ids", []) if i in static.index])
+            uuids = list(dict.fromkeys(uuids))
+            if sheet is not None:
+                uuids = kicad_link.on_sheet(static, uuids, sheet)
             with self._errors():
                 self._bridge.select(uuids)
                 zoomed = bool(zoom and uuids and self._bridge.zoom_selection())
             self._select_echo = (tuple(sorted(uuids)), self._clock())
             keys = {fp.fp_uuid: fp.key for fp in static.footprints}
-            return {
+            out: JsonDict = {
                 "session": self.sid,
                 "selected": [keys.get(u, u) for u in uuids],
                 "selected_refs": self._refs_of(uuids),
                 "zoomed": zoomed,
             }
+            sheets = kicad_link.sheet_counts(static, uuids)
+            if len(sheets) > 1:
+                out["sheets"] = sheets
+            return out
 
         return self._call(run, HUMAN_PRIORITY)
 
@@ -3595,6 +3639,8 @@ class BoardSession:
             self._auto_refresh_overlays(now)
         if self._ui_visible and self.mode == "live" and now >= self._next_sel:
             self._poll_selection(now)
+        if self.mode == "live" and now >= self._next_schematic:
+            self._refresh_schematic()
         if now >= self._next_file:
             self._watch_files(now)
         tx = self._session.open_transaction
@@ -3851,6 +3897,25 @@ class BoardSession:
             self._revert_notices[actor] = notice
         self._emit("revert_detected", checkpoint=cp.id, label=cp.label)
 
+    def _read_schematic(self) -> None:
+        """Ask whether a schematic is open in the board's KiCad; a busy or lost KiCad keeps the answer."""
+        assert self._bridge is not None
+        self._next_schematic = self._clock() + kicad_link.SCHEMATIC_EVERY_S
+        try:
+            self._schematic_open = self._bridge.schematic_open()
+        except (KiCadBusy, BusyTimeout, Disconnected):
+            return
+        except BridgeError:
+            self._schematic_open = None
+
+    def _refresh_schematic(self) -> None:
+        """``_read_schematic``, and tell the windows when the answer changed."""
+        before = self._schematic_open
+        self._read_schematic()
+        if self._schematic_open != before:
+            self._publish_snapshot()
+            self._emit("connection", state=self._connection, schematic_open=self._schematic_open)
+
     def _poll_selection(self, now: float) -> None:
         assert self._bridge is not None
         self._next_sel = now + self._opts.poll_selection_s
@@ -3860,13 +3925,7 @@ class BoardSession:
             return
         if sel != self._selection:
             self._selection = sel
-            origin = "kicad"
-            if (
-                self._select_echo is not None
-                and tuple(sorted(sel)) == self._select_echo[0]
-                and now - self._select_echo[1] <= 1.0
-            ):
-                origin = "ui"
+            origin = "ui" if kicad_link.is_echo(sel, self._select_echo, now) else "kicad"
             keys = {fp.fp_uuid: fp.key for fp in self._static.footprints}
             self._emit("selection", ids=[keys.get(u, u) for u in sel], refs=self._refs_of(sel), origin=origin)
 

@@ -107,6 +107,9 @@ class LiveFakeSession(StubSession):
     def log(self, after_seq: int, limit: int) -> list[JsonDict]:
         return [e for e in self.log_entries if e["seq"] > after_seq][:limit]
 
+    def kicad_selection(self) -> dict[str, Any]:
+        return {"ids": list(self.selected), "at": "2026-01-01T00:00:00.000Z", "schematic_open": None}
+
     def selection(self) -> list[str]:
         return list(self.selected)
 
@@ -146,7 +149,13 @@ class LiveFakeSession(StubSession):
 
     # ---- writes
     def select(
-        self, ids: Sequence[str], refs: Sequence[str], violation_id: str | None, zoom: bool
+        self,
+        ids: Sequence[str],
+        refs: Sequence[str],
+        violation_id: str | None,
+        zoom: bool,
+        cluster: str | None = None,
+        sheet: str | None = None,
     ) -> JsonDict:
         if self.mode != "live":
             raise ServiceError("unavailable", "selection needs a live KiCad session")

@@ -208,7 +208,7 @@
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Component poses (KiCad board mm, degrees), locks, holds, boxes; by refs or near a point; paged.",
+    "description": "Component poses (KiCad board mm, degrees), locks, holds, boxes; by refs or near a point; paged. selected: KiCad's selection (schematic picks count under the project manager; deselects there do not).",
     "inputSchema": {
       "$defs": {
         "cursor": {
@@ -264,6 +264,9 @@
           },
           "maxItems": 50,
           "type": "array"
+        },
+        "selected": {
+          "type": "boolean"
         },
         "session": {
           "pattern": "^s[1-9][0-9]{0,5}$",
@@ -622,13 +625,17 @@
       "openWorldHint": false,
       "readOnlyHint": false
     },
-    "description": "Select and zoom to parts in KiCad (live sessions only).",
+    "description": "Select and zoom to parts in KiCad (live sessions only); cluster: a plan cluster with its subgroups; sheet: only that sheet. The schematic shows one sheet at a time.",
     "inputSchema": {
       "$defs": {
         "cid": {
           "description": "component id: symbol path or fp:<uuid>",
           "maxLength": 512,
           "minLength": 1,
+          "type": "string"
+        },
+        "clusterId": {
+          "pattern": "^[A-Za-z][A-Za-z0-9_.:-]{0,47}$",
           "type": "string"
         },
         "ref": {
@@ -657,9 +664,17 @@
           "required": [
             "violation_id"
           ]
+        },
+        {
+          "required": [
+            "cluster"
+          ]
         }
       ],
       "properties": {
+        "cluster": {
+          "$ref": "#/$defs/clusterId"
+        },
         "ids": {
           "items": {
             "$ref": "#/$defs/cid"
@@ -676,6 +691,11 @@
         },
         "session": {
           "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
+        },
+        "sheet": {
+          "maxLength": 8,
+          "minLength": 1,
           "type": "string"
         },
         "violation_id": {

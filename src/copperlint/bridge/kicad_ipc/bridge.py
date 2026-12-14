@@ -414,6 +414,9 @@ class Bridge:
     def selection(self) -> tuple[str, ...]:
         return tuple(self._call("selection", self._backend.selection, modal_safe=True))
 
+    def schematic_open(self) -> bool | None:
+        return self._call("schematic_open", self._backend.schematic_open, modal_safe=True)
+
     def run_action(self, name: str) -> bool:
         if name not in ACTION_ALLOWLIST:
             raise Refused("action_not_allowed", f"{name!r} is not on the action allowlist")
