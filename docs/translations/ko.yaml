@@ -427,3 +427,6 @@ schemas:
   wire.schema.json:
     src: 018eb5d6d712
     text: copperlint 로컬 배선 결과
+  route.schema.json:
+    src: 6157016d75fd
+    text: copperlint 자동 배선 결과

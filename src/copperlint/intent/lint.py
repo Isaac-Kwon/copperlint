@@ -509,6 +509,14 @@ class _Checker:
                 ]
             elif e.kind == "decap_requirements":
                 names = [("rail", str(e.entry.get("rail")))]
+            elif e.kind == "routing":
+                scope = as_map(e.entry.get("scope"))
+                for key in ("nets", "exclude_nets"):
+                    names += [(f"scope.{key}[{i}]", str(n)) for i, n in enumerate(as_list(scope.get(key)))]
+                names += [
+                    (f"nets[{i}].net", str(as_map(n).get("net")))
+                    for i, n in enumerate(as_list(e.entry.get("nets")))
+                ]
             elif e.kind == "regulators":
                 for key in ("switch_nets", "sensitive_nets", "ignore_nets"):
                     names += [(f"{key}[{i}]", str(n)) for i, n in enumerate(as_list(e.entry.get(key)))]

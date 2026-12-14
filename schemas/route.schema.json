@@ -1,0 +1,233 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://isaac-kwon.github.io/copperlint/schemas/route@0.json",
+  "title": "copperlint routing result",
+  "description": "Result of one `copperlint route` run. Version @0 may change until the contracts freeze at @1. Split like the report: `envelope` (time, wall clock, tool, whether a native kernel ran, body hash; never compared) and `body` (byte-identical for the same inputs, except `drc.kicad_version`, which follows the installed KiCad). Lengths in mm.",
+  "type": "object",
+  "required": ["schema", "envelope", "body"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"const": "copperlint/route@0"},
+    "envelope": {
+      "type": "object",
+      "required": ["generated_at", "tool", "native", "body_hash"],
+      "additionalProperties": false,
+      "properties": {
+        "generated_at": {"type": "string", "format": "date-time"},
+        "wall_s": {"type": "number", "minimum": 0},
+        "tool": {
+          "type": "object",
+          "required": ["name", "version"],
+          "additionalProperties": false,
+          "properties": {"name": {"const": "copperlint"}, "version": {"type": "string"}}
+        },
+        "native": {"type": "boolean"},
+        "body_hash": {"$ref": "#/$defs/hash"}
+      }
+    },
+    "body": {
+      "type": "object",
+      "required": ["input_hash", "intent_hash", "fab", "seed", "kernel_version", "reproducible", "params", "stats", "counts", "nets", "joins", "tombstone", "pours", "files", "notes"],
+      "additionalProperties": false,
+      "properties": {
+        "input_hash": {"$ref": "#/$defs/hash"},
+        "intent_hash": {"$ref": "#/$defs/hash"},
+        "fab": {"type": "string"},
+        "seed": {"type": "integer"},
+        "kernel_version": {"type": "integer", "minimum": 0},
+        "reproducible": {"type": "boolean"},
+        "params": {
+          "type": "object",
+          "required": ["pitch_mm", "costs", "iterations", "budget", "classes"],
+          "additionalProperties": false,
+          "properties": {
+            "pitch_mm": {"type": "number", "exclusiveMinimum": 0},
+            "costs": {"type": "object", "additionalProperties": {"type": "integer"}},
+            "iterations": {"type": "integer", "minimum": 0},
+            "budget": {"type": "integer", "minimum": 0},
+            "classes": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["width_mm", "clearance_mm", "via_mm", "drill_mm"],
+                "additionalProperties": false,
+                "properties": {
+                  "width_mm": {"type": "number"},
+                  "clearance_mm": {"type": "number"},
+                  "via_mm": {"type": "number"},
+                  "drill_mm": {"type": "number"}
+                }
+              }
+            }
+          }
+        },
+        "stats": {
+          "type": "object",
+          "required": ["iterations_run", "expansions_used", "overused_final", "exact_rejects", "retries"],
+          "additionalProperties": false,
+          "properties": {
+            "iterations_run": {"$ref": "#/$defs/count"},
+            "expansions_used": {"$ref": "#/$defs/count"},
+            "overused_final": {"$ref": "#/$defs/count"},
+            "exact_rejects": {"$ref": "#/$defs/count"},
+            "retries": {"$ref": "#/$defs/count"}
+          }
+        },
+        "counts": {
+          "type": "object",
+          "required": ["nets", "connections", "routed", "unrouted", "partial_nets", "tracks", "vias", "zones", "joins"],
+          "additionalProperties": false,
+          "properties": {
+            "nets": {"$ref": "#/$defs/count"},
+            "connections": {"$ref": "#/$defs/count"},
+            "routed": {"$ref": "#/$defs/count"},
+            "unrouted": {"$ref": "#/$defs/count"},
+            "partial_nets": {"$ref": "#/$defs/count"},
+            "tracks": {"$ref": "#/$defs/count"},
+            "vias": {"$ref": "#/$defs/count"},
+            "zones": {"$ref": "#/$defs/count"},
+            "joins": {
+              "type": "object",
+              "required": ["thermal", "solid", "trace"],
+              "additionalProperties": false,
+              "properties": {
+                "thermal": {"$ref": "#/$defs/count"},
+                "solid": {"$ref": "#/$defs/count"},
+                "trace": {"$ref": "#/$defs/count"}
+              }
+            }
+          }
+        },
+        "nets": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["net", "class", "method", "status", "connections", "routed_connections", "segments", "length_mm", "vias", "layers", "width_mm", "unrouted"],
+            "additionalProperties": false,
+            "properties": {
+              "net": {"type": "string"},
+              "class": {"type": "string"},
+              "method": {"enum": ["trace", "pour"]},
+              "status": {"enum": ["routed", "partial", "unrouted", "poured", "poured_unverified", "skipped"]},
+              "connections": {"$ref": "#/$defs/count"},
+              "routed_connections": {"$ref": "#/$defs/count"},
+              "segments": {"$ref": "#/$defs/count"},
+              "length_mm": {"type": "number", "minimum": 0},
+              "vias": {"$ref": "#/$defs/count"},
+              "layers": {"type": "array", "items": {"type": "string"}},
+              "width_mm": {"type": "number", "exclusiveMinimum": 0},
+              "unrouted": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["from", "to", "reason", "blockers"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "from": {"type": "string"},
+                    "to": {"type": "string"},
+                    "reason": {"type": "string", "minLength": 1},
+                    "nearest_mm": {"type": "number", "minimum": 0},
+                    "blockers": {"type": "array", "items": {"type": "string"}}
+                  }
+                }
+              }
+            }
+          }
+        },
+        "joins": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["pad", "path", "net", "join", "source"],
+            "additionalProperties": false,
+            "properties": {
+              "pad": {"type": "string"},
+              "path": {"type": "string"},
+              "net": {"type": "string"},
+              "join": {"enum": ["thermal", "solid", "trace"]},
+              "spoke_width_mm": {"type": "number", "exclusiveMinimum": 0},
+              "gap_mm": {"type": "number", "minimum": 0},
+              "source": {"type": "string", "pattern": "^(default|exposed_pad|intent:.+)$"}
+            }
+          }
+        },
+        "tombstone": {
+          "type": "object",
+          "required": ["guarded"],
+          "additionalProperties": false,
+          "properties": {
+            "guarded": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["ref", "ratio_pred", "action"],
+                "additionalProperties": false,
+                "properties": {
+                  "ref": {"type": "string"},
+                  "ratio_pred": {"type": "number", "minimum": 0},
+                  "action": {"enum": ["none", "widen", "spokes", "unresolved"]},
+                  "width_mm": {"type": "number", "exclusiveMinimum": 0}
+                }
+              }
+            },
+            "after": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["ref", "ratio"],
+                "additionalProperties": false,
+                "properties": {"ref": {"type": "string"}, "ratio": {"type": "number"}}
+              }
+            }
+          }
+        },
+        "pours": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "net", "layer"],
+            "additionalProperties": false,
+            "properties": {"name": {"type": "string"}, "net": {"type": "string"}, "layer": {"type": "string"}}
+          }
+        },
+        "stitching": {
+          "type": "object",
+          "required": ["candidates", "placed", "rejected"],
+          "additionalProperties": false,
+          "properties": {
+            "candidates": {"$ref": "#/$defs/count"},
+            "placed": {"$ref": "#/$defs/count"},
+            "rejected": {"$ref": "#/$defs/count"}
+          }
+        },
+        "drc": {"type": "object", "required": ["before", "after", "changed_types", "clean", "kicad_version"]},
+        "lint_before": {"$ref": "#/$defs/lint"},
+        "lint_after": {"$ref": "#/$defs/lint"},
+        "files": {
+          "type": "object",
+          "required": ["copy", "result"],
+          "additionalProperties": false,
+          "properties": {"copy": {"type": "string"}, "result": {"type": "string"}, "dru": {"type": "string"}}
+        },
+        "notes": {"type": "array", "items": {"type": "string"}}
+      }
+    }
+  },
+  "$defs": {
+    "hash": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "count": {"type": "integer", "minimum": 0},
+    "lint": {
+      "type": "object",
+      "required": ["hard", "soft_cost", "state_hash"],
+      "additionalProperties": false,
+      "properties": {
+        "hard": {"$ref": "#/$defs/count"},
+        "soft_cost": {"type": "number"},
+        "state_hash": {"$ref": "#/$defs/hash"},
+        "ROUTE-OPEN": {"$ref": "#/$defs/count"},
+        "ROUTE-VIA": {"$ref": "#/$defs/count"},
+        "TOMBSTONE": {"$ref": "#/$defs/count"}
+      }
+    }
+  }
+}

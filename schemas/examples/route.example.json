@@ -1,0 +1,162 @@
+{
+  "body": {
+    "counts": {
+      "connections": 3,
+      "joins": {
+        "solid": 0,
+        "thermal": 0,
+        "trace": 2
+      },
+      "nets": 3,
+      "partial_nets": 0,
+      "routed": 3,
+      "tracks": 11,
+      "unrouted": 0,
+      "vias": 2,
+      "zones": 1
+    },
+    "fab": "none",
+    "files": {
+      "copy": "tiny_out.kicad_pcb",
+      "result": "route.example.json"
+    },
+    "input_hash": "sha256:da14194b1898f625086e65cceb383d57d24e34f44545b9c420f28fd0a42ca5eb",
+    "intent_hash": "sha256:3c5e0c471c7fc6a365572700e87eea09b8b733687a613e49085a987d4cb9f843",
+    "joins": [
+      {
+        "join": "trace",
+        "net": "GND",
+        "pad": "R2.2",
+        "path": "fp:00000000-0000-0000-0000-000000000002",
+        "source": "default"
+      },
+      {
+        "join": "trace",
+        "net": "GND",
+        "pad": "R3.2",
+        "path": "fp:00000000-0000-0000-0000-000000000003",
+        "source": "default"
+      }
+    ],
+    "kernel_version": 0,
+    "lint_after": {
+      "TOMBSTONE": 0,
+      "hard": 0,
+      "soft_cost": 22.251444,
+      "state_hash": "sha256:a2f470f03583589b5ad3a474bd414da2280aa32033cf8340977aefb6eb5053ee"
+    },
+    "lint_before": {
+      "TOMBSTONE": 0,
+      "hard": 0,
+      "soft_cost": 22.986412,
+      "state_hash": "sha256:b03b784ffda01af6ecea44f5116c20bebbdcacfe6b8fd8af1ee4e2c76d541c8a"
+    },
+    "nets": [
+      {
+        "class": "Default",
+        "connections": 1,
+        "layers": [
+          "B.Cu",
+          "F.Cu"
+        ],
+        "length_mm": 1.626882,
+        "method": "pour",
+        "net": "GND",
+        "routed_connections": 1,
+        "segments": 4,
+        "status": "poured_unverified",
+        "unrouted": [],
+        "vias": 2,
+        "width_mm": 0.2
+      },
+      {
+        "class": "Default",
+        "connections": 1,
+        "layers": [
+          "F.Cu"
+        ],
+        "length_mm": 5.225732,
+        "method": "trace",
+        "net": "SIG",
+        "routed_connections": 1,
+        "segments": 3,
+        "status": "routed",
+        "unrouted": [],
+        "vias": 0,
+        "width_mm": 0.2
+      },
+      {
+        "class": "Default",
+        "connections": 1,
+        "layers": [
+          "F.Cu"
+        ],
+        "length_mm": 6.444236,
+        "method": "trace",
+        "net": "VCC",
+        "routed_connections": 1,
+        "segments": 4,
+        "status": "routed",
+        "unrouted": [],
+        "vias": 0,
+        "width_mm": 0.2
+      }
+    ],
+    "notes": [
+      "zones are written unfilled (--no-refill): refill the copy in KiCad (press B)"
+    ],
+    "params": {
+      "budget": 0,
+      "classes": [
+        {
+          "clearance_mm": 0.2,
+          "drill_mm": 0.3,
+          "via_mm": 0.6,
+          "width_mm": 0.2
+        }
+      ],
+      "costs": {
+        "bend45": 200,
+        "bend90": 1000,
+        "diag": 1414,
+        "hist": 200,
+        "orth": 1000,
+        "pres0": 500,
+        "pres_growth": 1500,
+        "via": 8000
+      },
+      "iterations": 30,
+      "pitch_mm": 0.205
+    },
+    "pours": [
+      {
+        "layer": "B.Cu",
+        "name": "copperlint:pour:GND:B.Cu",
+        "net": "GND"
+      }
+    ],
+    "reproducible": true,
+    "seed": 0,
+    "stats": {
+      "exact_rejects": 0,
+      "expansions_used": 1089,
+      "iterations_run": 1,
+      "overused_final": 0,
+      "retries": 0
+    },
+    "tombstone": {
+      "guarded": []
+    }
+  },
+  "envelope": {
+    "body_hash": "sha256:07f675aca7ec8cd7ebde973b7ceaf460a00705fed653b8f59466ba900389346f",
+    "generated_at": "2026-12-14T19:54:47Z",
+    "native": false,
+    "tool": {
+      "name": "copperlint",
+      "version": "0.2.0"
+    },
+    "wall_s": 0.031
+  },
+  "schema": "copperlint/route@0"
+}

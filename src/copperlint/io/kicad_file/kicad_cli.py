@@ -20,6 +20,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from copperlint.intent.dru import CANARY_NAME, with_canary
+
 ENV_VAR = "COPPERLINT_KICAD_CLI"
 
 DEFAULT_TIMEOUT_S = 120.0
@@ -215,9 +217,18 @@ class KicadCli:
         return self.refill_drc(text, project_json=project_json, timeout_s=timeout_s)[0]
 
     def refill_drc(
-        self, text: str, *, project_json: str | None = None, timeout_s: float | None = None
+        self,
+        text: str,
+        *,
+        project_json: str | None = None,
+        timeout_s: float | None = None,
+        extra_rules: str | None = None,
     ) -> tuple[str, DrcRun]:
-        """``refill`` plus the DRC report of the refilled board (every check, as ``run_drc``)."""
+        """``refill`` plus the DRC report of the refilled board (every check, as ``run_drc``).
+
+        ``extra_rules`` (``.kicad_dru`` text) applies to the refill. A canary rule is appended to it and its
+        findings are removed from the report; a missing canary means KiCad dropped the whole file, which is
+        an error."""
         size_mb = len(text) / 1e6
         limit = timeout_s if timeout_s is not None else DRC_BASE_TIMEOUT_S + DRC_PER_MB_TIMEOUT_S * size_mb
         with tempfile.TemporaryDirectory(prefix="copperlint-refill-") as tmp:
@@ -226,6 +237,8 @@ class KicadCli:
             copy.write_bytes(text.encode("utf-8"))
             pj = project_json if project_json is not None else minimal_project_json()
             (work / "board.kicad_pro").write_text(pj, encoding="utf-8")
+            if extra_rules is not None:
+                (work / "board.kicad_dru").write_text(with_canary(extra_rules), encoding="utf-8")
             out = work / "drc.json"
             res = self._run(
                 [
@@ -255,6 +268,12 @@ class KicadCli:
                 raise KicadCliError(f"DRC output is not JSON: {exc}") from exc
         if not isinstance(report, dict):
             raise KicadCliError("DRC output has an unexpected shape")
+        if extra_rules is not None:
+            found = report.get("violations") or []
+            kept = [v for v in found if CANARY_NAME not in str(v.get("description", ""))]
+            if len(kept) == len(found) and "(footprint " in text:
+                raise KicadCliError("kicad-cli did not read the design rules (the canary rule did not fire)")
+            report["violations"] = kept
         # kicad-cli writes the platform's line ending; keep the input's so the copy does not depend on the OS
         saved = saved.replace("\r\n", "\n")
         if "\r\n" in text:
