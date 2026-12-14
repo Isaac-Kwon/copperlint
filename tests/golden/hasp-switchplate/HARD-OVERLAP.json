@@ -1,9 +1,9 @@
 {
   "by_rule": {
-    "count": 1,
-    "instances_checked": 7,
-    "instances_fired": 2,
-    "magnitude": 1.14
+    "count": 4,
+    "instances_checked": 10,
+    "instances_fired": 6,
+    "magnitude": 2.724
   },
   "rule": "HARD-OVERLAP",
   "ruleset_entry": {
@@ -13,7 +13,7 @@
         "value": false
       },
       "exempt_markers": {
-        "source": "mechanical parts, fiducials, unnamed REF** placeholders and parts with no netted pad carry no electrical placement; about 14 of 84 overlaps on 15 public boards involved one",
+        "source": "mechanical parts, fiducials, unnamed REF** placeholders and parts with no netted pad carry no electrical placement; about 14 of 84 overlaps on 15 public boards involved one; except mounting holes, whose courtyard is the screw clearance",
         "value": true
       },
       "min_area_nm2": {
@@ -79,6 +79,135 @@
       "refs": [
         "U2",
         "U1"
+      ],
+      "rule": "HARD-OVERLAP",
+      "side": "top",
+      "tier": "HARD",
+      "unit": "mm2"
+    },
+    {
+      "at_mm": [
+        103.964,
+        102.0
+      ],
+      "fix": [
+        {
+          "args": {
+            "dx_mm": -0.529,
+            "dy_mm": 0.0,
+            "ref": "REF**"
+          },
+          "tool": "nudge"
+        },
+        {
+          "args": {
+            "ref": "REF**"
+          },
+          "tool": "legalise"
+        }
+      ],
+      "hint": "J3 and REF** courtyards overlap on top by 1.08307 mm² (needs 0.528 mm separation).",
+      "id": "HARD-OVERLAP:07d6e5d4283e",
+      "ids": [
+        "/00000000-0000-0000-0000-00005ab13587",
+        "fp:00000000-0000-0000-0000-00005c3cc637"
+      ],
+      "limit": 0.0,
+      "limit_source": {
+        "layer": "default",
+        "param": "min_penetration_mm"
+      },
+      "magnitude_mm": 0.528,
+      "measured": 1.083067,
+      "refs": [
+        "J3",
+        "REF**"
+      ],
+      "rule": "HARD-OVERLAP",
+      "side": "top",
+      "tier": "HARD",
+      "unit": "mm2"
+    },
+    {
+      "at_mm": [
+        103.964,
+        102.0
+      ],
+      "fix": [
+        {
+          "args": {
+            "dx_mm": -0.529,
+            "dy_mm": 0.0,
+            "ref": "REF**"
+          },
+          "tool": "nudge"
+        },
+        {
+          "args": {
+            "ref": "REF**"
+          },
+          "tool": "legalise"
+        }
+      ],
+      "hint": "J3 and REF** courtyards overlap on top by 1.08307 mm² (needs 0.528 mm separation).",
+      "id": "HARD-OVERLAP:32335d0740d8",
+      "ids": [
+        "/00000000-0000-0000-0000-00005ab13587",
+        "fp:00000000-0000-0000-0000-00005c3cc3ec"
+      ],
+      "limit": 0.0,
+      "limit_source": {
+        "layer": "default",
+        "param": "min_penetration_mm"
+      },
+      "magnitude_mm": 0.528,
+      "measured": 1.083067,
+      "refs": [
+        "J3",
+        "REF**"
+      ],
+      "rule": "HARD-OVERLAP",
+      "side": "top",
+      "tier": "HARD",
+      "unit": "mm2"
+    },
+    {
+      "at_mm": [
+        103.964,
+        102.0
+      ],
+      "fix": [
+        {
+          "args": {
+            "dx_mm": -0.529,
+            "dy_mm": 0.0,
+            "ref": "REF**"
+          },
+          "tool": "nudge"
+        },
+        {
+          "args": {
+            "ref": "REF**"
+          },
+          "tool": "legalise"
+        }
+      ],
+      "hint": "J3 and REF** courtyards overlap on top by 1.07516 mm² (needs 0.528 mm separation).",
+      "id": "HARD-OVERLAP:6559a32db580",
+      "ids": [
+        "/00000000-0000-0000-0000-00005ab13587",
+        "fp:00000000-0000-0000-0000-00005c3cc7e3"
+      ],
+      "limit": 0.0,
+      "limit_source": {
+        "layer": "default",
+        "param": "min_penetration_mm"
+      },
+      "magnitude_mm": 0.528,
+      "measured": 1.075165,
+      "refs": [
+        "J3",
+        "REF**"
       ],
       "rule": "HARD-OVERLAP",
       "side": "top",

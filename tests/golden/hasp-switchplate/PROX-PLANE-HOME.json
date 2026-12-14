@@ -1,0 +1,19 @@
+{
+  "by_rule": null,
+  "rule": "PROX-PLANE-HOME",
+  "ruleset_entry": {
+    "params": {
+      "max_distance_mm": {
+        "source": "(heuristic) a support part within a short trace of the IC it serves; no corpus statistic yet",
+        "value": 10.0
+      }
+    },
+    "priority": "P3",
+    "reason": "no part on plane nets only shares a net with an IC",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 1.0
+  },
+  "violations": []
+}
