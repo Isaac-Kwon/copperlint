@@ -90,15 +90,18 @@ def test_file_change_is_noticed_and_reload_discards_moves(tmp_path: Path) -> Non
 
 
 def test_offline_lock_is_a_session_hold(tmp_path: Path) -> None:
-    s, _ev, _board = offline_session(tmp_path)
+    s, ev, _board = offline_session(tmp_path)
     try:
         cid = next(c["id"] for c in s.components() if c["ref"] == "C1")
         out = s.lock([cid], "human:ui")
         assert out["held_refs"] == ["C1"]
+        assert ev.of("assembly")[-1]["holds"] is True
+        seen = len(ev.of("assembly"))
         with pytest.raises(ServiceError) as exc:
             s.apply(_nudge("C1"), None, None, True, "agent:t")
         assert exc.value.code == "held"
         s.release_hold([cid])
+        assert len(ev.of("assembly")) == seen + 1
         assert s.apply(_nudge("C1"), None, None, True, "agent:t")["committed"]
     finally:
         s.close()
