@@ -7,8 +7,10 @@ the nets of an approved ``ground_domains`` entry. Two defects are reported per p
 ``split``: G's fill on the layer falls into more than one piece of at least ``min_island_mm2``. The pieces
 are sorted by area (largest first, then by zone); one finding per piece after the largest, "piece 2 of 3".
 
-``cut``: tracks and arcs of another net on the plane layer. Their length inside G's zone outline on that
-layer is summed per run of touching pieces of one net, and a run longer than ``max_cut_mm`` is one finding.
+``cut``: tracks and arcs of another net on an inner plane layer (outer layers only with
+``judge_outer_cuts``: an outer pour shares its layer with routing). Their length inside G's zone outline on
+that layer is summed per run of touching pieces of one net, and a run longer than ``max_cut_mm`` is one
+finding.
 Fix: move the track to a signal layer.
 
 A layer where G's zone is hatched or has no fill gives an unknown (ask the user to refill it), never a
@@ -64,6 +66,13 @@ PARAMS: Mapping[str, Param] = {
         minimum=0.0,
         keys=_KEYS,
         stricter="lower",
+    ),
+    "judge_outer_cuts": Param(
+        False,
+        "none",
+        "(heuristic) an outer-layer pour on a board shares the layer with part escapes and routing, so long "
+        "tracks through it are normal; only inner planes are dedicated references",
+        keys=_KEYS,
     ),
 }
 
@@ -200,6 +209,8 @@ def _analyse(
         share = Fraction(str(float(share_ref.value)))
         min_island = pc.mm2_to_nm2(float(island_ref.value))
         max_cut = mm_to_nm(float(cut_ref.value))
+        outer_ref = ctx.limit_for("judge_outer_cuts", PARAMS, keys)
+        outer_cuts = bool(outer_ref.value)
         for layer, name in enumerate(cm.layers):
             zones = [z for z in routing.zones if z.net == net and not z.teardrop and name in z.layers]
             if not zones:
@@ -215,6 +226,8 @@ def _analyse(
             splits.extend(
                 _Split(net, layer, isl, k + 1, len(big), island_ref) for k, isl in enumerate(big) if k
             )
+            if not outer_cuts and layer in (0, len(cm.layers) - 1):
+                continue
             rings = [Ring(z.outline) for z in zones]
             hits: list[tuple[_Piece, Fraction, Pt]] = []
             for p in _pieces(cm, layer, net):
