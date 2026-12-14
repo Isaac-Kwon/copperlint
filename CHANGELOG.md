@@ -4,6 +4,11 @@ User-facing changes per release.
 
 ## Unreleased
 
+### Desktop and window
+
+- New: the copperlint window can show Korean. Choose the language in Settings (`window.language`: auto, en, ko);
+  the default follows the system language. Texts from the daemon, such as rule messages, stay English.
+
 ### Layout patterns
 
 - New: the design intent has a `layout_patterns` section for channel arrays, mirrored pairs, daisy chains, signal

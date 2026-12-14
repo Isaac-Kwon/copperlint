@@ -1,4 +1,6 @@
 // copperlint report viewer: plain ES module, no dependencies, no network except the optional ?report= fetch.
+import { pickLanguage, setLanguage, t, translatePage } from "./i18n.js";
+
 const PAGE_SIZE = 25;
 const $ = (id) => document.getElementById(id);
 
@@ -13,12 +15,12 @@ const state = {
 };
 
 const COLUMNS = [
-  { key: "tier", label: "Tier", get: (v) => v.tier },
-  { key: "rule", label: "Rule", get: (v) => v.rule },
-  { key: "priority", label: "Prio", get: (v) => v.priority || "" },
-  { key: "refs", label: "Refs", get: (v) => (v.refs || []).join(", ") },
-  { key: "excess", label: "Measured / limit", get: (v) => excess(v), num: true },
-  { key: "cost", label: "Cost", get: (v) => (v.tier === "HARD" ? v.magnitude_mm : v.cost) ?? 0, num: true },
+  { key: "tier", get label() { return t("list.col.tier", "Tier"); }, get: (v) => v.tier },
+  { key: "rule", get label() { return t("list.col.rule", "Rule"); }, get: (v) => v.rule },
+  { key: "priority", get label() { return t("list.col.prio", "Prio"); }, get: (v) => v.priority || "" },
+  { key: "refs", get label() { return t("list.col.refs", "Refs"); }, get: (v) => (v.refs || []).join(", ") },
+  { key: "excess", get label() { return t("list.col.excess", "Measured / limit"); }, get: (v) => excess(v), num: true },
+  { key: "cost", get label() { return t("list.col.cost", "Cost"); }, get: (v) => (v.tier === "HARD" ? v.magnitude_mm : v.cost) ?? 0, num: true },
 ];
 
 function el(tag, props = {}, ...kids) {
@@ -42,12 +44,12 @@ function showError(msg) {
 }
 
 export function validate(doc) {
-  if (!doc || typeof doc !== "object") throw new Error("Not a JSON object.");
+  if (!doc || typeof doc !== "object") throw new Error(t("report.not-json", "Not a JSON object."));
   if (typeof doc.schema !== "string" || !doc.schema.startsWith("copperlint/report@"))
-    throw new Error("Not a copperlint report (missing schema copperlint/report@N).");
+    throw new Error(t("report.not-report", "Not a copperlint report (missing schema copperlint/report@N)."));
   const b = doc.body;
   if (!b || !b.summary || !Array.isArray(b.violations) || !Array.isArray(b.manual))
-    throw new Error("Report body is incomplete (summary, violations, manual required).");
+    throw new Error(t("report.incomplete", "Report body is incomplete (summary, violations, manual required)."));
   return doc;
 }
 
@@ -56,7 +58,7 @@ function loadText(text, label) {
     setReport(validate(JSON.parse(text)), label);
     showError("");
   } catch (err) {
-    showError(`Could not open ${label}: ${err.message}`);
+    showError(t("report.open-failed", "Could not open {label}: {message}", { label, message: err.message }));
   }
 }
 
@@ -68,7 +70,7 @@ async function loadUrl(rel) {
   // Only same-origin, relative URLs: never fetch another host.
   const u = new URL(rel, location.href);
   if (u.origin !== location.origin) {
-    showError("?report= must be a relative URL on this server.");
+    showError(t("report.relative-only", "?report= must be a relative URL on this server."));
     return;
   }
   try {
@@ -76,7 +78,7 @@ async function loadUrl(rel) {
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     loadText(await r.text(), rel);
   } catch (err) {
-    showError(`Could not fetch ${rel}: ${err.message}`);
+    showError(t("report.fetch-failed", "Could not fetch {url}: {message}", { url: rel, message: err.message }));
   }
 }
 
@@ -88,7 +90,7 @@ function setReport(doc, label) {
   $("empty").hidden = true;
   $("report").hidden = false;
   const sel = $("f-rule");
-  sel.replaceChildren(el("option", { value: "", text: "all" }));
+  sel.replaceChildren(el("option", { value: "", text: t("common.all", "all") }));
   for (const r of [...new Set(state.rows.map((v) => v.rule))].sort()) sel.append(el("option", { value: r, text: r }));
   $("f-tier").value = $("f-prio").value = $("f-ref").value = "";
   state.sortKey = "default";
@@ -139,24 +141,24 @@ function renderSummary() {
   const root = $("summary");
   root.replaceChildren();
   root.append(
-    card("Hard", el("div", { class: `big ${s.hard ? "hard" : "ok"}`, text: String(s.hard) }),
-      el("div", { class: "muted", text: `magnitude ${fmt(s.hard_magnitude)} mm` })),
-    card("Soft cost", el("div", { class: `big ${s.soft_cost ? "soft" : "ok"}`, text: fmt(s.soft_cost, 2) }),
-      el("div", { class: "muted", text: "lower is better" })),
+    card(t("report.hard", "Hard"), el("div", { class: `big ${s.hard ? "hard" : "ok"}`, text: String(s.hard) }),
+      el("div", { class: "muted", text: t("report.magnitude", "magnitude {mm} mm", { mm: fmt(s.hard_magnitude) }) })),
+    card(t("report.soft-cost", "Soft cost"), el("div", { class: `big ${s.soft_cost ? "soft" : "ok"}`, text: fmt(s.soft_cost, 2) }),
+      el("div", { class: "muted", text: t("report.lower-better", "lower is better") })),
   );
   const c = s.coverage;
   const ratio = typeof c.ratio === "number" ? c.ratio : c.catalog_rows ? c.checked / c.catalog_rows : 0;
-  root.append(card("Coverage", el("div", { class: "big", text: `${fmt(ratio * 100, 1)}%` }),
-    el("div", { class: "muted", text: `${c.checked} checked, ${c.manual} manual of ${c.catalog_rows}` })));
+  root.append(card(t("report.coverage", "Coverage"), el("div", { class: "big", text: `${fmt(ratio * 100, 1)}%` }),
+    el("div", { class: "muted", text: t("report.coverage-detail", "{checked} checked, {manual} manual of {total}", { checked: c.checked, manual: c.manual, total: c.catalog_rows }) })));
   const m = s.manual;
-  root.append(card("Manual checks", el("div", { class: "big", text: String(m.unattested + m.stale + (m.failed || 0)) }),
-    el("div", { class: "muted", text: `need attention; ${m.attested} attested, ${m.stale} stale, ${m.unattested} unattested` +
-      (m.failed ? `, ${m.failed} failed` : "") })));
+  root.append(card(t("report.manual", "Manual checks"), el("div", { class: "big", text: String(m.unattested + m.stale + (m.failed || 0)) }),
+    el("div", { class: "muted", text: t("report.manual-detail", "need attention; {attested} attested, {stale} stale, {unattested} unattested", { attested: m.attested, stale: m.stale, unattested: m.unattested }) +
+      (m.failed ? t("report.manual-failed", ", {n} failed", { n: m.failed }) : "") })));
 
   const entries = Object.entries(s.by_rule);
   const val = ([, r]) => (typeof r.cost === "number" ? r.cost : r.magnitude || 0);
   const max = Math.max(...entries.map(val), 1e-9);
-  const bars = el("div", { class: "card bars" }, el("h2", { text: "Cost by rule" }));
+  const bars = el("div", { class: "card bars" }, el("h2", { text: t("report.cost-by-rule", "Cost by rule") }));
   for (const e of entries.sort((a, b) => val(b) - val(a) || a[0].localeCompare(b[0]))) {
     const [rule, r] = e;
     const hard = typeof r.cost !== "number";
@@ -168,10 +170,10 @@ function renderSummary() {
   }
   root.append(bars);
   const notes = [];
-  if (s.excluded_nets?.length) notes.push(["Excluded nets", s.excluded_nets.join(", ")]);
-  for (const u of s.unknowns || []) notes.push([`Unknown ${u.kind}`, `${(u.refs || []).join(", ")}: ${u.detail}`]);
+  if (s.excluded_nets?.length) notes.push([t("report.excluded-nets", "Excluded nets"), s.excluded_nets.join(", ")]);
+  for (const u of s.unknowns || []) notes.push([t("report.unknown-kind", "Unknown {kind}", { kind: u.kind }), `${(u.refs || []).join(", ")}: ${u.detail}`]);
   if (notes.length) {
-    const c2 = el("div", { class: "card bars" }, el("h2", { text: "Not classified / excluded" }));
+    const c2 = el("div", { class: "card bars" }, el("h2", { text: t("report.not-classified", "Not classified / excluded") }));
     for (const [k, v] of notes) c2.append(el("div", {}, el("span", { class: "muted", text: `${k}: ` }), el("span", { text: v })));
     root.append(c2);
   }
@@ -216,8 +218,8 @@ function renderTable() {
   if (state.selected >= 0) body.setAttribute("aria-activedescendant", `row-${state.selected}`);
   else body.removeAttribute("aria-activedescendant");
   const total = state.rows.length, tp = state.report.body.page?.total ?? total;
-  $("count").textContent = `${state.filtered.length} of ${total} shown` + (tp > total ? ` (report holds ${tp}; load further pages)` : "");
-  $("pageinfo").textContent = `page ${state.page + 1} / ${pages}`;
+  $("count").textContent = t("list.count", "{shown} of {total} shown", { shown: state.filtered.length, total }) + (tp > total ? ` ${t("list.more-pages", "(report holds {n}; load further pages)", { n: tp })}` : "");
+  $("pageinfo").textContent = t("list.page", "page {page} / {pages}", { page: state.page + 1, pages });
   $("prev").disabled = state.page === 0;
   $("next").disabled = state.page >= pages - 1;
 }
@@ -250,26 +252,26 @@ function renderDetail() {
   const root = $("detail");
   const v = state.filtered[state.selected];
   root.replaceChildren();
-  if (!v) { root.append(el("p", { class: "muted", text: "Select a violation." })); return; }
-  root.append(el("h2", { text: `${v.tier} ${v.rule}` }), el("p", { text: v.hint || "(no hint)" }));
+  if (!v) { root.append(el("p", { class: "muted", text: t("detail.select", "Select a violation.") })); return; }
+  root.append(el("h2", { text: `${v.tier} ${v.rule}` }), el("p", { text: v.hint || t("detail.no-hint", "(no hint)") }));
   const measured = typeof v.measured === "number" ? `${fmt(v.measured)} ${v.unit || ""}` : null;
   const limit = typeof v.limit === "number" ? `${fmt(v.limit)} ${v.unit || ""}` : null;
   root.append(dl([
-    ["Measured", measured], ["Limit", limit],
-    ["Priority", v.priority], ["Cost", typeof v.cost === "number" ? fmt(v.cost, 2) : null],
-    ["Magnitude", typeof v.magnitude_mm === "number" ? `${fmt(v.magnitude_mm)} mm` : null],
-    ["Refs", (v.refs || []).join(", ")], ["Nets", (v.nets || []).join(", ")], ["Pins", (v.pins || []).join(", ")],
-    ["Location", v.at_mm ? `x ${fmt(v.at_mm[0])}, y ${fmt(v.at_mm[1])} mm${v.side ? ` (${v.side})` : ""}` : null],
-    ["Intent entry", v.intent_entry], ["Id", v.id],
+    [t("detail.measured", "Measured"), measured], [t("detail.limit", "Limit"), limit],
+    [t("detail.priority", "Priority"), v.priority], [t("detail.cost", "Cost"), typeof v.cost === "number" ? fmt(v.cost, 2) : null],
+    [t("detail.magnitude", "Magnitude"), typeof v.magnitude_mm === "number" ? `${fmt(v.magnitude_mm)} mm` : null],
+    [t("detail.refs", "Refs"), (v.refs || []).join(", ")], [t("detail.nets", "Nets"), (v.nets || []).join(", ")], [t("detail.pins", "Pins"), (v.pins || []).join(", ")],
+    [t("detail.location", "Location"), v.at_mm ? `x ${fmt(v.at_mm[0])}, y ${fmt(v.at_mm[1])} mm${v.side ? ` (${v.side})` : ""}` : null],
+    [t("detail.intent-entry", "Intent entry"), v.intent_entry], [t("detail.id", "Id"), v.id],
   ]));
-  root.append(el("h2", { text: "Fix actions" }));
-  if (!v.fix?.length) root.append(el("p", { class: "muted", text: "No enumerated fix." }));
+  root.append(el("h2", { text: t("detail.fix-actions", "Fix actions") }));
+  if (!v.fix?.length) root.append(el("p", { class: "muted", text: t("detail.no-fix", "No enumerated fix.") }));
   for (const f of v.fix || []) root.append(el("pre", { text: `${f.tool}(${JSON.stringify(f.args)})` }));
 }
 
 function renderManual() {
   const root = $("manual");
-  root.replaceChildren(el("h2", { text: `Manual checks (${state.report.body.manual.length}), never scored` }));
+  root.replaceChildren(el("h2", { text: t("report.manual-heading", "Manual checks ({n}), never scored", { n: state.report.body.manual.length }) }));
   for (const m of state.report.body.manual) {
     const row = el("div", { class: "item" },
       el("span", { class: `state ${m.state}`, text: m.state }), " ", el("strong", { text: m.title || m.item }),
@@ -277,7 +279,7 @@ function renderManual() {
     if (m.how_to_check) row.append(el("div", { class: "muted", text: m.how_to_check }));
     if (m.attestation) {
       const a = m.attestation;
-      row.append(el("div", { class: "muted", text: `${a.verdict} by ${a.by} at ${a.at}` + (m.state === "stale" ? " (board changed since)" : "") }));
+      row.append(el("div", { class: "muted", text: t("report.attestation", "{verdict} by {by} at {at}", { verdict: a.verdict, by: a.by, at: a.at }) + (m.state === "stale" ? ` ${t("report.stale", "(board changed since)")}` : "") }));
     }
     root.append(row);
   }
@@ -285,9 +287,10 @@ function renderManual() {
 
 function renderMeta() {
   const { envelope: e, body: b } = state.report;
-  $("meta").textContent = `${e.tool.name} ${e.tool.version}, generated ${e.generated_at}` +
-    `${e.iteration != null ? `, iteration ${e.iteration}` : ""}, state ${b.state_hash.slice(0, 19)}...` +
-    `, ruleset ${b.ruleset.version} (${b.ruleset.priority_profile || "default"})`;
+  $("meta").textContent = t("report.meta", "{tool} {version}, generated {at}", { tool: e.tool.name, version: e.tool.version, at: e.generated_at }) +
+    (e.iteration != null ? t("report.meta-iteration", ", iteration {n}", { n: e.iteration }) : "") +
+    t("report.meta-state", ", state {hash}...", { hash: b.state_hash.slice(0, 19) }) +
+    t("report.meta-ruleset", ", ruleset {version} ({profile})", { version: b.ruleset.version, profile: b.ruleset.priority_profile || t("report.default-profile", "default") });
 }
 
 // ---- wiring --------------------------------------------------------------
@@ -317,7 +320,6 @@ function init() {
   });
   const rel = new URLSearchParams(location.search).get("report");
   if (rel) loadUrl(rel);
-  probeLive();
 }
 
 // Live mode: a login cookie from /launch makes /api/v1/bootstrap answer 200. Without it this stays the
@@ -328,6 +330,42 @@ async function probeLive() {
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     const boot = await r.json();
     if (!boot || typeof boot.csrf !== "string") throw new Error("no login");
+    return boot;
+  } catch {
+    return null;
+  }
+}
+
+/** The daemon's `window.language` setting, or "auto" when there is no daemon or it does not answer. */
+async function daemonLanguage() {
+  try {
+    const r = await fetch("/api/v1/settings", { credentials: "same-origin", cache: "no-store" });
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    const doc = await r.json();
+    return doc?.settings?.find((s) => s.key === "window.language")?.value ?? "auto";
+  } catch {
+    return "auto";
+  }
+}
+
+/** The language of the window, chosen before anything is drawn: the daemon's setting (a viewer without a daemon has none) and the browser's languages. */
+function chooseLanguage(setting) {
+  const lang = setLanguage(pickLanguage(setting, navigator.languages));
+  document.documentElement.lang = lang;
+  translatePage(document);
+  return lang;
+}
+
+async function main() {
+  // the daemon answers at once; a static host answers 404 at once; a hung server must not keep the page unwired
+  const boot = await Promise.race([probeLive(), new Promise((resolve) => setTimeout(() => resolve(null), 3000))]);
+  chooseLanguage(boot ? await daemonLanguage() : "auto");
+  init();
+  if (!boot) {
+    $("no-live").hidden = false;
+    return;
+  }
+  try {
     const live = await import("./live.js");
     await live.start(boot);
   } catch {
@@ -335,4 +373,4 @@ async function probeLive() {
   }
 }
 
-if (typeof document !== "undefined") init();
+if (typeof document !== "undefined") main();

@@ -21,6 +21,7 @@ DAEMON_SCHEMA = "copperlint/daemon@0"
 ALLOWED_HOSTS = ("127.0.0.1", "localhost")
 STAGE_PROFILE_MODES = ("off", "connect", "dynamic")
 OPEN_IN_MODES = ("auto", "app", "browser")
+LANGUAGE_CHOICES = ("auto", "en", "ko")
 DAEMON_HOSTS = ("plugin", "app", "cli")
 """How a daemon was started: by the KiCad plugin, as the desktop app's own program, or any other way."""
 PLUGIN_HOST_REFUSAL = (
@@ -129,6 +130,8 @@ class Config:
     ui_queue_busy_minutes: float = 5.0
     window_open_in: str = "auto"
     """``[window] open_in``: where the daemon opens the copperlint window (``auto``, ``app``, ``browser``)."""
+    window_language: str = "auto"
+    """``[window] language``: the window language (``auto`` follows the system, ``en``, ``ko``)."""
     documents_fetch: str = "never"  # [documents] fetch; "never" is the only value this build honours
     warnings: list[str] = field(default_factory=lambda: [])
 
@@ -178,6 +181,9 @@ def load_config(path: Path | None) -> Config:
     if cfg.window_open_in not in OPEN_IN_MODES:
         cfg.warnings.append(f"window.open_in must be one of {', '.join(OPEN_IN_MODES)}; using auto")
         cfg.window_open_in = "auto"
+    if cfg.window_language not in LANGUAGE_CHOICES:
+        cfg.warnings.append(f"window.language must be one of {', '.join(LANGUAGE_CHOICES)}; using auto")
+        cfg.window_language = "auto"
     return cfg
 
 

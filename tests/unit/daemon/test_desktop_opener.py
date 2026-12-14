@@ -3,6 +3,7 @@ started."""
 
 from __future__ import annotations
 
+import json
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -139,3 +140,31 @@ def test_the_config_key(tmp_path: Path) -> None:
     path.write_text('[window]\nopen_in = "tab"\n', encoding="utf-8")
     cfg = load_config(path)
     assert cfg.window_open_in == "auto" and cfg.warnings
+
+
+def test_the_window_language_config_key_and_setting(tmp_path: Path) -> None:
+    from copperlint.daemon import settings
+    from copperlint.daemon.errors import ServiceError
+    from copperlint.daemon.runtime import Paths
+
+    assert Config().window_language == "auto"
+    conf = tmp_path / "config.toml"
+    conf.write_text('[window]\nlanguage = "ko"\n', encoding="utf-8")
+    cfg = load_config(conf)
+    assert cfg.window_language == "ko" and not cfg.warnings
+    conf.write_text('[window]\nlanguage = "fr"\n', encoding="utf-8")
+    bad = load_config(conf)
+    assert bad.window_language == "auto" and "window.language must be one of auto, en, ko" in bad.warnings[0]
+    paths = Paths(tmp_path / "run", tmp_path / "data", conf)
+    live = Config()
+    view = settings.update(paths, live, {"window.language": "ko"})
+    row = next(r for r in view["settings"] if r["key"] == "window.language")
+    assert live.window_language == "ko"
+    assert row["value"] == "ko" and row["default"] == "auto" and row["choices"] == ["auto", "en", "ko"]
+    with pytest.raises(ServiceError, match="must be one of auto, en, ko"):
+        settings.update(paths, live, {"window.language": "fr"})
+    fresh = Config()
+    settings.apply_saved(paths, fresh)
+    assert fresh.window_language == "ko"
+    saved = json.loads(settings.path(paths).read_text(encoding="utf-8"))
+    assert saved["values"] == {"window.language": "ko"}

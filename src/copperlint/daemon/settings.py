@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, Final
 
 from copperlint.daemon.errors import ServiceError
-from copperlint.daemon.runtime import OPEN_IN_MODES, STAGE_PROFILE_MODES, Config, Paths
+from copperlint.daemon.runtime import LANGUAGE_CHOICES, OPEN_IN_MODES, STAGE_PROFILE_MODES, Config, Paths
 
 SETTINGS_SCHEMA: Final = "copperlint/settings@0"
 FILE_NAME: Final = "settings.json"
@@ -63,6 +63,14 @@ USER_SETTINGS: Final = (
         "Where copperlint opens its window. auto: in the desktop app when it is installed, unless the KiCad "
         "plugin is chosen to run copperlint; else in the browser. app: in the desktop app (the browser when "
         "it is not installed). browser: always in the browser. Applies to the next window.",
+    ),
+    Setting(
+        "window.language",
+        "window_language",
+        "auto",
+        LANGUAGE_CHOICES,
+        "The language of the copperlint window. auto: the system language when the window has it, else "
+        "English. en: English. ko: Korean. The window reloads to apply it.",
     ),
 )
 BY_KEY: Final = {s.key: s for s in USER_SETTINGS}
