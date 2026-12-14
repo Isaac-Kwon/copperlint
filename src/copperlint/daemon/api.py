@@ -1044,6 +1044,8 @@ def _policy_get(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
     from copperlint.daemon import review_ui
 
     return Response.json(review_ui.policy_view(_sess(s, m).planner_inputs()))
+
+
 # ---- DRC exclusions, attestation and sign-off: a person's actions, window login only ----------------------
 
 

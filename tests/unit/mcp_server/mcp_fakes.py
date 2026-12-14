@@ -75,6 +75,7 @@ class FakeBoard:
         self.commits_pushed = 0
         self.mutations = 0
         self.log_calls: list[str] = []
+        self.person_notes: list[tuple[str, dict[str, Any]]] = []
         self.steps = 0
         self.overlay_layer: str | None = None
         self.closed = False
@@ -737,6 +738,9 @@ class FakeBoard:
 
     def limit_hit(self, actor: str, which: str, value: int) -> None:
         pass
+
+    def note_person(self, event: str, **fields: Any) -> None:
+        self.person_notes.append((event, dict(fields)))
 
     def pause_agents(self) -> JsonDict:
         self.paused = True

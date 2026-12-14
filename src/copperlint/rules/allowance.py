@@ -89,7 +89,8 @@ def _area_name(intent: Mapping[str, Any], within: str) -> str:
     section, _, ident = within.partition("/")
     if section != "keepouts" or not ident:
         return within
-    for raw in intent.get("keepouts") or []:
+    keepouts: Sequence[object] = intent.get("keepouts") or []
+    for raw in keepouts:
         e = _map(raw)
         if e.get("id") == ident and e.get("rule_area"):
             return str(e["rule_area"])
@@ -176,7 +177,8 @@ def resolve_allowances(
     is left out and listed."""
     rows: list[Allow] = []
     issues: list[Unknown] = []
-    for raw in intent.get("limits") or []:
+    limits: Sequence[object] = intent.get("limits") or []
+    for raw in limits:
         e = _map(raw)
         if e.get("param") != "allow" or e.get("status") != "approved" or e.get("value") is not True:
             continue

@@ -505,10 +505,12 @@ def _violation(static: BoardStatic, routing: Routing, state: ViaPadState, row: i
 
 
 def _cited_text(intent: Mapping[str, Any], entry: str | None) -> str:
-    for e in intent.get("limits") or []:
+    limits: list[Mapping[str, Any]] = intent.get("limits") or []
+    for e in limits:
         if f"limits/{e.get('id')}" != entry:
             continue
-        for c in e.get("citations") or []:
+        citations: list[Mapping[str, Any]] = e.get("citations") or []
+        for c in citations:
             where = str(c.get("doc") or c.get("ref_text") or "")
             page = f" page {c['page']}" if c.get("page") is not None else ""
             return f"{where}{page}".strip()
