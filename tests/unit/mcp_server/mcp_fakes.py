@@ -710,6 +710,18 @@ class FakeBoard:
     def intent_written(self, path: Path) -> None:
         self.log_calls.append(f"intent_written {path.name}")
 
+    def approve_commits(self, on: bool) -> JsonDict:
+        raise NotImplementedError
+
+    def accept_txn(self, txn: int) -> JsonDict:
+        raise NotImplementedError
+
+    def reject_txn(self, txn: int, reason: str) -> JsonDict:
+        raise NotImplementedError
+
+    def limit_hit(self, actor: str, which: str, value: int) -> None:
+        pass
+
     def pause_agents(self) -> JsonDict:
         self.paused = True
         return self.info()

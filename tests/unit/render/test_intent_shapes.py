@@ -43,7 +43,7 @@ def _board() -> tuple[BoardStatic, Placement]:
     placement = Placement(
         x=np.array([5 * MM, 15 * MM], dtype=np.int64),
         y=np.array([5 * MM, 5 * MM], dtype=np.int64),
-        rot=np.array([0, 0], dtype=np.int32),
+        rot=np.array([0, 0], dtype=np.int64),
         side=np.array([0, 0], dtype=np.int8),
         locked=np.array([False, False]),
         outline=Outline(_rect(0, 0, 30, 20)),

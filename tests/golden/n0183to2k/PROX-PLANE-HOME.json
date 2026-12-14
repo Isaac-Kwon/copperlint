@@ -37,7 +37,7 @@
         }
       ],
       "hint": "D2 is 11.5 mm from the nearest pin on +12V/GND (U4.3); keep it within 10 mm.",
-      "id": "PROX-PLANE-HOME:b3da38d633ed",
+      "id": "PROX-PLANE-HOME:8c5291cefd6b",
       "ids": [
         "/00000000-0000-0000-0000-00006047203d",
         "/00000000-0000-0000-0000-0000604437c3"

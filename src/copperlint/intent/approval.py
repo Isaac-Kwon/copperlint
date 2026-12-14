@@ -506,7 +506,7 @@ def revoke(
     done: list[LogAction] = []
     for ref in dict.fromkeys(refs):
         e = index.get(ref)
-        prov = as_map(e.entry.get("provenance")) if e else {}
+        prov = as_map(e.entry.get("provenance") if e else None)
         if e is None:
             reasons.append(f"no entry {ref}")
         elif status_of(e.entry) != "approved" or not str(prov.get("approved_by", "")).startswith("policy:"):
