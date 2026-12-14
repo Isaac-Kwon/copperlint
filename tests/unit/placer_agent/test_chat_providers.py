@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from copperlint.chat.decisions import DecisionsChat
 from copperlint.chat.providers import (
     CHAT_PROVIDERS,
     PRESETS,
@@ -381,3 +382,87 @@ def test_every_attempt_is_recorded_also_the_refused_one_and_a_failure(fake: Fake
     with pytest.raises(ProviderError):
         p.chat("SYS", CONVO, TOOLS, 512)
     assert len(p.drain_attempts()) == 1
+
+
+# ---- decision models (provider "decisions") ---------------------------------------------------------------
+
+
+def test_decision_model_sends_one_choice_question_and_reads_the_probabilities(fake: Fake) -> None:
+    fake.reply = {
+        "answers": {
+            "step": {
+                "type": "choice",
+                "choice": "1",
+                "probabilities": {"0": 0.2, "1": 0.8},
+                "confidence": 0.6,
+            }
+        },
+        "usage": {"input_tokens": 321, "output_tokens": 2},
+    }
+    p = build_chat_provider(_cfg(fake, "decisions", api_key="sk-test"))
+    assert isinstance(p, DecisionsChat)
+    dec = p.choose("How to choose.", "Step 4 stage ...", {"0": "accept", "1": "retry"})
+    req = fake.requests[-1]
+    assert req["path"] == "/decisions"
+    assert req["headers"]["authorization"] == "Bearer sk-test"
+    assert req["body"] == {
+        "model": "m",
+        "state": "Step 4 stage ...",
+        "questions": {
+            "step": {
+                "type": "choice",
+                "instructions": "How to choose.",
+                "criteria": {"0": "accept", "1": "retry"},
+            }
+        },
+    }
+    assert (dec.choice, dec.probabilities, dec.confidence) == ("1", {"0": 0.2, "1": 0.8}, 0.6)
+    assert (dec.reply.input_tokens, dec.reply.output_tokens) == (321, 2)
+    assert json.loads(dec.reply.text) == {"choose": [1], "p": {"0": 0.2, "1": 0.8}, "confidence": 0.6}
+    assert "sk-test" not in json.dumps(dec.reply.request)
+    assert len(p.drain_attempts()) == 1
+
+
+def test_decision_model_without_choice_or_confidence_takes_the_most_probable_option(fake: Fake) -> None:
+    fake.reply = {"answers": {"step": {"type": "choice", "probabilities": {"0": 0.3, "1": 0.7, "x": 0.9}}}}
+    p = build_chat_provider(_cfg(fake, "decisions"))
+    assert isinstance(p, DecisionsChat)
+    dec = p.choose("I", "S", {"0": "a", "1": "b"})
+    assert (dec.choice, dec.confidence, dec.probabilities) == ("1", 0.7, {"0": 0.3, "1": 0.7})
+
+
+@pytest.mark.parametrize(
+    ("reply", "message"),
+    [
+        ({"answers": {"step": {"type": "refusal"}}}, "declined"),
+        ({"answers": {}}, "no answers.step"),
+        ({"answers": {"step": {"type": "choice", "choice": "7"}}}, "names no option"),
+    ],
+)
+def test_decision_model_errors(fake: Fake, reply: Any, message: str) -> None:
+    fake.reply = reply
+    p = build_chat_provider(_cfg(fake, "decisions"))
+    assert isinstance(p, DecisionsChat)
+    with pytest.raises(ProviderError, match=message):
+        p.choose("I", "S", {"0": "a"})
+
+
+def test_a_decision_model_cannot_chat_and_lists_models_of_its_server(fake: Fake) -> None:
+    p = build_chat_provider(_cfg(fake, "decisions"))
+    with pytest.raises(ProviderError, match="only the assembler"):
+        p.chat("S", CONVO, [], 10)
+    fake.reply = {"data": [{"id": "pplx-decider-v1.3"}, {"id": "pplx-decider-flash-v1.3"}]}
+    assert p.list_models() == ["pplx-decider-flash-v1.3", "pplx-decider-v1.3"]
+    assert fake.requests[-1]["path"] == "/models"
+
+
+def test_decision_models_default_to_openrouter_and_list_its_decision_models() -> None:
+    p = build_chat_provider(
+        ProviderConfig(provider="decisions", model="perplexity/pplx-decider-v1.2", api_key="k")
+    )
+    assert isinstance(p, DecisionsChat)
+    assert p.endpoint == "https://openrouter.ai/api/alpha"
+    assert p._url() == "https://openrouter.ai/api/alpha/decisions"  # pyright: ignore[reportPrivateUsage]
+    assert p._models_url() == "https://openrouter.ai/api/v1/models?output_modalities=decisions"  # pyright: ignore[reportPrivateUsage]
+    roles = {p["id"]: p.get("roles") for p in PRESETS}
+    assert roles["openrouter-decisions"] == roles["decisions-custom"] == ["assembler"]

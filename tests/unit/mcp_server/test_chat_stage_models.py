@@ -4,13 +4,14 @@ to their own stages, and the chat's typed key goes only to the same service at t
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import pytest
 from conftest import MakeEnv
 from test_chat_panel import Setup, Step, reply
 
+from copperlint.chat.decisions import Decision, DecisionsChat
 from copperlint.chat.manager import (
     ROLE_HOME,
     ROLE_STAGES,
@@ -245,3 +246,71 @@ def test_the_presets_list_the_flow_stages(make_env: MakeEnv) -> None:
     s = Setup(make_env(), [])
     status, out = s.api("GET", "/api/v1/chat/presets")
     assert status == 200 and out["stages"] == list(STAGES)
+
+
+# ---- decision models: only the assembler, only the assemble stage ------------------------------------------
+
+
+def test_a_decision_model_is_only_for_the_assembler_and_the_assemble_stage() -> None:
+    with pytest.raises(ServiceError, match="only the assembler"):
+        ChatSettings.parse({"provider": "decisions", "model": "d", "role": "flow"})
+    ok = ChatSettings.parse(
+        {"provider": "decisions", "model": "d", "role": "assembler", "min_confidence": 0.6}
+    )
+    assert ok.min_confidence == 0.6
+    for bad in (-0.1, 1.5, "high", True):
+        with pytest.raises(ServiceError, match="min_confidence"):
+            ChatSettings.parse(
+                {"provider": "decisions", "model": "d", "role": "assembler", "min_confidence": bad}
+            )
+    with pytest.raises(ServiceError, match="chat.stage_models.place: a decision model can only be"):
+        parse_stage_models({"place": {"provider": "decisions", "model": "d"}})
+    table = parse_stage_models(
+        {"assemble": {"provider": "decisions", "model": "perplexity/pplx-decider-v1.2"}}
+    )
+    assert table == {"assemble": {"provider": "decisions", "model": "perplexity/pplx-decider-v1.2"}}
+
+
+def test_a_flow_chat_at_the_assemble_stage_keeps_its_own_model_when_that_stage_has_a_decision_model(
+    make_env: MakeEnv,
+) -> None:
+    s, log, _ = staged(make_env, [reply("ok")], {"assemble": {"provider": "decisions", "model": "decider"}})
+    real = s.env.board.flow
+    s.env.board.flow = lambda: {**real(), "current": "assemble"}  # type: ignore[method-assign]
+    cid = s.start(role="flow", model="own")
+    s.say(cid, "where are we")
+    assert log == ["own"] and s.chats.view(cid)["model_stage"] is None
+
+
+class FakeDecider(DecisionsChat):
+    """A decision model without a network: every step gets option 0."""
+
+    def choose(self, instructions: str, state: str, options: Mapping[str, str]) -> Decision:
+        self.attempts.append(
+            {"url": self.endpoint + "/decisions", "headers": [], "body": {"state": state}, "bytes": 10}
+        )
+        return Decision("0", {"0": 0.9}, 0.9, ChatReply('{"choose":[0]}', "", [], 400, 2, {}))
+
+
+def test_an_assembler_chat_on_a_decision_model_asks_it_and_books_the_request(make_env: MakeEnv) -> None:
+    s = Setup(make_env(), [])
+    s.chats._factory = lambda cfg, num_ctx, need: FakeDecider(cfg)  # pyright: ignore[reportPrivateUsage]
+    cid = s.start(
+        role="assembler",
+        provider="decisions",
+        model="decider",
+        endpoint="http://127.0.0.1:9",
+        min_confidence=0.7,
+    )
+    chat = s.chats.get(cid)
+    run = chat.run
+    assert run is not None and run.host.decide is not None and run.min_confidence == 0.7
+    dec = run.host.decide("I", "S", {"0": "accept"}, "st:cl-1:1")
+    assert dec.choice == "0"
+    rows = s.chats.sent(cid)["requests"]
+    assert [(r["step_id"], r["model"]) for r in rows] == [("st:cl-1:1", "decider")]
+    assert s.chats.view(cid)["settings"]["min_confidence"] == 0.7
+    status, out = s.api(
+        "POST", f"/api/v1/sessions/{s.sid}/chats", {"provider": "decisions", "model": "d", "role": "placer"}
+    )
+    assert status != 200 and "only the assembler" in out["error"]["message"]

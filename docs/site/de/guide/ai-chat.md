@@ -1,5 +1,5 @@
 ---
-translates: 9d73a52e7b59
+translates: 568c5b93d9b5
 ---
 
 # KI-Chat im Fenster
@@ -63,6 +63,10 @@ abgebrochen wurde. Auch das Modell darf einen Placer-Job abbrechen.
 | Gemini | OpenAI-kompatibel | `https://generativelanguage.googleapis.com/v1beta/openai` | `GEMINI_API_KEY` |
 | OpenRouter | OpenAI-kompatibel | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY` |
 | Other | OpenAI-kompatibel | vLLM, llama.cpp-Server, ein zweites Ollama auf einem anderen Rechner (`/v1`) | optional |
+| OpenRouter-Entscheidungsmodell | Decisions (`POST /decisions`) | `https://openrouter.ai/api/alpha` | `OPENROUTER_API_KEY` |
+| Anderer Server für Entscheidungsmodelle | Decisions (`POST /decisions`) | seine Basis-URL | optional |
+
+Die beiden Dienste für Entscheidungsmodelle beantworten nur die Schritte des Assemblers (siehe [unten](#a-decision-model-for-the-steps)).
 
 Bei Ollama setzt *Context length* `num_ctx` für jede Anfrage (Standard 16384). Die Werkzeugliste und der System-Prompt
 brauchen davon etwa 4000, und Werkzeugergebnisse summieren sich schnell; gehen Sie also nicht unter 8192. Wächst ein
@@ -172,6 +176,10 @@ etwa `ANTHROPIC_API_KEY`. Der Wert in `settings.json` sieht so aus:
 }
 ```
 
+Ein Entscheidungsmodell kann nur das Modell von `assemble` sein. Hat diese Stufe ein Entscheidungsmodell, behält ein
+Flow- oder Nur-Fragen-Chat sein eigenes Modell, solange das Board bei `assemble` steht, denn ein Entscheidungsmodell
+kann nicht chatten.
+
 Claude Code und andere MCP-Clients wählen ihr Modell selbst; die Tabelle gilt für den Chat im Fenster.
 
 <a id="assembler"></a>
@@ -200,6 +208,29 @@ schalten Sie die Markierung mit *show default* aus, um das Modell allein zu mess
   beginnt, und *What was sent* listet jede Anfrage mit ihrem Schritt.
 
 <a id="a-step-that-waits-for-you"></a>
+
+#### Ein Entscheidungsmodell für die Schritte
+
+Ein Entscheidungsmodell wie Perplexitys pplx-decider schreibt keinen Text. Es bekommt eine Frage und eine feste
+Menge von Antworten und gibt für jede Antwort eine Wahrscheinlichkeit zurück. Das passt zu einem Assembler-Schritt:
+Der Schritt ist die Frage, seine nummerierten Optionen sind die Antworten. Wählen Sie *OpenRouter decision model (assembler only)*
+als Dienst (oder als Dienst der Stufe `assemble`) und die Rolle Assembler. *Load models* listet die
+Entscheidungsmodelle, die OpenRouter anbietet; `perplexity/pplx-decider-v1.2` ist vorausgefüllt.
+
+- Jeder Schritt ist eine Anfrage: die Anleitung (wie gewählt wird, ohne das Antwortformat), der Schritttext und die
+  Optionen. Die Antwort ist die gewählte Option, die Wahrscheinlichkeit jeder Option und eine Konfidenz. Es gibt
+  keinen Antworttext zu lesen, also auch keine zweite Anfrage.
+- *Lowest confidence* (0 bis 1, Standard 0) überlässt einen Schritt der Standardstrategie von copperlint, wenn die
+  Konfidenz des Modells darunter liegt. Das Schrittprotokoll verzeichnet einen solchen Schritt als `policy:unsure`
+  und die Wahrscheinlichkeiten des Modells als dessen Antwort.
+- Ein Fehler, eine abgelehnte Frage oder eine Option, die nicht im Menü steht, zählt wie eine unbrauchbare Antwort.
+- Ein Entscheidungsmodell kann keine Werkzeuge aufrufen und nicht chatten. Das Fenster bietet es nur für die Rolle
+  Assembler und die Stufe `assemble` an, und der Daemon lehnt es für alles andere ab.
+
+*Other decision model server (assembler only)* nimmt jeden Server, der `POST {endpoint}/decisions` in der Form von
+OpenRouter beantwortet, zum Beispiel ein Entscheidungsmodell auf einem Rechner in Ihrem Tailnet. Sein *Load models*
+liest `GET {endpoint}/models`. `python -m copperlint.chat.asm_eval replay --provider decisions` misst ein
+Entscheidungsmodell an aufgezeichneten Schritten, mit `--min-confidence` für dieselbe Schwelle.
 
 #### Ein Schritt, der auf Sie wartet
 
@@ -269,6 +300,7 @@ und meldet das.
 | API-Schlüssel | den Endpunkt, als Request-Header | bis zum Ende des Chats im Speicher des Daemons gehalten oder aus der von Ihnen genannten Variable gelesen; nie angezeigt, protokolliert oder geschrieben; der Browser speichert ihn nicht |
 | Dienst, Endpunkt, Modell, Rolle, Kontextlänge, Anweisungen | den lokalen Speicher Ihres Browsers | damit der nächste Chat mit ihnen beginnt |
 | Das Modell pro Flow-Stufe (Dienst, Endpunkt, Modell, Kontextlänge, Name der Schlüsselvariable) | `settings.json` im Datenordner des Daemons | kein Schlüsseltext |
+| Assembler-Schritt für ein Entscheidungsmodell (Anleitung, Schritttext, Optionen) | **nur** der Endpunkt des Entscheidungsmodells | dieselben Schrittdaten wie für ein Chat-Modell, etwa 2 kB pro Schritt |
 
 *What was sent* zeigt die letzten 30 Anfragen des Chats genau so, wie sie hinausgingen: die URL, die Header-Namen (nicht
 ihre Werte), den JSON-Body und seine Größe in Bytes. Der Chat führt außerdem eine laufende Summe von allem, was er gesendet

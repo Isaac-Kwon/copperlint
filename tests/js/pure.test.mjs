@@ -6,6 +6,7 @@ import {
   jobLine,
   chatJobTarget,
   chatExtras,
+  presetFitsStage,
   flowNextText,
   jobLines,
   lowMovable,
@@ -353,6 +354,19 @@ test("chat setup extras go into the request body only where they apply", () => {
   assert.deepEqual(chatExtras({ role: "flow", provider: "openai", jobCap: "5000", think: "on" }), { job_cap_s: 600 });
   assert.deepEqual(chatExtras({ role: "ask", provider: "ollama", jobCap: "120", think: "" }), {});
   assert.deepEqual(chatExtras({ role: "placer", provider: "ollama", jobCap: "x", think: "on" }), { think: true });
+  const asm = { role: "assembler", provider: "decisions", jobCap: "120", showDefault: true, maxSteps: "" };
+  assert.deepEqual(chatExtras({ ...asm, minConfidence: "0.6" }), { job_cap_s: 120, show_default: true, answer_mode: "choice", min_confidence: 0.6 });
+  assert.deepEqual(chatExtras({ ...asm, minConfidence: "3" }).min_confidence, 1);
+  assert.equal("min_confidence" in chatExtras({ ...asm, minConfidence: "0" }), false);
+  assert.equal(chatExtras({ ...asm, provider: "ollama", minConfidence: "0.6" }).min_confidence, 0.6);
+  assert.equal("min_confidence" in chatExtras({ ...asm, role: "placer", minConfidence: "0.6" }), false);
+});
+
+test("a decision model may be the model of the assemble stage only", () => {
+  const decider = { id: "openrouter-decisions", provider: "decisions", roles: ["assembler"] };
+  assert.equal(presetFitsStage(decider, "assemble"), true);
+  assert.equal(presetFitsStage(decider, "place"), false);
+  assert.equal(presetFitsStage({ id: "ollama", provider: "ollama" }, "place"), true);
 });
 
 test("a closing job notice goes to the line already drawn for that job", () => {

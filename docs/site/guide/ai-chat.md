@@ -56,6 +56,10 @@ model may also cancel a placer job.
 | Gemini | OpenAI-compatible | `https://generativelanguage.googleapis.com/v1beta/openai` | `GEMINI_API_KEY` |
 | OpenRouter | OpenAI-compatible | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY` |
 | Other | OpenAI-compatible | vLLM, llama.cpp server, a second Ollama on another machine (`/v1`) | optional |
+| OpenRouter decision model | Decisions (`POST /decisions`) | `https://openrouter.ai/api/alpha` | `OPENROUTER_API_KEY` |
+| Other decision model server | Decisions (`POST /decisions`) | its base URL | optional |
+
+The two decision model services answer only the assembler's steps (see [below](#a-decision-model-for-the-steps)).
 
 For Ollama, *Context length* sets `num_ctx` for each request (default 16384). The tool list and the system prompt
 take about 4000 of it, and tool results add up fast, so do not go below 8192. When a conversation outgrows the
@@ -156,6 +160,9 @@ looks like this:
 }
 ```
 
+A decision model can only be the model of `assemble`. A flow or ask chat keeps its own model while the board is
+at `assemble` when that stage has a decision model, because a decision model cannot chat.
+
 Claude Code and other MCP clients pick their own model; the table is for the chat in the window.
 
 ### Assembler
@@ -178,6 +185,29 @@ model alone.
 - Each step sends about 2 kB to the model's endpoint: part references, values, packages, up to 6 net names,
   scores and candidate positions of one cluster, and the plan summary. The chat says so when a run starts, and
   *What was sent* lists every request with its step.
+
+#### A decision model for the steps
+
+A decision model, such as Perplexity's pplx-decider, writes no text. It gets a question and a fixed set of
+answers and returns a probability for each answer. That fits an assembler step: the step is the question and its
+numbered options are the answers. Pick *OpenRouter decision model (assembler only)* as the service (or as the service of the
+`assemble` stage) and the Assembler role. *Load models* lists the decision models OpenRouter offers;
+`perplexity/pplx-decider-v1.2` is filled in.
+
+- Each step is one request: the instructions (how to choose, without the reply format), the step text and the
+  options. The reply is the chosen option, the probability of each option and a confidence. There is no reply to
+  read, so there is no second request.
+- *Lowest confidence* (0 to 1, default 0) leaves a step to copperlint's default policy when the model's
+  confidence is below it. The step log records such a step as `policy:unsure`, and the model's probabilities as
+  its reply.
+- An error, a refused question or an option that is not on the menu counts like an unusable reply.
+- A decision model cannot call tools or chat. The window offers it only for the Assembler role and the
+  `assemble` stage, and the daemon refuses it for anything else.
+
+*Other decision model server (assembler only)* takes any server that answers `POST {endpoint}/decisions` in OpenRouter's shape, for
+example a decision model running on a machine in your tailnet. Its *Load models* reads `GET {endpoint}/models`.
+`python -m copperlint.chat.asm_eval replay --provider decisions` measures a decision model on recorded steps, with
+`--min-confidence` for the same threshold.
 
 #### A step that waits for you
 
@@ -242,6 +272,7 @@ Per message, the model may make up to 30 requests and 60 tool calls within 20 mi
 | API key | the endpoint, as a request header | kept in the daemon's memory until the chat ends, or read from the variable you named; never shown, logged or written; the browser does not store it |
 | Service, endpoint, model, role, context length, instructions | your browser's local storage | so the next chat starts with them |
 | The model per flow stage (service, endpoint, model, context length, key variable name) | `settings.json` in the daemon's data folder | no key text |
+| Assembler step for a decision model (instructions, step text, options) | **only** the decision model's endpoint | the same step data as for a chat model, about 2 kB a step |
 
 *What was sent* shows the last 30 requests of the chat exactly as they went out: the URL, the header names (not
 their values), the JSON body and its size in bytes. The chat also keeps a running total of everything it has sent:

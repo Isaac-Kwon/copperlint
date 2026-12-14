@@ -6,6 +6,8 @@ Three wire formats cover the usual endpoints:
 - ``openai``: OpenAI-compatible chat completions (OpenAI, LM Studio, vLLM, llama.cpp server, Gemini's and
   OpenRouter's compatible endpoints, Ollama's ``/v1``).
 - ``anthropic``: the Anthropic Messages API (Claude).
+- ``decisions``: a decision model (``POST /decisions``, OpenRouter's shape; ``copperlint.chat.decisions``).
+  It returns probabilities over a step's options instead of text, so only the assembler uses it.
 
 The conversation is kept in one neutral shape and converted per format:
 
@@ -36,7 +38,7 @@ from copperlint.placer_agent.providers import (
 )
 
 JsonDict = dict[str, Any]
-CHAT_PROVIDERS = ("ollama", "openai", "anthropic")
+CHAT_PROVIDERS = ("ollama", "openai", "anthropic", "decisions")
 DEFAULT_NUM_CTX = 16384
 THINK_HEADROOM = 8192
 """Tokens added to Ollama's ``num_predict`` when the model may think: thinking tokens count against it, and a
@@ -84,6 +86,15 @@ PRESETS: tuple[JsonDict, ...] = (
         "key_env": "OPENROUTER_API_KEY",
     },
     {
+        "id": "openrouter-decisions",
+        "label": "OpenRouter decision model (assembler only)",
+        "provider": "decisions",
+        "endpoint": "https://openrouter.ai/api/alpha",
+        "key_env": "OPENROUTER_API_KEY",
+        "model": "perplexity/pplx-decider-v1.2",
+        "roles": ["assembler"],
+    },
+    {
         "id": "ollama-remote",
         "label": "Ollama on another machine (Tailscale, LAN)",
         "provider": "ollama",
@@ -96,9 +107,17 @@ PRESETS: tuple[JsonDict, ...] = (
         "endpoint": "",
         "key_env": "",
     },
+    {
+        "id": "decisions-custom",
+        "label": "Other decision model server (assembler only)",
+        "provider": "decisions",
+        "endpoint": "",
+        "key_env": "",
+        "roles": ["assembler"],
+    },
 )
 """Services the chat panel offers (served to the page: its static files carry no URL). A preset with
-``key_env`` asks for a key."""
+``key_env`` asks for a key; one with ``roles`` serves only those chat roles."""
 _THINK = re.compile(r"<think>(.*?)</think>", re.DOTALL)
 
 
@@ -501,4 +520,8 @@ def build_chat_provider(
         return OpenAIChat(cfg, require_model=require_model)
     if cfg.provider == "anthropic":
         return AnthropicChat(cfg, require_model=require_model)
+    if cfg.provider == "decisions":
+        from copperlint.chat.decisions import DecisionsChat  # it imports this module
+
+        return DecisionsChat(cfg, require_model=require_model)
     raise ProviderError(f"unknown provider {cfg.provider!r}; choose one of {', '.join(CHAT_PROVIDERS)}")

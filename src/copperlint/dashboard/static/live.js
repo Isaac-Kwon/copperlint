@@ -7,7 +7,7 @@ import { initTools, openTool, useCurrentPlacement } from "./tools.js";
 import { daemonHostResult, daemonView, settingsRows } from "./toolsview.js";
 import {
   COLUMNS, PAGE_SIZE, REPORT_PAGE, MAX_REPORT_PAGES, accountingRow, boxOnPicture, chatArgsText,
-  bulkBanner, chatExtras, stageModelRows, stageModelTable, chatJobTarget, chatNoticeExtra, chatQuick, chatRoleOptions, chatRunButtons, chatStepView, chatResultText, flowNextText, jobLines, connectionView, controlsState, endpointKind,
+  bulkBanner, chatExtras, presetFitsStage, stageModelRows, stageModelTable, chatJobTarget, chatNoticeExtra, chatQuick, chatRoleOptions, chatRunButtons, chatStepView, chatResultText, flowNextText, jobLines, connectionView, controlsState, endpointKind,
   personAnswerError, personAnswers, personAnswersLive, personDefault, loginNotice, loginRows,
   distinctRules, errorText, filterViolations, flowView, freshView, fmt, hitTest, jobLine, logEntryLine, lowMovable, newModel, overlayLayerOptions, pageOf,
   reduce, resultText, scoreView, selectedRowIds, sessionFromSearch, sessionLabel, sortViolations, trendLabel,
@@ -2207,6 +2207,7 @@ function saveChatPrefs() {
     instructions: $("chat-instr").value,
     showDefault: $("chat-showdef").checked,
     maxSteps: $("chat-maxsteps").value,
+    minConfidence: $("chat-minconf").value,
     useStages: $("chat-usestages").checked,
   };
   try {
@@ -2224,6 +2225,7 @@ function applyPreset(id, load = true) {
   $("chat-endpoint").value = p.endpoint;
   $("chat-keyenv").value = p.key_env ?? "";
   $("chat-model").value = p.model ?? "";
+  if (p.roles && !p.roles.includes($("chat-role").value)) $("chat-role").value = p.roles[0];
   clear($("chat-models"));
   $("chat-http").checked = false;
   renderChatSetup();
@@ -2251,7 +2253,8 @@ function renderChatSetup() {
     https: t("chat.where.https", "Board data (parts, positions, lint findings) is sent to {ep} over https.", { ep }),
     http: $("chat-http").checked ? t("chat.where.http-ok", "Board data is sent to {ep} over plain http, unencrypted.", { ep }) : t("chat.where.http-refused", "Plain http to another machine is refused unless you allow it above. Prefer https or the machine's Tailscale address."),
   }[kind];
-  $("chat-where").textContent = where + ollamaNote;
+  const roleNote = p.roles && !p.roles.includes($("chat-role").value) ? ` ${t("chat.where.decider-role", "A decision model answers only the assembler's steps: choose the Assembler role.")}` : "";
+  $("chat-where").textContent = where + ollamaNote + roleNote;
 }
 
 function chatSettings() {
@@ -2265,7 +2268,7 @@ function chatSettings() {
     stage_models: $("chat-usestages").checked,
   };
   if (!$("chat-httprow").hidden && $("chat-http").checked) s.allow_http = true;
-  Object.assign(s, chatExtras({ role: s.role, provider: p.provider, jobCap: $("chat-cap").value, think: $("chat-think").value, showDefault: $("chat-showdef").checked, maxSteps: $("chat-maxsteps").value }));
+  Object.assign(s, chatExtras({ role: s.role, provider: p.provider, jobCap: $("chat-cap").value, think: $("chat-think").value, showDefault: $("chat-showdef").checked, maxSteps: $("chat-maxsteps").value, minConfidence: $("chat-minconf").value }));
   if (p.provider === "ollama") s.num_ctx = Math.round(Number($("chat-ctx").value) || 16384);
   if (needsKey(p)) {
     CH.key = $("chat-key").value.trim();
@@ -2642,6 +2645,7 @@ async function buildChat() {
   if (prefs.instructions) $("chat-instr").value = prefs.instructions;
   if (prefs.showDefault === false) $("chat-showdef").checked = false;
   if (prefs.maxSteps) $("chat-maxsteps").value = String(prefs.maxSteps);
+  if (prefs.minConfidence) $("chat-minconf").value = String(prefs.minConfidence);
   if (prefs.useStages === false) $("chat-usestages").checked = false;
   renderChatSetup();
   CH.stages = doc?.stages ?? [];
@@ -2667,7 +2671,7 @@ function renderStageRows() {
     const listId = `chat-stage-models-${r.stage}`;
     const sel = el("select", { "aria-label": t("chat.stage-service", "Service for {stage}", { stage: r.name }) },
       el("option", { value: "", text: t("chat.stage-own", "The chat's own model") }),
-      ...CH.presets.map((p) => el("option", { value: p.id, text: p.label })));
+      ...CH.presets.filter((p) => presetFitsStage(p, r.stage)).map((p) => el("option", { value: p.id, text: p.label })));
     sel.value = r.preset;
     const ep = el("input", { type: "text", autocomplete: "off", spellcheck: "false", "aria-label": t("chat.stage-endpoint", "Endpoint for {stage}", { stage: r.name }) });
     ep.value = r.endpoint;
