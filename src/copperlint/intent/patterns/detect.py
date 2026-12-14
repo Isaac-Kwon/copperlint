@@ -10,10 +10,13 @@ Placement is never read: a position is not evidence. Methods, in order:
    when the board holds exactly one per channel.
 3. **Reference offsets** break ties in the alignment.
 4. **Chains**: output to input pin pairs (``data/chain_pins.yaml``) on two-part nets between like parts.
-5. **Banks**: three or more like two-pad parts from one IC's pins to one other part each.
-6. **Edge rails**: like connectors, one per array channel; proposed only when an approved anchor or rail names
+5. **Filter channels** (parts no table above covers): a two-pad series part between a connector or IC on one
+   side and an IC on the other, with like shunt parts to a rail on its two nets. Three or more alike (same
+   parts, same shunts, same two masters) are an array, in the order of the IC's pins.
+6. **Banks**: three or more like two-pad parts from one IC's pins to one other part each.
+7. **Edge rails**: like connectors, one per array channel; proposed only when an approved anchor or rail names
    the edge, else listed.
-7. **Lattice**: only from a rail whose pitch approved intent gives.
+8. **Lattice**: only from a rail whose pitch approved intent gives.
 
 Every entry is ``status: proposed``. All thresholds are heuristics.
 """
@@ -320,6 +323,63 @@ class _Detector:
             for channel, r in zip(takers[0], rows, strict=True):
                 channel.append(r)
 
+    # ---- 3b. filter channels
+    def shunts_and_ends(self, net: str, series: int, claimed: set[int]) -> tuple[list[int], list[int]]:
+        """``(shunts, ends)`` on ``net`` beside ``series``: the free two-pad parts to a rail, and the rest."""
+        shunts: list[int] = []
+        ends: list[int] = []
+        for r in sorted(self.on_net[net] - {series}, key=self.order):
+            pads = self.fps[r].pads
+            other = [p.net for p in pads if p.net != net]
+            shunt = len(pads) == 2 and len(other) == 1 and other[0] in self.rails and r not in claimed
+            (shunts if shunt else ends).append(r)
+        return shunts, ends
+
+    def filter_tables(self, claimed: set[int]) -> list[_Table]:
+        found: dict[tuple[Any, ...], list[tuple[tuple[Any, int], list[int]]]] = {}
+        for s, fp in enumerate(self.fps):
+            nets = [p.net for p in fp.pads if p.net is not None and p.net not in self.rails]
+            if s in claimed or len(fp.pads) != 2 or len(set(nets)) != 2:
+                continue
+            sides: list[tuple[int, str, list[int]]] = []
+            for net in nets:
+                shunts, ends = self.shunts_and_ends(net, s, claimed)
+                if len(ends) == 1 and self.graph.nodes[ends[0]].role in ("ic", "connector"):
+                    sides.append((ends[0], net, shunts))
+            if len(sides) != 2 or not (sides[0][2] or sides[1][2]):
+                continue
+            # the IC side first, so every channel is described the same way round
+            sides.sort(key=lambda t: (self.graph.nodes[t[0]].role != "ic", self.order(t[0])))
+            (a, net_a, shunts_a), (b, _, shunts_b) = sides
+            if self.graph.nodes[a].role != "ic" or a == b:
+                continue
+            members = [
+                (
+                    side,
+                    self.colour[r],
+                    self.rails[next(p.net for p in self.fps[r].pads if p.net in self.rails)],
+                    r,
+                )
+                for side, shunts in enumerate((shunts_a, shunts_b))
+                for r in shunts
+            ]
+            members.sort(key=lambda t: (t[0], t[1], t[2], self.order(t[3])))
+            shape = (self.colour[s], a, b, tuple(t[:3] for t in members))
+            pin = min((p.number for p in self.fps[a].pads if p.net == net_a), key=gr.natural)
+            found.setdefault(shape, []).append(((gr.natural(pin), s), [s, *(t[3] for t in members)]))
+        out: list[_Table] = []
+        taken: set[int] = set()
+        for shape, group in sorted(found.items(), key=lambda kv: min(self.order(c[0]) for _, c in kv[1])):
+            channels = [c for _, c in sorted(group)]
+            rows = [r for c in channels for r in c]
+            if not 3 <= len(channels) <= MAX_CHANNELS or len(set(rows)) != len(rows) or taken & set(rows):
+                continue
+            taken.update(rows)
+            leads = ", ".join(self.fps[c[0]].ref for c in channels[:8])
+            evidence = f"{len(channels)} like filter channels into {self.fps[shape[1]].ref} around {leads}"
+            out.append(_Table("array", [f"CH{k + 1}" for k in range(len(channels))], channels, evidence, []))
+        return out
+
     # ---- 4. chains
     def pin_keys(self, pad: Pad) -> list[tuple[int, int, str]]:
         """``(pair, side, number)`` of every chain pin name the pad's function holds."""
@@ -523,6 +583,8 @@ class _Detector:
         tables = self.sheet_tables(chained)
         claimed = {r for t in tables for ch in t.channels for r in ch}
         tables += self.iso_tables(claimed, chained)
+        claimed = {r for t in tables for ch in t.channels for r in ch}
+        tables += self.filter_tables(claimed | chained)
         for t in tables:
             t.entry_id = self.new_id(f"pat_{t.kind}", self.fps[t.channels[0][0]].ref)
         chains: list[Entry] = []
