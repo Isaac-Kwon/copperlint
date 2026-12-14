@@ -5,7 +5,7 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark light">
-<title>copperlint report</title>
+<title data-i18n="report.page-title">copperlint report</title>
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="live.css">
@@ -15,66 +15,66 @@
 <body>
 <header id="topbar">
   <strong class="brand">copperlint</strong>
-  <span id="source" class="muted">no report loaded</span>
+  <span id="source" class="muted" data-i18n="report.none-loaded">no report loaded</span>
   <span class="spacer"></span>
-  <label class="btn" for="file-input">Open report...</label>
+  <label class="btn" for="file-input" data-i18n="report.open">Open report...</label>
   <input id="file-input" type="file" accept=".json,application/json" hidden>
-  <button id="theme-btn" type="button" title="Toggle dark / light">Theme</button>
-  <button id="kicad-btn" type="button" disabled title="needs live session">Select in KiCad</button>
+  <button id="theme-btn" type="button" title="Toggle dark / light" data-i18n-title="common.toggle-theme" data-i18n="common.theme">Theme</button>
+  <button id="kicad-btn" type="button" disabled title="needs live session" data-i18n-title="report.needs-live" data-i18n="common.select-in-kicad">Select in KiCad</button>
 </header>
 
 <div id="live" hidden>
   <header id="livebar">
     <strong class="brand">copperlint</strong>
-    <label class="lbl">Session
-      <select id="session-pick" aria-label="Board session"></select>
+    <label class="lbl"><span data-i18n="live.session">Session</span>
+      <select id="session-pick" aria-label="Board session" data-i18n-aria-label="live.session-aria"></select>
     </label>
-    <button id="new-session" type="button">Open...</button>
-    <span id="conn" class="badge idle" role="status" aria-live="polite"><span class="dot" aria-hidden="true"></span><span id="conn-text">Connecting</span></span>
-    <span id="score" class="score" aria-label="Score">
+    <button id="new-session" type="button" data-i18n="live.open">Open...</button>
+    <span id="conn" class="badge idle" role="status" aria-live="polite"><span class="dot" aria-hidden="true"></span><span id="conn-text" data-i18n="live.connecting">Connecting</span></span>
+    <span id="score" class="score" aria-label="Score" data-i18n-aria-label="live.score">
       <span class="skey">HARD <b id="s-hard" class="ok">-</b></span>
       <span class="skey muted"><span id="s-mag">-</span> mm</span>
-      <span class="skey">Soft <b id="s-soft">-</b></span>
-      <span id="s-exact" class="tag" hidden>provisional</span>
-      <span id="s-trend" class="trend same" aria-label="Trend: unchanged"></span>
+      <span class="skey"><span data-i18n="live.soft">Soft</span> <b id="s-soft">-</b></span>
+      <span id="s-exact" class="tag" hidden data-i18n="live.provisional">provisional</span>
+      <span id="s-trend" class="trend same" aria-label="Trend: unchanged" data-i18n-aria-label="score.trend-same"></span>
     </span>
-    <canvas id="trend" width="160" height="28" role="img" aria-label="No history yet"></canvas>
+    <canvas id="trend" width="160" height="28" role="img" aria-label="No history yet" data-i18n-aria-label="trend.none"></canvas>
     <span class="spacer"></span>
-    <button id="b-pause" type="button">Pause agents</button>
-    <button id="b-resume" type="button">Resume agents</button>
-    <button id="theme-btn2" type="button" title="Toggle dark / light">Theme</button>
-    <button id="logins-btn" type="button" aria-haspopup="dialog" title="Browsers logged in to copperlint (a)">Logins</button>
-    <button id="settings-btn" type="button" aria-haspopup="dialog">Settings</button>
-    <button id="help-btn" type="button" aria-haspopup="dialog">Keys</button>
+    <button id="b-pause" type="button" data-i18n="ctl.pause">Pause agents</button>
+    <button id="b-resume" type="button" data-i18n="ctl.resume">Resume agents</button>
+    <button id="theme-btn2" type="button" title="Toggle dark / light" data-i18n-title="common.toggle-theme" data-i18n="common.theme">Theme</button>
+    <button id="logins-btn" type="button" aria-haspopup="dialog" title="Browsers logged in to copperlint (a)" data-i18n-title="live.logins-title" data-i18n="live.logins">Logins</button>
+    <button id="settings-btn" type="button" aria-haspopup="dialog" data-i18n="live.settings">Settings</button>
+    <button id="help-btn" type="button" aria-haspopup="dialog" data-i18n="live.keys">Keys</button>
   </header>
   <div id="alerts"></div>
   <div id="job-lines"></div>
   <div id="flow-next" class="alert info flow-next" role="status" aria-live="polite" hidden>
     <span id="flow-next-text" class="grow"></span>
-    <button id="flow-open" type="button">Open the flow</button>
+    <button id="flow-open" type="button" data-i18n="live.open-flow">Open the flow</button>
   </div>
   <div id="livemain">
-    <section id="vlist" aria-label="Violations">
+    <section id="vlist" aria-label="Violations" data-i18n-aria-label="list.title">
       <div id="lfilters">
-        <label>Tier <select id="l-tier"><option value="">all</option><option>HARD</option><option>SOFT</option></select></label>
-        <label>Rule <select id="l-rule"><option value="">all</option></select></label>
-        <label>Prio <select id="l-prio"><option value="">all</option><option>P1</option><option>P2</option><option>P3</option></select></label>
-        <label>Ref <input id="l-ref" type="search" placeholder="C10, U1..." autocomplete="off"></label>
-        <label class="chk"><input id="l-only" type="checkbox"> Only parts selected in KiCad</label>
-        <label class="chk"><input id="l-auto" type="checkbox"> Follow row in KiCad</label>
+        <label><span data-i18n="list.col.tier">Tier</span> <select id="l-tier"><option value="" data-i18n="common.all">all</option><option>HARD</option><option>SOFT</option></select></label>
+        <label><span data-i18n="list.col.rule">Rule</span> <select id="l-rule"><option value="" data-i18n="common.all">all</option></select></label>
+        <label><span data-i18n="list.col.prio">Prio</span> <select id="l-prio"><option value="" data-i18n="common.all">all</option><option>P1</option><option>P2</option><option>P3</option></select></label>
+        <label><span data-i18n="list.filter.ref">Ref</span> <input id="l-ref" type="search" placeholder="C10, U1..." data-i18n-placeholder="list.ref-placeholder" autocomplete="off"></label>
+        <label class="chk"><input id="l-only" type="checkbox"> <span data-i18n="list.only-selected">Only parts selected in KiCad</span></label>
+        <label class="chk"><input id="l-auto" type="checkbox"> <span data-i18n="list.follow">Follow row in KiCad</span></label>
         <span id="l-count" class="muted"></span>
       </div>
       <div id="ltable-wrap">
         <table id="ltable">
           <thead><tr id="lhead"></tr></thead>
-          <tbody id="lbody" tabindex="0" aria-label="Violations. Arrow keys move, Enter selects in KiCad, Home and End jump, PageUp and PageDown change page."></tbody>
+          <tbody id="lbody" tabindex="0" aria-label="Violations. Arrow keys move, Enter selects in KiCad, Home and End jump, PageUp and PageDown change page." data-i18n-aria-label="list.table-aria"></tbody>
         </table>
         <p id="l-empty" class="muted pad" hidden></p>
       </div>
       <div id="lpager">
-        <button id="l-prev" type="button">Prev</button>
+        <button id="l-prev" type="button" data-i18n="list.prev">Prev</button>
         <span id="l-page" class="muted"></span>
-        <button id="l-next" type="button">Next</button>
+        <button id="l-next" type="button" data-i18n="list.next">Next</button>
       </div>
     </section>
     <section id="boardpane" aria-label="Board" data-i18n-aria-label="board.pane">
@@ -121,27 +121,27 @@
       </div>
     </section>
     <aside id="sidepane">
-      <div id="tabs" role="tablist" aria-label="Details">
-        <button role="tab" id="tab-flow" aria-controls="p-flow" aria-selected="false" tabindex="-1" type="button">Flow</button>
-        <button role="tab" id="tab-asm" aria-controls="p-asm" aria-selected="false" tabindex="-1" type="button">Assembly</button>
-        <button role="tab" id="tab-detail" aria-controls="p-detail" aria-selected="true" type="button">Detail</button>
-        <button role="tab" id="tab-log" aria-controls="p-log" aria-selected="false" tabindex="-1" type="button">Action log</button>
-        <button role="tab" id="tab-history" aria-controls="p-history" aria-selected="false" tabindex="-1" type="button">History</button>
-        <button role="tab" id="tab-controls" aria-controls="p-controls" aria-selected="false" tabindex="-1" type="button">Controls</button>
-        <button role="tab" id="tab-agents" aria-controls="p-agents" aria-selected="false" tabindex="-1" type="button">Agents</button>
-        <button role="tab" id="tab-chat" aria-controls="p-chat" aria-selected="false" tabindex="-1" type="button">AI chat</button>
+      <div id="tabs" role="tablist" aria-label="Details" data-i18n-aria-label="tabs.aria">
+        <button role="tab" id="tab-flow" aria-controls="p-flow" aria-selected="false" tabindex="-1" type="button" data-i18n="tabs.flow">Flow</button>
+        <button role="tab" id="tab-asm" aria-controls="p-asm" aria-selected="false" tabindex="-1" type="button" data-i18n="tabs.asm">Assembly</button>
+        <button role="tab" id="tab-detail" aria-controls="p-detail" aria-selected="true" type="button" data-i18n="tabs.detail">Detail</button>
+        <button role="tab" id="tab-log" aria-controls="p-log" aria-selected="false" tabindex="-1" type="button" data-i18n="tabs.log">Action log</button>
+        <button role="tab" id="tab-history" aria-controls="p-history" aria-selected="false" tabindex="-1" type="button" data-i18n="tabs.history">History</button>
+        <button role="tab" id="tab-controls" aria-controls="p-controls" aria-selected="false" tabindex="-1" type="button" data-i18n="tabs.controls">Controls</button>
+        <button role="tab" id="tab-agents" aria-controls="p-agents" aria-selected="false" tabindex="-1" type="button" data-i18n="tabs.agents">Agents</button>
+        <button role="tab" id="tab-chat" aria-controls="p-chat" aria-selected="false" tabindex="-1" type="button" data-i18n="tabs.chat">AI chat</button>
       </div>
       <div id="p-flow" role="tabpanel" aria-labelledby="tab-flow" tabindex="0" hidden></div>
       <div id="p-asm" role="tabpanel" aria-labelledby="tab-asm" tabindex="0" hidden>
-        <section id="asm-head" aria-label="Plan"></section>
-        <section id="asm-progress" aria-label="Progress"></section>
-        <section id="asm-step" aria-label="Current step"></section>
-        <section aria-label="Clusters">
-          <h3 id="asm-tree-title">Clusters</h3>
+        <section id="asm-head" aria-label="Plan" data-i18n-aria-label="asm.plan"></section>
+        <section id="asm-progress" aria-label="Progress" data-i18n-aria-label="job.progress"></section>
+        <section id="asm-step" aria-label="Current step" data-i18n-aria-label="asm.current"></section>
+        <section aria-label="Clusters" data-i18n-aria-label="asm.clusters">
+          <h3 id="asm-tree-title" data-i18n="asm.clusters">Clusters</h3>
           <div id="asm-tree" role="tree" aria-labelledby="asm-tree-title"></div>
           <div id="asm-detail" aria-live="polite"></div>
         </section>
-        <section id="asm-overlays" aria-label="Overlays"></section>
+        <section id="asm-overlays" aria-label="Overlays" data-i18n-aria-label="ctl.group.overlays"></section>
       </div>
       <div id="p-detail" role="tabpanel" aria-labelledby="tab-detail" tabindex="0"></div>
       <div id="p-log" role="tabpanel" aria-labelledby="tab-log" tabindex="0" hidden></div>
@@ -150,161 +150,161 @@
       <div id="p-agents" role="tabpanel" aria-labelledby="tab-agents" tabindex="0" hidden></div>
       <div id="p-chat" role="tabpanel" aria-labelledby="tab-chat" hidden>
         <div class="chat-head">
-          <label class="lbl">Chat <select id="chat-pick" aria-label="Chat"></select></label>
-          <button id="chat-new" type="button" title="Start another chat on this board">New</button>
-          <button id="chat-close" type="button" title="End this chat (an open transaction is committed through the HARD gate)">End</button>
+          <label class="lbl"><span data-i18n="chat.label">Chat</span> <select id="chat-pick" aria-label="Chat" data-i18n-aria-label="chat.label"></select></label>
+          <button id="chat-new" type="button" title="Start another chat on this board" data-i18n-title="chat.new-title" data-i18n="chat.new">New</button>
+          <button id="chat-close" type="button" title="End this chat (an open transaction is committed through the HARD gate)" data-i18n-title="chat.end-title" data-i18n="chat.end">End</button>
           <span id="chat-status" class="muted" role="status" aria-live="polite"></span>
         </div>
         <details id="chat-setup" class="chat-setup">
-          <summary>Model and role</summary>
-          <label class="col">Service <select id="chat-preset"></select></label>
-          <label class="col">Endpoint <input id="chat-endpoint" type="text" autocomplete="off" spellcheck="false" placeholder="base URL of the server"></label>
-          <label id="chat-httprow" class="chk"><input id="chat-http" type="checkbox"> Allow plain http to this server (unencrypted: only on a network you trust)</label>
+          <summary data-i18n="chat.setup">Model and role</summary>
+          <label class="col"><span data-i18n="chat.service">Service</span> <select id="chat-preset"></select></label>
+          <label class="col"><span data-i18n="chat.endpoint">Endpoint</span> <input id="chat-endpoint" type="text" autocomplete="off" spellcheck="false" placeholder="base URL of the server" data-i18n-placeholder="chat.endpoint-placeholder"></label>
+          <label id="chat-httprow" class="chk"><input id="chat-http" type="checkbox"> <span data-i18n="chat.allow-http">Allow plain http to this server (unencrypted: only on a network you trust)</span></label>
           <div id="chat-keyrow">
-            <label class="col">API key <input id="chat-key" type="password" autocomplete="off" spellcheck="false" data-lpignore="true" data-1p-ignore placeholder="kept in daemon memory only"></label>
-            <label class="col">or the name of an environment variable holding it <input id="chat-keyenv" type="text" autocomplete="off" spellcheck="false" placeholder="ANTHROPIC_API_KEY"></label>
+            <label class="col"><span data-i18n="chat.api-key">API key</span> <input id="chat-key" type="password" autocomplete="off" spellcheck="false" data-lpignore="true" data-1p-ignore placeholder="kept in daemon memory only" data-i18n-placeholder="chat.api-key-placeholder"></label>
+            <label class="col"><span data-i18n="chat.key-env">or the name of an environment variable holding it</span> <input id="chat-keyenv" type="text" autocomplete="off" spellcheck="false" placeholder="ANTHROPIC_API_KEY"></label>
           </div>
           <div class="chat-model">
-            <label class="col grow">Model <input id="chat-model" type="text" list="chat-models" autocomplete="off" spellcheck="false" placeholder="qwen3:14b"></label>
+            <label class="col grow"><span data-i18n="chat.model">Model</span> <input id="chat-model" type="text" list="chat-models" autocomplete="off" spellcheck="false" placeholder="qwen3:14b"></label>
             <datalist id="chat-models"></datalist>
-            <button id="chat-load" type="button">Load models</button>
+            <button id="chat-load" type="button" data-i18n="chat.load-models">Load models</button>
           </div>
-          <label class="col">Role <select id="chat-role">
-            <option value="placer">Placer: fix the lint report in undoable steps</option>
-            <option value="planner">Planner: propose cited design intent</option>
-            <option value="flow">Flow: schematic to placed board</option>
-            <option value="ask">Ask only: no board changes</option>
-            <option value="assembler">Assembler: answer the assembly steps one by one</option>
+          <label class="col"><span data-i18n="chat.role">Role</span> <select id="chat-role">
+            <option value="placer" data-i18n="chat.role.placer">Placer: fix the lint report in undoable steps</option>
+            <option value="planner" data-i18n="chat.role.planner">Planner: propose cited design intent</option>
+            <option value="flow" data-i18n="chat.role.flow">Flow: schematic to placed board</option>
+            <option value="ask" data-i18n="chat.role.ask">Ask only: no board changes</option>
+            <option value="assembler" data-i18n="chat.role.assembler">Assembler: answer the assembly steps one by one</option>
           </select></label>
           <div id="chat-asmrow" hidden>
-            <label class="chk"><input id="chat-showdef" type="checkbox" checked> Mark the option copperlint would pick in each step menu</label>
-            <label class="col">Answer style <select id="chat-answer"><option value="choice">A numbered menu: the model answers with a number</option></select></label>
-            <label class="col">Steps per run (empty runs to the end) <input id="chat-maxsteps" type="number" min="1" max="1000" step="1" placeholder="to the end"></label>
+            <label class="chk"><input id="chat-showdef" type="checkbox" checked> <span data-i18n="chat.show-default">Mark the option copperlint would pick in each step menu</span></label>
+            <label class="col"><span data-i18n="chat.answer-style">Answer style</span> <select id="chat-answer"><option value="choice" data-i18n="chat.answer-choice">A numbered menu: the model answers with a number</option></select></label>
+            <label class="col"><span data-i18n="chat.steps-per-run">Steps per run (empty runs to the end)</span> <input id="chat-maxsteps" type="number" min="1" max="1000" step="1" placeholder="to the end" data-i18n-placeholder="chat.to-the-end"></label>
           </div>
-          <label id="chat-ctxrow" class="col">Context length (Ollama num_ctx) <input id="chat-ctx" type="number" min="2048" max="1048576" step="1024" value="16384"></label>
-          <label id="chat-thinkrow" class="col">Thinking (Ollama) <select id="chat-think">
-            <option value="">Model default</option>
-            <option value="off">Off: ask for no thinking</option>
-            <option value="on">On</option>
+          <label id="chat-ctxrow" class="col"><span data-i18n="chat.ctx">Context length (Ollama num_ctx)</span> <input id="chat-ctx" type="number" min="2048" max="1048576" step="1024" value="16384"></label>
+          <label id="chat-thinkrow" class="col"><span data-i18n="chat.think">Thinking (Ollama)</span> <select id="chat-think">
+            <option value="" data-i18n="chat.think-default">Model default</option>
+            <option value="off" data-i18n="chat.think-off">Off: ask for no thinking</option>
+            <option value="on" data-i18n="chat.think-on">On</option>
           </select></label>
-          <label id="chat-caprow" class="col">Job time cap (s) <input id="chat-cap" type="number" min="10" max="600" step="10" value="120"></label>
-          <label class="col">Standing instructions (optional) <textarea id="chat-instr" rows="2" maxlength="4000" spellcheck="false"></textarea></label>
+          <label id="chat-caprow" class="col"><span data-i18n="chat.cap">Job time cap (s)</span> <input id="chat-cap" type="number" min="10" max="600" step="10" value="120"></label>
+          <label class="col"><span data-i18n="chat.instr">Standing instructions (optional)</span> <textarea id="chat-instr" rows="2" maxlength="4000" spellcheck="false"></textarea></label>
           <p id="chat-where" class="muted"></p>
           <p id="chat-models-note" class="muted" role="status"></p>
-          <p class="end"><button id="chat-start" type="button">Start chat</button></p>
+          <p class="end"><button id="chat-start" type="button" data-i18n="chat.start">Start chat</button></p>
         </details>
-        <div id="chat-log" class="chat-log" aria-label="Conversation" aria-live="polite" tabindex="0"></div>
+        <div id="chat-log" class="chat-log" aria-label="Conversation" data-i18n-aria-label="chat.conversation" aria-live="polite" tabindex="0"></div>
         <div id="chat-quick" class="chat-quick"></div>
-        <div id="chat-run" class="chat-quick" role="group" aria-label="Assembler run" hidden></div>
+        <div id="chat-run" class="chat-quick" role="group" aria-label="Assembler run" data-i18n-aria-label="chat.run-aria" hidden></div>
         <div class="chat-input">
-          <label class="grow"><span class="sr">Message</span><textarea id="chat-text" rows="3" maxlength="8000" placeholder="Ask, or tell the AI what to fix. Enter sends, Shift+Enter adds a line." disabled></textarea></label>
+          <label class="grow"><span class="sr" data-i18n="chat.message">Message</span><textarea id="chat-text" rows="3" maxlength="8000" placeholder="Ask, or tell the AI what to fix. Enter sends, Shift+Enter adds a line." data-i18n-placeholder="chat.text-placeholder" disabled></textarea></label>
           <span class="chat-btns">
-            <button id="chat-send" type="button" disabled>Send</button>
-            <button id="chat-stop" type="button" hidden>Stop</button>
+            <button id="chat-send" type="button" disabled data-i18n="chat.send">Send</button>
+            <button id="chat-stop" type="button" hidden data-i18n="chat.stop">Stop</button>
           </span>
         </div>
         <div class="chat-foot muted">
           <span id="chat-usage" class="grow"></span>
-          <a id="chat-steps" href="#" download hidden>Download step log</a>
-          <button id="chat-sent" type="button" disabled>What was sent</button>
+          <a id="chat-steps" href="#" download hidden data-i18n="chat.steps-log">Download step log</a>
+          <button id="chat-sent" type="button" disabled data-i18n="chat.sent">What was sent</button>
         </div>
       </div>
     </aside>
   </div>
   <div id="toasts" role="status" aria-live="polite"></div>
   <dialog id="new-dlg" aria-labelledby="new-title">
-    <h2 id="new-title">Open a board</h2>
-    <h3>Running KiCad windows</h3>
+    <h2 id="new-title" data-i18n="new.title">Open a board</h2>
+    <h3 data-i18n="new.running">Running KiCad windows</h3>
     <ul id="inst-list" class="plain"></ul>
     <p id="inst-note" class="muted"></p>
     <div id="new-form">
-      <h3>Offline copy of a board file</h3>
-      <label class="col">Path to a .kicad_pcb <input id="n-board" type="text" autocomplete="off" spellcheck="false" placeholder="C:\path\board.kicad_pcb"></label>
-      <button id="n-open-board" type="button">Open offline</button>
-      <h3>Saved report</h3>
-      <label class="col">Path to a report .json <input id="n-report" type="text" autocomplete="off" spellcheck="false" placeholder="C:\path\report.json"></label>
-      <button id="n-open-report" type="button">Open report</button>
-      <p class="end"><button id="n-close" type="button">Close</button></p>
+      <h3 data-i18n="new.offline">Offline copy of a board file</h3>
+      <label class="col"><span data-i18n="new.path-board">Path to a .kicad_pcb</span> <input id="n-board" type="text" autocomplete="off" spellcheck="false" placeholder="C:\path\board.kicad_pcb"></label>
+      <button id="n-open-board" type="button" data-i18n="new.open-offline">Open offline</button>
+      <h3 data-i18n="new.saved-report">Saved report</h3>
+      <label class="col"><span data-i18n="new.path-report">Path to a report .json</span> <input id="n-report" type="text" autocomplete="off" spellcheck="false" placeholder="C:\path\report.json"></label>
+      <button id="n-open-report" type="button" data-i18n="new.open-report">Open report</button>
+      <p class="end"><button id="n-close" type="button" data-i18n="common.close">Close</button></p>
     </div>
   </dialog>
   <dialog id="ask-dlg" aria-labelledby="ask-title">
-    <h2 id="ask-title">Agent work is open</h2>
+    <h2 id="ask-title" data-i18n="ask.title">Agent work is open</h2>
     <p id="ask-text"></p>
     <p class="end">
-      <button id="ask-commit" type="button">Commit agent work</button>
-      <button id="ask-rollback" type="button">Roll back agent work</button>
-      <button id="ask-cancel" type="button">Cancel</button>
+      <button id="ask-commit" type="button" data-i18n="ctl.commit">Commit agent work</button>
+      <button id="ask-rollback" type="button" data-i18n="ctl.rollback">Roll back agent work</button>
+      <button id="ask-cancel" type="button" data-i18n="common.cancel">Cancel</button>
     </p>
   </dialog>
   <dialog id="sent-dlg" aria-labelledby="sent-title" class="wide">
-    <h2 id="sent-title">What was sent to the model</h2>
+    <h2 id="sent-title" data-i18n="sent.title">What was sent to the model</h2>
     <p id="sent-note" class="muted"></p>
     <pre id="sent-body" class="sent-body"></pre>
-    <p class="end"><button id="sent-prev" type="button">Older</button> <button id="sent-next" type="button">Newer</button> <button id="sent-close" type="button">Close</button></p>
+    <p class="end"><button id="sent-prev" type="button" data-i18n="sent.older">Older</button> <button id="sent-next" type="button" data-i18n="sent.newer">Newer</button> <button id="sent-close" type="button" data-i18n="common.close">Close</button></p>
   </dialog>
   <dialog id="logins-dlg" aria-labelledby="logins-title" class="wide">
-    <h2 id="logins-title">Active logins</h2>
-    <p class="muted">Every browser logged in to this copperlint daemon. A login acts as you: it can answer steps, approve the plan and release holds. If one is not yours, sign it out; its id is in the Action log and the daemon log.</p>
+    <h2 id="logins-title" data-i18n="logins.title">Active logins</h2>
+    <p class="muted" data-i18n="logins.intro">Every browser logged in to this copperlint daemon. A login acts as you: it can answer steps, approve the plan and release holds. If one is not yours, sign it out; its id is in the Action log and the daemon log.</p>
     <table class="mini">
-      <thead><tr><th scope="col">Login</th><th scope="col">How it came</th><th scope="col">Started</th><th scope="col">Last seen</th><th scope="col">Person actions</th><th scope="col"><span class="sr">Sign out</span></th></tr></thead>
+      <thead><tr><th scope="col" data-i18n="logins.col.login">Login</th><th scope="col" data-i18n="logins.col.how">How it came</th><th scope="col" data-i18n="logins.col.started">Started</th><th scope="col" data-i18n="logins.col.last">Last seen</th><th scope="col" data-i18n="logins.col.actions">Person actions</th><th scope="col"><span class="sr" data-i18n="alert.sign-out">Sign out</span></th></tr></thead>
       <tbody id="logins-body"></tbody>
     </table>
     <p id="logins-note" class="muted" role="status"></p>
-    <h3>Link for another browser</h3>
-    <p class="muted">A one-time link that logs another browser in as you. It works once, for two minutes. Give it to no one.</p>
-    <p class="row-actions"><button id="link-make" type="button">Make a link</button>
-      <input id="link-url" type="text" readonly hidden aria-label="One-time link" spellcheck="false" class="grow">
-      <button id="link-copy" type="button" hidden>Copy</button></p>
-    <p class="end"><button id="logins-close" type="button">Close</button></p>
+    <h3 data-i18n="logins.link-title">Link for another browser</h3>
+    <p class="muted" data-i18n="logins.link-intro">A one-time link that logs another browser in as you. It works once, for two minutes. Give it to no one.</p>
+    <p class="row-actions"><button id="link-make" type="button" data-i18n="logins.make">Make a link</button>
+      <input id="link-url" type="text" readonly hidden aria-label="One-time link" data-i18n-aria-label="logins.link-aria" spellcheck="false" class="grow">
+      <button id="link-copy" type="button" hidden data-i18n="common.copy">Copy</button></p>
+    <p class="end"><button id="logins-close" type="button" data-i18n="common.close">Close</button></p>
   </dialog>
   <dialog id="settings-dlg" aria-labelledby="settings-title">
-    <h2 id="settings-title">Settings</h2>
-    <div id="settings-body"><p class="muted">Loading...</p></div>
+    <h2 id="settings-title" data-i18n="live.settings">Settings</h2>
+    <div id="settings-body"><p class="muted" data-i18n="common.loading">Loading...</p></div>
     <p id="settings-file" class="muted small"></p>
-    <p class="end"><button id="settings-close" type="button">Close</button></p>
+    <p class="end"><button id="settings-close" type="button" data-i18n="common.close">Close</button></p>
   </dialog>
   <dialog id="help-dlg" aria-labelledby="help-title">
-    <h2 id="help-title">Keyboard</h2>
+    <h2 id="help-title" data-i18n="keys.title">Keyboard</h2>
     <dl id="help-list" class="keys"></dl>
-    <p class="end"><button id="help-close" type="button">Close</button></p>
+    <p class="end"><button id="help-close" type="button" data-i18n="common.close">Close</button></p>
   </dialog>
 </div>
 
 <main id="drop" aria-live="polite">
   <section id="empty">
-    <h1>Open a lint report</h1>
-    <p>Drop a <code>report.json</code> here, use "Open report...", or start with <code>?report=&lt;relative url&gt;</code>.</p>
-    <p class="muted">Everything stays on this machine. Nothing is uploaded.</p>
-    <p id="no-live" class="muted" hidden>No live session: start from KiCad: press the copperlint button in the PCB editor's toolbar.</p>
+    <h1 data-i18n="report.empty-title">Open a lint report</h1>
+    <p data-i18n="report.drop-hint">Drop a report.json here, use "Open report...", or start with ?report=&lt;relative url&gt;.</p>
+    <p class="muted" data-i18n="report.local-note">Everything stays on this machine. Nothing is uploaded.</p>
+    <p id="no-live" class="muted" hidden data-i18n="report.no-live">No live session: start from KiCad: press the copperlint button in the PCB editor's toolbar.</p>
   </section>
   <p id="error" role="alert" hidden></p>
 
   <section id="report" hidden>
-    <section id="summary" aria-label="Summary"></section>
+    <section id="summary" aria-label="Summary" data-i18n-aria-label="report.summary"></section>
     <div id="work">
-      <section id="list-pane" aria-label="Violations">
+      <section id="list-pane" aria-label="Violations" data-i18n-aria-label="list.title">
         <div id="filters">
-          <label>Tier <select id="f-tier"><option value="">all</option><option>HARD</option><option>SOFT</option></select></label>
-          <label>Rule <select id="f-rule"><option value="">all</option></select></label>
-          <label>Priority <select id="f-prio"><option value="">all</option><option>P1</option><option>P2</option><option>P3</option></select></label>
-          <label>Ref <input id="f-ref" type="search" placeholder="C10, U1..." autocomplete="off"></label>
+          <label><span data-i18n="list.col.tier">Tier</span> <select id="f-tier"><option value="" data-i18n="common.all">all</option><option>HARD</option><option>SOFT</option></select></label>
+          <label><span data-i18n="list.col.rule">Rule</span> <select id="f-rule"><option value="" data-i18n="common.all">all</option></select></label>
+          <label><span data-i18n="detail.priority">Priority</span> <select id="f-prio"><option value="" data-i18n="common.all">all</option><option>P1</option><option>P2</option><option>P3</option></select></label>
+          <label><span data-i18n="list.filter.ref">Ref</span> <input id="f-ref" type="search" placeholder="C10, U1..." data-i18n-placeholder="list.ref-placeholder" autocomplete="off"></label>
           <span id="count" class="muted"></span>
         </div>
         <div id="table-wrap">
           <table id="vtable">
             <thead><tr id="vhead"></tr></thead>
-            <tbody id="vbody" tabindex="0" aria-label="Violations table. Arrow keys move, Home and End jump, PageUp and PageDown change page."></tbody>
+            <tbody id="vbody" tabindex="0" aria-label="Violations table. Arrow keys move, Home and End jump, PageUp and PageDown change page." data-i18n-aria-label="report.table-aria"></tbody>
           </table>
         </div>
         <div id="pager">
-          <button id="prev" type="button">Prev</button>
+          <button id="prev" type="button" data-i18n="list.prev">Prev</button>
           <span id="pageinfo" class="muted"></span>
-          <button id="next" type="button">Next</button>
+          <button id="next" type="button" data-i18n="list.next">Next</button>
         </div>
       </section>
-      <aside id="detail" aria-label="Violation detail"><p class="muted">Select a violation.</p></aside>
+      <aside id="detail" aria-label="Violation detail" data-i18n-aria-label="report.detail-aria"><p class="muted" data-i18n="detail.select">Select a violation.</p></aside>
     </div>
-    <section id="manual" aria-label="Manual checks"></section>
+    <section id="manual" aria-label="Manual checks" data-i18n-aria-label="report.manual"></section>
     <footer id="meta" class="muted"></footer>
   </section>
 </main>

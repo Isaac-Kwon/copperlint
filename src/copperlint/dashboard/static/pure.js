@@ -1,4 +1,5 @@
 // Pure logic of the live UI: no DOM, no network, no clock. Tested with node (tests/js).
+import { t } from "./i18n.js";
 
 export const fmt = (n, d = 3) => (typeof n === "number" && Number.isFinite(n) ? String(Number(n.toFixed(d))) : "-");
 
@@ -9,31 +10,31 @@ export const LOG_KEEP = 400;
 
 // ---- connection ----------------------------------------------------------------------------------------
 
-const CONNECTION = {
-  connected: ["Connected to KiCad", "ok"],
-  busy: ["KiCad busy", "warn"],
-  no_board: ["No board open in KiCad", "warn"],
-  disconnected: ["KiCad disconnected", "bad"],
-  reconnecting: ["Reconnecting to KiCad", "warn"],
-  offline: ["Offline copy (no KiCad)", "idle"],
-  report: ["Saved report (read only)", "idle"],
-  unavailable: ["KiCad unavailable", "bad"],
-};
+const connectionTable = () => ({
+  connected: [t("conn.connected", "Connected to KiCad"), "ok"],
+  busy: [t("conn.busy", "KiCad busy"), "warn"],
+  no_board: [t("conn.no-board", "No board open in KiCad"), "warn"],
+  disconnected: [t("conn.disconnected", "KiCad disconnected"), "bad"],
+  reconnecting: [t("conn.reconnecting", "Reconnecting to KiCad"), "warn"],
+  offline: [t("conn.offline", "Offline copy (no KiCad)"), "idle"],
+  report: [t("conn.report", "Saved report (read only)"), "idle"],
+  unavailable: [t("conn.unavailable", "KiCad unavailable"), "bad"],
+});
 
 /** What the always-visible connection badge shows. `stream` is the state of the event stream. */
 export function connectionView(info, stream) {
-  if (stream === "signed_out") return { label: "Signed out", level: "bad", detail: "This window's login was ended in Active logins. Start again from KiCad or run copperlint app." };
-  if (stream === "expired") return { label: "Login expired", level: "bad", detail: "Start again from KiCad or run copperlint app." };
-  if (stream === "gone") return { label: "Daemon stopped", level: "bad", detail: "The copperlint daemon is not running." };
+  if (stream === "signed_out") return { label: t("conn.signed-out", "Signed out"), level: "bad", detail: t("conn.signed-out-detail", "This window's login was ended in Active logins. Start again from KiCad or run copperlint app.") };
+  if (stream === "expired") return { label: t("conn.expired", "Login expired"), level: "bad", detail: t("conn.expired-detail", "Start again from KiCad or run copperlint app.") };
+  if (stream === "gone") return { label: t("conn.gone", "Daemon stopped"), level: "bad", detail: t("conn.gone-detail", "The copperlint daemon is not running.") };
   const lost = stream === "lost" || stream === "connecting";
-  if (!info) return { label: lost ? "Connecting to copperlint" : "No session", level: lost ? "warn" : "idle", detail: "" };
-  const [label, level] = CONNECTION[info.connection] ?? [String(info.connection ?? "unknown"), "warn"];
+  if (!info) return { label: lost ? t("conn.connecting", "Connecting to copperlint") : t("conn.no-session", "No session"), level: lost ? "warn" : "idle", detail: "" };
+  const [label, level] = connectionTable()[info.connection] ?? [String(info.connection ?? t("conn.unknown", "unknown")), "warn"];
   const parts = [];
-  if (lost) parts.push("event stream lost, reconnecting");
-  if (info.agents?.paused) parts.push("agents paused");
-  if (info.agents?.escalated) parts.push("agent escalated");
-  if (info.queued_commands) parts.push(`${info.queued_commands} queued`);
-  if (info.base_file_changed) parts.push("board file changed on disk");
+  if (lost) parts.push(t("conn.stream-lost", "event stream lost, reconnecting"));
+  if (info.agents?.paused) parts.push(t("conn.agents-paused", "agents paused"));
+  if (info.agents?.escalated) parts.push(t("conn.agent-escalated", "agent escalated"));
+  if (info.queued_commands) parts.push(t("conn.queued", "{n} queued", { n: info.queued_commands }));
+  if (info.base_file_changed) parts.push(t("conn.file-changed", "board file changed on disk"));
   return { label, level: lost && level === "ok" ? "warn" : level, detail: parts.join(", ") };
 }
 
@@ -77,9 +78,9 @@ export function trendSeries(points) {
 }
 
 export function trendLabel(points) {
-  if (!points.length) return "No history yet";
+  if (!points.length) return t("trend.none", "No history yet");
   const a = points[0], b = points[points.length - 1];
-  return `${points.length} points. HARD ${a.hard} to ${b.hard}, soft cost ${fmt(a.soft_cost, 2)} to ${fmt(b.soft_cost, 2)}`;
+  return t("trend.label", "{n} points. HARD {hard0} to {hard1}, soft cost {soft0} to {soft1}", { n: points.length, hard0: a.hard, hard1: b.hard, soft0: fmt(a.soft_cost, 2), soft1: fmt(b.soft_cost, 2) });
 }
 
 // ---- violations ----------------------------------------------------------------------------------------
@@ -101,12 +102,12 @@ export const excess = (v) => (typeof v.measured === "number" && typeof v.limit =
 export const costOf = (v) => (v.tier === "HARD" ? v.magnitude_mm : v.cost) ?? 0;
 
 export const COLUMNS = [
-  { key: "tier", label: "Tier", get: (v) => v.tier },
-  { key: "rule", label: "Rule", get: (v) => v.rule },
-  { key: "priority", label: "Prio", get: (v) => v.priority || "" },
-  { key: "refs", label: "Refs", get: (v) => (v.refs || []).join(", ") },
-  { key: "excess", label: "Measured / limit", get: excess, num: true },
-  { key: "cost", label: "Cost", get: costOf, num: true },
+  { key: "tier", get label() { return t("list.col.tier", "Tier"); }, get: (v) => v.tier },
+  { key: "rule", get label() { return t("list.col.rule", "Rule"); }, get: (v) => v.rule },
+  { key: "priority", get label() { return t("list.col.prio", "Prio"); }, get: (v) => v.priority || "" },
+  { key: "refs", get label() { return t("list.col.refs", "Refs"); }, get: (v) => (v.refs || []).join(", ") },
+  { key: "excess", get label() { return t("list.col.excess", "Measured / limit"); }, get: excess, num: true },
+  { key: "cost", get label() { return t("list.col.cost", "Cost"); }, get: costOf, num: true },
 ];
 
 /** Stable sort; `key` "default" keeps report order. dir: 1 ascending, -1 descending. */
@@ -148,7 +149,7 @@ const no = (reason) => ({ enabled: false, reason });
 
 /** Which controls are usable, with the reason a disabled one shows. `ctx.selection`: number of selected ids/refs. */
 export function controlsState(info, ctx = {}) {
-  const none = no("No session open");
+  const none = no(t("ctl.no-session", "No session open"));
   const keys = [
     "select", "pause", "resume", "commit", "rollback", "revert", "lock", "release", "releaseAll", "lint", "drc",
     "overlayToggle", "overlayRefresh", "overlayClear", "overlayLayer", "export", "reload",
@@ -159,27 +160,32 @@ export function controlsState(info, ctx = {}) {
   const live = mode === "live";
   const reachable = live && (conn === "connected" || conn === "busy");
   const readOnly = mode === "report";
-  const why = (s) => (live ? `KiCad is ${conn === "no_board" ? "showing no board" : conn}` : s);
+  const why = (s) => (live ? (conn === "no_board" ? t("ctl.kicad-no-board", "KiCad is showing no board") : t("ctl.kicad-is", "KiCad is {state}", { state: conn })) : s);
+  const needsLive = t("ctl.needs-live", "Needs a live KiCad session");
+  const readOnlyWhy = t("ctl.read-only", "Read-only report");
+  const noHeld = t("ctl.no-held", "No held parts");
+  const noTxn = t("ctl.no-txn", "No open transaction");
+  const offlineOnly = t("ctl.offline-only", "Offline sessions only");
   const txn = info.txn && info.txn.state === "open" ? info.txn : null;
   const hasSel = (ctx.selection ?? 0) > 0;
   return {
-    select: reachable ? yes : no(live ? why("") : "Needs a live KiCad session"),
-    pause: readOnly ? no("Read-only report") : info.agents?.paused ? no("Already paused") : yes,
-    resume: readOnly ? no("Read-only report") : info.agents?.paused || info.agents?.escalated ? yes : no("Agents are not paused"),
-    commit: txn ? yes : no("No open transaction"),
-    rollback: txn ? yes : no("No open transaction"),
-    revert: !live ? no("Needs a live KiCad session") : !(info.checkpoints || []).length ? no("No checkpoints yet") : yes,
-    lock: readOnly ? no("Read-only report") : !hasSel ? no("Select parts first") : yes,
-    release: readOnly ? no("Read-only report") : !(info.board?.held > 0) ? no("No held parts") : !hasSel ? no("Select the held parts first") : yes,
-    releaseAll: readOnly ? no("Read-only report") : !(info.board?.held > 0) ? no("No held parts") : yes,
-    lint: readOnly ? no("Read-only report") : yes,
-    drc: readOnly ? no("Read-only report") : info.drc?.state === "running" ? no("DRC is running") : yes,
-    overlayToggle: reachable ? yes : no(live ? why("") : "Needs a live KiCad session"),
-    overlayRefresh: reachable ? yes : no(live ? why("") : "Needs a live KiCad session"),
-    overlayClear: reachable ? yes : no(live ? why("") : "Needs a live KiCad session"),
-    overlayLayer: live ? yes : no("Needs a live KiCad session"),
-    export: mode === "offline" ? yes : no("Offline sessions only"),
-    reload: mode === "offline" ? yes : no("Offline sessions only"),
+    select: reachable ? yes : no(live ? why("") : needsLive),
+    pause: readOnly ? no(readOnlyWhy) : info.agents?.paused ? no(t("ctl.already-paused", "Already paused")) : yes,
+    resume: readOnly ? no(readOnlyWhy) : info.agents?.paused || info.agents?.escalated ? yes : no(t("ctl.not-paused", "Agents are not paused")),
+    commit: txn ? yes : no(noTxn),
+    rollback: txn ? yes : no(noTxn),
+    revert: !live ? no(needsLive) : !(info.checkpoints || []).length ? no(t("ctl.no-checkpoints", "No checkpoints yet")) : yes,
+    lock: readOnly ? no(readOnlyWhy) : !hasSel ? no(t("ctl.select-parts", "Select parts first")) : yes,
+    release: readOnly ? no(readOnlyWhy) : !(info.board?.held > 0) ? no(noHeld) : !hasSel ? no(t("ctl.select-held", "Select the held parts first")) : yes,
+    releaseAll: readOnly ? no(readOnlyWhy) : !(info.board?.held > 0) ? no(noHeld) : yes,
+    lint: readOnly ? no(readOnlyWhy) : yes,
+    drc: readOnly ? no(readOnlyWhy) : info.drc?.state === "running" ? no(t("ctl.drc-running", "DRC is running")) : yes,
+    overlayToggle: reachable ? yes : no(live ? why("") : needsLive),
+    overlayRefresh: reachable ? yes : no(live ? why("") : needsLive),
+    overlayClear: reachable ? yes : no(live ? why("") : needsLive),
+    overlayLayer: live ? yes : no(needsLive),
+    export: mode === "offline" ? yes : no(offlineOnly),
+    reload: mode === "offline" ? yes : no(offlineOnly),
   };
 }
 
@@ -215,37 +221,37 @@ export function logLine(type, d) {
   const who = d.actor ? `${d.actor} ` : "";
   switch (type) {
     case "step":
-      return `${who}step: ${clip(d.message) || "(no message)"}${d.moved_refs?.length ? ` [${d.moved_refs.join(", ")}]` : ""}`;
+      return who + t("log.step", "step: {message}{moved}", { message: clip(d.message) || t("log.no-message", "(no message)"), moved: d.moved_refs?.length ? ` [${d.moved_refs.join(", ")}]` : "" });
     case "txn":
-      return `transaction ${d.id ?? ""} ${d.state}${d.owner ? ` (${d.owner})` : ""}${d.hard_before != null ? `, HARD ${d.hard_before} to ${d.hard_after ?? "?"}` : ""}`;
+      return t("log.txn", "transaction {id} {state}{owner}{hard}", { id: d.id ?? "", state: d.state, owner: d.owner ? ` (${d.owner})` : "", hard: d.hard_before != null ? t("log.txn-hard", ", HARD {before} to {after}", { before: d.hard_before, after: d.hard_after ?? "?" }) : "" });
     case "user_changes":
-      return `you moved ${(d.moved_refs || []).join(", ") || "parts"}${d.newly_held_refs?.length ? `; now held: ${d.newly_held_refs.join(", ")}` : ""}`;
+      return t("log.user-moved", "you moved {refs}{held}", { refs: (d.moved_refs || []).join(", ") || t("log.parts", "parts"), held: d.newly_held_refs?.length ? t("log.now-held", "; now held: {refs}", { refs: d.newly_held_refs.join(", ") }) : "" });
     case "revert_detected":
-      return `undo detected: board equals checkpoint ${d.checkpoint}${d.label ? ` (${clip(d.label, 60)})` : ""}`;
+      return t("log.undo", "undo detected: board equals checkpoint {checkpoint}{label}", { checkpoint: d.checkpoint, label: d.label ? ` (${clip(d.label, 60)})` : "" });
     case "command":
-      return `queued command ${d.n} ${d.status}${d.error ? `: ${clip(d.error)}` : ""}`;
+      return t("log.command", "queued command {n} {status}{error}", { n: d.n, status: d.status, error: d.error ? `: ${clip(d.error)}` : "" });
     case "agents":
-      return d.paused ? "agents paused" : d.escalated ? `agent escalated${d.reason ? `: ${clip(d.reason)}` : ""}` : "agents resumed";
+      return d.paused ? t("log.agents-paused", "agents paused") : d.escalated ? t("log.agent-escalated", "agent escalated{reason}", { reason: d.reason ? `: ${clip(d.reason)}` : "" }) : t("log.agents-resumed", "agents resumed");
     case "job":
-      return `job ${d.job} (${d.kind}) ${d.status}`;
+      return t("log.job", "job {job} ({kind}) {status}", { job: d.job, kind: d.kind, status: d.status });
     case "checkpoint_request":
-      return `${d.actor || "agent"} asks for a decision: ${clip(d.message)}`;
+      return t("log.asks", "{actor} asks for a decision: {message}", { actor: d.actor || t("log.agent", "agent"), message: clip(d.message) });
     case "file_changed":
-      return `${d.path_kind} file changed on disk`;
+      return t("log.file-changed", "{kind} file changed on disk", { kind: d.path_kind });
     case "copper_changed": {
       const c = d.counts || {};
-      return `you edited copper or the outline (${c.tracks ?? 0} tracks, ${c.vias ?? 0} vias, ${c.zones ?? 0} zones); linting again`;
+      return t("log.copper", "you edited copper or the outline ({tracks} tracks, {vias} vias, {zones} zones); linting again", { tracks: c.tracks ?? 0, vias: c.vias ?? 0, zones: c.zones ?? 0 });
     }
     case "overlays":
-      return `overlays on ${d.layer ?? "no layer"}: ${d.count}${d.stale ? " (stale)" : ""}`;
+      return t("log.overlays", "overlays on {layer}: {count}{stale}", { layer: d.layer ?? t("log.no-layer", "no layer"), count: d.count, stale: d.stale ? ` ${t("log.stale", "(stale)")}` : "" });
     case "connection":
-      return `KiCad ${d.state}${d.detail ? `: ${clip(d.detail)}` : ""}`;
+      return t("log.connection", "KiCad {state}{detail}", { state: d.state, detail: d.detail ? `: ${clip(d.detail)}` : "" });
     case "resync":
-      return "event history was too old; reloaded";
+      return t("log.resync", "event history was too old; reloaded");
     case "login":
-      return `window login ${d.id} started (${loginOrigin(d.origin)})`;
+      return t("log.login", "window login {id} started ({origin})", { id: d.id, origin: loginOrigin(d.origin) });
     case "login_revoked":
-      return `window login ${d.login} ended${d.reason ? ` (${clip(d.reason, 80)})` : ""}`;
+      return t("log.login-ended", "window login {id} ended{reason}", { id: d.login, reason: d.reason ? ` (${clip(d.reason, 80)})` : "" });
     default:
       return null;
   }
@@ -305,14 +311,14 @@ export function reduce(model, type, d, now = "") {
       if (mine) effects.push("state", "report", "history");
       break;
     case "revert_detected":
-      if (mine) effects.push("state", "toast:KiCad undo detected: the board matches an earlier checkpoint.");
+      if (mine) effects.push("state", `toast:${t("toast.undo", "KiCad undo detected: the board matches an earlier checkpoint.")}`);
       break;
     case "txn":
       if (info) {
         info.txn = d.state === "open" ? { id: d.id, owner: d.owner, steps: info.txn?.steps ?? 0, state: "open" } : null;
       }
       effects.push("state");
-      if (d.state === "rolled_back") effects.push("toast:Transaction rolled back (HARD count rose).");
+      if (d.state === "rolled_back") effects.push(`toast:${t("toast.rolled-back", "Transaction rolled back (HARD count rose).")}`);
       break;
     case "step":
       if (info?.txn) info.txn.steps = (info.txn.steps ?? 0) + 1;
@@ -332,7 +338,7 @@ export function reduce(model, type, d, now = "") {
       if (d.kind === "drc" && d.status === "done" && mine) effects.push("state", "report", "flow");
       if (d.kind === "place" && mine && d.status !== "running") effects.push("state", "report", "board", "history", "flow");
       if (d.kind === "assembly" && mine) effects.push("assembly");
-      if (d.kind === "place" && mine && d.status === "failed") effects.push(`toast:The placer failed; open the Flow tab or the log for the reason`);
+      if (d.kind === "place" && mine && d.status === "failed") effects.push(`toast:${t("toast.placer-failed", "The placer failed; open the Flow tab or the log for the reason")}`);
       break;
     case "flow":
       if (mine) effects.push("flow");
@@ -344,7 +350,7 @@ export function reduce(model, type, d, now = "") {
     case "command": {
       const label = model.queued[d.n];
       delete model.queued[d.n];
-      effects.push(`toast:${label || `Command ${d.n}`} ${d.status}${d.error ? `: ${clip(d.error)}` : ""}`, "state");
+      effects.push(`toast:${t("toast.command", "{label} {status}{error}", { label: label || t("toast.command-n", "Command {n}", { n: d.n }), status: d.status, error: d.error ? `: ${clip(d.error)}` : "" })}`, "state");
       break;
     }
     case "checkpoint_request":
@@ -611,52 +617,54 @@ export function conditionOf(v, meta) {
 // ---- misc ----------------------------------------------------------------------------------------------
 
 export function errorText(err) {
-  if (!err) return "Request failed";
-  const base = err.message || err.code || "Request failed";
+  if (!err) return t("common.request-failed", "Request failed");
+  const base = err.message || err.code || t("common.request-failed", "Request failed");
   return err.code && !base.includes(err.code) ? `${base} (${err.code})` : base;
 }
 
 export function resultText(kind, res) {
-  if (res?.queued) return `Queued behind a busy KiCad (command ${res.command})`;
+  if (res?.queued) return t("result.queued", "Queued behind a busy KiCad (command {command})", { command: res.command });
   switch (kind) {
     case "commit":
     case "rollback":
     case "revert": {
-      if (res?.rollback) return `HARD count rose (${res.hard_before} to ${res.hard_after}): rolled back`;
-      if (res?.committed === false) return "Nothing to commit";
+      if (res?.rollback) return t("result.hard-rose", "HARD count rose ({before} to {after}): rolled back", { before: res.hard_before, after: res.hard_after });
+      if (res?.committed === false) return t("result.nothing-to-commit", "Nothing to commit");
       const delta = res?.hard_before != null ? ` (HARD ${res.hard_before} to ${res.hard_after})` : "";
-      return `${kind === "commit" ? "Committed" : kind === "rollback" ? "Rolled back" : "Reverted"}${delta}`;
+      if (kind === "commit") return t("result.committed", "Committed{delta}", { delta });
+      return kind === "rollback" ? t("result.rolled-back", "Rolled back{delta}", { delta }) : t("result.reverted", "Reverted{delta}", { delta });
     }
     case "select":
-      return res?.selected?.length ? `Selected ${res.selected.length} in KiCad${res.zoomed ? " and zoomed" : ""}` : "Nothing matched in KiCad";
+      if (!res?.selected?.length) return t("result.select-none", "Nothing matched in KiCad");
+      return res.zoomed ? t("result.selected-zoomed", "Selected {n} in KiCad and zoomed", { n: res.selected.length }) : t("result.selected", "Selected {n} in KiCad", { n: res.selected.length });
     case "lock":
-      return "Locked";
+      return t("result.locked", "Locked");
     case "overlays":
-      return res?.note || "Done";
+      return res?.note || t("common.done", "Done");
     case "release":
-      return `Released ${res?.released?.length ?? res?.released ?? 0} hold(s)`;
+      return t("result.released", "Released {n} hold(s)", { n: res?.released?.length ?? res?.released ?? 0 });
     case "releaseAll":
-      return `Released all holds (${res?.released?.length ?? 0} part(s))`;
+      return t("result.released-all", "Released all holds ({n} part(s))", { n: res?.released?.length ?? 0 });
     case "bulk":
-      return res?.decision === "hold" ? `Holding ${res.count} part(s)` : `${res?.count ?? 0} part(s) left movable`;
+      return res?.decision === "hold" ? t("result.holding", "Holding {n} part(s)", { n: res.count }) : t("result.movable", "{n} part(s) left movable", { n: res?.count ?? 0 });
     case "cancelJob":
-      return res?.status === "cancelled" ? `Cancelled ${res.job}; nothing was applied` : `${res?.job ?? "The job"} is ${res?.status ?? "not running"}`;
+      return res?.status === "cancelled" ? t("result.cancelled", "Cancelled {job}; nothing was applied", { job: res.job }) : t("result.job-status", "{job} is {status}", { job: res?.job ?? t("result.the-job", "The job"), status: res?.status ?? t("result.not-running", "not running") });
     case "place":
-      return res?.job ? `Placer started (${res.job}); the result arrives as one undoable step` : "Done";
+      return res?.job ? t("result.placer-started", "Placer started ({job}); the result arrives as one undoable step", { job: res.job }) : t("common.done", "Done");
     case "skip":
-      return "Flow updated";
+      return t("result.flow-updated", "Flow updated");
     case "asmStep":
       return asmStepText(res);
     case "asmPlan":
-      return res?.written === false ? (res?.diff ? "Checked: nothing was written" : "Nothing changed") : "Plan saved";
+      return res?.written === false ? (res?.diff ? t("result.plan-checked", "Checked: nothing was written") : t("result.plan-unchanged", "Nothing changed")) : t("result.plan-saved", "Plan saved");
     case "asmReview":
-      return reviewOf(res?.review).state === "reviewed" ? "Marked as reviewed" : "Review skipped";
+      return reviewOf(res?.review).state === "reviewed" ? t("result.reviewed", "Marked as reviewed") : t("result.review-skipped", "Review skipped");
     case "asmOverlays":
-      return res?.note || (res?.created !== undefined ? `Drew ${res.created} assembly shape(s) in KiCad` : `Cleared ${res?.deleted ?? 0} assembly shape(s)`);
+      return res?.note || (res?.created !== undefined ? t("result.drew", "Drew {n} assembly shape(s) in KiCad", { n: res.created }) : t("result.cleared", "Cleared {n} assembly shape(s)", { n: res?.deleted ?? 0 }));
     case "stop":
-      return "copperlint is stopping. Start it again with the copperlint button in KiCad.";
+      return t("result.stopping", "copperlint is stopping. Start it again with the copperlint button in KiCad.");
     default:
-      return "Done";
+      return t("common.done", "Done");
   }
 }
 
@@ -669,7 +677,9 @@ export function bulkBanner(info) {
   const when = pb.at ? ` (${String(pb.at).slice(11, 19) || pb.at})` : "";
   return {
     count,
-    text: `${count} part${count === 1 ? "" : "s"} changed in KiCad at once${when}: Update PCB from Schematic, or a move of many parts. copperlint will not move them until you decide. Hold them so they stay where they are, or leave them movable?`,
+    text: count === 1
+      ? t("bulk.text-one", "1 part changed in KiCad at once{when}: Update PCB from Schematic, or a move of many parts. copperlint will not move them until you decide. Hold them so they stay where they are, or leave them movable?", { when })
+      : t("bulk.text-many", "{count} parts changed in KiCad at once{when}: Update PCB from Schematic, or a move of many parts. copperlint will not move them until you decide. Hold them so they stay where they are, or leave them movable?", { count, when }),
     refs: refs.slice(0, 20),
     more: Math.max(0, refs.length - 20),
   };
@@ -682,20 +692,17 @@ export function sessionFromSearch(search) {
 
 export function sessionLabel(info) {
   const b = info.board || {};
-  return `${info.session} ${b.name || "board"} (${info.mode})`;
+  return `${info.session} ${b.name || t("session.board", "board")} (${info.mode})`;
 }
 
 // ---- window logins ---------------------------------------------------------------------------------------
 
-const LOGIN_ORIGINS = {
-  "daemon-opened": "opened by copperlint",
-  "window-link": "link for another browser",
-  console: "link from the daemon console",
-};
-
 /** How a login's one-time link reached its browser, in words. */
 export function loginOrigin(origin) {
-  return LOGIN_ORIGINS[origin] ?? String(origin ?? "unknown");
+  if (origin === "daemon-opened") return t("logins.origin.daemon", "opened by copperlint");
+  if (origin === "window-link") return t("logins.origin.link", "link for another browser");
+  if (origin === "console") return t("logins.origin.console", "link from the daemon console");
+  return String(origin ?? t("logins.origin.unknown", "unknown"));
 }
 
 /** Hours and minutes of an ISO time in the browser's time zone ("14:02"), or "-". */
@@ -708,7 +715,7 @@ export function loginTime(iso) {
 /** The non-blocking notice for a login another browser just made; null for this window's own login. */
 export function loginNotice(d, me) {
   if (!d || !d.id || d.id === me) return null;
-  return { id: d.id, text: `New window login ${d.id}, ${loginTime(d.started)} (${loginOrigin(d.origin)}). If you did not open it, sign it out.` };
+  return { id: d.id, text: t("logins.notice", "New window login {id}, {time} ({origin}). If you did not open it, sign it out.", { id: d.id, time: loginTime(d.started), origin: loginOrigin(d.origin) }) };
 }
 
 /** Rows of the Active logins list, newest first; `me` is this window's login id. */
@@ -719,7 +726,7 @@ export function loginRows(list, me) {
       id: l.id,
       mine: l.id === me,
       cells: [
-        l.id === me ? `${l.id} (this window)` : l.id,
+        l.id === me ? t("logins.this-window", "{id} (this window)", { id: l.id }) : l.id,
         loginOrigin(l.origin),
         `${loginTime(l.started)}${l.session ? `, ${l.session}` : ""}`,
         loginTime(l.last_seen),
@@ -750,14 +757,14 @@ export function overlayLayerOptions(info) {
 
 // ---- flow: schematic to placed board ---------------------------------------------------------------------
 
-const FLOW_STATUS = {
-  done: ["Done", "ok"],
-  todo: ["To do", "warn"],
-  optional: ["Optional", "idle"],
-  waiting: ["Waiting", "idle"],
-  skipped: ["Skipped", "idle"],
-};
-const FLOW_OPS = { place: "placer", drc: "drc" };
+const flowStatus = () => ({
+  done: [t("common.done", "Done"), "ok"],
+  todo: [t("flow.status.todo", "To do"), "warn"],
+  optional: [t("flow.status.optional", "Optional"), "idle"],
+  waiting: [t("flow.status.waiting", "Waiting"), "idle"],
+  skipped: [t("flow.status.skipped", "Skipped"), "idle"],
+});
+const flowOp = (op) => (op === "place" ? t("flow.op.placer", "placer") : op === "drc" ? t("flow.op.drc", "drc") : op);
 
 /** What copying an action puts on the clipboard: the command, or how to start the prompt or tool. */
 export function flowCopyText(a) {
@@ -787,18 +794,26 @@ export function chatExtras({ role, provider, jobCap, think, showDefault, maxStep
   return out;
 }
 
-const CHAT_ROLE_LABELS = {
-  placer: "Placer: fix the lint report in undoable steps",
-  planner: "Planner: propose cited design intent",
-  flow: "Flow: schematic to placed board",
-  ask: "Ask only: no board changes",
-  assembler: "Assembler: answer the assembly steps one by one",
-};
+const chatRoleLabels = () => ({
+  placer: t("chat.role.placer", "Placer: fix the lint report in undoable steps"),
+  planner: t("chat.role.planner", "Planner: propose cited design intent"),
+  flow: t("chat.role.flow", "Flow: schematic to placed board"),
+  ask: t("chat.role.ask", "Ask only: no board changes"),
+  assembler: t("chat.role.assembler", "Assembler: answer the assembly steps one by one"),
+});
+const roleName = (role) => ({
+  placer: t("chat.role-name.placer", "placer"),
+  planner: t("chat.role-name.planner", "planner"),
+  flow: t("chat.role-name.flow", "flow"),
+  ask: t("chat.role-name.ask", "ask"),
+  assembler: t("chat.role-name.assembler", "assembler"),
+})[role] ?? role;
 
 /** The role select's options from the daemon's role list (`[]`/missing: the five the window knows). */
 export function chatRoleOptions(roles) {
-  const list = Array.isArray(roles) && roles.length ? roles.filter((r) => typeof r === "string") : Object.keys(CHAT_ROLE_LABELS);
-  return list.map((value) => ({ value, label: CHAT_ROLE_LABELS[value] ?? value }));
+  const labels = chatRoleLabels();
+  const list = Array.isArray(roles) && roles.length ? roles.filter((r) => typeof r === "string") : Object.keys(labels);
+  return list.map((value) => ({ value, label: labels[value] ?? value }));
 }
 
 const RUN_STOPPED = ["waiting_person", "paused", "stopped"];
@@ -816,16 +831,21 @@ export function chatRunButtons(info) {
   // `person`: the run waits for you, so the window first sends copperlint's pick for that step as your own answer
   // (the window-only step route), then tells the run to go on; the chat itself never answers for a person
   const atPerson = run.state === "waiting_person";
-  if (idle && (RUN_STOPPED.includes(run.state) || run.state === "blocked")) out.push({ action: "resume", label: "Resume", title: "Read the step again and go on" });
-  if (idle && atPerson) out.push({ action: "decide", person: true, label: "Let copperlint decide this step", title: "Copperlint's pick for this step, sent as your answer" });
+  if (idle && (RUN_STOPPED.includes(run.state) || run.state === "blocked")) out.push({ action: "resume", label: t("chat.run.resume", "Resume"), title: t("chat.run.resume-title", "Read the step again and go on") });
+  if (idle && atPerson) out.push({ action: "decide", person: true, label: t("chat.run.decide", "Let copperlint decide this step"), title: t("chat.run.decide-title", "Copperlint's pick for this step, sent as your answer") });
   if (idle && RUN_STOPPED.includes(run.state)) {
-    out.push({ action: "decide_rest", person: atPerson, label: "Let copperlint decide the rest", title: atPerson ? "Copperlint's pick for this step as your answer, then the default policy answers the steps after it" : "The default policy answers every remaining step" });
+    out.push({ action: "decide_rest", person: atPerson, label: t("chat.run.decide-rest", "Let copperlint decide the rest"), title: atPerson ? t("chat.run.decide-rest-person", "Copperlint's pick for this step as your answer, then the default policy answers the steps after it") : t("chat.run.decide-rest-title", "The default policy answers every remaining step") });
   }
-  if (run.state !== "done") out.push(run.policy_mode ? { action: "model", label: "Back to model", title: "The model answers the steps again" } : { action: "policy", label: "Switch to policy", title: "The default policy answers the next steps instead of the model" });
+  if (run.state !== "done") out.push(run.policy_mode ? { action: "model", label: t("chat.run.back", "Back to model"), title: t("chat.run.back-title", "The model answers the steps again") } : { action: "policy", label: t("chat.run.policy", "Switch to policy"), title: t("chat.run.policy-title", "The default policy answers the next steps instead of the model") });
   return out;
 }
 
-const BY_TEXT = { model: "the model", policy: "copperlint's policy", "policy:invalid": "copperlint's policy (the model's answer was not valid)", person: "you" };
+const answeredBy = (by) => ({
+  model: t("chat.by.model", "answered by the model"),
+  policy: t("chat.by.policy", "answered by copperlint's policy"),
+  "policy:invalid": t("chat.by.policy-invalid", "answered by copperlint's policy (the model's answer was not valid)"),
+  person: t("chat.by.person", "answered by you"),
+})[by];
 
 /**
  * A `step` chat item (role "step") as a view: kind `step` (a decided step) or `needs_person` (waiting for you).
@@ -837,7 +857,7 @@ export function chatStepView(m) {
   const label = m.kind === "needs_person" && cl.label ? `"${clipLabel(cl.label)}"` : cl.label;
   const where = cl.label && cl.label !== cl.id ? `${label} (${cl.id})` : cl.id || label || "";
   // `n` is the chat's message number; the step number is `step_n` (left out when the item has none)
-  const prog = Number.isFinite(m.step_n) ? (Number.isFinite(m.of) ? `Step ${m.step_n} of ${m.of}` : `Step ${m.step_n}`) : "Step";
+  const prog = Number.isFinite(m.step_n) ? (Number.isFinite(m.of) ? t("chat.step-of", "Step {n} of {of}", { n: m.step_n, of: m.of }) : t("chat.step-n", "Step {n}", { n: m.step_n })) : t("chat.step", "Step");
   const menu = (m.menu || []).map((x) => ({ i: x.i, text: plainOption(x.text), chosen: m.kind === "step" && x.i === m.choice, isDefault: x.i === m.default }));
   const out = {
     kind: m.kind, title: `${prog}${m.phase ? `, ${m.phase}` : ""}${where ? `: ${where}` : ""}`, stepId: m.step_id ?? "", menu,
@@ -845,12 +865,12 @@ export function chatStepView(m) {
   };
   if (m.kind === "needs_person") return out;
   out.by = m.by ?? "";
-  out.byText = BY_TEXT[m.by] ? `answered by ${BY_TEXT[m.by]}` : m.by ? `answered by ${m.by}` : "";
-  if (m.requested_by === "person" && out.byText) out.byText += ", requested by the person";
+  out.byText = answeredBy(m.by) ?? (m.by ? t("chat.by.other", "answered by {name}", { name: m.by }) : "");
+  if (m.requested_by === "person" && out.byText) out.byText += `, ${t("chat.requested-by-person", "requested by the person")}`;
   out.reply = typeof m.reply === "string" ? m.reply : "";
   out.result = m.result ? String(m.result).replace(/_/g, " ") : "";
   if (Number.isFinite(m.hard_before) && Number.isFinite(m.hard_after)) out.hard = `HARD ${m.hard_before} -> ${m.hard_after}`;
-  if (m.local && typeof m.local === "object") out.local = `local HARD ${m.local.hard ?? "?"}, soft ${fmt(m.local.soft ?? 0, 2)}`;
+  if (m.local && typeof m.local === "object") out.local = t("chat.local", "local HARD {hard}, soft {soft}", { hard: m.local.hard ?? "?", soft: fmt(m.local.soft ?? 0, 2) });
   out.invalid = m.invalid ?? 0;
   return out;
 }
@@ -889,7 +909,7 @@ export function personAnswers(m) {
     if (typeof m.plan_hash === "string" && m.plan_hash) body.expected_plan_hash = m.plan_hash;
     if (typeof m.card_id === "string" && m.card_id) body.expected_card = m.card_id;
     const isDefault = x.i === m.default;
-    out.push({ i: x.i, label: `${plainOption(x.text)}${isDefault ? " (copperlint's pick)" : ""}`, isDefault, body });
+    out.push({ i: x.i, label: `${plainOption(x.text)}${isDefault ? ` ${t("chat.pick-suffix", "(copperlint's pick)")}` : ""}`, isDefault, body });
   }
   return out;
 }
@@ -917,14 +937,14 @@ const STALE_ANSWER = ["stale_step", "stale_plan", "stale_state"];
 export function personAnswerError(err) {
   const text = errorText(err);
   if (!STALE_ANSWER.includes(err?.code)) return { text, stale: false };
-  return { text: `${text} The chat shows the current card.`, stale: true };
+  return { text: `${text} ${t("chat.stale-card", "The chat shows the current card.")}`, stale: true };
 }
 
 /** The extra line a notice of an assembler run carries (`kind` plan_changed ...), or "". */
 export function chatNoticeExtra(m) {
   if (m.kind === "plan_changed") {
     const bit = (h) => (typeof h === "string" ? h.replace(/^sha256:/, "").slice(0, 8) : "?");
-    return `plan ${bit(m.plan_hash_before)} -> ${bit(m.plan_hash_after)}${m.by ? `, by ${m.by}` : ""}${m.tool ? ` (${m.tool})` : ""}`;
+    return t("chat.plan-changed", "plan {before} -> {after}{by}{tool}", { before: bit(m.plan_hash_before), after: bit(m.plan_hash_after), by: m.by ? t("chat.plan-by", ", by {name}", { name: m.by }) : "", tool: m.tool ? ` (${m.tool})` : "" });
   }
   return "";
 }
@@ -952,9 +972,9 @@ export function flowView(flow, { name = "", running = {} } = {}) {
   const cur = flow.stages.find((s) => s.id === flow.current);
   return {
     current: flow.current ?? null,
-    next: cur ? `Next: ${cur.title}. ${cur.summary}` : flow.next,
+    next: cur ? t("flow.next", "Next: {title}. {summary}", { title: cur.title, summary: cur.summary }) : flow.next,
     stages: flow.stages.map((st, i) => {
-      const [label, level] = FLOW_STATUS[st.status] ?? [String(st.status), "idle"];
+      const [label, level] = flowStatus()[st.status] ?? [String(st.status), "idle"];
       const sk = st.skipped;
       const actions = st.actions || [];
       return {
@@ -966,15 +986,15 @@ export function flowView(flow, { name = "", running = {} } = {}) {
         level,
         summary: st.summary,
         current: st.id === flow.current,
-        needs: st.needs?.length ? `Waits for: ${st.needs.map((n) => titles[n] ?? n).join(", ")}` : "",
-        skippedText: sk ? `Skipped by ${sk.by} on ${String(sk.at).slice(0, 10)}${sk.note ? `: ${sk.note}` : ""}` : "",
+        needs: st.needs?.length ? t("flow.waits-for", "Waits for: {stages}", { stages: st.needs.map((n) => titles[n] ?? n).join(", ") }) : "",
+        skippedText: sk ? t("flow.skipped-by", "Skipped by {by} on {date}{note}", { by: sk.by, date: String(sk.at).slice(0, 10), note: sk.note ? `: ${sk.note}` : "" }) : "",
         skip: st.skippable && st.status !== "done" && st.status !== "skipped"
-          ? { enabled: !!who, reason: who ? "" : "Enter your name above first: a skip records who skipped" }
+          ? { enabled: !!who, reason: who ? "" : t("flow.skip-need-name", "Enter your name above first: a skip records who skipped") }
           : null,
         unskip: st.status === "skipped" && !!sk,
         buttons: actions.filter((a) => a.kind === "ui").map((a) => {
-          const busy = running[a.op === "place" ? "place" : a.op] ? `the ${FLOW_OPS[a.op] ?? a.op} is running` : "";
-          const blocked = st.status === "waiting" ? "an earlier stage comes first" : "";
+          const busy = running[a.op === "place" ? "place" : a.op] ? t("flow.op-running", "the {op} is running", { op: flowOp(a.op) }) : "";
+          const blocked = st.status === "waiting" ? t("flow.earlier-first", "an earlier stage comes first") : "";
           return { op: a.op, args: a.args || {}, label: a.label, enabled: !busy && !blocked, reason: busy || blocked };
         }),
         steps: actions.filter((a) => a.kind !== "ui").map((a) => ({
@@ -994,21 +1014,21 @@ export function flowView(flow, { name = "", running = {} } = {}) {
 const CHAT_ROLES_AVAILABLE = ["placer", "planner", "flow", "ask", "assembler"];
 const Q_WRITES_ROLES = ["placer", "flow"];
 const QUICK = {
-  missing: { label: "What is missing", text: "What does this board still need before placement? Do not change anything.", writes: false, roles: null },
-  datasheets: { label: "Which datasheets", text: "Which parts need a datasheet for layout limits, and which are stored? Do not change anything.", writes: false, roles: null },
-  plan: { label: "Plan this board", text: "Propose cited design intent for the key parts, one section at a time.", writes: true, roles: ["planner", "flow"] },
-  approve: { label: "What needs my approval", text: "List the proposed intent entries I still need to approve, most important first. Do not change anything.", writes: false, roles: null },
-  assemble: { label: "Assemble", text: "Assemble the board from the plan, step by step.", writes: true, roles: ["assembler"] },
-  assemble10: { label: "Assemble 10 steps", text: "Assemble 10 steps from the plan, then stop.", writes: true, roles: ["assembler"] },
-  asmPlan: { label: "Make an assembly plan", text: "Make an assembly plan: start from the proposal, nest functional blocks, order by criticality, add regions; say what you changed and why. Do not mark the review skipped unless I say so.", writes: true, roles: ["planner"] },
-  asmAuto: { label: "Assemble with the default policy", text: "Run the assembly with the default policy (assembly_step auto), wait for it, then tell me what was skipped and why.", writes: true, roles: Q_WRITES_ROLES },
-  place: { label: "Place the board", text: "Run the placer and let copperlint choose the mode, wait for it, then tell me the score and which parts are still off the board.", writes: true, roles: Q_WRITES_ROLES },
-  fixHard: { label: "Fix HARD", text: "Fix the HARD findings first, one small step at a time. Tell me the score before and after.", writes: true, roles: null },
-  polish: { label: "Place, then polish", text: "Run the placer and let copperlint choose the mode, wait for it, then fix what the lint report still shows.", writes: true, roles: Q_WRITES_ROLES },
-  edges: { label: "Edge connectors", text: "Which edge connectors are not on their edge yet, and what would fix them? Do not change anything.", writes: false, roles: null },
-  drc: { label: "Run DRC", text: "Run the KiCad DRC, wait for it, and summarise the errors that need me.", writes: false, roles: Q_WRITES_ROLES },
-  worst: { label: "Worst finding", text: "Which finding matters most on this board right now, and why? Do not change anything yet.", writes: false, roles: null },
-  where: { label: "Where are we", text: "Where does this board stand in the flow, and what is the next step for me?", writes: false, roles: null },
+  missing: { get label() { return t("chat.quick.missing", "What is missing"); }, text: "What does this board still need before placement? Do not change anything.", writes: false, roles: null },
+  datasheets: { get label() { return t("chat.quick.datasheets", "Which datasheets"); }, text: "Which parts need a datasheet for layout limits, and which are stored? Do not change anything.", writes: false, roles: null },
+  plan: { get label() { return t("chat.quick.plan", "Plan this board"); }, text: "Propose cited design intent for the key parts, one section at a time.", writes: true, roles: ["planner", "flow"] },
+  approve: { get label() { return t("chat.quick.approve", "What needs my approval"); }, text: "List the proposed intent entries I still need to approve, most important first. Do not change anything.", writes: false, roles: null },
+  assemble: { get label() { return t("chat.quick.assemble", "Assemble"); }, text: "Assemble the board from the plan, step by step.", writes: true, roles: ["assembler"] },
+  assemble10: { get label() { return t("chat.quick.assemble10", "Assemble 10 steps"); }, text: "Assemble 10 steps from the plan, then stop.", writes: true, roles: ["assembler"] },
+  asmPlan: { get label() { return t("chat.quick.asmplan", "Make an assembly plan"); }, text: "Make an assembly plan: start from the proposal, nest functional blocks, order by criticality, add regions; say what you changed and why. Do not mark the review skipped unless I say so.", writes: true, roles: ["planner"] },
+  asmAuto: { get label() { return t("chat.quick.asmauto", "Assemble with the default policy"); }, text: "Run the assembly with the default policy (assembly_step auto), wait for it, then tell me what was skipped and why.", writes: true, roles: Q_WRITES_ROLES },
+  place: { get label() { return t("chat.quick.place", "Place the board"); }, text: "Run the placer and let copperlint choose the mode, wait for it, then tell me the score and which parts are still off the board.", writes: true, roles: Q_WRITES_ROLES },
+  fixHard: { get label() { return t("chat.quick.fixhard", "Fix HARD"); }, text: "Fix the HARD findings first, one small step at a time. Tell me the score before and after.", writes: true, roles: null },
+  polish: { get label() { return t("chat.quick.polish", "Place, then polish"); }, text: "Run the placer and let copperlint choose the mode, wait for it, then fix what the lint report still shows.", writes: true, roles: Q_WRITES_ROLES },
+  edges: { get label() { return t("chat.quick.edges", "Edge connectors"); }, text: "Which edge connectors are not on their edge yet, and what would fix them? Do not change anything.", writes: false, roles: null },
+  drc: { get label() { return t("chat.quick.drc", "Run DRC"); }, text: "Run the KiCad DRC, wait for it, and summarise the errors that need me.", writes: false, roles: Q_WRITES_ROLES },
+  worst: { get label() { return t("chat.quick.worst", "Worst finding"); }, text: "Which finding matters most on this board right now, and why? Do not change anything yet.", writes: false, roles: null },
+  where: { get label() { return t("chat.quick.where", "Where are we"); }, text: "Where does this board stand in the flow, and what is the next step for me?", writes: false, roles: null },
 };
 const QUICK_BY_STAGE = {
   parts: ["missing"], outline: ["missing"], fab: ["datasheets"], datasheets: ["datasheets"], plan: ["plan"], approve: ["approve"],
@@ -1030,8 +1050,9 @@ export function chatQuick(flow, role = null, { report = false } = {}) {
     if (q.writes && (report || role === "ask")) continue;
     const start = role !== null && q.roles !== null && !q.roles.includes(role) ? q.roles[0] : null;
     if (start && !CHAT_ROLES_AVAILABLE.includes(start)) continue; // the role does not exist yet: no button
-    const art = /^[aeiou]/.test(start ?? "") ? "an" : "a";
-    out.push({ id, label: start ? `Start ${art} ${start} chat` : q.label, title: start ? `${q.label}: needs a ${start} chat` : q.text, text: q.text, writes: q.writes, start });
+    const startRole = roleName(start ?? "");
+    const startLabel = /^[aeiou]/.test(start ?? "") ? t("chat.quick.start-an", "Start an {role} chat", { role: startRole }) : t("chat.quick.start-a", "Start a {role} chat", { role: startRole });
+    out.push({ id, label: start ? startLabel : q.label, title: start ? t("chat.quick.needs", "{label}: needs a {role} chat", { label: q.label, role: startRole }) : q.text, text: q.text, writes: q.writes, start });
   }
   return out;
 }
@@ -1040,18 +1061,18 @@ export function chatQuick(flow, role = null, { report = false } = {}) {
 export function jobLine(job) {
   if (!job || (job.status !== "running" && job.status !== "queued")) return null;
   const p = job.progress || {};
-  const what = job.kind === "place" ? "Placer" : job.kind === "drc" ? "KiCad DRC" : job.kind === "assembly" ? "Assembly" : job.kind;
+  const what = job.kind === "place" ? t("job.placer", "Placer") : job.kind === "drc" ? t("job.drc", "KiCad DRC") : job.kind === "assembly" ? t("job.assembly", "Assembly") : job.kind;
   const bits = [];
-  if (p.stage) bits.push(p.stages ? `${p.stage} (${(p.stage_index ?? 0) + 1} of ${p.stages})` : p.stage);
-  if (p.candidates_max) bits.push(`${p.candidates_used ?? 0} of ${p.candidates_max} candidates`);
+  if (p.stage) bits.push(p.stages ? t("job.stage-of", "{stage} ({n} of {total})", { stage: p.stage, n: (p.stage_index ?? 0) + 1, total: p.stages }) : p.stage);
+  if (p.candidates_max) bits.push(t("job.candidates", "{used} of {max} candidates", { used: p.candidates_used ?? 0, max: p.candidates_max }));
   if (job.kind === "assembly") {
-    if (Number.isFinite(p.steps)) bits.push(`${p.steps} step${p.steps === 1 ? "" : "s"} done`);
-    if (Number.isFinite(p.n) && Number.isFinite(p.of) && p.of > 0) bits.push(`step ${p.n} of ${p.of}`);
+    if (Number.isFinite(p.steps)) bits.push(p.steps === 1 ? t("job.steps-one", "1 step done") : t("job.steps-many", "{n} steps done", { n: p.steps }));
+    if (Number.isFinite(p.n) && Number.isFinite(p.of) && p.of > 0) bits.push(t("job.step-of", "step {n} of {of}", { n: p.n, of: p.of }));
   }
   if (Number.isFinite(p.elapsed_s)) bits.push(`${Math.round(p.elapsed_s)} s`);
   let frac = p.candidates_max ? Math.min(1, (p.candidates_used ?? 0) / p.candidates_max) : null;
   if (frac === null && job.kind === "assembly" && Number.isFinite(p.n) && p.of > 0) frac = Math.min(1, p.n / p.of);
-  return { id: job.job, text: `${what} ${job.job} ${job.status}${bits.length ? `: ${bits.join(", ")}` : ""}`, fraction: frac, cancel: job.kind === "place" || job.kind === "assembly" };
+  return { id: job.job, text: t("job.line", "{what} {job} {status}{bits}", { what, job: job.job, status: job.status, bits: bits.length ? `: ${bits.join(", ")}` : "" }), fraction: frac, cancel: job.kind === "place" || job.kind === "assembly" };
 }
 
 /** The lines to draw for the running job ids, in id order; a job without a view yet counts as a placer job. */
@@ -1071,7 +1092,7 @@ export function lowMovable(info) {
   if (b.movable * 100 >= b.footprints * 10) return null;
   return {
     held: b.held ?? 0,
-    text: `Only ${b.movable} of ${b.footprints} parts can move: ${b.held ?? 0} held, ${b.locked ?? 0} locked in KiCad. Holds keep parts you moved by hand.`,
+    text: t("alert.low-movable", "Only {movable} of {total} parts can move: {held} held, {locked} locked in KiCad. Holds keep parts you moved by hand.", { movable: b.movable, total: b.footprints, held: b.held ?? 0, locked: b.locked ?? 0 }),
   };
 }
 
@@ -1124,24 +1145,24 @@ export function chatResultText(text, error) {
   try {
     out = JSON.parse(text);
   } catch {
-    return error ? "failed" : "done";
+    return error ? t("chat.result.failed", "failed") : t("chat.result.done", "done");
   }
-  if (!out || typeof out !== "object") return "done";
+  if (!out || typeof out !== "object") return t("chat.result.done", "done");
   if (out.error) return `${out.error.code}: ${out.error.message}`;
-  if (out.dropped) return "(older result dropped to fit the context)";
+  if (out.dropped) return t("chat.result.dropped", "(older result dropped to fit the context)");
   const before = out.score_before;
   const after = out.score_after;
   if (before && after) {
-    const tag = out.applied === false ? " (not applied)" : out.committed === false ? " (rolled back)" : "";
-    return `${scoreText(before)} -> ${scoreText(after)}${out.would_raise_hard ? ", would raise HARD" : ""}${tag}`;
+    const tag = out.applied === false ? ` ${t("chat.result.not-applied", "(not applied)")}` : out.committed === false ? ` ${t("chat.result.rolled-back", "(rolled back)")}` : "";
+    return `${scoreText(before)} -> ${scoreText(after)}${out.would_raise_hard ? `, ${t("chat.result.would-raise", "would raise HARD")}` : ""}${tag}`;
   }
   if (out.summary && typeof out.summary === "object" && "hard" in out.summary) {
-    return `${scoreText(out.summary)}; ${(out.violations || []).length} findings shown`;
+    return t("chat.result.findings", "{score}; {n} findings shown", { score: scoreText(out.summary), n: (out.violations || []).length });
   }
   if (out.score) return scoreText(out.score);
-  if (out.job) return `job ${out.job}${out.status ? ` ${out.status}` : ""}`;
-  if (out.current !== undefined) return `flow: ${out.current ?? "done"}`;
-  return "done";
+  if (out.job) return t("chat.result.job", "job {job}{status}", { job: out.job, status: out.status ? ` ${out.status}` : "" });
+  if (out.current !== undefined) return t("chat.result.flow", "flow: {stage}", { stage: out.current ?? t("chat.result.done", "done") });
+  return t("chat.result.done", "done");
 }
 
 // ---- assembly tab -------------------------------------------------------------------------------------------
@@ -1171,8 +1192,8 @@ export function asmTree(pages, summary) {
       status: ASM_STATUS[r.status] ?? "todo", label: r.label || r.seed_ref || r.id, kind: r.kind ?? "", domain: r.domain ?? "", region: r.region ?? "",
       own: r.own ?? 0, total: r.total ?? r.own ?? 0, attempts: r.attempts ?? 0,
       slackMm: own, slackDefault: own === null, defaultMm: def, slackShown: own === null ? def : own,
-      slackText: own === null ? `default ${slackText(def)}` : slackText(own),
-      local, localText: local ? `HARD ${local.hard}, soft ${fmt(local.soft, 2)}` : "",
+      slackText: own === null ? t("asm.slack-default", "default {mm}", { mm: slackText(def) }) : slackText(own),
+      local, localText: local ? t("asm.local", "HARD {hard}, soft {soft}", { hard: local.hard, soft: fmt(local.soft, 2) }) : "",
     });
   });
   const roots = [];
@@ -1208,22 +1229,31 @@ export function asmRows(roots, collapsed = new Set()) {
 export function asmProgressText(summary) {
   if (!summary) return "";
   const c = summary.counts || {};
-  const bits = ["todo", "staged", "placed", "skipped"].map((k) => `${k} ${c[k] ?? 0}`);
-  bits.push(`loose ${summary.loose ?? 0}`);
+  const bits = [
+    t("asm.progress.todo", "todo {n}", { n: c.todo ?? 0 }),
+    t("asm.progress.staged", "staged {n}", { n: c.staged ?? 0 }),
+    t("asm.progress.placed", "placed {n}", { n: c.placed ?? 0 }),
+    t("asm.progress.skipped", "skipped {n}", { n: c.skipped ?? 0 }),
+    t("asm.progress.loose", "loose {n}", { n: summary.loose ?? 0 }),
+  ];
   const cu = summary.copper_held;
-  const copper = cu?.parts ? `; ${cu.parts} part(s) stay where their tracks hold them` : "";
-  const next = summary.blocked === "copper" ? "; stopped: nothing left to move" : summary.current ? `; next step ${summary.current}` : "; no step left";
+  const copper = cu?.parts ? t("asm.progress.copper", "; {n} part(s) stay where their tracks hold them", { n: cu.parts }) : "";
+  const next = summary.blocked === "copper" ? t("asm.progress.stopped", "; stopped: nothing left to move") : summary.current ? t("asm.progress.next", "; next step {step}", { step: summary.current }) : t("asm.progress.none", "; no step left");
   return `${bits.join(", ")}${next}${copper}`;
 }
 
-const PHASES = { stage: "Stage the cluster beside the board", floor: "Place the staged cluster on the board", fill: "Place the loose parts" };
-const BLOCKED = {
-  no_plan: "There is no plan yet. Make one from the proposal first.",
-  no_outline: "The board has no outline, so there is nowhere to stage clusters.",
-  held: "Most parts are held or locked, so there is little to move. Release holds first.",
-  copper: "Tracks hold every part copperlint could move, so the run stopped.",
-};
-const BUTTONS = { accept: "Accept", choose: "Place at the chosen candidate", retry: "Retry", split: "Split", skip: "Skip", merge_into: "Merge into..." };
+const phaseTitles = () => ({ stage: t("asm.phase.stage", "Stage the cluster beside the board"), floor: t("asm.phase.floor", "Place the staged cluster on the board"), fill: t("asm.phase.fill", "Place the loose parts") });
+const blockedTexts = () => ({
+  no_plan: t("asm.blocked.no-plan", "There is no plan yet. Make one from the proposal first."),
+  no_outline: t("asm.blocked.no-outline", "The board has no outline, so there is nowhere to stage clusters."),
+  held: t("asm.blocked.held", "Most parts are held or locked, so there is little to move. Release holds first."),
+  copper: t("asm.blocked.copper", "Tracks hold every part copperlint could move, so the run stopped."),
+});
+const BUTTON_ANSWERS = ["accept", "choose", "retry", "split", "skip", "merge_into"];
+const buttonLabels = () => ({
+  accept: t("asm.btn.accept", "Accept"), choose: t("asm.btn.choose", "Place at the chosen candidate"), retry: t("asm.btn.retry", "Retry"),
+  split: t("asm.btn.split", "Split"), skip: t("asm.btn.skip", "Skip"), merge_into: t("asm.btn.merge", "Merge into..."),
+});
 
 const signed = (v) => (v > 0 ? `+${fmt(v, 2)}` : fmt(v, 2));
 
@@ -1235,21 +1265,21 @@ export function asmCardView(card, { chosen = null, into = "" } = {}) {
   if (!card) return null;
   const v = { status: card.status ?? "", stepId: card.step_id ?? null, needsPerson: !!card.needs_person, buttons: [], candidates: [], text: "", auto: null, timeCapped: !!card.time_capped };
   if (card.status === "preparing") {
-    v.text = `Preparing the next step${card.job ? ` (job ${card.job})` : ""}...`;
+    v.text = card.job ? t("asm.preparing-job", "Preparing the next step (job {job})...", { job: card.job }) : t("asm.preparing", "Preparing the next step...");
     return v;
   }
   if (card.status === "blocked") {
-    v.text = BLOCKED[card.blocked] ?? `The next step is blocked: ${card.blocked ?? "unknown reason"}.`;
+    v.text = blockedTexts()[card.blocked] ?? t("asm.blocked.other", "The next step is blocked: {reason}.", { reason: card.blocked ?? t("asm.blocked.unknown", "unknown reason") });
     if (card.blocked === "copper" && card.note) v.text += ` ${card.note}.`;
     return v;
   }
   if (card.status === "done") {
-    v.text = "Every step is done.";
+    v.text = t("asm.all-done", "Every step is done.");
     return v;
   }
   v.phase = card.phase ?? "";
-  v.title = PHASES[card.phase] ?? card.phase ?? "";
-  v.progress = Number.isFinite(card.n) && Number.isFinite(card.of) ? `step ${card.n} of ${card.of}` : "";
+  v.title = phaseTitles()[card.phase] ?? card.phase ?? "";
+  v.progress = Number.isFinite(card.n) && Number.isFinite(card.of) ? t("asm.step-of", "step {n} of {of}", { n: card.n, of: card.of }) : "";
   v.attempt = card.attempt ?? 1;
   v.note = card.note || "";
   const cl = card.cluster;
@@ -1263,7 +1293,7 @@ export function asmCardView(card, { chosen = null, into = "" } = {}) {
   v.held = card.held_members || [];
   v.copper = card.copper_held || [];
   v.candidates = (card.candidates || []).map((c) => ({
-    i: c.i, at: `${fmt(c.at_mm?.[0], 2)}, ${fmt(c.at_mm?.[1], 2)}`, rot: `${fmt(c.rot_deg, 1)} deg`,
+    i: c.i, at: `${fmt(c.at_mm?.[0], 2)}, ${fmt(c.at_mm?.[1], 2)}`, rot: t("asm.deg", "{deg} deg", { deg: fmt(c.rot_deg, 1) }),
     dHard: signed(c.d?.hard ?? 0), dSoft: signed(c.d?.soft ?? 0), newHard: c.new_hard ?? 0, outOfSlack: c.out_of_slack ?? 0, near: c.near || "-",
     chosen: chosen === c.i, isDefault: card.default_index === c.i,
   }));
@@ -1276,17 +1306,18 @@ export function asmCardView(card, { chosen = null, into = "" } = {}) {
     if (typeof card.card_id === "string" && card.card_id) out.expected_card = card.card_id;
     return out;
   };
+  const labels = buttonLabels();
   for (const answer of card.answers || []) {
-    if (!BUTTONS[answer]) continue;
-    const b = { answer, label: BUTTONS[answer], isDefault: card.default === answer, enabled: true, reason: "", body: bound({ answer, step_id: card.step_id }) };
+    if (!BUTTON_ANSWERS.includes(answer)) continue;
+    const b = { answer, label: labels[answer], isDefault: card.default === answer, enabled: true, reason: "", body: bound({ answer, step_id: card.step_id }) };
     if (answer === "choose") {
       b.enabled = picked;
-      b.reason = picked ? "" : "Pick a candidate first";
+      b.reason = picked ? "" : t("asm.pick-candidate", "Pick a candidate first");
       if (picked) b.body.index = chosen;
     }
     if (answer === "merge_into") {
       b.enabled = !!into;
-      b.reason = into ? "" : "Pick the cluster to merge into";
+      b.reason = into ? "" : t("asm.pick-cluster", "Pick the cluster to merge into");
       if (into) b.body.into = into;
     }
     v.buttons.push(b);
@@ -1295,20 +1326,29 @@ export function asmCardView(card, { chosen = null, into = "" } = {}) {
   // copperlint's pick as their own answer instead
   v.auto = v.needsPerson ? null : { min: 1, max: ASM_AUTO_MAX, def: 10 };
   v.personPick = v.needsPerson ? personPick(card, bound) : null;
-  v.needsPersonText = v.needsPerson ? `Copperlint stopped on ${stepCluster(card.step_id) || "this step"}: it failed there too often, or a region has no room for its parts. Decide this step yourself${v.personPick ? ", or take copperlint's pick as your answer" : ""}.` : "";
+  const stoppedOn = stepCluster(card.step_id);
+  v.needsPersonText = v.needsPerson
+    ? (stoppedOn
+      ? (v.personPick
+        ? t("asm.person.cluster-pick", "Copperlint stopped on {cluster}: it failed there too often, or a region has no room for its parts. Decide this step yourself, or take copperlint's pick as your answer.", { cluster: stoppedOn })
+        : t("asm.person.cluster", "Copperlint stopped on {cluster}: it failed there too often, or a region has no room for its parts. Decide this step yourself.", { cluster: stoppedOn }))
+      : (v.personPick
+        ? t("asm.person.step-pick", "Copperlint stopped on this step: it failed there too often, or a region has no room for its parts. Decide this step yourself, or take copperlint's pick as your answer.")
+        : t("asm.person.step", "Copperlint stopped on this step: it failed there too often, or a region has no room for its parts. Decide this step yourself.")))
+    : "";
   return v;
 }
 
 /** The "take copperlint's pick" button of a step kept for a person: the card's default as the person's answer, or null. */
 function personPick(card, bound) {
   const answer = card.default;
-  if (!BUTTONS[answer] || answer === "merge_into" || !(card.answers || []).includes(answer)) return null;
+  if (!BUTTON_ANSWERS.includes(answer) || answer === "merge_into" || !(card.answers || []).includes(answer)) return null;
   const body = { answer, step_id: card.step_id };
   if (answer === "choose") {
     if (!Number.isInteger(card.default_index)) return null;
     body.index = card.default_index;
   }
-  return { label: `Take copperlint's pick: ${BUTTONS[answer]}${answer === "choose" ? ` ${card.default_index}` : ""}`, body: bound(body) };
+  return { label: t("asm.take-pick", "Take copperlint's pick: {answer}", { answer: `${buttonLabels()[answer]}${answer === "choose" ? ` ${card.default_index}` : ""}` }), body: bound(body) };
 }
 
 /** The cluster id inside a step id (`phase:cluster:n`), or `""` (the fill step has none: it places the loose parts). */
@@ -1324,16 +1364,17 @@ export function asmAutoBody(n, wait = 2) {
 }
 
 export function asmStepText(res) {
-  if (!res) return "Done";
-  if (res.result === "running") return `Copperlint is deciding the steps (job ${res.job}); the line above shows how far it is`;
+  if (!res) return t("common.done", "Done");
+  if (res.result === "running") return t("asm.step.running", "Copperlint is deciding the steps (job {job}); the line above shows how far it is", { job: res.job });
   if (res.answer === "auto") {
     const a = res.auto || {};
-    return `Copperlint decided ${a.steps ?? 0} step(s): ${a.committed ?? 0} committed, ${a.rolled_back ?? 0} rolled back, ${a.skipped ?? 0} skipped`;
+    return t("asm.step.auto", "Copperlint decided {steps} step(s): {committed} committed, {rolled} rolled back, {skipped} skipped", { steps: a.steps ?? 0, committed: a.committed ?? 0, rolled: a.rolled_back ?? 0, skipped: a.skipped ?? 0 });
   }
-  if (res.result === "committed") return `Step ${res.step_id ?? ""} committed${res.moved ? ` (${res.moved} part(s) moved)` : ""}`.replace("  ", " ");
-  if (res.result === "rolled_back") return `Step ${res.step_id ?? ""} rolled back: the HARD count would have risen`.replace("  ", " ");
-  if (res.result === "skipped") return `Step ${res.step_id ?? ""} skipped`.replace("  ", " ");
-  return "Done";
+  const step = res.step_id ?? "";
+  if (res.result === "committed") return (res.moved ? t("asm.step.committed-moved", "Step {step} committed ({moved} part(s) moved)", { step, moved: res.moved }) : t("asm.step.committed", "Step {step} committed", { step })).replace("  ", " ");
+  if (res.result === "rolled_back") return t("asm.step.rolled-back", "Step {step} rolled back: the HARD count would have risen", { step }).replace("  ", " ");
+  if (res.result === "skipped") return t("asm.step.skipped", "Step {step} skipped", { step }).replace("  ", " ");
+  return t("common.done", "Done");
 }
 
 /** The review of a plan as `{state, by, at}`: the daemon sends a string (older) or an object (newer). */
@@ -1351,15 +1392,15 @@ export function reviewView(summary, name = "", dismissed = "") {
   if (!summary) return null;
   const r = reviewOf(summary.review);
   const state = ["skipped", "reviewed"].includes(r.state) ? r.state : "none";
-  const who = r.by ? ` by ${r.by}` : "";
-  const when = r.at ? ` at ${r.at}` : "";
-  const badge = state === "reviewed" ? `Reviewed${who}${when}` : state === "skipped" ? `Review skipped${who}${when}` : "Not reviewed";
+  const who = r.by ? t("asm.review.by", " by {name}", { name: r.by }) : "";
+  const when = r.at ? t("asm.review.at", " at {time}", { time: r.at }) : "";
+  const badge = state === "reviewed" ? t("asm.review.reviewed", "Reviewed{who}{when}", { who, when }) : state === "skipped" ? t("asm.review.skipped", "Review skipped{who}{when}", { who, when }) : t("asm.review.none", "Not reviewed");
   const hasName = !!String(name).trim();
-  const why = hasName ? "" : "Type your name first";
+  const why = hasName ? "" : t("asm.review.need-name", "Type your name first");
   return {
     state, badge, level: state === "reviewed" ? "ok" : state === "skipped" ? "warn" : "info", hash: summary.plan_hash ?? "",
     offer: state === "none" && dismissed !== summary.plan_hash,
-    offerText: "Review the plan? It is optional; the run does not wait for it.",
+    offerText: t("asm.review.offer", "Review the plan? It is optional; the run does not wait for it."),
     mark: { enabled: hasName, reason: why }, skip: { enabled: hasName, reason: why },
   };
 }

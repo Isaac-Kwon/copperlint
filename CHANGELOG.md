@@ -6,6 +6,8 @@ User-facing changes per release.
 
 ### Desktop and window
 
+- New: the copperlint window can show Korean. Choose the language in Settings (`window.language`: auto, en, ko);
+  the default follows the system language. Texts from the daemon, such as rule messages, stay English.
 - New: the desktop app's menu, dialogs, window titles, splash page and installer are available in Korean. The
   language follows the window's language setting (`auto` uses the Windows display language).
 - New: the board picture in the copperlint window is an interactive board view. The wheel zooms at the pointer, drag
