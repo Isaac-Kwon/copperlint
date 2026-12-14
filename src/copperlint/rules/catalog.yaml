@@ -50,6 +50,8 @@ rules:
   - {id: ACCAP-SYM, tier: SOFT, stage: placement, milestone: M2, status: implemented}
   - {id: RET-VIA, tier: SOFT, stage: routing, milestone: M2, status: implemented}
   - {id: ANTIPAD-WEB, tier: SOFT, stage: routing, milestone: M2, status: implemented}
+  - {id: STITCH, tier: SOFT, stage: routing, milestone: M5, status: implemented}
+  - {id: EMC-EDGE-STITCH, tier: SOFT, stage: routing, milestone: M5, status: implemented}
   - {id: NOISE-IR, tier: SOFT, stage: routing, milestone: M2, status: implemented}
   - {id: NOISE-3W, tier: SOFT, stage: routing, milestone: M4, status: implemented}
   - {id: AN-DIG-UNDER, tier: SOFT, stage: routing, milestone: M4, status: implemented}
