@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from copperlint.core.geometry import point_in
 from copperlint.core.model import BoardStatic, Footprint, PadKind
 from copperlint.rules.builtin._courtyard import Piece, ShapeCache
 
@@ -55,9 +56,17 @@ def is_mounting_hole(fp: Footprint) -> bool:
     return "board_only" in fp.attributes and bool(fp.pads) and all(p.kind is PadKind.NPTH for p in fp.pads)
 
 
+def is_courtyard_detached(fp: Footprint) -> bool:
+    """No courtyard of ``fp`` contains any of its pad or hole centres (a courtyard left at the footprint
+    origin while the hole is elsewhere), so the courtyard says nothing about where the clearance is."""
+    polys = (*fp.courtyard_mount, *fp.courtyard_opposite)
+    return bool(polys and fp.pads) and all(point_in(p.at, poly) < 0 for p in fp.pads for poly in polys)
+
+
 def is_overlap_exempt(fp: Footprint, role: str | None, board_has_nets: bool) -> bool:
-    """A marker the courtyard overlap test leaves out: any marker but a mounting hole."""
-    return is_marker(fp, role, board_has_nets) and not is_mounting_hole(fp)
+    """A marker the courtyard overlap test leaves out: any marker but a mounting hole whose courtyard is
+    around its hole."""
+    return is_marker(fp, role, board_has_nets) and (not is_mounting_hole(fp) or is_courtyard_detached(fp))
 
 
 def copperless_pieces(

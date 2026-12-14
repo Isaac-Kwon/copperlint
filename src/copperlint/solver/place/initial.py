@@ -11,7 +11,7 @@ from typing import Any
 from copperlint.core.geometry import point_to_board
 from copperlint.rules.base import Move
 from copperlint.rules.builtin import prox_plane_home as ph
-from copperlint.rules.builtin._parts import is_mounting_hole
+from copperlint.rules.builtin._parts import is_courtyard_detached, is_mounting_hole
 from copperlint.solver.place.constraints import Constraints
 from copperlint.solver.place.explain import Recorder
 from copperlint.solver.place.geom import Box, Shapes, boxes_overlap, outline_box
@@ -230,7 +230,11 @@ def corner_holes(obj: Objective, cons: Constraints, shapes: Shapes, rec: Recorde
     courtyard or earlier hole takes, courtyard touching both edges. Returns the rows placed."""
     fps = obj.static.footprints
     holes = sorted(
-        (r for r in range(obj.n) if cons.movable(r) and is_mounting_hole(fps[r])),
+        (
+            r
+            for r in range(obj.n)
+            if cons.movable(r) and is_mounting_hole(fps[r]) and not is_courtyard_detached(fps[r])
+        ),
         key=lambda r: (fps[r].ref, r),
     )
     if not holes:
