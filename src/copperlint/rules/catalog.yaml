@@ -86,6 +86,7 @@ rules:
   - {id: PWR-NECK, tier: SOFT, stage: routing, milestone: M4, status: implemented}
   - {id: ISLAND, tier: SOFT, stage: routing, milestone: M5, status: implemented}
   - {id: PLANE-FRAG, tier: SOFT, stage: routing, milestone: M5, status: implemented}
+  - {id: GND-POLICY, tier: SOFT, stage: routing, milestone: M5, status: implemented}
   - {id: PWR-IND-CLEAR, tier: SOFT, stage: both, milestone: M4, status: implemented}
   - {id: MS-CLK-ADC, tier: SOFT, stage: routing, milestone: M4, status: implemented}
   - {id: CLK-FANOUT, tier: SOFT, stage: routing, milestone: M4, status: implemented}
