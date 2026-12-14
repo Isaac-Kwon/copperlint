@@ -6,7 +6,7 @@ import copy
 import json
 import subprocess
 import sys
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -14,8 +14,10 @@ import jsonschema
 import pytest
 
 from copperlint.chat import asm_eval as ev
+from copperlint.chat import asm_prompt as ap
+from copperlint.chat.decisions import Decision, DecisionsChat
 from copperlint.chat.providers import ChatReply
-from copperlint.placer_agent.providers import ProviderError
+from copperlint.placer_agent.providers import ProviderConfig, ProviderError
 
 from .asm_cards import fill_card, floor_card, stage_card, steps_lines
 
@@ -303,3 +305,32 @@ def test_shuffled_menu_keeps_the_default_and_is_seeded() -> None:
     assert [m.i for m in a] == list(range(len(menu)))
     assert sorted(m.text for m in a) == sorted(m.text for m in menu)
     assert a[da].text == menu[d].text
+
+
+class ScriptedDecider(DecisionsChat):
+    """A decision model without a network: ``(choice, confidence)`` per step."""
+
+    def __init__(self, answers: list[tuple[str, float]]) -> None:
+        super().__init__(ProviderConfig(provider="decisions", endpoint="http://127.0.0.1:9", model="decider"))
+        self.answers = answers
+        self.asked: list[tuple[str, str, dict[str, str]]] = []
+
+    def choose(self, instructions: str, state: str, options: Mapping[str, str]) -> Decision:
+        self.asked.append((instructions, state, dict(options)))
+        choice, conf = self.answers.pop(0)
+        return Decision(choice, {choice: conf}, conf, ChatReply("", "", [], 700, 1, {}))
+
+
+def test_replay_with_a_decision_model_asks_once_per_step(tmp_path: Path) -> None:
+    steps = _load(tmp_path)
+    decider = ScriptedDecider([("0", 0.9), ("1", 0.3), ("9", 0.99), ("0", 0.8)])
+    res = ev.replay(steps, decider, clock=Clock(), per_step=True, min_confidence=0.5)
+    m = res["metrics"]
+    assert (m["steps"], m["requests"], len(decider.asked)) == (4, 4, 4)
+    assert [r["by"] for r in res["per_step"]] == ["model", "policy:unsure", "policy:invalid", "model"]
+    assert m["abstain_rate"] == 0.25 and m["invalid_final_rate"] == 0.25
+    assert m["tokens_in_mean"] == 700
+    instructions, state, options = decider.asked[0]
+    assert instructions.endswith(ap.DECIDE_QUESTION) and "JSON" not in instructions + state
+    assert list(options) == ["0", "1", "2", "3"][: len(options)]
+    jsonschema.validate(res, json.loads((SCHEMAS / "assembly-eval.schema.json").read_text(encoding="utf-8")))

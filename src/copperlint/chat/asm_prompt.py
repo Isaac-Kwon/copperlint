@@ -31,6 +31,8 @@ __all__ = [
     "ChoiceError",
     "MenuItem",
     "build_menu",
+    "decision_pick",
+    "decision_request",
     "default_index",
     "fit",
     "parse_step_answer",
@@ -592,6 +594,25 @@ def render_step(
         parts.append("The person says: " + _clip(person_note, NOTE_MAX))
     parts.append(_ANSWER_LINE if style == "v1" else _ANSWER_LINE_V2)
     return "\n".join(parts)
+
+
+DECIDE_QUESTION: Final = "Which option should copperlint take for this step?"
+_ANSWER_RULE: Final = re.compile(r"\n?Answer with one JSON object.*?picks the default\.", re.DOTALL)
+
+
+def decision_request(system: str, user: str, menu: Sequence[MenuItem]) -> tuple[str, str, dict[str, str]]:
+    """``(instructions, state, options)`` of one step for a decision model: the system text without its
+    reply format, the step without its answer line, and the menu as option key (its number) -> text."""
+    instructions = _ANSWER_RULE.sub("", system).strip() + "\n" + DECIDE_QUESTION
+    state = "\n".join(ln for ln in user.split("\n") if ln not in (_ANSWER_LINE, _ANSWER_LINE_V2))
+    return instructions, state, {str(m.i): m.text for m in menu}
+
+
+def decision_pick(choice: str, menu: Sequence[MenuItem]) -> int:
+    """Menu position of a decision model's option key. Raises ``ChoiceError`` for a key not in the menu."""
+    if choice.isdigit() and int(choice) < len(menu):
+        return int(choice)
+    raise ChoiceError(f"the model chose {choice!r}, which is not an option of this step")
 
 
 def reask_note(error: str) -> str:

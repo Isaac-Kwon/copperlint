@@ -1,5 +1,5 @@
 ---
-translates: 9d73a52e7b59
+translates: 568c5b93d9b5
 ---
 
 # Chat IA nella finestra
@@ -64,6 +64,10 @@ annullato. Anche il modello può annullare un job del placer.
 | Gemini | compatibile con OpenAI | `https://generativelanguage.googleapis.com/v1beta/openai` | `GEMINI_API_KEY` |
 | OpenRouter | compatibile con OpenAI | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY` |
 | Altro | compatibile con OpenAI | vLLM, server llama.cpp, un secondo Ollama su un altro computer (`/v1`) | facoltativa |
+| Modello decisionale OpenRouter | Decisions (`POST /decisions`) | `https://openrouter.ai/api/alpha` | `OPENROUTER_API_KEY` |
+| Altro server di modelli decisionali | Decisions (`POST /decisions`) | il suo URL di base | facoltativa |
+
+I due servizi di modelli decisionali rispondono solo ai passi dell'assembler (vedi [sotto](#a-decision-model-for-the-steps)).
 
 Per Ollama, *Context length* imposta `num_ctx` per ogni richiesta (predefinito 16384). L'elenco degli strumenti e il prompt
 di sistema ne occupano circa 4000, e i risultati degli strumenti si accumulano in fretta, quindi non scendere sotto 8192.
@@ -174,6 +178,10 @@ esempio `ANTHROPIC_API_KEY`. Il valore in `settings.json` è così:
 }
 ```
 
+Un modello decisionale può essere solo il modello di `assemble`. Se quella fase ha un modello decisionale, una chat di
+flusso o di sole domande tiene il proprio modello finché la scheda è in `assemble`, perché un modello decisionale non
+sa conversare.
+
 Claude Code e gli altri client MCP scelgono il proprio modello; la tabella vale per la chat nella finestra.
 
 <a id="assembler"></a>
@@ -201,6 +209,29 @@ il solo modello.
   *What was sent* elenca ogni richiesta con il suo passo.
 
 <a id="a-step-that-waits-for-you"></a>
+
+#### Un modello decisionale per i passi
+
+Un modello decisionale, come pplx-decider di Perplexity, non scrive testo. Riceve una domanda e un insieme fisso di
+risposte e restituisce una probabilità per ciascuna. È proprio la forma di un passo dell'assembler: il passo è la
+domanda e le sue opzioni numerate sono le risposte. Scegli *OpenRouter decision model (assembler only)* come servizio (o come
+servizio della fase `assemble`) e il ruolo Assembler. *Load models* elenca i modelli decisionali offerti da
+OpenRouter; `perplexity/pplx-decider-v1.2` è già inserito.
+
+- Ogni passo è una sola richiesta: le istruzioni (come scegliere, senza il formato di risposta), il testo del passo e
+  le opzioni. La risposta è l'opzione scelta, la probabilità di ogni opzione e una confidenza. Non c'è testo da
+  leggere, quindi nessuna seconda richiesta.
+- *Lowest confidence* (da 0 a 1, predefinita 0) lascia un passo alla politica predefinita di copperlint quando la
+  confidenza del modello è più bassa. Il registro dei passi segna un passo così come `policy:unsure`, con le
+  probabilità del modello come risposta.
+- Un errore, una domanda rifiutata o un'opzione che non è nel menu contano come una risposta inutilizzabile.
+- Un modello decisionale non può chiamare strumenti né conversare. La finestra lo offre solo per il ruolo Assembler e
+  per la fase `assemble`, e il daemon lo rifiuta in ogni altro caso.
+
+*Other decision model server (assembler only)* accetta qualsiasi server che risponda a `POST {endpoint}/decisions` nel formato
+di OpenRouter, per esempio un modello decisionale su un computer della tua tailnet. Il suo *Load models* legge
+`GET {endpoint}/models`. `python -m copperlint.chat.asm_eval replay --provider decisions` misura un modello
+decisionale su passi registrati, con `--min-confidence` per la stessa soglia.
 
 #### Un passo che attende te
 
@@ -269,6 +300,7 @@ e lo dice.
 | Chiave API | l'endpoint, come intestazione della richiesta | tenuta nella memoria del daemon fino alla fine della chat, oppure letta dalla variabile che hai indicato; mai mostrata, registrata o scritta; il browser non la memorizza |
 | Servizio, endpoint, modello, ruolo, lunghezza del contesto, istruzioni | la memoria locale del tuo browser | così la chat successiva parte con essi |
 | Il modello per fase del flusso (servizio, endpoint, modello, lunghezza del contesto, nome della variabile della chiave) | `settings.json` nella cartella dati del daemon | nessun testo di chiave |
+| Passo dell'assembler per un modello decisionale (istruzioni, testo del passo, opzioni) | **solo** l'endpoint del modello decisionale | gli stessi dati del passo inviati a un modello di chat, circa 2 kB per passo |
 
 *What was sent* mostra le ultime 30 richieste della chat esattamente come sono partite: l'URL, i nomi delle intestazioni (non
 i loro valori), il corpo JSON e la sua dimensione in byte. La chat tiene anche un totale cumulativo di tutto ciò che ha inviato:

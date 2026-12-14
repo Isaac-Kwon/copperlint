@@ -13,6 +13,7 @@ import jsonschema
 from copperlint.chat import asm_eval
 from copperlint.chat import asm_prompt as ap
 from copperlint.chat.assembler import AssemblerRun, Host, dumps_log
+from copperlint.chat.decisions import Decision
 from copperlint.chat.providers import ChatReply
 from copperlint.placer_agent.providers import ProviderError
 
@@ -735,3 +736,68 @@ def test_a_planner_written_label_is_clipped_and_quoted_next_to_the_buttons() -> 
     label = item["cluster"]["label"]
     assert len(label) <= 60 and "\n" not in label and '"' not in label and label.endswith("\u2026")
     assert f'on cluster "{label}" needs you' in item["text"]
+
+
+# ---- a decision model answers the steps ----------------------------------------------------------------
+
+
+def _decider(sim: Sim, answers: list[Any]) -> list[tuple[str, str, dict[str, str], str]]:
+    """Gives the run a decision model; ``answers`` are ``(choice, confidence)`` or an exception."""
+    seen: list[tuple[str, str, dict[str, str], str]] = []
+
+    def decide(instructions: str, state: str, options: dict[str, str], step_id: str) -> Decision:
+        seen.append((instructions, state, dict(options), step_id))
+        a = answers.pop(0) if answers else ("0", 0.9)
+        if isinstance(a, Exception):
+            raise a
+        choice, conf = a
+        text = json.dumps({"choose": [int(choice)] if choice.isdigit() else choice, "confidence": conf})
+        return Decision(choice, {choice: conf}, conf, ChatReply(text, "", [], 500, 3, {}))
+
+    sim.decide = decide  # pyright: ignore[reportAttributeAccessIssue]
+    return seen
+
+
+def _decider_run(sim: Sim, **kw: Any) -> AssemblerRun:
+    host = sim.host()
+    host.decide = getattr(sim, "decide")  # noqa: B009
+    return AssemblerRun(
+        host, 8192, False, endpoint="https://openrouter.ai/api/alpha", transport="https", **kw
+    )
+
+
+def test_a_decision_model_gets_one_choice_question_per_step_and_no_chat_request() -> None:
+    sim = Sim([card_n(1, hard=2), card_n(2)])
+    seen = _decider(sim, [("1", 0.8), ("0", 0.95)])
+    run = _decider_run(sim)
+    run.start("go")
+    assert run.state == "done" and run.by_model == 2 and sim.asked == []
+    instructions, state, options, step_id = seen[0]
+    assert step_id == "st:cl-1:1"
+    assert "JSON" not in instructions and instructions.endswith(ap.DECIDE_QUESTION)
+    assert "Reply with one JSON object" not in state and "The person says: go" in state
+    menu = ap.build_menu(card_n(1, hard=2))
+    assert options == {str(m.i): m.text for m in menu}
+    assert sim.answers()[0]["answer"] == menu[1].answer and sim.answers()[0]["source"] == "model"
+    step = sim.steps()[0]
+    assert step["by"] == "model" and step["invalid"] == 0
+    assert json.loads(step["reply"])["confidence"] == 0.8
+
+
+def test_a_decision_below_the_lowest_confidence_is_left_to_the_policy() -> None:
+    sim = Sim([card_n(1, hard=2), card_n(2)])
+    _decider(sim, [("0", 0.4), ("0", 0.9)])
+    run = _decider_run(sim, min_confidence=0.5)
+    run.start("go")
+    assert [s["by"] for s in sim.steps()] == ["policy:unsure", "model"]
+    assert sim.answers()[0]["source"] == "policy" and run.failures == {}
+
+
+def test_a_decision_model_error_or_an_unknown_option_falls_back_without_a_second_request() -> None:
+    sim = Sim([card_n(1), card_n(2)])
+    seen = _decider(sim, [ProviderError("HTTP 402: insufficient credits"), ("9", 0.99)])
+    run = _decider_run(sim)
+    run.start("go")
+    assert len(seen) == 2
+    assert [s["by"] for s in sim.steps()] == ["policy:provider", "policy:invalid"]
+    assert run.invalid == 1 and any("402" in n["text"] for n in sim.notices("error"))

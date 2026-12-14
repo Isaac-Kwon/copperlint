@@ -790,9 +790,10 @@ export function flowCopyText(a) {
 
 /**
  * The chat setup fields that only some chats have: `job_cap_s` for every role but ask (10 to 600), `think`
- * (false = off, true = on) for Ollama only; absent when left at the default.
+ * (false = off, true = on) for Ollama only, the assembler's options (`min_confidence` applies when a decision
+ * model answers the steps); absent when left at the default.
  */
-export function chatExtras({ role, provider, jobCap, think, showDefault, maxSteps }) {
+export function chatExtras({ role, provider, jobCap, think, showDefault, maxSteps, minConfidence }) {
   const out = {};
   if (role !== "ask") {
     const n = Math.round(Number(jobCap));
@@ -804,8 +805,20 @@ export function chatExtras({ role, provider, jobCap, think, showDefault, maxStep
     out.answer_mode = "choice"; // the "tools" mode is not offered in the window
     const k = Math.round(Number(maxSteps));
     if (maxSteps !== "" && maxSteps !== null && maxSteps !== undefined && Number.isFinite(k) && k > 0) out.max_steps = Math.min(1000, Math.max(1, k));
+    const c = Number(minConfidence);
+    // also for a chat model: the assemble stage may have a decision model (setting chat.stage_models)
+    if (minConfidence !== "" && minConfidence != null && Number.isFinite(c) && c > 0) out.min_confidence = Math.min(1, c);
   }
   return out;
+}
+
+/**
+ * Whether a service may be the model of a flow stage: a service limited to some roles (a decision model, only
+ * the assembler) fits only the stages of those roles.
+ */
+export function presetFitsStage(preset, stage) {
+  if (!preset?.roles) return true;
+  return preset.roles.includes("assembler") && stage === "assemble";
 }
 
 /** The names of the flow stages, for the "Model per stage" table. */

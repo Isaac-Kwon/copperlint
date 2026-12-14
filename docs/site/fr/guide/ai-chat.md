@@ -1,5 +1,5 @@
 ---
-translates: 9d73a52e7b59
+translates: 568c5b93d9b5
 ---
 
 # Chat IA dans la fenêtre
@@ -65,6 +65,10 @@ annulée. Le modèle peut aussi annuler une tâche du placeur.
 | Gemini | compatible OpenAI | `https://generativelanguage.googleapis.com/v1beta/openai` | `GEMINI_API_KEY` |
 | OpenRouter | compatible OpenAI | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY` |
 | Autre | compatible OpenAI | vLLM, serveur llama.cpp, un second Ollama sur une autre machine (`/v1`) | facultative |
+| Modèle de décision OpenRouter | Decisions (`POST /decisions`) | `https://openrouter.ai/api/alpha` | `OPENROUTER_API_KEY` |
+| Autre serveur de modèle de décision | Decisions (`POST /decisions`) | son URL de base | facultative |
+
+Les deux services de modèle de décision ne répondent qu'aux étapes de l'assembleur (voir [plus bas](#a-decision-model-for-the-steps)).
 
 Pour Ollama, *Context length* fixe `num_ctx` pour chaque requête (16384 par défaut). La liste d'outils et le prompt système
 en prennent environ 4000, et les résultats d'outils s'accumulent vite : ne descendez donc pas sous 8192. Quand une
@@ -173,6 +177,10 @@ exemple `ANTHROPIC_API_KEY`. La valeur dans `settings.json` ressemble à ceci :
 }
 ```
 
+Un modèle de décision ne peut être que le modèle de `assemble`. Quand cette étape a un modèle de décision, un chat de
+flux ou de questions garde son propre modèle tant que la carte est à `assemble`, car un modèle de décision ne sait pas
+discuter.
+
 Claude Code et les autres clients MCP choisissent leur propre modèle ; le tableau concerne le chat de la fenêtre.
 
 <a id="assembler"></a>
@@ -199,6 +207,29 @@ default* pour mesurer le modèle seul.
   d'une exécution, et *What was sent* liste chaque requête avec son étape.
 
 <a id="a-step-that-waits-for-you"></a>
+
+#### Un modèle de décision pour les étapes
+
+Un modèle de décision, comme pplx-decider de Perplexity, n'écrit pas de texte. Il reçoit une question et un ensemble
+fixe de réponses, et renvoie une probabilité pour chaque réponse. Cela correspond à une étape de l'assembleur :
+l'étape est la question et ses options numérotées sont les réponses. Choisissez *OpenRouter decision model (assembler only)* comme
+service (ou comme service de l'étape `assemble`) et le rôle Assembleur. *Load models* liste les modèles de
+décision proposés par OpenRouter ; `perplexity/pplx-decider-v1.2` est prérempli.
+
+- Chaque étape est une requête : les instructions (comment choisir, sans le format de réponse), le texte de l'étape
+  et les options. La réponse est l'option choisie, la probabilité de chaque option et une confiance. Il n'y a pas de
+  texte à lire, donc pas de seconde requête.
+- *Lowest confidence* (de 0 à 1, 0 par défaut) laisse une étape à la politique par défaut de copperlint quand la
+  confiance du modèle est plus basse. Le journal des étapes note une telle étape `policy:unsure`, avec les
+  probabilités du modèle comme réponse.
+- Une erreur, une question refusée ou une option absente du menu compte comme une réponse inutilisable.
+- Un modèle de décision ne peut ni appeler d'outils ni discuter. La fenêtre ne le propose que pour le rôle Assembleur
+  et l'étape `assemble`, et le daemon le refuse partout ailleurs.
+
+*Other decision model server (assembler only)* accepte tout serveur qui répond à `POST {endpoint}/decisions` au format
+d'OpenRouter, par exemple un modèle de décision qui tourne sur une machine de votre tailnet. Son *Load models*
+lit `GET {endpoint}/models`. `python -m copperlint.chat.asm_eval replay --provider decisions` mesure un modèle de
+décision sur des étapes enregistrées, avec `--min-confidence` pour le même seuil.
 
 #### Une étape qui vous attend
 
@@ -269,6 +300,7 @@ dit.
 | Clé d'API | le point de terminaison, comme en-tête de requête | gardée dans la mémoire du démon jusqu'à la fin du chat, ou lue depuis la variable que vous avez nommée ; jamais affichée, journalisée ni écrite ; le navigateur ne la stocke pas |
 | Service, point de terminaison, modèle, rôle, longueur de contexte, instructions | le stockage local de votre navigateur | pour que le chat suivant démarre avec eux |
 | Le modèle par étape du flux (service, point de terminaison, modèle, longueur de contexte, nom de la variable de clé) | `settings.json` dans le dossier de données du daemon | aucun texte de clé |
+| Étape de l'assembleur pour un modèle de décision (instructions, texte de l'étape, options) | **uniquement** le point de terminaison du modèle de décision | les mêmes données d'étape que pour un modèle de chat, environ 2 ko par étape |
 
 *What was sent* montre les 30 dernières requêtes du chat exactement comme elles sont parties : l'URL, les noms
 d'en-têtes (pas leurs valeurs), le corps JSON et sa taille en octets. Le chat tient aussi un total cumulé de tout ce qu'il

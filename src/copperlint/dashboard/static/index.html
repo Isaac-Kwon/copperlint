@@ -180,6 +180,7 @@
             <label class="chk"><input id="chat-showdef" type="checkbox" checked> <span data-i18n="chat.show-default">Mark the option copperlint would pick in each step menu</span></label>
             <label class="col"><span data-i18n="chat.answer-style">Answer style</span> <select id="chat-answer"><option value="choice" data-i18n="chat.answer-choice">A numbered menu: the model answers with a number</option></select></label>
             <label class="col"><span data-i18n="chat.steps-per-run">Steps per run (empty runs to the end)</span> <input id="chat-maxsteps" type="number" min="1" max="1000" step="1" placeholder="to the end" data-i18n-placeholder="chat.to-the-end"></label>
+            <label id="chat-confrow" class="col"><span data-i18n="chat.min-confidence">Lowest confidence of a decision model's answer (0 to 1; below it copperlint's default answers the step)</span> <input id="chat-minconf" type="number" min="0" max="1" step="0.05" value="0"></label>
           </div>
           <label id="chat-ctxrow" class="col"><span data-i18n="chat.ctx">Context length (Ollama num_ctx)</span> <input id="chat-ctx" type="number" min="2048" max="1048576" step="1024" value="16384"></label>
           <label id="chat-thinkrow" class="col"><span data-i18n="chat.think">Thinking (Ollama)</span> <select id="chat-think">
