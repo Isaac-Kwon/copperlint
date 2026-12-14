@@ -7,9 +7,9 @@ from collections.abc import Mapping
 from typing import Any
 
 import pytest
-from hard_boards import MM, Part, build, row
+from hard_boards import MM, Part, build, rect, row
 
-from copperlint.core.model import BoardStatic, Placement
+from copperlint.core.model import BoardStatic, Outline, Placement
 from copperlint.pipeline import default_ruleset, load_fab, load_intent
 from copperlint.solver import actions
 from copperlint.solver.actions import Resolution, resolve_actions
@@ -24,6 +24,8 @@ STATIC, PLACEMENT, ROUTING = build(
         Part("R90", w=MM, h=MM, x=0, y=10 * MM, locked=True),
         Part("R91", w=MM, h=MM, x=5 * MM, y=10 * MM),
     ],
+    # the whole row is on the board: a part without pads is judged by its courtyard at the outline
+    outline=Outline(rect(-50 * MM, -50 * MM, 100 * MM, 50 * MM)),
     origin=(100 * MM, 50 * MM),
 )
 REFS = [f"R{i}" for i in range(1, MANY + 1)] + ["R90", "R91"]

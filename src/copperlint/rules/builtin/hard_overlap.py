@@ -4,7 +4,8 @@ Every footprint with a courtyard takes part, do-not-populate parts included, exc
 parts, fiducials, unnamed ``REF**`` placeholders, parts with no pad on a net) unless ``exempt_markers`` is
 off. A mounting hole is never such a marker: its courtyard (screw head, washer, standoff) is an obstacle for
 every other courtyard on the side, without the through-hole or stacked relaxations; two mounting holes on
-each other are not reported (listed as unknowns).
+each other are not reported (listed as unknowns). A marker hole whose courtyard does not contain the hole has
+no known clearance: it is listed as unknown (``courtyard_detached``) and not checked.
 A pair whose deepest penetration is below ``min_penetration_mm`` is courtyard-grid noise and is not
 reported; two through-hole parts need ``min_penetration_tht_mm`` (their courtyards carry the library margin
 of both bodies). A through-hole body that stands over free board area (pads at its rim: a socketed module,
@@ -56,7 +57,13 @@ from copperlint.rules.builtin._courtyard import (
     overlapping_rows,
     set_row_boxes,
 )
-from copperlint.rules.builtin._parts import fact_roles, has_nets, is_mounting_hole, is_overlap_exempt
+from copperlint.rules.builtin._parts import (
+    fact_roles,
+    has_nets,
+    is_courtyard_detached,
+    is_mounting_hole,
+    is_overlap_exempt,
+)
 from copperlint.rules.params import pair_key, part_key, with_overrides
 from copperlint.rules.registry import REGISTRY
 
@@ -408,6 +415,14 @@ class HardOverlap:
             )
         st = self.prepare(static, placement, routing, intent, ctx)
         assert isinstance(st, _State)
+        for i, fp in enumerate(static.footprints):
+            if st.cfg.skip[i] and is_mounting_hole(fp) and is_courtyard_detached(fp):
+                ctx.unknown(
+                    "courtyard_detached",
+                    f"{self.id}: mounting hole courtyard does not contain the hole, footprint not checked",
+                    refs=(fp.ref,),
+                    ids=(fp.key,),
+                )
         self._list_stacked(st, ctx)
         out: list[Violation] = []
         for i in sorted(st.adj):
@@ -505,9 +520,17 @@ class HardOverlap:
         both = st.locked[i] and st.locked[j]
         step = o.pen + NUDGE_MARGIN_NM
         # Direction that moves part i out of part j along the shortest way; part j moves the other way.
+        hole = st.cfg.hole
+        if hole[i] != hole[j]:  # the hole stays where the board wants it, unless only the hole may move
+            other, part = (i, j) if hole[i] else (j, i)
+            a_wins = (other if st.locked[part] and not st.locked[other] else part) == i
         sign = o.sign if a_wins else -o.sign
         dx, dy = (sign * step, 0) if o.axis_x else (0, sign * step)
-        return {"nudge_ref": st.refs[i] if a_wins else st.refs[j], "dx": dx, "dy": dy, "both_locked": both}
+        r = i if a_wins else j
+        # a reference several footprints share names none of them
+        by_id = hole[i] or hole[j] or st.refs.count(st.refs[r]) > 1
+        who = ("id", st.keys[r]) if by_id else ("ref", st.refs[r])
+        return {"nudge": who, "dx": dx, "dy": dy, "both_locked": both}
 
     # ------------------------------------------------------------------ search face
 
@@ -608,10 +631,10 @@ class HardOverlap:
     def fix_actions(self, v: Violation) -> list[FixAction]:
         if not v.extra or v.extra["both_locked"]:
             return []
-        ref, dx, dy = v.extra["nudge_ref"], v.extra["dx"], v.extra["dy"]
+        (by, who), dx, dy = v.extra["nudge"], v.extra["dx"], v.extra["dy"]
         return [
-            FixAction("nudge", {"ref": ref, "dx_mm": nm_to_mm(dx), "dy_mm": nm_to_mm(dy)}),
-            FixAction("legalise", {"ref": ref}),
+            FixAction("nudge", {by: who, "dx_mm": nm_to_mm(dx), "dy_mm": nm_to_mm(dy)}),
+            FixAction("legalise", {by: who}),
         ]
 
 
