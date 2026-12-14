@@ -4,6 +4,10 @@ User-facing changes per release.
 
 ## Unreleased
 
+### Desktop and window
+
+- New: the desktop app's menu, dialogs, window titles, splash page and installer are available in Korean. The language follows the window's language setting (`auto` uses the Windows display language).
+
 ### Layout patterns
 
 - New: the design intent has a `layout_patterns` section for channel arrays, mirrored pairs, daisy chains, signal

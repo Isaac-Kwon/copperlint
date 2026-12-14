@@ -4,6 +4,7 @@ use crate::dialogs;
 use crate::shell::{self, Shell};
 use copperlint_desktop::client::{self, Shutdown};
 use copperlint_desktop::files::DaemonInfo;
+use copperlint_desktop::i18n;
 use copperlint_desktop::update::{AtStart, Connections, ExitHold, Freed, Release};
 use copperlint_desktop::{files, log, update};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -35,11 +36,7 @@ pub fn window_closed(app: &AppHandle) -> bool {
     log::line("update: the window was closed; the update continues");
     let handle = app.clone();
     std::thread::spawn(move || {
-        dialogs::info(
-            &handle,
-            "The update continues. copperlint closes by itself once the update is installed or \
-             stopped.",
-        );
+        dialogs::info(&handle, i18n::update_continues(shell::lang(&handle)));
     });
     true
 }
@@ -130,7 +127,7 @@ fn check_once(app: &AppHandle, why: Why) {
     let Some(endpoint) = endpoint else {
         log::line("update: not configured");
         if why == Why::Menu {
-            dialogs::info(app, "Updates are not configured in this build.");
+            dialogs::info(app, i18n::update_not_configured(shell::lang(app)));
         }
         return;
     };
@@ -139,7 +136,7 @@ fn check_once(app: &AppHandle, why: Why) {
         Ok(None) => {
             log::line(&format!("update: {host} none"));
             match why {
-                Why::Menu => dialogs::info(app, "copperlint is up to date."),
+                Why::Menu => dialogs::info(app, i18n::up_to_date(shell::lang(app))),
                 Why::Pending | Why::PutOff => set_pending(app, None),
                 Why::Start => {}
             }
@@ -151,16 +148,9 @@ fn check_once(app: &AppHandle, why: Why) {
                 return;
             }
             let notes = update::short_notes(found.body.as_deref().unwrap_or_default());
-            let put_off = if why == Why::PutOff {
-                " You chose to install it at this start."
-            } else {
-                ""
-            };
-            let text = format!(
-                "copperlint {} is available.{put_off}\n\n{notes}",
-                found.version
-            );
-            if dialogs::confirm(app, &text, "Install now", "Later") {
+            let l = shell::lang(app);
+            let text = i18n::update_available(l, &found.version, why == Why::PutOff, &notes);
+            if dialogs::confirm(app, &text, i18n::btn_install_now(l), i18n::btn_later(l)) {
                 install(app, found, why);
             } else if why == Why::PutOff {
                 set_pending(app, None);
@@ -170,7 +160,7 @@ fn check_once(app: &AppHandle, why: Why) {
             let kind = update::error_kind(&format!("{error:?}"));
             log::line(&format!("update: {host} error {kind}"));
             if why == Why::Menu {
-                dialogs::info(app, "Could not check for updates.");
+                dialogs::info(app, i18n::check_failed(shell::lang(app)));
             }
         }
     }
@@ -201,15 +191,17 @@ fn release_program(app: &AppHandle, version: &str, why: Why) -> bool {
         &connections,
         &decision,
     ));
+    let l = shell::lang(app);
     let approved = match decision {
         Release::Go => None,
         Release::Ask { text, pids } => {
-            let text = format!(
-                "copperlint has to close this before it can update:\n\n{text}\n\nThe AI tool \
-                 stays open, but it loses its connection to copperlint: reconnect it (or restart \
-                 it) after the update."
+            let text = i18n::release_ask(l, &text);
+            let yes = dialogs::confirm(
+                app,
+                &text,
+                i18n::btn_close_and_update(l),
+                i18n::btn_cancel(l),
             );
-            let yes = dialogs::confirm(app, &text, "Close and update", "Cancel");
             log::line(if yes {
                 "update: closing the connections approved"
             } else {
@@ -220,16 +212,12 @@ fn release_program(app: &AppHandle, version: &str, why: Why) -> bool {
             }
             Some(pids)
         }
-        Release::InUse => return refuse(app, IN_USE, version, why),
+        Release::InUse => return refuse(app, i18n::update_in_use(l), version, why),
         Release::Chat => {
-            let text = "A chat is open in copperlint's window, so copperlint cannot be updated \
-                        now. End the chat first (AI chat tab, End).";
-            return refuse(app, text, version, why);
+            return refuse(app, i18n::update_chat_open(l), version, why);
         }
         Release::AiTool => {
-            let text = "An AI tool is connected to copperlint (MCP), so it cannot be updated now. \
-                        Close that tool first.";
-            return refuse(app, text, version, why);
+            return refuse(app, i18n::update_ai_tool(l), version, why);
         }
     };
     // Looked up each time: a connection may have started a new daemon since the last call.
@@ -251,25 +239,23 @@ fn release_program(app: &AppHandle, version: &str, why: Why) -> bool {
     log::line(&format!("update: freed {freed:?}"));
     match freed {
         Freed::Yes => true,
-        Freed::NotStopped(Shutdown::Busy(_)) => refuse(app, IN_USE, version, why),
+        Freed::NotStopped(Shutdown::Busy(_)) => refuse(app, i18n::update_in_use(l), version, why),
         Freed::NotStopped(_) => {
-            let text = "copperlint could not be stopped, so it was not updated.";
-            dialogs::info(app, text);
+            dialogs::info(app, i18n::update_not_stopped(l));
             false
         }
         Freed::NotClosed => {
-            let text = "The connections could not be closed, so copperlint was not updated.";
-            dialogs::info(app, text);
+            dialogs::info(app, i18n::update_not_closed(l));
             false
         }
     }
 }
 
-const IN_USE: &str = "copperlint is in use, so it cannot be updated now.";
-
 /// Say why not, and offer to install at the next start. Always `false`.
 fn refuse(app: &AppHandle, text: &str, version: &str, why: Why) -> bool {
-    if why != Why::Pending && dialogs::confirm(app, text, "Update on next start", "Cancel") {
+    let l = shell::lang(app);
+    let (yes, no) = (i18n::btn_update_next_start(l), i18n::btn_cancel(l));
+    if why != Why::Pending && dialogs::confirm(app, text, yes, no) {
         log::line("update: put off to the next start");
         set_pending(app, Some(version.to_owned()));
     }
@@ -279,7 +265,7 @@ fn refuse(app: &AppHandle, text: &str, version: &str, why: Why) -> bool {
 fn install_failed(app: &AppHandle, debug: &str) {
     let kind = update::error_kind(debug);
     log::line(&format!("update: install failed, error {kind}"));
-    dialogs::info(app, "The update could not be installed.");
+    dialogs::info(app, i18n::install_failed(shell::lang(app)));
 }
 
 /// The installer is downloaded and its signature checked while the daemon still runs, so that a

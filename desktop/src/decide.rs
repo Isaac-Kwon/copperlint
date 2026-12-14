@@ -1,6 +1,7 @@
 //! What the app does, as pure functions of the mode, the host choice and the running daemon.
 
 use crate::files::HostChoice;
+use crate::i18n::{self, Lang};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -94,39 +95,23 @@ pub fn decide(
     }
 }
 
-pub fn host_label(host: &str) -> &'static str {
-    match host {
-        "plugin" => "KiCad plugin",
-        "app" => "desktop app",
-        "cli" => "command line",
-        _ => "older copperlint",
-    }
+pub fn host_label(lang: Lang, host: &str) -> &'static str {
+    i18n::host_label(lang, host)
 }
 
 /// The question for [`Action::MismatchApp`]: it names the version only where the versions differ.
-pub fn mismatch_app_text(host: &str, version: &str, app_version: &str) -> String {
-    let set_to = "copperlint is set to use the desktop app's background program";
-    let from = host_label(host);
-    if version == app_version {
-        format!("{set_to}, but the one from the {from} is running.")
-    } else if host == "app" {
-        format!("{set_to} (version {app_version}), but the running one is version {version}.")
-    } else {
-        format!(
-            "{set_to} (version {app_version}), but version {version} from the {from} is running."
-        )
-    }
+pub fn mismatch_app_text(lang: Lang, host: &str, version: &str, app_version: &str) -> String {
+    i18n::mismatch_app(lang, host, version, app_version)
 }
 
 pub fn window_title(
+    lang: Lang,
     setting: Option<HostChoice>,
     daemon: Option<(&str, &str)>,
     app_version: &str,
 ) -> String {
     match (mismatch(setting, daemon, app_version), daemon) {
-        (Some(_), Some((host, version))) => {
-            format!("copperlint - daemon {version} from {}", host_label(host))
-        }
+        (Some(_), Some((host, version))) => i18n::window_title_mismatch(lang, version, host),
         _ => "copperlint".to_owned(),
     }
 }
@@ -211,12 +196,12 @@ mod tests {
 
     #[test]
     fn mismatch_text_says_only_what_differs() {
-        let same = mismatch_app_text("plugin", V, V);
+        let same = mismatch_app_text(Lang::En, "plugin", V, V);
         assert!(same.ends_with("but the one from the KiCad plugin is running."));
         assert!(!same.contains(V));
-        let version = mismatch_app_text("app", "0.1.0", V);
+        let version = mismatch_app_text(Lang::En, "app", "0.1.0", V);
         assert!(version.ends_with("(version 0.2.0), but the running one is version 0.1.0."));
-        let both = mismatch_app_text("plugin", "0.1.0", V);
+        let both = mismatch_app_text(Lang::En, "plugin", "0.1.0", V);
         assert!(both.ends_with("but version 0.1.0 from the KiCad plugin is running."));
     }
 
@@ -236,13 +221,16 @@ mod tests {
 
     #[test]
     fn titles() {
-        assert_eq!(window_title(APP, Some(("app", V)), V), "copperlint");
         assert_eq!(
-            window_title(APP, Some(("unknown", "0.1.1")), V),
+            window_title(Lang::En, APP, Some(("app", V)), V),
+            "copperlint"
+        );
+        assert_eq!(
+            window_title(Lang::En, APP, Some(("unknown", "0.1.1")), V),
             "copperlint - daemon 0.1.1 from older copperlint"
         );
-        assert_eq!(host_label("plugin"), "KiCad plugin");
-        assert_eq!(host_label("app"), "desktop app");
-        assert_eq!(host_label("cli"), "command line");
+        assert_eq!(host_label(Lang::En, "plugin"), "KiCad plugin");
+        assert_eq!(host_label(Lang::En, "app"), "desktop app");
+        assert_eq!(host_label(Lang::En, "cli"), "command line");
     }
 }
