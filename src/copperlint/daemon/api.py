@@ -470,7 +470,8 @@ def _overlay_clear(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
 
 # ---- staged assembly ---------------------------------------------------------------------------------
 
-ASM_KINDS = ("card", "summary", "plan", "cluster", "proposal")
+ASM_KINDS = ("card", "summary", "plan", "cluster", "proposal", "tree")
+ASM_STARTS = ("proposal", "empty", "sheets")
 ASM_ANSWERS = ("accept", "choose", "retry", "split", "skip", "merge_into", "auto")
 ASM_PARTS = ("slots", "regions", "bodies")
 ASM_OPS_MAX = 200
@@ -513,7 +514,8 @@ def _assembly_get(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
             raise ServiceError("invalid_arguments", f"{name} is too long")
     if kind == "cluster" and cluster is None:
         raise ServiceError("invalid_arguments", "kind cluster needs a cluster id")
-    return Response.json(_sess(s, m).get_assembly(kind, cluster, cursor, ACTOR))
+    more: dict[str, Any] = {"ids": True} if kind == "tree" else {}
+    return Response.json(_sess(s, m).get_assembly(kind, cluster, cursor, ACTOR, **more))
 
 
 def _assembly_step(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
@@ -583,10 +585,20 @@ def _assembly_plan(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
     args: dict[str, Any] = {}
     start = doc.get("start")
     if start is not None:
-        if start != "proposal":
-            raise ServiceError("invalid_arguments", "start must be 'proposal'")
+        if start not in ASM_STARTS:
+            raise ServiceError("invalid_arguments", f"start must be one of {', '.join(ASM_STARTS)}")
         args["start"] = start
-    for key in ("replace", "dry_run"):
+    fill = doc.get("fill")
+    if fill is not None:
+        if start != "sheets" or not (isinstance(fill, bool) or fill == "graph"):
+            raise ServiceError("invalid_arguments", "fill is true, false or 'graph', with start sheets")
+        args["fill"] = fill
+    view = doc.get("view")
+    if view is not None:
+        if view != "tree":
+            raise ServiceError("invalid_arguments", "view must be 'tree'")
+        args["view"] = view
+    for key in ("replace", "dry_run", "override_person", "auto_seed", "check"):
         v = _opt_bool(doc, key)
         if v is not None:
             args[key] = v

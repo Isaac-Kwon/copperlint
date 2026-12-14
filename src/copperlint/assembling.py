@@ -59,7 +59,15 @@ from typing import Any, Final, Protocol
 import numpy as np
 
 from copperlint.core.geometry import point_in, point_locator
-from copperlint.core.model import BoardStatic, PadKind, Placement, Polygon, Routing
+from copperlint.core.model import (
+    BoardStatic,
+    PadKind,
+    Placement,
+    Polygon,
+    Routing,
+    intent_hash,
+    static_hash,
+)
 from copperlint.core.units import mm_to_nm, nm_to_mm
 from copperlint.intent.assembly import edits, model
 from copperlint.intent.assembly.model import Cluster, Plan, PlanError
@@ -2290,7 +2298,7 @@ class Assembler:
 
     def propose(
         self, *, start: str | None, replace: bool, ops: Sequence[Mapping[str, Any]], expected: str | None,
-        dry_run: bool,
+        dry_run: bool, override_person: bool = False, auto_seed: bool = False,
     ) -> dict[str, Any]:  # fmt: skip
         snap = self.backend.snapshot()
         old = self.backend.read_plan()
@@ -2300,7 +2308,8 @@ class Assembler:
                 before = model.plan_hash(old)
             except PlanError as exc:
                 raise AssemblyError(exc.code, f"{exc.path}: {exc.message}") from exc
-        if start == "proposal":
+        fresh = start in ("proposal", "empty")
+        if fresh:
             if old is not None and not replace:
                 raise AssemblyError("plan_exists", "a plan exists; pass replace with expected_plan_hash")
             if old is not None and expected is None:
@@ -2314,17 +2323,43 @@ class Assembler:
             draft = propose_plan(snap.static, snap.facts, snap.intent, params, outline_box(snap.placement.outline),  # noqa: E501
                                  board_file=snap.board_file, at=self.backend.now())  # fmt: skip
             base: dict[str, Any] = model.normalize(draft.doc, snap.static)
+        elif start == "empty":
+            empty = {
+                "schema": model.SCHEMA,
+                "board": {
+                    "file": snap.board_file,
+                    "static_hash": str(snap.facts.get("static_hash") or static_hash(snap.static)),
+                },
+                "intent_hash": intent_hash(snap.intent),
+                "params": plan_params(snap, old).to_doc(),
+                "clusters": [],
+                "changed": {"by": self.backend.actor, "at": self.backend.now(), "tool": "propose_assembly"},
+            }
+            base = model.normalize(empty, snap.static)
         elif old is not None:
             base = model.normalize(old, snap.static)
         else:
             raise AssemblyError("no_plan", "there is no plan to edit; start with start: proposal")
+        kept: dict[str, Any] = {}
+        if fresh and old is not None:
+            if override_person:
+                gone = edits.person_ids(old)
+                kept = {"overridden": gone} if gone else {}
+            else:
+                try:
+                    base, kept = edits.keep_person(old, base, snap.static)
+                except PlanError as exc:
+                    raise AssemblyError(exc.code, f"{exc.path}: {exc.message}") from exc
         results: list[dict[str, Any]] = []
         doc = base
         if ops:
             try:
+                actor = self.backend.actor
                 doc, results = edits.apply_ops(
-                    base, list(ops), snap.static, snap.intent, self.backend.actor, at=self.backend.now()
-                )
+                    base, list(ops), snap.static, snap.intent, actor, at=self.backend.now(),
+                    protect_person=edits.origin_of(actor) != "person" and not override_person,
+                    auto_seed=auto_seed,
+                )  # fmt: skip
             except PlanError as exc:
                 raise AssemblyError(exc.code, f"{exc.path}: {exc.message}") from exc
             bad = next((r for r in results if not r["ok"]), None)
@@ -2332,14 +2367,14 @@ class Assembler:
                 code = str(bad["error"]["code"])
                 raise AssemblyError(code if code in _OP_CODES else "invalid_plan", str(bad["error"]["message"]),  # noqa: E501
                                     details={"results": results})  # fmt: skip
-        if start == "proposal" and old is not None:
+        if fresh and old is not None:
             doc.setdefault("progress", None)
             doc.pop("progress", None)
         elif old is not None and old.get("progress") is not None:
             doc["progress"] = old["progress"]
         after = doc["plan_hash"]
         written = False
-        if not dry_run and (start == "proposal" or after != before or ops):
+        if not dry_run and (fresh or after != before or ops):
             self.backend.write_plan(doc)
             written = True
         self._prep = None
@@ -2354,6 +2389,7 @@ class Assembler:
             "written": written, "dry_run": dry_run,
             "results": [{k: v for k, v in r.items()} for r in results] or [],
             "diff": edits.diff(old, doc), "warnings": warnings, "review": review,
+            **({"kept_person": kept} if kept else {}),
         }  # fmt: skip
 
     def set_review(self, state: str, by: str, human: bool) -> dict[str, Any]:
@@ -2420,5 +2456,12 @@ class Assembler:
 
 
 _OP_CODES: Final = frozenset(
-    {"unknown_cluster", "unknown_component", "ambiguous_ref", "forbidden_review", "invalid_plan"}
+    {
+        "unknown_cluster",
+        "unknown_component",
+        "ambiguous_ref",
+        "forbidden_review",
+        "invalid_plan",
+        "person_cluster",
+    }
 )

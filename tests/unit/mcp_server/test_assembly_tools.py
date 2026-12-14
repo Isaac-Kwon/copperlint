@@ -21,6 +21,7 @@ from copperlint.daemon.service import Daemon
 from copperlint.intent.assembly import plancheck as pc
 from copperlint.intent.assembly import regions as rg
 from copperlint.mcp import schemas
+from copperlint.mcp.paging import size
 
 BOARD = Path(__file__).resolve().parents[3] / "fixtures" / "boards" / "i2c-moisture-sensor"
 
@@ -366,3 +367,32 @@ def test_a_cursor_alone_reads_on_and_never_writes(ctx: Ctx) -> None:
     c, sid = ctx.c, ctx.sid
     c.err("propose_assembly", "cursor_invalid", session=sid, cursor="bm9wZQ")
     c.err("get_assembly", "no_plan", session=sid, kind="summary")  # nothing was written
+
+
+def test_tree_and_empty_start_with_a_persons_group(ctx: Ctx) -> None:
+    c, sid = ctx.c, ctx.sid
+    tree = c.ok("get_assembly", session=sid, kind="tree")
+    assert tree["plan_hash"] is None and size(tree) <= 6000
+    refs = _board_refs(ctx.board)
+    assert tree["counts"]["parts"] == tree["counts"]["loose"] == tree["page"]["total"]
+    assert c.ok("propose_assembly", session=sid, start="empty")["written"]
+    assert c.ok("get_assembly", session=sid).get("blocked") != "no_plan"
+    c.err("propose_assembly", "plan_exists", session=sid, start="empty")
+
+    window = ctx.server.daemon.get_session(sid)
+    ops = [{"op": "add", "id": "g-mine", "kind": "block", "members": refs[:2]}]
+    out = window.propose_assembly({"ops": ops, "auto_seed": True, "check": True, "view": "tree"}, "human:ui")
+    assert out["tree"]["rows"][0]["origin"] == "person" and "warnings" in out["check"]
+    move = [{"op": "move_members", "members": refs[2:3], "to": "g-mine"}]
+    c.err("propose_assembly", "person_cluster", session=sid, ops=move)
+    assert c.ok("propose_assembly", session=sid, ops=move, override_person=True, check=True)["written"]
+
+
+def test_sheet_start_and_one_bad_value_for_each_new_input(ctx: Ctx) -> None:
+    c, sid = ctx.c, ctx.sid
+    assert c.ok("propose_assembly", session=sid, start="sheets", check=True)["written"]
+    c.err("propose_assembly", "invalid_arguments", session=sid, start="nope")
+    for name in ("override_person", "auto_seed", "check"):
+        c.err("propose_assembly", "invalid_arguments", session=sid, start="empty", **{name: "yes"})
+    bad = {"op": "set_unassigned", "members": ["X1"], "ok": "yes"}
+    c.err("propose_assembly", "invalid_arguments", session=sid, ops=[bad])

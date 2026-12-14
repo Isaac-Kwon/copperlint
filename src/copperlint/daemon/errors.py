@@ -70,6 +70,7 @@ CODES: dict[str, tuple[bool, int]] = {
     "plan_exists": (False, 409),
     "plan_board_mismatch": (False, 409),
     "forbidden_review": (False, 403),
+    "person_cluster": (False, 409),
     "unknown_cluster": (False, 404),
     "stale_step": (False, 409),
     "invalid_answer": (False, 400),
