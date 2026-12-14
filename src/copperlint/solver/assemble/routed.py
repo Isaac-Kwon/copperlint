@@ -12,6 +12,7 @@ from copperlint.core.model import BoardStatic, Placement, Routing
 from copperlint.rules.base import Violation, holds_routing
 from copperlint.rules.engine import ActiveRule, active_rules, rule_context
 from copperlint.rules.registry import RuleSet
+from copperlint.solver.allowed import allowances_of
 from copperlint.solver.evaluate import Evaluator, Key
 
 FindingKey = tuple[str, tuple[str, ...]]
@@ -31,13 +32,15 @@ def _run(
     intent: Mapping[str, Any],
     fab: Mapping[str, Any],
     facts: Mapping[str, Any],
+    ruleset: RuleSet,
 ) -> list[Violation]:
+    allowances = allowances_of(static, intent, ruleset)
     out: list[Violation] = []
     for act in acts:
         ctx = rule_context(act, fab, facts)
         vs = act.rule.violations(static, placement, routing, intent, ctx)
         if ctx.not_applicable_reason is None:  # the lint drops a not-applicable rule's findings too
-            out.extend(vs)
+            out.extend(allowances.split(vs)[0] if act.rule.tier == "HARD" else vs)
     return out
 
 
@@ -46,7 +49,7 @@ def routed_hard(ev: Evaluator) -> list[Violation]:
     evaluator runs every rule itself)."""
     left_out = set(ev.frozen_cost)
     acts = [a for a in ev.actives if a.rule.id in left_out and _routed(a)]
-    return _run(acts, ev.static, ev.placement, ev.routing, ev.intent, ev.fab, ev.facts)
+    return _run(acts, ev.static, ev.placement, ev.routing, ev.intent, ev.fab, ev.facts, ev.ruleset)
 
 
 def routed_hard_at(
@@ -60,7 +63,7 @@ def routed_hard_at(
 ) -> list[Violation]:
     """``routed_hard`` of a placement without building an evaluator: only those rules run."""
     acts = [a for a in active_rules(ruleset, intent, routing) if _routed(a)]
-    return _run(acts, static, placement, routing, intent, fab, facts)
+    return _run(acts, static, placement, routing, intent, fab, facts, ruleset)
 
 
 def with_routed(key: Key, routed: Sequence[Violation]) -> Key:
