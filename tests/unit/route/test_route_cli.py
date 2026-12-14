@@ -116,3 +116,19 @@ def test_with_two_pour_layers_surface_pads_still_drop_to_the_plane(src: Path, tm
     res = route_file(src, tmp_path / "o.kicad_pcb", options=options)
     back = parse_board(res.text)
     assert len([v for v in back.routing.vias if v.net == "GND"]) == 2  # R2.2 and R3.2
+
+
+def test_the_result_file_cannot_replace_project_or_existing_files(src: Path, tmp_path: Path) -> None:
+    out = tmp_path / "o.kicad_pcb"
+    for name in ("board.kicad_pro", "board.kicad_dru", "board.kicad_prl", "other.kicad_sch"):
+        sibling = src.parent / name
+        sibling.write_text("{}", encoding="utf-8")
+        with pytest.raises(PipelineError, match="input board's project"):
+            route_file(src, out, result_path=sibling, overwrite_copy=True)
+        assert sibling.read_text(encoding="utf-8") == "{}"
+        sibling.unlink()
+    notes = tmp_path / "notes.txt"
+    notes.write_text("keep", encoding="utf-8")
+    with pytest.raises(PipelineError, match="--overwrite-copy"):
+        route_file(src, out, result_path=notes)
+    assert notes.read_text(encoding="utf-8") == "keep" and not out.exists()
