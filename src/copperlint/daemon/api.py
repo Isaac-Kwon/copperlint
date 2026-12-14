@@ -393,7 +393,16 @@ def _select(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
     zoom = doc.get("zoom", False)
     if not isinstance(zoom, bool):
         raise ServiceError("invalid_arguments", "zoom must be a boolean")
-    return _result(_sess(s, m).select(_str_list(doc, "ids"), _str_list(doc, "refs"), vid, zoom))
+    narrow: dict[str, str] = {}
+    for key in ("cluster", "sheet"):
+        value = doc.get(key)
+        if value is None:
+            continue
+        if not isinstance(value, str) or not value:
+            raise ServiceError("invalid_arguments", f"{key} must be a non-empty string")
+        narrow[key] = value
+    ids, refs = _str_list(doc, "ids"), _str_list(doc, "refs")
+    return _result(_sess(s, m).select(ids, refs, vid, zoom, **narrow))
 
 
 def _pause(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:

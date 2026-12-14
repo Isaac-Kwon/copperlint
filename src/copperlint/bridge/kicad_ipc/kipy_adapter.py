@@ -353,6 +353,17 @@ class KipyBackend:
         board = self._b()
         return [i.id.value for i in self._guard(board.get_selection)]  # type: ignore[attr-defined]
 
+    def schematic_open(self) -> bool | None:
+        # The one schematic request copperlint makes. A standalone pcbnew has no handler for it, and
+        # there KiCad does not cross-probe either.
+        try:
+            docs = self._guard(lambda: self._kicad.get_open_documents(DocumentType.DOCTYPE_SCHEMATIC))
+        except (KiCadBusy, Disconnected):
+            raise
+        except BridgeError:
+            return None
+        return bool(docs)
+
     def run_action(self, name: str) -> bool:
         resp = self._guard(lambda: self._kicad.run_action(name))
         return resp.status == RunActionStatus.RAS_OK  # type: ignore[attr-defined]

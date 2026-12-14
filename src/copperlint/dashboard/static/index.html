@@ -164,7 +164,14 @@
           <span id="plan-bar-text" class="grow" role="status" aria-live="polite"></span>
           <button id="plan-take" type="button" data-i18n="plan.bar.take">Take the KiCad selection</button>
           <button id="plan-clear" type="button" data-i18n="plan.bar.clear">Clear</button>
+          <label id="plan-follow-label" class="chk" hidden><input id="plan-follow" type="checkbox"> <span data-i18n="plan.kicad.follow">Follow the KiCad selection</span></label>
         </div>
+        <p id="plan-follow-note" class="muted" data-i18n="plan.kicad.follow-note" hidden>A deselect in the schematic is not seen: the picks stay until the next pick in KiCad or Clear.</p>
+        <div id="plan-sch-hint" class="row-actions" hidden>
+          <span class="grow muted" data-i18n="plan.kicad.hint">To pick in the schematic: open the schematic and the board from the KiCad project manager (not as separate programs), with KiCad's cross-probing on. Then a pick in eeschema shows up here as the KiCad selection.</span>
+          <button id="plan-sch-dismiss" type="button" data-i18n="plan.kicad.hint-dismiss">Dismiss</button>
+        </div>
+        <div id="plan-sel-menu" class="row-actions" role="group" aria-label="Select by sheet" data-i18n-aria-label="plan.kicad.sel-menu" hidden></div>
         <div id="plan-actions" class="row-actions" hidden>
           <button id="plan-new" type="button" data-i18n="plan.actions.new">New group (n)</button>
           <button id="plan-move" type="button" data-i18n="plan.actions.move">Move to... (m)</button>
