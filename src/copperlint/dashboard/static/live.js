@@ -4,6 +4,7 @@ import { ApiError, createApi, openEvents } from "./api.js";
 import { t } from "./i18n.js";
 import { $, clear, dl, el } from "./dom.js";
 import { initTools, openTool, useCurrentPlacement } from "./tools.js";
+import { initPlan, planEvent, renderPlan } from "./plan.js";
 import { daemonHostResult, daemonView, settingsRows } from "./toolsview.js";
 import {
   COLUMNS, PAGE_SIZE, REPORT_PAGE, MAX_REPORT_PAGES, accountingRow, boxOnPicture, chatArgsText,
@@ -336,6 +337,7 @@ function renderAll() {
   renderFlow();
   renderQuick();
   renderAsm();
+  renderPlan();
 }
 
 function renderSessions() {
@@ -2791,7 +2793,9 @@ function wireChat() {
 
 // ---- tabs ----------------------------------------------------------------------------------------------------
 
-const TABS = ["flow", "asm", "detail", "log", "history", "controls", "agents", "chat"];
+const TABS = ["flow", "asm", "plan", "detail", "log", "history", "controls", "agents", "chat"];
+// digits 1-8 keep the tabs they had before the Plan tab; 9 opens it
+const DIGIT_TABS = [...TABS.filter((n) => n !== "plan"), "plan"];
 
 function setTab(name, focus = false) {
   S.tab = name;
@@ -2809,6 +2813,7 @@ function setTab(name, focus = false) {
   }
   if (name === "chat") refreshChats();
   if (name === "asm") loadAssembly(true).then(renderAsm);
+  renderPlan();
   renderLog();
   renderHistory();
   renderFlow();
@@ -2994,6 +2999,7 @@ function onEvent(type, data) {
   }
   const effects = reduce(S.model, type, data, new Date().toISOString());
   if (type === "assembly" && data.session === sid()) asmEscalate(data);
+  planEvent(type, data);
   if (type === "selection" && data.session === sid()) {
     applyFilters(S.shown[S.selected]?.id);
   }
@@ -3061,7 +3067,7 @@ function wire() {
   $("theme-btn2").addEventListener("click", () => $("theme-btn").click());
   const keys = [
     ["/", t("keys.focus-ref", "Focus the ref filter")], ["j / k", t("keys.next-prev", "Next / previous violation")], ["Enter or s", t("keys.select", "Select the violation in KiCad and zoom")],
-    ["l", t("keys.lint", "Lint now")], ["p", t("keys.pause", "Pause or resume agents")], ["1 - 8", t("keys.tabs", "Flow, Assembly, Detail, Action log, History, Controls, Agents, AI chat")],
+    ["l", t("keys.lint", "Lint now")], ["p", t("keys.pause", "Pause or resume agents")], ["1 - 9", t("keys.tabs", "Flow, Assembly, Detail, Action log, History, Controls, Agents, AI chat, Plan")],
     ["a", t("keys.logins", "Active logins")], ["?", t("keys.this-list", "This list")], ["Esc", t("keys.close", "Close a dialog")],
   ];
   $("help-list").append(...keys.flatMap(([k, d]) => [el("dt", { text: k }), el("dd", { text: d })]));
@@ -3098,7 +3104,7 @@ function wire() {
     else if (k === "p") (info()?.agents?.paused ? $("b-resume") : $("b-pause")).click();
     else if (k === "?") $("help-dlg").showModal();
     else if (k === "a") openLogins();
-    else if (/^[1-8]$/.test(k)) setTab(TABS[Number(k) - 1]);
+    else if (/^[1-9]$/.test(k)) setTab(DIGIT_TABS[Number(k) - 1]);
     else return;
     e.preventDefault();
   });
@@ -3141,6 +3147,7 @@ export async function start(boot, { fetchImpl } = {}) {
     copyText,
     refresh: () => schedule("flow", "state"),
   });
+  initPlan({ api, sid, info, toast, act, guarded, setTab, selection: () => S.model.selection });
   renderHead();
   wire();
   const fromHash = location.hash.slice(1);

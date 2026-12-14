@@ -1577,3 +1577,154 @@ export function asmEscalationFocus(d, seen) {
   const key = `${d.plan_hash}|${d.current}`;
   return seen === key ? null : { key, focus };
 }
+
+// ---- plan tab -----------------------------------------------------------------------------------------------
+// Rows of the daemon's `tree` view: groups {t:"c", id, parent, ...}, parts {t:"p", key|sid, ref, in, ...}, and,
+// in the pool only, header rows {t:"h", id, label, n} with their parts carrying `under`.
+
+export const planRowId = (r) => (r.t === "p" ? r.key ?? r.sid : r.id);
+const planParentId = (r) => (r.t === "c" ? r.parent ?? null : r.t === "p" ? r.under ?? r.in ?? null : null);
+
+/**
+ * The visible rows of a tree, depth first, each with `rid`, `pid`, `level`, `setsize`, `posinset`, `expandable` and
+ * `expanded`. A part with no group is not part of a tree. `filter(row)` keeps a row and every group above it.
+ */
+export function planTreeRows(rows, { collapsed = new Set(), showParts = true, filter } = {}) {
+  const groups = new Map(rows.filter((r) => r.t !== "p").map((r) => [r.id, r]));
+  const roots = [];
+  const kids = new Map();
+  for (const r of rows) {
+    const pid = planParentId(r);
+    if (pid !== null && groups.has(pid)) {
+      if (!kids.has(pid)) kids.set(pid, []);
+      kids.get(pid).push(r);
+    } else if (r.t !== "p") roots.push(r);
+  }
+  let kept = null;
+  if (filter) {
+    kept = new Set();
+    for (const r of rows) {
+      if (!filter(r)) continue;
+      for (let n = r; n && !kept.has(n); n = groups.get(planParentId(n))) kept.add(n);
+    }
+  }
+  const out = [];
+  const seen = (list) => (kept ? list.filter((r) => kept.has(r)) : list);
+  const shown = (list) => (showParts ? seen(list) : seen(list).filter((r) => r.t !== "p"));
+  const walk = (list, level, pid) => {
+    list.forEach((r, i) => {
+      const rid = planRowId(r);
+      const under = r.t === "p" ? [] : shown(kids.get(rid) ?? []);
+      const expandable = under.length > 0;
+      const expanded = expandable && !collapsed.has(rid);
+      out.push({ ...r, rid, pid, level, setsize: list.length, posinset: i + 1, expandable, expanded });
+      if (expanded) walk(under, level + 1, rid);
+    });
+  };
+  walk(shown(roots), 1, null);
+  return out;
+}
+
+/** The part ids of a group and of every group below it, in row order. */
+export function planGroupParts(rows, id) {
+  const inside = new Set([id]);
+  for (const r of rows) if (r.t === "c" && inside.has(r.parent)) inside.add(r.id); // rows come in pre-order
+  return rows.filter((r) => r.t === "p" && inside.has(r.in)).map(planRowId);
+}
+
+/** The ids of every group (or pool header) above the given parts. */
+export function planAncestors(rows, partIds) {
+  const groups = new Map(rows.filter((r) => r.t !== "p").map((r) => [r.id, r]));
+  const out = new Set();
+  for (const r of rows) {
+    if (r.t !== "p" || !partIds.has(planRowId(r))) continue;
+    for (let n = groups.get(planParentId(r)); n && !out.has(n.id); n = groups.get(planParentId(n))) out.add(n.id);
+  }
+  return out;
+}
+
+/** Does a row hold the filter text? */
+export function planMatch(row, text, sheetName = (id) => id) {
+  const q = String(text ?? "").trim().toLowerCase();
+  if (!q) return true;
+  const fields = row.t === "c" ? [row.id, row.label, row.kind, row.domain]
+    : row.t === "p" ? [row.ref, row.value, row.fp, row.pkg, row.sheet ? sheetName(row.sheet) : "", row.tie, row.via, row.reason, typeof row.ok === "string" ? row.ok : ""]
+      : [row.label];
+  return fields.some((f) => String(f ?? "").toLowerCase().includes(q));
+}
+
+const planKindNames = () => ({
+  ic: t("plan.pool.kind.ic", "IC"), cap: t("plan.pool.kind.cap", "Capacitors"), res: t("plan.pool.kind.res", "Resistors"),
+  ind: t("plan.pool.kind.ind", "Inductors and ferrites"), conn: t("plan.pool.kind.conn", "Connectors"), xtal: t("plan.pool.kind.xtal", "Crystals"),
+  diode: t("plan.pool.kind.diode", "Diodes"), transistor: t("plan.pool.kind.transistor", "Transistors"), other: t("plan.pool.kind.other", "Other"),
+});
+
+/**
+ * The pool: the parts in no group under header rows, `by` sheet, kind, value or package. Board-only parts have a
+ * bucket of their own, the last one.
+ */
+export function planPool(rows, sheets = [], { by = "sheet", text = "" } = {}) {
+  const names = new Map(sheets.map((s) => [s.sheet, s.name || s.sheet]));
+  const rank = new Map(sheets.map((s, i) => [s.sheet, i]));
+  const sheetName = (id) => names.get(id) ?? id;
+  const kinds = planKindNames();
+  const buckets = new Map();
+  for (const r of rows) {
+    if (r.t !== "p" || r.in || !planMatch(r, text, sheetName)) continue;
+    const boardOnly = String(planRowId(r)).startsWith("fp:") || (by === "sheet" && !r.sheet);
+    let key;
+    let label;
+    if (boardOnly) [key, label] = ["", t("plan.pool.board-only", "Only on the board")];
+    else if (by === "kind") [key, label] = [partKind(r.ref), kinds[partKind(r.ref)]];
+    else if (by === "value") [key, label] = [r.value ?? "", r.value || t("plan.pool.no-value", "No value")];
+    else if (by === "package") [key, label] = [r.fp ?? r.pkg ?? "", r.fp || r.pkg || t("plan.pool.no-package", "No footprint name")];
+    else [key, label] = [r.sheet, sheetName(r.sheet)];
+    const id = boardOnly ? "board-only" : `${by}:${key}`;
+    if (!buckets.has(id)) buckets.set(id, { id, label, order: rank.get(r.sheet) ?? sheets.length, parts: [] });
+    buckets.get(id).parts.push(r);
+  }
+  const last = (b) => (b.id === "board-only" ? 1 : 0);
+  const list = [...buckets.values()].sort((a, b) => last(a) - last(b)
+    || (by === "sheet" ? a.order - b.order : String(a.label).localeCompare(String(b.label), "en", { numeric: true })));
+  return list.flatMap((b) => [{ t: "h", id: b.id, label: b.label, n: b.parts.length }, ...b.parts.map((p) => ({ ...p, under: b.id }))]);
+}
+
+/**
+ * The picks after a click or a pick key on `id`: plain picks that row only (or unpicks it when it is the only one),
+ * ctrl toggles it, shift takes the range from the anchor over `visibleIds` (added to the picks with ctrl).
+ */
+export function planPick(picks, id, { shift = false, ctrl = false } = {}, visibleIds = [], anchor = null) {
+  const old = new Set(picks);
+  const from = visibleIds.indexOf(anchor);
+  const to = visibleIds.indexOf(id);
+  if (shift && from >= 0 && to >= 0) {
+    const range = visibleIds.slice(Math.min(from, to), Math.max(from, to) + 1);
+    return { picks: new Set(ctrl ? [...old, ...range] : range), anchor };
+  }
+  if (ctrl) {
+    if (!old.delete(id)) old.add(id);
+    return { picks: old, anchor: id };
+  }
+  return { picks: new Set(old.size === 1 && old.has(id) ? [] : [id]), anchor: id };
+}
+
+/** The selection bar's text. `sel` = {source: "here" | "kicad", parts, groups, at}. */
+export function planSelectionText(sel) {
+  const parts = sel?.parts ?? 0;
+  const groups = sel?.groups ?? 0;
+  if (!parts && !groups) return t("plan.bar.none", "Nothing picked");
+  const what = [
+    parts ? (parts === 1 ? t("plan.bar.part-one", "1 part") : t("plan.bar.parts", "{n} parts", { n: parts })) : "",
+    groups ? (groups === 1 ? t("plan.bar.group-one", "1 group") : t("plan.bar.groups", "{n} groups", { n: groups })) : "",
+  ].filter(Boolean).join(", ");
+  return sel.source === "kicad" ? t("plan.bar.kicad", "Selected in KiCad: {what}, at {at}", { what, at: sel.at ?? "-" }) : t("plan.bar.here", "Picked here: {what}", { what });
+}
+
+/** The counts line of the tree view's head. */
+export function planCounts(head) {
+  const c = head?.counts;
+  if (!c) return "";
+  return t("plan.msg.counts", "Groups: {clusters}. Parts: {parts}, in groups {grouped}, not in a group {loose}, left out on purpose {accepted}.", {
+    clusters: c.clusters ?? 0, parts: c.parts ?? 0, grouped: c.grouped ?? 0, loose: c.loose ?? 0, accepted: c.accepted ?? 0,
+  });
+}
