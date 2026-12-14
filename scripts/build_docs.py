@@ -55,6 +55,7 @@ IT_NAV: list[tuple[str, Any]] = [
         [
             ("Lint e report", "guide/lint.md"),
             ("Design intent", "guide/intent.md"),
+            ("Pattern di layout", "guide/patterns.md"),
             ("Agente planner", "guide/planner.md"),
             ("Plugin KiCad e dashboard", "guide/plugin-dashboard.md"),
             ("Daemon e MCP", "guide/daemon-mcp.md"),
@@ -82,6 +83,7 @@ KO_NAV: list[tuple[str, Any]] = [
         [
             ("린트와 리포트", "guide/lint.md"),
             ("설계 의도(Design intent)", "guide/intent.md"),
+            ("레이아웃 패턴", "guide/patterns.md"),
             ("플래너 에이전트", "guide/planner.md"),
             ("KiCad 플러그인과 대시보드", "guide/plugin-dashboard.md"),
             ("데몬과 MCP", "guide/daemon-mcp.md"),
@@ -147,6 +149,7 @@ LANGUAGES: dict[str, Language] = {
                 [
                     ("Lint et rapports", "guide/lint.md"),
                     ("Intention de conception", "guide/intent.md"),
+                    ("Motifs de placement", "guide/patterns.md"),
                     ("Agent planificateur", "guide/planner.md"),
                     ("Plugin KiCad et tableau de bord", "guide/plugin-dashboard.md"),
                     ("Démon et MCP", "guide/daemon-mcp.md"),
@@ -180,6 +183,7 @@ LANGUAGES: dict[str, Language] = {
                 [
                     ("Lint und Berichte", "guide/lint.md"),
                     ("Design Intent", "guide/intent.md"),
+                    ("Layout-Muster", "guide/patterns.md"),
                     ("Planner-Agent", "guide/planner.md"),
                     ("KiCad-Plugin und Dashboard", "guide/plugin-dashboard.md"),
                     ("Daemon und MCP", "guide/daemon-mcp.md"),

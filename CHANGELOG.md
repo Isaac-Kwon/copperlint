@@ -2,6 +2,22 @@
 
 User-facing changes per release.
 
+## Unreleased
+
+### Layout patterns
+
+- New: the design intent has a `layout_patterns` section for channel arrays, mirrored pairs, daisy chains, signal
+  flow, resistor banks, connector rails, rows, grid tidying, block rooms and test points. Only approved entries count.
+- New rules, all SOFT: SYM-CHANNEL, PAT-GRID, PAT-BLOCK, PAT-ORDER, CHAIN-HOP, BANK-CROSS, EDGE-PITCH, FLOW,
+  ROW-ALIGN, GRID-SNAP and TESTPOINT.
+- New action `apply_pattern` moves the parts of one entry in one undoable step, with a dry run first. Locked, held and
+  anchored parts stay, and no part changes board side.
+- `run_placer` and `copperlint place` take `patterns: rigid|off` (`--patterns`). By default an approved array or mirror
+  whose channels already agree moves as one body.
+- The planner agent can draft arrays, mirrors, chains, banks and connector rails from the netlist and the sheets.
+- KiCad's Repeat Layout is not used, and no copper is copied.
+- See the [layout patterns guide](docs/site/guide/patterns.md).
+
 ## 0.2.0
 
 ### Desktop app (Windows)

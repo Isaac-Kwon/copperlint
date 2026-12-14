@@ -1,5 +1,5 @@
 ---
-translates: a1bf935f465d
+translates: 8bd6fa5f4ba3
 ---
 
 # Design Intent
@@ -80,3 +80,6 @@ zurückverfolgen lässt.
 `current_paths`, `kelvin`, `decap`, `thermal_pairs` und `locks` liefern Eingabedaten für die Regeln und den Placer. Bauteile werden über
 Aliase referenziert, die anhand der Tabelle `components` aufgelöst werden: zuerst der Symbolpfad, bei reinen Board-Elementen die
 Footprint-UUID, zuletzt der Referenzbezeichner (mit einer Warnung). Das Schema dokumentiert jedes Feld.
+
+`layout_patterns` legt wiederholte und geordnete Anordnungen fest, etwa Kanal-Arrays, Daisy Chains und
+Steckverbinderreihen; siehe [Layout-Muster](patterns.md).
