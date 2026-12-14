@@ -59,6 +59,7 @@ def scenario(draw: st.DrawFn) -> tuple[Occupancy, Shapes, int, int, list[int], t
         ratio=0.5,
         tol=draw(st.sampled_from([0, 1, ext // 10 + 1])),
         tol_tht=draw(st.sampled_from([0, 3, ext // 3 + 1])),
+        hole=np.array(draw(flags), dtype=np.bool_),
     )
     occ = Occupancy.__new__(Occupancy)
     occ.boxes = boxes

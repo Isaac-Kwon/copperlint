@@ -41,7 +41,7 @@ RULE_ID = "PROX-GROUP"
 SECTION = "groups"
 PPM = 1_000_000
 PLAN_SPREAD_RATIO = 2.5
-"""Default for a group an approved plan made: IC + decaps p50 2.09 (Q-085). The mined sheet and board groups
+"""Default for a group an approved plan made: IC + decaps p50 2.09. The mined sheet and board groups
 keep the declared default (``PARAMS``)."""
 
 PARAMS: Mapping[str, Param] = {
