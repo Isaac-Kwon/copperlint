@@ -2367,10 +2367,36 @@ class _BatchFailed(ServiceError):
         }
 
 
+CHECK_CLUSTERS: Final = 60
+"""Most cluster entries of a ``check`` in a ``propose_assembly`` result."""
+
+
+def _cap_check(out: JsonDict, most: int) -> None:
+    check: Any = out.get("check")
+    if not isinstance(check, dict):
+        return
+    clusters: dict[str, Any] = check.get("clusters") or {}  # pyright: ignore[reportUnknownVariableType]
+    if len(clusters) > most:
+        check["clusters"] = dict(list(clusters.items())[:most])
+        out["check_more"] = int(out.get("check_more", 0)) + len(clusters) - most
+
+
+def _cap_kept(out: JsonDict, most: int) -> None:
+    kept: Any = out.get("kept_person")
+    if not isinstance(kept, dict):
+        return
+    for key, items in list(kept.items()):  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]
+        if isinstance(items, list) and len(items) > most:  # pyright: ignore[reportUnknownArgumentType]
+            kept[key] = items[:most]
+            kept["truncated"] = True
+
+
 def _shrink_assembly(out: JsonDict) -> None:
     """Fit a ``propose_assembly`` result in the budget: first the plain ``ok`` results go (counted in
     ``results_omitted``; the ops that failed or report something stay), then the diff lists are cut, then
-    only the first failing ops are kept."""
+    only the first failing ops are kept. A ``check`` lists at most ``CHECK_CLUSTERS`` clusters; it and
+    ``kept_person`` are cut further when the result is still too long."""
+    _cap_check(out, CHECK_CLUSTERS)
     if size(out) <= BUDGET:
         return
     results: list[JsonDict] = list(out.get("results") or [])
@@ -2386,6 +2412,11 @@ def _shrink_assembly(out: JsonDict) -> None:
             if isinstance(items, list) and len(items) > cap:  # pyright: ignore[reportUnknownArgumentType]
                 diff[k] = items[:cap]
                 diff["truncated"] = True
+    for most in (30, 10, 0):
+        if size(out) <= BUDGET:
+            break
+        _cap_check(out, most)
+        _cap_kept(out, most)
     while size(out) > BUDGET and out["results"]:
         out["results"].pop()
         out["results_omitted"] += 1
@@ -2492,6 +2523,8 @@ def t_propose_assembly(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict
     try:
         out = s.propose_assembly(args, ms.actor, should_yield=ms.should_yield)
         report = out.pop("report", None)
+        if "check" in out or "kept_person" in out:
+            _shrink_assembly(out)
         if isinstance(report, dict):
             _shrink_assembly(out)  # the rest of the result first; the report pages
             _attach_report(env, s.sid, out, report, args)  # pyright: ignore[reportUnknownArgumentType]

@@ -1181,6 +1181,10 @@ _ASM_CARD_KEYS = (
     "notes",
     "doc_hash",
     "single_part_leaves",
+    "rows",
+    "sheets",
+    "sheets_more",
+    "check",
 )
 _ASM_OUT_COMMON: dict[str, Schema] = {
     "kind": _S,
@@ -1202,8 +1206,10 @@ _ASM_OP = obj(
                 "reset",
                 "params",
                 "review",
+                "set_unassigned",
             ]
         },
+        "ok": _B,
         "cluster": ref("clusterId"),
         "id": ref("clusterId"),
         "parent": nullable(ref("clusterId")),
@@ -1243,7 +1249,8 @@ _ASM_OP = obj(
 which reports each failing op in ``results``): set: cluster, fields. add: id, kind, parent?, seed?, members?,
 children?, order?, reason?. remove: cluster, members_to? (parent by default). reset: cluster. move_members:
 members, to, new_seed?, reason?. merge_into: cluster, into, reason?. set_parent: cluster, parent. set_region:
-region. remove_region: id. params: params. review: state."""
+region. remove_region: id. params: params. review: state.
+set_unassigned: members, ok, reason?."""
 
 TOOLS = TOOLS + (
     ToolDef(
@@ -1251,11 +1258,12 @@ TOOLS = TOOLS + (
         "The assembly plan (staged placement for large boards). kind: card (the current step and its "
         "answers, at most 1.5 kB), summary, plan (clusters with label and first member refs, paged), "
         "cluster (members {ref, sid, tie, via, slack_mm}, paged; ids: full ids), proposal (the unwritten "
-        "draft as plan rows, with a diff), ties (the proposer's schematic ties, paged).",
+        "draft as plan rows, with a diff), ties (the proposer's schematic ties, paged), tree (plan and parts "
+        "as one tree, loose parts by sheet; works without a plan).",
         _in(
             {
                 "kind": {
-                    "enum": ["card", "summary", "plan", "cluster", "proposal", "ties"],
+                    "enum": ["card", "summary", "plan", "cluster", "proposal", "ties", "tree"],
                     "default": "card",
                 },
                 "cluster": ref("clusterId"),
@@ -1325,18 +1333,23 @@ TOOLS = TOOLS + (
         "Create or edit the assembly plan. start 'planner': your grouping (plan); fill (default) "
         "forms leaves of decaps, regulator and dedicated-pin parts inside each group, 'graph' also "
         "graph dependents; parts no group names stay unassigned. "
-        "start 'proposal': the automatic draft. Replacing needs replace + "
-        "expected_doc_hash. ops (up to 200): all-or-nothing, valid after the last op; results "
+        "start 'proposal': the automatic draft; 'sheets': a group per schematic sheet; 'empty'. "
+        "Replacing needs replace + expected_doc_hash. Groups of a person are kept and ops may not "
+        "change them unless override_person (only if asked). auto_seed: seed leaves. check: warnings. "
+        "ops (up to 200): all-or-nothing, valid after the last op; results "
         "per op, even on failure. expected_plan_hash guards the plan, expected_doc_hash every field. "
         "review: skipped only.",
         _in(
             {
-                "start": {"enum": ["proposal", "planner"]},
+                "start": {"enum": ["proposal", "planner", "empty", "sheets"]},
+                "override_person": _B,
+                "auto_seed": _B,
+                "check": _B,
                 "plan": {
                     "anyOf": [{"type": "string", "maxLength": 262144}, {"type": "object"}],
                     "description": "start planner, YAML or object: order [root ids], groups [{id, "
                     "label?, kind?, domain?, note?, region?, slack_mm?, members [ref|{ref, reason}], "
-                    "member_slack {ref: mm}?, order?, children?, seed?, single? + single_reason}], "
+                    "member_slack {ref: mm}?, order?, children?, seed?, block?, single? + single_reason}], "
                     "unassigned_ok [ref|{ref, reason}]?, params?, regions?. {id, mirror {of, ...}} "
                     "copies a group",
                 },
@@ -1363,6 +1376,7 @@ TOOLS = TOOLS + (
                 "doc_hash_after": {"type": ["string", "null"]},
                 "results_omitted": _I,
                 **{k: _ANY for k in ("unassigned", "filled", "restarted")},
+                **{k: _ANY for k in ("kept_person", "check", "check_more")},
                 "written": _B,
                 "error": obj(
                     {"code": _S, "message": _S, "retryable": _B, "hint": _S, "details": {"type": "object"}},

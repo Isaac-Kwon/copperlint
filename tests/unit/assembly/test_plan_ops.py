@@ -616,3 +616,83 @@ def test_nested_clusters_with_the_same_parts_pair_inner_with_inner() -> None:
     flat["clusters"] = [c for c in flat["clusters"] if c["id"] != "blk-312"]
     _by(flat)["lf-u312"]["parent"] = None
     assert carry_over(old, flat) == ["blk-312"] and _by(flat)["lf-u312"]["status"] == "placed"
+
+
+# --------------------------------------------------------------------------- plan editor
+
+
+def _person_leaf() -> tuple[Any, Any, dict[str, Any]]:
+    static, intent = _board()
+    doc, results = apply_ops(
+        _plan(static), [{"op": "set", "cluster": "lf-u102", "fields": {"label": "mine"}}], static, intent,
+        "human:ui", protect_person=False,
+    )  # fmt: skip
+    _ok(results)
+    return static, intent, doc
+
+
+def test_a_persons_cluster_is_guarded_from_others() -> None:
+    static, intent, doc = _person_leaf()
+    move = [{"op": "move_members", "members": ["C101"], "to": "lf-u101"}]
+    out, results = apply_ops(doc, move, static, intent, ACTOR, protect_person=True)
+    assert results[0]["error"]["code"] == "person_cluster" and out == model.normalize(doc, static)
+    out, results = apply_ops(doc, move, static, intent, ACTOR)  # override_person
+    _ok(results)
+    assert _by(out)["lf-u102"]["origin"] == "planner"
+
+
+def test_a_child_may_be_added_under_a_persons_block() -> None:
+    static, intent = _board()
+    doc, results = apply_ops(
+        _plan(static), [{"op": "set", "cluster": "blk-ch", "fields": {"label": "mine"}}], static, intent,
+        "human:ui",
+    )  # fmt: skip
+    _ok(results)
+    ops = [
+        {"op": "move_members", "members": ["U312"], "to": None},
+        {
+            "op": "add",
+            "id": "lf-new",
+            "parent": "blk-ch",
+            "kind": "digital",
+            "members": ["U312"],
+            "seed": "U312",
+        },  # fmt: skip
+    ]
+    _, results = apply_ops(doc, ops, static, intent, ACTOR, protect_person=True)
+    _ok(results)
+
+
+def test_auto_seed_seeds_a_leaf_without_one() -> None:
+    static, intent = _board()
+    ops = [
+        {"op": "move_members", "members": ["U312"], "to": None},
+        {"op": "add", "id": "g1", "kind": "block", "members": ["U312"]},
+    ]
+    _, results = apply_ops(_plan(static), ops, static, intent, "human:ui")
+    assert results[1]["error"]["code"] == "invalid_plan"
+    out, results = apply_ops(_plan(static), ops, static, intent, "human:ui", auto_seed=True)
+    _ok(results)
+    assert results[1]["seeded"] == ["g1"] and _by(out)["g1"]["seed"]["ref"] == "U312"
+
+
+def test_set_unassigned_marks_loose_parts_and_a_move_drops_the_mark() -> None:
+    static, intent = _board()
+    doc = _plan(static)
+    mark = {"op": "set_unassigned", "members": ["U1801"], "ok": True, "reason": "edge"}
+    _, results = apply_ops(doc, [mark], static, intent, "human:ui")
+    assert "move it to the pool first" in results[0]["error"]["message"]
+    loose, results = apply_ops(
+        doc, [{"op": "move_members", "members": ["U1801"], "to": None}], static, intent, "human:ui"
+    )
+    _ok(results)
+    loose["review"] = {"state": "reviewed", "by": "p", "at": AT, "plan_hash": loose["plan_hash"]}
+    marked, results = apply_ops(loose, [mark], static, intent, "human:ui")
+    _ok(results)
+    assert marked["unassigned_ok"][0]["reason"] == "edge"
+    assert model.effective_review(marked) == "reviewed"
+    out, results = apply_ops(
+        marked, [{"op": "move_members", "members": ["U1801"], "to": "lf-u101"}], static, intent, "human:ui"
+    )
+    _ok(results)
+    assert results[0]["unassigned_dropped"] == ["U1801"] and "unassigned_ok" not in out
