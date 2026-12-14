@@ -7,8 +7,6 @@ to a result file in the ``copperlint/place@0`` shape.
 
 from __future__ import annotations
 
-import importlib
-import importlib.util
 import json
 import time
 from collections.abc import Mapping
@@ -34,6 +32,7 @@ from copperlint.rules.builtin._edge_tab import tab_points
 from copperlint.rules.builtin._intent import approved
 from copperlint.rules.engine import lint
 from copperlint.rules.report import body_hash
+from copperlint.solver.patterns.constraint import pattern_bodies
 from copperlint.solver.place import PlaceConfig, PlaceResult, place
 from copperlint.solver.place.classify import HardSplit, split_hard
 
@@ -125,14 +124,6 @@ def _split_json(sp: HardSplit) -> dict[str, Any]:
 
 
 PATTERN_MODES: Final = ("rigid", "off")
-_CONSTRAINT_MODULE: Final = "copperlint.solver.patterns.constraint"
-
-
-def _pattern_constraint() -> Any:
-    """The array / mirror constraint of the layout patterns, or ``None`` while there is none."""
-    if importlib.util.find_spec(_CONSTRAINT_MODULE) is None:
-        return None
-    return importlib.import_module(_CONSTRAINT_MODULE)
 
 
 def with_pattern_bodies(
@@ -149,10 +140,7 @@ def with_pattern_bodies(
         raise ValueError(f"patterns must be one of {', '.join(PATTERN_MODES)}")
     if patterns == "off" or not approved(intent, "layout_patterns"):
         return config, ()
-    module = _pattern_constraint()
-    if module is None:
-        return config, ()
-    bodies, notes = module.pattern_bodies(static, placement, intent, config.bodies)
+    bodies, notes = pattern_bodies(static, placement, intent, config.bodies)
     if bodies:
         config = replace(config, bodies=(*config.bodies, *bodies))
     return config, tuple(notes)

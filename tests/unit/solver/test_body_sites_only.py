@@ -3,7 +3,6 @@ the given frames, and ``run_placer patterns`` merges rigid bodies only when ther
 
 from __future__ import annotations
 
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -48,9 +47,7 @@ def _fake_constraint(monkeypatch: pytest.MonkeyPatch) -> list[tuple[BodySpec, ..
         seen.append(tuple(existing))
         return (BODY,), ("b: left out",)
 
-    monkeypatch.setattr(
-        placing, "_pattern_constraint", lambda: SimpleNamespace(pattern_bodies=pattern_bodies)
-    )
+    monkeypatch.setattr(placing, "pattern_bodies", pattern_bodies)
     return seen
 
 
