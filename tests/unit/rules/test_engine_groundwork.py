@@ -488,7 +488,7 @@ def test_optional_capabilities_are_typed_protocols() -> None:
     shaping = {r.id for r in ALL_RULES if isinstance(r, ShapingRule)}
     deferred = {r.id for r in ALL_RULES if isinstance(r, DeferredRule)}
     counting = {r.id for r in ALL_RULES if isinstance(r, CountingRule)}
-    assert shaping == {"PROX-DECAP", "PROX-CRIT", "PART-AD", "PROX-PLANE-HOME"}
+    assert shaping == {"PROX-DECAP", "PROX-CRIT", "PART-AD", "PROX-PLANE-HOME", "PLACE-SPREAD"}
     assert deferred == {"CROSS"}
     assert counting == {r.id for r in ALL_RULES}
 
