@@ -1,0 +1,27 @@
+{
+  "by_rule": null,
+  "rule": "ROW-ALIGN",
+  "ruleset_entry": {
+    "params": {
+      "offset_tol_mm": {
+        "source": "(heuristic) largest offset of a row part across the row axis from the first part",
+        "value": 0.05
+      },
+      "pitch_tol_mm": {
+        "source": "(heuristic) largest deviation of a row part from its place along the row",
+        "value": 0.05
+      },
+      "rot_tol_deg": {
+        "source": "(heuristic) row parts face the same way",
+        "value": 0.0
+      }
+    },
+    "priority": "P3",
+    "reason": "no approved layout_patterns entry of kind row",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 1.0
+  },
+  "violations": []
+}
