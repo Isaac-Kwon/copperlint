@@ -70,6 +70,7 @@ def test_report_body_hash_matches_canonical_body() -> None:
         "add_pour",
         "add_via",
         "add_part",
+        "route_net",
     ],
 )
 def test_routing_fix_actions_accepted(tool: str) -> None:

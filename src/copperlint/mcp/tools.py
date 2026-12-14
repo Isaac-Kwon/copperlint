@@ -335,7 +335,7 @@ def _txn(t: Mapping[str, Any]) -> JsonDict:
     return out
 
 
-NEEDS_ROUTING: Final = frozenset({"move_via", "widen_track", "reroute_hint"})
+NEEDS_ROUTING: Final = frozenset({"move_via", "widen_track", "reroute_hint", "route_net"})
 """Report fix tools that change copper; no placement action does that."""
 
 
