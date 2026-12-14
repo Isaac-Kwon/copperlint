@@ -153,6 +153,13 @@ TIME_NOTE: Final = "stopped by time (not reproducible); "
 load."""
 NEW_HARD_KEEP: Final = 6
 """HARD findings new to a step that its card names (``new_hard_refs``); the note gives the full count."""
+NEAR_KEEP: Final = 6
+"""Tied parts a floor step tries abutting sites beside (heuristic), besides the cluster's own pinned parts."""
+REFINE_STAY_ROUNDS: Final = 3
+"""Times a refine runs again with the parts of its new HARD findings kept where they were (heuristic)."""
+LOCAL_RAIL_MAX: Final = 8
+"""A supply rail on at most this many parts, with no plane, ties them closely enough to stand side by side
+(heuristic)."""
 
 
 class AssemblyError(Exception):
@@ -1235,24 +1242,48 @@ class Assembler:
         """True when ``row`` lies in its region where it stands, or no region holds it."""
         return row not in self._outside(ctx, ctx.snap.placement, [row])
 
-    def _near_rows(self, ctx: _Ctx, rows: Sequence[int]) -> tuple[int, ...]:
+    def _near_rows(self, ctx: _Ctx, c: Cluster, rows: Sequence[int]) -> tuple[int, ...]:
+        """The parts on the board a body of ``rows`` may stand against: the pinned parts of its own cluster
+        that are not in the body, then the placed or pinned parts it shares signal nets with, then those it
+        shares a local rail with (most shared pins first), at most ``NEAR_KEEP`` of the last two."""
         snap = ctx.snap
-        kinds = {str(n["name"]): str(n["kind"]) for n in snap.facts.get("nets", ()) if isinstance(n, Mapping)}
-        mine = {
-            p.net
-            for r in rows
-            for p in snap.static.footprints[r].pads
-            if p.net and kinds.get(p.net) == "signal"
+        fps = snap.static.footprints
+        pinned = _pinned_rows(snap)
+        body = set(rows)
+        nets = [n for n in snap.facts.get("nets", ()) if isinstance(n, Mapping)]
+        parts: dict[str, int] = {}
+        for fp in fps:
+            for net in {p.net for p in fp.pads if p.net}:
+                parts[net] = parts.get(net, 0) + 1
+        signal = {str(n["name"]) for n in nets if str(n["kind"]) == "signal"}
+        rail = {
+            str(n["name"])
+            for n in nets
+            if str(n["kind"]) in ("power", "rail")
+            and not n.get("plane_net")
+            and parts.get(str(n["name"]), 0) <= LOCAL_RAIL_MAX
         }
-        score: dict[int, int] = {}
-        for c in ctx.plan.clusters:
-            if c.status != "placed":
-                continue
-            for r in c.rows:
-                k = sum(1 for p in snap.static.footprints[r].pads if p.net in mine)
-                if k:
-                    score[r] = k
-        return tuple(sorted(score, key=lambda r: (-score[r], r))[:6])
+        tree: set[int] = set()
+        stack = [c]
+        while stack:
+            d = stack.pop()
+            tree |= set(d.rows)
+            stack += [x for x in (ctx.plan.cluster(i) for i in d.children) if x is not None]
+        own = sorted((tree & pinned) - body, key=lambda r: fps[r].key)
+        around = {r for d in ctx.plan.clusters if d.status == "placed" for r in d.rows} | pinned
+        around -= body | set(own)
+        mine_signal = {p.net for r in body for p in fps[r].pads if p.net is not None and p.net in signal}
+        mine_rail = {p.net for r in body for p in fps[r].pads if p.net is not None and p.net in rail}
+
+        def shared(r: int, mine: set[str]) -> int:
+            return sum(1 for p in fps[r].pads if p.net in mine)
+
+        by_signal = {r: k for r in around if (k := shared(r, mine_signal))}
+        by_rail = {r: k for r in around - set(by_signal) if (k := shared(r, mine_rail))}
+        tied = [
+            r for found in (by_signal, by_rail) for r in sorted(found, key=lambda r: (-found[r], fps[r].key))
+        ]
+        return (*own, *tied[:NEAR_KEEP])
 
     def _prepare_floor(self, ctx: _Ctx, c: Cluster, step_id: str, n: int, seed: int) -> _Prepared:
         snap, plan = ctx.snap, ctx.plan
@@ -1286,7 +1317,7 @@ class Assembler:
             regions=regions,
             edge_rows=tuple(sorted(self._edge_rows(snap) & set(body.rows))),
             fences=self._fences(ctx),
-            near_rows=self._near_rows(ctx, body.rows),
+            near_rows=self._near_rows(ctx, c, body.rows),
             k=p.place_k,
             sites_max=p.place_sites_max,
             settle_budget=p.place_settle_budget,
@@ -1669,21 +1700,29 @@ class Assembler:
         if new_hard > 0:
             # the placer loop does not see the routing-tier HARD rules: a part it moves onto a via
             # (VIA-IN-PAD) would have the gate roll the whole step back. Run again from the start with the
-            # moved parts in the new findings kept where they stood before the step; the second result wins
-            # only with no more HARD on the board and fewer new findings (the commit gate still decides).
-            moved = [r for r in rows if _pose(res.placement, r) != _pose(snap.placement, r)]
-            found = self._new_hard_found(ctx, res.placement, moved)
+            # moved parts in the new findings kept where they stood before the step, as long as another part
+            # turns up in one; the best result wins, only with no more HARD on the board and fewer new
+            # findings (the commit gate still decides).
+            stay: set[int] = set()
+            last = res
             idx = snap.static.index
-            stay = {idx[k] for f in found for k in f[1] if k in idx} & set(moved)
-            if stay:
-                res2, nh2 = self._scoped_place(
+            for _ in range(REFINE_STAY_ROUNDS):
+                moved = [r for r in rows if _pose(last.placement, r) != _pose(snap.placement, r)]
+                found = self._new_hard_found(ctx, last.placement, moved)
+                more = {idx[k] for f in found for k in f[1] if k in idx} & set(moved)
+                if not more:
+                    break
+                stay |= more
+                last, nh2 = self._scoped_place(
                     ctx, mode="improve", scope=[snap.static.footprints[r].key for r in rows if r not in stay],
                     tethers=(), budget=budget(len(rows)), cap_s=cap, seed=seed,
                 )  # fmt: skip
-                capped = capped or not res2.deterministic
-                key2 = self._gate_key(ctx, res2)
+                capped = capped or not last.deterministic
+                key2 = self._gate_key(ctx, last)
                 if (key2[0], nh2, key2) < (key[0], new_hard, key):
-                    res, key, new_hard, repaired = res2, key2, nh2, False
+                    res, key, new_hard, repaired = last, key2, nh2, False
+                if nh2 == 0:
+                    break
         poses = {
             r: _pose(res.placement, r)
             for r in range(snap.placement.n)

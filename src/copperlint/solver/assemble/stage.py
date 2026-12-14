@@ -316,9 +316,12 @@ def _seat_off_board(
 ) -> tuple[Placement, set[int]]:
     """Put the movable members that are wholly off the board next to the pinned seed, so that the build keeps
     them with it (an improve run only takes small steps, and a body whose lead cannot move never travels).
-    A child body goes as one unit. Each unit takes the free site nearest the seed and, among the sites that
-    near, the one with the shortest signal connections to the parts already seated. Returns the placement
-    and the rows moved."""
+    Only for a cluster that is the seed's own: no child bodies, or just the one the seed leads (a wider block
+    whose first child happens to be pinned is not crowded around it). A child body goes as one unit. Each unit
+    takes the free site nearest the seed and, among the sites that near, the one with the shortest signal
+    connections to the parts already seated. Returns the placement and the rows moved."""
+    if req.children and [c.lead_row for c in req.children] != [req.seed_row]:
+        return placement, set()
     shapes = Shapes(static)
     ob = outline_box(placement.outline)
     seed_box = _box_of(shapes, placement, req.seed_row)
