@@ -26,7 +26,7 @@ Routed-only. Placement moves do not move copper, so ``delta_cost`` is zero.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from fractions import Fraction
 from math import isqrt
 from typing import Any
@@ -97,7 +97,9 @@ PARAMS: Mapping[str, Param] = {
 @dataclass(frozen=True, slots=True)
 class _Finding:
     net: str
-    layers: tuple[str, str]
+    layers: tuple[str, ...]
+    """Copper layers in stack order that the finding concerns."""
+    pairs: tuple[tuple[str, str], ...]
     islands: tuple[str, str]
     problem: str
     reach: int
@@ -205,6 +207,7 @@ def _compute(
                                 _Finding(
                                     net,
                                     (cm.layers[a], cm.layers[b]),
+                                    ((cm.layers[a], cm.layers[b]),),
                                     (f"{cm.layers[a]}#{ki}", f"{cm.layers[b]}#{kj}"),
                                     problem,
                                     reach,
@@ -224,8 +227,9 @@ def _compute(
         )
     if not judged_any and not unfilled:
         outer.not_applicable("no ground pours on two copper layers overlap by min_overlap_mm2")
-    findings.sort(key=_disc)
-    return _Result(tuple(findings), checked, l0)
+    merged = _merge(findings, cm.layers)
+    merged.sort(key=_disc)
+    return _Result(tuple(merged), checked, l0)
 
 
 def _has_zone(cm: CopperModel, net: str, layer: int) -> bool:
@@ -233,8 +237,33 @@ def _has_zone(cm: CopperModel, net: str, layer: int) -> bool:
     return any(not z.teardrop and z.net == net and name in z.layers for z in cm.routing.zones)
 
 
+def _merge(found: list[_Finding], stack: Sequence[str]) -> list[_Finding]:
+    """One finding per net, problem and worst point: a via that joins every layer leaves the same defect on
+    every layer pair, so the pairs are listed in one finding (largest reach and area, first pair names it)."""
+    order = {name: k for k, name in enumerate(stack)}
+    groups: dict[tuple[str, str, tuple[int, int]], list[_Finding]] = {}
+    for f in found:
+        groups.setdefault((f.net, f.problem, f.at), []).append(f)
+    out: list[_Finding] = []
+    for group in groups.values():
+        first = group[0]
+        pairs = tuple(sorted({p for f in group for p in f.pairs}, key=lambda p: (order[p[0]], order[p[1]])))
+        names = sorted({n for p in pairs for n in p}, key=lambda n: order[n])
+        out.append(
+            replace(
+                first,
+                layers=tuple(names),
+                pairs=pairs,
+                reach=max(f.reach for f in group),
+                cells=max(f.cells for f in group),
+                connectors=max(f.connectors for f in group),
+            )
+        )
+    return out
+
+
 def _disc(f: _Finding) -> str:
-    return f"{f.net}|{f.layers[0]}|{f.layers[1]}|{f.islands[0]}|{f.islands[1]}"
+    return f"{f.net}|{f.problem}|{f.pairs[0][0]}|{f.pairs[0][1]}|{f.islands[0]}|{f.islands[1]}"
 
 
 def _raster(grid: st.Grid, cache: dict[str, st.Win | None], key: str, ring: Ring) -> st.Win | None:
@@ -357,7 +386,8 @@ class Stitch(RoutingOnly):
                     extra={
                         "net": f.net,
                         "problem": f.problem,
-                        "layers": f"{f.layers[0]}-{f.layers[1]}",
+                        "layers": ", ".join(f.layers),
+                        "layer_pairs": [f"{a}-{b}" for a, b in f.pairs],
                         "uncovered_mm2": f.cells * f.step * f.step / 1e12,
                         "connectors": f.connectors,
                         "pitch_mm": nm_to_mm(f.pitch),
