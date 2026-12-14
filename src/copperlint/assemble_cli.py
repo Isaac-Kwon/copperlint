@@ -128,10 +128,11 @@ class OfflineBackend:
     # -- Backend protocol
     def snapshot(self) -> Snapshot:
         body = self.lint_body()
-        frozen = frozenset(frozen_rows(self.static, self.placement, self.intent))
+        # ``frozen`` is the session's holds, and an offline run has none: the runner reads the locks and
+        # anchors from the board and the intent itself
         return Snapshot(
             self.static, self.placement, self.routing, self.intent, self.fab, self.ruleset, self.facts,
-            frozen, frozenset(), str(body["state_hash"]), int(body["summary"]["hard"]), self.board.name,
+            frozenset(), frozenset(), str(body["state_hash"]), int(body["summary"]["hard"]), self.board.name,
         )  # fmt: skip
 
     def read_plan(self) -> dict[str, Any] | None:
@@ -152,7 +153,8 @@ class OfflineBackend:
         if str(before["state_hash"]) != expected_state:
             raise AssemblyError("stale_state", "the board changed since the card", retryable=True)
         h0 = int(before["summary"]["hard"])
-        locked = frozen_rows(self.static, self.placement, self.intent)
+        why = frozen_rows(self.static, self.placement, self.intent)
+        locked = {r for r, w in why.items() if w != "anchor"}  # the anchor step moves anchored parts
         move = {r: p for r, p in sorted(poses.items()) if r not in locked or r in release}
         if not move:
             return Commit(True, h0, h0, 0)
