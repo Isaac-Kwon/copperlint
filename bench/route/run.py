@@ -1,0 +1,175 @@
+"""Router bench: completion, DRC, vias and time per board.
+
+    uv run --no-sync python -m bench.route.run --set synthetic --corpus private/corpus \
+        --placed bench/results/local/synthetic
+    uv run --no-sync python -m bench.route.run --set public --corpus private/corpus
+
+Each board runs in its own process with a time limit, on a copy under ``--out`` (git-ignored). DRC needs
+``kicad-cli``; the Freerouting comparison runs only when Java and ``COPPERLINT_FREEROUTING_JAR`` are there.
+Timing runs are valid only when nothing else is benchmarking on the machine.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import statistics
+import subprocess
+import sys
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import Any
+
+from copperlint.pipeline import ROOT, default_ruleset
+from copperlint.tools import bench_history
+
+from .boards import BenchBoard, public, synthetic
+
+DEFAULT_OUT = ROOT / "bench" / "results" / "local" / "route"
+
+
+def footprints(spec: BenchBoard) -> int:
+    return spec.board.read_bytes().count(b"(footprint ")
+
+
+def bench_board(spec: BenchBoard, out: Path, *, timeout_s: float, repeat: int) -> dict[str, Any]:
+    folder = out / spec.set / spec.name
+    folder.mkdir(parents=True, exist_ok=True)
+    record = folder / "record.json"
+    record.unlink(missing_ok=True)
+    cmd = [sys.executable, "-m", "bench.route.one", "--name", spec.name, "--set", spec.set]
+    cmd += ["--board", str(spec.board.resolve()), "--work", str(folder.resolve())]
+    cmd += ["--record", str(record.resolve()), "--repeat", str(repeat)]
+    if spec.project is not None:
+        cmd += ["--project", str(spec.project.resolve())]
+    if spec.intent is not None:
+        cmd += ["--intent", str(spec.intent.resolve())]
+    failed = {"board": spec.name, "set": spec.set}
+    try:
+        with (folder / "run.log").open("w", encoding="utf-8") as log:
+            proc = subprocess.run(  # noqa: S603 - fixed argv, no shell
+                cmd, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, timeout=timeout_s, check=False
+            )
+    except subprocess.TimeoutExpired:
+        return {**failed, "error": f"over the {timeout_s:g} s limit"}
+    if proc.returncode != 0 or not record.is_file():
+        lines = (folder / "run.log").read_text(encoding="utf-8", errors="replace").strip().splitlines()
+        return {**failed, "error": lines[-1] if lines else f"exit {proc.returncode}"}
+    return json.loads(record.read_text(encoding="utf-8"))
+
+
+def table(records: Sequence[Mapping[str, Any]]) -> str:
+    lines = [
+        f"{'board':<28} {'parts':>5} {'done':>11} {'pct':>6} {'trace%':>6} {'vias':>5} {'v/con':>6} "
+        f"{'human':>6} {'wall_s':>7} {'total_s':>7} {'HARD':>9} DRC"
+    ]
+    for r in records:
+        if "error" in r:
+            lines.append(f"{r['board']:<28} FAILED: {r['error']}")
+            continue
+        drc = r.get("drc")
+        if drc is None:
+            verdict = "not run"
+        elif drc["clean"]:
+            verdict = f"clean, unconnected {drc['unconnected_after']}"
+        else:
+            verdict = f"worse {drc['worse_types']} new {drc['on_new_items']}"
+        human = r.get("human", {}).get("vias_per_connection")
+        hard = f"{r['lint_before']['hard']}->{r['lint_after']['hard']}" if "lint_after" in r else "-"
+        if not r.get("same_body", True):
+            verdict += "; BODY DIFFERS between runs"
+        elif not r.get("same_copy", True):
+            verdict += "; copy bytes differ between runs" + (
+                " (zone fills only)" if r.get("same_copy_without_fills") else ""
+            )
+        lines.append(
+            f"{r['board']:<28} {r['parts']:>5} {r['routed']:>5}/{r['connections']:<5} "
+            f"{_num(r['completion_pct']):>6} {_num(r['trace_completion_pct']):>6} {r['vias']:>5} "
+            f"{_num(r['vias_per_connection']):>6} {_num(human):>6} {r['wall_s']:>7.1f} "
+            f"{r['total_s']:>7.1f} {hard:>9} {verdict}"
+        )
+    done = [r["completion_pct"] for r in records if r.get("completion_pct") is not None]
+    if done:
+        lines.append(f"median completion {statistics.median(done):.1f} % over {len(done)} boards")
+    return "\n".join(lines) + "\n"
+
+
+def _num(v: object) -> str:
+    return "-" if v is None else f"{v:g}"
+
+
+def history_entries(records: Sequence[Mapping[str, Any]], note: str) -> list[dict[str, Any]]:
+    """Bench history lines of the public boards (the history holds no local-only board)."""
+    prov = bench_history.provenance(default_ruleset().version)
+    out: list[dict[str, Any]] = []
+    for r in records:
+        if "error" in r or "lint_after" not in r or r["set"] != "public":
+            continue
+        run = {
+            "board": r["board"],
+            "mode": "route",
+            "seed": 0,
+            "hard_movable": r["lint_after"]["hard"],
+            "soft": r["lint_after"]["soft_cost"],
+            "wall_s": r["wall_s"],
+            "completion_pct": r["completion_pct"],
+            "vias": r["vias"],
+            "native": r["native"],
+        }
+        out.append(bench_history.make_entry(run, prov=prov, note=note))
+    return out
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--set", choices=("synthetic", "public", "all"), default="all", dest="set_")
+    ap.add_argument("--corpus", type=Path, default=ROOT / "private" / "corpus", help="local corpus folder")
+    ap.add_argument("--placed", type=Path, help="placed synthetic boards (<name>/plan.kicad_pcb)")
+    ap.add_argument("--fetched", type=Path, default=ROOT / "fixtures" / "fetched", help="public fetch folder")
+    ap.add_argument("--only", help="comma-separated board names")
+    ap.add_argument("--max-parts", type=int, default=0, help="skip larger boards (0: run every size)")
+    ap.add_argument("--out", type=Path, default=DEFAULT_OUT)
+    ap.add_argument("--history", type=Path, default=bench_history.DEFAULT_PATH)
+    ap.add_argument("--note", default="router bench")
+    ap.add_argument("--timeout", type=float, default=900.0, help="seconds per board")
+    ap.add_argument("--repeat", type=int, default=1, help="runs per board; above 1 also checks determinism")
+    ns = ap.parse_args(argv)
+
+    boards: list[BenchBoard] = []
+    if ns.set_ in ("synthetic", "all"):
+        boards += synthetic(ns.corpus, ns.placed)
+    if ns.set_ in ("public", "all"):
+        boards += public(
+            [
+                (ROOT / "fixtures" / "manifest.toml", ns.fetched),
+                (ns.corpus / "manifest.toml", ns.corpus / "fetched"),
+            ]
+        )
+    if ns.only:
+        wanted = set(ns.only.split(","))
+        boards = [b for b in boards if b.name in wanted]
+    if ns.max_parts:
+        kept = [b for b in boards if footprints(b) <= ns.max_parts]
+        if len(kept) < len(boards):
+            print(f"skipped {len(boards) - len(kept)} boards over {ns.max_parts} parts")
+        boards = kept
+    if not boards:
+        print("no boards to run")
+        return 2
+
+    ns.out.mkdir(parents=True, exist_ok=True)
+    records: list[dict[str, Any]] = []
+    for spec in boards:
+        records.append(bench_board(spec, ns.out, timeout_s=ns.timeout, repeat=ns.repeat))
+        print(table(records[-1:]).splitlines()[1], flush=True)
+        with (ns.out / f"{ns.set_}.jsonl").open("w", encoding="utf-8", newline="\n") as f:
+            f.writelines(json.dumps(r, sort_keys=True) + "\n" for r in records)
+    text = table(records)
+    (ns.out / f"{ns.set_}.txt").write_text(text, encoding="utf-8")
+    print(text)
+    bench_history.append(ns.history, history_entries(records, ns.note))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
