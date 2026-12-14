@@ -108,3 +108,11 @@ def test_command_line(src: Path, tmp_path: Path, capsys: pytest.CaptureFixture[s
     assert main(["route", str(src), "-o", str(out), "--nets", "SIG", "--no-refill", "--lint"]) == 0
     assert "routed 1 of 1 connections" in capsys.readouterr().out
     assert main(["route", str(src), "-o", str(tmp_path / "d.kicad_pcb"), "--nets", "NOPE"]) == 2
+
+
+def test_with_two_pour_layers_surface_pads_still_drop_to_the_plane(src: Path, tmp_path: Path) -> None:
+    """A front pour is cut up by tracks, so it alone does not count as joining a pad."""
+    options = RouteOptions(pour_layers=("F.Cu", "B.Cu"))
+    res = route_file(src, tmp_path / "o.kicad_pcb", options=options)
+    back = parse_board(res.text)
+    assert len([v for v in back.routing.vias if v.net == "GND"]) == 2  # R2.2 and R3.2

@@ -189,7 +189,8 @@ def _nets_json(
                     )
         layers = {t.layer for t in tracks} | {z.layer for z in joined.zones if z.net == n.name}
         unrouted: list[dict[str, Any]] = []
-        for u in n.unrouted:
+        closed = model is not None and routed == n.connections  # the refilled pour reached them
+        for u in () if closed else n.unrouted:
             row: dict[str, Any] = {
                 "from": u.from_pin,
                 "to": u.to_pin,
