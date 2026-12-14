@@ -2,7 +2,10 @@
 
 Every footprint with a courtyard takes part, do-not-populate parts included, except markers (mechanical
 parts, fiducials, unnamed ``REF**`` placeholders, parts with no pad on a net) unless ``exempt_markers`` is
-off. A pair whose deepest penetration is below ``min_penetration_mm`` is courtyard-grid noise and is not
+off. A mounting hole is never such a marker: its courtyard (screw head, washer, standoff) is an obstacle for
+every other courtyard on the side, without the through-hole or stacked relaxations; two mounting holes on
+each other are not reported (listed as unknowns).
+A pair whose deepest penetration is below ``min_penetration_mm`` is courtyard-grid noise and is not
 reported; two through-hole parts need ``min_penetration_tht_mm`` (their courtyards carry the library margin
 of both bodies). A through-hole body that stands over free board area (pads at its rim: a socketed module,
 a toroid, a potentiometer) may have a much smaller part under it: such a pair is a height question, not a
@@ -53,7 +56,7 @@ from copperlint.rules.builtin._courtyard import (
     overlapping_rows,
     set_row_boxes,
 )
-from copperlint.rules.builtin._parts import fact_roles, has_nets, is_marker
+from copperlint.rules.builtin._parts import fact_roles, has_nets, is_mounting_hole, is_overlap_exempt
 from copperlint.rules.params import pair_key, part_key, with_overrides
 from copperlint.rules.registry import REGISTRY
 
@@ -110,6 +113,8 @@ class _Cfg:
     ratio_ppm: int
     skip: tuple[bool, ...]
     """Rows that never take part (markers)."""
+    hole: tuple[bool, ...]
+    """Mounting holes: no relaxation applies to them, and two of them are not a pair."""
 
 
 def _covers_pad(cfg: _Cfg, owner: int, po: Placed, other: Placed, s: int) -> bool:
@@ -123,6 +128,8 @@ def _covers_pad(cfg: _Cfg, owner: int, po: Placed, other: Placed, s: int) -> boo
 
 def _stacked(cfg: _Cfg, i: int, a: Placed, j: int, b: Placed, s: int) -> bool:
     """One part stands over free area, the other is clearly smaller and clear of the first one's pads."""
+    if cfg.hole[i] or cfg.hole[j]:
+        return False
     for big, pb, small, ps in ((i, a, j, b), (j, b, i, a)):
         if (
             cfg.canopy[big]
@@ -182,7 +189,7 @@ def _terms_for(
                 cand.update(overlapping_rows(boxes, s, gb).tolist())
         cand.discard(r)
         for j in cand:
-            if cfg.skip[j] or (j in moved and j < r):
+            if cfg.skip[j] or (j in moved and j < r) or (cfg.hole[r] and cfg.hole[j]):
                 continue
             pair = (r, j) if r < j else (j, r)
             if pair in exempt:
@@ -253,7 +260,8 @@ PARAMS: Mapping[str, Param] = {
         True,
         "none",
         "mechanical parts, fiducials, unnamed REF** placeholders and parts with no netted pad carry no "
-        "electrical placement; about 14 of 84 overlaps on 15 public boards involved one",
+        "electrical placement; about 14 of 84 overlaps on 15 public boards involved one; except mounting "
+        "holes, whose courtyard is the screw clearance",
     ),
 }
 
@@ -349,7 +357,8 @@ class HardOverlap:
     def _cfg(static: BoardStatic, cache: ShapeCache, ctx: RuleContext, pen: _Pen, pen_tht: _Pen) -> _Cfg:
         fps = static.footprints
         span = mm_to_nm(float(ctx.param("stack_free_span_mm", PARAMS)))
-        tht = tuple(is_through_hole(fp) for fp in fps)
+        hole = tuple(is_mounting_hole(fp) for fp in fps)
+        tht = tuple(is_through_hole(fp) and not h for fp, h in zip(fps, hole, strict=True))
         # a through-hole body that stands over free area, or a shield frame (an SMD footprint of a shielding
         # library whose courtyard encloses the shielded region), covers the parts under it
         canopy = tuple(
@@ -369,6 +378,7 @@ class HardOverlap:
             area,
             round(float(ctx.param("stack_size_ratio", PARAMS)) * 1_000_000),
             HardOverlap._markers(static, ctx),
+            hole,
         )
 
     @staticmethod
@@ -377,7 +387,7 @@ class HardOverlap:
             return (False,) * len(static.footprints)
         roles = fact_roles(ctx.facts)
         nets = has_nets(static)
-        return tuple(is_marker(fp, roles.get(fp.key), nets) for fp in static.footprints)
+        return tuple(is_overlap_exempt(fp, roles.get(fp.key), nets) for fp in static.footprints)
 
     # ------------------------------------------------------------------ full evaluation
 
@@ -454,8 +464,9 @@ class HardOverlap:
 
     @staticmethod
     def _list_stacked(st: _State, ctx: RuleContext) -> None:
-        """Pairs set aside as a stack are listed, never silently dropped."""
+        """Pairs set aside as a stack are listed, never silently dropped; so are stacked mounting holes."""
         cfg = st.cfg
+        holes: set[Pair] = set()
         for i in range(len(st.placed)):
             if cfg.skip[i]:
                 continue
@@ -468,6 +479,17 @@ class HardOverlap:
                     if j <= i or cfg.skip[j] or (i, j) in st.exempt:
                         continue
                     o, verdict = _pair_side(cfg, i, st.placed[i], j, st.placed[j], s)
+                    if cfg.hole[i] and cfg.hole[j]:
+                        if verdict == "hard" and (i, j) not in holes:
+                            holes.add((i, j))
+                            ctx.unknown(
+                                "overlap_hole_stack",
+                                f"{HardOverlap.id}: mounting holes {st.refs[i]} and {st.refs[j]} courtyards "
+                                "overlap; not reported",
+                                refs=(st.refs[i], st.refs[j]),
+                                ids=(st.keys[i], st.keys[j]),
+                            )
+                        continue
                     if verdict == "stacked" and o.pen >= cfg.min_pen.of((i, j)):
                         ctx.unknown(
                             "overlap_stacked",

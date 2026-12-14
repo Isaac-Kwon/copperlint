@@ -139,7 +139,7 @@ def test_a_pad_outside_fires_even_when_the_courtyard_is_small() -> None:
     assert v.side == "top"
 
 
-def test_through_hole_pad_outside_reports_both_sides_and_npth_is_ignored() -> None:
+def test_through_hole_pad_outside_reports_both_sides_and_npth_is_judged_by_its_hole() -> None:
     from copperlint.core.model import Pad, PadKind, PadShape
 
     tht = Pad("1", PadKind.THT, PadShape.CIRCLE, (0, 0), 0, (MM, MM), ("*.Cu",), drill=(500_000, 500_000))
@@ -148,7 +148,8 @@ def test_through_hole_pad_outside_reports_both_sides_and_npth_is_ignored() -> No
     (v,) = run(HardOutline(), static, placement)[0]
     assert v.side == "both" and v.magnitude == MM // 2
     static, placement, _ = build([_Part("H", MM, MM, 10 * MM, 5 * MM, pads=(npth,))], BOARD)
-    assert run(HardOutline(), static, placement)[0] == []
+    (v,) = run(HardOutline(), static, placement)[0]
+    assert v.discriminator == "hole" and v.magnitude == MM // 2
 
 
 def test_missing_courtyard_is_checked_by_its_pads() -> None:
