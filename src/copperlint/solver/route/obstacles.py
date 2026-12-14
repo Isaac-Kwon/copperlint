@@ -18,7 +18,6 @@ from numpy.typing import NDArray
 from copperlint.copper import Ring
 from copperlint.copper.kernels import pt_seg_d2n
 from copperlint.copper.values import PadRef
-from copperlint.core.model import BoardStatic, PadKind
 from copperlint.solver.route.grid import DIRS, NO_DIR, Grid, Pt
 from copperlint.solver.wire import Obstacles
 
@@ -143,7 +142,7 @@ class Raster:
             other = rules.for_net(it.net).clearance if it.net is not None else rules.default.clearance
             for k, cls in enumerate(self.classes):
                 if it.hole:
-                    hc = max(cls.clearance, rules.hole_clearance) + margin
+                    hc = max(cls.clearance, rules.hole_clearance, it.floor) + margin
                     hit = disc_vs_segment(g, it.a, it.b, cls.width + 2 * (hc + slack) + it.width)
                     for li in range(len(self.layers)):
                         merge(self.blk[k, li], hit, value)
@@ -178,7 +177,6 @@ class Raster:
 
 
 def rasterise(
-    static: BoardStatic,
     obs: Obstacles,
     grid: Grid,
     classes: Sequence[RuleClass],
@@ -203,24 +201,21 @@ def rasterise(
         for li in range(nl):
             merge(blk[k, li], (everywhere, outside), BLOCKED)
         merge(via_ok[k], (everywhere, outside), BLOCKED)
-        for ring in obs.outline_rings:
-            for e in range(ring.n):
-                a, b = ring.pts[e], ring.pts[(e + 1) % ring.n]
-                hit = disc_vs_segment(grid, a, b, cls.width + 2 * (edge + slack))
-                for li in range(nl):
-                    merge(blk[k, li], hit, BLOCKED)
-                merge(via_ok[k], disc_vs_segment(grid, a, b, cls.via + 2 * edge), BLOCKED)
+        edges = [(r.pts[e], r.pts[(e + 1) % r.n]) for r in obs.outline_rings for e in range(r.n)]
+        for a, b in edges + obs.margin_edges:
+            hit = disc_vs_segment(grid, a, b, cls.width + 2 * (edge + slack))
+            for li in range(nl):
+                merge(blk[k, li], hit, BLOCKED)
+            merge(via_ok[k], disc_vs_segment(grid, a, b, cls.via + 2 * edge), BLOCKED)
         for ring, covered, _label in obs.via_keepouts:
             if covered:
                 merge(via_ok[k], disc_vs_ring(grid, ring, cls.via + 2 * margin), BLOCKED)
-        for row, fp in enumerate(static.footprints):
-            for j, pad in enumerate(fp.pads):
-                ref = PadRef(row, j)
-                if pad.kind not in (PadKind.SMD, PadKind.CONNECT) or ref in allow_in_pads:
-                    continue
-                pc = obs.model.pad(ref)
-                if pc.layers:
-                    merge(via_ok[k], disc_vs_ring(grid, pc.ring, cls.drill), BLOCKED)
+        for it in obs.items:  # pad outlines and custom pad primitives
+            ref = it.owner
+            if it.kind != "pad" or it.ring is None or ref is None or ref in allow_in_pads:
+                continue
+            if obs.model.pad(ref).smd:
+                merge(via_ok[k], disc_vs_ring(grid, it.ring, cls.drill), BLOCKED)
     return ras
 
 

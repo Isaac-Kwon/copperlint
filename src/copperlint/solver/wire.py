@@ -36,6 +36,8 @@ from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, Final
 
+import numpy as np
+
 from copperlint.copper import CopperModel, GridIndex, Ring
 from copperlint.copper.kernels import (
     capsule_polygon_overlap,
@@ -44,8 +46,8 @@ from copperlint.copper.kernels import (
     seg_seg_d2n,
 )
 from copperlint.copper.values import PadRef
-from copperlint.core.geometry import pad_abs_angle, rotate
-from copperlint.core.model import BoardStatic, PadKind, Placement, Routing, Track, Via
+from copperlint.core.geometry import pad_abs_angle, rotate, to_board
+from copperlint.core.model import BoardStatic, PadKind, Placement, Polygon, Routing, Track, Via
 from copperlint.solver.evaluate import Pose
 from copperlint.solver.place.config import PlaceConfig
 from copperlint.solver.place.constraints import build_constraints
@@ -237,6 +239,10 @@ class Obstacles:
         self.holes = GridIndex()
         self.outline_rings: list[Ring] = [Ring(placement.outline.outer)]
         self.outline_rings += [Ring(h) for h in placement.outline.holes]
+        self.margin_edges: list[tuple[Pt, Pt]] = []
+        """Segments of ``Margin`` graphics: copper keeps the edge clearance from them."""
+        self.max_floor = 0
+        """Largest local pad clearance."""
         self._build(static, placement, routing)
 
     # -- building ------------------------------------------------------------------------------------
@@ -245,6 +251,7 @@ class Obstacles:
         self.items.append(item)
         self.item_layers.append(tuple(layers))
         box = _bbox_of(item)
+        self.max_floor = max(self.max_floor, item.floor)
         if item.hole:
             self.holes.insert(idx, *box)
         for layer in layers:
@@ -255,13 +262,15 @@ class Obstacles:
 
     def _build(self, static: BoardStatic, placement: Placement, routing: Routing) -> None:
         m = self.model
+        local = {(c.footprint, c.pad): c.clearance for c in static.local_clearances}
         for i, fp in enumerate(static.footprints):
             for j, pad in enumerate(fp.pads):
                 ref = PadRef(i, j)
                 pc = m.pad(ref)
                 label = f"pad {fp.ref}.{pad.number}"
+                floor = local.get((fp.key, j), 0)
                 if pad.kind is not PadKind.NPTH and pc.layers:
-                    self._add(_Item("pad", pad.net, label, ring=pc.ring, owner=ref), pc.layers)
+                    self._add(_Item("pad", pad.net, label, ring=pc.ring, owner=ref, floor=floor), pc.layers)
                 if pad.drill is not None:
                     dx, dy = pad.drill
                     a = b = pc.center
@@ -283,6 +292,7 @@ class Obstacles:
                             width=min(dx, dy),
                             hole=True,
                             owner=ref,
+                            floor=floor,
                         ),
                         (),
                     )
@@ -320,6 +330,7 @@ class Obstacles:
                     ),
                     (li,),
                 )
+        self._build_art(static, placement)
         for area in static.rule_areas:
             covered: list[int] = []
             for li, name in enumerate(m.layers):
@@ -332,6 +343,44 @@ class Obstacles:
                 self.via_keepouts.append((Ring(area.polygon), frozenset(covered), label))
             if "tracks" in area.forbids:
                 self._add(_Item("keepout", None, label, ring=Ring(area.polygon)), covered)
+
+    def _build_art(self, static: BoardStatic, placement: Placement) -> None:
+        """Copper graphics, custom pad primitives and ``Margin`` lines."""
+        rows = static.index
+        for art in static.copper_art:
+            pts: list[Pt] = list(art.points)
+            side, owner, label = 0, None, "copper graphic"
+            if art.footprint is not None:
+                row = rows.get(art.footprint)
+                if row is None:
+                    continue
+                side = int(placement.side[row])
+                moved = to_board(
+                    np.array(pts, dtype=np.int64),
+                    int(placement.x[row]),
+                    int(placement.y[row]),
+                    int(placement.rot[row]),
+                    side,
+                )
+                pts = [(int(x), int(y)) for x, y in moved.tolist()]
+                label = f"copper graphic of {static.footprints[row].ref}"
+                if art.pad is not None:
+                    owner = PadRef(row, art.pad)
+                    label = f"pad {static.footprints[row].ref}.{static.footprints[row].pads[art.pad].number}"
+            chain = [*pts, pts[0]] if art.filled else pts
+            if "Margin" in art.layers:
+                self.margin_edges += list(zip(chain, chain[1:], strict=False))
+            layers = self.model._map_pad_layers(art.layers, side)  # pyright: ignore[reportPrivateUsage]
+            if not layers:
+                continue
+            corners = [p for k, p in enumerate(pts) if p != pts[k - 1]]
+            if art.filled and len(set(corners)) >= 3:
+                ring = Ring(Polygon(np.array(corners, dtype=np.int64)))
+                kind = "pad" if owner is not None else "graphic"
+                self._add(_Item(kind, art.net, label, ring=ring, owner=owner), layers)
+            if art.width > 0 or not art.filled:
+                for a, b in zip(chain, chain[1:], strict=False):
+                    self._add(_Item("track", art.net, label, a=a, b=b, width=max(art.width, 1)), layers)
 
     def add_track(self, t: Track) -> None:
         li = self.model.layer_of(t.layer)
@@ -384,7 +433,7 @@ class Obstacles:
         rules = self.rules
         own = rules.for_net(net)
         margin = rules.margin
-        r = width // 2 + rules.max_clearance + margin + 1
+        r = width // 2 + max(rules.max_clearance, self.max_floor) + margin + 1
         xlo, ylo = min(a[0], b[0]) - r, min(a[1], b[1]) - r
         xhi, yhi = max(a[0], b[0]) + r, max(a[1], b[1]) + r
         found: list[tuple[int, str]] = []
@@ -409,11 +458,11 @@ class Obstacles:
             it = self.items[idx]
             if it.ring is not None and capsule_polygon_overlap(a, b, width + 2 * margin, it.ring):
                 found.append((idx, f"{it.label}: tracks forbidden"))
-        hc = max(own.clearance, rules.hole_clearance) + margin
         for idx in self.holes.query(xlo, ylo, xhi, yhi):
             it = self.items[idx]
             if it.owner in terminals or (own_net_holes and it.net == net):
                 continue
+            hc = max(own.clearance, rules.hole_clearance, it.floor) + margin
             if capsules_overlap(a, b, width + 2 * hc, it.a, it.b, it.width):
                 found.append((idx, f"{it.label}: hole clearance"))
         edge = self._edge_blocker(a, b, width)
@@ -479,6 +528,10 @@ class Obstacles:
                 n, den = seg_seg_d2n(a, b, (ex0, ey0), (ex1, ey1))
                 if 4 * n <= d * d * den:
                     return "board outline: copper to edge clearance"
+        for p, q in self.margin_edges:
+            n, den = seg_seg_d2n(a, b, p, q)
+            if 4 * n <= d * d * den:
+                return "margin line: copper to edge clearance"
         return None
 
 

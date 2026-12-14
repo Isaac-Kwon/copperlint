@@ -326,6 +326,31 @@ class StackUp:
         return tuple(layer.name for layer in self.layers if layer.kind == "copper")
 
 
+@dataclass(frozen=True, slots=True)
+class CopperArt:
+    """A copper or ``Margin`` graphic, or one primitive of a custom pad: a chain of points with a stroke
+    width, a region when ``filled``. Footprint art is in the footprint frame, board art board-local."""
+
+    footprint: str | None
+    """``Footprint.key``; None for a graphic of the board."""
+    pad: int | None
+    """Index of the custom pad it is a primitive of."""
+    layers: tuple[str, ...]
+    points: tuple[Point, ...]
+    width: Nm
+    filled: bool
+    net: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class LocalClearance:
+    """A ``(clearance ...)`` override of a pad, its own or its footprint's."""
+
+    footprint: str
+    pad: int
+    clearance: Nm
+
+
 @dataclass(frozen=True)
 class BoardStatic:
     """Everything a placement move does not change. Footprints sorted by ``key``, nets by name."""
@@ -339,6 +364,9 @@ class BoardStatic:
     grid_origin: Point | None = field(default=None, metadata={"omit_if_none": True})
     """The board file's grid origin in KiCad board coordinates (not board-local); ``None`` if absent.
     Left out of the canonical form when ``None``, so boards without one keep their hashes."""
+    copper_art: tuple[CopperArt, ...] = field(default=(), metadata={"unhashed": True})
+    """Obstacles for new copper only; no lint rule reads it, so it is not part of the hashes."""
+    local_clearances: tuple[LocalClearance, ...] = field(default=(), metadata={"unhashed": True})
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "origin", _point(self.origin))
@@ -571,7 +599,7 @@ def _encode(obj: object, allow_float: bool) -> object:
         out: dict[str, object] = {"@": type(obj).__name__}
         for f in fields(obj):
             value = getattr(obj, f.name)
-            if value is None and f.metadata.get("omit_if_none"):
+            if f.metadata.get("unhashed") or (value is None and f.metadata.get("omit_if_none")):
                 continue
             out[f.name] = _encode(value, allow_float)
         return out
