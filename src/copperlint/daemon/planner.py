@@ -345,10 +345,36 @@ def mined_doc(inputs: PlannerInputs) -> dict[str, Any]:
         return hit
     name = inputs.board_path.stem if inputs.board_path is not None else "board"
     doc = mine_board(name, inputs.board_text, mixed=True, patterns=True, intent=inputs.intent_doc, **kw).doc
+    doc = _without_parked_positions(doc, inputs)
     while len(_MINED) >= _MINED_CAP:
         _MINED.pop(next(iter(_MINED)))
     _MINED[key] = doc
     return doc
+
+
+def _without_parked_positions(doc: Mapping[str, Any], inputs: PlannerInputs) -> dict[str, Any]:
+    """The miner's draft with no anchor taken from where a part is parked on a fresh board."""
+    from copperlint.intent.fresh_board import fix_fresh_anchors
+    from copperlint.io.kicad_file.reader import parse_board
+
+    read = parse_board(inputs.board_text)
+    return fix_fresh_anchors(doc, read.static, read.placement, inputs.outline_box)
+
+
+def outline_rows(inputs: PlannerInputs, sections: Sequence[str], refs: Sequence[str]) -> list[dict[str, Any]]:
+    """The outline size advice for a fresh board, listed with the anchors. Not an intent entry: it cannot be
+    accepted."""
+    from copperlint.intent.fresh_board import outline_advice
+    from copperlint.io.kicad_file.reader import parse_board
+
+    ref = "advice/outline"
+    if (sections and "anchors" not in sections) or (refs and ref not in refs):
+        return []
+    read = parse_board(inputs.board_text)
+    text = outline_advice(read.static, read.placement, inputs.outline_box)
+    if text is None:
+        return []
+    return [{"ref": ref, "section": "outline", "change": "advice", "evidence": text}]
 
 
 def _entry_summary(kind: str, e: Mapping[str, Any]) -> str:
@@ -383,7 +409,7 @@ def suggestion_rows(
             if full:
                 row["entry"] = copy.deepcopy(dict(e.entry))
             out.append(row)
-    return sorted(out, key=lambda r: (r["section"], r["ref"]))
+    return sorted(out, key=lambda r: (r["section"], r["ref"])) + outline_rows(inputs, sections, refs)
 
 
 def _accept_proposal(
