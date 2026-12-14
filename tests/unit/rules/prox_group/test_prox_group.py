@@ -66,17 +66,33 @@ def test_touching_and_overlapping_parts_are_within_ratio_one() -> None:
 def test_default_ratio_and_a_far_part() -> None:
     static, pl = two(40 * MM)
     (v,) = run(RULE, static, pl, intent=group(["U1", "C1"]))[0]
-    assert v.limit == 2.5 * 8 * MM * MM and v.measured == 42 * 2 * MM * MM
+    assert v.limit == 8.0 * 8 * MM * MM and v.measured == 42 * 2 * MM * MM
 
 
-def test_plan_groups_use_2_5_and_mined_groups_keep_8() -> None:
-    # two 2 x 2 mm parts 9 mm apart: hull 11 x 2 mm = 22 mm2, over the plan limit 20 mm2, under 64 mm2
+def test_only_planner_groups_use_2_5_and_every_other_source_keeps_8() -> None:
+    # two 2 x 2 mm parts 9 mm apart: hull 11 x 2 mm = 22 mm2, over the planner limit 20 mm2, under 64 mm2
     static, pl = two(9 * MM)
-    (v,) = run(RULE, static, pl, intent=group(["U1", "C1"]))[0]
-    assert v.limit == 20 * MM * MM and v.limit_ref is not None and v.limit_ref.layer == "default"
-    mined = {"by": "auto", "source": "sheet '/PSU'", "evidence": "2 footprints on this sheet"}
-    assert run(RULE, static, pl, intent=group(["U1", "C1"], provenance=mined))[0] == []
-    assert run(RULE, static, pl, intent=group(["U1", "C1"], provenance={"by": "human"}))[0]
+    (v,) = run(RULE, static, pl, intent=group(["U1", "C1"], provenance={"by": "ai"}))[0]
+    assert v.limit == 20 * MM * MM and v.limit_ref is not None
+    assert v.limit_ref.layer == "default" and v.limit_ref.entry == "planner default (PLAN_SPREAD_RATIO)"
+    for prov in (
+        {"by": "auto", "source": "sheet '/PSU'", "evidence": "2 footprints on this sheet"},
+        {"by": "human"},
+        {"by": "skill"},
+        {"by": "policy"},
+        None,
+    ):
+        extra = {} if prov is None else {"provenance": prov}
+        intent = {"groups": [{"id": "G1", "components": ["U1", "C1"], "status": "approved", **extra}]}
+        # 22 mm2 is under the declared limit 8 x 8 mm2 = 64 mm2: no finding for these sources
+        assert run(RULE, static, pl, intent=intent)[0] == [], prov
+    static, pl = two(40 * MM)
+    for prov in ({"by": "human"}, {"by": "skill"}, {"by": "policy"}, None):
+        extra = {} if prov is None else {"provenance": prov}
+        intent = {"groups": [{"id": "G1", "components": ["U1", "C1"], "status": "approved", **extra}]}
+        (v,) = run(RULE, static, pl, intent=intent)[0]
+        assert v.limit == 8 * 8 * MM * MM and v.limit_ref is not None and v.limit_ref.layer == "default"
+        assert v.limit_ref.entry is None, prov
 
 
 def test_pad_box_fallback_and_missing_area() -> None:
