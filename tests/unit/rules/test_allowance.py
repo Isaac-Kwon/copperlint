@@ -34,9 +34,8 @@ def allow(rule: str, on: dict[str, Any], basis: str, **extra: Any) -> dict[str, 
         "allowance": {"basis": basis},
         "note": "a shield can sits over this part",
         "citations": CITE,
-        "provenance": {"by": "human"},
+        "provenance": {"by": "human", "approved_by": "Jane Doe"},
         "status": "approved",
-        "approved_by": "Jane Doe",
         **extra,
     }
 
@@ -107,7 +106,7 @@ def test_the_report_with_an_allowance_validates() -> None:
     "change",
     [
         {"status": "proposed"},
-        {"approved_by": "policy:auto"},
+        {"provenance": {"by": "human", "approved_by": "policy:auto"}},
         {"allowance": {"basis": "fab_process"}},  # HARD-OVERLAP takes no such basis
         {"note": "short"},
         {"on": {"part": "A"}},  # a pair only

@@ -494,7 +494,7 @@ def _limit_cands(static: BoardStatic, intent: Mapping[str, Any], statuses: Seque
         if (
             e.get("param") == "required"
             and e.get("status") == "approved"
-            and not is_human(str(e.get("approved_by", "")))
+            and not is_human(str(_mapping(e.get("provenance")).get("approved_by", "")))
         ):
             continue  # a required HARD case is a person's decision
         out.append(

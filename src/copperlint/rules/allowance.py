@@ -194,7 +194,7 @@ def resolve_allowances(
         spec = specs.get(rule)
         sel = selector_keys(static, intent, e.get("on"))
         why = ""
-        if not is_human(str(e.get("approved_by", ""))):
+        if not is_human(str(_map(e.get("provenance")).get("approved_by", ""))):
             why = "an allowance needs a person's approval"
         elif spec is None:
             why = f"{rule} takes no allowance"

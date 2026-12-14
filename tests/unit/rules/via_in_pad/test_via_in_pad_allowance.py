@@ -2,15 +2,20 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
+import pytest
 from routed_support import BoardSpec, PadSpec, PartSpec, via
 
 import copperlint.rules.builtin  # noqa: F401  (registers the rules)
+from copperlint.intent.lint import CheckContext, dumps_intent, loads_intent
+from copperlint.rules.allowance import allowance_specs
 from copperlint.rules.base import InstanceKey
 from copperlint.rules.builtin.via_in_pad import allowed_via_in_pad
 from copperlint.rules.engine import lint_body
 from copperlint.rules.registry import REGISTRY, RuleSet, load_catalog
+from copperlint.tools.intent_cli import CliError, approve_file
 
 FORBID = {"via_in_pad": {"policy": "forbidden"}}
 FILLED = {"via_in_pad": {"policy": "filled_capped_only"}}
@@ -32,9 +37,8 @@ def entry(param: str, on: dict[str, str], **extra: Any) -> dict[str, Any]:
         "value": True,
         "on": on,
         "citations": CITE,
-        "provenance": {"by": "human"},
+        "provenance": {"by": "human", "approved_by": "Jane Doe"},
         "status": "approved",
-        "approved_by": "Jane Doe",
         **extra,
     }
 
@@ -77,9 +81,51 @@ def test_filled_and_capped_vias_satisfy_the_requirement() -> None:
 
 def test_an_uncited_or_policy_approved_requirement_does_nothing() -> None:
     plain = body(spec(), FORBID)
-    for bad in ({"citations": []}, {"approved_by": "policy:auto"}):
+    for bad in ({"citations": []}, {"provenance": {"by": "human", "approved_by": "policy:auto"}}):
         got = body(spec(), FORBID, entry("required", {"pin": "C1.1"}, **bad))
         assert got["violations"] == plain["violations"] and "allowed" not in got
+
+
+def test_limits_approved_by_the_approve_command_are_honoured(tmp_path: Path) -> None:
+    static, placement, routing = spec().build()
+    proposed = [
+        {**entry("required", {"pin": "C1.1"}), "id": "R1", "status": "proposed"},
+        {**allowance({"pin": "C1.2"}), "status": "proposed"},
+    ]
+    for e in proposed:
+        e["provenance"] = {"by": "human"}
+    path = tmp_path / "design_intent.yaml"
+    doc = {"schema": "copperlint/intent@0", "project": {"name": "t"}, "limits": proposed}
+    path.write_text(dumps_intent(doc), encoding="utf-8")
+    catalog = load_catalog()
+    ctx = CheckContext(
+        static=static,
+        rules=REGISTRY.rules(),
+        catalog_ids=frozenset(e.id for e in catalog),
+        manual_items=frozenset(e.id for e in catalog if e.tier == "MANUAL"),
+        allowable={k: a.bases for k, a in allowance_specs(catalog).items()},
+        allow_scopes={k: a.scopes for k, a in allowance_specs(catalog).items()},
+    )
+
+    def report() -> dict[str, Any]:
+        intent = loads_intent(path.read_text(encoding="utf-8"))
+        return lint_body(static, placement, routing, intent, FORBID, RULES)
+
+    def honoured(got: dict[str, Any]) -> tuple[bool, list[str]]:
+        cited = any("limits/R1" in v["hint"] for v in got["violations"])
+        return cited, [a["entry"] for a in got.get("allowed", [])]
+
+    assert honoured(report()) == (False, [])
+    refs = ["limits/R1", "limits/V1"]
+    with pytest.raises(CliError):
+        approve_file(path, ctx, refs=refs, by="claude")
+    assert honoured(report()) == (False, [])
+    assert len(approve_file(path, ctx, refs=refs, by="Jane Doe")) == 2
+    assert honoured(report()) == (True, ["limits/R1", "limits/V1"])
+    approved = path.read_text(encoding="utf-8")
+    for machine in ("claude", "policy:auto"):
+        path.write_text(approved.replace("Jane Doe", machine), encoding="utf-8")
+        assert honoured(report()) == (False, [])
 
 
 def test_the_pads_a_router_may_use() -> None:

@@ -22,9 +22,8 @@ INTENT: dict[str, Any] = {
             "on": {"pair": ["A", "B"]},
             "allowance": {"basis": "mechanical"},
             "note": "a shield can sits over this part",
-            "provenance": {"by": "human"},
+            "provenance": {"by": "human", "approved_by": "Jane Doe"},
             "status": "approved",
-            "approved_by": "Jane Doe",
         }
     ]
 }
