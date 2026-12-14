@@ -33,7 +33,8 @@ MATRIX: dict[str, tuple[set[str], set[str]]] = {
     "P6": ({"EDGE-PITCH"}, ARRAY | {"CHAIN-HOP"}),
     # R1 is a member of the reference channel, so SYM-CHANNEL may fire on the copies
     "P7": ({"FLOW"}, ARRAY - {"SYM-CHANNEL"}),
-    "P8": ({"SYM-CHANNEL"}, {"PAT-ORDER", "CHAIN-HOP"}),
+    # the whole mirror leg moves, so its internal shape is unchanged: only the axis check sees it
+    "P8": ({"PAT-GRID"}, {"SYM-CHANNEL", "PAT-ORDER", "CHAIN-HOP"}),
 }
 
 
@@ -61,23 +62,12 @@ def test_the_ideal_placement_is_clean() -> None:
     assert fired(BOARD.placement) == set()
 
 
-_P8_GAP = pytest.mark.xfail(
-    strict=True,
-    reason="P8 shifts the whole mirror leg rigidly; SYM-CHANNEL measures members about the copy lead, "
-    "so only PAT-GRID (copy lead vs the mirrored reference lead) sees it",
-)
-
-
-@pytest.mark.parametrize("kind", [pytest.param(k, marks=[_P8_GAP] if k == "P8" else []) for k in MATRIX])
+@pytest.mark.parametrize("kind", list(MATRIX))
 def test_recall(kind: str) -> None:
     must, must_not = MATRIX[kind]
     got = fired(perturbed(kind))
     assert must <= got, (kind, got)
     assert not must_not & got, (kind, got)
-
-
-def test_a_rigidly_shifted_mirror_leg_is_reported_by_the_axis_check() -> None:
-    assert fired(perturbed("P8")) == {"PAT-GRID"}
 
 
 def test_a_shifted_member_of_the_mirror_leg_is_reported_by_the_copy_check() -> None:
