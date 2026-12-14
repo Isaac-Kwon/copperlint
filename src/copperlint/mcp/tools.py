@@ -1062,6 +1062,15 @@ def t_get_lint_report(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
                 "unjudged": [{**u, "detail": "", "refs": u["refs"][:3]} for u in sm["unjudged"]],
             }
 
+    def names_only() -> None:
+        """Last resort when the catalog is large: inactive rules by name, without the reason."""
+        sm = ctx["summary"]
+        if sm:
+            ctx["summary"] = {
+                **sm,
+                "inactive_rules": [{"rule": r["rule"], "reason": ""} for r in sm["inactive_rules"]],
+            }
+
     stages: list[Callable[[], None]] = [
         lambda: None,
         drop_since_lists,
@@ -1070,6 +1079,7 @@ def t_get_lint_report(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
         one_fix,
         trim_notes,
         lambda: ctx.update(group_fixes=[]),
+        names_only,
     ]
     limit = int(filters["top"])
     out: JsonDict = {}
