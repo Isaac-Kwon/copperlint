@@ -17,8 +17,8 @@ from __future__ import annotations
 import json
 import time
 from collections import Counter
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final
@@ -26,7 +26,7 @@ from typing import Any, Final
 from copperlint import __version__
 from copperlint.copper import CopperModel
 from copperlint.copper.kernels import idist
-from copperlint.core.model import BoardStatic, Placement, Routing, Via
+from copperlint.core.model import BoardStatic, Placement, Routing, Track, Via
 from copperlint.core.units import mm_to_nm, nm_to_mm
 from copperlint.intent.dru import DruError, find_block, merge_block, remove_block, wrap_block
 from copperlint.intent.entries import content_hash
@@ -134,6 +134,34 @@ def _cli() -> KicadCli | None:
         return None
 
 
+def _dangling(report: Mapping[str, Any]) -> set[str]:
+    """Uuids of the items KiCad reports as dangling tracks or vias."""
+    return {
+        str(item.get("uuid", ""))
+        for v in report.get("violations") or []
+        if v.get("type") in ("via_dangling", "track_dangling")
+        for item in v.get("items") or []
+    }
+
+
+def _prune_dangling(
+    refill: Callable[[Sequence[Track], Sequence[Via]], tuple[str, Mapping[str, Any]]],
+    text: str,
+    report: Mapping[str, Any],
+    tracks: Sequence[Track],
+    vias: Sequence[Via],
+) -> tuple[str, Mapping[str, Any], list[Track], list[Via]]:
+    """Take out the new ``tracks`` and ``vias`` the refilled board leaves dangling (a drop via the fill does
+    not reach, then its stub), refilling after each round. ``refill`` builds and refills the board with the
+    items given. Items of the input are never removed."""
+    kept_tracks, kept_vias = list(tracks), list(vias)
+    while gone := _dangling(report) & {i.uuid for i in (*kept_tracks, *kept_vias) if i.uuid}:
+        kept_tracks = [t for t in kept_tracks if t.uuid not in gone]
+        kept_vias = [v for v in kept_vias if v.uuid not in gone]
+        text, report = refill(kept_tracks, kept_vias)
+    return text, report, kept_tracks, kept_vias
+
+
 # --------------------------------------------------------------------------- lint
 
 
@@ -226,7 +254,7 @@ def _nets_json(
                 "routed_connections": routed,
                 "segments": len(tracks),
                 "length_mm": nm_to_mm(sum(idist(t.start, t.end) for t in tracks)),
-                "vias": n.vias + sum(1 for v in stitched if v.net == n.name),
+                "vias": sum(1 for v in (*result.vias, *stitched) if v.net == n.name),
                 "layers": sorted(layers),
                 "width_mm": nm_to_mm(n.width_nm),
                 "unrouted": unrouted,
@@ -360,6 +388,33 @@ def route_file(
                     text, project_json=pj, timeout_s=DRC_TIMEOUT_S, extra_rules=rules_text
                 )
                 after_drc = run.report
+
+            def again(tracks: Sequence[Track], vias: Sequence[Via]) -> tuple[str, Mapping[str, Any]]:
+                board_text = add_tracks(add_zones(raw, zones, origin), tracks, origin)
+                done, run = cli.refill_drc(
+                    add_vias(board_text, vias, origin),
+                    project_json=pj,
+                    timeout_s=DRC_TIMEOUT_S,
+                    extra_rules=rules_text,
+                )
+                return done, run.report
+
+            text, report, tracks, vias = _prune_dangling(
+                again, text, run.report, joined.tracks, (*result.vias, *stitched)
+            )
+            after_drc = dict(report)
+            pruned_vias = len(result.vias) + len(stitched) - len(vias)
+            pruned_tracks = len(joined.tracks) - len(tracks)
+            if pruned_vias or pruned_tracks:
+                notes.append(
+                    f"removed {pruned_vias} dangling via(s) and {pruned_tracks} track(s) after the refill"
+                )
+                kept = {v.uuid for v in vias}
+                joined = replace(joined, tracks=tuple(tracks))
+                result = replace(result, vias=tuple(v for v in result.vias if v.uuid in kept))
+                stitched = [v for v in stitched if v.uuid in kept]
+                if stitching is not None:
+                    stitching["placed"] = len(stitched)
         except KicadCliError as exc:
             raise PipelineError(str(exc)) from exc
 
