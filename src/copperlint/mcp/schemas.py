@@ -1600,6 +1600,7 @@ STAGE_OF_FLOW: Final[dict[str, tuple[str, ...]]] = {
     "refine": ("placer",),
     "edges": ("placer",),
     "check": ("placer",),
+    "signoff": ("placer",),
 }
 """The profiles a flow stage (``get_flow`` ``current``) needs; a finished board (``current`` null) is the
 placer's (polish and DRC)."""

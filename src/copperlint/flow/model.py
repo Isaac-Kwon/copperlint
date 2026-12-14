@@ -24,6 +24,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Final, Literal
 
+from copperlint.flow.signoff import Signoff, stale_reason
+
 FLOW_SCHEMA: Final = "copperlint/flow@0"
 
 Status = Literal["done", "todo", "optional", "waiting", "skipped"]
@@ -41,6 +43,7 @@ STAGES: Final = (
     "refine",
     "edges",
     "check",
+    "signoff",
 )
 TITLES: Final[Mapping[str, str]] = {
     "parts": "Parts from the schematic",
@@ -54,6 +57,7 @@ TITLES: Final[Mapping[str, str]] = {
     "refine": "Clear the HARD findings",
     "edges": "Edge connectors",
     "check": "DRC check",
+    "signoff": "Sign-off",
 }
 SKIPPABLE: Final = frozenset({"fab", "datasheets", "plan", "approve", "assemble", "edges", "check"})
 """Stages a person may skip. Parts, outline and placement are the job itself."""
@@ -138,6 +142,12 @@ class FlowInputs:
     unlocked: int = 0
     """Parts the placer may move wherever they are (not locked, not an edge connector tab): what a fresh start
     places (``found_placement: ignore``)."""
+    drc_excluded: int = 0
+    """DRC errors a person set aside; ``drc_hard`` does not count them."""
+    signoff: Signoff | None = None
+    state_hash: str = ""
+    """Of the last lint report, as is ``attestations_hash``: what a sign-off is compared with."""
+    attestations_hash: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -590,7 +600,30 @@ def evaluate(fi: FlowInputs) -> dict[str, Any]:
             "check", "todo", f"KiCad DRC reports {_n(fi.drc_hard, 'error')} on this placement.", check_actions
         )
     else:
-        stages["check"] = _Stage("check", "done", "KiCad DRC passes on this placement.", check_actions)
+        passes = "KiCad DRC passes on this placement"
+        if fi.drc_excluded:
+            passes += f" ({_n(fi.drc_excluded, 'error')} excluded by a person)"
+        stages["check"] = _Stage("check", "done", passes + ".", check_actions)
+
+    # signoff -----------------------------------------------------------------------------------------
+    sign_actions = (Action("ui", "Open the sign-off page", op="signoff"),) if window else ()
+    signed = fi.signoff
+    stale = None if signed is None else stale_reason(signed, fi.state_hash, fi.attestations_hash)
+    if signed is None:
+        stages["signoff"] = _Stage(
+            "signoff", "optional", "A person can sign off the checked board.", sign_actions
+        )
+    elif stale is None:
+        stages["signoff"] = _Stage("signoff", "done", f"Signed off by {signed.by}.", sign_actions)
+    else:
+        why = (
+            "the board or the intent changed"
+            if stale == "board_or_intent_changed"
+            else "the attestations changed"
+        )
+        stages["signoff"] = _Stage(
+            "signoff", "optional", f"Signed off by {signed.by}; stale: {why}.", sign_actions
+        )
 
     # skips and order ---------------------------------------------------------------------------------
     out: list[dict[str, Any]] = []
@@ -638,6 +671,13 @@ def evaluate(fi: FlowInputs) -> dict[str, Any]:
     }
     if fresh:
         doc["found_placement"] = "ignore"
+    if signed is not None:
+        doc["signoff"] = {
+            "by": signed.by,
+            "at": signed.at,
+            "current": stale is None,
+            **({"stale_reason": stale} if stale else {}),
+        }
     return doc
 
 

@@ -2724,17 +2724,20 @@ class BoardSession:
     def _drc_job(
         self, job: Any, folder: Path, copy: Path, static: BoardStatic, placement: Placement, h: str
     ) -> None:
+        from copperlint.flow.signoff import drc_items
         from copperlint.pipeline import PipelineError, overlap_enabled, run_drc
 
         assert self._ruleset is not None
         try:
             cli = Path(self._opts.kicad_cli) if self._opts.kicad_cli else None
+            details: dict[str, Any] = {}
             violations, dropped, version = run_drc(
                 copy,
                 static,
                 placement,
                 drop_overlap=overlap_enabled(self._ruleset, self._lint_intent),
                 cli_path=cli,
+                details=details,
             )
             report = self._call(lambda: self._lint(placement, external=violations), TICK_PRIORITY)
             violations = self._call(lambda: self._log_drc_allowed(report, violations), TICK_PRIORITY)
@@ -2749,7 +2752,13 @@ class BoardSession:
                 "dropped": dict(dropped),
             }
             with self._snap_lock:
-                self._drc[h] = {"job": job.id, "kicad_version": version, "hard": result["drc_hard"]}
+                self._drc[h] = {
+                    "job": job.id,
+                    "kicad_version": version,
+                    "hard": result["drc_hard"],
+                    "items": drc_items(violations, details),
+                    "dropped": dict(dropped),
+                }
                 self._drc_reports[h] = report
             self._jobs.update(job, "done", result=result)
         except (PipelineError, ServiceError, OSError) as exc:
@@ -2774,8 +2783,8 @@ class BoardSession:
             from copperlint.daemon import planner
             from copperlint.flow.inputs import build
             from copperlint.flow.model import evaluate
-            from copperlint.flow.state import StateError
-            from copperlint.flow.state import load as load_skips
+            from copperlint.flow.signoff import open_hard
+            from copperlint.flow.state import FlowState, StateError, load_state
             from copperlint.intent.lint import check, counts
 
             assert self._read is not None
@@ -2791,9 +2800,14 @@ class BoardSession:
             state = body.get("state_hash")
             drc = self._drc.get(state) if isinstance(state, str) else None
             try:
-                skips = load_skips(self._board_path) if self._board_path is not None else {}
+                kept = load_state(self._board_path) if self._board_path is not None else FlowState()
             except StateError:
-                skips = {}
+                kept = FlowState()
+            drc_hard, excluded = None, 0
+            if drc is not None:
+                drc_hard, excluded = int(drc["hard"]), 0
+                if "items" in drc:
+                    drc_hard, excluded = open_hard(drc["items"], kept.drc_exclusions)
             intent = self._intent_path
             if intent is None and self._board_path is not None:
                 intent = self._board_path.parent / "copperlint" / "design_intent.yaml"
@@ -2808,8 +2822,10 @@ class BoardSession:
                 intent_doc=self._intent_doc if has_intent else None,
                 intent_errors=errors,
                 records=records,
-                drc_hard=int(drc["hard"]) if drc is not None else None,
-                skipped=skips,
+                drc_hard=drc_hard,
+                drc_excluded=excluded,
+                signoff=kept.signoff,
+                skipped=kept.skipped,
                 assembly_path=None if (plan_path := self.assembly_plan_path()) is None else str(plan_path),
                 assembly_doc=self._assembly_doc_or_none(),
             )

@@ -855,6 +855,7 @@ export function stageNames() {
     refine: t("chat.stage-name.refine", "Clear the HARD findings"),
     edges: t("chat.stage-name.edges", "Edge connectors"),
     check: t("chat.stage-name.check", "DRC check"),
+    signoff: t("chat.stage-name.signoff", "Sign-off"),
   };
 }
 

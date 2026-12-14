@@ -120,6 +120,8 @@ class DrcImport:
     board_level_items: int = 0
     kicad_version: str = ""
     ignored_checks: list[str] = field(default_factory=list)
+    items: dict[str, dict[str, Any]] = field(default_factory=dict)
+    """Violation id to ``{type, uuids}``: what a DRC exclusion is matched on. Not part of the report."""
 
 
 def _norm_ref(ref: str) -> str:
@@ -311,6 +313,7 @@ def import_drc(
         elif len(sides) == 2:
             v["side"] = "both"
         out.append(v)
+        result.items[vid] = {"type": vtype, "uuids": sorted(uuids)}
 
     out.sort(key=lambda v: (v["tier"] != "HARD", -float(v.get("magnitude_mm", 0.0)), v["id"]))
     result.violations = out
