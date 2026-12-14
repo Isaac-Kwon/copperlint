@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from assembly_support import FAST_PARAMS, stripped_board
 
 from copperlint.bridge.model_backend import ModelBackend
 from copperlint.daemon.board import BoardSession
@@ -15,20 +16,23 @@ from copperlint.daemon.service import SessionContext, SessionSpec
 
 from .boards import FAST, copy_board, wait_for
 from .conftest import MakeServer, Running
+from .test_assembly_runner import ready_card
 
 Live = tuple[Running, ModelBackend, str, tuple[str, str]]
 AGENT = "agent:a"
 
 
-@pytest.fixture
-def live(make_server: MakeServer, tmp_path: Path) -> Live:
-    backend = ModelBackend(copy_board(tmp_path))
+def _serve(make_server: MakeServer, board: Path) -> Live:
+    backend = ModelBackend(board)
 
     def factory(spec: SessionSpec, ctx: SessionContext) -> BoardSession:
+        def emit(type_: str, data: dict[str, Any]) -> None:
+            ctx.emit(type_, **data)
+
         return BoardSession(
             ctx.sid,
             spec.mode,
-            emit=ctx.emit,
+            emit=emit,
             data_dir=ctx.paths.data_dir,
             tmp_dir=ctx.paths.tmp_dir,
             options=FAST,
@@ -42,6 +46,17 @@ def live(make_server: MakeServer, tmp_path: Path) -> Live:
     assert r.status == 200, r.body
     sid = r.json()["session"]
     return run, backend, sid, run.login(sid)
+
+
+@pytest.fixture
+def live(make_server: MakeServer, tmp_path: Path) -> Live:
+    return _serve(make_server, copy_board(tmp_path))
+
+
+@pytest.fixture
+def unplaced(make_server: MakeServer, tmp_path: Path) -> Live:
+    """A board whose parts still sit beside the outline, for the assembly steps."""
+    return _serve(make_server, stripped_board(tmp_path, "i2c-moisture-sensor"))
 
 
 def _ui(at: Live, path: str, body: dict[str, Any]) -> Any:
@@ -59,6 +74,13 @@ def _ui(at: Live, path: str, body: dict[str, Any]) -> Any:
 
 def _session(at: Live) -> Any:
     return at[0].daemon.get_session(at[2])
+
+
+def _uuid(at: Live, ref: str) -> str:
+    s = _session(at)
+    cid = next(c["id"] for c in s.components() if c["ref"] == ref)
+    static = s._static  # pyright: ignore[reportPrivateUsage]
+    return static.footprints[static.index[cid]].fp_uuid
 
 
 def _nudge(ref: str) -> list[dict[str, Any]]:
@@ -167,14 +189,74 @@ def test_undo_in_kicad_drops_the_waiting_commit(live: Live) -> None:
     assert _session(live).info()["txn"] is None
 
 
-def test_closing_with_a_waiting_commit_commits_it_and_says_so(live: Live) -> None:
-    _switch_on(live)
-    _apply(live)
-    s = _session(live)
+def _close_and_read(s: Any) -> str:
     path = s._log.path  # pyright: ignore[reportPrivateUsage]
     s.close()
-    text = path.read_text(encoding="utf-8")
-    assert '"txn_pending_dropped"' in text and '"close_commit"' in text
+    return path.read_text(encoding="utf-8")
+
+
+def test_closing_with_a_waiting_commit_rolls_it_back(live: Live) -> None:
+    _switch_on(live)
+    backend = live[1]
+    uuid = _uuid(live, "C1")
+    before = backend.pose(uuid)
+    _apply(live)
+    assert backend.pose(uuid) != before
+    text = _close_and_read(_session(live))
+    assert backend.pose(uuid) == before
+    assert '"txn_pending_dropped"' in text and '"close_rollback"' in text and '"close_commit"' not in text
+
+
+def test_closing_with_an_open_agent_transaction_does_not_skip_the_approval(live: Live) -> None:
+    _switch_on(live)
+    uuid = _uuid(live, "C1")
+    before = live[1].pose(uuid)
+    _session(live).begin(None, AGENT)
+    _apply(live)
+    text = _close_and_read(_session(live))
+    assert live[1].pose(uuid) == before and '"close_rollback"' in text
+
+
+def _plan(at: Live) -> Any:
+    """A proposed and written assembly plan; returns the reader of the saved document."""
+    s = _session(at)
+    s.propose_assembly({"start": "proposal", "ops": [FAST_PARAMS]}, "human:ui")
+    return s.assembly_plan_doc
+
+
+def _progress(doc: dict[str, Any]) -> tuple[Any, ...]:
+    prog = doc.get("progress") or {}
+    return ([c.get("status", "todo") for c in doc["clusters"]], prog.get("anchors"), prog.get("bodies", {}))
+
+
+def _assemble_until_pending(at: Live) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Answer steps with the switch on until one waits; returns (the plan before it, the step result)."""
+    s = _session(at)
+    for _ in range(20):
+        card = ready_card(s)
+        before = s.assembly_plan_doc()
+        answer = "accept" if "accept" in card["answers"] else card["answers"][0]
+        args = {"answer": answer, "step_id": card["step_id"], "index": 0}
+        out = s.assembly_step(args, AGENT)
+        if out["result"] == "pending":
+            return before, out
+    raise AssertionError("no step waited for the person")
+
+
+@pytest.mark.parametrize("decision", ["accept", "reject"])
+def test_the_plan_records_a_step_only_after_it_is_accepted(unplaced: Live, decision: str) -> None:
+    live = unplaced
+    saved = _plan(live)
+    _switch_on(live)
+    before, out = _assemble_until_pending(live)
+    assert _progress(saved()) == _progress(before)
+    with pytest.raises(ServiceError) as exc:
+        _session(live).assembly_step({"answer": "skip", "step_id": out["step_id"]}, "human:ui")
+    assert exc.value.code == "pending_commit"
+    r = _ui(live, f"/txn/{decision}", {"txn": out["txn"]["id"]})
+    assert r.status == 200, r.body
+    recorded = decision == "accept" and r.json()["committed"]
+    assert (_progress(saved()) != _progress(before)) is recorded
 
 
 def test_a_step_limit_stops_the_agent_until_resume(live: Live) -> None:

@@ -390,6 +390,8 @@ class BoardSession:
         self._tx_note: str | None = None
         self._history_note: str | None = None
         self._asm_notes: dict[str, str | None] = {}
+        self._pending_release: tuple[str, ...] = ()
+        """Holds a waiting assembly step ended: restored unless the person accepts it."""
         self._limit_steps: dict[str, int] = {}
         self._limit_since: dict[str, float] = {}
         self._limit_stall: dict[str, int] = {}
@@ -1499,12 +1501,23 @@ class BoardSession:
 
         return self._call(run, HUMAN_PRIORITY)
 
+    def _settle(self, txn: int, committed: bool) -> None:
+        """A commit that waited was closed: its assembly step is recorded only when it was committed."""
+        release, self._pending_release = self._pending_release, ()
+        if release and not committed and self._session is not None:
+            self._session.session_held.update(release)
+        svc = getattr(self, "_asm_service", None)
+        if svc is not None:
+            svc.settle(txn, committed)
+
     def _rolled_back(
         self, tx: Transaction, owner: str, rb: RollbackOutcome, *, rejected: bool = False
     ) -> JsonDict:
         assert self._session is not None
         self._tx_owner = None
-        self._pending = None
+        if self._pending is not None:
+            self._pending = None
+            self._settle(tx.id, False)
         live = self._session.known or self._session.live()
         self._update_current(live, source="agent" if is_agent(owner) else "human")
         self._account(owner, CommitOutcome(False, 0, 0, rb))
@@ -1623,7 +1636,9 @@ class BoardSession:
             return self._hold_tx(tx, owner, note or self._tx_note)
         outcome = tx.commit(allow_hard_rise=allow_hard_rise, accept=accept, note=note)
         self._tx_owner = None
-        self._pending = None
+        if self._pending is not None:
+            self._pending = None
+            self._settle(tx.id, outcome.committed)
         live = self._session.known or self._session.live()
         self._history_note = note
         self._update_current(live, source="human" if not is_agent(owner) else "agent")
@@ -3268,8 +3283,11 @@ class BoardSession:
                 Step(transforms=transforms, message=label), actor, label, release=placed,
                 note=self._asm_notes.get(actor),
             )  # fmt: skip
-            ok = outcome is None or outcome.committed or outcome.pending
-            if placed and ok:
+            waits = outcome is not None and outcome.pending
+            ok = outcome is None or outcome.committed
+            if waits:
+                self._pending_release = tuple(placed)
+            if placed and (ok or waits):
                 self._session.session_held.difference_update(placed)
                 if self._log is not None:
                     self._log.append("hold_released", ids=placed, reason="parked_part_placed")
@@ -3277,6 +3295,7 @@ class BoardSession:
             return Commit(
                 ok, None if outcome is None else outcome.hard_before,
                 None if outcome is None else outcome.hard_after, len(result.moved), self._txn_view(tx, outcome),  # noqa: E501
+                waits,
             )  # fmt: skip
 
         return self._call(run, AGENT_PRIORITY if is_agent(actor) else HUMAN_PRIORITY)
@@ -3308,7 +3327,8 @@ class BoardSession:
         on_step: Callable[[], None] | None = None, should_yield: Callable[[], bool] | None = None,
     ) -> JsonDict:  # fmt: skip
         self._require_board()
-        self._refuse_pending(actor)
+        if self._pending is not None:  # the person too: the plan does not yet show the waiting step
+            raise self._pending_error("accept or reject the waiting commit first")
         self._asm_notes[actor] = args.get("note")
         return {"session": self.sid, **self._assembly().step(args, actor, source, on_step, should_yield)}
 
@@ -3788,7 +3808,8 @@ class BoardSession:
                 self._emit("txn", id=self._pending["txn"], owner=self._tx_owner, state="reverted")
                 self._tx_owner = None
             owners.add(self._pending["owner"])
-            self._pending = None
+            txn, self._pending = self._pending["txn"], None
+            self._settle(txn, False)
         if tx is not None and self._tx_owner is not None:
             owners.add(self._tx_owner) if is_agent(self._tx_owner) else None
             self._emit("txn", id=tx.id, owner=self._tx_owner, state="reverted")
@@ -4049,8 +4070,12 @@ class BoardSession:
                     try:
                         with self._errors():
                             owner = self._tx_owner or "cli"
-                            outcome = self._commit_tx(tx, owner, accept=waited, force=True)
-                        self._log.append("close_commit", txn=tx.id, committed=outcome.committed)
+                            if waited or self._must_hold(tx, owner):  # never commit without their yes
+                                self._rolled_back(tx, owner, tx.rollback(reason="session_closed"))
+                                self._log.append("close_rollback", txn=tx.id)
+                            else:
+                                outcome = self._commit_tx(tx, owner, force=True)
+                                self._log.append("close_commit", txn=tx.id, committed=outcome.committed)
                     except ServiceError as exc:
                         self._log.append("txn_interrupted", txn=tx.id, reason=exc.code)
                 for n in list(self._queued):

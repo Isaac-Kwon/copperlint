@@ -1326,7 +1326,7 @@ TOOLS = TOOLS + (
                 "session": ref("session"),
                 **{k: _ANY for k in ("step_id", "job", "txn", "auto", "hard_before", "hard_after", "kind")},
                 "answer": _S,
-                "result": {"enum": ["committed", "rolled_back", "edited", "skipped", "running"]},
+                "result": {"enum": ["committed", "pending", "rolled_back", "edited", "skipped", "running"]},
                 "moved": _I,
                 "plan_hash": {"type": ["string", "null"]},
                 "card": _ASM_CARD,

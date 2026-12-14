@@ -750,6 +750,7 @@ export default {
   "pending.reason": "거절하는 이유(선택)",
   "pending.reject": "거절하고 되돌리기",
   "pending.score": "HARD {before}에서 {after}, soft {softbefore}에서 {softafter}",
+  "pending.step": "{step}단계가 커밋 승인을 기다립니다",
   "pending.switch": "에이전트 커밋을 내가 승인(이 세션)",
   "pending.title": "{owner}이(가) 커밋 승인을 요청합니다",
   "pending.toast-rejected": "커밋을 거절했고 변경을 되돌렸습니다.",

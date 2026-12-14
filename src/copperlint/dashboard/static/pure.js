@@ -1527,6 +1527,7 @@ export function asmStepText(res) {
   }
   const step = res.step_id ?? "";
   if (res.result === "committed") return (res.moved ? t("asm.step.committed-moved", "Step {step} committed ({moved} part(s) moved)", { step, moved: res.moved }) : t("asm.step.committed", "Step {step} committed", { step })).replace("  ", " ");
+  if (res.result === "pending") return t("pending.step", "Step {step} waits for you to accept its commit", { step }).replace("  ", " ");
   if (res.result === "rolled_back") return t("asm.step.rolled-back", "Step {step} rolled back: the HARD count would have risen", { step }).replace("  ", " ");
   if (res.result === "skipped") return t("asm.step.skipped", "Step {step} skipped", { step }).replace("  ", " ");
   return t("common.done", "Done");

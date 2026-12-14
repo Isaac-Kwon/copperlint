@@ -2373,7 +2373,7 @@ def t_assembly_step(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
     out = s.assembly_step(
         args, ms.actor, args.get("source"), count if auto else None, should_yield=ms.should_yield
     )
-    if not auto and out.get("result") in ("committed", "rolled_back"):
+    if not auto and out.get("result") in ("committed", "pending", "rolled_back"):
         with ms.lock:
             ms.session_steps += 1
     if ms.explicit_txn:
