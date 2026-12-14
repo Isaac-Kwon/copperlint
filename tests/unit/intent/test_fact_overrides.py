@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
 from facts_builder import board, cap, mcu
 from jsonschema import Draft202012Validator
 
@@ -24,7 +25,7 @@ def override(n: str, on: dict[str, str], field: str, value: Any, status: str = "
         "field": field,
         "value": value,
         "reason": "the datasheet says so",
-        "provenance": {"by": "human"},
+        "provenance": {"by": "human", "approved_by": "Jane Doe"},
         "status": status,
     }
 
@@ -57,6 +58,13 @@ def test_every_row_has_evidence_and_proposals_change_nothing() -> None:
     proposed = facts(override("A", {"net": "+3V3"}, "net_kind", "signal", "proposed"))
     assert json.dumps(proposed) == json.dumps(plain)
     assert json.dumps(facts()) == json.dumps(plain)
+
+
+@pytest.mark.parametrize("approved_by", ["", "policy:auto", "claude"])
+def test_only_a_persons_approval_counts(approved_by: str) -> None:
+    entry = override("A", {"net": "+3V3"}, "net_kind", "signal")
+    entry["provenance"] = {"by": "human", "approved_by": approved_by}
+    assert json.dumps(facts(entry)) == json.dumps(facts())
 
 
 def test_plane_and_kind_of_a_net() -> None:

@@ -359,8 +359,7 @@ def sign(session: object, by: object, note: object, state_hash: object) -> dict[
         raise ServiceError("invalid_arguments", f"note must be at most {MAX_REASON} characters")
 
     def run() -> dict[str, Any]:
-        if s._session is not None and s._session.open_transaction is not None:
-            raise ServiceError("transaction_open", "commit or roll back the open transaction first")
+        s.refuse_open_transaction()
         shown = _page(s)
         if not shown["state_hash"] or state_hash != shown["state_hash"]:
             raise ServiceError("stale_state", "the board changed since the page was read; read it again")
@@ -387,6 +386,7 @@ def attest(session: object, doc: Mapping[str, Any]) -> dict[str, Any]:
     s = _board_session(session)
 
     def run() -> dict[str, Any]:
+        s.refuse_open_transaction()
         body = _body(s)
         items = {str(m.get("item")) for m in body.get("manual", [])}
         assert s._read is not None

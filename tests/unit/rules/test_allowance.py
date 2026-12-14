@@ -41,6 +41,13 @@ def allow(rule: str, on: dict[str, Any], basis: str, **extra: Any) -> dict[str, 
     }
 
 
+def usable(rule: str, on: dict[str, Any], basis: str) -> dict[str, Any]:
+    entry = allow(rule, on, basis)
+    if rule == "HARD-KEEPOUT":
+        entry["allowance"]["within"] = "KO"
+    return entry
+
+
 def body(board: tuple[BoardStatic, Placement, Routing], rule: str, *limits: Any) -> dict[str, Any]:
     static, placement, routing = board
     return lint_body(static, placement, routing, {"limits": list(limits)}, {}, ruleset(rule))
@@ -71,7 +78,7 @@ def test_an_allowed_instance_leaves_the_hard_count(rule: str, make: Any, on: Any
     plain = body(make(), rule)
     (v,) = plain["violations"]
     assert "allowed" not in plain and "allowed" not in plain["summary"]
-    got = body(make(), rule, allow(rule, on, basis))
+    got = body(make(), rule, usable(rule, on, basis))
     assert got["violations"] == [] and got["summary"]["hard"] == 0
     assert got["summary"]["hard_magnitude"] == 0 and got["summary"]["allowed"] == 1
     assert got["summary"]["by_rule"][rule]["count"] == 0
@@ -83,7 +90,7 @@ def test_an_allowed_instance_leaves_the_hard_count(rule: str, make: Any, on: Any
         "limits/A1",
         True,
     )
-    assert got == body(make(), rule, allow(rule, on, basis))
+    assert got == body(make(), rule, usable(rule, on, basis))
 
 
 def test_the_report_with_an_allowance_validates() -> None:
@@ -127,6 +134,36 @@ def test_within_narrows_a_keepout_allowance() -> None:
     assert body(in_keepout(), "HARD-KEEPOUT", entry)["summary"]["hard"] == 1
     entry["allowance"]["within"] = "KO"
     assert body(in_keepout(), "HARD-KEEPOUT", entry)["summary"]["hard"] == 0
+
+
+def test_a_keepout_allowance_needs_within() -> None:
+    entry = allow("HARD-KEEPOUT", {"part": "A"}, "datasheet")
+    got = body(in_keepout(), "HARD-KEEPOUT", entry)
+    assert got["summary"]["hard"] == 1 and "allowed" not in got
+    specs = allowance_specs(load_catalog())
+    (issue,) = resolve_allowances(in_keepout()[0], {"limits": [entry]}, specs).issues
+    assert issue.kind == "override_invalid" and "within" in issue.detail
+
+
+@pytest.mark.parametrize(
+    ("hint", "allowed"),
+    [
+        ("keepout area 'KO'", True),
+        ("keepout area [KO]", True),
+        ("keepout area 'KO 2'", False),
+        ("keepout area 'RF KO'", False),
+        ("KOMPONENT in a keepout area", False),
+    ],
+)
+def test_a_drc_item_matches_the_whole_area_name(hint: str, allowed: bool) -> None:
+    static = in_keepout()[0]
+    specs = allowance_specs(load_catalog())
+    entry = usable("HARD-KEEPOUT", {"part": "A"}, "datasheet")
+    allowances = resolve_allowances(static, {"limits": [entry]}, specs)
+    (vtype, *_) = specs["HARD-KEEPOUT"].drc
+    row = {**drc_row(vtype, ["A"], [static.footprints[0].key]), "hint": hint}
+    kept, passed = allowances.split_drc([row])
+    assert (len(kept), len(passed)) == ((0, 1) if allowed else (1, 0))
 
 
 def drc_row(vtype: str, refs: list[str], ids: list[str]) -> dict[str, Any]:

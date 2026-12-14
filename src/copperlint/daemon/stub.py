@@ -346,6 +346,9 @@ class StubSession:
     def planner_inputs(self) -> PlannerInputs:
         _nope("planner tools")
 
+    def write_intent(self, write: Callable[[], JsonDict]) -> JsonDict:
+        _nope("planner tools")
+
     def intent_written(self, path: Path) -> None:
         _nope("planner tools")
 

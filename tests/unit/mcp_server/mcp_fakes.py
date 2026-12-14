@@ -724,6 +724,9 @@ class FakeBoard:
             state_hash=self.state_hash(),
         )
 
+    def write_intent(self, write: Any) -> Any:
+        return write()
+
     def intent_written(self, path: Path) -> None:
         self.log_calls.append(f"intent_written {path.name}")
 

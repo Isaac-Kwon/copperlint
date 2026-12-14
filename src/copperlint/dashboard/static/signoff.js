@@ -2,7 +2,7 @@
 // aside and the MANUAL items they can attest. Every write here is the person's own action (window login).
 import { t } from "./i18n.js";
 import { $, clear, el } from "./dom.js";
-import { fmt } from "./pure.js";
+import { errorText, fmt } from "./pure.js";
 import { heuristicDefaults } from "./why.js";
 
 let ctx = null; // { api, sid, name, setName, toast, refresh }
@@ -120,7 +120,7 @@ async function write(path, body) {
   try {
     await ctx.api().call("POST", `${base()}${path}`, { ...body, by: name });
   } catch (e) {
-    ctx.toast(e.message, true);
+    ctx.toast(errorText(e), true);
   }
   ctx.refresh();
   await openSignoff();

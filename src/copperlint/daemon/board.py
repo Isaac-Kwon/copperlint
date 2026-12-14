@@ -4035,6 +4035,23 @@ class BoardSession:
         snap = self.assembly_snapshot()
         return frozenset(frozen_rows(snap.static, snap.placement, snap.intent)) | snap.frozen
 
+    def refuse_open_transaction(self) -> None:
+        """Raise ``transaction_open`` while a transaction is open or waits for a person: its HARD gate
+        compares counts taken under one intent."""
+        if self._session is not None and self._session.open_transaction is not None:
+            raise ServiceError(
+                "transaction_open",
+                "commit or roll back the open transaction first",
+                details={"owner": self._tx_owner},
+            )
+
+    def write_intent(self, write: Callable[[], JsonDict]) -> JsonDict:
+        def run() -> JsonDict:
+            self.refuse_open_transaction()
+            return write()
+
+        return self._call(run, HUMAN_PRIORITY)
+
     def intent_written(self, path: Path) -> None:
         def run() -> None:
             if self._intent_path is None:

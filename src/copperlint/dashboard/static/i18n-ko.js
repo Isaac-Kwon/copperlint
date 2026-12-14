@@ -583,6 +583,7 @@ export default {
   "drcx.title": "DRC 항목",
   "drcx.undo": "되돌리기",
   "drcx.unmatched": "대상 항목이 없는 제외: {type} {refs}, {by}: {reason}",
+  "error.transaction-open": "이 보드에 열린 트랜잭션이 있습니다. 먼저 커밋하거나 롤백하세요.",
   "facts.cancel": "취소",
   "facts.corrections": "정정 내역",
   "facts.decaps": "전원과 접지 사이의 커패시터",

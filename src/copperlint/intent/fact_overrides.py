@@ -1,8 +1,8 @@
 """A person's corrections of the board facts (approved ``fact_overrides`` entries of the intent).
 
 The facts extractor asks here for one value of one net or part and uses it in place of its own, so everything
-derived from that value (planes, decap candidates, crystals) follows. Only approved entries count. Nets, pins
-and connectivity are never changed. Pure.
+derived from that value (planes, decap candidates, crystals) follows. Only entries a person approved count.
+Nets, pins and connectivity are never changed. Pure.
 """
 
 from __future__ import annotations
@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from typing import Any, Final
 
 from copperlint.core.model import BoardStatic
+from copperlint.intent.approval import is_human
 from copperlint.intent.components import PACKAGE_CLASSES
 from copperlint.intent.entries import as_list, as_map, is_in_force
 from copperlint.rules.tokens import resolve_token
@@ -70,6 +71,8 @@ class FactOverrides:
             entry = as_map(raw)
             field, value = str(entry.get("field", "")), entry.get("value")
             if not is_in_force(entry) or not valid_value(field, value):
+                continue
+            if not is_human(str(as_map(entry.get("provenance")).get("approved_by", ""))):
                 continue
             found = Override(value, evidence(str(entry.get("id", ""))))
             on = as_map(entry.get("on"))

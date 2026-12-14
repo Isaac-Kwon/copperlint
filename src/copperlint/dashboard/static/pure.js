@@ -651,6 +651,7 @@ export function conditionOf(v, meta) {
 
 export function errorText(err) {
   if (!err) return t("common.request-failed", "Request failed");
+  if (err.code === "transaction_open") return `${t("error.transaction-open", "A transaction is open on this board: commit or roll it back first.")} (${err.code})`;
   const base = err.message || err.code || t("common.request-failed", "Request failed");
   return err.code && !base.includes(err.code) ? `${base} (${err.code})` : base;
 }

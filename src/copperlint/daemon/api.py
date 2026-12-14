@@ -743,18 +743,29 @@ def _intent_approve(s: DaemonServer, req: Request, m: re.Match[str]) -> Response
     every = doc.get("all_proposed", False)
     if not isinstance(every, bool):
         raise ServiceError("invalid_arguments", "all_proposed must be true or false")
-    out = intent_ui.approve(_sess(s, m).planner_inputs(), _str_list(doc, "refs"), every, doc.get("by"))
-    if out["approved"]:
-        _wrote_intent(s, m, out["path"])
-    return Response.json(out)
+    sess = _sess(s, m)
+
+    def write() -> dict[str, Any]:
+        out = intent_ui.approve(sess.planner_inputs(), _str_list(doc, "refs"), every, doc.get("by"))
+        if out["approved"]:
+            _wrote_intent(s, m, out["path"])
+        return out
+
+    return Response.json(sess.write_intent(write))
 
 
 def _intent_fab(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
     from copperlint.daemon import intent_ui
 
-    out = intent_ui.set_fab_profile(_sess(s, m).planner_inputs(), req.json_object().get("profile"))
-    _wrote_intent(s, m, out["path"])
-    return Response.json(out)
+    profile = req.json_object().get("profile")
+    sess = _sess(s, m)
+
+    def write() -> dict[str, Any]:
+        out = intent_ui.set_fab_profile(sess.planner_inputs(), profile)
+        _wrote_intent(s, m, out["path"])
+        return out
+
+    return Response.json(sess.write_intent(write))
 
 
 def _intent_found_placement(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
@@ -765,9 +776,14 @@ def _intent_found_placement(s: DaemonServer, req: Request, m: re.Match[str]) -> 
     doc = req.json_object()
     release = _str_list(doc, "release") if "release" in doc else []
     sess = _sess(s, m)
-    out = intent_ui.set_found_placement(sess.planner_inputs(), doc.get("mode"))
-    if out["changed"]:
-        _wrote_intent(s, m, out["path"])
+
+    def write() -> dict[str, Any]:
+        out = intent_ui.set_found_placement(sess.planner_inputs(), doc.get("mode"))
+        if out["changed"]:
+            _wrote_intent(s, m, out["path"])
+        return out
+
+    out = sess.write_intent(write)
     out["released"] = sess.release_hold(release)["released"] if release else []
     return Response.json(out)
 
@@ -783,10 +799,15 @@ def _clear_board(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
     sess = _sess(s, m)
     out = sess.clear_board(release, ACTOR)
     if out.get("committed"):
-        try:
+
+        def switch() -> dict[str, Any]:
             sw = intent_ui.set_found_placement(sess.planner_inputs(), "ignore")
             if sw["changed"]:
                 _wrote_intent(s, m, sw["path"])
+            return sw
+
+        try:
+            sess.write_intent(switch)
             out["found_placement"] = "ignore"
         except ServiceError as exc:
             out["found_placement"] = "keep"
@@ -801,10 +822,15 @@ def _intent_merge(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
     write = doc.get("write", False)
     if not isinstance(write, bool):
         raise ServiceError("invalid_arguments", "write must be true or false")
-    out = intent_ui.merge_plan(_sess(s, m).planner_inputs(), doc.get("text"), write)
-    if out["written"]:
-        _wrote_intent(s, m, out["path"])
-    return Response.json(out)
+    sess = _sess(s, m)
+
+    def run() -> dict[str, Any]:
+        out = intent_ui.merge_plan(sess.planner_inputs(), doc.get("text"), write)
+        if out["written"]:
+            _wrote_intent(s, m, out["path"])
+        return out
+
+    return Response.json(sess.write_intent(run) if write else run())
 
 
 def _documents(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
@@ -1026,10 +1052,15 @@ def _review_post(action: str) -> Handler:
         from copperlint.daemon import review_ui
 
         sess = _sess(s, m)
-        out = getattr(review_ui, action)(sess.planner_inputs(), req.json_object())
-        _wrote_intent(s, m, out["path"])
-        sess.note_person(f"intent_{action}", actor=ACTOR, name=out["by"], refs=out["refs"])
-        return Response.json(out)
+        doc = req.json_object()
+
+        def write() -> dict[str, Any]:
+            out = getattr(review_ui, action)(sess.planner_inputs(), doc)
+            _wrote_intent(s, m, out["path"])
+            sess.note_person(f"intent_{action}", actor=ACTOR, name=out["by"], refs=out["refs"])
+            return out
+
+        return Response.json(sess.write_intent(write))
 
     return handler
 
@@ -1104,25 +1135,35 @@ def _fact_override(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
     from copperlint.daemon import facts_ui
 
     doc = req.json_object()
-    out = facts_ui.override(
-        _sess(s, m).planner_inputs(),
-        doc.get("on"),
-        doc.get("field"),
-        doc.get("value"),
-        doc.get("reason"),
-        doc.get("by"),
-    )
-    _wrote_intent(s, m, out["path"])
-    return Response.json(out)
+    sess = _sess(s, m)
+
+    def write() -> dict[str, Any]:
+        out = facts_ui.override(
+            sess.planner_inputs(),
+            doc.get("on"),
+            doc.get("field"),
+            doc.get("value"),
+            doc.get("reason"),
+            doc.get("by"),
+        )
+        _wrote_intent(s, m, out["path"])
+        return out
+
+    return Response.json(sess.write_intent(write))
 
 
 def _fact_override_remove(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
     from copperlint.daemon import facts_ui
 
     doc = req.json_object()
-    out = facts_ui.remove(_sess(s, m).planner_inputs(), doc.get("ref"), doc.get("by"))
-    _wrote_intent(s, m, out["path"])
-    return Response.json(out)
+    sess = _sess(s, m)
+
+    def write() -> dict[str, Any]:
+        out = facts_ui.remove(sess.planner_inputs(), doc.get("ref"), doc.get("by"))
+        _wrote_intent(s, m, out["path"])
+        return out
+
+    return Response.json(sess.write_intent(write))
 
 
 def _r(method: str, path: str, handler: Handler, auth: str = "api", max_body: int = MAX_BODY) -> Route:

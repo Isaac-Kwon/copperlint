@@ -97,6 +97,11 @@ def _area_name(intent: Mapping[str, Any], within: str) -> str:
     return within
 
 
+def _names_area(text: str, name: str) -> bool:
+    """``text`` names the area ``name`` as a whole quoted or bracketed span, not as a part of a longer one."""
+    return any(f"{a}{name}{b}" in text for a, b in (("'", "'"), ('"', '"'), ("[", "]")))
+
+
 def _row(vid: str, rule: str, refs: Sequence[str], ids: Sequence[str], a: Allow) -> dict[str, Any]:
     out: dict[str, Any] = {
         "id": vid,
@@ -146,7 +151,7 @@ class Allowances:
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         """Imported DRC rows as (kept, rows of ``allowed``). A HARD ``DRC-<type>`` row is allowed by an
         entry of a rule whose catalogue row lists the type. An entry narrowed by ``within`` needs the area's
-        name in the DRC text, else the item stays."""
+        whole name, quoted or bracketed, in the DRC text, else the item stays."""
         kept: list[dict[str, Any]] = []
         passed: list[dict[str, Any]] = []
         for raw in rows:
@@ -156,7 +161,7 @@ class Allowances:
             if row.get("tier") == "HARD" and rule.startswith("DRC-"):
                 keys = _id_keys([str(i) for i in row.get("ids", [])])
                 hint = str(row.get("hint", ""))
-                areas = [a.within for a in self.rows if a.within is not None and a.within in hint]
+                areas = [a.within for a in self.rows if a.within is not None and _names_area(hint, a.within)]
                 for native, spec in sorted(self.specs.items()):
                     if rule[4:] in spec.drc:
                         found = self.find(native, keys, areas)
@@ -197,6 +202,8 @@ def resolve_allowances(
             why = f"{rule} takes no {basis} basis"
         elif missing := basis_missing(e, basis):
             why = f"needs {missing}"
+        elif rule == "HARD-KEEPOUT" and not al.get("within"):
+            why = f"{rule} is allowed only within a named keepout area"
         elif sel.error is not None:
             why = sel.error
         elif selector_kind(e.get("on")) not in spec.scopes:
