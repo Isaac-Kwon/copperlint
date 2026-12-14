@@ -82,7 +82,7 @@ def test_a_solid_join_writes_the_rules_file(src: Path, tmp_path: Path) -> None:
     )
     options = RouteOptions(pour_layers=("F.Cu",))
     res = route_file(src, tmp_path / "o.kicad_pcb", intent=intent, options=options)
-    assert res.dru_path == tmp_path / "o.kicad_dru"
+    assert res.dru_path is not None and res.dru_path == tmp_path / "o.kicad_dru"
     rules = res.dru_path.read_text(encoding="utf-8")
     assert "A.Reference == 'R2' && A.Pad_Number == '2'" in rules
     assert "(constraint zone_connection solid)" in rules
