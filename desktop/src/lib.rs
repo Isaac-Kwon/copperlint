@@ -5,6 +5,7 @@ pub mod client;
 pub mod decide;
 pub mod files;
 pub mod guard;
+pub mod i18n;
 pub mod log;
 pub mod loopback;
 pub mod update;

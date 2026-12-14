@@ -6,6 +6,7 @@ use copperlint_desktop::client::{self, CanRefuse, Opened, Shutdown};
 use copperlint_desktop::decide::{self, Action, Daemon, Mode};
 use copperlint_desktop::files::{self, DaemonInfo, HostChoice, Paths, Registration};
 use copperlint_desktop::guard::{self, ExternalLimit, Verdict};
+use copperlint_desktop::i18n::{self, Lang};
 use copperlint_desktop::{log, APP_VERSION};
 use serde_json::json;
 use std::path::PathBuf;
@@ -16,8 +17,25 @@ use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::webview::{DownloadEvent, NewWindowResponse};
 use tauri::{AppHandle, Manager, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, Wry};
 
-const SPLASH: &str = "index.html";
-const STOPPED_URL: &str = "http://tauri.localhost/stopped.html";
+fn splash(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "index.html",
+        Lang::Ko => "index.ko.html",
+    }
+}
+
+fn stopped_url(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "http://tauri.localhost/stopped.html",
+        Lang::Ko => "http://tauri.localhost/stopped.ko.html",
+    }
+}
+
+/// The language now: read again for every text, so a change in the window's Settings applies to
+/// the next dialog.
+pub fn lang(app: &AppHandle) -> Lang {
+    i18n::current(&shell(app).paths)
+}
 
 pub struct Shell {
     pub paths: Paths,
@@ -79,8 +97,9 @@ pub fn setup(app: &AppHandle, paths: Paths, invocation: Invocation) -> tauri::Re
         flow: Mutex::new(()),
         first_run_open: AtomicBool::new(false),
     });
-    build_menu(app, settings.update_check)?;
-    new_window(app, "main", WebviewUrl::App(SPLASH.into()))?;
+    let lang = i18n::current(&shell(app).paths);
+    build_menu(app, settings.update_check, lang)?;
+    new_window(app, "main", WebviewUrl::App(splash(lang).into()))?;
 
     let handle = app.clone();
     std::thread::spawn(move || watch(&handle));
@@ -249,10 +268,13 @@ fn open_link(app: &AppHandle, link: &LaunchLink) -> bool {
     let pair = daemon
         .as_ref()
         .map(|d| (d.host.as_str(), d.version.as_str()));
-    set_title(app, &decide::window_title(setting, pair, APP_VERSION));
+    set_title(
+        app,
+        &decide::window_title(lang(app), setting, pair, APP_VERSION),
+    );
     focus(app);
     if then_first_run && !state.first_run_open.swap(true, Ordering::SeqCst) {
-        first_run(app, "Later");
+        first_run(app, i18n::btn_later(lang(app)));
         state.first_run_open.store(false, Ordering::SeqCst);
     }
     true
@@ -271,25 +293,16 @@ fn choose_host(app: &AppHandle, host: HostChoice) -> bool {
     if written {
         log::line(&format!("host: setting changed to {host:?} by the app"));
     } else {
-        dialogs::info(app, "The choice could not be saved.");
+        dialogs::info(app, i18n::choice_not_saved(lang(app)));
     }
     written
 }
 
 /// Ask which program runs the daemon. `false`: nothing was chosen.
 fn first_run(app: &AppHandle, third: &str) -> bool {
-    let text = format!(
-        "Which copperlint should run the background program?\n\n\
-         Desktop app (recommended): the desktop app starts copperlint's background program from its \
-         own copy (version {APP_VERSION}). The KiCad button, this app and AI coding tools (MCP) all \
-         use it.\n\n\
-         KiCad plugin: KiCad's plugin starts copperlint's background program from KiCad's plugin \
-         environment (version as installed in KiCad). The app only shows its window, when the \
-         versions match.\n\n\
-         You can change this later in copperlint's Settings or in the copperlint status window in \
-         KiCad."
-    );
-    let labels = ["Desktop app (recommended)", "KiCad plugin", third];
+    let l = lang(app);
+    let text = i18n::first_run(l, APP_VERSION);
+    let labels = [i18n::btn_desktop_app(l), i18n::btn_kicad_plugin(l), third];
     match dialogs::choose(app, &text, labels) {
         Some(0) => choose_host(app, HostChoice::App),
         Some(_) => choose_host(app, HostChoice::Plugin),
@@ -299,18 +312,18 @@ fn first_run(app: &AppHandle, third: &str) -> bool {
 
 /// Stop a daemon, never a working one. `true` once it is gone.
 fn stop_daemon(app: &AppHandle, info: &DaemonInfo) -> bool {
+    let l = lang(app);
     let body = match client::can_refuse(info) {
         CanRefuse::Yes => json!({ "if_idle": true }),
         CanRefuse::No => {
-            let text =
-                "This copperlint is older and cannot tell whether it is busy. Stop it anyway?";
-            if !dialogs::confirm(app, text, "Stop it", "Cancel") {
+            let text = i18n::stop_old_confirm(l);
+            if !dialogs::confirm(app, text, i18n::btn_stop_it(l), i18n::btn_cancel(l)) {
                 return false;
             }
             json!({})
         }
         CanRefuse::Unknown => {
-            dialogs::info(app, "copperlint did not answer, so it was not stopped.");
+            dialogs::info(app, i18n::no_answer_not_stopped(l));
             return false;
         }
     };
@@ -319,35 +332,27 @@ fn stop_daemon(app: &AppHandle, info: &DaemonInfo) -> bool {
             let limit = Duration::from_secs(15);
             let gone = client::wait_gone(&shell(app).paths, &info.instance_id, limit);
             if !gone {
-                dialogs::info(
-                    app,
-                    "copperlint has not stopped yet. Try again in a moment.",
-                );
+                dialogs::info(app, i18n::not_stopped_yet(l));
             }
             gone
         }
         Shutdown::Busy(n) => {
-            let text = format!(
-                "copperlint is busy ({n} board session(s) working). Try again when it finishes."
-            );
-            dialogs::info(app, &text);
+            dialogs::info(app, &i18n::busy(l, n));
             false
         }
         Shutdown::Failed => {
-            dialogs::info(app, "copperlint could not be stopped.");
+            dialogs::info(app, i18n::could_not_stop(l));
             false
         }
     }
 }
 
 fn open_in_browser(app: &AppHandle, info: &DaemonInfo) {
+    let l = lang(app);
     match client::ask_window(info, "browser") {
-        Some(Opened::Console) => dialogs::info(
-            app,
-            "The link to open copperlint was printed on the console where it runs.",
-        ),
+        Some(Opened::Console) => dialogs::info(app, i18n::link_on_console(l)),
         Some(_) => {}
-        None => dialogs::info(app, "copperlint could not open a window in the browser."),
+        None => dialogs::info(app, i18n::browser_failed(l)),
     }
 }
 
@@ -356,7 +361,7 @@ fn open_in_browser(app: &AppHandle, info: &DaemonInfo) {
 fn ask_app_window(app: &AppHandle, info: &DaemonInfo) {
     let state = shell(app);
     let before = state.links.load(Ordering::SeqCst);
-    let message = match client::ask_window(info, "app") {
+    let message: &str = match client::ask_window(info, "app") {
         Some(Opened::App) => {
             let end = Instant::now() + Duration::from_secs(20);
             while Instant::now() < end {
@@ -365,16 +370,11 @@ fn ask_app_window(app: &AppHandle, info: &DaemonInfo) {
                 }
                 std::thread::sleep(Duration::from_millis(100));
             }
-            "copperlint did not send its window to this app."
+            i18n::window_not_sent(lang(app))
         }
-        Some(Opened::Browser) => {
-            "copperlint opened in your browser instead: the running copperlint could not open it in \
-             this app."
-        }
-        Some(Opened::Console) => {
-            "The link to open copperlint was printed on the console where it runs."
-        }
-        None => "copperlint could not open a window. Try again in a moment.",
+        Some(Opened::Browser) => i18n::opened_in_browser_instead(lang(app)),
+        Some(Opened::Console) => i18n::link_on_console(lang(app)),
+        None => i18n::no_window_try_again(lang(app)),
     };
     dialogs::info(app, message);
     app.exit(0);
@@ -412,7 +412,7 @@ fn flow(app: &AppHandle, mut mode: Mode) {
                 mode = Mode::Start;
             }
             (Action::FirstRun, _) => {
-                if !first_run(app, "Quit") {
+                if !first_run(app, i18n::btn_quit(lang(app))) {
                     return app.exit(0);
                 }
                 mode = Mode::Start;
@@ -420,8 +420,8 @@ fn flow(app: &AppHandle, mut mode: Mode) {
             (Action::StartSidecar, _) => {
                 updating::pending(app);
                 let started = match &state.sidecar {
-                    Some(sidecar) => client::start_sidecar(&state.paths, sidecar),
-                    None => Err("This build has no bundled background program.".to_owned()),
+                    Some(sidecar) => client::start_sidecar(&state.paths, sidecar, lang(app)),
+                    None => Err(i18n::no_bundled_program(lang(app)).to_owned()),
                 };
                 match started {
                     // Another program may have started one in the meantime: decide again.
@@ -438,11 +438,12 @@ fn flow(app: &AppHandle, mut mode: Mode) {
             }
             (Action::AskWindow, Some(info)) => return ask_app_window(app, &info),
             (Action::MismatchApp, Some(info)) => {
-                let text = decide::mismatch_app_text(&info.host, &info.version, APP_VERSION);
+                let l = lang(app);
+                let text = decide::mismatch_app_text(l, &info.host, &info.version, APP_VERSION);
                 let labels = [
-                    "Switch: stop it and start the app's",
-                    "Open it in the browser",
-                    "Quit",
+                    i18n::btn_switch_stop_start(l),
+                    i18n::btn_open_browser(l),
+                    i18n::btn_quit(l),
                 ];
                 match dialogs::choose(app, &text, labels) {
                     // Refused or done, the next round looks again.
@@ -457,20 +458,22 @@ fn flow(app: &AppHandle, mut mode: Mode) {
                 }
             }
             (Action::PluginNotRunning, _) => {
-                let text = "copperlint is set to the KiCad plugin; start copperlint from KiCad.";
-                let switch = dialogs::confirm(app, text, "Switch to the desktop app", "Quit");
+                let l = lang(app);
+                let text = i18n::plugin_not_running(l);
+                let (yes, no) = (i18n::btn_switch_to_app(l), i18n::btn_quit(l));
+                let switch = dialogs::confirm(app, text, yes, no);
                 if !switch || !choose_host(app, HostChoice::App) {
                     return app.exit(0);
                 }
             }
             (Action::PluginOtherVersion, Some(info)) => {
-                let text = format!(
-                    "The running copperlint is version {} from the {}; this app is version \
-                     {APP_VERSION}.",
-                    info.version,
-                    decide::host_label(&info.host)
-                );
-                let labels = ["Open in this app anyway", "Open in the browser", "Quit"];
+                let l = lang(app);
+                let text = i18n::plugin_other_version(l, &info.version, &info.host, APP_VERSION);
+                let labels = [
+                    i18n::btn_open_here_anyway(l),
+                    i18n::btn_open_browser(l),
+                    i18n::btn_quit(l),
+                ];
                 match dialogs::choose(app, &text, labels) {
                     Some(0) => return ask_app_window(app, &info),
                     Some(_) => {
@@ -481,10 +484,14 @@ fn flow(app: &AppHandle, mut mode: Mode) {
                 }
             }
             (Action::PluginSettingAppDaemon, Some(info)) => {
-                let text =
-                    "copperlint is set to the KiCad plugin, but the desktop app's background \
-                            program is running.";
-                match dialogs::choose(app, text, ["Open it anyway", "Stop it", "Quit"]) {
+                let l = lang(app);
+                let text = i18n::plugin_setting_app_daemon(l);
+                let labels = [
+                    i18n::btn_open_anyway(l),
+                    i18n::btn_stop_it(l),
+                    i18n::btn_quit(l),
+                ];
+                match dialogs::choose(app, text, labels) {
                     Some(0) => return ask_app_window(app, &info),
                     Some(_) => {
                         stop_daemon(app, &info);
@@ -520,14 +527,15 @@ fn watch(app: &AppHandle) {
         misses = 0;
         log::line("watch: the daemon is gone");
         state.port.store(0, Ordering::SeqCst);
-        if let Ok(url) = Url::parse(STOPPED_URL) {
+        let l = lang(app);
+        if let Ok(url) = Url::parse(stopped_url(l)) {
             for window in app.webview_windows().values() {
                 let _ = window.navigate(url.clone());
             }
         }
         set_title(app, "copperlint");
-        let text = "copperlint's background program has stopped.";
-        if dialogs::confirm(app, text, "Start again", "Quit") {
+        let text = i18n::daemon_stopped(l);
+        if dialogs::confirm(app, text, i18n::btn_start_again(l), i18n::btn_quit(l)) {
             flow(app, Mode::Start);
         } else {
             app.exit(0);
@@ -535,15 +543,15 @@ fn watch(app: &AppHandle) {
     }
 }
 
-fn build_menu(app: &AppHandle, update_check: bool) -> tauri::Result<()> {
+fn build_menu(app: &AppHandle, update_check: bool, lang: Lang) -> tauri::Result<()> {
     let item = |id: &str, text: &str| MenuItem::with_id(app, id, text, true, None::<&str>);
-    let check = item("check", "Check for updates...")?;
-    let browser = item("browser", "Open in the browser")?;
-    let about = item("about", "About")?;
+    let check = item("check", i18n::menu_check(lang))?;
+    let browser = item("browser", i18n::menu_browser(lang))?;
+    let about = item("about", i18n::menu_about(lang))?;
     let on_start = CheckMenuItem::with_id(
         app,
         "check-on-start",
-        "Check for updates on start",
+        i18n::menu_check_on_start(lang),
         true,
         update_check,
         None::<&str>,
@@ -586,7 +594,7 @@ fn menu_event(app: &AppHandle, id: &str, on_start: &CheckMenuItem<Wry>) {
             std::thread::spawn(
                 move || match client::healthy_daemon(&shell(&handle).paths) {
                     Some(info) => open_in_browser(&handle, &info),
-                    None => dialogs::info(&handle, "copperlint is not running."),
+                    None => dialogs::info(&handle, i18n::not_running(lang(&handle))),
                 },
             );
         }
@@ -598,13 +606,10 @@ fn menu_event(app: &AppHandle, id: &str, on_start: &CheckMenuItem<Wry>) {
 }
 
 fn about(app: &AppHandle) {
+    let l = lang(app);
     let daemon = client::healthy_daemon(&shell(app).paths).map_or_else(
-        || "not running".to_owned(),
-        |d| format!("{} ({})", d.version, decide::host_label(&d.host)),
+        || i18n::not_running_short(l).to_owned(),
+        |d| i18n::about_daemon(l, &d.version, &d.host),
     );
-    let text = format!(
-        "copperlint {APP_VERSION}\nBackground program: {daemon}\nLicence: MIT\n\n\
-         The background program is packaged with PyInstaller (GPL-2.0 with bootloader exception)."
-    );
-    dialogs::info(app, &text);
+    dialogs::info(app, &i18n::about(l, APP_VERSION, &daemon));
 }

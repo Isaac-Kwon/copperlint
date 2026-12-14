@@ -1,4 +1,4 @@
-:root { color-scheme: light dark; font-family: "Segoe UI", sans-serif; }
+:root { color-scheme: light dark; font-family: "Segoe UI", "Malgun Gothic", sans-serif; }
 body { margin: 0; min-height: 100vh; display: grid; place-items: center; text-align: center; }
 h1 { font-size: 1.5rem; }
 p { margin: 0 1.5rem; }

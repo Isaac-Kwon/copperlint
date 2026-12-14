@@ -1,6 +1,7 @@
 //! The daemon calls the shell makes, and starting the bundled daemon.
 
 use crate::files::{self, DaemonInfo, Paths};
+use crate::i18n::{self, Lang};
 use crate::loopback::{self, Response, TIMEOUT};
 use crate::update::{Connections, Status};
 use serde_json::{json, Value};
@@ -169,7 +170,7 @@ pub fn close_mcp_connections(sidecar: &Path, pids: &[u32]) -> bool {
 
 /// Start the bundled daemon and wait (30 s at most) until it answers.
 /// The error text is for a dialog; it is not logged.
-pub fn start_sidecar(paths: &Paths, sidecar: &Path) -> Result<DaemonInfo, String> {
+pub fn start_sidecar(paths: &Paths, sidecar: &Path, lang: Lang) -> Result<DaemonInfo, String> {
     let mut command = Command::new(sidecar);
     command
         .args(["serve", "--detach", "--hosted-by", "app"])
@@ -179,7 +180,7 @@ pub fn start_sidecar(paths: &Paths, sidecar: &Path) -> Result<DaemonInfo, String
     no_window(&mut command);
     let mut child = command
         .spawn()
-        .map_err(|e| format!("The background program could not be run ({}).", e.kind()))?;
+        .map_err(|e| i18n::program_run_failed(lang, &e.kind().to_string()))?;
 
     // Read on threads: a pipe can stay open in the daemon that the command leaves behind.
     let (error_tx, error_rx) = mpsc::channel();
@@ -210,9 +211,9 @@ pub fn start_sidecar(paths: &Paths, sidecar: &Path) -> Result<DaemonInfo, String
         let next = || error_rx.recv_timeout(Duration::from_millis(200)).ok();
         let detail: Vec<String> = std::iter::from_fn(next).take(5).collect();
         let head = if failed {
-            "The background program did not start."
+            i18n::program_not_started(lang)
         } else {
-            "The background program did not answer within 30 seconds."
+            i18n::program_no_answer(lang)
         };
         format!("{head}\n{}", detail.join("\n"))
     })
@@ -297,6 +298,6 @@ mod tests {
             data_dir: dir.clone(),
             run_dir: dir.clone(),
         };
-        assert!(start_sidecar(&paths, &dir.join("copperlint.exe")).is_err());
+        assert!(start_sidecar(&paths, &dir.join("copperlint.exe"), Lang::En).is_err());
     }
 }
