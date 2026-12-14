@@ -45,6 +45,7 @@ from copperlint.solver.wire import (
     DEFAULT_CLEARANCE_NM,
     DEFAULT_EDGE_CLEARANCE_NM,
     DEFAULT_HOLE_CLEARANCE_NM,
+    DEFAULT_HOLE_TO_HOLE_NM,
     DEFAULT_WIDTH_NM,
     NetRule,
     WireGroup,
@@ -174,6 +175,7 @@ def build_rules(
         edge_clearance=edge,
         zone_clearance=zone,
         min_width=max(fab_width, _mm(ds.get("min_track_width")) or 0),
+        hole_to_hole=_mm(ds.get("min_hole_to_hole")) or DEFAULT_HOLE_TO_HOLE_NM,
     )
 
 

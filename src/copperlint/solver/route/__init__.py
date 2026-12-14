@@ -1,0 +1,261 @@
+"""The router: board model in; tracks, vias, pour zones and a reason per open connection out.
+
+Pure (no KiCad, network or file writing), integer nm in the board-local frame, deterministic: the same
+inputs give the same items with the same ids. Existing copper is never changed. Pour zones are planned,
+not filled: a poured net is verified only after a refill.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any, Final
+
+from copperlint.copper import CopperModel
+from copperlint.copper.kernels import idist
+from copperlint.copper.values import PadRef
+from copperlint.core.model import BoardStatic, Placement, Routing, Track, Via
+from copperlint.rules.base import RuleContext
+from copperlint.rules.builtin.via_in_pad import PARAMS as VIA_IN_PAD_PARAMS
+from copperlint.rules.builtin.via_in_pad import exposed_pads
+from copperlint.rules.params import part_key, with_overrides
+from copperlint.solver.pour import PourSettings, PourZone, plan_pour
+from copperlint.solver.route import maze
+from copperlint.solver.route.commit import NetWork, Session, Unrouted
+from copperlint.solver.route.grid import make_grid, pitch_for
+from copperlint.solver.route.obstacles import BLOCKED, RuleClass, rasterise, stencils
+from copperlint.solver.route.plan import POUR, PlanNet, RouteOptions, RoutingPlan, make_plan
+from copperlint.solver.route.tree import Group, pin_of, prim_order
+from copperlint.solver.wire import Obstacles, WireRules
+
+KERNEL_VERSION: Final = 0
+"""The Python reference."""
+MIN_SPOKE_NM: Final = 250_000
+"""Heuristic: smallest thermal spoke width of a router pour."""
+MIN_THERMAL_GAP_NM: Final = 200_000
+
+__all__ = ["NetResult", "RouteOptions", "RouteResult", "Unrouted", "route_board"]
+
+
+@dataclass(frozen=True, slots=True)
+class NetResult:
+    name: str
+    method: str
+    status: str
+    """``routed``, ``partial``, ``unrouted`` or ``poured_unverified``."""
+    connections: int
+    routed_connections: int
+    segments: int
+    length_nm: int
+    vias: int
+    layers: tuple[str, ...]
+    width_nm: int
+    unrouted: tuple[Unrouted, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class RouteResult:
+    nets: tuple[NetResult, ...]
+    """Sorted by name."""
+    tracks: tuple[Track, ...]
+    vias: tuple[Via, ...]
+    zones: tuple[PourZone, ...]
+    pitch_nm: int
+    classes: tuple[RuleClass, ...]
+    costs: Mapping[str, int]
+    iterations_run: int
+    expansions_used: int
+    overused_final: int
+    exact_rejects: int
+    retries: int
+    notes: tuple[str, ...]
+
+
+def _allow_in_pads(
+    static: BoardStatic, intent: Mapping[str, Any], fab: Mapping[str, Any], pour_nets: frozenset[str]
+) -> frozenset[PadRef]:
+    """Pads a via may sit in: those of a part whose approved VIA-IN-PAD policy is ``allowed``, and exposed
+    pads on a pour net where VIA-IN-PAD exempts thermal pads."""
+    ctx = with_overrides(RuleContext("VIA-IN-PAD", 1.0, fab), static, intent, VIA_IN_PAD_PARAMS)
+    out: set[PadRef] = set()
+    for row, fp in enumerate(static.footprints):
+        key = (part_key(fp),)
+        if ctx.limit_for("policy", VIA_IN_PAD_PARAMS, key).value == "allowed":
+            out |= {PadRef(row, j) for j in range(len(fp.pads))}
+        elif ctx.limit_for("exempt_thermal_pads", VIA_IN_PAD_PARAMS, key).value:
+            factor = float(ctx.param("ep_area_factor", VIA_IN_PAD_PARAMS))
+            out |= {PadRef(row, j) for j in exposed_pads(fp, factor) if fp.pads[j].net in pour_nets}
+    return frozenset(out)
+
+
+def _zones(
+    static: BoardStatic,
+    placement: Placement,
+    routing: Routing,
+    intent: Mapping[str, Any],
+    rules: WireRules,
+    plan: RoutingPlan,
+    notes: list[str],
+) -> list[PourZone]:
+    out: list[PourZone] = []
+    for net in sorted((n for n in plan.nets if n.method == POUR), key=lambda n: n.name):
+        settings = PourSettings(
+            nets=(net.name,),
+            layers=net.pour_layers,
+            policy="solid",
+            clearance=net.clearance,
+            thermal_gap=max(net.clearance, MIN_THERMAL_GAP_NM),
+            thermal_bridge=max(net.width, rules.min_width, MIN_SPOKE_NM),
+        )
+        made = plan_pour(static, placement, routing, intent, settings)
+        out += made.zones
+        notes += made.notes
+    return out
+
+
+def _groups(
+    static: BoardStatic, obs: Obstacles, net: PlanNet, pour_layers: frozenset[int]
+) -> tuple[list[Group], int]:
+    """The terminal groups to connect, in order, and the number of pads of the net."""
+    groups: list[Group] = []
+    pads = 0
+    for refs in obs.model.net(net.name).pad_components():
+        pins = sorted((pin_of(static, obs, r) for r in refs), key=lambda p: p.key)
+        pads += len(pins)
+        if net.method == POUR and any(pour_layers.intersection(obs.model.pad(r).layers) for r in refs):
+            continue
+        groups.append(Group(tuple(pins)))
+    return prim_order(groups), pads
+
+
+def route_board(
+    static: BoardStatic,
+    placement: Placement,
+    routing: Routing,
+    intent: Mapping[str, Any],
+    fab: Mapping[str, Any],
+    facts: Mapping[str, Any],
+    rules: WireRules,
+    options: RouteOptions | None = None,
+) -> RouteResult:
+    """Route the board (see the module docstring). ``rules`` as ``copperlint wire`` builds them."""
+    options = options or RouteOptions()
+    model = CopperModel(static, placement, routing)
+    obs = Obstacles(static, placement, routing, model, rules)
+    plan = make_plan(static, placement, routing, intent, fab, facts, rules, model, options)
+    notes = list(plan.notes)
+    if model.unfilled_zones:
+        notes.append(
+            f"{len(model.unfilled_zones)} zone(s) are not filled in the file; their later fill is not checked"
+        )
+    zones = _zones(static, placement, routing, intent, rules, plan, notes)
+
+    keys = {n.name: RuleClass(n.width, n.clearance, n.via, n.drill) for n in plan.nets}
+    classes = sorted(set(keys.values()), key=lambda c: (c.width, c.clearance, c.via, c.drill))
+    smallest = (
+        min((c.width for c in classes), default=rules.default.width),
+        min((c.clearance for c in classes), default=rules.default.clearance),
+    )
+    pitch = plan.pitch or pitch_for(*smallest, rules.margin)
+    outline = [(int(x), int(y)) for x, y in placement.outline.outer.pts.tolist()]
+    grid = make_grid(outline, pitch)
+    if grid.p > max(pitch, 50_000):
+        notes.append("grid pitch raised to stay under the cell cap")
+
+    used = set(plan.layers) | {name for n in plan.nets for name in n.pour_layers}
+    layers = tuple(i for i, name in enumerate(model.layers) if name in used)
+    owners = {n.name: i + 1 for i, n in enumerate(plan.nets)}
+    pour_nets = frozenset(n.name for n in plan.nets if n.method == POUR)
+    allow = _allow_in_pads(static, intent, fab, pour_nets)
+
+    works: list[NetWork] = []
+    pads: dict[str, int] = {}
+    for i, n in enumerate(plan.nets):
+        on = frozenset(model.layer_index[name] for name in n.pour_layers)
+        groups, pads[n.name] = _groups(static, obs, n, on)
+        mask = sum(1 << li for li, b in enumerate(layers) if b in on)
+        k = classes.index(keys[n.name])
+        works.append(NetWork(n, k, i + 1, groups, mask, frozenset(model.net_pads(n.name))))
+
+    costs = {
+        "orth": maze.ORTH,
+        "diag": maze.DIAG,
+        "bend45": maze.BEND45,
+        "bend90": maze.BEND90,
+        "via": plan.via_cost or maze.VIA_COST,
+        "pres0": maze.PRES0,
+        "pres_growth": maze.PRES_GROWTH,
+        "hist": maze.HIST,
+    }
+    iterations = plan.iterations or maze.ITERATIONS
+    tracks: list[Track] = []
+    vias: list[Via] = []
+    results: list[NetResult] = []
+    session: Session | None = None
+    if works:
+        raster = rasterise(static, obs, grid, classes, layers, owners, allow)
+        for li, b in enumerate(layers):
+            if model.layers[b] not in plan.layers:  # a pour-only layer takes no track
+                raster.blk[:, li] = BLOCKED
+        off, idx = stencils(grid, classes, rules.margin, rules.hole_to_hole)
+        poured = {name for n in plan.nets for name in n.pour_layers}
+        mult = [maze.POUR_LAYER_MULT if model.layers[b] in poured else 1000 for b in layers]
+        params = [
+            *costs.values(),
+            iterations,
+            maze.EXP_SEARCH,
+            plan.budget,
+            0,
+            maze.HIST_CAP,
+            maze.PRES_CAP,
+            maze.DROP_LIMIT_NM * maze.ORTH // grid.p,
+            0,
+        ]
+        session = Session(static, placement, obs, grid, raster, works, mult, off, idx, params, allow)
+        for work, done in zip(works, session.commit_all(), strict=True):
+            made = session.tracks_of(work, done, static.origin)
+            holes = session.vias_of(work, done, static.origin)
+            tracks += made
+            vias += holes
+            n = work.plan
+            total = pads[n.name] - 1
+            routed = max(total - len(done.unrouted), 0)
+            if done.unrouted:
+                status = "partial" if routed else "unrouted"
+            else:
+                status = "poured_unverified" if n.method == POUR else "routed"
+            results.append(
+                NetResult(
+                    n.name,
+                    n.method,
+                    status,
+                    total,
+                    routed,
+                    len(made),
+                    sum(idist(t.start, t.end) for t in made),
+                    len(holes),
+                    _used_layers(model.layers, made, n.pour_layers),
+                    n.width,
+                    tuple(sorted(done.unrouted, key=lambda u: (u.to_pin, u.from_pin, u.reason))),
+                )
+            )
+    return RouteResult(
+        tuple(sorted(results, key=lambda r: r.name)),
+        tuple(tracks),
+        tuple(vias),
+        tuple(zones),
+        grid.p,
+        tuple(classes),
+        {**costs, "iterations": iterations, "budget": plan.budget},
+        session.iterations_run if session else 0,
+        session.expansions if session else 0,
+        session.overused if session else 0,
+        session.exact_rejects if session else 0,
+        session.retries if session else 0,
+        tuple(dict.fromkeys(notes)),
+    )
+
+
+def _used_layers(copper: Sequence[str], tracks: Sequence[Track], poured: Sequence[str]) -> tuple[str, ...]:
+    used = {t.layer for t in tracks} | set(poured)
+    return tuple(name for name in copper if name in used)

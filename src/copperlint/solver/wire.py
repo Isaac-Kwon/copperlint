@@ -32,7 +32,7 @@ id, so the result is deterministic and does not depend on dictionary order or on
 from __future__ import annotations
 
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, Final
 
@@ -57,6 +57,7 @@ DEFAULT_WIDTH_NM: Final = 200_000
 DEFAULT_CLEARANCE_NM: Final = 200_000
 DEFAULT_HOLE_CLEARANCE_NM: Final = 250_000
 DEFAULT_EDGE_CLEARANCE_NM: Final = 500_000
+DEFAULT_HOLE_TO_HOLE_NM: Final = 250_000
 DEFAULT_MARGIN_NM: Final = 5_000
 
 _UUID_NS: Final = uuid.UUID("5f2c1a52-8c64-4d0e-9d52-2b0c6f6d1a10")
@@ -83,6 +84,8 @@ class WireRules:
     min_width: int = 0
     """Fab floor for track width; a class width below it is raised."""
     margin: int = DEFAULT_MARGIN_NM
+    hole_to_hole: int = DEFAULT_HOLE_TO_HOLE_NM
+    """Smallest web between two drilled holes (used for new vias only)."""
 
     def for_net(self, net: str | None) -> NetRule:
         if net is None:
@@ -211,8 +214,8 @@ def _bbox_of(item: _Item) -> tuple[int, int, int, int]:
     )
 
 
-class _Obstacles:
-    """Everything a new track must keep clear of, per copper layer."""
+class Obstacles:
+    """Everything a new track or via must keep clear of, per copper layer."""
 
     def __init__(
         self,
@@ -226,6 +229,8 @@ class _Obstacles:
         self.model = model
         n_layers = len(model.layers)
         self.items: list[_Item] = []
+        self.item_layers: list[tuple[int, ...]] = []
+        self.via_keepouts: list[tuple[Ring, frozenset[int], str]] = []
         self.grids: list[GridIndex] = [GridIndex() for _ in range(n_layers)]
         self.areas: list[list[int]] = [[] for _ in range(n_layers)]
         self.keepouts: list[list[int]] = [[] for _ in range(n_layers)]
@@ -238,6 +243,7 @@ class _Obstacles:
     def _add(self, item: _Item, layers: Sequence[int]) -> None:
         idx = len(self.items)
         self.items.append(item)
+        self.item_layers.append(tuple(layers))
         box = _bbox_of(item)
         if item.hole:
             self.holes.insert(idx, *box)
@@ -255,7 +261,7 @@ class _Obstacles:
                 pc = m.pad(ref)
                 label = f"pad {fp.ref}.{pad.number}"
                 if pad.kind is not PadKind.NPTH and pc.layers:
-                    self._add(_Item("pad", pad.net, label, ring=pc.ring), pc.layers)
+                    self._add(_Item("pad", pad.net, label, ring=pc.ring, owner=ref), pc.layers)
                 if pad.drill is not None:
                     dx, dy = pad.drill
                     a = b = pc.center
@@ -315,16 +321,17 @@ class _Obstacles:
                     (li,),
                 )
         for area in static.rule_areas:
-            if "tracks" not in area.forbids:
-                continue
-            ring = Ring(area.polygon)
             covered: list[int] = []
             for li, name in enumerate(m.layers):
                 if name in area.layers or (
                     ("*.Cu" in area.layers or "F&B.Cu" in area.layers) and name in ("F.Cu", "B.Cu")
                 ):
                     covered.append(li)
-            self._add(_Item("keepout", None, f"keepout {area.name or 'rule area'}", ring=ring), covered)
+            label = f"keepout {area.name or 'rule area'}"
+            if "vias" in area.forbids:
+                self.via_keepouts.append((Ring(area.polygon), frozenset(covered), label))
+            if "tracks" in area.forbids:
+                self._add(_Item("keepout", None, label, ring=Ring(area.polygon)), covered)
 
     def add_track(self, t: Track) -> None:
         li = self.model.layer_of(t.layer)
@@ -344,17 +351,35 @@ class _Obstacles:
         return max(own.clearance, other, item.floor)
 
     def blocker(
-        self, layer: int, pts: Sequence[Pt], width: int, net: str, terminals: tuple[PadRef, PadRef]
+        self,
+        layer: int,
+        pts: Sequence[Pt],
+        width: int,
+        net: str,
+        terminals: Collection[PadRef],
+        *,
+        own_net_holes: bool = False,
     ) -> str | None:
-        """Description of the first obstacle the polyline touches on ``layer``, or None when it is clear."""
+        """Description of the first obstacle the polyline touches on ``layer``, or None when it is clear.
+        The holes of the ``terminals`` pads are exempt; ``own_net_holes`` exempts every hole of ``net``
+        (hole clearance is between nets)."""
         for p, q in zip(pts, pts[1:], strict=False):
-            why = self._segment_blocker(layer, p, q, width, net, terminals)
+            why = self._segment_blocker(layer, p, q, width, net, terminals, own_net_holes=own_net_holes)
             if why is not None:
                 return why
         return None
 
     def _segment_blocker(
-        self, layer: int, a: Pt, b: Pt, width: int, net: str, terminals: tuple[PadRef, PadRef]
+        self,
+        layer: int,
+        a: Pt,
+        b: Pt,
+        width: int,
+        net: str,
+        terminals: Collection[PadRef],
+        *,
+        own_net_holes: bool = False,
+        track_keepouts: bool = True,
     ) -> str | None:
         rules = self.rules
         own = rules.for_net(net)
@@ -380,14 +405,14 @@ class _Obstacles:
             c = self._pair_clearance(it, own) + margin
             if capsule_polygon_overlap(a, b, width + 2 * c, it.ring):
                 found.append((idx, f"{it.label}: clearance (zone fill)"))
-        for idx in self.keepouts[layer]:
+        for idx in self.keepouts[layer] if track_keepouts else ():
             it = self.items[idx]
             if it.ring is not None and capsule_polygon_overlap(a, b, width + 2 * margin, it.ring):
                 found.append((idx, f"{it.label}: tracks forbidden"))
         hc = max(own.clearance, rules.hole_clearance) + margin
         for idx in self.holes.query(xlo, ylo, xhi, yhi):
             it = self.items[idx]
-            if it.owner in terminals:
+            if it.owner in terminals or (own_net_holes and it.net == net):
                 continue
             if capsules_overlap(a, b, width + 2 * hc, it.a, it.b, it.width):
                 found.append((idx, f"{it.label}: hole clearance"))
@@ -397,6 +422,46 @@ class _Obstacles:
         if not found:
             return None
         return min(found)[1]
+
+    def via_blocker(
+        self,
+        at: Pt,
+        size: int,
+        drill: int,
+        layers: Sequence[int],
+        net: str,
+        allow_in_pads: Collection[PadRef] = (),
+    ) -> str | None:
+        """Why a through via of ``net`` spanning ``layers`` cannot go at ``at``, or None.
+
+        Copper and edge clearance as for a track of width ``size`` on every spanned layer, hole clearance
+        to other nets, the hole to hole web to every drilled hole (own net included), rule areas that
+        forbid vias, and no hole inside an SMD pad of any net unless the pad is in ``allow_in_pads``."""
+        rules = self.rules
+        for li in layers:
+            why = self._segment_blocker(li, at, at, size, net, (), own_net_holes=True, track_keepouts=False)
+            if why is not None:
+                return why
+        web = drill + 2 * rules.hole_to_hole
+        r = web // 2 + 1
+        for idx in self.holes.query(at[0] - r, at[1] - r, at[0] + r, at[1] + r):
+            it = self.items[idx]
+            if capsules_overlap(at, at, web, it.a, it.b, it.width):
+                return f"{it.label}: hole to hole distance"
+        for ring, covered, label in self.via_keepouts:
+            if covered.intersection(layers) and capsule_polygon_overlap(
+                at, at, size + 2 * rules.margin, ring
+            ):
+                return f"{label}: vias forbidden"
+        r = drill // 2 + 1
+        for li in layers:
+            for idx in self.grids[li].query(at[0] - r, at[1] - r, at[0] + r, at[1] + r):
+                it = self.items[idx]
+                if it.kind != "pad" or it.ring is None or it.owner is None or it.owner in allow_in_pads:
+                    continue
+                if self.model.pad(it.owner).smd and capsule_polygon_overlap(at, at, drill, it.ring):
+                    return f"{it.label}: via hole in an SMD pad"
+        return None
 
     def _edge_blocker(self, a: Pt, b: Pt, width: int) -> str | None:
         rules = self.rules
@@ -415,6 +480,9 @@ class _Obstacles:
                 if 4 * n <= d * d * den:
                     return "board outline: copper to edge clearance"
         return None
+
+
+_Obstacles = Obstacles  # the pour planner still imports this name
 
 
 # --------------------------------------------------------------------------- routing one pair
@@ -462,7 +530,7 @@ def plan_wiring(
 ) -> WiringPlan:
     """Wire the pad pairs of ``groups`` (already sorted by id). See the module docstring."""
     model = CopperModel(static, placement, routing)
-    obs = _Obstacles(static, placement, routing, model, rules)
+    obs = Obstacles(static, placement, routing, model, rules)
     unions: dict[str, _Union] = {}
     comp_of: dict[str, dict[PadRef, int]] = {}
 
