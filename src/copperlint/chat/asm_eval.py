@@ -591,7 +591,7 @@ def _parser() -> argparse.ArgumentParser:
     r.add_argument("--sent-log", type=Path, default=None, metavar="SENT.jsonl")
     r.add_argument("--mock-replies", type=Path, default=None, help="JSON list of replies for --provider mock")
     c = sub.add_parser("record", help="record step cards from a board and score every option")
-    c.add_argument("board", nargs="?")
+    c.add_argument("board", nargs="?", type=Path)
     c.add_argument("--out", type=Path, default=None)
     c.add_argument("--intent", type=Path, default=None)
     c.add_argument("--plan", type=Path, default=None)
