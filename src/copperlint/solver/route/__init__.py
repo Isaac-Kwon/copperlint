@@ -195,7 +195,7 @@ def route_board(
     results: list[NetResult] = []
     session: Session | None = None
     if works:
-        raster = rasterise(static, obs, grid, classes, layers, owners, allow)
+        raster = rasterise(obs, grid, classes, layers, owners, allow)
         for li, b in enumerate(layers):
             if model.layers[b] not in plan.layers:  # a pour-only layer takes no track
                 raster.blk[:, li] = BLOCKED
