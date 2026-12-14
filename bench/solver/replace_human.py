@@ -167,7 +167,8 @@ def run_board(
     print(
         f"\n== {path.name}: {len(static.footprints)} parts, {len(movable)} movable, "
         f"{len(intent['anchors'])} anchored; human HARD {ref['hard_movable']} movable + "
-        f"{ref['hard_fixed_only']} fixed-only, SOFT {ref['soft']}"
+        f"{ref['hard_fixed_only']} fixed-only, SOFT {ref['soft']}",
+        flush=True,
     )
     out.write(json.dumps({"kind": "human", "board": path.name, "n": len(static.footprints), **ref}) + "\n")
     for variant in variants:
@@ -229,9 +230,10 @@ def run_board(
                 f"SOFT median {med:.1f} [{softs[0]:.1f}..{softs[-1]:.1f}] vs human {ref['soft']:.1f}  "
                 f"wall median {statistics.median(r['wall'] for r in rows):.1f}s  "
                 f"cand median {int(statistics.median(r['cand'] for r in rows))}  "
-                f"unplaceable {max(r['unplaceable'] for r in rows)}"
+                f"unplaceable {max(r['unplaceable'] for r in rows)}",
+                flush=True,
             )
-            print("         ratio solver/human by rule:", ratios)
+            print("         ratio solver/human by rule:", ratios, flush=True)
 
 
 def git_head() -> str:
@@ -261,17 +263,23 @@ def main(argv: Sequence[str] | None = None) -> int:
     with ns.out.open("a", encoding="utf-8") as out:
         for b in boards:
             if b.stem in skip or b.parent.name in skip:
-                print(f"skipping holdout board {b.name} (use --holdout)")
+                print(f"skipping holdout board {b.name} (use --holdout)", flush=True)
                 continue
-            run_board(
-                b,
-                out,
-                ns.anneal,
-                ns.budget,
-                [int(x) for x in ns.seeds.split(",")],
-                ns.variants.split(","),
-                None if ns.no_history else ns.history,
-            )
+            try:
+                run_board(
+                    b,
+                    out,
+                    ns.anneal,
+                    ns.budget,
+                    [int(x) for x in ns.seeds.split(",")],
+                    ns.variants.split(","),
+                    None if ns.no_history else ns.history,
+                )
+            except Exception as exc:  # one unreadable or broken board must not abort the batch
+                reason = f"{type(exc).__name__}: {exc}"
+                print(f"skipping {b.name}: {reason}", flush=True)
+                out.write(json.dumps({"kind": "skipped", "board": b.name, "reason": reason}) + "\n")
+                out.flush()
     return 0
 
 

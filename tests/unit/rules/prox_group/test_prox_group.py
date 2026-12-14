@@ -66,7 +66,17 @@ def test_touching_and_overlapping_parts_are_within_ratio_one() -> None:
 def test_default_ratio_and_a_far_part() -> None:
     static, pl = two(40 * MM)
     (v,) = run(RULE, static, pl, intent=group(["U1", "C1"]))[0]
-    assert v.limit == 8 * 8 * MM * MM and v.measured == 42 * 2 * MM * MM
+    assert v.limit == 2.5 * 8 * MM * MM and v.measured == 42 * 2 * MM * MM
+
+
+def test_plan_groups_use_2_5_and_mined_groups_keep_8() -> None:
+    # two 2 x 2 mm parts 9 mm apart: hull 11 x 2 mm = 22 mm2, over the plan limit 20 mm2, under 64 mm2
+    static, pl = two(9 * MM)
+    (v,) = run(RULE, static, pl, intent=group(["U1", "C1"]))[0]
+    assert v.limit == 20 * MM * MM and v.limit_ref is not None and v.limit_ref.layer == "default"
+    mined = {"by": "auto", "source": "sheet '/PSU'", "evidence": "2 footprints on this sheet"}
+    assert run(RULE, static, pl, intent=group(["U1", "C1"], provenance=mined))[0] == []
+    assert run(RULE, static, pl, intent=group(["U1", "C1"], provenance={"by": "human"}))[0]
 
 
 def test_pad_box_fallback_and_missing_area() -> None:
