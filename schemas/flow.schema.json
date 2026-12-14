@@ -14,11 +14,23 @@
     "current": {"oneOf": [{"$ref": "#/$defs/stage_id"}, {"type": "null"}]},
     "next": {"type": "string"},
     "found_placement": {"description": "Present only as `ignore`: the person switched off trust in the positions found on the board (intent project.found_placement). The place stage then starts fresh and the assembly stages every unlocked, unheld part anew.", "const": "ignore"},
-    "stages": {"type": "array", "minItems": 11, "maxItems": 11, "items": {"$ref": "#/$defs/stage"}}
+    "stages": {"type": "array", "minItems": 11, "maxItems": 12, "items": {"$ref": "#/$defs/stage"}},
+    "signoff": {
+      "description": "A person's sign-off; `current` is false once the board, the intent or the attestations changed.",
+      "type": "object",
+      "required": ["by", "at", "current"],
+      "additionalProperties": false,
+      "properties": {
+        "by": {"type": "string"},
+        "at": {"type": "string", "format": "date-time"},
+        "current": {"type": "boolean"},
+        "stale_reason": {"enum": ["board_or_intent_changed", "attestations_changed"]}
+      }
+    }
   },
   "$defs": {
     "stage_id": {
-      "enum": ["parts", "outline", "fab", "datasheets", "plan", "approve", "assemble", "place", "refine", "edges", "check"]
+      "enum": ["parts", "outline", "fab", "datasheets", "plan", "approve", "assemble", "place", "refine", "edges", "check", "signoff"]
     },
     "stage": {
       "type": "object",

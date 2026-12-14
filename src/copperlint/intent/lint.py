@@ -156,6 +156,8 @@ class CheckContext:
     cited_checks: Mapping[str, Sequence[CitationCheck]] | None = field(default=None, compare=False)
     """Citation check results per entry ref (from the document store); without them the citation findings
     that need the documents are skipped."""
+    allowable: Mapping[str, Collection[str]] = field(default_factory=lambda: {}, compare=False)
+    """Rule id to the bases an allowance of that HARD rule may have; a rule not listed takes none."""
     facts: Mapping[str, Any] | None = field(default=None, compare=False)
     """The board's facts document; the checks of ``constraints`` entries that compare them with the named
     rules (decoupling, crystal, protection) compute it from the board when it is not given."""
@@ -262,7 +264,10 @@ class _Checker:
         self.ctx = ctx
         self.static = ctx.static
         self.out: list[Finding] = []
-        self.entries = list(iter_entries(doc))
+        self.all_entries = list(iter_entries(doc))
+        # a rejected entry is not checked: it has no effect
+        self.rejected = {e.ref for e in self.all_entries if status_of(e.entry) == "rejected"}
+        self.entries = [e for e in self.all_entries if status_of(e.entry) != "rejected"]
         self.aliases = as_map(doc.get("components"))
         self._res: dict[str, Any] = {}
         self._facts: Mapping[str, Any] | None = None
@@ -345,7 +350,8 @@ class _Checker:
             self.doc,
             Names(self.static, self.identity, self.row, self.board_facts, self.soft),
         )
-        self.out += pattern_findings(self.doc, self.static, self.identity, self.row)
+        patterns = pattern_findings(self.doc, self.static, self.identity, self.row)
+        self.out += [f for f in patterns if f.entry not in self.rejected]
         return sort_findings(self.out)
 
     # ---- timestamps and ids
@@ -369,7 +375,7 @@ class _Checker:
 
     def duplicate_ids(self) -> None:
         seen: dict[str, str] = {}
-        for e in self.entries:
+        for e in self.all_entries:
             if e.ref in seen:
                 self.add("error", "duplicate-id", e.path, f"{e.ref} is already used at {seen[e.ref]}", e.ref)
             else:
@@ -961,7 +967,7 @@ class _Checker:
 
         for rid in sorted(as_map(self.doc.get("rules"))):
             entry = f"rules/{rid}"
-            if rule_known(rid, f"rules.{rid}", entry):
+            if entry not in self.rejected and rule_known(rid, f"rules.{rid}", entry):
                 check_params(
                     rid, as_map(as_map(self.doc["rules"])[rid].get("params")), f"rules.{rid}.params", entry
                 )
@@ -986,9 +992,21 @@ class _Checker:
             if known and rid not in known:
                 self.add("error", "unknown-rule", f"{e.path}.rule", f"no rule {rid}", e.ref)
                 continue
+            if name == "allow":
+                self.allowance(e, rid)
+                continue
             rule = implemented.get(rid)
             if rule is None:
                 continue
+            set_aside = (name, e.entry.get("value")) in (("exempt", True), ("policy", "allowed"))
+            if rule.tier == "HARD" and set_aside:
+                self.add(
+                    "warning",
+                    "hard-case-without-basis",
+                    e.path,
+                    f"{rid}: a HARD case is set aside without a basis; make it an allowance",
+                    e.ref,
+                )
             p = rule.params.get(name)
             if p is None:
                 self.add(
@@ -1032,6 +1050,33 @@ class _Checker:
                 self.add("warning", prob.code, ent.path + ".bound", prob.detail, prob.entry)
             elif prob.code == "override-conflict":
                 self.add("warning", prob.code, prob.path or "limits", prob.detail, prob.entry)
+
+    def allowance(self, e: EntryRef, rid: str) -> None:
+        """A ``param: allow`` limit: the rule must be allowable and the basis supported."""
+        bases = self.ctx.allowable.get(rid)
+        al = as_map(e.entry.get("allowance"))
+        basis = str(al.get("basis", ""))
+        if not bases:
+            self.add("error", "allowance-not-allowable", f"{e.path}.rule", f"{rid} takes no allowance", e.ref)
+            return
+        if basis and basis not in bases:
+            self.add(
+                "error",
+                "allowance-not-allowable",
+                f"{e.path}.allowance.basis",
+                f"{rid} takes no {basis} basis (it takes: {', '.join(sorted(bases))})",
+                e.ref,
+            )
+            return
+        missing = ""
+        if not basis:
+            missing = "an allowance with a basis"
+        elif basis in ("fab_process", "datasheet") and not as_list(e.entry.get("citations")):
+            missing = f"a citation for the {basis} basis"
+        elif basis in ("mechanical", "engineering") and len(str(e.entry.get("note", "")).strip()) < 12:
+            missing = f"a note of at least 12 characters for the {basis} basis"
+        if missing:
+            self.add("error", "allowance-basis-missing", e.path, f"{e.ref} needs {missing}", e.ref)
 
     # ---- attestations
     def attestations(self) -> None:
@@ -1105,7 +1150,12 @@ def check(doc: Mapping[str, Any], ctx: CheckContext | None = None) -> list[Findi
     ctx = ctx or CheckContext()
     schema = schema_findings(doc, ctx.schema)
     if schema:
-        return sort_findings(schema)
+        missing = [
+            Finding("error", "reject-missing", e.path, f"{e.ref} is rejected without a reject record", e.ref)
+            for e in iter_entries(doc)
+            if status_of(e.entry) == "rejected" and not as_map(e.entry.get("reject"))
+        ]
+        return sort_findings(schema + missing)
     return _Checker(doc, ctx).run()
 
 

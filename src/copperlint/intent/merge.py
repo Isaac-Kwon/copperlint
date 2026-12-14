@@ -29,14 +29,16 @@ from copperlint.intent.entries import (
     as_map,
     entries_by_ref,
     equal_docs,
+    fresh_name,
     iter_entries,
     priorities_status,
     rewrite_tokens,
     status_of,
+    without_citation_checks,
 )
 from copperlint.rules.tokens import resolve
 
-_NON_CONTENT: Final = ("id", "provenance", "status", "note")
+_NON_CONTENT: Final = ("id", "provenance", "status", "note", "reject")
 _CONSTRAINT_IDENTITY: Final = (
     "kind",
     "a",
@@ -107,7 +109,10 @@ class _Identity:
 def content_key(kind: str, entry: Mapping[str, Any], ident: _Identity) -> str:
     """Canonical text of what an entry says: no id, provenance, status or note; tokens by identity;
     unordered lists sorted."""
-    body = {k: v for k, v in entry.items() if k not in _NON_CONTENT}
+    body = {k: v for k, v in without_citation_checks(entry).items() if k not in _NON_CONTENT}
+    if kind == "fact_overrides":
+        # one value per part or net and field
+        body = {k: body[k] for k in ("on", "field") if k in body}
     if kind == "limits":
         # one value per rule, parameter and instance: a second proposal for it is the same entry
         body = {k: body[k] for k in ("rule", "param", "on") if k in body}
@@ -133,11 +138,10 @@ def _key(kind: str, ref: str, text: str) -> tuple[str, str, str]:
     return kind, (ref if kind == RULES_KIND else ""), text
 
 
-def _fresh_name(taken: set[str], base: str) -> str:
-    i = 2
-    while f"{base}_{i}" in taken:
-        i += 1
-    return f"{base}_{i}"
+def _rejection_text(entry: Mapping[str, Any]) -> str:
+    r = as_map(entry.get("reject"))
+    text = f": {r['text']}" if r.get("text") else ""
+    return f"rejected by {r.get('by')} on {str(r.get('at'))[:10]}: {r.get('reason')}{text}"
 
 
 def merge_proposal(
@@ -164,7 +168,7 @@ def merge_proposal(
         ):
             res.ignored_sections.append(section)
     if PRIORITIES in proposal and not equal_docs(proposal[PRIORITIES], base.get(PRIORITIES)):
-        if priorities_status(base) == "approved" or priorities_status(proposal) != "proposed":
+        if priorities_status(base) not in ("", "proposed") or priorities_status(proposal) != "proposed":
             res.ignored_sections.append(PRIORITIES)
         elif not agent_may_propose(PRIORITIES, policy):
             res.refused.append((PRIORITIES, "agents may not propose priorities under this policy"))
@@ -195,7 +199,7 @@ def merge_proposal(
             continue
         new_name = name
         if name in table:
-            new_name = _fresh_name(set(table), name)
+            new_name = fresh_name(set(table), name)
             rename[name] = new_name
             res.aliases_mapped.append((name, new_name))
         table[new_name] = copy.deepcopy(dict(d))
@@ -212,8 +216,12 @@ def merge_proposal(
     ident = _Identity(out, static)
     current = entries_by_ref(out)
     keys: dict[tuple[str, str, str], str] = {}
+    rejected: dict[tuple[str, str, str], Mapping[str, Any]] = {}
     for ref, e in current.items():
-        keys[_key(e.kind, ref, content_key(e.kind, e.entry, ident))] = ref
+        k = _key(e.kind, ref, content_key(e.kind, e.entry, ident))
+        keys[k] = ref
+        if status_of(e.entry) == "rejected":
+            rejected[k] = e.entry
     for pe in iter_entries(proposal):
         incoming = rewrite_tokens(pe.kind, pe.entry, remap)
         ref = pe.ref
@@ -229,13 +237,23 @@ def merge_proposal(
         if "approved_by" in prov or "approved_at" in prov:
             res.refused.append((ref, "incoming entry carries an approval stamp"))
             continue
+        if "reject" in incoming or incoming != without_citation_checks(incoming):
+            res.refused.append((ref, "incoming entry carries a person's rejection or citation check"))
+            continue
         key = content_key(pe.kind, incoming, ident)
+        was = rejected.get(_key(pe.kind, ref, key))
+        if was is not None:
+            res.refused.append((ref, _rejection_text(was)))
+            continue
         same = keys.get(_key(pe.kind, ref, key))
         if same is not None:
             res.duplicates.append(ref if same == ref else f"{ref} (same as {same})")
             continue
         have = current.get(ref)
         if have is not None:
+            if status_of(have.entry) == "rejected":
+                res.refused.append((ref, f"this id was {_rejection_text(have.entry)}; propose a new id"))
+                continue
             if status_of(have.entry) == "approved":
                 res.refused.append((ref, "an approved entry has this id; propose it under a new id"))
                 continue
