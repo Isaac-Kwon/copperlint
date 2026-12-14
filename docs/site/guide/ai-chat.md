@@ -55,11 +55,17 @@ model may also cancel a placer job.
 | OpenAI | OpenAI-compatible | `https://api.openai.com/v1` | `OPENAI_API_KEY` |
 | Gemini | OpenAI-compatible | `https://generativelanguage.googleapis.com/v1beta/openai` | `GEMINI_API_KEY` |
 | OpenRouter | OpenAI-compatible | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY` |
+| NVIDIA API | OpenAI-compatible | `https://integrate.api.nvidia.com/v1` | `NVIDIA_API_KEY` |
 | Other | OpenAI-compatible | vLLM, llama.cpp server, a second Ollama on another machine (`/v1`) | optional |
 | OpenRouter decision model | Decisions (`POST /decisions`) | `https://openrouter.ai/api/alpha` | `OPENROUTER_API_KEY` |
+| NVIDIA API decision model | Decisions (`POST /decisions`) | `https://integrate.api.nvidia.com/v1` | `NVIDIA_API_KEY` |
 | Other decision model server | Decisions (`POST /decisions`) | its base URL | optional |
 
-The two decision model services answer only the assembler's steps (see [below](#a-decision-model-for-the-steps)).
+The decision model services answer only the assembler's steps (see [below](#a-decision-model-for-the-steps)).
+
+NVIDIA's API stops a reply at 1024 tokens unless the request says otherwise, so the chat sends `max_tokens` there:
+the reply allowance plus 8192 for a model that thinks. A model that refuses that number gets the request once more
+with the bare allowance.
 
 For Ollama, *Context length* sets `num_ctx` for each request (default 16384). The tool list and the system prompt
 take about 4000 of it, and tool results add up fast, so do not go below 8192. When a conversation outgrows the
@@ -192,7 +198,8 @@ A decision model, such as Perplexity's pplx-decider, writes no text. It gets a q
 answers and returns a probability for each answer. That fits an assembler step: the step is the question and its
 numbered options are the answers. Pick *OpenRouter decision model (assembler only)* as the service (or as the service of the
 `assemble` stage) and the Assembler role. *Load models* lists the decision models OpenRouter offers;
-`perplexity/pplx-decider-v1.2` is filled in.
+`perplexity/pplx-decider-v1.2` is filled in. *NVIDIA API decision model (assembler only)* works the same way with
+`perplexity-ai/pplx-decider-v1.3` (text only); its *Load models* keeps the NVIDIA models that serve `/decisions`.
 
 - Each step is one request: the instructions (how to choose, without the reply format), the step text and the
   options. The reply is the chosen option, the probability of each option and a confidence. There is no reply to
