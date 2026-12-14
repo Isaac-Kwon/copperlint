@@ -344,7 +344,8 @@ export function reduce(model, type, d, now = "") {
       if (mine) effects.push("flow");
       break;
     case "assembly":
-      if (info) info.assembly = { plan_hash: d.plan_hash ?? null, current: d.current ?? null, counts: d.counts || {}, needs_person: !!d.needs_person };
+      // a change of holds or locks alone says nothing about the run
+      if (info && !d.holds) info.assembly = { plan_hash: d.plan_hash ?? null, current: d.current ?? null, counts: d.counts || {}, needs_person: !!d.needs_person };
       if (mine) effects.push("assembly");
       break;
     case "command": {
@@ -1727,4 +1728,158 @@ export function planCounts(head) {
   return t("plan.msg.counts", "Groups: {clusters}. Parts: {parts}, in groups {grouped}, not in a group {loose}, left out on purpose {accepted}.", {
     clusters: c.clusters ?? 0, parts: c.parts ?? 0, grouped: c.grouped ?? 0, loose: c.loose ?? 0, accepted: c.accepted ?? 0,
   });
+}
+
+// ---- plan tab: editing ---------------------------------------------------------------------------------------
+// Each gesture of the Plan tab as the ops it sends (`propose_assembly`). Members are part keys.
+
+export const PLAN_CHUNK = 60;
+export const PLAN_KINDS = [
+  "block", "power", "clock", "analog_fe", "converter", "reference", "digital", "connector", "glue", "protection",
+  "switch", "relay", "driver", "indicator", "passive_network",
+];
+export const PLAN_DOMAINS = ["analog", "digital", "power", "mixed"];
+
+const planChunks = (list, n = PLAN_CHUNK) => Array.from({ length: Math.ceil(list.length / n) }, (_, i) => list.slice(i * n, (i + 1) * n));
+const planMoves = (ids, to) => planChunks(ids).map((members) => ({ op: "move_members", members, to }));
+const planGroups = (rows) => new Map(rows.filter((r) => r.t === "c").map((r) => [r.id, r]));
+const planParts = (rows) => new Map(rows.filter((r) => r.t === "p").map((r) => [planRowId(r), r]));
+
+/** A group and every group below it. */
+export function planSubtree(rows, id) {
+  const inside = new Set([id]);
+  // group rows come parents first, so one pass is enough
+  for (const r of rows) if (r.t === "c" && inside.has(r.parent)) inside.add(r.id);
+  return inside;
+}
+
+/** The picks without what already travels with a picked group: {clusters: topmost ids, parts: ids outside them}. */
+function planTop(rows, picks) {
+  const groups = planGroups(rows);
+  const parts = planParts(rows);
+  const picked = new Set((picks?.clusters ?? []).filter((id) => groups.has(id)));
+  const under = (id) => {
+    for (let n = id; n; n = groups.get(n)?.parent) if (picked.has(n)) return true;
+    return false;
+  };
+  return {
+    clusters: [...picked].filter((id) => !under(groups.get(id).parent)),
+    parts: [...new Set(picks?.parts ?? [])].filter((id) => parts.has(id) && !under(parts.get(id).in)),
+  };
+}
+
+export const planSlug = (text) => String(text ?? "").toLowerCase().replace(/[^a-z0-9_.:]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);
+
+/** A free group id from the label, else from the first part's reference. */
+export function planNewId(rows, label, firstRef = "") {
+  const taken = planGroups(rows);
+  const stem = `g-${planSlug(label) || planSlug(firstRef) || "group"}`;
+  let id = stem;
+  for (let n = 2; taken.has(id); n++) id = `${stem}-${n}`;
+  return id;
+}
+
+export const planFirstRef = (rows, picks) => planParts(rows).get(picks?.parts?.[0])?.ref ?? "";
+
+/** A new group from the picks: parts in other groups go to the pool first, picked groups become its children. */
+export function planNewGroupOps(rows, { id, label = "", kind = "block", domain = null, parent = null }, picks) {
+  const top = planTop(rows, picks);
+  if (!top.parts.length && !top.clusters.length) return [];
+  const parts = planParts(rows);
+  const grouped = top.parts.filter((p) => parts.get(p).in);
+  const [first = [], ...rest] = planChunks(top.parts);
+  const add = { op: "add", id, parent, kind, members: first };
+  const children = top.clusters.slice(0, PLAN_CHUNK);
+  if (children.length) add.children = children;
+  const fields = { ...(label ? { label } : {}), ...(domain ? { domain } : {}) };
+  return [
+    ...planMoves(grouped, null),
+    add,
+    ...rest.map((members) => ({ op: "move_members", members, to: id })),
+    ...top.clusters.slice(PLAN_CHUNK).map((cluster) => ({ op: "set_parent", cluster, parent: id })),
+    ...(Object.keys(fields).length ? [{ op: "set", cluster: id, fields }] : []),
+  ];
+}
+
+/** Picked groups under `to` and picked parts into it (`to` null: groups to the top level, parts to the pool). */
+export function planMoveOps(rows, picks, to) {
+  const top = planTop(rows, picks);
+  const groups = planGroups(rows);
+  const parts = planParts(rows);
+  return [
+    ...top.clusters.filter((id) => id !== to && (groups.get(id).parent ?? null) !== to).map((cluster) => ({ op: "set_parent", cluster, parent: to })),
+    ...planMoves(top.parts.filter((id) => (parts.get(id).in ?? null) !== to), to),
+  ];
+}
+
+/** `set` with the fields of `next` that differ from the row; `note` is not in the rows, so only a new one is sent. */
+export function planEditOps(row, next) {
+  const fields = {};
+  for (const name of ["label", "kind", "domain", "region", "slack_mm"]) {
+    if (name in next && (next[name] ?? null) !== (row[name] ?? (name === "label" ? "" : null))) fields[name] = next[name];
+  }
+  if (next.note) fields.note = next.note;
+  return Object.keys(fields).length ? [{ op: "set", cluster: row.id, fields }] : [];
+}
+
+/** One place up (-1) or down (+1) among the siblings; equal orders renumber them 10, 20, ... */
+export function planOrderOps(rows, id, step) {
+  const groups = planGroups(rows);
+  const row = groups.get(id);
+  if (!row) return [];
+  const sibs = [...groups.values()].filter((r) => (r.parent ?? null) === (row.parent ?? null));
+  const at = sibs.findIndex((r) => r.id === id);
+  const to = at + step;
+  if (to < 0 || to >= sibs.length) return [];
+  const distinct = sibs.every((r, i) => i === 0 || (r.order ?? 0) > (sibs[i - 1].order ?? 0));
+  const next = [...sibs];
+  [next[at], next[to]] = [next[to], next[at]];
+  const set = (cluster, order) => ({ op: "set", cluster, fields: { order } });
+  if (distinct) return [set(row.id, sibs[to].order ?? 0), set(sibs[to].id, row.order ?? 0)];
+  return next.map((r, i) => [r, (i + 1) * 10]).filter(([r, order]) => (r.order ?? 0) !== order).map(([r, order]) => set(r.id, order));
+}
+
+export const planMergeOps = (cluster, into) => [{ op: "merge_into", cluster, into }];
+export const planDissolveOps = (cluster, membersTo) => [{ op: "remove", cluster, members_to: membersTo }];
+
+/** Leave parts out of every group on purpose: those in a group go to the pool first. */
+export function planUnassignOps(rows, ids, reason = "") {
+  const parts = planParts(rows);
+  const known = ids.filter((id) => parts.has(id));
+  if (!known.length) return [];
+  return [
+    ...planMoves(known.filter((id) => parts.get(id).in), null),
+    ...planChunks(known, 500).map((members) => ({ op: "set_unassigned", members, ok: true, ...(reason ? { reason } : {}) })),
+  ];
+}
+
+export function planUnmarkOps(rows, ids) {
+  const parts = planParts(rows);
+  return planChunks(ids.filter((id) => parts.get(id)?.ok), 500).map((members) => ({ op: "set_unassigned", members, ok: false }));
+}
+
+/** What tells each group apart between two trees: its own fields and members, not what is derived from others. */
+function planSignatures(rows) {
+  const members = new Map();
+  for (const r of rows) if (r.t === "p" && r.in) members.set(r.in, [...(members.get(r.in) ?? []), planRowId(r)]);
+  return new Map(rows.filter((r) => r.t === "c").map((r) => [r.id, JSON.stringify([
+    r.parent ?? null, r.label ?? "", r.kind, r.domain ?? null, r.region ?? null, r.order ?? 0, r.slack_mm ?? null,
+    r.seed ?? null, !!r.single, r.origin ?? null, (members.get(r.id) ?? []).sort(),
+  ])]));
+}
+
+/** Ids of the groups added, removed or changed between two trees. */
+export function planTreeDiff(oldRows, newRows) {
+  const a = planSignatures(oldRows);
+  const b = planSignatures(newRows);
+  return new Set([...a.keys(), ...b.keys()].filter((id) => a.get(id) !== b.get(id)));
+}
+
+/** The groups a step concerns: those its ops name and those it changed. */
+export function planTouched(ops, before, after) {
+  const out = planTreeDiff(before, after);
+  for (const op of ops) {
+    for (const id of [op.cluster, op.into, op.to, op.parent, op.id, ...(op.children ?? [])]) if (id) out.add(id);
+  }
+  return [...out].sort();
 }

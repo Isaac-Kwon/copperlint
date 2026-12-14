@@ -367,6 +367,7 @@ class BoardSession:
         self._tx_owner: str | None = None
         self._agent_locks: set[str] = set()
         self._held_on_purpose: set[str] = set()  # held through the hold action, not by a drag
+        self._marks_seen: tuple[frozenset[str], frozenset[str]] | None = None  # held, locked
         self._serves: tuple[str, list[JsonDict]] | None = None
         self._home: tuple[Any, dict[str, JsonDict]] | None = None
         """Footprint uuids an agent's lock action holds (offline), for the refusal message only."""
@@ -919,6 +920,16 @@ class BoardSession:
 
     # ================================================================== snapshot (reads)
 
+    def _emit_mark_change(self) -> None:
+        """Holds and KiCad locks show in the assembly views: an ``assembly`` event (``holds: true``) when
+        either set changed since the last published snapshot."""
+        if self._session is None or self._live is None:
+            return
+        marks = (self._session.held(), frozenset(p.uuid for p in self._live.poses if p.locked))
+        seen, self._marks_seen = self._marks_seen, marks
+        if seen is not None and seen != marks:
+            self._emit("assembly", holds=True)
+
     def _publish_snapshot(self) -> None:
         info = self._build_info()
         comps = self._build_components() if self._read is not None and self._live is not None else []
@@ -927,6 +938,7 @@ class BoardSession:
             self._snap_components = comps
             if self._read is not None and self._live is not None:
                 self._snap_static = (self._read.static, self._placement_of(self._live), self._read.routing)
+        self._emit_mark_change()  # after the snapshot: a reader of the event sees the new holds
 
     def _routing_rules(self) -> frozenset[str]:
         """Soft rules that read copper (tracks, vias, zones) or hold copper-dependent findings fixed."""
