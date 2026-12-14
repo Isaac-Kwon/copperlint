@@ -21,6 +21,7 @@ from copperlint.core.model import (
     static_hash,
 )
 from copperlint.core.units import mm_to_nm, nm_to_mm, round_cost
+from copperlint.intent.entries import without_rejected
 from copperlint.intent.lint import CheckContext, attestation_state
 from copperlint.rules.base import (
     CountingRule,
@@ -250,6 +251,7 @@ def lint_body(
     taken as already weighted. They are not part of the state hash: the caller derives them from the
     same board file.
     """
+    intent_doc = without_rejected(intent_doc)
     inputs = {
         "static_hash": static_hash(static),
         "routing_hash": routing_hash(routing),

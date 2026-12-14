@@ -8,6 +8,50 @@
   "additionalProperties": false,
   "properties": {
     "schema": {"const": "copperlint/flow-state@0"},
+    "signoff": {
+      "description": "A person's sign-off of one board state.",
+      "type": "object",
+      "required": ["by", "at", "state_hash", "attestations_hash", "counts"],
+      "additionalProperties": false,
+      "properties": {
+        "by": {"type": "string", "minLength": 1},
+        "at": {"type": "string", "format": "date-time"},
+        "state_hash": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "attestations_hash": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "note": {"type": "string", "maxLength": 500},
+        "counts": {
+          "type": "object",
+          "required": ["hard", "soft_cost", "allowed", "waived", "unattested", "drc_excluded"],
+          "additionalProperties": false,
+          "properties": {
+            "hard": {"type": "integer", "minimum": 0},
+            "soft_cost": {"type": "number", "minimum": 0},
+            "allowed": {"type": "integer", "minimum": 0},
+            "waived": {"type": "integer", "minimum": 0},
+            "unattested": {"type": "integer", "minimum": 0},
+            "drc_excluded": {"type": "integer", "minimum": 0}
+          }
+        }
+      }
+    },
+    "drc_exclusions": {
+      "description": "DRC items a person set aside. They do not change the lint report.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "type", "refs", "items", "by", "at", "reason"],
+        "additionalProperties": false,
+        "properties": {
+          "id": {"type": "string", "minLength": 1},
+          "type": {"type": "string", "minLength": 1},
+          "refs": {"type": "array", "items": {"type": "string"}},
+          "items": {"description": "KiCad item uuids.", "type": "array", "items": {"type": "string"}},
+          "by": {"type": "string", "minLength": 1},
+          "at": {"type": "string", "format": "date-time"},
+          "reason": {"type": "string", "minLength": 1}
+        }
+      }
+    },
     "skipped": {
       "type": "object",
       "additionalProperties": false,

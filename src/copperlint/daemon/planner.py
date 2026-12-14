@@ -44,6 +44,7 @@ from copperlint.intent.entries import (
     entry_tokens,
     iter_entries,
     status_of,
+    without_citation_checks,
 )
 from copperlint.intent.evidence import (
     CitationCheck,
@@ -516,6 +517,8 @@ def _approved_attempt(entry: Mapping[str, Any]) -> list[str]:
     prov = as_map(entry.get("provenance"))
     if "approved_by" in prov or "approved_at" in prov:
         out.append("provenance.approved_by / approved_at are written only by the approve command")
+    if "reject" in entry or dict(entry) != without_citation_checks(entry):
+        out.append("a rejection and a citation check are written only by a person")
     return out
 
 
@@ -623,7 +626,9 @@ def propose(
             approved_hits.append(f"{ref}: approved; propose a new entry under a new id")
             row.update(state="refused", reasons=["an approved entry has this id"])
             return
-        trial = _without(doc, old.kind, ref) if old is not None else doc
+        # a rejected entry stays, so the merge refuses with the rejection
+        mine = old is not None and status_of(old.entry) == "proposed"
+        trial = _without(doc, old.kind, ref) if old is not None and mine else doc
         proposal: dict[str, Any] = {"schema": doc.get("schema", "copperlint/intent@0"), section: [entry]}
         if aliases:
             proposal["components"] = dict(aliases)
@@ -678,9 +683,10 @@ def propose(
         have = entries_by_ref(doc).get(ref)
         if have is None:
             row.update(state="refused", reasons=["no such entry"])
-        elif status_of(have.entry) == "approved":
-            approved_hits.append(f"{ref}: approved; an agent cannot withdraw it")
-            row.update(state="refused", reasons=["approved entries are never changed by an agent"])
+        elif status_of(have.entry) in ("approved", "rejected"):
+            st = status_of(have.entry)
+            approved_hits.append(f"{ref}: {st}; an agent cannot withdraw it")
+            row.update(state="refused", reasons=[f"{st} entries are never changed by an agent"])
         elif have.kind not in LIST_KINDS:
             row.update(state="refused", reasons=["only entries of list sections can be withdrawn"])
         else:
