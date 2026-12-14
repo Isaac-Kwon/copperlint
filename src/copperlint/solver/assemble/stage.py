@@ -13,17 +13,17 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
-from copperlint.core.geometry import point_in
+from copperlint.core.geometry import point_in, point_to_board
 from copperlint.core.model import BoardStatic, Placement, Routing
-from copperlint.core.units import COORD_LIMIT_NM
+from copperlint.core.units import COORD_LIMIT_NM, FULL_TURN_MDEG
 from copperlint.rules.registry import RuleSet
-from copperlint.solver.actions import frozen_rows
-from copperlint.solver.assemble.body import ChildBody, body_box, rigid_poses
+from copperlint.solver.actions import dfa_base_gap, frozen_rows
+from copperlint.solver.assemble.body import ChildBody, body_box, make_rel, rigid_poses
 from copperlint.solver.assemble.routed import routed_hard
 from copperlint.solver.assemble.subboard import SubBoard, local_lint, strip_frozen_intent, sub_board
 from copperlint.solver.evaluate import Key
 from copperlint.solver.place.config import BodySpec, PlaceConfig
-from copperlint.solver.place.constraints import copper_attached
+from copperlint.solver.place.constraints import copper_attached, grid_of
 from copperlint.solver.place.fence import FenceSpec
 from copperlint.solver.place.geom import Box, Shapes, boxes_overlap, outline_box
 from copperlint.solver.place.objective import Objective
@@ -49,6 +49,13 @@ SIDES = "ESWN"
 LIFT_GAP_NM = 20_000_000
 """Gap between the outline and parts lifted beside it (heuristic)."""
 FRAME_LIMIT_NM = COORD_LIMIT_NM // 2
+SEAT_STEP_NM = 500_000
+SEAT_REACH_NM = 20_000_000
+SEAT_MARGIN_NM = 2_000_000
+"""Search for a site next to a pinned seed: step, farthest offset, and how far beyond the nearest free site a
+better connected one is still looked for (heuristic)."""
+SEAT_COMMON_NET = 8
+"""A net on more parts than this does not count as a connection there (heuristic)."""
 
 
 class NoStagingSpace(Exception):
@@ -75,9 +82,8 @@ class StageRequest:
     """Boxes of live slots of other clusters."""
     fresh: bool = False
     """The placement found is untrusted: every movable member is staged anew, never built around where it
-    is. ``auto`` stages beside even when the seed is frozen (frozen members stay out of the body); when moving
-    the members beside would add HARD findings to the board, or ``at`` is ``in_place``, the members are lifted
-    and placed constructively in place. A member copper is attached to counts as frozen."""
+    is. When moving the members beside would add HARD findings to the board, or ``at`` is ``in_place``, the
+    members are lifted and placed constructively in place. A member copper is attached to counts as frozen."""
     copper_in_frozen: bool = False
     """``frozen`` already holds the parts their copper holds, as the caller judges them (the runner leaves
     out a part it put onto copper itself): copper on a pad freezes no further part."""
@@ -300,6 +306,120 @@ def _gate_hard(obj: Objective, pl: Placement) -> int:
     return obj.key()[0] + len(routed_hard(obj))
 
 
+def _seat_off_board(
+    static: BoardStatic,
+    placement: Placement,
+    fab: Mapping[str, Any],
+    obj: Objective,
+    req: StageRequest,
+    movable: list[int],
+) -> tuple[Placement, set[int]]:
+    """Put the movable members that are wholly off the board next to the pinned seed, so that the build keeps
+    them with it (an improve run only takes small steps, and a body whose lead cannot move never travels).
+    A child body goes as one unit. Each unit takes the free site nearest the seed and, among the sites that
+    near, the one with the shortest signal connections to the parts already seated. Returns the placement
+    and the rows moved."""
+    shapes = Shapes(static)
+    ob = outline_box(placement.outline)
+    seed_box = _box_of(shapes, placement, req.seed_row)
+    if not boxes_overlap(seed_box, ob):
+        return placement, set()
+    off = {r for r in movable if not boxes_overlap(_box_of(shapes, placement, r), ob)}
+    if not off:
+        return placement, set()
+    units: list[list[int]] = []
+    seen: set[int] = set()
+    for c in sorted(req.children, key=lambda c: c.id):
+        rows = [r for r in sorted(c.rows) if r in off]
+        if rows:
+            units.append(rows)
+            seen.update(rows)
+    units += [[r] for r in sorted(off - seen)]
+    nets = {r: {p.net for p in static.footprints[r].pads if p.net} for r in {*movable, req.seed_row}}
+    plane = _common_nets(static)
+    links = {r: nets[r] - plane for r in nets}
+    near: list[int] = [req.seed_row]
+    x, y, rot = placement.x.copy(), placement.y.copy(), placement.rot.copy()
+
+    def pins(r: int, pose: tuple[int, int, int], want: set[str]) -> list[tuple[str, int, int]]:
+        return [
+            (p.net, *point_to_board(p.at, pose[0], pose[1], pose[2], int(placement.side[r])))
+            for p in static.footprints[r].pads
+            if p.net is not None and p.net in want
+        ]
+
+    gap = dfa_base_gap(obj, fab)
+    grid, _ = grid_of(static, obj.intent)
+    step = max(grid, SEAT_STEP_NM)
+    taken = [_box_of(shapes, placement, r) for r in range(placement.n) if r not in off]
+    cx, cy = (seed_box[0] + seed_box[2]) // 2, (seed_box[1] + seed_box[3]) // 2
+    reach = SEAT_REACH_NM // step
+    ring = sorted(
+        ((i, j) for i in range(-reach, reach + 1) for j in range(-reach, reach + 1)),
+        key=lambda ij: (ij[0] * ij[0] + ij[1] * ij[1], ij[1], ij[0]),
+    )
+    moved: set[int] = set()
+    # the units with the most connections to the seed go first
+    units.sort(key=lambda u: (-len(set[str]().union(*(links[r] for r in u)) & links[req.seed_row]), u[0]))
+    for unit in units:
+        lead = unit[0]
+        rel = make_rel(placement, lead, unit)
+        want = set[str]().union(*(links[r] for r in unit))
+        there: dict[str, list[tuple[int, int]]] = {}
+        for r in near:
+            for net, px, py in pins(r, (int(x[r]), int(y[r]), int(rot[r])), want):
+                there.setdefault(net, []).append((px, py))
+        turns: list[tuple[dict[int, tuple[int, int, int]], Box, list[tuple[str, int, int]]]] = []
+        for q in range(4):
+            poses = rigid_poses((0, 0, (int(placement.rot[lead]) + q * 90_000) % FULL_TURN_MDEG), rel)
+            box = body_box(shapes, _sides(placement, unit), poses)
+            turns.append((poses, box, [pin for r in unit for pin in pins(r, poses[r], want)]))
+        best: tuple[int, int, int, int, int] | None = None  # connection length, ring order, turn, dx, dy
+        first: int | None = None
+        for order, (i, j) in enumerate(ring):
+            dist = math.isqrt(i * i + j * j) * step
+            if first is not None and dist > first + SEAT_MARGIN_NM:
+                break
+            for q, (_poses, box, mine) in enumerate(turns):
+                dx = cx + i * step - (box[0] + box[2]) // 2
+                dy = cy + j * step - (box[1] + box[3]) // 2
+                at = (box[0] + dx, box[1] + dy, box[2] + dx, box[3] + dy)
+                if at[0] < ob[0] + gap or at[1] < ob[1] + gap or at[2] > ob[2] - gap or at[3] > ob[3] - gap:
+                    continue
+                grown = (at[0] - gap, at[1] - gap, at[2] + gap, at[3] + gap)
+                if any(boxes_overlap(grown, o) for o in taken):
+                    continue
+                first = dist if first is None else first
+                length = sum(
+                    min((abs(px + dx - tx) + abs(py + dy - ty) for tx, ty in there[net]), default=0)
+                    for net, px, py in mine
+                    if net in there
+                )
+                cand = (length, order, q, dx, dy)
+                if best is None or cand < best:
+                    best = cand
+        if best is None:
+            continue  # no free site in reach: it stays where it is for the placer run
+        _, _, q, dx, dy = best
+        for r, (px, py, pr) in turns[q][0].items():
+            x[r], y[r], rot[r] = px + dx, py + dy, pr
+        taken.append(
+            body_box(shapes, _sides(placement, unit), {r: (int(x[r]), int(y[r]), int(rot[r])) for r in unit})
+        )
+        near += unit
+        moved.update(unit)
+    return Placement(x, y, rot, placement.side, placement.locked, placement.outline), moved
+
+
+def _common_nets(static: BoardStatic) -> set[str]:
+    """Nets with many parts (supplies): their pins say nothing about where one part should sit."""
+    count: dict[str, int] = {}
+    for fp in static.footprints:
+        for net in {p.net for p in fp.pads if p.net}:
+            count[net] = count.get(net, 0) + 1
+    return {n for n, k in count.items() if k > SEAT_COMMON_NET}
+
+
 def stage_cluster(
     static: BoardStatic,
     placement: Placement,
@@ -329,9 +449,9 @@ def stage_cluster(
     seed_frozen = req.seed_row in frozen
     at = req.at
     if at == "auto":
-        # fresh: beside, unless every member is frozen (nothing to stage: it stands as it is)
-        fixed = seed_frozen and (not req.fresh or all(r in frozen for r in members))
-        at = "in_place" if fixed else "beside"
+        # a pinned seed: the cluster is built around it (offsets taken in a slot beside the board would put
+        # the members that far from a seed that never goes there)
+        at = "in_place" if seed_frozen else "beside"
     if req.time_cap_s is None:
         clock = None
     deadline = None if clock is None or req.time_cap_s is None else clock() + req.time_cap_s
@@ -345,6 +465,7 @@ def stage_cluster(
         children = _child_specs(fps, req.children, frozen)
         held = tuple(fps[r].key for r in sorted(req.frozen))
         mode: Literal["improve", "scratch"] = "improve"
+        seated: set[int] = set()
         if req.fresh:  # lifted off the board, placed constructively: nothing kept from where they were
             obj = Objective.create(
                 static, placement, routing, dict(intent), fab, ruleset, facts, PlaceConfig()
@@ -352,10 +473,19 @@ def stage_cluster(
             start_hard = obj.key()[0] + len(routed_hard(obj))
             pl0, mode = lift_rows(placement, movable), "scratch"
             notes.append("placed fresh in place")
+            if seed_frozen:
+                pl0, seated = _seat_off_board(static, pl0, fab, obj, req, movable)
+                if seated == set(movable):
+                    mode = "improve"
         else:
             pl0, obj, start_hard = _pre_pack(
                 static, placement, routing, intent, fab, ruleset, facts, req, movable, frozen, notes
             )
+            if seed_frozen:
+                pl0, seated = _seat_off_board(static, pl0, fab, obj, req, movable)
+        if seated:
+            goto_poses(obj, _poses_of(pl0))
+            notes.append(f"{len(seated)} parts seated next to the pinned seed")
         out, key, by_rule, capped, spent, obj = _run(
             static,
             pl0,

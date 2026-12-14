@@ -260,3 +260,33 @@ def test_a_packing_that_adds_hard_findings_in_place_is_not_kept(monkeypatch: pyt
     assert after["hard"] <= before
     assert any("without packing" in n or "left as it is" in n for n in res.notes)
     assert res.poses[held] == (int(pl.x[held]), int(pl.y[held]), int(pl.rot[held]))
+
+
+@pytest.mark.parametrize("fresh", [False, True])
+def test_members_of_a_pinned_seed_are_built_next_to_it(fresh: bool) -> None:
+    """Members still off the board of a cluster whose lead cannot move are placed around the lead, never in a
+    slot beside the board (a body's offsets taken there would keep them that far from the lead for good)."""
+    (static, pl, rt, facts), rows, ic = ic_cluster()
+    sat = [r for r in rows if r != ic]
+    ob = outline_box(pl.outline)
+    locked = np.zeros(pl.n, dtype=np.bool_)
+    locked[ic] = True
+    x = pl.x.copy()
+    x[sat] += 3 * (ob[2] - ob[0])
+    pl = replace(pl, x=x, locked=locked)
+    req = StageRequest(rows, ic, seed=1, fresh=fresh)
+    res = stage_cluster(static, pl, rt, {}, FAB, RULESET, facts, req)
+    assert res.at == "in_place" and res.local_key[0] == 0
+    assert res.poses[ic] == (int(pl.x[ic]), int(pl.y[ic]), int(pl.rot[ic]))
+    shapes = Shapes(static)
+
+    def box(r: int) -> tuple[int, int, int, int]:
+        b = shapes.both(r, *res.poses[r], int(pl.side[r]))
+        assert b is not None
+        return b
+
+    lead = box(ic)
+    for r in sat:
+        b = box(r)
+        gap = max(b[0] - lead[2], lead[0] - b[2], b[1] - lead[3], lead[1] - b[3], 0)
+        assert gap <= 8 * MM, static.footprints[r].ref
