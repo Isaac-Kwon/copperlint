@@ -13,6 +13,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Final
 
+from copperlint import _native
 from copperlint.solver.route.grid import DIRS, NO_DIR
 
 ORTH: Final = 1000
@@ -217,7 +218,16 @@ def search(
 
 
 def route_grid(*args: Any) -> bytearray | None:
-    """The kernel call. Only the Python reference exists so far; a native kernel dispatches from here."""
+    """The kernel call (arguments of ``negotiate.route_grid_py``): the native kernel when it is built and
+    takes the input, else the Python reference. Both give the same bytes."""
     from copperlint.solver.route.negotiate import route_grid_py
+
+    if _native.NATIVE is not None:
+        try:
+            out: bytearray | None = _native.NATIVE.route_grid(*args)
+        except _native.BAD_ARGUMENT:
+            out = None
+        if out is not None:
+            return out
 
     return route_grid_py(*args)

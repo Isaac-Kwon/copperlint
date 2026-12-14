@@ -1,0 +1,108 @@
+"""The native routing kernel gives the bytes of the Python reference on random grids: walls and owned cells,
+via sites, 1-3 rule classes, 1-4 layers, trace and pour nets, occupancy, budgets and both modes."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import numpy as np
+import pytest
+
+pytest.importorskip("copperlint_native")
+
+from hypothesis import given, settings  # noqa: E402
+from hypothesis import strategies as st  # noqa: E402
+
+from copperlint import _native  # noqa: E402
+from copperlint.solver.route import maze  # noqa: E402
+from copperlint.solver.route.grid import Grid  # noqa: E402
+from copperlint.solver.route.negotiate import route_grid_py  # noqa: E402
+from copperlint.solver.route.obstacles import BLOCKED, RuleClass, stencils  # noqa: E402
+
+pytestmark = pytest.mark.native
+
+PITCH = 205_000
+
+
+@st.composite
+def kernel_input(draw: st.DrawFn) -> tuple[Any, ...]:
+    nx, ny = draw(st.integers(1, 14)), draw(st.integers(1, 12))
+    nl, nk = draw(st.integers(1, 4)), draw(st.integers(1, 3))
+    n = nx * ny
+    n_nets = draw(st.integers(0, 6))
+    rng = np.random.default_rng(draw(st.integers(0, 2**32 - 1)))
+    density = draw(st.sampled_from([0.0, 0.1, 0.25, 0.5]))
+
+    def walls(shape: tuple[int, ...]) -> Any:
+        values = rng.integers(1, n_nets + 2, size=shape).astype(np.uint32)
+        values[rng.random(shape) < 0.5] = BLOCKED
+        values[rng.random(shape) >= density] = 0
+        return values
+
+    sizes = st.sampled_from([150_000, 200_000, 500_000])
+    classes = [
+        RuleClass(draw(sizes), draw(sizes), draw(st.sampled_from([450_000, 800_000])), 300_000)
+        for _ in range(nk)
+    ]
+    off, idx = stencils(Grid(0, 0, PITCH, nx, ny), classes, 5_000, 250_000)
+
+    rows: list[tuple[int, int, int]] = []
+    pin_ptr, net_ptr = [0], [0]
+    meta: list[tuple[int, int, int, int]] = []
+    for net in range(n_nets):
+        for _ in range(draw(st.integers(0, 4))):
+            for _ in range(draw(st.integers(0, 3))):
+                g0 = draw(st.sampled_from([0, 0, 700, 2500]))
+                rows.append((draw(st.integers(0, nl - 1)), draw(st.integers(0, n - 1)), g0))
+            pin_ptr.append(len(rows))
+        net_ptr.append(len(pin_ptr) - 1)
+        pour = draw(st.sampled_from([0, 0, 0, 1 << (nl - 1), 1]))
+        meta.append((draw(st.integers(0, nk - 1)), net + 1, pour, 0))
+    occ = np.zeros((2, nk, nl + 1, ny, nx), dtype=np.uint16)
+    occ[0][rng.random(occ[0].shape) < draw(st.sampled_from([0.0, 0.0, 0.1]))] = 1
+    params = [
+        maze.ORTH,
+        maze.DIAG,
+        maze.BEND45,
+        maze.BEND90,
+        draw(st.sampled_from([0, maze.VIA_COST])),
+        maze.PRES0,
+        maze.PRES_GROWTH,
+        maze.HIST,
+        draw(st.integers(0, 6)),
+        draw(st.sampled_from([3, 50, maze.EXP_SEARCH])),
+        draw(st.sampled_from([0, 0, 1, 40, 500])),
+        draw(st.sampled_from([0, 0, 1])),
+        draw(st.sampled_from([300, maze.HIST_CAP])),
+        draw(st.sampled_from([600, maze.PRES_CAP])),
+        draw(st.sampled_from([0, 3000, 10_000])),
+        0,
+    ]
+    return (
+        nx,
+        ny,
+        nl,
+        nk,
+        walls((nk, nl, ny, nx)),
+        walls((nk, ny, nx)),
+        np.array([draw(st.sampled_from([1000, 3000])) for _ in range(nl)], dtype=np.int64),
+        off,
+        idx,
+        np.array(rows, dtype=np.int64).reshape(-1, 3),
+        np.array(pin_ptr, dtype=np.int64),
+        np.array(net_ptr, dtype=np.int64),
+        np.array(meta, dtype=np.int64).reshape(-1, 4),
+        np.array(draw(st.permutations(range(n_nets))), dtype=np.int64),
+        occ,
+        np.array(params, dtype=np.int64),
+    )
+
+
+@settings(deadline=None)
+@given(kernel_input())
+def test_native_bytes_equal_the_reference(args: tuple[Any, ...]) -> None:
+    want = route_grid_py(*args)
+    assert want is not None
+    got = _native.NATIVE.route_grid(*args)
+    assert got == want
+    assert maze.route_grid(*args) == want
