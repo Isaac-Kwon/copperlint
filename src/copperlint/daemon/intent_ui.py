@@ -20,6 +20,7 @@ import yaml
 from copperlint.daemon import planner
 from copperlint.daemon.errors import ServiceError
 from copperlint.daemon.service import PlannerInputs
+from copperlint.intent import found
 from copperlint.intent.approval import check_log, is_human, parse_log
 from copperlint.intent.entries import (
     as_map,
@@ -237,6 +238,37 @@ def set_fab_profile(inputs: PlannerInputs, profile: object) -> dict[str, Any]:
     except OSError as exc:
         raise ServiceError("internal", f"cannot write the intent file: {exc}") from exc
     return {"fab_profile": profile, "path": str(path)}
+
+
+def set_found_placement(inputs: PlannerInputs, mode: object) -> dict[str, Any]:
+    """Set ``project.found_placement`` in the intent file (creates the file when the board has none yet):
+    ``ignore`` makes the whole pipeline treat the positions found on the board as carrying no intent, ``keep``
+    removes the field (the default), so the file is as it was before the switch. Moves nothing. A person's
+    action in the window: the ``project`` section is not writable by an agent."""
+    if mode not in found.VALUES:
+        raise ServiceError("invalid_arguments", "mode must be 'keep' or 'ignore'")
+    path = _path(inputs)
+    if path.is_file():
+        doc = _read(path)
+    elif mode == "keep":
+        return {"found_placement": "keep", "path": str(path), "changed": False}
+    else:
+        name = inputs.board_path.stem if inputs.board_path is not None else "board"
+        doc = {"schema": "copperlint/intent@0", "project": {"name": name}}
+    project = dict(as_map(doc.get("project")))
+    before = found.found_placement(doc)
+    if mode == "ignore":
+        project[found.KEY] = "ignore"
+    else:
+        project.pop(found.KEY, None)
+    doc["project"] = project
+    if before == mode and path.is_file():
+        return {"found_placement": mode, "path": str(path), "changed": False}
+    try:
+        planner._atomic_write(path, dumps_intent(doc), inputs.board_path)  # pyright: ignore[reportPrivateUsage]
+    except OSError as exc:
+        raise ServiceError("internal", f"cannot write the intent file: {exc}") from exc
+    return {"found_placement": mode, "path": str(path), "changed": True}
 
 
 MAX_PLAN_CHARS = 512 * 1024

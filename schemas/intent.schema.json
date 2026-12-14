@@ -16,6 +16,7 @@
       "properties": {
         "name": {"type": "string", "minLength": 1},
         "fab_profile": {"description": "Fab profile name@date, resolved in fab_profiles/.", "type": "string"},
+        "found_placement": {"description": "Human-only switch, `keep` when absent. `ignore`: the positions found on the board carry no intent (the placer starts from scratch, the assembly stages every part that is not locked or held anew, a planner never reads a position as evidence). It moves nothing by itself; locked parts and kept holds never move. Set in the copperlint window.", "enum": ["keep", "ignore"], "default": "keep"},
         "documents": {
           "description": "Datasheet fetching opt-in for this project. Human-only. Fetching also needs the user setting `documents.fetch` (default `never`; the only value this build honours), so `allow` here has no effect yet.",
           "type": "object",

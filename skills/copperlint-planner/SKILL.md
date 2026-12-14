@@ -81,7 +81,9 @@ plausible choice, write it in the group's `note` as `assume: <choice> (<reason>)
 later go in notes as `ask: ...`; a change you cannot make yourself (a part to add to the schematic) as
 `change: ...`, never assumed done. The check lists these lines (a marker counts anywhere in a note, so
 several fit in one note). The current placement is never evidence:
-the parts may sit anywhere.
+the parts may sit anywhere. When `get_flow` or `get_planner_context` says `found_placement: ignore`, the
+person switched the board to a fresh start: no position carries intent, and a new assembly plan is written
+with `placement: untrusted` (the switch is theirs; you never flip it).
 
 1. **Read first.** The grouping is yours, not the proposer's. Read the project documentation
    (`get_project_docs`: design notes, README, the schematic's sheet names and notes) and the datasheets of the

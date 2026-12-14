@@ -127,6 +127,10 @@ input[type=text]:disabled { opacity: .5; }
 .flow-next { margin: 0 8px 4px; }
 .flow-name { display: flex; gap: 6px; align-items: center; margin: 4px 0 8px; }
 .flow-name input { flex: 1; min-width: 10em; }
+.flow-fresh { border: 1px solid var(--border); border-radius: var(--radius); margin: 0 0 8px; padding: 2px 8px 6px; background: var(--surface); }
+.flow-fresh.on { border-color: var(--accent); }
+.flow-fresh h3 { margin: 4px 0; font-size: 1em; }
+.held-list { max-height: 14em; overflow: auto; columns: 2; }
 .flow-stage { border: 1px solid var(--border); border-left-width: 4px; border-radius: var(--radius); margin: 0 0 6px; padding: 2px 8px; background: var(--surface); }
 .flow-stage.ok { border-left-color: var(--ok); } .flow-stage.warn { border-left-color: var(--soft); }
 .flow-stage.current { border-color: var(--accent); }

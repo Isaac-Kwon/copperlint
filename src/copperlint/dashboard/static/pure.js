@@ -974,6 +974,44 @@ export function flowNextText(flow) {
   return v && typeof v.next === "string" ? v.next.trim() : "";
 }
 
+// ---- start fresh: "ignore the current placement" -----------------------------------------------------------------
+
+/**
+ * The "Start fresh" block of the Flow tab. `flow.found_placement` is only ever `ignore` (absent means keep).
+ * The switch moves nothing: it makes the placer, the assembly and the planners treat the positions found on
+ * the board as carrying no intent.
+ */
+export function freshView(flow) {
+  const on = flow?.found_placement === "ignore";
+  return {
+    on,
+    title: t("fresh.title", "Start fresh"),
+    state: on ? t("fresh.state-on", "Ignoring the current placement") : t("fresh.state-off", "Using the current placement"),
+    hint: on
+      ? t("fresh.hint-on", "The positions found on the board carry no intent: the placer starts from scratch and the assembly stages every part that is not locked or held anew. Nothing moved by itself.")
+      : t("fresh.hint-off", "A partly placed board is taken as intent. To form the concept anew, ignore the current placement: nothing moves, but the placer, the assembly and the planners stop trusting the positions."),
+    action: on ? t("fresh.turn-off", "Use the current placement again") : t("fresh.turn-on", "Ignore the current placement..."),
+  };
+}
+
+/** The held parts of `GET holds` as checkbox rows (by reference), plus the parts of an undecided bulk change. */
+export function heldChoices(doc) {
+  const rows = (Array.isArray(doc?.parts) ? doc.parts : []).filter((p) => p && typeof p.id === "string").map((p) => ({ id: p.id, ref: String(p.ref ?? p.id) }));
+  return { rows, pending: Number(doc?.pending) > 0 ? Number(doc.pending) : 0 };
+}
+
+/** The holds to give up when the person picked `picked` (a Set of ids); only listed parts, in list order. */
+export function heldRelease(rows, picked) {
+  return rows.filter((r) => picked.has(r.id)).map((r) => r.id);
+}
+
+/** What the confirm button of the held-parts question says. */
+export function heldConfirmText(released, total) {
+  if (total === 0) return t("fresh.confirm", "Ignore the current placement");
+  if (released === 0) return t("fresh.confirm-keep", "Ignore the placement, keep all holds");
+  return t("fresh.confirm-release", "Ignore the placement, release {n} of {total}", { n: released, total });
+}
+
 /**
  * The Flow tab from a `copperlint/flow@0` document. `name` is the person's name for skips; `running` the
  * session's running jobs ({place, drc}). Buttons of the window are `buttons`; everything done elsewhere

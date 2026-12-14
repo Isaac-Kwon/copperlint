@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import base64
 import json
+import time
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +35,9 @@ PLAN = (
 
 class Window:
     """A browser login on a live session over a fixture board."""
+
+    backend: ModelBackend
+    """The fake KiCad (a person's edits in it become holds)."""
 
     def __init__(self, run: Running, board: Path) -> None:
         self.run = run
@@ -93,7 +97,9 @@ def win(make_server: MakeServer, tmp_path: Path) -> Window:
             job_registry=JobRegistry(),
         )
 
-    return Window(make_server(factory=factory), board)
+    w = Window(make_server(factory=factory), board)
+    w.backend = backend
+    return w
 
 
 def test_the_flow_offers_a_window_button_for_every_stage_that_needed_a_terminal(win: Window) -> None:
@@ -263,3 +269,89 @@ def test_skills_are_installed_from_the_window_only(
     assert (tmp_path / "claude" / "skills" / "copperlint-planner" / "SKILL.md").is_file()
     again = win.post("/api/v1/agent-setup/skills", {"force": False}).json()
     assert {s["result"] for s in again["skills"]} == {"skipped"}
+
+
+# ---- start fresh: the switch "ignore the current placement" and the question about held parts -------------
+
+
+def _keys(board: Path, *refs: str) -> list[str]:
+    from copperlint.io.kicad_file.reader import parse_board
+
+    fps = parse_board(board.read_text(encoding="utf-8")).static.footprints
+    return [next(fp.key for fp in fps if fp.ref == r) for r in refs]
+
+
+def _hold(win: Window, *refs: str) -> None:
+    """A person drags these parts in KiCad: copperlint holds them."""
+    from copperlint.io.kicad_file.reader import parse_board
+
+    fps = parse_board(win.board.read_text(encoding="utf-8")).static.footprints
+    for ref in refs:
+        uuid = next(fp.fp_uuid for fp in fps if fp.ref == ref)
+        win.backend.user_edit(uuid, x=win.backend.pose(uuid).x + 1_000_000)
+    deadline = time.monotonic() + 5.0
+    while len(win.get("/holds").json()["parts"]) < len(refs):
+        assert time.monotonic() < deadline, "the drag was not noticed"
+        time.sleep(0.03)
+
+
+def _project(win: Window) -> dict[str, Any]:
+    return loads_intent(win.intent.read_text(encoding="utf-8"))["project"]
+
+
+def test_the_switch_is_written_to_the_intent_and_starts_the_flow_fresh(win: Window) -> None:
+    before = win.board.read_bytes()
+    assert "found_placement" not in win.get("/flow").json()
+    r = win.post("/intent/found-placement", {"mode": "ignore"})
+    assert r.status == 200, r.body
+    assert r.json()["found_placement"] == "ignore" and r.json()["released"] == []
+    assert _project(win)["found_placement"] == "ignore"
+    flow = win.get("/flow").json()
+    place = next(s for s in flow["stages"] if s["id"] == "place")
+    assert flow["found_placement"] == "ignore" and place["status"] == "todo"
+    assert (
+        place["summary"].startswith("Starting fresh: ") and "(current positions ignored)" in place["summary"]
+    )
+    ui = [a for a in place["actions"] if a["kind"] == "ui"]
+    assert ui[0]["op"] == "place" and ui[0]["args"] == {"mode": "scratch"}
+    assert any(a["op"] == "found_placement" and a["args"] == {"mode": "keep"} for a in ui)
+    assert next(s for s in flow["stages"] if s["id"] == "refine")["status"] == "waiting"
+    # turning it off removes the field again: the file is as it was before the switch
+    off = win.post("/intent/found-placement", {"mode": "keep"})
+    assert off.status == 200 and off.json()["changed"]
+    assert "found_placement" not in _project(win) and "found_placement" not in win.get("/flow").json()
+    assert win.post("/intent/found-placement", {"mode": "keep"}).json()["changed"] is False
+    assert win.board.read_bytes() == before  # it moves nothing and never writes the board
+
+
+def test_the_switch_and_the_release_of_holds_are_a_persons_action(win: Window) -> None:
+    c1, c2 = _keys(win.board, "C1", "C2")
+    _hold(win, "C1", "C2")
+    for body in ({"mode": "ignore"}, {"mode": "ignore", "release": [c1]}):
+        r = win.agent_post("/intent/found-placement", body)
+        assert r.status == 403 and r.json()["error"]["code"] == "forbidden"
+    assert not win.intent.exists()
+    assert len(win.get("/holds").json()["parts"]) == 2  # nothing was released
+
+
+def test_the_held_parts_are_listed_and_the_person_chooses_which_to_release(win: Window) -> None:
+    c1, c2, c3 = _keys(win.board, "C1", "C2", "C3")
+    assert win.get("/holds").json() == {"session": win.sid, "parts": [], "pending": 0}
+    _hold(win, "C1", "C2", "C3")
+    held = win.get("/holds").json()
+    assert [p["ref"] for p in held["parts"]] == ["C1", "C2", "C3"]
+    assert [p["id"] for p in held["parts"]] == [c1, c2, c3]
+    r = win.post("/intent/found-placement", {"mode": "ignore", "release": [c2]})
+    assert r.status == 200, r.body
+    assert r.json()["released"] == ["C2"]
+    assert [p["ref"] for p in win.get("/holds").json()["parts"]] == ["C1", "C3"]  # the kept holds stay held
+    assert win.get("/flow").json()["found_placement"] == "ignore"
+
+
+def test_a_bad_request_changes_nothing(win: Window) -> None:
+    _hold(win, "C1")
+    assert win.post("/intent/found-placement", {"mode": "maybe"}).status == 400
+    assert win.post("/intent/found-placement", {}).status == 400
+    assert win.post("/intent/found-placement", {"mode": "ignore", "release": "C1"}).status == 400
+    assert not win.intent.exists()
+    assert [p["ref"] for p in win.get("/holds").json()["parts"]] == ["C1"]

@@ -7,7 +7,7 @@ import http.client
 import json
 import secrets
 import urllib.request
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -60,10 +60,13 @@ class Ctx:
     intent: Path
 
 
-def make_ctx(tmp_path: Path, board_text: str) -> Iterator[Ctx]:
+def make_ctx(tmp_path: Path, board_text: str, intent_text: str | None = None) -> Generator[Ctx, None, None]:
     board = tmp_path / "board" / "b.kicad_pcb"
     board.parent.mkdir()
     board.write_text(board_text, encoding="utf-8")
+    if intent_text is not None:
+        (board.parent / "copperlint").mkdir()
+        (board.parent / "copperlint" / "design_intent.yaml").write_text(intent_text, encoding="utf-8")
     paths = Paths(tmp_path / "run", tmp_path / "data", tmp_path / "config.toml")
     daemon = Daemon(paths, Config(), instance_id=secrets.token_hex(4), session_factory=create_session)
     token = secrets.token_urlsafe(32)
@@ -500,3 +503,42 @@ def test_the_intent_file_is_the_same_bytes_for_the_same_proposal(tmp_path: Path)
 
     assert run("a") == run("b")
     assert yaml.safe_load(run("c"))["limits"][0]["id"] == "C1_DECAP"
+
+
+FRESH_INTENT = "schema: copperlint/intent@0\nproject: {name: t, found_placement: ignore}\n"
+
+
+def test_the_planner_context_says_the_current_positions_carry_no_intent_while_the_switch_is_on(
+    tmp_path: Path,
+) -> None:
+    text = committed_boards()["n0183to2k"].read_text(encoding="utf-8")
+    for name, intent in (("a", None), ("b", FRESH_INTENT)):
+        (tmp_path / name).mkdir()
+        gen = make_ctx(tmp_path / name, text, intent)
+        x = next(gen)
+        try:
+            out = get(x, "kinds")
+            flow = x.c.ok("get_flow", session=x.sid)
+            if intent is None:
+                assert "found_placement" not in out and "found_placement" not in flow
+            else:
+                assert out["found_placement"]["mode"] == "ignore"
+                assert "no intent" in out["found_placement"]["note"]
+                assert flow["found_placement"] == "ignore"
+                place = next(s for s in flow["stages"] if s["id"] == "place")
+                assert place["status"] == "todo" and place["summary"].startswith("Starting fresh")
+        finally:
+            gen.close()
+
+
+def test_an_agent_cannot_turn_the_switch_off_or_on() -> None:
+    from copperlint.intent.approval import ApprovalError, apply_agent_change
+
+    old = {"schema": "copperlint/intent@0", "project": {"name": "t", "found_placement": "ignore"}}
+    off = {"schema": "copperlint/intent@0", "project": {"name": "t"}}
+    on = {"schema": "copperlint/intent@0", "project": {"name": "t", "found_placement": "ignore"}}
+    with pytest.raises(ApprovalError):
+        apply_agent_change(old, off)
+    with pytest.raises(ApprovalError):
+        apply_agent_change(off, on)
+    assert apply_agent_change(old, old) == old

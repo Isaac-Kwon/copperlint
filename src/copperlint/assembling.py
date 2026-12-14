@@ -63,9 +63,11 @@ from copperlint.core.model import BoardStatic, PadKind, Placement, Polygon, Rout
 from copperlint.core.units import mm_to_nm, nm_to_mm
 from copperlint.intent.assembly import edits, model
 from copperlint.intent.assembly.model import Cluster, Plan, PlanError
-from copperlint.intent.assembly.params import OLD_STAGE_CAP_NOTE
+from copperlint.intent.assembly.params import DEFAULT as DEFAULT_PARAMS
+from copperlint.intent.assembly.params import OLD_STAGE_CAP_NOTE, Params
 from copperlint.intent.assembly.params import from_doc as params_from_doc
 from copperlint.intent.assembly.propose import part_area, propose_plan
+from copperlint.intent.found import found_placement
 from copperlint.rules.builtin import _pattern as pat
 from copperlint.rules.registry import RuleSet
 from copperlint.solver.actions import frozen_rows
@@ -384,6 +386,18 @@ def prep_key(snap: Snapshot, plan: Plan, step_id: str) -> PrepKey:
     return (snap.state_hash, plan.plan_hash, step_id, tuple(sorted(snap.frozen)))
 
 
+def plan_params(snap: Snapshot, old: Mapping[str, Any] | None) -> Params:
+    """The params a new or replaced plan starts from: those of the plan being replaced, over the defaults;
+    with the person's ``found_placement: ignore`` switch on, over ``placement: untrusted`` (a new plan is
+    written for a fresh start; an old plan's file is never rewritten for it, see ``Assembler._effective``)."""
+    base = (
+        replace(DEFAULT_PARAMS, placement="untrusted")
+        if found_placement(snap.intent) == "ignore"
+        else DEFAULT_PARAMS
+    )
+    return params_from_doc((old or {}).get("params"), base)
+
+
 def card_id(key: PrepKey, result: str | None = None) -> str:
     """The id of the card prepared under ``key``: the same id for the same board state, plan, step and holds,
     another one as soon as any of them changes. An answer that names a card id is taken only for that card.
@@ -506,6 +520,9 @@ class _Ctx:
     plan: Plan
     start_found: list[FindingKey] | None = None
     """The HARD findings of the board as it is (``_new_hard_found``'s start, computed once per load)."""
+    overridden: bool = False
+    """The person's ``found_placement: ignore`` switch made the plan's trusted placement untrusted for this
+    run (the plan file and its hash are untouched)."""
 
 
 @dataclass
@@ -522,6 +539,15 @@ class Assembler:
 
     # ------------------------------------------------------------------ loading
 
+    @staticmethod
+    def _effective(plan: Plan, snap: Snapshot) -> tuple[Plan, bool]:
+        """``plan`` as this run reads it: while the intent says ``found_placement: ignore`` the placement is
+        untrusted, whatever the plan file says. Only the in-memory params change: ``plan_hash`` was computed
+        from the file, so an approved or reviewed plan stays valid."""
+        if found_placement(snap.intent) == "ignore" and plan.params.placement != "untrusted":
+            return replace(plan, params=replace(plan.params, placement="untrusted")), True
+        return plan, False
+
     def _load(self, *, repair: bool = True) -> _Ctx | None:
         snap = self.backend.snapshot()
         doc = self.backend.read_plan()
@@ -534,17 +560,20 @@ class Assembler:
             plan = model.load_plan(doc, snap.static, snap.intent, board_file=snap.board_file)
         except PlanError as exc:
             raise AssemblyError(exc.code, f"{exc.path}: {exc.message}") from exc
-        ctx = _Ctx(snap, copy.deepcopy(dict(doc)), plan)
+        plan, over = self._effective(plan, snap)
+        ctx = _Ctx(snap, copy.deepcopy(dict(doc)), plan, overridden=over)
         if repair and self._repair(ctx):
             plan = model.load_plan(ctx.doc, snap.static, snap.intent, board_file=snap.board_file)
-            ctx = _Ctx(snap, ctx.doc, plan)
+            plan, over = self._effective(plan, snap)
+            ctx = _Ctx(snap, ctx.doc, plan, overridden=over)
         return ctx
 
     def _save(self, ctx: _Ctx) -> _Ctx:
         out = model.normalize(ctx.doc, ctx.snap.static)
         self.backend.write_plan(out)
         plan = model.load_plan(out, ctx.snap.static, ctx.snap.intent, board_file=ctx.snap.board_file)
-        return _Ctx(ctx.snap, out, plan)
+        plan, over = self._effective(plan, ctx.snap)
+        return _Ctx(ctx.snap, out, plan, overridden=over)
 
     @staticmethod
     def _prog(doc: dict[str, Any], plan: Plan | None = None) -> dict[str, Any]:
@@ -1657,6 +1686,8 @@ class Assembler:
             "plan_hash": ctx.plan.plan_hash if ctx else None,
             "state_hash": snap.state_hash if snap else None,
         }
+        if ctx is not None and ctx.overridden:  # the switch, not the plan file, makes this run start fresh
+            out.update(found_placement="ignore", placement_effective="untrusted")
         out.update(body)
         return out
 
@@ -2279,7 +2310,7 @@ class Assembler:
         if expected is not None and before is not None and expected != before:
             raise AssemblyError("stale_plan", "the plan changed", details={"current_plan_hash": before})
         if start == "proposal":
-            params = params_from_doc((old or {}).get("params"))
+            params = plan_params(snap, old)
             draft = propose_plan(snap.static, snap.facts, snap.intent, params, outline_box(snap.placement.outline),  # noqa: E501
                                  board_file=snap.board_file, at=self.backend.now())  # fmt: skip
             base: dict[str, Any] = model.normalize(draft.doc, snap.static)

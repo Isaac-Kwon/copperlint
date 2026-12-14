@@ -3,6 +3,7 @@
 // the Flow tab can re-render underneath without losing what the person is typing.
 import { $, clear, el } from "./dom.js";
 import { t } from "./i18n.js";
+import { heldChoices, heldConfirmText, heldRelease } from "./pure.js";
 import { agentSetupView, documentFileProblem, documentRows, mergeView, reviewHeadline, reviewRows } from "./toolsview.js";
 
 let ctx = null;
@@ -66,7 +67,82 @@ export function openTool(op) {
   if (op === "import_plan") return openImport();
   if (op === "documents") return openDocuments();
   if (op === "agent_setup") return openAgentSetup();
+  if (op === "found_placement") return openFresh();
   return null;
+}
+
+// ---- start fresh: ignore the current placement --------------------------------------------------------------
+
+/** Turn the switch off: the current placement counts again. Nothing is asked; nothing moves. */
+export async function useCurrentPlacement() {
+  const res = await attempt(() => ctx.api.foundPlacement(ctx.sid(), "keep"));
+  if (!res) return;
+  ctx.toast(t("fresh.toast-off", "The current placement counts again."));
+  ctx.refresh();
+}
+
+/**
+ * Turn the switch on. Asks every time which held parts to release (a held part is one a person moved in KiCad):
+ * released parts become like any other unlocked part, kept holds stay where they are. Locked parts are anchors
+ * either way. Nothing moves.
+ */
+async function openFresh() {
+  const id = ctx.sid();
+  frame(t("fresh.dialog-title", "Ignore the current placement"), el("p", { class: "muted", text: t("fresh.reading", "Reading the held parts...") }));
+  const doc = await attempt(() => ctx.api.holds(id));
+  if (!doc || id !== ctx.sid()) return;
+  const { rows, pending } = heldChoices(doc);
+  const picked = new Set();
+  const confirm = el("button", { type: "button", class: "primary" });
+  const body = [
+    el("p", { text: t("fresh.explain", "The positions found on the board will carry no intent: the placer starts from scratch, the assembly stages every part that is not locked or held anew, and a coding agent plans from the documents and the netlist only. Nothing moves now. Locked parts stay where they are as anchors.") }),
+    el("p", { class: "muted small", text: t("fresh.persist", "The choice is kept for this board in the design intent file (project.found_placement) until you turn it off.") }),
+  ];
+  if (pending) body.push(el("p", { class: "finding warning", text: t("fresh.pending", "{n} parts of a bulk change still wait for your decision; decide that first.", { n: pending }) }));
+  const update = () => {
+    confirm.textContent = heldConfirmText(picked.size, rows.length);
+  };
+  if (rows.length) {
+    body.push(el("p", { text: rows.length === 1 ? t("fresh.held-one", "1 part is held (you moved it in KiCad). Release its hold to treat it like any other part, or keep it where it is.") : t("fresh.held-many", "{n} parts are held (you moved them in KiCad). Choose which holds to release; the rest stay where they are and are respected.", { n: rows.length }) }));
+    const list = el("ul", { class: "plain held-list" });
+    const boxes = [];
+    for (const r of rows) {
+      const box = el("input", { type: "checkbox", "aria-label": t("fresh.release-ref", "Release the hold of {ref}", { ref: r.ref }) });
+      box.addEventListener("change", () => {
+        if (box.checked) picked.add(r.id);
+        else picked.delete(r.id);
+        update();
+      });
+      boxes.push([r, box]);
+      list.append(el("li", {}, el("label", { class: "chk" }, box, ` ${r.ref}`)));
+    }
+    const all = el("button", { type: "button", text: t("fresh.select-all", "Select all") });
+    const none = el("button", { type: "button", text: t("fresh.select-none", "Select none") });
+    const set = (on) => {
+      for (const [r, box] of boxes) {
+        box.checked = on;
+        if (on) picked.add(r.id);
+        else picked.delete(r.id);
+      }
+      update();
+    };
+    all.addEventListener("click", () => set(true));
+    none.addEventListener("click", () => set(false));
+    body.push(el("div", { class: "row-actions" }, all, none), list);
+  }
+  update();
+  confirm.addEventListener("click", async () => {
+    const done = busy(confirm, t("fresh.saving", "Saving..."));
+    const res = await attempt(() => ctx.api.foundPlacement(ctx.sid(), "ignore", heldRelease(rows, picked)));
+    done();
+    if (!res) return;
+    const n = res.released?.length ?? 0;
+    ctx.toast(n ? t("fresh.toast-on-released", "Ignoring the current placement; released {n} hold(s).", { n }) : t("fresh.toast-on", "Ignoring the current placement."));
+    ctx.refresh();
+    dialog().close();
+  });
+  body.push(el("div", { class: "row-actions" }, confirm));
+  frame(t("fresh.dialog-title", "Ignore the current placement"), ...body);
 }
 
 // ---- review and approve the plan ---------------------------------------------------------------------------

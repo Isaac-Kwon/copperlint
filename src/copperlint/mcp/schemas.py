@@ -865,6 +865,7 @@ TOOLS: tuple[ToolDef, ...] = (
                     {"footprints": _I, "held": _I, "movable": _I}, ["footprints", "held", "movable"]
                 ),
                 "pending_bulk_change": nullable(_BULK_OUT),
+                "found_placement": {"const": "ignore"},
             },
             ["current", "next", "stages", "board"],
         ),
@@ -872,8 +873,9 @@ TOOLS: tuple[ToolDef, ...] = (
     ToolDef(
         "run_placer",
         "Placer job (wait: get_job wait_s; stop: cancel_job), one undoable step. scratch: first placement; "
-        "improve: lower the cost; no mode: scratch when over half the movable parts lie off the outline, "
-        "else improve (mode_reason). time_cap_s (default 120): the best so far is applied (time_capped). "
+        "improve: lower the cost; no mode: scratch when over half the movable parts lie off the outline or "
+        "get_flow says found_placement: ignore, else improve (mode_reason). time_cap_s (default 120): the "
+        "best so far is applied (time_capped). "
         "scope (refs, cluster ids or one cluster) places only those; slack plan keeps the plan's room. "
         "Locked, held and routed parts stay.",
         _in(
@@ -1088,6 +1090,7 @@ TOOLS: tuple[ToolDef, ...] = (
                 "page": obj({"total": _I, "returned": _I, "next_cursor": nullable(ref("cursor"))}),
                 "fetch": {"type": "object"},
                 "doc": obj({"id": ref("hash"), "pages": _I, "extractor": _S}),
+                "found_placement": obj({"mode": {"const": "ignore"}, "note": _S}, ["mode", "note"]),
             },
             ["kind", "items", "page"],
         ),

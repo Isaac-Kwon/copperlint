@@ -16,6 +16,7 @@ from copperlint.core.model import BoardStatic, Placement
 from copperlint.core.units import nm_to_mm
 from copperlint.flow.model import DEFAULT_ASSEMBLE_MIN_PARTS, AssemblyInputs, EdgeTab, FlowInputs, Mode, Skip
 from copperlint.intent.entries import as_map, entries_by_ref, priorities_status, status_of
+from copperlint.intent.found import found_placement
 from copperlint.io.documents import DocInfo
 from copperlint.rules.builtin._edge_tab import bulges_out, edge_distance, measure, tab_points, tip_index
 from copperlint.rules.builtin._outline import OutlineIndex
@@ -117,6 +118,22 @@ def movable_count(static: BoardStatic, placement: Placement) -> int:
     return len(off_board_rows(static, placement))
 
 
+def unlocked_count(static: BoardStatic, placement: Placement) -> int:
+    """Parts the placer may move wherever they stand: not locked, not an edge connector tab."""
+    return sum(
+        1 for i, fp in enumerate(static.footprints) if not bool(placement.locked[i]) and fp.edge_tab is None
+    )
+
+
+def _plan_placement(doc: Mapping[str, Any]) -> str:
+    from copperlint.intent.assembly.params import ParamError, from_doc
+
+    try:
+        return from_doc(doc.get("params")).placement
+    except ParamError:
+        return "trusted"
+
+
 def assembly_inputs(path: str | None, doc: Mapping[str, Any] | None) -> AssemblyInputs | None:
     """``AssemblyInputs`` of a parsed assembly plan; ``None`` when the caller does not look for one."""
     if path is None and doc is None:
@@ -131,6 +148,7 @@ def assembly_inputs(path: str | None, doc: Mapping[str, Any] | None) -> Assembly
         exists=True,
         counts=dict(s["counts"]),
         review_effective=str(s["review"]),
+        placement=_plan_placement(doc),
     )
 
 
@@ -209,4 +227,6 @@ def build(
         movable=movable_count(static, placement),
         assembly=assembly_inputs(assembly_path, assembly_doc),
         assemble_min_parts=assemble_min_parts(assembly_doc),
+        found_placement=found_placement(intent_doc),
+        unlocked=unlocked_count(static, placement),
     )

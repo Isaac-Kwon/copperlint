@@ -717,6 +717,9 @@ class FakeBoard:
         self.escalated = False
         return self.info()
 
+    def held_parts(self) -> JsonDict:
+        return {"session": self.sid, "parts": [], "pending": 0}
+
     def release_hold(self, ids: Sequence[str]) -> JsonDict:
         return {}
 

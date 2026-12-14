@@ -243,3 +243,61 @@ def test_the_assemble_stage_waits_for_the_outline_and_can_be_skipped() -> None:
     assert status(out)["assemble"] == "waiting"
     out = flow(replace(BIG, skipped={"assemble": SKIP}))
     assert status(out)["assemble"] == "skipped" and out["current"] == "place"
+
+
+# ---- start fresh: found_placement ignore -----------------------------------------------------------------
+
+
+def test_keep_leaves_the_flow_as_it_was() -> None:
+    out = flow(DONE)
+    assert "found_placement" not in out
+    assert replace(DONE, found_placement="keep", unlocked=40) == replace(DONE, unlocked=40)
+    assert evaluate(replace(DONE, unlocked=40)) == evaluate(DONE)  # unlocked only counts under ignore
+
+
+def test_ignore_makes_the_place_stage_todo_and_refine_wait() -> None:
+    out = flow(replace(DONE, mode="live", found_placement="ignore", unlocked=38))
+    assert out["found_placement"] == "ignore"
+    place = stage(out, "place")
+    assert place["status"] == "todo"
+    assert place["summary"].startswith(
+        "Starting fresh: 38 unlocked parts to place (current positions ignored)"
+    )
+    assert place["details"] == {"found_placement": "ignore", "unlocked": 38}
+    assert status(out)["refine"] == "waiting" and stage(out, "refine")["needs"] == ["place"]
+    assert out["current"] == "place"
+    ui = [a for a in place["actions"] if a["kind"] == "ui"]
+    assert ui[0]["op"] == "place" and ui[0]["args"] == {"mode": "scratch"}  # the default action is scratch
+    assert {"op": "found_placement", "args": {"mode": "keep"}}.items() <= ui[-1].items()
+
+
+def test_ignore_without_a_window_offers_no_switch_button() -> None:
+    out = flow(replace(DONE, mode="file", found_placement="ignore", unlocked=3))
+    assert not [a for a in stage(out, "place")["actions"] if a["kind"] == "ui"]
+
+
+def test_ignore_with_every_part_locked_has_nothing_to_place() -> None:
+    out = flow(replace(DONE, found_placement="ignore", unlocked=0))
+    assert stage(out, "place")["status"] == "done"
+    assert out["found_placement"] == "ignore"
+
+
+def test_ignore_counts_the_unlocked_parts_for_the_assemble_stage() -> None:
+    placed = replace(DONE, outline=True, off_board=(), movable=0, found_placement="ignore", unlocked=120)
+    asm = stage(flow(placed), "assemble")
+    assert asm["status"] == "todo" and "120 movable parts" in asm["summary"]
+    assert "placement untrusted" in asm["summary"]
+    kept = stage(flow(replace(placed, found_placement="keep")), "assemble")
+    assert kept["status"] == "optional"  # a placed board is not assembled in steps
+
+
+def test_ignore_says_it_overrides_a_trusted_plan() -> None:
+    plan = AssemblyInputs(path="a.yaml", exists=True, counts={"todo": 3, "placed": 1}, placement="trusted")
+    fi = replace(DONE, found_placement="ignore", unlocked=120, assembly=plan)
+    assert "overrides the plan's placement (trusted)" in stage(flow(fi), "assemble")["summary"]
+    untrusted = replace(plan, placement="untrusted")
+    assert "overrides" not in stage(flow(replace(fi, assembly=untrusted)), "assemble")["summary"]
+    assert (
+        "overrides"
+        not in stage(flow(replace(fi, found_placement="keep", assembly=plan)), "assemble")["summary"]
+    )

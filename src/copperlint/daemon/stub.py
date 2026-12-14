@@ -332,6 +332,9 @@ class StubSession:
     def resume_agents(self) -> JsonDict:
         _nope("resume")
 
+    def held_parts(self) -> JsonDict:
+        _nope("holds")
+
     def release_hold(self, ids: Sequence[str]) -> JsonDict:
         _nope("holds")
 

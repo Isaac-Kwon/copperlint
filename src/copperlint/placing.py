@@ -42,9 +42,12 @@ DEFAULT_TIME_CAP_S: Final = 120
 """Wall-time cap of a placer job started from MCP or the chat (the config field is unset elsewhere)."""
 
 
-def choose_mode(movable: int, off_board: int) -> tuple[str, str]:
-    """``(mode, reason)`` for a placer run that was not given a mode: scratch when more than half of the
-    movable parts lie outside the board outline, else improve."""
+def choose_mode(movable: int, off_board: int, found_ignored: bool = False) -> tuple[str, str]:
+    """``(mode, reason)`` for a placer run that was not given a mode: scratch when the person switched on
+    ``found_placement: ignore`` (the positions found carry no intent), or when more than half of the movable
+    parts lie outside the board outline, else improve."""
+    if found_ignored:
+        return "scratch", "found_placement is ignore: the current positions carry no intent"
     if movable > 0 and off_board * 2 > movable:
         return "scratch", f"{off_board} of {movable} movable parts lie outside the board outline"
     return "improve", f"{off_board} of {movable} movable parts lie outside the board outline"

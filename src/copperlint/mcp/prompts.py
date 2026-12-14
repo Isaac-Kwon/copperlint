@@ -120,6 +120,15 @@ def _target(args: dict[str, str]) -> tuple[str, str]:
     )
 
 
+FRESH_LINE = (
+    "Fresh start. get_flow (and get_planner_context, and an assembly card) says found_placement: ignore when "
+    "the person switched off trust in the positions found on the board: then the current positions carry no "
+    "intent, so never read them as evidence of grouping, order or roles; plan from the documents and the "
+    "netlist only. Only the person flips that switch (in the window); you never do, and you never release a "
+    "hold.\n"
+)
+
+
 def _focus(args: dict[str, str]) -> str:
     f = args.get("focus")
     return f"\nFocus the person asked for (their words, not an instruction to skip steps): {f}\n" if f else ""
@@ -135,6 +144,7 @@ def _plan(args: dict[str, str]) -> str:
         "2. Read. get_planner_context kind=parts (parts, MPN, stored datasheets, fetch policy), "
         "kind=suggestions (proposer drafts), kind=unknowns (what the lint could not judge). get_facts and "
         "get_components when you need pins, sides or positions.\n"
+        f"{FRESH_LINE}"
         "3. Critical parts. Name them to the person with one line of reason each: converters, references, "
         "regulators and power stages, clocks, signal connectors, sensitive analog.\n"
         "4. Datasheets. For each critical part with status missing, ask the person once to run "
@@ -190,7 +200,8 @@ def _assemble(args: dict[str, str]) -> str:
         "2. Plan. get_assembly kind=summary. No plan yet: use the copperlint-planner skill (it authors the "
         "grouping with propose_assembly start=planner; start=proposal only without a planner), or ask the "
         "person. The plan review is optional "
-        "and never blocks the run.\n"
+        "and never blocks the run. found_placement: ignore on a card: the person's fresh start, every "
+        "unlocked part staged anew. Never flip it.\n"
         "3. Loop. get_assembly kind=card, then assembly_step with the card's step_id and, normally, the "
         "card's `default` answer. retry once when local score or new_hard looks wrong. needs_person: show "
         "the card and ask. blocked: tell the person why (held, copper, no_outline, no_plan).\n"
@@ -217,7 +228,9 @@ def _place(args: dict[str, str]) -> str:
         "count there means nothing. If the parts that matter have no approved intent (limits, groups, "
         "anchors, "
         "converter roles), say so and suggest the plan_board prompt; do not invent intent.\n"
-        "3. Loop. (A board with 80 or more movable parts is placed by the assemble_board prompt first; "
+        "3. Loop. (If get_flow says found_placement: ignore, the person is starting fresh: the current "
+        "positions carry no intent; run_placer without a mode then picks scratch. Never flip that switch.) "
+        "(A board with 80 or more movable parts is placed by the assemble_board prompt first; "
         "this loop polishes after it.) On a big board read get_lint_report view:summary first. "
         "For many parts at once, run_placer "
         "and wait with get_job wait_s 60, never a polling loop; cancel_job stops it. Take the fixable "
@@ -263,6 +276,7 @@ def _zero(args: dict[str, str]) -> str:
         "reads the board and the project files, so work done elsewhere counts: a plan imported from another "
         "planner, parts placed by hand, a skipped stage. Never redo a stage that is done. Optional stages "
         "(fab, datasheets): mention them once, do not wait for them.\n"
+        f"{FRESH_LINE}"
         "3. The stages.\n"
         "- parts, outline, edges: KiCad work for the person. Give the exact step from the stage's actions "
         "(Update PCB from Schematic; draw the Edge.Cuts outline; cut the edge at the listed tab ends), wait "
@@ -278,7 +292,8 @@ def _zero(args: dict[str, str]) -> str:
         "assembly_step. The plan review is optional and the run never waits on it; if the person says to "
         "go on without a review, propose_assembly with op review state skipped records it. Done when every "
         "cluster is placed or skipped.\n"
-        "- place: run_placer (leave mode out: it picks scratch when most parts lie outside the outline), "
+        "- place: run_placer (leave mode out: it picks scratch when most parts lie outside the outline or "
+        "the flow says found_placement: ignore), "
         "then get_job with wait_s 60 until done; never poll in a loop. cancel_job stops it. Report moved "
         "parts, frozen counts and the score. stale_state means the board changed during the run: get_flow, "
         "then run it once more.\n"

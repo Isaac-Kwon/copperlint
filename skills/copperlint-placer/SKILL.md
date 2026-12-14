@@ -27,7 +27,8 @@ invent requirements: you move parts until the report is better, in small undoabl
    SOFT by cost. Note the score key `(hard, hard_magnitude_mm, soft_cost)` and the `state_hash`.
 3. **Prefer one deterministic call for many parts.** If the board is far from placed (many HARD-OUTLINE or
    HARD-OVERLAP, parts off the outline, a stripped board), start with `run_placer {mode: "scratch"}` (or no `mode`: it picks
-   scratch when most parts lie outside the outline) and wait with `get_job {wait_s: 60}`, never a polling loop;
+   scratch when most parts lie outside the outline, or when `get_flow` says `found_placement: ignore`: the
+   person is starting fresh and the current positions carry no intent) and wait with `get_job {wait_s: 60}`, never a polling loop;
    `cancel_job` stops it; it lands as one undoable step. Use `mode: "improve"` on a placed board. Then polish by hand. For
    a handful of findings, hand steps are cheaper and keep your changes small. The whole schematic-to-board
    sequence is the `copperlint-flow` skill.
