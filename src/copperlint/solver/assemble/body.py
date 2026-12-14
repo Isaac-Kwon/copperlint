@@ -34,6 +34,8 @@ from copperlint.core.geometry import rotate
 from copperlint.core.model import BoardStatic, Outline, Placement, Polygon, Routing
 from copperlint.core.units import FULL_TURN_MDEG
 from copperlint.rules.base import Move
+from copperlint.rules.builtin._extent import cover, cover_area
+from copperlint.rules.builtin._soft_common import off_board, outline_index, polygon_box
 from copperlint.rules.builtin.hard_anchor import parse_anchors
 from copperlint.rules.registry import RuleSet
 from copperlint.solver.actions import dfa_base_gap
@@ -46,7 +48,7 @@ from copperlint.solver.assemble.routed import (
 )
 from copperlint.solver.evaluate import HardFindings, Key, Pose
 from copperlint.solver.place.config import PlaceConfig
-from copperlint.solver.place.constraints import grid_of
+from copperlint.solver.place.constraints import grid_of, mechanical_rows
 from copperlint.solver.place.fence import FenceSpec, box_in, clip_box, poly_box, rect_of
 from copperlint.solver.place.geom import Box, Shapes, boxes_overlap, outline_box
 from copperlint.solver.place.objective import Objective
@@ -99,7 +101,8 @@ class BodyRequest:
     body: ChildBody
     region: Region | None
     near_rows: tuple[int, ...]
-    """Placed parts or bodies connected to the body by a signal net: abutting sites go beside each."""
+    """Parts on the board the body is tied to: abutting sites go beside each. With none, the lattice sites are
+    tried nearest the parts on the board first."""
     k: int = 3
     sites_max: int = 400
     settle_budget: int = 3000
@@ -279,6 +282,7 @@ def _sites(
     req: BodyRequest,
     static: BoardStatic,
     placement: Placement,
+    facts: Mapping[str, Any],
 ) -> list[tuple[Frame, str | None]]:
     body = req.body
     sides = {r: int(placement.side[r]) for r in body.rows}
@@ -371,9 +375,44 @@ def _sites(
         if len({f for f, _ in lattice} - seen) + len(out) <= req.sites_max or stride > 1 << 40:
             break
         stride *= 2
+    if not req.near_rows:
+        cx, cy = _centroid(static, placement, facts, set(body.rows))
+
+        def away(site: tuple[Frame, str | None]) -> tuple[int, int, int]:
+            (fx, fy, _), b = site[0], rel_box[site[0][2]]
+            mx, my = fx + (b[0] + b[2]) // 2, fy + (b[1] + b[3]) // 2
+            return ((mx - cx) ** 2 + (my - cy) ** 2, fy, fx)
+
+        lattice.sort(key=away)
     for frame, near in lattice:
         add(frame, near)
     return out[: req.sites_max]
+
+
+def _centroid(
+    static: BoardStatic, placement: Placement, facts: Mapping[str, Any], skip: set[int]
+) -> tuple[int, int]:
+    """Area-weighted centre of the parts on the board that are not mechanical and not in ``skip``; the centre
+    of the outline's box when there are none."""
+    ob = outline_box(placement.outline)
+    idx = outline_index(placement.outline)
+    left = skip | mechanical_rows(static, facts)
+    area = sx = sy = 0
+    for r, fp in enumerate(static.footprints):
+        if r in left:
+            continue
+        pose = (int(placement.x[r]), int(placement.y[r]), int(placement.rot[r]), int(placement.side[r]))
+        polys = cover(fp, pose)
+        if not polys or off_board(fp, pose, idx):
+            continue
+        x0, y0, x1, y1 = polygon_box(polys)
+        a = cover_area(fp)
+        area += a
+        sx += a * ((x0 + x1) // 2)
+        sy += a * ((y0 + y1) // 2)
+    if area == 0:
+        return (ob[0] + ob[2]) // 2, (ob[1] + ob[3]) // 2
+    return sx // area, sy // area
 
 
 def body_candidates(
@@ -407,7 +446,7 @@ def body_candidates(
     if pinned:
         sites: list[tuple[Frame, str | None]] = [(lead, None)]
     else:
-        sites = _sites(obj, shapes, fab, req, static, placement)
+        sites = _sites(obj, shapes, fab, req, static, placement, facts)
     # fast score of every site
     scored: list[tuple[tuple[int, int, float], int, Frame, str | None]] = []
     for order, (frame, near) in enumerate(sites):
