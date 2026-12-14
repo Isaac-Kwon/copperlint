@@ -65,6 +65,7 @@ export function createApi({ fetchImpl = (...a) => fetch(...a), getCsrf = () => n
     lock: (sid, ids) => call("POST", `${S(sid)}/lock`, { ids }),
     holds: (sid) => call("GET", `${S(sid)}/holds`),
     foundPlacement: (sid, mode, release) => call("POST", `${S(sid)}/intent/found-placement`, release?.length ? { mode, release } : { mode }),
+    clearBoard: (sid, release) => call("POST", `${S(sid)}/clear-board`, release?.length ? { release } : {}),
     release: (sid, ids) => call("POST", `${S(sid)}/holds/release`, { ids }),
     releaseAll: (sid) => call("POST", `${S(sid)}/holds/release-all`),
     bulkDecide: (sid, decision) => call("POST", `${S(sid)}/holds/bulk`, { decision }),

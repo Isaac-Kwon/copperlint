@@ -1446,11 +1446,15 @@ function freshBlock() {
   const v = freshView(S.flow);
   const btn = el("button", { type: "button", id: "fresh-switch", text: v.action, "aria-pressed": v.on ? "true" : "false" });
   btn.addEventListener("click", () => (v.on ? useCurrentPlacement() : openTool("found_placement")));
+  const clearBtn = el("button", { type: "button", id: "clear-board", text: v.clear });
+  clearBtn.addEventListener("click", () => openTool("clear_board"));
   return el("section", { class: `flow-fresh${v.on ? " on" : ""}`, id: "flow-fresh", "aria-labelledby": "fresh-title" },
     el("h3", { id: "fresh-title", text: v.title }),
     el("p", {}, el("strong", { text: v.state })),
     el("p", { class: "muted", text: v.hint }),
-    el("div", { class: "row-actions" }, btn));
+    el("div", { class: "row-actions" }, btn),
+    el("p", { class: "muted", text: v.clearHint }),
+    el("div", { class: "row-actions" }, clearBtn));
 }
 
 function renderFlow() {

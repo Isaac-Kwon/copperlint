@@ -335,6 +335,9 @@ class StubSession:
     def held_parts(self) -> JsonDict:
         _nope("holds")
 
+    def clear_board(self, release: Sequence[str], actor: str) -> JsonDict:
+        _nope("clear the board")
+
     def release_hold(self, ids: Sequence[str]) -> JsonDict:
         _nope("holds")
 

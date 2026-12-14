@@ -83,6 +83,28 @@ def test_hard_rise_at_commit_rolls_back_the_whole_transaction(tmp_path: Path) ->
     assert events(path)[-2:] == ["hard_rose", "rollback"]
 
 
+def test_a_named_reason_keeps_a_hard_rise_and_logs_it(tmp_path: Path) -> None:
+    session, _, backend, path = make(tmp_path)
+    tx = session.begin("clear")
+    tx.step(Step(transforms=(FootprintTransform(B, x=5000),), message="s1"))
+    outcome = tx.commit(allow_hard_rise="test_reason")
+    assert outcome.committed and (outcome.hard_before, outcome.hard_after) == (0, 1)
+    assert outcome.rollback is None and backend.pose(B).x == 5000
+    assert tx.state is TxState.COMMITTED
+    assert events(path)[-2:] == ["hard_rise_allowed", "commit"]
+    allowed = next(e for e in SessionLog.read(path) if e["event"] == "hard_rise_allowed")
+    assert allowed["reason"] == "test_reason" and (allowed["hard_before"], allowed["hard_after"]) == (0, 1)
+
+
+def test_an_empty_reason_or_none_is_the_ordinary_gate(tmp_path: Path) -> None:
+    for reason in (None, ""):
+        session, _, backend, _ = make(tmp_path)
+        tx = session.begin("bad")
+        tx.step(Step(transforms=(FootprintTransform(B, x=5000),), message="s1"))
+        outcome = tx.commit(allow_hard_rise=reason)
+        assert not outcome.committed and backend.pose(B).x == 100
+
+
 def test_hard_falling_or_equal_commits(tmp_path: Path) -> None:
     session, _, backend, _ = make(tmp_path, limit=50)  # B (x=100) already violates
     tx = session.begin()

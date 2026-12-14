@@ -257,6 +257,11 @@ class BoardSessionService(Protocol):
         """Session holds only; never a KiCad unlock."""
         ...
 
+    def clear_board(self, release: Sequence[str], actor: str) -> JsonDict:
+        """Move every part that may move into a grid beside the outline, as one transaction that keeps the
+        HARD rise. A person's action in the window only."""
+        ...
+
     def decide_bulk_change(self, decision: str) -> JsonDict:
         """Settle the pending bulk change (``hold`` | ``leave``). Person only; no MCP tool calls this."""
         ...
