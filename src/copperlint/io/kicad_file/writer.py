@@ -14,6 +14,10 @@ every other byte stays as it was, so ``apply_poses(text, unchanged) == text``. F
 New tracks (``add_tracks``) are inserted as ``(segment ...)`` items after the last existing track, via or arc
 (before the closing parenthesis when there is none); nothing else in the text is touched.
 
+Ground pours (``add_zones``, ``add_rule_areas``, ``add_vias``) are inserted the same way: zones and rule areas
+after the last zone, vias after the last track; ``remove_items`` takes out a pour run's own zones, rule areas
+and vias (by name prefix and uuid), whole lines, so a rerun starts from the text the run was given.
+
 Stale copper of re-placed nets is removed by ``strip_copper`` (whole lines of its tracks, vias and zone
 fills; zone outlines stay).
 
@@ -33,22 +37,33 @@ import re
 import uuid as uuidlib
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 from copperlint.core.geometry import rotate
-from copperlint.core.model import BoardStatic, Placement, Track
+from copperlint.core.model import BoardStatic, Placement, Track, Via
 from copperlint.core.units import FULL_TURN_MDEG, deg_to_mdeg, mm_to_nm
+
+if TYPE_CHECKING:
+    from copperlint.solver.pour import PourZone, SplitArea
 
 __all__ = [
     "FilePose",
+    "FileVia",
     "WriterError",
+    "add_rule_areas",
     "add_tracks",
+    "add_vias",
+    "add_zones",
     "apply_poses",
     "board_layers",
     "file_poses",
+    "file_vias",
     "format_deg",
     "format_mm",
     "lock_footprints",
+    "named_zones",
     "patch_board",
+    "remove_items",
     "split_edge_tabs",
     "strip_copper",
     "zone_clearances",
@@ -524,6 +539,197 @@ def zone_clearances(text: str) -> list[int]:
             if a and _NUMBER.match(a[0].text):
                 out.append(mm_to_nm(a[0].text))
     return out
+
+
+# --------------------------------------------------------------------------- zones, rule areas, vias
+
+
+def _pts_lines(pts: Sequence[IPt], origin: tuple[int, int], indent: str, nl: str) -> list[str]:
+    ox, oy = origin
+    xy = [f"(xy {format_mm(x + ox)} {format_mm(y + oy)})" for x, y in pts]
+    rows = [" ".join(xy[k : k + 4]) for k in range(0, len(xy), 4)]
+    return [f"{indent}(pts", *(f"{indent}\t{r}" for r in rows), f"{indent})"]
+
+
+def _insert_after(text: str, heads: Sequence[frozenset[str]], block: str, nl: str) -> str:
+    """``block`` inserted after the last top-level item of the first head set that has one, else before the
+    closing parenthesis of the board."""
+    for hs in heads:
+        found = _top_level(text, hs)
+        if found:
+            at = max(n.end for n in found)
+            return text[:at] + nl + block + text[at:]
+    close = text.rstrip().rfind(")")
+    if close < 0:
+        raise WriterError("board text has no closing parenthesis")
+    return text[:close] + block + nl + text[close:]
+
+
+_ZONE_AFTER = (frozenset({"zone"}), frozenset({"segment", "via", "arc"}))
+
+
+def add_zones(text: str, zones: Sequence[PourZone], origin: tuple[int, int] = (0, 0)) -> str:
+    """``text`` with copper ``zones`` (board-local outlines, ``origin`` added back) appended after the last
+    zone, unfilled. Every other byte stays as it was."""
+    if not zones:
+        return text
+    nl = "\r\n" if "\r\n" in text else "\n"
+    items: list[str] = []
+    for z in zones:
+        lines = [
+            "\t(zone",
+            f"\t\t(net {_quote(z.net)})",
+            f"\t\t(layer {_quote(z.layer)})",
+            f'\t\t(uuid "{z.uuid}")',
+            f"\t\t(name {_quote(z.name)})",
+            "\t\t(hatch edge 0.5)",
+        ]
+        if z.priority:
+            lines.append(f"\t\t(priority {z.priority})")
+        lines += [
+            "\t\t(connect_pads",
+            f"\t\t\t(clearance {format_mm(z.clearance)})",
+            "\t\t)",
+            f"\t\t(min_thickness {format_mm(z.min_thickness)})",
+            "\t\t(filled_areas_thickness no)",
+            "\t\t(fill",
+            f"\t\t\t(thermal_gap {format_mm(z.thermal_gap)})",
+            f"\t\t\t(thermal_bridge_width {format_mm(z.thermal_bridge)})",
+            "\t\t\t(island_removal_mode 0)",
+            "\t\t)",
+            "\t\t(polygon",
+            *_pts_lines(z.outline, origin, "\t\t\t", nl),
+            "\t\t)",
+            "\t)",
+        ]
+        items.append(nl.join(lines))
+    return _insert_after(text, _ZONE_AFTER, nl.join(items), nl)
+
+
+def add_rule_areas(text: str, areas: Sequence[SplitArea], origin: tuple[int, int] = (0, 0)) -> str:
+    """``text`` with keepout rule ``areas`` that forbid copper pour only (tracks, vias, pads and footprints
+    allowed), appended after the last zone. Every other byte stays as it was."""
+    if not areas:
+        return text
+    nl = "\r\n" if "\r\n" in text else "\n"
+    items: list[str] = []
+    for a in areas:
+        layers = " ".join(_quote(n) for n in a.layers)
+        lines = [
+            "\t(zone",
+            f"\t\t(layers {layers})",
+            f'\t\t(uuid "{a.uuid}")',
+            f"\t\t(name {_quote(a.name)})",
+            "\t\t(hatch edge 0.5)",
+            "\t\t(connect_pads",
+            "\t\t\t(clearance 0)",
+            "\t\t)",
+            "\t\t(min_thickness 0.25)",
+            "\t\t(filled_areas_thickness no)",
+            "\t\t(keepout",
+            "\t\t\t(tracks allowed)",
+            "\t\t\t(vias allowed)",
+            "\t\t\t(pads allowed)",
+            "\t\t\t(copperpour not_allowed)",
+            "\t\t\t(footprints allowed)",
+            "\t\t)",
+            "\t\t(fill",
+            "\t\t\t(thermal_gap 0.5)",
+            "\t\t\t(thermal_bridge_width 0.5)",
+            "\t\t)",
+            "\t\t(polygon",
+            *_pts_lines(a.outline, origin, "\t\t\t", nl),
+            "\t\t)",
+            "\t)",
+        ]
+        items.append(nl.join(lines))
+    return _insert_after(text, _ZONE_AFTER, nl.join(items), nl)
+
+
+def add_vias(text: str, vias: Sequence[Via], origin: tuple[int, int] = (0, 0)) -> str:
+    """``text`` with ``vias`` (board-local frame) appended after the last track, via or arc. A via needs a
+    net and a uuid. Every other byte stays as it was."""
+    if not vias:
+        return text
+    nl = "\r\n" if "\r\n" in text else "\n"
+    ox, oy = origin
+    items: list[str] = []
+    for v in vias:
+        if v.net is None or v.uuid is None:
+            raise WriterError("a new via needs a net and a uuid")
+        lines = (
+            "\t(via",
+            f"\t\t(at {format_mm(v.at[0] + ox)} {format_mm(v.at[1] + oy)})",
+            f"\t\t(size {format_mm(v.size)})",
+            f"\t\t(drill {format_mm(v.drill)})",
+            f"\t\t(layers {_quote(v.layers[0])} {_quote(v.layers[1])})",
+            f"\t\t(net {_quote(v.net)})",
+            f'\t\t(uuid "{v.uuid}")',
+            "\t)",
+        )
+        items.append(nl.join(lines))
+    return _insert_after(text, (frozenset({"segment", "via", "arc"}),), nl.join(items), nl)
+
+
+@dataclass(frozen=True, slots=True)
+class FileVia:
+    """A via as written in the file: KiCad board coordinates (nm), net name and uuid."""
+
+    at: IPt
+    net: str | None
+    uuid: str | None
+
+
+def _name_of(node: _List) -> str:
+    n = node.find("name")
+    a = n.atoms() if n is not None else []
+    return a[0].value if a else ""
+
+
+def named_zones(text: str, prefix: str) -> list[tuple[str, bool]]:
+    """``(name, is rule area)`` of every top-level zone whose name starts with ``prefix``, in file order."""
+    return [
+        (_name_of(z), z.find("keepout") is not None)
+        for z in _top_level(text, frozenset({"zone"}))
+        if _name_of(z).startswith(prefix)
+    ]
+
+
+def file_vias(text: str) -> list[FileVia]:
+    """Every top-level via with its position, net and uuid, in file order."""
+    table = _net_table(text)
+    out: list[FileVia] = []
+    for v in _top_level(text, frozenset({"via"})):
+        at = _pt(v.find("at"))
+        if at is not None:
+            out.append(FileVia(at, _net_of(v, table), _uuid(v)))
+    return out
+
+
+def remove_items(
+    text: str, *, zone_prefix: str, area_prefix: str, via_uuids: Collection[str]
+) -> tuple[str, dict[str, int]]:
+    """``text`` without the copper zones named ``zone_prefix*``, the rule areas named ``area_prefix*`` and
+    the vias whose uuid is in ``via_uuids`` (whole lines). Returns the text and the counts
+    ``{"zones", "rule_areas", "vias"}``. Every other byte stays as it was."""
+    wanted = set(via_uuids)
+    edits: list[tuple[int, int]] = []
+    counts = {"zones": 0, "rule_areas": 0, "vias": 0}
+    for node in _top_level(text, frozenset({"zone", "via"})):
+        if node.head == "via":
+            if _uuid(node) in wanted:
+                edits.append(_line_span(text, node))
+                counts["vias"] += 1
+            continue
+        name = _name_of(node)
+        if node.find("keepout") is not None:
+            if name.startswith(area_prefix):
+                edits.append(_line_span(text, node))
+                counts["rule_areas"] += 1
+        elif name.startswith(zone_prefix):
+            edits.append(_line_span(text, node))
+            counts["zones"] += 1
+    return _apply_edits(text, [(a, b, "") for a, b in edits]), counts
 
 
 # --------------------------------------------------------------------------- edge tabs

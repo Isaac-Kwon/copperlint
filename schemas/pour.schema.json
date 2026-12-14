@@ -1,0 +1,243 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://isaac-kwon.github.io/copperlint/schemas/pour@0.json",
+  "title": "copperlint ground pour result",
+  "description": "Result of one `copperlint pour` run. Version @0 may change until the contracts freeze at @1. Split like the report: `envelope` (time, wall clock, tool, body hash; never compared) and `body` (byte-identical for the same board, nets and options, except the `kicad_version` fields of `refill` and `drc`). Positions are KiCad board coordinates (y down), mm. Every item listed under zones, rule_areas and vias was written into the copy; the input board is never written.",
+  "type": "object",
+  "required": ["schema", "envelope", "body"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"const": "copperlint/pour@0"},
+    "envelope": {
+      "type": "object",
+      "required": ["generated_at", "tool", "body_hash"],
+      "additionalProperties": false,
+      "properties": {
+        "generated_at": {"type": "string", "format": "date-time"},
+        "wall_s": {"type": "number", "minimum": 0},
+        "tool": {
+          "type": "object",
+          "required": ["name", "version"],
+          "additionalProperties": false,
+          "properties": {"name": {"const": "copperlint"}, "version": {"type": "string"}}
+        },
+        "body_hash": {"$ref": "#/$defs/hash"}
+      }
+    },
+    "body": {
+      "type": "object",
+      "required": [
+        "input_hash", "nets", "layers", "policy", "zones", "rule_areas", "partitions", "vias", "stitching",
+        "refill", "replaced", "rules", "lint", "notes"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "input_hash": {"$ref": "#/$defs/hash"},
+        "nets": {"type": "array", "minItems": 1, "items": {"type": "string"}, "description": "Nets named on the command line; the first one that is not a partition's own ground net gets the board zones."},
+        "layers": {"type": "array", "items": {"type": "string"}, "description": "Pour layers, in stack order."},
+        "policy": {
+          "type": "object",
+          "required": ["requested", "used"],
+          "additionalProperties": false,
+          "properties": {
+            "requested": {"enum": ["auto", "solid", "split"]},
+            "used": {"enum": ["solid", "split"]}
+          }
+        },
+        "zones": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "uuid", "net", "layer", "priority", "kind", "points"],
+            "additionalProperties": false,
+            "properties": {
+              "name": {"type": "string", "pattern": "^copperlint:pour:"},
+              "uuid": {"type": "string"},
+              "net": {"type": "string"},
+              "layer": {"type": "string"},
+              "priority": {"type": "integer", "minimum": 0},
+              "kind": {"enum": ["board", "region"], "description": "board: the outer outline; region: a partition's region for its own ground net."},
+              "partition": {"type": "string"},
+              "points": {"type": "integer", "minimum": 3}
+            }
+          }
+        },
+        "rule_areas": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "uuid", "partition", "layers", "outline_mm"],
+            "additionalProperties": false,
+            "properties": {
+              "name": {"type": "string", "pattern": "^copperlint:split:"},
+              "uuid": {"type": "string"},
+              "partition": {"type": "string"},
+              "layers": {"type": "array", "items": {"type": "string"}},
+              "outline_mm": {"type": "array", "minItems": 3, "items": {"$ref": "#/$defs/point"}}
+            }
+          }
+        },
+        "partitions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "kind", "ground_policy", "region_source", "bridges"],
+            "additionalProperties": false,
+            "properties": {
+              "id": {"type": "string"},
+              "kind": {"type": "string"},
+              "ground_policy": {"enum": ["split_at_boundary", "solid_partitioned"]},
+              "region_source": {"enum": ["region_mm", "courtyards"]},
+              "bridges": {"type": "array", "items": {"type": "string"}, "description": "Boundary parts whose courtyard (grown by the bridge margin) keeps the split open."},
+              "own_net": {"type": "string"}
+            }
+          }
+        },
+        "vias": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["uuid", "xy_mm", "kind"],
+            "additionalProperties": false,
+            "properties": {
+              "uuid": {"type": "string", "description": "uuid5 of (copperlint:stitch, net, x, y)."},
+              "xy_mm": {"$ref": "#/$defs/point"},
+              "kind": {"enum": ["grid", "fence"]}
+            }
+          }
+        },
+        "stitching": {
+          "type": "object",
+          "required": ["state", "pitch_mm", "via"],
+          "additionalProperties": false,
+          "properties": {
+            "state": {"enum": ["placed", "skipped", "off"]},
+            "reason": {"type": "string"},
+            "pitch_mm": {"type": "number"},
+            "via": {
+              "type": "object",
+              "required": ["size_mm", "drill_mm", "source"],
+              "additionalProperties": false,
+              "properties": {
+                "size_mm": {"type": "number"},
+                "drill_mm": {"type": "number"},
+                "source": {"enum": ["netclass", "default"]}
+              }
+            },
+            "fence": {
+              "type": "object",
+              "required": ["pitch_mm", "max_freq_mhz", "band_mm", "inset_mm"],
+              "additionalProperties": false,
+              "properties": {
+                "pitch_mm": {"type": "number"},
+                "max_freq_mhz": {"type": "number"},
+                "band_mm": {"type": "number"},
+                "inset_mm": {"type": "number"}
+              }
+            },
+            "candidates": {"type": "object", "additionalProperties": {"type": "integer"}},
+            "placed": {
+              "type": "object",
+              "required": ["grid", "fence"],
+              "additionalProperties": false,
+              "properties": {"grid": {"type": "integer"}, "fence": {"type": "integer"}}
+            },
+            "rejected": {"type": "object", "additionalProperties": {"type": "integer"}, "description": "Reason -> count over all candidates."}
+          }
+        },
+        "refill": {
+          "type": "object",
+          "required": ["state", "runs"],
+          "additionalProperties": false,
+          "properties": {
+            "state": {"enum": ["refilled", "not_refilled"]},
+            "runs": {"type": "integer", "minimum": 0},
+            "reason": {"type": "string"},
+            "kicad_version": {"type": "string"}
+          }
+        },
+        "replaced": {
+          "type": "object",
+          "required": ["zones", "rule_areas", "vias"],
+          "additionalProperties": false,
+          "description": "Items of an earlier run removed by --replace.",
+          "properties": {
+            "zones": {"type": "integer", "minimum": 0},
+            "rule_areas": {"type": "integer", "minimum": 0},
+            "vias": {"type": "integer", "minimum": 0}
+          }
+        },
+        "rules": {
+          "type": "object",
+          "required": [
+            "clearance_mm", "min_thickness_mm", "thermal_gap_mm", "thermal_bridge_width_mm", "edge_clearance_mm",
+            "hole_clearance_mm", "split_gap_mm", "bridge_margin_mm"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "clearance_mm": {"type": "number"},
+            "min_thickness_mm": {"type": "number"},
+            "thermal_gap_mm": {"type": "number"},
+            "thermal_bridge_width_mm": {"type": "number"},
+            "edge_clearance_mm": {"type": "number"},
+            "hole_clearance_mm": {"type": "number"},
+            "split_gap_mm": {"type": "number"},
+            "bridge_margin_mm": {"type": "number"}
+          }
+        },
+        "lint": {
+          "type": "object",
+          "required": ["before", "after", "not_registered"],
+          "additionalProperties": false,
+          "properties": {
+            "before": {"$ref": "#/$defs/lint"},
+            "after": {"$ref": "#/$defs/lint"},
+            "not_registered": {"type": "array", "items": {"type": "string"}, "description": "Ground-plane rule ids this build does not have."}
+          }
+        },
+        "drc": {
+          "type": "object",
+          "description": "kicad-cli DRC of the copy against the input refilled the same way (only when the copy was refilled).",
+          "required": ["before", "after", "changed_types", "findings_on_new_tracks", "worse_types", "clean"],
+          "properties": {
+            "before": {"type": "object", "additionalProperties": {"type": "integer"}},
+            "after": {"type": "object", "additionalProperties": {"type": "integer"}},
+            "changed_types": {"type": "object"},
+            "findings_on_new_tracks": {"type": "array", "description": "Findings that involve a new zone, rule area or via."},
+            "worse_types": {"type": "array", "items": {"type": "string"}},
+            "clean": {"type": "boolean"},
+            "kicad_version": {"type": "string"}
+          }
+        },
+        "notes": {"type": "array", "items": {"type": "string"}}
+      }
+    }
+  },
+  "$defs": {
+    "hash": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "point": {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2},
+    "lint": {
+      "type": "object",
+      "required": ["hard", "soft_cost", "rules", "state_hash"],
+      "additionalProperties": false,
+      "properties": {
+        "hard": {"type": "integer"},
+        "soft_cost": {"type": "number"},
+        "state_hash": {"$ref": "#/$defs/hash"},
+        "rules": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "required": ["status", "findings", "unknowns"],
+            "additionalProperties": false,
+            "properties": {
+              "status": {"type": "string"},
+              "findings": {"type": "integer", "minimum": 0},
+              "unknowns": {"type": "integer", "minimum": 0}
+            }
+          }
+        }
+      }
+    }
+  }
+}

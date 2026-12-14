@@ -59,6 +59,8 @@ WIRE_SCHEMA: Final = "copperlint/wire@0"
 TOPO_RULE: Final = "PROX-DECAP-TOPO"
 DRC_TIMEOUT_S: Final = 600.0
 RATSNEST: Final = "unconnected_items"
+NOT_REFILLED: Final = "zone fills are not refilled"
+REFILL_MISSING: Final = "kicad-cli not found"
 
 __all__ = [
     "WIRE_SCHEMA",
@@ -332,7 +334,7 @@ def build_body(
             f"{plan.unfilled_zones} zone(s) are not filled in the file; their later fill is not checked"
         )
     if plan.tracks:
-        notes.append("zone fills are not refilled: refill the copy in KiCad before manufacturing")
+        notes.append(f"{NOT_REFILLED}: refill the copy in KiCad before manufacturing")
     return {
         "input_hash": board_text_hash,
         "groups": [
@@ -383,8 +385,10 @@ def wire_board(
     overwrite_copy: bool = False,
     lint_after: bool = False,
     verify_drc: bool = False,
+    refill: bool = False,
 ) -> WireOutcome:
-    """Wire the selected groups of ``board`` and write the copy ``out`` plus a result file."""
+    """Wire the selected groups of ``board`` and write the copy ``out`` plus a result file. ``refill``: the
+    copy's zones are refilled by kicad-cli (on copperlint's own temporary copy) before it is written."""
     check_output_path(board, out, overwrite_copy)
     text, read = _load_text_and_board(board)
     raw = board.read_bytes().decode("utf-8")
@@ -400,6 +404,8 @@ def wire_board(
     wall = time.monotonic() - t0
     patched = add_tracks(raw, plan.tracks, static.origin)
     body = build_body(static, plan, chosen, rules, text_hash(raw))
+    if refill:
+        patched = _refill(patched, project, body["notes"])
     if lint_after:
         body["lint_before"] = _lint_rule(static, placement, routing, intent_doc, fab_doc, facts)
         from copperlint.io.kicad_file.reader import parse_board
@@ -428,6 +434,23 @@ def wire_board(
     rp = result_path if result_path is not None else out.with_name(out.name + ".wire.json")
     rp.write_text(json.dumps(doc, sort_keys=True, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     return WireOutcome(doc, out, rp, patched, plan)
+
+
+def _refill(text: str, project: dict[str, Any] | None, notes: list[str]) -> str:
+    """``text`` refilled by kicad-cli; ``notes`` says so (or why not: kicad-cli is missing)."""
+    try:
+        cli = KicadCli()
+    except KicadCliError:
+        notes.append(f"{REFILL_MISSING}: the copy is not refilled")
+        return text
+    try:
+        out = cli.refill(text, project_json=minimal_project_json(project), timeout_s=DRC_TIMEOUT_S)
+        version = cli.version()
+    except KicadCliError as exc:
+        raise PipelineError(str(exc)) from exc
+    notes[:] = [n for n in notes if not n.startswith(NOT_REFILLED)]
+    notes.append(f"refilled with kicad-cli {version}")
+    return out
 
 
 def text_hash(text: str) -> str:
