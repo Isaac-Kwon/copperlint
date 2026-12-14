@@ -26,6 +26,10 @@
       "policy": {
         "source": "fab profile via_in_pad.policy; 'forbidden' when the profile has none",
         "value": "fab"
+      },
+      "required": {
+        "source": "via-in-pad required by the part's datasheet; an approved limit with a citation sets it",
+        "value": false
       }
     },
     "status": "ran",
