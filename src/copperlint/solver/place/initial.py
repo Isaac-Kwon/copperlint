@@ -73,7 +73,7 @@ def _units(obj: Objective, cons: Constraints, groups: Sequence[Group]) -> list[t
     in_group: set[int] = set()
     units: list[tuple[int, tuple[int, ...]]] = []
     for g in groups:
-        if any(cons.frozen(r) for r in g.members) or any(r in in_group for r in g.members):
+        if any(cons.frozen(r) or r in cons.slide or r in in_group for r in g.members):
             continue
         units.append((g.lead, g.members))
         in_group.update(g.members)
@@ -149,12 +149,15 @@ def quadratic_targets(
             sy += 0.01 * cy
             sw += 0.01
             pos[ui][0], pos[ui][1] = sx / sw, sy / sw
+            s = cons.slide.get(units[ui][0])
+            if s is not None:
+                pos[ui][s[0]] = float(s[1])
     out: dict[int, tuple[int, int]] = {}
     lo_x, lo_y, hi_x, hi_y = ob
     for ui, (lead, _) in enumerate(units):
         x = min(max(round(pos[ui][0]), lo_x), hi_x)
         y = min(max(round(pos[ui][1]), lo_y), hi_y)
-        out[lead] = (cons.snap_x(x), cons.snap_y(y))
+        out[lead] = cons.project(lead, cons.snap_x(x), cons.snap_y(y))
     return out
 
 

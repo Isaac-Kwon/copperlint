@@ -61,6 +61,34 @@ def test_position_is_in_file_frame_and_uses_origin() -> None:
     assert "(105, 53) mm" in RULE.hint(v)
 
 
+@pytest.mark.parametrize("edge", ["N", "S", "E", "W"])
+def test_edge_with_position_splits_the_two_coordinates(edge: str) -> None:
+    half = MM // 2
+    flush = {"N": (3 * MM, half), "S": (3 * MM, 10 * MM - half)}
+    flush |= {"W": (half, 3 * MM), "E": (10 * MM - half, 3 * MM)}
+    along_x = edge in ("N", "S")
+    inward = 1 if edge in ("N", "W") else -1
+    # the across value of the position is wrong on purpose: it is not used
+    intent = anchor(edge=edge, at_mm=[3, 7] if along_x else [7, 3])
+    x, y = flush[edge]
+
+    def found(along: int, across: int) -> list:
+        dx, dy = (along, inward * across) if along_x else (inward * across, along)
+        static, placement, _ = build([Part("A", x=x + dx, y=y + dy)], BOARD)
+        return run(RULE, static, placement, intent)[0]
+
+    assert found(0, 0) == []
+    (v,) = found(0, 300_000)
+    assert (v.discriminator, v.magnitude) == ("E1/edge", 300_000 - TOL)
+    (v,) = found(300_000, 0)
+    assert (v.discriminator, v.magnitude, v.measured) == ("E1/pos", 300_000 - TOL, 300_000)
+    (f,) = RULE.fix_actions(v)
+    want = (3.0, y / MM) if along_x else (x / MM, 3.0)
+    assert (f.args["x_mm"], f.args["y_mm"]) == want
+    assert f"0.3 mm along the {edge} edge" in RULE.hint(v)
+    assert f"({'x' if along_x else 'y'} 3 mm)" in RULE.hint(v)
+
+
 def test_tolerance_from_entry() -> None:
     static, placement, _ = build([Part("A", x=3 * MM + 200_000, y=4 * MM)], BOARD)
     assert run(RULE, static, placement, anchor(at_mm=[3, 4], tolerance_mm=0.2))[0] == []

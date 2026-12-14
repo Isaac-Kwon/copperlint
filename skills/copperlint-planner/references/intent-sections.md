@@ -9,7 +9,7 @@ or constraint names, so a changed part makes the entry stale). Do not write thos
 | Section | Use for | Key fields |
 | --- | --- | --- |
 | `groups` | parts that move together: a regulator with its capacitors, a crystal with its load capacitors | `components`, `lead`, `allowed_rot_deg` |
-| `anchors` | a part fixed on an edge or position: connectors, mounting holes | `component`, `edge` (N/S/E/W), `at_mm`, `rot_deg`, `side`, `overhang_mm`, `external` |
+| `anchors` | a part fixed on an edge or position: connectors, mounting holes | `component`, `edge` (N/S/E/W), `at_mm`, `rot_deg`, `side`, `overhang_mm`, `external`; with `edge`, `at_mm` sets the position along the edge only |
 | `partitions`, `keepouts` | areas for domains; areas a class of part must stay out of | see schema |
 | `limits` | one rule parameter for one part, pin, net, pair or entry | `rule`, `param`, `value`, `on`, `citations` |
 | `constraints` | a requirement no named rule states | `kind`, `purpose`, kind fields, `citations` |
