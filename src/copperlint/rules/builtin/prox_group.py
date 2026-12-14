@@ -30,7 +30,7 @@ from copperlint.rules.base import (
     Violation,
 )
 from copperlint.rules.builtin._extent import cover, cover_area, hull_area, hull_points
-from copperlint.rules.builtin._intent import approved
+from copperlint.rules.builtin._intent import approved, as_map
 from copperlint.rules.builtin._prox import as_list
 from copperlint.rules.builtin._soft_common import Pose, poses
 from copperlint.rules.params import group_key, with_overrides
@@ -40,6 +40,9 @@ from copperlint.rules.tokens import resolve_token
 RULE_ID = "PROX-GROUP"
 SECTION = "groups"
 PPM = 1_000_000
+PLAN_SPREAD_RATIO = 2.5
+"""Default for a group an approved plan made: IC + decaps p50 2.09 (Q-085). The mined sheet and board groups
+keep the declared default (``PARAMS``)."""
 
 PARAMS: Mapping[str, Param] = {
     "max_spread_ratio": Param(
@@ -83,6 +86,11 @@ class _State(RuleState):
     weight: float
 
 
+def _from_plan(entry: Mapping[str, Any]) -> bool:
+    """True for a group a plan approved. The miner's sheet and board groups carry ``provenance.by: auto``."""
+    return as_map(entry.get("provenance")).get("by") != "auto"
+
+
 def _groups(static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext, record: bool) -> list[_Group]:
     ctx = with_overrides(ctx, static, intent, PARAMS)
     out: list[_Group] = []
@@ -101,7 +109,8 @@ def _groups(static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext, re
             if record and len(rows) >= 2:
                 ctx.unknown("courtyard_missing", f"group {gid}: no member has a courtyard or pads")
             continue
-        ref = ctx.limit_for("max_spread_ratio", PARAMS, (group_key(f"{SECTION}/{gid}"),))
+        fallback = Limit("max_spread_ratio", PLAN_SPREAD_RATIO, "default") if _from_plan(entry) else None
+        ref = ctx.limit_for("max_spread_ratio", PARAMS, (group_key(f"{SECTION}/{gid}"),), fallback=fallback)
         ppm = round(float(ref.value) * PPM)
         out.append(_Group(gid, tuple(sorted(rows)), base, div_round(base * ppm, PPM), ref))
     return out
