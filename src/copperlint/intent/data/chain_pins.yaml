@@ -1,0 +1,8 @@
+# Pin-name pairs of a daisy chain: the output of one part feeds the input of the next. Read by the layout
+# pattern detector only. A pin function matches without regard to case, "~{}" marks and the "_<pad>" suffix
+# KiCad adds; a trailing number (DOUT2 -> DIN2) must be the same on both sides. (heuristic)
+pairs:
+  - [DOUT, DIN]
+  - [SDO, SDI]
+  - [DO, DI]
+  - [CASCADE_OUT, CASCADE_IN]

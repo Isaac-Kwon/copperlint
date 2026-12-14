@@ -31,6 +31,12 @@ invent requirements: you move parts until the report is better, in small undoabl
    `cancel_job` stops it; it lands as one undoable step. Use `mode: "improve"` on a placed board. Then polish by hand. For
    a handful of findings, hand steps are cheaper and keep your changes small. The whole schematic-to-board
    sequence is the `copperlint-flow` skill.
+   **Repeated channels** (approved `layout_patterns` entries): place the reference channel first (by hand
+   or `run_placer {scope: {refs}}`), then `apply_actions {actions: [{tool: "apply_pattern", args: {entry}}],
+   dry_run: true}`, read `resolved[].pattern.skipped` (locked, held and HARD-conflicting parts stay), apply,
+   and finish with `run_placer`: `patterns: "rigid"` (default) moves an array or mirror already in shape as
+   one body; `"off"` frees its parts. `channels` limits the call; `conflict: "move"` leaves HARD clashes to
+   the gate. A dry run also previews a proposed entry; applying one needs a person's approval.
 4. **Preview.** Pass a fix entry (or a `group_fixes` entry) unchanged to `apply_actions {actions, dry_run: true}`;
    a dry run changes nothing. Fix entries marked `executable: false` are not actions. Read `delta`, `improves`, `would_raise_hard`, `legalise_failed_refs`
    and the `violations.new` list: a step that fixes one finding and creates three is not progress.

@@ -1,0 +1,14 @@
+{
+  "by_rule": null,
+  "rule": "PAT-ORDER",
+  "ruleset_entry": {
+    "params": {},
+    "priority": "P3",
+    "reason": "no approved layout_patterns array entry with a lattice or an order_from direction",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 1.0
+  },
+  "violations": []
+}

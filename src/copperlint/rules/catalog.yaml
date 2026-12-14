@@ -103,21 +103,21 @@ rules:
   - {id: MEANDER-UNMATCHED, tier: SOFT, stage: routing, milestone: M4, status: implemented}
   - {id: HV-SPACE, tier: SOFT, stage: both, milestone: M4, status: implemented}
   # layout pattern: identical channels of an array or mirror
-  - {id: SYM-CHANNEL, tier: SOFT, stage: both, milestone: M5, status: planned}
+  - {id: SYM-CHANNEL, tier: SOFT, stage: both, milestone: M5, status: implemented}
   # layout pattern: channels on the lattice or mirror axis
-  - {id: PAT-GRID, tier: SOFT, stage: placement, milestone: M5, status: planned}
+  - {id: PAT-GRID, tier: SOFT, stage: placement, milestone: M5, status: implemented}
   # layout pattern: channel blocks do not interleave
-  - {id: PAT-BLOCK, tier: SOFT, stage: placement, milestone: M5, status: planned}
+  - {id: PAT-BLOCK, tier: SOFT, stage: placement, milestone: M5, status: implemented}
   # layout pattern: channels in traversal order
-  - {id: PAT-ORDER, tier: SOFT, stage: placement, milestone: M5, status: planned}
+  - {id: PAT-ORDER, tier: SOFT, stage: placement, milestone: M5, status: implemented}
   # layout pattern: even, forward hops of a daisy chain
-  - {id: CHAIN-HOP, tier: SOFT, stage: placement, milestone: M5, status: planned}
+  - {id: CHAIN-HOP, tier: SOFT, stage: placement, milestone: M5, status: implemented}
   # layout pattern: resistor bank in source pin order
-  - {id: BANK-CROSS, tier: SOFT, stage: placement, milestone: M5, status: planned}
+  - {id: BANK-CROSS, tier: SOFT, stage: placement, milestone: M5, status: implemented}
   # layout pattern: connector rail pitch and alignment
-  - {id: EDGE-PITCH, tier: SOFT, stage: placement, milestone: M5, status: planned}
+  - {id: EDGE-PITCH, tier: SOFT, stage: placement, milestone: M5, status: implemented}
   # layout pattern: stages progress in the signal direction
-  - {id: FLOW, tier: SOFT, stage: placement, milestone: M5, status: planned}
+  - {id: FLOW, tier: SOFT, stage: placement, milestone: M5, status: implemented}
   # layout pattern: parts of a row aligned
   - {id: ROW-ALIGN, tier: SOFT, stage: placement, milestone: M5, status: planned}
   # layout pattern: origins on the placement grid

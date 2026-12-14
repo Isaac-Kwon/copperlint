@@ -1,0 +1,19 @@
+{
+  "by_rule": null,
+  "rule": "FLOW",
+  "ruleset_entry": {
+    "params": {
+      "backtrack_tol_mm": {
+        "source": "(heuristic) how far a stage may lie behind the stage before it along the signal direction",
+        "value": 0.0
+      }
+    },
+    "priority": "P3",
+    "reason": "no approved layout_patterns entry of kind flow",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 1.0
+  },
+  "violations": []
+}

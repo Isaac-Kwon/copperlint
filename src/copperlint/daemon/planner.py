@@ -330,17 +330,20 @@ def _sibling_inputs(board: Path | None) -> tuple[dict[str, Any], str]:
 
 
 def mined_doc(inputs: PlannerInputs) -> dict[str, Any]:
-    """The label miner's draft for this board with the mixed-signal and front-end proposers on (every entry
-    ``status: proposed``). Deterministic; cached per board text and neighbouring files."""
+    """The label miner's draft for this board with the mixed-signal, front-end and layout pattern proposers
+    on (every entry ``status: proposed``). Deterministic; cached per board text, neighbouring files and the
+    intent sections the pattern detector reads."""
     from copperlint.tools.label_miner import mine_board
 
     kw, sig = _sibling_inputs(inputs.board_path)
-    key = hashlib.sha256((inputs.board_text + "\0" + sig).encode("utf-8", "replace")).hexdigest()
+    read = [inputs.intent_doc.get(k) for k in ("components", "anchors", "layout_patterns")]
+    text = "\0".join((inputs.board_text, sig, repr(read)))
+    key = hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()
     hit = _MINED.get(key)
     if hit is not None:
         return hit
     name = inputs.board_path.stem if inputs.board_path is not None else "board"
-    doc = mine_board(name, inputs.board_text, mixed=True, **kw).doc
+    doc = mine_board(name, inputs.board_text, mixed=True, patterns=True, intent=inputs.intent_doc, **kw).doc
     while len(_MINED) >= _MINED_CAP:
         _MINED.pop(next(iter(_MINED)))
     _MINED[key] = doc

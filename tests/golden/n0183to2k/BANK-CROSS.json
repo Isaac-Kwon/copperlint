@@ -1,0 +1,19 @@
+{
+  "by_rule": null,
+  "rule": "BANK-CROSS",
+  "ruleset_entry": {
+    "params": {
+      "max_crossings": {
+        "source": "(heuristic) crossing net pairs a bank may keep before they are reported; a bank in source pin order needs none",
+        "value": 0
+      }
+    },
+    "priority": "P3",
+    "reason": "no approved layout_patterns entry of kind bank",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 1.0
+  },
+  "violations": []
+}

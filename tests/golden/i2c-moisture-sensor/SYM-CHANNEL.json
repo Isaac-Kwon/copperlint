@@ -1,0 +1,23 @@
+{
+  "by_rule": null,
+  "rule": "SYM-CHANNEL",
+  "ruleset_entry": {
+    "params": {
+      "max_pose_mm": {
+        "source": "(heuristic) largest distance of a channel member from the pose the reference channel gives it",
+        "value": 0.1
+      },
+      "rot_tol_deg": {
+        "source": "(heuristic) channel copies keep the reference rotation exactly",
+        "value": 0.0
+      }
+    },
+    "priority": "P3",
+    "reason": "no approved layout_patterns entry of kind array or mirror",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 1.0
+  },
+  "violations": []
+}

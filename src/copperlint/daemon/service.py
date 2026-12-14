@@ -193,6 +193,7 @@ class BoardSessionService(Protocol):
         time_cap_s: float | None = None,
         scope: Mapping[str, Any] | None = None,
         slack: str = "plan",
+        patterns: str = "rigid",
     ) -> str:
         """Start a placer job (``job-<n>``); its result is applied as one undoable step. ``mode`` None picks
         scratch or improve from the board state; ``time_cap_s`` caps the wall time (the incumbent applies)."""
