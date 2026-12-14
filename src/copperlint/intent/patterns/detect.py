@@ -376,7 +376,7 @@ class _Detector:
                 continue
             taken.update(rows)
             leads = ", ".join(self.fps[c[0]].ref for c in channels[:8])
-            evidence = f"{len(channels)} like filter channels into {self.fps[shape[1]].ref} around {leads}"
+            evidence = f"{len(channels)} like filter channels into {self.fps[int(shape[1])].ref} around {leads}"
             out.append(_Table("array", [f"CH{k + 1}" for k in range(len(channels))], channels, evidence, []))
         return out
 
