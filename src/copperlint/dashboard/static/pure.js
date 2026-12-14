@@ -1577,3 +1577,19 @@ export function asmEscalationFocus(d, seen) {
   const key = `${d.plan_hash}|${d.current}`;
   return seen === key ? null : { key, focus };
 }
+
+export const INTENT_KINDS = ["group", "anchor", "partition", "region", "keepout"];
+
+/** The kinds that have a shape, in the order of the toggles. */
+export function intentKinds(shapes) {
+  const found = new Set((shapes || []).map((s) => s.kind));
+  return INTENT_KINDS.filter((k) => found.has(k));
+}
+
+/** Path data of the approved-intent shapes on the picture, without the hidden kinds. */
+export function intentOnPicture(meta, shapes, width, hidden = new Set()) {
+  return (shapes || []).filter((s) => !hidden.has(s.kind)).map((s) => {
+    const pts = s.points_mm.map((p) => pointOnPicture(meta, p, width).map((v) => v.toFixed(2)).join(" "));
+    return { kind: s.kind, entry: s.entry, d: `M${pts.join("L")}${s.closed ? "Z" : ""}` };
+  });
+}

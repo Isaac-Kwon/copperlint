@@ -358,7 +358,10 @@ def _board_meta(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
     side = req.q1("side", "both")
     if side not in ("top", "bottom", "both"):
         raise ServiceError("invalid_arguments", "side must be top, bottom or both")
-    return Response.json(_sess(s, m).board_meta(side or "both"))
+    shapes = req.q1("shapes")
+    if shapes not in (None, "intent"):
+        raise ServiceError("invalid_arguments", "shapes must be intent")
+    return Response.json(_sess(s, m).board_meta(side or "both", shapes))
 
 
 def _history(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:

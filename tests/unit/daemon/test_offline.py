@@ -192,3 +192,14 @@ def test_clear_the_board_refuses_report_sessions_and_writes_only_the_session_cop
         assert Path(s.export_copy(None)["path"]).is_file()
     finally:
         s.close()
+
+
+def test_board_meta_adds_intent_shapes_only_when_asked(tmp_path: Path) -> None:
+    s, _ev, _board = offline_session(tmp_path)
+    try:
+        plain = s.board_meta("both")
+        assert "intent_shapes" not in plain
+        asked = s.board_meta("both", "intent")
+        assert asked.pop("intent_shapes") == [] and asked == plain
+    finally:
+        s.close()

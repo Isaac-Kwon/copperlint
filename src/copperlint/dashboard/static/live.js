@@ -4,6 +4,7 @@ import { ApiError, createApi, openEvents } from "./api.js";
 import { t } from "./i18n.js";
 import { $, clear, dl, el } from "./dom.js";
 import { initTools, openTool, useCurrentPlacement } from "./tools.js";
+import { initIntentView, renderIntent } from "./intentview.js";
 import { daemonHostResult, daemonView, settingsRows } from "./toolsview.js";
 import {
   COLUMNS, PAGE_SIZE, REPORT_PAGE, MAX_REPORT_PAGES, accountingRow, boxOnPicture, chatArgsText,
@@ -639,7 +640,7 @@ async function updatePictures() {
   };
   img.src = api.boardSvgUrl(id, { side, width: 1400, v: h });
   if (!B.key.startsWith(`${id}|${side}|`)) S.meta = null; // a new session or side: the old boxes would not fit
-  const meta = await guarded(api.boardMeta(id, side));
+  const meta = await guarded(api.boardMeta(id, side, "intent"));
   if (meta && id === sid()) {
     S.meta = meta;
     layoutBoard();
@@ -732,6 +733,7 @@ function renderHits() {
     B.byRef = findingsByRef(S.shown);
   }
   renderShapes();
+  renderIntent(S.meta, picWidth(), B.size.h * B.view.z);
   renderParts();
   renderLint();
   renderCallout();
@@ -1053,6 +1055,7 @@ function initBoardView() {
     B.marks = localStorage.getItem(MARKS_KEY) !== "0";
     $("b-legend").open = localStorage.getItem(LEGEND_KEY) !== "0";
   } catch { /* storage may be disabled */ }
+  initIntentView(renderHits);
   $("b-marks").checked = B.marks;
   $("b-marks").addEventListener("change", (e) => {
     B.marks = e.target.checked;

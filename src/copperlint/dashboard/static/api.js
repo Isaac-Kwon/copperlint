@@ -50,7 +50,7 @@ export function createApi({ fetchImpl = (...a) => fetch(...a), getCsrf = () => n
     closeSession: (sid) => call("DELETE", S(sid)),
     state: (sid) => call("GET", `${S(sid)}/state`),
     reportPage: (sid, offset, limit, drc) => call("GET", `${S(sid)}/report${q({ offset, limit, drc: drc ? 1 : "" })}`),
-    boardMeta: (sid, side) => call("GET", `${S(sid)}/board-meta${q({ side })}`),
+    boardMeta: (sid, side, shapes) => call("GET", `${S(sid)}/board-meta${q({ side, shapes })}`),
     history: (sid) => call("GET", `${S(sid)}/history`),
     log: (sid, afterSeq) => call("GET", `${S(sid)}/log${q({ after_seq: afterSeq, limit: 200 })}`),
     mcpSessions: () => call("GET", "/api/v1/mcp-sessions"),

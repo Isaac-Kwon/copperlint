@@ -232,3 +232,11 @@ dialog.wide { max-width: min(900px, 94vw); width: 94vw; }
 #link-url { flex: 1; min-width: 20em; font-family: var(--mono, monospace); }
 #settings-dlg { max-width: 560px; }
 #settings-dlg .small { font-size: 12px; }
+#b-intent[hidden] { display: none; }
+#pic-intent { position: absolute; left: 0; top: 0; pointer-events: none; }
+#pic-intent path { fill: none; stroke-width: 1.5; }
+#pic-intent path.group { stroke: var(--accent); }
+#pic-intent path.anchor { stroke: var(--ok); stroke-width: 3; }
+#pic-intent path.partition { stroke: var(--manual); stroke-dasharray: 10 4; }
+#pic-intent path.region { stroke: var(--soft); stroke-dasharray: 4 3; }
+#pic-intent path.keepout { stroke: var(--hard); stroke-dasharray: 2 3; }
