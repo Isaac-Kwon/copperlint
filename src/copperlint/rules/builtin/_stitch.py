@@ -1,17 +1,15 @@
-# ruff: noqa: E501
-# pyright: basic
 """Shared by STITCH and EMC-EDGE-STITCH: the ground nets judged, a sampling grid on the board outline box and
 integer rasters of pour islands on it.
 
 The grid is anchored at the minimum corner of the outline bounding box; a sample is the centre of a cell
-(``step`` wide), so a sample never sits on a round-number pour edge. A ring is rasterised by scanlines with the
-even-odd rule and half-open spans, in exact integer arithmetic, so a raster does not depend on where the board
-sits or on the order of the zones. Reading a pour costs its edge count once, not once per sample.
+(``step`` wide), so a sample never sits on a round-number pour edge. A ring is rasterised by scanlines with
+the even-odd rule and half-open spans, in exact integer arithmetic, so a raster does not depend on where
+the board sits or on the order of the zones. Reading a pour costs its edge count once, not once per sample.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -30,6 +28,45 @@ Ints = NDArray[np.int64]
 
 MAX_CELLS = 40_000_000
 """Most cells a grid may have (a finer ``sample_mm`` than the board can afford is coarsened to fit)."""
+
+
+# numpy's stubs leave a few calls partly unknown under strict checking; these typed wrappers are the only
+# places that say so.
+def repeat(a: Ints, counts: Ints) -> Ints:
+    return np.repeat(a, counts)  # pyright: ignore[reportUnknownVariableType, reportUnknownMemberType]
+
+
+def cumsum(a: Ints, axis: int | None = None) -> Ints:
+    return np.cumsum(a, axis=axis)  # pyright: ignore[reportUnknownVariableType, reportUnknownMemberType]
+
+
+def where(cond: Mask, a: NDArray[Any], b: NDArray[Any]) -> NDArray[Any]:
+    return np.where(cond, a, b)  # pyright: ignore[reportUnknownVariableType, reportUnknownMemberType]
+
+
+def clip(a: Ints, lo: int, hi: int) -> Ints:
+    return np.clip(a, lo, hi)  # pyright: ignore[reportUnknownVariableType, reportUnknownMemberType]
+
+
+def lexsort(keys: tuple[Ints, Ints]) -> Ints:
+    return np.lexsort(keys)  # pyright: ignore[reportUnknownVariableType, reportUnknownMemberType]
+
+
+def meshgrid(x: Ints, y: Ints) -> tuple[Ints, Ints]:
+    gx, gy = np.meshgrid(x, y)  # pyright: ignore[reportUnknownVariableType, reportUnknownMemberType]
+    return gx, gy
+
+
+def argwhere(m: Mask) -> Ints:
+    return np.argwhere(m)  # pyright: ignore[reportUnknownVariableType, reportUnknownMemberType]
+
+
+def stack(arrays: Sequence[NDArray[Any]], axis: int = 0) -> NDArray[Any]:
+    return np.stack(arrays, axis=axis)  # pyright: ignore[reportUnknownVariableType, reportUnknownMemberType]
+
+
+def argmax(a: Ints) -> int:
+    return int(np.argmax(a))  # pyright: ignore[reportUnknownMemberType]
 
 
 def ground_nets(
@@ -114,7 +151,7 @@ class Grid:
         return (y - self.oy) // self.step
 
     def cols(self, lo: int, hi: int) -> tuple[int, int]:
-        """First and last column whose centre lies in ``[lo, hi]``, clipped to the grid (first > last: none)."""
+        """First and last column with a centre in ``[lo, hi]``, clipped to the grid (none if first > last)."""
         return (
             max(0, int(ceil_div(lo - self.ox - self.half, self.step))),
             min(self.nx - 1, (hi - self.ox - self.half) // self.step),
@@ -153,21 +190,21 @@ def rasterise(grid: Grid, ring: Ring) -> Win | None:
     height, width = wy1 - wy0 + 1, wx1 - wx0 + 2
     if total == 0:
         return Win(wx0, wy0, np.zeros((height, width - 1), dtype=np.bool_))
-    which = np.repeat(np.arange(cnt.shape[0]), cnt)
-    start = np.cumsum(cnt) - cnt
-    rows = jlo[which] + (np.arange(total, dtype=np.int64) - np.repeat(start, cnt))
+    which = repeat(np.arange(cnt.shape[0], dtype=np.int64), cnt)
+    start = cumsum(cnt) - cnt
+    rows = jlo[which] + (np.arange(total, dtype=np.int64) - repeat(start, cnt))
     y = oy + half + rows * step
     den = (by - ay)[which]
     num = (ax[which] - ox - half) * den + (y - ay[which]) * (bx - ax)[which]
     neg = den < 0
-    den = np.where(neg, -den, den)
-    num = np.where(neg, -num, num)
-    col = np.clip(ceil_div(num, den * step), wx0, wx1 + 1)
-    order = np.lexsort((col, rows))
+    den = where(neg, -den, den)
+    num = where(neg, -num, num)
+    col = clip(ceil_div(num, den * step), wx0, wx1 + 1)
+    order = lexsort((col, rows))
     flat = (rows[order] - wy0) * width + (col[order] - wx0)
     size = height * width
     diff = np.bincount(flat[0::2], minlength=size) - np.bincount(flat[1::2], minlength=size)
-    inside = np.cumsum(diff.reshape(height, width), axis=1) > 0
+    inside = cumsum(diff.reshape(height, width), axis=1) > 0
     return Win(wx0, wy0, np.ascontiguousarray(inside[:, :-1]))
 
 
@@ -199,7 +236,7 @@ def near_edges(grid: Grid, rings: list[Ring], margin: int) -> Mask:
                 continue
             px = grid.ox + grid.half + np.arange(c0, c1 + 1, dtype=np.int64) * grid.step
             py = grid.oy + grid.half + np.arange(r0, r1 + 1, dtype=np.int64) * grid.step
-            qx, qy = np.meshgrid(px, py)
+            qx, qy = meshgrid(px, py)
             dx, dy = bx - ax, by - ay
             l2 = dx * dx + dy * dy
             ex, ey = qx - ax, qy - ay
@@ -213,7 +250,7 @@ def near_edges(grid: Grid, rings: list[Ring], margin: int) -> Mask:
                 cross = ex * dy - ey * dx
                 mid = cross.astype(np.float64) ** 2 / l2
                 tol = r2 * 1e-9
-                near = np.where(dot <= 0, d2a < r2, np.where(dot >= l2, d2b < r2, mid < r2))
+                near = where(dot <= 0, d2a < r2, where(dot >= l2, d2b < r2, mid < r2))
                 edge = (dot > 0) & (dot < l2) & (np.abs(mid - r2) <= tol)
                 for iy, ix in zip(*np.nonzero(edge), strict=True):
                     near[iy, ix] = int(cross[iy, ix]) ** 2 < r2 * l2

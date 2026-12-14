@@ -1,5 +1,3 @@
-# ruff: noqa: E501
-# pyright: basic
 """EMC-EDGE-STITCH: a via fence along the board edge where the ground pours reach it.
 
 Where ground pours on two or more copper layers run out to the board edge, the edge is a slot antenna unless
@@ -72,8 +70,8 @@ PARAMS: Mapping[str, Param] = {
     "band_mm": Param(
         2.0,
         "mm",
-        "(heuristic) how far inside the outline a pour counts as reaching the edge and a via counts as part of "
-        "its fence",
+        "(heuristic) how far inside the outline a pour counts as reaching the edge and a via counts "
+        "as part of its fence",
         minimum=0.0,
     ),
     "sample_mm": Param(
@@ -86,7 +84,7 @@ PARAMS: Mapping[str, Param] = {
 
 
 def fence_pitch(max_freq_mhz: float, pitch_mm: float, er: float) -> int:
-    """Pitch in nm: ``pitch_mm`` when given, else lambda / 20 of ``max_freq_mhz`` in integers; 0 when neither."""
+    """Pitch in nm: ``pitch_mm`` if given, else lambda / 20 of ``max_freq_mhz`` in integers; 0 if neither."""
     if pitch_mm > 0:
         return mm_to_nm(pitch_mm)
     if max_freq_mhz <= 0:
@@ -149,7 +147,7 @@ class _Edge:
         return a[0] + (b[0] - a[0]) * t // ln, a[1] + (b[1] - a[1]) * t // ln
 
     def project(self, index: GridIndex, p: tuple[int, int], reach: int) -> tuple[int, int] | None:
-        """``(squared distance, arc position)`` of the nearest outline point within ``reach``, else ``None``."""
+        """``(squared distance, arc position)`` of the nearest outline point within ``reach``, or ``None``."""
         best: tuple[int, int] | None = None
         n = len(self.pts)
         for k in index.query(p[0] - reach, p[1] - reach, p[0] + reach, p[1] + reach):
@@ -241,7 +239,7 @@ def _compute(
             layers.append(layer)
         if len(layers) < 2:
             continue
-        stack = np.stack(fill)
+        stack = st.stack(fill)
         fenced = _fenced(grid, edge, stack, band, n_samples, step)
         if not any(fenced):
             continue
@@ -392,8 +390,9 @@ class EmcEdgeStitch(RoutingOnly):
     def hint(self, v: Violation) -> str:
         x = v.extra
         return (
-            f"{fmt_mm(v.measured)} mm of the board edge near ({nm_to_mm(v.at[0]):.2f}, {nm_to_mm(v.at[1]):.2f}) "
-            f"has {x['net']} pours on two layers but no {x['net']} via (fence pitch {fmt_mm(v.limit or 0)} mm); "
+            f"{fmt_mm(v.measured)} mm of the board edge near "
+            f"({nm_to_mm(v.at[0]):.2f}, {nm_to_mm(v.at[1]):.2f}) has {x['net']} pours on two layers "
+            f"but no {x['net']} via (fence pitch {fmt_mm(v.limit or 0)} mm); "
             f"add {x['net']} vias along the edge, inside the band the pour reaches."
         )
 

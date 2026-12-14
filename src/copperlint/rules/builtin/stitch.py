@@ -1,22 +1,20 @@
-# ruff: noqa: E501
-# pyright: basic
 """STITCH: ground pours on two copper layers are tied together by vias often enough.
 
 Two ground pours that face each other across the board are only one ground at high frequency when vias (or
-plated through-hole pins) of the ground net join them close to every point where they overlap; between the vias
-the two pours act as a cavity and resonate. For each ground net and each pair of copper layers that both carry
-a pour island of it, and for each two islands whose boxes overlap, the rule samples a grid of ``sample_mm``
-(anchored at the minimum corner of the board outline box, one sample per cell centre) and keeps the samples that
-lie inside both islands, inside the outline (not in a cut-out) and at least ``edge_margin_mm`` from the board
-edge. A pair is judged only when the kept samples cover ``min_overlap_mm2`` or more. The connectors are the
-vias of the net that span both layers and its plated through-hole pins; the reach of a sample is its distance to
-the nearest connector.
+plated through-hole pins) of the ground net join them close to every point where they overlap; between the
+vias the two pours act as a cavity and resonate. For each ground net and each pair of copper layers that
+both carry a pour island of it, and for each two islands whose boxes overlap, the rule samples a grid of
+``sample_mm`` (anchored at the minimum corner of the board outline box, one sample per cell centre) and
+keeps the samples that lie inside both islands, inside the outline (not in a cut-out) and at least
+``edge_margin_mm`` from the board edge. A pair is judged only when the kept samples cover
+``min_overlap_mm2`` or more. The connectors are the vias of the net that span both layers and its plated
+through-hole pins; the reach of a sample is its distance to the nearest connector.
 
 * ``gap``: the largest reach is above ``pitch_mm / sqrt(2)``, the farthest any point lies from the nearest via
   of a square grid of that pitch. One finding per net, layer pair and island pair: the farthest sample is the
   position, the reach the measure, ``uncovered_mm2`` the area of the samples beyond the limit;
-* ``none``: no via or pin of the net joins the two layers at all (the reach is not defined; the finding reports
-  twice the limit).
+* ``none``: no via or pin of the net joins the two layers at all (the reach is not defined; the finding
+reports   twice the limit).
 
 The test is made on squared integers (``2 * reach^2 > pitch^2``). A layer whose pour of the net is hatched or
 holds no fill is not judged and is reported as unknown (ask the user to refill it); the rule never refills.
@@ -308,19 +306,19 @@ def _judge(
     limit: int,
     cells: int,
 ) -> tuple[int, tuple[int, int], int, str] | None:
-    """``(reach nm, farthest point, samples beyond the limit, problem)`` or ``None`` when the overlap is tied."""
+    """``(reach nm, farthest point, samples beyond the limit, problem)``, or ``None`` when all is tied."""
     if not conns:
-        iy, ix = (int(v) for v in np.argwhere(win.m)[0])
+        iy, ix = (int(v) for v in st.argwhere(win.m)[0])
         return 2 * limit, (grid.cx(win.x0 + ix), grid.cy(win.y0 + iy)), cells, "none"
     cov = _coverage(grid, conns, cache, pitch)
     bad = win.m & ~cov[win.y0 : win.y1, win.x0 : win.x1]
-    where = np.argwhere(bad)
+    where = st.argwhere(bad)
     if where.shape[0] == 0:
         return None
     xs, ys = grid.centres(win)
-    pts = np.stack((xs[where[:, 1]], ys[where[:, 0]]), axis=1)
+    pts = st.stack((xs[where[:, 1]], ys[where[:, 0]]), axis=1)
     d2 = st.reach_d2(pts, np.asarray(conns, dtype=np.int64))
-    worst = int(np.argmax(d2))
+    worst = st.argmax(d2)
     return isqrt(int(d2[worst])), (int(pts[worst, 0]), int(pts[worst, 1])), int(where.shape[0]), "gap"
 
 
@@ -391,7 +389,8 @@ class Stitch(RoutingOnly):
                 f"add {x['net']} vias, one per {x['pitch_mm']:.1f} mm, e.g. near {where}."
             )
         return (
-            f"the {x['net']} pours on {x['layers']} are {fmt_mm(v.measured)} mm from the nearest joining via at "
+            f"the {x['net']} pours on {x['layers']} are {fmt_mm(v.measured)} mm from the nearest "
+            f"joining via at "
             f"{where} (limit {fmt_mm(v.limit or 0)} mm for a {x['pitch_mm']:.1f} mm pitch), "
             f"{x['uncovered_mm2']:.1f} mm2 beyond it; add a {x['net']} via near {where}."
         )
