@@ -292,3 +292,22 @@ def test_release_all_drops_holds_and_the_pending_change(tmp_path: Path) -> None:
     assert session.pending_bulk is not None
     assert len(session.release_all()) == 30  # the hold and the pending parts
     assert session.held() == frozenset() and session.pending_bulk is None
+
+
+def test_an_intent_change_during_a_transaction_rebases_the_gate(tmp_path: Path) -> None:
+    bridge, _ = fake_bridge([pose(A, 0, 0), pose(B, 100, 0)])
+    bridge.set_overlay_layer("User.1")
+    path = tmp_path / "session.jsonl"
+    limit = {"x": 1000, "intent": "one"}
+    session = Session(
+        bridge,
+        SessionLog(path),
+        lambda state: sum(1 for p in state.poses if p.x > limit["x"]),
+        intent_hash=lambda: str(limit["intent"]),
+    )
+    tx = session.begin("nudge")
+    tx.step(Step(transforms=(FootprintTransform(A, x=10),), message="s1"))
+    limit.update(x=50, intent="two")  # the start placement now has one HARD finding too
+    outcome = tx.commit()
+    assert outcome.committed and outcome.hard_before == outcome.hard_after == 1
+    assert "gate_rebased" in events(path)

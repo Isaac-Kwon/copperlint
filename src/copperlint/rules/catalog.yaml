@@ -2,10 +2,13 @@
 # Rule ids are never reused for another meaning. A rule registered in code must appear here with
 # status "implemented". MANUAL items have no rule yet; every report lists them with attestation state.
 rules:
-  - {id: HARD-OVERLAP, tier: HARD, stage: placement, milestone: M1, status: implemented}
-  - {id: HARD-OUTLINE, tier: HARD, stage: placement, milestone: M1, status: implemented}
+  - {id: HARD-OVERLAP, tier: HARD, stage: placement, milestone: M1, status: implemented,
+     allowance: {bases: [mechanical, engineering], scopes: [pair], drc: [courtyards_overlap]}}
+  - {id: HARD-OUTLINE, tier: HARD, stage: placement, milestone: M1, status: implemented,
+     allowance: {bases: [mechanical, datasheet], scopes: [part], drc: [copper_edge_clearance]}}
   - {id: HARD-ANCHOR, tier: HARD, stage: placement, milestone: M1, status: implemented}
-  - {id: HARD-KEEPOUT, tier: HARD, stage: placement, milestone: M1, status: implemented}
+  - {id: HARD-KEEPOUT, tier: HARD, stage: placement, milestone: M1, status: implemented,
+     allowance: {bases: [datasheet, mechanical], scopes: [part], drc: [items_not_allowed]}}
   - {id: HARD-EDGE-TAB, tier: HARD, stage: placement, milestone: M4, status: implemented}
   - {id: HARD-PAD-SHORT, tier: HARD, stage: placement, milestone: M4, status: implemented}
   - {id: DRC-courtyards_overlap, tier: HARD, stage: placement, milestone: M1, status: planned}
@@ -26,7 +29,8 @@ rules:
   - {id: ESD-CAP, tier: SOFT, stage: placement, milestone: M4, status: implemented}
   - {id: TIMING-PROXY, tier: SOFT, stage: placement, milestone: M2, status: implemented}
   - {id: TIMING-PROXY-MAX, tier: HARD, stage: placement, milestone: M2, status: implemented}
-  - {id: VIA-IN-PAD, tier: HARD, stage: both, milestone: M2, status: implemented}
+  - {id: VIA-IN-PAD, tier: HARD, stage: both, milestone: M2, status: implemented,
+     allowance: {bases: [fab_process, datasheet], scopes: [pin, part]}}
   - {id: TOMBSTONE, tier: SOFT, stage: routing, milestone: M2, status: implemented}
   - {id: CURRENT-WIDTH, tier: SOFT, stage: routing, milestone: M2, status: implemented}
   - {id: THERM-SEP, tier: SOFT, stage: placement, milestone: M2, status: implemented}

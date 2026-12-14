@@ -59,6 +59,7 @@ def flow_for_board(
     from copperlint.io.documents import DocStore
     from copperlint.io.kicad_file.reader import ReadError, load_board
     from copperlint.pipeline import PipelineError, default_ruleset, lint_board, overlap_enabled, run_drc
+    from copperlint.rules.allowance import allowance_specs, resolve_allowances
     from copperlint.tools.intent_cli import _context  # pyright: ignore[reportPrivateUsage]
 
     try:
@@ -89,7 +90,8 @@ def flow_for_board(
         vs, _, _ = run_drc(
             board, read.static, read.placement, drop_overlap=overlap_enabled(rs, doc or {"attestations": []})
         )
-        drc_hard = sum(1 for v in vs if v.get("tier") == "HARD")
+        allowances = resolve_allowances(read.static, doc or {}, allowance_specs(rs.catalog))
+        drc_hard = sum(1 for v in allowances.split_drc(vs)[0] if v.get("tier") == "HARD")
     fi = build(
         mode="file",
         board_path=str(board),

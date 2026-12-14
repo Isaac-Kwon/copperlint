@@ -49,6 +49,7 @@ def approved_draft(name: str, pcb: Path, intent_dir: Path) -> tuple[dict | None,
     from copperlint.intent.entries import entries_by_ref, status_of
     from copperlint.intent.lint import CheckContext, check, entry_findings, loads_intent
     from copperlint.io.kicad_file.reader import load_board
+    from copperlint.rules.allowance import allowance_specs
     from copperlint.rules.registry import REGISTRY, load_catalog
 
     path = intent_dir / f"{name}.intent.yaml"
@@ -65,6 +66,8 @@ def approved_draft(name: str, pcb: Path, intent_dir: Path) -> tuple[dict | None,
             rules=REGISTRY.rules(),
             catalog_ids=frozenset(e.id for e in catalog),
             manual_items=frozenset(e.id for e in catalog if e.tier == "MANUAL"),
+            allowable={k: s.bases for k, s in allowance_specs(catalog).items()},
+            allow_scopes={k: s.scopes for k, s in allowance_specs(catalog).items()},
         ),
     )
     if any(f.code == "schema" for f in findings):

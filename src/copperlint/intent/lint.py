@@ -57,10 +57,17 @@ from copperlint.intent.entries import (
     sort_findings,
     status_of,
 )
-from copperlint.intent.evidence import CitationCheck
+from copperlint.intent.evidence import CitationCheck, stale_parts
 from copperlint.intent.patterns.model import pattern_findings
+from copperlint.rules.allowance import basis_missing
 from copperlint.rules.base import Rule
-from copperlint.rules.params import ParamError, analyse_overrides, check_value, selector_kind
+from copperlint.rules.params import (
+    ParamError,
+    analyse_overrides,
+    check_value,
+    selector_keys,
+    selector_kind,
+)
 from copperlint.rules.tokens import resolve
 
 SCHEMA_PATH: Final = data_dir("schemas") / "intent.schema.json"
@@ -158,6 +165,8 @@ class CheckContext:
     that need the documents are skipped."""
     allowable: Mapping[str, Collection[str]] = field(default_factory=lambda: {}, compare=False)
     """Rule id to the bases an allowance of that HARD rule may have; a rule not listed takes none."""
+    allow_scopes: Mapping[str, Collection[str]] = field(default_factory=lambda: {}, compare=False)
+    """Rule id to the selector kinds its allowance may use."""
     facts: Mapping[str, Any] | None = field(default=None, compare=False)
     """The board's facts document; the checks of ``constraints`` entries that compare them with the named
     rules (decoupling, crystal, protection) compute it from the board when it is not given."""
@@ -998,6 +1007,9 @@ class _Checker:
             rule = implemented.get(rid)
             if rule is None:
                 continue
+            if name == "required" and not as_list(e.entry.get("citations")):
+                detail = f"{e.ref} needs a citation for a required HARD case"
+                self.add("error", "allowance-basis-missing", e.path, detail, e.ref)
             set_aside = (name, e.entry.get("value")) in (("exempt", True), ("policy", "allowed"))
             if rule.tier == "HARD" and set_aside:
                 self.add(
@@ -1068,15 +1080,21 @@ class _Checker:
                 e.ref,
             )
             return
-        missing = ""
-        if not basis:
-            missing = "an allowance with a basis"
-        elif basis in ("fab_process", "datasheet") and not as_list(e.entry.get("citations")):
-            missing = f"a citation for the {basis} basis"
-        elif basis in ("mechanical", "engineering") and len(str(e.entry.get("note", "")).strip()) < 12:
-            missing = f"a note of at least 12 characters for the {basis} basis"
-        if missing:
+        if missing := basis_missing(e.entry, basis):
             self.add("error", "allowance-basis-missing", e.path, f"{e.ref} needs {missing}", e.ref)
+        scopes = self.ctx.allow_scopes.get(rid)
+        kind = selector_kind(e.entry.get("on"))
+        if scopes and kind is not None and kind not in scopes:
+            detail = f"{rid} is allowed per {' or '.join(sorted(scopes))} only"
+            self.add("error", "override-bad-key", f"{e.path}.on", detail, e.ref)
+        if self.static is None:
+            return
+        sel = selector_keys(self.static, self.doc, e.entry.get("on"))
+        if sel.error is not None:
+            self.add(self.soft(e), "override-unresolved", f"{e.path}.on", sel.error, e.ref)
+        if stale := stale_parts(e.entry, self.static):
+            detail = f"bound part changed: {', '.join(stale)}"
+            self.add("warning", "entry-stale", f"{e.path}.bound", detail, e.ref)
 
     # ---- attestations
     def attestations(self) -> None:

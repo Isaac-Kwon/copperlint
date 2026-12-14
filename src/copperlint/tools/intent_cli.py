@@ -168,6 +168,7 @@ def _board_state_hash(board: Path, intent: Path, doc: dict[str, Any]) -> str | N
 
 def _context(board: Path | None, state_hash: str | None = None) -> CheckContext:
     import copperlint.rules.builtin  # noqa: F401  (registers the built-in rules)
+    from copperlint.rules.allowance import allowance_specs
     from copperlint.rules.registry import REGISTRY, load_catalog
 
     static, placement = _load_board(board)
@@ -178,6 +179,8 @@ def _context(board: Path | None, state_hash: str | None = None) -> CheckContext:
         rules=REGISTRY.rules(),
         catalog_ids=frozenset(e.id for e in catalog),
         manual_items=frozenset(e.id for e in catalog if e.tier == "MANUAL"),
+        allowable={k: s.bases for k, s in allowance_specs(catalog).items()},
+        allow_scopes={k: s.scopes for k, s in allowance_specs(catalog).items()},
         state_hash=state_hash,
     )
 

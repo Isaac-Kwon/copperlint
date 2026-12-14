@@ -533,6 +533,21 @@ class RowFinding:
 
 
 @runtime_checkable
+class RequiringRule(Protocol):
+    """Optional: a HARD rule whose intent can say a case is required. ``required_instances`` lists the
+    would-be violations that the requirement lets pass, each with the entry ref and whether it is cited."""
+
+    def required_instances(
+        self,
+        static: BoardStatic,
+        placement: Placement,
+        routing: Routing,
+        intent: Mapping[str, Any],
+        ctx: RuleContext,
+    ) -> list[tuple[Violation, str, bool]]: ...
+
+
+@runtime_checkable
 class LocalRule(Protocol):
     """Optional: every violation of the rule is decided by the poses of a few rows and by pose-independent
     data, so a move changes only the violations whose deciding rows it moves.
