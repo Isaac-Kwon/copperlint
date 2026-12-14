@@ -176,7 +176,7 @@ class WiringPlan:
 
 
 class _Item:
-    __slots__ = ("a", "b", "floor", "hole", "kind", "label", "net", "owner", "ring", "width")
+    __slots__ = ("a", "b", "exempt", "floor", "hole", "kind", "label", "net", "owner", "ring", "width")
 
     def __init__(
         self,
@@ -191,7 +191,10 @@ class _Item:
         floor: int = 0,
         hole: bool = False,
         owner: PadRef | None = None,
+        exempt: frozenset[str] = frozenset(),
     ) -> None:
+        self.exempt = exempt
+        """Mask openings only: nets with a pad inside the opening, which have to reach it."""
         self.kind = kind
         self.net = net
         self.label = label
@@ -269,6 +272,10 @@ class Obstacles:
                 pc = m.pad(ref)
                 label = f"pad {fp.ref}.{pad.number}"
                 floor = local.get((fp.key, j), 0)
+                if pad.kind is not PadKind.NPTH and not pc.layers:
+                    self._add_opening(
+                        static, label, pc.ring, self._mask_sides(pad.layers, int(placement.side[i])), i
+                    )
                 if pad.kind is not PadKind.NPTH and pc.layers:
                     self._add(_Item("pad", pad.net, label, ring=pc.ring, owner=ref, floor=floor), pc.layers)
                 if pad.drill is not None:
@@ -344,6 +351,34 @@ class Obstacles:
             if "tracks" in area.forbids:
                 self._add(_Item("keepout", None, label, ring=Ring(area.polygon)), covered)
 
+    def _mask_sides(self, layers: Sequence[str], side: int) -> tuple[int, ...]:
+        """Copper layers under the mask layers named (top-side names, swapped for a bottom part)."""
+        as_copper = tuple(n[:-5] + ".Cu" for n in layers if n.endswith(".Mask"))
+        return self.model._map_pad_layers(as_copper, side)  # pyright: ignore[reportPrivateUsage]
+
+    def _inside(
+        self, static: BoardStatic, box: tuple[int, int, int, int], layers: Sequence[int], fp: int | None
+    ) -> frozenset[str]:
+        """Nets of the pads (of one footprint, or of the board) whose copper the opening's box touches."""
+        rows = range(len(static.footprints)) if fp is None else (fp,)
+        out: set[str] = set()
+        for i in rows:
+            for j, pad in enumerate(static.footprints[i].pads):
+                pc = self.model.pad(PadRef(i, j))
+                if pad.net is None or not set(pc.layers).intersection(layers):
+                    continue
+                if pc.ring.box_hits(*box):
+                    out.add(pad.net)
+        return frozenset(out)
+
+    def _add_opening(
+        self, static: BoardStatic, label: str, ring: Ring, layers: Sequence[int], fp: int | None
+    ) -> None:
+        """A solder mask opening without copper of its own: other copper under it is a mask bridge."""
+        if layers:
+            exempt = self._inside(static, ring.bbox, layers, fp)
+            self._add(_Item("mask", None, f"mask opening of {label}", ring=ring, exempt=exempt), layers)
+
     def _build_art(self, static: BoardStatic, placement: Placement) -> None:
         """Copper graphics, custom pad primitives and ``Margin`` lines."""
         rows = static.index
@@ -371,6 +406,21 @@ class Obstacles:
             if "Margin" in art.layers:
                 self.margin_edges += list(zip(chain, chain[1:], strict=False))
             layers = self.model._map_pad_layers(art.layers, side)  # pyright: ignore[reportPrivateUsage]
+            # footprint art is stored as the top-side view, as pads are
+            openings = self._mask_sides(art.layers, side)
+            if openings and pts:
+                row = None if art.footprint is None else rows[art.footprint]
+                xs, ys = [x for x, _ in pts], [y for _, y in pts]
+                exempt = self._inside(static, (min(xs), min(ys), max(xs), max(ys)), openings, row)
+                name = f"mask opening of {label}"
+                corners = [p for k, p in enumerate(pts) if p != pts[k - 1]]
+                if art.filled and len(set(corners)) >= 3:
+                    opening = Ring(Polygon(np.array(corners, dtype=np.int64)))
+                    self._add(_Item("mask", None, name, ring=opening, exempt=exempt), openings)
+                if art.width > 0 or not art.filled:
+                    for a, b in zip(chain, chain[1:], strict=False):
+                        stroke = max(art.width, 1)
+                        self._add(_Item("mask", None, name, a=a, b=b, width=stroke, exempt=exempt), openings)
             if not layers:
                 continue
             corners = [p for k, p in enumerate(pts) if p != pts[k - 1]]
@@ -439,9 +489,9 @@ class Obstacles:
         found: list[tuple[int, str]] = []
         for idx in self.grids[layer].query(xlo, ylo, xhi, yhi):
             it = self.items[idx]
-            if it.net == net:
+            if it.net == net or net in it.exempt:
                 continue
-            c = self._pair_clearance(it, own) + margin
+            c = margin if it.kind == "mask" else self._pair_clearance(it, own) + margin
             if it.ring is not None:
                 if capsule_polygon_overlap(a, b, width + 2 * c, it.ring):
                     found.append((idx, f"{it.label} (net {it.net or 'none'}): clearance"))
@@ -502,6 +552,19 @@ class Obstacles:
                 at, at, size + 2 * rules.margin, ring
             ):
                 return f"{label}: vias forbidden"
+        r = size // 2 + rules.margin + 1
+        for li in layers:
+            for idx in self.grids[li].query(at[0] - r, at[1] - r, at[0] + r, at[1] + r):
+                it = self.items[idx]
+                if it.kind != "mask":
+                    continue
+                reach = size + 2 * rules.margin
+                if (
+                    capsule_polygon_overlap(at, at, reach, it.ring)
+                    if it.ring is not None
+                    else capsules_overlap(at, at, reach, it.a, it.b, it.width)
+                ):
+                    return f"{it.label}: via under a mask opening"
         r = drill // 2 + 1
         for li in layers:
             for idx in self.grids[li].query(at[0] - r, at[1] - r, at[0] + r, at[1] + r):

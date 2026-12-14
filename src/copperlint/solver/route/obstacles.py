@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Final
+from typing import Any, Final
 
 import numpy as np
 from numpy.typing import NDArray
@@ -128,6 +128,7 @@ class Raster:
     """Net name -> cell value (index + 1) of the nets being routed."""
     blk: Cells
     via_ok: Cells
+    margin: int = 0
 
     def add(self, obs: Obstacles, items: Iterable[int]) -> None:
         """Rasterise obstacle items (indices into ``obs.items``)."""
@@ -150,6 +151,9 @@ class Raster:
                     merge(self.via_ok[k], near, value)
                     web = cls.drill + 2 * rules.hole_to_hole + it.width
                     merge(self.via_ok[k], disc_vs_segment(g, it.a, it.b, web), BLOCKED)
+                    continue
+                if it.kind == "mask":
+                    self._add_mask(k, cls, it, here, bool(on))
                     continue
                 if it.kind == "keepout":
                     assert it.ring is not None
@@ -175,6 +179,31 @@ class Raster:
                         near = disc_vs_segment(g, it.a, it.b, cls.via + 2 * c + it.width)
                         merge(self.via_ok[k], near, value)
 
+    def _add_mask(self, k: int, cls: RuleClass, it: Any, here: Sequence[int], on: bool) -> None:
+        """A mask opening: closed to vias and to the tracks of every net without a pad inside it."""
+        g = self.grid
+        margin, slack = self.margin, -(-g.p // 2)
+
+        def shape(width: int) -> tuple[Window, Mask]:
+            if it.ring is not None:
+                return disc_vs_ring(g, it.ring, width)
+            return disc_vs_segment(g, it.a, it.b, width + it.width)
+
+        if on:
+            merge(self.via_ok[k], shape(cls.via + 2 * margin), BLOCKED)
+        if not here:
+            return
+        owners = [self.owners[n] for n in it.exempt if n in self.owners]
+        window, mask = shape(cls.width + 2 * (margin + slack))
+        if len(it.exempt) == 1:
+            value = owners[0] if owners else BLOCKED
+        elif it.exempt:
+            return  # several nets must get in: the exact check keeps the others out
+        else:
+            value = BLOCKED
+        for li in here:
+            merge(self.blk[k, li], (window, mask), value)
+
 
 def rasterise(
     obs: Obstacles,
@@ -188,7 +217,7 @@ def rasterise(
     nk, nl = len(classes), len(layers)
     blk = np.zeros((nk, nl, grid.ny, grid.nx), dtype=np.uint32)
     via_ok = np.zeros((nk, grid.ny, grid.nx), dtype=np.uint32)
-    ras = Raster(grid, tuple(classes), tuple(layers), owners, blk, via_ok)
+    ras = Raster(grid, tuple(classes), tuple(layers), owners, blk, via_ok, obs.rules.margin)
     ras.add(obs, range(len(obs.items)))
     rules = obs.rules
     margin, slack = rules.margin, -(-grid.p // 2)

@@ -20,10 +20,10 @@ Frame = Callable[[Point], Point]
 
 
 def layers_of(node: list[Node]) -> list[str]:
-    """Copper and ``Margin`` layers of a graphic."""
+    """Copper, solder mask and ``Margin`` layers of a graphic."""
     one, many = find(node, "layer"), find(node, "layers")
     names = [str(x) for n in (one, many) if n is not None for x in n[1:] if isinstance(x, str)]
-    return sorted({n for n in names if n.endswith(".Cu") or n == "Margin"})
+    return sorted({n for n in names if n.endswith((".Cu", ".Mask")) or n == "Margin"})
 
 
 def _mm(value: object) -> int:
@@ -149,6 +149,7 @@ def footprint_art(
     pad_nodes: Sequence[tuple[list[Node], Point, int, tuple[str, ...], str | None]],
     swap: Callable[[str], str],
     net_name: Callable[[list[Node]], str | None],
+    mask_margin: int = 0,
     **helpers: Callable[..., Sequence[Point]],
 ) -> tuple[list[CopperArt], list[LocalClearance]]:
     """Art and local clearances of one footprint, in the footprint frame (a bottom part is un-flipped, as
@@ -175,8 +176,15 @@ def footprint_art(
 
     clearances: list[LocalClearance] = []
     whole = _mm(arg(find(node, "clearance")))
+    # other copper under a pad's mask opening is a mask bridge: the opening's margin is a clearance too
+    given = find(node, "solder_mask_margin")
+    if given is not None:
+        mask_margin = _mm(arg(given))
     for index, (pad, at, angle, layers, net) in enumerate(pad_nodes):
         own = _mm(arg(find(pad, "clearance"))) or whole
+        if any(n.endswith(".Mask") for n in layers):
+            mine = find(pad, "solder_mask_margin")
+            own = max(own, mask_margin if mine is None else _mm(arg(mine)))
         if own > 0:
             clearances.append(LocalClearance(key, index, own))
         primitives = find(pad, "primitives")
