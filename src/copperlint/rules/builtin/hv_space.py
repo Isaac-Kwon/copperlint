@@ -148,6 +148,52 @@ def _ring(static: BoardStatic, plan: _Plan, row: int, pad: int, pose: Pose) -> t
 
 
 Rings = Mapping[tuple[int, int], tuple[Ring, tuple[int, ...]]]
+Box = tuple[int, int, int, int]
+Boxed = list[tuple[int, Ring, Box]]
+"""``(row, pad copper, its bounding box)`` of pads on one layer."""
+
+
+@dataclass(frozen=True, slots=True)
+class _Pad:
+    ring: Ring
+    layers: tuple[int, ...]
+    box: Box
+
+
+def _placed(static: BoardStatic, plan: _Plan, row: int, pad: int, pose: Pose) -> _Pad:
+    ring, on = _ring(static, plan, row, pad, pose)
+    box = hz.bbox_of([ring])
+    assert box is not None
+    return _Pad(ring, on, box)
+
+
+def _boxed(
+    plan: _Plan,
+    net: str,
+    layer: int,
+    pads: Mapping[tuple[int, int], _Pad],
+    new: Mapping[tuple[int, int], _Pad],
+) -> Boxed:
+    out: Boxed = []
+    for key in plan.pads.get(net, ()):
+        p = new.get(key) or pads[key]
+        if layer in p.layers:
+            out.append((key[0], p.ring, p.box))
+    return out
+
+
+def _min_gap(mine: Boxed, other: Boxed, reach: int) -> int | None:
+    """The gap of ``_closest`` alone, with the bounding boxes computed once per pad."""
+    best: int | None = None
+    for fa, a, sb in mine:
+        x0, y0, x1, y1 = sb[0] - reach, sb[1] - reach, sb[2] + reach, sb[3] + reach
+        for fb, b, tb in other:
+            if tb[0] > x1 or tb[2] < x0 or tb[1] > y1 or tb[3] < y0 or fa == fb:
+                continue
+            g = hz.gap_below(a, b, reach if best is None else best)
+            if g is not None:
+                best = g
+    return best
 
 
 def _pad_shapes(plan: _Plan, net: str, layer: int, rings: Rings) -> Tagged:
@@ -179,20 +225,13 @@ def _cost(gap: int, need: int) -> float:
     return (need - gap) / need
 
 
-def _pair_pads(plan: _Plan, pair: _Pair, layer: int, rings: Rings) -> float:
-    need = pair.need[layer]
-    if not need:
-        return 0.0
-    got = _closest(_pad_shapes(plan, pair.a, layer, rings), _pad_shapes(plan, pair.b, layer, rings), need)
-    return 0.0 if got is None else _cost(got[0], need)
-
-
 @dataclass(frozen=True)
 class _State(RuleState):
     static: BoardStatic
     plan: _Plan
-    pose: tuple[Pose, ...]
-    rings: Rings
+    pads: Mapping[tuple[int, int], _Pad]
+    by_row: Mapping[int, tuple[tuple[tuple[int, int], str], ...]]
+    """Row -> ``(pad key, net)`` of its pads on a net of some pair."""
     costs: Mapping[tuple[int, int], float]
     """``(pair, layer)`` -> unweighted cost."""
     weight: float
@@ -324,31 +363,65 @@ class HvSpace:
         plan = _plan(static, intent, ctx)
         pose = poses(placement)
         routed = _has_copper(routing)
-        rings: dict[tuple[int, int], tuple[Ring, tuple[int, ...]]] = {}
+        pads: dict[tuple[int, int], _Pad] = {}
+        by_row: dict[int, list[tuple[tuple[int, int], str]]] = {}
         costs: dict[tuple[int, int], float] = {}
         if not routed:
-            for keys in plan.pads.values():
+            for net, keys in plan.pads.items():
                 for r, j in keys:
-                    rings[(r, j)] = _ring(static, plan, r, j, pose[r])
+                    pads[(r, j)] = _placed(static, plan, r, j, pose[r])
+                    if net in plan.by_net:
+                        by_row.setdefault(r, []).append(((r, j), net))
             for pi, pair in enumerate(plan.pairs):
                 for layer in range(len(plan.layers)):
-                    costs[(pi, layer)] = _pair_pads(plan, pair, layer, rings)
-        return _State(static, plan, pose, rings, costs, ctx.weight, routed)
+                    need = pair.need[layer]
+                    gap = None
+                    if need:
+                        mine = _boxed(plan, pair.a, layer, pads, {})
+                        gap = _min_gap(mine, _boxed(plan, pair.b, layer, pads, {}), need)
+                    costs[(pi, layer)] = 0.0 if gap is None else _cost(gap, need)
+        frozen = {r: tuple(v) for r, v in by_row.items()}
+        return _State(static, plan, pads, frozen, costs, ctx.weight, routed)
 
-    def _after(self, state: _State, move: Move) -> tuple[Rings, dict[tuple[int, int], float]]:
-        new = {r: (move.x[k], move.y[k], move.rot[k], move.side[k]) for k, r in enumerate(move.rows)}
-        rings = dict(state.rings)
-        touched: set[int] = set()
-        for net, keys in state.plan.pads.items():
-            for r, j in keys:
-                if r in new:
-                    rings[(r, j)] = _ring(state.static, state.plan, r, j, new[r])
-                    touched.update(state.plan.by_net.get(net, ()))
+    def _after(
+        self, state: _State, move: Move
+    ) -> tuple[dict[tuple[int, int], _Pad], dict[tuple[int, int], float]]:
+        """The moved pads and the costs that are, or were, above zero and may differ after ``move``."""
+        plan = state.plan
+        new: dict[tuple[int, int], _Pad] = {}
+        moved: dict[str, list[tuple[int, int]]] = {}
+        for k, r in enumerate(move.rows):
+            pose = (move.x[k], move.y[k], move.rot[k], move.side[k])
+            for key, net in state.by_row.get(r, ()):
+                new[key] = _placed(state.static, plan, key[0], key[1], pose)
+                moved.setdefault(net, []).append(key)
+        touched = {pi for net in moved for pi in plan.by_net[net]}
         out: dict[tuple[int, int], float] = {}
         for pi in sorted(touched):
-            for layer in range(len(state.plan.layers)):
-                out[(pi, layer)] = _pair_pads(state.plan, state.plan.pairs[pi], layer, rings)
-        return rings, out
+            pair = plan.pairs[pi]
+            for layer, need in enumerate(pair.need):
+                if not need:
+                    continue
+                if state.costs[(pi, layer)]:
+                    mine = _boxed(plan, pair.a, layer, state.pads, new)
+                    gap = _min_gap(mine, _boxed(plan, pair.b, layer, state.pads, new), need)
+                    out[(pi, layer)] = 0.0 if gap is None else _cost(gap, need)
+                    continue
+                # nothing was too close before, so only a pair with a moved pad can be now
+                gap = None
+                for net, opposite in ((pair.a, pair.b), (pair.b, pair.a)):
+                    near = [
+                        (key[0], new[key].ring, new[key].box)
+                        for key in moved.get(net, ())
+                        if layer in new[key].layers
+                    ]
+                    if near:
+                        got = _min_gap(near, _boxed(plan, opposite, layer, state.pads, new), need)
+                        if got is not None and (gap is None or got < gap):
+                            gap = got
+                if gap is not None:
+                    out[(pi, layer)] = _cost(gap, need)
+        return new, out
 
     def delta_cost(self, state: RuleState, move: Move) -> Delta:
         assert isinstance(state, _State)
@@ -363,12 +436,10 @@ class HvSpace:
         assert isinstance(state, _State)
         if state.routed:
             return state
-        rings, after = self._after(state, move)
-        pose = list(state.pose)
-        for k, r in enumerate(move.rows):
-            pose[r] = (move.x[k], move.y[k], move.rot[k], move.side[k])
+        new, after = self._after(state, move)
+        pads = {**state.pads, **new}
         costs = {**state.costs, **after}
-        return _State(state.static, state.plan, tuple(pose), rings, costs, state.weight, False)
+        return _State(state.static, state.plan, pads, state.by_row, costs, state.weight, False)
 
     # ---- advice
     def hint(self, v: Violation) -> str:
