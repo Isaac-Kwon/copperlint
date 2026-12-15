@@ -128,6 +128,16 @@ def _norm_ref(ref: str) -> str:
     return ref.strip()
 
 
+def _hint(vtype: str, description: str, items: list[Any]) -> str:
+    """The row's hint. A keepout item (``items_not_allowed``) adds its items' descriptions: they name the rule
+    area, which an allowance narrowed to an area needs."""
+    text = f"KiCad DRC ({vtype}): {description}"
+    if vtype != "items_not_allowed":
+        return text
+    parts = [str(i.get("description", "")) for i in items if str(i.get("description", ""))]
+    return f"{text} | {' | '.join(parts)}" if parts else text
+
+
 def _rule_for(vtype: str, description: str) -> str:
     m = _COMPILED_RULE_RE.search(description)
     if m and _RULE_ID_RE.match(m[1]):
@@ -292,7 +302,7 @@ def import_drc(
             "measured": measured,
             "limit": limit,
             "unit": "mm" if have_numbers else "none",
-            "hint": f"KiCad DRC ({vtype}): {description}",
+            "hint": _hint(vtype, description, items),
             "fix": [],
         }
         if tier == "HARD":
