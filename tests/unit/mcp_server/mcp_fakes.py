@@ -654,9 +654,30 @@ class FakeBoard:
         slack: str = "plan",
         patterns: str = "rigid",
         note: str | None = None,
+        preview: bool = False,
     ) -> str:
         self.placer_calls.append((mode, seed, actor, time_cap_s))
         return "job-1"
+
+    def apply_place_preview(self, job: str, expected_state_hash: str, actor: str) -> JsonDict:
+        return {"applied": job}
+
+    def discard_preview(self, key: str) -> JsonDict:
+        return {"discarded": False}
+
+    def assembly_step_apply(
+        self, preview_id: str, expected_state_hash: str, actor: str, source: str | None, login: str | None
+    ) -> JsonDict:
+        return {"applied": preview_id}
+
+    def current_hash(self) -> str:
+        return "fake-state-hash"
+
+    def part_pose(self, token: str, other: str | None = None) -> JsonDict:
+        return {"ref": token}
+
+    def hard_under_intent(self, doc: Mapping[str, Any]) -> JsonDict:
+        return {"hard": []}
 
     def cancel_job(self, job: str, actor: str = "human") -> JsonDict:
         self.cancelled.append(job)
