@@ -60,7 +60,7 @@ from copperlint.bridge.kicad_ipc.port import (
     StepResult,
     is_overlay_layer_name,
 )
-from copperlint.core.geometry import to_board
+from copperlint.core.geometry import through_board, to_board
 from copperlint.core.model import (
     BoardStatic,
     Placement,
@@ -70,7 +70,7 @@ from copperlint.core.model import (
     state_hash,
     static_hash,
 )
-from copperlint.core.units import mm_to_nm, nm_to_mm
+from copperlint.core.units import mdeg_to_deg, mm_to_nm, nm_to_mm
 from copperlint.daemon import kicad_link
 from copperlint.daemon.errors import ServiceError
 from copperlint.daemon.jobs import JobRegistry
@@ -433,6 +433,8 @@ class BoardSession:
         self._drc_reports: dict[str, Mapping[str, Any]] = {}
         self._drc_running: str | None = None
         self._place_running: str | None = None
+        self._previews: dict[str, _PreviewRec] = {}
+        """Previews a person has not yet applied or discarded (placer jobs, assembly steps), by key."""
         self._asm_overlays: set[str] = set()
         """Overlay items of the assembly plan (regions, bodies); the lint markers never delete them."""
         self._board_sig: tuple[int, int] | None = None
@@ -2878,6 +2880,7 @@ class BoardSession:
         slack: str = "plan",
         patterns: str = "rigid",
         note: str | None = None,
+        preview: bool = False,
     ) -> str:
         """Start a placer job on the board as it is now; the result is applied as one undoable step.
 
@@ -2890,7 +2893,10 @@ class BoardSession:
         parked there (dropped beside the board after an update from the schematic): the placer may place it
         (unless it belongs to a pending bulk change, which stays held until the person decides),
         and once placed it is no longer held. When the board changes while the placer runs, the job fails
-        with ``stale_state`` and nothing is applied."""
+        with ``stale_state`` and nothing is applied.
+
+        ``preview``: the job stops before applying; its result holds the moves, and ``apply_place_preview``
+        applies exactly those poses, as one step, if the board is still as it was. Nothing moves before."""
         from copperlint.placing import PATTERN_MODES
         from copperlint.solver.place.config import MODES
 
@@ -2959,7 +2965,7 @@ class BoardSession:
             self._emit("job", job=job.id, kind="place", status="running")
             threading.Thread(
                 target=self._place_job,
-                args=(job, cfg, static, placement, self._read.routing, start, actor, parked, note),
+                args=(job, cfg, static, placement, self._read.routing, start, actor, parked, note, preview),
                 daemon=True,
                 name=f"copperlint-place-{job.id}",
             ).start()
@@ -2978,6 +2984,7 @@ class BoardSession:
         actor: str,
         parked: frozenset[str] = frozenset(),
         note: str | None = None,
+        preview: bool = False,
     ) -> None:
         from copperlint.solver.place import place
 
@@ -3012,6 +3019,8 @@ class BoardSession:
             def apply() -> JsonDict:
                 if job.cancel.is_set():  # last look before the step starts; once it starts it is whole
                     raise _PlaceCancelled
+                if preview:
+                    return self._preview_placed(job.id, res, cfg, start, actor, parked, note)
                 return self._apply_placed(res, cfg, start, actor, parked, note)
 
             result = self._call(apply, AGENT_PRIORITY if is_agent(actor) else HUMAN_PRIORITY)
@@ -3044,6 +3053,269 @@ class BoardSession:
                 self._call(self._publish_snapshot, TICK_PRIORITY)
             except ServiceError:
                 pass
+
+    # ------------------------------------------------------------------ preview before apply (the window)
+
+    def _expire_previews(self) -> None:
+        now = self._clock()
+        for key in [k for k, r in self._previews.items() if now - r.at > PREVIEW_KEEP_S]:
+            del self._previews[key]
+
+    def _moves_view(self, current: Placement, rows: Mapping[int, tuple[int, int, int]]) -> JsonDict:
+        """What a step would do, without doing it: each part's move (KiCad board mm and degrees), the
+        score now and as the lint rates the board after the step, and the HARD findings the step would add.
+        ``rows``: row -> final (x, y, rot) in board-local nm and mdeg. Runs on the session's thread."""
+        assert self._read is not None
+        static = self._read.static
+        ox, oy = static.origin
+        final = _with_poses(current, rows)
+        before = self._report["body"]
+        after = self._lint(final)["body"]
+        moves: list[JsonDict] = []
+        for i, (x, y, rot) in sorted(rows.items()):
+            cx, cy, cr = int(current.x[i]), int(current.y[i]), int(current.rot[i])
+            if (x, y, rot) == (cx, cy, cr):
+                continue
+            moves.append(
+                {
+                    "ref": static.footprints[i].ref,
+                    "from_mm": [nm_to_mm(cx + ox), nm_to_mm(cy + oy)],
+                    "to_mm": [nm_to_mm(x + ox), nm_to_mm(y + oy)],
+                    "rot_from": mdeg_to_deg(cr),
+                    "rot_to": mdeg_to_deg(rot),
+                    "dist_mm": round(math.hypot(x - cx, y - cy) / 1e6, 3),
+                }
+            )
+        sb, sa = score_view(before["summary"]), score_view(after["summary"])
+        diff = violation_diff(before["violations"], after["violations"])
+        old = {v["id"] for v in before["violations"]}
+        new_hard = [
+            {"id": v["id"], "rule": v["rule"], "refs": list(v.get("refs", []))}
+            for v in after["violations"]
+            if v["tier"] == "HARD" and v["id"] not in old
+        ]
+        return {
+            "moves": moves,
+            "score_before": sb,
+            "score_after_est": sa,
+            "delta": delta_view(sb, sa),
+            "new_hard": new_hard,
+            "would_raise_hard": sa["hard"] > sb["hard"],
+            "violations": {"counts": diff["counts"]},
+        }
+
+    def _preview_placed(
+        self, key: str, res: Any, cfg: Any, start: str, actor: str, parked: frozenset[str], note: str | None
+    ) -> JsonDict:
+        """Worker thread: the placer's moves as a preview. Nothing is sent to KiCad."""
+        assert self._session is not None and self._read is not None and self._live is not None
+        with self._errors():
+            self._ensure_fresh()
+        if self._report["body"]["state_hash"] != start:
+            raise ServiceError(
+                "stale_state",
+                "the board changed while the placer ran; nothing was applied, run it again",
+                details={"current_state_hash": self._report["body"]["state_hash"]},
+            )
+        static = self._read.static
+        current = self._placement_of(self._live)
+        parked = parked & self._parked_uuids(static, current)
+        held = self._session.held() - parked
+        poses = {
+            i: (int(res.placement.x[i]), int(res.placement.y[i]), int(res.placement.rot[i]))
+            for i in sorted(res.moved)
+            if static.footprints[i].fp_uuid not in held
+        }
+        view = self._moves_view(current, poses)
+        self._expire_previews()
+        self._previews[key] = _PreviewRec("place", self._clock(), start, actor, (res, cfg, parked, note))
+        return {
+            "mode": cfg.mode,
+            "seed": cfg.seed,
+            "applied": False,
+            "preview": view,
+            "start_state_hash": start,
+            "unplaceable": [static.footprints[i].ref for i, _ in res.unplaceable],
+            "frozen": _frozen_counts(res),
+            "txn_state": "none",
+        }
+
+    def _take_preview(self, kind: str, key: str, expected: str) -> _PreviewRec:
+        """The stored preview ``key``, if it is still good: not older than ten minutes and the board is still
+        in the state it was made on and the person saw (``expected``). Else ``board_changed`` /
+        ``not_found``."""
+        self._expire_previews()
+        rec = self._previews.get(key)
+        if rec is None or rec.kind != kind:
+            raise ServiceError(
+                "not_found",
+                f"no preview {key}: it was applied, discarded or is older than ten minutes",
+                http_status=404,
+            )
+        with self._errors():
+            self._ensure_fresh()
+        now = str(self._report["body"]["state_hash"])
+        if expected != rec.start or now != rec.start:
+            raise ServiceError(
+                "board_changed",
+                "the board changed since the preview was made; nothing was applied, run it again",
+                details={"current_state_hash": now},
+            )
+        return rec
+
+    def apply_place_preview(self, job: str, expected_state_hash: str, actor: str) -> JsonDict:
+        """Apply exactly the poses of a placer preview, as one undoable step with the HARD gate."""
+
+        def run() -> JsonDict:
+            self._require_board()
+            self._check_write(actor)
+            self._refuse_pending(actor)
+            rec = self._take_preview("place", job, expected_state_hash)
+            res, cfg, parked, note = rec.payload
+            out = self._apply_placed(res, cfg, rec.start, actor, parked, note)
+            del self._previews[job]
+            return out
+
+        return self._call(run, HUMAN_PRIORITY)
+
+    def discard_preview(self, key: str) -> JsonDict:
+        def run() -> JsonDict:
+            return {"discarded": self._previews.pop(key, None) is not None}
+
+        return self._call(run, HUMAN_PRIORITY)
+
+    def preview_poses(self, poses: Mapping[int, tuple[int, int, int]], expected_state: str) -> JsonDict:
+        """The preview of an assembly step's poses (board-local nm, mdeg); refuses a stale card."""
+
+        def run() -> JsonDict:
+            assert self._live is not None
+            with self._errors():
+                self._ensure_fresh()
+            if str(self._report["body"]["state_hash"]) != expected_state:
+                raise ServiceError(
+                    "stale_state", "the board changed since the card", retryable=True,
+                    details={"current_state_hash": self._report["body"]["state_hash"]},
+                )  # fmt: skip
+            return self._moves_view(self._placement_of(self._live), poses)
+
+        return self._call(run, HUMAN_PRIORITY)
+
+    def keep_step_preview(self, key: str, start: str, actor: str, args: Mapping[str, Any]) -> None:
+        """Remember an assembly step's answer so ``apply`` can replay it on the same board state."""
+
+        def run() -> None:
+            self._expire_previews()
+            self._previews[key] = _PreviewRec("step", self._clock(), start, actor, dict(args))
+
+        self._call(run, HUMAN_PRIORITY)
+
+    def take_step_preview(self, key: str, expected_state_hash: str) -> Mapping[str, Any]:
+        def run() -> Mapping[str, Any]:
+            rec = self._take_preview("step", key, expected_state_hash)
+            del self._previews[key]
+            return rec.payload
+
+        return self._call(run, HUMAN_PRIORITY)
+
+    def current_hash(self) -> str:
+        return self._call(lambda: str(self._report["body"]["state_hash"]), HUMAN_PRIORITY)
+
+    # ------------------------------------------------------------------ what the part menu and dialogs read
+
+    def part_pose(self, token: str, other: str | None = None) -> JsonDict:
+        """One part as it is now (KiCad board mm, degrees, side, lock), and with ``other`` the pad-centre
+        distance between the two parts (through the board when they are on different sides)."""
+
+        def run() -> JsonDict:
+            from copperlint.rules.builtin._prox import pad_centre
+            from copperlint.rules.tokens import resolve_token
+
+            self._require_board()
+            with self._errors():
+                self._ensure_fresh()
+            assert self._read is not None and self._live is not None
+            static = self._read.static
+            placement = self._placement_of(self._live)
+            ox, oy = static.origin
+
+            def row_of(tok: str) -> int:
+                row = resolve_token(static, self._intent_doc, tok)
+                if row is None:
+                    raise ServiceError("unknown_component", f"there is no single part {tok} on the board")
+                return row
+
+            def pose(row: int) -> tuple[int, int, int, int]:
+                return (
+                    int(placement.x[row]),
+                    int(placement.y[row]),
+                    int(placement.rot[row]),
+                    int(placement.side[row]),
+                )
+
+            row = row_of(token)
+            x, y, rot, side = pose(row)
+            out: JsonDict = {
+                "id": static.footprints[row].key,
+                "ref": static.footprints[row].ref,
+                "x_mm": nm_to_mm(x + ox),
+                "y_mm": nm_to_mm(y + oy),
+                "rot_deg": mdeg_to_deg(rot),
+                "side": "bottom" if side else "top",
+                "locked": bool(placement.locked[row]),
+            }
+            if other is not None:
+                row_b = row_of(other)
+                fa, fb = static.footprints[row], static.footprints[row_b]
+                pa, pb = pose(row), pose(row_b)
+                best: int | None = None
+                for i in range(len(fa.pads)):
+                    for j in range(len(fb.pads)):
+                        d = through_board(
+                            pad_centre(fa, i, pa),
+                            pa[3],
+                            pad_centre(fb, j, pb),
+                            pb[3],
+                            static.stackup.board_thickness,
+                        )
+                        best = d if best is None else min(best, d)
+                out["other"] = {"id": fb.key, "ref": fb.ref}
+                out["distance_mm"] = None if best is None else nm_to_mm(best)
+            return out
+
+        return self._call(run, HUMAN_PRIORITY)
+
+    def hard_under_intent(self, doc: Mapping[str, Any]) -> JsonDict:
+        """The HARD count of the board as it is now, with the intent as it is and as ``doc`` would make it
+        (a dry run: nothing is written, the session's report is untouched)."""
+
+        def run() -> JsonDict:
+            self._require_board()
+            assert self._read is not None and self._live is not None and self._ruleset is not None
+            placement = self._placement_of(self._live)
+            intent: Mapping[str, Any] = doc
+            if self._opts.project_exclusions and self._board_path is not None and self.mode != "report":
+                from copperlint.io.kicad_file.project_exclusions import (
+                    apply_to_intent,
+                    load_exclusions,
+                    resolve_exclusions,
+                )
+
+                outcome = resolve_exclusions(self._read.static, load_exclusions(self._board_path))
+                intent = apply_to_intent(doc, outcome)
+            with LINT_LOCK:
+                report = lint(
+                    self._read.static, placement, self._read.routing, intent, self._fab_doc, self._ruleset,
+                    generated_at=_iso(_utc_now()), session=self.sid, facts=self._facts,
+                )  # fmt: skip
+            now = self._report["body"]["summary"]
+            then = report["body"]["summary"]
+            return {
+                "hard_before": int(now["hard"]),
+                "hard_after": int(then["hard"]),
+                "allowed_after": len(report["body"].get("allowed", [])),
+            }
+
+        return self._call(run, HUMAN_PRIORITY)
 
     def cancel_job(self, job: str, actor: str = "human") -> JsonDict:
         """Ask a running placer job of this board session to stop; it ends ``cancelled`` with nothing applied.
@@ -3439,6 +3711,15 @@ class BoardSession:
             raise self._pending_error("accept or reject the waiting commit first")
         self._asm_notes[actor] = args.get("note")
         return {"session": self.sid, **self._assembly().step(args, actor, source, on_step, should_yield)}
+
+    def assembly_step_apply(
+        self, preview_id: str, expected_state_hash: str, actor: str, source: str | None, login: str | None
+    ) -> JsonDict:
+        self._require_board()
+        if self._pending is not None:
+            raise self._pending_error("accept or reject the waiting commit first")
+        out = self._assembly().step_apply(preview_id, expected_state_hash, actor, source, login)
+        return {"session": self.sid, **out}
 
     def propose_assembly(
         self, args: Mapping[str, Any], actor: str, should_yield: Callable[[], bool] | None = None
@@ -4241,6 +4522,26 @@ class BoardSession:
             self._closed = True
             if self._worker is not None:
                 self._worker.join(timeout=15)
+
+
+PREVIEW_KEEP_S: Final = 600.0
+"""How long a preview waits for the person's Apply."""
+
+
+@dataclass
+class _PreviewRec:
+    kind: str  # "place" or "step"
+    at: float
+    start: str
+    actor: str
+    payload: Any
+
+
+def _with_poses(base: Placement, poses: Mapping[int, tuple[int, int, int]]) -> Placement:
+    x, y, rot = base.x.copy(), base.y.copy(), base.rot.copy()
+    for i, (px, py, pr) in poses.items():
+        x[i], y[i], rot[i] = px, py, pr
+    return Placement(x=x, y=y, rot=rot, side=base.side, locked=base.locked, outline=base.outline)
 
 
 def _txn_state(outcome: CommitOutcome | None) -> str:

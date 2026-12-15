@@ -1988,3 +1988,132 @@ export function sendPreview(doc) {
     body: JSON.stringify(doc.body, null, 1),
   };
 }
+
+// ---- preview before apply, waive, allow and the part menu (preview.js) ---------------------------------------------
+
+/** Fix tools that change copper: a placement preview cannot show them, so the window offers no button. */
+export const FIX_NEEDS_ROUTING = Object.freeze(["move_via", "widen_track", "reroute_hint", "route_net", "flip"]);
+
+/** The fix entries of a finding that can be previewed here: `{index, tool, args}`. */
+export function fixButtons(v) {
+  return (v?.fix || []).map((f, index) => ({ index, tool: f.tool, args: f.args })).filter((f) => !FIX_NEEDS_ROUTING.includes(f.tool));
+}
+
+const poseOf = (p) => (Array.isArray(p) ? p : [p.x_mm, p.y_mm]);
+
+/**
+ * One shape for what a placer run, an assembly step or a fix would do: `{kind, moves, hardBefore, hardAfter,
+ * softBefore, softAfter, newHard, wouldRaise, hash}`. `res` is the job result (place), the step preview (step) or
+ * the fix preview (fix), as the daemon sends it.
+ */
+export function previewModel(kind, res) {
+  if (kind === "fix") {
+    const byRef = new Map();
+    for (const r of res?.resolved || []) {
+      for (const m of r.moves || []) {
+        const prev = byRef.get(m.ref);
+        byRef.set(m.ref, { ref: m.ref, from: prev?.from ?? poseOf(m.from), to: poseOf(m.to), rotFrom: prev?.rotFrom ?? m.from.rot_deg, rotTo: m.to.rot_deg });
+      }
+    }
+    const moves = [...byRef.values()].map((m) => ({ ...m, dist: Math.hypot(m.to[0] - m.from[0], m.to[1] - m.from[1]) }));
+    return {
+      kind, moves, hash: res?.state_hash_before || "",
+      hardBefore: res?.score_before?.hard, hardAfter: res?.score_after?.hard,
+      softBefore: res?.score_before?.soft_cost, softAfter: res?.score_after?.soft_cost,
+      newHard: (res?.violations?.new || []).filter((v) => v.tier === "HARD"), wouldRaise: !!res?.would_raise_hard,
+    };
+  }
+  const p = res?.preview || {};
+  return {
+    kind, hash: res?.start_state_hash || "",
+    moves: (p.moves || []).map((m) => ({ ref: m.ref, from: m.from_mm, to: m.to_mm, rotFrom: m.rot_from, rotTo: m.rot_to, dist: m.dist_mm })),
+    hardBefore: p.score_before?.hard, hardAfter: p.score_after_est?.hard,
+    softBefore: p.score_before?.soft_cost, softAfter: p.score_after_est?.soft_cost,
+    newHard: p.new_hard || [], wouldRaise: !!p.would_raise_hard,
+  };
+}
+
+/** The lines of the preview bar. Every number is one the lint reports (HARD count, soft cost, moved parts). */
+export function previewLines(m) {
+  if (!m.moves.length) return [t("preview.nothing", "Nothing would move.")];
+  const far = Math.max(...m.moves.map((x) => x.dist));
+  const lines = [t("preview.moves", "{n} parts move; the farthest by {dist} mm: {refs}", { n: m.moves.length, dist: fmt(far, 1), refs: m.moves.slice(0, 8).map((x) => x.ref).join(", ") + (m.moves.length > 8 ? ", ..." : "") })];
+  if (m.hardBefore !== undefined && m.hardAfter !== undefined) {
+    lines.push(t("preview.score", "HARD {hb} to {ha}; soft cost {sb} to {sa} (estimate from the lint of the result)", { hb: m.hardBefore, ha: m.hardAfter, sb: fmt(m.softBefore, 2), sa: fmt(m.softAfter, 2) }));
+  }
+  if (m.newHard.length) lines.push(t("preview.new-hard", "It would add HARD findings: {rules}. The HARD gate refuses a step that raises the count.", { rules: [...new Set(m.newHard.map((v) => v.rule))].join(", ") }));
+  return lines;
+}
+
+/**
+ * The boxes to draw for a preview: for each part that moves its box now and where it would stand, in picture pixels
+ * (`width` as for `boxOnPicture`). A quarter turn swaps the box's width and height about its centre.
+ */
+export function ghostBoxes(meta, moves, width) {
+  const by = new Map((meta?.footprints || []).map((f) => [f.ref, f.bbox_mm]));
+  const out = [];
+  for (const m of moves || []) {
+    const b = by.get(m.ref);
+    if (!b) continue;
+    const dx = m.to[0] - m.from[0];
+    const dy = m.to[1] - m.from[1];
+    const cx = (b[0] + b[2]) / 2 + dx;
+    const cy = (b[1] + b[3]) / 2 + dy;
+    const turned = Math.abs(Math.round(((m.rotTo ?? 0) - (m.rotFrom ?? 0)) / 90)) % 2 === 1;
+    const hw = (turned ? b[3] - b[1] : b[2] - b[0]) / 2;
+    const hh = (turned ? b[2] - b[0] : b[3] - b[1]) / 2;
+    out.push({ ref: m.ref, from: boxOnPicture(meta, b, width), to: boxOnPicture(meta, [cx - hw, cy - hh, cx + hw, cy + hh], width) });
+  }
+  return out;
+}
+
+/** Whether a finding can be waived here: SOFT, with a limit and a key to set it on, and no entry setting it yet. */
+export function waiveTarget(v) {
+  if (!v || v.tier !== "SOFT") return { ok: false, reason: "" };
+  const src = v.limit_source;
+  if (!src) return { ok: false, reason: t("waive.no-limit", "This finding has no limit to change.") };
+  if (src.layer === "instance") return { ok: false, reason: t("waive.has-entry", "An entry sets this limit: edit {entry}.", { entry: src.entry || "" }) };
+  if (!(src.keys || []).length) return { ok: false, reason: t("waive.board-only", "The limit is board-wide: change it in the rules.") };
+  if (typeof v.measured !== "number") return { ok: false, reason: t("waive.not-number", "The finding has no measured number.") };
+  return { ok: true, reason: "" };
+}
+
+/** What the part menu offers for a part of the board picture (`{ref, locked}`) and the other part picked, if any. */
+export function partMenuItems(part) {
+  const ref = part?.ref || "";
+  return [
+    { kind: "keep_near_here", label: t("partmenu.near", "Keep {ref} near here", { ref }) },
+    { kind: "keep_side", label: t("partmenu.side", "Keep {ref} on this side", { ref }) },
+    { kind: "keep_rotation", label: t("partmenu.rotation", "Keep {ref} at this rotation", { ref }) },
+    { kind: "next_to", label: t("partmenu.next-to", "Keep {ref} next to another part...", { ref }) },
+    { kind: "lock", label: part?.locked ? t("partmenu.locked", "{ref} is locked", { ref }) : t("partmenu.lock", "Lock {ref}", { ref }), disabled: !!part?.locked },
+  ];
+}
+
+/** The body of the allow request's first step, or null while the form is incomplete or a field is not usable. */
+export function allowRequest(form) {
+  const name = String(form.by ?? "").trim();
+  if (!form.violation || !form.basis || !form.scope || !name) return null;
+  const body = { violation: form.violation, basis: form.basis, scope: form.scope, by: name };
+  const note = String(form.note ?? "").trim();
+  if (note) body.note = note;
+  const quote = String(form.quote ?? "").trim();
+  if (quote) {
+    const cite = { quote };
+    const doc = String(form.doc ?? "").trim();
+    if (doc.startsWith("sha256:")) cite.doc = doc;
+    else if (doc) cite.ref_text = doc;
+    else if (form.ref_text) cite.ref_text = String(form.ref_text).trim();
+    const page = Number(form.page);
+    if (cite.doc && Number.isInteger(page) && page >= 1) cite.page = page;
+    body.citations = [cite];
+  }
+  const within = String(form.within ?? "").trim();
+  if (within) body.within = within;
+  const cons = { process: String(form.process ?? "").trim(), extra_cost: String(form.extra_cost ?? "").trim(), note: String(form.consequence_note ?? "").trim() };
+  if (Object.values(cons).some(Boolean)) {
+    if (!cons.process) return null; // a consequence names the process it needs
+    body.consequence = Object.fromEntries(Object.entries(cons).filter(([, v]) => v));
+  }
+  return body;
+}

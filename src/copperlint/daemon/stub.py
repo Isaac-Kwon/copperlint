@@ -292,8 +292,29 @@ class StubSession:
         slack: str = "plan",
         patterns: str = "rigid",
         note: str | None = None,
+        preview: bool = False,
     ) -> str:
         _nope("the placer")
+
+    def apply_place_preview(self, job: str, expected_state_hash: str, actor: str) -> JsonDict:
+        _nope("the placer")
+
+    def discard_preview(self, key: str) -> JsonDict:
+        _nope("previews")
+
+    def assembly_step_apply(
+        self, preview_id: str, expected_state_hash: str, actor: str, source: str | None, login: str | None
+    ) -> JsonDict:
+        _nope("assembly")
+
+    def current_hash(self) -> str:
+        _nope("the board state")
+
+    def part_pose(self, token: str, other: str | None = None) -> JsonDict:
+        _nope("parts")
+
+    def hard_under_intent(self, doc: Mapping[str, Any]) -> JsonDict:
+        _nope("the lint")
 
     def cancel_job(self, job: str, actor: str = "human") -> JsonDict:
         raise ServiceError("not_implemented", "jobs are not available in the stub session", http_status=404)

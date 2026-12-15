@@ -14,6 +14,7 @@ CODES: dict[str, tuple[bool, int]] = {
     "ambiguous_ref": (False, 400),
     "unknown_violation": (False, 404),
     "stale_state": (False, 409),
+    "board_changed": (False, 409),
     "not_connected": (True, 503),
     "kicad_busy": (True, 503),
     "paused": (True, 423),
