@@ -3198,6 +3198,10 @@ function wire() {
   document.addEventListener("visibilitychange", () => {
     if (sid()) api.visibility(!document.hidden, sid(), WINDOW_ID).catch(() => {});
   });
+  // a ping while visible: the daemon forgets a window that stops pinging (closed without a "hidden")
+  setInterval(() => {
+    if (sid() && !document.hidden) api.visibility(true, sid(), WINDOW_ID).catch(() => {});
+  }, 30000);
 }
 
 /** Called by app.js with the bootstrap document when the daemon accepted the login. */

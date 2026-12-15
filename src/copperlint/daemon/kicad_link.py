@@ -86,9 +86,14 @@ def on_sheet(static: BoardStatic, uuids: Sequence[str], sheet: str) -> list[str]
     by = sheet_parts(static)
     rows = {r for path, listed in by.items() if sheet_id(path) == sheet for r in listed}
     if not rows:  # an id of the board digest is the last segment of a nested sheet's id
-        rows = {
-            r for path, listed in by.items() if sheet_id(path).rsplit("/", 1)[-1] == sheet for r in listed
-        }
+        found = sorted({sheet_id(p) for p in by if sheet_id(p).rsplit("/", 1)[-1] == sheet})
+        if len(found) > 1:
+            raise ServiceError(
+                "invalid_arguments",
+                f"sheet {sheet!r} is on several sheet instances; use one of the full ids",
+                details={"candidates": found},
+            )
+        rows = {r for p, listed in by.items() if sheet_id(p) in found for r in listed}
     if not rows:
         raise ServiceError("invalid_arguments", f"no sheet {sheet!r} with parts")
     wanted = {static.footprints[r].fp_uuid for r in rows}

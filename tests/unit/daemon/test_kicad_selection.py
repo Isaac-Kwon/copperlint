@@ -4,6 +4,7 @@ copperlint's own select, and selecting a plan cluster."""
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -125,3 +126,42 @@ def test_a_hidden_window_does_not_hide_a_visible_one_and_the_schematic_poll_wait
         assert not s._ui_visible  # pyright: ignore[reportPrivateUsage]
     finally:
         s.close()
+
+
+def test_a_silent_window_expires_and_stops_the_polls(tmp_path: Path) -> None:
+    from copperlint.daemon.board import WINDOW_TTL_S
+
+    s, _backend, _ev, _board = live_session(tmp_path)
+    try:
+        now = [1000.0]
+        s._clock = lambda: now[0]  # pyright: ignore[reportPrivateUsage]
+        s.set_ui_visible(True, "w1")
+        now[0] += WINDOW_TTL_S - 1
+        s.set_ui_visible(True, "w1")  # a ping keeps it
+        now[0] += WINDOW_TTL_S - 1
+        assert s._ui_visible  # pyright: ignore[reportPrivateUsage]
+        now[0] += 2
+        assert not s._ui_visible  # pyright: ignore[reportPrivateUsage]
+    finally:
+        s.close()
+
+
+def test_a_digest_sheet_id_shared_by_two_instances_is_ambiguous() -> None:
+    from types import SimpleNamespace
+
+    from copperlint.daemon import kicad_link
+
+    paths = {"/aaaaaaaa/xxxxxxxx": [0], "/bbbbbbbb/xxxxxxxx": [1], "/cccccccc": [2]}
+    fps = [SimpleNamespace(fp_uuid=f"u{i}") for i in range(3)]
+    static: Any = SimpleNamespace(footprints=fps)
+    orig = kicad_link.sheet_parts
+    kicad_link.sheet_parts = lambda _s: paths  # type: ignore[assignment]
+    try:
+        with pytest.raises(ServiceError) as exc:
+            kicad_link.on_sheet(static, ["u0", "u1", "u2"], "xxxxxxxx")
+        assert exc.value.code == "invalid_arguments"
+        assert exc.value.details == {"candidates": ["aaaaaaaa/xxxxxxxx", "bbbbbbbb/xxxxxxxx"]}
+        assert kicad_link.on_sheet(static, ["u0", "u1", "u2"], "aaaaaaaa/xxxxxxxx") == ["u0"]
+        assert kicad_link.on_sheet(static, ["u0", "u2"], "cccccccc") == ["u2"]
+    finally:
+        kicad_link.sheet_parts = orig

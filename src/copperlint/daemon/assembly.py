@@ -290,6 +290,14 @@ class AssemblyService:
             finally:
                 self.lock.release()
 
+    def _flush_if_idle(self) -> None:
+        """``_flush`` for a reader: only when no write or run holds the lock (else the view is as of then)."""
+        if self.lock.acquire(blocking=False):
+            try:
+                self._flush()
+            finally:
+                self.lock.release()
+
     def _flush(self) -> None:
         """Write the accepted steps. Only with ``lock`` held. A failure is logged, never raised: the commit
         itself is done, and an unrecorded step is only offered again."""
@@ -1013,6 +1021,7 @@ class AssemblyService:
             )
             with guard:
                 if dry_run:
+                    self._flush_if_idle()
                     asm, backend = self._reader(actor)
                 else:
                     asm = self._engine(actor)

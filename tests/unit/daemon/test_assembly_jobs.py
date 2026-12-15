@@ -502,3 +502,32 @@ def test_a_dry_run_keeps_the_prepared_card_and_is_not_refused_during_a_run(
     with pytest.raises(ServiceError) as exc:
         s.propose_assembly({"ops": [{"op": "params", "params": {"seed": 5}}]}, ACTOR)
     assert exc.value.code == "assembly_busy"
+
+
+def test_a_dry_run_writes_the_accepted_steps_first_when_the_engine_is_idle(
+    live: tuple[BoardSession, Any, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    s, _b, _p = live
+    start(s)
+    svc = s._assembly()  # pyright: ignore[reportPrivateUsage]
+    flushed: list[int] = []
+    monkeypatch.setattr(svc, "_flush", lambda: flushed.append(1))
+    ops = {"ops": [{"op": "params", "params": {"seed": 5}}], "dry_run": True}
+    assert s.propose_assembly(ops, ACTOR)["dry_run"]
+    assert flushed == [1]
+    held, free = threading.Event(), threading.Event()
+
+    def hold() -> None:
+        with svc.lock:
+            held.set()
+            free.wait(30)
+
+    t = threading.Thread(target=hold)
+    t.start()
+    try:
+        assert held.wait(30)
+        assert s.propose_assembly(ops, ACTOR)["dry_run"]  # a write holds the engine: no waiting for it
+        assert flushed == [1]
+    finally:
+        free.set()
+        t.join()

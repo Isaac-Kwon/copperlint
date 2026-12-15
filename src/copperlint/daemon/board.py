@@ -118,6 +118,8 @@ LINT_LOCK: Final = threading.RLock()
 """Lints of all board sessions run one at a time (component-knowledge cache writes are shared)."""
 MARKER_RADIUS_NM: Final = {"HARD": 1_000_000, "SOFT": 600_000}
 MARKER_WIDTH_NM: Final = 100_000
+WINDOW_TTL_S: Final = 90.0
+"""A visible window pings every 30 s; one that is silent for 3 pings is gone."""
 REPORT_LRU: Final = 8
 HUMAN_PRIORITY, AGENT_PRIORITY, TICK_PRIORITY = 0, 1, 2
 
@@ -422,8 +424,8 @@ class BoardSession:
         self._next_reconnect = 0.0
         self._next_static = 0.0
         self._active_until = 0.0
-        self._visible_windows: set[str] = set()
-        """Ids of the windows that are visible; a window that sends no id is the one window ``""``."""
+        self._visible_windows: dict[str, float] = {}
+        """Visible windows by id and last ping time; silent past ``WINDOW_TTL_S`` means gone."""
         self._selection: tuple[str, ...] = ()
         self._select_echo: tuple[tuple[str, ...], float] | None = None
         self._schematic_open: bool | None = None
@@ -2658,18 +2660,24 @@ class BoardSession:
 
     @property
     def _ui_visible(self) -> bool:
+        now = self._clock()
+        for k in [k for k, t in self._visible_windows.items() if now - t > WINDOW_TTL_S]:
+            del self._visible_windows[k]
         return bool(self._visible_windows)
 
     def set_ui_visible(self, visible: bool, window: str | None = None) -> None:
         """One window shows or hides; the session counts as watched while any window is visible."""
         key = window or ""
         if visible:
-            self._visible_windows.add(key)
+            fresh = key not in self._visible_windows
+            self._visible_windows[key] = self._clock()
+            if not fresh:
+                return  # a ping of a window already shown
             self._active_until = self._clock() + 300.0
             self._next_copper = 0.0  # a window that was hidden may have missed edits: look now
             self._next_schematic = 0.0
         else:
-            self._visible_windows.discard(key)
+            self._visible_windows.pop(key, None)
 
     def mark_activity(self) -> None:
         """An MCP call happened: keep the static model fresh for the next 5 minutes."""
