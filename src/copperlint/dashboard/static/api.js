@@ -131,7 +131,7 @@ export function createApi({ fetchImpl = (...a) => fetch(...a), getCsrf = () => n
     reload: (sid, discard) => call("POST", `${S(sid)}/reload`, { discard: !!discard }),
     cancelJob: (sid, job) => call("POST", `${S(sid)}/jobs/${encodeURIComponent(job)}/cancel`),
     cancelCommand: (sid, n) => call("DELETE", `${S(sid)}/commands/${n}`),
-    visibility: (visible, sid) => call("POST", "/api/v1/ui/visibility", sid ? { visible, session: sid } : { visible }),
+    visibility: (visible, sid, windowId) => call("POST", "/api/v1/ui/visibility", { visible, ...(sid ? { session: sid } : {}), ...(windowId ? { window: windowId } : {}) }),
     chatPresets: () => call("GET", "/api/v1/chat/presets"),
     chatModels: (settings) => call("POST", "/api/v1/chat/models", settings),
     chats: (sid) => call("GET", `/api/v1/chats${q({ session: sid })}`),

@@ -835,7 +835,7 @@ TOOLS: tuple[ToolDef, ...] = (
                 "ids": arr(ref("cid"), maxItems=50),
                 "violation_id": ref("violationId"),
                 "cluster": ref("clusterId"),
-                "sheet": {"type": "string", "minLength": 1, "maxLength": 8},
+                "sheet": {"type": "string", "minLength": 1, "maxLength": 200},
                 "zoom": {"type": "boolean", "default": True},
             },
             oneOf=[{"required": [k]} for k in ("refs", "ids", "violation_id", "cluster")],

@@ -148,6 +148,10 @@ def test_stub_writes_are_not_implemented_or_read_only(running: Running) -> None:
     assert running.request("POST", f"/api/v1/sessions/{sid}/revert", body={"checkpoint": -1}).status == 400
     assert running.request("POST", "/api/v1/ui/visibility", body={"visible": "yes"}).status == 400
     assert running.request("POST", "/api/v1/ui/visibility", body={"visible": True}).json() == {"ok": True}
+    bad = {"visible": True, "window": "x" * 65}
+    assert running.request("POST", "/api/v1/ui/visibility", body=bad).status == 400
+    ok = {"visible": False, "window": "w1"}
+    assert running.request("POST", "/api/v1/ui/visibility", body=ok).json() == {"ok": True}
 
 
 def test_error_envelope_shape(running: Running) -> None:

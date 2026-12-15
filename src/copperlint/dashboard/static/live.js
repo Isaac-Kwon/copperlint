@@ -1632,6 +1632,8 @@ const A = {
   error: "", // why the summary could not be read (not "no plan")
   parts: { slots: true, regions: true, bodies: true },
 };
+// Names this window to the daemon, so a hidden window does not hide a visible one.
+const WINDOW_ID = Math.random().toString(36).slice(2, 12);
 const ASM_BULK = ["slots", "regions", "bodies"];
 /** The `parts` key of an overlay request: left out when no part is ticked (the daemon rejects an empty list). */
 const partsKey = () => {
@@ -3194,8 +3196,12 @@ function wire() {
     e.preventDefault();
   });
   document.addEventListener("visibilitychange", () => {
-    if (sid()) api.visibility(!document.hidden, sid()).catch(() => {});
+    if (sid()) api.visibility(!document.hidden, sid(), WINDOW_ID).catch(() => {});
   });
+  // a ping while visible: the daemon forgets a window that stops pinging (closed without a "hidden")
+  setInterval(() => {
+    if (sid() && !document.hidden) api.visibility(true, sid(), WINDOW_ID).catch(() => {});
+  }, 30000);
 }
 
 /** Called by app.js with the bootstrap document when the daemon accepted the login. */
@@ -3294,5 +3300,5 @@ export async function start(boot, { fetchImpl } = {}) {
     onResync: () => schedule("all"),
   });
   await refreshAll();
-  if (sid()) api.visibility(!document.hidden, sid()).catch(() => {});
+  if (sid()) api.visibility(!document.hidden, sid(), WINDOW_ID).catch(() => {});
 }

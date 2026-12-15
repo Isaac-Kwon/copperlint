@@ -1123,11 +1123,14 @@ def _visibility(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
     sid = doc.get("session")
     if sid is not None and not isinstance(sid, str):
         raise ServiceError("invalid_arguments", "session must be a string")
+    window = doc.get("window")
+    if window is not None and not (isinstance(window, str) and len(window) <= 64):
+        raise ServiceError("invalid_arguments", "window must be a string of at most 64 characters")
     targets = (
         [s.daemon.get_session(sid)] if sid else [s.daemon.get_session(x) for x in s.daemon.session_ids()]
     )
     for t in targets:
-        t.set_ui_visible(visible)
+        t.set_ui_visible(visible, window)
     return Response.json({"ok": True})
 
 
