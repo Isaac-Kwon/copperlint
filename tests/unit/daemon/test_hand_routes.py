@@ -376,3 +376,64 @@ def test_an_agent_cannot_skip_a_hand_card(hs: BoardSession) -> None:
     args = {"answer": "skip", "step_id": card["step_id"], "expected_card": card.get("card_id")}
     raises("needs_person", hs.assembly_step, args, AGENT, "model")
     assert hs.get_assembly("card", None, None, AGENT)["step_id"] == card["step_id"]
+
+
+# ---- review fixes: busy KiCad, fail-closed guard, Done rollback, stale suggestion -------------------
+
+
+def test_a_busy_kicad_refuses_a_hand_apply_instead_of_queueing_it(hs: BoardSession) -> None:
+    acts = draft(hs, keys_of(hs))
+    h = state_hash(hs)
+
+    def busy(*_a: Any, **_k: Any) -> Any:
+        raise ServiceError("kicad_busy", "busy")
+
+    hs._apply = busy  # type: ignore[method-assign]  # pyright: ignore[reportPrivateUsage]
+    raises("kicad_busy", hs.hand_apply, LEAF, acts, h, PERSON)
+    assert not hs._queued  # pyright: ignore[reportPrivateUsage]
+
+
+def test_an_unreadable_plan_refuses_an_agent_instead_of_freeing_hand_parts(hs: BoardSession) -> None:
+    acts = [{"tool": "move_to", "args": {**draft(hs, keys_of(hs))[0]["args"]}}]
+    h = state_hash(hs)
+
+    def broken() -> Any:
+        raise ServiceError("invalid_plan", "the plan does not load")
+
+    hs._assembly().hand_fixed_keys = broken  # type: ignore[method-assign]  # pyright: ignore[reportPrivateUsage]
+    raises("invalid_plan", hs.apply, acts, None, h, True, AGENT)
+    raises("invalid_plan", hs.run_placer, "improve", 1, AGENT)
+    assert hs._hand_fixed_for(PERSON) == frozenset()  # pyright: ignore[reportPrivateUsage]
+
+
+def test_done_reopens_the_group_when_the_holds_cannot_be_set(hs: BoardSession) -> None:
+    keys = keys_of(hs)
+    hs.hand_apply(LEAF, draft(hs, keys), state_hash(hs), PERSON)
+    hs.release_hold(keys)
+
+    log = hs._log  # pyright: ignore[reportPrivateUsage]
+    assert log is not None
+    orig = log.append
+
+    def fail_held(kind: str, **kw: Any) -> Any:
+        if kind == "hand_held":
+            raise ServiceError("kicad_busy", "busy")
+        return orig(kind, **kw)
+
+    log.append = fail_held  # type: ignore[method-assign]
+    raises("kicad_busy", hs.hand_done, {"cluster": LEAF, "anyway": True}, PERSON)
+    log.append = orig  # type: ignore[method-assign]
+    row = next(r for r in hs.get_assembly("hand", None, None, PERSON)["rows"] if r["id"] == LEAF)
+    assert row["state"] != "done"
+    hs._assembly().hand_scope(LEAF, None)  # pyright: ignore[reportPrivateUsage]  # open again
+
+
+def test_a_suggestion_cannot_be_applied_after_the_group_is_done(hs: BoardSession) -> None:
+    job = hs.hand_suggest(LEAF, "arrange", 3, False, state_hash(hs), PERSON)
+    end = time.monotonic() + 240
+    while hs.job(job)["status"] in ("queued", "running") and time.monotonic() < end:
+        time.sleep(0.1)
+    assert hs.job(job)["status"] == "done"
+    hs.hand_apply(LEAF, draft(hs, keys_of(hs)), state_hash(hs), PERSON)
+    hs.hand_done({"cluster": LEAF, "anyway": True}, PERSON)
+    raises("hand_scope", hs.apply_place_preview, job, state_hash(hs), PERSON)

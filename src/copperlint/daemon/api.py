@@ -659,7 +659,7 @@ def _hand_preview(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
     doc = req.json_object()
     cid = _hand_cluster(doc)
     return Response.json(
-        _sess(s, m).hand_preview(cid, _hand_actions(doc), doc.get("expected_state_hash"), ACTOR)
+        _sess(s, m).hand_preview(cid, _hand_actions(doc), _opt_str(doc, "expected_state_hash", 100), ACTOR)
     )
 
 

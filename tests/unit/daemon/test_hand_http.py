@@ -61,3 +61,11 @@ def test_let_ai_is_a_window_answer_for_hand_cards_only(ui: Ui) -> None:
     assert call[0]["cluster"] == "cl-2" and call[0]["to"] == "ai" and call[1] == "human:ui"
     other = ui.post(f"{base}/step", {**body, "step_id": "st:cl-2"})
     assert other.status == 409 and other.json()["error"]["code"] == "hand_scope"
+
+
+@pytest.mark.parametrize("bad", [7, "", "x" * 101, ["h"]])
+def test_hand_preview_validates_the_state_hash(ui: Ui, bad: object) -> None:
+    _sid, base, _sess = live(ui)
+    path = base.replace("/assembly", "/hand/preview")
+    r = ui.post(path, {**ROUTES["hand/preview"], "expected_state_hash": bad})
+    assert r.status == 400 and r.json()["error"]["code"] == "invalid_arguments"

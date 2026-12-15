@@ -77,3 +77,31 @@ def test_a_hand_group_of_120_parts_pages_within_the_mcp_budget(tmp_path: Path) -
         assert len(json.dumps(index, separators=(",", ":"))) <= PAGE_LIMIT
     finally:
         s.close()
+
+
+def test_the_index_head_caps_the_open_list_with_many_open_groups(tmp_path: Path) -> None:
+    board = tmp_path / "big" / "big.kicad_pcb"
+    board.parent.mkdir()
+    board.write_text(board_text(), encoding="utf-8", newline="")
+    s = BoardSession(
+        "s8", "offline", emit=lambda t, d: None, data_dir=tmp_path / "data", tmp_dir=tmp_path / "run" / "tmp",
+        options=FAST, board_path=board, job_registry=JobRegistry(),
+    )  # fmt: skip
+    try:
+        assert s.propose_assembly({"start": "empty"}, "agent:t")["written"]
+        ops: list[dict[str, object]] = []
+        count, size = 80, 10
+        for g in range(count):
+            members = [f"/{_id(f'sym/{g * size + j}')}" for j in range(size)]
+            ops.append(
+                {"op": "add", "id": f"group-with-a-long-identifier-{g:03d}", "kind": "power",
+                 "members": members, "seed": members[0]}
+            )  # fmt: skip
+            ops.append({"op": "set", "cluster": f"group-with-a-long-identifier-{g:03d}",
+                        "fields": {"placement": "person"}})  # fmt: skip
+        assert s.propose_assembly({"ops": ops}, "human:ui")["written"]
+        index = s.get_assembly("hand", None, None, "agent:t", compact=True)
+        assert len(index["open"]) <= 8 and index["open_more"] == count - len(index["open"])
+        assert len(json.dumps(index, separators=(",", ":"))) <= PAGE_LIMIT
+    finally:
+        s.close()

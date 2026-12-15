@@ -2949,7 +2949,9 @@ class Assembler:
                 row.update(on_board=sum(1 for r in sub if r in on_board), total=len(sub),
                            hard=sum(hard_by_row.get(r, 0) for r in sub))  # fmt: skip
                 rows.append(row)
-            head.update(open=opens, waiting=bool(opens), rows=rows)
+            head.update(open=opens[:HAND_OPEN_KEEP], waiting=bool(opens), rows=rows)
+            if len(opens) > HAND_OPEN_KEEP:
+                head["open_more"] = len(opens) - HAND_OPEN_KEEP
             return head
         c = plan.cluster(cid)
         if c is None:

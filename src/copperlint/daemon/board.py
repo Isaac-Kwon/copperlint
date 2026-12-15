@@ -434,6 +434,7 @@ class BoardSession:
         self._drc_running: str | None = None
         self._place_running: str | None = None
         self._previews: dict[str, _PreviewRec] = {}
+        self._hand_previews: dict[str, str] = {}  # placer preview job to the hand root it suggests for
         """Previews a person has not yet applied or discarded (placer jobs, assembly steps), by key."""
         self._asm_overlays: set[str] = set()
         """Overlay items of the assembly plan (regions, bodies); the lint markers never delete them."""
@@ -2112,10 +2113,7 @@ class BoardSession:
         """Keys of the parts of groups a person places, for an agent (``hand_group``); none for a person."""
         if actor is None or not is_agent(actor):
             return frozenset()
-        try:
-            return self._assembly().hand_fixed_keys()
-        except ServiceError:
-            return frozenset()
+        return self._assembly().hand_fixed_keys()  # fails closed: an unreadable plan refuses the agent
 
     def _markers(
         self,
@@ -3106,6 +3104,7 @@ class BoardSession:
         now = self._clock()
         for key in [k for k, r in self._previews.items() if now - r.at > PREVIEW_KEEP_S]:
             del self._previews[key]
+            self._hand_previews.pop(key, None)
 
     def _moves_view(self, current: Placement, rows: Mapping[int, tuple[int, int, int]]) -> JsonDict:
         """What a step would do, without doing it: each part's move (KiCad board mm and degrees), the
@@ -3216,16 +3215,26 @@ class BoardSession:
             self._require_board()
             self._check_write(actor)
             self._refuse_pending(actor)
+            hand_cid = self._hand_previews.get(job)
+            if hand_cid is not None:
+                self._assembly().hand_scope(hand_cid, None)  # a suggestion needs its group still open
             rec = self._take_preview("place", job, expected_state_hash)
             res, cfg, parked, note = rec.payload
             out = self._apply_placed(res, cfg, rec.start, actor, parked, note)
             del self._previews[job]
+            self._hand_previews.pop(job, None)
+            if hand_cid is not None and out.get("applied") and out.get("moved_refs"):
+                try:
+                    out["hand"] = self._assembly().hand_applied(hand_cid, None, actor)
+                except ServiceError as exc:  # the board is changed; only the plan record is missing
+                    out["hand"] = {"recorded": False, "code": exc.code}
             return out
 
         return self._call(run, HUMAN_PRIORITY)
 
     def discard_preview(self, key: str) -> JsonDict:
         def run() -> JsonDict:
+            self._hand_previews.pop(key, None)
             return {"discarded": self._previews.pop(key, None) is not None}
 
         return self._call(run, HUMAN_PRIORITY)
@@ -3819,7 +3828,8 @@ class BoardSession:
             self._check_write(actor)
             return self._apply(actions, f"hand {cid}", expected, False, actor, False, None, hand=held)
 
-        out = self._human_or_agent(lambda: run(expected_state_hash), actor, lambda: run(None))
+        # never queued: a retry would skip the state check and the scope guard, so a busy KiCad is refused
+        out = self._call(lambda: run(expected_state_hash), HUMAN_PRIORITY)
         if out.get("applied") and out.get("step", {}).get("moved_refs"):
             try:
                 out["hand"] = asm.hand_applied(cid, login, actor)
@@ -3833,21 +3843,27 @@ class BoardSession:
         ``released``). A refused or stale Done changes no hold."""
         self._person_only(actor)
         self._require_board()
-        out = self._assembly().hand_done(args, actor)
+        asm = self._assembly()
+        out = asm.hand_done(args, actor)
         hold, release = list(out.get("hold") or ()), list(out.get("release") or ())
 
         def run() -> None:
             assert self._session is not None and self._log is not None
             static = self._static
+
+            def uuids_of(keys: Sequence[str]) -> list[str]:
+                return [
+                    static.footprints[r].fp_uuid for r in (static.index.get(k) for k in keys) if r is not None
+                ]
+
             if hold:
-                uuids = [static.footprints[static.index[k]].fp_uuid for k in hold]
+                uuids = uuids_of(hold)
                 self._session.session_held.update(uuids)
                 self._held_on_purpose.update(uuids)
                 self._log.append("hand_held", ids=uuids, actor=actor, cluster=str(args["cluster"]))
             if release:
-                uuids = [static.footprints[static.index[k]].fp_uuid for k in release]
                 uuids = [
-                    u for u in uuids if u not in self._agent_locks
+                    u for u in uuids_of(release) if u not in self._agent_locks
                 ]  # an agent's lock is not the person's
                 self._session.session_held.difference_update(uuids)
                 self._held_on_purpose.difference_update(uuids)
@@ -3856,7 +3872,15 @@ class BoardSession:
                 self._publish_snapshot()
 
         if hold or release:
-            self._call(run, HUMAN_PRIORITY)
+            try:
+                self._call(run, HUMAN_PRIORITY)
+            except Exception:
+                # the holds did not change: a done group with no holds would be movable, so reopen it
+                try:
+                    asm.hand_state({"cluster": args["cluster"], "to": "open"}, actor)
+                except Exception:  # noqa: BLE001
+                    _log.warning("hand done: holds failed and the group could not be reopened")
+                raise
         return {"session": self.sid, **out}
 
     def hand_state(self, args: Mapping[str, Any], actor: str) -> JsonDict:
@@ -3879,10 +3903,12 @@ class BoardSession:
                 "stale_state", "the board changed since that state",
                 details={"current_state_hash": self._report["body"]["state_hash"]},
             )  # fmt: skip
-        return self.run_placer(
+        job = self.run_placer(
             "scratch" if mode == "arrange" else "improve", seed, actor, scope={"cluster": cid},
             preview=True, hand_cluster=cid, may_move_mine=may_move_mine,
         )  # fmt: skip
+        self._hand_previews[job] = cid
+        return job
 
     def propose_assembly(
         self, args: Mapping[str, Any], actor: str, should_yield: Callable[[], bool] | None = None
