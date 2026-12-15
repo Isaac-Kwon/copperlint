@@ -4,9 +4,12 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+import pytest
 from assemble_helpers import FAB, RULESET, Board, ic_cluster
 from hard_boards import MM
 
+from copperlint.rules.base import Violation
+from copperlint.solver.assemble import compact as compact_module
 from copperlint.solver.assemble.compact import CompactBody, CompactResult, _steps, compact_bodies
 
 
@@ -47,3 +50,19 @@ def test_the_budget_cuts_the_search() -> None:
     board, bodies = _apart()
     res = _run(board, bodies, budget=1)
     assert res.evaluated == 1 and res.out_of_budget
+
+
+def test_a_step_that_raises_routed_hard_magnitude_is_undone(monkeypatch: pytest.MonkeyPatch) -> None:
+    board, bodies = _apart()
+    free = _run(board, bodies)
+    assert free.poses
+
+    def worse(_obj: object) -> list[Violation]:
+        # routed HARD magnitude grows with the distance moved from the start (count stays one)
+        pl = _obj.placement  # type: ignore[attr-defined]
+        moved = sum(abs(int(pl.x[r]) - int(board[1].x[r])) for b in bodies for r in b.rows)
+        return [Violation("VIA-IN-PAD", ("a",), ("A",), "", 0, None, "mm", (0, 0), magnitude=moved)]
+
+    monkeypatch.setattr(compact_module, "routed_hard", worse)
+    res = _run(board, bodies)
+    assert not res.poses and res.moved == 0

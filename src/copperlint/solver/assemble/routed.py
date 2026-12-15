@@ -71,6 +71,11 @@ def with_routed(key: Key, routed: Sequence[Violation]) -> Key:
     return (key[0] + len(routed), key[1] + sum(v.magnitude or 0 for v in routed), key[2])
 
 
+def routed_key(routed: Sequence[Violation]) -> tuple[int, int]:
+    """Count and total magnitude of routed HARD findings; compared as a tuple, a rise in either is worse."""
+    return len(routed), sum(v.magnitude or 0 for v in routed)
+
+
 def finding_counts(findings: Iterable[tuple[str, tuple[str, ...]]]) -> dict[FindingKey, int]:
     """How many findings there are per rule and parts."""
     out: dict[FindingKey, int] = {}
