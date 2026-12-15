@@ -45,9 +45,9 @@ Hand groups: a cluster's ``placement`` (``person`` / ``person_inside``, inherite
 (it passes over the group, its non-``ai`` descendants and its ancestors), then waits at a ``hand`` card (step
 ``ha:<cluster>:<n>``, ``needs_person``, answers ``let_ai`` and ``skip`` for a person only; no model, policy or
 chat answers it). While one is open fill and refine wait, and its parts are fixed for every step.
-``hand_done`` marks a group placed: ``person`` as a body the run never moves, ``person_inside`` as a rigid body the floor
-moves; ``hand_state`` reopens, takes over or hands back. Nothing here changes the board: the poses are the
-person's.
+``hand_done`` marks a group placed: ``person`` as a body the run never moves, ``person_inside`` as a rigid
+body the floor moves; ``hand_state`` reopens, takes over or hands back. Nothing here changes the board: the
+poses are the person's.
 
 New HARD findings: the commit gate counts (a step commits when the board's HARD count does not rise), so a
 step may add findings while it clears more. Its card names them (``new_hard_refs``; a floor candidate's row
