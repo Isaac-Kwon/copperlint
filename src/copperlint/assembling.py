@@ -11,7 +11,7 @@ whole-board placer's first stage does), ``stage`` / ``floor`` per cluster, ``com
 bodies move toward the board's parts), ``fill`` (loose parts) and
 ``refine`` (the placer in improve mode over every part that is not locked or held, untethered).
 
-Step ids: ``<an|st|fl|co|fi|re>:<cluster id or "loose">:<attempt>``. The seed of a step is derived from
+Step ids: ``<an|st|fl|co|fi|re|ha>:<cluster id or "loose">:<attempt>``. The seed of a step is derived from
 the plan seed and its id only, so a step does not depend on other steps.
 
 Regions bind: a cluster's region (its own, else the nearest ancestor's) holds the courtyard of every part
@@ -39,6 +39,15 @@ seed. The wall clock is only a safety stop behind them (``split.stage_time_cap_s
 the old default and is read as 3600 s, ``summary`` notes it). A step it cut is still committed, but flagged:
 the card's ``time_capped`` and note, its log entry, ``progress.time_capped``, ``summary`` and the ``auto``
 result. Its card id also names its result (``card_id``): preparing it again may give another.
+
+Hand groups: a cluster's ``placement`` (``person`` / ``person_inside``, inherited, see
+``intent.assembly.hand``) says a person places it. The walk goes on with every group that does not need it
+(it passes over the group, its non-``ai`` descendants and its ancestors), then waits at a ``hand`` card (step
+``ha:<cluster>:<n>``, ``needs_person``, answers ``let_ai`` and ``skip`` for a person only; no model, policy or
+chat answers it). While one is open fill and refine wait, and its parts are fixed for every step.
+``hand_done`` marks a group placed: ``person`` as a body the run never moves, ``person_inside`` as a rigid
+body the floor moves; ``hand_state`` reopens, takes over or hands back. Nothing here changes the board: the
+poses are the person's.
 
 New HARD findings: the commit gate counts (a step commits when the board's HARD count does not rise), so a
 step may add findings while it clears more. Its card names them (``new_hard_refs``; a floor candidate's row
@@ -70,7 +79,7 @@ from copperlint.core.model import (
     static_hash,
 )
 from copperlint.core.units import mm_to_nm, nm_to_mm
-from copperlint.intent.assembly import edits, model
+from copperlint.intent.assembly import edits, hand, model
 from copperlint.intent.assembly.model import Cluster, Plan, PlanError
 from copperlint.intent.assembly.params import DEFAULT as DEFAULT_PARAMS
 from copperlint.intent.assembly.params import OLD_STAGE_CAP_NOTE, Params
@@ -103,7 +112,7 @@ from copperlint.solver.assemble.routed import (
     with_routed,
 )
 from copperlint.solver.assemble.stage import NoStagingSpace, StageRequest, lift_rows, stage_cluster
-from copperlint.solver.assemble.subboard import local_lint
+from copperlint.solver.assemble.subboard import local_lint, strip_frozen_intent, sub_board
 from copperlint.solver.place.config import PlaceConfig
 from copperlint.solver.place.constraints import CopperItem, copper_contacts, grid_of, mechanical_rows
 from copperlint.solver.place.fence import FenceSpec, box_outside, clip_box, rect_of, row_box
@@ -148,8 +157,19 @@ ANSWERS: Final[dict[str, list[str]]] = {
     "compact": ["accept", "skip"],
     "fill": ["accept", "retry", "skip"],
     "refine": ["accept", "retry", "skip"],
+    "hand": ["let_ai", "skip"],
 }
-PHASES: Final = {"an": "anchor", "st": "stage", "fl": "floor", "co": "compact", "fi": "fill", "re": "refine"}
+PHASES: Final = {
+    "an": "anchor", "st": "stage", "fl": "floor", "co": "compact", "fi": "fill", "re": "refine", "ha": "hand",
+}  # fmt: skip
+HAND_OPEN_KEEP: Final = 8
+"""Open hand groups a card names (``hand_open``, ``hand.open``)."""
+HAND_ACTOR: Final = "human:ui"
+"""The actor of a plan edit a person makes in the window (``placement``)."""
+HAND_FINDINGS_KEEP: Final = 20
+HAND_SLOT_PAD_NM: Final = 1_000_000
+"""Margin around a ``person_inside`` group's box for its sub-board slot (1 mm, heuristic)."""
+"""HARD findings a refused Done lists."""
 PAGE: Final = 20
 TIME_NOTE: Final = "stopped by time (not reproducible); "
 """Note prefix of a step the wall-clock safety stop cut: its result depends on the machine's speed and
@@ -454,6 +474,8 @@ def _applied(pl: Placement, poses: Mapping[int, Pose]) -> Placement:
 def _person_due(prog: Mapping[str, Any], key: str, view: Mapping[str, Any]) -> bool:
     """The step waits for a person: it failed too often, or (``view`` of the prepared step) a region has no
     room for every part it holds. The card, ``needs_person()`` and ``answer`` all ask this."""
+    if key.startswith("ha:"):  # a hand group is the person's: no model, policy or chat answers its card
+        return True
     return int(prog["fails"].get(key, 0)) >= NEEDS_PERSON_FAILS or bool(view.get("region_full"))
 
 
@@ -603,6 +625,14 @@ class _Ctx:
     overridden: bool = False
     """The person's ``found_placement: ignore`` switch made the plan's trusted placement untrusted for this
     run (the plan file and its hash are untouched)."""
+    hand_fixed: frozenset[int] = frozenset()
+    """Rows of the open hand groups and the done ``person`` groups: ``snap.frozen`` holds them for every step
+    of this run, whatever the session holds say (a person places them, I-1)."""
+    session_frozen: frozenset[int] | None = None
+    """``snap.frozen`` as the session reported it, before the hand groups' rows joined it."""
+    hand_inside: frozenset[int] = frozenset()
+    """Rows of the done ``person_inside`` groups: they move only through their body, so fill and refine
+    leave them where they stand."""
 
 
 @dataclass
@@ -643,11 +673,11 @@ class Assembler:
         except PlanError as exc:
             raise AssemblyError(exc.code, f"{exc.path}: {exc.message}") from exc
         plan, over = self._effective(plan, snap)
-        ctx = _Ctx(snap, copy.deepcopy(dict(doc)), plan, overridden=over)
+        ctx = self._with_hand(_Ctx(snap, copy.deepcopy(dict(doc)), plan, overridden=over))
         if repair and self._repair(ctx):
             plan = model.load_plan(ctx.doc, snap.static, snap.intent, board_file=snap.board_file)
             plan, over = self._effective(plan, snap)
-            ctx = _Ctx(snap, ctx.doc, plan, overridden=over)
+            ctx = self._with_hand(_Ctx(snap, ctx.doc, plan, overridden=over))
         return ctx
 
     def _save(self, ctx: _Ctx) -> _Ctx:
@@ -655,7 +685,21 @@ class Assembler:
         self.backend.write_plan(out)
         plan = model.load_plan(out, ctx.snap.static, ctx.snap.intent, board_file=ctx.snap.board_file)
         plan, over = self._effective(plan, ctx.snap)
-        return _Ctx(ctx.snap, out, plan, overridden=over)
+        return self._with_hand(_Ctx(ctx.snap, out, plan, overridden=over, session_frozen=ctx.session_frozen))
+
+    @staticmethod
+    def _with_hand(ctx: _Ctx) -> _Ctx:
+        """``ctx`` with the hand groups' rows fixed for the run: they join ``snap.frozen`` (and leave
+        ``parked``), so no step moves them. Only adds: a group handed back is free again on the next load."""
+        snap, plan = ctx.snap, ctx.plan
+        prog = ctx.doc.get("progress") if isinstance(ctx.doc.get("progress"), dict) else None
+        fixed = hand.open_rows(plan) | hand.done_person_rows(plan, prog)
+        keys = hand.done_inside_keys(prog)
+        inside = frozenset(r for k in keys if (r := snap.static.index.get(k)) is not None)
+        session = ctx.session_frozen if ctx.session_frozen is not None else snap.frozen
+        if fixed - snap.frozen or fixed & snap.parked:
+            snap = replace(snap, frozen=snap.frozen | fixed, parked=snap.parked - fixed)
+        return replace(ctx, snap=snap, hand_fixed=fixed, hand_inside=inside, session_frozen=session)
 
     @staticmethod
     def _prog(doc: dict[str, Any], plan: Plan | None = None) -> dict[str, Any]:
@@ -714,6 +758,9 @@ class Assembler:
             lead = snap.static.index.get(body["lead"])
             if lead is None:
                 continue
+            if body.get("hand") in (hand.BODY_PERSON, hand.BODY_INSIDE):
+                changed |= self._repair_hand(ctx, cid, body)
+                continue
             frame = tuple(body["frame"])
             rel = {snap.static.index[k]: tuple(v) for k, v in body["rel"].items() if k in snap.static.index}
             want = rigid_poses(frame, rel)  # type: ignore[arg-type]
@@ -742,6 +789,44 @@ class Assembler:
                     self._cdoc(doc, cid)["status"] = "todo"
                     del bodies[cid]
         return changed
+
+    def _repair_hand(self, ctx: _Ctx, cid: str, body: dict[str, Any]) -> bool:
+        """A body of a hand group (the person's own work, so no part is dropped from it). When every member
+        moved by one rigid transform (the person moved the whole group), only the ``frame`` follows; any
+        other change (the person reshaped the group) rebuilds ``rel`` from the poses as they are. True when
+        changed."""
+        snap = ctx.snap
+        idx = snap.static.index
+        lead = idx.get(body["lead"])
+        if lead is None:
+            return False
+        grid = grid_of(snap.static, snap.intent)[0]
+        rel = {idx[k]: tuple(v) for k, v in body["rel"].items() if k in idx}
+        want = rigid_poses(tuple(body["frame"]), rel)  # type: ignore[arg-type]
+
+        def off(w: Mapping[int, Pose]) -> bool:
+            for r, p in w.items():
+                x, y, rot = _pose(snap.placement, r)
+                if abs(x - p[0]) > grid or abs(y - p[1]) > grid or (rot - p[2]) % 360_000 != 0:
+                    return True
+            return False
+
+        if not off(want):
+            return False
+        now = _pose(snap.placement, lead)
+        if not off(rigid_poses(now, rel)):  # type: ignore[arg-type]
+            body["frame"] = list(now)
+            return True
+        rows = [r for r in rel if r != lead] + [lead]
+        made = make_rel(snap.placement, lead, rows)
+        body["frame"] = list(now)
+        body["rel"] = {snap.static.footprints[r].key: list(v) for r, v in sorted(made.items())}
+        prog = self._prog(ctx.doc, ctx.plan)
+        prog["log"].append(
+            {"step_id": f"ha:{cid}", "answer": "rebased", "result": "hand_rebased", "by": "engine"}
+        )
+        del prog["log"][:-LOG_KEEP]
+        return True
 
     @staticmethod
     def _covered(plan: Plan, c: Cluster, bodies: Mapping[str, Any]) -> bool:
@@ -804,24 +889,34 @@ class Assembler:
         """``(phase, cluster)`` of the next step, ``None`` when the run is over."""
         if self._anchor_pending(doc, snap):
             return "an", None
-        roots = self._roots(plan, self._root_order(plan, snap))
+        roots = self._roots(plan, self._root_order(plan, snap, doc.get("progress")))
+        # a hand group the person has still to place, the clusters that belong to it and those above it are
+        # passed over: the run goes on with everything that does not need it
+        back = hand.held_back(plan)
         if plan.params.interleave:
             for r in roots:
                 for c in self._post(plan, r):
-                    if c.status == "todo":
+                    if c.status == "todo" and c.id not in back:
                         return "st", c
-                if r.status == "staged":
+                if r.status == "staged" and r.id not in back:
                     return "fl", r
         else:
             for r in roots:
                 for c in self._post(plan, r):
-                    if c.status == "todo":
+                    if c.status == "todo" and c.id not in back:
                         return "st", c
             for r in roots:
-                if r.status == "staged":
+                if r.status == "staged" and r.id not in back:
                     return "fl", r
         if self._compact_pending(plan, doc):
             return "co", None
+        waiting = set(hand.open_roots(plan))
+        if waiting:  # fill and refine move parts board-wide: they wait for the person's group
+            for r in roots:
+                for c in hand.group_clusters(plan, r.id):
+                    if c.id in waiting:
+                        return "ha", c
+            return "ha", plan.cluster(sorted(waiting)[0])
         if self._fill_pending(plan, doc):
             return "fi", None
         if self._refine_pending(doc):
@@ -829,18 +924,21 @@ class Assembler:
         return None
 
     @staticmethod
-    def _floor_first(plan: Plan, snap: Snapshot) -> dict[str, tuple[int, int]]:
+    def _floor_first(
+        plan: Plan, snap: Snapshot, prog: Mapping[str, Any] | None = None
+    ) -> dict[str, tuple[int, int]]:
         """Roots that go before the plan order: those with a pinned seed (their site is fixed), then those
         holding a large part, largest first, so the big bodies find floor space before small ones fill it."""
         x0, y0, x1, y1 = outline_box(snap.placement.outline)
         board = max(1, (x1 - x0) * (y1 - y0))
         pinned = _pinned_rows(snap)
         out: dict[str, tuple[int, int]] = {}
+        stays = Assembler._above_person(plan, prog)
         for c in plan.clusters:
             if c.parent is not None:
                 continue
             seed = snap.static.index.get(c.seed) if c.seed else None
-            if seed is not None and seed in pinned:
+            if (seed is not None and seed in pinned) or c.id in stays:
                 out[c.id] = (0, 0)
                 continue
             rows, stack = set(c.rows), list(c.children)
@@ -855,11 +953,13 @@ class Assembler:
         return out
 
     @staticmethod
-    def _root_order(plan: Plan, snap: Snapshot) -> dict[str, tuple[int, int]]:
+    def _root_order(
+        plan: Plan, snap: Snapshot, prog: Mapping[str, Any] | None = None
+    ) -> dict[str, tuple[int, int]]:
         """``_floor_first``, then (``place.floor_order: connected``) the other roots by the pins they have on
         signal nets and local rails shared with what is on the board: placed clusters and pinned rows. Ties
         keep the plan order."""
-        out = Assembler._floor_first(plan, snap)
+        out = Assembler._floor_first(plan, snap, prog)
         if plan.params.place_floor_order != "connected":
             return out
         signal, rail = _tie_nets(snap)
@@ -876,6 +976,19 @@ class Assembler:
             there = {p.net for r in on - own for p in fps[r].pads if p.net in nets}
             out[c.id] = (2, -sum(1 for r in own for p in fps[r].pads if p.net in there))
         return out
+
+    @staticmethod
+    def _above_person(plan: Plan, prog: Mapping[str, Any] | None) -> frozenset[str]:
+        """Top-level clusters with a done ``person`` group under them (not themselves one): their body can
+        only be floored where it stands, a part of it cannot move."""
+        out: set[str] = set()
+        for cid in sorted((prog or {}).get("bodies") or {}):
+            if hand.body_kind(prog, cid) != hand.BODY_PERSON:
+                continue
+            up = hand.ancestors(plan, cid)
+            if up:
+                out.add(up[-1])
+        return frozenset(out)
 
     @staticmethod
     def _compact_pending(plan: Plan, doc: Mapping[str, Any]) -> bool:
@@ -961,7 +1074,11 @@ class Assembler:
         if len(snap.placement.outline.outer.pts) < 3:
             return "no_outline"
         if self._counts(ctx.plan)["staged"] + self._counts(ctx.plan)["placed"] == 0:
-            if movable_share(snap) < MOVABLE_MIN_PERMILLE:
+            share = movable_share(snap)
+            if ctx.hand_fixed:  # a hand group's parts wait for a person, they are not held parts
+                n = len(snap.static.footprints)
+                share = (n - len((_user_fixed(snap) - set(snap.parked)) - set(ctx.hand_fixed))) * 1000 // n
+            if share < MOVABLE_MIN_PERMILLE:
                 return "held"
         # copper holds every part the run could move: each step would commit nothing, so stop instead of
         # walking them to done (an anchor step still puts an anchored part or edge tab on its site first)
@@ -989,13 +1106,16 @@ class Assembler:
         elif phase == "fl":
             assert c is not None
             prep = self._prepare_floor(ctx, c, step_id, n, seed)
+        elif phase == "ha":
+            assert c is not None
+            prep = self._prepare_hand(ctx, c, step_id, n)
         elif phase == "co":
             prep = self._prepare_compact(ctx, step_id, n)
         elif phase == "fi":
             prep = self._prepare_fill(ctx, step_id, n, seed)
         else:
             prep = self._prepare_refine(ctx, step_id, n, seed)
-        if phase != "fl":
+        if phase not in ("fl", "ha"):
             # the HARD gate counts: a step may clear more findings than it adds and still commit. Name the
             # ones it adds (fill and refine already counted them; none counted means none to name)
             if phase in ("co", "fi", "re") and not prep.view.get("new_hard"):
@@ -1026,6 +1146,79 @@ class Assembler:
         return prep.cand_found[index]
 
     # -- stage
+
+    def _hand_findings(
+        self, ctx: _Ctx, rows: Sequence[int], *, inside: bool = False
+    ) -> tuple[tuple[int, int, float], dict[str, tuple[int, int, float]], list[dict[str, Any]]]:
+        """The local lint of a hand group's parts: score key, per-rule counts and the HARD findings that touch
+        a member (``{id, rule, refs}``, rule then refs order). ``inside``: in the group's own sub-board frame
+        (the frame a stage step scores in), so a group built beside the board is not failed by the outline."""
+        snap = ctx.snap
+        fps = snap.static.footprints
+        keys = sorted(fps[r].key for r in rows)
+        if not keys:
+            return (0, 0, 0.0), {}, []
+        if inside:
+            shapes = Shapes(snap.static)
+            sides = {r: int(snap.placement.side[r]) for r in rows}
+            poses = {r: _pose(snap.placement, r) for r in rows}
+            x0, y0, x1, y1 = body_box(shapes, sides, poses)
+            pad = HAND_SLOT_PAD_NM
+            sb = sub_board(
+                snap.static,
+                snap.placement,
+                snap.facts,
+                rows,
+                (x0 - pad, y0 - pad, x1 + pad, y1 + pad),
+                strict=False,
+            )
+            obj = Objective.create(
+                sb.static, sb.placement, sb.routing, strip_frozen_intent(snap.intent), snap.fab, snap.ruleset,
+                sb.facts, PlaceConfig(drift_check="off"),
+            )  # fmt: skip
+        else:
+            obj = Objective.create(
+                snap.static, snap.placement, snap.routing, dict(snap.intent), snap.fab, snap.ruleset,
+                snap.facts, PlaceConfig(drift_check="off"),
+            )  # fmt: skip
+        key, by_rule = local_lint(obj, keys)
+        mine = set(keys)
+        ref_of = {fp.key: fp.ref for fp in fps}
+        found: list[tuple[str, tuple[str, ...]]] = []
+        for rule, v in obj.tagged_violations():
+            if rule.tier == "HARD" and any(i in mine for i in v.ids):
+                found.append((rule.id, tuple(sorted(v.ids))))
+        for v in routed_hard(obj):
+            if any(i in mine for i in v.ids):
+                found.append((v.rule, tuple(sorted(v.ids))))
+        found.sort()
+        out = [
+            {"id": f"{rule}:{'+'.join(ids)}", "rule": rule, "refs": [ref_of.get(i, i) for i in ids]}
+            for rule, ids in found
+        ]
+        return key, by_rule, out
+
+    def _prepare_hand(self, ctx: _Ctx, c: Cluster, step_id: str, n: int) -> _Prepared:
+        """The card of a hand group the run waits for: nothing to apply, a person places the group (or hands
+        it back). Never answered by a model, the policy or the chat."""
+        plan = ctx.plan
+        prog = self._prog(ctx.doc, plan)
+        rows = hand.group_rows(plan, c.id)
+        inside = plan.placement_of(c.id) == "person_inside"
+        key, _by_rule, _found = self._hand_findings(ctx, rows, inside=inside)
+        opens = hand.open_roots(plan)
+        info: dict[str, Any] = {
+            "placement": plan.placement_of(c.id),
+            "state": str((prog.get("hand") or {}).get(c.id, {}).get("state", "open")),
+            "open": list(opens[:HAND_OPEN_KEEP]),
+            "local": {"hard": int(key[0]), "soft": round(float(key[2]), 2)},
+        }  # fmt: skip
+        if len(opens) > HAND_OPEN_KEEP:
+            info["open_more"] = len(opens) - HAND_OPEN_KEEP
+        card = {**self._card_cluster(ctx, c, list(rows), ()), "hand": info,
+                "note": f"a person places {c.label[:40] or c.id} in the Hand placement tab"}  # fmt: skip
+        view = {"phase": "hand", "attempts": n, "local_hard": int(key[0])}
+        return _Prepared(step_id, "hand", c.id, ("", "", "", ()), card, view, {}, rows=rows)
 
     def _bodies_of(self, ctx: _Ctx, kids: Sequence[Cluster]) -> tuple[list[ChildBody], set[int]]:
         """The staged bodies of ``kids`` and the rows they hold. A member the runner never moves (a lock, a
@@ -1059,9 +1252,35 @@ class Assembler:
                 if snap.static.index.get(k) in rows
             }
             radius = {r: ctx.plan.slack_table.get(r, ctx.plan.params.slack_nm) for r in rows}
+            if b.get("hand") == hand.BODY_INSIDE:  # a person's layout: rigid in every stage
+                radius = dict.fromkeys(rows, 0)
+            elif b.get("rigid"):
+                rigid = {snap.static.index[k] for k in b["rigid"] if k in snap.static.index}
+                radius = {r: 0 if r in rigid else v for r, v in radius.items()}
             out.append(ChildBody(ch.id, lead, rows, rel, radius))  # type: ignore[arg-type]
             used |= set(rows)
         return out, used
+
+    def _ancestors_off_board(self, ctx: _Ctx) -> list[str]:
+        """Top clusters above a done ``person`` group that would be floored where they stand while their own
+        seed is off the board."""
+        snap = ctx.snap
+        out: list[str] = []
+        for cid in sorted(self._above_person(ctx.plan, ctx.doc.get("progress"))):
+            c = ctx.plan.cluster(cid)
+            row = snap.static.index.get(c.seed) if c is not None and c.seed else None
+            if c is not None and c.status != "placed" and row is not None and not self._on_board(snap, [row]):
+                out.append(cid)
+        return out
+
+    def _person_below(self, ctx: _Ctx, c: Cluster) -> bool:
+        """A done ``person`` group lies under ``c``."""
+        prog = ctx.doc.get("progress")
+        bodies = (prog or {}).get("bodies") or {}
+        return any(
+            hand.body_kind(prog, k) == hand.BODY_PERSON and c.id in hand.ancestors(ctx.plan, k)
+            for k in bodies
+        )
 
     def _own_rows(self, ctx: _Ctx, c: Cluster, used: set[int]) -> list[int]:
         rows = set(c.rows)
@@ -1103,6 +1322,8 @@ class Assembler:
                 at = "in_place"
             else:
                 stay = sorted(r for r in on if r in rows)
+        if self._person_below(ctx, c):  # part of it is a person's and stays: build around it, in place
+            at = "in_place"
         if seed_row is None:
             view = {"phase": "stage", "attempts": n, "local_hard": 0, "members": 0, "kind": "leaf"}
             return _Prepared(step_id, "stage", c.id, ("", "", "", ()), {**card_base, "note": "no resolved members"},  # noqa: E501
@@ -1361,6 +1582,15 @@ class Assembler:
             if at is not None:
                 body, sites = at[0], (at[1],)
         pinned_rows = tuple(sorted(_pinned_rows(snap)))
+        if not sites and self._person_below(ctx, c):  # part of the body is a person's: only where it stands
+            sites = ((int(snap.placement.x[body.lead_row]), int(snap.placement.y[body.lead_row]),
+                      int(snap.placement.rot[body.lead_row])),)  # fmt: skip
+        stored_body = self._prog(ctx.doc, plan)["bodies"].get(c.id) or {}
+        rigid_keys = {snap.static.index[k] for k in stored_body.get("rigid", ()) if k in snap.static.index}
+        # a person's layout moves as one piece; so does a body whose every row is such a layout
+        rigid = stored_body.get("hand") == hand.BODY_INSIDE or (
+            bool(body.rows) and set(body.rows) <= rigid_keys
+        )
         regs = self._regions(ctx)
         held_in: dict[str, set[int]] = {}
         for r in body.rows:
@@ -1388,6 +1618,7 @@ class Assembler:
             time_cap_s=p.stage_cap_ms / 1000.0,
             evict=n > 0,
             sites_only=sites,
+            settle=not rigid,
         )
         cands = body_candidates(
             snap.static,
@@ -1649,7 +1880,9 @@ class Assembler:
         cfg = PlaceConfig(
             mode=mode,  # type: ignore[arg-type]
             seed=seed,
-            held=_held_keys(snap),
+            held=tuple(
+                sorted({*_held_keys(snap), *(snap.static.footprints[r].key for r in ctx.hand_inside)})
+            ),
             move_routed=True,  # the held keys carry the copper holds (none for a part a step put on copper)
             scope=tuple(scope),
             tethers=tethers,
@@ -1745,7 +1978,7 @@ class Assembler:
             for c in plan.clusters:
                 if c.status == "placed":
                     for r in c.rows:
-                        if r not in rows:
+                        if r not in rows and r not in ctx.hand_inside:
                             scope.append(snap.static.footprints[r].key)
                             x, y, _ = _pose(snap.placement, r)
                             tl.append((snap.static.footprints[r].key, x, y, plan.slack_nm(r, "fill") or 0))
@@ -1786,7 +2019,7 @@ class Assembler:
 
     def _prepare_refine(self, ctx: _Ctx, step_id: str, n: int, seed: int) -> _Prepared:
         snap, plan = ctx.snap, ctx.plan
-        pinned = _pinned_rows(snap)
+        pinned = _pinned_rows(snap) | set(ctx.hand_inside)
         rows = [r for r in range(len(snap.static.footprints)) if r not in pinned]
         cap = self.max_step_cap_s
         prm = plan.params
@@ -1926,11 +2159,13 @@ class Assembler:
         answers = ANSWERS[prep.phase]
         view = dict(prep.view)
         dec = policy.decide(view)
-        default = {"stop": "skip"}.get(dec.action, dec.action)
+        default: str | None = {"stop": "skip"}.get(dec.action, dec.action)
         if view.get("region_full"):  # what fits is placed; the rest stays where it was
             default = "accept"
         if default not in answers:
             default = answers[0]
+        if prep.phase == "hand":  # no default: a person places the group
+            default = None
         attempt = int(view.get("attempts", 0)) + 1
         card: dict[str, Any] = {
             "step_id": prep.step_id, "card_id": _prep_card_id(prep), "n": n, "of": of, "phase": prep.phase,
@@ -1951,6 +2186,9 @@ class Assembler:
             card["held_members"] = refs[:12]
         if prep.copper:
             card["copper_held"] = list(prep.copper[:12])
+        opens = hand.open_roots(ctx.plan)
+        if opens and prep.phase != "hand":  # a chat sees what waits
+            card["hand_open"] = list(opens[:HAND_OPEN_KEEP])
         card = self._base(card, ctx, prep)
         return self._shrink(card)
 
@@ -1986,6 +2224,8 @@ class Assembler:
             )
             steps.append(lambda: cl.update(ext_nets=cl["ext_nets"][:2]))
             steps.append(lambda: cl.update(members=[]))
+        steps.append(lambda: card.update(hand_open=card["hand_open"][:3]) if "hand_open" in card else None)
+        steps.append(lambda: card["hand"].update(open=card["hand"]["open"][:3]) if "hand" in card else None)
         steps.append(
             lambda: card.update(held_members=card["held_members"][:4]) if "held_members" in card else None
         )
@@ -2091,8 +2331,24 @@ class Assembler:
             else:
                 prog[{"an": "anchors", "co": "compact", "fi": "fill", "re": "refine"}[phase]] = "skipped"
             out["result"] = "skipped"
+        elif answer == "let_ai":
+            assert cl is not None
+            ctx, kept = self._hand_to_ai(ctx, cl)
+            prog = self._prog(ctx.doc, ctx.plan)
+            out["result"] = "edited"
+            if kept:
+                out["kept_holds"] = kept
         elif answer in ("split", "merge_into"):
             assert cl is not None
+            if source != "person" and (
+                hand.in_group(ctx.plan, cl.id)
+                or (answer == "merge_into" and bool(into) and hand.in_group(ctx.plan, str(into)))
+            ):
+                raise AssemblyError(
+                    "hand_group",
+                    f"{cl.label or cl.id} is in a group a person places: a person places it in the Hand "
+                    "placement tab",
+                )
             was = ctx.plan.region_of(cl.id)
             if answer == "merge_into" and was is not None and into and ctx.plan.region_of(into) != was:
                 # its members now follow the target's region (or none)
@@ -2185,13 +2441,23 @@ class Assembler:
             rows = [r for r in prep.rows if r != lead] + [lead]
             rel = make_rel(final, lead, rows)
             frame = _pose(final, lead)
+            rigid_keys: set[str] = set()
             for ch in c.children:
+                old = prog["bodies"].get(ch)
+                if old is not None and hand.body_kind(prog, ch) == hand.BODY_PERSON:
+                    continue  # a person's group stays its own body (its parts are held)
+                if old is not None:  # a person's layout the stage kept rigid stays rigid in the parent's body
+                    if old.get("hand") == hand.BODY_INSIDE:
+                        rigid_keys.update(old["rel"])
+                    rigid_keys.update(old.get("rigid", ()))
                 prog["bodies"].pop(ch, None)
             prog["bodies"][c.id] = {
                 "lead": snap.static.footprints[lead].key,
                 "frame": list(frame),
                 "rel": {snap.static.footprints[r].key: list(v) for r, v in sorted(rel.items())},
             }
+            if rigid_keys:
+                prog["bodies"][c.id]["rigid"] = sorted(rigid_keys & set(prog["bodies"][c.id]["rel"]))
         elif prep.phase == "floor":
             assert prep.cid is not None
             cand = prep.candidates[index or 0]
@@ -2299,6 +2565,278 @@ class Assembler:
         plan = model.load_plan(doc, snap.static, snap.intent, board_file=snap.board_file)
         return _Ctx(snap, doc, plan)
 
+    # ------------------------------------------------------------------ hand groups
+
+    def _hand_check(self, ctx: _Ctx, expected_plan_hash: str | None, expected_state_hash: str | None) -> None:
+        if expected_plan_hash is not None and expected_plan_hash != ctx.plan.plan_hash:
+            raise AssemblyError(
+                "stale_plan",
+                "the plan changed since the group was shown",
+                details={"current_plan_hash": ctx.plan.plan_hash},
+            )
+        if expected_state_hash is not None and expected_state_hash != ctx.snap.state_hash:
+            raise AssemblyError(
+                "stale_state",
+                "the board changed since the group was shown",
+                details={"current_state_hash": ctx.snap.state_hash},
+                retryable=True,
+            )
+
+    @staticmethod
+    def _hand_set_status(ctx: _Ctx, cid: str, status: str) -> None:
+        """``status`` for ``cid`` and its descendants that are not skipped; their bodies go."""
+        bodies = ctx.doc["progress"]["bodies"]
+        for c in hand.group_clusters(ctx.plan, cid):
+            if c.id != cid and c.status == "skipped":
+                continue
+            Assembler._cdoc(ctx.doc, c.id)["status"] = status
+            if status == "todo":
+                bodies.pop(c.id, None)
+
+    def _hand_to_ai(self, ctx: _Ctx, c: Cluster) -> tuple[_Ctx, list[str]]:
+        """Hand the group of hand root ``c`` back to the run: ``placement`` is set to ``ai`` (kept explicit
+        under a hand parent, else removed), the group starts again as ``todo``, its hand record and body go.
+        The person's holds on its parts stay (returned as refs)."""
+        snap, plan = ctx.snap, ctx.plan
+        if c.id not in hand.hand_roots(plan):
+            raise AssemblyError("hand_scope", f"{c.label or c.id} is not a group a person places")
+        under_hand = c.parent is not None and plan.placement_of(c.parent) != "ai"
+        ops = [{"op": "set", "cluster": c.id, "fields": {"placement": "ai" if under_hand else None}}]
+        doc, results = edits.apply_ops(
+            ctx.doc, ops, snap.static, snap.intent, HAND_ACTOR, at=self.backend.now()
+        )
+        bad = [r for r in results if not r["ok"]]
+        if bad:
+            raise AssemblyError("invalid_plan", str(bad[0]["error"]["message"]))
+        plan2 = model.load_plan(doc, snap.static, snap.intent, board_file=snap.board_file)
+        ctx2 = replace(ctx, doc=doc, plan=plan2)
+        prog = self._prog(ctx2.doc, plan2)
+        prog.setdefault("hand", {}).pop(c.id, None)
+        self._hand_set_status(ctx2, c.id, "todo")
+        held = ctx.session_frozen if ctx.session_frozen is not None else snap.frozen
+        kept = sorted(snap.static.footprints[r].ref for r in hand.group_rows(plan, c.id) if r in held)
+        return ctx2, kept
+
+    def hand_state(
+        self, cid: str, to: str, *, login: str | None = None, expected_doc_hash: str | None = None
+    ) -> dict[str, Any]:
+        """Change who places cluster ``cid`` (a window action, the person's).
+
+        ``to="open"``: on a done hand root, **Reopen** (status ``todo``, body dropped, the person's holds
+        stay); on an ``ai`` cluster outside every hand group, **Take over** (``placement: person``,
+        ``todo``, body dropped, the AI's poses are the start). ``to="ai"``: **Let the AI do this group**."""
+        ctx = self._load()
+        if ctx is None:
+            raise AssemblyError("no_plan", "there is no assembly plan")
+        if expected_doc_hash is not None and expected_doc_hash != model.doc_hash(ctx.doc):
+            raise AssemblyError(
+                "stale_plan",
+                "the plan changed since the group was shown",
+                details={"current_doc_hash": model.doc_hash(ctx.doc)},
+            )
+        plan = ctx.plan
+        c = plan.cluster(cid)
+        if c is None:
+            raise AssemblyError("unknown_cluster", f"no cluster {cid}")
+        prog = self._prog(ctx.doc, plan)
+        out: dict[str, Any] = {}
+        if to == "ai":
+            ctx, kept = self._hand_to_ai(ctx, c)
+            if kept:
+                out["kept_holds"] = kept
+        elif to == "open":
+            roots = hand.hand_roots(plan)
+            if cid in roots:  # Reopen
+                if c.status == "todo":
+                    return {
+                        "plan_hash": plan.plan_hash,
+                        "doc_hash": model.doc_hash(ctx.doc),
+                        "status": "todo",
+                    }
+                self._hand_set_status(ctx, cid, "todo")
+                prog.setdefault("hand", {}).setdefault(cid, {})["state"] = "started"
+            elif plan.placement_of(cid) == "ai" and not any(
+                plan.placement_of(up) != "ai" for up in hand.ancestors(plan, cid)
+            ):  # Take over
+                ops = [{"op": "set", "cluster": cid, "fields": {"placement": "person"}}]
+                doc, results = edits.apply_ops(
+                    ctx.doc, ops, ctx.snap.static, ctx.snap.intent, HAND_ACTOR, at=self.backend.now()
+                )
+                bad = [r for r in results if not r["ok"]]
+                if bad:
+                    raise AssemblyError("invalid_plan", str(bad[0]["error"]["message"]))
+                plan2 = model.load_plan(doc, ctx.snap.static, ctx.snap.intent, board_file=ctx.snap.board_file)
+                ctx = replace(ctx, doc=doc, plan=plan2)
+                self._prog(ctx.doc, plan2)
+                self._hand_set_status(ctx, cid, "todo")
+            else:
+                raise AssemblyError(
+                    "hand_scope",
+                    f"{c.label or cid} is inside a group a person places: open its hand root instead",
+                )
+        else:
+            raise AssemblyError("invalid_answer", "to must be open or ai")
+        entry: dict[str, Any] = {"step_id": f"ha:{cid}", "answer": f"to_{to}", "result": "edited",
+                                 "by": f"{self.backend.actor}/person"}  # fmt: skip
+        if login:
+            entry["login"] = login
+        p2 = self._prog(ctx.doc, ctx.plan)
+        p2["log"].append(entry)
+        del p2["log"][:-LOG_KEEP]
+        self._prep = None
+        ctx = self._save(ctx)
+        reread = ctx.plan.cluster(cid)
+        out.update(plan_hash=ctx.plan.plan_hash, doc_hash=model.doc_hash(ctx.doc),
+                   status=reread.status if reread else "todo")  # fmt: skip
+        return out
+
+    def _centre_on_board(self, snap: Snapshot, rows: Sequence[int]) -> set[int]:
+        """Rows whose courtyard centre lies inside the outline (the origin when a part has no courtyard)."""
+        outer = snap.placement.outline.outer
+        if len(outer.pts) < 3:
+            return set()
+        shapes = Shapes(snap.static)
+        out: set[int] = set()
+        for r in rows:
+            x, y, rot = _pose(snap.placement, r)
+            box = shapes.both(r, x, y, rot, int(snap.placement.side[r]))
+            c = (x, y) if box is None else ((box[0] + box[2]) // 2, (box[1] + box[3]) // 2)
+            if point_in(c, outer) >= 0:
+                out.add(r)
+        return out
+
+    def hand_done(
+        self, cid: str, *, anyway: bool = False, login: str | None = None,
+        expected_plan_hash: str | None = None, expected_state_hash: str | None = None,
+    ) -> dict[str, Any]:  # fmt: skip
+        """The person marks hand root ``cid`` placed (``Done``). No board change: the poses are the person's.
+
+        Checks in order: ``cid`` is an open hand root (``hand_scope``); ``person``: every member's courtyard
+        centre is on the board, ``person_inside``: every member resolves (``hand_incomplete``, not
+        overridable); local HARD findings (``hand_hard`` unless ``anyway``; they stay in the lint report).
+
+        ``person``: the group is ``placed`` as a body the run never moves, its parts join the session holds
+        (``hold`` lists their keys). ``person_inside``: the group is ``staged`` as a rigid body the floor
+        moves, the holds on its parts end (``release``); when its top cluster is placed already no floor step
+        will run again and Done acts as ``person`` (``acted_as``). The plan's ``edited_by`` is not changed."""
+        ctx = self._load()
+        if ctx is None:
+            raise AssemblyError("no_plan", "there is no assembly plan")
+        self._hand_check(ctx, expected_plan_hash, expected_state_hash)
+        snap, plan = ctx.snap, ctx.plan
+        c = plan.cluster(cid)
+        if c is None:
+            raise AssemblyError("unknown_cluster", f"no cluster {cid}")
+        if cid not in hand.hand_roots(plan):
+            raise AssemblyError("hand_scope", f"{c.label or cid} is not a group a person places")
+        if c.status != "todo":
+            raise AssemblyError("hand_scope", f"{c.label or cid} is already done: Reopen it first")
+        fps = snap.static.footprints
+        waiting = sorted(
+            g.label or g.id
+            for g in hand.group_clusters(plan, cid)
+            if plan.placement_of(g.id) == "ai" and g.status == "todo"
+        )
+        if waiting:
+            raise AssemblyError(
+                "hand_scope",
+                "stage the AI groups inside it first: " + ", ".join(waiting[:8]),
+                details={"clusters": waiting},
+            )
+        rows = list(hand.group_rows(plan, cid))
+        kind = plan.placement_of(cid)
+        inside = kind == "person_inside"
+        top = (hand.ancestors(plan, cid) or (cid,))[-1]
+        top_c = plan.cluster(top)
+        acted_as = None
+        if inside and top != cid and top_c is not None and top_c.status == "placed":
+            inside, acted_as = False, "person"  # no floor step will run again
+        if inside:
+            lost = sorted(
+                m.ref or m.id for g in hand.group_clusters(plan, cid) for m in g.members if m.row is None
+            )
+            if lost:
+                raise AssemblyError(
+                    "hand_incomplete",
+                    f"{len(lost)} parts of the group are not on the board: " + ", ".join(lost[:8]),
+                    details={"refs": lost},
+                )
+        else:
+            off = sorted(fps[r].ref for r in set(rows) - self._centre_on_board(snap, rows))
+            if off:
+                raise AssemblyError(
+                    "hand_incomplete",
+                    f"{len(off)} parts of the group are off the board: " + ", ".join(off[:8]),
+                    details={"refs": off},
+                )
+        key, _by_rule, found = self._hand_findings(ctx, rows, inside=inside)
+        hard = int(key[0])
+        if hard > 0 and not anyway:
+            raise AssemblyError(
+                "hand_hard",
+                f"{hard} HARD findings touch the group's parts",
+                details={"hard": hard, "findings": found[:HAND_FINDINGS_KEEP]},
+            )
+        prog = self._prog(ctx.doc, plan)
+        lead_row = snap.static.index.get(c.seed) if c.seed else None
+        if lead_row is None or lead_row not in rows:
+            lead_row = min(rows, key=lambda r: fps[r].key) if rows else None
+        if lead_row is None:
+            raise AssemblyError("hand_incomplete", "the group has no part on the board", details={"refs": []})
+        order = [r for r in rows if r != lead_row] + [lead_row]
+        made = make_rel(snap.placement, lead_row, order)
+        for g in hand.group_clusters(plan, cid):
+            prog["bodies"].pop(g.id, None)
+        body: dict[str, Any] = {
+            "lead": fps[lead_row].key,
+            "frame": list(_pose(snap.placement, lead_row)),
+            "rel": {fps[r].key: list(v) for r, v in sorted(made.items())},
+            "hand": hand.BODY_INSIDE if inside else hand.BODY_PERSON,
+        }
+        prog["bodies"][cid] = body
+        self._hand_set_status(ctx, cid, "staged" if inside else "placed")
+        prog["bodies"][cid] = body
+        prog["local"][cid] = {"hard": hard, "soft": round(float(key[2]), 2)}
+        step_id, fkey, _n = self._step_id(prog, "ha", cid)
+        rec = dict(prog.setdefault("hand", {}).get(cid) or {})
+        rec.update(state="done", by=f"{self.backend.actor}/person", applies=int(rec.get("applies", 0)))
+        if login:
+            rec["login"] = login
+        at = self.backend.now()
+        if at is not None:
+            rec["at"] = at
+        if hard:
+            rec["hard"] = hard
+        if acted_as:
+            rec["acted_as"] = acted_as
+        prog["hand"][cid] = rec
+        entry: dict[str, Any] = {
+            "step_id": step_id, "answer": "done_anyway" if anyway and hard else "done", "result": "done",
+            "by": f"{self.backend.actor}/person", "placed_by": "person",
+        }  # fmt: skip
+        if login:
+            entry["login"] = login
+        if hard:
+            entry["hard"] = hard
+        prog["log"].append(entry)
+        del prog["log"][:-LOG_KEEP]
+        prog["fails"].pop(fkey, None)
+        held = ctx.session_frozen if ctx.session_frozen is not None else snap.frozen
+        released = sorted(fps[r].key for r in rows if r in held) if inside else []
+        hold = sorted(fps[r].key for r in rows if r not in held) if not inside else []
+        self._prep = None
+        ctx = self._save(ctx)
+        out: dict[str, Any] = {
+            "done": True, "status": "staged" if inside else "placed", "hard": hard,
+            "placement": "person_inside" if inside else "person", "plan_hash": ctx.plan.plan_hash,
+            "release": released, "hold": hold,
+            "released": [fps[snap.static.index[k]].ref for k in released],
+            "held": [fps[snap.static.index[k]].ref for k in hold],
+        }  # fmt: skip
+        if acted_as:
+            out["acted_as"] = acted_as
+        return out
+
     # ------------------------------------------------------------------ auto
 
     def auto(
@@ -2389,6 +2927,8 @@ class Assembler:
             "current": cur, "last": [{k: e[k] for k in ("step_id", "answer", "result")} for e in prog["log"][-3:]],  # noqa: E501
             "review": ctx.plan.review, "warnings": sorted({w[0] for w in ctx.plan.warnings})[:5],
         }  # fmt: skip
+        if self._ancestors_off_board(ctx):  # a warning, not an error: the run still goes on
+            out["warnings"] = sorted({*out["warnings"], "hand_ancestor_off_board"})[:5]
         if ctx.plan.row_region:
             out["regions"] = self._region_summary(ctx)
         capped = [str(s) for s in prog.get("time_capped") or []]
@@ -2403,6 +2943,14 @@ class Assembler:
             }
         if ctx.plan.params.old_stage_cap:  # the plan's 30 s stage cap is the old default, not a choice
             out["notes"] = [OLD_STAGE_CAP_NOTE]
+        roots = hand.hand_roots(ctx.plan)
+        if roots:  # groups a person places
+            opens = hand.open_roots(ctx.plan)
+            out["hand"] = {
+                "groups": len(roots),
+                "open": list(opens[:HAND_OPEN_KEEP]),
+                "done": len(roots) - len(opens),
+            }
         copper = _copper_refs(ctx.snap)
         if copper:  # parts no step moves: their tracks or vias hold them (remove those first to free one)
             out["copper_held"] = {"parts": len(copper), "refs": copper[:10]}
@@ -2463,6 +3011,8 @@ class Assembler:
                          "local": loc.get(c.id),
                          "attempts": int(att.get(f"st:{c.id}", 0)) + int(att.get(f"fl:{c.id}", 0)),
                          })  # fmt: skip
+            if c.placement is not None:  # written only when set: plans without it read as before
+                rows[-1]["placement"] = c.placement
         head = {
             "plan_path": self.backend.plan_path(), "plan_hash": plan.plan_hash, "state_hash": ctx.snap.state_hash,  # noqa: E501
             "counts": self._counts(plan), "review": plan.review, "changed": ctx.doc.get("changed"),
@@ -2680,5 +3230,6 @@ _OP_CODES: Final = frozenset(
         "forbidden_review",
         "invalid_plan",
         "person_cluster",
+        "person_only",
     }
 )

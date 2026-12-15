@@ -78,6 +78,8 @@ class _Grp:
     region: str | None = None
     reasons: dict[int, str] = field(default_factory=lambda: {})
     note: str = ""
+    placement: str | None = None
+    """Own ``placement`` of a plan document's cluster (``None``: inherits; a spec has none)."""
 
 
 @dataclass
@@ -124,6 +126,7 @@ def _from_doc(doc: Mapping[str, Any], static: BoardStatic) -> _Plan:
             single=bool(c.get("single")),
             region=c.get("region"),
             note=note if isinstance(note, str) else "",
+            placement=c.get("placement") if c.get("placement") in model.PLACEMENTS else None,
         )
         for m in c.get("members") or ():
             r = idx.get(str(m.get("id"))) if isinstance(m, Mapping) else None  # pyright: ignore[reportUnknownMemberType, reportUnknownArgumentType]
@@ -645,6 +648,14 @@ def check_plan(
     for rr in region_rows:
         if "over_region" in rr.get("flags", ()):
             add("over_region", None, f"{rr['id']}: {rr['pct']}% of the region")
+    for gid in plan.order:  # person_inside under a person group acts as person
+        if plan.groups[gid].placement != "person_inside":
+            continue
+        up = plan.groups[gid].parent
+        while up is not None and up in plan.groups and plan.groups[up].placement is None:
+            up = plan.groups[up].parent
+        if up is not None and up in plan.groups and plan.groups[up].placement == "person":
+            add("hand_nested", gid, gid)
     named = set(home) | plan.ok
     unassigned = sorted((fps[r].ref for r in range(len(fps)) if r not in named), key=natural)
     if unassigned:
@@ -652,7 +663,7 @@ def check_plan(
     chains = sorted((chain[gid] for gid in plan.order if not G[gid].children), key=lambda c: (-len(c), c))[:3]
     order = [
         "wide_root", "big_leaf", "big_block", "over_region", "apart", "misplaced", "lone", "deep", "cut>in",
-        "unassigned",
+        "unassigned", "hand_nested",
     ]  # fmt: skip
     out: dict[str, Any] = {
         "schema": SCHEMA,

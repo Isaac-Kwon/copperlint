@@ -48,6 +48,7 @@ SET_FIELDS: Final = (
     "note",
     "single",
     "single_reason",
+    "placement",
 )
 MAX_OPS: Final = 200
 """Ops in one call, dry run or not: a long edit is checked and written as one sequence (no draft state on
@@ -72,6 +73,7 @@ DIFF_FIELDS: Final = (
     "single",
     "status",
     "origin",
+    "placement",
 )
 _EDIT_VIEW: Final = (
     "parent",
@@ -85,6 +87,7 @@ _EDIT_VIEW: Final = (
     "note",
     "single",
     "single_reason",
+    "placement",
 )
 IC_CLASSES: Final = frozenset({"soic", "ssop_tssop", "qfn_dfn", "qfp", "bga"})
 _IC_REF: Final = re.compile(r"^(U|IC)\d")
@@ -372,6 +375,22 @@ def _set(d: dict[str, Any], op: Mapping[str, Any], b: _Batch, o: _Op) -> None:
             c["label"] = _text(value, "label", LABEL_MAX)
         elif name == "note":
             c["note"] = _text(value, "note", model.NOTE_MAX)
+        elif name == "placement":
+            if origin_of(b.actor) != "person":
+                raise EditError(
+                    "person_only",
+                    "placement is chosen by a person; propose it in your answer or as a "
+                    "'change: placement person' line in the group's note",
+                    [c["id"]],
+                )
+            if value is not None and value not in model.PLACEMENTS:
+                raise EditError(
+                    "invalid_plan", f"placement must be one of {', '.join(model.PLACEMENTS)} or null"
+                )
+            if value is None:
+                c.pop("placement", None)
+            else:
+                c["placement"] = value
         else:
             if name == "region" and value is not None:
                 o.touched.add(str(value))
