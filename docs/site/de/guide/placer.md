@@ -1,5 +1,5 @@
 ---
-translates: c29d21c0f1df
+translates: ee70551df8df
 ---
 
 # Placer
@@ -42,3 +42,7 @@ eine Kette ohne Pad darin, zeigt nach innen). Vor den anderen Stufen setzt der P
 auf der Kante sitzt, auf die nächste gerade Kante, die passt, richtig gedreht, und lässt es dort. KiCad braucht außerdem
 die Platinenkante zwischen den Laschenenden getrennt: `--split-edge-tabs` erledigt das in der Kopie. In einer
 Live-Sitzung ändert copperlint den Umriss nicht; trennen Sie die Kante in KiCad.
+
+## Was die Suche bepreist
+
+Auf einem Board, das noch kein Kupfer hat, bepreist der Platzierer auch die Routing-Regeln, sodass seine Entscheidungen die Kosten des Routens der platzierten Netze berücksichtigen, zusätzlich zu Platzierungsregeln wie HPWL (die gewichtete Halbumfangslänge der Nicht-Plane-Netze) und PLACE-SPREAD (die platzierten Bauteile bleiben kompakt, unabhängig von der Konturgröße). Auf einem Board mit Leiterbahnen ist das Kupfer schon da, und nichts ändert sich. Nach der Suche rückt ein Verdichtungsschritt die platzierten Bauteile näher zusammen: Er bewegt ein Bauteil oder eine gebundene Gruppe nur dann zu den anderen, wenn kein HARD-Befund hinzukommt und die Kosten sinken, und lässt gesperrte, gehaltene und geroutete Bauteile in Ruhe. Er ist wie der Rest des Platzierers deterministisch. Weder die Bepreisung noch das Verdichten garantieren, dass HPWL oder PLACE-SPREAD sauber ist; der Lint-Bericht sagt, was bleibt.

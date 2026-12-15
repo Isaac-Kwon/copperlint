@@ -1,5 +1,5 @@
 ---
-translates: c29d21c0f1df
+translates: ee70551df8df
 ---
 
 # Placeur
@@ -41,3 +41,7 @@ l'extérieur (une encoche, chaîne sans pastille à l'intérieur, est tournée v
 le placeur pose chacun de ces composants hors du bord sur le bord droit le plus proche qui convient, dans le bon sens,
 et l'y laisse. KiCad a aussi besoin que le bord soit coupé entre les extrémités de la languette : `--split-edge-tabs`
 le fait dans la copie. En session live, copperlint ne modifie pas le contour ; coupez le bord dans KiCad.
+
+## Ce que la recherche chiffre
+
+Sur une carte qui n'a pas encore de cuivre, le placeur chiffre aussi les règles de routage : ses choix tiennent donc compte du coût de routage des nets qu'il place, en plus des règles de placement comme HPWL (la longueur de demi-périmètre pondérée des nets hors plans) et PLACE-SPREAD (les composants placés restent compacts, quelle que soit la taille du contour). Sur une carte avec des pistes, le cuivre est déjà là et rien ne change. Après la recherche, une étape de compactage rapproche les composants placés : elle déplace un composant, ou un groupe lié, vers les autres seulement si aucun constat HARD n'est ajouté et que le coût baisse, et laisse en place les composants verrouillés, retenus et routés. Elle est déterministe comme le reste du placeur. Ni le chiffrage ni le compactage ne garantissent que HPWL ou PLACE-SPREAD soit propre ; le rapport de lint dit ce qui reste.

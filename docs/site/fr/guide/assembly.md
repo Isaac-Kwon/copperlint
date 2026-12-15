@@ -1,5 +1,5 @@
 ---
-translates: d4b348cde39b
+translates: d6b2e4693614
 ---
 
 # Assemblage par étapes des grandes cartes
@@ -33,6 +33,7 @@ composants, puis on assemble les groupes, puis ce qui reste.
   même. La fiche nomme alors les constats qu'elle ajoute (`new_hard_refs`, aussi sur la ligne de chaque candidat de
   l'étape *floor*) et sa note en indique le nombre ; l'entrée du journal de l'étape porte `new_hard`, et le résumé compte
   ces étapes sous `new_hard`.
+- **Compactage.** Après la dernière étape floor et avant le fill, une étape compact rapproche les corps placés (un cluster d'une étape se déplace d'un seul bloc). Chaque corps, en commençant par le plus éloigné du centre, essaie des pas alignés sur la grille vers le centre des composants de la carte et vers les corps avec lesquels il partage des broches ; un pas n'est gardé que si aucun compte ni aucune grandeur HARD n'augmente et que l'objectif du placeur baisse. Les composants verrouillés, retenus et routés et les autres corps fixes restent où ils sont, et chaque corps reste dans sa région. L'étape n'utilise aucun nombre aléatoire et a un budget de travail (`work.compact_budget`, 0 la désactive) : la même carte, le même plan et la même graine donnent donc toujours la même carte. Elle agit sur ce que mesure PLACE-SPREAD (l'aire de l'enveloppe autour des composants libres par rapport à l'aire dont ils ont besoin) ; elle ne promet pas que la règle soit respectée.
 - **Les composants routés restent.** Un composant dont un pad porte l'extrémité d'une piste ou un via est retenu par son
   cuivre : aucune étape ne le déplace, car ses pistes ne suivraient pas. Seul compte le cuivre du net propre du pad,
   et une piste seulement sur la couche cuivre propre du pad (un via ou un pad traversant couvre toutes les couches). Du
@@ -103,6 +104,7 @@ trouvé et les réponses qu'elle accepte.
 | anchor | pose les composants ancrés sur leurs ancres et les connecteurs de bord sur le bord de la carte | accept, skip |
 | stage | construit un cluster d'une seule pièce à côté de la carte | accept, retry, split, merge into another cluster, skip |
 | floor | propose des emplacements sur la carte pour cette pièce | choose a site, retry, split, skip |
+| compact | rapproche les corps placés (une fois, après le dernier floor) | accept, skip |
 | fill | place les composants libres | accept, retry, skip |
 | refine | lance le placeur sur toute la carte pour la peaufiner | accept, retry, skip |
 
@@ -111,7 +113,7 @@ Stage et floor se répètent pour chaque cluster dans l'ordre du plan. *Retry* r
 
 `auto` répond avec la politique par défaut, qui n'a besoin d'aucun modèle :
 
-- anchor et refine : accepter ;
+- anchor, compact et refine : accepter ;
 - stage : accepter quand le cluster n'a aucun constat HARD ; sinon scinder un bloc ou un cluster de trois composants ou
   plus, et ignorer le reste ;
 - floor : choisir le premier emplacement qui n'ajoute aucun constat HARD ; sans cela, réessayer une fois en repoussant les
@@ -120,6 +122,8 @@ Stage et floor se répètent pour chaque cluster dans l'ordre du plan. *Retry* r
   quand une région n'a pas de place pour ses composants, attendre que vous interveniez ;
 - le stage d'une feuille ou un floor que son budget de travail ou son arrêt de sécurité a interrompu est réessayé ; après
   trois réponses ratées sur un cluster, la politique ne fait plus que scinder ou ignorer.
+
+L'ordre dans lequel les étapes floor prennent les clusters est par défaut celui du plan (`place.floor_order: plan`). Avec `place.floor_order: connected` (paramètre du plan, facultatif), après les clusters à graine fixée ou à grand composant vient celui qui partage le plus de broches avec ce qui est déjà placé, ce qui tend à raccourcir les nets entre groupes (la règle HPWL). La valeur par défaut ne change pas et le paramètre n'entre dans le hash du plan que lorsqu'il est défini.
 
 `auto` s'arrête quand le plan est terminé, après le nombre d'étapes que vous avez donné, ou quand une étape vous attend
 (`stopped: needs_person`) ou que le cuivre retient tous les composants (`stopped: copper`).
@@ -145,6 +149,7 @@ rapide y arrive seulement plus tôt. Les budgets sont des paramètres du plan :
 | --- | --- | --- |
 | `split.stage_budget` | 200000 | candidats que chaque passage du placeur d'un stage peut essayer |
 | `place.settle_budget` | 50000 | candidats que chaque stabilisation (settle) d'un candidat floor peut essayer |
+| `work.compact_budget` | 20000 | candidats que l'étape compact peut essayer ; 0 la désactive |
 | `work.fill_budget` | 400000 | candidats que le remplissage peut essayer, au minimum |
 | `work.refine_budget` | 1000000 | candidats que chaque passage du placeur du refine peut essayer, au minimum |
 | `work.part_budget` | 4000 | les budgets du remplissage et du refine montent jusqu'à ce nombre de candidats par composant traité |

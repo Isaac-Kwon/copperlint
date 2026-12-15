@@ -36,3 +36,13 @@ board (a notch, a chain with no pad inside it, points into it). Before the other
 that is off the edge onto the nearest straight edge that fits, turned the right way, and leaves it there. KiCad also
 needs the board edge cut between the tab ends: `--split-edge-tabs` does that in the copy. In a live session copperlint
 does not change the outline; cut the edge in KiCad.
+
+## What the search prices
+
+On a board that has no copper yet, the placer also prices the routing rules, so its choices reflect the cost of routing
+the nets it places, in addition to placement rules such as HPWL (the weighted half-perimeter length of the non-plane
+nets) and PLACE-SPREAD (the placed parts stay compact, whatever the size of the outline). On a board with tracks the
+copper is already there and nothing changes. After the search a compaction step pulls the placed parts closer together:
+it moves a part, or a group tied together, toward the others only when no HARD finding is added and the cost falls,
+and it leaves locked, held and routed parts alone. It is deterministic like the rest of the placer. Neither the
+pricing nor the compaction guarantees that HPWL or PLACE-SPREAD is clean; the lint report says what is left.

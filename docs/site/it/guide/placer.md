@@ -1,5 +1,5 @@
 ---
-translates: c29d21c0f1df
+translates: ee70551df8df
 ---
 
 # Placer
@@ -41,3 +41,7 @@ HARD-EDGE-TAB chiede entrambe le estremità della catena sul bordo della scheda 
 mette ognuno di questi componenti fuori dal bordo sul bordo dritto più vicino che vada bene, orientato correttamente,
 e lo lascia lì. KiCad richiede anche che il bordo sia tagliato tra le estremità della linguetta: `--split-edge-tabs` lo
 fa nella copia. In una sessione live copperlint non modifica il contorno; tagliate il bordo in KiCad.
+
+## Che cosa prezza la ricerca
+
+Su una scheda senza ancora rame, il placer prezza anche le regole di sbroglio, così le sue scelte tengono conto del costo di sbrogliare i net che piazza, oltre alle regole di piazzamento come HPWL (la lunghezza semiperimetrale pesata dei net che non sono piani) e PLACE-SPREAD (i componenti piazzati restano compatti, qualunque sia la dimensione del contorno). Su una scheda con piste il rame c'è già e non cambia nulla. Dopo la ricerca un passo di compattazione avvicina tra loro i componenti piazzati: sposta un componente, o un gruppo legato, verso gli altri solo se non si aggiunge alcun reperto HARD e il costo scende, e lascia stare i componenti bloccati, trattenuti e sbrogliati. È deterministico come il resto del placer. Né la prezzatura né la compattazione garantiscono che HPWL o PLACE-SPREAD siano puliti; il rapporto di lint dice che cosa resta.

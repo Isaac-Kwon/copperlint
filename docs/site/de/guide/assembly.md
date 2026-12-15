@@ -1,5 +1,5 @@
 ---
-translates: d4b348cde39b
+translates: d6b2e4693614
 ---
 
 # Schrittweiser Zusammenbau großer Boards
@@ -30,6 +30,7 @@ von Bauteilen platziert, dann werden die Gruppen zusammengesetzt, dann alles, wa
   Summe: Ein Schritt, der mehr HARD-Befunde beseitigt, als er hinzufügt, wird trotzdem angewendet. Die Karte nennt dann die
   Befunde, die er hinzufügt (`new_hard_refs`, auch in der Zeile jedes Floor-Kandidaten), und ihre Notiz nennt, wie viele es
   sind; der Protokolleintrag des Schritts trägt `new_hard`, und die Zusammenfassung zählt solche Schritte unter `new_hard`.
+- **Verdichten.** Nach dem letzten floor-Schritt und vor dem fill rückt ein compact-Schritt die platzierten Körper näher zusammen (ein im Stage-Schritt aufgebauter Cluster bewegt sich als ein Stück). Jeder Körper, beginnend mit dem am weitesten von der Mitte entfernten, probiert rasterbezogene Schritte zur Mitte der Bauteile auf dem Board und zu den Körpern, mit denen er Pins teilt; ein Schritt bleibt nur, wenn keine HARD-Anzahl und -Größe steigt und das Ziel des Platzierers sinkt. Gesperrte, gehaltene und geroutete Bauteile und andere feste Körper bleiben, wo sie sind, und jeder Körper bleibt in seiner Region. Der Schritt nutzt keine Zufallszahlen und hat ein Arbeitsbudget (`work.compact_budget`, 0 schaltet ihn ab); dasselbe Board, derselbe Plan und derselbe Seed ergeben also weiterhin dasselbe Board. Er wirkt auf das, was PLACE-SPREAD misst (die Hüllfläche um die freien Bauteile gegenüber der Fläche, die sie brauchen); er verspricht nicht, dass die Regel besteht.
 - **Geroutete Bauteile bleiben.** Ein Bauteil, auf dessen Pad ein Leiterbahnende oder eine Via liegt, wird von seinem
   Kupfer gehalten: Kein Schritt bewegt es, weil seine Leiterbahnen zurückblieben. Es zählt nur Kupfer des eigenen Netzes
   des Pads, und eine Leiterbahn nur auf der Kupferlage des Pads (eine Via oder ein Through-Hole-Pad umfasst jede Lage).
@@ -101,6 +102,7 @@ hat, und die Antworten, die er annimmt.
 | anchor | setzt verankerte Bauteile auf ihre Anker und Randstecker an den Board-Rand | annehmen, überspringen |
 | stage | baut einen Cluster als ein Stück neben dem Board auf | annehmen, wiederholen, teilen, in einen anderen Cluster einfügen, überspringen |
 | floor | bietet Plätze auf dem Board für dieses Stück an | einen Platz wählen, wiederholen, teilen, überspringen |
+| compact | rückt die platzierten Körper näher zusammen (einmal, nach dem letzten floor) | annehmen, überspringen |
 | fill | platziert die nicht zugeordneten Bauteile | annehmen, wiederholen, überspringen |
 | refine | lässt den Placer über das ganze Board laufen, um die Platzierung zu optimieren | annehmen, wiederholen, überspringen |
 
@@ -110,7 +112,7 @@ anderen Seed erneut, *teilen* (split) halbiert ein Blatt oder löst einen Block 
 
 `auto` antwortet mit der Standardstrategie, die kein Modell braucht:
 
-- anchor und refine: annehmen;
+- anchor, compact und refine: annehmen;
 - stage: annehmen, wenn der Cluster keinen HARD-Befund hat; sonst einen Block oder einen Cluster mit drei oder mehr
   Bauteilen teilen und den Rest überspringen;
 - floor: den ersten Platz wählen, der keinen HARD-Befund hinzufügt; gibt es keinen, einmal wiederholen und dabei
@@ -119,6 +121,8 @@ anderen Seed erneut, *teilen* (split) halbiert ein Blatt oder löst einen Block 
   liegen; hat ein Bereich keinen Platz für seine Bauteile, auf Sie warten;
 - ein Stage-Schritt eines Blatts oder ein Floor-Schritt, der durch das Arbeitsbudget oder den Sicherheitsstopp vorzeitig
   beendet wurde, wird wiederholt; nach drei fehlgeschlagenen Antworten auf einen Cluster teilt oder überspringt die Strategie nur noch.
+
+Die Reihenfolge, in der die floor-Schritte die Cluster nehmen, ist standardmäßig die des Plans (`place.floor_order: plan`). Mit `place.floor_order: connected` (Planparameter, optional) folgt auf die Cluster mit festgelegtem Seed oder großem Bauteil der Cluster, der die meisten Pins mit dem bereits Platzierten teilt; das verkürzt tendenziell die Netze zwischen den Gruppen (die HPWL-Regel). Der Standard ändert sich nicht, und der Parameter geht nur in den Plan-Hash ein, wenn er gesetzt ist.
 
 `auto` hält an, wenn der Plan erledigt ist, nach der Anzahl der Schritte, die Sie angegeben haben, oder wenn ein Schritt
 auf Sie wartet (`stopped: needs_person`) oder Kupfer jedes Bauteil hält (`stopped: copper`).
@@ -144,6 +148,7 @@ fertig. Die Budgets sind Plan-Parameter:
 | --- | --- | --- |
 | `split.stage_budget` | 200000 | Kandidaten, die jeder Placer-Lauf einer stage ausprobieren darf |
 | `place.settle_budget` | 50000 | Kandidaten, die jedes Settle eines floor-Kandidaten ausprobieren darf |
+| `work.compact_budget` | 20000 | Kandidaten, die der compact-Schritt ausprobieren darf; 0 schaltet den Schritt ab |
 | `work.fill_budget` | 400000 | Kandidaten, die fill mindestens ausprobieren darf |
 | `work.refine_budget` | 1000000 | Kandidaten, die jeder Placer-Lauf von refine mindestens ausprobieren darf |
 | `work.part_budget` | 4000 | die Budgets von fill und refine wachsen bis zu dieser Zahl Kandidaten pro behandeltem Bauteil |
