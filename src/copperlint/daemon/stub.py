@@ -406,7 +406,7 @@ class StubSession:
     def cancel_command(self, n: int) -> JsonDict:
         raise ServiceError("not_implemented", "no queued commands", http_status=404)
 
-    def set_ui_visible(self, visible: bool) -> None:
+    def set_ui_visible(self, visible: bool, window: str | None = None) -> None:
         return None
 
     def is_idle(self) -> bool:

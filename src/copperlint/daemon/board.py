@@ -422,7 +422,8 @@ class BoardSession:
         self._next_reconnect = 0.0
         self._next_static = 0.0
         self._active_until = 0.0
-        self._ui_visible = False
+        self._visible_windows: set[str] = set()
+        """Ids of the windows that are visible; a window that sends no id is the one window ``""``."""
         self._selection: tuple[str, ...] = ()
         self._select_echo: tuple[tuple[str, ...], float] | None = None
         self._schematic_open: bool | None = None
@@ -2635,6 +2636,8 @@ class BoardSession:
             uuids = list(dict.fromkeys(uuids))
             if sheet is not None:
                 uuids = kicad_link.on_sheet(static, uuids, sheet)
+                if not uuids:
+                    raise ServiceError("invalid_arguments", f"none of the parts is on sheet {sheet!r}")
             with self._errors():
                 self._bridge.select(uuids)
                 zoomed = bool(zoom and uuids and self._bridge.zoom_selection())
@@ -2653,11 +2656,20 @@ class BoardSession:
 
         return self._call(run, HUMAN_PRIORITY)
 
-    def set_ui_visible(self, visible: bool) -> None:
-        self._ui_visible = bool(visible)
+    @property
+    def _ui_visible(self) -> bool:
+        return bool(self._visible_windows)
+
+    def set_ui_visible(self, visible: bool, window: str | None = None) -> None:
+        """One window shows or hides; the session counts as watched while any window is visible."""
+        key = window or ""
         if visible:
+            self._visible_windows.add(key)
             self._active_until = self._clock() + 300.0
             self._next_copper = 0.0  # a window that was hidden may have missed edits: look now
+            self._next_schematic = 0.0
+        else:
+            self._visible_windows.discard(key)
 
     def mark_activity(self) -> None:
         """An MCP call happened: keep the static model fresh for the next 5 minutes."""
@@ -3954,7 +3966,7 @@ class BoardSession:
             self._auto_refresh_overlays(now)
         if self._ui_visible and self.mode == "live" and now >= self._next_sel:
             self._poll_selection(now)
-        if self.mode == "live" and now >= self._next_schematic:
+        if self.mode == "live" and now >= self._next_schematic and self._copper_watched(now):
             self._refresh_schematic()
         if now >= self._next_file:
             self._watch_files(now)
@@ -4240,7 +4252,11 @@ class BoardSession:
             return
         if sel != self._selection:
             self._selection = sel
-            origin = "ui" if kicad_link.is_echo(sel, self._select_echo, now) else "kicad"
+            origin = (
+                "ui"
+                if kicad_link.is_echo(sel, self._select_echo, now, kicad_link.sheet_of(self._static))
+                else "kicad"
+            )
             keys = {fp.fp_uuid: fp.key for fp in self._static.footprints}
             self._emit("selection", ids=[keys.get(u, u) for u in sel], refs=self._refs_of(sel), origin=origin)
 

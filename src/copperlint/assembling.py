@@ -3181,7 +3181,8 @@ class Assembler:
         if not dry_run and (fresh or after != before or ops):
             self.backend.write_plan(doc)
             written = True
-        self._prep = None
+        if not dry_run:
+            self._prep = None
         try:
             plan = model.load_plan(doc, snap.static, snap.intent, board_file=snap.board_file)
             warnings = [{"code": a, "detail": b[:80]} for a, b in plan.warnings[:10]]

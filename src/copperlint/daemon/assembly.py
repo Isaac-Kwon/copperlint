@@ -17,7 +17,7 @@ import logging
 import threading
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
@@ -1006,9 +1006,17 @@ class AssemblyService:
         dry_run = bool(args.get("dry_run", False))
         before_doc: Mapping[str, Any] | None = None
         try:
-            with self._writing(should_yield, time.monotonic() + PREPARE_WAIT_S):
-                asm = self._engine(actor)
-                backend = asm.backend
+            # a dry run writes nothing: it runs on a fresh engine without the write lock, so it neither waits
+            # for or fails behind a run, nor throws away the prepared card of the writer engine
+            guard = (
+                nullcontext() if dry_run else self._writing(should_yield, time.monotonic() + PREPARE_WAIT_S)
+            )
+            with guard:
+                if dry_run:
+                    asm, backend = self._reader(actor)
+                else:
+                    asm = self._engine(actor)
+                    backend = asm.backend
                 assert isinstance(backend, SessionBackend)
                 before_doc = backend.store.read()
                 doc_before = None if before_doc is None else model.doc_hash(before_doc)

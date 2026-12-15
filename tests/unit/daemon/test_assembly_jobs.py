@@ -475,3 +475,30 @@ def test_close_waits_for_a_single_step_outside_a_job(live: tuple[BoardSession, A
     assert not closed.wait(0.5)  # close is waiting for the step in hand
     release.set()
     assert closed.wait(30)
+
+
+def test_a_dry_run_keeps_the_prepared_card_and_is_not_refused_during_a_run(
+    live: tuple[BoardSession, Any, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    s, _b, _p = live
+    start(s)
+    card = s.get_assembly("card", None, None, ACTOR)
+    for _ in range(100):
+        if card["status"] != "preparing":
+            break
+        wait_job(s, card["job"])
+        card = s.get_assembly("card", None, None, ACTOR)
+    svc = s._assembly()  # pyright: ignore[reportPrivateUsage]
+    asm = svc._asm  # pyright: ignore[reportPrivateUsage]
+    assert asm is not None
+    prep = asm._prep  # pyright: ignore[reportPrivateUsage]
+    assert prep is not None
+    ops = {"ops": [{"op": "params", "params": {"seed": 5}}], "dry_run": True}
+    out = s.propose_assembly(ops, ACTOR)
+    assert out["dry_run"] and not out["written"]
+    assert asm._prep is prep  # pyright: ignore[reportPrivateUsage]
+    monkeypatch.setattr(svc, "_running", lambda: True)
+    assert s.propose_assembly(ops, ACTOR)["dry_run"]  # a run does not refuse a draft
+    with pytest.raises(ServiceError) as exc:
+        s.propose_assembly({"ops": [{"op": "params", "params": {"seed": 5}}]}, ACTOR)
+    assert exc.value.code == "assembly_busy"

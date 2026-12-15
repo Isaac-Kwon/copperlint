@@ -105,3 +105,12 @@ test("flow calls: read, skip with a name, take back, start the placer", async ()
   assert.equal(place.path, "/api/v1/sessions/s2/place");
   assert.deepEqual(JSON.parse(place.init.body), { mode: "scratch", seed: 1 });
 });
+
+test("visibility names the window so a hidden window does not hide a visible one", async () => {
+  const f = fakeFetch(200, { ok: true });
+  const api = createApi({ fetchImpl: f, getCsrf: () => "C" });
+  await api.visibility(true, "s1", "w1");
+  await api.visibility(false);
+  assert.deepEqual(JSON.parse(f.calls[0].init.body), { visible: true, session: "s1", window: "w1" });
+  assert.deepEqual(JSON.parse(f.calls[1].init.body), { visible: false });
+});
