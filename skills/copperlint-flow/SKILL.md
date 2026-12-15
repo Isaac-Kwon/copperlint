@@ -65,6 +65,11 @@ waits on it: offered once, and when the person says to go on, `propose_assembly`
 "skipped"}` records that (you are the actor). Only a person marks the plan `reviewed`. The stage is skippable by
 the person like the others.
 
+Hand groups (`placement: person` or `person_inside`) are the person's. Never move their parts: `apply_actions`
+refuses them with `hand_group`. A card with `phase: hand` is not yours to answer: tell the person which group
+waits and stop. You may suggest that a group be placed by a person, as a line in your answer; only the person
+sets `placement`.
+
 ## Waiting for jobs
 
 Wait, do not poll. `assembly_step` waits up to `wait_s` itself; for `run_placer` and `run_drc` call `get_job`
