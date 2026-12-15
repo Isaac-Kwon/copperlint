@@ -11,8 +11,9 @@ Rules, weights and parameters come from ``engine.active_rules`` (status ``ran``)
 
 Options for the search stages (all off by default, so the daemon prices every rule exactly):
 
-* ``loop_only``: rules that need routing data, or hold copper-dependent findings fixed (``holds_routing``),
-  are not priced at all (``frozen_cost``); the final lint reports them.
+* ``loop_only``: rules that need routing data are not priced at all (``frozen_cost``); the final lint reports
+  them. So are rules that hold copper-dependent findings fixed (``holds_routing``), but only on a board that
+  has tracks, arcs, vias or zones: without copper there is nothing to hold, and their distances are exact.
 * ``lazy``: a ``DeferredRule`` whose ``every_n_of(state) > 1``, or one named in ``deferred_ids``, is not
   priced when ``evaluate(..., exact=False)``. Its cost is the value held from the last refresh; every
   ``every_n`` applies and on ``refresh_deferred`` it is recomputed by full evaluation and the difference is
@@ -191,13 +192,15 @@ class Evaluator:
         self.frozen_cost = []
         runs: dict[str, list[Violation]] = {}
         weights: dict[str, float] = {}
+        r = self.routing
+        copper = bool(r.tracks or r.arcs or r.vias or r.zones)
         allowances = allowances_of(self.static, self.intent, self.ruleset)
         for act in self.actives:
             rule = act.rule
             if act.status != "ran":
                 self.skipped[rule.id] = act.reason or act.status
                 continue
-            if self.loop_only and (rule.needs or holds_routing(rule)):
+            if self.loop_only and (rule.needs or (copper and holds_routing(rule))):
                 self.frozen_cost.append(rule.id)
                 continue
             fresh = with_allowances(fresh_rule(rule), self.static, allowances)
