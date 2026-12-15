@@ -31,6 +31,8 @@ __all__ = [
 
 _CITED = ("fab_process", "datasheet")
 _MIN_NOTE = 12
+_AREALESS_DRC = "): Items not allowed (keepout area)"
+"""End of the hint of KiCad's keepout item: it names the offending item, never the rule area."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -151,7 +153,8 @@ class Allowances:
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         """Imported DRC rows as (kept, rows of ``allowed``). A HARD ``DRC-<type>`` row is allowed by an
         entry of a rule whose catalogue row lists the type. An entry narrowed by ``within`` needs the area's
-        whole name, quoted or bracketed, in the DRC text, else the item stays."""
+        whole name, quoted or bracketed, in the DRC text, else the item stays; KiCad's own area-less keepout
+        item (it never names the area) is matched by the entry's part alone."""
         kept: list[dict[str, Any]] = []
         passed: list[dict[str, Any]] = []
         for raw in rows:
@@ -161,7 +164,12 @@ class Allowances:
             if row.get("tier") == "HARD" and rule.startswith("DRC-"):
                 keys = _id_keys([str(i) for i in row.get("ids", [])])
                 hint = str(row.get("hint", ""))
-                areas = [a.within for a in self.rows if a.within is not None and _names_area(hint, a.within)]
+                arealess = hint.endswith(_AREALESS_DRC)
+                areas = [
+                    a.within
+                    for a in self.rows
+                    if a.within is not None and (arealess or _names_area(hint, a.within))
+                ]
                 for native, spec in sorted(self.specs.items()):
                     if rule[4:] in spec.drc:
                         found = self.find(native, keys, areas)

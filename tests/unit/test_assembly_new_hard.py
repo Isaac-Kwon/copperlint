@@ -34,7 +34,8 @@ def _walk(tmp_path: Path, name: str) -> tuple[Assembler, MemoryBackend, list[dic
     text = stripped_text(FIXTURES[name].read_text(encoding="utf-8"))
     board.write_text(text, encoding="utf-8", newline="")
     be = MemoryBackend.load(board)
-    asm = Assembler(be)
+    # a frozen clock: the wall-clock safety stop never fires, so the walk depends on the board and seed only
+    asm = Assembler(be, clock=lambda: 0.0)
     asm.propose(start="proposal", replace=False, ops=[WORK], expected=None, dry_run=False)
     cards: list[dict[str, Any]] = []
     for _ in range(300):
