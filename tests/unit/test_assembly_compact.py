@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import sys
 from dataclasses import replace
 from pathlib import Path
@@ -14,6 +15,8 @@ from assembly_support import FAST_PARAMS, FIXTURES, stripped_text
 from copperlint import assembling
 from copperlint.assembling import Assembler
 from copperlint.intent.assembly.params import DEFAULT, from_doc
+from copperlint.solver.place.fence import row_box
+from copperlint.solver.place.geom import Shapes
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
@@ -21,6 +24,7 @@ sys.path.insert(0, str(ROOT))
 from bench.assembly.memory import MemoryBackend  # noqa: E402
 
 NAME = "i2c-moisture-sensor"
+MM = 1_000_000
 
 
 def _run(tmp_path: Path, params: dict[str, object]) -> tuple[MemoryBackend, list[dict[str, str]]]:
@@ -52,6 +56,105 @@ def test_budget_zero_turns_compact_off(tmp_path: Path) -> None:
     be, log = _run(tmp_path, {"work": {"compact_budget": 0}})
     assert not [e for e in log if e["step_id"].startswith("co")]
     assert (be.read_plan() or {})["progress"]["compact"] == "skipped"
+
+
+@pytest.fixture(scope="module")
+def at_compact(tmp_path_factory: pytest.TempPathFactory) -> tuple[Assembler, Any, set[int]]:
+    """The assembler, board and plan of a run at its compact step, with the largest body shifted 60 mm aside
+    so that the step has a reason to move it; the last item is that body's rows."""
+    seen: list[tuple[Assembler, Any]] = []
+    real = Assembler._prepare_compact  # pyright: ignore[reportPrivateUsage]
+
+    def spy(self: Assembler, ctx: Any, step_id: str, n: int) -> Any:
+        seen.append((self, replace(ctx, doc=copy.deepcopy(ctx.doc))))
+        return real(self, ctx, step_id, n)
+
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(Assembler, "_prepare_compact", spy)
+        _run(tmp_path_factory.mktemp("compact"), {})
+    asm, ctx = seen[0]
+    snap = ctx.snap
+    rel = max((b["rel"] for b in ctx.doc["progress"]["bodies"].values()), key=len)
+    rows = {snap.static.index[k] for k in rel if k in snap.static.index}
+    x = snap.placement.x.copy()
+    for r in rows:
+        x[r] += 60 * MM
+    snap = replace(snap, placement=replace(snap.placement, x=x))
+    return asm, replace(ctx, snap=snap), rows
+
+
+def _compact(asm: Assembler, ctx: Any) -> Any:
+    return asm._prepare_compact(ctx, "co:board:1", 1)  # pyright: ignore[reportPrivateUsage]
+
+
+@pytest.mark.parametrize("kind", ["locked", "held", "anchored", "edge_tab"])
+def test_a_body_with_a_fixed_member_does_not_move(
+    at_compact: tuple[Assembler, Any, set[int]], kind: str
+) -> None:
+    asm, ctx, rows = at_compact
+    snap = ctx.snap
+    assert rows <= set(_compact(asm, ctx).poses)
+    row = min(rows)
+    if kind == "locked":
+        locked = snap.placement.locked.copy()
+        locked[row] = True
+        snap = replace(snap, placement=replace(snap.placement, locked=locked))
+    elif kind == "held":
+        snap = replace(snap, frozen=frozenset({row}))
+    elif kind == "anchored":
+        anchor = {"id": "a1", "status": "approved", "provenance": {"by": "human"},
+                  "component": snap.static.footprints[row].ref}  # fmt: skip
+        snap = replace(snap, intent={**snap.intent, "anchors": [anchor]})
+    else:
+        fps = list(snap.static.footprints)
+        fps[row] = replace(fps[row], edge_tab=((0, 0), (MM, MM), (2 * MM, 0)))
+        snap = replace(snap, static=replace(snap.static, footprints=tuple(fps)))
+    got = _compact(asm, replace(ctx, snap=snap))
+    assert not rows & set(got.rows)
+    assert not rows & set(got.poses)
+
+
+def test_a_move_out_of_its_region_is_rejected(
+    at_compact: tuple[Assembler, Any, set[int]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    asm, ctx, _ = at_compact
+    free = _compact(asm, ctx)
+    assert free.poses
+    pl = ctx.snap.placement
+    shapes = Shapes(ctx.snap.static)
+    # every part of a body gets a region that is exactly the box it stands in
+    regions = {
+        f"g{r}": (
+            SimpleNamespace(polygon=None),
+            row_box(shapes, r, int(pl.x[r]), int(pl.y[r]), int(pl.rot[r]), int(pl.side[r])),
+        )
+        for r in free.rows
+    }
+    monkeypatch.setattr(asm, "_regions", lambda _ctx: regions)
+    held = replace(ctx, plan=replace(ctx.plan, row_region={r: f"g{r}" for r in free.rows}))
+    assert not _compact(asm, held).poses
+
+
+def test_a_resumed_plan_with_the_fill_done_gets_no_compact_step(tmp_path: Path) -> None:
+    board = tmp_path / FIXTURES[NAME].name
+    board.write_text(stripped_text(FIXTURES[NAME].read_text(encoding="utf-8")), encoding="utf-8", newline="")
+    be = MemoryBackend.load(board)
+    asm = Assembler(be)
+    asm.propose(start="proposal", replace=False, ops=[FAST_PARAMS], expected=None, dry_run=False)
+    for _ in range(200):
+        asm.auto(1)
+        doc = be.read_plan() or {}
+        if doc["progress"].get("fill") == "done":
+            break
+    assert doc["progress"]["fill"] == "done" and doc["progress"].get("refine") != "done"
+    # as a plan written before the step existed: nothing says whether it ran
+    del doc["progress"]["compact"]
+    doc["progress"]["log"] = [e for e in doc["progress"]["log"] if not e["step_id"].startswith("co")]
+    be.write_plan(doc)
+    assert Assembler(be).auto(200)["stopped"] == "done"
+    prog = (be.read_plan() or {})["progress"]
+    assert "compact" not in prog
+    assert not [e for e in prog["log"] if e["step_id"].startswith("co")]
 
 
 def test_new_params_round_trip_and_leave_default_hashes_alone() -> None:

@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 import math
+import random
 from typing import Any
 
 import pytest
+from hypothesis import given
+from hypothesis import strategies as st
 from routed_path_support import BoardSpec, PadSpec, PartSpec, nm, trk
 
 import copperlint.rules.builtin  # noqa: F401
@@ -328,3 +331,46 @@ def test_delta_is_zero_on_a_routed_board() -> None:
     )
     move = Move((0,), (nm(20),), (nm(10),), (0,), (0,))
     assert RULE.delta_cost(state, move).soft == 0.0
+
+
+@given(seed=st.integers(0, 2**31 - 1))
+def test_random_moves_with_side_flips_match_a_full_recompute(seed: int) -> None:
+    """A1 has pads on both nets of the HV/LV pair; SMD pads change layer with the side."""
+
+    def pad(num: str, x: float, net: str) -> PadSpec:
+        return PadSpec(num, (x, 0), net, size=(0.4, 0.4))
+
+    board = BoardSpec(
+        parts=[
+            PartSpec("A1", [pad("1", 0, "HV"), pad("2", 0.7, "LV")], at=(10, 10)),
+            PartSpec("B1", [pad("1", 0, "LV")], at=(11.5, 10)),
+            PartSpec("C1", [pad("1", 0, "HV")], at=(10, 10.7)),
+            PartSpec("D1", [pad("1", 0, "MV")], at=(11, 10.7)),
+        ]
+    )
+    static, placement, routing = board.build()
+    intent = _intent(_class("HV", ["HV"], 50.0), _class("LV", ["LV"], 0.0), _class("MV", ["MV"], 20.0))
+    ctx = RuleContext(RULE.id, 3.0, {}, facts=_facts(static))
+    state = RULE.prepare(static, placement, routing, intent, ctx)
+    score = _score(static, placement, routing, intent)
+    rng = random.Random(seed)
+    two_net = next(i for i, f in enumerate(static.footprints) if f.ref == "A1")
+    for step in range(12):
+        rows = tuple(sorted(rng.sample(range(placement.n), rng.choice((1, 1, 2)))))
+        if step == 0:
+            rows = (two_net,)
+        x = tuple(nm(10) + rng.randint(-1_500_000, 1_500_000) for _ in rows)
+        y = tuple(nm(10) + rng.randint(-1_500_000, 1_500_000) for _ in rows)
+        rot = tuple(rng.choice((0, 90_000, 180_000, 270_000)) for _ in rows)
+        side = tuple(rng.randrange(2) for _ in rows)
+        if step == 0:
+            side = (1 - int(placement.side[two_net]),)
+        move = Move(rows, x, y, rot, side)
+        px, py = placement.x.copy(), placement.y.copy()
+        pr, ps = placement.rot.copy(), placement.side.copy()
+        for k, r in enumerate(rows):
+            px[r], py[r], pr[r], ps[r] = x[k], y[k], rot[k], side[k]
+        placement = Placement(px, py, pr, ps, placement.locked, placement.outline)
+        after = _score(static, placement, routing, intent)
+        assert RULE.delta_cost(state, move).soft == pytest.approx(after - score, abs=1e-9)
+        state, score = RULE.apply(state, move), after
