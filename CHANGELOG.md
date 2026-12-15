@@ -42,6 +42,10 @@ User-facing changes per release.
 - `copperlint place` is several times faster on boards with analog and digital partitions (PART-AD), with the
   same results, and prints the stage and candidate count to stderr every 10 seconds (`--progress-every`).
 - A part held only by plane nets now starts beside its IC instead of at the board centre.
+- New compaction step after the placer: placed parts are pulled closer together, and fixed parts stay where they are.
+- New opt-in floor order `place.floor_order: connected` (design intent) puts the next part group by the pins it shares.
+  The default `plan` is unchanged.
+- On a board with no copper yet, the placer prices routing rules, so its choices reflect the routing cost.
 
 ### Layout patterns
 
