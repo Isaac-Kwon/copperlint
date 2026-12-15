@@ -45,6 +45,9 @@ __all__ = [
 _FAR = 1 << 40
 PUSH_ENUM_LIMIT = 12_000
 FREE_SITE_ENUM_LIMIT = 30_000
+FULL_COVER_ENUM_LIMIT = 4_000_000
+"""Most candidates (points times rotations) a legalise search may enumerate to cover the whole board; the
+box filter drops nearly all of them in numpy, so the exact checks stay limited to the candidate limit."""
 RESERVE_ENUM_LIMIT = 120_000
 OVERHANG_PENALTY = 1 << 60
 """Added to a push site whose courtyard leaves the board, so such sites come last."""
@@ -487,11 +490,13 @@ def legalise_row(
     max_candidates: int,
     kind: str = "legalise",
     stray: bool = False,
+    why: dict[int, str] | None = None,
 ) -> bool | None:
     """Try to move ``row`` out of its violations. True: moved. False: no free spot. None: budget over.
 
     ``stray``: the row is in no HARD violation but outside its fence; it moves to a site inside where it is
-    in none either (the prefilter keeps the search inside the fence)."""
+    in none either (the prefilter keeps the search inside the fence). ``why``: when no site is found,
+    the reason is stored under ``row``."""
     x0, y0, rot0, side = obj.pose(row)
     oline = outline_box(obj.base.outline)
     cmin = shapes.rel(row, rot0, side)
@@ -522,10 +527,15 @@ def legalise_row(
     # with their pads inside.
     steps = _steps(cons, coarse)
     site: Site | None = None
+    tried = 0
+    capped = False
     for strict, spacing in [(t, sp) for t in (True, False) for sp in steps]:
         reach = max(oline[2] - oline[0], oline[3] - oline[1]) // spacing + 2
         centre = _centre(cons, x0, y0, oline, row)
-        max_enum = max_candidates * 40
+        # every ring up to the board's reach is enumerated (a fine ring spacing on a large board would
+        # otherwise end on the enumeration limit before it has seen the far side of the board)
+        full = (2 * reach + 1) ** 2 * len(rots)
+        max_enum = max(max_candidates * 40, min(full, FULL_COVER_ENUM_LIMIT))
         ring_mask = _native_ring_mask(occ, shapes, row, side, rots, oline, strict)
         if ring_mask is None:
             k_max = _lattice_reach(max_enum, len(rots), reach)
@@ -549,18 +559,39 @@ def legalise_row(
             must_move=stray,
             shaping_scale=obj.config.shaping_scale,
         )
+        tried += site.checks
+        capped = capped or site.status == "budget"
         if site.status in ("found", "spent"):
             break
     assert site is not None
     if site.status == "spent":
         return None
     if site.pose is None:
+        if why is not None:
+            why[row] = _no_site_reason(cmin, oline, tried, capped)
         return False
     x, y, rot = site.pose
     move = Move((row,), (x,), (y,), (rot,), (side,))
     rec.commit(obj, kind, move, obj.evaluate(move, exact=False))
     occ.update(row, obj.pose(row))
     return True
+
+
+def _no_site_reason(cmin: tuple[Box | None, Box | None], oline: Box, tried: int, capped: bool) -> str:
+    """Why a site search found nothing: a count of exact checks that did not lower HARD, the candidate
+    limit, or no free area for the courtyard (sizes in mm)."""
+    boxes = [b for b in cmin if b is not None]
+    size = ""
+    if boxes:
+        w = max(b[2] - b[0] for b in boxes)
+        h = max(b[3] - b[1] for b in boxes)
+        bw, bh = (oline[2] - oline[0]) / 1e6, (oline[3] - oline[1]) / 1e6
+        size = f" ({w / 1e6:.1f} x {h / 1e6:.1f} mm courtyard, {bw:.1f} x {bh:.1f} mm board)"
+    if tried:
+        return f"{tried} candidate sites passed the box filter but none lowered the HARD violations{size}"
+    if capped:
+        return f"no free grid point accepted within the candidate limit{size}"
+    return f"no free site: the courtyard fits nowhere among the other parts and the board outline{size}"
 
 
 def _free_site(
@@ -925,6 +956,7 @@ def legalise(
     occ = Occupancy(shapes, obj)
     moved: list[int] = []
     unplaceable: dict[int, str] = {}
+    reasons: dict[int, str] = {}
 
     # The HARD findings are kept in step move by move (only the moved rows are evaluated again); they always
     # equal the full evaluation, which is compared once at the end.
@@ -986,6 +1018,7 @@ def legalise(
                 max_candidates=cfg.legalise_max_candidates,
                 kind=kind,
                 stray=not found.involving(r),
+                why=reasons,
             )
             if res is None:
                 return LegaliseResult(moved, sorted(unplaceable.items()))
@@ -1000,7 +1033,7 @@ def legalise(
                 unplaceable.pop(r, None)
                 moved.extend(m for m in shifted if m not in moved)
             else:
-                unplaceable[r] = "no free grid point accepted within the candidate limit"
+                unplaceable[r] = reasons.get(r, "no free grid point accepted within the candidate limit")
         if not progress:
             break
     if cfg.drift_check != "off":

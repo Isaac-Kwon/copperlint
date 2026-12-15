@@ -86,6 +86,20 @@ def test_a_full_board_reports_unplaceable_instead_of_raising() -> None:
     obj, res = run_legalise(static, pl, rt, legalise_max_candidates=50)
     assert [r for r, _ in res.unplaceable] == [row(static, "B")]
     assert obj.key()[0] > 0
+    # a board with no free area says so, instead of blaming the candidate limit
+    assert "fits nowhere" in res.unplaceable[0][1] and "2.0 x 1.0 mm courtyard" in res.unplaceable[0][1]
+
+
+def test_a_fine_ring_spacing_still_reaches_the_free_far_side_of_a_large_board() -> None:
+    # A 120 x 20 mm board with a locked 4 mm square and B (1 mm square) overlapping it, and a small candidate
+    # limit: the search enumerates every ring up to the board's reach, so B still ends in a legal place.
+    outline = Outline(rect(0, 0, 120 * MM, 20 * MM))
+    static, pl, rt = build(
+        [Part("A", 4 * MM, 4 * MM, 60 * MM, 10 * MM, locked=True), Part("B", MM, MM, 61 * MM, 10 * MM)],
+        outline,
+    )
+    obj, res = run_legalise(static, pl, rt, legalise_max_candidates=150)
+    assert obj.key()[:2] == (0, 0) and not res.unplaceable
 
 
 def test_repeat_run_gives_the_same_bytes() -> None:
