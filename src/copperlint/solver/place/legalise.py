@@ -45,9 +45,11 @@ __all__ = [
 _FAR = 1 << 40
 PUSH_ENUM_LIMIT = 12_000
 FREE_SITE_ENUM_LIMIT = 30_000
-FULL_COVER_ENUM_LIMIT = 4_000_000
-"""Most candidates (points times rotations) a legalise search may enumerate to cover the whole board; the
-box filter drops nearly all of them in numpy, so the exact checks stay limited to the candidate limit."""
+FULL_COVER_ENUM_LIMIT = 1_000_000
+"""Most candidates (points times rotations) one ``legalise_row`` call may enumerate beyond the base limit,
+shared by its passes (coarse spacing first, so the board is covered coarsely before fine spacing spends
+the rest). A count, not a clock, so runs stay reproducible and a part that fits nowhere ends in bounded
+time; the exact checks stay limited to the candidate limit."""
 RESERVE_ENUM_LIMIT = 120_000
 OVERHANG_PENALTY = 1 << 60
 """Added to a push site whose courtyard leaves the board, so such sites come last."""
@@ -529,13 +531,16 @@ def legalise_row(
     site: Site | None = None
     tried = 0
     capped = False
+    spare = FULL_COVER_ENUM_LIMIT
     for strict, spacing in [(t, sp) for t in (True, False) for sp in steps]:
         reach = max(oline[2] - oline[0], oline[3] - oline[1]) // spacing + 2
         centre = _centre(cons, x0, y0, oline, row)
         # every ring up to the board's reach is enumerated (a fine ring spacing on a large board would
         # otherwise end on the enumeration limit before it has seen the far side of the board)
         full = (2 * reach + 1) ** 2 * len(rots)
-        max_enum = max(max_candidates * 40, min(full, FULL_COVER_ENUM_LIMIT))
+        base = max_candidates * 40
+        max_enum = base + max(0, min(full - base, spare))
+        spare -= max_enum - base
         ring_mask = _native_ring_mask(occ, shapes, row, side, rots, oline, strict)
         if ring_mask is None:
             k_max = _lattice_reach(max_enum, len(rots), reach)
@@ -587,10 +592,10 @@ def _no_site_reason(cmin: tuple[Box | None, Box | None], oline: Box, tried: int,
         h = max(b[3] - b[1] for b in boxes)
         bw, bh = (oline[2] - oline[0]) / 1e6, (oline[3] - oline[1]) / 1e6
         size = f" ({w / 1e6:.1f} x {h / 1e6:.1f} mm courtyard, {bw:.1f} x {bh:.1f} mm board)"
-    if tried:
-        return f"{tried} candidate sites passed the box filter but none lowered the HARD violations{size}"
     if capped:
         return f"no free grid point accepted within the candidate limit{size}"
+    if tried:
+        return f"{tried} candidate sites passed the box filter but none lowered the HARD violations{size}"
     return f"no free site: the courtyard fits nowhere among the other parts and the board outline{size}"
 
 
