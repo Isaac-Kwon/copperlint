@@ -1785,7 +1785,7 @@ def t_preview_actions(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
     _not_report(info)
     actions, expected, auto = _action_args(args)
     refuse_unsupported(actions)
-    raw = s.preview(actions, expected, auto)
+    raw = s.preview(actions, expected, auto, ms.actor)
     return _preview_shape(s.sid, raw, "preview_actions")
 
 
@@ -1858,7 +1858,7 @@ def t_apply_fix(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
         info = s.info()
         _not_report(info)
         refuse_unsupported(actions)
-        out = _preview_shape(s.sid, s.preview(actions, expected, auto), "apply_fix")
+        out = _preview_shape(s.sid, s.preview(actions, expected, auto, ms.actor), "apply_fix")
     else:
         out = _apply(
             env,

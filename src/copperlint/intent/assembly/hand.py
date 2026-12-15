@@ -15,7 +15,8 @@ KiCad, network or file module (I-11).
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any, Final, cast
 
 from copperlint.intent.assembly.model import Cluster, Plan
@@ -25,7 +26,11 @@ __all__ = [
     "BODY_PERSON",
     "agent_fixed_rows",
     "ancestors",
+    "MAX_ACTIONS",
+    "ActionProblem",
     "body_kind",
+    "check_actions",
+    "check_root",
     "done_inside_keys",
     "done_person_rows",
     "group_clusters",
@@ -184,3 +189,83 @@ def agent_fixed_rows(plan: Plan, progress: Mapping[str, Any] | None) -> frozense
         if body_kind(progress, cid) == BODY_INSIDE and plan.cluster(cid) is not None:
             out.update(group_rows(plan, cid))
     return frozenset(out)
+
+
+MAX_ACTIONS: Final = 400
+"""Most actions one hand preview or apply takes (the window compacts its draft to one per part)."""
+
+
+@dataclass(frozen=True, slots=True)
+class ActionProblem:
+    """One reason a hand draft is refused: a service error ``code`` (``invalid_arguments``, ``hand_scope``,
+    ``locked``), its message and the refs (or keys) it names."""
+
+    code: str
+    message: str
+    refs: tuple[str, ...] = ()
+
+
+def check_root(plan: Plan, root: str) -> ActionProblem | None:
+    """``root`` must be a hand root whose group is still open (status ``todo``); else the problem."""
+    c = plan.cluster(root)
+    if c is None:
+        return ActionProblem("unknown_cluster", f"no cluster {root}")
+    name = c.label or c.id
+    if root not in hand_roots(plan):
+        why = (
+            f"{name} is placed by the AI: take it over first"
+            if plan.placement_of(root) == "ai" and not in_group(plan, root)
+            else f"{name} is not the top of a group a person places"
+        )
+        return ActionProblem("hand_scope", why)
+    if c.status != "todo":
+        return ActionProblem("hand_scope", f"{name} is already done: reopen it first")
+    return None
+
+
+def check_actions(
+    plan: Plan,
+    root: str,
+    actions: Sequence[Mapping[str, Any]],
+    *,
+    member_keys: Collection[str],
+    locked: Mapping[str, str],
+) -> list[ActionProblem]:
+    """The scope guard of a person's hand draft, run before preview and apply (pure).
+
+    ``root`` must be a hand root whose group is still open (status ``todo``). Every action is a ``move_to``
+    named by component **key** (``args.id``; a ref is refused), one per key, sorted by key, at most
+    ``MAX_ACTIONS``. A key outside ``member_keys`` (``group_rows`` as keys) is ``hand_scope``; a member in
+    ``locked`` (key to why: KiCad lock, intent lock, anchor) is ``locked``. Empty list: in scope."""
+    bad = check_root(plan, root)
+    if bad is not None:
+        return [bad]
+    c = plan.cluster(root)
+    assert c is not None
+    name = c.label or c.id
+    if not actions:
+        return [ActionProblem("invalid_arguments", "actions must hold at least one action")]
+    if len(actions) > MAX_ACTIONS:
+        return [ActionProblem("invalid_arguments", f"at most {MAX_ACTIONS} actions; send one per part")]
+    keys: list[str] = []
+    for i, a in enumerate(actions):
+        args = a.get("args")
+        if a.get("tool") != "move_to" or not isinstance(args, Mapping):
+            return [ActionProblem("invalid_arguments", f"actions[{i}] must be a move_to action")]
+        args = cast(Mapping[str, Any], args)
+        k = args.get("id")
+        if "ref" in args or not isinstance(k, str) or not k:
+            return [ActionProblem("invalid_arguments", f"actions[{i}].args.id must be a component key")]
+        keys.append(k)
+    if len(set(keys)) != len(keys):
+        return [ActionProblem("invalid_arguments", "one action per part: a key appears twice")]
+    if keys != sorted(keys):
+        return [ActionProblem("invalid_arguments", "actions must be sorted by component key")]
+    members = set(member_keys)
+    outside = [k for k in keys if k not in members]
+    if outside:
+        return [ActionProblem("hand_scope", f"{len(outside)} parts are not in {name}", tuple(outside[:20]))]
+    stuck = [k for k in keys if k in locked]
+    if stuck:
+        return [ActionProblem("locked", f"{len(stuck)} parts are locked or anchors", tuple(stuck[:20]))]
+    return []

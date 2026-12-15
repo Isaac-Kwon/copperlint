@@ -351,6 +351,8 @@ class AssemblyService:
         try:
             if kind == "card":
                 return self.fill_card_packages(self._card(actor))
+            if kind == "hand":
+                return self._hand_read(cluster, cursor, actor, compact=compact, ids=ids)
             if kind not in READ_KINDS:
                 raise ServiceError(
                     "invalid_arguments", f"kind must be card or one of {', '.join(READ_KINDS)}"
@@ -1223,6 +1225,114 @@ class AssemblyService:
                 assert isinstance(backend, SessionBackend)
                 out = asm.set_review(state, by, actor.startswith("human:"))
                 out["review"] = self._review_of(backend, str(out.get("review") or "none"))
+                self._emit(asm)
+                return out
+        except AssemblyError as exc:
+            raise to_service_error(exc) from exc
+
+    # ------------------------------------------------------------------ hand placement
+
+    def _hand_read(
+        self, cluster: str | None, cursor: str | None, actor: str, *, compact: bool, ids: bool
+    ) -> JsonDict:
+        """``get_assembly kind=hand``: the index, or one cluster's members and nets. The window gets it
+        whole; an MCP read (``compact``) is paged within the page budget."""
+        asm, _backend = self._reader(actor)
+        head = asm.hand_view(cluster, compact=compact, ids=ids)
+        rows: list[JsonDict] = head.pop("rows")
+        if not compact:
+            return {**head, "rows": rows}
+        version = hashlib.sha256(f"{head['plan_hash']}|{head['state_hash']}".encode()).hexdigest()
+        return self._page(
+            f"hand:{cluster}" if cluster else "hand", None, head, rows, cursor, version,
+            first_only=False, key="rows", rows_per=400 if cluster is None else 60,
+        )  # fmt: skip
+
+    def hand_fixed_keys(self) -> frozenset[str]:
+        """Keys of the parts no agent or placer may move (open hand groups, done ``person_inside`` groups)."""
+        try:
+            return self._reader("cli")[0].hand_fixed_keys()
+        except AssemblyError as exc:
+            raise to_service_error(exc) from exc
+
+    def hand_scope(self, cid: str, actions: Sequence[Mapping[str, Any]] | None) -> frozenset[str]:
+        """Run the scope guard on a person's draft for hand root ``cid``; return the held members (their
+        holds stay, the step may still move them). Raises the first problem as a ``ServiceError``."""
+        from copperlint.intent.assembly import hand as hand_mod
+
+        try:
+            plan, members, locked, held = self._reader("human:ui")[0].hand_scope(cid)
+        except AssemblyError as exc:
+            raise to_service_error(exc) from exc
+        if actions is None:
+            root = hand_mod.check_root(plan, cid)
+            problems = [] if root is None else [root]
+        else:
+            problems = hand_mod.check_actions(plan, cid, actions, member_keys=members, locked=locked)
+        if problems:
+            first = problems[0]
+            raise ServiceError(first.code, first.message, details={"refs": list(first.refs)})
+        return held
+
+    def hand_group_keys(self, cid: str) -> tuple[frozenset[str], frozenset[str]]:
+        """The member keys of hand root ``cid`` and those of them the session holds."""
+        try:
+            _plan, members, _locked, held = self._reader("human:ui")[0].hand_scope(cid)
+        except AssemblyError as exc:
+            raise to_service_error(exc) from exc
+        return members, held
+
+    def hand_local(self, cid: str) -> JsonDict:
+        """``local`` and ``findings`` of the group as the board is now (for the preview view)."""
+        head = self._reader("human:ui")[0].hand_view(cid, compact=True)
+        return {"local": head["local"], "findings": head["findings"]}
+
+    @staticmethod
+    def _person_only(actor: str) -> None:
+        if actor.startswith("agent:"):
+            raise ServiceError(
+                "person_only", "a person places a hand group in the window; agents cannot", http_status=403
+            )
+
+    def hand_state(self, args: Mapping[str, Any], actor: str) -> JsonDict:
+        """Reopen, take over or hand a group back to the AI (a person's action; an agent is refused)."""
+        self._person_only(actor)
+        try:
+            with self._writing(None, time.monotonic() + PREPARE_WAIT_S):
+                asm = self._engine(actor)
+                out = asm.hand_state(
+                    str(args["cluster"]), str(args["to"]), login=args.get("login"),
+                    expected_doc_hash=args.get("expected_doc_hash"),
+                )  # fmt: skip
+                self._emit(asm)
+                return out
+        except AssemblyError as exc:
+            raise to_service_error(exc) from exc
+
+    def hand_done(self, args: Mapping[str, Any], actor: str) -> JsonDict:
+        """A person marks the group placed. The plan is written first (hashes checked); the result lists the
+        ``hold`` / ``release`` keys the board session then applies."""
+        self._person_only(actor)
+        try:
+            with self._writing(None, time.monotonic() + PREPARE_WAIT_S):
+                asm = self._engine(actor)
+                out = asm.hand_done(
+                    str(args["cluster"]), anyway=bool(args.get("anyway")), login=args.get("login"),
+                    expected_plan_hash=args.get("expected_plan_hash"),
+                    expected_state_hash=args.get("expected_state_hash"),
+                )  # fmt: skip
+                self._emit(asm)
+                return out
+        except AssemblyError as exc:
+            raise to_service_error(exc) from exc
+
+    def hand_applied(self, cid: str, login: str | None, actor: str) -> JsonDict:
+        """Record a committed hand apply: the group is ``started``, ``applies`` goes up."""
+        self._person_only(actor)
+        try:
+            with self._writing(None, time.monotonic() + PREPARE_WAIT_S):
+                asm = self._engine(actor)
+                out = asm.hand_applied(cid, login)
                 self._emit(asm)
                 return out
         except AssemblyError as exc:
