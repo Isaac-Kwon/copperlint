@@ -31,8 +31,9 @@ counts groups and parts.
 ## Picking parts
 
 Click a row to pick it, Ctrl+click to add or remove one, Shift+click for a range. A plain pick on one side clears the
-picks on the other. With a live board, double-click or Enter selects the part, or all parts of the group, in KiCad
-and zooms to them, and **Take the KiCad selection** picks here what is selected in KiCad. **Clear** removes the picks.
+picks on the other. **Clear** removes the picks. The line above the tree says where the picks come from: *Picked
+here*, or *Selected in KiCad* with the time they were taken. With a live board, double-click or Enter on a row selects
+the part, or all parts of the group, in KiCad and zooms to them; see [the KiCad schematic](#the-kicad-schematic).
 
 ## Editing
 
@@ -78,3 +79,34 @@ states that you asked for that.
 **Replace the plan...** starts again (empty, per sheet or from the proposal). Unsaved edits must be saved or
 discarded first. *Keep the groups people made or edited* is on by default. The dialog shows how many groups would be
 added, removed and changed before anything is written, and the button asks once more.
+
+## The KiCad schematic
+
+The window never reads or writes the schematic. It links to it through KiCad's own cross-probing: a part picked in the
+schematic editor is selected on the board, and the window reads that board selection; a part selected on the board
+is shown in the schematic editor by KiCad. So the link works only when the board is open live from KiCad, and the
+buttons below appear only then. With an offline board or a report they are absent, and a double-click says that
+selecting needs a live board.
+
+For cross-probing to work, open the schematic and the board from the KiCad project manager, not as separate
+programs, and keep KiCad's cross-probing preferences on. A schematic editor and a board editor started on their own
+do not talk to each other, and copperlint cannot change that. A hint above the tree says this until you dismiss it,
+and shows it whenever no open schematic is detected. The only question copperlint puts to KiCad about the schematic is whether one is open.
+
+- **Take the KiCad selection** picks in the window the parts that are selected in KiCad now, opens the groups that
+  hold them, and clears both filters. If none of the selected parts is in the plan, nothing changes and a
+  message says so.
+- **Follow the KiCad selection** does the same on every change of the KiCad selection, so a click in the schematic
+  shows the part in the tree. The choice is kept for the browser session. Selecting from the window itself is
+  recognised and does not loop back. Follow cannot see a deselect: KiCad keeps the old board selection when you click
+  empty space in the schematic, so the picks stay until your next pick in KiCad or *Clear*.
+- **A group row** selects all its parts in KiCad, and the schematic editor shows them. The schematic shows one sheet at
+  a time. When the parts lie on several sheets, a small menu offers all parts (on the board), or one sheet with its
+  part count; the schematic shows only the parts of the sheet that is chosen. Choosing all parts selects them on the
+  board, but the schematic still shows one sheet.
+
+Limits: the window cannot tell a selection made in the schematic from one made on the board, and says only
+*Selected in KiCad*. Only parts of the plan are taken; wires, power symbols and text are not parts. copperlint cannot
+set a selection in the schematic editor directly, nor read groups from it: the schematic editor of the KiCad
+version tested answers almost nothing over KiCad's API, so everything goes through the board. This was tested with
+KiCad 10 on Linux; other versions and Windows are not checked. Editing the plan needs no KiCad at all.
