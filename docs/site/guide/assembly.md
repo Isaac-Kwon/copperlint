@@ -24,6 +24,14 @@ together, then whatever is left.
   clears more HARD findings than it adds still applies. The card then names the findings it adds (`new_hard_refs`,
   also on each floor candidate's row) and its note says how many; the step's log entry carries `new_hard`, and the
   summary counts such steps under `new_hard`.
+- **Compaction.** After the last floor step and before the fill, a compact step pulls the placed bodies (a staged
+  cluster moves as one piece) closer together. Each body, the farthest from the centre first, tries grid-snapped steps
+  toward the centre of the parts on the board and toward the bodies it shares pins with, and a step is kept only when
+  no HARD count or magnitude rises and the placer's objective falls. Locked, held and routed parts and other fixed
+  bodies stay where they are, and every body stays in its region. It uses no random numbers and has a work budget
+  (`work.compact_budget`, 0 turns the step off), so the same board, plan and seed still give the same board. It works
+  on what PLACE-SPREAD measures (the hull around the free parts against the area they need); it does not promise that
+  the rule passes.
 - **Routed parts stay.** A part with a track end or a via on one of its pads is held by its copper: no step moves it,
   because its tracks would stay behind. Only copper of the pad's own net counts, and a track only on the pad's own
   copper layer (a via or a through-hole pad spans every layer). Stray copper, or another net's copper, under a pad
@@ -88,6 +96,7 @@ answers it takes.
 | anchor | puts anchored parts on their anchors and edge connectors on the board edge | accept, skip |
 | stage | builds one cluster as one piece beside the board | accept, retry, split, merge into another cluster, skip |
 | floor | offers sites on the board for that piece | choose a site, retry, split, skip |
+| compact | pulls the placed bodies closer together (once, after the last floor) | accept, skip |
 | fill | places the loose parts | accept, retry, skip |
 | refine | runs the placer over the whole board to polish it | accept, retry, skip |
 
@@ -96,7 +105,7 @@ a leaf or dissolves a block into its children, *skip* leaves the cluster to the 
 
 `auto` answers with the default policy, which needs no model:
 
-- anchor and refine: accept;
+- anchor, compact and refine: accept;
 - stage: accept when the cluster has no HARD finding; otherwise split a block or a cluster of three or more parts,
   and skip the rest;
 - floor: choose the first site that adds no HARD finding; with none, retry once pushing placed parts aside, then split
@@ -105,6 +114,11 @@ a leaf or dissolves a block into its children, *skip* leaves the cluster to the 
   has no room for its parts, wait for you;
 - a leaf's stage or a floor that its work budget or safety stop cut short is retried; after three failed answers on
   a cluster the policy only splits or skips.
+
+The order in which the floor steps take the clusters is the plan's order by default (`place.floor_order: plan`). With
+`place.floor_order: connected` (a plan parameter, opt-in) the next cluster after those with a pinned seed or a large
+part is the one that shares the most pins with what is already placed, which tends to shorten the nets between groups
+(the HPWL rule). The default is unchanged and the parameter is part of the plan hash only when it is set.
 
 `auto` stops when the plan is done, after the number of steps you gave, or when a step waits for you (`stopped:
 needs_person`) or copper holds every part (`stopped: copper`).
@@ -129,6 +143,7 @@ under any load; a faster machine only gets there sooner. The budgets are plan pa
 | --- | --- | --- |
 | `split.stage_budget` | 200000 | candidates each placer run of a stage may try |
 | `place.settle_budget` | 50000 | candidates each settle of a floor candidate may try |
+| `work.compact_budget` | 20000 | candidates the compact step may try; 0 turns the step off |
 | `work.fill_budget` | 400000 | candidates the fill may try, at least |
 | `work.refine_budget` | 1000000 | candidates each placer run of the refine may try, at least |
 | `work.part_budget` | 4000 | the fill and refine budgets grow to this many candidates per part they handle |

@@ -165,6 +165,40 @@ def test_a_drc_item_matches_the_whole_area_name(hint: str, allowed: bool) -> Non
     assert (len(kept), len(passed)) == ((0, 1) if allowed else (1, 0))
 
 
+def keepout_rows(hint: str) -> tuple[Any, list[dict[str, Any]]]:
+    static = in_keepout()[0]
+    (vtype, *_) = allowance_specs(load_catalog())["HARD-KEEPOUT"].drc
+    row = drc_row(vtype, ["A"], [static.footprints[0].key])
+    return static, [{**row, "hint": f"KiCad DRC ({vtype}): Items not allowed (keepout area) | {hint}"}]
+
+
+@pytest.mark.parametrize(
+    ("hint", "allowed"),
+    [
+        ("Keepout area [KO] on F.Cu", True),  # the area is named: the entry's area matches
+        ("Keepout area [OTHER] on F.Cu", False),  # another area: stays HARD
+        ("Footprint A", False),  # no area named: stays HARD for an entry narrowed by within
+    ],
+)
+def test_a_keepout_item_matches_its_named_area_only(hint: str, allowed: bool) -> None:
+    specs = allowance_specs(load_catalog())
+    static, rows = keepout_rows(hint)
+    entry = usable("HARD-KEEPOUT", {"part": "A"}, "datasheet")
+    kept, passed = resolve_allowances(static, {"limits": [entry]}, specs).split_drc(rows)
+    assert (len(kept), len(passed)) == ((0, 1) if allowed else (1, 0))
+
+
+def test_a_keepout_entry_without_within_allows_nothing() -> None:
+    specs = allowance_specs(load_catalog())
+    static, rows = keepout_rows("Footprint A")
+    entry = usable("HARD-KEEPOUT", {"part": "A"}, "datasheet")
+    entry["allowance"].pop("within")
+    allowances = resolve_allowances(static, {"limits": [entry]}, specs)
+    assert allowances.rows == ()  # HARD-KEEPOUT takes no allowance without within, so the item stays
+    kept, _ = allowances.split_drc(rows)
+    assert len(kept) == 1
+
+
 def drc_row(vtype: str, refs: list[str], ids: list[str]) -> dict[str, Any]:
     return {
         "id": f"DRC-{vtype}:0123456789ab",

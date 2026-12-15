@@ -151,7 +151,8 @@ class Allowances:
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         """Imported DRC rows as (kept, rows of ``allowed``). A HARD ``DRC-<type>`` row is allowed by an
         entry of a rule whose catalogue row lists the type. An entry narrowed by ``within`` needs the area's
-        whole name, quoted or bracketed, in the DRC text, else the item stays."""
+        whole name, quoted or bracketed, in the DRC text, else the item stays. An item that names no
+        area stays for an entry narrowed by ``within``."""
         kept: list[dict[str, Any]] = []
         passed: list[dict[str, Any]] = []
         for raw in rows:
