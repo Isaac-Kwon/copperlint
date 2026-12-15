@@ -165,6 +165,22 @@ def test_a_drc_item_matches_the_whole_area_name(hint: str, allowed: bool) -> Non
     assert (len(kept), len(passed)) == ((0, 1) if allowed else (1, 0))
 
 
+def test_kicads_area_less_keepout_item_is_allowed_by_the_part_entry() -> None:
+    static = in_keepout()[0]
+    specs = allowance_specs(load_catalog())
+    (vtype, *_) = specs["HARD-KEEPOUT"].drc
+    key = static.footprints[0].key
+    row = {**drc_row(vtype, ["A"], [key]), "hint": f"KiCad DRC ({vtype}): Items not allowed (keepout area)"}
+    entry = usable("HARD-KEEPOUT", {"part": "A"}, "datasheet")
+    kept, passed = resolve_allowances(static, {"limits": [entry]}, specs).split_drc([row])
+    assert kept == [] and [(a["rule"], a["entry"]) for a in passed] == [(f"DRC-{vtype}", "limits/A1")]
+    # no entry for the part, or an item of another part: it stays
+    other = {**row, "ids": ["another-part"]}
+    kept, passed = resolve_allowances(static, {"limits": [entry]}, specs).split_drc([other])
+    assert len(kept) == 1 and passed == []
+    assert resolve_allowances(static, {"limits": []}, specs).split_drc([row])[1] == []
+
+
 def drc_row(vtype: str, refs: list[str], ids: list[str]) -> dict[str, Any]:
     return {
         "id": f"DRC-{vtype}:0123456789ab",
