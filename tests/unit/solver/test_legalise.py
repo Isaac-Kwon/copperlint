@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 from hard_boards import MM, Part, build, rect, row, smd_pad
 from placer_helpers import FAB, RULESET
 
 from copperlint.core.model import BoardStatic, Outline, Placement, Polygon, Routing, RuleArea
 from copperlint.solver.place import PlaceConfig
+from copperlint.solver.place import legalise as legalise_mod
 from copperlint.solver.place.constraints import build_constraints
 from copperlint.solver.place.explain import Recorder
 from copperlint.solver.place.geom import Shapes
-from copperlint.solver.place.legalise import LegaliseResult, legalise, ring_points
+from copperlint.solver.place.legalise import LegaliseResult, _no_site_reason, legalise, ring_points
 from copperlint.solver.place.objective import Objective
 
 
@@ -240,3 +242,24 @@ def test_reserved_big_part_keeps_its_site_and_the_small_parts_make_room() -> Non
     res = legalise(obj, cons, shapes, rec, hold=held)
     assert obj.pose(b) == pose_b and not res.unplaceable
     assert obj.key()[:2] == (0, 0)
+
+
+def test_a_part_that_fits_nowhere_ends_within_the_enumeration_cap(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A shrunken cap still ends the search on a board with no free area, with the no-free-site reason
+    monkeypatch.setattr(legalise_mod, "FULL_COVER_ENUM_LIMIT", 1_000)
+    outline = Outline(rect(0, 0, 60 * MM, 20 * MM))
+    static, pl, rt = build(
+        [Part("A", 60 * MM, 20 * MM, 30 * MM, 10 * MM, locked=True), Part("B", MM, MM, 30 * MM, 10 * MM)],
+        outline,
+    )
+    _obj, res = run_legalise(static, pl, rt, legalise_max_candidates=50)
+    assert [r for r, _ in res.unplaceable] == [row(static, "B")]
+
+
+def test_reason_prefers_the_candidate_limit_over_failed_checks() -> None:
+    box = (-1_000_000, -1_000_000, 1_000_000, 1_000_000)
+    cmin = (None, box)
+    oline = (0, 0, 10_000_000, 10_000_000)
+    assert "candidate limit" in _no_site_reason(cmin, oline, 50, True)
+    assert "none lowered" in _no_site_reason(cmin, oline, 50, False)
+    assert "fits nowhere" in _no_site_reason(cmin, oline, 0, False)
