@@ -1581,7 +1581,8 @@ class Assembler:
             )
             if at is not None:
                 body, sites = at[0], (at[1],)
-        pinned_rows = tuple(sorted(_pinned_rows(snap)))
+        # a done person_inside layout of another body is never pushed aside, not even by an evicting retry
+        pinned_rows = tuple(sorted(_pinned_rows(snap) | (set(ctx.hand_inside) - set(body.rows))))
         if not sites and self._person_below(ctx, c):  # part of the body is a person's: only where it stands
             sites = ((int(snap.placement.x[body.lead_row]), int(snap.placement.y[body.lead_row]),
                       int(snap.placement.rot[body.lead_row])),)  # fmt: skip
@@ -2497,6 +2498,27 @@ class Assembler:
             if cid not in also and not any(r in moved for r in rows):
                 continue
             rel = make_rel(final, lead, rows)
+            if body.get("hand") == hand.BODY_INSIDE:
+                old = {k: v for k, v in body["rel"].items()}
+                new = {snap.static.footprints[r].key: v for r, v in rel.items()}
+                if any(
+                    k not in new
+                    or max(abs(a - b) for a, b in zip(old[k][:2], new[k][:2], strict=True)) > 1
+                    or (old[k][2] - new[k][2]) % 360_000 != 0
+                    for k in old
+                ):  # a person's layout changed shape: never saved silently
+                    prog["log"].append(
+                        {
+                            "step_id": f"ha:{cid}",
+                            "answer": "rebased",
+                            "result": "hand_rebased",
+                            "by": "engine",
+                        }
+                    )
+                    del prog["log"][:-LOG_KEEP]
+                else:  # rigid, up to rounding at other angles: the stored shape stays exactly as made
+                    body["frame"] = list(_pose(final, lead))
+                    continue
             body["frame"] = list(_pose(final, lead))
             body["rel"] = {snap.static.footprints[r].key: list(v) for r, v in sorted(rel.items())}
 
@@ -2749,8 +2771,10 @@ class Assembler:
         top = (hand.ancestors(plan, cid) or (cid,))[-1]
         top_c = plan.cluster(top)
         acted_as = None
-        if inside and top != cid and top_c is not None and top_c.status == "placed":
-            inside, acted_as = False, "person"  # no floor step will run again
+        if inside and top != cid and top_c is not None and top_c.status in ("placed", "staged"):
+            # its top cluster is staged or placed already: no floor step will carry this group (a reopened
+            # group would stay beside the board), so it stays where the person built it, on the board
+            inside, acted_as = False, "person"
         if inside:
             lost = sorted(
                 m.ref or m.id for g in hand.group_clusters(plan, cid) for m in g.members if m.row is None
@@ -2760,6 +2784,19 @@ class Assembler:
                     "hand_incomplete",
                     f"{len(lost)} parts of the group are not on the board: " + ", ".join(lost[:8]),
                     details={"refs": lost},
+                )
+            fixed = {
+                r for r, w in frozen_rows(snap.static, snap.placement, snap.intent).items() if w != "anchor"
+            }
+            stuck = sorted(fps[r].ref for r in (fixed | set(snap.copper_held)) & set(rows))
+            if stuck:  # a rigid body cannot take a part the run never moves along
+                raise AssemblyError(
+                    "hand_incomplete",
+                    f"{len(stuck)} parts of the group are locked or held by their copper and cannot move "
+                    "with it: "
+                    + ", ".join(stuck[:8])
+                    + "; leave them out of the group or place it as person",
+                    details={"refs": stuck},
                 )
         else:
             off = sorted(fps[r].ref for r in set(rows) - self._centre_on_board(snap, rows))
@@ -2781,21 +2818,20 @@ class Assembler:
         lead_row = snap.static.index.get(c.seed) if c.seed else None
         if lead_row is None or lead_row not in rows:
             lead_row = min(rows, key=lambda r: fps[r].key) if rows else None
-        if lead_row is None:
-            raise AssemblyError("hand_incomplete", "the group has no part on the board", details={"refs": []})
-        order = [r for r in rows if r != lead_row] + [lead_row]
-        made = make_rel(snap.placement, lead_row, order)
         for g in hand.group_clusters(plan, cid):
             prog["bodies"].pop(g.id, None)
-        body: dict[str, Any] = {
-            "lead": fps[lead_row].key,
-            "frame": list(_pose(snap.placement, lead_row)),
-            "rel": {fps[r].key: list(v) for r, v in sorted(made.items())},
-            "hand": hand.BODY_INSIDE if inside else hand.BODY_PERSON,
-        }
-        prog["bodies"][cid] = body
-        self._hand_set_status(ctx, cid, "staged" if inside else "placed")
-        prog["bodies"][cid] = body
+        if lead_row is None:  # an empty group has nothing to place: Done closes it as skipped
+            self._hand_set_status(ctx, cid, "skipped")
+        else:
+            order = [r for r in rows if r != lead_row] + [lead_row]
+            made = make_rel(snap.placement, lead_row, order)
+            prog["bodies"][cid] = {
+                "lead": fps[lead_row].key,
+                "frame": list(_pose(snap.placement, lead_row)),
+                "rel": {fps[r].key: list(v) for r, v in sorted(made.items())},
+                "hand": hand.BODY_INSIDE if inside else hand.BODY_PERSON,
+            }
+            self._hand_set_status(ctx, cid, "staged" if inside else "placed")
         prog["local"][cid] = {"hard": hard, "soft": round(float(key[2]), 2)}
         step_id, fkey, _n = self._step_id(prog, "ha", cid)
         rec = dict(prog.setdefault("hand", {}).get(cid) or {})
@@ -2827,7 +2863,8 @@ class Assembler:
         self._prep = None
         ctx = self._save(ctx)
         out: dict[str, Any] = {
-            "done": True, "status": "staged" if inside else "placed", "hard": hard,
+            "done": True, "hard": hard,
+            "status": "skipped" if lead_row is None else "staged" if inside else "placed",
             "placement": "person_inside" if inside else "person", "plan_hash": ctx.plan.plan_hash,
             "release": released, "hold": hold,
             "released": [fps[snap.static.index[k]].ref for k in released],
@@ -3231,5 +3268,6 @@ _OP_CODES: Final = frozenset(
         "invalid_plan",
         "person_cluster",
         "person_only",
+        "hand_group",
     }
 )

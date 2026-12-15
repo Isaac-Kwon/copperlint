@@ -450,6 +450,56 @@ def _add(d: dict[str, Any], op: Mapping[str, Any], b: _Batch, o: _Op) -> None:
         o.touched |= {child, *([old] if old else [])}
 
 
+def _in_open_hand(d: Mapping[str, Any], cid: Any) -> bool:
+    """``cid`` is in a hand group a person has still to place: it, or a cluster above it, is a hand root
+    (placement not ``ai`` under an ``ai`` or no parent) with status ``todo``."""
+    by = {c["id"]: c for c in d["clusters"]}
+
+    def eff(x: str | None) -> str:
+        seen = 0
+        while x is not None and x in by and seen <= len(by):
+            if by[x].get("placement") is not None:
+                return str(by[x]["placement"])
+            x, seen = by[x].get("parent"), seen + 1
+        return "ai"
+
+    x = cid if isinstance(cid, str) else None
+    seen = 0
+    while x is not None and x in by and seen <= len(by):
+        up = by[x].get("parent")
+        if eff(x) != "ai" and eff(up) == "ai" and by[x].get("status", "todo") == "todo":
+            return True
+        x, seen = up, seen + 1
+    return False
+
+
+def _hand_guard(d: Mapping[str, Any], op: Mapping[str, Any], b: _Batch) -> None:
+    """Only a person restructures a group a person places: an agent's ``remove``, ``merge_into``,
+    ``set_parent`` or ``move_members`` that touches an open hand group is refused (``hand_group``)."""
+    name = op.get("op")
+    ids: list[Any] = []
+    if name in ("remove", "merge_into", "set_parent"):
+        ids += [op.get("cluster"), op.get("parent") if name == "set_parent" else None, op.get("into")]
+    elif name == "move_members":
+        ids.append(op.get("to"))
+        wanted: set[str] = set()
+        for tok in op.get("members") or ():
+            try:
+                wanted.add(_key(b.static, b.intent, tok))
+            except EditError:
+                continue
+        ids += [c["id"] for c in d["clusters"] if wanted & {m["id"] for m in c["members"]}]
+    else:
+        return
+    hit = sorted(str(i) for i in ids if i is not None and _in_open_hand(d, i))
+    if hit:
+        raise EditError(
+            "hand_group",
+            f"{', '.join(hit)} is in a group a person places: a person places it in the Hand placement tab",
+            hit,
+        )
+
+
 def _remove(d: dict[str, Any], op: Mapping[str, Any], b: _Batch, o: _Op) -> None:
     c = _cluster(d, op.get("cluster"))
     to = op.get("members_to", "parent")
@@ -749,6 +799,8 @@ def apply_ops(
         res: dict[str, Any] = {"index": i, "op": op.get("op"), "ok": True}
         o = _Op()
         try:
+            if origin_of(actor) != "person":
+                _hand_guard(d, op, b)
             _apply_one(trial, op, b, o)
             d = trial
             res.update(o.extra)
