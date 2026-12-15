@@ -376,7 +376,7 @@ def _sites(
             break
         stride *= 2
     if not req.near_rows:
-        cx, cy = _centroid(static, placement, facts, set(body.rows))
+        cx, cy = centroid(static, placement, facts, set(body.rows))
 
         def away(site: tuple[Frame, str | None]) -> tuple[int, int, int]:
             (fx, fy, _), b = site[0], rel_box[site[0][2]]
@@ -389,7 +389,7 @@ def _sites(
     return out[: req.sites_max]
 
 
-def _centroid(
+def centroid(
     static: BoardStatic, placement: Placement, facts: Mapping[str, Any], skip: set[int]
 ) -> tuple[int, int]:
     """Area-weighted centre of the parts on the board that are not mechanical and not in ``skip``; the centre
