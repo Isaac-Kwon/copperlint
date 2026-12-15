@@ -796,6 +796,8 @@ class AssemblerRun:
         plan_hash = card.get("plan_hash")
         cid = card.get("card_id")
         card_key = cid if isinstance(cid, str) else None
+        if card.get("phase") == "hand":
+            return self._escalate_hand(card, step_id, plan_hash, card_key)
         refs = _members(card)
         if refs:
             self._call("select_in_kicad", {"refs": refs})
@@ -830,6 +832,40 @@ class AssemblerRun:
                         if refused
                         else "in KiCad. Pick an answer here or in the Assembly tab, or let copperlint decide."
                     ),
+                    "plan_hash": plan_hash,
+                    "card_id": card_key,
+                }
+            )
+        self.current_step = step_id
+        self.waiting_cluster = cl["id"] or "fill"
+        self._end("waiting_person")
+
+    def _escalate_hand(self, card: JsonDict, step_id: str, plan_hash: Any, card_key: str | None) -> None:
+        """The run waits at a group a person places: no menu, no model call, nothing to answer here. The item
+        names the open hand groups; the person places them in the Hand placement tab, then presses Resume."""
+        cl = _cluster_of(card)
+        info = card.get("hand")
+        opened = info.get("open") if isinstance(info, dict) else None  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+        groups = [str(g) for g in opened if isinstance(g, str)] if isinstance(opened, list) else []  # pyright: ignore[reportUnknownVariableType]
+        if cl["id"] and cl["id"] not in groups:
+            groups.insert(0, cl["id"])
+        if self.waiting_step != step_id or self.waiting_plan != plan_hash or self.waiting_card != card_key:
+            self.waiting_step = step_id
+            self.waiting_plan = plan_hash if isinstance(plan_hash, str) else None
+            self.waiting_card = card_key
+            self.host.add(
+                {
+                    "role": "step",
+                    "kind": "needs_person",
+                    "reason": "hand",
+                    "hand": groups,
+                    "step_id": step_id,
+                    "step_n": card.get("n"),
+                    "of": card.get("of"),
+                    "phase": "hand",
+                    "text": "The run waits for you to place: "
+                    + ", ".join(groups)
+                    + ". Place them in the Hand placement tab, then press Resume.",
                     "plan_hash": plan_hash,
                     "card_id": card_key,
                 }

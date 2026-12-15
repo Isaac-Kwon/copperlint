@@ -210,9 +210,9 @@ def test_which_assembly_routes_write(ui: Ui) -> None:
     routes = {r.handler.__name__: r for r in ROUTES if r.handler.__name__.startswith("_assembly_")}
     assert {n: r.method for n, r in routes.items()} == {
         "_assembly_get": "GET", "_assembly_shapes": "GET", "_assembly_step": "POST", "_assembly_plan": "POST",
-        "_assembly_review": "POST", "_assembly_overlays": "POST",
+        "_assembly_review": "POST", "_assembly_overlays": "POST", "_assembly_step_apply": "POST",
     }  # fmt: skip
-    person = ("_assembly_step", "_assembly_plan", "_assembly_review")
+    person = ("_assembly_step", "_assembly_plan", "_assembly_review", "_assembly_step_apply")
     assert {n: r.auth for n, r in routes.items() if n in person} == dict.fromkeys(person, "window")
 
     def kinds(since: int) -> list[str]:

@@ -10,6 +10,7 @@ import { fetchJob, initWhy, noteJob, resetWhy, setWhyReport, whyDetail, whyFlow,
 import { initIntentView, renderIntent } from "./intentview.js";
 import { confirmSend, editingLimits, initPending, renderGovernance, renderPendingCard } from "./pending.js";
 import { initSignoff, openSignoff } from "./signoff.js";
+import { closePartMenu, drawGhosts, initPreview, openAllow, openPartMenu, openWaive, previewFix, previewPlace, previewStep, renderPreviewBar, resetPreview } from "./preview.js";
 import { daemonHostResult, daemonView, settingsRows } from "./toolsview.js";
 import {
   COLUMNS, PAGE_SIZE, REPORT_PAGE, MAX_REPORT_PAGES, accountingRow, boxOnPicture, chatArgsText,
@@ -18,6 +19,7 @@ import {
   distinctRules, errorText, filterViolations, flowView, freshView, fmt, hitTest, jobLine, logEntryLine, lowMovable, newModel, overlayLayerOptions, pageOf,
   reduce, resultText, scoreView, selectedRowIds, sessionFromSearch, sessionLabel, sortViolations, trendLabel,
   trendSeries,
+  fixButtons, waiveTarget,
   ASM_REVIEW_KEY, asmAutoBody, asmCardView, asmEscalationFocus, asmProgressText, asmRows, asmTree, reviewOf, reviewView, shapesOnPicture, slackOp, slackText, stepCluster,
 } from "./pure.js";
 import {
@@ -285,6 +287,7 @@ async function loadReport() {
   S.rows = rows;
   S.reportTotal = total;
   if (body) setWhyReport(id, body, rows);
+  S.reportMeta = body;
   invalidateFacts();
   fillRuleFilter();
   applyFilters(keep);
@@ -319,6 +322,7 @@ async function refreshAll() {
   S.jobViews = {};
   resetWhy();
   resetFacts();
+  resetPreview();
   Object.assign(A, { summary: null, card: null, pages: [], tree: [], proposal: null, noPlan: false, selected: "", detail: null, chosen: null, into: "", shapes: null, seen: "", editOk: false, sig: "", loadedAt: 0 });
   if (id) await Promise.all([loadState(), loadReport(), loadHistory(), loadLog()]);
   const list = await guarded(api.sessions());
@@ -341,6 +345,7 @@ function renderAll() {
   renderDetail();
   renderAlerts();
   renderPendingCard();
+  renderPreviewBar();
   renderControls();
   renderLog();
   renderHistory();
@@ -587,7 +592,28 @@ function renderDetail() {
   root.append(whyDetail(v));
   root.append(el("h2", { text: t("detail.fix-actions", "Fix actions") }));
   if (!v.fix?.length) root.append(el("p", { class: "muted", text: t("detail.no-fix", "No enumerated fix.") }));
-  for (const f of v.fix || []) root.append(el("pre", { text: `${f.tool}(${JSON.stringify(f.args)})` }));
+  const buttons = info()?.mode === "report" ? [] : fixButtons(v);
+  for (const f of v.fix || []) {
+    root.append(el("pre", { text: `${f.tool}(${JSON.stringify(f.args)})` }));
+    const mine = buttons.find((b) => b.tool === f.tool && JSON.stringify(b.args) === JSON.stringify(f.args));
+    if (!mine) continue;
+    const fix = el("button", { type: "button", class: "fix-btn", text: t("detail.fix-preview", "Preview this fix") });
+    fix.addEventListener("click", () => previewFix(v, mine.index).catch((e) => toast(errorText(e), true)));
+    root.append(el("div", { class: "row-actions" }, fix));
+  }
+  if (info()?.mode !== "report") {
+    const row = el("div", { class: "row-actions" });
+    if (v.tier === "HARD") {
+      const allow = el("button", { type: "button", id: "detail-allow", text: t("detail.allow", "Allow by specification...") });
+      allow.addEventListener("click", () => openAllow(v));
+      row.append(allow);
+    } else if (waiveTarget(v).ok) {
+      const waive = el("button", { type: "button", id: "detail-waive", text: t("detail.waive", "Waive...") });
+      waive.addEventListener("click", () => openWaive(v));
+      row.append(waive);
+    }
+    if (row.childElementCount) root.append(el("h2", { text: t("detail.decide", "Your decision") }), row);
+  }
 }
 
 // ---- rendering: pictures -----------------------------------------------------------------------------------
@@ -764,6 +790,7 @@ function renderHits() {
     Object.assign(d.style, { left: `${b.left}px`, top: `${b.top}px`, width: `${b.width}px`, height: `${b.height}px` });
     layer.append(d);
   }
+  drawGhosts(layer, S.meta, width);
 }
 
 function kindLabel(kind) {
@@ -992,6 +1019,22 @@ function onPicUp(e) {
   } else onPictureClick(e);
 }
 
+/** The part menu: a right click on a part. Nothing moves; each entry is a constraint under the person's name. */
+function onPicMenu(e) {
+  if (!S.meta || !B.size.w || info()?.mode === "report") return;
+  const r = $("pic").getBoundingClientRect();
+  const hit = viewHit(S.meta, B.view, B.size, e.clientX - r.left, e.clientY - r.top)[0];
+  if (!hit) return closePartMenu();
+  e.preventDefault();
+  const part = S.meta.footprints.find((f) => f.ref === hit.ref) ?? hit;
+  openPartMenu(part, e.clientX, e.clientY, {
+    lock: async (p) => {
+      await act("lock", () => api.lock(sid(), [p.id]));
+    },
+    parts: S.meta.footprints,
+  });
+}
+
 function onPicWheel(e) {
   if (!S.meta || !B.size.w) return;
   e.preventDefault();
@@ -1093,6 +1136,7 @@ function initBoardView() {
     if (!B.drag) hideHover();
   });
   pic.addEventListener("wheel", onPicWheel, { passive: false });
+  pic.addEventListener("contextmenu", onPicMenu);
   pic.addEventListener("keydown", onPicKey);
   $("z-in").addEventListener("click", () => zoomBy(1.5));
   $("z-out").addEventListener("click", () => zoomBy(1 / 1.5));
@@ -1459,7 +1503,7 @@ function flowButton(b) {
   const btn = el("button", { type: "button", text: b.label, title: b.reason });
   btn.disabled = !b.enabled;
   btn.addEventListener("click", () => {
-    if (b.op === "place") act("place", () => api.place(sid(), b.args.mode || "improve", b.args.seed ?? 1)).then(() => schedule("flow"));
+    if (b.op === "place") previewPlace(b.args.mode || "improve", b.args.seed ?? 1).catch((e) => toast(errorText(e), true));
     else if (b.op === "drc") act("drc", () => api.drc(sid()));
     else if (b.op === "found_placement" && b.args.mode === "keep") useCurrentPlacement();
     else if (b.op === "signoff") openSignoff();
@@ -1904,7 +1948,8 @@ function renderAsmStep() {
     btn.addEventListener("click", () => {
       A.chosen = null;
       A.into = "";
-      asmAct("asmStep", () => api.assemblyStep(sid(), b.body)).catch(() => {});
+      if (b.body.answer === "accept" || b.body.answer === "choose") previewStep(b.body).catch((e) => toast(errorText(e), true));
+      else asmAct("asmStep", () => api.assemblyStep(sid(), b.body)).catch(() => {});
     });
     row.append(btn);
   }
@@ -1913,7 +1958,8 @@ function renderAsmStep() {
     pick.addEventListener("click", () => {
       A.chosen = null;
       A.into = "";
-      asmAct("asmStep", () => api.assemblyStep(sid(), v.personPick.body)).catch(() => {});
+      if (v.personPick.body.answer === "accept" || v.personPick.body.answer === "choose") previewStep(v.personPick.body).catch((e) => toast(errorText(e), true));
+      else asmAct("asmStep", () => api.assemblyStep(sid(), v.personPick.body)).catch(() => {});
     });
     row.append(pick);
   }
@@ -3216,6 +3262,28 @@ export async function start(boot, { fetchImpl } = {}) {
     redraw: () => renderFlow(),
   });
   initWhy({ api, sid, guarded, redrawLog: renderLog, openReview: () => openTool("review_all") });
+  initPreview({
+    api: () => api,
+    sid,
+    info,
+    name: () => S.name,
+    setName: (n) => {
+      S.name = n;
+      try {
+        localStorage.setItem(NAME_KEY, n);
+      } catch { /* storage may be disabled */ }
+    },
+    toast,
+    errorText,
+    redraw: () => renderHits(),
+    report: () => S.reportMeta,
+    refresh: async () => {
+      A.loadedAt = 0;
+      schedule("all");
+      if (asmActive()) await loadAssembly(true);
+      renderAsm();
+    },
+  });
   renderHead();
   wire();
   const fromHash = location.hash.slice(1);

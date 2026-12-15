@@ -184,7 +184,7 @@ def test_connected_order_takes_the_root_with_most_pins_to_the_board_first(
     static = SimpleNamespace(footprints=[fp("A", "B"), fp("A"), fp("A", "B")])
     snap: Any = SimpleNamespace(static=static, facts={"nets": nets})
     monkeypatch.setattr(assembling, "_pinned_rows", lambda _: set[int]())
-    monkeypatch.setattr(Assembler, "_floor_first", staticmethod(lambda _p, _s: {}))
+    monkeypatch.setattr(Assembler, "_floor_first", staticmethod(lambda _p, _s, _prog=None: {}))
     order = Assembler._root_order(plan, snap)  # pyright: ignore[reportPrivateUsage]
     assert order["two"] < order["one"]
     plan.params = DEFAULT

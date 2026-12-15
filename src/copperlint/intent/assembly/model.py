@@ -111,7 +111,9 @@ CLUSTER_KEYS: Final = (
     "ties_lost",
     "pattern",
     "channel",
+    "placement",
 )
+PLACEMENTS: Final = ("ai", "person", "person_inside")
 MEMBER_KEYS: Final = ("id", "ref", "tie", "via", "reason")
 TIE_LOST_KEYS: Final = ("id", "ref", "tie", "via", "to")
 
@@ -342,6 +344,8 @@ def validate(doc: Any) -> Params:
         for k in ("pattern", "channel"):
             if obj.get(k) is not None:
                 _str(obj[k], f"{p}.{k}", max_len=PATTERN_TEXT_MAX)
+        if obj.get("placement") is not None and obj["placement"] not in PLACEMENTS:
+            raise _bad(f"{p}.placement", "not a placement (ai, person, person_inside)")
         if obj.get("single") and not (obj.get("single_reason") or "").strip():
             raise _bad(f"{p}.single_reason", "single needs a reason")
         lost = obj.get("ties_lost") or []
@@ -386,9 +390,17 @@ def validate(doc: Any) -> Params:
     for cid, par in parents.items():
         if par is not None:
             children[par].append(cid)
+    own_placement = {c["id"]: c.get("placement") for c in clusters}
     for i, c in enumerate(clusters):
         cid = c["id"]
         p = f"clusters[{i}]"
+        if own_placement[cid] == "person":
+            above = parents.get(cid)
+            if above is not None and _effective_placement(above, parents, own_placement) == "person_inside":
+                raise _bad(
+                    f"{p}.placement",
+                    "a part held by a person cannot move inside a body the run moves",
+                )
         if depth[cid] > MAX_DEPTH:
             raise _bad(f"{p}.parent", f"nesting deeper than {MAX_DEPTH}")
         seed = c.get("seed")
@@ -434,6 +446,17 @@ def validate(doc: Any) -> Params:
     return params
 
 
+def _effective_placement(cid: str | None, parents: Mapping[str, str | None], own: Mapping[str, Any]) -> str:
+    """The placement in effect for ``cid``: its own value, else the nearest ancestor's, else ``ai``."""
+    seen = 0
+    while cid is not None and seen <= len(parents):
+        if own.get(cid) is not None:
+            return str(own[cid])
+        cid = parents.get(cid)
+        seen += 1
+    return "ai"
+
+
 def _subtree(cid: str, children: Mapping[str, Sequence[str]]) -> list[str]:
     out = [cid]
     for c in children[cid]:
@@ -468,6 +491,8 @@ def plan_hash(doc: Mapping[str, Any]) -> str:
                 "member_slack": [[k, _nm(v)] for k, v in sorted((c.get("member_slack_mm") or {}).items())],
             }
         )
+        if c.get("placement") is not None:  # only when present: plans without it keep their hash
+            clusters[-1]["placement"] = c["placement"]
     regions: list[dict[str, Any]] = []
     for r in sorted(doc.get("regions") or [], key=lambda r: r["id"]):
         item: dict[str, Any] = {"id": r["id"], "domain": r.get("domain")}
@@ -655,7 +680,7 @@ def normalize(doc: Mapping[str, Any], static: BoardStatic | None = None) -> dict
         if c.get("single"):  # written only when set: plans without provenance stay byte-identical
             item_c["single"] = True
             item_c["single_reason"] = c.get("single_reason")
-        for k in ("pattern", "channel"):  # written only when set, as above
+        for k in ("pattern", "channel", "placement"):  # written only when set, as above
             if c.get(k) is not None:
                 item_c[k] = c[k]
         lost = c.get("ties_lost") or []
@@ -737,6 +762,8 @@ class Cluster:
     pattern: str | None = None
     """The ``layout_patterns`` entry this cluster is a channel of."""
     channel: str | None = None
+    placement: str | None = None
+    """Own ``placement`` (``ai``, ``person``, ``person_inside``); ``None`` inherits."""
 
     @property
     def rows(self) -> tuple[int, ...]:
@@ -763,6 +790,12 @@ class Plan:
     """Cluster id to the region in effect: its own, else the nearest ancestor's (clusters with one only)."""
     row_region: Mapping[int, str] = field(default_factory=lambda: {})
     """Member row to the region in effect for its cluster (rows with one only)."""
+    cluster_placement: Mapping[str, str] = field(default_factory=lambda: {})
+    """Cluster id to the placement in effect (own, else the nearest ancestor's, else ``ai``)."""
+
+    def placement_of(self, cid: str) -> str:
+        """Who places cluster ``cid``: own value, else the nearest ancestor's, else ``ai``."""
+        return self.cluster_placement.get(cid, "ai")
 
     def region_of(self, cid: str) -> str | None:
         """The region that holds cluster ``cid``: its own, else the nearest ancestor's."""
@@ -863,6 +896,7 @@ def load_plan(
                 children=tuple(kids[c["id"]]),
                 pattern=c.get("pattern"),
                 channel=c.get("channel"),
+                placement=c.get("placement"),
             )
         )
     clusters.sort(key=lambda c: (c.depth, c.order, c.id))
@@ -886,6 +920,9 @@ def load_plan(
         rid = c.region if c.region is not None else (cluster_region.get(c.parent) if c.parent else None)
         if rid is not None:
             cluster_region[c.id] = rid
+    cluster_placement: dict[str, str] = {}
+    for c in clusters:  # by depth: a parent is resolved before its children
+        cluster_placement[c.id] = c.placement or (cluster_placement.get(c.parent, "ai") if c.parent else "ai")
     row_region = {
         m.row: cluster_region[c.id]
         for c in clusters
@@ -905,4 +942,5 @@ def load_plan(
         slack_table=table,
         cluster_region=cluster_region,
         row_region=row_region,
+        cluster_placement=cluster_placement,
     )

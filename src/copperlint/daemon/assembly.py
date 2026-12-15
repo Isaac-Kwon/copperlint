@@ -109,6 +109,16 @@ def board_box(snap: Snapshot) -> tuple[int, int, int, int] | None:
     return absolute(outline_box(snap.placement.outline), snap.static.origin)
 
 
+class StepPreview(Exception):  # noqa: N818 - control flow, not an error
+    """Raised by a backend in preview mode where a step would reach the board: carries the poses the step
+    would commit (``None``: the step moves nothing). Nothing has been written when it is raised."""
+
+    def __init__(self, poses: Mapping[int, tuple[int, int, int]] | None, state_hash: str = "") -> None:
+        super().__init__("preview")
+        self.poses = poses
+        self.state_hash = state_hash
+
+
 class SessionBackend:
     """The engine's view of one board session for one actor."""
 
@@ -124,6 +134,8 @@ class SessionBackend:
         """Called with a document just before it is written (or captured)."""
         self.capture: list[dict[str, Any]] | None = None
         """When set, a write is kept here instead of going to the file (a dry run that needs the document)."""
+        self.preview = False
+        """When set, the step stops (``StepPreview``) where it would reach the board or the plan file."""
 
     def snapshot(self) -> Snapshot:
         return self.s.assembly_snapshot()
@@ -133,6 +145,8 @@ class SessionBackend:
         return self.last_read
 
     def write_plan(self, doc: dict[str, Any]) -> None:
+        if self.preview:
+            raise StepPreview(None)
         if self.before_write is not None:
             self.before_write(doc)
         if self.capture is not None:
@@ -147,6 +161,8 @@ class SessionBackend:
     def commit(
         self, poses: Mapping[int, Pose], label: str, release: Sequence[int], expected_state: str
     ) -> Commit:
+        if self.preview:
+            raise StepPreview(dict(poses), expected_state)
         try:
             return self.s.assembly_commit(poses, label, release, expected_state, self.actor)
         except ServiceError as exc:  # the session paused or escalated: no attempt, nothing saved
@@ -712,6 +728,8 @@ class AssemblyService:
                 http_status=403,
             )
         deadline = time.monotonic() + PREPARE_WAIT_S
+        if args.get("preview"):
+            return self._preview_step(args, actor, source, should_yield, deadline)
         try:
             if answer == "auto":
                 return self._auto(args, actor, on_step, lambda: self._wait_prepare(should_yield, deadline))
@@ -727,6 +745,69 @@ class AssemblyService:
                 return self.fill_card_packages({"kind": "step", **out})
         except AssemblyError as exc:
             raise to_service_error(exc) from exc
+
+    def _preview_step(
+        self,
+        args: Mapping[str, Any],
+        actor: str,
+        source: str,
+        should_yield: Callable[[], bool] | None,
+        deadline: float,
+    ) -> JsonDict:
+        """What answering the current step would do, without doing it: the engine runs as for the answer
+        and is stopped where it would write; nothing reaches the board or the plan. ``preview_id`` replays
+        it (see ``step_apply``); only an answer that moves parts (accept, choose) has a preview."""
+        answer = str(args["answer"])
+        if answer not in ("accept", "choose"):
+            raise ServiceError(
+                "invalid_arguments", "only accept and choose move parts, so only they have a preview"
+            )
+        poses: Mapping[int, tuple[int, int, int]] | None = None
+        state = ""
+        try:
+            with self._writing(should_yield, deadline):
+                asm = self._engine(actor)
+                backend = asm.backend
+                assert isinstance(backend, SessionBackend)
+                backend.preview = True
+                try:
+                    asm.answer(
+                        str(args["step_id"]), answer, index=args.get("index"), seed=args.get("seed"),
+                        into=args.get("into"), source=source,
+                        expected_plan_hash=args.get("expected_plan_hash"),
+                        expected_card=args.get("expected_card"), login=args.get("login"),
+                    )  # fmt: skip
+                except StepPreview as stop:
+                    poses, state = stop.poses, stop.state_hash
+                finally:
+                    backend.preview = False
+        except AssemblyError as exc:
+            raise to_service_error(exc) from exc
+        if state:
+            view = self.s.preview_poses(poses or {}, state)
+        else:
+            state = self.s.current_hash()
+            view = {"moves": [], "new_hard": [], "would_raise_hard": False, "violations": {"counts": {}}}
+        key = f"step-{hashlib.sha256(repr(sorted(args.items(), key=str)).encode()).hexdigest()[:12]}"
+        keep = {k: v for k, v in args.items() if k != "preview"}
+        self.s.keep_step_preview(key, state, actor, keep)
+        return {
+            "kind": "step_preview",
+            "applied": False,
+            "preview": view,
+            "preview_id": key,
+            "start_state_hash": state,
+            "step_id": args["step_id"],
+        }
+
+    def step_apply(
+        self, preview_id: str, expected_state_hash: str, actor: str, source: str | None, login: str | None
+    ) -> JsonDict:
+        """Answer the step exactly as previewed, if the board is still in the state the person saw."""
+        args = dict(self.s.take_step_preview(preview_id, expected_state_hash))
+        if login:
+            args["login"] = login
+        return self.step(args, actor, source)
 
     def _launch(
         self,

@@ -2097,7 +2097,7 @@ def t_run_placer(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
         scope=args.get("scope"),
         slack=str(args.get("slack", "plan")),
         patterns=str(args.get("patterns", "rigid")),
-        **_noted(args),
+        note=str(args["note"]) if args.get("note") else None,
     )
     launch = s.job(job).get("launch") or {}
     b = info.get("board", {})

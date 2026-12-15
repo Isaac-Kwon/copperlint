@@ -11,8 +11,13 @@ from __future__ import annotations
 
 import base64
 import binascii
+import hashlib
+import math
+import secrets
+import time
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
+from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from pathlib import Path
 from typing import Any, Final
 
@@ -21,18 +26,21 @@ import yaml
 from copperlint.core.model import Placement
 from copperlint.daemon import planner
 from copperlint.daemon.errors import ServiceError
+from copperlint.daemon.facts_ui import write_logged
 from copperlint.daemon.service import PlannerInputs
 from copperlint.intent import found
-from copperlint.intent.approval import check_log, is_human, parse_log
+from copperlint.intent.approval import Approval, check_log, is_human, parse_log
 from copperlint.intent.entries import (
     LIST_KINDS,
+    approved_entry_hash,
+    as_list,
     as_map,
     entries_by_ref,
     priorities_status,
     provenance_by,
     status_of,
 )
-from copperlint.intent.evidence import citations_of
+from copperlint.intent.evidence import bind_parts, citations_of
 from copperlint.intent.lint import (
     check,
     counts,
@@ -42,6 +50,7 @@ from copperlint.intent.lint import (
     make_scope,
 )
 from copperlint.io.documents import MAX_BYTES, DocStore, DocumentError
+from copperlint.rules.params import ParamError, selector_from_key
 
 SUMMARY_KEYS: Final = (
     "part",
@@ -421,3 +430,443 @@ def attest(
     except OSError as exc:
         raise ServiceError("internal", f"cannot write the intent file: {exc}") from exc
     return {"item": item, "verdict": verdict, "by": name, "state_hash": state_hash, "path": str(path)}
+
+
+# ---- what a person decides about one finding or one part: waive, allow, part constraints ----
+# Every entry is the person's own (provenance human, approved by them at once) and the approval log gets
+# a line with what they did. Nothing here moves a part, and an agent has no route to any of it.
+
+MAX_TEXT = 300
+WAIVE_STEPS: Final[Mapping[str, str]] = {
+    "mm": "0.01", "mm2": "0.01", "um": "1", "deg": "0.1", "count": "1", "percent": "0.1", "ppm": "1",
+}  # fmt: skip
+"""How far the measured value is rounded, per unit, when a finding is waived."""
+ALLOW_BASES: Final = ("fab_process", "datasheet", "mechanical", "engineering")
+ALLOW_WAIT_S: Final = 300.0
+"""The second step of an allowance must follow the first within five minutes."""
+PART_KINDS: Final = ("keep_near_here", "keep_side", "keep_rotation", "next_to")
+_NOW = time.monotonic
+_pending_allows: dict[str, tuple[float, str, dict[str, Any], str]] = {}
+
+
+def _now() -> str:
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _text(raw: object, what: str, *, required: bool = True, limit: int = MAX_TEXT) -> str:
+    if raw is None and not required:
+        return ""
+    if not isinstance(raw, str) or (required and not raw.strip()) or len(raw.strip()) > limit:
+        raise ServiceError("invalid_arguments", f"{what}: give text of at most {limit} characters")
+    return raw.strip()
+
+
+def _doc_for_write(inputs: PlannerInputs) -> tuple[Path, dict[str, Any]]:
+    path = _path(inputs)
+    if path.is_file():
+        return path, _read(path)
+    stem = inputs.board_path.stem if inputs.board_path is not None else "board"
+    return path, {"schema": "copperlint/intent@0", "project": {"name": stem}}
+
+
+def _violation(inputs: PlannerInputs, vid: object) -> Mapping[str, Any]:
+    for v in as_list(inputs.report_body.get("violations")):
+        if as_map(v).get("id") == vid:
+            return as_map(v)
+    raise ServiceError("unknown_violation", f"no finding {vid} in the current report")
+
+
+def _rules() -> dict[str, Any]:
+    from copperlint.pipeline import default_ruleset
+
+    return {r.id: r for r in default_ruleset().rules}
+
+
+def _catalog_allowance(rule: str) -> Any:
+    from copperlint.pipeline import default_ruleset
+
+    return next((e.allowance for e in default_ruleset().catalog if e.id == rule), None)
+
+
+def _ids_of_key(key: str) -> list[str]:
+    """Component ids a key text names (``part:<id>``, ``pin:<id>#<pad>``, ``pair:<a>|<b>``)."""
+    value = key.partition(":")[2]
+    ids = (
+        [v.partition("#")[0] for v in value.split("|")] if key.startswith(("part:", "pin:", "pair:")) else []
+    )
+    return sorted({i for i in ids if i})
+
+
+def _put(doc: dict[str, Any], section: str, entry: dict[str, Any]) -> bool:
+    """Add ``entry`` to ``doc[section]`` (replacing one with the same id); True when it replaced."""
+    entries = list(as_list(doc.get(section)))
+    same = [i for i, e in enumerate(map(as_map, entries)) if e.get("id") == entry["id"]]
+    if same:
+        entries[same[0]] = entry
+    else:
+        entries.append(entry)
+    doc[section] = entries
+    return bool(same)
+
+
+def _next_id(doc: Mapping[str, Any], section: str, prefix: str) -> str:
+    taken = {str(as_map(e).get("id")) for e in as_list(doc.get(section))}
+    n = 1
+    while f"{prefix}_{n}" in taken:
+        n += 1
+    return f"{prefix}_{n}"
+
+
+def _refuse_if_invalid(inputs: PlannerInputs, doc: Mapping[str, Any], ref: str) -> None:
+    errors = [
+        f.message
+        for f in entry_findings(check(doc, planner.check_context(inputs))).get(ref, [])
+        if f.severity == "error"
+    ]
+    if errors:
+        raise ServiceError("intent_refused", "; ".join(errors))
+
+
+def allowable(store: DocStore) -> dict[str, Any]:
+    """What the allow dialog offers: per HARD rule that takes an allowance, its bases and scopes (the
+    catalogue's own lists), the bases that need a citation, and the documents in the store a citation may
+    name."""
+    from copperlint.pipeline import default_ruleset
+
+    rules = {
+        e.id: {
+            "bases": list(e.allowance.bases),
+            "scopes": list(e.allowance.scopes),
+            "drc": list(e.allowance.drc),
+        }
+        for e in default_ruleset().catalog
+        if e.allowance is not None
+    }
+    docs = [
+        {"doc": r.doc, "kind": r.kind, "mpn": r.mpn or "", "title": r.title or ""} for r in store.records()
+    ]
+    return {
+        "rules": rules,
+        "bases": list(ALLOW_BASES),
+        "cited": ["fab_process", "datasheet"],
+        "documents": docs,
+    }
+
+
+def waive_value(measured: object, unit: str, param_unit: str, stricter: str) -> Decimal | None:
+    """The limit a waiver sets: ``measured`` rounded outward (up for an upper bound, ``stricter == "lower"``;
+    down for a lower bound) to the step of the unit, in decimal arithmetic on the printed value. ``None``
+    for a unit the table lacks, a finding in another unit than the parameter, or a measured value that is
+    no number."""
+    step = WAIVE_STEPS.get(param_unit)
+    if (
+        step is None
+        or unit != param_unit
+        or not isinstance(measured, (int, float))
+        or isinstance(measured, bool)
+    ):
+        return None
+    q = Decimal(step)
+    return (Decimal(str(measured)) / q).to_integral_value(
+        ROUND_CEILING if stricter == "lower" else ROUND_FLOOR
+    ) * q
+
+
+def waive(inputs: PlannerInputs, request: Mapping[str, Any]) -> dict[str, Any]:
+    """Accept one SOFT finding as it is: a ``limits`` entry that sets the limit it was measured against to
+    what it measured, rounded outward (so the finding goes), on the same instance, with the person's reason.
+    Refused for a HARD finding (those are allowed by specification, with a basis), for a limit an entry
+    already sets (edit that entry), for a limit with no direction or no key to set it on."""
+    name = _person(request.get("by"))
+    reason = _text(request.get("reason"), "reason")
+    v = _violation(inputs, request.get("violation"))
+    rule_id = str(v.get("rule"))
+    if v.get("tier") != "SOFT" and v.get("tier") != "HARD":
+        raise ServiceError("intent_refused", f"only a SOFT finding can be waived, not {v.get('tier')}")
+    if v.get("tier") == "HARD":
+        spec = _catalog_allowance(rule_id)
+        raise ServiceError(
+            "intent_refused",
+            "a HARD finding cannot be waived"
+            + ("; use Allow by specification, which needs a basis" if spec is not None else ""),
+            details={"allowable": spec is not None},
+        )
+    src = as_map(v.get("limit_source"))
+    if not src:
+        raise ServiceError("intent_refused", f"{rule_id} has no limit to change: nothing to waive")
+    if src.get("layer") == "instance":
+        raise ServiceError(
+            "intent_refused",
+            f"an entry sets this limit: edit {src.get('entry')}",
+            details={"entry": src.get("entry")},
+        )
+    keys = [str(k) for k in as_list(src.get("keys"))]
+    if not keys:
+        raise ServiceError("intent_refused", f"board-level only: change rules.{rule_id}")
+    rule = _rules().get(rule_id)
+    param = None if rule is None else rule.params.get(str(src.get("param")))
+    if param is None or param.stricter is None:
+        raise ServiceError(
+            "intent_refused", "this limit has no direction (no stricter side): it cannot be waived"
+        )
+    value = waive_value(v.get("measured"), str(v.get("unit")), param.unit, param.stricter)
+    if value is None:
+        raise ServiceError("intent_refused", f"the unit {v.get('unit')!r} of this finding cannot be waived")
+    try:
+        on = selector_from_key(keys[0])
+    except ParamError as exc:
+        raise ServiceError("intent_refused", str(exc)) from exc
+    path, doc = _doc_for_write(inputs)
+    at = _now()
+    digest = hashlib.sha256(keys[0].encode("utf-8")).hexdigest()[:6]
+    entry: dict[str, Any] = {
+        "id": f"{rule_id}_{digest}_w",
+        "rule": rule_id,
+        "param": str(src["param"]),
+        "value": float(value) if param.unit != "count" else int(value),
+        "on": on,
+        "bound": bind_parts(inputs.static, _ids_of_key(keys[0])),
+        "provenance": {
+            "by": "human",
+            "source": name,
+            "evidence": reason,
+            "approved_by": name,
+            "approved_at": at,
+        },
+        "status": "approved",
+    }
+    replaced = _put(doc, "limits", entry)
+    ref = f"limits/{entry['id']}"
+    _refuse_if_invalid(inputs, doc, ref)
+    write_logged(inputs, path, doc, Approval(ref, name, approved_entry_hash(entry), action="waive"), at)
+    return {
+        "entry": ref,
+        "by": name,
+        "path": str(path),
+        "value": entry["value"],
+        "unit": param.unit,
+        "replaced": replaced,
+        "refs": [ref],
+    }
+
+
+def _octagon(x: float, y: float, r: float) -> list[list[float]]:
+    return [
+        [
+            round(x + r * math.cos(math.radians(22.5 + 45 * k)), 3),
+            round(y + r * math.sin(math.radians(22.5 + 45 * k)), 3),
+        ]
+        for k in range(8)
+    ]
+
+
+def part_entry(
+    inputs: PlannerInputs, kind: object, args: object, pose: Mapping[str, Any], by: object
+) -> dict[str, Any]:
+    """The part menu: one constraint on one part, written approved at once under the person's name. ``pose``
+    is the part as it is now (``BoardSession.part_pose``); a locked part gets the constraint too (it stays
+    where it is: a lock is KiCad's, never changed here)."""
+    name = _person(by)
+    a = as_map(args)
+    if kind not in PART_KINDS:
+        raise ServiceError("invalid_arguments", f"kind must be one of {', '.join(PART_KINDS)}")
+    pid = str(pose["id"])
+    entry: dict[str, Any] = {"kind": ""}
+    note = ""
+    if kind == "keep_near_here":
+        r = a.get("radius_mm", 5.0)
+        if not isinstance(r, (int, float)) or isinstance(r, bool) or not 0.5 <= r <= 200:
+            raise ServiceError("invalid_arguments", "radius_mm must be between 0.5 and 200")
+        # the margin around the part's courtyard: the octagon's inscribed circle holds the courtyard's reach
+        # from the origin plus the margin, so the part is inside it the moment it is clicked
+        reach = float(pose.get("reach_mm", 0.0)) + float(r)
+        entry |= {
+            "kind": "CON-REGION", "components": [pid], "mode": "keep_in", "frame": "board",
+            "basis": "courtyard",
+            "polygon_mm": _octagon(
+                float(pose["x_mm"]), float(pose["y_mm"]), reach / math.cos(math.radians(22.5))
+            ),
+        }  # fmt: skip
+        note = f"keep {pose['ref']} within {r:g} mm of where it is"
+    elif kind == "keep_side":
+        entry |= {"kind": "CON-SIDE", "components": [pid], "side": str(pose["side"])}
+        note = f"keep {pose['ref']} on the {pose['side']} side"
+    elif kind == "keep_rotation":
+        rot = float(pose["rot_deg"])
+        entry |= {
+            "kind": "CON-ORIENT",
+            "components": [pid],
+            "allowed_rot_deg": [int(rot) if rot == int(rot) else rot],
+        }
+        note = f"keep {pose['ref']} at {rot:g} degrees"
+    else:
+        other = as_map(pose.get("other"))
+        if not other:
+            raise ServiceError("invalid_arguments", "next_to needs the other part")
+        mx = a.get("max_mm")
+        if mx is None:
+            d = pose.get("distance_mm")
+            if not isinstance(d, (int, float)):
+                raise ServiceError("invalid_arguments", "these parts have no pad to measure: give max_mm")
+            mx = float((Decimal(str(d)) / Decimal("0.1")).to_integral_value(ROUND_CEILING) * Decimal("0.1"))
+        if not isinstance(mx, (int, float)) or isinstance(mx, bool) or not 0 < mx <= 500:
+            raise ServiceError("invalid_arguments", "max_mm must be above 0 and at most 500")
+        entry |= {
+            "kind": "CON-DIST",
+            "a": pid,
+            "b": str(other["id"]),
+            "max_mm": float(mx),
+            "measure": "pad_centre",
+        }
+        note = f"keep {pose['ref']} within {mx:g} mm of {other['ref']}"
+    purpose = _text(a.get("purpose"), "purpose", required=False) or note
+    bound_ids = [pid, *([str(as_map(pose.get("other"))["id"])] if kind == "next_to" else [])]
+    path, doc = _doc_for_write(inputs)
+    at = _now()
+    entry = {
+        "id": _next_id(doc, "constraints", f"PM_{pose['ref']}"),
+        **entry,
+        "purpose": purpose,
+        "bound": bind_parts(inputs.static, bound_ids),
+        "provenance": {"by": "human", "source": name, "approved_by": name, "approved_at": at},
+        "status": "approved",
+    }  # fmt: skip
+    _put(doc, "constraints", entry)
+    ref = f"constraints/{entry['id']}"
+    _refuse_if_invalid(inputs, doc, ref)
+    write_logged(
+        inputs, path, doc, Approval(ref, name, approved_entry_hash(entry), action="part_constraint"), at
+    )
+    return {
+        "entry": ref,
+        "kind": entry["kind"],
+        "by": name,
+        "path": str(path),
+        "purpose": purpose,
+        "refs": [ref],
+    }
+
+
+def _allow_entry(
+    inputs: PlannerInputs, req: Mapping[str, Any], name: str, doc: dict[str, Any]
+) -> dict[str, Any]:
+    v = _violation(inputs, req.get("violation"))
+    rule_id = str(v.get("rule"))
+    spec = _catalog_allowance(rule_id)
+    if v.get("tier") != "HARD" or spec is None:
+        raise ServiceError(
+            "intent_refused",
+            f"{rule_id} takes no allowance: only a HARD finding whose rule lists one can be allowed "
+            "by specification",
+        )
+    basis = req.get("basis")
+    if basis not in ALLOW_BASES or basis not in spec.bases:
+        raise ServiceError("invalid_arguments", f"{rule_id} takes the basis {' or '.join(spec.bases)}")
+    scope = req.get("scope")
+    if scope not in spec.scopes:
+        raise ServiceError("invalid_arguments", f"{rule_id} is allowed per {' or '.join(spec.scopes)} only")
+    ids = [str(i) for i in as_list(v.get("ids"))]
+    if scope == "part" and len(ids) >= 1:
+        on: dict[str, Any] = {"part": ids[0]}
+    elif scope == "pair" and len(ids) == 2:
+        on = {"pair": ids}
+    elif scope == "pin" and ids and as_list(v.get("pins")):
+        pad = str(as_list(v.get("pins"))[0]).rpartition(".")[2]
+        on = {"pin": f"{ids[0]}.{pad}"}
+    else:
+        raise ServiceError("invalid_arguments", f"this finding cannot be allowed per {scope}")
+    allowance: dict[str, Any] = {"basis": basis}
+    cons = as_map(req.get("consequence"))
+    if cons:
+        allowance["consequence"] = {str(k): str(x)[:MAX_TEXT] for k, x in cons.items() if str(x).strip()}
+    within = req.get("within")
+    if rule_id == "HARD-KEEPOUT":
+        allowance["within"] = _text(within, "within (the keepout area this allows)")
+    elif within:
+        raise ServiceError("invalid_arguments", f"{rule_id} is not narrowed to an area")
+    entry: dict[str, Any] = {
+        "id": f"{rule_id}_{hashlib.sha256(json_key(on, allowance).encode()).hexdigest()[:6]}_a",
+        "rule": rule_id, "param": "allow", "value": True, "on": on, "allowance": allowance,
+        "bound": bind_parts(inputs.static, [i for i in ids]),
+    }  # fmt: skip
+    cites = [dict(as_map(c)) for c in as_list(req.get("citations")) if as_map(c)]
+    if cites:
+        entry["citations"] = cites
+    note = _text(req.get("note"), "note", required=False, limit=1000)
+    if note:
+        entry["note"] = note
+    return entry
+
+
+def json_key(on: Mapping[str, Any], allowance: Mapping[str, Any]) -> str:
+    import json
+
+    return json.dumps([on, allowance], sort_keys=True)
+
+
+def allow(inputs: PlannerInputs, request: Mapping[str, Any]) -> dict[str, Any]:
+    """Allow one HARD finding by specification, in two steps so it is never done by one stray click or call.
+
+    Step 1 (``violation``, ``basis``, ``scope``, ``citations`` or ``note``, ``by``): checks the entry the way
+    the intent linter will, runs the lint on the board with it (nothing written) and returns the entry text,
+    the effect on the HARD count and a ``confirm`` code. Step 2 (``confirm``, ``by``, within five minutes of
+    step 1, by the same person): writes the entry approved under the person's name. Nothing is allowed by
+    policy, by an agent or in one step."""
+    name = _person(request.get("by"))
+    confirm = request.get("confirm")
+    if confirm is not None:
+        held = _pending_allows.pop(str(confirm), None)
+        if held is None or _NOW() - held[0] > ALLOW_WAIT_S:
+            raise ServiceError(
+                "intent_refused", "the confirmation code is unknown or older than five minutes: start again"
+            )
+        path, doc = _doc_for_write(inputs)
+        if held[1] != name or held[3] != str(path):
+            raise ServiceError(
+                "intent_refused", "the confirmation belongs to another person or board: start again"
+            )
+        entry = dict(held[2])
+        at = _now()
+        entry["provenance"] = {"by": "human", "source": name, "approved_by": name, "approved_at": at}
+        entry["status"] = "approved"
+        replaced = _put(doc, "limits", entry)
+        ref = f"limits/{entry['id']}"
+        _refuse_if_invalid(inputs, doc, ref)
+        write_logged(inputs, path, doc, Approval(ref, name, approved_entry_hash(entry), action="allow"), at)
+        return {
+            "entry": ref,
+            "by": name,
+            "path": str(path),
+            "replaced": replaced,
+            "refs": [ref],
+            "written": True,
+        }
+    path, doc = _doc_for_write(inputs)
+    entry = _allow_entry(inputs, request, name, doc)
+    trial = dict(doc)
+    shown = {
+        **entry,
+        "provenance": {
+            "by": "human",
+            "source": name,
+            "approved_by": name,
+            "approved_at": "(when you confirm)",
+        },
+        "status": "approved",
+    }
+    _put(trial, "limits", shown)
+    ref = f"limits/{entry['id']}"
+    _refuse_if_invalid(inputs, trial, ref)
+    now = _NOW()
+    for k in [k for k, h in _pending_allows.items() if now - h[0] > ALLOW_WAIT_S]:
+        del _pending_allows[k]
+    code = secrets.token_hex(8)
+    _pending_allows[code] = (now, name, entry, str(path))
+    return {
+        "confirm": code,
+        "entry": ref,
+        "text": yaml.safe_dump(shown, sort_keys=False, allow_unicode=True, width=100),
+        "valid_for_s": int(ALLOW_WAIT_S),
+        "written": False,
+        "trial_doc": trial,
+    }

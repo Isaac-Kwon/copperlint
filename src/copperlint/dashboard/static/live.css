@@ -45,6 +45,13 @@ tr.row.kicad .tier::after { content: " (in KiCad)"; font-weight: 400; color: var
 .hit.focus { border-color: var(--hard); background: rgba(255, 107, 107, 0.2); }
 .hit.hover { border: 2px solid var(--text); background: rgba(255, 255, 255, 0.16); pointer-events: none; z-index: 2; }
 .hit.hover[hidden] { display: none; }
+.hit.ghost-from { border: 2px dotted var(--muted); background: transparent; pointer-events: none; }
+.hit.ghost-to { border: 2px dashed var(--ok); background: rgba(80, 200, 120, 0.2); pointer-events: none; }
+.partmenu { position: fixed; z-index: 30; display: flex; flex-direction: column; min-width: 14em; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35); padding: 4px; }
+.partmenu button { text-align: left; border: 0; background: transparent; padding: 4px 10px; }
+.partmenu button:hover:not([disabled]), .partmenu button:focus-visible { background: var(--surface-2); }
+#allow-entry { max-height: 14em; overflow: auto; white-space: pre-wrap; }
+#allow-dlg form, #waive-dlg form { display: flex; flex-direction: column; gap: 6px; max-width: 42em; }
 #pic.pickable { cursor: crosshair; }
 #pic.pickable.zoomed { cursor: grab; }
 #pic.dragging, #pic.dragging.pickable { cursor: grabbing; }

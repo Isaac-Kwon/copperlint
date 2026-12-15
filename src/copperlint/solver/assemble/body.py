@@ -121,6 +121,9 @@ class BodyRequest:
     free floor can push placed parts aside; their new poses are part of the candidate."""
     regions: tuple[Region, ...] = ()
     """Regions of some members each (``Region.rows``), besides ``region``."""
+    settle: bool = True
+    """``False``: the body is rigid, a person's group: each site is scored as it is, no member moves in a
+    settle (poses are exactly ``rigid_poses(frame, rel)``) and nothing is evicted."""
     edge_rows: tuple[int, ...] = ()
     """Members that hang over the board edge on purpose: their boxes are cut to the outline's box."""
     fences: tuple[FenceSpec, ...] = ()
@@ -496,7 +499,7 @@ def body_candidates(
                 break
             cap = max(cap, 0.001)
         poses = rigid_poses(frame, body.rel)
-        extra = _in_the_way(shapes, placement, poses, set(rows) | frozen) if req.evict else []
+        extra = _in_the_way(shapes, placement, poses, set(rows) | frozen) if req.evict and req.settle else []
         tethers = tuple(
             (
                 static.footprints[r].key,
@@ -521,7 +524,9 @@ def body_candidates(
             drift_check="off",
             fences=fences,
         )
-        st = settler.settle(poses, (*rows, *extra), cfg, keys, clock=clock if cap is not None else None)
+        st = settler.settle(
+            poses, (*rows, *extra), cfg, keys, clock=clock if cap is not None else None, run=req.settle
+        )
         fposes = st.poses
         out_of_slack = sum(
             1
@@ -617,25 +622,30 @@ class Settler:
         keys: Sequence[str],
         *,
         clock: Callable[[], float] | None = None,
+        run: bool = True,
     ) -> Settled:
         """Settle from the start poses with ``poses`` applied; ``rows``: whose final poses to return;
-        ``keys``: the members the cluster-local key is for."""
+        ``keys``: the members the cluster-local key is for. ``run=False`` skips the placer run: the keys
+        are those of ``poses`` as they are (a rigid body)."""
         obj, start = self.obj, self.start_poses
         routing, intent, fab, ruleset, facts = self.args
         goto_poses(obj, [(*poses[i], start[i][3]) if i in poses else start[i] for i in range(obj.n)])
         try:
-            res = place(
-                obj.static,
-                obj.placement,
-                routing,
-                intent,
-                fab,
-                ruleset,
-                facts,
-                config,
-                clock=clock,
-                objective=obj,
-            )
+            deterministic = True
+            if run:
+                res = place(
+                    obj.static,
+                    obj.placement,
+                    routing,
+                    intent,
+                    fab,
+                    ruleset,
+                    facts,
+                    config,
+                    clock=clock,
+                    objective=obj,
+                )
+                deterministic = res.deterministic
             routed = routed_hard(obj)
             after = finding_counts([*_loop_keys(self.found), *violation_keys(routed)])
             new_hard = new_findings(after, self.start_found)
@@ -643,7 +653,7 @@ class Settler:
                 {r: obj.pose(r)[:3] for r in rows},
                 with_routed(obj.key(), routed),
                 new_hard,
-                res.deterministic,
+                deterministic,
                 partial(_local_at, obj, self.found, tuple(keys), obj.snapshot(), start),
             )
         finally:

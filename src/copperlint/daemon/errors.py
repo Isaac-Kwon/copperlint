@@ -14,6 +14,7 @@ CODES: dict[str, tuple[bool, int]] = {
     "ambiguous_ref": (False, 400),
     "unknown_violation": (False, 404),
     "stale_state": (False, 409),
+    "board_changed": (False, 409),
     "not_connected": (True, 503),
     "kicad_busy": (True, 503),
     "paused": (True, 423),
@@ -80,6 +81,13 @@ CODES: dict[str, tuple[bool, int]] = {
     "assembly_busy": (True, 503),
     "assembly_done": (False, 409),
     "no_staging_space": (False, 409),
+    # hand placement (a person places a group, additive to copperlint/assembly@0)
+    "needs_person": (False, 409),
+    "person_only": (False, 403),
+    "hand_group": (False, 409),
+    "hand_scope": (False, 409),
+    "hand_incomplete": (False, 409),
+    "hand_hard": (False, 409),
 }
 
 

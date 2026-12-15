@@ -156,6 +156,10 @@ def _write(inputs: PlannerInputs, path: Path, doc: Mapping[str, Any], action: Ap
         raise ServiceError("internal", f"cannot write the intent file: {exc}") from exc
 
 
+write_logged = _write
+"""The approval log first, then the intent file: shared by the window's other entry writers."""
+
+
 def override(
     inputs: PlannerInputs, on: object, field: object, value: object, reason: object, by: object
 ) -> dict[str, Any]:
