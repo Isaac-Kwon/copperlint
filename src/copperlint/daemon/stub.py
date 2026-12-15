@@ -179,7 +179,11 @@ class StubSession:
 
     # ---- writes
     def preview(
-        self, actions: Sequence[Mapping[str, Any]], expected_state_hash: str | None, auto_legalise: bool
+        self,
+        actions: Sequence[Mapping[str, Any]],
+        expected_state_hash: str | None,
+        auto_legalise: bool,
+        actor: str | None = None,
     ) -> JsonDict:
         _nope("preview")
 
@@ -306,6 +310,28 @@ class StubSession:
         self, preview_id: str, expected_state_hash: str, actor: str, source: str | None, login: str | None
     ) -> JsonDict:
         _nope("assembly")
+
+    def hand_preview(
+        self, cid: str, actions: Sequence[Mapping[str, Any]], expected_state_hash: str | None, actor: str
+    ) -> JsonDict:
+        _nope("hand placement")
+
+    def hand_apply(
+        self, cid: str, actions: Sequence[Mapping[str, Any]], expected_state_hash: str | None, actor: str,
+        login: str | None = None,
+    ) -> JsonDict:  # fmt: skip
+        _nope("hand placement")
+
+    def hand_done(self, args: Mapping[str, Any], actor: str) -> JsonDict:
+        _nope("hand placement")
+
+    def hand_state(self, args: Mapping[str, Any], actor: str) -> JsonDict:
+        _nope("hand placement")
+
+    def hand_suggest(
+        self, cid: str, mode: str, seed: int, may_move_mine: bool, expected_state_hash: str | None, actor: str
+    ) -> str:
+        _nope("hand placement")
 
     def current_hash(self) -> str:
         _nope("the board state")

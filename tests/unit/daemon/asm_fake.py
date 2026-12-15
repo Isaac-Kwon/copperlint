@@ -152,6 +152,15 @@ class AsmFakeSession(LiveFakeSession):
         ids: bool = False,
     ) -> JsonDict:
         self.asm_calls.append(("get", (kind, cluster, cursor, actor)))
+        if kind == "hand":
+            return {
+                "kind": "hand",
+                "plan_hash": "sha256:p",
+                "state_hash": "sha256:s",
+                "open": [],
+                "waiting": False,
+                "rows": [],
+            }
         if kind == "proposal":
             rows = [
                 {k: c[k] for k in ("id", "parent", "kind", "domain", "seed_ref", "own", "order")}
@@ -390,6 +399,37 @@ class AsmFakeSession(LiveFakeSession):
         self.asm_calls.append(("clear", actor))
         n, self.shape_overlays = self.shape_overlays, 0
         return {"session": self.sid, "deleted": n, "missing": 0}
+
+    def hand_preview(
+        self, cid: str, actions: Sequence[Mapping[str, Any]], expected: str | None, actor: str
+    ) -> JsonDict:
+        self.asm_calls.append(("hand_preview", (cid, len(actions), expected, actor)))
+        return {"session": self.sid, "resolved": []}
+
+    def hand_apply(
+        self,
+        cid: str,
+        actions: Sequence[Mapping[str, Any]],
+        expected: str | None,
+        actor: str,
+        login: str | None = None,
+    ) -> JsonDict:
+        self.asm_calls.append(("hand_apply", (cid, len(actions), expected, actor, login)))
+        return {"session": self.sid, "applied": True, "held": []}
+
+    def hand_done(self, args: Mapping[str, Any], actor: str) -> JsonDict:
+        self.asm_calls.append(("hand_done", (dict(args), actor)))
+        return {"session": self.sid, "done": True}
+
+    def hand_state(self, args: Mapping[str, Any], actor: str) -> JsonDict:
+        self.asm_calls.append(("hand_state", (dict(args), actor)))
+        return {"session": self.sid, "status": "todo"}
+
+    def hand_suggest(
+        self, cid: str, mode: str, seed: int, mine: bool, expected: str | None, actor: str
+    ) -> str:
+        self.asm_calls.append(("hand_suggest", (cid, mode, seed, mine, expected, actor)))
+        return "job-9"
 
     def cancel_job(self, job: str, actor: str = "human") -> JsonDict:
         if job not in self.jobs:

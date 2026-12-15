@@ -163,9 +163,9 @@ class Resolution:
 
     @property
     def refused(self) -> ActionError | None:
-        """First locked / held / flip refusal (what an apply would refuse now)."""
+        """First locked / held / flip / hand-group refusal (what an apply would refuse now)."""
         for r in self.results:
-            if r.error is not None and r.error.code in ("locked", "held", "flip_unsupported"):
+            if r.error is not None and r.error.code in ("locked", "held", "flip_unsupported", "hand_group"):
                 return r.error
         return None
 
@@ -375,8 +375,10 @@ class _Ctx:
         start: Placement,
         agent_held: Collection[str] = (),
         preview: bool = False,
+        fixed: Collection[str] = (),
     ) -> None:
         self.preview = preview
+        self.fixed = frozenset(fixed)
         self.ev = ev
         self.static = ev.static
         self.held = frozenset(held)
@@ -485,6 +487,13 @@ class _Ctx:
 
     def movable(self, row: int) -> None:
         fp = self.static.footprints[row]
+        if fp.key in self.fixed:
+            raise ActionError(
+                "hand_group",
+                f"{fp.ref} is in a group a person places: a person places it in the Hand placement tab",
+                refs=(fp.ref,),
+                ids=(fp.key,),
+            )
         if row in self.frozen:
             why = {"kicad_lock": "locked in KiCad", "intent_lock": "locked by intent", "anchor": "an anchor"}
             raise ActionError("locked", f"{fp.ref} is {why[self.frozen[row]]}", refs=(fp.ref,), ids=(fp.key,))
@@ -768,7 +777,7 @@ class _Ctx:
         p = self.ev.placement
         frozen = dict(self.frozen)
         for row, fp in enumerate(self.static.footprints):
-            if fp.key in self.held:
+            if fp.key in self.held or fp.key in self.fixed:
                 frozen.setdefault(row, "held")
         try:
             base.require_applicable(self.static, self.intent, entry, preview=self.preview)
@@ -898,6 +907,7 @@ def resolve_actions(
     auto_legalise: bool = True,
     agent_held: Collection[str] = (),
     preview: bool = False,
+    fixed: Collection[str] = (),
 ) -> Resolution:
     """Resolve ``actions`` in order on ``ev`` (which is advanced to the final placement).
 
@@ -905,9 +915,9 @@ def resolve_actions(
     agent holds, which only changes the message. An action that fails is skipped (its error recorded) and
     the following actions still run, so a preview lists every problem; an apply refuses the whole list when
     any action failed. ``preview``: nothing will be written, so ``apply_pattern`` also takes an entry that
-    is not approved."""
+    is not approved. ``fixed``: keys an action may not move (``hand_group``: a person places them)."""
     start = ev.placement
-    ctx = _Ctx(ev, held, ev.intent, ev.fab, start, agent_held, preview)
+    ctx = _Ctx(ev, held, ev.intent, ev.fab, start, agent_held, preview, fixed)
     results: list[ActionResult] = []
     for i, raw in enumerate(actions):
         action = raw if isinstance(raw, Action) else Action.of(raw)

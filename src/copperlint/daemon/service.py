@@ -138,7 +138,11 @@ class BoardSessionService(Protocol):
 
     # -- actions (spec section 7; resolved moves in KiCad board coordinates)
     def preview(
-        self, actions: Sequence[Mapping[str, Any]], expected_state_hash: str | None, auto_legalise: bool
+        self,
+        actions: Sequence[Mapping[str, Any]],
+        expected_state_hash: str | None,
+        auto_legalise: bool,
+        actor: str | None = None,
     ) -> JsonDict: ...
     def apply(
         self,
@@ -290,6 +294,18 @@ class BoardSessionService(Protocol):
     def assembly_step_apply(
         self, preview_id: str, expected_state_hash: str, actor: str, source: str | None, login: str | None
     ) -> JsonDict: ...
+    def hand_preview(
+        self, cid: str, actions: Sequence[Mapping[str, Any]], expected_state_hash: str | None, actor: str
+    ) -> JsonDict: ...
+    def hand_apply(
+        self, cid: str, actions: Sequence[Mapping[str, Any]], expected_state_hash: str | None, actor: str,
+        login: str | None = None,
+    ) -> JsonDict: ...  # fmt: skip
+    def hand_done(self, args: Mapping[str, Any], actor: str) -> JsonDict: ...
+    def hand_state(self, args: Mapping[str, Any], actor: str) -> JsonDict: ...
+    def hand_suggest(
+        self, cid: str, mode: str, seed: int, may_move_mine: bool, expected_state_hash: str | None, actor: str
+    ) -> str: ...
     def current_hash(self) -> str: ...
     def part_pose(self, token: str, other: str | None = None) -> JsonDict: ...
     def hard_under_intent(self, doc: Mapping[str, Any]) -> JsonDict: ...

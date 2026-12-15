@@ -513,9 +513,9 @@ def _overlay_clear(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
 
 # ---- staged assembly ---------------------------------------------------------------------------------
 
-ASM_KINDS = ("card", "summary", "plan", "cluster", "proposal", "tree")
+ASM_KINDS = ("card", "summary", "plan", "cluster", "proposal", "tree", "hand")
 ASM_STARTS = ("proposal", "empty", "sheets")
-ASM_ANSWERS = ("accept", "choose", "retry", "split", "skip", "merge_into", "auto")
+ASM_ANSWERS = ("accept", "choose", "retry", "split", "skip", "merge_into", "auto", "let_ai")
 ASM_PARTS = ("slots", "regions", "bodies")
 ASM_OPS_MAX = 200
 STALE_ANSWER = ("stale_step", "stale_plan", "stale_state")
@@ -570,6 +570,10 @@ def _assembly_step(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
     step_id = _opt_str(doc, "step_id")
     if step_id is None and answer != "auto":
         raise ServiceError("invalid_arguments", "step_id is required")
+    if answer == "let_ai":  # hand the group of a hand card back to the AI (the same call as hand/state)
+        if step_id is None or not step_id.startswith("ha:"):
+            raise ServiceError("hand_scope", "let_ai answers the card of a group a person places")
+        return _hand_state_call(s, req, m, {"cluster": step_id[3:], "to": "ai"})
     for key, val in (
         ("step_id", step_id),
         ("index", _opt_int(doc, "index", 0, 1000)),
@@ -627,6 +631,96 @@ def _assembly_step(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
             answer, args.get("step_id"), req.login_id or "-", m["sid"],
         )  # fmt: skip
     return Response.json(out)
+
+
+HAND_BODY = 256 * 1024
+"""Body limit of the hand action routes (a draft of up to 400 actions)."""
+
+
+def _hand_cluster(doc: dict[str, Any]) -> str:
+    cid = _opt_str(doc, "cluster")
+    if cid is None:
+        raise ServiceError("invalid_arguments", "cluster is required")
+    return cid
+
+
+def _hand_actions(doc: dict[str, Any]) -> list[dict[str, Any]]:
+    actions = doc.get("actions")
+    if not isinstance(actions, list) or not all(isinstance(a, dict) for a in actions):  # pyright: ignore[reportUnknownVariableType]
+        raise ServiceError("invalid_arguments", "actions must be a list of actions")
+    return [dict(a) for a in actions]  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]
+
+
+def _hand_log(s: DaemonServer, what: str, req: Request, m: re.Match[str], cid: str) -> None:
+    s.logger.info("hand: %s of %s by window login %s (session %s)", what, cid, req.login_id or "-", m["sid"])
+
+
+def _hand_preview(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    doc = req.json_object()
+    cid = _hand_cluster(doc)
+    return Response.json(
+        _sess(s, m).hand_preview(cid, _hand_actions(doc), doc.get("expected_state_hash"), ACTOR)
+    )
+
+
+def _hand_apply(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    doc = req.json_object()
+    cid = _hand_cluster(doc)
+    out = _sess(s, m).hand_apply(cid, _hand_actions(doc), _expected_hash(doc), ACTOR, req.login_id or None)
+    _hand_log(s, "apply", req, m, cid)
+    return Response.json(out)
+
+
+def _hand_done(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    doc = req.json_object()
+    cid = _hand_cluster(doc)
+    args: dict[str, Any] = {"cluster": cid, "anyway": bool(_opt_bool(doc, "anyway"))}
+    for key in ("expected_plan_hash", "expected_state_hash"):
+        args[key] = _opt_str(doc, key, 100)
+    if req.login_id:
+        args["login"] = req.login_id
+    out = _sess(s, m).hand_done(args, ACTOR)
+    _hand_log(s, "done", req, m, cid)
+    return Response.json(out)
+
+
+def _hand_state_call(s: DaemonServer, req: Request, m: re.Match[str], args: dict[str, Any]) -> Response:
+    if args.get("to") not in ("open", "ai"):
+        raise ServiceError("invalid_arguments", "to must be open or ai")
+    if req.login_id:
+        args["login"] = req.login_id
+    out = _sess(s, m).hand_state(args, ACTOR)
+    _hand_log(s, f"state {args['to']}", req, m, str(args["cluster"]))
+    return Response.json(out)
+
+
+def _hand_state(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    doc = req.json_object()
+    return _hand_state_call(
+        s, req, m,
+        {"cluster": _hand_cluster(doc), "to": doc.get("to"),
+         "expected_doc_hash": _opt_str(doc, "expected_doc_hash", 100)},
+    )  # fmt: skip
+
+
+def _hand_suggest(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    doc = req.json_object()
+    cid = _hand_cluster(doc)
+    mode = doc.get("mode", "arrange")
+    seed = doc.get("seed", 1)
+    if not isinstance(mode, str):
+        raise ServiceError("invalid_arguments", "mode must be arrange, tidy or stage")
+    if not isinstance(seed, int) or isinstance(seed, bool):
+        raise ServiceError("invalid_arguments", "seed must be an integer")
+    job = _sess(s, m).hand_suggest(
+        cid,
+        mode,
+        seed,
+        bool(_opt_bool(doc, "may_move_mine")),
+        _opt_str(doc, "expected_state_hash", 100),
+        ACTOR,
+    )
+    return Response.json({"job": job})
 
 
 def _assembly_plan(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
@@ -1407,6 +1501,11 @@ ROUTES: tuple[Route, ...] = (
     _r("GET", S + "/assembly", _assembly_get),
     _r("POST", S + "/assembly/step", _assembly_step, "window"),
     _r("POST", S + "/assembly/plan", _assembly_plan, "window"),
+    _r("POST", S + "/hand/preview", _hand_preview, "window", HAND_BODY),
+    _r("POST", S + "/hand/apply", _hand_apply, "window", HAND_BODY),
+    _r("POST", S + "/hand/done", _hand_done, "window"),
+    _r("POST", S + "/hand/state", _hand_state, "window"),
+    _r("POST", S + "/hand/suggest", _hand_suggest, "window"),
     _r("POST", S + "/assembly/review", _assembly_review, "window"),
     _r("GET", S + "/assembly/shapes", _assembly_shapes),
     _r("POST", S + "/assembly/overlays", _assembly_overlays),
