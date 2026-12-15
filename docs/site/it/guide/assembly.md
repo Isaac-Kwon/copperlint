@@ -1,5 +1,5 @@
 ---
-translates: d4b348cde39b
+translates: d6b2e4693614
 ---
 
 # Assemblaggio a stadi di schede grandi
@@ -30,6 +30,7 @@ componenti, poi i gruppi vengono messi insieme, infine tutto ciò che resta.
   scheda nomina allora le violazioni che aggiunge (`new_hard_refs`, anche nella riga di ogni candidato di floor) e la sua
   nota dice quante sono; la voce del registro del passo riporta `new_hard`, e il riepilogo conta tali passi sotto
   `new_hard`.
+- **Compattazione.** Dopo l'ultimo passo floor e prima del fill, un passo compact avvicina tra loro i corpi piazzati (un cluster in lavorazione si sposta come un blocco unico). Ogni corpo, a partire dal più lontano dal centro, prova passi allineati alla griglia verso il centro dei componenti sulla scheda e verso i corpi con cui condivide dei pin; un passo viene tenuto solo se nessun conteggio o grandezza HARD sale e l'obiettivo del placer scende. I componenti bloccati, trattenuti e sbrogliati e gli altri corpi fissi restano dove sono, e ogni corpo resta nella sua regione. Non usa numeri casuali e ha un budget di lavoro (`work.compact_budget`, 0 disattiva il passo), quindi la stessa scheda, lo stesso piano e lo stesso seed danno ancora la stessa scheda. Lavora su ciò che misura PLACE-SPREAD (l'area dell'involucro attorno ai componenti liberi rispetto all'area di cui hanno bisogno); non promette che la regola sia rispettata.
 - **I componenti sbrogliati restano.** Un componente con un'estremità di pista o un via su uno dei suoi pad è trattenuto
   dal suo rame: nessun passo lo sposta, perché le sue piste resterebbero indietro. Conta solo il rame della net del pad
   stesso, e una pista solo sullo stesso strato di rame del pad (un via o un pad passante attraversa tutti gli strati). Rame non assegnato, o rame di un'altra net, sotto un pad non trattiene nulla, quindi un componente che un passo mette sopra di esso
@@ -98,6 +99,7 @@ trovato e le risposte che accetta.
 | anchor | mette i componenti ancorati sui loro ancoraggi e i connettori di bordo sul bordo della scheda | accettare, saltare |
 | stage | costruisce un cluster come un unico pezzo accanto alla scheda | accettare, riprovare, dividere, unire a un altro cluster, saltare |
 | floor | offre posizioni sulla scheda per quel pezzo | scegliere una posizione, riprovare, dividere, saltare |
+| compact | avvicina tra loro i corpi piazzati (una volta, dopo l'ultimo floor) | accettare, saltare |
 | fill | piazza i componenti non assegnati | accettare, riprovare, saltare |
 | refine | esegue il placer sull'intera scheda per rifinirla | accettare, riprovare, saltare |
 
@@ -106,7 +108,7 @@ dimezza una foglia o scioglie un blocco nei suoi figli, *skip* lascia il cluster
 
 `auto` risponde con la politica predefinita, che non richiede alcun modello:
 
-- anchor e refine: accettare;
+- anchor, compact e refine: accettare;
 - stage: accettare quando il cluster non ha violazioni HARD; altrimenti dividere un blocco o un cluster di tre o più
   componenti, e saltare gli altri;
 - floor: scegliere la prima posizione che non aggiunge violazioni HARD; se non ce n'è, riprovare una volta spingendo da
@@ -115,6 +117,8 @@ dimezza una foglia o scioglie un blocco nei suoi figli, *skip* lascia il cluster
   quando una regione non ha spazio per i suoi componenti, attendere te;
 - lo stage di una foglia o un floor interrotto dal suo budget di lavoro o dall'arresto di sicurezza viene riprovato; dopo
   tre risposte fallite su un cluster, la politica può solo dividere o saltare.
+
+L'ordine in cui i passi floor prendono i cluster è per impostazione predefinita quello del piano (`place.floor_order: plan`). Con `place.floor_order: connected` (parametro del piano, facoltativo), dopo i cluster con un seed fissato o un componente grande viene quello che condivide più pin con ciò che è già piazzato; di solito accorcia i net tra i gruppi (la regola HPWL). Il valore predefinito non cambia e il parametro entra nell'hash del piano solo quando è impostato.
 
 `auto` si ferma quando il piano è finito, dopo il numero di passi che hai indicato, oppure quando un passo attende te
 (`stopped: needs_person`) o quando il rame trattiene ogni componente (`stopped: copper`).
@@ -140,6 +144,7 @@ budget sono parametri del piano:
 | --- | --- | --- |
 | `split.stage_budget` | 200000 | candidati che ogni esecuzione del placer di uno stage può provare |
 | `place.settle_budget` | 50000 | candidati che ogni assestamento di un candidato di floor può provare |
+| `work.compact_budget` | 20000 | candidati che il passo compact può provare; 0 disattiva il passo |
 | `work.fill_budget` | 400000 | candidati che il fill può provare, come minimo |
 | `work.refine_budget` | 1000000 | candidati che ogni esecuzione del placer del refine può provare, come minimo |
 | `work.part_budget` | 4000 | i budget di fill e refine crescono fino a questo numero di candidati per componente trattato |
