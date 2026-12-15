@@ -4,6 +4,18 @@ User-facing changes per release.
 
 ## Unreleased
 
+### Placement, lint and docs
+
+- Compaction undoes a move that raises the routed HARD magnitude, so a pulled-in part never leaves the board worse.
+- The HARD allowances for KiCad's keepout items without an area now match only when the rule area is named in the
+  DRC item descriptions. Items without an area stay HARD.
+- The placer's full-board candidate search is bounded by a work cap, and the reasons it gives for an unplaceable
+  part are accurate.
+- Assembly tests use a frozen clock, so their results no longer depend on when they run.
+- The guides for the compact step, `place.floor_order: connected` and the routing prices are in all five languages
+  (English, German, French, Italian and Korean).
+- New `bench/from_schematic` script: builds a board from a schematic for benchmarking.
+
 ### Desktop and window
 
 - The desktop app no longer shows its window through a background program started by another copy of the app
