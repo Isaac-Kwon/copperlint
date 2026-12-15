@@ -105,7 +105,8 @@
           "properties": {
             "k": {"type": "integer", "minimum": 1, "maximum": 10},
             "sites_max": {"type": "integer", "minimum": 1},
-            "settle_budget": {"type": "integer", "minimum": 1}
+            "settle_budget": {"type": "integer", "minimum": 1},
+            "floor_order": {"enum": ["connected", "plan"], "description": "Which root goes next (default plan; written only when connected)."}
           }
         },
         "fill_with_slack": {"type": "boolean"},
@@ -121,7 +122,8 @@
           "properties": {
             "fill_budget": {"type": "integer", "minimum": 1, "maximum": 100000000},
             "refine_budget": {"type": "integer", "minimum": 1, "maximum": 100000000},
-            "part_budget": {"type": "integer", "minimum": 0, "maximum": 1000000}
+            "part_budget": {"type": "integer", "minimum": 0, "maximum": 1000000},
+            "compact_budget": {"description": "Candidates of the compact step (default 20000, written only when not it); 0 turns it off.", "type": "integer", "minimum": 0, "maximum": 100000000}
           }
         }
       }

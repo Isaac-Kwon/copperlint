@@ -36,6 +36,9 @@ PARAM_DOCS: Final[dict[str, str]] = {
     "place.k": "(heuristic) candidate sites offered per body",
     "place.sites_max": "(heuristic) cap on tried sites per body",
     "place.settle_budget": "(heuristic) candidates one settle may spend (a work budget)",
+    "place.floor_order": "which root goes next after those with a pinned seed or a large part: connected "
+    "(the most signal and local-rail pins to what is on the board) or plan (the plan order, the default)",
+    "work.compact_budget": "(heuristic) candidates the compact step may try; 0 turns the step off",
     "work.fill_budget": "(heuristic) candidates the fill step may spend, at least (a work budget)",
     "work.refine_budget": "(heuristic) candidates each placer run of the refine step may spend, at least (a "
     "work budget)",
@@ -54,6 +57,8 @@ PARAM_DOCS: Final[dict[str, str]] = {
 }
 
 PLACEMENTS: Final = ("trusted", "untrusted")
+FLOOR_ORDERS: Final = ("connected", "plan")
+_COMPACT_DEFAULT: Final = 20_000
 STAGE_SAFETY_CAP_MS: Final = 3_600_000
 """The stage and floor steps' wall-clock safety stop by default (heuristic)."""
 OLD_STAGE_CAP_MS: Final = 30_000
@@ -86,6 +91,10 @@ class Params:
     place_k: int = 5
     place_sites_max: int = 2000
     place_settle_budget: int = 50_000
+    place_floor_order: str = "plan"
+    """Written and hashed only when not ``plan``."""
+    work_compact_budget: int = _COMPACT_DEFAULT
+    """In the ``work`` group of the file; written and hashed only when not the default, on its own."""
     fill_with_slack: bool = False
     interleave: bool = True
     seed: int = 1
@@ -152,6 +161,7 @@ class Params:
                 "k": self.place_k,
                 "sites_max": self.place_sites_max,
                 "settle_budget": self.place_settle_budget,
+                **({"floor_order": self.place_floor_order} if self.place_floor_order != "plan" else {}),
             },
             "fill_with_slack": self.fill_with_slack,
             "interleave": self.interleave,
@@ -159,8 +169,12 @@ class Params:
             "attach_netlist_glue": self.attach_netlist_glue,
             **({"placement": self.placement} if self.placement != "trusted" else {}),
             "assemble_min_parts": self.assemble_min_parts,
-            **({"work": w} if (w := self._work()) else {}),
+            **({"work": w} if (w := {**self._work(), **self._compact()}) else {}),
         }
+
+    def _compact(self) -> dict[str, int]:
+        n = self.work_compact_budget
+        return {"compact_budget": n} if n != _COMPACT_DEFAULT else {}
 
     def hash_form(self) -> dict[str, Any]:
         """Integers only (nm, ms, permille): the form ``plan_hash`` covers."""
@@ -174,13 +188,19 @@ class Params:
                 self.split_stage_budget,
                 self.split_stage_time_cap_ms,
             ],
-            "place": [self.place_k, self.place_sites_max, self.place_settle_budget],
+            "place": [
+                self.place_k,
+                self.place_sites_max,
+                self.place_settle_budget,
+                *([self.place_floor_order] if self.place_floor_order != "plan" else []),
+            ],
             "fill_with_slack": self.fill_with_slack,
             "interleave": self.interleave,
             "seed": self.seed,
             "attach_netlist_glue": self.attach_netlist_glue,
             **({"placement": self.placement} if self.placement != "trusted" else {}),
             **({"work": list(w.values())} if (w := self._work()) else {}),
+            **self._compact(),
         }
 
 
@@ -225,6 +245,12 @@ def _map(v: Any, path: str, allowed: tuple[str, ...]) -> Mapping[str, Any]:
 
 def _permille(x: float) -> int:
     return div_round(round(x * 1_000_000), 1000)
+
+
+def _work_group(top: Mapping[str, Any]) -> bool:
+    """The file has a ``work`` group with more than the compact budget (which says nothing about the cap)."""
+    w = top.get("work")
+    return "work" in top and not (isinstance(w, Mapping) and list(w) == ["compact_budget"])  # pyright: ignore[reportUnknownArgumentType]
 
 
 def from_doc(doc: Any, base: Params = DEFAULT) -> Params:
@@ -293,7 +319,7 @@ def from_doc(doc: Any, base: Params = DEFAULT) -> Params:
             cap = _num(s["stage_time_cap_s"], "params.split.stage_time_cap_s", 0.1, 3600)
             p = replace(p, split_stage_time_cap_ms=round(cap * 1000))
     if "place" in top:
-        s = _map(top["place"], "params.place", ("k", "sites_max", "settle_budget"))
+        s = _map(top["place"], "params.place", ("k", "sites_max", "settle_budget", "floor_order"))
         if "k" in s:
             p = replace(p, place_k=_int(s["k"], "params.place.k", 1, 10))
         if "sites_max" in s:
@@ -302,8 +328,17 @@ def from_doc(doc: Any, base: Params = DEFAULT) -> Params:
             p = replace(
                 p, place_settle_budget=_int(s["settle_budget"], "params.place.settle_budget", 1, 10_000_000)
             )
+        if "floor_order" in s:
+            if s["floor_order"] not in FLOOR_ORDERS:
+                raise ParamError("params.place.floor_order", "must be connected or plan")
+            p = replace(p, place_floor_order=s["floor_order"])
     if "work" in top:
-        s = _map(top["work"], "params.work", ("fill_budget", "refine_budget", "part_budget"))
+        s = _map(
+            top["work"], "params.work", ("fill_budget", "refine_budget", "part_budget", "compact_budget")
+        )
+        if "compact_budget" in s:
+            n = _int(s["compact_budget"], "params.work.compact_budget", 0, 100_000_000)
+            p = replace(p, work_compact_budget=n)
         if "fill_budget" in s:
             p = replace(p, work_fill_budget=_int(s["fill_budget"], "params.work.fill_budget", 1, 100_000_000))
         if "refine_budget" in s:
@@ -328,4 +363,4 @@ def from_doc(doc: Any, base: Params = DEFAULT) -> Params:
         p = replace(p, seed=_int(top["seed"], "params.seed", 0, 2_147_483_647))
     # every plan written before the work budgets carries the old 30 s stage cap and no work group: that 30 was
     # the default, not a choice, and it now cuts the steps of a big board (read as the safety stop)
-    return replace(p, old_stage_cap=p.split_stage_time_cap_ms == OLD_STAGE_CAP_MS and "work" not in top)
+    return replace(p, old_stage_cap=p.split_stage_time_cap_ms == OLD_STAGE_CAP_MS and not _work_group(top))

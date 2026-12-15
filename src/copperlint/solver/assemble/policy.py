@@ -3,7 +3,8 @@
 ``decide(card)`` reads these fields of a plain mapping (the runner builds the card; missing fields count as
 zero / false):
 
-* ``phase``: ``anchor`` | ``stage`` | ``floor`` | ``fill`` | ``refine``; ``blocked``: a block reason or falsy;
+* ``phase``: ``anchor`` | ``stage`` | ``floor`` | ``compact`` | ``fill`` | ``refine``;
+  ``blocked``: a block reason or falsy;
   ``attempts``: failed answers so far on this cluster;
 * every phase has the same cap: after ``MAX_ATTEMPTS`` failed answers (retries or steps the HARD gate rolled
   back) a stage or floor goes on to split or skip, never to accept or choose again;
@@ -54,7 +55,7 @@ def decide(card: Mapping[str, Any]) -> Answer:
         return Answer("stop", None, str(blocked))
     phase = card.get("phase")
     attempts = _int(card, "attempts")
-    if phase in ("anchor", "refine"):
+    if phase in ("anchor", "compact", "refine"):
         return Answer("accept")
     if phase == "fill":
         if card.get("region_full"):
