@@ -579,6 +579,12 @@ def _assembly_step(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
     ):
         if val is not None:
             args[key] = val
+    if _opt_bool(doc, "preview"):
+        if answer not in ("accept", "choose"):
+            raise ServiceError(
+                "invalid_arguments", "only accept and choose move parts, so only they have a preview"
+            )
+        args["preview"] = True
     wait = doc.get("wait_s")
     if wait is not None:
         if not isinstance(wait, (int, float)) or isinstance(wait, bool) or not 0 <= wait <= 120:
@@ -897,7 +903,180 @@ def _place(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
         raise ServiceError("invalid_arguments", "mode must be improve, readjust or scratch")
     if not isinstance(seed, int) or isinstance(seed, bool):
         raise ServiceError("invalid_arguments", "seed must be an integer")
-    return Response.json({"job": _sess(s, m).run_placer(mode, seed, ACTOR)})
+    preview = doc.get("preview", False)
+    if not isinstance(preview, bool):
+        raise ServiceError("invalid_arguments", "preview must be true or false")
+    if preview and not req.login_id:
+        # a preview waits for a person's Apply, which only the window can give
+        raise ServiceError("forbidden", "a preview is for the window", http_status=403)
+    sess = _sess(s, m)
+    job = sess.run_placer(mode, seed, ACTOR, preview=True) if preview else sess.run_placer(mode, seed, ACTOR)
+    return Response.json({"job": job})
+
+
+def _expected_hash(doc: dict[str, Any]) -> str:
+    expected = doc.get("expected_state_hash")
+    if not isinstance(expected, str) or not expected or len(expected) > 100:
+        raise ServiceError(
+            "invalid_arguments", "expected_state_hash is required: the state the preview was made on"
+        )
+    return expected
+
+
+def _place_apply(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    doc = req.json_object()
+    job = doc.get("job")
+    if not isinstance(job, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", job):
+        raise ServiceError("invalid_arguments", "job must name the preview")
+    out = _sess(s, m).apply_place_preview(job, _expected_hash(doc), ACTOR)
+    s.logger.info(
+        "place: preview %s applied by window login %s (session %s)", job, req.login_id or "-", m["sid"]
+    )
+    return Response.json(out)
+
+
+def _preview_discard(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    key = req.json_object().get("key")
+    if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", key):
+        raise ServiceError("invalid_arguments", "key must name the preview")
+    return Response.json(_sess(s, m).discard_preview(key))
+
+
+def _assembly_step_apply(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    doc = req.json_object()
+    key = doc.get("preview_id")
+    if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", key):
+        raise ServiceError("invalid_arguments", "preview_id must name the preview")
+    out = _sess(s, m).assembly_step_apply(key, _expected_hash(doc), ACTOR, "person", req.login_id or None)
+    s.logger.info(
+        "assembly: preview %s applied by window login %s (session %s)", key, req.login_id or "-", m["sid"]
+    )
+    return Response.json(out)
+
+
+def _fix_actions(
+    sess: Any, doc: dict[str, Any]
+) -> tuple[list[dict[str, Any]], dict[str, Any], list[str] | None]:
+    """The actions of one fix entry of one finding, exactly as ``apply_fix`` makes them for an agent."""
+    from copperlint.mcp import tools as mt
+
+    vid, index = doc.get("violation"), doc.get("index", 0)
+    if not isinstance(vid, str) or not vid or len(vid) > 200:
+        raise ServiceError("invalid_arguments", "violation must be the id of a finding")
+    if not isinstance(index, int) or isinstance(index, bool) or not 0 <= index < 100:
+        raise ServiceError("invalid_arguments", "index must be a whole number")
+    body = sess.report()["body"]
+    v = next((x for x in body["violations"] if x["id"] == vid), None)
+    if v is None:
+        raise ServiceError("unknown_violation", f"no finding {vid} in the current report")
+    fixes = v.get("fix", [])
+    if index >= len(fixes):
+        raise ServiceError("invalid_arguments", f"index: the finding has {len(fixes)} fixes")
+    fix = {"tool": fixes[index]["tool"], "args": dict(fixes[index]["args"])}
+    mt._refuse_routing([fix])  # pyright: ignore[reportPrivateUsage]
+    members = mt.group_of(fix, mt._crystal_groups(sess))  # pyright: ignore[reportPrivateUsage]
+    actions = mt.group_actions(fix, members) if members else [fix]
+    mt.check_actions(actions)
+    mt.refuse_unsupported(actions)
+    return actions, fix, members
+
+
+def _fix_preview(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    sess = _sess(s, m)
+    actions, fix, members = _fix_actions(sess, req.json_object())
+    out = sess.preview(actions, None, True)
+    out["fix"] = fix
+    if members:
+        out["group"] = members
+    return Response.json(out)
+
+
+def _fix_apply(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    doc = req.json_object()
+    sess = _sess(s, m)
+    expected = _expected_hash(doc)
+    actions, fix, members = _fix_actions(sess, doc)
+    if sess.current_hash() != expected:
+        raise ServiceError(
+            "board_changed",
+            "the board changed since the preview was made; nothing was applied, run it again",
+            details={"current_state_hash": sess.current_hash()},
+        )
+    out = sess.apply(actions, None, expected, True, ACTOR)
+    out["fix"] = fix
+    if members:
+        out["group"] = members
+    s.logger.info(
+        "fix: %s applied by window login %s (session %s)", doc.get("violation"), req.login_id or "-", m["sid"]
+    )
+    return Response.json(out)
+
+
+def _intent_waive(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    from copperlint.daemon import intent_ui
+
+    doc = req.json_object()
+    sess = _sess(s, m)
+
+    def write() -> dict[str, Any]:
+        out = intent_ui.waive(sess.planner_inputs(), doc)
+        _wrote_intent(s, m, out["path"])
+        sess.note_person(
+            "intent_waive", actor=ACTOR, name=out["by"], refs=out["refs"], violation=doc.get("violation")
+        )
+        return out
+
+    return Response.json(sess.write_intent(write))
+
+
+def _intent_allowable(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    from copperlint.daemon import intent_ui
+
+    return Response.json(intent_ui.allowable(_store(s)))
+
+
+def _intent_part(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    from copperlint.daemon import intent_ui
+
+    doc = req.json_object()
+    sess = _sess(s, m)
+    part, other = doc.get("part"), doc.get("other")
+    args = doc.get("args")
+    if args is not None and not isinstance(args, dict):
+        raise ServiceError("invalid_arguments", "args must be an object")
+    if isinstance(args, dict) and isinstance(args.get("other"), str):
+        other = args["other"]
+    if not isinstance(part, str) or not part or (doc.get("kind") == "next_to" and not isinstance(other, str)):
+        raise ServiceError("invalid_arguments", "part (and for next_to, other) must name parts")
+    pose = sess.part_pose(part, other if isinstance(other, str) and doc.get("kind") == "next_to" else None)
+
+    def write() -> dict[str, Any]:
+        out = intent_ui.part_entry(sess.planner_inputs(), doc.get("kind"), args, pose, doc.get("by"))
+        _wrote_intent(s, m, out["path"])
+        sess.note_person("intent_part", actor=ACTOR, name=out["by"], refs=out["refs"], part=pose["ref"])
+        return out
+
+    return Response.json(sess.write_intent(write))
+
+
+def _intent_allow(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    from copperlint.daemon import intent_ui
+
+    doc = req.json_object()
+    sess = _sess(s, m)
+
+    def write() -> dict[str, Any]:
+        inputs = sess.planner_inputs()
+        out = intent_ui.allow(inputs, doc)
+        trial = out.pop("trial_doc", None)
+        if out.get("written"):
+            _wrote_intent(s, m, out["path"])
+            sess.note_person("intent_allow", actor=ACTOR, name=out["by"], refs=out["refs"])
+        elif trial is not None:
+            out["effect"] = sess.hard_under_intent(trial)
+        return out
+
+    return Response.json(sess.write_intent(write))
 
 
 def _checkpoint(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
@@ -1248,6 +1427,15 @@ ROUTES: tuple[Route, ...] = (
     _r("GET", "/api/v1/settings", _settings_get, "window"),
     _r("POST", "/api/v1/settings", _settings_set, "window"),
     _r("POST", S + "/place", _place),
+    _r("POST", S + "/place/apply", _place_apply, "window"),
+    _r("POST", S + "/preview/discard", _preview_discard, "window"),
+    _r("POST", S + "/assembly/step/apply", _assembly_step_apply, "window"),
+    _r("POST", S + "/fix/preview", _fix_preview, "window"),
+    _r("POST", S + "/fix/apply", _fix_apply, "window"),
+    _r("GET", S + "/intent/allowable", _intent_allowable, "window"),
+    _r("POST", S + "/intent/waive", _intent_waive, "window"),
+    _r("POST", S + "/intent/part", _intent_part, "window"),
+    _r("POST", S + "/intent/allow", _intent_allow, "window"),
     _r("POST", S + "/checkpoints/{job}", _checkpoint),
     _r("POST", S + "/export", _export),
     _r("POST", S + "/reload", _reload),

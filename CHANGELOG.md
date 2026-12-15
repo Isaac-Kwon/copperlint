@@ -4,6 +4,17 @@ User-facing changes per release.
 
 ## Unreleased
 
+### The window: decide before it changes
+
+- The placer, an assembly step and a finding's fix show a preview first (the parts that move, drawn on the board, the
+  HARD count and soft cost before and after, any HARD finding the step would add). Nothing moves until Apply, which
+  is one undo step in KiCad behind the usual HARD gate, and is refused when the board changed after the preview.
+- A finding's detail offers Preview this fix, Waive (SOFT findings only: the limit becomes the measured value,
+  rounded outward, with your reason) and Allow by specification (HARD findings of the rules that take an allowance:
+  a basis, a source or note, the effect on the HARD count, then a second confirmation).
+- Right-click a part for its menu: keep it near here, on this side, at this rotation, or next to another part. Each
+  is written to the plan approved under your name.
+
 ### Placement, lint and docs
 
 - Compaction undoes a move that raises the routed HARD magnitude, so a pulled-in part never leaves the board worse.

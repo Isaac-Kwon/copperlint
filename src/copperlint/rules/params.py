@@ -72,6 +72,7 @@ __all__ = [
     "part_key",
     "pin_key",
     "resolve_params",
+    "selector_from_key",
     "selector_keys",
     "selector_kind",
     "validate_overrides",
@@ -421,6 +422,30 @@ def selector_keys(static: BoardStatic, intent: Mapping[str, Any], on: object) ->
     if len(combos) > _MAX_EXPANSION:
         return _Selected(error="the pair selector names too many pins")
     return _Selected(tuple(sorted(combos)))
+
+
+def selector_from_key(key: str) -> dict[str, Any]:
+    """The ``on`` selector that names the instance key text ``key`` (``InstanceKey.text()``): the inverse of
+    ``selector_keys`` for a single key. A part key is ``{part: <id>}``, a pin key ``{pin: <id>.<pad>}``,
+    a pair
+    ``{pair: [<token>, <token>]}`` (each end a part or pin token)."""
+    kind, _, value = key.partition(":")
+
+    def token(text: str) -> str:
+        comp, hash_, pad = text.rpartition("#")
+        return f"{comp}.{pad}" if hash_ else text
+
+    if kind == "part" and value and "#" not in value:
+        return {"part": value}
+    if kind == "pin" and "#" in value:
+        return {"pin": token(value)}
+    if kind in ("net", "group") and value:
+        return {kind: value}
+    if kind == "pair":
+        ends = value.split("|")
+        if len(ends) == 2 and all(ends):
+            return {"pair": [token(e) for e in ends]}
+    raise ParamError(f"{key!r} is not an instance key")
 
 
 # --------------------------------------------------------------------------- candidates
