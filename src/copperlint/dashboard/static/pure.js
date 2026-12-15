@@ -2041,7 +2041,7 @@ export function previewLines(m) {
   if (m.hardBefore !== undefined && m.hardAfter !== undefined) {
     lines.push(t("preview.score", "HARD {hb} to {ha}; soft cost {sb} to {sa} (estimate from the lint of the result)", { hb: m.hardBefore, ha: m.hardAfter, sb: fmt(m.softBefore, 2), sa: fmt(m.softAfter, 2) }));
   }
-  if (m.newHard.length) lines.push(t("preview.new-hard", "It would add HARD findings: {rules}. The HARD gate refuses a step that raises the count.", { rules: [...new Set(m.newHard.map((v) => v.rule))].join(", ") }));
+  if (m.newHard.length) lines.push(t("preview.new-hard", "It would add HARD findings: {rules}. Apply is off: the HARD gate refuses a step that raises the count.", { rules: [...new Set(m.newHard.map((v) => v.rule))].join(", ") }));
   return lines;
 }
 

@@ -1041,13 +1041,13 @@ def _intent_part(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
     doc = req.json_object()
     sess = _sess(s, m)
     part, other = doc.get("part"), doc.get("other")
-    if not isinstance(part, str) or not part or (doc.get("kind") == "next_to" and not isinstance(other, str)):
-        raise ServiceError("invalid_arguments", "part (and for next_to, other) must name parts")
     args = doc.get("args")
     if args is not None and not isinstance(args, dict):
         raise ServiceError("invalid_arguments", "args must be an object")
     if isinstance(args, dict) and isinstance(args.get("other"), str):
         other = args["other"]
+    if not isinstance(part, str) or not part or (doc.get("kind") == "next_to" and not isinstance(other, str)):
+        raise ServiceError("invalid_arguments", "part (and for next_to, other) must name parts")
     pose = sess.part_pose(part, other if isinstance(other, str) and doc.get("kind") == "next_to" else None)
 
     def write() -> dict[str, Any]:

@@ -581,6 +581,8 @@ def waive(inputs: PlannerInputs, request: Mapping[str, Any]) -> dict[str, Any]:
     reason = _text(request.get("reason"), "reason")
     v = _violation(inputs, request.get("violation"))
     rule_id = str(v.get("rule"))
+    if v.get("tier") != "SOFT" and v.get("tier") != "HARD":
+        raise ServiceError("intent_refused", f"only a SOFT finding can be waived, not {v.get('tier')}")
     if v.get("tier") == "HARD":
         spec = _catalog_allowance(rule_id)
         raise ServiceError(
@@ -675,9 +677,15 @@ def part_entry(
         r = a.get("radius_mm", 5.0)
         if not isinstance(r, (int, float)) or isinstance(r, bool) or not 0.5 <= r <= 200:
             raise ServiceError("invalid_arguments", "radius_mm must be between 0.5 and 200")
+        # the margin around the part's courtyard: the octagon's inscribed circle holds the courtyard's reach
+        # from the origin plus the margin, so the part is inside it the moment it is clicked
+        reach = float(pose.get("reach_mm", 0.0)) + float(r)
         entry |= {
             "kind": "CON-REGION", "components": [pid], "mode": "keep_in", "frame": "board",
-            "polygon_mm": _octagon(float(pose["x_mm"]), float(pose["y_mm"]), float(r)),
+            "basis": "courtyard",
+            "polygon_mm": _octagon(
+                float(pose["x_mm"]), float(pose["y_mm"]), reach / math.cos(math.radians(22.5))
+            ),
         }  # fmt: skip
         note = f"keep {pose['ref']} within {r:g} mm of where it is"
     elif kind == "keep_side":
@@ -703,7 +711,13 @@ def part_entry(
             mx = float((Decimal(str(d)) / Decimal("0.1")).to_integral_value(ROUND_CEILING) * Decimal("0.1"))
         if not isinstance(mx, (int, float)) or isinstance(mx, bool) or not 0 < mx <= 500:
             raise ServiceError("invalid_arguments", "max_mm must be above 0 and at most 500")
-        entry |= {"kind": "CON-DIST", "a": pid, "b": str(other["id"]), "max_mm": float(mx)}
+        entry |= {
+            "kind": "CON-DIST",
+            "a": pid,
+            "b": str(other["id"]),
+            "max_mm": float(mx),
+            "measure": "pad_centre",
+        }
         note = f"keep {pose['ref']} within {mx:g} mm of {other['ref']}"
     purpose = _text(a.get("purpose"), "purpose", required=False) or note
     bound_ids = [pid, *([str(as_map(pose.get("other"))["id"])] if kind == "next_to" else [])]

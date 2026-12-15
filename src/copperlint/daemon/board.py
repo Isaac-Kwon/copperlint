@@ -3262,6 +3262,7 @@ class BoardSession:
                 "rot_deg": mdeg_to_deg(rot),
                 "side": "bottom" if side else "top",
                 "locked": bool(placement.locked[row]),
+                "reach_mm": _reach_mm(static.footprints[row]),
             }
             if other is not None:
                 row_b = row_of(other)
@@ -3292,7 +3293,9 @@ class BoardSession:
             self._require_board()
             assert self._read is not None and self._live is not None and self._ruleset is not None
             placement = self._placement_of(self._live)
-            intent: Mapping[str, Any] = doc
+            from copperlint.pipeline import load_intent
+
+            intent: Mapping[str, Any] = load_intent(doc)  # as the session reads it: rejected entries out
             if self._opts.project_exclusions and self._board_path is not None and self.mode != "report":
                 from copperlint.io.kicad_file.project_exclusions import (
                     apply_to_intent,
@@ -3301,7 +3304,7 @@ class BoardSession:
                 )
 
                 outcome = resolve_exclusions(self._read.static, load_exclusions(self._board_path))
-                intent = apply_to_intent(doc, outcome)
+                intent = apply_to_intent(intent, outcome)
             with LINT_LOCK:
                 report = lint(
                     self._read.static, placement, self._read.routing, intent, self._fab_doc, self._ruleset,
@@ -4535,6 +4538,16 @@ class _PreviewRec:
     start: str
     actor: str
     payload: Any
+
+
+def _reach_mm(fp: Any) -> float:
+    """How far the part's courtyard (else its pads) reaches from its origin, in mm."""
+    pts = [p.pts for p in (*fp.courtyard_mount, *fp.courtyard_opposite) if len(p.pts)]
+    if pts:
+        far = max(float(np.hypot(a[:, 0].astype(float), a[:, 1].astype(float)).max()) for a in pts)
+    else:
+        far = max((math.hypot(p.at[0], p.at[1]) for p in fp.pads), default=0.0)
+    return round(far / 1e6, 3)
 
 
 def _with_poses(base: Placement, poses: Mapping[int, tuple[int, int, int]]) -> Placement:

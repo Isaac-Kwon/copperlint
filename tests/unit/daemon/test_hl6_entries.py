@@ -101,11 +101,11 @@ def test_waive_refuses_hard_instance_limits_and_findings_with_no_limit(win: Wind
     assert not win.intent.exists()
 
 
-def _inputs(violation: dict[str, Any]) -> Any:
+def _inputs(violation: dict[str, Any], path: Any = None) -> Any:
     from copperlint.daemon.service import PlannerInputs
 
     return PlannerInputs(
-        static=None, board_text="", board_path=None, intent_doc={}, intent_path=None, facts={},
+        static=None, board_text="", board_path=None, intent_doc={}, intent_path=path, facts={},
         report_body={"violations": [{"id": "x", "tier": "SOFT", "rule": "PROX-DECAP", **violation}]},
         state_hash="h",
     )  # fmt: skip
@@ -169,7 +169,10 @@ def test_part_menu_entries_are_approved_human_constraints(win: Window) -> None:
     assert near.status == 200, near.body
     dist = _doc(win)["constraints"][-1]
     assert dist["kind"] == "CON-DIST" and dist["max_mm"] > 0 and round(dist["max_mm"], 1) == dist["max_mm"]
-    assert [x["action"] for x in _log(win)] == ["part_constraint"] * 4
+    assert dist["measure"] == "pad_centre"
+    via_args = win.post("/intent/part", {**base, "kind": "next_to", "args": {"other": other, "max_mm": 40}})
+    assert via_args.status == 200, via_args.body  # the other part may be named in args alone
+    assert [x["action"] for x in _log(win)] == ["part_constraint"] * 5
 
 
 def test_a_locked_part_stays_locked_when_constrained(win: Window) -> None:
@@ -251,3 +254,79 @@ def test_the_allow_dialog_lists_what_the_catalogue_allows(win: Window) -> None:
         "fab_process",
         "datasheet",
     ]
+
+
+def test_keep_near_here_never_makes_a_finding_for_a_big_part(win: Window) -> None:
+    import time
+
+    sess = win.run.daemon.get_session(win.sid)
+    poses = {p.ref: sess.part_pose(p.ref) for p in win.backend.footprints()}
+    big = max(poses.values(), key=lambda p: p["reach_mm"])
+    assert big["reach_mm"] > 4.6  # a courtyard past what a plain 5 mm octagon around the origin holds
+    r = win.post("/intent/part", {"part": big["ref"], "kind": "keep_near_here", "by": WHO})
+    assert r.status == 200, r.body
+    entry = _doc(win)["constraints"][0]
+    assert entry["basis"] == "courtyard"
+    time.sleep(0.8)
+    assert [v for v in _violations(win) if v["rule"] == "CON-REGION"] == []
+
+
+def test_the_allow_trial_ignores_rejected_entries(win: Window) -> None:
+    sess = win.run.daemon.get_session(win.sid)
+    ref = next(p.ref for p in win.backend.footprints() if p.ref not in ("C1", "C2", "C3"))
+    anchor = {
+        "id": "AN",
+        "component": ref,
+        "at_mm": [5, 5],
+        "status": "approved",
+        "provenance": {"by": "human"},
+    }
+    base = {"schema": "copperlint/intent@0", "project": {"name": "t"}}
+    approved = sess.hard_under_intent({**base, "anchors": [anchor]})
+    assert approved["hard_after"] > approved["hard_before"]  # the anchor is a HARD finding when it counts
+    rejected = {
+        **anchor,
+        "status": "rejected",
+        "reject": {"by": WHO, "at": "2026-12-15T00:00:00Z", "reason": "wrong"},
+    }
+    out = sess.hard_under_intent({**base, "anchors": [rejected]})
+    assert out["hard_after"] == out["hard_before"]
+
+
+def test_a_confirmation_expires_after_five_minutes(win: Window, monkeypatch: pytest.MonkeyPatch) -> None:
+    from copperlint.daemon import intent_ui
+
+    clock = [1000.0]
+    monkeypatch.setattr(intent_ui, "_NOW", lambda: clock[0])
+    v = _hard_outline(win)
+    body = {
+        "violation": v["id"],
+        "basis": "mechanical",
+        "scope": "part",
+        "by": WHO,
+        "note": "the card edge overhangs",
+    }
+    code = win.post("/intent/allow", body).json()["confirm"]
+    clock[0] += intent_ui.ALLOW_WAIT_S + 1
+    late = win.post("/intent/allow", {"confirm": code, "by": WHO})
+    assert late.status == 409 and not win.intent.exists()
+    code = win.post("/intent/allow", body).json()["confirm"]
+    clock[0] += intent_ui.ALLOW_WAIT_S - 1
+    assert win.post("/intent/allow", {"confirm": code, "by": WHO}).status == 200
+
+
+def test_allow_and_waive_refuse_what_they_cannot_take(tmp_path: Any) -> None:
+    from copperlint.daemon.errors import ServiceError
+    from copperlint.daemon.intent_ui import allow, waive
+
+    body = {"violation": "x", "basis": "mechanical", "scope": "part", "by": WHO, "note": "x" * 20}
+    with pytest.raises(ServiceError) as exc:
+        allow(_inputs({"tier": "HARD", "rule": "HARD-PAD-SHORT", "ids": ["/a"]}, tmp_path / "i.yaml"), body)
+    assert exc.value.code == "intent_refused" and "takes no allowance" in exc.value.message
+    for tier in ("INFO", "MANUAL"):
+        with pytest.raises(ServiceError) as soft:
+            waive(
+                _inputs({"tier": tier, "limit_source": {"layer": "default", "keys": ["part:/a"]}}),
+                {**body, "reason": "r"},
+            )
+        assert soft.value.code == "intent_refused" and "SOFT" in soft.value.message

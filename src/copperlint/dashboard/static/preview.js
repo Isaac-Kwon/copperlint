@@ -37,7 +37,7 @@ export function renderPreviewBar() {
   box.hidden = !cur;
   if (!cur) return;
   const old = stale();
-  const apply = el("button", { type: "button", id: "preview-apply", text: t("preview.apply", "Apply"), disabled: old || !cur.model.moves.length });
+  const apply = el("button", { type: "button", id: "preview-apply", text: t("preview.apply", "Apply"), disabled: old || !cur.model.moves.length || cur.model.newHard.length > 0, title: cur.model.newHard.length ? t("preview.apply-off", "Apply is off while the preview adds HARD findings.") : "" });
   const discard = el("button", { type: "button", id: "preview-discard", text: t("preview.discard", "Discard") });
   apply.addEventListener("click", () => applyNow(apply));
   discard.addEventListener("click", () => discardNow());

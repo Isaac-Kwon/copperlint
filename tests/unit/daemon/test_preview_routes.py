@@ -222,3 +222,22 @@ def test_a_fix_previews_first_and_applies_as_one_undo(win: Window) -> None:
     assert ok.status == 200, ok.body
     assert ok.json()["applied"] is True and len(win.backend.commits) == commits + 1
     assert win.post("/fix/preview", {"violation": "no-such", "index": 0}).status == 404
+
+
+def test_apply_of_a_step_that_raises_hard_is_rolled_back_by_the_gate(
+    win: Window, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    job = _done(win, win.post("/place", {"mode": "scratch", "seed": 1, "preview": True}).json()["job"])
+    start = job["result"]["start_state_hash"]
+    before = _poses(win.backend)
+    sess = win.run.daemon.get_session(win.sid)
+
+    def counted(live: Any) -> int:  # the HARD count rises as soon as any part has moved
+        return 0 if {p.uuid: (p.x, p.y, p.rot) for p in live.poses} == before else 99
+
+    monkeypatch.setattr(sess._session, "hard_count", counted)  # pyright: ignore[reportPrivateUsage, reportAttributeAccessIssue]
+    r = win.post("/place/apply", {"job": job["job"], "expected_state_hash": start})
+    assert r.status == 200, r.body
+    out = r.json()
+    assert out["applied"] is False and out["txn_state"] != "committed", out
+    assert _poses(win.backend) == before  # the gate rolled it back: nothing is left changed
