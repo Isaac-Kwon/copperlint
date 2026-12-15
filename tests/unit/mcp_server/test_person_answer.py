@@ -14,6 +14,7 @@ import logging
 import re
 import secrets
 import threading
+import time
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -118,8 +119,15 @@ class Env:
         finally:
             conn.close()
 
-    def card(self) -> dict[str, Any]:
-        return self.c.ok("get_assembly", session=self.sid)
+    def card(self, session: str | None = None) -> dict[str, Any]:
+        """The current card once its step is prepared: a card slower than the server's short wait (a loaded
+        machine) is answered ``preparing`` and is asked for again."""
+        end = time.monotonic() + 120
+        card = self.c.ok("get_assembly", session=session or self.sid)
+        while card.get("status") == "preparing" and time.monotonic() < end:
+            time.sleep(0.2)
+            card = self.c.ok("get_assembly", session=session or self.sid)
+        return card
 
     def chat(self, role: str, replies: list[Any] | None = None, **extra: Any) -> str:
         self.replies.append(list(replies or []))
@@ -365,7 +373,7 @@ def test_a_stale_reused_or_misdirected_answer_is_refused_and_says_answer_again(e
     # an answer bound to this session's plan, sent to another board session, is refused there
     s2 = e.c.ok("open_session", mode="offline", board_path=str(board_copy(e.tmp, "board2")))["session"]
     e.c.ok("propose_assembly", session=s2, start="proposal", ops=[FAST_PARAMS])
-    c2 = e.c.ok("get_assembly", session=s2)
+    c2 = e.card(s2)
     other = {
         "answer": "skip",
         "step_id": c2["step_id"],
@@ -373,7 +381,7 @@ def test_a_stale_reused_or_misdirected_answer_is_refused_and_says_answer_again(e
         "expected_card": c2["card_id"],
     }
     refused(e.http("POST", f"/api/v1/sessions/{s2}/assembly/step", other), "stale_plan")
-    assert e.c.ok("get_assembly", session=s2)["step_id"] == c2["step_id"]
+    assert e.card(s2)["step_id"] == c2["step_id"]
     # the plan hash names one step's card: an auto run takes none, a malformed one is refused
     bad = e.http("POST", url, {"answer": "auto", "max_steps": 1, "expected_plan_hash": now["plan_hash"]})
     assert bad.status == 400 and bad.json()["error"]["code"] == "invalid_arguments"

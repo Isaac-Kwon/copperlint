@@ -81,7 +81,9 @@ class McpClient:
         host: str | None = None,
         cookie: str | None = None,
     ) -> Http:
-        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
+        # a tool may wait up to 55 s (``wait_s``) for its job; a shorter socket timeout resends a write that
+        # already ran (an auto run then finds its step budget used)
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=90)
         try:
             conn.putrequest(method, self.path, skip_host=True, skip_accept_encoding=True)
             conn.putheader("Host", host or f"127.0.0.1:{self.port}")
