@@ -2,7 +2,8 @@
 
 Each body, the farthest from the centre of the parts on the board first, tries steps toward that centre and
 then toward the bodies it is tied to: half the way, halved down to one grid step, the first accepted one
-winning. A step is accepted when no HARD count or magnitude rises and the placer's objective (soft and
+winning. A step is accepted when no HARD count or magnitude rises (routed HARD findings the loop
+leaves out included, checked after the move and undone when they grow) and the placer's objective (soft and
 shaping) falls. Passes go on until one accepts nothing (``COMPACT_PASSES`` at most). No random numbers.
 """
 
@@ -16,7 +17,7 @@ from copperlint.core.model import BoardStatic, Placement, Routing
 from copperlint.rules.base import Move
 from copperlint.rules.registry import RuleSet
 from copperlint.solver.assemble.body import Frame, centroid
-from copperlint.solver.assemble.routed import routed_hard
+from copperlint.solver.assemble.routed import routed_hard, routed_key
 from copperlint.solver.place.config import PlaceConfig
 from copperlint.solver.place.constraints import grid_of
 from copperlint.solver.place.geom import Shapes
@@ -118,7 +119,7 @@ def compact_bodies(
     grid = grid_of(static, intent)[0]
     by_id = {b.id: b for b in bodies}
     spread_before = _spread(obj)
-    routed = len(routed_hard(obj))
+    routed = routed_key(routed_hard(obj))
     start = None if clock is None or time_cap_s is None else clock()
     evaluated = 0
     out_of_budget = time_capped = False
@@ -157,8 +158,10 @@ def compact_bodies(
                 if not allowed(Placement(x, y, pl.rot, pl.side, pl.locked, pl.outline), rows):
                     continue
                 obj.apply(move, ev)
-                after = len(routed_hard(obj))
-                if after > routed:  # a routed HARD rule the loop leaves out: take the step back
+                after = routed_key(routed_hard(obj))
+                if (
+                    after[0] > routed[0] or after[1] > routed[1]
+                ):  # routed HARD count or magnitude rose: take the step back
                     obj.apply(Move(rows, tuple(x for x, _ in back), tuple(y for _, y in back), rot, side))
                     continue
                 routed = after
