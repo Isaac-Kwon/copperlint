@@ -38,7 +38,20 @@ def _rel(be, rows: list[int]):  # type: ignore[no-untyped-def]
     return make_rel(be.placement, lead, rows)
 
 
-def test_a_done_inside_group_moves_as_one_rigid_piece_and_fill_and_refine_leave_it(tmp_path: Path) -> None:
+def test_a_done_inside_group_moves_as_one_rigid_piece_and_fill_and_refine_leave_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import copperlint.assembling as engine
+
+    seen: list[tuple[set[int], set[int]]] = []
+    real = engine.body_candidates
+
+    def spy(*args, **kw):  # type: ignore[no-untyped-def]
+        req = args[7]
+        seen.append((set(req.body.rows), set(req.frozen)))
+        return real(*args, **kw)
+
+    monkeypatch.setattr(engine, "body_candidates", spy)
     be, asm = make(tmp_path)
     _dissolve_block(be, asm)
     set_placement(be, LEAF, "person_inside")
@@ -65,6 +78,11 @@ def test_a_done_inside_group_moves_as_one_rigid_piece_and_fill_and_refine_leave_
     final = be.read_plan()
     assert final is not None and not final["progress"].get("held")
     assert final["progress"]["bodies"][LEAF]["hand"] == "inside"
+    assert not [e for e in final["progress"]["log"] if e["result"] == "hand_rebased"]
+    # every other body's floor, retries included, keeps the person's layout in its frozen set
+    others = [(rows, frozen) for rows, frozen in seen if not set(mine) & rows]
+    assert others and all(set(mine) <= frozen for _rows, frozen in others)
+    assert any(set(mine) & rows and not set(mine) & frozen for rows, frozen in seen)  # its own floor moves it
 
 
 def test_done_inside_acts_as_person_when_its_top_cluster_is_placed_already(tmp_path: Path) -> None:
@@ -172,3 +190,89 @@ def test_a_person_inside_group_under_an_ai_parent_keeps_its_poses_through_the_pa
         d = max(abs(a - b) for a, b in zip(start[r][:2], end[r][:2], strict=True))
         assert d == 0 if quarter else d <= 1
         assert start[r][2] == end[r][2]
+
+
+def test_rebase_never_saves_a_changed_shape_of_a_done_inside_body_silently(tmp_path: Path) -> None:
+    from copperlint.assembling import Assembler
+
+    be, _asm = make(tmp_path)
+    snap = be.snapshot()
+    mine = rows_of(be, LEAF)
+    lead, other = mine[0], mine[1]
+    keys = {r: be.static.footprints[r].key for r in mine}
+    rel = make_rel(snap.placement, lead, mine)
+    body = {
+        "lead": keys[lead], "frame": [*pose(be, lead)], "hand": "inside",
+        "rel": {keys[r]: list(v) for r, v in rel.items()},
+    }  # fmt: skip
+    prog = {"bodies": {LEAF: body}, "log": []}
+    x0, y0, r0 = pose(be, lead)
+    rigid = {r: (pose(be, r)[0] + 5_000_000, pose(be, r)[1], pose(be, r)[2]) for r in mine}
+    Assembler._rebase(prog, snap, rigid)  # pyright: ignore[reportPrivateUsage]
+    assert body["rel"] == {keys[r]: list(v) for r, v in rel.items()} and not prog["log"]
+    assert body["frame"][0] == x0 + 5_000_000
+    bent = dict(rigid)
+    bent[other] = (bent[other][0] + 3_000_000, bent[other][1], bent[other][2])
+    Assembler._rebase(prog, snap, bent)  # pyright: ignore[reportPrivateUsage]
+    assert prog["log"][-1]["result"] == "hand_rebased"
+    assert body["rel"][keys[other]][0] == rel[other][0] + 3_000_000
+
+
+def test_done_inside_refuses_a_locked_member(tmp_path: Path) -> None:
+    be, asm = make(tmp_path, **{LEAF: "person_inside"})
+    mine = rows_of(be, LEAF)
+    pl = be.placement
+    locked = pl.locked.copy()
+    locked[mine[1]] = True
+    be.placement = type(pl)(pl.x, pl.y, pl.rot, pl.side, locked, pl.outline)
+    be._snap = None  # pyright: ignore[reportPrivateUsage]
+    with pytest.raises(AssemblyError) as exc:
+        asm.hand_done(LEAF, anyway=True)
+    assert exc.value.code == "hand_incomplete" and exc.value.details == {
+        "refs": [be.static.footprints[mine[1]].ref]
+    }
+    assert status(be)[LEAF] == "todo"
+
+
+def test_a_reopened_inside_group_under_a_staged_parent_is_placed_where_it_stands(tmp_path: Path) -> None:
+    be, asm = make(tmp_path, **{LEAF: "person_inside"})
+    mine = rows_of(be, LEAF)
+    doc = be.read_plan()
+    assert doc is not None
+    for c in doc["clusters"]:
+        if c["id"] == BLOCK:
+            c["status"] = "staged"  # its parent was staged while the group was open again
+    key = be.static.footprints[mine[0]].key
+    x, y, rot = pose(be, mine[0])
+    doc.setdefault("progress", {}).setdefault("bodies", {})[BLOCK] = {
+        "lead": key, "frame": [x, y, rot], "rel": {key: [0, 0, 0]},
+    }  # fmt: skip
+    be.write_plan(doc)
+    with pytest.raises(AssemblyError) as exc:  # still beside the board: no floor step would carry it
+        asm.hand_done(LEAF, anyway=True)
+    assert exc.value.code == "hand_incomplete"
+    _put_on_board(be, mine)
+    out = asm.hand_done(LEAF, anyway=True)
+    assert out["acted_as"] == "person" and out["status"] == "placed"
+
+
+def test_an_empty_hand_group_can_be_done(tmp_path: Path) -> None:
+    from copperlint.intent.assembly import model
+
+    be, asm = make(tmp_path)
+    doc = be.read_plan()
+    assert doc is not None
+    doc["clusters"].append(
+        {
+            "id": "ghost",
+            "kind": "glue",
+            "parent": None,
+            "domain": None,
+            "placement": "person",
+            "members": [{"id": "fp:deadbeef"}],
+            "seed": {"id": "fp:deadbeef"},
+        }  # fmt: skip
+    )
+    be.write_plan(model.normalize(doc, be.static))
+    out = asm.hand_done("ghost")
+    assert out["status"] == "skipped" and status(be)["ghost"] == "skipped"

@@ -132,3 +132,29 @@ def test_only_a_person_sets_placement() -> None:
     assert all("placement" not in c for c in back["clusters"])
     _, res = _ops(static, doc, "human:ui", "robot")
     assert not res[0]["ok"] and res[0]["error"]["code"] == "invalid_plan"
+
+
+def test_an_agent_cannot_restructure_an_open_hand_group() -> None:
+    static = _static()
+    doc = model.normalize(_tree(static, top="person"), static)
+    key = {f.ref: f.key for f in static.footprints}
+    ops: list[dict[str, Any]] = [
+        {"op": "set_parent", "cluster": "a", "parent": None},
+        {"op": "remove", "cluster": "a"},
+        {"op": "move_members", "members": [key["U1"]], "to": None},
+        {"op": "move_members", "members": [key["U4"]], "to": "a"},
+    ]
+    for op in ops:
+        _, res = edits.apply_ops(doc, [op], static, {}, "agent:claude")
+        assert not res[0]["ok"] and res[0]["error"]["code"] == "hand_group", op
+        _, ok = edits.apply_ops(doc, [op], static, {}, "human:ui")
+        assert ok[0]["ok"], (op, ok)
+    # outside a hand group, or once it is done, an agent edits as before
+    _, res = edits.apply_ops(
+        doc, [{"op": "set_parent", "cluster": "d", "parent": "top"}], static, {}, "agent:x"
+    )
+    assert not res[0]["ok"]  # d moves into the group
+    _, res = edits.apply_ops(
+        doc, [{"op": "set", "cluster": "d", "fields": {"note": "x"}}], static, {}, "agent:x"
+    )
+    assert res[0]["ok"]
