@@ -327,3 +327,52 @@ def test_offline_hand_flow_leaves_the_board_file_alone(tmp_path: Path) -> None:
         assert hashlib.sha256(board.read_bytes()).hexdigest() == digest
     finally:
         s.close()
+
+
+# ---- AC8 (patterns) and agents answering a hand card ------------------------------------------------
+
+
+def test_apply_pattern_treats_hand_parts_like_held_parts(
+    hs: BoardSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from copperlint.solver import actions as act
+    from copperlint.solver.patterns import base
+
+    seen: list[dict[int, str]] = []
+
+    def fake(static: Any, p: Any, intent: Any, entry: Any, frozen: Any, opts: Any) -> Any:
+        seen.append(dict(frozen))
+        return base.Proposal("e", "array", (), (), ())
+
+    monkeypatch.setattr(base, "require_applicable", lambda *a, **k: None)
+    monkeypatch.setattr(base, "generate", fake)
+    monkeypatch.setattr(base, "screen", lambda ev, found, conflict: found)
+    keys = set(keys_of(hs))
+    ev = hs._evaluator_now().fork()  # pyright: ignore[reportPrivateUsage]
+    call = [{"tool": "apply_pattern", "args": {"entry": "e"}}]
+    act.resolve_actions(ev, call, auto_legalise=False, fixed=keys)
+    rows = {hs._static.index[k] for k in keys}  # pyright: ignore[reportPrivateUsage]
+    assert rows <= set(seen[0]) and all(seen[0][r] == "held" for r in rows)
+    act.resolve_actions(hs._evaluator_now().fork(), call, auto_legalise=False)  # pyright: ignore[reportPrivateUsage]
+    assert not rows & set(seen[1])
+
+
+def test_an_agent_cannot_skip_a_hand_card(hs: BoardSession) -> None:
+    def wait(job: str) -> None:
+        end = time.monotonic() + 240
+        while hs.job(job)["status"] in ("queued", "running") and time.monotonic() < end:
+            time.sleep(0.2)
+
+    res = hs.assembly_step({"answer": "auto", "max_steps": 50}, AGENT, "model")
+    if res.get("job"):
+        wait(res["job"])
+    card = hs.get_assembly("card", None, None, AGENT)
+    while card.get("status") == "preparing":
+        wait(card["job"])
+        card = hs.get_assembly("card", None, None, AGENT)
+    assert str(card.get("step_id", "")).startswith("ha:"), {
+        k: card.get(k) for k in ("status", "blocked", "job")
+    }
+    args = {"answer": "skip", "step_id": card["step_id"], "expected_card": card.get("card_id")}
+    raises("needs_person", hs.assembly_step, args, AGENT, "model")
+    assert hs.get_assembly("card", None, None, AGENT)["step_id"] == card["step_id"]
