@@ -154,3 +154,21 @@ def test_a_hand_body_follows_a_rigid_move_and_is_rebuilt_after_a_reshape(tmp_pat
     assert asm.auto(200)["stopped"] == "done"  # and the run goes on with it as it is
     with pytest.raises(AssemblyError):
         asm.hand_state("no-such", "open")
+
+
+def test_a_person_inside_group_under_an_ai_parent_keeps_its_poses_through_the_parents_settle(
+    tmp_path: Path,
+) -> None:
+    be, asm = make(tmp_path, **{LEAF: "person_inside"})
+    mine = rows_of(be, LEAF)
+    assert asm.auto(200)["stopped"] == "needs_person"
+    _compact_layout(be, mine)
+    start = _rel(be, mine)
+    asm.hand_done(LEAF, anyway=True)
+    assert asm.auto(200)["stopped"] == "done"
+    end = _rel(be, mine)
+    quarter = int(be.placement.rot[mine[0]]) % 90_000 == 0
+    for r in mine:
+        d = max(abs(a - b) for a, b in zip(start[r][:2], end[r][:2], strict=True))
+        assert d == 0 if quarter else d <= 1
+        assert start[r][2] == end[r][2]

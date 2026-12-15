@@ -232,3 +232,11 @@ def test_an_agent_cannot_restructure_a_group_a_person_places(tmp_path: Path) -> 
         with pytest.raises(AssemblyError) as exc:
             asm.answer(card["step_id"], answer, into=into, source="model")
         assert exc.value.code == "hand_group"
+
+
+def test_done_waits_for_the_ai_groups_inside_it(tmp_path: Path) -> None:
+    be, asm = make(tmp_path, **{BLOCK: "person"})
+    set_placement(be, SIBLING, "ai")  # an ai child inside the hand group, still todo
+    with pytest.raises(AssemblyError) as exc:
+        asm.hand_done(BLOCK, anyway=True)
+    assert exc.value.code == "hand_scope" and status(be)[BLOCK] == "todo"

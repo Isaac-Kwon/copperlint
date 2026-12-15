@@ -1261,6 +1261,18 @@ class Assembler:
             used |= set(rows)
         return out, used
 
+    def _ancestors_off_board(self, ctx: _Ctx) -> list[str]:
+        """Top clusters above a done ``person`` group that would be floored where they stand while their own
+        seed is off the board."""
+        snap = ctx.snap
+        out: list[str] = []
+        for cid in sorted(self._above_person(ctx.plan, ctx.doc.get("progress"))):
+            c = ctx.plan.cluster(cid)
+            row = snap.static.index.get(c.seed) if c is not None and c.seed else None
+            if c is not None and c.status != "placed" and row is not None and not self._on_board(snap, [row]):
+                out.append(cid)
+        return out
+
     def _person_below(self, ctx: _Ctx, c: Cluster) -> bool:
         """A done ``person`` group lies under ``c``."""
         prog = ctx.doc.get("progress")
@@ -1574,7 +1586,11 @@ class Assembler:
             sites = ((int(snap.placement.x[body.lead_row]), int(snap.placement.y[body.lead_row]),
                       int(snap.placement.rot[body.lead_row])),)  # fmt: skip
         stored_body = self._prog(ctx.doc, plan)["bodies"].get(c.id) or {}
-        rigid = stored_body.get("hand") == hand.BODY_INSIDE  # a person's layout moves as one piece
+        rigid_keys = {snap.static.index[k] for k in stored_body.get("rigid", ()) if k in snap.static.index}
+        # a person's layout moves as one piece; so does a body whose every row is such a layout
+        rigid = stored_body.get("hand") == hand.BODY_INSIDE or (
+            bool(body.rows) and set(body.rows) <= rigid_keys
+        )
         regs = self._regions(ctx)
         held_in: dict[str, set[int]] = {}
         for r in body.rows:
@@ -2716,6 +2732,17 @@ class Assembler:
         if c.status != "todo":
             raise AssemblyError("hand_scope", f"{c.label or cid} is already done: Reopen it first")
         fps = snap.static.footprints
+        waiting = sorted(
+            g.label or g.id
+            for g in hand.group_clusters(plan, cid)
+            if plan.placement_of(g.id) == "ai" and g.status == "todo"
+        )
+        if waiting:
+            raise AssemblyError(
+                "hand_scope",
+                "stage the AI groups inside it first: " + ", ".join(waiting[:8]),
+                details={"clusters": waiting},
+            )
         rows = list(hand.group_rows(plan, cid))
         kind = plan.placement_of(cid)
         inside = kind == "person_inside"
@@ -2900,6 +2927,8 @@ class Assembler:
             "current": cur, "last": [{k: e[k] for k in ("step_id", "answer", "result")} for e in prog["log"][-3:]],  # noqa: E501
             "review": ctx.plan.review, "warnings": sorted({w[0] for w in ctx.plan.warnings})[:5],
         }  # fmt: skip
+        if self._ancestors_off_board(ctx):  # a warning, not an error: the run still goes on
+            out["warnings"] = sorted({*out["warnings"], "hand_ancestor_off_board"})[:5]
         if ctx.plan.row_region:
             out["regions"] = self._region_summary(ctx)
         capped = [str(s) for s in prog.get("time_capped") or []]
