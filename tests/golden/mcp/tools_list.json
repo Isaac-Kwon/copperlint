@@ -376,7 +376,7 @@
       "openWorldHint": false,
       "readOnlyHint": false
     },
-    "description": "Apply actions (report fix entries, not those with executable:false) as ONE step (one KiCad undo entry). dry_run: nothing changes; gives the resolved moves, score before/after, would_raise_hard, legalise_failed (+ refs) and the violation diff. A bad action, or one raising HARD without allow_hard_increase, is refused and nothing runs. Outside a transaction it is its own, through the HARD gate. Result: applied, txn_state, state_hash_after and score_after (the board now), predicted. Pass expected_state_hash from your last read.",
+    "description": "Apply actions (report fix entries, not those with executable:false) as ONE step (one KiCad undo entry). dry_run: nothing changes; gives the resolved moves, score before/after, would_raise_hard, legalise_failed (+ refs) and the violation diff. A bad action, or one raising HARD without allow_hard_increase, is refused and nothing runs. Outside a transaction it is its own, through the HARD gate. Result: applied, txn_state, state_hash_after and score_after (the board now), predicted. Pass expected_state_hash from your last read. Parts of a group a person places are refused (hand_group).",
     "inputSchema": {
       "$defs": {
         "action": {
@@ -470,7 +470,7 @@
       "openWorldHint": false,
       "readOnlyHint": false
     },
-    "description": "Apply (or dry_run) fix[index] of a violation like apply_actions; a crystal fix also moves its load caps.",
+    "description": "Apply (or dry_run) fix[index] of a violation like apply_actions; a crystal fix also moves its load caps. Parts of a group a person places are refused (hand_group).",
     "inputSchema": {
       "$defs": {
         "hash": {
@@ -1359,7 +1359,7 @@
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "The assembly plan (staged placement for large boards). kind: card (the current step and its answers, at most 1.5 kB), summary, plan (clusters with label and first member refs, paged), cluster (members {ref, sid, tie, via, slack_mm}, paged; ids: full ids), proposal (the unwritten draft as plan rows, with a diff), ties (the proposer's schematic ties, paged), tree (plan and parts as one tree, loose parts by sheet; works without a plan).",
+    "description": "The assembly plan (staged placement for large boards). kind: card (the current step and its answers, at most 1.5 kB), summary, plan (clusters with label and first member refs, paged), cluster (members {ref, sid, tie, via, slack_mm}, paged; ids: full ids), proposal (the unwritten draft as plan rows, with a diff), ties (the proposer's schematic ties, paged), tree (plan and parts as one tree, loose parts by sheet; works without a plan), hand (groups a person places: index without cluster, members / nets / local findings with it).",
     "inputSchema": {
       "$defs": {
         "clusterId": {
@@ -1412,7 +1412,8 @@
             "cluster",
             "proposal",
             "ties",
-            "tree"
+            "tree",
+            "hand"
           ]
         },
         "session": {
@@ -1564,7 +1565,7 @@
       "openWorldHint": false,
       "readOnlyHint": false
     },
-    "description": "Create or edit the assembly plan. start 'planner': your grouping (plan); fill (default) forms leaves of decaps, regulator and dedicated-pin parts inside each group, 'graph' also graph dependents; parts no group names stay unassigned. start 'proposal': the automatic draft; 'sheets': a group per schematic sheet; 'empty'. Replacing needs replace + expected_doc_hash. Groups of a person are kept and ops may not change them unless override_person (only if asked). auto_seed: seed leaves. check: warnings. ops (up to 200): all-or-nothing, valid after the last op; results per op, even on failure. expected_plan_hash guards the plan, expected_doc_hash every field. review: skipped only.",
+    "description": "Create or edit the assembly plan. start 'planner': your grouping (plan); fill (default) forms leaves of decaps, regulator and dedicated-pin parts inside each group, 'graph' also graph dependents; parts no group names stay unassigned. start 'proposal': the automatic draft; 'sheets': a group per schematic sheet; 'empty'. Replacing needs replace + expected_doc_hash. Groups of a person are kept and ops may not change them unless override_person (only if asked). placement is set by a person only (person_only). auto_seed: seed leaves. check: warnings. ops (up to 200): all-or-nothing, valid after the last op; results per op, even on failure. expected_plan_hash guards the plan, expected_doc_hash every field. review: skipped only.",
     "inputSchema": {
       "$defs": {
         "asmDomain": {
