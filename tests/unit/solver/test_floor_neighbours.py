@@ -14,9 +14,9 @@ from copperlint import assembling
 from copperlint.solver.assemble.body import (
     BodyRequest,
     ChildBody,
-    _centroid,
     _sites,
     body_box,
+    centroid,
     make_rel,
     rigid_poses,
 )
@@ -79,7 +79,7 @@ def test_without_a_tie_the_lattice_starts_beside_the_parts_on_the_board() -> Non
     obj = Objective.create(static, pl, rt, {}, FAB, RULESET, facts, PlaceConfig())
     shapes = Shapes(static)
     req = BodyRequest(body, None, (), sites_max=80)
-    centre = _centroid(static, pl, facts, set(members))
+    centre = centroid(static, pl, facts, set(members))
     assert abs(centre[0] - 40 * MM) < 2 * MM
     far: list[int] = []
     for (fx, fy, rot), _near_key in _sites(obj, shapes, FAB, req, static, pl, facts):

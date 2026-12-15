@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from hard_boards import MM, Part, build, row
+from mixed_support import trk
 from place_boards import synth
 from placer_helpers import FAB, RULESET
 
@@ -30,10 +31,14 @@ def test_objective_is_the_evaluator_with_search_options() -> None:
 
 def test_loop_only_freezes_rules_that_hold_copper_findings() -> None:
     static, pl, rt, facts = synth(6, 1)
-    obj = Objective.create(static, pl, rt, {}, FAB, RULESET, facts, PlaceConfig())
+    routed = Routing(tracks=(trk(0, 0, 1, 0, net="N"),))
+    obj = Objective.create(static, pl, routed, {}, FAB, RULESET, facts, PlaceConfig())
     held = {r.id for r in RULESET.rules if holds_routing(r) or r.needs}
     assert not held & set(obj.rule_ids)
     assert set(obj.frozen_cost) <= held
+    # without copper there is nothing to hold: only the rules that need routing data stay out
+    bare = Objective.create(static, pl, rt, {}, FAB, RULESET, facts, PlaceConfig())
+    assert set(bare.frozen_cost) <= {r.id for r in RULESET.rules if r.needs}
 
 
 def test_fork_and_snapshot_restore_are_independent() -> None:

@@ -7,11 +7,12 @@ or file module: every read and write goes through the ``Backend`` protocol (the 
 ``daemon/assembly.py``, the offline CLI, the tests).
 
 Phases, in order: ``anchor`` (put anchored parts on their anchors and edge tabs on the board edge, as the
-whole-board placer's first stage does), ``stage`` / ``floor`` per cluster, ``fill`` (loose parts) and
+whole-board placer's first stage does), ``stage`` / ``floor`` per cluster, ``compact`` (whole placed
+bodies move toward the board's parts), ``fill`` (loose parts) and
 ``refine`` (the placer in improve mode over every part that is not locked or held, untethered).
 
-Step ids: ``<an|st|fl|fi|re>:<cluster id or "loose">:<attempt>``. The seed of a step is derived from the plan
-seed and its id only, so a step does not depend on other steps.
+Step ids: ``<an|st|fl|co|fi|re>:<cluster id or "loose">:<attempt>``. The seed of a step is derived from
+the plan seed and its id only, so a step does not depend on other steps.
 
 Regions bind: a cluster's region (its own, else the nearest ancestor's) holds the courtyard of every part
 under it. The floor tries only sites where every member lies in its region; the anchor step puts an edge
@@ -92,6 +93,7 @@ from copperlint.solver.assemble.body import (
     make_rel,
     rigid_poses,
 )
+from copperlint.solver.assemble.compact import TIED_KEEP, CompactBody, compact_bodies
 from copperlint.solver.assemble.routed import (
     FindingKey,
     finding_counts,
@@ -143,10 +145,11 @@ ANSWERS: Final[dict[str, list[str]]] = {
     "anchor": ["accept", "skip"],
     "stage": ["accept", "retry", "split", "merge_into", "skip"],
     "floor": ["choose", "retry", "split", "skip"],
+    "compact": ["accept", "skip"],
     "fill": ["accept", "retry", "skip"],
     "refine": ["accept", "retry", "skip"],
 }
-PHASES: Final = {"an": "anchor", "st": "stage", "fl": "floor", "fi": "fill", "re": "refine"}
+PHASES: Final = {"an": "anchor", "st": "stage", "fl": "floor", "co": "compact", "fi": "fill", "re": "refine"}
 PAGE: Final = 20
 TIME_NOTE: Final = "stopped by time (not reproducible); "
 """Note prefix of a step the wall-clock safety stop cut: its result depends on the machine's speed and
@@ -359,6 +362,35 @@ def _pinned_rows(snap: Snapshot) -> set[int]:
     """Rows the cluster steps treat as fixed: locks, holds, parts their copper holds, anchored parts and edge
     connectors."""
     return _fixed_rows(snap) | _site_rows(snap)
+
+
+def _tie_nets(snap: Snapshot) -> tuple[set[str], set[str]]:
+    """The signal nets and the local rails (power or rail, no plane, on at most ``LOCAL_RAIL_MAX`` parts)."""
+    nets = [n for n in snap.facts.get("nets", ()) if isinstance(n, Mapping)]
+    parts: dict[str, int] = {}
+    for fp in snap.static.footprints:
+        for net in {p.net for p in fp.pads if p.net}:
+            parts[net] = parts.get(net, 0) + 1
+    signal = {str(n["name"]) for n in nets if str(n["kind"]) == "signal"}
+    rail = {
+        str(n["name"])
+        for n in nets
+        if str(n["kind"]) in ("power", "rail")
+        and not n.get("plane_net")
+        and parts.get(str(n["name"]), 0) <= LOCAL_RAIL_MAX
+    }
+    return signal, rail
+
+
+def _tree_rows(plan: Plan, c: Cluster) -> set[int]:
+    """The rows of ``c`` and everything under it."""
+    out: set[int] = set()
+    stack = [c]
+    while stack:
+        d = stack.pop()
+        out |= set(d.rows)
+        stack += [x for x in (plan.cluster(i) for i in d.children) if x is not None]
+    return out
 
 
 def _copper_refs(snap: Snapshot, rows: Sequence[int] | set[int] | None = None) -> list[str]:
@@ -659,6 +691,13 @@ class Assembler:
         bodies: dict[str, Any] = prog["bodies"]
         changed = False
         by_id = {c.id: c for c in plan.clusters}
+        if (
+            plan.params.work_compact_budget == 0
+            and all(c.status in ("placed", "skipped") for c in plan.clusters if c.parent is None)
+            and all(prog.get(k) not in ("done", "skipped") for k in ("compact", "fill", "refine"))
+        ):
+            prog.update(compact="skipped", compact_note="compact off")
+            changed = True
         for c in plan.clusters:
             cd = self._cdoc(doc, c.id)
             st = cd.get("status", "todo")
@@ -765,7 +804,7 @@ class Assembler:
         """``(phase, cluster)`` of the next step, ``None`` when the run is over."""
         if self._anchor_pending(doc, snap):
             return "an", None
-        roots = self._roots(plan, self._floor_first(plan, snap))
+        roots = self._roots(plan, self._root_order(plan, snap))
         if plan.params.interleave:
             for r in roots:
                 for c in self._post(plan, r):
@@ -781,6 +820,8 @@ class Assembler:
             for r in roots:
                 if r.status == "staged":
                     return "fl", r
+        if self._compact_pending(plan, doc):
+            return "co", None
         if self._fill_pending(plan, doc):
             return "fi", None
         if self._refine_pending(doc):
@@ -812,6 +853,38 @@ class Assembler:
             if big * 1000 >= LARGE_PART_PERMILLE * board:
                 out[c.id] = (1, -big)
         return out
+
+    @staticmethod
+    def _root_order(plan: Plan, snap: Snapshot) -> dict[str, tuple[int, int]]:
+        """``_floor_first``, then (``place.floor_order: connected``) the other roots by the pins they have on
+        signal nets and local rails shared with what is on the board: placed clusters and pinned rows. Ties
+        keep the plan order."""
+        out = Assembler._floor_first(plan, snap)
+        if plan.params.place_floor_order != "connected":
+            return out
+        signal, rail = _tie_nets(snap)
+        nets = signal | rail
+        fps = snap.static.footprints
+        on = _pinned_rows(snap)
+        for c in plan.clusters:
+            if c.status == "placed":
+                on |= set(c.rows)
+        for c in plan.clusters:
+            if c.parent is not None or c.id in out:
+                continue
+            own = _tree_rows(plan, c)
+            there = {p.net for r in on - own for p in fps[r].pads if p.net in nets}
+            out[c.id] = (2, -sum(1 for r in own for p in fps[r].pads if p.net in there))
+        return out
+
+    @staticmethod
+    def _compact_pending(plan: Plan, doc: Mapping[str, Any]) -> bool:
+        """The compact step comes after the last floor and before the fill; a plan whose fill or refine is
+        over already has passed it."""
+        prog = doc.get("progress") or {}
+        if plan.params.work_compact_budget == 0:
+            return False
+        return all(prog.get(k) not in ("done", "skipped") for k in ("compact", "fill", "refine"))
 
     @staticmethod
     def _anchor_pending(doc: Mapping[str, Any], snap: Snapshot) -> bool:
@@ -868,9 +941,11 @@ class Assembler:
             and (self._fill_rows(plan, doc) or (doc.get("progress") or {}).get("fill") == "done")
             else 0
         )
-        total = len(plan.clusters) + len(roots) + fill + extra_total
+        compact = int(prog.get("compact") == "done" or self._compact_pending(plan, doc))
+        total = len(plan.clusters) + len(roots) + fill + compact + extra_total
         done = counts["staged"] + counts["placed"] + counts["skipped"] + extra_done
         done += sum(1 for c in roots if c.status in ("placed", "skipped"))
+        done += int(prog.get("compact") == "done")
         done += 1 if (doc.get("progress") or {}).get("fill") in ("done", "skipped") and fill else 0
         return min(done + 1, max(total, 1)), max(total, 1)
 
@@ -914,6 +989,8 @@ class Assembler:
         elif phase == "fl":
             assert c is not None
             prep = self._prepare_floor(ctx, c, step_id, n, seed)
+        elif phase == "co":
+            prep = self._prepare_compact(ctx, step_id, n)
         elif phase == "fi":
             prep = self._prepare_fill(ctx, step_id, n, seed)
         else:
@@ -921,7 +998,7 @@ class Assembler:
         if phase != "fl":
             # the HARD gate counts: a step may clear more findings than it adds and still commit. Name the
             # ones it adds (fill and refine already counted them; none counted means none to name)
-            if phase in ("fi", "re") and not prep.view.get("new_hard"):
+            if phase in ("co", "fi", "re") and not prep.view.get("new_hard"):
                 prep.new_found = {}
             else:
                 mv = _moves(ctx.snap, prep.poses)
@@ -1250,26 +1327,8 @@ class Assembler:
         fps = snap.static.footprints
         pinned = _pinned_rows(snap)
         body = set(rows)
-        nets = [n for n in snap.facts.get("nets", ()) if isinstance(n, Mapping)]
-        parts: dict[str, int] = {}
-        for fp in fps:
-            for net in {p.net for p in fp.pads if p.net}:
-                parts[net] = parts.get(net, 0) + 1
-        signal = {str(n["name"]) for n in nets if str(n["kind"]) == "signal"}
-        rail = {
-            str(n["name"])
-            for n in nets
-            if str(n["kind"]) in ("power", "rail")
-            and not n.get("plane_net")
-            and parts.get(str(n["name"]), 0) <= LOCAL_RAIL_MAX
-        }
-        tree: set[int] = set()
-        stack = [c]
-        while stack:
-            d = stack.pop()
-            tree |= set(d.rows)
-            stack += [x for x in (ctx.plan.cluster(i) for i in d.children) if x is not None]
-        own = sorted((tree & pinned) - body, key=lambda r: fps[r].key)
+        signal, rail = _tie_nets(snap)
+        own = sorted((_tree_rows(ctx.plan, c) & pinned) - body, key=lambda r: fps[r].key)
         around = {r for d in ctx.plan.clusters if d.status == "placed" for r in d.rows} | pinned
         around -= body | set(own)
         mine_signal = {p.net for r in body for p in fps[r].pads if p.net is not None and p.net in signal}
@@ -1510,6 +1569,71 @@ class Assembler:
             else:
                 notes.append(f"{fp.ref}: no board edge inside region {rid} takes its edge tab")
         return notes
+
+    # -- compact
+
+    def _prepare_compact(self, ctx: _Ctx, step_id: str, n: int) -> _Prepared:
+        """Move whole placed root bodies toward the parts on the board and the bodies they are tied to."""
+        snap, plan = ctx.snap, ctx.plan
+        stored = self._prog(ctx.doc, plan)["bodies"]
+        pinned = _pinned_rows(snap) | set(snap.frozen)
+        signal, rail = _tie_nets(snap)
+        nets = signal | rail
+        fps = snap.static.footprints
+        rows_of: dict[str, tuple[int, ...]] = {}
+        for c in self._roots(plan):
+            b = stored.get(c.id)
+            if c.status != "placed" or b is None:
+                continue
+            dropped = set(b.get("dropped", []))
+            rows = tuple(
+                sorted(snap.static.index[k] for k in b["rel"] if k in snap.static.index and k not in dropped)
+            )
+            if rows and not (_tree_rows(plan, c) | set(rows)) & pinned:
+                rows_of[c.id] = rows
+        mine = {c: {p.net for r in rows for p in fps[r].pads if p.net in nets} for c, rows in rows_of.items()}
+        bodies: list[CompactBody] = []
+        for cid, rows in sorted(rows_of.items()):
+            pins = {
+                o: sum(1 for r in rr for p in fps[r].pads if p.net in mine[cid])
+                for o, rr in rows_of.items()
+                if o != cid
+            }
+            tied = sorted((o for o, k in pins.items() if k > 0), key=lambda o: (-pins[o], o))
+            bodies.append(CompactBody(cid, rows, tuple(tied[:TIED_KEEP])))
+        before = self._outside(ctx, snap.placement)
+        regs = self._regions(ctx)
+
+        def in_regions(pl: Placement, rows: Sequence[int]) -> bool:
+            after = self._outside(ctx, pl, rows, regs)
+            return all(d <= before.get(r, 0) for r, d in after.items())
+
+        res = compact_bodies(
+            snap.static, snap.placement, snap.routing, dict(snap.intent), snap.fab, snap.ruleset, snap.facts,
+            bodies, allowed=in_regions, budget=plan.params.work_compact_budget, clock=self.clock,
+            time_cap_s=self.max_step_cap_s,
+        )  # fmt: skip
+        poses = dict(res.poses)
+        new_hard = self._new_hard(ctx, _applied(snap.placement, poses), list(poses))
+        parts = sum(len(b.rows) for b in bodies)
+        spread = (
+            "" if res.spread_before is None or res.spread_after is None
+            else f"; spread {res.spread_before:.2f} \u2192 {res.spread_after:.2f}"
+        )  # fmt: skip
+        card: dict[str, Any] = {
+            "cluster": {"id": "board", "label": "bodies", "kind": "compact", "domain": None, "parent": None,
+                        "parts": parts, "members": [], "more": parts, "ext_nets": [], "slack_mm": 0.0},
+            "local": {"hard": res.hard, "soft": round(res.soft, 2), "by_rule": {}},
+            "note": f"{res.moved} of {len(bodies)} bodies moved{spread}",
+        }  # fmt: skip
+        if res.time_capped:
+            card["time_capped"] = True
+        view = {"phase": "compact", "attempts": n, "bodies": len(bodies), "moved": res.moved,
+                "new_hard": new_hard, "out_of_budget": res.out_of_budget,
+                "time_capped": res.time_capped}  # fmt: skip
+        rows_all = tuple(sorted(r for b in bodies for r in b.rows))
+        return _Prepared(step_id, "compact", None, ("", "", "", ()), card, view, poses, rows=rows_all,
+                         time_capped=res.time_capped, copper=tuple(_copper_refs(snap, rows_all)))  # fmt: skip
 
     # -- fill and refine
 
@@ -1965,7 +2089,7 @@ class Assembler:
                 prog["bodies"].pop(cl.id, None)
                 self._drop_failures(prog, key)
             else:
-                prog[{"an": "anchors", "fi": "fill", "re": "refine"}[phase]] = "skipped"
+                prog[{"an": "anchors", "co": "compact", "fi": "fill", "re": "refine"}[phase]] = "skipped"
             out["result"] = "skipped"
         elif answer in ("split", "merge_into"):
             assert cl is not None
@@ -2031,7 +2155,8 @@ class Assembler:
             poses = prep.poses
         move = _moves(snap, poses)  # the last guard: no step moves a lock, a hold or a part its copper holds
         cl_now = ctx.plan.cluster(prep.cid) if prep.cid else None
-        label = f"copperlint: assemble {prep.phase} {cl_now.label if cl_now else 'loose parts'}"[:80]
+        what = cl_now.label if cl_now else "bodies" if prep.phase == "compact" else "loose parts"
+        label = f"copperlint: assemble {prep.phase} {what}"[:80]
         release = [r for r in move if r in snap.parked]
         if move:
             res = self.backend.commit(move, label, release, snap.state_hash)
@@ -2085,7 +2210,7 @@ class Assembler:
         elif prep.phase == "anchor":
             prog["anchors"] = "done"
         else:
-            prog["fill" if prep.phase == "fill" else "refine"] = "done"
+            prog[prep.phase] = "done"
             self._rebase(prog, snap, move)
 
     @staticmethod
@@ -2215,7 +2340,10 @@ class Assembler:
             if action == "stop":
                 res["stopped"] = "needs_person"
                 break
-            if card["phase"] in ("anchor", "fill", "refine") and card["attempt"] > policy.MAX_ATTEMPTS:
+            if (
+                card["phase"] in ("anchor", "compact", "fill", "refine")
+                and card["attempt"] > policy.MAX_ATTEMPTS
+            ):
                 action = "skip"
             try:
                 out = self.answer(card["step_id"], action, index=dec.candidate, source="policy")
