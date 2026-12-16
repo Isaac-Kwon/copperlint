@@ -171,7 +171,10 @@ class Polisher:
                 cands = self._candidates(a)
                 if cands == "legalise":
                     row = self._row_of(a)
-                    if row is not None and self.cons.movable(row) and len(self.found):
+                    # the site search takes only a site that lowers HARD, and moving a row changes only the
+                    # HARD findings that name it: a row named by none (a SOFT finding's part) has no such
+                    # site, and its search would price every free candidate for nothing
+                    if row is not None and self.cons.movable(row) and self.found.involving(row):
                         before = obj.key()
                         res = legalise_row(
                             obj,
