@@ -459,9 +459,11 @@ def test_an_agent_answer_on_a_stopped_floor_step_is_a_409(tmp_path: Path) -> Non
         while job and s.job(job)["status"] in ("queued", "running") and time.monotonic() < end:
             time.sleep(0.2)
         card = s.get_assembly("card", None, None, AGENT)
-        while card.get("status") == "preparing":
+        wait_end = time.monotonic() + 240
+        while card.get("status") == "preparing" and time.monotonic() < wait_end:
             time.sleep(0.2)
             card = s.get_assembly("card", None, None, AGENT)
+        assert card.get("status") != "preparing", "the card was still preparing after 240 s"
         assert str(card.get("step_id", "")).startswith("fl:") and card["needs_person"] is True
         args = {"answer": "skip", "step_id": card["step_id"], "expected_card": card.get("card_id")}
         raises("needs_person", s.assembly_step, args, AGENT, "model")

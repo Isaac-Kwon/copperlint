@@ -483,13 +483,15 @@ def _person_due(prog: Mapping[str, Any], key: str, view: Mapping[str, Any]) -> b
     return int(prog["fails"].get(key, 0)) >= NEEDS_PERSON_FAILS or bool(view.get("region_full"))
 
 
-PrepKey = tuple[str, str, str, tuple[int, ...]]
-"""What a prepared step was built on: board state hash, plan hash, step id, held rows."""
+PrepKey = tuple[str, str, str, tuple[int, ...], tuple[str, ...]]
+"""What a prepared step was built on: board state hash, plan hash, step id, held rows, and the clusters whose
+``ask_person`` is in effect (the plan hash leaves the breakpoint out)."""
 
 
 def prep_key(snap: Snapshot, plan: Plan, step_id: str) -> PrepKey:
     """The key a step is prepared under: the prepared card is rebuilt exactly when this changes."""
-    return (snap.state_hash, plan.plan_hash, step_id, tuple(sorted(snap.frozen)))
+    asks = tuple(sorted(c.id for c in plan.clusters if plan.ask_person_active(c.id)))
+    return (snap.state_hash, plan.plan_hash, step_id, tuple(sorted(snap.frozen)), asks)
 
 
 def plan_params(snap: Snapshot, old: Mapping[str, Any] | None) -> Params:
@@ -511,6 +513,8 @@ def card_id(key: PrepKey, result: str | None = None) -> str:
     safety stop cut its search), so preparing it again, say after a board change and its undo, gives a new id
     when it gives another result."""
     parts: list[Any] = [key[0], key[1], key[2], list(key[3])]
+    if key[4]:  # only a flagged plan: the id of every other card stays as it was
+        parts.append(list(key[4]))
     if result is not None:
         parts.append(result)
     raw = json.dumps(parts, separators=(",", ":"))
@@ -1111,7 +1115,7 @@ class Assembler:
             assert c is not None
             prep = self._prepare_floor(ctx, c, step_id, n, seed)
             # a breakpoint a person set; a group a person places already waits at its hand card
-            if ctx.plan.ask_person_of(c.id) and ctx.plan.placement_of(c.id) == "ai":
+            if ctx.plan.ask_person_active(c.id):
                 prep.view["ask_person"] = True
         elif phase == "ha":
             assert c is not None
@@ -1225,7 +1229,7 @@ class Assembler:
         card = {**self._card_cluster(ctx, c, list(rows), ()), "hand": info,
                 "note": f"a person places {c.label[:40] or c.id} in the Hand placement tab"}  # fmt: skip
         view = {"phase": "hand", "attempts": n, "local_hard": int(key[0])}
-        return _Prepared(step_id, "hand", c.id, ("", "", "", ()), card, view, {}, rows=rows)
+        return _Prepared(step_id, "hand", c.id, ("", "", "", (), ()), card, view, {}, rows=rows)
 
     def _bodies_of(self, ctx: _Ctx, kids: Sequence[Cluster]) -> tuple[list[ChildBody], set[int]]:
         """The staged bodies of ``kids`` and the rows they hold. A member the runner never moves (a lock, a
@@ -1333,7 +1337,7 @@ class Assembler:
             at = "in_place"
         if seed_row is None:
             view = {"phase": "stage", "attempts": n, "local_hard": 0, "members": 0, "kind": "leaf"}
-            return _Prepared(step_id, "stage", c.id, ("", "", "", ()), {**card_base, "note": "no resolved members"},  # noqa: E501
+            return _Prepared(step_id, "stage", c.id, ("", "", "", (), ()), {**card_base, "note": "no resolved members"},  # noqa: E501
                              view, {}, rows=())  # fmt: skip
         fences: tuple[FenceSpec, ...] = ()
         if seed_row in _pinned_rows(snap) and self._in_region(ctx, seed_row):
@@ -1405,7 +1409,7 @@ class Assembler:
                 set(res.poses) - set(res.fixed_rows) | ({seed_row} if seed_row in res.fixed_rows else set())
             )
         )
-        return _Prepared(step_id, "stage", c.id, ("", "", "", ()), card, view,
+        return _Prepared(step_id, "stage", c.id, ("", "", "", (), ()), card, view,
                          {r: res.poses[r] for r in res.poses}, rows=body_rows,
                          time_capped=res.time_capped, body={"lead": seed_row, "frame": list(res.frame)},
                          copper=tuple(_copper_refs(snap, [*rows, *(r for k in kids for r in k.rows)])))  # fmt: skip  # noqa: E501
@@ -1579,7 +1583,9 @@ class Assembler:
         base = self._card_cluster(ctx, c, [], kids)
         if not kids:
             view = {"phase": "floor", "attempts": n, "candidates": [], "has_children": bool(c.children)}
-            return _Prepared(step_id, "floor", c.id, ("", "", "", ()), {**base, "note": "no body"}, view, {})
+            return _Prepared(
+                step_id, "floor", c.id, ("", "", "", (), ()), {**base, "note": "no body"}, view, {}
+            )
         body = kids[0]
         sites: tuple[Frame, ...] = ()
         if c.pattern is not None and c.channel is not None:
@@ -1685,7 +1691,7 @@ class Assembler:
             card["time_capped"] = True
         rel = self._prog(ctx.doc, plan)["bodies"].get(c.id, {}).get("rel", {})
         copper = _copper_refs(snap, [r for k in rel if (r := snap.static.index.get(k)) is not None])
-        return _Prepared(step_id, "floor", c.id, ("", "", "", ()), card, view, {}, rows=body.rows,
+        return _Prepared(step_id, "floor", c.id, ("", "", "", (), ()), card, view, {}, rows=body.rows,
                          time_capped=capped, candidates=cands, copper=tuple(copper),
                          cand_found=cand_found)  # fmt: skip
 
@@ -1731,7 +1737,7 @@ class Assembler:
         why = frozen_rows(snap.static, snap.placement, snap.intent)
         sites = {r for r, w in why.items() if w == "anchor"}
         sites |= {i for i, fp in enumerate(snap.static.footprints) if fp.edge_tab is not None}
-        return _Prepared(step_id, "anchor", None, ("", "", "", ()), card, view, poses, rows=rows,
+        return _Prepared(step_id, "anchor", None, ("", "", "", (), ()), card, view, poses, rows=rows,
                          copper=tuple(_copper_refs(snap, sites)))  # fmt: skip
 
     def _tabs_in_regions(self, ctx: _Ctx, poses: dict[int, Pose]) -> list[str]:
@@ -1871,7 +1877,7 @@ class Assembler:
                 "new_hard": new_hard, "out_of_budget": res.out_of_budget,
                 "time_capped": res.time_capped}  # fmt: skip
         rows_all = tuple(sorted(r for b in bodies for r in b.rows))
-        return _Prepared(step_id, "compact", None, ("", "", "", ()), card, view, poses, rows=rows_all,
+        return _Prepared(step_id, "compact", None, ("", "", "", (), ()), card, view, poses, rows=rows_all,
                          time_capped=res.time_capped, copper=tuple(_copper_refs(snap, rows_all)))  # fmt: skip
 
     # -- fill and refine
@@ -2021,7 +2027,7 @@ class Assembler:
                 "time_capped": not res.deterministic}  # fmt: skip
         if full:
             view["region_full"] = full
-        return _Prepared(step_id, "fill", None, ("", "", "", ()), card, view, poses, rows=tuple(rows),
+        return _Prepared(step_id, "fill", None, ("", "", "", (), ()), card, view, poses, rows=tuple(rows),
                          time_capped=not res.deterministic, fill_rows=tuple(rows),
                          copper=tuple(_copper_refs(snap, rows)))  # fmt: skip
 
@@ -2105,7 +2111,7 @@ class Assembler:
         if capped:
             card["time_capped"] = True
         view = {"phase": "refine", "attempts": n, "new_hard": new_hard, "time_capped": capped}
-        return _Prepared(step_id, "refine", None, ("", "", "", ()), card, view, poses, rows=tuple(rows),
+        return _Prepared(step_id, "refine", None, ("", "", "", (), ()), card, view, poses, rows=tuple(rows),
                          time_capped=capped, copper=tuple(_copper_refs(snap)))  # fmt: skip
 
     # ------------------------------------------------------------------ cards
@@ -2947,7 +2953,7 @@ class Assembler:
                 row: dict[str, Any] = {"id": c.id, "eff": plan.placement_of(c.id)}
                 if c.placement is not None:
                     row["placement"] = c.placement
-                if plan.ask_person_of(c.id):
+                if plan.ask_person_active(c.id):
                     row["ask_person"] = True
                 root = hand.hand_root_of(plan, c.id)
                 if root is not None:
@@ -3291,7 +3297,7 @@ class Assembler:
                          })  # fmt: skip
             if c.placement is not None:  # written only when set: plans without it read as before
                 rows[-1]["placement"] = c.placement
-            if plan.ask_person_of(c.id):  # the value in effect, written only when true
+            if plan.ask_person_active(c.id):  # the value in effect and not ignored, written only when true
                 rows[-1]["ask_person"] = True
         head = {
             "plan_path": self.backend.plan_path(), "plan_hash": plan.plan_hash, "state_hash": ctx.snap.state_hash,  # noqa: E501
@@ -3319,7 +3325,7 @@ class Assembler:
             "kind": "cluster", "plan_hash": ctx.plan.plan_hash, "state_hash": ctx.snap.state_hash,
             "cluster": {"id": c.id, "label": c.label, "kind": c.kind, "domain": c.domain, "parent": c.parent,
                         "status": c.status, "order": c.order, "region": c.region, "note": c.note, "origin": c.origin,  # noqa: E501
-                        **({"ask_person": True} if ctx.plan.ask_person_of(c.id) else {})},
+                        **({"ask_person": True} if ctx.plan.ask_person_active(c.id) else {})},
             "members": members, "ties_lost": [], "body": body,
         }  # fmt: skip
 
@@ -3398,6 +3404,8 @@ class Assembler:
                     base, kept = edits.keep_person(old, base, snap.static)
                 except PlanError as exc:
                     raise AssemblyError(exc.code, f"{exc.path}: {exc.message}") from exc
+        if fresh:
+            edits.keep_ask_person(old, base)
         results: list[dict[str, Any]] = []
         doc = base
         if ops:

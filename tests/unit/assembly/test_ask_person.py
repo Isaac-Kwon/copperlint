@@ -121,7 +121,7 @@ def test_only_a_person_sets_it(tmp_path: Path) -> None:
     set_field(be, LEAF, "ask_person", True, actor="human:ui")
     doc = be.read_plan()
     assert doc is not None
-    assert next(c for c in doc["clusters"] if c["id"] == LEAF)["edited_by"] == "human:ui"
+    assert next(c for c in doc["clusters"] if c["id"] == LEAF).get("origin") != "person"
     before = copy.deepcopy(doc)
     for actor in ("agent:t", "agent:chat-1"):
         out, res = edits.apply_ops(
@@ -148,8 +148,14 @@ def test_auto_stops_at_the_floor_step_and_a_persons_answer_lets_it_go_on(
     # the policy decision after the stop is never asked: auto breaks first
     calls: list[str] = []
     real = assembling.policy.decide
-    monkeypatch.setattr(assembling.policy, "decide", lambda v: (calls.append("x"), real(v))[1])
+
+    def spy(view: Any) -> Any:
+        calls.append(sys._getframe(1).f_code.co_name)  # pyright: ignore[reportPrivateUsage]
+        return real(view)
+
+    monkeypatch.setattr(assembling.policy, "decide", spy)
     assert asm.auto(5)["steps"] == 0 and be.commits == commits
+    assert "auto" not in calls  # the run never asks the policy what to answer on that card
     assert asm.needs_person() is True
     # a model or policy answer on that card is refused (the agent's 409)
     for source in ("model", "policy"):
@@ -173,19 +179,21 @@ def test_auto_stops_at_the_floor_step_and_a_persons_answer_lets_it_go_on(
 
 def test_only_the_floor_step_stops(tmp_path: Path) -> None:
     be, asm = make(tmp_path)
-    set_field(be, LEAF, "ask_person", True)
-    seen: list[tuple[str, bool]] = []
-    for _ in range(60):
-        res = asm.auto(1)
+    set_field(be, BLOCK, "ask_person", True)
+    stops: list[str] = []
+    others = 0
+    for _ in range(80):
         card = asm.card()
         if card["status"] == "done":
             break
         if card.get("needs_person"):
-            seen.append((card["phase"], True))
+            stops.append(card["phase"])
             asm.answer(card["step_id"], "skip", source="person")
-        if res["stopped"] == "done":
-            break
-    assert all(phase == "floor" for phase, _ in seen)
+            continue
+        others += 1
+        assert asm.auto(1)["steps"] == 1
+    assert stops and set(stops) == {"floor"}
+    assert others > 0  # the stage, compact, fill and refine steps were not stopped
 
 
 def test_a_hand_group_adds_no_second_wait(tmp_path: Path) -> None:
@@ -211,3 +219,67 @@ def test_read_rows_carry_the_effective_value(tmp_path: Path) -> None:
     other = [r for r in rows if r["id"] not in (BLOCK, LEAF, SIBLING) and not r.get("parent") == BLOCK]
     assert all("ask_person" not in r for r in other)
     assert asm.cluster_view(LEAF)["cluster"].get("ask_person") is True
+
+
+def test_a_plan_written_behind_the_run_is_seen_by_the_prepared_step(tmp_path: Path) -> None:
+    be, asm = make(tmp_path)
+    while asm.card()["phase"] != "floor":
+        assert asm.auto(1)["steps"] == 1
+    assert asm.card()["needs_person"] is False
+    old_id = asm.card()["card_id"]
+    set_field(be, BLOCK, "ask_person", True)  # written without clearing the prepared step
+    card = asm.card()
+    assert card["needs_person"] is True and card["card_id"] != old_id
+    set_field(be, BLOCK, "ask_person", False)
+    assert asm.card()["needs_person"] is False and asm.card()["card_id"] == old_id
+
+
+def test_setting_it_does_not_make_the_group_a_persons_and_a_replace_keeps_it(tmp_path: Path) -> None:
+    be, asm = make(tmp_path)
+    set_field(be, LEAF, "ask_person", True)
+    doc = be.read_plan()
+    assert doc is not None
+    c = next(c for c in doc["clusters"] if c["id"] == LEAF)
+    assert c.get("origin") != "person" and c.get("edited_by") != "human:ui"
+    _, res = edits.apply_ops(
+        doc, [{"op": "set", "cluster": LEAF, "fields": {"note": "x"}}],
+        be.static, be.intent, "agent:t", protect_person=True,
+    )  # fmt: skip
+    assert res[0]["ok"], res  # the planner may still edit the group
+    _, res = edits.apply_ops(
+        doc, [{"op": "set", "cluster": LEAF, "fields": {"ask_person": None}}],
+        be.static, be.intent, "agent:t", protect_person=True,
+    )  # fmt: skip
+    assert res[0]["error"]["code"] == "person_only"
+    be.actor = "agent:t"
+    asm.propose(
+        start="proposal", replace=True, ops=[FAST_PARAMS], expected=plan_of(be).plan_hash, dry_run=False
+    )
+    assert plan_of(be).ask_person_of(LEAF)  # a fresh proposal keeps the flag where the group survives
+
+
+def test_rows_say_the_flag_is_ignored_under_a_hand_group(tmp_path: Path) -> None:
+    be, asm = make(tmp_path)
+    set_field(be, BLOCK, "ask_person", True)
+    set_field(be, LEAF, "placement", "person")
+    _, rows = asm.plan_rows()
+    by = {r["id"]: r for r in rows}
+    assert by[BLOCK].get("ask_person") is True and "ask_person" not in by[LEAF]
+    assert "ask_person" not in asm.cluster_view(LEAF)["cluster"]
+    plan = plan_of(be)
+    assert plan.ask_person_of(LEAF) and not plan.ask_person_active(LEAF)
+
+
+def test_tree_rows_carry_the_value_in_effect(tmp_path: Path) -> None:
+    from copperlint.intent.assembly import tree
+
+    be, _ = make(tmp_path)
+    set_field(be, BLOCK, "ask_person", True)
+    set_field(be, SIBLING, "ask_person", False)
+    set_field(be, LEAF, "placement", "person_inside")
+    doc = be.read_plan()
+    assert doc is not None
+    _, rows = tree.build_tree(doc, be.static, be.facts, held=frozenset(), locked=frozenset())
+    by = {r["id"]: r for r in rows if r["t"] == "c"}
+    assert by[BLOCK].get("ask_person") is True
+    assert "ask_person" not in by[SIBLING] and "ask_person" not in by[LEAF]

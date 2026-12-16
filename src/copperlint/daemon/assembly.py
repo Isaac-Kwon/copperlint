@@ -1174,6 +1174,7 @@ class AssemblyService:
                     key=ng.natural,
                 )
                 accepted = len(ok)
+        edits.keep_ask_person(old, doc)
         restarted = edits.carry_over(old, doc)
         written = False
         if not dry_run:
