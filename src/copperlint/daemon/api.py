@@ -350,7 +350,7 @@ def _board_svg(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
     if side not in ("top", "bottom", "both"):
         raise ServiceError("invalid_arguments", "side must be top, bottom or both")
     width = _int_param(req, "width", 1200, 200, 4000)
-    svg = _sess(s, m).board_svg(side or "both", req.q1("focus"), width)
+    svg = _sess(s, m).board_svg(side or "both", req.q1("focus"), width, req.q1("omit") or None)
     return Response(200, svg.encode("utf-8"), "image/svg+xml; charset=utf-8", csp=SVG_CSP)
 
 

@@ -54,7 +54,7 @@ export function createApi({ fetchImpl = (...a) => fetch(...a), getCsrf = () => n
     history: (sid) => call("GET", `${S(sid)}/history`),
     log: (sid, afterSeq) => call("GET", `${S(sid)}/log${q({ after_seq: afterSeq, limit: 200 })}`),
     mcpSessions: () => call("GET", "/api/v1/mcp-sessions"),
-    boardSvgUrl: (sid, { side = "both", focus, width, v } = {}) => `${S(sid)}/board.svg${q({ side, focus, width, v })}`,
+    boardSvgUrl: (sid, { side = "both", focus, width, v, omit } = {}) => `${S(sid)}/board.svg${q({ side, focus, width, v, omit })}`,
     lint: (sid) => call("POST", `${S(sid)}/lint`),
     select: (sid, body) => call("POST", `${S(sid)}/select`, body),
     pause: (sid) => call("POST", `${S(sid)}/agents/pause`),

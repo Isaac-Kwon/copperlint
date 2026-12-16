@@ -44,6 +44,7 @@ test("urls: filters skip empty values and encode job ids", () => {
   const api = createApi({ fetchImpl: fakeFetch(200, {}) });
   assert.equal(api.boardSvgUrl("s1", { focus: "R:1", width: 640 }), "/api/v1/sessions/s1/board.svg?side=both&focus=R%3A1&width=640");
   assert.equal(api.boardSvgUrl("s1", {}), "/api/v1/sessions/s1/board.svg?side=both");
+  assert.equal(api.boardSvgUrl("s1", { omit: "g1" }), "/api/v1/sessions/s1/board.svg?side=both&omit=g1");
 });
 
 class FakeES {
