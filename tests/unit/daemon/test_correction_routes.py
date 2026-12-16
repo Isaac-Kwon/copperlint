@@ -131,3 +131,41 @@ def test_a_hand_apply_is_logged_and_an_agent_apply_is_not(tmp_path: Path) -> Non
         assert len([e for e in again if e["event"] == "person_move"]) == n
     finally:
         s.close()
+
+
+def test_a_refused_answer_is_not_an_answer_and_a_double_click_writes_one_entry(win: Window) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    rows = _move_until_rows(win)["rows"]
+    hard = next((r for r in rows if r["tier"] == "HARD"), None)
+    if hard is not None:
+        assert (
+            win.post("/corrections/answer", {"row": hard["id"], "answer": "rule_wrong", "by": WHO}).status
+            == 200
+        )
+        again = win.post("/corrections/answer", {"row": hard["id"], "answer": "later", "by": WHO})
+        assert again.status == 200
+    row = next(r for r in rows if r["moved_ids"] and r["id"] != (hard or {}).get("id"))
+    body = {"row": row["id"], "answer": "special", "by": WHO}
+    with ThreadPoolExecutor(2) as ex:
+        got = list(ex.map(lambda _: win.post("/corrections/answer", body).status, range(2)))
+    assert sorted(got) == [200, 409]
+    assert len(_lines(win, "intent_part")) == len(row["moved_ids"])
+
+
+def test_a_failing_capture_never_fails_the_apply(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from copperlint.intent import corrections
+
+    from .hand_support import LEAF, PERSON, draft, hand_session, members, state_hash
+
+    def boom(*_a: Any, **_k: Any) -> Any:
+        raise RuntimeError("capture broke")
+
+    monkeypatch.setattr(corrections, "findings_near", boom)
+    s, _backend, _board = hand_session(tmp_path)
+    try:
+        keys = [r["key"] for r in members(s)]
+        out = s.hand_apply(LEAF, draft(s, keys), state_hash(s), PERSON)
+        assert out["applied"] is True
+    finally:
+        s.close()

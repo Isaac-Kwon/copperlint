@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -1135,7 +1136,15 @@ def _corrections(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
     return Response.json(_corrections_of(_sess(s, m)))
 
 
+_ANSWER_LOCK = threading.Lock()
+
+
 def _correction_answer(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    with _ANSWER_LOCK:  # the check and the write are one step: a double click writes one entry
+        return _correction_answer_locked(s, req, m)
+
+
+def _correction_answer_locked(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
     """A person's one-click answer on a correction row (local only): the rule is wrong here (waive a SOFT
     finding), a special case (keep the moved parts near where they are), or later (nothing is written)."""
     from copperlint.daemon import intent_ui
@@ -1151,7 +1160,8 @@ def _correction_answer(s: DaemonServer, req: Request, m: re.Match[str]) -> Respo
     row = next((r for r in _corrections_of(sess, limit=10**9)["rows"] if r["id"] == rid), None)
     if row is None:
         raise ServiceError("not_found", f"no correction row {rid}", http_status=404)
-    prior = (row.get("answer") or {}).get("answer")
+    last = row.get("answer") or {}
+    prior = None if last.get("refused") else last.get("answer")  # a refused answer is not an answer
     if prior in ("rule_wrong", "special"):
         raise ServiceError("already_answered", f"{rid} is already answered ({prior})", http_status=409)
     out: dict[str, Any] = {"row": rid, "answer": answer, "by": by.strip()}

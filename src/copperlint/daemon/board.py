@@ -4446,8 +4446,8 @@ class BoardSession:
                 findings=found,
                 truncated=truncated,
             )
-        except (KeyError, TypeError, ValueError):  # a capture aid: never breaks the sync it rides on
-            _log.warning("person move: not recorded")
+        except Exception:  # noqa: BLE001  # a capture aid: never breaks the sync it rides on
+            _log.warning("person move: not recorded", exc_info=True)
 
     def corrections(self, files: int = 50, limit: int = 500) -> JsonDict:
         """This board's correction rows, newest first, and the per-rule counts, from the newest ``files``
