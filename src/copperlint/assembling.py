@@ -474,8 +474,11 @@ def _applied(pl: Placement, poses: Mapping[int, Pose]) -> Placement:
 
 def _person_due(prog: Mapping[str, Any], key: str, view: Mapping[str, Any]) -> bool:
     """The step waits for a person: it failed too often, or (``view`` of the prepared step) a region has no
-    room for every part it holds. The card, ``needs_person()`` and ``answer`` all ask this."""
+    room for every part it holds, or its cluster asks for a person (``ask_person``, set on the floor step's
+    view). The card, ``needs_person()`` and ``answer`` all ask this."""
     if key.startswith("ha:"):  # a hand group is the person's: no model, policy or chat answers its card
+        return True
+    if key.startswith("fl:") and view.get("ask_person"):  # a breakpoint: only the floor step stops
         return True
     return int(prog["fails"].get(key, 0)) >= NEEDS_PERSON_FAILS or bool(view.get("region_full"))
 
@@ -1107,6 +1110,9 @@ class Assembler:
         elif phase == "fl":
             assert c is not None
             prep = self._prepare_floor(ctx, c, step_id, n, seed)
+            # a breakpoint a person set; a group a person places already waits at its hand card
+            if ctx.plan.ask_person_of(c.id) and ctx.plan.placement_of(c.id) == "ai":
+                prep.view["ask_person"] = True
         elif phase == "ha":
             assert c is not None
             prep = self._prepare_hand(ctx, c, step_id, n)
@@ -2941,6 +2947,8 @@ class Assembler:
                 row: dict[str, Any] = {"id": c.id, "eff": plan.placement_of(c.id)}
                 if c.placement is not None:
                     row["placement"] = c.placement
+                if plan.ask_person_of(c.id):
+                    row["ask_person"] = True
                 root = hand.hand_root_of(plan, c.id)
                 if root is not None:
                     row["root"] = root
@@ -3249,6 +3257,8 @@ class Assembler:
                          })  # fmt: skip
             if c.placement is not None:  # written only when set: plans without it read as before
                 rows[-1]["placement"] = c.placement
+            if plan.ask_person_of(c.id):  # the value in effect, written only when true
+                rows[-1]["ask_person"] = True
         head = {
             "plan_path": self.backend.plan_path(), "plan_hash": plan.plan_hash, "state_hash": ctx.snap.state_hash,  # noqa: E501
             "counts": self._counts(plan), "review": plan.review, "changed": ctx.doc.get("changed"),
@@ -3274,7 +3284,8 @@ class Assembler:
         return {
             "kind": "cluster", "plan_hash": ctx.plan.plan_hash, "state_hash": ctx.snap.state_hash,
             "cluster": {"id": c.id, "label": c.label, "kind": c.kind, "domain": c.domain, "parent": c.parent,
-                        "status": c.status, "order": c.order, "region": c.region, "note": c.note, "origin": c.origin},  # noqa: E501
+                        "status": c.status, "order": c.order, "region": c.region, "note": c.note, "origin": c.origin,  # noqa: E501
+                        **({"ask_person": True} if ctx.plan.ask_person_of(c.id) else {})},
             "members": members, "ties_lost": [], "body": body,
         }  # fmt: skip
 

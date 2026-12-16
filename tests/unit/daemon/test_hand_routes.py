@@ -437,3 +437,34 @@ def test_a_suggestion_cannot_be_applied_after_the_group_is_done(hs: BoardSession
     hs.hand_apply(LEAF, draft(hs, keys_of(hs)), state_hash(hs), PERSON)
     hs.hand_done({"cluster": LEAF, "anyway": True}, PERSON)
     raises("hand_scope", hs.apply_place_preview, job, state_hash(hs), PERSON)
+
+
+# ---- the ask_person breakpoint over the session ------------------------------------------------------
+
+
+def test_an_agent_cannot_set_ask_person_but_a_person_can(hs: BoardSession) -> None:
+    ops = [{"op": "set", "cluster": BLOCK, "fields": {"ask_person": True}}]
+    raises("person_only", hs.propose_assembly, {"ops": ops}, AGENT)
+    assert hs.propose_assembly({"ops": ops}, PERSON)["written"]
+
+
+def test_an_agent_answer_on_a_stopped_floor_step_is_a_409(tmp_path: Path) -> None:
+    s, _be, _board = hand_session(tmp_path, placement=None)
+    try:
+        ops = [{"op": "set", "cluster": BLOCK, "fields": {"ask_person": True}}]
+        assert s.propose_assembly({"ops": ops}, PERSON)["written"]
+        res = s.assembly_step({"answer": "auto", "max_steps": 50}, AGENT, "model")
+        end = time.monotonic() + 240
+        job = res.get("job")
+        while job and s.job(job)["status"] in ("queued", "running") and time.monotonic() < end:
+            time.sleep(0.2)
+        card = s.get_assembly("card", None, None, AGENT)
+        while card.get("status") == "preparing":
+            time.sleep(0.2)
+            card = s.get_assembly("card", None, None, AGENT)
+        assert str(card.get("step_id", "")).startswith("fl:") and card["needs_person"] is True
+        args = {"answer": "skip", "step_id": card["step_id"], "expected_card": card.get("card_id")}
+        raises("needs_person", s.assembly_step, args, AGENT, "model")
+        assert s.get_assembly("card", None, None, AGENT)["step_id"] == card["step_id"]
+    finally:
+        s.close()
