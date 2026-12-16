@@ -18,11 +18,12 @@ import numpy as np
 from numpy.typing import NDArray
 
 from copperlint import _native as native
-from copperlint.core.geometry import area2, overlap_area
+from copperlint.core.geometry import overlap_area
 from copperlint.core.model import Polygon
 from copperlint.core.units import mm_to_nm
 from copperlint.rules.base import Move
 from copperlint.rules.builtin._canopy import free_span, is_through_hole
+from copperlint.rules.builtin._courtyard import courtyard_area, is_stand_in
 from copperlint.rules.builtin._parts import has_nets, is_mounting_hole, is_overlap_exempt
 from copperlint.rules.builtin.hard_keepout import area_sides
 from copperlint.solver.evaluate import HardFindings
@@ -73,6 +74,10 @@ class Tolerance:
     tol: int
     tol_tht: int
     hole: NDArray[np.bool_]
+    standin: NDArray[np.bool_] | None = None
+    """Rows whose courtyard is the stand-in made of their pads (see ``stand_in_courtyard``)."""
+    tol_standin: int = 0
+    """Penetration below which a pair of one stand-in and one real courtyard is noise."""
 
     def lax(self, row: int) -> NDArray[np.bool_]:
         """Rows the filter must not let block ``row`` (and that ``row`` must not be blocked by)."""
@@ -85,6 +90,13 @@ class Tolerance:
 
     def margin(self, row: int) -> NDArray[np.int64]:
         """Per other row, the box penetration (nm) below which an overlap with ``row`` is noise."""
+        si = self.standin
+        if si is not None and si.any():
+            both = si == bool(si[row])  # same kind: plain limit; one stand-in only: its own, never lower
+            base = np.where(both, self.tol, max(self.tol, self.tol_standin)).astype(np.int64)  # pyright: ignore[reportUnknownMemberType]
+            if self.tht[row] and not si[row]:
+                return np.where(self.tht & ~si, max(self.tol, self.tol_tht), base).astype(np.int64)  # pyright: ignore[reportUnknownMemberType]
+            return base
         if self.tht[row]:
             return np.where(self.tht, self.tol_tht, self.tol).astype(np.int64)  # pyright: ignore[reportUnknownMemberType]
         return np.full(len(self.tht), self.tol, dtype=np.int64)
@@ -105,13 +117,15 @@ def tolerance(obj: Objective) -> Tolerance:
         ),
         np.array(tht, dtype=np.bool_),
         np.array(
-            [sum(abs(area2(c)) for c in (*fp.courtyard_mount, *fp.courtyard_opposite)) // 2 for fp in fps],
+            [courtyard_area(fp) for fp in fps],
             dtype=np.int64,
         ),
         obj.param("HARD-OVERLAP", "stack_size_ratio", 0.5),
         tol,
         max(tol, mm_to_nm(obj.param("HARD-OVERLAP", "min_penetration_tht_mm", 1.0))),
         np.array(hole, dtype=np.bool_),
+        np.array([is_stand_in(fp) for fp in fps], dtype=np.bool_),
+        mm_to_nm(obj.param("HARD-OVERLAP", "min_penetration_stand_in_mm", 0.25)),
     )
 
 

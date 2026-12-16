@@ -31,6 +31,7 @@ from copperlint.core.geometry import point_locator, point_to_board, to_board
 from copperlint.core.model import BoardStatic, Placement, Point
 from copperlint.core.units import FULL_TURN_MDEG, KERNEL_LIMIT_NM, deg_to_mdeg, div_round, mm_to_nm
 from copperlint.rules.base import Move
+from copperlint.rules.builtin._courtyard import has_courtyard, stand_in_courtyard
 from copperlint.rules.builtin._intent import approved
 from copperlint.rules.builtin.dfa_space import FAB_VALUE as DFA_FAB_VALUE
 from copperlint.rules.builtin.dfa_space import PARAMS as DFA_PARAMS
@@ -268,17 +269,8 @@ def _rel_box(static: BoardStatic, row: int, rot: int, side: int) -> Box:
     """Bounding box of the row's mount-side courtyard (else its pads, else its origin) for a footprint at
     the origin with ``rot`` / ``side``. A placed box is this box translated by the pose (exact)."""
     fp = static.footprints[row]
-    pts: list[np.ndarray[Any, Any]] = [to_board(p.pts, 0, 0, rot, side) for p in fp.courtyard_mount]
-    if not pts and fp.pads:
-        corners: list[tuple[int, int]] = []
-        for pad in fp.pads:
-            hw, hh = pad.size[0] // 2, pad.size[1] // 2
-            corners += [
-                point_to_board((pad.at[0] + sx * hw, pad.at[1] + sy * hh), 0, 0, rot, side)
-                for sx in (-1, 1)
-                for sy in (-1, 1)
-            ]
-        pts = [np.array(corners, dtype=np.int64)]
+    polys = fp.courtyard_mount if has_courtyard(fp) else stand_in_courtyard(fp)
+    pts: list[np.ndarray[Any, Any]] = [to_board(p.pts, 0, 0, rot, side) for p in polys]
     if not pts:
         return (0, 0, 0, 0)
     allp = np.concatenate(pts)  # pyright: ignore[reportUnknownMemberType]
@@ -289,7 +281,7 @@ def _rel_extremes(static: BoardStatic, row: int, rot: int, side: int) -> tuple[B
     """Bounding box of both courtyards (mount and opposite side) of a footprint at the origin, and the
     courtyard vertices realising its four sides. None without any courtyard."""
     fp = static.footprints[row]
-    polys = (*fp.courtyard_mount, *fp.courtyard_opposite)
+    polys = (*(fp.courtyard_mount if has_courtyard(fp) else stand_in_courtyard(fp)), *fp.courtyard_opposite)
     if not polys:
         return None
     allp = np.concatenate([to_board(p.pts, 0, 0, rot, side) for p in polys])  # pyright: ignore[reportUnknownMemberType]

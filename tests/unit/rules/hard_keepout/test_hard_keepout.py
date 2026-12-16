@@ -11,7 +11,7 @@ from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
 import copperlint.rules.builtin  # noqa: F401  (registers the rules)
-from copperlint.core.model import RuleArea
+from copperlint.core.model import Routing, RuleArea
 from copperlint.rules.base import Move, RuleContext
 from copperlint.rules.builtin.hard_keepout import HardKeepout, area_sides
 from copperlint.rules.engine import lint_body
@@ -92,11 +92,20 @@ def test_contained_courtyard_magnitude_is_the_way_out() -> None:
     assert v.measured == MM * MM and v.magnitude == MM
 
 
-def test_missing_courtyard_is_unknown_and_not_checked() -> None:
-    p = Part("A", x=5 * MM, y=5 * MM, no_courtyard=True, pads=(smd_pad("1", 0, 0),))
+def test_part_without_courtyard_or_pads_is_unknown_and_not_checked() -> None:
+    p = Part("A", x=5 * MM, y=5 * MM, no_courtyard=True)
     static, placement, _ = build([p], areas=[area()])
     vs, ctx = run(RULE, static, placement)
     assert vs == [] and [(u.kind, u.refs) for u in ctx.unknowns] == [("courtyard_missing", ("A",))]
+    assert RULE.instance_counts(static, placement, Routing(), {}, ctx, vs)[0] == 0
+
+
+def test_stand_in_courtyard_is_checked_against_a_footprints_keepout() -> None:
+    p = Part("A", x=5 * MM, y=5 * MM, no_courtyard=True, pads=(smd_pad("1", 0, 0),))
+    static, placement, _ = build([p], areas=[area()])
+    vs, ctx = run(RULE, static, placement)
+    assert [v.discriminator for v in vs] == ["KO/top/fp"] and not ctx.unknowns
+    assert RULE.instance_counts(static, placement, Routing(), {}, ctx, vs)[0] == 1
 
 
 def test_area_named_after_its_own_footprint_is_exempt() -> None:

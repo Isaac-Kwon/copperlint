@@ -17,6 +17,7 @@ from numpy.typing import NDArray
 
 from copperlint import _native
 from copperlint.core.geometry import (
+    area2,
     overlap_area,
     pad_box_on_board,
     pad_polygon_on_board,
@@ -233,6 +234,32 @@ def has_courtyard(fp: Footprint) -> bool:
     return bool(fp.courtyard_mount or fp.courtyard_opposite)
 
 
+def is_stand_in(fp: Footprint) -> bool:
+    """True when ``fp`` has pads but no courtyard on either side, so its pads stand in for the body."""
+    return bool(fp.pads) and not has_courtyard(fp)
+
+
+def stand_in_courtyard(fp: Footprint) -> tuple[Polygon, ...]:
+    """Stand-in courtyard of a part with pads and no courtyard: one pad bounding rectangle per pad (non-plated
+    holes included), around the footprint origin on the mount side, sorted by their points. ``()`` for a
+    part that has a courtyard or no pads.
+
+    Heuristic, not a standard: the pads stand in for the body, so a part can sit under a body that lies
+    between its pins. Pure and deterministic; int nm.
+    """
+    if not is_stand_in(fp):
+        return ()
+    polys = [pad_box_on_board(p, 0, 0, 0, 0) for p in fp.pads]
+    polys.sort(key=lambda q: tuple(int(v) for v in q.pts.ravel()))
+    return tuple(polys)
+
+
+def courtyard_area(fp: Footprint) -> int:
+    """Summed courtyard area (nm2, both sides) of ``fp``, its stand-in counted when it has no courtyard."""
+    polys = (*fp.courtyard_mount, *fp.courtyard_opposite, *stand_in_courtyard(fp))
+    return sum(abs(area2(c)) for c in polys) // 2
+
+
 def pad_copper_sides(pad: Pad, side: int) -> tuple[int, ...]:
     """Board sides (0 top, 1 bottom) whose outer copper layer the pad occupies.
 
@@ -255,8 +282,10 @@ def pad_copper_sides(pad: Pad, side: int) -> tuple[int, ...]:
 class ShapeCache:
     """Shapes of every footprint row per ``(rot, side)``, built on first use. Memoisation only."""
 
-    def __init__(self, static: BoardStatic) -> None:
+    def __init__(self, static: BoardStatic, stand_in: bool = False) -> None:
         self.static = static
+        self.stand_in = stand_in
+        """Give a part with pads and no courtyard its stand-in courtyard (mount side)."""
         self._rel: dict[tuple[int, int, int], RelShape] = {}
         self._pads: dict[tuple[int, int, int], tuple[tuple[tuple[int, ...], Rel], ...]] = {}
         self._outlines: dict[tuple[int, int, int], tuple[tuple[tuple[int, ...], Rel], ...]] = {}
@@ -271,7 +300,10 @@ class ShapeCache:
             def conv(polys: tuple[Polygon, ...]) -> tuple[Rel, ...]:
                 return tuple(Rel(to_board(p.pts, 0, 0, rot, side)) for p in polys)
 
-            mount, opposite = conv(fp.courtyard_mount), conv(fp.courtyard_opposite)
+            mount_polys = fp.courtyard_mount
+            if self.stand_in and not has_courtyard(fp):
+                mount_polys = stand_in_courtyard(fp)
+            mount, opposite = conv(mount_polys), conv(fp.courtyard_opposite)
             hit = RelShape(opposite, mount) if side == int(Side.BOTTOM) else RelShape(mount, opposite)
             self._rel[key] = hit
         return hit
