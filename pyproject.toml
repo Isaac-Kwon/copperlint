@@ -84,7 +84,7 @@ strict = [
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 markers = [
-    "kicad: needs kicad-cli on PATH",
+    "kicad: needs kicad-cli on PATH; run it without -n (pytest-xdist), kicad-cli DRC tests time out in parallel",
     "bench: performance benchmarks",
     "live: needs a running KiCad with IPC enabled",
     "interop: needs the official MCP Python SDK installed (dev only, not a dependency)",
