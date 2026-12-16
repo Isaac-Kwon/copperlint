@@ -262,7 +262,7 @@ class FakeBoard:
             **getattr(self, "extra_facts", {}),
         }
 
-    def board_svg(self, side: str, focus: str | None, width: int) -> str:
+    def board_svg(self, side: str, focus: str | None, width: int, omit: str | None = None) -> str:
         return "<svg/>"
 
     def board_meta(self, side: str, shapes: str | None = None) -> JsonDict:

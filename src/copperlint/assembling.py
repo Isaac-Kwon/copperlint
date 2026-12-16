@@ -3003,6 +3003,8 @@ class Assembler:
             val = (fp.field("Value") or "").strip()
             if val and val != "~":
                 m["value"] = val
+            if not compact and fp.package_class:
+                m["pkg"] = fp.package_class
             if r in held:
                 m["held"] = True
             if r in fixed:
@@ -3050,6 +3052,38 @@ class Assembler:
                                    round(nm_to_mm(pad_center_on_board(p, *_pose(pl, r), int(pl.side[r]))[1] + snap.static.origin[1]), 3)]  # noqa: E501
                                   for r, p in pads]  # fmt: skip
             out_rows.append(n)
+        if not compact:  # window only: the pane draws these, an MCP page stays small
+            net_i = {n: i for i, n in enumerate(sorted(by_net))}
+            for m, r in zip(out_rows, mine, strict=False):
+                fp = fps[r]
+                court = fp.courtyard_mount[0].pts if fp.courtyard_mount else ()
+                m["geom"] = {
+                    "court_mm": [[nm_to_mm(int(a)), nm_to_mm(int(b))] for a, b in court],
+                    "pads": [
+                        [p.number, nm_to_mm(p.at[0]), nm_to_mm(p.at[1]), nm_to_mm(p.size[0]),
+                         nm_to_mm(p.size[1]), p.angle / 1000, net_i.get(p.net, -1) if p.net else -1]
+                        for p in fp.pads
+                    ],
+                }  # fmt: skip
+            head["findings"] = [{**f, "tier": "HARD"} for f in head["findings"]]
+            ox, oy = snap.static.origin
+
+            def box_mm(x0: int, y0: int, x1: int, y1: int) -> list[float]:
+                return [
+                    round(nm_to_mm(v + o), 3) for v, o in zip((x0, y0, x1, y1), (ox, oy, ox, oy), strict=True)
+                ]
+
+            reg = self._region_polygon(ctx, plan.region_of(cid))
+            if reg is not None and len(reg.polygon.pts):
+                pts = reg.polygon.pts
+                head["region_box_mm"] = box_mm(
+                    int(pts[:, 0].min()), int(pts[:, 1].min()), int(pts[:, 0].max()), int(pts[:, 1].max())
+                )
+            body = ((prog or {}).get("bodies") or {}).get(cid)
+            brows = [snap.static.index[k] for k in (body or {}).get("rel", ()) if k in snap.static.index]
+            if brows:
+                bx = body_box(shapes, {r: int(pl.side[r]) for r in brows}, {r: _pose(pl, r) for r in brows})
+                head["slot_box_mm"] = box_mm(*bx)
         head["rows"] = out_rows
         return head
 

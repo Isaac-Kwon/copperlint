@@ -368,7 +368,7 @@ export function mountPane(container, opts) {
       const k = m.key ?? m.sid;
       const o = el("button", {
         type: "button", role: "option", class: "hand-bin-item", "aria-selected": String(S.picked.has(k)),
-        text: [m.ref, m.value, pkg.get(k)].filter(Boolean).join("  "),
+        text: [m.ref, m.value, m.pkg ?? pkg.get(k)].filter(Boolean).join("  "),
       });
       o.addEventListener("click", () => pick(k));
       bin.append(o);
@@ -476,11 +476,11 @@ export function mountPane(container, opts) {
       S.meta = meta;
       S.shapes = shapes;
       if (initial || !S.base || S.base.cid !== cid) S.base = { cid, hard: detail.local?.hard ?? 0, soft: detail.local?.soft ?? 0 };
-      const key = `${sid}|${sideNow}|${(detail.state_hash ?? "").slice(0, 12)}`;
+      const key = `${sid}|${cid}|${sideNow}|${(detail.state_hash ?? "").slice(0, 12)}`;
       if (key !== S.sidKey) {
         S.sidKey = key;
         S.side = sideNow;
-        img.src = opts.api.boardSvgUrl(sid, { side: sideNow, width: 1400, v: (detail.state_hash ?? "").slice(0, 12) });
+        img.src = opts.api.boardSvgUrl(sid, { side: sideNow, width: 1400, v: (detail.state_hash ?? "").slice(0, 12), omit: cid });
       }
       S.lastAt = Date.now();
     } catch (e) {
