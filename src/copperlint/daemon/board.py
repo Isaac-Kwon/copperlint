@@ -84,6 +84,7 @@ from copperlint.daemon.views import (
     violation_diff,
 )
 from copperlint.daemon.watcher import Backoff, BoxWatch, Debouncer, placement_interval
+from copperlint.intent import corrections
 from copperlint.intent.found import found_placement
 from copperlint.io.kicad_file.reader import ReadError, ReadResult, parse_board
 from copperlint.rules.base import Move, holds_routing
@@ -3855,7 +3856,11 @@ class BoardSession:
 
         def run(expected: str | None) -> JsonDict:
             self._check_write(actor)
-            return self._apply(actions, f"hand {cid}", expected, False, actor, False, None, hand=held)
+            was = (self._live, self._report.get("body"))
+            out = self._apply(actions, f"hand {cid}", expected, False, actor, False, None, hand=held)
+            if out.get("applied"):
+                self._note_person_move("hand", actor, *was)
+            return out
 
         # never queued: a retry would skip the state check and the scope guard, so a busy KiCad is refused
         out = self._call(lambda: run(expected_state_hash), HUMAN_PRIORITY)
@@ -4386,6 +4391,7 @@ class BoardSession:
         if uuids != {fp.fp_uuid for fp in self._static.footprints}:
             self._maybe_reread_for_uuids(uuids)
         before = self._live
+        before_body = self._report.get("body") if self._report else None
         held_before = self._session.held()
         rep = self._session.sync()
         if rep.revert_to is not None:
@@ -4402,7 +4408,75 @@ class BoardSession:
         self._update_current(
             current, source="revert" if rep.revert_to is not None else "user", provisional_from=before
         )
+        if rep.user_moved and not rep.bulk and rep.revert_to is None:
+            self._note_person_move("kicad", "human", before, before_body)
         self._schedule_overlay_refresh()
+
+    def _note_person_move(
+        self, via: str, actor: str, before: LiveState | None, before_body: Mapping[str, Any] | None
+    ) -> None:
+        """A person's move (seen by sync, or the Hand tab's Apply) and the findings near it, one log line;
+        nothing when none are near. Local only: read back by ``corrections``."""
+        live = self._live
+        if self._log is None or before is None or before_body is None or live is None or not self._report:
+            return
+        try:
+            old, new = before.by_uuid(), live.by_uuid()
+            keys = {fp.fp_uuid: fp.key for fp in self._static.footprints}
+            refs = {fp.fp_uuid: fp.ref for fp in self._static.footprints}
+            moved: dict[str, tuple[tuple[int, int], tuple[int, int]]] = {}
+            for u, a in old.items():
+                b = new.get(u)
+                if b is not None and u in keys and (a.x, a.y, a.rot, a.side) != (b.x, b.y, b.rot, b.side):
+                    moved[keys[u]] = ((a.x, a.y), (b.x, b.y))
+            if not moved:
+                return
+            found, truncated = corrections.findings_near(before_body, self._report["body"], moved)
+            if not found:
+                return
+            by_key = {keys[u]: refs[u] for u in keys}
+            self._log.append(
+                "person_move",
+                via=via,
+                actor=actor,
+                ids=sorted(moved),
+                refs=sorted((by_key[k] for k in moved), key=natural_key),
+                hash_before=before_body.get("state_hash"),
+                hash_after=self._report["body"]["state_hash"],
+                findings=found,
+                truncated=truncated,
+            )
+        except (KeyError, TypeError, ValueError):  # a capture aid: never breaks the sync it rides on
+            _log.warning("person move: not recorded")
+
+    def corrections(self, files: int = 50, limit: int = 500) -> JsonDict:
+        """This board's correction rows, newest first, and the per-rule counts, from the newest ``files``
+        session logs of this board. Bad lines are skipped."""
+        if self._log is None:
+            raise ServiceError("unavailable", "no session log")
+        paths = sorted(self._log.path.parent.glob("*.jsonl"), key=lambda p: p.stem)[-files:]
+        read: list[tuple[str, list[dict[str, Any]]]] = []
+        for path in paths:
+            recs: list[dict[str, Any]] = []
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    for line in fh:
+                        try:
+                            rec = json.loads(line)
+                        except ValueError:
+                            continue
+                        if isinstance(rec, dict):
+                            recs.append(rec)
+            except OSError:
+                continue
+            read.append((path.stem, recs))
+        found, near = corrections.scan(read)
+        return {
+            "rows": found[:limit],
+            "by_rule": corrections.by_rule(found, near),
+            "files": len(read),
+            "truncated": len(found) > limit,
+        }
 
     def _on_revert(self, cp: Checkpoint) -> None:
         assert self._session is not None

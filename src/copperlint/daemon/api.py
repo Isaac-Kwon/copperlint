@@ -1126,6 +1126,103 @@ def _intent_waive(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
     return Response.json(sess.write_intent(write))
 
 
+def _corrections_of(sess: Any, limit: int = 500) -> dict[str, Any]:
+    """The session's correction rows (a board session only; the service protocol stays as it is)."""
+    return sess.corrections(limit=limit)
+
+
+def _corrections(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    return Response.json(_corrections_of(_sess(s, m)))
+
+
+def _correction_answer(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    """A person's one-click answer on a correction row (local only): the rule is wrong here (waive a SOFT
+    finding), a special case (keep the moved parts near where they are), or later (nothing is written)."""
+    from copperlint.daemon import intent_ui
+    from copperlint.intent.corrections import ANSWERS
+
+    doc = req.json_object()
+    sess = _sess(s, m)
+    answer, by, rid = doc.get("answer"), doc.get("by"), doc.get("row")
+    if answer not in ANSWERS:
+        raise ServiceError("invalid_arguments", f"answer must be one of {', '.join(ANSWERS)}")
+    if not isinstance(by, str) or not by.strip():
+        raise ServiceError("invalid_arguments", "by must name the person")
+    row = next((r for r in _corrections_of(sess, limit=10**9)["rows"] if r["id"] == rid), None)
+    if row is None:
+        raise ServiceError("not_found", f"no correction row {rid}", http_status=404)
+    prior = (row.get("answer") or {}).get("answer")
+    if prior in ("rule_wrong", "special"):
+        raise ServiceError("already_answered", f"{rid} is already answered ({prior})", http_status=409)
+    out: dict[str, Any] = {"row": rid, "answer": answer, "by": by.strip()}
+    refused: tuple[str, str] | None = None
+    entries: list[str] = []
+    if answer == "rule_wrong" and row["tier"] == "HARD":
+        refused = ("hard", "a HARD finding cannot be waived")
+        out["allowable"] = intent_ui._catalog_allowance(str(row["rule"])) is not None  # noqa: SLF001
+    elif answer == "rule_wrong":
+        reason = doc.get("reason")
+        if not isinstance(reason, str) or not reason.strip():
+            reason = f"moved {', '.join(row['refs'])} against {row['rule']} on purpose (correction {rid})"
+
+        def waive() -> dict[str, Any]:
+            res = intent_ui.waive(
+                sess.planner_inputs(), {"violation": row["violation"], "by": by, "reason": reason}
+            )
+            _wrote_intent(s, m, res["path"])
+            sess.note_person(
+                "intent_waive", actor=ACTOR, name=res["by"], refs=res["refs"], violation=row["violation"]
+            )
+            return res
+
+        try:
+            entries = sess.write_intent(waive)["refs"]
+        except ServiceError as exc:
+            if exc.code not in ("intent_refused", "unknown_violation"):
+                raise
+            refused = (exc.code, exc.message)
+    elif answer == "special":
+        poses: list[dict[str, Any]] = []
+        for pid in row["moved_ids"]:
+            try:
+                poses.append(sess.part_pose(pid))
+            except ServiceError:
+                refused = ("unknown_component", f"{pid} is no longer on the board")
+        if not poses and refused is None:
+            refused = ("no_part", "the finding names no moved part")
+
+        def keep() -> dict[str, Any]:
+            done: list[str] = []
+            for pose in poses:
+                res = intent_ui.part_entry(
+                    sess.planner_inputs(), "keep_near_here", {"radius_mm": 5}, pose, by
+                )
+                _wrote_intent(s, m, res["path"])
+                sess.note_person(
+                    "intent_part", actor=ACTOR, name=res["by"], refs=res["refs"], part=pose["ref"]
+                )
+                done += res["refs"]
+            return {"refs": done}
+
+        if poses:
+            try:
+                entries = sess.write_intent(keep)["refs"]
+            except ServiceError as exc:
+                if exc.code != "intent_refused":
+                    raise
+                refused = (exc.code, exc.message)
+    fields: dict[str, Any] = {"row": rid, "answer": answer, "by": out["by"]}
+    if entries:
+        fields["entries"] = entries
+        out["entries"] = entries
+    if refused is not None:
+        fields["refused"] = refused[0]
+        out["refused"] = refused[0]
+        out["message"] = refused[1]
+    sess.note_person("correction_answer", **fields)
+    return Response.json(out)
+
+
 def _intent_allowable(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
     from copperlint.daemon import intent_ui
 
@@ -1539,6 +1636,8 @@ ROUTES: tuple[Route, ...] = (
     _r("POST", S + "/fix/apply", _fix_apply, "window"),
     _r("GET", S + "/intent/allowable", _intent_allowable, "window"),
     _r("POST", S + "/intent/waive", _intent_waive, "window"),
+    _r("GET", S + "/corrections", _corrections, "window"),
+    _r("POST", S + "/corrections/answer", _correction_answer, "window"),
     _r("POST", S + "/intent/part", _intent_part, "window"),
     _r("POST", S + "/intent/allow", _intent_allow, "window"),
     _r("POST", S + "/checkpoints/{job}", _checkpoint),

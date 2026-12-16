@@ -1,0 +1,133 @@
+"""Correction capture over a real board session: a person's move in KiCad is logged with the findings near
+it; rows and one-click answers stay in the board's session logs; only the window may ask or answer."""
+
+from __future__ import annotations
+
+import json
+import time
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from copperlint.daemon.errors import ServiceError
+
+from .test_window_tools import Window, win
+
+__all__ = ["win"]
+
+WHO = "A. Designer"
+
+
+def _lines(w: Window, event: str) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for p in (w.run.daemon.paths.data_dir / "sessions").glob("*/*.jsonl"):
+        out += [r for r in map(json.loads, p.read_text(encoding="utf-8").splitlines()) if r["event"] == event]
+    return out
+
+
+def _move_until_rows(w: Window) -> dict[str, Any]:
+    for fp in w.backend.footprints():
+        if fp.locked:
+            continue
+        w.backend.user_edit(fp.uuid, x=fp.x + 6_000_000)
+        end = time.monotonic() + 3
+        while time.monotonic() < end:
+            got = w.get("/corrections").json()
+            if got["rows"]:
+                return got
+            time.sleep(0.2)
+    raise AssertionError("no correction row appeared")
+
+
+def test_a_move_in_kicad_makes_a_row_and_only_the_window_may_read_it(win: Window) -> None:
+    assert win.get("/corrections").json()["rows"] == []
+    got = _move_until_rows(win)
+    row = got["rows"][0]
+    assert row["heuristic"] is True and row["answer"] is None and row["id"].count(":") >= 2
+    assert got["by_rule"][row["rule"]]["against"] >= 1 and got["files"] == 1 and got["truncated"] is False
+    ev = _lines(win, "person_move")
+    assert (
+        ev and ev[0]["via"] == "kicad" and ev[0]["findings"] and ev[0]["hash_before"] != ev[0]["hash_after"]
+    )
+    token = win.run.request("GET", win.url("/corrections"))  # the daemon token alone (an MCP caller)
+    assert token.status == 403
+    assert (
+        win.agent_post("/corrections/answer", {"row": row["id"], "answer": "later", "by": WHO}).status == 403
+    )
+
+
+def test_answers_are_checked_and_later_writes_nothing(win: Window) -> None:
+    rid = _move_until_rows(win)["rows"][0]["id"]
+    sig = win.intent.read_bytes() if win.intent.exists() else None
+    bad = win.post("/corrections/answer", {"row": rid, "answer": "maybe", "by": WHO})
+    assert bad.status == 400 and bad.json()["error"]["code"] == "invalid_arguments"
+    miss = win.post("/corrections/answer", {"row": "x:1:y", "answer": "later", "by": WHO})
+    assert miss.status == 404 and miss.json()["error"]["code"] == "not_found"
+    assert win.post("/corrections/answer", {"row": rid, "answer": "later", "by": WHO}).status == 200
+    assert (
+        win.post("/corrections/answer", {"row": rid, "answer": "later", "by": WHO}).status == 200
+    )  # replaceable
+    assert (win.intent.read_bytes() if win.intent.exists() else None) == sig
+    row = next(r for r in win.get("/corrections").json()["rows"] if r["id"] == rid)
+    assert row["answer"]["answer"] == "later"
+    assert win.get("/corrections").json()["by_rule"][row["rule"]]["later"] == 1
+
+
+def test_special_case_keeps_the_moved_part_near_and_is_answered_once(win: Window) -> None:
+    rows = _move_until_rows(win)["rows"]
+    row = next((r for r in rows if r["moved_ids"]), None)
+    assert row is not None
+    r = win.post("/corrections/answer", {"row": row["id"], "answer": "special", "by": WHO})
+    assert r.status == 200, r.body
+    out = r.json()
+    assert len(out["entries"]) == len(row["moved_ids"]) and "refused" not in out
+    assert all(e.startswith("constraints/") for e in out["entries"])
+    assert _lines(win, "intent_part") and _lines(win, "correction_answer")[0]["entries"] == out["entries"]
+    again = win.post("/corrections/answer", {"row": row["id"], "answer": "rule_wrong", "by": WHO})
+    assert again.status == 409 and again.json()["error"]["code"] == "already_answered"
+
+
+def test_rule_wrong_waives_a_soft_row_or_refuses_without_writing(win: Window) -> None:
+    rows = _move_until_rows(win)["rows"]
+    for row in rows:
+        r = win.post("/corrections/answer", {"row": row["id"], "answer": "rule_wrong", "by": WHO})
+        assert r.status == 200, r.body
+        out = r.json()
+        if row["tier"] == "HARD":
+            assert out["refused"] == "hard" and "allowable" in out
+        else:
+            assert bool(out.get("entries")) != bool(out.get("refused"))  # one or the other, never both
+        assert _lines(win, "correction_answer")[-1]["row"] == row["id"]
+
+
+def test_a_hand_apply_is_logged_and_an_agent_apply_is_not(tmp_path: Path) -> None:
+    from .hand_support import AGENT, LEAF, PERSON, draft, hand_session, members, state_hash
+
+    s, _backend, _board = hand_session(tmp_path)
+    try:
+        log = s._log  # pyright: ignore[reportPrivateUsage]
+        assert log is not None
+        keys = [r["key"] for r in members(s)]
+        s.hand_apply(LEAF, draft(s, keys), state_hash(s), PERSON)
+        events = [json.loads(x) for x in log.path.read_text(encoding="utf-8").splitlines()]
+        moves = [e for e in events if e["event"] == "person_move"]
+        assert (
+            moves and moves[0]["via"] == "hand" and moves[0]["findings"] and set(moves[0]["ids"]) <= set(keys)
+        )
+        rows = s.corrections()["rows"]
+        assert all(r["via"] == "hand" for r in rows)
+        # a coding agent's commit makes none
+        n = len(moves)
+        with pytest.raises(ServiceError):  # the group is the person's: an agent's step is refused, logs none
+            s.apply(
+                [{"tool": "move_to", "args": {"id": keys[0], "x_mm": 5, "y_mm": 5, "rot_deg": 0}}],
+                None,
+                None,
+                True,
+                AGENT,
+            )
+        again = [json.loads(x) for x in log.path.read_text(encoding="utf-8").splitlines()]
+        assert len([e for e in again if e["event"] == "person_move"]) == n
+    finally:
+        s.close()
