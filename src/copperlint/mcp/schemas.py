@@ -751,7 +751,7 @@ TOOLS: tuple[ToolDef, ...] = (
         "legalise_failed (+ refs) and the violation diff. A bad action, or one raising HARD without "
         "allow_hard_increase, is refused and nothing runs. Outside a transaction it is its own, through the "
         "HARD gate. Result: applied, txn_state, state_hash_after and score_after (the board now), "
-        "predicted. Pass expected_state_hash from your last read.",
+        "predicted. Pass expected_state_hash from your last read. Hand parts: hand_group.",
         _in(
             {
                 **_ACTION_INPUT,
@@ -835,7 +835,7 @@ TOOLS: tuple[ToolDef, ...] = (
                 "ids": arr(ref("cid"), maxItems=50),
                 "violation_id": ref("violationId"),
                 "cluster": ref("clusterId"),
-                "sheet": {"type": "string", "minLength": 1, "maxLength": 8},
+                "sheet": {"type": "string", "minLength": 1, "maxLength": 200},
                 "zoom": {"type": "boolean", "default": True},
             },
             oneOf=[{"required": [k]} for k in ("refs", "ids", "violation_id", "cluster")],
@@ -1278,11 +1278,11 @@ TOOLS = TOOLS + (
         "answers, at most 1.5 kB), summary, plan (clusters with label and first member refs, paged), "
         "cluster (members {ref, sid, tie, via, slack_mm}, paged; ids: full ids), proposal (the unwritten "
         "draft as plan rows, with a diff), ties (the proposer's schematic ties, paged), tree (plan and parts "
-        "as one tree, loose parts by sheet; works without a plan).",
+        "as one tree, loose parts by sheet; works without a plan), hand (hand groups).",
         _in(
             {
                 "kind": {
-                    "enum": ["card", "summary", "plan", "cluster", "proposal", "ties", "tree"],
+                    "enum": ["card", "summary", "plan", "cluster", "proposal", "ties", "tree", "hand"],
                     "default": "card",
                 },
                 "cluster": ref("clusterId"),
@@ -1355,7 +1355,8 @@ TOOLS = TOOLS + (
         "graph dependents; parts no group names stay unassigned. "
         "start 'proposal': the automatic draft; 'sheets': a group per schematic sheet; 'empty'. "
         "Replacing needs replace + expected_doc_hash. Groups of a person are kept and ops may not "
-        "change them unless override_person (only if asked). auto_seed: seed leaves. check: warnings. "
+        "change them unless override_person (only if asked). "
+        "placement: person_only. auto_seed: seed leaves. check: warnings. "
         "ops (up to 200): all-or-nothing, valid after the last op; results "
         "per op, even on failure. expected_plan_hash guards the plan, expected_doc_hash every field. "
         "review: skipped only.",

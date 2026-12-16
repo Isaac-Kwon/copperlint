@@ -32,7 +32,7 @@ import shutil
 import threading
 import time
 from collections import OrderedDict, deque
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from concurrent.futures import Future
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
@@ -118,6 +118,8 @@ LINT_LOCK: Final = threading.RLock()
 """Lints of all board sessions run one at a time (component-knowledge cache writes are shared)."""
 MARKER_RADIUS_NM: Final = {"HARD": 1_000_000, "SOFT": 600_000}
 MARKER_WIDTH_NM: Final = 100_000
+WINDOW_TTL_S: Final = 90.0
+"""A visible window pings every 30 s; one that is silent for 3 pings is gone."""
 REPORT_LRU: Final = 8
 HUMAN_PRIORITY, AGENT_PRIORITY, TICK_PRIORITY = 0, 1, 2
 
@@ -422,7 +424,8 @@ class BoardSession:
         self._next_reconnect = 0.0
         self._next_static = 0.0
         self._active_until = 0.0
-        self._ui_visible = False
+        self._visible_windows: dict[str, float] = {}
+        """Visible windows by id and last ping time; silent past ``WINDOW_TTL_S`` means gone."""
         self._selection: tuple[str, ...] = ()
         self._select_echo: tuple[tuple[str, ...], float] | None = None
         self._schematic_open: bool | None = None
@@ -434,6 +437,7 @@ class BoardSession:
         self._drc_running: str | None = None
         self._place_running: str | None = None
         self._previews: dict[str, _PreviewRec] = {}
+        self._hand_previews: dict[str, str] = {}  # placer preview job to the hand root it suggests for
         """Previews a person has not yet applied or discarded (placer jobs, assembly steps), by key."""
         self._asm_overlays: set[str] = set()
         """Overlay items of the assembly plan (regions, bodies); the lint markers never delete them."""
@@ -1963,6 +1967,8 @@ class BoardSession:
         *,
         fresh: bool,
         preview: bool = False,
+        fixed: Collection[str] = (),
+        release_keys: Collection[str] = (),
     ) -> _Prep:
         self._require_board()
         if not actions:
@@ -1978,7 +1984,7 @@ class BoardSession:
             )
         assert self._session is not None
         held_uuids = self._session.held()
-        held_keys = {fp.key for fp in self._static.footprints if fp.fp_uuid in held_uuids}
+        held_keys = {fp.key for fp in self._static.footprints if fp.fp_uuid in held_uuids} - set(release_keys)
         ev = self._evaluator_now().fork()
         agent_keys = {fp.key for fp in self._static.footprints if fp.fp_uuid in self._agent_locks}
         res = resolve_actions(
@@ -1988,6 +1994,7 @@ class BoardSession:
             auto_legalise=auto_legalise,
             agent_held=agent_keys & held_keys,
             preview=preview,
+            fixed=fixed,
         )
         final = res.final
         locks = res.locks()
@@ -2092,14 +2099,24 @@ class BoardSession:
         actions: Sequence[Mapping[str, Any]],
         expected_state_hash: str | None,
         auto_legalise: bool = True,
+        actor: str | None = None,
     ) -> JsonDict:
         def run() -> JsonDict:
             if self.mode == "report":
                 raise ServiceError("read_only", "report sessions are read only")
-            prep = self._prepare(actions, expected_state_hash, auto_legalise, fresh=False, preview=True)
+            prep = self._prepare(
+                actions, expected_state_hash, auto_legalise, fresh=False, preview=True,
+                fixed=self._hand_fixed_for(actor),
+            )  # fmt: skip
             return self._preview_view(prep)
 
         return self._call(run, AGENT_PRIORITY)
+
+    def _hand_fixed_for(self, actor: str | None) -> frozenset[str]:
+        """Keys of the parts of groups a person places, for an agent (``hand_group``); none for a person."""
+        if actor is None or not is_agent(actor):
+            return frozenset()
+        return self._assembly().hand_fixed_keys()  # fails closed: an unreadable plan refuses the agent
 
     def _markers(
         self,
@@ -2169,10 +2186,16 @@ class BoardSession:
         actor: str,
         allow_hard_increase: bool = False,
         note: str | None = None,
+        hand: frozenset[str] | None = None,
     ) -> JsonDict:
+        """``hand``: the keys of the held members of a hand group a person moves (their holds stay, the step
+        may still move them); the HARD gate then also holds for a person (``would_raise_hard``)."""
         assert self._session is not None and self._bridge is not None
         self._txn_for(actor)  # fail early on someone else's transaction
-        prep = self._prepare(actions, expected, auto_legalise, fresh=True)
+        prep = self._prepare(
+            actions, expected, auto_legalise, fresh=True,
+            fixed=self._hand_fixed_for(actor), release_keys=hand or (),
+        )  # fmt: skip
         view = self._preview_view(prep)
         failed = [r for r in prep.resolution.results if r.error is not None]
         if failed:
@@ -2195,7 +2218,7 @@ class BoardSession:
                     ],
                 },
             )
-        if is_agent(actor) and not allow_hard_increase and view["would_raise_hard"]:
+        if (is_agent(actor) or hand is not None) and not allow_hard_increase and view["would_raise_hard"]:
             raise ServiceError(
                 "would_raise_hard",
                 f"these actions would raise the HARD count from {view['score_before']['hard']} to "
@@ -2251,6 +2274,10 @@ class BoardSession:
         text = f"copperlint: {message or default}"[:80]
         step = Step(transforms=tuple(transforms), create=create, delete=delete, message=text)
         release = [static.footprints[r].fp_uuid for r in sorted(live_locks)] if not is_agent(actor) else []
+        if hand is not None:
+            release = [
+                static.footprints[r].fp_uuid for r in sorted(moved) if static.footprints[r].key in hand
+            ]
         if step.is_empty():
             tx = self._session.open_transaction
             return self._applied_view(
@@ -2284,6 +2311,13 @@ class BoardSession:
         )
         if outcome is not None and outcome.rollback:
             out["rollback"] = self._rollback_view(outcome.rollback)
+        if hand is not None and out["applied"] and moved:
+            uuids = [static.footprints[r].fp_uuid for r in sorted(moved)]
+            self._session.session_held.update(uuids)
+            self._held_on_purpose.update(uuids)
+            assert self._log is not None
+            self._log.append("hand_held", ids=uuids, actor=actor)
+            out["held"] = self._refs_of(uuids)
         return out
 
     def _applied_view(
@@ -2635,6 +2669,8 @@ class BoardSession:
             uuids = list(dict.fromkeys(uuids))
             if sheet is not None:
                 uuids = kicad_link.on_sheet(static, uuids, sheet)
+                if not uuids:
+                    raise ServiceError("invalid_arguments", f"none of the parts is on sheet {sheet!r}")
             with self._errors():
                 self._bridge.select(uuids)
                 zoomed = bool(zoom and uuids and self._bridge.zoom_selection())
@@ -2653,11 +2689,26 @@ class BoardSession:
 
         return self._call(run, HUMAN_PRIORITY)
 
-    def set_ui_visible(self, visible: bool) -> None:
-        self._ui_visible = bool(visible)
+    @property
+    def _ui_visible(self) -> bool:
+        now = self._clock()
+        for k in [k for k, t in self._visible_windows.items() if now - t > WINDOW_TTL_S]:
+            del self._visible_windows[k]
+        return bool(self._visible_windows)
+
+    def set_ui_visible(self, visible: bool, window: str | None = None) -> None:
+        """One window shows or hides; the session counts as watched while any window is visible."""
+        key = window or ""
         if visible:
+            fresh = key not in self._visible_windows
+            self._visible_windows[key] = self._clock()
+            if not fresh:
+                return  # a ping of a window already shown
             self._active_until = self._clock() + 300.0
             self._next_copper = 0.0  # a window that was hidden may have missed edits: look now
+            self._next_schematic = 0.0
+        else:
+            self._visible_windows.pop(key, None)
 
     def mark_activity(self) -> None:
         """An MCP call happened: keep the static model fresh for the next 5 minutes."""
@@ -2881,6 +2932,8 @@ class BoardSession:
         patterns: str = "rigid",
         note: str | None = None,
         preview: bool = False,
+        hand_cluster: str | None = None,
+        may_move_mine: bool = False,
     ) -> str:
         """Start a placer job on the board as it is now; the result is applied as one undoable step.
 
@@ -2896,7 +2949,11 @@ class BoardSession:
         with ``stale_state`` and nothing is applied.
 
         ``preview``: the job stops before applying; its result holds the moves, and ``apply_place_preview``
-        applies exactly those poses, as one step, if the board is still as it was. Nothing moves before."""
+        applies exactly those poses, as one step, if the board is still as it was. Nothing moves before.
+
+        Parts of groups a person places (open hand groups, done ``person_inside`` groups) stay where they are,
+        for every actor. ``hand_cluster`` (a person's suggestion for that group): its own parts are free to
+        move, those the person holds only with ``may_move_mine``."""
         from copperlint.placing import PATTERN_MODES
         from copperlint.solver.place.config import MODES
 
@@ -2929,10 +2986,17 @@ class BoardSession:
             placement = self._placement_of(self._live)
             held = self._session.held()
             parked = self._parked_uuids(static, placement)
+            held_keys = {fp.key for fp in static.footprints if fp.fp_uuid in held - parked}
+            hand_fixed = set(self._hand_fixed_for("agent:placer"))
+            if hand_cluster is not None:
+                group, mine = self._assembly().hand_group_keys(hand_cluster)
+                hand_fixed -= group
+                if may_move_mine:
+                    held_keys -= mine
             cfg = PlaceConfig(
                 mode=mode or "improve",  # pyright: ignore[reportArgumentType]
                 seed=seed,
-                held=tuple(sorted(fp.key for fp in static.footprints if fp.fp_uuid in held - parked)),
+                held=tuple(sorted(held_keys | hand_fixed)),
                 max_candidates=DEFAULT_BUDGET,
                 time_cap_s=time_cap_s,
             )
@@ -3060,6 +3124,7 @@ class BoardSession:
         now = self._clock()
         for key in [k for k, r in self._previews.items() if now - r.at > PREVIEW_KEEP_S]:
             del self._previews[key]
+            self._hand_previews.pop(key, None)
 
     def _moves_view(self, current: Placement, rows: Mapping[int, tuple[int, int, int]]) -> JsonDict:
         """What a step would do, without doing it: each part's move (KiCad board mm and degrees), the
@@ -3170,16 +3235,26 @@ class BoardSession:
             self._require_board()
             self._check_write(actor)
             self._refuse_pending(actor)
+            hand_cid = self._hand_previews.get(job)
+            if hand_cid is not None:
+                self._assembly().hand_scope(hand_cid, None)  # a suggestion needs its group still open
             rec = self._take_preview("place", job, expected_state_hash)
             res, cfg, parked, note = rec.payload
             out = self._apply_placed(res, cfg, rec.start, actor, parked, note)
             del self._previews[job]
+            self._hand_previews.pop(job, None)
+            if hand_cid is not None and out.get("applied") and out.get("moved_refs"):
+                try:
+                    out["hand"] = self._assembly().hand_applied(hand_cid, None, actor)
+                except ServiceError as exc:  # the board is changed; only the plan record is missing
+                    out["hand"] = {"recorded": False, "code": exc.code}
             return out
 
         return self._call(run, HUMAN_PRIORITY)
 
     def discard_preview(self, key: str) -> JsonDict:
         def run() -> JsonDict:
+            self._hand_previews.pop(key, None)
             return {"discarded": self._previews.pop(key, None) is not None}
 
         return self._call(run, HUMAN_PRIORITY)
@@ -3724,6 +3799,137 @@ class BoardSession:
         out = self._assembly().step_apply(preview_id, expected_state_hash, actor, source, login)
         return {"session": self.sid, **out}
 
+    # ------------------------------------------------------------------ hand placement (a person's)
+
+    @staticmethod
+    def _person_only(actor: str) -> None:
+        if is_agent(actor):
+            raise ServiceError(
+                "person_only", "a person places a hand group in the window; agents cannot", http_status=403
+            )
+
+    def hand_preview(
+        self, cid: str, actions: Sequence[Mapping[str, Any]], expected_state_hash: str | None, actor: str
+    ) -> JsonDict:
+        """What a person's draft for hand root ``cid`` would do: the preview view of the actions (never
+        auto-legalised), the group's local lint and the findings that touch it. Nothing is written."""
+        self._person_only(actor)
+        self._require_board()
+        asm = self._assembly()
+        held = asm.hand_scope(cid, actions)
+
+        def run() -> JsonDict:
+            if self.mode == "report":
+                raise ServiceError("read_only", "report sessions are read only")
+            prep = self._prepare(
+                actions, expected_state_hash, False, fresh=False, preview=True, release_keys=held
+            )
+            return self._preview_view(prep)
+
+        out = self._call(run, HUMAN_PRIORITY)
+        return {"session": self.sid, **out, **asm.hand_local(cid)}
+
+    def hand_apply(
+        self,
+        cid: str,
+        actions: Sequence[Mapping[str, Any]],
+        expected_state_hash: str | None,
+        actor: str,
+        login: str | None = None,
+    ) -> JsonDict:
+        """Apply a person's draft for hand root ``cid`` as one undoable step. It is previewed first: a HARD
+        rise is refused (``would_raise_hard``, nothing written). Moved members join the session holds."""
+        self._person_only(actor)
+        self._require_board()
+        asm = self._assembly()
+        held = asm.hand_scope(cid, actions)
+
+        def run(expected: str | None) -> JsonDict:
+            self._check_write(actor)
+            return self._apply(actions, f"hand {cid}", expected, False, actor, False, None, hand=held)
+
+        # never queued: a retry would skip the state check and the scope guard, so a busy KiCad is refused
+        out = self._call(lambda: run(expected_state_hash), HUMAN_PRIORITY)
+        if out.get("applied") and out.get("step", {}).get("moved_refs"):
+            try:
+                out["hand"] = asm.hand_applied(cid, login, actor)
+            except ServiceError as exc:  # the board is changed; only the plan record is missing
+                out["hand"] = {"recorded": False, "code": exc.code}
+        return {"session": self.sid, **out}
+
+    def hand_done(self, args: Mapping[str, Any], actor: str) -> JsonDict:
+        """A person marks a hand group placed. The plan is written first; only then do the holds change:
+        ``person`` parts join the session holds, a ``person_inside`` group's holds end (listed in
+        ``released``). A refused or stale Done changes no hold."""
+        self._person_only(actor)
+        self._require_board()
+        asm = self._assembly()
+        out = asm.hand_done(args, actor)
+        hold, release = list(out.get("hold") or ()), list(out.get("release") or ())
+
+        def run() -> None:
+            assert self._session is not None and self._log is not None
+            static = self._static
+
+            def uuids_of(keys: Sequence[str]) -> list[str]:
+                return [
+                    static.footprints[r].fp_uuid for r in (static.index.get(k) for k in keys) if r is not None
+                ]
+
+            if hold:
+                uuids = uuids_of(hold)
+                self._session.session_held.update(uuids)
+                self._held_on_purpose.update(uuids)
+                self._log.append("hand_held", ids=uuids, actor=actor, cluster=str(args["cluster"]))
+            if release:
+                uuids = [
+                    u for u in uuids_of(release) if u not in self._agent_locks
+                ]  # an agent's lock is not the person's
+                self._session.session_held.difference_update(uuids)
+                self._held_on_purpose.difference_update(uuids)
+                self._log.append("hand_released", ids=uuids, actor=actor, cluster=str(args["cluster"]))
+            if hold or release:
+                self._publish_snapshot()
+
+        if hold or release:
+            try:
+                self._call(run, HUMAN_PRIORITY)
+            except Exception:
+                # the holds did not change: a done group with no holds would be movable, so reopen it
+                try:
+                    asm.hand_state({"cluster": args["cluster"], "to": "open"}, actor)
+                except Exception:  # noqa: BLE001
+                    _log.warning("hand done: holds failed and the group could not be reopened")
+                raise
+        return {"session": self.sid, **out}
+
+    def hand_state(self, args: Mapping[str, Any], actor: str) -> JsonDict:
+        """Reopen a done group, take an AI group over, or hand a group back to the AI. Holds stay."""
+        self._person_only(actor)
+        self._require_board()
+        return {"session": self.sid, **self._assembly().hand_state(args, actor)}
+
+    def hand_suggest(
+        self, cid: str, mode: str, seed: int, may_move_mine: bool, expected_state_hash: str | None, actor: str
+    ) -> str:
+        """Start a placer job that proposes poses for the group's parts (a preview: nothing is applied)."""
+        self._person_only(actor)
+        self._require_board()
+        if mode not in ("arrange", "tidy", "stage"):
+            raise ServiceError("invalid_arguments", "mode must be arrange, tidy or stage")
+        self._assembly().hand_scope(cid, None)  # raises hand_scope for a group that is not open
+        if expected_state_hash is not None and expected_state_hash != self._report["body"]["state_hash"]:
+            raise ServiceError(
+                "stale_state", "the board changed since that state",
+                details={"current_state_hash": self._report["body"]["state_hash"]},
+            )  # fmt: skip
+        job = self.run_placer(
+            "scratch" if mode == "arrange" else "improve", seed, actor, scope={"cluster": cid},
+            preview=True, hand_cluster=cid, may_move_mine=may_move_mine,
+        )  # fmt: skip
+        self._hand_previews[job] = cid
+        return job
+
     def propose_assembly(
         self, args: Mapping[str, Any], actor: str, should_yield: Callable[[], bool] | None = None
     ) -> JsonDict:
@@ -3954,7 +4160,7 @@ class BoardSession:
             self._auto_refresh_overlays(now)
         if self._ui_visible and self.mode == "live" and now >= self._next_sel:
             self._poll_selection(now)
-        if self.mode == "live" and now >= self._next_schematic:
+        if self.mode == "live" and now >= self._next_schematic and self._copper_watched(now):
             self._refresh_schematic()
         if now >= self._next_file:
             self._watch_files(now)
@@ -4240,7 +4446,11 @@ class BoardSession:
             return
         if sel != self._selection:
             self._selection = sel
-            origin = "ui" if kicad_link.is_echo(sel, self._select_echo, now) else "kicad"
+            origin = (
+                "ui"
+                if kicad_link.is_echo(sel, self._select_echo, now, kicad_link.sheet_of(self._static))
+                else "kicad"
+            )
             keys = {fp.fp_uuid: fp.key for fp in self._static.footprints}
             self._emit("selection", ids=[keys.get(u, u) for u in sel], refs=self._refs_of(sel), origin=origin)
 

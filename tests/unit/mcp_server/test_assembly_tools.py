@@ -4,6 +4,7 @@ round trip and the hand-off between two MCP sessions."""
 from __future__ import annotations
 
 import secrets
+import time
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -24,6 +25,17 @@ from copperlint.mcp import schemas
 from copperlint.mcp.paging import size
 
 BOARD = Path(__file__).resolve().parents[3] / "fixtures" / "boards" / "i2c-moisture-sensor"
+
+
+def ready_card(c: McpClient, sid: str) -> dict[str, Any]:
+    """The current card once its step is prepared: a card slower than the server's short wait (a loaded
+    machine) is answered ``preparing`` and is asked for again (bounded at 120 s)."""
+    end = time.monotonic() + 120
+    card = c.ok("get_assembly", session=sid, kind="card")
+    while card.get("status") == "preparing" and time.monotonic() < end:
+        time.sleep(0.2)
+        card = c.ok("get_assembly", session=sid, kind="card")
+    return card
 
 
 @dataclass
@@ -83,7 +95,7 @@ def test_each_new_tool_works_and_rejects_one_bad_argument(ctx: Ctx) -> None:
     assert out["written"] and out["plan_hash_after"].startswith("sha256:")
     c.err("propose_assembly", "forbidden_review", session=sid, ops=[{"op": "review", "state": "reviewed"}])
     c.err("propose_assembly", "invalid_arguments", session=sid)
-    card = c.ok("get_assembly", session=sid, kind="card")
+    card = ready_card(c, sid)
     assert card["status"] == "ready" and len(str(card)) < 3000
     c.err("assembly_step", "invalid_arguments", session=sid, answer="choose", step_id=card["step_id"])
     c.err("assembly_step", "invalid_arguments", session=sid, answer="accept")
@@ -212,7 +224,7 @@ def test_a_second_mcp_session_runs_the_plan_to_the_end(ctx: Ctx) -> None:
     ctx.c.ok("propose_assembly", session=ctx.sid, start="proposal", ops=[FAST_PARAMS])
     second = McpClient(ctx.server.port, ctx.token)
     second.initialize()
-    card = second.ok("get_assembly", session=ctx.sid, kind="card")
+    card = ready_card(second, ctx.sid)
     assert card["step_id"].startswith("st:")
     out: dict[str, Any] = second.ok("assembly_step", session=ctx.sid, answer="auto", max_steps=500, wait_s=10)
     for _ in range(60):
@@ -281,7 +293,7 @@ def test_a_planner_authors_the_whole_plan_in_one_call(ctx: Ctx) -> None:
     view = c.ok("get_assembly", session=sid, kind="cluster", cluster="ic1")
     assert view["cluster"]["origin"] == "planner" and view["cluster"]["label"] == "MCU and decaps"
     assert next(m for m in view["members"] if m["ref"] == "C1")["reason"] == "VDD decap"
-    assert c.ok("get_assembly", session=sid, kind="card")["status"] == "ready"
+    assert ready_card(c, sid)["status"] == "ready"
     # replacing a plan: replace with the doc hash the client last saw
     c.err("propose_assembly", "plan_exists", session=sid, start="planner", plan=spec)
     c.err("propose_assembly", "stale_plan", session=sid, start="planner", plan=spec, replace=True)

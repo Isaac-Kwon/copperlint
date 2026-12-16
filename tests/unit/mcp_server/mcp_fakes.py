@@ -391,8 +391,38 @@ class FakeBoard:
             "violations": self._diff(before, after),
         }
 
+    def hand_preview(
+        self, cid: str, actions: Sequence[Mapping[str, Any]], expected_state_hash: str | None, actor: str
+    ) -> JsonDict:
+        raise NotImplementedError
+
+    def hand_apply(
+        self,
+        cid: str,
+        actions: Sequence[Mapping[str, Any]],
+        expected_state_hash: str | None,
+        actor: str,
+        login: str | None = None,
+    ) -> JsonDict:
+        raise NotImplementedError
+
+    def hand_done(self, args: Mapping[str, Any], actor: str) -> JsonDict:
+        raise NotImplementedError
+
+    def hand_state(self, args: Mapping[str, Any], actor: str) -> JsonDict:
+        raise NotImplementedError
+
+    def hand_suggest(
+        self, cid: str, mode: str, seed: int, may_move_mine: bool, expected_state_hash: str | None, actor: str
+    ) -> str:
+        raise NotImplementedError
+
     def preview(
-        self, actions: Sequence[Mapping[str, Any]], expected_state_hash: str | None, auto_legalise: bool
+        self,
+        actions: Sequence[Mapping[str, Any]],
+        expected_state_hash: str | None,
+        auto_legalise: bool,
+        actor: str | None = None,
     ) -> JsonDict:
         self._check_expected(expected_state_hash)
         before = self._build_report()
@@ -799,7 +829,7 @@ class FakeBoard:
     def cancel_command(self, n: int) -> JsonDict:
         return {}
 
-    def set_ui_visible(self, visible: bool) -> None:
+    def set_ui_visible(self, visible: bool, window: str | None = None) -> None:
         return None
 
     def is_idle(self) -> bool:

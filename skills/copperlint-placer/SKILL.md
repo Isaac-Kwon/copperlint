@@ -13,6 +13,8 @@ invent requirements: you move parts until the report is better, in small undoabl
 - Do not edit, approve or propose design intent. If a limit looks wrong, tell the engineer; the planner skill
   and a person own intent.
 - Never move a locked or held part, never unlock one, never flip a side, never route or edit tracks.
+- Groups with `placement: person` or `placement: person_inside` are the person's. Never move their parts: they
+  stay held. Only the person sets `placement`; if a group should be placed by hand, say so in your answer.
 - Never write the user's board file. Live sessions change through KiCad commits (undoable); offline sessions
   write only a separate copy through `export_copy`.
 - Optimise only what the report measures. A finding you cannot see in the report is not yours to fix.

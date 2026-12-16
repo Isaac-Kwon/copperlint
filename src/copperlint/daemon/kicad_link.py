@@ -21,14 +21,40 @@ SCHEMATIC_EVERY_S: Final = 10.0
 """How often a live session asks whether a schematic is open in the same KiCad."""
 
 
-def is_echo(selection: Sequence[str], echo: tuple[tuple[str, ...], float] | None, now: float) -> bool:
-    """Whether ``selection`` is copperlint's own select seen back: the same set, or a part of it (eeschema
-    shows one sheet and may send back only that sheet's parts)."""
+def sheet_of(static: BoardStatic) -> dict[str, str]:
+    """``footprint uuid -> sheet id`` of every part that is on a sheet."""
+    return {
+        static.footprints[r].fp_uuid: sheet_id(path)
+        for path, rows in sheet_parts(static).items()
+        for r in rows
+    }
+
+
+def is_echo(
+    selection: Sequence[str],
+    echo: tuple[tuple[str, ...], float] | None,
+    now: float,
+    sheets: Mapping[str, str] | None = None,
+) -> bool:
+    """Whether ``selection`` is copperlint's own select seen back: the same set, or (eeschema shows one sheet
+    and sends back only that sheet's parts) all of one sheet's parts of it. With ``sheets`` a smaller set
+    counts only when it is exactly that: a pick of one of several selected parts on a sheet is a real pick."""
     if echo is None or now - echo[1] > ECHO_S:
         return False
     mine = set(echo[0])
     got = set(selection)
-    return got == mine or (bool(got) and got <= mine)
+    if got == mine:
+        return True
+    if not got or not got <= mine:
+        return False
+    if sheets is None:
+        return True
+    on = {sheets.get(u) for u in got}
+    if None in on:  # a part with no sheet: nothing says which sheet eeschema showed
+        return True
+    if len(on) != 1:
+        return False
+    return got == {u for u in mine if sheets.get(u) in on}
 
 
 def cluster_ids(doc: Mapping[str, Any] | None, static: BoardStatic, cluster: str) -> list[str]:
@@ -59,6 +85,15 @@ def on_sheet(static: BoardStatic, uuids: Sequence[str], sheet: str) -> list[str]
     """The footprints of ``uuids`` on the sheet instance with id ``sheet``."""
     by = sheet_parts(static)
     rows = {r for path, listed in by.items() if sheet_id(path) == sheet for r in listed}
+    if not rows:  # an id of the board digest is the last segment of a nested sheet's id
+        found = sorted({sheet_id(p) for p in by if sheet_id(p).rsplit("/", 1)[-1] == sheet})
+        if len(found) > 1:
+            raise ServiceError(
+                "invalid_arguments",
+                f"sheet {sheet!r} is on several sheet instances; use one of the full ids",
+                details={"candidates": found},
+            )
+        rows = {r for p, listed in by.items() if sheet_id(p) in found for r in listed}
     if not rows:
         raise ServiceError("invalid_arguments", f"no sheet {sheet!r} with parts")
     wanted = {static.footprints[r].fp_uuid for r in rows}

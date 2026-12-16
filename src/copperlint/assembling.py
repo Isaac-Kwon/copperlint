@@ -68,7 +68,7 @@ from typing import Any, Final, Protocol
 
 import numpy as np
 
-from copperlint.core.geometry import point_in, point_locator
+from copperlint.core.geometry import pad_center_on_board, point_in, point_locator
 from copperlint.core.model import (
     BoardStatic,
     PadKind,
@@ -80,6 +80,7 @@ from copperlint.core.model import (
 )
 from copperlint.core.units import mm_to_nm, nm_to_mm
 from copperlint.intent.assembly import edits, hand, model
+from copperlint.intent.assembly.graph import _net_kinds as ng_net_kinds  # pyright: ignore[reportPrivateUsage]
 from copperlint.intent.assembly.model import Cluster, Plan, PlanError
 from copperlint.intent.assembly.params import DEFAULT as DEFAULT_PARAMS
 from copperlint.intent.assembly.params import OLD_STAGE_CAP_NOTE, Params
@@ -2874,6 +2875,204 @@ class Assembler:
             out["acted_as"] = acted_as
         return out
 
+    def hand_fixed_keys(self) -> frozenset[str]:
+        """Component keys no agent or placer may move: open hand groups and done ``person_inside`` groups."""
+        ctx = self._load(repair=False)
+        if ctx is None:
+            return frozenset()
+        prog = ctx.doc.get("progress") if isinstance(ctx.doc.get("progress"), dict) else None
+        fps = ctx.snap.static.footprints
+        return frozenset(fps[r].key for r in hand.agent_fixed_rows(ctx.plan, prog))
+
+    def hand_scope(self, cid: str) -> tuple[Plan, frozenset[str], dict[str, str], frozenset[str]]:
+        """What a hand draft on root ``cid`` may touch: the plan, the member keys, the locked members (key to
+        why: KiCad lock, intent lock, anchor) and the members the session holds."""
+        ctx = self._load(repair=False)
+        if ctx is None:
+            raise AssemblyError("no_plan", "there is no assembly plan")
+        if ctx.plan.cluster(cid) is None:
+            raise AssemblyError("unknown_cluster", f"no cluster {cid}")
+        snap = ctx.snap
+        fps = snap.static.footprints
+        rows = hand.group_rows(ctx.plan, cid)
+        fixed = frozen_rows(snap.static, snap.placement, snap.intent)
+        held = ctx.session_frozen if ctx.session_frozen is not None else snap.frozen
+        return (
+            ctx.plan,
+            frozenset(fps[r].key for r in rows),
+            {fps[r].key: fixed[r] for r in rows if r in fixed},
+            frozenset(fps[r].key for r in rows if r in held),
+        )
+
+    def hand_view(
+        self, cid: str | None = None, *, compact: bool = False, ids: bool = False
+    ) -> dict[str, Any]:
+        """Read model of hand placement. Without ``cid``: one row per cluster in plan pre-order (``eff``
+        placement, hand ``root``, ``state`` of a root, parts ``on_board`` / ``total``, ``hard`` findings of
+        the open groups). With ``cid``: the head (state, ``local`` lint, findings, counts) and the rows of its
+        members then its nets; ``compact`` leaves the pad lists out (MCP). Reads only; deterministic."""
+        ctx = self._load(repair=False)
+        if ctx is None:
+            raise AssemblyError("no_plan", "there is no assembly plan")
+        snap, plan = ctx.snap, ctx.plan
+        fps = snap.static.footprints
+        prog = ctx.doc.get("progress") if isinstance(ctx.doc.get("progress"), dict) else {}
+        hrec: Mapping[str, Any] = (prog or {}).get("hand") or {}
+        roots = hand.hand_roots(plan)
+        opens = list(hand.open_roots(plan))
+        head: dict[str, Any] = {
+            "kind": "hand", "plan_hash": plan.plan_hash, "state_hash": snap.state_hash,
+        }  # fmt: skip
+        on_board = self._centre_on_board(snap, range(len(fps)))
+        if cid is None:
+            order = hand.preorder(plan)
+            hard_by_row: dict[int, int] = {}
+            if opens:
+                grows = sorted({r for o in opens for r in hand.group_rows(plan, o)})
+                _key, _by, found = self._hand_findings(ctx, grows)
+                ref_row = {fp.ref: i for i, fp in enumerate(fps)}
+                for f in found:
+                    for ref in f["refs"]:
+                        if ref in ref_row:
+                            hard_by_row[ref_row[ref]] = hard_by_row.get(ref_row[ref], 0) + 1
+            rows: list[dict[str, Any]] = []
+            for c in order:
+                sub = hand.group_rows(plan, c.id)
+                row: dict[str, Any] = {"id": c.id, "eff": plan.placement_of(c.id)}
+                if c.placement is not None:
+                    row["placement"] = c.placement
+                root = hand.hand_root_of(plan, c.id)
+                if root is not None:
+                    row["root"] = root
+                if c.id in roots:
+                    row["state"] = str((hrec.get(c.id) or {}).get("state", "open"))
+                row.update(on_board=sum(1 for r in sub if r in on_board), total=len(sub),
+                           hard=sum(hard_by_row.get(r, 0) for r in sub))  # fmt: skip
+                rows.append(row)
+            head.update(open=opens[:HAND_OPEN_KEEP], waiting=bool(opens), rows=rows)
+            if len(opens) > HAND_OPEN_KEEP:
+                head["open_more"] = len(opens) - HAND_OPEN_KEEP
+            return head
+        c = plan.cluster(cid)
+        if c is None:
+            raise AssemblyError("unknown_cluster", f"no cluster {cid}")
+        root = hand.hand_root_of(plan, cid)
+        grows_t = hand.group_rows(plan, cid)
+        inside = plan.placement_of(cid) == "person_inside" and c.status == "todo"
+        key, by_rule, found = self._hand_findings(ctx, grows_t, inside=inside)
+        held = ctx.session_frozen if ctx.session_frozen is not None else snap.frozen
+        fixed = frozen_rows(snap.static, snap.placement, snap.intent)
+        head.update(
+            cluster=cid, root=root, placement=c.placement, eff=plan.placement_of(cid),
+            state=str((hrec.get(cid) or {}).get("state", "open")) if cid in roots else None,
+            status=c.status, region=c.region,
+            local={"hard": int(key[0]), "soft": round(float(key[2]), 2),
+                   "by_rule": {r: [v[0], v[1], round(float(v[2]), 2)] for r, v in sorted(by_rule.items())}},
+            findings=found[:HAND_FINDINGS_KEEP],
+            counts={"members": len(grows_t), "on_board": sum(1 for r in grows_t if r in on_board),
+                    "held": sum(1 for r in grows_t if r in held),
+                    "locked": sum(1 for r in grows_t if r in fixed)},
+            open=opens[:HAND_OPEN_KEEP],
+        )  # fmt: skip
+        if len(found) > HAND_FINDINGS_KEEP:
+            head["findings_more"] = len(found) - HAND_FINDINGS_KEEP
+        owner = {r: g.id for g in hand.group_clusters(plan, cid) for r in g.rows}
+        shapes = Shapes(snap.static)
+        pl = snap.placement
+        out_rows: list[dict[str, Any]] = []
+        from copperlint.intent.assembly.graph import natural
+
+        mine = sorted(grows_t, key=lambda r: (natural(fps[r].ref), fps[r].key))
+        for r in mine:
+            fp = fps[r]
+            x, y, rot = _pose(pl, r)
+            side = int(pl.side[r])
+            box = shapes.both(r, x, y, rot, side)
+            ox, oy = snap.static.origin
+            m: dict[str, Any] = {
+                "t": "m", "ref": fp.ref, "in": owner[r],
+                "pose": [round(nm_to_mm(x + ox), 3), round(nm_to_mm(y + oy), 3), round(rot / 1000, 3)],
+                "side": side,
+                "box_mm": None if box is None else [round(nm_to_mm(v + o), 3) for v, o in
+                                                   zip(box, (ox, oy, ox, oy), strict=True)],
+            }  # fmt: skip
+            if compact and not ids:
+                m["sid"] = fp.key[-8:]
+            else:
+                m["key"] = fp.key
+            val = (fp.field("Value") or "").strip()
+            if val and val != "~":
+                m["value"] = val
+            if r in held:
+                m["held"] = True
+            if r in fixed:
+                m["locked"] = True
+            out_rows.append(m)
+        rails = {n for n, k in ng_net_kinds(snap.static, snap.facts).items() if k in ("power", "ground")}
+        mine_set = set(grows_t)
+        by_net: dict[str, list[tuple[int, Any]]] = {}
+        for r in mine:
+            for p in fps[r].pads:
+                if p.net is not None:
+                    by_net.setdefault(p.net, []).append((r, p))
+        outside: dict[str, list[tuple[str, str, int, int]]] = {}
+        for r2, fp2 in enumerate(fps):
+            if r2 in mine_set:
+                continue
+            for p in fp2.pads:
+                if p.net in by_net and p.net not in rails:
+                    pos = pad_center_on_board(p, *_pose(pl, r2), int(pl.side[r2]))
+                    outside.setdefault(str(p.net), []).append((fp2.ref, p.number, pos[0], pos[1]))
+        ext_keep = 3 if compact else 8
+        for i, net in enumerate(sorted(by_net)):
+            pads = by_net[net]
+            n: dict[str, Any] = {"t": "n", "i": i, "net": net, "pads_in": len(pads)}
+            if net in rails:
+                n["rail"] = True
+            else:
+                cx = sum(pad_center_on_board(p, *_pose(pl, r), int(pl.side[r]))[0] for r, p in pads) // len(
+                    pads
+                )
+                cy = sum(pad_center_on_board(p, *_pose(pl, r), int(pl.side[r]))[1] for r, p in pads) // len(
+                    pads
+                )
+                near = sorted(
+                    outside.get(net, ()), key=lambda t: ((t[2] - cx) ** 2 + (t[3] - cy) ** 2, t[0], t[1])
+                )  # noqa: E501
+                n["ext"] = [{"ref": a, "pad": b, "x_mm": round(nm_to_mm(x + snap.static.origin[0]), 3),
+                             "y_mm": round(nm_to_mm(y + snap.static.origin[1]), 3)}
+                            for a, b, x, y in near[:ext_keep]]  # fmt: skip
+                if len(near) > ext_keep:
+                    n["ext_more"] = len(near) - ext_keep
+                if not compact:
+                    n["inner"] = [[fps[r].ref, p.number,
+                                   round(nm_to_mm(pad_center_on_board(p, *_pose(pl, r), int(pl.side[r]))[0] + snap.static.origin[0]), 3),  # noqa: E501
+                                   round(nm_to_mm(pad_center_on_board(p, *_pose(pl, r), int(pl.side[r]))[1] + snap.static.origin[1]), 3)]  # noqa: E501
+                                  for r, p in pads]  # fmt: skip
+            out_rows.append(n)
+        head["rows"] = out_rows
+        return head
+
+    def hand_applied(self, cid: str, login: str | None = None) -> dict[str, Any]:
+        """A person's hand apply on root ``cid`` was committed: the group is ``started`` and ``applies`` goes
+        up by one. Only the plan's progress record changes (no board change, no step id)."""
+        ctx = self._load()
+        if ctx is None:
+            raise AssemblyError("no_plan", "there is no assembly plan")
+        if cid not in hand.hand_roots(ctx.plan):
+            raise AssemblyError("hand_scope", f"{cid} is not a group a person places")
+        prog = self._prog(ctx.doc, ctx.plan)
+        rec = dict(prog.setdefault("hand", {}).get(cid) or {})
+        rec["state"] = "started"
+        rec["applies"] = int(rec.get("applies", 0)) + 1
+        rec["by"] = f"{self.backend.actor}/person"
+        if login:
+            rec["login"] = login
+        prog["hand"][cid] = rec
+        self._prep = None
+        ctx = self._save(ctx)
+        return {"state": "started", "applies": rec["applies"], "plan_hash": ctx.plan.plan_hash}
+
     # ------------------------------------------------------------------ auto
 
     def auto(
@@ -3181,7 +3380,8 @@ class Assembler:
         if not dry_run and (fresh or after != before or ops):
             self.backend.write_plan(doc)
             written = True
-        self._prep = None
+        if not dry_run:
+            self._prep = None
         try:
             plan = model.load_plan(doc, snap.static, snap.intent, board_file=snap.board_file)
             warnings = [{"code": a, "detail": b[:80]} for a, b in plan.warnings[:10]]

@@ -17,7 +17,7 @@ from copperlint.daemon import assembly as asm_mod
 from copperlint.daemon.board import BoardSession
 from copperlint.daemon.errors import ServiceError
 
-from .test_assembly_runner import ACTOR, BOARD, start, wait_job
+from .test_assembly_runner import ACTOR, BOARD, ready_card, start, wait_job
 
 
 @pytest.fixture
@@ -51,7 +51,7 @@ def test_a_cancelled_auto_stops_before_its_next_step(live: tuple[BoardSession, A
     total = s.get_assembly("summary", None, None, ACTOR)["counts"]
     assert job["result"]["steps"] < 1000
     assert total["staged"] + total["placed"] + total["skipped"] <= job["result"]["steps"] + 1
-    assert s.get_assembly("card", None, None, ACTOR)["status"] in ("ready", "done")  # nothing half applied
+    assert ready_card(s)["status"] in ("ready", "done")  # nothing half applied
 
 
 def test_cancel_job_refuses_a_job_of_another_kind(live: tuple[BoardSession, Any, Path]) -> None:
@@ -118,7 +118,7 @@ def test_only_the_chat_harness_or_a_person_may_send_the_policy_source(
 ) -> None:
     s, _b, _p = live
     start(s)
-    card = s.get_assembly("card", None, None, ACTOR)
+    card = ready_card(s)
     args = {"answer": "retry", "step_id": card["step_id"]}
     for actor, source in (("agent:other", "policy"), ("agent:chat-c1", "person"), ("agent:other", "person")):
         with pytest.raises(ServiceError) as exc:
@@ -126,7 +126,7 @@ def test_only_the_chat_harness_or_a_person_may_send_the_policy_source(
         assert exc.value.code == "forbidden"
     out = s.assembly_step(args, "agent:chat-c1", "policy")
     assert out["result"] == "edited"
-    card = s.get_assembly("card", None, None, ACTOR)
+    card = ready_card(s)
     out = s.assembly_step({"answer": "retry", "step_id": card["step_id"]}, "human:ui", "policy")
     assert out["result"] == "edited"
 
@@ -261,7 +261,7 @@ def test_a_job_whose_thread_died_is_marked_failed(live: tuple[BoardSession, Any,
     svc._job, svc._thread = job, dead  # pyright: ignore[reportPrivateUsage]
     assert svc._running() is False  # pyright: ignore[reportPrivateUsage]
     assert s.job(job.id)["status"] == "failed"
-    assert s.get_assembly("card", None, None, ACTOR)["status"] == "ready"
+    assert ready_card(s)["status"] == "ready"  # a loaded machine may answer ``preparing`` first
 
 
 def test_a_part_held_after_the_card_stays_put_and_keeps_its_hold(tmp_path: Path) -> None:
@@ -475,3 +475,59 @@ def test_close_waits_for_a_single_step_outside_a_job(live: tuple[BoardSession, A
     assert not closed.wait(0.5)  # close is waiting for the step in hand
     release.set()
     assert closed.wait(30)
+
+
+def test_a_dry_run_keeps_the_prepared_card_and_is_not_refused_during_a_run(
+    live: tuple[BoardSession, Any, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    s, _b, _p = live
+    start(s)
+    card = s.get_assembly("card", None, None, ACTOR)
+    for _ in range(100):
+        if card["status"] != "preparing":
+            break
+        wait_job(s, card["job"])
+        card = s.get_assembly("card", None, None, ACTOR)
+    svc = s._assembly()  # pyright: ignore[reportPrivateUsage]
+    asm = svc._asm  # pyright: ignore[reportPrivateUsage]
+    assert asm is not None
+    prep = asm._prep  # pyright: ignore[reportPrivateUsage]
+    assert prep is not None
+    ops = {"ops": [{"op": "params", "params": {"seed": 5}}], "dry_run": True}
+    out = s.propose_assembly(ops, ACTOR)
+    assert out["dry_run"] and not out["written"]
+    assert asm._prep is prep  # pyright: ignore[reportPrivateUsage]
+    monkeypatch.setattr(svc, "_running", lambda: True)
+    assert s.propose_assembly(ops, ACTOR)["dry_run"]  # a run does not refuse a draft
+    with pytest.raises(ServiceError) as exc:
+        s.propose_assembly({"ops": [{"op": "params", "params": {"seed": 5}}]}, ACTOR)
+    assert exc.value.code == "assembly_busy"
+
+
+def test_a_dry_run_writes_the_accepted_steps_first_when_the_engine_is_idle(
+    live: tuple[BoardSession, Any, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    s, _b, _p = live
+    start(s)
+    svc = s._assembly()  # pyright: ignore[reportPrivateUsage]
+    flushed: list[int] = []
+    monkeypatch.setattr(svc, "_flush", lambda: flushed.append(1))
+    ops = {"ops": [{"op": "params", "params": {"seed": 5}}], "dry_run": True}
+    assert s.propose_assembly(ops, ACTOR)["dry_run"]
+    assert flushed == [1]
+    held, free = threading.Event(), threading.Event()
+
+    def hold() -> None:
+        with svc.lock:
+            held.set()
+            free.wait(30)
+
+    t = threading.Thread(target=hold)
+    t.start()
+    try:
+        assert held.wait(30)
+        assert s.propose_assembly(ops, ACTOR)["dry_run"]  # a write holds the engine: no waiting for it
+        assert flushed == [1]
+    finally:
+        free.set()
+        t.join()

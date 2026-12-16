@@ -134,6 +134,8 @@ _SYSTEM_V3: Final = (
     "is OK: on Attempt 1 choose retry (it pushes placed parts aside); later choose retry only when the run "
     "was cut short and retry is offered; otherwise split if offered, else skip.\n"
     "- fill (the loose parts that belong to no cluster): choose accept.\n"
+    "Parts of a group with placement person or person_inside are the person's: never choose an option that "
+    "moves them.\n"
     "Each option line says what it does and what it costs. The option marked (default) follows these rules.\n"
     'Answer with one JSON object that holds the number of one option, such as {"choose": [2]} for '
     'option [2]. Write nothing else. {"choose": "stop"} means you cannot decide; copperlint then picks '

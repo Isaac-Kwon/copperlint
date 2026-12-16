@@ -345,7 +345,7 @@ class LiveFakeSession(StubSession):
         self.ctx_emit("command", n=n, status="cancelled")
         return {"cancelled": n}
 
-    def set_ui_visible(self, visible: bool) -> None:
+    def set_ui_visible(self, visible: bool, window: str | None = None) -> None:
         self.calls.append(("visible", visible))
 
     def close(self) -> None:
