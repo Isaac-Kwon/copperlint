@@ -112,6 +112,7 @@ CLUSTER_KEYS: Final = (
     "pattern",
     "channel",
     "placement",
+    "ask_person",
 )
 PLACEMENTS: Final = ("ai", "person", "person_inside")
 MEMBER_KEYS: Final = ("id", "ref", "tie", "via", "reason")
@@ -346,6 +347,8 @@ def validate(doc: Any) -> Params:
                 _str(obj[k], f"{p}.{k}", max_len=PATTERN_TEXT_MAX)
         if obj.get("placement") is not None and obj["placement"] not in PLACEMENTS:
             raise _bad(f"{p}.placement", "not a placement (ai, person, person_inside)")
+        if "ask_person" in obj and not isinstance(obj["ask_person"], bool):
+            raise _bad(f"{p}.ask_person", "must be true or false")
         if obj.get("single") and not (obj.get("single_reason") or "").strip():
             raise _bad(f"{p}.single_reason", "single needs a reason")
         lost = obj.get("ties_lost") or []
@@ -680,7 +683,7 @@ def normalize(doc: Mapping[str, Any], static: BoardStatic | None = None) -> dict
         if c.get("single"):  # written only when set: plans without provenance stay byte-identical
             item_c["single"] = True
             item_c["single_reason"] = c.get("single_reason")
-        for k in ("pattern", "channel", "placement"):  # written only when set, as above
+        for k in ("pattern", "channel", "placement", "ask_person"):  # written only when set, as above
             if c.get(k) is not None:
                 item_c[k] = c[k]
         lost = c.get("ties_lost") or []
@@ -764,6 +767,8 @@ class Cluster:
     channel: str | None = None
     placement: str | None = None
     """Own ``placement`` (``ai``, ``person``, ``person_inside``); ``None`` inherits."""
+    ask_person: bool | None = None
+    """Own ``ask_person`` (the run stops at this cluster's floor step for a person); ``None`` inherits."""
 
     @property
     def rows(self) -> tuple[int, ...]:
@@ -792,6 +797,16 @@ class Plan:
     """Member row to the region in effect for its cluster (rows with one only)."""
     cluster_placement: Mapping[str, str] = field(default_factory=lambda: {})
     """Cluster id to the placement in effect (own, else the nearest ancestor's, else ``ai``)."""
+    cluster_ask_person: Mapping[str, bool] = field(default_factory=lambda: {})
+    """Cluster id to the ``ask_person`` in effect (own, else the nearest ancestor's, else false)."""
+
+    def ask_person_of(self, cid: str) -> bool:
+        """Whether the run stops at cluster ``cid``'s floor step: own value, else the nearest ancestor's."""
+        return self.cluster_ask_person.get(cid, False)
+
+    def ask_person_active(self, cid: str) -> bool:
+        """``ask_person`` in effect and not ignored (a hand group already waits at its hand card)."""
+        return self.ask_person_of(cid) and self.placement_of(cid) == "ai"
 
     def placement_of(self, cid: str) -> str:
         """Who places cluster ``cid``: own value, else the nearest ancestor's, else ``ai``."""
@@ -897,6 +912,7 @@ def load_plan(
                 pattern=c.get("pattern"),
                 channel=c.get("channel"),
                 placement=c.get("placement"),
+                ask_person=c.get("ask_person"),
             )
         )
     clusters.sort(key=lambda c: (c.depth, c.order, c.id))
@@ -923,6 +939,13 @@ def load_plan(
     cluster_placement: dict[str, str] = {}
     for c in clusters:  # by depth: a parent is resolved before its children
         cluster_placement[c.id] = c.placement or (cluster_placement.get(c.parent, "ai") if c.parent else "ai")
+    cluster_ask: dict[str, bool] = {}
+    for c in clusters:  # by depth: a parent is resolved before its children
+        cluster_ask[c.id] = (
+            c.ask_person
+            if c.ask_person is not None
+            else (cluster_ask.get(c.parent, False) if c.parent else False)
+        )
     row_region = {
         m.row: cluster_region[c.id]
         for c in clusters
@@ -943,4 +966,5 @@ def load_plan(
         cluster_region=cluster_region,
         row_region=row_region,
         cluster_placement=cluster_placement,
+        cluster_ask_person=cluster_ask,
     )

@@ -5,7 +5,8 @@ import { t } from "./i18n.js";
 import { $, clear, dl, el } from "./dom.js";
 import { factsBlock, initFacts, invalidateFacts, resetFacts } from "./facts.js";
 import { initTools, openTool, useCurrentPlacement } from "./tools.js";
-import { initPlan, planEvent, renderPlan } from "./plan.js";
+import { handEvent, initHand, renderHand } from "./hand.js";
+import { checkText, fetchTree, initPlan, mountTree, planEvent, renderPlan } from "./plan.js";
 import { fetchJob, initWhy, noteJob, resetWhy, setWhyReport, whyDetail, whyFlow, whyJobs } from "./why.js";
 import { initIntentView, renderIntent } from "./intentview.js";
 import { confirmSend, editingLimits, initPending, renderGovernance, renderPendingCard } from "./pending.js";
@@ -2879,9 +2880,9 @@ function wireChat() {
 
 // ---- tabs ----------------------------------------------------------------------------------------------------
 
-const TABS = ["flow", "asm", "plan", "detail", "log", "history", "controls", "agents", "chat"];
+const TABS = ["flow", "asm", "plan", "hand", "detail", "log", "history", "controls", "agents", "chat"];
 // digits 1-8 keep the tabs they had before the Plan tab; 9 opens it
-const DIGIT_TABS = [...TABS.filter((n) => n !== "plan"), "plan"];
+const DIGIT_TABS = [...TABS.filter((n) => n !== "plan" && n !== "hand"), "plan"];
 
 function setTab(name, focus = false) {
   S.tab = name;
@@ -2900,6 +2901,7 @@ function setTab(name, focus = false) {
   if (name === "chat") refreshChats();
   if (name === "asm") loadAssembly(true).then(renderAsm);
   renderPlan();
+  renderHand();
   renderLog();
   renderHistory();
   renderFlow();
@@ -3086,6 +3088,7 @@ function onEvent(type, data) {
   const effects = reduce(S.model, type, data, new Date().toISOString());
   if (type === "assembly" && data.session === sid()) asmEscalate(data);
   planEvent(type, data);
+  handEvent(type, data);
   if (type === "selection" && data.session === sid()) {
     applyFilters(S.shown[S.selected]?.id);
   }
@@ -3154,7 +3157,7 @@ function wire() {
   $("theme-btn2").addEventListener("click", () => $("theme-btn").click());
   const keys = [
     ["/", t("keys.focus-ref", "Focus the ref filter")], ["j / k", t("keys.next-prev", "Next / previous violation")], ["Enter or s", t("keys.select", "Select the violation in KiCad and zoom")],
-    ["l", t("keys.lint", "Lint now")], ["p", t("keys.pause", "Pause or resume agents")], ["1 - 9", t("keys.tabs", "Flow, Assembly, Detail, Action log, History, Controls, Agents, AI chat, Plan")],
+    ["l", t("keys.lint", "Lint now")], ["p", t("keys.pause", "Pause or resume agents")], ["1 - 9", t("keys.tabs", "Flow, Assembly, Detail, Action log, History, Controls, Agents, AI chat, Plan")], ["0", t("keys.hand", "Hand placement")],
     ["a", t("keys.logins", "Active logins")], ["?", t("keys.this-list", "This list")], ["Esc", t("keys.close", "Close a dialog")],
   ];
   $("help-list").append(...keys.flatMap(([k, d]) => [el("dt", { text: k }), el("dd", { text: d })]));
@@ -3192,6 +3195,7 @@ function wire() {
     else if (k === "?") $("help-dlg").showModal();
     else if (k === "a") openLogins();
     else if (/^[1-9]$/.test(k)) setTab(DIGIT_TABS[Number(k) - 1]);
+    else if (k === "0") setTab("hand");
     else return;
     e.preventDefault();
   });
@@ -3252,6 +3256,7 @@ export async function start(boot, { fetchImpl } = {}) {
     toast,
     refresh: () => schedule("flow", "state"),
   });
+  initHand({ api, sid, info, toast, setTab, tree: { mountTree, fetchTree }, checkText });
   initPlan({ api, sid, info, toast, act, guarded, setTab, selection: () => S.model.selection });
   initFacts({
     api: () => api,

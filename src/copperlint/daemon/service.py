@@ -123,7 +123,9 @@ class BoardSessionService(Protocol):
 
     def components(self) -> list[JsonDict]: ...
     def facts(self) -> Mapping[str, Any]: ...
-    def board_svg(self, side: str, focus: str | None, width: int) -> str:
+    def board_svg(
+        self, side: str, focus: str | None, width: int, omit: str | None = None, actor: str = "human:ui"
+    ) -> str:
         """SVG text; unknown ``focus`` raises ``unknown_violation``."""
         ...
 

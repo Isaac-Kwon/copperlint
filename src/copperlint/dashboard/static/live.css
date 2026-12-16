@@ -280,3 +280,32 @@ table.why-table td { vertical-align: top; overflow-wrap: anywhere; }
 #pic-intent path.keepout { stroke: var(--hard); stroke-dasharray: 2 3; }
 .facts-row { border-top: 1px solid var(--border); padding: 4px 0; overflow-wrap: anywhere; }
 .facts-ovr { margin: 2px 0; }
+
+#plan-body.placing { grid-template-columns: minmax(0, 35fr) minmax(0, 65fr); }
+#plan-right.placing > :not(#plan-phand) { display: none; }
+#hand-body { display: grid; grid-template-columns: minmax(0, 35fr) minmax(0, 65fr); gap: 10px; }
+@media (max-width: 900px) { #plan-body.placing, #hand-body { grid-template-columns: minmax(0, 1fr); } }
+.plan-col { color: var(--muted); }
+.hand-hard { color: var(--hard, #c33); font-weight: 600; }
+.hand-view { position: relative; overflow: hidden; height: min(60vh, 420px); border: 1px solid var(--border); background: var(--surface); }
+.hand-stage { position: absolute; }
+.hand-img, .hand-canvas { position: absolute; left: 0; top: 0; }
+.hand-img { opacity: .9; }
+.hand-empty { padding: 8px; }
+.hand-dim { fill: var(--bg, #fff); opacity: .6; stroke: none; }
+.hand-region { fill: none; stroke: var(--accent); stroke-dasharray: 4 3; opacity: .6; }
+.hand-court { fill: var(--accent-bg); fill-opacity: .35; stroke: var(--accent); stroke-width: 1; }
+.hand-part { cursor: pointer; }
+.hand-part.picked .hand-court, .hand-part:focus .hand-court { stroke-width: 2.5; fill-opacity: .6; }
+.hand-part.kicad .hand-court { stroke: var(--soft); stroke-width: 2; stroke-dasharray: 3 2; }
+.hand-part.bad .hand-court { stroke: #c33; }
+.hand-pad { fill: var(--accent); opacity: .6; }
+.hand-pad.rail { fill: var(--muted); }
+.hand-ref { fill: var(--fg, #000); pointer-events: none; }
+.hand-rat { stroke: var(--soft); stroke-width: 1; }
+.hand-ext { stroke: var(--accent); stroke-width: 1.5; }
+.hand-ext-label { fill: var(--accent); }
+.hand-arrowhead { fill: var(--accent); }
+.hand-bin { display: flex; flex-wrap: wrap; gap: 4px; padding: 4px 0; }
+.hand-bin h4 { flex-basis: 100%; margin: 0; }
+.hand-findings, .hand-nets { padding-left: 1em; margin: 2px 0; font-size: 12px; }

@@ -138,6 +138,8 @@ def test_report_json_has_session_envelope_for_board(running: Running) -> None:
     )
     assert running.request("GET", f"/api/v1/sessions/{info['session']}/board.svg?width=100").status == 400
     assert running.request("GET", f"/api/v1/sessions/{info['session']}/board.svg?side=left").status == 400
+    base = f"/api/v1/sessions/{info['session']}/board.svg"
+    assert running.request("GET", f"{base}?omit={'x' * 201}").status == 400  # too long
 
 
 def test_stub_writes_are_not_implemented_or_read_only(running: Running) -> None:

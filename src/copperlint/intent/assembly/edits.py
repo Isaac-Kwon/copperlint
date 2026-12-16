@@ -49,6 +49,7 @@ SET_FIELDS: Final = (
     "single",
     "single_reason",
     "placement",
+    "ask_person",
 )
 MAX_OPS: Final = 200
 """Ops in one call, dry run or not: a long edit is checked and written as one sequence (no draft state on
@@ -74,6 +75,7 @@ DIFF_FIELDS: Final = (
     "status",
     "origin",
     "placement",
+    "ask_person",
 )
 _EDIT_VIEW: Final = (
     "parent",
@@ -391,6 +393,19 @@ def _set(d: dict[str, Any], op: Mapping[str, Any], b: _Batch, o: _Op) -> None:
                 c.pop("placement", None)
             else:
                 c["placement"] = value
+        elif name == "ask_person":
+            if origin_of(b.actor) != "person":
+                raise EditError(
+                    "person_only",
+                    "ask_person is chosen by a person; suggest it in your answer or in the group's note",
+                    [c["id"]],
+                )
+            if value is not None and not isinstance(value, bool):
+                raise EditError("invalid_plan", "ask_person must be true, false or null")
+            if value is None:
+                c.pop("ask_person", None)
+            else:
+                c["ask_person"] = value
         else:
             if name == "region" and value is not None:
                 o.touched.add(str(value))
@@ -950,6 +965,17 @@ def keep_person(
         "dropped_new": sorted(c["id"] for c in dropped),
     }
     return model.normalize(d, static), report
+
+
+def keep_ask_person(old: Mapping[str, Any] | None, new: dict[str, Any]) -> None:
+    """Carry each ``ask_person`` of ``old`` onto the cluster of ``new`` with the same id that has none: a
+    fresh proposal does not know the breakpoint, and a planner cannot set it, so it must survive a replace."""
+    if old is None:
+        return
+    flags = {c["id"]: c["ask_person"] for c in old.get("clusters") or [] if "ask_person" in c}
+    for c in new.get("clusters") or []:
+        if c["id"] in flags and "ask_person" not in c:
+            c["ask_person"] = flags[c["id"]]
 
 
 def person_ids(doc: Mapping[str, Any] | None) -> list[str]:

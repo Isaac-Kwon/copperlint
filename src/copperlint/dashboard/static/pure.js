@@ -2117,3 +2117,208 @@ export function allowRequest(form) {
   }
   return body;
 }
+
+// ---- hand placement pane ------------------------------------------------------------------------------------
+// Read only helpers of the placement pane (hand.js): the tree order of the Hand tab, the zoom on a group, which parts
+// to dim, the ratsnest and the arrows to pads outside the group. Everything is in KiCad board mm, as the daemon sends it.
+
+/** The state of a hand root from an index row (`kind: hand`): "todo", "started" or "done"; null for any other row. */
+export function handRootState(row) {
+  if (!row || row.state === undefined || row.state === null) return null;
+  return row.state === "done" ? "done" : row.state === "started" ? "started" : "todo";
+}
+
+/**
+ * The tree rows of the Hand tab: the top level groups that hold a hand group still to do (or started) first, the
+ * rest after them, each group's rows kept in their order. `index`: the rows of the hand index.
+ */
+export function handTreeOrder(rows, index) {
+  const open = new Set((index ?? []).filter((r) => ["todo", "started"].includes(handRootState(r))).map((r) => r.id));
+  const parent = new Map(rows.filter((r) => r.t === "c").map((r) => [r.id, r.parent ?? null]));
+  const top = (id) => {
+    let at = id;
+    for (let n = 0; n < 1000 && parent.get(at) !== null && parent.get(at) !== undefined; n++) at = parent.get(at);
+    return at;
+  };
+  const blocks = new Map();
+  const loose = [];
+  for (const r of rows) {
+    const owner = r.t === "c" ? top(r.id) : r.t === "p" && (r.in ?? r.under) ? top(r.in ?? r.under) : null;
+    if (owner === null) {
+      loose.push(r);
+      continue;
+    }
+    if (!blocks.has(owner)) blocks.set(owner, { rows: [], hand: false });
+    const b = blocks.get(owner);
+    b.rows.push(r);
+    if (r.t === "c" && open.has(r.id)) b.hand = true;
+  }
+  const all = [...blocks.values()];
+  return [...all.filter((b) => b.hand), ...all.filter((b) => !b.hand)].flatMap((b) => b.rows).concat(loose);
+}
+
+const validBox = (b) => Array.isArray(b) && b.length === 4 && b.every(Number.isFinite) && b[2] > b[0] && b[3] > b[1];
+const unionBox = (boxes) => boxes.reduce((u, b) => (u ? [Math.min(u[0], b[0]), Math.min(u[1], b[1]), Math.max(u[2], b[2]), Math.max(u[3], b[3])] : [...b]), null);
+const growBox = (b, f, min) => {
+  const gx = Math.max(min, (b[2] - b[0]) * f);
+  const gy = Math.max(min, (b[3] - b[1]) * f);
+  return [b[0] - gx, b[1] - gy, b[2] + gx, b[3] + gy];
+};
+
+/** The whole board as a KiCad mm box, from a board-meta frame. */
+export function handBoardBox(meta) {
+  const [vx, vy, vw, vh] = meta.frame.view_box;
+  const [ox, oy] = originOf(meta);
+  return [vx + ox, vy + oy, vx + vw + ox, vy + vh + oy];
+}
+
+/**
+ * The box (mm) to zoom on for a group detail: its region, else the box of its members, else the staged body box,
+ * grown by 10 %; the whole board when none is known. `shapes`: the group's overlay shapes (region / body polygons),
+ * used when the detail itself names no box.
+ */
+export function handZoomBox(detail, meta, shapes = []) {
+  const poly = (kind) => unionBox((shapes ?? []).filter((s) => s.kind === kind && Array.isArray(s.points_mm) && s.points_mm.length >= 3)
+    .map((s) => unionBox(s.points_mm.map((p) => [p[0], p[1], p[0], p[1]]))));
+  const members = unionBox((detail?.rows ?? []).filter((r) => r.t === "m" && validBox(r.box_mm)).map((r) => r.box_mm));
+  const regionBox = validBox(detail?.region_box_mm) ? detail.region_box_mm : poly("region");
+  const slotBox = validBox(detail?.slot_box_mm) ? detail.slot_box_mm : poly("body");
+  const base = [regionBox, members, slotBox].find(validBox);
+  return base ? growBox(base, 0.1, 1) : meta ? handBoardBox(meta) : null;
+}
+
+/**
+ * Where to put the picture (drawn `width` px wide) so that `box` fills the viewport `vp = {w, h}`: the stage width
+ * and the offset of its top-left corner.
+ */
+export function handZoomStage(meta, box, vp) {
+  const whole = fitSize(meta, vp, 0);
+  if (!validBox(box) || !(vp.w > 0) || !(vp.h > 0)) return { width: whole.w, left: (vp.w - whole.w) / 2, top: (vp.h - whole.h) / 2 };
+  const unit = boxOnPicture(meta, box, 1000);
+  if (!(unit.width > 0) || !(unit.height > 0)) return { width: whole.w, left: (vp.w - whole.w) / 2, top: (vp.h - whole.h) / 2 };
+  const s = Math.min(vp.w / unit.width, vp.h / unit.height);
+  return { width: 1000 * s, left: (vp.w - unit.width * s) / 2 - unit.left * s, top: (vp.h - unit.height * s) / 2 - unit.top * s };
+}
+
+const meets = (a, b) => a[0] < b[2] && a[2] > b[0] && a[1] < b[3] && a[3] > b[1];
+
+/**
+ * The footprints to dim: the board's parts that are not members of the group (`keys`, component keys) and that meet
+ * `box`. Each is a board-meta footprint.
+ */
+export function handDimSet(meta, keys, box = null) {
+  const own = keys instanceof Set ? keys : new Set(keys);
+  return (meta?.footprints ?? []).filter((f) => !own.has(f.id) && (!validBox(box) || meets(f.bbox_mm, box)));
+}
+
+const byText = (a, b) => String(a).localeCompare(String(b), "en", { numeric: true });
+const padOrder = (a, b) => byText(a.ref, b.ref) || byText(a.pad, b.pad);
+const nm = (mm) => Math.round(mm * 1e6);
+
+/** The pads of a net row at the shown poses; `moved`: ref -> [dx, dy] mm of a part shown away from its board pose. */
+function innerPads(net, moved) {
+  return (net.inner ?? []).map(([ref, pad, x, y]) => {
+    const [dx, dy] = moved?.get(ref) ?? [0, 0];
+    return { ref, pad: String(pad), x: x + dx, y: y + dy };
+  }).sort(padOrder);
+}
+
+/**
+ * The ratsnest of a group: for each net that is not a rail, a minimum spanning tree over its pads in the group
+ * (Prim from the first pad by (ref, pad); distances in integer nm; ties by the pair's (ref, pad)). Returns lines
+ * `{net, a: [x, y], b: [x, y], from, to}` in net order, then tree order. Rails (no pad list) give none.
+ */
+export function handRatsnest(nets, moved = null) {
+  const out = [];
+  for (const net of [...(nets ?? [])].sort((a, b) => byText(a.net, b.net))) {
+    if (net.rail) continue;
+    const pads = innerPads(net, moved);
+    if (pads.length < 2) continue;
+    const near = (p, q) => (nm(p.x) - nm(q.x)) ** 2 + (nm(p.y) - nm(q.y)) ** 2;
+    const inTree = [pads[0]];
+    const rest = pads.slice(1);
+    while (rest.length) {
+      let best = null;
+      for (const q of rest) {
+        for (const p of inTree) {
+          const d = near(p, q);
+          if (!best || d < best.d || (d === best.d && (padOrder(q, best.q) || padOrder(p, best.p)) < 0)) best = { d, p, q };
+        }
+      }
+      out.push({ net: net.net, a: [best.p.x, best.p.y], b: [best.q.x, best.q.y], from: `${best.p.ref}.${best.p.pad}`, to: `${best.q.ref}.${best.q.pad}` });
+      inTree.push(best.q);
+      rest.splice(rest.indexOf(best.q), 1);
+    }
+  }
+  return out;
+}
+
+/** The point where the segment from `a` (inside `box`) towards `b` leaves `box`, or `b` when it is inside. */
+function clipToBox(a, b, box) {
+  let k = 1;
+  for (const [i, lo, hi] of [[0, box[0], box[2]], [1, box[1], box[3]]]) {
+    const d = b[i] - a[i];
+    if (d > 0 && b[i] > hi) k = Math.min(k, (hi - a[i]) / d);
+    else if (d < 0 && b[i] < lo) k = Math.min(k, (lo - a[i]) / d);
+  }
+  return [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, k < 1];
+}
+
+/**
+ * One arrow per net that reaches outside the group: from the group's pad nearest to any listed outside pad towards
+ * that pad, labelled "-> U3"; clipped to `box` (the view) when the target lies outside it. Rails have no arrows.
+ */
+export function handExtArrows(nets, box = null, moved = null) {
+  const out = [];
+  for (const net of [...(nets ?? [])].sort((a, b) => byText(a.net, b.net))) {
+    if (net.rail || !(net.ext ?? []).length) continue;
+    const pads = innerPads(net, moved);
+    let best = null;
+    for (const p of pads) {
+      for (const e of net.ext) {
+        const d = (nm(p.x) - nm(e.x_mm)) ** 2 + (nm(p.y) - nm(e.y_mm)) ** 2;
+        const tie = best && d === best.d ? padOrder(p, best.p) || padOrder({ ref: e.ref, pad: e.pad }, { ref: best.e.ref, pad: best.e.pad }) : 0;
+        if (!best || d < best.d || tie < 0) best = { d, p, e };
+      }
+    }
+    if (!best) continue;
+    const from = [best.p.x, best.p.y];
+    const to = [best.e.x_mm, best.e.y_mm];
+    const [x, y, clipped] = validBox(box) ? clipToBox(from, to, box) : [...to, false];
+    out.push({ net: net.net, from, to: [x, y], target: to, label: `-> ${best.e.ref}`, pad: `${best.p.ref}.${best.p.pad}`, clipped });
+  }
+  return out;
+}
+
+/** A footprint-local point (mm) on the board: `pose = [x, y, rot_deg]`; the bottom side flips local y, as the lint does. */
+export function fpToBoard(pose, side, lx, ly) {
+  const a = (pose[2] * Math.PI) / 180;
+  const u = lx;
+  const v = side ? -ly : ly;
+  const c = Math.round(Math.cos(a) * 1e12) / 1e12;
+  const s = Math.round(Math.sin(a) * 1e12) / 1e12;
+  return [pose[0] + u * c + v * s, pose[1] - u * s + v * c];
+}
+
+/** A list of footprint-local points on the board. */
+export const fpPolygon = (pose, side, points) => points.map(([x, y]) => fpToBoard(pose, side, x, y));
+
+/**
+ * The members of a group whose centre lies outside the board outline box `[x0, y0, x1, y1]` (staged or never
+ * placed), in the order given; none when the outline is not known (nothing is claimed).
+ */
+export function handBin(members, outline) {
+  if (!validBox(outline)) return [];
+  return (members ?? []).filter((m) => {
+    const b = m.box_mm;
+    const c = validBox(b) ? [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2] : [m.pose?.[0], m.pose?.[1]];
+    return !(c[0] >= outline[0] && c[0] <= outline[2] && c[1] >= outline[1] && c[1] <= outline[3]);
+  });
+}
+
+/** The group's members that the KiCad selection names (`ids`: component keys, `refs`: reference designators). */
+export function handSelected(members, ids = [], refs = []) {
+  const keys = new Set(ids);
+  const names = new Set(refs);
+  return (members ?? []).filter((m) => keys.has(m.key) || keys.has(m.sid) || (!m.key && names.has(m.ref))).map((m) => m.key ?? m.sid);
+}

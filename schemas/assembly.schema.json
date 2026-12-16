@@ -183,7 +183,8 @@
         "ties_lost": {"type": "array", "items": {"$ref": "#/$defs/tie_lost"}},
         "pattern": {"description": "The layout_patterns entry this cluster is a channel of.", "type": "string", "maxLength": 128},
         "channel": {"description": "Its channel id in that entry.", "type": "string", "maxLength": 128},
-        "placement": {"description": "Who places this cluster and everything under it: ai (the run, the default), person (a person places the group in the window; its parts stay where the person put them) or person_inside (a person builds the group's layout; the run then moves it as one rigid piece). Absent: the nearest ancestor's value, else ai. Only a person sets it.", "enum": ["ai", "person", "person_inside"]}
+        "placement": {"description": "Who places this cluster and everything under it: ai (the run, the default), person (a person places the group in the window; its parts stay where the person put them) or person_inside (a person builds the group's layout; the run then moves it as one rigid piece). Absent: the nearest ancestor's value, else ai. Only a person sets it.", "enum": ["ai", "person", "person_inside"]},
+        "ask_person": {"description": "The run stops at this cluster's floor step for a person (the window answers it). Absent: the nearest ancestor's value, else false; an explicit false overrides an ancestor's true. It is a breakpoint, not a placement: plan_hash does not cover it (the doc hash does). Only a person sets it.", "type": "boolean"}
       },
       "if": {"properties": {"single": {"const": true}}, "required": ["single"]},
       "then": {"required": ["single_reason"], "properties": {"single_reason": {"type": "string", "minLength": 1}}}

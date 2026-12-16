@@ -86,6 +86,8 @@ class RenderOptions:
     focus: str | None = None
     """Violation id: crop to it and draw only that violation."""
     legend_max: int = 40
+    omit: frozenset[str] = frozenset()
+    """Component keys left out of the picture (footprint, label and highlight)."""
 
     def __post_init__(self) -> None:
         if self.side not in SIDES:
@@ -483,7 +485,7 @@ def render_svg(
     if routing is not None:
         body.append(_copper_svg(view, routing, "bottom" if view.mirror else "top", only, opts))
 
-    visible = [i for i in rows if view.sees(boxes[i])]
+    visible = [i for i in rows if view.sees(boxes[i]) and static.footprints[i].key not in opts.omit]
     hl_refs = set(opts.highlight)
     ordered = sorted(visible, key=lambda i: (int(placement.side[i]) == int(primary), i))
     for i in ordered:

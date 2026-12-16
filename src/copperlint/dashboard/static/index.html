@@ -129,6 +129,7 @@
         <button role="tab" id="tab-flow" aria-controls="p-flow" aria-selected="false" tabindex="-1" type="button" data-i18n="tabs.flow">Flow</button>
         <button role="tab" id="tab-asm" aria-controls="p-asm" aria-selected="false" tabindex="-1" type="button" data-i18n="tabs.asm">Assembly</button>
         <button role="tab" id="tab-plan" aria-controls="p-plan" aria-selected="false" tabindex="-1" type="button" data-i18n="tabs.plan">Plan</button>
+        <button role="tab" id="tab-hand" aria-controls="p-hand" aria-selected="false" tabindex="-1" type="button" data-i18n="tabs.hand">Hand placement</button>
         <button role="tab" id="tab-detail" aria-controls="p-detail" aria-selected="true" type="button" data-i18n="tabs.detail">Detail</button>
         <button role="tab" id="tab-log" aria-controls="p-log" aria-selected="false" tabindex="-1" type="button" data-i18n="tabs.log">Action log</button>
         <button role="tab" id="tab-history" aria-controls="p-history" aria-selected="false" tabindex="-1" type="button" data-i18n="tabs.history">History</button>
@@ -148,6 +149,21 @@
           <div id="asm-detail" aria-live="polite"></div>
         </section>
         <section id="asm-overlays" aria-label="Overlays" data-i18n-aria-label="ctl.group.overlays"></section>
+      </div>
+      <div id="p-hand" role="tabpanel" aria-labelledby="tab-hand" tabindex="0" hidden>
+        <p id="hand-nosession" class="muted" data-i18n="hand.msg.needs-session" hidden>Hand placement needs a board session: open a board live from KiCad or offline.</p>
+        <p id="hand-none" class="muted" data-i18n="hand.msg.no-plan" hidden>There is no assembly plan yet. Make one in the Plan tab first.</p>
+        <div id="hand-head" class="row-actions" hidden>
+          <span id="hand-count" class="grow" role="status" aria-live="polite"></span>
+          <span id="hand-wait" class="plan-warn" hidden></span>
+        </div>
+        <div id="hand-body" hidden>
+          <section id="hand-left" aria-labelledby="hand-tree-title">
+            <h3 id="hand-tree-title" data-i18n="hand.tree.title">Groups</h3>
+            <div id="hand-tree" class="plan-tree"></div>
+          </section>
+          <section id="hand-host"></section>
+        </div>
       </div>
       <div id="p-plan" role="tabpanel" aria-labelledby="tab-plan" tabindex="0" hidden>
         <p id="plan-nosession" class="muted" data-i18n="plan.msg.needs-session" hidden>The assembly plan needs a board session: open a board live from KiCad or offline.</p>
@@ -200,6 +216,7 @@
               <button id="plan-collapse" type="button" data-i18n="plan.tree.collapse">Collapse to groups</button>
               <button id="plan-expand" type="button" data-i18n="plan.tree.expand">Expand to parts</button>
               <button id="plan-replace" type="button" data-i18n="plan.replace.open" hidden>Replace the plan...</button>
+              <label class="chk"><input id="plan-placement" type="checkbox"> <span data-i18n="plan.placement.toggle">Placement</span></label>
               <input id="plan-filter" type="search" autocomplete="off" aria-label="Filter the plan" data-i18n-aria-label="plan.tree.filter" placeholder="Filter" data-i18n-placeholder="plan.tree.filter-hint">
             </div>
             <p id="plan-counts" class="muted"></p>
@@ -209,6 +226,7 @@
           </section>
           <section id="plan-right" aria-labelledby="plan-pool-title">
             <div id="plan-side" hidden></div>
+            <div id="plan-phand" hidden></div>
             <h3 id="plan-pool-title" data-i18n="plan.pool.title">Not in any group</h3>
             <div class="row-actions">
               <label class="lbl"><span data-i18n="plan.pool.by">Group by</span>

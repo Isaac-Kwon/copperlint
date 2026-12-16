@@ -3,6 +3,7 @@
 // tree on its own, for other panes too.
 import { $, clear, el } from "./dom.js";
 import { t } from "./i18n.js";
+import { handColumns, handIndex, handTarget, loadHandIndex, mountPane, onHandIndex } from "./hand.js";
 import { createPlanDraft, DRAFT_ASK_SAVE } from "./plandraft.js";
 import {
   errorText, PLAN_DOMAINS, PLAN_KINDS, planAncestors, planCounts, planDissolveOps, planEditOps, planFirstRef,
@@ -409,6 +410,9 @@ const P = {
   draft: null,
   note: "",
   busy: false,
+  placing: false,
+  hand: null,
+  handCid: null,
 };
 
 const clock = () => new Date().toTimeString().slice(0, 8);
@@ -529,6 +533,8 @@ function reset(id) {
   P.draft = id ? newDraft(id) : null;
   P.collapsed.clear();
   P.poolCollapsed.clear();
+  P.handCid = null;
+  P.hand?.open(null);
   P.tree.setPicks(null);
   P.pool.setPicks(null);
   closeSheetMenu();
@@ -584,6 +590,7 @@ export function renderPlan() {
 
 export function planEvent(type, data) {
   if (!P.deps) return;
+  if (P.placing && P.deps && data?.session === P.deps.sid() && ["state", "txn", "assembly", "user_changes"].includes(type)) P.hand?.refresh();
   if (type === "resync" || (type === "assembly" && data.session === P.deps.sid())) {
     P.dirty = true;
     load();
@@ -1027,6 +1034,53 @@ function armButton(button, fn) {
   });
 }
 
+const PLACING_KEY = "copperlint-plan-placement";
+
+function groupOfPart(key) {
+  const row = P.rows.find((r) => r.t === "p" && planRowId(r) === key);
+  return row?.in ? handTarget(handIndex(), row).cid : null;
+}
+
+async function placeRowClick(row) {
+  const target = row.t === "h" ? null : handTarget(handIndex(), row);
+  if (!target || !P.hand) return;
+  P.handCid = target.cid;
+  const pane = P.hand;
+  await pane.open(target.cid);
+  if (target.part && P.hand === pane && P.handCid === target.cid) pane.pickPart(target.part);
+}
+
+/** Show or hide the placement pane beside the tree; the tree is updated, never mounted again. */
+function setPlacing(on) {
+  P.placing = on;
+  try {
+    sessionStorage.setItem(PLACING_KEY, on ? "1" : "0");
+  } catch { /* storage may be disabled */ }
+  $("plan-placement").checked = on;
+  for (const id of ["plan-body", "plan-right"]) $(id).classList.toggle("placing", on);
+  $("plan-phand").hidden = !on;
+  P.hand?.destroy();
+  P.hand = null;
+  P.treeOpts.columns = on ? handColumns() : [];
+  P.treeOpts.onRowClick = on ? placeRowClick : undefined;
+  if (on) {
+    P.hand = mountPane($("plan-phand"), {
+      idPrefix: "phand", api: P.deps.api, sid: P.deps.sid, info: P.deps.info, toast: P.deps.toast,
+      groupRow: (cid) => P.rows.find((r) => r.t === "c" && r.id === cid), checkText, groupOf: groupOfPart, readOnly: true,
+      onPickPart: (key) => {
+        for (const g of planAncestors(P.rows, new Set([key]))) P.collapsed.delete(g);
+        P.tree.setPicks({ parts: [key] });
+        P.tree.focus(key);
+        P.source = "here";
+        drawBar();
+      },
+    });
+    if (P.handCid) P.hand.open(P.handCid);
+    loadHandIndex();
+  }
+  P.tree.update();
+}
+
 /** `deps`: api, sid(), info(), toast, act, guarded, setTab, selection(). Called once. */
 export function initPlan(deps) {
   P.deps = deps;
@@ -1050,6 +1104,15 @@ export function initPlan(deps) {
     ...common, idPrefix: "pool", label: t("plan.pool.title", "Not in any group"), rows: () => P.poolRows, collapsed: P.poolCollapsed,
     reveal: () => P.poolFilter.trim() !== "", onPick: onPick(() => P.tree),
   });
+  onHandIndex(() => {
+    if (P.placing) P.tree.update();
+  });
+  $("plan-placement").addEventListener("change", (e) => setPlacing(e.target.checked));
+  let remembered = false;
+  try {
+    remembered = sessionStorage.getItem(PLACING_KEY) === "1";
+  } catch { /* storage may be disabled */ }
+  if (remembered) setPlacing(true);
   $("plan-collapse").addEventListener("click", () => {
     P.treeOpts.showParts = false;
     P.tree.update();
@@ -1106,7 +1169,7 @@ export function initPlan(deps) {
   armButton($("plan-discard"), () => run(() => P.draft.discard()));
   dropZone($("plan-tree-top"), (picks) => move({ clusters: picks.clusters, parts: [] }, null));
   dropZone($("plan-right"), (picks) => {
-    if (picks.parts.length) toPool(picks.parts);
+    if (picks.parts.length && !P.placing) toPool(picks.parts);
   });
   $("p-plan").addEventListener("keydown", (e) => {
     if (/^(INPUT|SELECT|TEXTAREA)$/.test(e.target?.tagName ?? "") || !draftKeys(e)) return;
