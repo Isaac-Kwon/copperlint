@@ -38,7 +38,9 @@ def test_assemble_is_no_worse_than_scratch_and_writes_only_the_output(tmp_path: 
     board = stripped_board(tmp_path, name)
     before = _digest(board.parent)
     out = tmp_path / "out"
-    code = main(["assemble", str(board), "--out", str(out), "--time-cap", "120"])
+    # No wall-clock cap: a cap cut the run short under heavy parallel load and left clusters unplaced; every
+    # search is bounded by work budgets, so the result depends only on the board, the plan and the seed.
+    code = main(["assemble", str(board), "--out", str(out)])
     assert code in (0, 1)
     assert _digest(board.parent) == before  # the source folder is untouched
     assert sorted(p.name for p in out.iterdir()) == sorted(
@@ -48,9 +50,7 @@ def test_assemble_is_no_worse_than_scratch_and_writes_only_the_output(tmp_path: 
     rep = json.loads((out / "assembly-report.json").read_text("utf-8"))
     assert rep["schema"] == "copperlint/assemble-report@0"
     assert load_board(out / board.name) is not None
-    scratch = place_board(
-        board, tmp_path / "scratch.kicad_pcb", config=PlaceConfig(mode="scratch", time_cap_s=120)
-    )
+    scratch = place_board(board, tmp_path / "scratch.kicad_pcb", config=PlaceConfig(mode="scratch"))
     base = len(scratch.result["body"]["hard_split"]["after"]["movable"])
     assert rep["hard"]["movable_after"] <= base
     assert (code == 1) == bool(rep["hard"]["movable_after"])
