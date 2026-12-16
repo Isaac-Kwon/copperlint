@@ -1041,12 +1041,13 @@ function groupOfPart(key) {
   return row?.in ? handTarget(handIndex(), row).cid : null;
 }
 
-function placeRowClick(row) {
+async function placeRowClick(row) {
   const target = row.t === "h" ? null : handTarget(handIndex(), row);
   if (!target || !P.hand) return;
   P.handCid = target.cid;
-  P.hand.open(target.cid);
-  if (target.part) P.hand.pickPart(target.part);
+  const pane = P.hand;
+  await pane.open(target.cid);
+  if (target.part && P.hand === pane && P.handCid === target.cid) pane.pickPart(target.part);
 }
 
 /** Show or hide the placement pane beside the tree; the tree is updated, never mounted again. */

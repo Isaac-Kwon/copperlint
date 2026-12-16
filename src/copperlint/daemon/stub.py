@@ -121,7 +121,9 @@ class StubSession:
     def facts(self) -> Mapping[str, Any]:
         _nope("facts")
 
-    def board_svg(self, side: str, focus: str | None, width: int, omit: str | None = None) -> str:
+    def board_svg(
+        self, side: str, focus: str | None, width: int, omit: str | None = None, actor: str = "human:ui"
+    ) -> str:
         if self._static is None:
             raise ServiceError("unavailable", "no board geometry in a report-only session")
         state = str(self._report["body"].get("state_hash"))

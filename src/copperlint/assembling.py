@@ -3058,10 +3058,11 @@ class Assembler:
                 fp = fps[r]
                 court = fp.courtyard_mount[0].pts if fp.courtyard_mount else ()
                 m["geom"] = {
-                    "court_mm": [[nm_to_mm(int(a)), nm_to_mm(int(b))] for a, b in court],
+                    "court_mm": [[round(nm_to_mm(int(a)), 3), round(nm_to_mm(int(b)), 3)] for a, b in court],
                     "pads": [
-                        [p.number, nm_to_mm(p.at[0]), nm_to_mm(p.at[1]), nm_to_mm(p.size[0]),
-                         nm_to_mm(p.size[1]), p.angle / 1000, net_i.get(p.net, -1) if p.net else -1]
+                        [p.number, round(nm_to_mm(p.at[0]), 3), round(nm_to_mm(p.at[1]), 3),
+                         round(nm_to_mm(p.size[0]), 3), round(nm_to_mm(p.size[1]), 3),
+                         round(p.angle / 1000, 3), net_i.get(p.net, -1) if p.net else -1]
                         for p in fp.pads
                     ],
                 }  # fmt: skip

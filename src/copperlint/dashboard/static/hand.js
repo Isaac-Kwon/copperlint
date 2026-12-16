@@ -476,11 +476,12 @@ export function mountPane(container, opts) {
       S.meta = meta;
       S.shapes = shapes;
       if (initial || !S.base || S.base.cid !== cid) S.base = { cid, hard: detail.local?.hard ?? 0, soft: detail.local?.soft ?? 0 };
-      const key = `${sid}|${cid}|${sideNow}|${(detail.state_hash ?? "").slice(0, 12)}`;
+      const memberKeys = (detail.rows ?? []).filter((r) => r.t === "m").map((r) => r.key ?? r.sid ?? r.ref).sort().join(",");
+      const key = `${sid}|${cid}|${sideNow}|${(detail.state_hash ?? "").slice(0, 12)}|${memberKeys}`;
       if (key !== S.sidKey) {
         S.sidKey = key;
         S.side = sideNow;
-        img.src = opts.api.boardSvgUrl(sid, { side: sideNow, width: 1400, v: (detail.state_hash ?? "").slice(0, 12), omit: cid });
+        img.src = opts.api.boardSvgUrl(sid, { side: sideNow, width: 1400, v: `${(detail.state_hash ?? "").slice(0, 12)}${(detail.plan_hash ?? "").slice(0, 12)}`, omit: cid });
       }
       S.lastAt = Date.now();
     } catch (e) {
@@ -506,8 +507,9 @@ export function mountPane(container, opts) {
     load();
   }
 
+  /** Switch to a group; the promise settles once its first read has been drawn (a read error is shown, not thrown). */
   function open(cid) {
-    if (cid === S.cid) return;
+    if (cid === S.cid) return Promise.resolve();
     S.cid = cid;
     S.detail = null;
     S.picked = new Set();
@@ -519,7 +521,7 @@ export function mountPane(container, opts) {
     S.lastAt = 0;
     S.sidKey = "";
     draw();
-    if (cid) load(true);
+    return cid ? load(true) : Promise.resolve();
   }
 
   function kicadSelection(data) {
