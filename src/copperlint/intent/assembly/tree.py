@@ -197,6 +197,20 @@ def build_tree(
             ids=ids,
         )
 
+    def ask_active(cid: str) -> bool:
+        """``ask_person`` in effect (own, else the nearest ancestor's) and not under a hand group."""
+        ask: bool | None = None
+        place: str | None = None
+        cur: str | None = cid
+        while cur is not None and cur in clusters:
+            c = clusters[cur]
+            if ask is None:
+                ask = c.get("ask_person")
+            if place is None:
+                place = c.get("placement")
+            cur = c.get("parent")
+        return bool(ask) and place in (None, "ai")
+
     def walk(cid: str, depth: int, inherited: str | None) -> None:
         c = clusters[cid]
         seed = (c.get("seed") or {}).get("id")
@@ -227,6 +241,7 @@ def build_tree(
                     "single": c.get("single"),
                     "pattern": c.get("pattern"),
                     "placement": c.get("placement"),
+                    "ask_person": True if ask_active(cid) else None,
                     "check": None if flags is None else flags["codes"],
                     "check_items": None if flags is None or compact else flags["items"],
                 }

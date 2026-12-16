@@ -90,7 +90,6 @@ _EDIT_VIEW: Final = (
     "single",
     "single_reason",
     "placement",
-    "ask_person",
 )
 IC_CLASSES: Final = frozenset({"soic", "ssop_tssop", "qfn_dfn", "qfp", "bga"})
 _IC_REF: Final = re.compile(r"^(U|IC)\d")
@@ -966,6 +965,17 @@ def keep_person(
         "dropped_new": sorted(c["id"] for c in dropped),
     }
     return model.normalize(d, static), report
+
+
+def keep_ask_person(old: Mapping[str, Any] | None, new: dict[str, Any]) -> None:
+    """Carry each ``ask_person`` of ``old`` onto the cluster of ``new`` with the same id that has none: a
+    fresh proposal does not know the breakpoint, and a planner cannot set it, so it must survive a replace."""
+    if old is None:
+        return
+    flags = {c["id"]: c["ask_person"] for c in old.get("clusters") or [] if "ask_person" in c}
+    for c in new.get("clusters") or []:
+        if c["id"] in flags and "ask_person" not in c:
+            c["ask_person"] = flags[c["id"]]
 
 
 def person_ids(doc: Mapping[str, Any] | None) -> list[str]:

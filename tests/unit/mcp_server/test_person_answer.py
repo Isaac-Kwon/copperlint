@@ -467,8 +467,8 @@ def test_a_card_id_names_the_board_plan_step_and_holds_it_was_prepared_on(env: E
     e = env
     a, b = e.card(), e.card()
     assert a["card_id"] == b["card_id"] and re.fullmatch(r"card:[0-9a-f]{16}", a["card_id"])
-    key = (a["state_hash"], a["plan_hash"], a["step_id"], ())
-    assert assembling.card_id(key) != assembling.card_id((*key[:3], (1,)))
+    key = (a["state_hash"], a["plan_hash"], a["step_id"], (), ())
+    assert assembling.card_id(key) != assembling.card_id((*key[:3], (1,), ()))
 
 
 def test_two_racing_answers_commit_at_most_once(env: Env) -> None:

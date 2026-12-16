@@ -804,6 +804,10 @@ class Plan:
         """Whether the run stops at cluster ``cid``'s floor step: own value, else the nearest ancestor's."""
         return self.cluster_ask_person.get(cid, False)
 
+    def ask_person_active(self, cid: str) -> bool:
+        """``ask_person`` in effect and not ignored (a hand group already waits at its hand card)."""
+        return self.ask_person_of(cid) and self.placement_of(cid) == "ai"
+
     def placement_of(self, cid: str) -> str:
         """Who places cluster ``cid``: own value, else the nearest ancestor's, else ``ai``."""
         return self.cluster_placement.get(cid, "ai")
