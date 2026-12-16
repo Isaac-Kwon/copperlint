@@ -10,6 +10,10 @@
   earlier checkpoint means the user undid copperlint's work (a revert, ``RevertDetected``); other
   footprints the user moved are held for the rest of the session (never moved by copperlint).
 
+Two event kinds record a person's corrections (additive, local only; never sent anywhere):
+``person_move {via: kicad|hand, actor, ids, refs, hash_before, hash_after, findings, truncated}`` and
+``correction_answer {row, answer: rule_wrong|special|later, by, entries?, refused?}``.
+
 The scoring callback (``HardCounter``) is supplied by the caller; the rule engine lives elsewhere.
 Standard library only, so the layer also runs in KiCad's plugin Python.
 """

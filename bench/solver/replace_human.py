@@ -1,6 +1,7 @@
 """Re-place a human board: shuffle it, run the placer in scratch mode, compare the lint key with the human's.
 
 Public boards only (the committed fixtures or the fetched corpus listed in ``fixtures/manifest.toml``).
+``--manifest PATH`` (repeatable) also reads another manifest of the same layout.
 Holdout boards run only with ``--holdout``. Routing is stripped (the placer works on poses). Connectors at the
 board edge are anchored at their human pose and mechanical parts stay put; every other part keeps its side.
 Reports the median and spread over the seeds, never the best of them. Raw lines go to a JSONL file.
@@ -47,14 +48,21 @@ EDGE_NM = 3_000_000
 SEEDS = (1, 2, 3, 4, 5)
 
 
-def manifest_names() -> set[str]:
-    data = tomllib.loads((ROOT / "fixtures" / "manifest.toml").read_text(encoding="utf-8"))
-    return {str(b["name"]) for b in data.get("board", [])}
+def manifest_boards(extra: Sequence[Path] = ()) -> list[Mapping[str, Any]]:
+    """Board entries of the public manifest, then of each extra manifest path given."""
+    boards: list[Mapping[str, Any]] = []
+    for path in (ROOT / "fixtures" / "manifest.toml", *extra):
+        data = tomllib.loads(path.read_text(encoding="utf-8"))
+        boards.extend(data.get("board", []))
+    return boards
 
 
-def holdout_names() -> set[str]:
-    data = tomllib.loads((ROOT / "fixtures" / "manifest.toml").read_text(encoding="utf-8"))
-    return {str(b["name"]) for b in data.get("board", []) if b.get("holdout")}
+def manifest_names(extra: Sequence[Path] = ()) -> set[str]:
+    return {str(b["name"]) for b in manifest_boards(extra)}
+
+
+def holdout_names(extra: Sequence[Path] = ()) -> set[str]:
+    return {str(b["name"]) for b in manifest_boards(extra) if b.get("holdout")}
 
 
 def experiment_intent(
@@ -107,7 +115,9 @@ def shuffle(
     rng = random.Random(seed)
     if variant == "offboard":
         cursor = y0
-        for r in movable:  # key order, stacked in a column right of the outline, 1 mm apart
+        order = list(movable)
+        rng.shuffle(order)  # the seed sets the stacking order, so each seed is a different start
+        for r in order:  # stacked in a column right of the outline, 1 mm apart
             polys = static.footprints[r].courtyard_mount
             h = max((int(p.pts[:, 1].max() - p.pts[:, 1].min()) for p in polys), default=1_000_000)
             w = max((int(p.pts[:, 0].max()) for p in polys), default=1_000_000)
@@ -147,6 +157,7 @@ def run_board(
     seeds: Sequence[int] = SEEDS,
     variants: Sequence[str] = ("offboard", "inside"),
     history: Path | None = None,
+    manifest: Sequence[Path] = (),
 ) -> None:
     text, read = _load_text_and_board(path)
     static, human = read.static, read.placement
@@ -193,7 +204,7 @@ def run_board(
                 )
                 record = {
                     "kind": "run",
-                    "board": path.parent.name if path.parent.name in manifest_names() else path.stem,
+                    "board": path.parent.name if path.parent.name in manifest_names(manifest) else path.stem,
                     "variant": variant,
                     "mode": "scratch",
                     "search": mode_name,
@@ -254,11 +265,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--holdout", action="store_true", help="allow boards whose manifest entry is holdout")
     ap.add_argument("--history", type=Path, default=bench_history.DEFAULT_PATH, help="bench history file")
     ap.add_argument("--no-history", action="store_true", help="do not append to the bench history")
+    ap.add_argument(
+        "--manifest",
+        type=Path,
+        action="append",
+        default=[],
+        help="also read this manifest for board names and holdout flags (repeatable)",
+    )
     ap.add_argument("--seeds", default="1,2,3,4,5", help="comma separated seeds")
     ap.add_argument("--variants", default="offboard,inside", help="comma separated: offboard, inside")
     ns = ap.parse_args(argv)
     boards = ns.boards or [ROOT / p for p in COMMITTED]
-    skip = set() if ns.holdout else holdout_names()
+    skip = set() if ns.holdout else holdout_names(ns.manifest)
     ns.out.parent.mkdir(parents=True, exist_ok=True)
     with ns.out.open("a", encoding="utf-8") as out:
         for b in boards:
@@ -274,6 +292,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     [int(x) for x in ns.seeds.split(",")],
                     ns.variants.split(","),
                     None if ns.no_history else ns.history,
+                    ns.manifest,
                 )
             except Exception as exc:  # one unreadable or broken board must not abort the batch
                 reason = f"{type(exc).__name__}: {exc}"
