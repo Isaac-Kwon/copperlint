@@ -2592,30 +2592,21 @@ export function handDraftParse(text) {
  */
 export function handGhosts(result, members, base) {
   const byRef = new Map((members ?? []).filter((m) => m.t === "m").map((m) => [m.ref, m.key ?? m.sid]));
+  const byBox = new Map((members ?? []).filter((m) => m.t === "m").map((m) => [m.ref, m.box_mm]));
   const out = [];
   for (const mv of result?.preview?.moves ?? []) {
     const key = byRef.get(mv.ref);
     const p = key ? base[key] : null;
     if (!p) continue;
+    const box = byBox.get(mv.ref);
+    // the move is a shift of the part's centre as it stood when the job started; a part that moved since gets no ghost
+    if (!box || Math.abs((box[0] + box[2]) / 2 - mv.from_mm[0]) > 0.002 || Math.abs((box[1] + box[3]) / 2 - mv.from_mm[1]) > 0.002) continue;
     const dx = Math.round((mv.to_mm[0] - mv.from_mm[0]) * NM);
     const dy = Math.round((mv.to_mm[1] - mv.from_mm[1]) * NM);
     out.push({
       key, ref: mv.ref, pose: [p[0] + dx, p[1] + dy, handNormRot(mv.rot_to * 1000)],
       move: { ref: mv.ref, from: mv.from_mm, to: mv.to_mm, rotFrom: mv.rot_from, rotTo: mv.rot_to },
     });
-  }
-  const byKeyRef = new Map((members ?? []).filter((m) => m.t === "m").map((m) => [m.key ?? m.sid, m.ref]));
-  if (!out.length) {
-    for (const a of result?.actions ?? []) { // the poses as `move_to` actions, when a result gives them so
-      const key = a?.args?.id;
-      const p = base[key];
-      if (a?.tool !== "move_to" || !p || !byKeyRef.has(key)) continue;
-      const pose = [Math.round(a.args.x_mm * NM), Math.round(a.args.y_mm * NM), handNormRot(a.args.rot_deg * 1000)];
-      out.push({
-        key, ref: byKeyRef.get(key), pose,
-        move: { ref: byKeyRef.get(key), from: [p[0] / NM, p[1] / NM], to: [pose[0] / NM, pose[1] / NM], rotFrom: p[2] / 1000, rotTo: pose[2] / 1000 },
-      });
-    }
   }
   return out.sort((a, b) => (a.ref < b.ref ? -1 : a.ref > b.ref ? 1 : 0));
 }

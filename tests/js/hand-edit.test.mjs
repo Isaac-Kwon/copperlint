@@ -134,6 +134,9 @@ test("ghosts: the board's pose plus the move, by ref", () => {
   ] } };
   const g = handGhosts(result, rows, base);
   assert.deepEqual(g.map((x) => [x.key, x.pose]), [["k1", [115.5e6, 58e6, 90000]]]);
+  // U1 moved on the board after the job started (its centre is no longer at from_mm): no ghost
+  const moved = rows.map((r) => (r.key === "k1" ? { ...r, box_mm: [110.5, 55, 114.5, 59] } : r));
+  assert.deepEqual(handGhosts(result, moved, handBaseOf(moved)), []);
 });
 
 // ---- the pane --------------------------------------------------------------------------------------------------
@@ -621,7 +624,7 @@ test("AC11: Cancel calls the job cancel route; a result from another base goes t
   let d = handNewDraft("g", handBaseOf(memberRows()), { state: "sha256:aaa", plan: "sha256:ppp" });
   d = handPushStep(d, "m", { k1: [113e6, 57e6, 0] });
   storage.setItem(DRAFT, JSON.stringify(d));
-  const g = setup({ storage, api: { job: async () => ({ status: "done", result: { base_state_hash: "sha256:zzz", preview: { moves: [{ ref: "R1", from_mm: [120, 56], to_mm: [121, 56], rot_from: 0, rot_to: 0 }] } } }) } });
+  const g = setup({ storage, api: { job: async () => ({ status: "done", result: { start_state_hash: "sha256:zzz", preview: { moves: [{ ref: "R1", from_mm: [120, 56], to_mm: [121, 56], rot_from: 0, rot_to: 0 }] } } }) } });
   await openGroup(g);
   g.state.detail = detailOf({ state_hash: "sha256:aaa", rows: memberRows({ k1: { pose: [112.5, 57, 0] } }) });
   await g.click("t-suggest");

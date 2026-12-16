@@ -1330,7 +1330,7 @@ export function mountPane(container, opts) {
 
   async function gotResult(mode, result) {
     const d = mineDraft();
-    const start = result?.start_state_hash ?? result?.base_state_hash;
+    const start = result?.start_state_hash;
     if (d?.steps.length && start && d.base_state_hash && start !== d.base_state_hash) await reconcile();
     if (!S.detail) return;
     const base = mineDraft()?.base ?? handBaseOf(S.detail.rows);
