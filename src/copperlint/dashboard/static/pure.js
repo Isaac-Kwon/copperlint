@@ -2322,3 +2322,309 @@ export function handSelected(members, ids = [], refs = []) {
   const names = new Set(refs);
   return (members ?? []).filter((m) => keys.has(m.key) || keys.has(m.sid) || (!m.key && names.has(m.ref))).map((m) => m.key ?? m.sid);
 }
+
+// ---- hand placement: the person's draft ------------------------------------------------------------------------
+// The draft of the Hand tab is window-internal (not a copperlint/<kind> file). Poses are int nm / int millidegrees
+// ([x, y, rot]); mm and degrees appear only in `handActions` and when a pose is drawn. A pointer position becomes nm
+// through one Math.round.
+
+export const HAND_GRIDS_NM = [50000, 100000, 250000, 500000, 1000000];
+export const HAND_GRID_DEFAULT = 100000;
+export const HAND_MAX_ACTIONS = 400;
+export const HAND_DRAFT_VERSION = 1;
+
+const NM = 1e6;
+const zero = (v) => v + 0; // no negative zero
+
+/** Round `v` (int nm) to the grid (int nm); a grid of 0 only rounds. */
+export const handSnap = (v, grid) => zero(grid > 0 ? Math.round(v / grid) * grid : Math.round(v));
+
+/** An angle in int mdeg brought to (-180000, 180000]. */
+export function handNormRot(rot) {
+  let r = Math.round(rot) % 360000;
+  if (r > 180000) r -= 360000;
+  else if (r <= -180000) r += 360000;
+  return zero(r);
+}
+
+/** The poses `{key: [x_nm, y_nm, rot_mdeg]}` of the member rows of a hand detail (mm / deg to int, once). */
+export function handBaseOf(rows) {
+  const out = {};
+  for (const m of rows ?? []) {
+    if (m.t !== "m" || !Array.isArray(m.pose)) continue;
+    out[m.key ?? m.sid] = [Math.round(m.pose[0] * NM), Math.round(m.pose[1] * NM), handNormRot(m.pose[2] * 1000)];
+  }
+  return out;
+}
+
+/** A new, empty draft for group `cluster`; `base` from `handBaseOf`. */
+export function handNewDraft(cluster, base, hashes = {}) {
+  return {
+    v: HAND_DRAFT_VERSION, cluster, base_state_hash: hashes.state ?? null, base_plan_hash: hashes.plan ?? null, base, steps: [], undone: [],
+  };
+}
+
+export const handSamePose = (a, b) =>
+  !!a && !!b && a[0] === b[0] && a[1] === b[1] && a[2] === b[2];
+const samePose = handSamePose;
+
+/** The draft's pose of every key: the base with every step laid over it, in order. */
+export function handPoses(draft) {
+  const out = { ...(draft?.base ?? {}) };
+  for (const s of draft?.steps ?? []) for (const [k, p] of Object.entries(s.moves)) out[k] = p;
+  return out;
+}
+
+/**
+ * The draft with one more step (`label`, `moves: {key: pose}`). Moves that leave a key where it already is are dropped;
+ * a step with no move left is not pushed (the same draft comes back). A new step clears `undone`.
+ */
+export function handPushStep(draft, label, moves) {
+  const now = handPoses(draft);
+  const kept = {};
+  for (const k of Object.keys(moves ?? {}).sort()) {
+    const p = [Math.round(moves[k][0]), Math.round(moves[k][1]), handNormRot(moves[k][2])];
+    if (!samePose(now[k], p)) kept[k] = p;
+  }
+  if (!Object.keys(kept).length) return draft;
+  return { ...draft, steps: [...draft.steps, { label, moves: kept }], undone: [] };
+}
+
+export function handUndo(draft) {
+  if (!draft?.steps?.length) return draft;
+  const steps = draft.steps.slice(0, -1);
+  return { ...draft, steps, undone: [...draft.undone, draft.steps[draft.steps.length - 1]] };
+}
+
+export function handRedo(draft) {
+  if (!draft?.undone?.length) return draft;
+  const undone = draft.undone.slice(0, -1);
+  return { ...draft, steps: [...draft.steps, draft.undone[draft.undone.length - 1]], undone };
+}
+
+/** The keys the draft moved away from the base, sorted. */
+export function handChanged(draft) {
+  const now = handPoses(draft);
+  return Object.keys(now).filter((k) => !samePose(now[k], draft.base[k])).sort();
+}
+
+/**
+ * The `move_to` actions of a draft: for every key the last pose, keys equal to the base dropped, sorted by key. mm to 6
+ * decimals, degrees to 3 (the only place mm / deg appear).
+ */
+export function handActions(draft) {
+  const now = handPoses(draft);
+  const keys = [...new Set((draft?.steps ?? []).flatMap((s) => Object.keys(s.moves)))].sort();
+  return keys.filter((k) => !samePose(now[k], draft.base[k])).map((k) => ({
+    tool: "move_to",
+    args: { id: k, x_mm: Number((now[k][0] / NM).toFixed(6)), y_mm: Number((now[k][1] / NM).toFixed(6)), rot_deg: Number((now[k][2] / 1000).toFixed(3)) },
+  }));
+}
+
+const turn = (dx, dy, mdeg) => {
+  const q = ((mdeg % 360000) + 360000) % 360000;
+  if (q === 0) return [dx, dy];
+  if (q === 90000) return [dy, -dx];
+  if (q === 180000) return [-dx, -dy];
+  if (q === 270000) return [-dy, dx];
+  const a = (mdeg / 1000) * (Math.PI / 180);
+  const c = Math.cos(a);
+  const s = Math.sin(a);
+  return [Math.round(dx * c + dy * s), Math.round(-dx * s + dy * c)];
+};
+
+/** A point (nm) carried along by a part moving from pose `a` to pose `b` (rigid: shift and turn about the origin). */
+export function handCarry(pt, a, b) {
+  const [dx, dy] = turn(pt[0] - a[0], pt[1] - a[1], b[2] - a[2]);
+  return [b[0] + dx, b[1] + dy];
+}
+
+/** A box `[x0, y0, x1, y1]` (nm) of a part at pose `a` as it stands at pose `b` (axis aligned bound). */
+export function handBoxAt(box, a, b) {
+  const cs = [[box[0], box[1]], [box[2], box[1]], [box[2], box[3]], [box[0], box[3]]].map((c) => handCarry(c, a, b));
+  return [Math.min(...cs.map((c) => c[0])), Math.min(...cs.map((c) => c[1])), Math.max(...cs.map((c) => c[0])), Math.max(...cs.map((c) => c[1]))];
+}
+
+/**
+ * Rotate the picks by `delta` mdeg about the centre of their boxes (one part: about its origin). `items`:
+ * `[{key, pose, box}]` (box in nm); the result `{key: pose}` is on the grid (positions) in nm.
+ */
+export function handRotate(items, delta, grid = 0) {
+  const out = {};
+  const sorted = [...items].sort((p, q) => (p.key < q.key ? -1 : p.key > q.key ? 1 : 0));
+  if (sorted.length === 1) {
+    const [it] = sorted;
+    out[it.key] = [it.pose[0], it.pose[1], handNormRot(it.pose[2] + delta)];
+    return out;
+  }
+  const cx = Math.round((Math.min(...sorted.map((i) => i.box[0])) + Math.max(...sorted.map((i) => i.box[2]))) / 2);
+  const cy = Math.round((Math.min(...sorted.map((i) => i.box[1])) + Math.max(...sorted.map((i) => i.box[3]))) / 2);
+  for (const it of sorted) {
+    const [dx, dy] = turn(it.pose[0] - cx, it.pose[1] - cy, delta);
+    out[it.key] = [handSnap(cx + dx, grid), handSnap(cy + dy, grid), handNormRot(it.pose[2] + delta)];
+  }
+  return out;
+}
+
+const byKey = (a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+const centreOf = (b, axis) => (axis === 0 ? (b[0] + b[2]) / 2 : (b[1] + b[3]) / 2);
+const shifted = (it, d, axis, grid) => {
+  const p = [...it.pose];
+  p[axis] = handSnap(p[axis] + d, grid);
+  return p;
+};
+
+/** Align the picks' courtyard boxes: mode left | right | top | bottom | hcentre | vcentre. `{key: pose}` for the parts that move. */
+export function handAlign(items, mode, grid = 0) {
+  const list = [...items].sort(byKey);
+  const out = {};
+  if (list.length < 2) return out;
+  const axis = ["left", "right", "hcentre"].includes(mode) ? 0 : 1;
+  const lo = Math.min(...list.map((i) => i.box[axis]));
+  const hi = Math.max(...list.map((i) => i.box[axis + 2]));
+  for (const it of list) {
+    const target = mode === "left" || mode === "top" ? lo - it.box[axis]
+      : mode === "right" || mode === "bottom" ? hi - it.box[axis + 2]
+        : (lo + hi) / 2 - centreOf(it.box, axis);
+    const p = shifted(it, Math.round(target), axis, grid);
+    if (p[axis] !== it.pose[axis]) out[it.key] = p;
+  }
+  return out;
+}
+
+/** Equal gaps between the boxes along `axis` ("h": x, "v": y); the outer two stay. Needs three or more. */
+export function handDistribute(items, axis, grid = 0) {
+  const a = axis === "h" ? 0 : 1;
+  const list = [...items].sort((p, q) => centreOf(p.box, a) - centreOf(q.box, a) || byKey(p, q));
+  const out = {};
+  if (list.length < 3) return out;
+  const first = list[0];
+  const last = list[list.length - 1];
+  const span = last.box[a + 2] - first.box[a];
+  const sizes = list.reduce((n, i) => n + (i.box[a + 2] - i.box[a]), 0);
+  const gap = (span - sizes) / (list.length - 1);
+  let at = first.box[a] + (first.box[a + 2] - first.box[a]) + gap;
+  for (const it of list.slice(1, -1)) {
+    const p = shifted(it, Math.round(at - it.box[a]), a, grid);
+    if (p[a] !== it.pose[a]) out[it.key] = p;
+    at += it.box[a + 2] - it.box[a] + gap;
+  }
+  return out;
+}
+
+/**
+ * Put the picks in a row ("row": along x) or a column ("col": along y): in order of their centres (ties by key), the
+ * courtyard gap `gap` (nm) apart, centres of the cross axis on the first part's. Origins are on the grid; the pitch
+ * only grows when a position is rounded, so the gap is kept.
+ */
+export function handRowCol(items, mode, grid = 0, gap = 0) {
+  const a = mode === "row" ? 0 : 1;
+  const b = 1 - a;
+  const list = [...items].sort((p, q) => centreOf(p.box, a) - centreOf(q.box, a) || byKey(p, q));
+  const out = {};
+  if (list.length < 2) return out;
+  const cross = centreOf(list[0].box, b);
+  let at = list[0].box[a];
+  for (const it of list) {
+    const want = [0, 0];
+    want[a] = at - it.box[a];
+    want[b] = Math.round(cross - centreOf(it.box, b));
+    const p = [...it.pose];
+    p[a] = grid > 0 ? zero(Math.ceil((it.pose[a] + want[a]) / grid) * grid) : it.pose[a] + want[a];
+    p[b] = handSnap(it.pose[b] + want[b], grid);
+    if (!samePose(p, it.pose)) out[it.key] = p;
+    at = it.box[a + 2] + (p[a] - it.pose[a]) + gap;
+  }
+  return out;
+}
+
+/**
+ * A stale draft against the group as the board is now (`rows`: the member rows of a fresh hand detail). `same`: touched
+ * keys that stand where they stood; `changed`: touched keys that moved on the board `{key, mine, board}`; `left`: touched
+ * keys that are no longer members; `base`: the new base poses; `quiet`: nothing touched changed or left.
+ */
+export function handStale(draft, rows) {
+  const base = handBaseOf(rows);
+  const touched = [...new Set(draft.steps.flatMap((s) => Object.keys(s.moves)))].sort();
+  const now = handPoses(draft);
+  const same = [];
+  const changed = [];
+  const left = [];
+  for (const k of touched) {
+    if (!base[k]) left.push(k);
+    else if (samePose(base[k], draft.base[k])) same.push(k);
+    else changed.push({ key: k, mine: now[k], board: base[k] });
+  }
+  return { same, changed, left, base, quiet: !changed.length && !left.length };
+}
+
+/** The draft laid on a new base: keys in `drop` lose every move (empty steps go); a pose now equal to the board's goes too. */
+export function handRebase(draft, base, drop = [], hashes = {}) {
+  const gone = new Set(drop);
+  const clean = (s) => {
+    const moves = Object.fromEntries(Object.entries(s.moves).filter(([k, p]) => !gone.has(k) && base[k] && !samePose(p, base[k])));
+    return Object.keys(moves).length ? { ...s, moves } : null;
+  };
+  return {
+    ...draft, base, base_state_hash: hashes.state ?? draft.base_state_hash, base_plan_hash: hashes.plan ?? draft.base_plan_hash,
+    steps: draft.steps.map(clean).filter(Boolean), undone: draft.undone.map(clean).filter(Boolean),
+  };
+}
+
+/** The saved draft text (`v: 1`) or null; a draft with another version is dropped by the caller. */
+export function handDraftParse(text) {
+  if (!text) return { draft: null, dropped: false };
+  try {
+    const d = JSON.parse(text);
+    if (!d || typeof d !== "object") return { draft: null, dropped: true };
+    if (d.v !== HAND_DRAFT_VERSION) return { draft: null, dropped: true };
+    if (!d.cluster || typeof d.base !== "object" || !Array.isArray(d.steps) || !Array.isArray(d.undone)) return { draft: null, dropped: true };
+    return { draft: d, dropped: false };
+  } catch {
+    return { draft: null, dropped: true };
+  }
+}
+
+/**
+ * The ghosts of a Suggest result (`result`: the job result with `preview.moves` of the placer). A ghost is the pose the
+ * part would stand at: the board's pose plus the move (mm to nm once). `members`: hand detail rows. `{key, ref, pose,
+ * move}` sorted by ref; `move` as `ghostBoxes` takes it.
+ */
+export function handGhosts(result, members, base) {
+  const byRef = new Map((members ?? []).filter((m) => m.t === "m").map((m) => [m.ref, m.key ?? m.sid]));
+  const out = [];
+  for (const mv of result?.preview?.moves ?? []) {
+    const key = byRef.get(mv.ref);
+    const p = key ? base[key] : null;
+    if (!p) continue;
+    const dx = Math.round((mv.to_mm[0] - mv.from_mm[0]) * NM);
+    const dy = Math.round((mv.to_mm[1] - mv.from_mm[1]) * NM);
+    out.push({
+      key, ref: mv.ref, pose: [p[0] + dx, p[1] + dy, handNormRot(mv.rot_to * 1000)],
+      move: { ref: mv.ref, from: mv.from_mm, to: mv.to_mm, rotFrom: mv.rot_from, rotTo: mv.rot_to },
+    });
+  }
+  const byKeyRef = new Map((members ?? []).filter((m) => m.t === "m").map((m) => [m.key ?? m.sid, m.ref]));
+  if (!out.length) {
+    for (const a of result?.actions ?? []) { // the poses as `move_to` actions, when a result gives them so
+      const key = a?.args?.id;
+      const p = base[key];
+      if (a?.tool !== "move_to" || !p || !byKeyRef.has(key)) continue;
+      const pose = [Math.round(a.args.x_mm * NM), Math.round(a.args.y_mm * NM), handNormRot(a.args.rot_deg * 1000)];
+      out.push({
+        key, ref: byKeyRef.get(key), pose,
+        move: { ref: byKeyRef.get(key), from: [p[0] / NM, p[1] / NM], to: [pose[0] / NM, pose[1] / NM], rotFrom: p[2] / 1000, rotTo: pose[2] / 1000 },
+      });
+    }
+  }
+  return out.sort((a, b) => (a.ref < b.ref ? -1 : a.ref > b.ref ? 1 : 0));
+}
+
+/** The part to pick for `[` (-1) / `]` (+1): natural ref order, wrapping; the first / last one when none is picked. */
+export function handStepPick(members, current, dir) {
+  const list = [...(members ?? [])].sort((a, b) => a.ref.localeCompare(b.ref, "en", { numeric: true }) || (a.key < b.key ? -1 : 1));
+  if (!list.length) return null;
+  const at = list.findIndex((m) => (m.key ?? m.sid) === current);
+  const i = at < 0 ? (dir > 0 ? 0 : list.length - 1) : (at + dir + list.length) % list.length;
+  return list[i].key ?? list[i].sid;
+}
