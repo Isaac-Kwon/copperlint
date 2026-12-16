@@ -49,6 +49,7 @@ SET_FIELDS: Final = (
     "single",
     "single_reason",
     "placement",
+    "ask_person",
 )
 MAX_OPS: Final = 200
 """Ops in one call, dry run or not: a long edit is checked and written as one sequence (no draft state on
@@ -74,6 +75,7 @@ DIFF_FIELDS: Final = (
     "status",
     "origin",
     "placement",
+    "ask_person",
 )
 _EDIT_VIEW: Final = (
     "parent",
@@ -88,6 +90,7 @@ _EDIT_VIEW: Final = (
     "single",
     "single_reason",
     "placement",
+    "ask_person",
 )
 IC_CLASSES: Final = frozenset({"soic", "ssop_tssop", "qfn_dfn", "qfp", "bga"})
 _IC_REF: Final = re.compile(r"^(U|IC)\d")
@@ -391,6 +394,19 @@ def _set(d: dict[str, Any], op: Mapping[str, Any], b: _Batch, o: _Op) -> None:
                 c.pop("placement", None)
             else:
                 c["placement"] = value
+        elif name == "ask_person":
+            if origin_of(b.actor) != "person":
+                raise EditError(
+                    "person_only",
+                    "ask_person is chosen by a person; suggest it in your answer or in the group's note",
+                    [c["id"]],
+                )
+            if value is not None and not isinstance(value, bool):
+                raise EditError("invalid_plan", "ask_person must be true, false or null")
+            if value is None:
+                c.pop("ask_person", None)
+            else:
+                c["ask_person"] = value
         else:
             if name == "region" and value is not None:
                 o.touched.add(str(value))
