@@ -61,6 +61,7 @@ User-facing changes per release.
   the lint report judges the same findings. Only a person sets it, in the window; an agent sees it read-only. Turning
   it on asks which held parts to release (select all or none); released parts become like any other unlocked part,
   kept holds stay where they are. Locked parts never move.
+- New: hand placement works through the daemon and the MCP tools as well as the window. A hand apply that finds KiCad busy returns `kicad_busy` at once instead of queueing.
 
 - `copperlint place` is several times faster on boards with analog and digital partitions (PART-AD), with the
   same results, and prints the stage and candidate count to stderr every 10 seconds (`--progress-every`).
@@ -186,6 +187,8 @@ User-facing changes per release.
 
 ### Fixes
 
+- The Plan tab is fixed: its docs link to the schematic, per-group hand placement and the window preview, waive, allow
+  and part menu work in it.
 - Settings and Keys in the copperlint window opened nothing and left the window unclickable until Esc. They open
   again.
 
