@@ -1289,7 +1289,9 @@ class BoardSession:
     def selection(self) -> list[str]:
         return list(self._selection)
 
-    def board_svg(self, side: str, focus: str | None, width: int, omit: str | None = None) -> str:
+    def board_svg(
+        self, side: str, focus: str | None, width: int, omit: str | None = None, actor: str = "human:ui"
+    ) -> str:
         from copperlint.render.report import marks_from_report
         from copperlint.render.svg import RenderOptions, render_svg
 
@@ -1299,7 +1301,10 @@ class BoardSession:
         report = self._report
         left_out: frozenset[str] = frozenset()
         if omit:  # the parts of a group of the plan, drawn by the placement pane instead
-            rows = self.get_assembly("hand", omit, None, "human:ui").get("rows", [])
+            try:  # a compact read: no geometry, pad lists or finding tiers, only the member keys
+                rows = self.get_assembly("hand", omit, None, actor, compact=True, ids=True).get("rows", [])
+            except ServiceError as exc:
+                raise ServiceError("invalid_arguments", f"omit: {exc}") from exc
             left_out = frozenset(str(r["key"]) for r in rows if r.get("t") == "m" and "key" in r)
         key = (report["body"]["state_hash"], side, focus, width, tuple(sorted(left_out)))
         with self._snap_lock:

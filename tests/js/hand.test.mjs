@@ -200,3 +200,33 @@ test("mountPane: opens a group, draws parts, picks a part and calls back, follow
   assert.equal(pane.current(), "g2");
   pane.destroy();
 });
+
+test("mountPane: open() settles after the group is read; the background follows a changed member set", async () => {
+  const box = new Fake("div");
+  const urls = [];
+  let rows = detail.rows;
+  const api = {
+    assembly: async () => ({ ...detail, rows }),
+    boardMeta: async () => meta,
+    assemblyShapes: async () => ({ shapes: [] }),
+    boardSvgUrl: (_s, o) => { urls.push(o); return "board.svg"; },
+  };
+  const pane = mountPane(box, {
+    idPrefix: "t2", api, sid: () => "s1", info: () => ({ board: { outline_bbox_mm: [100, 50, 140, 70] } }), toast() {},
+    onPickPart() {}, groupOf: () => null, readOnly: true,
+  });
+  await pane.open("g");
+  assert.notEqual(pane.detail(), null); // ready: no wait needed
+  assert.equal(urls.length, 1);
+  await pane.open("g");
+  assert.equal(urls.length, 1);
+  pane.refresh();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(urls.length, 1); // same members, same state: the picture stays
+  rows = rows.filter((r) => r.key !== "k2"); // the plan moved a part out; the board did not change
+  await new Promise((r) => setTimeout(r, 520));
+  pane.refresh();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(urls.length, 2); // a new member set asks for a new background
+  pane.destroy();
+});

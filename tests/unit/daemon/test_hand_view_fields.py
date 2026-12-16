@@ -45,6 +45,14 @@ def test_window_members_carry_pkg_and_geom_and_findings_a_tier(hs: BoardSession)
     assert d["findings"] and all(f["tier"] == "HARD" for f in d["findings"])
 
 
+def test_window_geometry_is_rounded_to_three_places(hs: BoardSession) -> None:
+    d = hs.get_assembly("hand", LEAF, None, PERSON)
+    for m in _members(d):
+        vals = [v for pt in m["geom"]["court_mm"] for v in pt]
+        vals += [v for p in m["geom"]["pads"] for v in p[1:6]]
+        assert all(v == round(v, 3) for v in vals)
+
+
 def test_a_pad_net_index_points_at_the_net_row(hs: BoardSession) -> None:
     d = hs.get_assembly("hand", LEAF, None, PERSON)
     names = {r["i"]: r["net"] for r in d["rows"] if r["t"] == "n"}
@@ -97,4 +105,4 @@ def test_board_svg_omit_leaves_the_group_parts_out(hs: BoardSession) -> None:
     assert len(re.findall(r"<g", part)) < len(re.findall(r"<g", full))
     with pytest.raises(ServiceError) as exc:
         hs.board_svg("top", None, 400, "no-such-group")
-    assert exc.value.code == "unknown_cluster"
+    assert exc.value.code == "invalid_arguments" and "no-such-group" in exc.value.message
