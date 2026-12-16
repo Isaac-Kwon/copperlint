@@ -62,6 +62,9 @@ User-facing changes per release.
   it on asks which held parts to release (select all or none); released parts become like any other unlocked part,
   kept holds stay where they are. Locked parts never move.
 - New: hand placement works through the daemon and the MCP tools as well as the window. A hand apply that finds KiCad busy returns `kicad_busy` at once instead of queueing.
+- New: a hand placement pane in the window, read-only for now. The board picture can leave out a group.
+- New: a person can ask a placement run to stop at a group's floor step. The stop changes nothing about the group
+  itself; the planner may still edit or replace it.
 
 - `copperlint place` is several times faster on boards with analog and digital partitions (PART-AD), with the
   same results, and prints the stage and candidate count to stderr every 10 seconds (`--progress-every`).
