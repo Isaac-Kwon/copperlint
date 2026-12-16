@@ -569,7 +569,7 @@ def legalise_row(
             spacing=spacing,
             rings=reach,
             prefilter=prefilter(strict),
-            ring_mask=ring_mask,
+            ring_mask=_within_tether(cons, row, len(rots), ring_mask),
             max_checks=max_candidates,
             max_enum=max_enum,
             spend=rec.spend,
@@ -594,6 +594,40 @@ def legalise_row(
     rec.commit(obj, kind, move, obj.evaluate(move, exact=False))
     occ.update(row, obj.pose(row))
     return True
+
+
+def _within_tether(
+    cons: Constraints,
+    row: int,
+    n_rots: int,
+    base: Callable[[Sequence[tuple[int, int]]], Sequence[int] | None] | None,
+) -> Callable[[Sequence[tuple[int, int]]], Sequence[int] | None] | None:
+    """``base`` with the edge line and the tether of the row added: ``tether_ok`` drops a point off the line
+    or beyond the tether at once, so the mask does too (the search still counts it) instead of running the
+    prefilter on it. The fence depends on the rotation and stays with the prefilter."""
+    slide = cons.slide.get(row)
+    tether = cons.tether.get(row)
+    if slide is None and tether is None:
+        return base
+    start = cons.tether_start_d2.get(row)
+
+    def mask(pts: Sequence[tuple[int, int]]) -> Sequence[int] | None:
+        got = base(pts) if base is not None else None
+        on = np.ones(len(pts), dtype=np.bool_)
+        if slide is not None:
+            on &= np.array([p[slide[0]] == slide[1] for p in pts], dtype=np.bool_)
+        if tether is not None:
+            for k, p in enumerate(pts):
+                if on[k]:
+                    d2 = (p[0] - tether[0]) ** 2 + (p[1] - tether[1]) ** 2
+                    on[k] = d2 <= tether[2] * tether[2] or (start is not None and d2 <= start)
+        keep = on.astype(np.uint8).repeat(n_rots)
+        if got is None:
+            return bytes(keep)
+        flags = np.asarray(bytearray(got) if isinstance(got, (bytes, bytearray)) else got, dtype=np.uint8)
+        return bytes(flags & keep)
+
+    return mask
 
 
 def _no_site_reason(cmin: tuple[Box | None, Box | None], oline: Box, tried: int, capped: bool) -> str:
