@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from copperlint.core.geometry import pad_box_on_board, to_board
 from copperlint.core.model import BoardStatic, Outline, PadKind, Polygon
+from copperlint.rules.builtin._courtyard import has_courtyard, stand_in_courtyard
 
 Box = tuple[int, int, int, int]
 """``(x0, y0, x1, y1)`` in nm."""
@@ -52,7 +53,9 @@ class Shapes:
                     )
                 return out
 
-            mount, opposite = box(fp.courtyard_mount), box(fp.courtyard_opposite)
+            # a part with pads and no courtyard takes the stand-in the lint uses (box of its pad boxes)
+            mount_polys = fp.courtyard_mount if has_courtyard(fp) else stand_in_courtyard(fp)
+            mount, opposite = box(mount_polys), box(fp.courtyard_opposite)
             hit = (opposite, mount) if side == 1 else (mount, opposite)
             self._rel[key] = hit
         return hit

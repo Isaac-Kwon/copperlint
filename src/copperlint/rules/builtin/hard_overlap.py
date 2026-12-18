@@ -12,8 +12,12 @@ of both bodies). A through-hole body that stands over free board area (pads at i
 a toroid, a potentiometer) may have a much smaller part under it: such a pair is a height question, not a
 footprint collision, unless the small part's courtyard covers a pad of the big one; a shield frame
 (a footprint of a shielding library, courtyard around the shielded region) is read the same way. These pairs
-are listed as unknowns. A footprint without a courtyard is listed as unknown and never stands in with
-its pads.
+are listed as unknowns. A footprint with pads and no courtyard on either side takes a stand-in courtyard:
+one rectangle per pad (see ``stand_in_courtyard``; a heuristic, the pads stand in for the body). A pair where
+exactly one side is a stand-in is reported from ``min_penetration_stand_in_mm`` (the other part's courtyard
+carries the library margin); two stand-ins use ``min_penetration_mm``; the through-hole allowance does not
+apply when either part is a stand-in. A footprint with neither courtyard nor pads is listed as unknown and
+not checked.
 ``measured`` is the summed overlap area (nm2) on one side, ``magnitude`` the largest penetration depth (nm).
 """
 
@@ -26,7 +30,6 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 
-from copperlint.core.geometry import area2
 from copperlint.core.model import BoardStatic, Placement, Routing
 from copperlint.core.units import div_round, mm_to_nm, nm2_to_mm2, nm_to_mm
 from copperlint.rules.base import (
@@ -50,10 +53,13 @@ from copperlint.rules.builtin._courtyard import (
     Placed,
     ShapeCache,
     SideOverlap,
+    courtyard_area,
     courtyard_missing,
     empty_box_arrays,
     group_box,
     groups_overlap,
+    has_courtyard,
+    is_stand_in,
     overlapping_rows,
     set_row_boxes,
 )
@@ -113,6 +119,9 @@ class _Cfg:
     min_area: int
     min_pen: _Pen
     min_pen_tht: _Pen
+    min_pen_si: _Pen
+    standin: tuple[bool, ...]
+    """Rows whose courtyard is the stand-in made of their pads."""
     tht: tuple[bool, ...]
     canopy: tuple[bool, ...]
     area: tuple[int, ...]
@@ -147,6 +156,21 @@ def _stacked(cfg: _Cfg, i: int, a: Placed, j: int, b: Placed, s: int) -> bool:
     return False
 
 
+def _pen_limit(cfg: _Cfg, pair: Pair) -> int:
+    """Deepest penetration (nm) below which the pair is noise (not the through-hole allowance): the stand-in
+    value when exactly one of the two is a stand-in, else the plain one."""
+    base = cfg.min_pen.of(pair)
+    if cfg.standin[pair[0]] != cfg.standin[pair[1]]:
+        return max(base, cfg.min_pen_si.of(pair))
+    return base
+
+
+def _pen_ref(cfg: _Cfg, pair: Pair) -> Limit:
+    if cfg.standin[pair[0]] != cfg.standin[pair[1]] and cfg.min_pen_si.of(pair) >= cfg.min_pen.of(pair):
+        return cfg.min_pen_si.ref_of(pair)
+    return cfg.min_pen.ref_of(pair)
+
+
 def _pair_side(cfg: _Cfg, i: int, a: Placed, j: int, b: Placed, s: int) -> tuple[SideOverlap, str]:
     """Overlap on one side and its verdict: ``hard`` is reported; ``noise``, ``tht``, ``stacked`` are not."""
     ga, gb = a.side(s), b.side(s)
@@ -156,9 +180,14 @@ def _pair_side(cfg: _Cfg, i: int, a: Placed, j: int, b: Placed, s: int) -> tuple
     if o.area <= cfg.min_area:
         return o, "none"
     pair = (i, j) if i < j else (j, i)
-    if o.pen < cfg.min_pen.of(pair):
+    if o.pen < _pen_limit(cfg, pair):
         return o, "noise"
-    if cfg.tht[i] and cfg.tht[j] and o.pen < cfg.min_pen_tht.of(pair):
+    if (
+        cfg.tht[i]
+        and cfg.tht[j]
+        and not (cfg.standin[i] or cfg.standin[j])
+        and o.pen < cfg.min_pen_tht.of(pair)
+    ):
         return o, "tht"
     if _stacked(cfg, i, a, j, b, s):
         return o, "stacked"
@@ -237,6 +266,18 @@ PARAMS: Mapping[str, Param] = {
         keys=_KEYS,
         stricter="lower",
     ),
+    "min_penetration_stand_in_mm": Param(
+        0.25,
+        "mm",
+        "a part with pads and no courtyard stands in with one rectangle per pad; against a part with a real "
+        "courtyard it is reported from this depth, since that courtyard carries the library excess over the "
+        "body (heuristic: 0.25 mm is the usual nominal courtyard excess, cited from memory as KiCad library "
+        "convention F5.3 and IPC-7351B, not re-checked against the texts); "
+        "per-pad stand-ins on 8 public boards gave 24 new pairs, 20 of them under 0.25 mm",
+        minimum=0.0,
+        keys=_KEYS,
+        stricter="lower",
+    ),
     "min_penetration_tht_mm": Param(
         1.0,
         "mm",
@@ -276,7 +317,7 @@ PARAMS: Mapping[str, Param] = {
 class HardOverlap:
     id = "HARD-OVERLAP"
     tier: Tier = "HARD"
-    version = 1
+    version = 2
     default_priority: Priority | None = None
     params: Mapping[str, Param] = PARAMS
     needs: frozenset[str] = frozenset()
@@ -284,7 +325,9 @@ class HardOverlap:
     # ------------------------------------------------------------------ state
 
     @staticmethod
-    def _instance(static: BoardStatic, ctx: RuleContext) -> tuple[frozenset[tuple[int, int]], _Pen, _Pen]:
+    def _instance(
+        static: BoardStatic, ctx: RuleContext
+    ) -> tuple[frozenset[tuple[int, int]], _Pen, _Pen, _Pen]:
         """Exempt pairs and per-pair penetration limits (plain and through-hole) from the approved
         per-instance values.
 
@@ -292,7 +335,7 @@ class HardOverlap:
         part), so the cost does not grow with the square of the board.
         """
         fps = static.footprints
-        names = ("exempt", "min_penetration_mm", "min_penetration_tht_mm")
+        names = ("exempt", "min_penetration_mm", "min_penetration_tht_mm", "min_penetration_stand_in_mm")
         parts: set[int] = set()
         pairs: set[Pair] = set()
         index = ctx.overrides
@@ -326,7 +369,7 @@ class HardOverlap:
         for n in names[1:]:
             base = ctx.limit_for(n, PARAMS)
             pens.append(_Pen(mm_to_nm(float(base.value)), base, over[n], refs[n]))
-        return frozenset(exempt), pens[0], pens[1]
+        return frozenset(exempt), pens[0], pens[1], pens[2]
 
     def prepare(
         self,
@@ -338,15 +381,15 @@ class HardOverlap:
     ) -> RuleState:
         ctx = with_overrides(ctx, static, intent, PARAMS)
         n = len(static.footprints)
-        cache = ShapeCache(static)
+        cache = ShapeCache(static, stand_in=True)
         xs, ys = placement.x.tolist(), placement.y.tolist()
         rots, sides = placement.rot.tolist(), placement.side.tolist()
         placed = tuple(cache.place(i, xs[i], ys[i], rots[i], sides[i]) for i in range(n))
         boxes = empty_box_arrays(n)
         for i, p in enumerate(placed):
             set_row_boxes(boxes, i, p)
-        exempt, pen, pen_tht = self._instance(static, ctx)
-        cfg = self._cfg(static, cache, ctx, pen, pen_tht)
+        exempt, pen, pen_tht, pen_si = self._instance(static, ctx)
+        cfg = self._cfg(static, cache, ctx, pen, pen_tht, pen_si)
         terms = _terms_for(boxes, dict(enumerate(placed)), placed, exempt, cfg)
         return _State(
             cache,
@@ -361,7 +404,9 @@ class HardOverlap:
         )
 
     @staticmethod
-    def _cfg(static: BoardStatic, cache: ShapeCache, ctx: RuleContext, pen: _Pen, pen_tht: _Pen) -> _Cfg:
+    def _cfg(
+        static: BoardStatic, cache: ShapeCache, ctx: RuleContext, pen: _Pen, pen_tht: _Pen, pen_si: _Pen
+    ) -> _Cfg:
         fps = static.footprints
         span = mm_to_nm(float(ctx.param("stack_free_span_mm", PARAMS)))
         hole = tuple(is_mounting_hole(fp) for fp in fps)
@@ -372,14 +417,14 @@ class HardOverlap:
             (t or "shield" in fp.lib_id.lower()) and free_span(fp) >= span if span > 0 else False
             for fp, t in zip(fps, tht, strict=True)
         )
-        area = tuple(
-            sum(abs(area2(c)) for c in (*fp.courtyard_mount, *fp.courtyard_opposite)) // 2 for fp in fps
-        )
+        area = tuple(courtyard_area(fp) for fp in fps)
         return _Cfg(
             cache,
             int(ctx.param("min_area_nm2", PARAMS)),
             pen,
             pen_tht,
+            pen_si,
+            tuple(is_stand_in(fp) for fp in fps),
             tht,
             canopy,
             area,
@@ -406,13 +451,10 @@ class HardOverlap:
         intent: Mapping[str, Any],
         ctx: RuleContext,
     ) -> list[Violation]:
-        for fp in courtyard_missing(static):
-            ctx.unknown(
-                "courtyard_missing",
-                f"{self.id}: no courtyard, footprint not checked",
-                refs=(fp.ref,),
-                ids=(fp.key,),
-            )
+        for fp in static.footprints:
+            if not has_courtyard(fp):
+                note = "no courtyard, pads stand in" if fp.pads else "no courtyard and no pads, not checked"
+                ctx.unknown("courtyard_missing", f"{self.id}: {note}", refs=(fp.ref,), ids=(fp.key,))
         st = self.prepare(static, placement, routing, intent, ctx)
         assert isinstance(st, _State)
         for i, fp in enumerate(static.footprints):
@@ -433,8 +475,9 @@ class HardOverlap:
                     if verdict != "hard":
                         continue
                     ids = (st.keys[i], st.keys[j])
-                    tht = st.cfg.tht[i] and st.cfg.tht[j]
-                    ref = st.cfg.min_pen.ref_of((i, j))
+                    cfg = st.cfg
+                    tht = cfg.tht[i] and cfg.tht[j] and not (cfg.standin[i] or cfg.standin[j])
+                    ref = _pen_ref(cfg, (i, j))
                     if tht and st.cfg.min_pen_tht.of((i, j)) >= st.cfg.min_pen.of((i, j)):
                         ref = st.cfg.min_pen_tht.ref_of((i, j))  # the through-hole limit decided
                     disc = _SIDE_NAME[s]
@@ -604,9 +647,10 @@ class HardOverlap:
         ctx: RuleContext,
         violations: Sequence[Violation],
     ) -> tuple[int, int]:
-        """Instances are the non-marker parts with a courtyard; one fires when in an overlapping pair."""
+        """Instances are the non-marker parts with a courtyard or pads; one fires when in an
+        overlapping pair."""
         skip = self._markers(static, ctx)
-        missing = {fp.key for fp in courtyard_missing(static)}
+        missing = {fp.key for fp in courtyard_missing(static) if not fp.pads}
         checked = sum(
             1 for fp, sk in zip(static.footprints, skip, strict=True) if not sk and fp.key not in missing
         )

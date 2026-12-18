@@ -127,3 +127,64 @@ def synth(
     )
     facts = extract_facts(static, Routing(), {}, {})
     return static, placement, Routing(), facts
+
+
+def pot_board() -> tuple[BoardStatic, Placement, Routing, Mapping[str, Any]]:
+    """40 x 20 mm board, three courtyard-less 3-pin through-hole "pots" (2.75 mm pads at -5 / 0 / +5 mm, all
+    netted) and two 0603 parts with courtyards, every part stacked at one point."""
+    fps: list[Footprint] = []
+    for k in range(3):
+        pads = tuple(
+            Pad(
+                str(p + 1),
+                PadKind.THT,
+                PadShape.CIRCLE,
+                (dx, 0),
+                0,
+                (2_750_000, 2_750_000),
+                ("*.Cu",),
+                drill=(1_200_000, 1_200_000),
+                net=("GND", f"S{k}", "+3V3")[p],
+            )
+            for p, dx in enumerate((-5 * MM, 0, 5 * MM))
+        )
+        fps.append(
+            Footprint(
+                ref=f"RV{k + 1}",
+                fp_uuid=f"9b0f3e11-0000-4000-8000-{k:012d}",
+                symbol_path=f"/5d1e7c2a-0000-4000-8000-{k:012d}",
+                lib_id="Potentiometer_THT:Pot_3pin",
+                pads=pads,
+                attributes=("through_hole",),
+            )
+        )
+    for k in range(2):
+        w, h = 2_200_000, 1_100_000
+        fps.append(
+            Footprint(
+                ref=f"R{k + 1}",
+                fp_uuid=f"9b0f3e11-0000-4000-8000-{k + 10:012d}",
+                symbol_path=f"/5d1e7c2a-0000-4000-8000-{k + 10:012d}",
+                lib_id="Resistor_SMD:R_0603_1608Metric",
+                pads=(
+                    _pad("1", -800_000, 0, 800_000, 950_000, f"S{k}"),
+                    _pad("2", 800_000, 0, 800_000, 950_000, "GND"),
+                ),
+                courtyard_mount=(rect(-w // 2, -h // 2, w // 2, h // 2),),
+                attributes=("smd",),
+            )
+        )
+    fps.sort(key=lambda f: f.key)
+    static = BoardStatic(
+        tuple(fps), tuple(Net(k) for k in ("+3V3", "GND", "S0", "S1", "S2")), StackUp((), 1_600_000)
+    )
+    n = len(fps)
+    pl = Placement(
+        x=np.full(n, 20 * MM, dtype=np.int64),
+        y=np.full(n, 10 * MM, dtype=np.int64),
+        rot=np.zeros(n, dtype=np.int64),
+        side=np.zeros(n, dtype=np.int8),
+        locked=np.zeros(n, dtype=np.bool_),
+        outline=Outline(rect(0, 0, 40 * MM, 20 * MM)),
+    )
+    return static, pl, Routing(), extract_facts(static, Routing(), {}, {})

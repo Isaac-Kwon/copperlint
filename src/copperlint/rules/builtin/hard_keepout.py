@@ -2,8 +2,9 @@
 
 Board-level rule areas only. An area applies to a board side when its layer list holds that side's outer
 copper layer (``*.Cu`` and ``F&B.Cu`` cover both). ``footprints`` forbidden checks the mount courtyard,
-``pads`` forbidden checks pad boxes on every copper side the area covers. A footprint without a courtyard is
-listed as unknown and is not checked through its pads for the ``footprints`` case.
+``pads`` forbidden checks pad boxes on every copper side the area covers. A footprint with pads and no
+courtyard is checked through its stand-in courtyard (one box per pad, see ``stand_in_courtyard``); one with
+neither is listed as unknown and not checked.
 """
 
 from __future__ import annotations
@@ -36,6 +37,7 @@ from copperlint.rules.builtin._courtyard import (
     SideOverlap,
     groups_overlap,
     has_courtyard,
+    is_stand_in,
     piece_of,
 )
 from copperlint.rules.registry import REGISTRY
@@ -160,7 +162,7 @@ def _is_own_area(fp: Footprint, a: _Area, mount: tuple[Piece, ...]) -> bool:
 class HardKeepout:
     id = "HARD-KEEPOUT"
     tier: Tier = "HARD"
-    version = 1
+    version = 2
     default_priority: Priority | None = None
     params: Mapping[str, Param] = {}
     needs: frozenset[str] = frozenset()
@@ -177,7 +179,7 @@ class HardKeepout:
         boxes = np.empty((4, len(areas)), dtype=np.int64)
         for k, a in enumerate(areas):
             boxes[:, k] = (a.piece.x0, a.piece.y0, a.piece.x1, a.piece.y1)
-        cache = ShapeCache(static)
+        cache = ShapeCache(static, stand_in=True)
         xs, ys = placement.x.tolist(), placement.y.tolist()
         rots, sides = placement.rot.tolist(), placement.side.tolist()
         terms = tuple(
@@ -201,10 +203,10 @@ class HardKeepout:
         xs, ys = placement.x.tolist(), placement.y.tolist()
         rots, sides = placement.rot.tolist(), placement.side.tolist()
         for i, fp in enumerate(static.footprints):
-            if not has_courtyard(fp):
+            if not has_courtyard(fp) and not is_stand_in(fp):
                 ctx.unknown(
                     "courtyard_missing",
-                    f"{self.id}: no courtyard, footprint not checked against keepouts",
+                    f"{self.id}: no courtyard and no pads, footprint not checked against keepouts",
                     refs=(fp.ref,),
                     ids=(fp.key,),
                 )
@@ -296,8 +298,8 @@ class HardKeepout:
         ctx: RuleContext,
         violations: Sequence[Violation],
     ) -> tuple[int, int]:
-        """Instances are the parts with a courtyard, checked against every keepout area."""
-        checked = sum(1 for fp in static.footprints if has_courtyard(fp))
+        """Instances are the parts with a courtyard or pads, checked against every keepout area."""
+        checked = sum(1 for fp in static.footprints if has_courtyard(fp) or is_stand_in(fp))
         return checked, len({i for v in violations for i in v.ids})
 
     def hint(self, v: Violation) -> str:
