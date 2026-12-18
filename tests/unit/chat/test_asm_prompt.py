@@ -319,3 +319,23 @@ def test_a_card_names_the_parts_their_tracks_hold() -> None:
     text = _text(card)
     assert "Held by their tracks (cannot move): C1, C2" in text
     assert "Held by their tracks" not in _text(stage_card(hard=0))
+
+
+@pytest.mark.parametrize(
+    ("phase", "answers"),
+    [
+        ("anchor", ["accept", "skip"]),
+        ("compact", ["accept", "skip"]),
+        ("refine", ["accept", "retry", "skip"]),
+    ],
+)
+@pytest.mark.parametrize("style", ["v1", "v2", "v3"])
+def test_the_phases_between_floor_and_fill_have_a_menu(phase: str, answers: list[str], style: str) -> None:
+    card = {**fill_card(), "step_id": f"{phase[:2]}:board:1", "phase": phase, "answers": answers}
+    menu = ap.build_menu(card, style=style)
+    assert [m.answer for m in menu] == answers
+    assert menu[0].text.endswith("(default)")  # the policy accepts these
+    assert ap.default_index(card, ap.build_menu(card, show_default=False, style=style)) == 0
+    assert ap.fit(ap.system_text(style=style), ap.render_step(card, SUMMARY, menu, style=style), 8192, 512)[1]
+    narrowed = ap.build_menu({**card, "answers": ["skip"]}, style=style)
+    assert [m.answer for m in narrowed] == ["skip"]
