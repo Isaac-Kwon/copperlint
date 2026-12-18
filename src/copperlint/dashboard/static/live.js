@@ -12,6 +12,7 @@ import { initIntentView, renderIntent } from "./intentview.js";
 import { confirmSend, editingLimits, initPending, renderGovernance, renderPendingCard } from "./pending.js";
 import { initSignoff, openSignoff } from "./signoff.js";
 import { closePartMenu, drawGhosts, initPreview, openAllow, openPartMenu, openWaive, previewFix, previewPlace, previewStep, renderPreviewBar, resetPreview } from "./preview.js";
+import { drawAsmPic, hoverCandidate } from "./asmpic.js";
 import { daemonHostResult, daemonView, settingsRows } from "./toolsview.js";
 import {
   COLUMNS, PAGE_SIZE, REPORT_PAGE, MAX_REPORT_PAGES, accountingRow, boxOnPicture, chatArgsText,
@@ -21,7 +22,7 @@ import {
   reduce, resultText, scoreView, selectedRowIds, sessionFromSearch, sessionLabel, sortViolations, trendLabel,
   trendSeries,
   fixButtons, waiveTarget,
-  ASM_REVIEW_KEY, asmAutoBody, placementAllOps, placementEff, placementMode, placementOps, asmCardView, asmEscalationFocus, asmProgressText, asmRows, asmTree, reviewOf, reviewView, shapesOnPicture, slackOp, slackText, stepCluster,
+  ASM_REVIEW_KEY, askPersonOp, asmAutoBody, regionFields, regionFieldsOp, placementAllOps, placementEff, placementMode, placementOps, asmCardView, asmEscalationFocus, asmProgressText, asmRows, asmTree, reviewOf, reviewView, shapesOnPicture, slackOp, slackText, stepCluster,
 } from "./pure.js";
 import {
   DRAG_SLOP_PX, clampView, conditionOf, findingsByRef, fitSize, fitView, labelPlan, panBy, panToBoxes, partInfo, partKind,
@@ -792,6 +793,8 @@ function renderHits() {
     layer.append(d);
   }
   drawGhosts(layer, S.meta, width);
+  const env = asmPicEnv(width);
+  if (env) drawAsmPic(layer, env);
 }
 
 function kindLabel(kind) {
@@ -1621,6 +1624,8 @@ const A = {
   shapes: null, // {plan_hash, shapes} while the picture shows them
   shapesFocus: "",
   seen: "", // last escalation drawn in KiCad
+  regionEdit: false, // regions on the picture can be dragged
+  ghostKey: "", // the step whose ghosts were asked for (the picture is loaded once per step)
   editOk: false, // the person accepted that a slack change drops the review
   busy: false,
   loadedAt: 0,
@@ -1769,7 +1774,7 @@ function renderAsm() {
   const root = $("p-asm");
   if (S.tab !== "asm") return;
   if (A.slackTimer !== null || A.slackBusy || A.dragging) return; // do not rebuild under a slider that is being moved
-  const sig = JSON.stringify([A.summary, A.card, A.pages.map((p) => p.clusters), A.proposal, A.noPlan, A.detail, [...A.collapsed], A.selected, A.chosen, A.into, A.perGroup, [...handIndex().values()].map((r) => [r.id, r.placement ?? null]), A.shapes !== null, A.editOk, A.parts, S.name, dismissedHash(), info()?.overlays?.layer ?? null, asmActive(), [...S.jobIds], A.error]);
+  const sig = JSON.stringify([A.summary, A.card, A.pages.map((p) => p.clusters), A.proposal, A.noPlan, A.detail, [...A.collapsed], A.selected, A.chosen, A.into, A.perGroup, [...handIndex().values()].map((r) => [r.id, r.placement ?? null]), A.shapes !== null, A.regionEdit, A.editOk, A.parts, S.name, dismissedHash(), info()?.overlays?.layer ?? null, asmActive(), [...S.jobIds], A.error]);
   if (sig === A.sig) return;
   A.sig = sig;
   const keep = root.scrollTop;
@@ -1801,6 +1806,7 @@ function renderAsm() {
   renderAsmDetail();
   renderAsmOverlays();
   root.scrollTop = keep;
+  if (A.shapes) renderHits();
 }
 
 function renderAsmNoPlan() {
@@ -1894,6 +1900,56 @@ function renderAsmProgress() {
   }
 }
 
+/** What the picture needs to draw the Assembly tab's ghosts, region handles and slack halo; null when none apply. */
+function asmPicEnv(width) {
+  if (S.tab !== "asm" || !asmActive() || !A.shapes?.shapes?.length || !S.meta || !A.summary) return null;
+  const floor = A.card?.phase === "floor" && A.card.candidates?.length ? A.card : null;
+  const step = floor ? A.card.cluster?.id ?? stepCluster(A.card.step_id) : "";
+  const slackCluster = A.selected || step;
+  const node = slackCluster ? asmNode(slackCluster) : null;
+  return {
+    meta: S.meta, width, shapes: A.shapes.shapes, planHash: A.summary.plan_hash,
+    card: floor, step, chosen: A.chosen, regionEdit: A.regionEdit,
+    slackCluster, slackMm: node ? node.slackShown : null,
+    locked: asmLocked, onLocked: asmLockedToast,
+    onChoose: (i) => {
+      A.chosen = i;
+      A.sig = "";
+      renderAsm();
+      previewStep({ answer: "choose", step_id: A.card.step_id, index: i }).catch((e) => toast(errorText(e), true));
+    },
+    onRegion: (body) => asmSaveRegion(body),
+    onSlack: (cluster, mm) => {
+      queueSlack(cluster, mm, null);
+    },
+  };
+}
+
+const asmLocked = () => asmReviewState() === "reviewed" && !A.editOk;
+const asmLockedToast = () => toast(t("asm.region.reviewed", "This plan is reviewed: changing a region or slack drops the review. Press Edit anyway in the cluster details first."), true);
+
+async function asmSaveRegion(body) {
+  A.editOk = false;
+  const res = await asmPlan("asmPlan", body);
+  if (res && A.shapes) await loadShapes();
+  A.sig = "";
+  renderAsm();
+}
+
+/** A floor card with candidates draws ghosts: load the board picture's shapes once per step if its body is not there. */
+function wantGhosts(v) {
+  const id = v.cluster?.id;
+  if (A.card?.phase !== "floor" || !id) return;
+  const key = `${A.summary?.plan_hash}|${v.stepId}`;
+  if (A.ghostKey === key || A.shapes?.shapes?.some((s) => s.kind === "body" && (s.cluster === id || s.id === id))) return;
+  A.ghostKey = key;
+  A.shapesFocus = id;
+  loadShapes().then(() => {
+    A.sig = "";
+    renderAsm();
+  });
+}
+
 function renderAsmStep() {
   const box = $("asm-step");
   box.className = "asm-card";
@@ -1931,9 +1987,13 @@ function renderAsmStep() {
         A.sig = "";
         renderAsm();
       });
-      tb.append(el("tr", { class: c.chosen ? "chosen" : "" }, el("td", {}, radio), el("td", { text: `${c.i}${c.isDefault ? " *" : ""}` }), el("td", { text: c.at }), el("td", { text: c.rot }), el("td", { text: c.dHard }), el("td", { text: c.dSoft }), el("td", { text: String(c.newHard) }), el("td", { text: String(c.outOfSlack) }), el("td", { text: c.near })));
+      const tr = el("tr", { class: c.chosen ? "chosen" : "", "data-cand": String(c.i) }, el("td", {}, radio), el("td", { text: `${c.i}${c.isDefault ? " *" : ""}` }), el("td", { text: c.at }), el("td", { text: c.rot }), el("td", { text: c.dHard }), el("td", { text: c.dSoft }), el("td", { text: String(c.newHard) }), el("td", { text: String(c.outOfSlack) }), el("td", { text: c.near }));
+      tr.addEventListener("mouseenter", () => hoverCandidate(c.i, true));
+      tr.addEventListener("mouseleave", () => hoverCandidate(c.i, false));
+      tb.append(tr);
     }
     table.append(tb);
+    wantGhosts(v);
     box.append(el("div", { class: "asm-scroll" }, table), el("p", { class: "muted", text: t("asm.pick-note", "* the pick copperlint would make") }));
   }
   const row = el("div", { class: "row-actions" });
@@ -2192,6 +2252,35 @@ function slackControl(label, current, node, member) {
   return el("div", { class: "row-actions asm-slack" }, el("span", { text: label }), ...(compact ? [] : [range]), num, el("span", { class: "muted", text: "mm" }), el("label", { class: "chk" }, dflt, ` ${t("asm.slack.default", "default ({mm})", { mm: slackText(def) })}`));
 }
 
+/** The keyboard path of the region drag: x, y, width and height of the region that holds this cluster. */
+function regionFieldsRow(node) {
+  const shape = node.region ? A.shapes?.shapes?.find((s) => s.kind === "region" && s.id === node.region) : null;
+  const row = el("div", { class: "row-actions asm-region-fields", id: "asm-region-fields" });
+  if (!node.region) return row;
+  const f = shape ? regionFields(shape) : null;
+  if (!f) {
+    row.append(el("span", { class: "muted", text: shape ? t("asm.region.not-rect", "Region {id} is not a plain rectangle: change it in the plan", { id: node.region }) : t("asm.region.need-pic", "Region {id}: show the board picture to edit it", { id: node.region }) }));
+    return row;
+  }
+  const inputs = {};
+  row.append(el("span", { text: t("asm.region.fields", "Region {id} (mm)", { id: node.region }) }));
+  for (const [k, label] of [["x", "x"], ["y", "y"], ["w", t("asm.region.w", "width")], ["h", t("asm.region.h", "height")]]) {
+    const inp = el("input", { type: "number", step: "0.1", value: String(f[k]), "aria-label": t("asm.region.field-aria", "Region {id} {name}", { id: node.region, name: label }) });
+    inputs[k] = inp;
+    inp.addEventListener("change", () => {
+      if (asmLocked()) {
+        inp.value = String(f[k]);
+        asmLockedToast();
+        return;
+      }
+      const op = regionFieldsOp(shape, Object.fromEntries(Object.entries(inputs).map(([n, i]) => [n, i.value])), A.summary.plan_hash);
+      if (op) asmSaveRegion(op);
+    });
+    row.append(el("label", { class: "chk" }, `${label} `, inp));
+  }
+  return row;
+}
+
 function renderAsmDetail() {
   const box = $("asm-detail");
   const d = A.detail;
@@ -2210,6 +2299,10 @@ function renderAsmDetail() {
     });
     box.append(el("div", { class: "alert warn" }, el("span", { class: "grow", text: t("asm.slack-drops", "Changing slack changes the plan and drops the review.") }), ok));
   }
+  const ask = el("input", { type: "checkbox", id: "asm-ask-person", checked: !!node.ask, "aria-label": t("asm.ask.aria", "Ask a person at the floor step of {id}", { id: c.id }) });
+  ask.addEventListener("change", () => asmPlan("asmPlan", askPersonOp(c.id, ask.checked, A.summary.plan_hash)));
+  box.append(el("label", { class: "chk", title: t("asm.ask.title", "Auto stops at this cluster's floor step and waits for your answer. It only stops the run; the plan is not locked.") }, ask, ` ${t("asm.ask.label", "Ask a person at the floor step")}`));
+  box.append(regionFieldsRow(node));
   box.append(el("p", { class: "muted", id: "asm-slack-help", text: t("asm.slack-help", "Slack: how far this cluster's parts may drift from their staged places in later stages") }));
   box.append(slackControl(t("asm.slack.cluster", "Cluster"), node.slackMm, node, null));
   if (d.members?.length) {
@@ -2254,7 +2347,13 @@ function renderAsmOverlays() {
     A.sig = "";
     renderAsm();
   });
-  box.append(row, el("div", { class: "row-actions" }, show, clr, pic));
+  const rg = el("button", { type: "button", id: "asm-region-edit", "aria-pressed": String(A.regionEdit), disabled: !A.shapes, title: A.shapes ? t("asm.region.edit-title", "Drag a region by its body, or a corner to reshape it; Esc cancels") : t("asm.region.edit-need", "Show the board picture first"), text: A.regionEdit ? t("asm.region.edit-off", "Stop editing regions on the picture") : t("asm.region.edit-on", "Edit regions on the picture") });
+  rg.addEventListener("click", () => {
+    A.regionEdit = !A.regionEdit;
+    A.sig = "";
+    renderAsm();
+  });
+  box.append(row, el("div", { class: "row-actions" }, show, clr, pic, rg));
   if (!layer) box.append(el("p", { class: "muted", text: t("asm.layer-note", "Drawing in KiCad needs an overlay layer; the picture works without.") }));
 }
 

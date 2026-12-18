@@ -1354,6 +1354,7 @@ export function asmTree(pages, summary) {
       own: r.own ?? 0, total: r.total ?? r.own ?? 0, attempts: r.attempts ?? 0,
       slackMm: own, slackDefault: own === null, defaultMm: def, slackShown: own === null ? def : own,
       slackText: own === null ? t("asm.slack-default", "default {mm}", { mm: slackText(def) }) : slackText(own),
+      ask: !!r.ask_person,
       local, localText: local ? t("asm.local", "HARD {hard}, soft {soft}", { hard: local.hard, soft: fmt(local.soft, 2) }) : "",
     });
   });
@@ -2664,4 +2665,124 @@ export function placementEff(groups, id) {
   const by = new Map(groups.map((g) => [g.id, g]));
   for (let cur = by.get(id), n = 0; cur && n < 1000; cur = by.get(cur.parent), n++) if (cur.placement) return cur.placement;
   return "ai";
+}
+
+// ---- assembly picture: floor ghosts, region drag, slack halo (lengths in int nm, mm only at the edges) ----------
+
+export const REGION_SNAP_NM = 100000; // 0.1 mm
+export const REGION_MIN_NM = 500000; // a region keeps at least 0.5 mm each way
+const nmOf = (mm) => Math.round(Number(mm) * 1e6);
+const snapNm = (v) => Math.round(v / REGION_SNAP_NM) * REGION_SNAP_NM;
+const mmOfNm = (nm) => Math.round(nm / 1000) / 1000; // 3 dp
+
+/** The box `[x0, y0, x1, y1]` in nm round a polygon given in mm, or null for fewer than three points. */
+export function polygonBoxNm(points) {
+  if (!Array.isArray(points) || points.length < 3) return null;
+  const xs = points.map((p) => nmOf(p[0]));
+  const ys = points.map((p) => nmOf(p[1]));
+  return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+}
+
+/**
+ * One ghost per candidate of a floor card: the staged cluster's box (its body on the board picture) set down at the
+ * candidate's `at_mm`, numbered as in the candidates table. The box is drawn centred on `at`, the same size as the
+ * body now; it shows where the cluster would land, the preview after a click shows the parts exactly.
+ */
+export function floorGhosts(meta, bodyPoints, candidates, width, chosen = null) {
+  const b = polygonBoxNm(bodyPoints);
+  if (!b || !meta?.frame) return [];
+  const hw = Math.floor((b[2] - b[0]) / 2);
+  const hh = Math.floor((b[3] - b[1]) / 2);
+  return (candidates || []).filter((c) => Array.isArray(c.at_mm)).map((c) => {
+    const cx = nmOf(c.at_mm[0]);
+    const cy = nmOf(c.at_mm[1]);
+    const box = boxOnPicture(meta, [(cx - hw) / 1e6, (cy - hh) / 1e6, (cx + hw) / 1e6, (cy + hh) / 1e6], width);
+    return { i: c.i, box, rot: c.rot_deg ?? 0, chosen: c.i === chosen, bad: (c.new_hard ?? 0) > 0 };
+  });
+}
+
+/** Picture pixels to board mm for a pointer movement (the picture may be mirrored). */
+export function pictureDeltaMm(meta, width, dx, dy) {
+  const [, , vw] = meta.frame.view_box;
+  const k = vw / width;
+  return [(meta.frame.mirror ? -dx : dx) * k, dy * k];
+}
+
+const polyOf = (b) => [[b[0], b[1]], [b[2], b[1]], [b[2], b[3]], [b[0], b[3]]].map((p) => [mmOfNm(p[0]), mmOfNm(p[1])]);
+
+/** Whether a region shape is an axis-aligned rectangle (the only kind whose corners can be dragged). */
+export function regionIsRect(shape) {
+  const p = shape?.points_mm;
+  if (!Array.isArray(p) || p.length !== 4 || shape.edge_band) return false;
+  return p.every((a, i) => { const n = p[(i + 1) % 4]; return a[0] === n[0] || a[1] === n[1]; });
+}
+
+/** The `propose_assembly` body that stores a region at `box` (nm) with the plan hash it was read at. */
+function regionBody(shape, polygon, planHash) {
+  const region = { id: shape.id, polygon_mm: polygon };
+  if (typeof shape.domain === "string") region.domain = shape.domain;
+  const out = { ops: [{ op: "set_region", region }] };
+  if (planHash) out.expected_plan_hash = planHash;
+  return out;
+}
+
+/**
+ * The op for dragging a region: `mode` "move" shifts it (every polygon), "nw" / "ne" / "sw" / "se" move one corner of
+ * a rectangle. `dxMm` / `dyMm` is the pointer movement in board mm. Edges snap to 0.1 mm; null when the drag does not apply.
+ */
+export function regionDragOp(shape, mode, dxMm, dyMm, planHash) {
+  const b = polygonBoxNm(shape?.points_mm);
+  if (!b || shape.edge_band) return null;
+  if (mode === "move") {
+    const dx = snapNm(b[0] + nmOf(dxMm)) - b[0];
+    const dy = snapNm(b[1] + nmOf(dyMm)) - b[1];
+    const polygon = shape.points_mm.map((p) => [mmOfNm(nmOf(p[0]) + dx), mmOfNm(nmOf(p[1]) + dy)]);
+    return regionBody(shape, polygon, planHash);
+  }
+  if (!regionIsRect(shape) || !/^[ns][we]$/.test(mode)) return null;
+  const n = [...b];
+  if (mode[1] === "w") n[0] = Math.min(snapNm(b[0] + nmOf(dxMm)), b[2] - REGION_MIN_NM);
+  else n[2] = Math.max(snapNm(b[2] + nmOf(dxMm)), b[0] + REGION_MIN_NM);
+  if (mode[0] === "n") n[1] = Math.min(snapNm(b[1] + nmOf(dyMm)), b[3] - REGION_MIN_NM);
+  else n[3] = Math.max(snapNm(b[3] + nmOf(dyMm)), b[1] + REGION_MIN_NM);
+  return regionBody(shape, polyOf(n), planHash);
+}
+
+/** x, y, w, h of a rectangle region in mm (3 dp) for the keyboard fields, or null. */
+export function regionFields(shape) {
+  const b = regionIsRect(shape) ? polygonBoxNm(shape.points_mm) : null;
+  return b ? { x: mmOfNm(b[0]), y: mmOfNm(b[1]), w: mmOfNm(b[2] - b[0]), h: mmOfNm(b[3] - b[1]) } : null;
+}
+
+/** The op for typed x / y / w / h of a rectangle region (same snapping and minimum as the drag); null when a field is not a number. */
+export function regionFieldsOp(shape, f, planHash) {
+  if (!regionIsRect(shape)) return null;
+  const v = ["x", "y", "w", "h"].map((k) => Number(f?.[k]));
+  if (v.some((n) => !Number.isFinite(n)) || f.x === "" || f.y === "" || f.w === "" || f.h === "") return null;
+  const x0 = snapNm(nmOf(v[0]));
+  const y0 = snapNm(nmOf(v[1]));
+  const x1 = x0 + Math.max(REGION_MIN_NM, snapNm(nmOf(v[2])));
+  const y1 = y0 + Math.max(REGION_MIN_NM, snapNm(nmOf(v[3])));
+  return regionBody(shape, polyOf([x0, y0, x1, y1]), planHash);
+}
+
+/** The slack in mm after dragging the halo's edge `outwardMm` outward from `slackMm`: 0.1 mm steps within 0 to the maximum. */
+export function slackFromDrag(slackMm, outwardMm) {
+  const nm = Math.round((nmOf(slackMm) + nmOf(outwardMm)) / REGION_SNAP_NM) * REGION_SNAP_NM;
+  return Math.min(SLACK_MAX_MM, Math.max(0, nm / 1e6));
+}
+
+/** The halo of a cluster: its body box grown by the slack (picture pixels), or null. */
+export function slackHalo(meta, bodyPoints, slackMm, width) {
+  const b = polygonBoxNm(bodyPoints);
+  if (!b || !meta?.frame) return null;
+  const g = nmOf(slackMm);
+  return boxOnPicture(meta, [(b[0] - g) / 1e6, (b[1] - g) / 1e6, (b[2] + g) / 1e6, (b[3] + g) / 1e6], width);
+}
+
+/** The `propose_assembly` body that sets or clears a cluster's `ask_person` flag. */
+export function askPersonOp(cluster, on, planHash) {
+  const out = { ops: [{ op: "set", cluster, fields: { ask_person: !!on } }] };
+  if (planHash) out.expected_plan_hash = planHash;
+  return out;
 }

@@ -326,3 +326,16 @@ table.why-table td { vertical-align: top; overflow-wrap: anywhere; }
 .asm-who { border: 0; padding: 2px 0; margin: 0 0 4px; display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; }
 .asm-who legend { float: left; margin-right: 8px; color: var(--muted); padding: 0; }
 .placement-select { font-size: inherit; }
+.asm-ghost { position: absolute; box-sizing: border-box; border: 2px dashed var(--accent); background: rgba(80, 120, 220, 0.12); pointer-events: auto; cursor: copy; display: flex; align-items: center; justify-content: center; }
+.asm-ghost span { font: 700 12px sans-serif; color: var(--text); background: var(--surface); border-radius: 8px; padding: 0 4px; }
+.asm-ghost.bad { border-color: var(--hard); }
+.asm-ghost.chosen, .asm-ghost.hl, .asm-ghost:focus { border-style: solid; background: rgba(80, 120, 220, 0.3); }
+#asm-cands tr.hl { background: var(--accent-bg); }
+.asm-region { position: absolute; box-sizing: border-box; border: 2px solid var(--manual); background: rgba(143, 155, 255, 0.12); pointer-events: auto; cursor: move; }
+.asm-region.fixed { cursor: not-allowed; border-style: dotted; }
+.asm-region span { position: absolute; left: 2px; top: 0; font: 11px sans-serif; color: var(--text); }
+.asm-handle { position: absolute; width: 12px; height: 12px; margin: -6px 0 0 -6px; background: var(--surface); border: 2px solid var(--manual); pointer-events: auto; touch-action: none; }
+.asm-handle.nw, .asm-handle.se { cursor: nwse-resize; } .asm-handle.ne, .asm-handle.sw { cursor: nesw-resize; }
+.asm-halo { position: absolute; box-sizing: border-box; border: 1px dashed var(--ok); pointer-events: none; }
+.asm-halo-handle { position: absolute; width: 10px; height: 18px; margin: -9px 0 0 -5px; background: var(--ok); border-radius: 3px; cursor: ew-resize; pointer-events: auto; touch-action: none; }
+.asm-region-fields input { width: 6em; }

@@ -384,9 +384,7 @@ def steps(run: Run, page: Page, sess: Any, board: Path, board_hash: str) -> None
         page.click(first["x"], first["y"])
         before = page.draft_steps()
         state["focus_after_click"] = page.js("document.activeElement.tagName")
-        page.js(
-            "document.getElementById('hand-canvas').focus()"
-        )  # a click redraws the parts, which drops focus
+        # no focus() here: a redraw after a click must leave the canvas focused (R works as typed)
         page.key("r", "KeyR", 82)
         assert page.draft_steps() == before + 1 and page.last_step() == "rotate", (
             "R did not push a rotate step"

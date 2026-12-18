@@ -891,7 +891,14 @@ export function mountPane(container, opts) {
     }
   }
 
+  /** A redraw replaces the part nodes, which drops the focus of a part just clicked: the canvas takes it back, so keys (R, arrows) keep working. */
   function draw() {
+    const had = !!canvas.contains?.(document.activeElement);
+    drawNow();
+    if (had && document.activeElement !== canvas && !canvas.contains?.(document.activeElement)) canvas.focus({ preventScroll: true });
+  }
+
+  function drawNow() {
     const d = S.detail;
     const ok = !!d && !!S.meta;
     empty.hidden = !!S.cid;
