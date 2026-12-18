@@ -33,8 +33,7 @@ from copperlint.rules.builtin import _mixed as mx
 from copperlint.rules.builtin import _prox as px
 from copperlint.rules.builtin._extent import cover, cover_area
 from copperlint.rules.builtin._intent import approved
-from copperlint.rules.builtin._outline import OutlineIndex
-from copperlint.rules.builtin._soft_common import Pose, convex_hull, off_board, outline_index, poses
+from copperlint.rules.builtin._soft_common import Fence, Pose, convex_hull, off_board, outline_index, poses
 from copperlint.rules.registry import REGISTRY
 from copperlint.rules.tokens import resolve_token
 
@@ -89,7 +88,7 @@ class _State(RuleState):
     fps: tuple[Footprint, ...]
     free: frozenset[int]
     """Rows that are members while they are on the board."""
-    outline: OutlineIndex | None
+    outline: Fence | None
     ratio_ppm: int
     corners: Mapping[int, tuple[Point, ...]]
     """Corners of the members (the free rows now on the board)."""
@@ -127,7 +126,7 @@ def _members(
     static: BoardStatic, placement: Placement, intent: Mapping[str, Any], ctx: RuleContext
 ) -> _Set | None:
     free = _free_rows(static, placement, intent, ctx)
-    idx = outline_index(placement.outline)
+    idx = outline_index(placement.outline, static, intent)
     pose = poses(placement)
     rows = tuple(r for r in free if not off_board(static.footprints[r], pose[r], idx))
     base = sum(cover_area(static.footprints[r]) for r in rows)
@@ -276,7 +275,7 @@ class PlaceSpread:
         ctx: RuleContext,
     ) -> RuleState:
         free = _free_rows(static, placement, intent, ctx)
-        idx = outline_index(placement.outline)
+        idx = outline_index(placement.outline, static, intent)
         pose = poses(placement)
         corners = {
             r: _corners(static.footprints[r], pose[r])

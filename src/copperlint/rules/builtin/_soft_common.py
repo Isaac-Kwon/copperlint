@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from functools import lru_cache
 from typing import Any
 
 import numpy as np
@@ -15,8 +17,10 @@ import numpy as np
 from copperlint.core.geometry import area2, pad_box_on_board, point_to_board, to_board
 from copperlint.core.model import BoardStatic, Footprint, Outline, Placement, Point, Polygon
 from copperlint.core.units import KERNEL_LIMIT_NM
+from copperlint.rules.allowance import allowance_specs, resolve_allowances
 from copperlint.rules.base import RuleContext
 from copperlint.rules.builtin._outline import OutlineIndex
+from copperlint.rules.registry import AllowanceSpec, load_catalog
 
 Pose = tuple[int, int, int, int]
 """``(x, y, rot, side)`` of one footprint row, board-local nm / mdeg / 0 top, 1 bottom."""
@@ -48,24 +52,55 @@ def mount_polygons(fp: Footprint, pose: Pose) -> tuple[Polygon, ...]:
     return tuple(Polygon(to_board(p.pts, x, y, rot, side)) for p in fp.courtyard_mount)
 
 
-def outline_index(outline: Outline) -> OutlineIndex | None:
-    """Index for ``off_board``; ``None`` when the board has no outline."""
-    return None if len(outline.outer.pts) < 3 else OutlineIndex(outline)
+@dataclass(frozen=True, slots=True)
+class Fence:
+    """The outline index and the part keys a person allowed to leave HARD-OUTLINE (they count as on board)."""
+
+    idx: OutlineIndex
+    allowed: frozenset[str] = frozenset()
 
 
-def off_board(fp: Footprint, pose: Pose, idx: OutlineIndex | None) -> bool:
+@lru_cache(maxsize=1)
+def _outline_specs() -> dict[str, AllowanceSpec]:
+    return allowance_specs(load_catalog())
+
+
+def outline_allowed(static: BoardStatic, intent: Mapping[str, Any]) -> frozenset[str]:
+    """Keys of the footprints that have a usable HARD-OUTLINE allowance."""
+    if not intent.get("limits"):
+        return frozenset()
+    keys = [
+        a.key for a in resolve_allowances(static, intent, _outline_specs()).rows if a.rule == "HARD-OUTLINE"
+    ]
+    return frozenset(fp.key for fp in static.footprints if any(fp.key in k for k in keys))
+
+
+def outline_index(
+    outline: Outline, static: BoardStatic | None = None, intent: Mapping[str, Any] | None = None
+) -> Fence | None:
+    """Fence for ``off_board``; ``None`` when the board has no outline. A part with a HARD-OUTLINE allowance
+    is never counted off the board: HARD no longer prices it, so leaving must stay priced here."""
+    if len(outline.outer.pts) < 3:
+        return None
+    allowed: frozenset[str] = frozenset()
+    if static is not None and intent is not None:
+        allowed = outline_allowed(static, intent)
+    return Fence(OutlineIndex(outline), allowed)
+
+
+def off_board(fp: Footprint, pose: Pose, idx: Fence | None) -> bool:
     """True when the area ``fp`` covers at ``pose`` meets no point of the outline's region.
 
     A covering box that comes near any edge counts as on the board (conservative), and so does a part
-    that covers nothing. Without an outline nothing is off the board.
+    that covers nothing or one allowed to leave the outline. Without an outline nothing is off the board.
     """
-    if idx is None:
+    if idx is None or fp.key in idx.allowed:
         return False
     # imported here: _extent builds on this module
     from copperlint.rules.builtin._extent import cover
 
     polys = cover(fp, pose)
-    return bool(polys) and all(_box_off(polygon_box((p,)), idx) for p in polys)
+    return bool(polys) and all(_box_off(polygon_box((p,)), idx.idx) for p in polys)
 
 
 def _box_off(box: tuple[int, int, int, int], idx: OutlineIndex) -> bool:

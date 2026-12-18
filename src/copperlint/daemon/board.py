@@ -4552,7 +4552,7 @@ class BoardSession:
                 self._intent_path = default  # created after the session started: adopt it
         if self._intent_path is not None:
             sig = _file_sig(self._intent_path)
-            if sig != self._intent_sig:
+            if sig != self._intent_sig and not self.intent_reload_deferred():
                 self._intent_sig = sig
                 self._reload_intent()
 
@@ -4611,6 +4611,11 @@ class BoardSession:
 
         snap = self.assembly_snapshot()
         return frozenset(frozen_rows(snap.static, snap.placement, snap.intent)) | snap.frozen
+
+    def intent_reload_deferred(self) -> bool:
+        """True while a transaction is open or waits for a person: an intent file edited outside the daemon
+        is read after it closes, so its HARD gate compares counts taken under one intent."""
+        return self._session is not None and self._session.open_transaction is not None
 
     def refuse_open_transaction(self) -> None:
         """Raise ``transaction_open`` while a transaction is open or waits for a person: its HARD gate

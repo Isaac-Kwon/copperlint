@@ -143,6 +143,13 @@ _SYSTEM_V3: Final = (
 )
 
 _TEXT: Final[dict[tuple[str, str], str]] = {
+    ("anchor", "accept"): "accept: place the edge-anchored parts at their edges",
+    ("anchor", "skip"): "skip: leave the anchored parts where they are",
+    ("compact", "accept"): "accept: pull the placed bodies together; HARD never rises",
+    ("compact", "skip"): "skip: keep the bodies where the floor put them",
+    ("refine", "accept"): "accept: apply the final polish of the whole board",
+    ("refine", "retry"): "retry: polish again with a new seed",
+    ("refine", "skip"): "skip: leave the board as it is",
     ("stage", "accept"): "accept: keep the staged cluster",
     ("stage", "retry"): "retry: stage it again with a new seed",
     ("stage", "split"): "split: make smaller clusters",
@@ -155,6 +162,9 @@ _TEXT: Final[dict[tuple[str, str], str]] = {
     ("fill", "skip"): "skip: leave the loose parts where they are",
 }
 _ORDER: Final = {
+    "anchor": ("accept", "skip"),
+    "compact": ("accept", "skip"),
+    "refine": ("accept", "retry", "skip"),
     "stage": ("accept", "retry", "split", "skip"),
     "floor": ("choose", "retry", "split", "skip"),
     "fill": ("accept", "retry", "skip"),
