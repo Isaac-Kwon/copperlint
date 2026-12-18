@@ -1774,7 +1774,7 @@ function renderAsm() {
   A.sig = sig;
   const keep = root.scrollTop;
   for (const id of ["asm-head", "asm-progress", "asm-step", "asm-tree", "asm-detail", "asm-overlays"]) clear($(id));
-  $("asm-who")?.remove();
+  clear($("asm-who"));
   if (!asmActive()) {
     $("asm-head").append(el("p", { class: "muted", text: t("asm.needs-session", "The assembly plan needs a board session: open a board live from KiCad or offline.") }));
     return;
@@ -1995,7 +1995,7 @@ async function asmSetPlacement(ops) {
 function renderAsmWho() {
   const groups = asmGroups();
   const mode = A.perGroup && placementMode(groups) !== "group" ? "group" : placementMode(groups);
-  const box = el("fieldset", { id: "asm-who", class: "asm-who" }, el("legend", { text: t("asm.who.legend", "Who places the parts") }));
+  const box = el("fieldset", { id: "asm-who-box", class: "asm-who" }, el("legend", { text: t("asm.who.legend", "Who places the parts") }));
   const choices = [["ai", t("asm.who.ai", "AI places all")], ["person", t("asm.who.person", "I place all")], ["group", t("asm.who.group", "Per group")]];
   for (const [value, text] of choices) {
     const input = el("input", { type: "radio", name: "asm-who", id: `asm-who-${value}`, value, checked: mode === value });
@@ -2014,12 +2014,12 @@ function renderAsmWho() {
     box.append(el("label", { class: "chk" }, input, el("span", { text }), " "));
   }
   if (mode === "group") box.append(el("span", { class: "muted", text: t("asm.who.hint", "Set a value in the Placement column of each group.") }));
-  $("asm-tree").before(box);
+  $("asm-who").append(box);
 }
 
 function renderAsmTree() {
   const root = $("asm-tree");
-  $("asm-who")?.remove();
+  clear($("asm-who"));
   if (asmRows(A.tree).length && handIndex().size) renderAsmWho();
   const rows = asmRows(A.tree, A.collapsed);
   if (!rows.length) {
