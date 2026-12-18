@@ -55,7 +55,7 @@ def _body(s: BoardSession) -> Mapping[str, Any]:
     """The current report body, after picking up an intent file that changed since the watcher looked."""
     s._require_board()
     path = s._intent_path
-    if path is not None and _file_sig(path) != s._intent_sig:
+    if path is not None and _file_sig(path) != s._intent_sig and not s.intent_reload_deferred():
         s._intent_sig = _file_sig(path)
         s._reload_intent()
     return as_map(s._report.get("body") if s._report else None)

@@ -48,3 +48,18 @@ def test_a_dry_merge_still_reads_and_the_write_works_after_rollback(win: Window)
     assert win.post("/intent/merge", {"text": PLAN, "write": False}).status == 200
     _session(win).rollback(AGENT)
     assert win.post("/intent/merge", {"text": PLAN, "write": True}).status == 200
+
+
+def test_an_intent_file_edited_outside_waits_for_the_transaction(win: Window) -> None:
+    assert win.post("/intent/merge", {"text": PLAN, "write": True}).status == 200
+    s = _session(win)
+    s._watch_files(0.0)  # pyright: ignore[reportPrivateUsage]
+    seen = s._intent_sig  # pyright: ignore[reportPrivateUsage]
+    s.begin(None, AGENT)
+    with win.intent.open("a", encoding="utf-8") as f:
+        f.write("\n# edited in an editor while the step is open\n")
+    s._watch_files(1.0)  # pyright: ignore[reportPrivateUsage]
+    assert s._intent_sig == seen  # pyright: ignore[reportPrivateUsage]
+    s.rollback(AGENT)
+    s._watch_files(2.0)  # pyright: ignore[reportPrivateUsage]
+    assert s._intent_sig != seen  # pyright: ignore[reportPrivateUsage]

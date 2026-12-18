@@ -3489,6 +3489,8 @@ class Assembler:
                         "kind": "region",
                         "id": r["id"],
                         "points_mm": mm([(int(a), int(b)) for a, b in reg.polygon.pts]),
+                        **({"domain": r["domain"]} if r.get("domain") else {}),
+                        **({"edge_band": True} if "edge_band" in r else {}),
                     }
                 )
         shapes = Shapes(snap.static)

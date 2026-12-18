@@ -26,8 +26,8 @@ from copperlint.rules.base import (
     Tier,
     Violation,
 )
-from copperlint.rules.builtin._outline import OutlineIndex
 from copperlint.rules.builtin._soft_common import (
+    Fence,
     Pose,
     approved,
     courtyard_l0,
@@ -71,7 +71,7 @@ class HpwlState(RuleState):
     weight: float
     excluded: tuple[str, ...]
     fps: tuple[Any, ...]
-    outline: OutlineIndex | None
+    outline: Fence | None
     on: tuple[bool, ...]
     """Per row: the part is on the board (always True for a row without a counted pin)."""
 
@@ -121,7 +121,7 @@ def build_state(
     for ni, pads in enumerate(net_pads):
         for row in sorted({r for r, _ in pads}):
             row_nets.setdefault(row, []).append(ni)
-    idx = outline_index(placement.outline)
+    idx = outline_index(placement.outline, static, intent)
     on = tuple(r not in row_nets or not off_board(fp, pose[r], idx) for r, fp in enumerate(static.footprints))
     hp = tuple(_bbox_hpwl([centres[r][p] for r, p in pads if on[r]]) for pads in net_pads)
     numerator = sum(w * h for w, h in zip(weights, hp, strict=True))

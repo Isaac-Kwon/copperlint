@@ -7,8 +7,7 @@ from soft_board_builder import MM, Part, build, check_deltas, move_of, placed, p
 
 import copperlint.rules.builtin  # noqa: F401
 from copperlint.core.model import Outline, Polygon
-from copperlint.rules.builtin._outline import OutlineIndex
-from copperlint.rules.builtin._soft_common import off_board
+from copperlint.rules.builtin._soft_common import off_board, outline_index
 from copperlint.rules.builtin.place_spread import PlaceSpread
 from copperlint.rules.registry import REGISTRY
 
@@ -76,7 +75,7 @@ def test_full_equals_sum_of_deltas(seq: list[tuple[int, int, int, int]]) -> None
 def test_off_board_predicate() -> None:
     hole = Polygon(np.array([(20, 20), (60, 20), (60, 60), (20, 60)], dtype=np.int64) * MM)
     static, pl, _ = build([part("R1")])
-    idx = OutlineIndex(Outline(pl.outline.outer, (hole,)))  # a 200 mm square around the origin
+    idx = outline_index(Outline(pl.outline.outer, (hole,)))  # a 200 mm square around the origin
     fp = static.footprints[0]
 
     def off(x: int, y: int = 0, rot: int = 0) -> bool:
