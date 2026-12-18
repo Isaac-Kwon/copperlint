@@ -111,15 +111,22 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         path = self._path()
+        try:
+            size = int(self.headers.get("Content-Length", "-1"))
+        except ValueError:
+            size = -1
+        # Read the body before any reply: a reply sent while body bytes are still unread makes the
+        # server close the socket with data pending, and the client then sees a reset instead of the reply.
+        if size > MAX_BODY:
+            self.close_connection = True
+            raw = b""
+        else:
+            raw = self.rfile.read(size) if size >= 0 else b""
         if path not in DECIDE_PATHS:
             self._error(404, f"no route {path}")
             return
         if not self._authorised():
             return
-        try:
-            size = int(self.headers.get("Content-Length", "-1"))
-        except ValueError:
-            size = -1
         if size < 0:
             self._error(411, "Content-Length is required")
             return
@@ -127,7 +134,7 @@ class Handler(BaseHTTPRequestHandler):
             self._error(413, f"the request is larger than {MAX_BODY} bytes")
             return
         try:
-            doc = json.loads(self.rfile.read(size))
+            doc = json.loads(raw)
         except ValueError:
             self._error(400, "the body is not JSON")
             return
