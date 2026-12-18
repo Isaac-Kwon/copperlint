@@ -17,6 +17,18 @@ User-facing changes per release.
   taken over from the AI, reopened, or handed back.
 - The Hand tab no longer says "no assembly plan yet" while the plan is still being read.
 
+### Assembly and plan tabs: a placement column and a whole-run switch
+
+- The Assembly and Plan tabs show a placement column for each group, and a switch that runs the whole placement in one go instead of step by step.
+
+### Hand placement browser harness
+
+- A browser harness drives the Hand placement tab end to end. It is test-only and ships no user-facing change.
+
+### Faster polish pass and stand-in boxes
+
+- The polish pass after placement is faster. Parts without a courtyard get a stand-in box, and HARD-OVERLAP and HARD-KEEPOUT (version 2) check against it; one new finding shows up on a test board.
+
 ### The window: decide before it changes
 
 - The placer, an assembly step and a finding's fix show a preview first (the parts that move, drawn on the board, the
