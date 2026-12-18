@@ -6,7 +6,7 @@
 import { $, clear, el } from "./dom.js";
 import { t } from "./i18n.js";
 import {
-  HAND_GRIDS_NM, HAND_GRID_DEFAULT, HAND_MAX_ACTIONS, boxOnPicture, fpPolygon, ghostBoxes, handActions, handAlign, handBaseOf, handBin,
+  HAND_GRIDS_NM, PLACEMENT_VALUES, HAND_GRID_DEFAULT, HAND_MAX_ACTIONS, boxOnPicture, fpPolygon, ghostBoxes, handActions, handAlign, handBaseOf, handBin,
   handBoardBox, handBoxAt, handCarry, handDimSet, handDistribute, handDraftParse, handExtArrows, handGhosts, handNewDraft, handNormRot,
   handPoses, handPushStep, handRatsnest, handRebase, handRedo, handRootState, handRotate, handRowCol, handSamePose, handSelected,
   handSnap, handStale, handStepPick, handTreeOrder, handUndo, handZoomBox, handZoomStage, pictureToBoard, pointOnPicture,
@@ -122,6 +122,30 @@ export function handTarget(index, row) {
   if (!cid) return null;
   const ix = index.get(cid);
   return { cid: ix?.root ?? cid, part: row.t === "p" ? row.key ?? row.sid : null };
+}
+
+/**
+ * The `placement` select of one group (own value; "inherit" shows the effective one). `onSet(value)` is called with
+ * "", "ai", "person" or "person_inside". Key and click events stay here so the tree does not take them.
+ */
+export function placementSelect({ own, eff, onSet, label, id }) {
+  const sel = el("select", { class: "placement-select", "aria-label": label, ...(id ? { id } : {}) });
+  const names = { "": t("hand.place.inherit", "inherit ({eff})", { eff: placementText(eff ?? "ai") }), ai: placementText("ai"), person: placementText("person"), person_inside: placementText("person_inside") };
+  for (const v of PLACEMENT_VALUES) sel.append(el("option", { value: v, text: names[v], selected: v === (own ?? "") }));
+  for (const ev of ["click", "dblclick", "keydown", "mousedown", "pointerdown", "dragstart"]) sel.addEventListener(ev, (e) => e.stopPropagation());
+  sel.addEventListener("change", () => onSet(sel.value));
+  return sel;
+}
+
+/** The editable `placement` column of the Plan tree (groups only); `set(id, value)` makes the edit, `effOf(id)` gives the effective value. */
+export function placementColumn(set, effOf = () => "ai") {
+  return {
+    id: "placement", header: t("hand.col.placement", "Placement"),
+    cell: (row) => placementSelect({
+      own: row.placement, eff: effOf(row.id), label: t("hand.place.of", "Placement of {id}", { id: row.id }),
+      onSet: (v) => set(row.id, v),
+    }),
+  };
 }
 
 /** Extra columns of the tree (groups only), read from the hand index. */

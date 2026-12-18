@@ -2619,3 +2619,49 @@ export function handStepPick(members, current, dir) {
   const i = at < 0 ? (dir > 0 ? 0 : list.length - 1) : (at + dir + list.length) % list.length;
   return list[i].key ?? list[i].sid;
 }
+
+// ---- placement per group: choices, ops and the whole-run switch (Assembly and Plan tabs) ---------------------------
+
+/** The values a person may give a group: "" inherits (the key is removed), the others are the stored values. */
+export const PLACEMENT_VALUES = Object.freeze(["", "ai", "person", "person_inside"]);
+
+/**
+ * `set` ops that give group `id` the own placement `value` ("" or null: inherit). Nothing when it is the value
+ * already. `groups`: [{id, parent, placement}], own values only.
+ */
+export function placementOps(groups, id, value) {
+  const g = groups.find((x) => x.id === id);
+  const next = value || null;
+  if (!g || !PLACEMENT_VALUES.includes(value ?? "") || (g.placement ?? null) === next) return [];
+  return [{ op: "set", cluster: id, fields: { placement: next } }];
+}
+
+/**
+ * The whole-run choice as ops. "ai": every own placement is removed (the run places everything); "person": every top
+ * group is set to `person` and the own values below it are removed, so the person places all of it. Anything else
+ * is "per group": no ops, the person uses the column.
+ */
+export function placementAllOps(groups, mode) {
+  const top = (g) => g.parent === null || g.parent === undefined || !groups.some((x) => x.id === g.parent);
+  if (mode === "ai") return groups.filter((g) => g.placement).map((g) => ({ op: "set", cluster: g.id, fields: { placement: null } }));
+  if (mode !== "person") return [];
+  return groups.flatMap((g) => {
+    const want = top(g) ? "person" : null;
+    return (g.placement ?? null) === want ? [] : [{ op: "set", cluster: g.id, fields: { placement: want } }];
+  });
+}
+
+/** "ai" (no group is a person's), "person" (every top group is), else "group". Empty plan: "ai". */
+export function placementMode(groups) {
+  if (!groups.some((g) => g.placement && g.placement !== "ai")) return "ai";
+  const top = groups.filter((g) => g.parent === null || g.parent === undefined || !groups.some((x) => x.id === g.parent));
+  const clean = groups.every((g) => !g.placement || top.includes(g));
+  return clean && top.every((g) => g.placement === "person") ? "person" : "group";
+}
+
+/** The effective placement of group `id`: its own value, else the nearest ancestor's, else "ai". */
+export function placementEff(groups, id) {
+  const by = new Map(groups.map((g) => [g.id, g]));
+  for (let cur = by.get(id), n = 0; cur && n < 1000; cur = by.get(cur.parent), n++) if (cur.placement) return cur.placement;
+  return "ai";
+}

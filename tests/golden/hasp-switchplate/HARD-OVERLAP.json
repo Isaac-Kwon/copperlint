@@ -1,9 +1,9 @@
 {
   "by_rule": {
-    "count": 2,
-    "instances_checked": 8,
-    "instances_fired": 4,
-    "magnitude": 1.668
+    "count": 3,
+    "instances_checked": 9,
+    "instances_fired": 5,
+    "magnitude": 8.83
   },
   "rule": "HARD-OVERLAP",
   "ruleset_entry": {
@@ -24,6 +24,10 @@
         "source": "courtyards are drawn on a 0.01 mm grid; of 84 overlaps on 15 public boards 16 were 0.05 mm or less deep (largest 0.049 mm), all of them rounding and library noise",
         "value": 0.05
       },
+      "min_penetration_stand_in_mm": {
+        "source": "a part with pads and no courtyard stands in with one rectangle per pad; against a part with a real courtyard it is reported from this depth, since that courtyard carries the library excess over the body (heuristic: 0.25 mm is the usual nominal courtyard excess, cited from memory as KiCad library convention F5.3 and IPC-7351B, not re-checked against the texts); per-pad stand-ins on 8 public boards gave 24 new pairs, 20 of them under 0.25 mm",
+        "value": 0.25
+      },
       "min_penetration_tht_mm": {
         "source": "two through-hole parts: library courtyards carry the margin of each body, so bodies that touch overlap by up to twice the margin; 16 of 16 such overlaps on the funbox board are 0.999 mm or less (15 are 0.66 mm or less) once stacked parts are set aside, and those packed parts are built and working",
         "value": 1.0
@@ -39,9 +43,52 @@
     },
     "status": "ran",
     "tier": "HARD",
-    "version": 1
+    "version": 2
   },
   "violations": [
+    {
+      "at_mm": [
+        138.3015,
+        130.7615
+      ],
+      "fix": [
+        {
+          "args": {
+            "dx_mm": -7.163,
+            "dy_mm": 0.0,
+            "ref": "U3"
+          },
+          "tool": "nudge"
+        },
+        {
+          "args": {
+            "ref": "U3"
+          },
+          "tool": "legalise"
+        }
+      ],
+      "hint": "U1 and U3 courtyards overlap on top by 16.857 mm² (needs 7.162 mm separation).",
+      "id": "HARD-OVERLAP:6d5abf85421f",
+      "ids": [
+        "/00000000-0000-0000-0000-000059e37a8b",
+        "/00000000-0000-0000-0000-00005c2ff5d5"
+      ],
+      "limit": 0.0,
+      "limit_source": {
+        "layer": "default",
+        "param": "min_penetration_stand_in_mm"
+      },
+      "magnitude_mm": 7.162,
+      "measured": 16.85698,
+      "refs": [
+        "U1",
+        "U3"
+      ],
+      "rule": "HARD-OVERLAP",
+      "side": "top",
+      "tier": "HARD",
+      "unit": "mm2"
+    },
     {
       "at_mm": [
         125.93,

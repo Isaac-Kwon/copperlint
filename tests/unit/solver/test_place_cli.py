@@ -113,7 +113,7 @@ def test_keep_routing_in_scratch_needs_move_routed(tmp_path: Path) -> None:
 
 def test_scratch_strips_old_copper_of_moved_nets_in_the_copy_only(tmp_path: Path) -> None:
     before = BOARD.read_bytes()
-    cfg = PlaceConfig(mode="scratch", max_candidates=6000, polish_max_passes=1)
+    cfg = PlaceConfig(mode="scratch", max_candidates=6000, polish_max_passes=3)
     res = place_board(BOARD, tmp_path / "s.kicad_pcb", config=cfg)
     assert BOARD.read_bytes() == before
     info = res.result["body"]["routing"]

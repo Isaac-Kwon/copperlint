@@ -24,6 +24,10 @@
         "source": "courtyards are drawn on a 0.01 mm grid; of 84 overlaps on 15 public boards 16 were 0.05 mm or less deep (largest 0.049 mm), all of them rounding and library noise",
         "value": 0.05
       },
+      "min_penetration_stand_in_mm": {
+        "source": "a part with pads and no courtyard stands in with one rectangle per pad; against a part with a real courtyard it is reported from this depth, since that courtyard carries the library excess over the body (heuristic: 0.25 mm is the usual nominal courtyard excess, cited from memory as KiCad library convention F5.3 and IPC-7351B, not re-checked against the texts); per-pad stand-ins on 8 public boards gave 24 new pairs, 20 of them under 0.25 mm",
+        "value": 0.25
+      },
       "min_penetration_tht_mm": {
         "source": "two through-hole parts: library courtyards carry the margin of each body, so bodies that touch overlap by up to twice the margin; 16 of 16 such overlaps on the funbox board are 0.999 mm or less (15 are 0.66 mm or less) once stacked parts are set aside, and those packed parts are built and working",
         "value": 1.0
@@ -39,7 +43,7 @@
     },
     "status": "ran",
     "tier": "HARD",
-    "version": 1
+    "version": 2
   },
   "violations": []
 }

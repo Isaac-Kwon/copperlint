@@ -115,10 +115,8 @@ def box_outside(b: Box, rect: Box | None, poly: Polygon) -> int:
 
 
 def row_box(shapes: Shapes, row: int, x: int, y: int, rot: int, side: int) -> Box:
-    """The box a fence tests: the courtyard on both sides, else the pads, else the origin."""
+    """The box a fence tests: the courtyard on both sides (a stand-in without one), else the origin."""
     b = shapes.both(row, x, y, rot, side)
-    if b is None:
-        b = shapes.pads_placed(row, x, y, rot, side)
     return (x, y, x, y) if b is None else b
 
 
