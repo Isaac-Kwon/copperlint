@@ -4,6 +4,15 @@ User-facing changes per release.
 
 ## Unreleased
 
+### Assembly picture, Hand tab and chat fixes
+
+- The Assembly picture shows the floor's ghost outlines and lets you drag a region, and an ask-a-person checkbox sits beside them.
+- The Hand tab keeps keyboard focus after a redraw.
+- An intent file edited outside the app is read after the current step closes; the gate does not change in the middle of a step.
+- The chat assembler answers for the anchor, compact and refine steps.
+- An off-board part with an allowed outline no longer counts as off board in wire length and spread.
+- New guide page "Placing a group by hand", in English, German, French, Italian and Korean.
+
 ### The window: place a group by hand
 
 - The Hand placement tab now edits. Drag parts (snapped to a grid of 0.05 to 1 mm, Alt turns snapping off), nudge
