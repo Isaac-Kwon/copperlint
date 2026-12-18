@@ -323,3 +323,6 @@ table.why-table td { vertical-align: top; overflow-wrap: anywhere; }
 .hand-bin-item[draggable="true"] { cursor: grab; }
 .hand-dlg { border: 1px solid var(--border); background: var(--surface); padding: 8px; margin: 6px 0; max-width: 40em; }
 .hand-ghosts { padding-left: 1em; margin: 2px 0; list-style: none; display: flex; flex-wrap: wrap; gap: 4px; }
+.asm-who { border: 0; padding: 2px 0; margin: 0 0 4px; display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; }
+.asm-who legend { float: left; margin-right: 8px; color: var(--muted); padding: 0; }
+.placement-select { font-size: inherit; }

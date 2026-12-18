@@ -5,7 +5,7 @@ import { t } from "./i18n.js";
 import { $, clear, dl, el } from "./dom.js";
 import { factsBlock, initFacts, invalidateFacts, resetFacts } from "./facts.js";
 import { initTools, openTool, useCurrentPlacement } from "./tools.js";
-import { handEvent, initHand, renderHand } from "./hand.js";
+import { handEvent, handIndex, initHand, loadHandIndex, onHandIndex, placementSelect, renderHand } from "./hand.js";
 import { checkText, fetchTree, initPlan, mountTree, planEvent, renderPlan } from "./plan.js";
 import { fetchJob, initWhy, noteJob, resetWhy, setWhyReport, whyDetail, whyFlow, whyJobs } from "./why.js";
 import { initIntentView, renderIntent } from "./intentview.js";
@@ -21,7 +21,7 @@ import {
   reduce, resultText, scoreView, selectedRowIds, sessionFromSearch, sessionLabel, sortViolations, trendLabel,
   trendSeries,
   fixButtons, waiveTarget,
-  ASM_REVIEW_KEY, asmAutoBody, asmCardView, asmEscalationFocus, asmProgressText, asmRows, asmTree, reviewOf, reviewView, shapesOnPicture, slackOp, slackText, stepCluster,
+  ASM_REVIEW_KEY, asmAutoBody, placementAllOps, placementEff, placementMode, placementOps, asmCardView, asmEscalationFocus, asmProgressText, asmRows, asmTree, reviewOf, reviewView, shapesOnPicture, slackOp, slackText, stepCluster,
 } from "./pure.js";
 import {
   DRAG_SLOP_PX, clampView, conditionOf, findingsByRef, fitSize, fitView, labelPlan, panBy, panToBoxes, partInfo, partKind,
@@ -324,7 +324,7 @@ async function refreshAll() {
   resetWhy();
   resetFacts();
   resetPreview();
-  Object.assign(A, { summary: null, card: null, pages: [], tree: [], proposal: null, noPlan: false, selected: "", detail: null, chosen: null, into: "", shapes: null, seen: "", editOk: false, sig: "", loadedAt: 0 });
+  Object.assign(A, { summary: null, card: null, pages: [], tree: [], proposal: null, noPlan: false, perGroup: false, selected: "", detail: null, chosen: null, into: "", shapes: null, seen: "", editOk: false, sig: "", loadedAt: 0 });
   if (id) await Promise.all([loadState(), loadReport(), loadHistory(), loadLog()]);
   const list = await guarded(api.sessions());
   if (list) for (const s of list.sessions) S.model.infos[s.session] = id === s.session && S.model.infos[id] ? S.model.infos[id] : s;
@@ -1705,6 +1705,7 @@ async function loadAssembly(force = false) {
       A.pages = pages;
       A.tree = asmTree(pages, A.summary);
     }
+    loadHandIndex();
     if (A.selected) A.detail = await guarded(api.assembly(id, "cluster", { cluster: A.selected }));
     if (A.shapes) await loadShapes();
   } catch (e) {
@@ -1768,11 +1769,12 @@ function renderAsm() {
   const root = $("p-asm");
   if (S.tab !== "asm") return;
   if (A.slackTimer !== null || A.slackBusy || A.dragging) return; // do not rebuild under a slider that is being moved
-  const sig = JSON.stringify([A.summary, A.card, A.pages.map((p) => p.clusters), A.proposal, A.noPlan, A.detail, [...A.collapsed], A.selected, A.chosen, A.into, A.shapes !== null, A.editOk, A.parts, S.name, dismissedHash(), info()?.overlays?.layer ?? null, asmActive(), [...S.jobIds], A.error]);
+  const sig = JSON.stringify([A.summary, A.card, A.pages.map((p) => p.clusters), A.proposal, A.noPlan, A.detail, [...A.collapsed], A.selected, A.chosen, A.into, A.perGroup, [...handIndex().values()].map((r) => [r.id, r.placement ?? null]), A.shapes !== null, A.editOk, A.parts, S.name, dismissedHash(), info()?.overlays?.layer ?? null, asmActive(), [...S.jobIds], A.error]);
   if (sig === A.sig) return;
   A.sig = sig;
   const keep = root.scrollTop;
   for (const id of ["asm-head", "asm-progress", "asm-step", "asm-tree", "asm-detail", "asm-overlays"]) clear($(id));
+  $("asm-who")?.remove();
   if (!asmActive()) {
     $("asm-head").append(el("p", { class: "muted", text: t("asm.needs-session", "The assembly plan needs a board session: open a board live from KiCad or offline.") }));
     return;
@@ -1979,8 +1981,46 @@ function asmNode(id) {
   return asmRows(A.tree).find((n) => n.id === id);
 }
 
+/** The plan's groups with their own `placement` (from the hand index), for the placement ops. */
+const asmGroups = () => asmRows(A.tree).map((n) => ({ id: n.id, parent: n.parent, placement: handIndex().get(n.id)?.placement ?? null }));
+
+async function asmSetPlacement(ops) {
+  if (!ops.length || !A.summary) return null;
+  const res = await asmPlan("asmPlan", { ops, expected_plan_hash: A.summary.plan_hash });
+  loadHandIndex();
+  return res;
+}
+
+/** "AI places all" / "I place all" / "Per group": one choice above the tree (the last is only the column). */
+function renderAsmWho() {
+  const groups = asmGroups();
+  const mode = A.perGroup && placementMode(groups) !== "group" ? "group" : placementMode(groups);
+  const box = el("fieldset", { id: "asm-who", class: "asm-who" }, el("legend", { text: t("asm.who.legend", "Who places the parts") }));
+  const choices = [["ai", t("asm.who.ai", "AI places all")], ["person", t("asm.who.person", "I place all")], ["group", t("asm.who.group", "Per group")]];
+  for (const [value, text] of choices) {
+    const input = el("input", { type: "radio", name: "asm-who", id: `asm-who-${value}`, value, checked: mode === value });
+    input.addEventListener("change", () => {
+      A.perGroup = value === "group";
+      if (value === "group") {
+        A.sig = "";
+        renderAsm();
+        return;
+      }
+      asmSetPlacement(placementAllOps(groups, value)).then(() => {
+        A.sig = "";
+        renderAsm();
+      });
+    });
+    box.append(el("label", { class: "chk" }, input, el("span", { text }), " "));
+  }
+  if (mode === "group") box.append(el("span", { class: "muted", text: t("asm.who.hint", "Set a value in the Placement column of each group.") }));
+  $("asm-tree").before(box);
+}
+
 function renderAsmTree() {
   const root = $("asm-tree");
+  $("asm-who")?.remove();
+  if (asmRows(A.tree).length && handIndex().size) renderAsmWho();
   const rows = asmRows(A.tree, A.collapsed);
   if (!rows.length) {
     root.append(el("p", { class: "muted", text: t("asm.no-clusters", "The plan has no clusters.") }));
@@ -2006,6 +2046,11 @@ function renderAsmTree() {
     row.append(el("span", { class: `asm-status ${n.status}`, text: asmStatusText(n.status) }), idb, el("span", { text: n.label }));
     const bits = [n.kind, n.domain, n.region, t("asm.row.parts", "{own}/{total} parts", { own: n.own, total: n.total }), n.localText, n.attempts ? t("asm.row.attempts", "{n} attempt(s)", { n: n.attempts }) : "", t("asm.row.slack", "slack {text}", { text: n.slackText })].filter(Boolean);
     row.append(el("span", { class: "asm-meta", text: bits.join(" | ") }));
+    if (handIndex().size) row.append(placementSelect({
+      own: asmGroups().find((g) => g.id === n.id)?.placement, eff: placementEff(asmGroups(), n.id), id: `asm-place-${n.id}`,
+      label: t("hand.place.of", "Placement of {id}", { id: n.id }),
+      onSet: (v) => asmSetPlacement(placementOps(asmGroups(), n.id, v), t("asm.who.set", "Placement of {id} set", { id: n.id })),
+    }));
     const out = A.card?.candidates?.some((c) => c.out_of_slack) && stepOfCluster(n.id) ? t("asm.row.loosen", "loosen?") : "";
     if (out) row.append(el("span", { class: "asm-hint", text: out }));
     const mk = (text, run, aria, confirm) => {
@@ -3257,6 +3302,9 @@ export async function start(boot, { fetchImpl } = {}) {
     refresh: () => schedule("flow", "state"),
   });
   initHand({ api, sid, info, toast, setTab, tree: { mountTree, fetchTree }, checkText });
+  onHandIndex(() => {
+    if (S.tab === "asm") renderAsm();
+  });
   initPlan({ api, sid, info, toast, act, guarded, setTab, selection: () => S.model.selection });
   initFacts({
     api: () => api,

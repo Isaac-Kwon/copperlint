@@ -3,11 +3,11 @@
 // tree on its own, for other panes too.
 import { $, clear, el } from "./dom.js";
 import { t } from "./i18n.js";
-import { handColumns, handIndex, handTarget, loadHandIndex, mountPane, onHandIndex } from "./hand.js";
+import { handColumns, handIndex, handTarget, loadHandIndex, mountPane, onHandIndex, placementColumn } from "./hand.js";
 import { createPlanDraft, DRAFT_ASK_SAVE } from "./plandraft.js";
 import {
   errorText, PLAN_DOMAINS, PLAN_KINDS, planAncestors, planCounts, planDissolveOps, planEditOps, planFirstRef,
-  planGroupParts, planMatch, planMergeOps, planMoveOps, planNewGroupOps, planNewId, planOrderOps, planPick, planPool,
+  planGroupParts, planMatch, planMergeOps, planMoveOps, planNewGroupOps, planNewId, planOrderOps, placementEff, placementOps, planPick, planPool,
   planRowId, planSelectionText, planSheetSelects, planSubtree, planTreeRows, planUnassignOps, planUnmarkOps,
 } from "./pure.js";
 import { closeSheetMenu, drawSch, followsSelection, initSch, openSheetMenu } from "./plansch.js";
@@ -1036,6 +1036,14 @@ function armButton(button, fn) {
 
 const PLACING_KEY = "copperlint-plan-placement";
 
+const planGroupsOf = () => P.rows.filter((r) => r.t === "c").map((r) => ({ id: r.id, parent: r.parent ?? null, placement: r.placement ?? null }));
+
+/** The editable placement column shown while the pane is off; an edit is one step of the plan draft. */
+const editColumn = () => placementColumn(
+  (id, value) => step(t("plan.draft.placement", "Placement of {group}", { group: id }), () => placementOps(planGroupsOf(), id, value)),
+  (id) => placementEff(planGroupsOf(), id),
+);
+
 function groupOfPart(key) {
   const row = P.rows.find((r) => r.t === "p" && planRowId(r) === key);
   return row?.in ? handTarget(handIndex(), row).cid : null;
@@ -1061,7 +1069,7 @@ function setPlacing(on) {
   $("plan-phand").hidden = !on;
   P.hand?.destroy();
   P.hand = null;
-  P.treeOpts.columns = on ? handColumns() : [];
+  P.treeOpts.columns = on ? handColumns() : [editColumn()];
   P.treeOpts.onRowClick = on ? placeRowClick : undefined;
   if (on) {
     P.hand = mountPane($("plan-phand"), {
@@ -1099,6 +1107,7 @@ export function initPlan(deps) {
     filter: (row) => planMatch(row, P.filter, sheetName), reveal: () => P.filter.trim() !== "", onPick: onPick(() => P.pool),
     onDrop: (picks, target) => move(picks, target.cluster),
   };
+  P.treeOpts.columns = [editColumn()];
   P.tree = mountTree($("plan-tree"), P.treeOpts);
   P.pool = mountTree($("plan-pool"), {
     ...common, idPrefix: "pool", label: t("plan.pool.title", "Not in any group"), rows: () => P.poolRows, collapsed: P.poolCollapsed,
