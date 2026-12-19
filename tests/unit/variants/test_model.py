@@ -1,0 +1,88 @@
+import copy
+import json
+from pathlib import Path
+
+import pytest
+from jsonschema import Draft202012Validator
+
+from copperlint.intent.variants.model import (
+    VariantsError,
+    dumps,
+    loads,
+    move_doc,
+    move_pose,
+    route_stale,
+    stale_reason,
+    validate,
+)
+
+from .helpers import BASE, index, variant
+
+SCHEMA = Path(__file__).resolve().parents[3] / "schemas" / "variants.schema.json"
+
+
+def test_valid_docs_and_roundtrip() -> None:
+    for doc, kind in ((index(), "index"), (variant(), "variant")):
+        assert validate(doc) == kind
+        text = dumps(doc)
+        assert text.endswith("}\n") and "\r" not in text and ": " not in text
+        assert loads(text) == doc
+        assert dumps(loads(text)) == text
+
+
+def test_dumps_is_key_order_independent() -> None:
+    doc = index()
+    assert dumps(doc) == dumps(dict(reversed(list(doc.items()))))
+
+
+def test_rejects() -> None:
+    def broken(fn):  # type: ignore[no-untyped-def]
+        doc = index()
+        fn(doc)
+        with pytest.raises(VariantsError):
+            validate(doc)
+
+    broken(lambda d: d.update(schema="copperlint/variants@1"))
+    broken(lambda d: d.update(extra=1))
+    broken(lambda d: d["variants"][0].update(id="va-xyz"))
+    broken(lambda d: d["variants"].reverse())
+    broken(lambda d: d["request"].update(n=20))
+    broken(lambda d: d["variants"][0]["strategy"].__class__ and d["variants"][0].update(strategy="side"))
+    broken(
+        lambda d: d.update(
+            picked={"id": "va-0000000000", "by": "u", "at": "t", "txn": "x", "state_hash_after": "h"}
+        )
+    )
+    with pytest.raises(VariantsError):
+        loads("{not json")
+
+
+def test_variant_moves_unique_key() -> None:
+    v = variant()
+    v["moves"].append(copy.deepcopy(v["moves"][0]))
+    with pytest.raises(VariantsError):
+        validate(v)
+
+
+def test_stale_reason() -> None:
+    assert stale_reason(BASE, BASE) is None
+    assert stale_reason(BASE, {**BASE, "plan_hash": "x"}) == "plan"
+    assert stale_reason(BASE, {**BASE, "state_hash": "x", "fab_hash": "y"}) == "state"
+    assert stale_reason(BASE, {**BASE, "fab_hash": "y"}) == "fab"
+    kernel = {**BASE, "kernel_version": "9"}
+    assert stale_reason(BASE, kernel) is None and route_stale(BASE, kernel)
+
+
+def test_units_roundtrip() -> None:
+    m = move_doc("kicad:U1", 12_345_678, -2_000_000, 90_500)
+    assert m == {"id": "kicad:U1", "x_mm": 12.345678, "y_mm": -2.0, "rot_deg": 90.5}
+    assert move_pose(json.loads(json.dumps(m))) == (12_345_678, -2_000_000, 90_500)
+
+
+def test_docs_match_json_schema() -> None:
+    v = Draft202012Validator(json.loads(SCHEMA.read_text(encoding="utf-8")))
+    for doc in (index(), variant(), index(3)):
+        assert not list(v.iter_errors(doc))
+    bad = index()
+    bad["variants"][0]["strategy"] = "side"
+    assert list(v.iter_errors(bad))

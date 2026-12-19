@@ -1,0 +1,281 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://copperlint.dev/schemas/variants.schema.json",
+  "title": "copperlint variants (index, variant, route)",
+  "description": "Placement candidates of one scope (the board or one cluster) kept beside the intent: index.json, <vid>.json, <vid>.route.json. Canonical JSON (sorted keys, no spaces, LF). mm = nm / 1e6, deg = mdeg / 1000. No timestamps except picked.at.",
+  "type": "object",
+  "required": ["schema", "kind"],
+  "properties": {
+    "schema": {"const": "copperlint/variants@0"},
+    "kind": {"enum": ["index", "variant", "route"]}
+  },
+  "oneOf": [
+    {"$ref": "#/$defs/index"},
+    {"$ref": "#/$defs/variant"},
+    {"$ref": "#/$defs/route"}
+  ],
+  "$defs": {
+    "vid": {"type": "string", "pattern": "^va-[0-9a-f]{10}$"},
+    "sid": {"type": "string", "pattern": "^vs-[0-9a-f]{10}$"},
+    "hash": {"type": "string", "minLength": 1},
+    "strategy_kind": {"enum": ["seed", "floor_order", "rotations", "region", "layout_from", "nearest_site"]},
+    "status": {"enum": ["ready", "failed", "capped"]},
+    "scope": {
+      "oneOf": [
+        {"type": "object", "required": ["board"], "properties": {"board": {"const": true}}, "additionalProperties": false},
+        {"type": "object", "required": ["cluster"], "properties": {"cluster": {"type": "string", "minLength": 1}}, "additionalProperties": false}
+      ]
+    },
+    "base": {
+      "type": "object",
+      "required": ["state_hash", "plan_hash", "intent_hash", "fab_hash", "kernel_version"],
+      "properties": {
+        "state_hash": {"$ref": "#/$defs/hash"},
+        "plan_hash": {"oneOf": [{"$ref": "#/$defs/hash"}, {"type": "null"}]},
+        "intent_hash": {"$ref": "#/$defs/hash"},
+        "fab_hash": {"$ref": "#/$defs/hash"},
+        "kernel_version": {"type": "string", "minLength": 1}
+      },
+      "additionalProperties": false
+    },
+    "request": {
+      "type": "object",
+      "required": ["n", "strategies", "route_top_k", "seed", "mode"],
+      "properties": {
+        "n": {"type": "integer", "minimum": 2, "maximum": 8},
+        "strategies": {"type": "array", "items": {"$ref": "#/$defs/strategy_kind"}, "uniqueItems": true},
+        "route_top_k": {"type": "integer", "minimum": 0, "maximum": 3},
+        "seed": {"type": "integer"},
+        "mode": {"type": ["string", "null"]}
+      },
+      "additionalProperties": false
+    },
+    "score": {
+      "type": "object",
+      "required": ["hard", "hard_mag", "soft", "by_rule"],
+      "properties": {
+        "hard": {"type": "integer", "minimum": 0},
+        "hard_mag": {"type": "number", "minimum": 0},
+        "soft": {"type": "number", "minimum": 0},
+        "by_rule": {
+          "type": "object",
+          "maxProperties": 12,
+          "additionalProperties": {
+            "type": "array",
+            "prefixItems": [{"type": "integer", "minimum": 0}, {"type": "number"}, {"type": "number"}],
+            "items": false,
+            "minItems": 3
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "route_metrics": {
+      "type": "object",
+      "required": ["completion", "vias", "open", "length_mm", "route_open", "routed_key"],
+      "properties": {
+        "completion": {"type": "number", "minimum": 0, "maximum": 1},
+        "vias": {"type": "integer", "minimum": 0},
+        "open": {"type": "integer", "minimum": 0},
+        "length_mm": {"type": "number", "minimum": 0},
+        "route_open": {"type": "integer", "minimum": 0},
+        "routed_key": {
+          "type": "array",
+          "prefixItems": [{"type": "integer"}, {"type": "number"}, {"type": "number"}],
+          "items": false,
+          "minItems": 3
+        }
+      },
+      "additionalProperties": false
+    },
+    "metrics": {
+      "type": "object",
+      "required": ["moved", "spread_ratio", "hpwl_mm", "rudy_peak", "rudy_overflow_tiles", "coarse", "route"],
+      "properties": {
+        "moved": {"type": "integer", "minimum": 0},
+        "spread_ratio": {"type": ["number", "null"]},
+        "hpwl_mm": {"type": ["number", "null"]},
+        "rudy_peak": {"type": ["number", "null"]},
+        "rudy_overflow_tiles": {"type": ["integer", "null"]},
+        "coarse": {
+          "type": "object",
+          "required": ["open", "connections"],
+          "properties": {
+            "open": {"type": "integer", "minimum": 0},
+            "connections": {"type": "integer", "minimum": 0}
+          },
+          "additionalProperties": false
+        },
+        "route": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/route_metrics"}]}
+      },
+      "additionalProperties": false
+    },
+    "row": {
+      "type": "object",
+      "required": ["id", "rank", "label", "strategy", "seed", "status", "moves_hash", "score", "metrics", "rank_basis"],
+      "properties": {
+        "id": {"$ref": "#/$defs/vid"},
+        "rank": {"type": "integer", "minimum": 1},
+        "label": {"type": "string"},
+        "strategy": {"$ref": "#/$defs/strategy_kind"},
+        "seed": {"type": "integer"},
+        "status": {"$ref": "#/$defs/status"},
+        "moves_hash": {"$ref": "#/$defs/hash"},
+        "score": {"$ref": "#/$defs/score"},
+        "metrics": {"$ref": "#/$defs/metrics"},
+        "rank_basis": {"enum": ["coarse", "routed"]}
+      },
+      "additionalProperties": false
+    },
+    "index": {
+      "type": "object",
+      "required": ["schema", "kind", "set", "scope", "base", "request", "variants", "dropped", "picked"],
+      "properties": {
+        "schema": {"const": "copperlint/variants@0"},
+        "kind": {"const": "index"},
+        "set": {"$ref": "#/$defs/sid"},
+        "scope": {"$ref": "#/$defs/scope"},
+        "base": {"$ref": "#/$defs/base"},
+        "request": {"$ref": "#/$defs/request"},
+        "variants": {"type": "array", "items": {"$ref": "#/$defs/row"}},
+        "dropped": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "same_as"],
+            "properties": {"id": {"$ref": "#/$defs/vid"}, "same_as": {"$ref": "#/$defs/vid"}},
+            "additionalProperties": false
+          }
+        },
+        "picked": {
+          "oneOf": [
+            {"type": "null"},
+            {
+              "type": "object",
+              "required": ["id", "by", "at", "txn", "state_hash_after"],
+              "properties": {
+                "id": {"$ref": "#/$defs/vid"},
+                "by": {"type": "string"},
+                "login": {"type": "string"},
+                "at": {"type": "string"},
+                "txn": {"type": "string"},
+                "state_hash_after": {"$ref": "#/$defs/hash"}
+              },
+              "additionalProperties": false
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "variant": {
+      "type": "object",
+      "required": ["schema", "kind", "set", "id", "base", "strategy", "seed", "status", "deterministic", "moves", "score", "metrics"],
+      "properties": {
+        "schema": {"const": "copperlint/variants@0"},
+        "kind": {"const": "variant"},
+        "set": {"$ref": "#/$defs/sid"},
+        "id": {"$ref": "#/$defs/vid"},
+        "base": {"$ref": "#/$defs/base"},
+        "strategy": {
+          "type": "object",
+          "required": ["kind", "params"],
+          "properties": {"kind": {"$ref": "#/$defs/strategy_kind"}, "params": {"type": "object"}},
+          "additionalProperties": false
+        },
+        "seed": {"type": "integer"},
+        "status": {"$ref": "#/$defs/status"},
+        "deterministic": {"type": "boolean"},
+        "error": {
+          "type": "object",
+          "required": ["code", "message"],
+          "properties": {"code": {"type": "string"}, "message": {"type": "string"}},
+          "additionalProperties": false
+        },
+        "moves": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "x_mm", "y_mm", "rot_deg"],
+            "properties": {
+              "id": {"type": "string", "minLength": 1},
+              "x_mm": {"type": "number"},
+              "y_mm": {"type": "number"},
+              "rot_deg": {"type": "number"}
+            },
+            "additionalProperties": false
+          }
+        },
+        "bodies": {"type": "object"},
+        "statuses": {"type": "object", "additionalProperties": {"type": "string"}},
+        "score": {"$ref": "#/$defs/score"},
+        "local": {
+          "type": "object",
+          "required": ["hard", "soft"],
+          "properties": {"hard": {"type": "integer", "minimum": 0}, "soft": {"type": "number", "minimum": 0}},
+          "additionalProperties": false
+        },
+        "metrics": {"$ref": "#/$defs/metrics"}
+      },
+      "additionalProperties": false
+    },
+    "route": {
+      "type": "object",
+      "required": ["schema", "kind", "set", "id", "base", "coarse", "rudy", "full"],
+      "properties": {
+        "schema": {"const": "copperlint/variants@0"},
+        "kind": {"const": "route"},
+        "set": {"$ref": "#/$defs/sid"},
+        "id": {"$ref": "#/$defs/vid"},
+        "base": {"$ref": "#/$defs/base"},
+        "coarse": {
+          "type": "object",
+          "required": ["open", "connections", "expansions", "pitch_mm", "budget"],
+          "properties": {
+            "open": {"type": "integer", "minimum": 0},
+            "connections": {"type": "integer", "minimum": 0},
+            "expansions": {"type": "integer", "minimum": 0},
+            "pitch_mm": {"type": "number", "exclusiveMinimum": 0},
+            "budget": {"type": "integer", "minimum": 0}
+          },
+          "additionalProperties": false
+        },
+        "rudy": {
+          "type": "object",
+          "required": ["tile_mm", "grid", "origin_mm", "peak_utilisation", "util_permille"],
+          "properties": {
+            "tile_mm": {"type": "number", "exclusiveMinimum": 0},
+            "grid": {"type": "array", "prefixItems": [{"type": "integer", "minimum": 0}, {"type": "integer", "minimum": 0}], "items": false, "minItems": 2},
+            "origin_mm": {"type": "array", "prefixItems": [{"type": "number"}, {"type": "number"}], "items": false, "minItems": 2},
+            "peak_utilisation": {"type": "number", "minimum": 0},
+            "util_permille": {"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": 2000}}
+          },
+          "additionalProperties": false
+        },
+        "full": {
+          "oneOf": [
+            {"type": "null"},
+            {
+              "type": "object",
+              "required": ["completion", "vias", "open", "length_mm", "route_hash", "layers", "tracks", "vias_list", "open_list"],
+              "properties": {
+                "completion": {"type": "number", "minimum": 0, "maximum": 1},
+                "vias": {"type": "integer", "minimum": 0},
+                "open": {"type": "integer", "minimum": 0},
+                "length_mm": {"type": "number", "minimum": 0},
+                "route_hash": {"$ref": "#/$defs/hash"},
+                "layers": {"type": "array", "items": {"type": "string"}},
+                "tracks": {"type": "array", "maxItems": 20000, "items": {"type": "array", "prefixItems": [{"type": "integer", "minimum": 0}, {"type": "number"}, {"type": "number"}, {"type": "number"}, {"type": "number"}, {"type": "number"}], "items": false, "minItems": 6}},
+                "vias_list": {"type": "array", "items": {"type": "array", "prefixItems": [{"type": "number"}, {"type": "number"}, {"type": "number"}], "items": false, "minItems": 3}},
+                "open_list": {"type": "array", "items": {"type": "array", "prefixItems": [{"type": "string"}, {"type": "number"}, {"type": "number"}, {"type": "number"}, {"type": "number"}], "items": false, "minItems": 5}},
+                "more": {"type": "integer", "minimum": 1}
+              },
+              "additionalProperties": false
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

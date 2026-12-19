@@ -1,0 +1,110 @@
+"""Which runs make a variants set. Pure and deterministic: no clock, no randomness beyond ``run_seed``.
+
+A scope is ``"board"`` or a cluster id. The default strategy list of the scope is cycled in a fixed order
+until ``max_runs`` runs exist; the daemon runs them (any number of workers) and ``dedup`` keeps the first N
+with distinct ``moves_hash``.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from typing import Final, TypeVar
+
+from copperlint.solver.variants.ids import run_seed
+
+T = TypeVar("T")
+
+BOARD: Final = "board"
+STRATEGIES: Final = ("seed", "floor_order", "rotations", "region", "layout_from", "nearest_site")
+"""Fixed order of every strategy; the rank tie-break uses the index here."""
+N_MIN: Final = 2
+N_MAX: Final = 8
+TOP_K_MAX: Final = 3
+RUN_FACTOR: Final = 3
+"""At most this many runs per wanted variant, a count, never time."""
+
+
+@dataclass(frozen=True, slots=True)
+class Request:
+    n: int
+    strategies: tuple[str, ...] = ()
+    route_top_k: int = 2
+    seed: int = 0
+    mode: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Run:
+    index: int
+    kind: str
+    params: tuple[tuple[str, int | str | bool], ...]
+    seed: int
+
+
+def check_request(request: Request) -> None:
+    if not N_MIN <= request.n <= N_MAX:
+        raise ValueError(f"n must be {N_MIN}..{N_MAX}, got {request.n}")
+    if not 0 <= request.route_top_k <= TOP_K_MAX:
+        raise ValueError(f"route_top_k must be 0..{TOP_K_MAX}, got {request.route_top_k}")
+    for s in request.strategies:
+        if s not in STRATEGIES:
+            raise ValueError(f"unknown strategy {s!r}")
+    if len(set(request.strategies)) != len(request.strategies):
+        raise ValueError("strategies repeat")
+
+
+def default_strategies(scope: str, *, has_plan: bool, layout_from: bool = False) -> tuple[str, ...]:
+    """The scope's own list. ``layout_from``: the cluster has a source or counterparts to copy."""
+    if scope == BOARD:
+        return ("floor_order", "seed", "rotations", "nearest_site") if has_plan else ("seed",)
+    base = ["seed", "rotations"]
+    if layout_from:
+        base.append("layout_from")
+    base.append("region")
+    return tuple(base)
+
+
+def max_runs(n: int) -> int:
+    return RUN_FACTOR * n
+
+
+def plan_runs(scope: str, has_plan: bool, request: Request, *, layout_from: bool = False) -> list[Run]:
+    """Up to ``3n`` runs, strategies cycled in the request's order (the scope default when empty). A
+    strategy that appears again gets a new index, so a new seed; ``mode`` belongs to the caller."""
+    check_request(request)
+    kinds = request.strategies or default_strategies(scope, has_plan=has_plan, layout_from=layout_from)
+    runs: list[Run] = []
+    uses: dict[str, int] = {}
+    for i in range(max_runs(request.n)):
+        kind = kinds[i % len(kinds)]
+        k = uses.get(kind, 0)
+        uses[kind] = k + 1
+        runs.append(Run(i, kind, (("round", k),), run_seed(request.seed, scope, kind, k)))
+    return runs
+
+
+def dedup(
+    ordered: Sequence[tuple[str, str, T]], n: int
+) -> tuple[list[tuple[str, str, T]], list[tuple[str, str]]]:
+    """``ordered`` = (id, moves_hash, payload) in run order. Keeps the first ``n`` with a new
+    ``moves_hash``; each later duplicate goes to ``dropped`` as (id, same_as). Runs past the n-th kept one are
+    left out (they were not needed)."""
+    kept: list[tuple[str, str, T]] = []
+    seen: dict[str, str] = {}
+    dropped: list[tuple[str, str]] = []
+    for vid, mh, payload in ordered:
+        if mh in seen:
+            dropped.append((vid, seen[mh]))
+        elif len(kept) < n:
+            seen[mh] = vid
+            kept.append((vid, mh, payload))
+    return kept, dropped
+
+
+def strategy_index(kind: str) -> int:
+    return STRATEGIES.index(kind)
+
+
+def params_dict(run: Run) -> Mapping[str, int | str | bool]:
+    return dict(run.params)
