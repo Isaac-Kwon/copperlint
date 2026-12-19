@@ -19,7 +19,7 @@ from copperlint.core.model import BoardStatic, Placement, Track, Via
 from copperlint.solver.route import maze
 from copperlint.solver.route.cleanup import Seg, chamfer, drop_dangling, merge_edges
 from copperlint.solver.route.grid import Grid, Pt
-from copperlint.solver.route.obstacles import BLOCKED, Raster
+from copperlint.solver.route.obstacles import BLOCKED, Raster, disc_vs_segment, stamp
 from copperlint.solver.route.plan import POUR, PlanNet
 from copperlint.solver.route.tree import Access, Group, access_points
 from copperlint.solver.wire import Obstacles
@@ -191,7 +191,55 @@ class Session:
 
     # ------------------------------------------------------------------ commit
 
+    def reserve(self) -> int:
+        """Reserve each pin's best access cell and its stub cells for the pin's net, in pin-key order, so that
+        no other net routes through them. Returns the number of pins reserved."""
+        order = sorted(
+            (
+                (pin.key, i, pin)
+                for i, work in enumerate(self.nets)
+                for group in work.groups
+                for pin in group.pins
+            ),
+            key=lambda t: t[:2],
+        )
+        rules = self.obs.rules
+        count = 0
+        for _key, i, pin in order:
+            work = self.nets[i]
+            acc, _why = access_points(
+                self.static,
+                self.placement,
+                self.obs,
+                self.grid,
+                self.raster.layers,
+                self.raster.blk[work.k],
+                pin,
+                work.plan.name,
+                work.owner,
+                work.terminals,
+                work.plan.width,
+                rules.min_width,
+                maze.ORTH,
+                self.banned,
+            )
+            if not acc:
+                continue
+            best = min(acc, key=lambda a: (a.g0, a.layer, a.cell))
+            own = rules.for_net(work.plan.name).clearance
+            slack = -(-self.grid.p // 2)
+            for kk, cls in enumerate(self.raster.classes):
+                c = max(cls.clearance, own) + rules.margin
+                for a, b in zip(best.points, best.points[1:], strict=False):
+                    hit = disc_vs_segment(self.grid, a, b, cls.width + 2 * (c + slack) + best.width)
+                    stamp(self.raster.blk[kk, best.layer], hit, work.owner)
+                    near = disc_vs_segment(self.grid, a, b, cls.via + 2 * c + best.width)
+                    stamp(self.raster.via_ok[kk], near, work.owner)
+            count += 1
+        return count
+
     def commit_all(self) -> list[NetDone]:
+        self.reserve()
         first = self.run(range(len(self.nets)), 0) if self.nets else []
         out: list[NetDone] = []
         for index, work in enumerate(self.nets):
