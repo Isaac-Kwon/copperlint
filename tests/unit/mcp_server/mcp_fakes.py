@@ -780,6 +780,10 @@ class FakeBoard:
     def write_intent(self, write: Any) -> Any:
         return write()
 
+    def refuse_open_transaction(self) -> None:
+        if self.txn is not None:
+            raise ServiceError("transaction_open", "open", details={"owner": self.txn["owner"]})
+
     def intent_written(self, path: Path) -> None:
         self.log_calls.append(f"intent_written {path.name}")
 
