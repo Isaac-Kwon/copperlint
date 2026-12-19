@@ -339,3 +339,7 @@ table.why-table td { vertical-align: top; overflow-wrap: anywhere; }
 .asm-halo { position: absolute; box-sizing: border-box; border: 1px dashed var(--ok); pointer-events: none; }
 .asm-halo-handle { position: absolute; width: 10px; height: 18px; margin: -9px 0 0 -5px; background: var(--ok); border-radius: 3px; cursor: ew-resize; pointer-events: auto; touch-action: none; }
 .asm-region-fields input { width: 6em; }
+.capture-list { margin-bottom: 8px; }
+.capture-rows { list-style: none; margin: 4px 0; padding: 0; }
+.capture-row { padding: 3px 0; border-bottom: 1px solid var(--border); }
+.capture-name { margin: 4px 0; display: flex; gap: 6px; align-items: baseline; }

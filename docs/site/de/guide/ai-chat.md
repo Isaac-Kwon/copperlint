@@ -68,7 +68,7 @@ abgebrochen wurde. Auch das Modell darf einen Placer-Job abbrechen.
 | NVIDIA-API-Entscheidungsmodell | Decisions (`POST /decisions`) | `https://integrate.api.nvidia.com/v1` | `NVIDIA_API_KEY` |
 | Anderer Server für Entscheidungsmodelle | Decisions (`POST /decisions`) | seine Basis-URL | optional |
 
-Die Dienste für Entscheidungsmodelle beantworten nur die Schritte des Assemblers (siehe [unten](#a-decision-model-for-the-steps)).
+Die Dienste für Entscheidungsmodelle beantworten nur die Schritte des Assemblers (siehe [unten](#ein-entscheidungsmodell-fur-die-schritte)).
 
 Die NVIDIA-API beendet eine Antwort nach 1024 Tokens, wenn die Anfrage nichts anderes sagt. Deshalb sendet der Chat
 dort `max_tokens`: das Antwortbudget plus 8192 für ein Modell, das nachdenkt. Lehnt ein Modell diese Zahl ab, geht die
