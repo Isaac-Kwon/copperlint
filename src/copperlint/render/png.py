@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 _NAMES = ("msedge", "microsoft-edge", "google-chrome", "chrome", "chromium", "chromium-browser")
@@ -20,6 +21,7 @@ _WINDOWS = (
     r"C:\Program Files\Google\Chrome\Application\chrome.exe",
     r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
 )
+_POLL_STEP_S = 0.1
 _SIZE = re.compile(r'<svg\b[^>]*?\bwidth="(\d+)"[^>]*?\bheight="(\d+)"')
 
 
@@ -42,7 +44,9 @@ def svg_to_png(svg_text: str, out: Path, browser: Path | None = None, timeout_s:
     if exe is None or m is None:
         return False
     width, height = int(m.group(1)), int(m.group(2))
-    with tempfile.TemporaryDirectory(prefix="copperlint-png-") as tmp:
+    # A browser that handed the job to a running instance may still hold its profile files open
+    # when we leave; that must not turn a finished screenshot into an error.
+    with tempfile.TemporaryDirectory(prefix="copperlint-png-", ignore_cleanup_errors=True) as tmp:
         work = Path(tmp)
         src = work / "board.svg"
         src.write_text(svg_text, encoding="utf-8")
@@ -71,7 +75,22 @@ def svg_to_png(svg_text: str, out: Path, browser: Path | None = None, timeout_s:
 
 def _run_browser(cmd: list[str], shot: Path, timeout_s: float) -> bool:
     try:
-        subprocess.run(cmd, capture_output=True, timeout=timeout_s, stdin=subprocess.DEVNULL, check=False)
+        proc = subprocess.run(
+            cmd, capture_output=True, timeout=timeout_s, stdin=subprocess.DEVNULL, check=False
+        )
     except (OSError, subprocess.TimeoutExpired):
         return False
+    if proc.returncode != 0:
+        return _has_shot(shot)
+    # Exit 0 does not mean the PNG is written: a browser that is already running takes the job over
+    # and its launcher exits at once while the screenshot lands a few seconds later. Poll for it.
+    deadline = time.monotonic() + timeout_s
+    while not _has_shot(shot):
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(_POLL_STEP_S)
+    return True
+
+
+def _has_shot(shot: Path) -> bool:
     return shot.is_file() and shot.stat().st_size > 0
