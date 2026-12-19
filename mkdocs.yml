@@ -60,6 +60,7 @@ nav:
       - Staged assembly: guide/assembly.md
       - The Plan tab: guide/plan-tab.md
       - Placing a group by hand: guide/hand.md
+      - Where a person steps in: guide/human-loop.md
       - AI chat in the window: guide/ai-chat.md
       - Performance: guide/performance.md
       - KiCad custom rules: guide/dru.md
