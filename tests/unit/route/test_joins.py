@@ -97,3 +97,69 @@ def test_a_thin_track_next_to_a_thermal_relief_is_guarded() -> None:
     assert guard.action == "widen" and guard.width is not None
     assert max(t.width for t in plan.tracks) == guard.width
     assert min(t.width for t in plan.tracks) == thin.width
+
+
+def _starved_report(x: float, y: float) -> dict[str, Any]:
+    return {"violations": [{"type": "starved_thermal", "items": [{"uuid": "z", "pos": {"x": x, "y": y}}]}]}
+
+
+def test_a_starved_pad_gets_a_track_to_the_nearest_same_net_pad() -> None:
+    from copperlint.copper import CopperModel
+    from copperlint.solver.route.joins import starved_pads, starved_tracks
+
+    static, placement, routing = _board(
+        PartSpec("R1", [PadSpec("1", (0, 0), "GND")], at=(5, 5)),
+        PartSpec("R2", [PadSpec("1", (0, 0), "GND")], at=(9, 5)),
+        PartSpec("R3", [PadSpec("1", (0, 0), "GND")], at=(5, 12)),
+    )
+    ox, oy = static.origin
+    model = CopperModel(static, placement, routing)
+    pads = starved_pads(
+        model, _starved_report((5_000_000 + ox) / 1e6, (5_000_000 + oy) / 1e6), static.origin, ["GND"]
+    )
+    assert [static.footprints[p.fp].ref for p in pads] == ["R1"]
+    tracks, left = starved_tracks(static, placement, routing, WireRules(), pads)
+    assert left == [] and tracks
+    assert {t.net for t in tracks} == {"GND"} and tracks[0].start == (5_000_000, 5_000_000)
+    assert tracks[-1].end == (9_000_000, 5_000_000)
+    again, _ = starved_tracks(static, placement, routing, WireRules(), pads)
+    assert again == tracks  # deterministic
+
+
+def test_a_starved_pad_no_track_reaches_is_named() -> None:
+    from copperlint.solver.route.joins import starved_tracks
+
+    static, placement, routing = _board(PartSpec("R1", [PadSpec("1", (0, 0), "GND")], at=(5, 5)))
+    from copperlint.copper import CopperModel
+
+    ref = CopperModel(static, placement, routing).net_pads("GND")[0]
+    tracks, left = starved_tracks(static, placement, routing, WireRules(), [ref])
+    assert tracks == [] and left == ["R1.1"]
+
+
+def test_the_tombstone_check_on_the_final_copper_records_an_unfixed_part() -> None:
+    from types import SimpleNamespace
+
+    from copperlint.routing import _tombstone_after  # pyright: ignore[reportPrivateUsage]
+
+    static, placement, _ = _board(
+        PartSpec(
+            "C1",
+            [
+                PadSpec("1", (0, 0), "GND", size=(0.5, 0.6)),
+                PadSpec("2", (1.0, 0), "SIG", size=(0.5, 0.6)),
+            ],
+            at=(5, 5),
+        )
+    )
+    # the repair pass added a wide track on one side and a thin one on the other
+    wide = Track((5_000_000, 5_000_000), (5_000_000, 9_000_000), 1_000_000, "F.Cu", "GND", "w")
+    thin = Track((6_000_000, 5_000_000), (9_000_000, 5_000_000), 100_000, "F.Cu", "SIG", "t")
+    routing = Routing((wide, thin), (), (), ())
+    facts = {"components": [{"id": static.footprints[0].key, "package_class": "chip_0402"}]}
+    read = SimpleNamespace(static=static, placement=placement, routing=routing)
+    guarded: list[dict[str, Any]] = []
+    notes: list[str] = []
+    after = _tombstone_after(read, {}, {}, facts, (), guarded, notes)
+    assert [a["ref"] for a in after] == ["C1"]
+    assert guarded and guarded[0]["action"] == "unresolved" and notes
