@@ -4,6 +4,13 @@ User-facing changes per release.
 
 ## Unreleased
 
+### Log reasons, ghost clicks and guide links
+
+- The Log tab captures a one-click reason for a decision: the rule is wrong here, a special case, or later.
+- Clicking a floor ghost outline in the Assembly picture no longer fails with a 400 error.
+- The headless window test harness covers the ask-a-person checkbox, the ghost outlines and region drag.
+- Fixed broken section links in the translated AI chat guide pages.
+
 ### Assembly picture, Hand tab and chat fixes
 
 - The Assembly picture shows the floor's ghost outlines and lets you drag a region, and an ask-a-person checkbox sits beside them.
