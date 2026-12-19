@@ -46,7 +46,7 @@ from copperlint.pouring import _via_rule  # pyright: ignore[reportPrivateUsage]
 from copperlint.rules.engine import lint
 from copperlint.rules.report import body_hash
 from copperlint.solver.pour import POUR_PREFIX, StitchSettings, plan_stitching
-from copperlint.solver.route import KERNEL_VERSION, RouteOptions, RouteResult, maze, route_board
+from copperlint.solver.route import RouteOptions, RouteResult, maze, route_board
 from copperlint.solver.route.joins import (
     STARVED,
     TRACE,
