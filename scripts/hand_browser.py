@@ -320,12 +320,23 @@ def steps(run: Run, page: Page, sess: Any, board: Path, board_hash: str) -> None
         assert ident, "no tree row for the person leaf: " + str(
             page.js("[...document.querySelectorAll('#hand-tree [role=treeitem]')].map(e => e.id)")
         )
-        rect = page.js(
-            f"(() => {{ const r = document.getElementById({json.dumps(ident)}).getBoundingClientRect();"
-            " return [r.left + 40, r.top + r.height / 2]; })()"
-        )
-        page.click(*rect)
-        page.wait("document.querySelectorAll('#hand-bin .hand-bin-item').length", "the parts bin")
+        # the tree is redrawn when the first daemon poll lands, which can swap the row under a click made on a
+        # position measured just before: measure again and click again until the parts bin shows
+        for attempt in range(4):
+            page.wait(f"document.getElementById({json.dumps(ident)})", "the group row", 10.0)
+            rect = page.js(
+                f"(() => {{ const r = document.getElementById({json.dumps(ident)}).getBoundingClientRect();"
+                " return [r.left + 40, r.top + r.height / 2]; })()"
+            )
+            page.click(*rect)
+            try:
+                page.wait(
+                    "document.querySelectorAll('#hand-bin .hand-bin-item').length", "the parts bin", 5.0
+                )
+                break
+            except TimeoutError:
+                if attempt == 3:
+                    raise
         n = page.js("document.querySelectorAll('#hand-bin .hand-bin-item').length")
         state["n"] = n
         page.shot(out, "0-open")
@@ -578,6 +589,16 @@ def steps(run: Run, page: Page, sess: Any, board: Path, board_hash: str) -> None
         page.shot(out, "10-choose")
         return f"ghost click sent {step.get('answer')} {step.get('index')}, nothing applied"
 
+    def plan_in_sync() -> None:
+        """Wait until the window shows the plan hash the daemon holds: a drag sends it."""
+        from copperlint.daemon.assembly import plan_hash_of
+
+        want = plan_hash_of(sess._assembly().plan_doc())  # pyright: ignore[reportPrivateUsage]
+        page.wait(
+            f"(document.getElementById('asm-hash') || {{}}).title === {json.dumps(want)}",
+            "the window to show the saved plan hash",
+        )
+
     def asm_region() -> str:
         # the picture shows the region of the cluster in focus: focus the connector that owns the free region
         page.js(
@@ -586,6 +607,7 @@ def steps(run: Run, page: Page, sess: Any, board: Path, board_hash: str) -> None
         )
         page.click_id("asm-region-edit")
         page.wait("document.querySelector('.asm-region:not(.fixed)')", "a draggable region")
+        plan_in_sync()
         doc = sess._assembly().plan_doc()  # pyright: ignore[reportPrivateUsage]
         before = json.dumps(doc.get("regions"), sort_keys=True)
         pos = page.js(
@@ -608,6 +630,47 @@ def steps(run: Run, page: Page, sess: Any, board: Path, board_hash: str) -> None
         page.shot(out, "11-region")
         return f"region {pos[2]} dragged, one set_region op saved"
 
+    def asm_slack() -> str:
+        # the halo belongs to the cluster in focus: show the ask leaf again, drag the halo out
+        ask = state["ask"]
+        page.js(
+            f"[...document.querySelectorAll('#asm-c-{ask} button')]"
+            ".find(b => b.textContent === 'Show').click()"
+        )
+        page.wait("document.querySelector('.asm-halo-handle')", "the slack halo handle")
+        plan_in_sync()
+        before = page.js("Number(document.querySelector('.asm-halo').dataset.slack)")
+        saved0 = sess._assembly().plan_doc()  # pyright: ignore[reportPrivateUsage]
+        was = next(c for c in saved0["clusters"] if c["id"] == ask).get("slack_mm")
+        pos = page.js(
+            "(() => { const q = document.querySelector('.asm-halo-handle').getBoundingClientRect();"
+            " return [q.left + q.width / 2, q.top + q.height / 2]; })()"
+        )
+        n0 = len(page.js("window.__reqs"))
+        page.drag((pos[0], pos[1]), (pos[0] + 30, pos[1]))
+        page.wait(
+            f"__reqs.slice({n0}).some(r => /assembly\\/plan/.test(r.u))",
+            "the plan save after a halo drag (the slack queue waits 600 ms)",
+        )
+        req = next(r for r in page.js(f"window.__reqs.slice({n0})") if "assembly/plan" in r["u"])
+        body = json.loads(req["b"])
+        op = body["ops"][0]
+        assert op["op"] == "set" and op["cluster"] == ask, op
+        assert set(op["fields"]) == {"slack_mm"}, op
+        mm = op["fields"]["slack_mm"]
+        assert isinstance(mm, (int, float)) and mm > before, f"slack {before} -> {mm}: not widened"
+        assert "expected_plan_hash" in body, "no expected plan hash"
+        got = was
+        for _ in range(40):  # the request is logged when it starts: wait until the daemon has saved it
+            page.ws.pump(0.15, page.events)
+            doc = sess._assembly().plan_doc()  # pyright: ignore[reportPrivateUsage]
+            got = next(c for c in doc["clusters"] if c["id"] == ask).get("slack_mm")
+            if got != was:
+                break
+        assert got == mm and got != was, f"the saved slack is {got}, sent {mm}, was {was}"
+        page.shot(out, "12-slack")
+        return f"halo dragged {before} -> {mm} mm, one set slack_mm op saved"
+
     def session_copy() -> str:
         assert sha(board) == board_hash, "the board file the session was opened from changed"
         return "the opened board file is byte-identical"
@@ -627,6 +690,7 @@ def steps(run: Run, page: Page, sess: Any, board: Path, board_hash: str) -> None
             run.step("assembly: floor ghosts match the candidate rows", asm_ghosts)
             run.step("assembly: a ghost click previews and applies nothing", asm_choose)
             run.step("assembly: dragging a region saves set_region", asm_region)
+            run.step("assembly: dragging the slack halo saves slack_mm", asm_slack)
         run.step("offline: the opened board file is untouched", session_copy)
 
 
