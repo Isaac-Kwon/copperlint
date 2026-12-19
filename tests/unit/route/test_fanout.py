@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import random
 
+import pytest
 from routed_board_builder import BoardSpec, PadSpec, PartSpec, nm, rect
 
 from copperlint.copper import CopperModel, PadRef
@@ -65,10 +66,13 @@ def qfn32(ref: str, at: tuple[float, float]) -> PartSpec:
     return PartSpec(ref, pads, at=at)
 
 
-def board(parts: list[PartSpec]) -> tuple[BoardStatic, Placement, Routing]:
+def board(
+    parts: list[PartSpec], keys: dict[str, str] | None = None
+) -> tuple[BoardStatic, Placement, Routing]:
+    """Footprint keys come from ``keys`` (default: the reference); rows are sorted by key, as a model
+    needs, so a different key map gives a different row order for the same board."""
     static, pl, rt = BoardSpec(parts=parts, copper=COPPER, outline=OUTLINE, core_mm=0.2).build()
-    # keys from the reference, so the file order of the parts leaves no trace in the model
-    fps = [dataclasses.replace(f, fp_uuid=f"id-{f.ref}") for f in static.footprints]
+    fps = [dataclasses.replace(f, fp_uuid=(keys or {}).get(f.ref, f"id-{f.ref}")) for f in static.footprints]
     order = sorted(range(len(fps)), key=lambda i: fps[i].key)
     new = Placement(
         x=pl.x[order],
@@ -91,7 +95,7 @@ def run(
     rules = WireRules()
     model = CopperModel(static, pl, rt)
     obs = Obstacles(static, pl, rt, model, rules)
-    return fanout(static, pl, obs, nets, via_in_pad=allow), model, rules
+    return fanout(static, pl, obs, nets, via_in_pad=allow, origin=(0, 0)), model, rules
 
 
 def gnd_pads(static: BoardStatic, *, smd_only: bool = True) -> set[tuple[str, str]]:
@@ -149,9 +153,9 @@ def test_ground_pads_of_common_packages_get_an_outward_via() -> None:
     assert len(res.vias) == len(smd)
     for v in res.vias:
         assert v.layers == ("F.Cu", "B.Cu") and v.net == "GND"
-    # the 0402 ground pad (4.5, 5) is taller than wide: its via sits beyond the pad along y, stub on F.Cu
-    c1 = next(v for v in res.vias if abs(v.at[0] - nm(4.5)) < nm(0.1) and abs(v.at[1] - nm(5)) < nm(2))
-    assert abs(c1.at[1] - nm(5)) > nm(0.275 + 0.3)
+    # the 0402 ground pad (4.5, 5) is outward to the left: its via sits beyond the pad along x
+    c1 = next(v for v in res.vias if abs(v.at[1] - nm(5)) < nm(0.1) and v.at[0] < nm(4.5))
+    assert c1.at[0] < nm(4.5 - 0.25 - 0.3)
     assert all(t.layer == "F.Cu" for t in res.tracks)
 
 
@@ -184,11 +188,9 @@ def test_via_in_pad_only_when_allowed() -> None:
     row = 0
     ep = next(j for j, p in enumerate(static.footprints[row].pads) if p.number == "33")
     res, model, _ = run(static, pl, rt)
-    placed = next(v for v in res.vias if model.pad(PadRef(row, ep)).ring.contains(v.at) >= 0 or True)
     assert all(model.pad(PadRef(row, ep)).ring.contains(v.at) < 0 for v in res.vias)
     allow = frozenset({PadRef(row, ep)})
     res2, model2, _ = run(static, pl, rt, allow)
-    assert placed is not None
     centre = model2.pad(PadRef(row, ep)).center
     assert any(v.at == centre for v in res2.vias)
     assert_exact(static, pl, rt, res2, allow)
@@ -229,8 +231,8 @@ def test_distance_limit() -> None:
     rules = WireRules()
     model = CopperModel(static, pl, rt)
     obs = Obstacles(static, pl, rt, model, rules)
-    res = fanout(static, pl, obs, (GND,), max_nm=nm(0.1))
-    assert res.vias == () and len(res.misses) == len(res.misses) > 0
+    res = fanout(static, pl, obs, (GND,), max_nm=nm(0.1), origin=(0, 0))
+    assert res.vias == () and len(res.misses) == 1
 
 
 def key(res: FanoutResult) -> tuple[object, ...]:
@@ -241,18 +243,42 @@ def key(res: FanoutResult) -> tuple[object, ...]:
     )
 
 
-def test_result_does_not_depend_on_file_order() -> None:
+def test_result_does_not_depend_on_row_order() -> None:
     static, pl, rt = mixed_board()
     base, _, _ = run(static, pl, rt)
     rng = random.Random(7)
-    for _ in range(4):
-        parts = mixed_parts()
-        rng.shuffle(parts)
-        s2, p2, r2 = board(parts)
+    seen = {tuple(f.ref for f in static.footprints)}
+    for _ in range(6):
+        labels = [f"k{i}" for i in range(6)]
+        rng.shuffle(labels)
+        keys = {p.ref: lab for p, lab in zip(mixed_parts(), labels, strict=True)}
+        s2, p2, r2 = board(mixed_parts(), keys)
+        seen.add(tuple(f.ref for f in s2.footprints))
         res, _, _ = run(s2, p2, r2)
         assert key(res) == key(base)
-    again, _, _ = run(static, pl, rt)
-    assert key(again) == key(base)
+    assert len(seen) > 1  # the rows really were reordered
+
+
+def test_bottom_side_and_odd_rotation() -> None:
+    top = r0402("C1", (10, 10), rot=33)
+    bot = dataclasses.replace(r0402("C2", (20, 10), rot=340), bottom=True)
+    static, pl, rt = board([top, bot])
+    res, _, _ = run(static, pl, rt)
+    assert res.misses == () and len(res.vias) == 2
+    assert {t.layer for t in res.tracks} == {"F.Cu", "B.Cu"}
+    assert_exact(static, pl, rt, res, frozenset())
+
+
+def test_other_region_is_excluded_and_repeated_net_rejected() -> None:
+    from copperlint.copper import Ring
+
+    other = Ring(rect(0, 0, 40, 10.8))  # covers the 0402 at y = 10 and its vias above and below
+    net = FanoutNet("GND", 1, nm(0.2), nm(0.6), nm(0.3), exclude=(other,))
+    static, pl, rt = board([r0402("C1", (10, 12))])
+    res, _, _ = run(static, pl, rt, nets=(net,))
+    assert res.vias and all(v.at[1] > nm(10.8) + nm(0.3) for v in res.vias)
+    with pytest.raises(ValueError):
+        run(static, pl, rt, nets=(GND, GND))
 
 
 def test_items_are_added_to_the_obstacles() -> None:
@@ -260,5 +286,5 @@ def test_items_are_added_to_the_obstacles() -> None:
     model = CopperModel(static, pl, rt)
     obs = Obstacles(static, pl, rt, model, WireRules())
     before = len(obs.items)
-    res = fanout(static, pl, obs, (GND,))
+    res = fanout(static, pl, obs, (GND,), origin=(0, 0))
     assert len(obs.items) == before + len(res.tracks) + 2 * len(res.vias)

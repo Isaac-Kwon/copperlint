@@ -10,8 +10,9 @@ caller rasterises, so signal nets route around them.
 
 Order and candidates (all integer arithmetic, so the result does not depend on file order):
 
-* pads in pin-key order (footprint key, pad number), ties by net;
-* directions: the long axis pointing away from the part centroid, then the other axis pointing away, then
+* pads in pin-key order (footprint key, pad number);
+* directions: the pad axis pointing most outward from the part centroid (ties: the long axis), then
+  the other axis pointing away, then
   the two remaining directions (the other axis toward the centroid, the long axis toward it);
 * each direction at ``d = half extent of the pad + via radius + clearance + margin + k * pitch``,
   ``k = 0 .. K`` (heuristic ``K = 4``), while ``d <= max_nm``;
@@ -63,6 +64,8 @@ class FanoutNet:
     region_id: str = ""
     region_inset: int = 0
     """Half the split gap: a via keeps ``region_inset + via / 2`` from the region edge."""
+    exclude: tuple[Ring, ...] = ()
+    """Regions of other nets on the same plane: a via keeps the same distance from them, outside."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,19 +88,22 @@ def _dot(a: Pt, b: Pt) -> int:
     return a[0] * b[0] + a[1] * b[1]
 
 
-def _inside_region(at: Pt, net: FanoutNet) -> bool:
-    ring = net.region
-    if ring is None:
-        return True
-    if ring.contains(at) <= 0:
-        return False
-    reach = net.region_inset + net.via // 2
+def _clear_of(at: Pt, ring: Ring, reach: int) -> bool:
+    """No edge of ``ring`` within ``reach`` of ``at`` (exact, integer)."""
     box = (at[0] - reach - 1, at[1] - reach - 1, at[0] + reach + 1, at[1] + reach + 1)
     for x0, y0, x1, y1 in ring.edges_in_box(*box):
         n, d = pt_seg_d2n(at, (x0, y0), (x1, y1))
         if n <= reach * reach * d:
             return False
     return True
+
+
+def _inside_region(at: Pt, net: FanoutNet) -> bool:
+    reach = net.region_inset + net.via // 2
+    ring = net.region
+    if ring is not None and (ring.contains(at) <= 0 or not _clear_of(at, ring, reach)):
+        return False
+    return all(ring.contains(at) < 0 and _clear_of(at, ring, reach) for ring in net.exclude)
 
 
 def _directions(long_axis: Pt, short_axis: Pt, away: Pt) -> list[Pt]:
@@ -138,15 +144,18 @@ def fanout(
     via_in_pad: Collection[PadRef] = (),
     max_nm: int = MAX_NM,
     pitch: int = DEFAULT_PITCH_NM,
-    origin: Pt = (0, 0),
+    origin: Pt,
 ) -> FanoutResult:
     """Give each SMD pad of the ``nets`` that is off its plane layer one stub and one through via.
 
     Accepted items are added to ``obs``. ``via_in_pad`` is the set of pads a via may sit in (a part that
-    requires it, an exposed pad under the thermal exemption, a person's approval). ``origin`` only feeds
+    requires it, an exposed pad under the thermal exemption, a person's approval; P5 builds it as
+    ``_allow_in_pads`` does). Geometry is board-local; ``origin`` (required) only feeds
     the item ids (they come from board coordinates), as in ``Session.tracks_of``."""
     model = obs.model
     by_net = {n.name: n for n in nets}
+    if len(by_net) != len(nets):
+        raise ValueError("a net may appear once in the fanout nets")
     copper = model.layers
     work: list[tuple[str, str, int, int]] = []
     for row, fp in enumerate(static.footprints):
@@ -177,6 +186,8 @@ def fanout(
         ang = pad_abs_angle(pad.angle, int(placement.rot[row]), int(placement.side[row]))
         ax, ay = rotate((_UNIT, 0), ang), rotate((0, _UNIT), ang)
         long_axis, short_axis = (ax, ay) if pad.size[0] >= pad.size[1] else (ay, ax)
+        if abs(_dot(short_axis, away)) > abs(_dot(long_axis, away)):
+            long_axis, short_axis = short_axis, long_axis  # the axis that points outward goes first
         layer = pc.layers[0]
         clearance = obs.rules.for_net(net.name).clearance + obs.rules.margin
         stub_w = min(net.width, min(pad.size))
