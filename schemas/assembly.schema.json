@@ -115,6 +115,16 @@
         "attach_netlist_glue": {"type": "boolean"},
         "placement": {"enum": ["trusted", "untrusted"], "description": "untrusted: the placement found is random; every part that is not locked is staged fresh and no seed is chosen by its position"},
         "assemble_min_parts": {"type": "integer", "minimum": 1, "maximum": 100000},
+        "variants": {
+          "description": "Optional request for placement candidates (a person compares and picks them in the window). Changes no pose, so plan_hash does not cover it (the doc hash does).",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "n": {"type": "integer", "minimum": 2, "maximum": 8},
+            "strategies": {"type": "array", "maxItems": 8, "items": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,23}$"}},
+            "route_top_k": {"type": "integer", "minimum": 0, "maximum": 3}
+          }
+        },
         "work": {
           "description": "Work budgets of the fill and refine steps, in candidates (written only when not the defaults 400000, 1000000, 4000).",
           "type": "object",
@@ -184,6 +194,19 @@
         "pattern": {"description": "The layout_patterns entry this cluster is a channel of.", "type": "string", "maxLength": 128},
         "channel": {"description": "Its channel id in that entry.", "type": "string", "maxLength": 128},
         "placement": {"description": "Who places this cluster and everything under it: ai (the run, the default), person (a person places the group in the window; its parts stay where the person put them) or person_inside (a person builds the group's layout; the run then moves it as one rigid piece). Absent: the nearest ancestor's value, else ai. Only a person sets it.", "enum": ["ai", "person", "person_inside"]},
+        "layout_from": {
+          "description": "Take the arrangement of this cluster's own members from another cluster (a search restriction like slack_mm, no score term). Members map by counterparts (the same symbol in another sheet instance, or the reference number plus offset); the source's arrangement is mirrored (x or y), then turned by rot_deg about the lead, exactly in nm. The source must be neither above nor below this cluster and no chain of sources may loop. The run passes over this cluster until the source is staged or placed; a retry stages it freely. Covered by plan_hash only when present. Only a person sets it.",
+          "type": "object",
+          "required": ["cluster"],
+          "additionalProperties": false,
+          "properties": {
+            "cluster": {"$ref": "#/$defs/id"},
+            "rot_deg": {"enum": [0, 90, 180, 270]},
+            "mirror": {"enum": ["none", "x", "y"]},
+            "by": {"enum": ["sheet", "offset"]},
+            "offset": {"type": "integer", "minimum": -1000, "maximum": 1000}
+          }
+        },
         "ask_person": {"description": "The run stops at this cluster's floor step for a person (the window answers it). Absent: the nearest ancestor's value, else false; an explicit false overrides an ancestor's true. It is a breakpoint, not a placement: plan_hash does not cover it (the doc hash does). Only a person sets it.", "type": "boolean"}
       },
       "if": {"properties": {"single": {"const": true}}, "required": ["single"]},
