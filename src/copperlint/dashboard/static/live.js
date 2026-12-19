@@ -1918,7 +1918,7 @@ function asmPicEnv(width) {
       A.chosen = i;
       A.sig = "";
       renderAsm();
-      previewStep({ answer: "choose", step_id: A.card.step_id, index: i }).catch((e) => toast(errorText(e), true));
+      previewStep({ answer: "choose", step_id: A.card.step_id, index: i, expected_plan_hash: A.card.plan_hash, expected_card: A.card.card_id }).catch((e) => toast(errorText(e), true));
     },
     onRegion: (body) => asmSaveRegion(body),
     onSlack: (cluster, mm) => {
