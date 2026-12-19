@@ -63,7 +63,7 @@ legalise 3/5, 42 s`)이 표시되고, 모델은 최종 결과만 받습니다. �
 | NVIDIA API 결정 모델 | Decisions (`POST /decisions`) | `https://integrate.api.nvidia.com/v1` | `NVIDIA_API_KEY` |
 | 기타 결정 모델 서버 | Decisions (`POST /decisions`) | 그 서버의 기본 URL | 선택 |
 
-결정 모델 서비스는 어셈블러 단계에만 응답합니다([아래](#_7) 참고).
+결정 모델 서비스는 어셈블러 단계에만 응답합니다([아래](#decision-model) 참고).
 
 NVIDIA API는 요청에서 따로 지정하지 않으면 응답을 1024토큰에서 자릅니다. 따라서 채팅은 NVIDIA API에 `max_tokens`를 보냅니다.
 이 값은 응답에 허용된 토큰 수에 추론 모델용 8192토큰을 더한 값입니다. 모델이 이 값을 거부하면 8192를 더하지 않은 원래 값으로 한 번 다시 요청합니다.
@@ -193,6 +193,8 @@ Assembler 역할은 큰 보드의 단계별 조립 계획을 한 번에 한 단�
   위치, 계획 요약입니다. 실행이 시작될 때 채팅이 이를 알려 주며, *What was sent*에 모든 요청이 해당 단계와 함께 나열됩니다.
 
 <a id="a-step-that-waits-for-you"></a>
+
+<a id="decision-model"></a>
 
 #### 결정 모델로 단계에 답하기
 
