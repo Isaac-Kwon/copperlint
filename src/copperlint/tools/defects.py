@@ -1583,5 +1583,10 @@ def _register_second_wave() -> None:
     GENERATORS.update(defects_guard_next.GENERATORS_GUARD_NEXT)
     RULE_OF_KIND.update(defects_guard_next.RULE_OF_KIND_GUARD_NEXT)
 
+    from copperlint.tools import defects_gaps
+
+    GENERATORS.update(defects_gaps.GENERATORS_GAPS)
+    RULE_OF_KIND.update(defects_gaps.RULE_OF_KIND_GAPS)
+
 
 _register_second_wave()
