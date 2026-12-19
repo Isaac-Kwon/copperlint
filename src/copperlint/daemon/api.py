@@ -1161,7 +1161,8 @@ def _correction_answer_locked(s: DaemonServer, req: Request, m: re.Match[str]) -
     if row is None:
         raise ServiceError("not_found", f"no correction row {rid}", http_status=404)
     last = row.get("answer") or {}
-    prior = None if last.get("refused") else last.get("answer")  # a refused answer is not an answer
+    # a refused answer is not an answer, unless it already wrote entries: a second click would duplicate them
+    prior = None if last.get("refused") and not last.get("entries") else last.get("answer")
     if prior in ("rule_wrong", "special"):
         raise ServiceError("already_answered", f"{rid} is already answered ({prior})", http_status=409)
     out: dict[str, Any] = {"row": rid, "answer": answer, "by": by.strip()}
@@ -1201,8 +1202,9 @@ def _correction_answer_locked(s: DaemonServer, req: Request, m: re.Match[str]) -
         if not poses and refused is None:
             refused = ("no_part", "the finding names no moved part")
 
+        done: list[str] = []  # refs written so far, kept for the answer record even when a later part fails
+
         def keep() -> dict[str, Any]:
-            done: list[str] = []
             for pose in poses:
                 res = intent_ui.part_entry(
                     sess.planner_inputs(), "keep_near_here", {"radius_mm": 5}, pose, by
@@ -1211,7 +1213,7 @@ def _correction_answer_locked(s: DaemonServer, req: Request, m: re.Match[str]) -
                 sess.note_person(
                     "intent_part", actor=ACTOR, name=res["by"], refs=res["refs"], part=pose["ref"]
                 )
-                done += res["refs"]
+                done.extend(res["refs"])
             return {"refs": done}
 
         if poses:
@@ -1221,6 +1223,7 @@ def _correction_answer_locked(s: DaemonServer, req: Request, m: re.Match[str]) -
                 if exc.code != "intent_refused":
                     raise
                 refused = (exc.code, exc.message)
+            entries = list(done)
     fields: dict[str, Any] = {"row": rid, "answer": answer, "by": out["by"]}
     if entries:
         fields["entries"] = entries

@@ -2343,6 +2343,8 @@ def t_propose_intent(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
     if len(entries) + len(accept) + len(withdraw) > PLANNER_ITEMS:
         raise _bad_args(f"at most {PLANNER_ITEMS} items in entries, accept and withdraw together")
     _write_gate(env, ms, s.info())
+    if not args.get("dry_run", False):
+        s.refuse_open_transaction()
     inputs = s.planner_inputs()
     store = planner.doc_store(env.daemon.paths.data_dir)
     res = planner.propose(

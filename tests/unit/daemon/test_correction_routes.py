@@ -169,3 +169,40 @@ def test_a_failing_capture_never_fails_the_apply(tmp_path: Path, monkeypatch: py
         assert out["applied"] is True
     finally:
         s.close()
+
+
+def test_special_answer_that_fails_midway_records_what_it_wrote_and_is_not_repeated(
+    win: Window, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from copperlint.daemon import api, intent_ui
+
+    row = next(r for r in _move_until_rows(win)["rows"] if r["moved_ids"])
+    real_rows = api._corrections_of  # noqa: SLF001
+
+    def two_parts(sess: Any, limit: int = 500) -> dict[str, Any]:
+        out = real_rows(sess, limit=limit)
+        for r in out["rows"]:
+            r["moved_ids"] = [*r["moved_ids"], *r["moved_ids"]]
+        return out
+
+    real_entry = intent_ui.part_entry
+    calls: list[int] = []
+
+    def flaky(*a: Any, **k: Any) -> Any:
+        calls.append(1)
+        if len(calls) == 2:
+            raise ServiceError("intent_refused", "second part refused")
+        return real_entry(*a, **k)
+
+    monkeypatch.setattr(api, "_corrections_of", two_parts)
+    monkeypatch.setattr(intent_ui, "part_entry", flaky)
+    body = {"row": row["id"], "answer": "special", "by": WHO}
+    first = win.post("/corrections/answer", body)
+    assert first.status == 200, first.body
+    out = first.json()
+    assert out["refused"] == "intent_refused" and len(out["entries"]) == 1
+    assert _lines(win, "correction_answer")[0]["entries"] == out["entries"]
+    written = len(_lines(win, "intent_part"))
+    again = win.post("/corrections/answer", body)
+    assert again.status == 409 and again.json()["error"]["code"] == "already_answered"
+    assert len(_lines(win, "intent_part")) == written

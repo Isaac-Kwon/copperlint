@@ -1884,7 +1884,7 @@ class Assembler:
 
     def _scoped_place(
         self, ctx: _Ctx, *, mode: str, scope: Sequence[str], tethers: tuple[tuple[str, int, int, int], ...],
-        budget: int, cap_s: float, seed: int, start: Placement | None = None,
+        budget: int, cap_s: float, seed: int, start: Placement | None = None, nearest_site: bool = False,
     ) -> tuple[Any, int]:  # fmt: skip
         """A scoped placer run over the snapshot; the result and the number of HARD findings it adds among the
         parts it moved (findings not in the start state). Every part a region holds is fenced in it."""
@@ -1901,6 +1901,7 @@ class Assembler:
             scope=tuple(scope),
             tethers=tethers,
             max_candidates=budget,
+            nearest_site=nearest_site,
             drift_check="off",
             time_cap_s=cap_s,
             fences=self._fences(ctx),
@@ -2000,7 +2001,7 @@ class Assembler:
         res, new_hard = self._scoped_place(
             ctx, mode=mode, scope=scope, tethers=tethers,
             budget=plan.params.work_budget(plan.params.work_fill_budget, len(scope)),
-            cap_s=self.max_step_cap_s, seed=seed,
+            cap_s=self.max_step_cap_s, seed=seed, nearest_site=True,
         )  # fmt: skip
         poses = {r: _pose(res.placement, r) for r in res.moved}
         loosened = " with loosened bodies" if with_slack else ""

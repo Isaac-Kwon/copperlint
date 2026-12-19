@@ -398,6 +398,9 @@ class StubSession:
     def write_intent(self, write: Callable[[], JsonDict]) -> JsonDict:
         _nope("planner tools")
 
+    def refuse_open_transaction(self) -> None:
+        _nope("planner tools")
+
     def intent_written(self, path: Path) -> None:
         _nope("planner tools")
 
