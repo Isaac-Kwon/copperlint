@@ -1,0 +1,127 @@
+---
+translates: ad71ff588a1f
+---
+
+# Router une copie
+
+`copperlint route` route une carte avec des pistes, des vias et des plans de masse. Il fonctionne hors ligne : il lit la
+carte et écrit une copie séparée. Aucune commande n'applique le routage à une carte ouverte dans KiCad.
+
+```bash
+copperlint route BOARD.kicad_pcb -o build/routed.kicad_pcb --lint --verify-drc
+```
+
+Les pistes, vias et zones existants sont conservés tels quels ; le routeur n'ajoute que des éléments. La même carte, les
+mêmes options et la même intention donnent les mêmes éléments avec les mêmes identifiants.
+
+## Ce qu'il écrit
+
+| Fichier | Contenu |
+| --- | --- |
+| la copie (`-o`) | la carte avec les nouvelles zones, pistes et vias |
+| `<copie>.route.json` | le résultat, au format [`copperlint/route@0`](../schemas/route.schema.json) ; `--result` désigne un autre fichier |
+| `<radical de la copie>.kicad_dru` | règles de conception pour les pads qui se raccordent à leur plan de masse autrement que le réglage propre de la zone ; écrit seulement si nécessaire |
+
+La commande refuse d'écrire la carte d'entrée, de remplacer une copie existante sans `--overwrite-copy`, ou de donner à la
+copie un nom qui partagerait le `.kicad_dru` de l'entrée. Le fichier de résultat ne peut pas être un fichier du projet de
+la carte d'entrée. Le `.kicad_dru` et le fichier de projet de l'entrée ne sont pas copiés à côté de la copie.
+
+## Quels nets, et comment
+
+Seuls les nets ayant au moins deux pads sont routés. Le périmètre est, dans cet ordre :
+
+1. `--nets`, une liste de noms de nets ou `all` ;
+2. sinon, les nets nommés par les entrées `routing` approuvées de l'[intention de conception](intent.md) ;
+3. sinon, en l'absence de telle entrée, tous les nets.
+
+Un net est soit relié par des **pistes**, soit traité en **plan de masse**. Les nets de masse sont traités en plan de
+masse, et `--pour` désigne d'autres nets. Une entrée de routage peut fixer la méthode d'un net (`trace`, `pour` ou
+`auto`). Avec `auto`, un net d'alimentation est aussi traité en plan de masse sur une carte à quatre couches de cuivre
+ou plus, lorsque l'entrée lui affecte des couches. Une couche de cuivre ne porte le plan de masse que d'un seul net ;
+un net qui ne trouve pas de couche libre pour son plan est routé avec des pistes, et une note le signale. La couche de
+plan par défaut est la dernière couche de cuivre ; `--pour-layers` ou le champ `layers` de l'entrée en choisissent
+d'autres.
+
+Les pistes suivent des angles de 0 et 90 degrés et des diagonales, sur une grille déduite des règles. Leur largeur est
+celle de la classe de nets, ou le `width_mm` de l'entrée de routage, et elle est élargie lorsque l'intention donne à la
+classe de nets un courant maximal (IPC-2221). Les vias prennent la taille de la classe de nets, dans le diamètre de
+perçage minimal et l'anneau annulaire minimal du profil de fabrication. Les paires différentielles ne sont pas routées
+en tant que paires, et les longueurs ne sont pas égalisées.
+
+## Raccordements des pads
+
+Chaque pad d'un net en plan de masse, sur une couche de plan, reçoit une isolation thermique. Un pad exposé est raccordé
+en plein. Une entrée de routage peut demander un autre raccordement pour un net (`thermal` ou `solid`) ou pour un pad
+(`thermal`, `solid` ou `none`), avec une largeur de branche si besoin. Un pad sans cuivre sur une couche de plan est
+raccordé par une piste, et rejoint le plan par un via. Un raccordement plein venant d'une entrée n'est utilisé que si
+l'entrée est approuvée.
+
+Pour les petits composants à deux pads, le routeur prédit le cuivre aux deux pads. Lorsque les deux côtés diffèrent trop,
+il élargit la piste fine au niveau du pad ou réduit les branches de ce composant, pour limiter le risque de tombstoning.
+Le fichier de résultat et le résumé affiché indiquent ce qui a été fait.
+
+## Entrées de routage dans l'intention de conception
+
+```yaml
+routing:
+  - id: main
+    status: approved
+    rationale: Ground on the bottom layer, supply tracks wider.
+    scope: {nets: all, exclude_nets: [NC_TEST]}
+    layers: [F.Cu, B.Cu]          # track layers
+    nets:
+      - {net: GND, method: pour}
+      - {net: VIN, width_mm: 0.6, critical: true}
+    joins:
+      - {pad: J1.4, join: solid, reason: carries the return current}
+    params: {grid_pitch_mm: 0.1}
+```
+
+Les nets critiques, ainsi que les classes de nets d'horloge et critiques, sont routés avant les autres. `params` accepte
+aussi `via_cost`, `iterations` et `budget`. Deux entrées approuvées qui donnent à un même net une méthode ou des couches
+différentes sont une erreur. `--include-proposed` utilise aussi les entrées proposées, mais n'en tire jamais un
+raccordement plein. Le [schéma de l'intention](../schemas/intent.schema.json) décrit tous les champs.
+
+## Zones et `kicad-cli`
+
+Le routeur prévoit les zones des plans de masse mais ne les remplit pas. Lorsque `kicad-cli` est trouvé, les zones de la
+copie sont remplies de nouveau (sur une copie temporaire de celle de copperlint), un net traité en plan de masse sur
+deux couches ou plus reçoit des vias de couture, les pistes et vias pendants nouveaux sont supprimés, et les connexions
+de chaque net sont comptées sur la carte remplie.
+
+Sans `kicad-cli`, ou avec `--no-refill`, les zones sont écrites non remplies et les nets en plan de masse sont signalés
+comme `poured_unverified` : remplissez la copie dans KiCad (touche B) et vérifiez-la.
+
+## Lire le résultat
+
+La commande indique le nombre de connexions routées, les raccordements des pads, chaque net qui n'est pas complet et, pour
+chaque connexion ouverte, les deux broches et une raison (par exemple `blocked: no path on the grid`, `no drop via within
+2 mm` ou `budget`). Lisez aussi les notes en fin de sortie.
+
+- `--lint` vérifie l'entrée et la copie et affiche les constats HARD et le coût SOFT pour les deux, avec le nombre de
+  `ROUTE-OPEN`, `ROUTE-VIA` et `TOMBSTONE`.
+- `--verify-drc` lance le DRC de KiCad sur les deux et signale les nouveaux constats. Il a besoin de `kicad-cli`.
+
+Le code de sortie est 2 pour une erreur d'utilisation ou d'entrée, 1 lorsque `--verify-drc` trouve de nouveaux constats
+DRC, et 0 sinon. **Un code de sortie 0 ne signifie pas que tous les nets sont routés** : vérifiez le résumé ou le fichier
+de résultat.
+
+## Options
+
+| Option | Signification |
+| --- | --- |
+| `-o`, `--out PATH` | la nouvelle copie de la carte (obligatoire) |
+| `--nets all\|NET[,NET...]` | nets à router ; peut être répétée |
+| `--pour NET[,NET...]` | traiter aussi ces nets en plan de masse |
+| `--pour-layers LAYER[,...]` | couches de plan (par défaut : la dernière couche de cuivre) |
+| `--layers LAYER[,...]` | couches de pistes (par défaut : les couches des entrées de routage, sinon toutes) |
+| `--include-proposed` | utiliser aussi les entrées de routage proposées |
+| `--refill`, `--no-refill` | remplir de nouveau les zones de la copie avec `kicad-cli` (par défaut : activé lorsqu'il est trouvé) |
+| `--verify-drc` | comparer le DRC de l'entrée et de la copie |
+| `--lint` | vérifier avant et après |
+| `--pitch MM` | pas de grille, au moins 0.05 (par défaut : issu des règles) |
+| `--budget N` | plafond des expansions de recherche (par défaut : aucun) |
+| `--seed N` | noté dans le résultat seulement ; ne change pas le routage |
+| `--fab NAME`, `--intent PATH` | profil de fabrication et intention de conception |
+| `--result PATH` | fichier de résultat |
+| `--overwrite-copy` | remplacer une copie de sortie existante |
