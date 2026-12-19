@@ -110,3 +110,16 @@ def test_missing_refs_go_to_gone_and_a_machine_name_cannot_undo() -> None:
     assert actions == [] and gone == ["limits/w1"] and new == _doc()
     with pytest.raises(ApprovalError):
         undo_entries(_doc(a), recs, ["limits/w1"], by="ai-planner", answered_by=WHO)
+
+
+def test_an_undo_logged_but_not_written_is_finished_by_a_retry_without_a_second_record() -> None:
+    a = _limit("w1")
+    first = _log(("limits/w1", a, "waive"))
+    _, actions, _ = undo_entries(_doc(a), first, ["limits/w1"], by=WHO, answered_by=WHO)
+    prev, seq = log_tail(first)
+    crashed = first + log_records(prev, seq, actions, "t2")  # the log has the undo, the file kept the entry
+    new, again, gone = undo_entries(_doc(a), crashed, ["limits/w1"], by=WHO, answered_by=WHO)
+    assert new["limits"] == [] and again == [] and gone == []
+    # an entry changed after the logged undo is still refused
+    with pytest.raises(UndoRefused):
+        undo_entries(_doc(_limit("w1", value=9.0)), crashed, ["limits/w1"], by=WHO, answered_by=WHO)
