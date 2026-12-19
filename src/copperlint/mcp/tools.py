@@ -31,6 +31,7 @@ from copperlint.daemon import readviews as rv
 from copperlint.daemon.errors import ServiceError
 from copperlint.daemon.security import validate_client_path, validate_export_dest
 from copperlint.daemon.service import BoardSessionService, Daemon, SessionSpec
+from copperlint.daemon.session_locks import answer_lock
 from copperlint.intent.assembly import report as asm_report
 from copperlint.intent.entries import LIST_KINDS
 from copperlint.intent.found import IGNORE_NOTE, found_placement
@@ -2345,19 +2346,20 @@ def t_propose_intent(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
     _write_gate(env, ms, s.info())
     if not args.get("dry_run", False):
         s.refuse_open_transaction()
-    inputs = s.planner_inputs()
-    store = planner.doc_store(env.daemon.paths.data_dir)
-    res = planner.propose(
-        inputs,
-        store,
-        entries=entries,
-        accept=accept,
-        withdraw=withdraw,
-        expected_hash=args.get("expected_intent_hash"),
-        dry_run=bool(args.get("dry_run", False)),
-    )
-    if res.written:
-        s.intent_written(res.path)
+    with answer_lock(s.sid):  # as the window's answer and undo: read, merge and write are one step
+        inputs = s.planner_inputs()
+        store = planner.doc_store(env.daemon.paths.data_dir)
+        res = planner.propose(
+            inputs,
+            store,
+            entries=entries,
+            accept=accept,
+            withdraw=withdraw,
+            expected_hash=args.get("expected_intent_hash"),
+            dry_run=bool(args.get("dry_run", False)),
+        )
+        if res.written:
+            s.intent_written(res.path)
     out: JsonDict = {
         "session": s.sid,
         "intent_hash_before": res.before,

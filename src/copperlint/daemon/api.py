@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import os
 import re
-import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -19,6 +18,7 @@ from copperlint.daemon.security import (
     validate_export_dest,
 )
 from copperlint.daemon.service import SessionSpec
+from copperlint.daemon.session_locks import answer_lock
 from copperlint.daemon.wire import Request, Response
 from copperlint.io.documents import MAX_BYTES as MAX_DOCUMENT_BYTES
 
@@ -1136,11 +1136,11 @@ def _corrections(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
     return Response.json(_corrections_of(_sess(s, m)))
 
 
-_ANSWER_LOCK = threading.Lock()
+_answer_lock = answer_lock
 
 
 def _correction_answer(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
-    with _ANSWER_LOCK:  # the check and the write are one step: a double click writes one entry
+    with _answer_lock(m["sid"]):  # the check and the write are one step: a double click writes one entry
         return _correction_answer_locked(s, req, m)
 
 
@@ -1157,6 +1157,7 @@ def _correction_answer_locked(s: DaemonServer, req: Request, m: re.Match[str]) -
         raise ServiceError("invalid_arguments", f"answer must be one of {', '.join(ANSWERS)}")
     if not isinstance(by, str) or not by.strip():
         raise ServiceError("invalid_arguments", "by must name the person")
+    by = intent_ui._person(by)  # noqa: SLF001  every answer names a person, also "later"
     row = next((r for r in _corrections_of(sess, limit=10**9)["rows"] if r["id"] == rid), None)
     if row is None:
         raise ServiceError("not_found", f"no correction row {rid}", http_status=404)
@@ -1237,7 +1238,7 @@ def _correction_answer_locked(s: DaemonServer, req: Request, m: re.Match[str]) -
 
 
 def _correction_undo(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
-    with _ANSWER_LOCK:  # the same lock as the answer: an undo and a click are never interleaved
+    with _answer_lock(m["sid"]):  # the same lock as the answer: an undo and a click are never interleaved
         return _correction_undo_locked(s, req, m)
 
 
