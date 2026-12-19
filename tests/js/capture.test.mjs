@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setLanguage } from "../../src/copperlint/dashboard/static/i18n.js";
-import { answerText, answerToast, changeText, rowButtons, ruleRows } from "../../src/copperlint/dashboard/static/capture.js";
+import { answerText, answerToast, canUndo, undoRefusal, undoToast, changeText, rowButtons, ruleRows } from "../../src/copperlint/dashboard/static/capture.js";
 
 const row = { id: "a:3:v1", rule: "PROX-DECAP", kind: "worse", before: { measured: 1, cost: 0.4 }, after: { measured: 2, cost: 1.3 }, answer: null };
 
@@ -43,4 +43,24 @@ test("Korean texts exist", () => {
   } finally {
     setLanguage("en");
   }
+});
+
+test("Undo shows on a kept answer with entries, until undone", () => {
+  const kept = { ...row, answer: { answer: "special", entries: ["keep_C1"] } };
+  assert.equal(canUndo(kept), true);
+  assert.equal(canUndo({ ...kept, undone: { by: "A" } }), false);
+  assert.equal(canUndo({ ...kept, answer: { answer: "later" } }), false);
+  assert.equal(canUndo({ ...kept, answer: { answer: "special", entries: [], refused: "x" } }), false);
+  const back = { ...row, answer: null, undone: { by: "A", entries: ["keep_C1"] } };
+  assert.equal(canUndo(back), false);
+  assert.deepEqual(rowButtons(back), ["rule_wrong", "special", "later"]);
+});
+
+test("undo toast names what was removed; refusals read plainly", () => {
+  assert.match(undoToast({ removed: ["keep_C1", "keep_C2"], gone: [] }).text, /keep_C1, keep_C2/);
+  assert.match(undoToast({ removed: [], gone: ["keep_C1"] }).text, /already gone/);
+  assert.match(undoRefusal({ code: "entry_changed", details: { ref: "keep_C1" } }), /keep_C1 was changed/);
+  assert.match(undoRefusal({ code: "replaced_entry" }), /older approved entry/);
+  assert.match(undoRefusal({ code: "nothing_to_undo" }), /Nothing to undo/);
+  assert.equal(undoRefusal({ code: "other" }), null);
 });

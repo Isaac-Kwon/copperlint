@@ -67,6 +67,28 @@ export function answerToast(res) {
   return { bad: false, text: t("capture.noted", "Noted for later; nothing was changed.") };
 }
 
+/** An Undo is offered on a kept answer that wrote entries and was not undone already. */
+export function canUndo(row) {
+  const a = row.answer;
+  return !!a && !a.refused && (a.answer === "rule_wrong" || a.answer === "special") && !!a.entries?.length && !row.undone;
+}
+
+/** The toast after an undo: what was removed, and what was already gone. */
+export function undoToast(res) {
+  const removed = res.removed || [];
+  if (removed.length) return { bad: false, text: t("capture.undone", "Removed {entries} from the plan file.", { entries: removed.join(", ") }) };
+  return { bad: false, text: t("capture.undone-gone", "Nothing to remove: the entries were already gone.") };
+}
+
+/** Plain refusal text for an undo; null when the code is not one of the three the server names. */
+export function undoRefusal(e) {
+  const ref = e?.details?.ref || e?.details?.entry || "";
+  if (e?.code === "entry_changed") return t("capture.undo.changed", "Not undone: {ref} was changed after this answer, so it is left as it is.", { ref: ref || e.message });
+  if (e?.code === "replaced_entry") return t("capture.undo.replaced", "Not undone: this answer replaced an older approved entry, and removing it would lose that one.");
+  if (e?.code === "nothing_to_undo") return t("capture.undo.nothing", "Nothing to undo for this row.");
+  return null;
+}
+
 // ---- DOM -----------------------------------------------------------------------------------------------------
 
 let ctx = null; // { api, sid, name, setName, toast, errorText, openAllow, refresh }
@@ -106,6 +128,19 @@ async function load() {
   }
 }
 
+async function undo(row, by) {
+  try {
+    const res = await ctx.api().correctionUndo(ctx.sid(), { row: row.id, by });
+    const note = undoToast(res);
+    ctx.toast(note.text, note.bad);
+    ctx.refresh?.();
+  } catch (e) {
+    ctx.toast(undoRefusal(e) || ctx.errorText(e), true);
+  }
+  wanted = true;
+  draw();
+}
+
 async function answer(row, which, by) {
   try {
     const res = await ctx.api().correctionAnswer(ctx.sid(), { row: row.id, answer: which, by });
@@ -122,7 +157,7 @@ async function answer(row, which, by) {
 
 function click(row, which) {
   const name = (ctx.name() || "").trim();
-  if (name) return answer(row, which, name);
+  if (name) return which === "undo" ? undo(row, name) : answer(row, which, name);
   prompt = { row, answer: which };
   draw();
 }
@@ -138,7 +173,8 @@ function namePrompt() {
     ctx.setName(n);
     const p = prompt;
     prompt = null;
-    answer(p.row, p.answer, n);
+    if (p.answer === "undo") undo(p.row, n);
+    else answer(p.row, p.answer, n);
   });
   return form;
 }
@@ -151,13 +187,19 @@ function rowNode(row) {
     b.addEventListener("click", () => click(row, a));
     bar.append(b);
   }
+  if (canUndo(row)) {
+    const u = el("button", { type: "button", class: "capture-undo", text: t("capture.undo", "Undo"), title: t("capture.undo-tip", "Remove the entries this answer wrote from the plan file.") });
+    u.addEventListener("click", () => click(row, "undo"));
+    bar.append(u);
+  }
   return el("li", { class: "capture-row" },
     el("span", { class: "mono", text: (row.refs || []).join(", ") }), " ",
     el("span", { text: `${row.rule} ${kindLabel(row.kind)}` }), " ",
     el("span", { class: "num", text: changeText(row) }), " ",
     el("time", { class: "muted", text: (row.t || "").slice(11, 19) }), " ",
     el("span", { class: "muted", title: t("capture.guess-tip", "A guess: the move and the finding are close, not proven related."), text: t("capture.guess", "guess") }),
-    said ? el("div", { class: "muted", text: said }) : null, bar);
+    said ? el("div", { class: "muted", text: said }) : null,
+    row.undone ? el("div", { class: "muted", text: t("capture.was-undone", "Answer undone by {by}; you can answer again.", { by: row.undone.by || "" }) }) : null, bar);
 }
 
 /** Fill the capture box at the top of the Log tab. Loads once per open of the tab and after an answer. */
