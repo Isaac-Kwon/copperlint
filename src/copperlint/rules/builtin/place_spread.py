@@ -205,7 +205,7 @@ def _state_shaping(state: _State, count: int, baseline: int, area: int) -> float
 class PlaceSpread:
     id = RULE_ID
     tier: Tier = "SOFT"
-    version = 2
+    version = 3
     default_priority: Priority | None = Priority.P3
     params: Mapping[str, Param] = PARAMS
     needs: frozenset[str] = frozenset()

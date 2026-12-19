@@ -18,7 +18,7 @@ from copperlint.core.geometry import area2, pad_box_on_board, point_to_board, to
 from copperlint.core.model import BoardStatic, Footprint, Outline, Placement, Point, Polygon
 from copperlint.core.units import KERNEL_LIMIT_NM
 from copperlint.rules.allowance import allowance_specs, resolve_allowances
-from copperlint.rules.base import RuleContext
+from copperlint.rules.base import InstanceKey, RuleContext
 from copperlint.rules.builtin._outline import OutlineIndex
 from copperlint.rules.registry import AllowanceSpec, load_catalog
 
@@ -69,10 +69,10 @@ def outline_allowed(static: BoardStatic, intent: Mapping[str, Any]) -> frozenset
     """Keys of the footprints that have a usable HARD-OUTLINE allowance."""
     if not intent.get("limits"):
         return frozenset()
-    keys = [
+    keys = {
         a.key for a in resolve_allowances(static, intent, _outline_specs()).rows if a.rule == "HARD-OUTLINE"
-    ]
-    return frozenset(fp.key for fp in static.footprints if any(fp.key in k for k in keys))
+    }
+    return frozenset(fp.key for fp in static.footprints if InstanceKey("part", fp.key).text() in keys)
 
 
 def outline_index(

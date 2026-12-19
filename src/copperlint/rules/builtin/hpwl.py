@@ -176,7 +176,7 @@ def _moved(
 class Hpwl:
     id = "HPWL"
     tier: Tier = "SOFT"
-    version = 2
+    version = 3
     default_priority: Priority | None = Priority.P2
     params: Mapping[str, Param] = PARAMS
     needs: frozenset[str] = frozenset()
