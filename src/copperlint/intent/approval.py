@@ -56,7 +56,7 @@ MACHINE_ACTORS: Final = frozenset({"ai", "auto", "skill", "policy"})
 """Provenance / actor names that are not a person."""
 HUMAN: Final = "human"
 LOG_SCHEMA: Final = "copperlint/approval-log@0"
-_ENDS_APPROVAL: Final = frozenset({"reject", "unreject", "revoke"})
+_ENDS_APPROVAL: Final = frozenset({"reject", "unreject", "revoke", "undo"})
 """Log actions after which the entry is no longer compared with what was approved."""
 MAX_REJECT_TEXT: Final = 300
 _NOT_CONTENT: Final = ("id", "provenance", "status", "reject", "bound")
@@ -567,6 +567,76 @@ def edit_approve(
         Approval(ref, by, content_hash(old), action="reject"),
     ]
     return out, new_ref, actions
+
+
+_APPROVING: Final = frozenset({"approve", "waive", "part_constraint", "allow", "edit_approve"})
+_UNDOABLE: Final = frozenset({"waive", "part_constraint"})
+
+
+class UndoRefused(ApprovalError):
+    """An undo the guard refuses; ``code`` is ``entry_changed`` or ``replaced_entry``."""
+
+    def __init__(self, code: str, reasons: Sequence[str]) -> None:
+        super().__init__(reasons)
+        self.code = code
+
+
+def _named(records: Sequence[Mapping[str, Any]], ref: str) -> list[Mapping[str, Any]]:
+    return [r for r in records if r.get("entry") == ref and r.get("action", "approve") != "cite_check"]
+
+
+def undo_entries(
+    doc: Mapping[str, Any],
+    records: Sequence[Mapping[str, Any]],
+    refs: Sequence[str],
+    *,
+    by: str,
+    answered_by: str,
+) -> tuple[dict[str, Any], list[LogAction], list[str]]:
+    """Take back exactly the entries one capture answer wrote: ``(doc, actions, gone)``.
+
+    Each ref still in ``doc`` must be unchanged since the click: approved, written by a person, approved by
+    ``answered_by``, its last log record a ``waive`` / ``part_constraint`` by the same name whose hash is the
+    entry's hash now. The record before that one must not approve (the click would have replaced an older
+    approved entry of the same id). A ref no longer in the file goes to ``gone``. All or nothing: a refusal
+    raises ``UndoRefused`` and nothing changes. Not for agents: ``by`` must be a person."""
+    _need_person(by, "undo")
+    out = copy.deepcopy(dict(doc))
+    index = entries_by_ref(out)
+    changed: list[str] = []
+    replaced: list[str] = []
+    done: list[LogAction] = []
+    gone: list[str] = []
+    for ref in dict.fromkeys(refs):
+        e = index.get(ref)
+        if e is None:
+            gone.append(ref)
+            continue
+        named = _named(records, ref)
+        last: Mapping[str, Any] = named[-1] if named else {}
+        prov = as_map(e.entry.get("provenance"))
+        if (
+            status_of(e.entry) != "approved"
+            or provenance_by(e.entry) != HUMAN
+            or prov.get("approved_by") != answered_by
+            or last.get("action", "approve") not in _UNDOABLE
+            or last.get("approved_by") != answered_by
+            or last.get("entry_hash") != approved_entry_hash(e.entry)
+        ):
+            changed.append(f"{ref} changed since it was written")
+            continue
+        if len(named) > 1 and named[-2].get("action", "approve") in _APPROVING:
+            replaced.append(f"{ref} replaced an approved entry of the same id")
+            continue
+        done.append(Approval(ref, by, approved_entry_hash(e.entry), action="undo"))
+    if changed:
+        raise UndoRefused("entry_changed", changed)
+    if replaced:
+        raise UndoRefused("replaced_entry", replaced)
+    for a in done:
+        kind, _, eid = a.ref.partition("/")
+        out[kind] = [x for x in as_list(out.get(kind)) if as_map(x).get("id") != eid]
+    return out, done, gone
 
 
 # --------------------------------------------------------------------------- the log

@@ -206,3 +206,69 @@ def test_special_answer_that_fails_midway_records_what_it_wrote_and_is_not_repea
     again = win.post("/corrections/answer", body)
     assert again.status == 409 and again.json()["error"]["code"] == "already_answered"
     assert len(_lines(win, "intent_part")) == written
+
+
+def _answered_special(win: Window) -> tuple[dict[str, Any], dict[str, Any]]:
+    row = next(r for r in _move_until_rows(win)["rows"] if r["moved_ids"])
+    r = win.post("/corrections/answer", {"row": row["id"], "answer": "special", "by": WHO})
+    assert r.status == 200 and r.json()["entries"], r.body
+    return row, r.json()
+
+
+def _approval_log(w: Window) -> list[dict[str, Any]]:
+    p = w.intent.with_suffix(".approvals.jsonl")
+    return [json.loads(x) for x in p.read_text(encoding="utf-8").splitlines()] if p.exists() else []
+
+
+def test_undo_takes_back_the_entries_once_and_reopens_the_row(win: Window) -> None:
+    from copperlint.intent.approval import check_log, verify_log
+
+    row, out = _answered_special(win)
+    entries = out["entries"]
+    bad = win.post("/corrections/undo", {"row": row["id"], "by": "ai-planner"})
+    assert bad.status == 400 and bad.json()["error"]["code"] == "invalid_arguments"
+    r = win.post("/corrections/undo", {"row": row["id"], "by": WHO})
+    assert r.status == 200, r.body
+    assert r.json()["removed"] == entries and r.json()["gone"] == []
+    text = win.intent.read_text(encoding="utf-8")
+    assert not any(e.split("/", 1)[1] in text for e in entries)
+    recs = _approval_log(win)
+    assert [x["entry"] for x in recs if x.get("action") == "undo"] == entries
+    assert verify_log(recs) == []
+    import yaml
+
+    assert check_log(yaml.safe_load(text), recs) == []
+    ev = _lines(win, "correction_undo")
+    assert len(ev) == 1 and ev[0]["row"] == row["id"] and ev[0]["entries"] == entries
+    got = win.get("/corrections").json()
+    now = next(x for x in got["rows"] if x["id"] == row["id"])
+    assert now["answer"] is None and now["undone"]["by"] == WHO and now["undone"]["entries"] == entries
+    assert got["by_rule"][row["rule"]]["special"] == 0
+    again = win.post("/corrections/undo", {"row": row["id"], "by": WHO})
+    assert again.status == 409 and again.json()["error"]["code"] == "nothing_to_undo"
+    assert len([x for x in _approval_log(win) if x.get("action") == "undo"]) == len(entries)
+    assert win.post("/corrections/answer", {"row": row["id"], "answer": "later", "by": WHO}).status == 200
+
+
+def test_undo_refuses_unknown_unanswered_and_changed(win: Window) -> None:
+    row, out = _answered_special(win)
+    miss = win.post("/corrections/undo", {"row": "x:1:y", "by": WHO})
+    assert miss.status == 404 and miss.json()["error"]["code"] == "not_found"
+    other = next((r for r in win.get("/corrections").json()["rows"] if r["id"] != row["id"]), None)
+    if other is not None:
+        assert win.post("/corrections/undo", {"row": other["id"], "by": WHO}).status == 409
+    before = win.intent.read_text(encoding="utf-8")
+    win.intent.write_text(before.replace("max_mm:", "max_mm: 0.5 #", 1), encoding="utf-8")
+    changed = win.intent.read_text(encoding="utf-8")
+    r = win.post("/corrections/undo", {"row": row["id"], "by": WHO})
+    if changed != before:
+        assert r.status == 409 and r.json()["error"]["code"] in ("entry_changed", "intent_refused")
+        assert win.intent.read_text(encoding="utf-8") == changed
+        assert not [x for x in _approval_log(win) if x.get("action") == "undo"]
+
+
+def test_undo_is_window_only(win: Window) -> None:
+    row, _ = _answered_special(win)
+    sig = win.intent.read_bytes()
+    assert win.agent_post("/corrections/undo", {"row": row["id"], "by": WHO}).status == 403
+    assert win.intent.read_bytes() == sig

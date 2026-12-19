@@ -98,7 +98,9 @@ def scan(
     for stem, records in sorted(files, key=lambda f: f[0]):
         seen: set[str] = set()
         for rec in records:
-            if rec.get("event") == "correction_answer" and isinstance(rec.get("row"), str):
+            if rec.get("event") in ("correction_answer", "correction_undo") and isinstance(
+                rec.get("row"), str
+            ):
                 answers[rec["row"]] = rec  # files and records arrive oldest first: the last one wins
                 continue
             if rec.get("event") != "person_move":
@@ -140,13 +142,16 @@ def scan(
                     }
                 )
     for r in rows:
-        r["answer"] = _answer_view(answers.get(r["id"]))
+        rec = answers.get(r["id"])
+        r["answer"] = _answer_view(rec)
+        if rec is not None and rec.get("event") == "correction_undo":
+            r["undone"] = {"by": rec.get("by"), "t": rec.get("t"), "entries": list(rec.get("entries") or ())}
     rows.reverse()
     return rows, near
 
 
 def _answer_view(rec: Mapping[str, Any] | None) -> dict[str, Any] | None:
-    if rec is None:
+    if rec is None or rec.get("event") == "correction_undo":
         return None
     out: dict[str, Any] = {"answer": rec.get("answer"), "by": rec.get("by"), "t": rec.get("t")}
     for k in ("entries", "refused"):

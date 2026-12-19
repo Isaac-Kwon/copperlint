@@ -29,7 +29,15 @@ from copperlint.daemon.errors import ServiceError
 from copperlint.daemon.facts_ui import write_logged
 from copperlint.daemon.service import PlannerInputs
 from copperlint.intent import found
-from copperlint.intent.approval import Approval, check_log, is_human, parse_log
+from copperlint.intent.approval import (
+    Approval,
+    ApprovalError,
+    UndoRefused,
+    check_log,
+    is_human,
+    parse_log,
+    undo_entries,
+)
 from copperlint.intent.entries import (
     LIST_KINDS,
     approved_entry_hash,
@@ -870,3 +878,28 @@ def allow(inputs: PlannerInputs, request: Mapping[str, Any]) -> dict[str, Any]:
         "written": False,
         "trial_doc": trial,
     }
+
+
+def undo(inputs: PlannerInputs, refs: Sequence[str], by: object, answered_by: str) -> dict[str, Any]:
+    """Take back the entries one capture answer wrote (all or none; see ``approval.undo_entries``): the
+    approval log first, then the intent file. Returns ``{"removed": [...], "gone": [...]}``; when every ref
+    is gone, nothing is written."""
+    name = _person(by)
+    path = _path(inputs)
+    doc = _read(path) if path.is_file() else {}
+    log = path.with_suffix(".approvals.jsonl")
+    try:
+        records = parse_log(log.read_text(encoding="utf-8")) if log.is_file() else []
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ServiceError("internal", f"cannot read the approval log: {exc}") from exc
+    except ApprovalError as exc:
+        raise ServiceError("intent_refused", "; ".join(exc.reasons)) from exc
+    try:
+        new, actions, gone = undo_entries(doc, records, refs, by=name, answered_by=answered_by)
+    except UndoRefused as exc:
+        raise ServiceError(exc.code, "; ".join(exc.reasons), http_status=409) from exc
+    except ApprovalError as exc:
+        raise ServiceError("invalid_arguments", "; ".join(exc.reasons)) from exc
+    if actions:
+        write_logged(inputs, path, new, actions, _now())
+    return {"removed": [a.ref for a in actions], "gone": gone, "by": name, "path": str(path)}
