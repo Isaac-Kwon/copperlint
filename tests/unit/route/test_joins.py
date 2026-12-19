@@ -163,3 +163,17 @@ def test_the_tombstone_check_on_the_final_copper_records_an_unfixed_part() -> No
     after = _tombstone_after(read, {}, {}, facts, (), guarded, notes)
     assert [a["ref"] for a in after] == ["C1"]
     assert guarded and guarded[0]["action"] == "unresolved" and notes
+
+
+def test_a_pad_the_pour_left_apart_gets_a_via_beside_it() -> None:
+    from copperlint.copper import CopperModel
+    from copperlint.solver.route.joins import via_joins
+
+    static, placement, routing = _board(PartSpec("R1", [PadSpec("1", (0, 0), "GND")], at=(5, 5)))
+    ref = CopperModel(static, placement, routing).net_pads("GND")[0]
+    sizes = {"GND": (600_000, 300_000)}
+    tracks, vias, left = via_joins(static, placement, routing, WireRules(), [ref], sizes)
+    assert left == [] and len(vias) == 1 and len(tracks) == 1
+    assert tracks[0].start == (5_000_000, 5_000_000) and tracks[0].end == vias[0].at
+    assert via_joins(static, placement, routing, WireRules(), [ref], sizes) == (tracks, vias, left)
+    assert via_joins(static, placement, routing, WireRules(), [ref], {})[2] == ["R1.1"]

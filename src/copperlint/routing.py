@@ -56,6 +56,7 @@ from copperlint.solver.route.joins import (
     plan_joins,
     starved_pads,
     starved_tracks,
+    via_joins,
 )
 from copperlint.solver.route.plan import POUR
 from copperlint.solver.wire import WireRules
@@ -478,8 +479,24 @@ def route_file(
                 new_tracks = [t for t in more.tracks if t.uuid not in had]
                 new_vias = [v for v in more.vias if v.uuid not in had]
                 if not new_tracks and not new_vias:
-                    notes.append(f"join loop: no track reaches the pads of {', '.join(apart)}")
-                    break
+                    # the router found nothing: drop a via beside each pad of the smaller pieces instead
+                    pieces = [
+                        pad
+                        for net in apart
+                        for comp in sorted(
+                            CopperModel(now.static, now.placement, now.routing).net(net).pad_components(),
+                            key=lambda c: (-len(c), c),
+                        )[1:]
+                        for pad in comp
+                    ]
+                    new_tracks, new_vias, left = via_joins(
+                        now.static, now.placement, now.routing, rules, pieces, sizes
+                    )
+                    if left:
+                        notes.append(f"join loop: no via position joins pad(s) {', '.join(left)}")
+                    if not new_tracks and not new_vias:
+                        notes.append(f"join loop: no track reaches the pads of {', '.join(apart)}")
+                        break
                 tracks, vias = [*tracks, *new_tracks], [*vias, *new_vias]
                 text, report = again(tracks, vias)
                 text, report, tracks, vias = _prune_dangling(again, text, report, tracks, vias)
