@@ -1,7 +1,7 @@
 """Router bench: completion, DRC, vias and time per board.
 
     uv run --no-sync python -m bench.route.run --set synthetic --corpus private/corpus \
-        --placed bench/results/local/synthetic
+        --placed bench/results/local/synthetic [--placed-name noplan]
     uv run --no-sync python -m bench.route.run --set public --corpus private/corpus
 
 Each board runs in its own process with a time limit, on a copy under ``--out`` (git-ignored). DRC needs
@@ -60,8 +60,9 @@ def bench_board(spec: BenchBoard, out: Path, *, timeout_s: float, repeat: int) -
 
 def table(records: Sequence[Mapping[str, Any]]) -> str:
     lines = [
-        f"{'board':<28} {'parts':>5} {'done':>11} {'pct':>6} {'trace%':>6} {'vias':>5} {'v/con':>6} "
-        f"{'human':>6} {'wall_s':>7} {'total_s':>7} {'HARD':>9} DRC"
+        f"{'board':<28} {'parts':>5} {'done':>11} {'pct':>6} {'trace%':>6} {'vias':>5} {'trace_v':>7} "
+        f"{'tr_v/c':>6} {'pour_v':>6} {'human':>6} {'acc':>4} {'blk':>4} {'bud':>4} {'drop':>4} {'pour':>4} "
+        f"{'new_drc':>7} {'wall_s':>7} {'total_s':>7} {'HARD':>9} DRC"
     ]
     for r in records:
         if "error" in r:
@@ -70,10 +71,13 @@ def table(records: Sequence[Mapping[str, Any]]) -> str:
         drc = r.get("drc")
         if drc is None:
             verdict = "not run"
+            new_drc: object = None
         elif drc["clean"]:
             verdict = f"clean, unconnected {drc['unconnected_after']}"
+            new_drc = 0
         else:
             verdict = f"worse {drc['worse_types']} new {drc['on_new_items']}"
+            new_drc = sum(drc["on_new_items"].values())
         human = r.get("human", {}).get("vias_per_connection")
         hard = f"{r['lint_before']['hard']}->{r['lint_after']['hard']}" if "lint_after" in r else "-"
         if not r.get("same_body", True):
@@ -82,11 +86,15 @@ def table(records: Sequence[Mapping[str, Any]]) -> str:
             verdict += "; copy bytes differ between runs" + (
                 " (zone fills only)" if r.get("same_copy_without_fills") else ""
             )
+        opens = r.get("opens_by_reason", {})
         lines.append(
             f"{r['board']:<28} {r['parts']:>5} {r['routed']:>5}/{r['connections']:<5} "
             f"{_num(r['completion_pct']):>6} {_num(r['trace_completion_pct']):>6} {r['vias']:>5} "
-            f"{_num(r['vias_per_connection']):>6} {_num(human):>6} {r['wall_s']:>7.1f} "
-            f"{r['total_s']:>7.1f} {hard:>9} {verdict}"
+            f"{r.get('trace_vias', 0):>7} {_num(r.get('trace_vias_per_connection')):>6} "
+            f"{r.get('pour_vias', 0):>6} {_num(human):>6} "
+            f"{opens.get('no_access', 0):>4} {opens.get('blocked', 0):>4} {opens.get('budget', 0):>4} "
+            f"{opens.get('pour_drop', 0):>4} {r.get('pour_open_after_refill', 0):>4} "
+            f"{_num(new_drc):>7} {r['wall_s']:>7.1f} {r['total_s']:>7.1f} {hard:>9} {verdict}"
         )
     done = [r["completion_pct"] for r in records if r.get("completion_pct") is not None]
     if done:
@@ -124,7 +132,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--set", choices=("synthetic", "public", "all"), default="all", dest="set_")
     ap.add_argument("--corpus", type=Path, default=ROOT / "private" / "corpus", help="local corpus folder")
-    ap.add_argument("--placed", type=Path, help="placed synthetic boards (<name>/plan.kicad_pcb)")
+    ap.add_argument("--placed", type=Path, help="placed synthetic boards (<name>/<placed-name>.kicad_pcb)")
+    ap.add_argument(
+        "--placed-name", choices=("plan", "noplan"), default="plan", help="which placement to route"
+    )
     ap.add_argument("--fetched", type=Path, default=ROOT / "fixtures" / "fetched", help="public fetch folder")
     ap.add_argument("--only", help="comma-separated board names")
     ap.add_argument("--max-parts", type=int, default=0, help="skip larger boards (0: run every size)")
@@ -137,7 +148,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     boards: list[BenchBoard] = []
     if ns.set_ in ("synthetic", "all"):
-        boards += synthetic(ns.corpus, ns.placed)
+        boards += synthetic(ns.corpus, ns.placed, ns.placed_name)
     if ns.set_ in ("public", "all"):
         boards += public(
             [

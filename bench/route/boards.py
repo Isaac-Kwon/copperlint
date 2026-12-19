@@ -43,15 +43,16 @@ def _project(board: Path) -> Path | None:
     return pro if pro.is_file() else None
 
 
-def synthetic(corpus: Path, placed: Path | None) -> list[BenchBoard]:
+def synthetic(corpus: Path, placed: Path | None, placed_name: str = "plan") -> list[BenchBoard]:
+    """Each board at its placement ``<placed>/<name>/<placed_name>.kicad_pcb`` (``plan`` or ``noplan``)."""
     out: list[BenchBoard] = []
     for folder in sorted((corpus / "synthetic").glob("t*")):
         source = folder / f"{folder.name}.kicad_pcb"
         if not source.is_file():
             continue
         board = source
-        if placed is not None and (placed / folder.name / "plan.kicad_pcb").is_file():
-            board = placed / folder.name / "plan.kicad_pcb"
+        if placed is not None and (placed / folder.name / f"{placed_name}.kicad_pcb").is_file():
+            board = placed / folder.name / f"{placed_name}.kicad_pcb"
         intent = folder / "plan.yaml"
         out.append(
             BenchBoard(
