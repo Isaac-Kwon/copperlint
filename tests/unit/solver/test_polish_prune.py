@@ -1,0 +1,101 @@
+"""Polish prices PART-AD last and refuses a candidate its bound already rules out; nothing else changes."""
+
+from __future__ import annotations
+
+import random
+from typing import Any
+
+import pytest
+from part_ad_support import mixed_board, random_move
+from placer_helpers import FAB, RULESET
+from soft_board_builder import simple_facts
+
+from copperlint.rules.base import Move
+from copperlint.solver.evaluate import Evaluator
+from copperlint.solver.place import PlaceConfig
+from copperlint.solver.place.constraints import build_constraints
+from copperlint.solver.place.explain import Recorder
+from copperlint.solver.place.geom import Shapes
+from copperlint.solver.place.moves import Mover
+from copperlint.solver.place.objective import Objective
+from copperlint.solver.place.polish import Polisher, accepts, tolerance
+
+REAL_EVALUATE = Evaluator.evaluate
+
+
+def _objective(config: PlaceConfig) -> tuple[Objective, Any, Any]:
+    static, pl, intent = mixed_board()
+    from copperlint.core.model import Routing
+
+    rt = Routing()
+    facts = simple_facts(static)
+    obj = Objective.create(static, pl, rt, intent, FAB, RULESET, facts, config)
+    return obj, (static, pl, rt, intent, facts), intent
+
+
+def test_unpruned_equals_full_and_pruned_is_never_accepted() -> None:
+    config = PlaceConfig()
+    obj, (static, pl, *_), _ = _objective(config)
+    assert "PART-AD" in obj.rule_ids
+    rng = random.Random(7)
+    n = len(static.footprints)
+    pruned = plain = 0
+    for _ in range(1200):
+        cur = obj.placement
+        mv = random_move(rng, cur, n)
+        tau = tolerance(obj.soft)
+        full = obj.evaluate(mv, forbid_hard_increase=True, exact=True)
+        ev = obj.evaluate(mv, forbid_hard_increase=True, exact=True, reject_above=tau)
+        if ev.pruned:
+            pruned += 1
+            assert ev.rejected and full.hard == (0, 0) and not accepts(full, tau)
+        else:
+            plain += 1
+            assert ev == full
+            assert [r for r, *_ in ev.by_rule] == [r for r, *_ in full.by_rule]
+        if not full.rejected and accepts(full, tau) or (not full.rejected and rng.random() < 0.3):
+            obj.apply(mv, full)
+    assert pruned > 30 and plain > 30
+
+
+def test_hard_lowering_moves_are_not_pruned() -> None:
+    config = PlaceConfig()
+    obj, (static, *_), _ = _objective(config)
+    rng = random.Random(3)
+    n = len(static.footprints)
+    for _ in range(300):
+        mv = random_move(rng, obj.placement, n)
+        full = obj.evaluate(mv, forbid_hard_increase=True, exact=True)
+        ev = obj.evaluate(mv, forbid_hard_increase=True, exact=True, reject_above=-1e9)
+        if full.hard < (0, 0):
+            assert not ev.pruned and ev == full
+
+
+def _polish(prune: bool, monkeypatch: pytest.MonkeyPatch) -> tuple[bytes, Any, int, int]:
+    config = PlaceConfig(polish_max_passes=3, max_candidates=20000, log_level="accepted")
+    obj, (static, pl, rt, intent, _), _ = _objective(config)
+    calls = {"pruned": 0}
+
+    def spy(self: Evaluator, move: Move, **kw: Any) -> Any:
+        if not prune:
+            kw.pop("reject_above", None)
+        ev = REAL_EVALUATE(self, move, **kw)
+        calls["pruned"] += int(ev.pruned)
+        return ev
+
+    monkeypatch.setattr(Evaluator, "evaluate", spy)
+    cons = build_constraints(static, pl, rt, intent, {}, config)
+    shapes = Shapes(static)
+    rec = Recorder(static, config)
+    rec.attach(obj)
+    rec.begin("polish", obj)
+    Polisher(obj, cons, shapes, Mover(obj, cons, shapes), (), rec).run()
+    return rec.move_log_bytes(), obj.snapshot(), rec.total_candidates, calls["pruned"]
+
+
+def test_polish_gives_the_same_moves_poses_and_counts_with_pruning(monkeypatch: pytest.MonkeyPatch) -> None:
+    log0, poses0, cand0, pruned0 = _polish(False, monkeypatch)
+    log1, poses1, cand1, pruned1 = _polish(True, monkeypatch)
+    assert pruned0 == 0 and pruned1 > 0
+    assert (log1, poses1, cand1) == (log0, poses0, cand0)
+    assert cand0 > 100

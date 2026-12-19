@@ -121,7 +121,7 @@ class Polisher:
         for mv in cands:
             if not self.rec.spend():
                 return False
-            ev = self.obj.evaluate(mv, forbid_hard_increase=True, exact=True)
+            ev = self.obj.evaluate(mv, forbid_hard_increase=True, exact=True, reject_above=tau)
             if accepts(ev, tau):
                 self.rec.commit(self.obj, kind, mv, ev)
                 self.occ.update(mv.rows[0], self.obj.pose(mv.rows[0]))
@@ -250,7 +250,7 @@ class Polisher:
             for kind, mv in probes:
                 if not self.rec.spend():
                     break
-                ev = self.obj.evaluate(mv, forbid_hard_increase=True, exact=True)
+                ev = self.obj.evaluate(mv, forbid_hard_increase=True, exact=True, reject_above=tau)
                 if accepts(ev, tau) and (best is None or _rank(ev) < _rank(best[2])):
                     best = (kind, mv, ev)
             if best is not None:
