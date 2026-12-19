@@ -595,6 +595,8 @@ def legalise_row(
             if site.status == "found" and site.pose is not None:
                 best = site
                 best_d = max(abs(site.pose[0] - centre[0]), abs(site.pose[1] - centre[1]))
+                if not obj.config.nearest_site:
+                    break
         if best is not None:
             site = best
             break

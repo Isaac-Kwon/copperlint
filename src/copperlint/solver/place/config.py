@@ -41,6 +41,9 @@ class PlaceConfig:
     shaping_scale: float = 1.0
     legalise_passes: int = 8
     legalise_max_candidates: int = 2000
+    nearest_site: bool = False
+    """The legaliser's site search keeps looking at finer ring spacings for a nearer site after a coarser one
+    found a site (slower; the assembler's refine step sets it)."""
     polish_max_passes: int = 20
     polish_soft_fixes: bool = True
     """The polish fix pass also walks the SOFT findings' fix actions. Off: only the HARD findings' (a full

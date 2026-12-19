@@ -20,7 +20,7 @@ from copperlint.solver.place.objective import Objective
 def run_legalise(
     static: BoardStatic, pl: Placement, rt: Routing, **cfg: object
 ) -> tuple[Objective, LegaliseResult]:
-    config = PlaceConfig(**cfg)  # type: ignore[arg-type]
+    config = PlaceConfig(**{"nearest_site": True, **cfg})  # type: ignore[arg-type]
     obj = Objective.create(static, pl, rt, {}, FAB, RULESET, {}, config)
     cons = build_constraints(static, pl, rt, {}, {}, config)
     rec = Recorder(static, config)
@@ -326,3 +326,10 @@ def test_two_runs_of_the_gap_board_give_the_same_poses() -> None:
     a = run_legalise(*_gap_board())[0]
     b = run_legalise(*_gap_board())[0]
     assert [a.pose(i) for i in range(3)] == [b.pose(i) for i in range(3)]
+
+
+def test_without_the_nearest_site_flag_the_first_find_stands() -> None:
+    static, pl, rt = _gap_board()
+    obj, _ = run_legalise(static, pl, rt, nearest_site=False)
+    # the coarse lattice found the far free area; the finer spacings are not asked for a nearer site
+    assert obj.pose(row(static, "B"))[0] >= 40 * MM
