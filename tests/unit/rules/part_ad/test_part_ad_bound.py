@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import random
+from typing import cast
 
 from part_ad_support import BOARDS, WEIGHT, mixed_board, random_move
 from soft_board_builder import MM, prepared
@@ -31,7 +32,7 @@ def test_the_bound_never_exceeds_the_exact_delta() -> None:
             exact = RULE.delta_cost(state, mv).soft
             assert lb <= exact, (make.__name__, step, lb, exact)
             checked += 1
-            if any(sp.fixed is None and set(mv.rows) & sp.member_set for sp in state.specs):
+            if any(sp.fixed is None and set(mv.rows) & sp.member_set for sp in cast(PartState, state).specs):
                 member += 1
             if rng.random() < 0.5:  # walk on, so the states vary (merged and split clusters)
                 state = RULE.apply(state, mv)
