@@ -517,6 +517,17 @@ def _put(doc: dict[str, Any], section: str, entry: dict[str, Any]) -> bool:
     return bool(same)
 
 
+def _free_id(doc: Mapping[str, Any], section: str, base: str) -> str:
+    """``base`` when no entry of the section has it, else ``base_<n>`` with the first free n >= 2."""
+    taken = {str(as_map(e).get("id")) for e in as_list(doc.get(section))}
+    if base not in taken:
+        return base
+    n = 2
+    while f"{base}_{n}" in taken:
+        n += 1
+    return f"{base}_{n}"
+
+
 def _next_id(doc: Mapping[str, Any], section: str, prefix: str) -> str:
     taken = {str(as_map(e).get("id")) for e in as_list(doc.get(section))}
     n = 1
@@ -628,7 +639,7 @@ def waive(inputs: PlannerInputs, request: Mapping[str, Any]) -> dict[str, Any]:
     at = _now()
     digest = hashlib.sha256(keys[0].encode("utf-8")).hexdigest()[:6]
     entry: dict[str, Any] = {
-        "id": f"{rule_id}_{digest}_w",
+        "id": _free_id(doc, "limits", f"{rule_id}_{digest}_w"),
         "rule": rule_id,
         "param": str(src["param"]),
         "value": float(value) if param.unit != "count" else int(value),
@@ -643,7 +654,8 @@ def waive(inputs: PlannerInputs, request: Mapping[str, Any]) -> dict[str, Any]:
         },
         "status": "approved",
     }
-    replaced = _put(doc, "limits", entry)
+    _put(doc, "limits", entry)  # the id is free: a waiver never replaces an entry
+    replaced = False
     ref = f"limits/{entry['id']}"
     _refuse_if_invalid(inputs, doc, ref)
     write_logged(inputs, path, doc, Approval(ref, name, approved_entry_hash(entry), action="waive"), at)
@@ -900,6 +912,7 @@ def undo(inputs: PlannerInputs, refs: Sequence[str], by: object, answered_by: st
         raise ServiceError(exc.code, "; ".join(exc.reasons), http_status=409) from exc
     except ApprovalError as exc:
         raise ServiceError("invalid_arguments", "; ".join(exc.reasons)) from exc
-    if actions:
+    removed = [r for r in dict.fromkeys(refs) if r not in gone]
+    if removed:  # also when the log already says undone and only the file still holds the entry
         write_logged(inputs, path, new, actions, _now())
-    return {"removed": [a.ref for a in actions], "gone": gone, "by": name, "path": str(path)}
+    return {"removed": removed, "gone": gone, "by": name, "path": str(path)}

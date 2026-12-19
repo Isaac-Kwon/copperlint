@@ -272,3 +272,27 @@ def test_undo_is_window_only(win: Window) -> None:
     sig = win.intent.read_bytes()
     assert win.agent_post("/corrections/undo", {"row": row["id"], "by": WHO}).status == 403
     assert win.intent.read_bytes() == sig
+
+
+def test_later_needs_a_person_name_too(win: Window) -> None:
+    rid = _move_until_rows(win)["rows"][0]["id"]
+    for who in ("policy:x", "claude", "x" * 300):
+        r = win.post("/corrections/answer", {"row": rid, "answer": "later", "by": who})
+        assert r.status == 400 and r.json()["error"]["code"] == "invalid_arguments"
+    assert _lines(win, "correction_answer") == []
+
+
+def test_the_answer_lock_is_one_per_session_and_shared_with_undo() -> None:
+    from copperlint.daemon import api
+
+    a, b = api._answer_lock("sess-a"), api._answer_lock("sess-b")  # noqa: SLF001
+    assert a is api._answer_lock("sess-a") and a is not b  # noqa: SLF001
+    with a:  # a stalled board A does not hold up board B
+        assert b.acquire(blocking=False)
+        b.release()
+    import inspect
+
+    assert "_answer_lock(m[" in inspect.getsource(api._correction_undo)  # noqa: SLF001
+    from copperlint.mcp import tools
+
+    assert "answer_lock(s.sid)" in inspect.getsource(tools.t_propose_intent)  # an agent proposal too

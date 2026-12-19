@@ -16,6 +16,8 @@
   copy and rejects the proposal; ``revoke`` turns a policy approval back into a proposal.
 * Every approval and each of these actions is appended to a hash-chained log. ``check_log`` reports a log
   that was cut or edited, and an approved entry that no longer matches what was approved.
+* A person may take back the entries one capture answer wrote (``undo_entries``, window only): the
+  entries leave the file and one ``undo`` record per entry ends their approval.
 
 Pure: nothing here reads or writes files; the caller supplies times and persists the log.
 """
@@ -607,12 +609,20 @@ def undo_entries(
     replaced: list[str] = []
     done: list[LogAction] = []
     gone: list[str] = []
+    finished: list[str] = []  # logged as undone already; only the file still holds them
     for ref in dict.fromkeys(refs):
         e = index.get(ref)
         if e is None:
             gone.append(ref)
             continue
         named = _named(records, ref)
+        if len(named) >= 2 and named[-1].get("action") == "undo" and named[-1].get("approved_by") == by:
+            # a crash after the log line and before the file write: the undo is logged, the entry is still
+            # there. Finish the removal when the entry is still what the click wrote; log nothing again.
+            named = named[:-1]
+            resume = named[-1].get("entry_hash") == approved_entry_hash(e.entry)
+        else:
+            resume = False
         last: Mapping[str, Any] = named[-1] if named else {}
         prov = as_map(e.entry.get("provenance"))
         if (
@@ -628,13 +638,16 @@ def undo_entries(
         if len(named) > 1 and named[-2].get("action", "approve") in _APPROVING:
             replaced.append(f"{ref} replaced an approved entry of the same id")
             continue
-        done.append(Approval(ref, by, approved_entry_hash(e.entry), action="undo"))
+        if resume:
+            finished.append(ref)
+        else:
+            done.append(Approval(ref, by, approved_entry_hash(e.entry), action="undo"))
     if changed:
         raise UndoRefused("entry_changed", changed)
     if replaced:
         raise UndoRefused("replaced_entry", replaced)
-    for a in done:
-        kind, _, eid = a.ref.partition("/")
+    for ref in [a.ref for a in done] + finished:
+        kind, _, eid = ref.partition("/")
         out[kind] = [x for x in as_list(out.get(kind)) if as_map(x).get("id") != eid]
     return out, done, gone
 
