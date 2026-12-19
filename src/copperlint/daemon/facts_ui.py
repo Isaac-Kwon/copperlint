@@ -7,7 +7,7 @@ The board is never written.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -135,7 +135,9 @@ def _new_id(entries: list[Any]) -> str:
     return f"OVR_{n}"
 
 
-def _write(inputs: PlannerInputs, path: Path, doc: Mapping[str, Any], action: Approval, at: str) -> None:
+def _write(
+    inputs: PlannerInputs, path: Path, doc: Mapping[str, Any], action: Approval | Sequence[Approval], at: str
+) -> None:
     """The approval log first, then the intent file (a log line without a changed file is harmless)."""
     log = path.with_suffix(".approvals.jsonl")
     try:
@@ -147,7 +149,10 @@ def _write(inputs: PlannerInputs, path: Path, doc: Mapping[str, Any], action: Ap
                 "intent_refused", "the approval log is damaged, refusing to append: " + "; ".join(problems)
             )
         prev, seq = log_tail(records)
-        lines = "".join(format_log_line(r) for r in log_records(prev, seq, [action], at))
+        lines = "".join(
+            format_log_line(r)
+            for r in log_records(prev, seq, [action] if isinstance(action, Approval) else list(action), at)
+        )
         planner._atomic_write(log, old + lines, inputs.board_path)  # pyright: ignore[reportPrivateUsage]
         planner._atomic_write(path, dumps_intent(doc), inputs.board_path)  # pyright: ignore[reportPrivateUsage]
     except ApprovalError as exc:

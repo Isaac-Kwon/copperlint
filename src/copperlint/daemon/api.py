@@ -1236,6 +1236,40 @@ def _correction_answer_locked(s: DaemonServer, req: Request, m: re.Match[str]) -
     return Response.json(out)
 
 
+def _correction_undo(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    with _ANSWER_LOCK:  # the same lock as the answer: an undo and a click are never interleaved
+        return _correction_undo_locked(s, req, m)
+
+
+def _correction_undo_locked(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    """A person takes back the entries one capture answer wrote (window only, never an agent)."""
+    from copperlint.daemon import intent_ui
+
+    doc = req.json_object()
+    sess = _sess(s, m)
+    by, rid = doc.get("by"), doc.get("row")
+    row = next((r for r in _corrections_of(sess, limit=10**9)["rows"] if r["id"] == rid), None)
+    if row is None:
+        raise ServiceError("not_found", f"no correction row {rid}", http_status=404)
+    ans = row.get("answer") or {}
+    entries = [str(e) for e in ans.get("entries") or ()]
+    if ans.get("answer") not in ("rule_wrong", "special") or not entries or ans.get("refused"):
+        raise ServiceError("nothing_to_undo", f"{rid} has no answer to undo", http_status=409)
+
+    def take_back() -> dict[str, Any]:
+        res = intent_ui.undo(sess.planner_inputs(), entries, by, str(ans.get("by")))
+        if res["removed"]:
+            _wrote_intent(s, m, res["path"])
+        return res
+
+    res = sess.write_intent(take_back)
+    fields: dict[str, Any] = {"row": rid, "by": res["by"], "entries": entries}
+    if res["gone"]:
+        fields["gone"] = res["gone"]
+    sess.note_person("correction_undo", **fields)
+    return Response.json({"row": rid, "by": res["by"], "removed": res["removed"], "gone": res["gone"]})
+
+
 def _intent_allowable(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
     from copperlint.daemon import intent_ui
 
@@ -1651,6 +1685,7 @@ ROUTES: tuple[Route, ...] = (
     _r("POST", S + "/intent/waive", _intent_waive, "window"),
     _r("GET", S + "/corrections", _corrections, "window"),
     _r("POST", S + "/corrections/answer", _correction_answer, "window"),
+    _r("POST", S + "/corrections/undo", _correction_undo, "window"),
     _r("POST", S + "/intent/part", _intent_part, "window"),
     _r("POST", S + "/intent/allow", _intent_allow, "window"),
     _r("POST", S + "/checkpoints/{job}", _checkpoint),
