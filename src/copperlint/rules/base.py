@@ -500,6 +500,16 @@ class ShapingRule(Protocol):
         ...
 
 
+@runtime_checkable
+class BoundedRule(Protocol):
+    """Optional: a SOFT rule that can bound the change of its weighted cost without pricing the move."""
+
+    def soft_lower_bound(self, state: RuleState, move: Move) -> float | None:
+        """A float not above ``delta_cost(state, move).soft`` (bit for bit), or None when there is no
+        bound. It never evaluates the move."""
+        ...
+
+
 def holds_routing(rule: object) -> bool:
     """Optional marker ``holds_routing = True``: the rule's ``delta_cost`` holds copper-dependent findings
     at their start value (copper does not move with a part), so on a routed board a full evaluation of a
