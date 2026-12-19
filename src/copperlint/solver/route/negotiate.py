@@ -9,7 +9,12 @@
 A trace net (``net_meta`` pour mask 0) connects its pins in the given order, each to the tree of the ones
 connected so far. A pour net drops each listed pin to a pour layer through a via. After a connection the
 net keeps its next vias clear of the ones it has (other than on the same cell). ``params[14]`` is the
-longest drop in ``ORTH`` / ``DIAG`` units.
+longest drop in ``ORTH`` / ``DIAG`` units. ``params[15]`` packs the search window margin in cells (low 32
+bits, see ``maze.search``) and the number of rip-up rounds (bits 32 and up): after the legal pass of mode 0,
+each round raises ``hist`` along the ``nearest`` path of every open connection, puts the nets that have one
+first in the order and redoes the legal pass (a net keeps its route when nothing earlier is on it); the
+result with the fewest open connections is the output; the rounds end at the first one that does not
+reduce them.
 """
 
 from __future__ import annotations
@@ -20,7 +25,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from copperlint.solver.route.grid import DIRS, NO_DIR
-from copperlint.solver.route.maze import ROUTED, Found, Space, search
+from copperlint.solver.route.maze import ROUNDS_MAX, ROUTED, WINDOW_MAX, Found, Space, search
 from copperlint.solver.route.obstacles import TT, TV, VT, VV
 
 _MAX_CLASSES: Final = 16
@@ -62,6 +67,9 @@ def route_grid_py(
         or net_ptr.shape != (n_nets + 1,)
         or order.shape != (n_nets,)
         or params.shape != (16,)
+        or not 0 <= int(params[15]) < 1 << 32 + 7
+        or int(params[15]) >> 32 > ROUNDS_MAX
+        or int(params[15]) & 0xFFFFFFFF > WINDOW_MAX
     ):
         return None
     if n_nets and (
@@ -82,6 +90,7 @@ def route_grid_py(
 
     orth, diag, bend45, bend90, via, pres0, growth, hist_add = (int(v) for v in params[:8])
     iterations, exp_search, exp_total, mode, hist_cap, pres_cap, drop_limit = (int(v) for v in params[8:15])
+    window, rounds = int(params[15]) & 0xFFFFFFFF, int(params[15]) >> 32
     per_class = (nl + 1) * n
     # occ_init[0] holds the pre-stamped cells of the layers and the vias
     occ = occ_init[0].copy().reshape(-1)
@@ -103,6 +112,7 @@ def route_grid_py(
         via,
         exp_search,
         drop_limit,
+        window,
     )
     rows: list[list[int]] = access.tolist()
     ptr: list[int] = pin_ptr.tolist()
@@ -226,14 +236,42 @@ def route_grid_py(
                 hist[c] = min(hist[c] + hist_add, hist_cap)
             space.pres = min(space.pres * growth // 1000, pres_cap)
 
-    kept = occ_init[0].copy().reshape(-1)
-    space.occ = memoryview(kept)
-    for net in ordered:
-        mine = prints[net]
-        if mine is None or bool(kept[mine[0]].any()):
-            results[net] = route_net(net, True)
-            mine = footprint(net, results[net])
-        kept[mine[1]] += 1
+    def legal_pass(order_now: list[int], again: set[int]) -> None:
+        """A net not in ``again`` keeps its route when no net before it has a cell of it."""
+        kept = occ_init[0].copy().reshape(-1)
+        space.occ = memoryview(kept)
+        for net in order_now:
+            mine = prints[net]
+            if net in again or mine is None or bool(kept[mine[0]].any()):
+                results[net] = route_net(net, True)
+                mine = footprint(net, results[net])
+                prints[net] = mine
+            kept[mine[1]] += 1
+
+    def open_of(net: int) -> bool:
+        return any(found.status != ROUTED for _pin, found in results[net])
+
+    order_now = ordered
+    legal_pass(order_now, set())
+    open_count = sum(found.status != ROUTED for net in range(n_nets) for _pin, found in results[net])
+    best = (open_count, list(results))
+    if mode == 0:
+        for _round in range(rounds):
+            if not best[0] or (exp_total and used_total >= exp_total):
+                break
+            failed = [net for net in order_now if open_of(net)]
+            for net in failed:
+                cells = {s for _pin, found in results[net] if found.status != ROUTED for s in found.near_path}
+                for s in cells:
+                    hist[s] = min(hist[s] + hist_add, hist_cap)
+            failed_set = set(failed)
+            order_now = failed + [net for net in order_now if net not in failed_set]
+            legal_pass(order_now, failed_set)
+            open_count = sum(found.status != ROUTED for net in range(n_nets) for _pin, found in results[net])
+            if open_count >= best[0]:
+                break  # a round that gains nothing ends the rounds: later ones cost as much
+            best = (open_count, list(results))
+        results = best[1]
 
     out: list[int] = [1, iterations_run, used_total, overused, n_nets]
     for net in range(n_nets):

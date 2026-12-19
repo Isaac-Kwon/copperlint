@@ -224,7 +224,7 @@ def _prepare(
             maze.HIST_CAP,
             maze.PRES_CAP,
             maze.DROP_LIMIT_NM * maze.ORTH // grid.p,
-            0,
+            maze.pack_window(-(-maze.WINDOW_NM // grid.p), maze.RIPUP_ROUNDS),
         ]
         session = Session(static, placement, obs, grid, raster, works, mult, off, idx, params, allow)
     return _Prepared(plan, model, grid, classes, zones, pads, works, costs, iterations, session, notes)

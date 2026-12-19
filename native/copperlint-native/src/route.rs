@@ -74,7 +74,15 @@ struct Params {
     hist_cap: i64,
     pres_cap: i64,
     drop_limit: i64,
+    /// Margin in cells of the first search window (0: the whole board).
+    window: i64,
+    /// Rip-up rounds after the legal pass.
+    rounds: i64,
 }
+
+/// Largest window margin and round count taken.
+const MAX_WINDOW: i64 = 1 << 24;
+const MAX_ROUNDS: i64 = 100;
 
 fn params(p: &[i64]) -> Option<Params> {
     if p.len() != 16 {
@@ -82,6 +90,10 @@ fn params(p: &[i64]) -> Option<Params> {
     }
     let factors = [p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[12], p[13]];
     if factors.iter().any(|v| !(0..=MAX_FACTOR).contains(v)) {
+        return None;
+    }
+    let (window, rounds) = (p[15] & 0xFFFF_FFFF, p[15] >> 32);
+    if p[15] < 0 || window > MAX_WINDOW || rounds > MAX_ROUNDS {
         return None;
     }
     Some(Params {
@@ -100,6 +112,8 @@ fn params(p: &[i64]) -> Option<Params> {
         hist_cap: p[12],
         pres_cap: p[13],
         drop_limit: p[14],
+        window,
+        rounds,
     })
 }
 
@@ -196,6 +210,7 @@ impl Memory {
 /// `(f, h, state or sink, direction)`, smallest first.
 type Queue = BinaryHeap<Reverse<(i64, i64, u32, u8)>>;
 
+#[derive(Clone)]
 struct Found {
     status: i64,
     /// States from a source to the target; empty unless routed.
@@ -203,6 +218,8 @@ struct Found {
     /// State closest to the target when not routed.
     nearest: Option<u32>,
     used: i64,
+    /// States from a source to `nearest` when not routed.
+    near_path: Vec<u32>,
 }
 
 struct Query<'q> {
@@ -215,6 +232,8 @@ struct Query<'q> {
     via_block: &'q [bool],
     legal: bool,
     budget: i64,
+    /// `(x0, x1, y0, y1)`, ends included.
+    bounds: (usize, usize, usize, usize),
 }
 
 struct Grid<'a> {
@@ -239,9 +258,9 @@ fn path_to(memory: &Memory, mut key: u64) -> Vec<u32> {
     out
 }
 
-/// One connection of one class (`maze.search`).
+/// One search inside `q.bounds` (`maze._search`).
 #[allow(clippy::too_many_arguments)]
-fn search(
+fn search_once(
     grid: &Grid<'_>,
     p: &Params,
     pres: i64,
@@ -253,6 +272,7 @@ fn search(
 ) -> Result<Found, TooLarge> {
     let (nx, ny, nl) = (grid.nx, grid.ny, grid.nl);
     let n = nx * ny;
+    let (wx0, wx1, wy0, wy1) = q.bounds;
     let states = (nl * n) as u32;
     let drop = q.pour_mask != 0;
     let limit = if q.budget < 0 { p.exp_search } else { p.exp_search.min(q.budget) };
@@ -291,11 +311,13 @@ fn search(
     }
 
     let mut used = 0;
-    let mut near: Option<(u32, i64)> = None;
+    let mut near: Option<(u32, i64, u64)> = None;
+    let near_path =
+        |near: Option<(u32, i64, u64)>, memory: &Memory| near.map_or_else(Vec::new, |v| path_to(memory, v.2));
     while let Some(Reverse((f, h, s, d))) = queue.pop() {
         if s >= states {
             let path = path_to(memory, u64::from(s - states) * 9 + u64::from(d));
-            return Ok(Found { status: ROUTED, path, nearest: None, used });
+            return Ok(Found { status: ROUTED, path, nearest: None, used, near_path: Vec::new() });
         }
         let g = f - h;
         let key = u64::from(s) * 9 + u64::from(d);
@@ -304,16 +326,28 @@ fn search(
             _ => continue,
         };
         if used >= limit {
-            return Ok(Found { status: BUDGET, path: Vec::new(), nearest: near.map(|v| v.0), used });
+            return Ok(Found {
+                status: BUDGET,
+                path: Vec::new(),
+                nearest: near.map(|v| v.0),
+                used,
+                near_path: near_path(near, memory),
+            });
         }
         used += 1;
-        if near.is_none_or(|(_, best)| h < best) {
-            near = Some((s, h));
+        if near.is_none_or(|(_, best, _)| h < best) {
+            near = Some((s, h, key));
         }
         let (layer, c) = (s as usize / n, s as usize % n);
         if drop {
             if d == NO_DIR && slot.parent != NO_PARENT && q.pour_mask >> layer & 1 != 0 {
-                return Ok(Found { status: ROUTED, path: path_to(memory, key), nearest: None, used });
+                return Ok(Found {
+                    status: ROUTED,
+                    path: path_to(memory, key),
+                    nearest: None,
+                    used,
+                    near_path: Vec::new(),
+                });
             }
         } else if let Some(&g0) = q.targets.get(&s) {
             queue.push(Reverse((g + g0, 0, s + states, d)));
@@ -337,7 +371,7 @@ fn search(
                 }
                 let (dx, dy) = DIRS[nd as usize];
                 let (ax, ay) = (x as i64 + dx, y as i64 + dy);
-                if ax < 0 || ax >= nx as i64 || ay < 0 || ay >= ny as i64 {
+                if ax < wx0 as i64 || ax > wx1 as i64 || ay < wy0 as i64 || ay > wy1 as i64 {
                     continue;
                 }
                 let (ax, ay) = (ax as usize, ay as usize);
@@ -397,7 +431,61 @@ fn search(
             }
         }
     }
-    Ok(Found { status: NO_PATH, path: Vec::new(), nearest: near.map(|v| v.0), used })
+    Ok(Found {
+        status: NO_PATH,
+        path: Vec::new(),
+        nearest: near.map(|v| v.0),
+        used,
+        near_path: near_path(near, memory),
+    })
+}
+
+/// One connection of one class (`maze.search`): a trace connection first searches the box of its sources and
+/// targets grown by the window margin, and doubles the margin while that finds no path, up to the board.
+#[allow(clippy::too_many_arguments)]
+fn search(
+    grid: &Grid<'_>,
+    p: &Params,
+    pres: i64,
+    occ: &[u16],
+    hist: &[i64],
+    q: &mut Query<'_>,
+    memory: &mut Memory,
+    queue: &mut Queue,
+) -> Result<Found, TooLarge> {
+    let (nx, ny) = (grid.nx, grid.ny);
+    let n = nx * ny;
+    let full = (0, nx - 1, 0, ny - 1);
+    let budget = q.budget;
+    if p.window <= 0 || q.pour_mask != 0 || q.targets.is_empty() || q.sources.is_empty() {
+        q.bounds = full;
+        return search_once(grid, p, pres, occ, hist, q, memory, queue);
+    }
+    let (mut bx0, mut bx1, mut by0, mut by1) = (usize::MAX, 0, usize::MAX, 0);
+    for &s in q.sources.keys().chain(q.targets.keys()) {
+        let c = s as usize % n;
+        let (x, y) = (c % nx, c / nx);
+        (bx0, bx1, by0, by1) = (bx0.min(x), bx1.max(x), by0.min(y), by1.max(y));
+    }
+    let mut margin = p.window as usize;
+    let mut used = 0;
+    loop {
+        let bounds = (
+            bx0.saturating_sub(margin),
+            (bx1 + margin).min(nx - 1),
+            by0.saturating_sub(margin),
+            (by1 + margin).min(ny - 1),
+        );
+        q.bounds = bounds;
+        q.budget = if budget < 0 { budget } else { (budget - used).max(0) };
+        let mut found = search_once(grid, p, pres, occ, hist, q, memory, queue)?;
+        used += found.used;
+        if found.status != NO_PATH || bounds == full {
+            found.used = used;
+            return Ok(found);
+        }
+        margin = (margin * 2).min(1 << 30);
+    }
 }
 
 fn add(g: i64, cost: i128) -> Result<i64, TooLarge> {
@@ -513,7 +601,7 @@ impl<'a> Router<'a> {
                 -1
             };
             let (sources, targets) = if pour != 0 { (&goal, &empty) } else { (&tree, &goal) };
-            let query = Query {
+            let mut query = Query {
                 k,
                 owner,
                 sources,
@@ -522,6 +610,7 @@ impl<'a> Router<'a> {
                 via_block: &self.via_block,
                 legal,
                 budget,
+                bounds: (0, 0, 0, 0),
             };
             let found = search(
                 &self.grid,
@@ -529,7 +618,7 @@ impl<'a> Router<'a> {
                 self.pres,
                 &self.occ,
                 &self.hist,
-                &query,
+                &mut query,
                 &mut self.memory,
                 &mut self.queue,
             )?;
@@ -653,6 +742,30 @@ impl<'a> Router<'a> {
         over
     }
 
+    /// The legal pass in `order`: a net not in `again` keeps its route when no net before it has a cell of it.
+    fn legal_pass(
+        &mut self,
+        order: &[usize],
+        again: &[usize],
+        results: &mut [Conns],
+        prints: &mut [Option<Print>],
+    ) -> Result<(), TooLarge> {
+        let cells = self.seen.len();
+        self.occ.copy_from_slice(&self.input.occ_init[..cells]);
+        for &net in order {
+            let keep = !again.contains(&net)
+                && prints[net].as_ref().is_some_and(|m| m.used.iter().all(|&i| self.occ[i] == 0));
+            if !keep {
+                results[net] = self.route_net(net, true)?;
+                prints[net] = Some(self.footprint(net, &results[net]));
+            }
+            for &i in &prints[net].as_ref().expect("every net has a print here").stamp {
+                self.occ[i] = self.occ[i].wrapping_add(1);
+            }
+        }
+        Ok(())
+    }
+
     fn run(mut self) -> Result<Vec<i64>, TooLarge> {
         let input = self.input;
         let n_nets = input.order.len();
@@ -689,22 +802,42 @@ impl<'a> Router<'a> {
             }
         }
 
-        // the legal pass: `occ` now holds the stamps of the nets kept so far
-        self.occ.copy_from_slice(&input.occ_init[..self.seen.len()]);
-        for &net in input.order {
-            let net = net as usize;
-            let keep = prints[net].as_ref().is_some_and(|m| m.used.iter().all(|&i| self.occ[i] == 0));
-            let rerouted;
-            let stamp = if keep {
-                &prints[net].as_ref().expect("kept nets have a print").stamp
-            } else {
-                results[net] = self.route_net(net, true)?;
-                rerouted = self.footprint(net, &results[net]);
-                &rerouted.stamp
-            };
-            for &i in stamp {
-                self.occ[i] = self.occ[i].wrapping_add(1);
+        let mut order: Vec<usize> = input.order.iter().map(|&v| v as usize).collect();
+        self.legal_pass(&order, &[], &mut results, &mut prints)?;
+        let open = |r: &[Conns]| r.iter().flatten().filter(|(_, f)| f.status != ROUTED).count();
+        let mut best_open = open(&results);
+        let mut best = results.clone();
+        if self.p.mode == 0 {
+            for _ in 0..self.p.rounds {
+                if best_open == 0 || (self.p.exp_total != 0 && self.used_total >= self.p.exp_total) {
+                    break;
+                }
+                let failed: Vec<usize> =
+                    order.iter().copied().filter(|&net| results[net].iter().any(|(_, f)| f.status != ROUTED)).collect();
+                for &net in &failed {
+                    let mut cells: Vec<u32> = results[net]
+                        .iter()
+                        .filter(|(_, f)| f.status != ROUTED)
+                        .flat_map(|(_, f)| f.near_path.iter().copied())
+                        .collect();
+                    cells.sort_unstable();
+                    cells.dedup();
+                    for s in cells {
+                        let at = &mut self.hist[s as usize];
+                        *at = (*at + self.p.hist_add).min(self.p.hist_cap);
+                    }
+                }
+                let rest: Vec<usize> = order.iter().copied().filter(|net| !failed.contains(net)).collect();
+                order = failed.iter().copied().chain(rest).collect();
+                self.legal_pass(&order, &failed, &mut results, &mut prints)?;
+                let now = open(&results);
+                if now >= best_open {
+                    break; // a round that gains nothing ends the rounds
+                }
+                best_open = now;
+                best = results.clone();
             }
+            results = best;
         }
 
         let n = input.nx * input.ny;
