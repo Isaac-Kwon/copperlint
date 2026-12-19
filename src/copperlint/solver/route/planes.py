@@ -1,9 +1,10 @@
 """Plane layers of a multi-layer board: which inner copper layer holds which ground or power plane.
 
 Pure and deterministic. Rows come in stack order. Sources, first match wins: an approved ``routing.planes``
-entry (``intent:<id>``), then the board's own zones (``board_zone``: the existing zones of one ground or power net
-cover at least half of the outline on an inner layer), then on four or more copper layers the default stack
-SIG / GND / PWR / SIG (``layer_usage`` when the stack-up marks inner layers ``power``, else ``default``).
+entry (``intent:<id>``), then the board's own zones (``board_zone``: the existing zones of one ground or
+power net cover at least half of the outline on an inner layer), then on four or more copper layers the
+default stack SIG / GND / PWR / SIG (``layer_usage`` when the stack-up marks inner layers ``power``, else
+``default``).
 Fewer than four copper layers give an empty map.
 """
 
@@ -15,8 +16,7 @@ from typing import Any, Final, cast
 
 from copperlint.copper import CopperModel
 from copperlint.core.geometry import area2
-from copperlint.core.model import BoardStatic, Placement, Routing
-from copperlint.core.model import PadKind
+from copperlint.core.model import BoardStatic, PadKind, Placement, Routing
 from copperlint.rules.builtin._mixed import expand_nets
 from copperlint.solver.pour import read_partitions
 
@@ -89,7 +89,7 @@ def build_plane_map(
     *,
     include_proposed: bool = False,
 ) -> tuple[PlaneMap, tuple[str, ...]]:
-    """The plane map and notes. Raises ``ValueError`` when two approved entries give one layer different nets."""
+    """The plane map and notes. ``ValueError`` when two approved entries give one layer different nets."""
     copper = model.layers
     if len(copper) < 4:
         return PlaneMap(), ()
@@ -137,7 +137,9 @@ def build_plane_map(
                 notes.append(f"routing {eid}: plane net {net} is not on the board")
                 continue
             if layer in owner and owner[layer][0] != net:
-                raise ValueError(f"routing entries {owner[layer][1]} and {eid} give plane layer {layer} different nets")
+                raise ValueError(
+                    f"routing entries {owner[layer][1]} and {eid} give plane layer {layer} different nets"
+                )
             owner[layer] = (net, eid)
             role = str(row.get("role") or role_of(net) or GROUND)
             rows[layer] = PlaneRow(layer, net, role, (), f"intent:{eid}")
@@ -151,8 +153,10 @@ def build_plane_map(
                 if z.teardrop or z.net is None or layer not in z.layers or role_of(z.net) is None:
                     continue
                 cover[z.net] = cover.get(z.net, 0) + abs(area2(z.outline))
-            hits = sorted(((n, a) for n, a in cover.items() if a * BOARD_ZONE_SHARE[1] >= total * BOARD_ZONE_SHARE[0]),
-                          key=lambda t: (-t[1], t[0]))
+            hits = sorted(
+                ((n, a) for n, a in cover.items() if a * BOARD_ZONE_SHARE[1] >= total * BOARD_ZONE_SHARE[0]),
+                key=lambda t: (-t[1], t[0]),
+            )
             if hits:
                 net = hits[0][0]
                 rows[layer] = PlaneRow(layer, net, role_of(net) or GROUND, (), "board_zone")
@@ -182,7 +186,7 @@ def build_plane_map(
     if not rows:
         return PlaneMap(), tuple(notes)
 
-    # regions: partner ground nets of an approved two-domain entry ride the ground plane when a partition splits at its boundary
+    # regions: partner nets of an approved two-domain entry ride the ground plane when a partition splits
     out: list[PlaneRow] = []
     parts, _ = read_partitions(static, placement, intent, 0)
     split = [p for p in parts if p.ground_policy == "split_at_boundary"]
@@ -200,7 +204,9 @@ def build_plane_map(
     return PlaneMap(tuple(out)), tuple(notes)
 
 
-def _partner(static: BoardStatic, model: CopperModel, intent: Mapping[str, Any], primary: str, kind: str) -> str | None:
+def _partner(
+    static: BoardStatic, model: CopperModel, intent: Mapping[str, Any], primary: str, kind: str
+) -> str | None:
     """The net of the domain with role ``kind`` in an approved ground_domains entry that holds ``primary``."""
     entries = sorted(
         (_map(e) for e in cast("list[object]", intent.get("ground_domains") or [])),

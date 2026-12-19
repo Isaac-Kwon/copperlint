@@ -17,6 +17,7 @@ from copperlint.intent.dru import DEFAULT_COPPER_NM, DEFAULT_DELTA_T_C, K_EXTERN
 from copperlint.rules.builtin._ipc_width import dec, ipc2221_width_nm
 from copperlint.rules.builtin._mixed import expand_nets
 from copperlint.solver.pour import blocked_layers
+from copperlint.solver.route.planes import PlaneMap, build_plane_map
 from copperlint.solver.wire import WireRules, derive_wire_groups
 
 DEFAULT_VIA: Final = (600_000, 300_000)
@@ -76,6 +77,8 @@ class RoutingPlan:
     via_cost: int
     budget: int
     notes: tuple[str, ...]
+    planes: PlaneMap = field(default_factory=PlaneMap)
+    """Inner plane layers; empty on boards with fewer than four copper layers."""
 
 
 def _map(x: object) -> Mapping[str, Any]:
@@ -169,7 +172,14 @@ def make_plan(
         scope = set(known)
     scope = (scope & known) - set(options.exclude_nets)
 
-    wanted = set(options.layers) or entry_layers or set(copper)
+    planes, plane_notes = build_plane_map(
+        static, placement, routing, intent, facts, model, include_proposed=options.include_proposed
+    )
+    notes.extend(plane_notes)
+    asked = set(options.layers) or entry_layers
+    usage = {s.name: s.usage for s in static.stackup.layers if s.kind == "copper"}
+    keep = {n for n in planes.layers if usage.get(n) == "mixed" or n in asked}
+    wanted = asked or set(copper) - (set(planes.layers) - keep)
     layers = tuple(n for n in copper if n in wanted)
     if not layers:
         raise ValueError("no track layer: none of the named layers is a copper layer of the board")
@@ -208,6 +218,20 @@ def make_plan(
         row = per_net.get(net, {})
         how = str(row.get("method", "auto"))
         assigned = _strs(row.get("layers"))
+        prow = planes.row_for_net(net)
+        if prow is not None and not options.trace_only and how in ("auto", POUR):
+            # a plane net rides its plane; region nets share the layer of their plane
+            if prow.layer in blocked_layers(routing, (prow.layer,)):
+                notes.append(f"net {net}: plane layer {prow.layer} is blocked, so it is routed with tracks")
+                how = TRACE
+            else:
+                pour_on[net] = (prow.layer,)
+                method[net] = POUR
+                continue
+        elif (
+            how == "auto" and planes and net in ground and net not in options.pour and not options.pour_layers
+        ):
+            how = TRACE
         if how == "auto":
             if net in options.pour or net in ground or (net in power and len(copper) >= 4 and assigned):
                 how = POUR
@@ -265,4 +289,5 @@ def make_plan(
         options.via_cost or int(params.get("via_cost", 0)),
         options.budget or int(params.get("budget", 0)),
         tuple(notes),
+        planes,
     )
