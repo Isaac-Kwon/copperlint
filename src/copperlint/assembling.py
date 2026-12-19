@@ -79,7 +79,7 @@ from copperlint.core.model import (
     static_hash,
 )
 from copperlint.core.units import mm_to_nm, nm_to_mm
-from copperlint.intent.assembly import edits, hand, model
+from copperlint.intent.assembly import edits, hand, model, plancheck
 from copperlint.intent.assembly.graph import _net_kinds as ng_net_kinds  # pyright: ignore[reportPrivateUsage]
 from copperlint.intent.assembly.model import Cluster, Plan, PlanError
 from copperlint.intent.assembly.params import DEFAULT as DEFAULT_PARAMS
@@ -112,7 +112,13 @@ from copperlint.solver.assemble.routed import (
     violation_keys,
     with_routed,
 )
-from copperlint.solver.assemble.stage import NoStagingSpace, StageRequest, lift_rows, stage_cluster
+from copperlint.solver.assemble.stage import (
+    NoStagingSpace,
+    StageRequest,
+    layout_rel,
+    lift_rows,
+    stage_cluster,
+)
 from copperlint.solver.assemble.subboard import local_lint, strip_frozen_intent, sub_board
 from copperlint.solver.place.config import PlaceConfig
 from copperlint.solver.place.constraints import CopperItem, copper_contacts, grid_of, mechanical_rows
@@ -412,6 +418,33 @@ def _tree_rows(plan: Plan, c: Cluster) -> set[int]:
         out |= set(d.rows)
         stack += [x for x in (plan.cluster(i) for i in d.children) if x is not None]
     return out
+
+
+def _redo(doc: Mapping[str, Any], cid: str) -> Mapping[str, Any] | None:
+    """``progress.redo[cid]`` (``{how: floor | stage, n}``): a placed cluster a person placed again."""
+    redo = (doc.get("progress") or {}).get("redo")
+    hit = redo.get(cid) if isinstance(redo, Mapping) else None
+    return hit if isinstance(hit, Mapping) else None
+
+
+def _redo_stage(plan: Plan, doc: Mapping[str, Any], c: Cluster) -> bool:
+    """``c`` is, or lies under, a cluster that is staged again in place (``redo`` how ``stage``)."""
+    cur: Cluster | None = c
+    while cur is not None:
+        hit = _redo(doc, cur.id)
+        if hit is not None and hit.get("how") == "stage":
+            return True
+        cur = plan.cluster(cur.parent) if cur.parent else None
+    return False
+
+
+def _layout_waits(plan: Plan, c: Cluster) -> bool:
+    """``c`` takes its layout from a cluster that is not staged yet: the walk passes it over."""
+    lay = c.layout_from
+    if lay is None:
+        return False
+    src = plan.cluster(lay.cluster)
+    return src is not None and src.status == "todo"
 
 
 def _copper_refs(snap: Snapshot, rows: Sequence[int] | set[int] | None = None) -> list[str]:
@@ -759,6 +792,14 @@ class Assembler:
         for cid in [k for k in bodies if k not in by_id]:
             del bodies[cid]
             changed = True
+        redo = prog.get("redo")
+        if isinstance(redo, dict):
+            for cid in [k for k in redo if k not in by_id or by_id[k].status == "skipped"]:
+                del redo[cid]
+                changed = True
+            if not redo:
+                del prog["redo"]
+                changed = True
         grid = grid_of(snap.static, snap.intent)[0]
         for cid in sorted(bodies):
             body = bodies[cid]
@@ -901,10 +942,17 @@ class Assembler:
         # a hand group the person has still to place, the clusters that belong to it and those above it are
         # passed over: the run goes on with everything that does not need it
         back = hand.held_back(plan)
+        # a cluster that takes its layout from another waits until that one is staged (``layout_from``); when
+        # nothing else is left it goes anyway and stages freely
+        wait = {c.id for c in plan.clusters if _layout_waits(plan, c)}
+        passed: Cluster | None = None
         if plan.params.interleave:
             for r in roots:
                 for c in self._post(plan, r):
                     if c.status == "todo" and c.id not in back:
+                        if c.id in wait:
+                            passed = passed or c
+                            continue
                         return "st", c
                 if r.status == "staged" and r.id not in back:
                     return "fl", r
@@ -912,10 +960,15 @@ class Assembler:
             for r in roots:
                 for c in self._post(plan, r):
                     if c.status == "todo" and c.id not in back:
+                        if c.id in wait:
+                            passed = passed or c
+                            continue
                         return "st", c
             for r in roots:
                 if r.status == "staged" and r.id not in back:
                     return "fl", r
+        if passed is not None:
+            return "st", passed
         if self._compact_pending(plan, doc):
             return "co", None
         waiting = set(hand.open_roots(plan))
@@ -1318,6 +1371,16 @@ class Assembler:
         seed_row = snap.static.index.get(c.seed) if c.seed else None
         if seed_row is None or seed_row in used:
             seed_row = kids[0].lead_row if kids else (rows[0] if rows else None)
+        # layout_from: the members that have a counterpart in the source stand as a rigid body, as the
+        # source is (a search restriction: it adds no score term); the others stage freely around it
+        layout, lay_note = self._layout(ctx, c, rows, n)
+        stage_pl = snap.placement
+        if layout is not None:
+            lead_pose = _pose(snap.placement, layout.lead_row)
+            arranged = rigid_poses(lead_pose, layout.rel)  # type: ignore[arg-type]
+            stage_pl = _applied(snap.placement, arranged)
+            kids = [*kids, layout]
+            rows = [r for r in rows if r not in layout.rows]
         card_base = self._card_cluster(ctx, c, rows, kids)
         # gate-neutral staging: a part already on the board is never taken off it (that adds a HARD-OUTLINE
         # finding and the step's HARD gate would roll it back). A seed or a child body on the board builds
@@ -1335,6 +1398,8 @@ class Assembler:
                 stay = sorted(r for r in on if r in rows)
         if self._person_below(ctx, c):  # part of it is a person's and stays: build around it, in place
             at = "in_place"
+        if _redo_stage(plan, ctx.doc, c) and seed_row is not None and seed_row in on:
+            at, stay = "in_place", []  # placed again: its parts are on the board, staged where they stand
         if seed_row is None:
             view = {"phase": "stage", "attempts": n, "local_hard": 0, "members": 0, "kind": "leaf"}
             return _Prepared(step_id, "stage", c.id, ("", "", "", (), ()), {**card_base, "note": "no resolved members"},  # noqa: E501
@@ -1361,7 +1426,7 @@ class Assembler:
         try:
             res = stage_cluster(
                 snap.static,
-                snap.placement,
+                stage_pl,
                 snap.routing,
                 snap.intent,
                 snap.fab,
@@ -1372,6 +1437,11 @@ class Assembler:
             )
         except NoStagingSpace as exc:
             raise AssemblyError("no_staging_space", str(exc)) from exc
+        lay_kept = False
+        if layout is not None:
+            lost = self._layout_kept(res.poses, layout, res.fixed_rows)
+            lay_kept = lost is None
+            lay_note = lost or lay_note
         hard, soft = res.local_key[0], res.local_key[2]
         by_rule = sorted(res.local_by_rule.items(), key=lambda kv: (-kv[1][0], kv[0]))
         local = {
@@ -1402,6 +1472,8 @@ class Assembler:
                 )
                 card["note"] = f"{card.get('note', 'staged')}; stays out of its region: {said}"
                 view["region_left"] = len(left)
+        if lay_note:
+            card["note"] = f"{card['note']}; {lay_note}"[:120] if card.get("note") else lay_note[:120]
         if res.time_capped:
             card["time_capped"] = True
         body_rows = tuple(
@@ -1409,10 +1481,67 @@ class Assembler:
                 set(res.poses) - set(res.fixed_rows) | ({seed_row} if seed_row in res.fixed_rows else set())
             )
         )
+        body: dict[str, Any] = {"lead": seed_row, "frame": list(res.frame)}
+        if layout is not None and lay_kept:  # the copied shape stays exact through the floor
+            body["rigid"] = sorted(snap.static.footprints[r].key for r in layout.rows if r in body_rows)
         return _Prepared(step_id, "stage", c.id, ("", "", "", (), ()), card, view,
                          {r: res.poses[r] for r in res.poses}, rows=body_rows,
-                         time_capped=res.time_capped, body={"lead": seed_row, "frame": list(res.frame)},
+                         time_capped=res.time_capped, body=body,
                          copper=tuple(_copper_refs(snap, [*rows, *(r for k in kids for r in k.rows)])))  # fmt: skip  # noqa: E501
+
+    def _layout(
+        self, ctx: _Ctx, c: Cluster, rows: Sequence[int], n: int
+    ) -> tuple[ChildBody | None, str | None]:
+        """The rigid body ``layout_from`` asks for and a note, or ``(None, note)`` when the cluster stages
+        freely: no source yet or skipped, a retry (attempt 2 and later), fewer than two members with a
+        counterpart that the run may move."""
+        lay = c.layout_from
+        if lay is None:
+            return None, None
+        plan, snap = ctx.plan, ctx.snap
+        if n >= 1:
+            return None, "layout not kept"
+        src = plan.cluster(lay.cluster)
+        if src is None or src.status == "skipped":
+            return None, "layout source skipped: staged freely"
+        if src.status == "todo":
+            return None, "layout source not staged yet: staged freely"
+        pairs = plancheck.layout_pairs(
+            snap.static, sorted(_tree_rows(plan, src)), {"by": lay.by, "offset": lay.offset}
+        )
+        pinned = _pinned_rows(snap) | {
+            i for i, fp in enumerate(snap.static.footprints) if fp.edge_tab is not None
+        }
+        own = set(rows)
+        pl = snap.placement
+        mapped = {
+            s_: t
+            for s_, t in sorted(pairs.items())
+            if t in own and t not in pinned and int(pl.side[s_]) == int(pl.side[t])
+        }
+        if len(mapped) < 2:
+            return None, f"layout not kept: fewer than 2 parts match {lay.cluster}"
+        seed_row = snap.static.index.get(src.seed) if src.seed else None
+        lead_s = seed_row if seed_row in mapped else min(mapped)
+        poses = {s_: _pose(pl, s_) for s_ in mapped}
+        rel_s = layout_rel(lead_s, poses, lay.mirror, lay.rot_deg)
+        rel = {mapped[s_]: v for s_, v in rel_s.items()}
+        lead_t = mapped[lead_s]
+        body_rows = tuple(sorted(rel))
+        note = f"layout from {src.label[:30] or src.id}: {len(body_rows)} of {len(rows)} parts"
+        return ChildBody(f"layout:{c.id}", lead_t, body_rows, rel, dict.fromkeys(body_rows, 0)), note
+
+    @staticmethod
+    def _layout_kept(poses: Mapping[int, Pose], layout: ChildBody, fixed: Sequence[int]) -> str | None:
+        """A note when the staged poses no longer hold the layout's rigid shape (the stage fell back to
+        building in place), else ``None``."""
+        want = rigid_poses(poses[layout.lead_row], layout.rel)  # type: ignore[arg-type]
+        for r in layout.rows:
+            if r in fixed:
+                continue
+            if tuple(poses[r]) != tuple(want[r]):
+                return "layout not kept: the stage changed the shape"
+        return None
 
     @staticmethod
     def _on_board(snap: Snapshot, rows: Sequence[int]) -> set[int]:
@@ -1595,7 +1724,11 @@ class Assembler:
             if at is not None:
                 body, sites = at[0], (at[1],)
         # a done person_inside layout of another body is never pushed aside, not even by an evicting retry
-        pinned_rows = tuple(sorted(_pinned_rows(snap) | (set(ctx.hand_inside) - set(body.rows))))
+        pinned_set = _pinned_rows(snap) | (set(ctx.hand_inside) - set(body.rows))
+        redo = _redo(ctx.doc, c.id)
+        if redo is not None:  # placed again: every part outside this subtree stays where it is
+            pinned_set |= set(range(len(snap.static.footprints))) - _tree_rows(plan, c)
+        pinned_rows = tuple(sorted(pinned_set))
         if not sites and self._person_below(ctx, c):  # part of the body is a person's: only where it stands
             sites = ((int(snap.placement.x[body.lead_row]), int(snap.placement.y[body.lead_row]),
                       int(snap.placement.rot[body.lead_row])),)  # fmt: skip
@@ -1678,6 +1811,9 @@ class Assembler:
                 if cand_found[k.index]:
                     row["new_hard_refs"] = _found_refs(snap, cand_found[k.index], 2)
         card = {**base, "candidates": rows_c[:5]}
+        if redo is not None:
+            card["redo"] = str(redo.get("how"))
+            view["out_of_scope"] = len(snap.static.footprints) - len(_tree_rows(plan, c))
         if regions and not cands:
             sides = {r: int(snap.placement.side[r]) for r in body.rows}
             bb = body_box(Shapes(snap.static), sides, rigid_poses((0, 0, 0), body.rel))
@@ -2322,7 +2458,10 @@ class Assembler:
             self._prep = None
             raise AssemblyError("stale_state", "the board or the plan changed since the card", retryable=True)
         card = self._card_of(ctx)
-        if answer not in card["answers"]:
+        if answer == "restage" and nxt[0] == "fl" and source != "person":
+            raise AssemblyError("invalid_answer", "restage is a person's answer, given in the window")
+        window = ["restage"] if nxt[0] == "fl" and source == "person" else []
+        if answer not in [*card["answers"], *window]:
             raise AssemblyError(
                 "invalid_answer", f"{answer} is not allowed here; one of {', '.join(card['answers'])}"
             )
@@ -2346,6 +2485,11 @@ class Assembler:
             else:
                 prog[{"an": "anchors", "co": "compact", "fi": "fill", "re": "refine"}[phase]] = "skipped"
             out["result"] = "skipped"
+        elif answer == "restage":
+            # no site holds the staged body: drop it and stage the cluster and all under it again
+            assert cl is not None
+            self._restage(ctx, cl, prog, key)
+            out["result"] = "edited"
         elif answer == "let_ai":
             assert cl is not None
             ctx, kept = self._hand_to_ai(ctx, cl)
@@ -2409,6 +2553,20 @@ class Assembler:
         out["card"] = self._card_of(self._load() or ctx)
         return out
 
+    def _restage(self, ctx: _Ctx, c: Cluster, prog: dict[str, Any], key: str) -> None:
+        """The root's staged body goes and its subtree is ``todo`` again (skipped clusters stay skipped)."""
+        sub = self._subtree_of(ctx.plan, c.id)
+        for x in sub:
+            if ctx.plan.cluster(x).status != "skipped":  # type: ignore[union-attr]
+                self._cdoc(ctx.doc, x)["status"] = "todo"
+            prog["bodies"].pop(x, None)
+            prog["attempts"].pop(f"st:{x}", None)
+            prog["local"].pop(x, None)
+        prog["attempts"].pop(key, None)
+        redo = prog.setdefault("redo", {})
+        n = int((_redo(ctx.doc, c.id) or {}).get("n", 0)) + 1
+        redo[c.id] = {"how": "stage", "n": n}
+
     @staticmethod
     def _drop_failures(prog: dict[str, Any], key: str) -> None:
         prog["fails"].pop(key, None)
@@ -2456,7 +2614,7 @@ class Assembler:
             rows = [r for r in prep.rows if r != lead] + [lead]
             rel = make_rel(final, lead, rows)
             frame = _pose(final, lead)
-            rigid_keys: set[str] = set()
+            rigid_keys: set[str] = set((prep.body or {}).get("rigid", ()))
             for ch in c.children:
                 old = prog["bodies"].get(ch)
                 if old is not None and hand.body_kind(prog, ch) == hand.BODY_PERSON:
@@ -2473,6 +2631,16 @@ class Assembler:
             }
             if rigid_keys:
                 prog["bodies"][c.id]["rigid"] = sorted(rigid_keys & set(prog["bodies"][c.id]["rel"]))
+            redone = _redo(ctx.doc, c.id)
+            if redone is not None and redone.get("how") == "stage" and c.parent is not None:
+                # a cluster inside a root, staged again where it stands: it is placed again, its parts
+                # belong to the root's body (rebased to the committed poses), none of its own
+                prog["bodies"].pop(c.id, None)
+                for x in self._subtree_of(plan, c.id):
+                    if x == c.id or plan.cluster(x).status != "skipped":  # type: ignore[union-attr]
+                        self._cdoc(ctx.doc, x)["status"] = "placed"
+                self._rebase(prog, snap, move)
+                self._end_redo(prog, c.id)
         elif prep.phase == "floor":
             assert prep.cid is not None
             cand = prep.candidates[index or 0]
@@ -2480,6 +2648,7 @@ class Assembler:
             prog["local"][prep.cid] = {"hard": int(local[0]), "soft": round(float(local[2]), 2)}
             self._rebase(prog, snap, move, also=(prep.cid,))
             self._cdoc(ctx.doc, prep.cid)["status"] = "placed"
+            self._end_redo(prog, prep.cid)
             stack = list(plan.cluster(prep.cid).children)  # type: ignore[union-attr]
             while stack:
                 cid = stack.pop()
@@ -2493,6 +2662,28 @@ class Assembler:
         else:
             prog[prep.phase] = "done"
             self._rebase(prog, snap, move)
+
+    @staticmethod
+    def _subtree_of(plan: Plan, cid: str) -> list[str]:
+        out: list[str] = []
+        stack = [cid]
+        while stack:
+            x = stack.pop()
+            out.append(x)
+            c = plan.cluster(x)
+            if c is not None:
+                stack += list(c.children)
+        return out
+
+    @staticmethod
+    def _end_redo(prog: dict[str, Any], cid: str) -> None:
+        """The cluster is placed again: its ``progress.redo`` entry goes (and the map with it when empty, so
+        a plan never redone has no key)."""
+        redo = prog.get("redo")
+        if isinstance(redo, dict):
+            redo.pop(cid, None)
+            if not redo:
+                prog.pop("redo", None)
 
     @staticmethod
     def _rebase(

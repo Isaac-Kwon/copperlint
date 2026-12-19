@@ -80,6 +80,8 @@ class _Grp:
     note: str = ""
     placement: str | None = None
     """Own ``placement`` of a plan document's cluster (``None``: inherits; a spec has none)."""
+    layout: dict[str, Any] | None = None
+    """Own ``layout_from`` of a plan document's cluster (normal form), when valid."""
 
 
 @dataclass
@@ -113,6 +115,23 @@ def note_items(note: str) -> list[tuple[str, str]]:
     return out
 
 
+def _layout(v: Any) -> dict[str, Any] | None:
+    if v is None:
+        return None
+    try:
+        return model.layout_form(v, "layout_from")
+    except model.PlanError:
+        return None
+
+
+def layout_pairs(static: BoardStatic, source_rows: Sequence[int], lay: Mapping[str, Any]) -> dict[int, int]:
+    """Source row to counterpart row for a ``layout_from`` (``lay`` in normal form): the same symbol in other
+    sheet instance, or the reference number plus the offset. A part without exactly one counterpart is left
+    out."""
+    by = "offset" if lay.get("by") == "offset" else "sheet"
+    return mirror.counterparts(static, list(source_rows), by=by, offset=int(lay.get("offset") or 0)).pairs
+
+
 def _from_doc(doc: Mapping[str, Any], static: BoardStatic) -> _Plan:
     idx = static.index
     groups: dict[str, _Grp] = {}
@@ -127,6 +146,7 @@ def _from_doc(doc: Mapping[str, Any], static: BoardStatic) -> _Plan:
             region=c.get("region"),
             note=note if isinstance(note, str) else "",
             placement=c.get("placement") if c.get("placement") in model.PLACEMENTS else None,
+            layout=_layout(c.get("layout_from")),
         )
         for m in c.get("members") or ():
             r = idx.get(str(m.get("id"))) if isinstance(m, Mapping) else None  # pyright: ignore[reportUnknownMemberType, reportUnknownArgumentType]
@@ -660,10 +680,18 @@ def check_plan(
     unassigned = sorted((fps[r].ref for r in range(len(fps)) if r not in named), key=natural)
     if unassigned:
         warn["unassigned"] = unassigned
+    for gid in plan.order:  # layout_from: own parts with no counterpart in the source stage freely
+        lay = G[gid].layout
+        if lay is None or lay["cluster"] not in sub:
+            continue
+        mapped = set(layout_pairs(static, sorted(sub[lay["cluster"]]), lay).values())
+        left = [fps[r].ref for r in G[gid].own if r not in mapped]
+        if left:
+            add("layout_unmatched", gid, f"{gid}: {', '.join(left[:4])} not in {lay['cluster']}")
     chains = sorted((chain[gid] for gid in plan.order if not G[gid].children), key=lambda c: (-len(c), c))[:3]
     order = [
         "wide_root", "big_leaf", "big_block", "over_region", "apart", "misplaced", "lone", "deep", "cut>in",
-        "unassigned", "hand_nested",
+        "unassigned", "hand_nested", "layout_unmatched",
     ]  # fmt: skip
     out: dict[str, Any] = {
         "schema": SCHEMA,

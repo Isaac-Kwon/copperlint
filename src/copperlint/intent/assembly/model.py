@@ -113,8 +113,14 @@ CLUSTER_KEYS: Final = (
     "channel",
     "placement",
     "ask_person",
+    "layout_from",
 )
 PLACEMENTS: Final = ("ai", "person", "person_inside")
+LAYOUT_KEYS: Final = ("cluster", "rot_deg", "mirror", "by", "offset")
+LAYOUT_ROTS: Final = (0, 90, 180, 270)
+LAYOUT_MIRRORS: Final = ("none", "x", "y")
+LAYOUT_BY: Final = ("sheet", "offset")
+LAYOUT_OFFSET_MAX: Final = 1000
 MEMBER_KEYS: Final = ("id", "ref", "tie", "via", "reason")
 TIE_LOST_KEYS: Final = ("id", "ref", "tie", "via", "to")
 
@@ -259,6 +265,39 @@ def _validate_region(r: Any, path: str) -> None:
             raise _bad(f"{path}.edge_band.depth_mm", "must be in (0, 100]")
 
 
+def layout_form(v: Any, path: str) -> dict[str, Any]:
+    """The normal form of a ``layout_from`` value: ``{cluster, rot_deg, mirror, by}`` plus ``offset`` when
+    ``by`` is ``offset``. Raises ``PlanError`` on a wrong shape."""
+    obj = _obj(v, path, LAYOUT_KEYS, ("cluster",))
+    out: dict[str, Any] = {"cluster": _str(obj["cluster"], f"{path}.cluster", ID_RE)}
+    rot = obj.get("rot_deg", 0)
+    if isinstance(rot, bool) or not isinstance(rot, int) or rot not in LAYOUT_ROTS:
+        raise _bad(f"{path}.rot_deg", "must be 0, 90, 180 or 270")
+    out["rot_deg"] = rot
+    mirror = obj.get("mirror", "none")
+    if mirror not in LAYOUT_MIRRORS:
+        raise _bad(f"{path}.mirror", "must be none, x or y")
+    out["mirror"] = mirror
+    by = obj.get("by", "sheet")
+    if by not in LAYOUT_BY:
+        raise _bad(f"{path}.by", "must be sheet or offset")
+    out["by"] = by
+    if "offset" in obj and obj["offset"] is not None:
+        off = obj["offset"]
+        if (
+            isinstance(off, bool)
+            or not isinstance(off, int)
+            or not -LAYOUT_OFFSET_MAX <= off <= LAYOUT_OFFSET_MAX
+        ):
+            raise _bad(f"{path}.offset", f"must be an integer in [-{LAYOUT_OFFSET_MAX}, {LAYOUT_OFFSET_MAX}]")
+        if by != "offset":
+            raise _bad(f"{path}.offset", "only with by: offset")
+        out["offset"] = off
+    elif by == "offset":
+        raise _bad(f"{path}.offset", "by: offset needs offset")
+    return out
+
+
 def _depths(parents: Mapping[str, str | None]) -> dict[str, int]:
     out: dict[str, int] = {}
     for cid in parents:
@@ -309,6 +348,7 @@ def validate(doc: Any) -> Params:
     parents: dict[str, str | None] = {}
     owner: dict[str, str] = {}
     own: dict[str, set[str]] = {}
+    layouts: dict[str, tuple[int, dict[str, Any]]] = {}
     for i, c in enumerate(clusters):
         p = f"clusters[{i}]"
         obj = _obj(c, p, CLUSTER_KEYS, ("id", "kind", "members"))
@@ -349,6 +389,8 @@ def validate(doc: Any) -> Params:
             raise _bad(f"{p}.placement", "not a placement (ai, person, person_inside)")
         if "ask_person" in obj and not isinstance(obj["ask_person"], bool):
             raise _bad(f"{p}.ask_person", "must be true or false")
+        if obj.get("layout_from") is not None:
+            layouts[cid] = (i, layout_form(obj["layout_from"], f"{p}.layout_from"))
         if obj.get("single") and not (obj.get("single_reason") or "").strip():
             raise _bad(f"{p}.single_reason", "single needs a reason")
         lost = obj.get("ties_lost") or []
@@ -406,6 +448,8 @@ def validate(doc: Any) -> Params:
                 )
         if depth[cid] > MAX_DEPTH:
             raise _bad(f"{p}.parent", f"nesting deeper than {MAX_DEPTH}")
+        if cid in layouts:
+            _check_layout(cid, layouts, parents, f"{p}.layout_from")
         seed = c.get("seed")
         if seed is None:
             if not children[cid]:
@@ -447,6 +491,36 @@ def validate(doc: Any) -> Params:
     if top.get("plan_hash") is not None:
         _str(top["plan_hash"], "plan_hash", HASH_RE)
     return params
+
+
+def _check_layout(
+    cid: str, layouts: Mapping[str, tuple[int, dict[str, Any]]], parents: Mapping[str, str | None], path: str
+) -> None:
+    """``layout_from`` of ``cid`` names another cluster that is neither above nor below it, and the chain of
+    sources never comes back."""
+    src = layouts[cid][1]["cluster"]
+    if src == cid:
+        raise _bad(f"{path}.cluster", "a cluster cannot take its layout from itself")
+    if src not in parents:
+        raise _bad(f"{path}.cluster", "unknown cluster")
+
+    def above(x: str, top: str) -> bool:
+        cur = parents.get(x)
+        seen = 0
+        while cur is not None and seen <= len(parents):
+            if cur == top:
+                return True
+            cur, seen = parents.get(cur), seen + 1
+        return False
+
+    if above(cid, src) or above(src, cid):
+        raise _bad(f"{path}.cluster", "the source must not be an ancestor or a descendant")
+    cur, seen = src, 0
+    while cur in layouts and seen <= len(layouts):
+        cur = layouts[cur][1]["cluster"]
+        if cur == cid:
+            raise _bad(f"{path}.cluster", "layout_from cycle")
+        seen += 1
 
 
 def _effective_placement(cid: str | None, parents: Mapping[str, str | None], own: Mapping[str, Any]) -> str:
@@ -496,6 +570,15 @@ def plan_hash(doc: Mapping[str, Any]) -> str:
         )
         if c.get("placement") is not None:  # only when present: plans without it keep their hash
             clusters[-1]["placement"] = c["placement"]
+        if c.get("layout_from") is not None:  # only when present, as above
+            lay = layout_form(c["layout_from"], "layout_from")
+            clusters[-1]["layout_from"] = [
+                lay["cluster"],
+                lay["rot_deg"],
+                lay["mirror"],
+                lay["by"],
+                lay.get("offset"),
+            ]
     regions: list[dict[str, Any]] = []
     for r in sorted(doc.get("regions") or [], key=lambda r: r["id"]):
         item: dict[str, Any] = {"id": r["id"], "domain": r.get("domain")}
@@ -686,6 +769,8 @@ def normalize(doc: Mapping[str, Any], static: BoardStatic | None = None) -> dict
         for k in ("pattern", "channel", "placement", "ask_person"):  # written only when set, as above
             if c.get(k) is not None:
                 item_c[k] = c[k]
+        if c.get("layout_from") is not None:
+            item_c["layout_from"] = layout_form(c["layout_from"], "layout_from")
         lost = c.get("ties_lost") or []
         if lost:
             item_c["ties_lost"] = [
@@ -745,6 +830,19 @@ class Member:
 
 
 @dataclass(frozen=True, slots=True)
+class LayoutFrom:
+    """``layout_from`` of a cluster: the source cluster, the rotation (degrees) and mirror (``none``, ``x``,
+    ``y``) of its arrangement, and how the counterparts are found (``sheet``, or ``offset`` reference
+    numbers)."""
+
+    cluster: str
+    rot_deg: int = 0
+    mirror: str = "none"
+    by: str = "sheet"
+    offset: int = 0
+
+
+@dataclass(frozen=True, slots=True)
 class Cluster:
     id: str
     label: str
@@ -769,6 +867,8 @@ class Cluster:
     """Own ``placement`` (``ai``, ``person``, ``person_inside``); ``None`` inherits."""
     ask_person: bool | None = None
     """Own ``ask_person`` (the run stops at this cluster's floor step for a person); ``None`` inherits."""
+    layout_from: LayoutFrom | None = None
+    """Take the arrangement of the members from another cluster (a search restriction, no score term)."""
 
     @property
     def rows(self) -> tuple[int, ...]:
@@ -828,6 +928,13 @@ class Plan:
         if stage == "refine" or row not in self.slack_table:
             return None
         return div_round(self.slack_table[row] * self.params.permille(stage), 1000)
+
+
+def _layout_of(v: Any) -> LayoutFrom | None:
+    if v is None:
+        return None
+    f = layout_form(v, "layout_from")
+    return LayoutFrom(f["cluster"], f["rot_deg"], f["mirror"], f["by"], f.get("offset", 0))
 
 
 def load_plan(
@@ -913,6 +1020,7 @@ def load_plan(
                 channel=c.get("channel"),
                 placement=c.get("placement"),
                 ask_person=c.get("ask_person"),
+                layout_from=_layout_of(c.get("layout_from")),
             )
         )
     clusters.sort(key=lambda c: (c.depth, c.order, c.id))

@@ -7,6 +7,7 @@ Inside the code lengths are int nm, time int ms and multipliers int permille. Th
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any, Final
@@ -50,6 +51,8 @@ PARAM_DOCS: Final[dict[str, str]] = {
     "assemble_min_parts": "(heuristic) movable parts from which the flow offers the assemble stage; a flow "
     "threshold, not part of the plan hash",
     "attach_netlist_glue": "two-pin parts on one seed's signal nets join its leaf (off: they stay out)",
+    "variants": "optional placement-candidate request {n 2..8, strategies [names], route_top_k 0..3}; "
+    "changes no pose, so it is not part of the plan hash",
     "placement": "trusted: parts on the board are kept as found (a leaf whose seed is on the board or held "
     "is built in place; seeds may be taken by position); untrusted: the placement found is random, so every "
     "part that is not locked is staged fresh and no seed is chosen by its position (locked parts still never "
@@ -109,6 +112,9 @@ class Params:
     plans without it keep their bytes and hash."""
     assemble_min_parts: int = 80
     """(heuristic) the flow applies the assemble stage from this many movable parts; not hashed."""
+    variants: tuple[int, tuple[str, ...], int] | None = None
+    """``(n, strategies, route_top_k)`` of the optional ``variants`` request; written when set, never hashed:
+    it changes no pose."""
     old_stage_cap: bool = False
     """The plan file carries ``split.stage_time_cap_s: 30`` and no ``work`` group: the old default that every
     plan written before the work budgets carries, read as the safety stop (``stage_cap_ms``). Not a file
@@ -170,7 +176,12 @@ class Params:
             **({"placement": self.placement} if self.placement != "trusted" else {}),
             "assemble_min_parts": self.assemble_min_parts,
             **({"work": w} if (w := {**self._work(), **self._compact()}) else {}),
+            **({"variants": self._variants_doc()} if self.variants is not None else {}),
         }
+
+    def _variants_doc(self) -> dict[str, Any]:
+        n, strategies, top_k = self.variants or (0, (), 0)
+        return {"n": n, "strategies": list(strategies), "route_top_k": top_k}
 
     def _compact(self) -> dict[str, int]:
         n = self.work_compact_budget
@@ -247,6 +258,23 @@ def _permille(x: float) -> int:
     return div_round(round(x * 1_000_000), 1000)
 
 
+VARIANT_STRATEGIES_MAX: Final = 8
+_STRATEGY_RE: Final = re.compile(r"^[a-z][a-z0-9_]{0,23}$")
+
+
+def _variants(v: Any) -> tuple[int, tuple[str, ...], int]:
+    s = _map(v, "params.variants", ("n", "strategies", "route_top_k"))
+    n = _int(s.get("n", 4), "params.variants.n", 2, 8)
+    top_k = _int(s.get("route_top_k", 2), "params.variants.route_top_k", 0, 3)
+    names = s.get("strategies", [])
+    if not isinstance(names, list) or len(names) > VARIANT_STRATEGIES_MAX:  # pyright: ignore[reportUnknownArgumentType]
+        raise ParamError("params.variants.strategies", f"must be a list of at most {VARIANT_STRATEGIES_MAX}")
+    for i, name in enumerate(names):  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]
+        if not isinstance(name, str) or not _STRATEGY_RE.match(name):
+            raise ParamError(f"params.variants.strategies[{i}]", "must be a strategy name")
+    return n, tuple(names), top_k  # pyright: ignore[reportUnknownArgumentType]
+
+
 def _work_group(top: Mapping[str, Any]) -> bool:
     """The file has a ``work`` group with more than the compact budget (which says nothing about the cap)."""
     w = top.get("work")
@@ -274,6 +302,7 @@ def from_doc(doc: Any, base: Params = DEFAULT) -> Params:
             "placement",
             "assemble_min_parts",
             "work",
+            "variants",
         ),
     )
     p = base
@@ -361,6 +390,8 @@ def from_doc(doc: Any, base: Params = DEFAULT) -> Params:
         p = replace(p, placement=top["placement"])
     if "seed" in top:
         p = replace(p, seed=_int(top["seed"], "params.seed", 0, 2_147_483_647))
+    if "variants" in top:
+        p = replace(p, variants=_variants(top["variants"]))
     # every plan written before the work budgets carries the old 30 s stage cap and no work group: that 30 was
     # the default, not a choice, and it now cuts the steps of a big board (read as the safety stop)
     return replace(p, old_stage_cap=p.split_stage_time_cap_ms == OLD_STAGE_CAP_MS and not _work_group(top))
