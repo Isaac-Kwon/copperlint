@@ -5,6 +5,16 @@ write files. It is deliberately outside the pure packages (``core``, ``rules``, 
 """
 
 from copperlint.render.report import Mark, load_marks, marks_from_report
-from copperlint.render.svg import RenderOptions, focus_crop, render_svg
+from copperlint.render.svg import GhostRoute, HeatGrid, RenderOptions, VariantMarks, focus_crop, render_svg
 
-__all__ = ["Mark", "RenderOptions", "focus_crop", "load_marks", "marks_from_report", "render_svg"]
+__all__ = [
+    "GhostRoute",
+    "HeatGrid",
+    "Mark",
+    "RenderOptions",
+    "VariantMarks",
+    "focus_crop",
+    "load_marks",
+    "marks_from_report",
+    "render_svg",
+]

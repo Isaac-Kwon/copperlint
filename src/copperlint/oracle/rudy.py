@@ -27,6 +27,7 @@ from copperlint.oracle.netclasses import DEFAULT_CLASS, NetClassRules, rules_for
 
 DEFAULT_TILE_NM: Final = 2_000_000
 MAX_TILES_PER_AXIS: Final = 160
+MAX_GRID_TILES: Final = 2000
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,6 +94,47 @@ def rudy(
     tile_nm: int = DEFAULT_TILE_NM,
 ) -> RudyResult:
     """RUDY demand, capacity and overflow of ``placement``. Pure, deterministic, integer arithmetic."""
+    return _run(static, placement, net_classes, plane_nets, tile_nm)[0]
+
+
+def rudy_grid(
+    static: BoardStatic,
+    placement: Placement,
+    *,
+    net_classes: Mapping[str, NetClassRules] | None = None,
+    plane_nets: Collection[str] = (),
+    tile_nm: int = DEFAULT_TILE_NM,
+    max_tiles: int = MAX_GRID_TILES,
+) -> dict[str, Any]:
+    """Per-tile utilisation of ``placement`` for a heat picture.
+
+    Returns ``{tile_mm, grid: [nx, ny], origin_mm: [x, y], peak_utilisation, util_permille}``;
+    ``util_permille`` is row-major (index ``cy * nx + cx``, y growing downwards in the board-local frame),
+    ``floor(1000 * demand / capacity)`` per tile, 0 for tiles that are not scored. The tile is doubled
+    until the grid has at most ``max_tiles`` tiles. Same integers as ``rudy``: pure, deterministic.
+    """
+    tile = max(1, int(tile_nm))
+    while True:
+        res, util, x0, y0 = _run(static, placement, net_classes, plane_nets, tile)
+        if res.nx * res.ny <= max_tiles:
+            break
+        tile = res.tile_nm * 2
+    return {
+        "tile_mm": res.tile_nm / 1_000_000,
+        "grid": [res.nx, res.ny],
+        "origin_mm": [x0 / 1_000_000, y0 / 1_000_000],
+        "peak_utilisation": round(res.peak_utilisation, 4),
+        "util_permille": util,
+    }
+
+
+def _run(
+    static: BoardStatic,
+    placement: Placement,
+    net_classes: Mapping[str, NetClassRules] | None,
+    plane_nets: Collection[str],
+    tile_nm: int,
+) -> tuple[RudyResult, list[int], int, int]:
     classes = dict(net_classes) if net_classes else {DEFAULT_CLASS: NetClassRules()}
     base = rules_for(classes, DEFAULT_CLASS).pitch
     copper = static.stackup.copper_layers or ("F.Cu", "B.Cu")
@@ -171,6 +213,7 @@ def rudy(
     total_demand = total_cap = total_over = over_tiles = scored = 0
     overflows: list[int] = []
     utils: list[Fraction] = []
+    permille = [0] * (nx * ny)
     for cy in range(ny):
         for cx in range(nx):
             tx0, ty0 = x0 + cx * tile, y0 + cy * tile
@@ -190,9 +233,10 @@ def rudy(
             over_tiles += over > 0
             overflows.append(over)
             utils.append(Fraction(d, cap))
+            permille[cy * nx + cx] = d * 1000 // cap
     overflows.sort()
     utils.sort()
-    return RudyResult(
+    result = RudyResult(
         tile_nm=tile,
         nx=nx,
         ny=ny,
@@ -210,3 +254,4 @@ def rudy(
         p95_utilisation=float(_nearest_rank(utils, 95, 100)) if utils else 0.0,
         pads_outside=outside,
     )
+    return result, permille, x0, y0
