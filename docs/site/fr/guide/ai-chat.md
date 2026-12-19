@@ -70,7 +70,7 @@ annulée. Le modèle peut aussi annuler une tâche du placeur.
 | Modèle de décision de l'API NVIDIA | Decisions (`POST /decisions`) | `https://integrate.api.nvidia.com/v1` | `NVIDIA_API_KEY` |
 | Autre serveur de modèle de décision | Decisions (`POST /decisions`) | son URL de base | facultative |
 
-Les services de modèle de décision ne répondent qu'aux étapes de l'assembleur (voir [plus bas](#a-decision-model-for-the-steps)).
+Les services de modèle de décision ne répondent qu'aux étapes de l'assembleur (voir [plus bas](#un-modele-de-decision-pour-les-etapes)).
 
 L'API NVIDIA arrête une réponse à 1024 jetons si la requête ne dit pas autre chose ; le chat y envoie donc
 `max_tokens` : le budget de réponse plus 8192 pour un modèle qui réfléchit. Si un modèle refuse ce nombre, la requête
