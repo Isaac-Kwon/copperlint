@@ -546,45 +546,59 @@ def legalise_row(
     tried = 0
     capped = False
     spare = FULL_COVER_ENUM_LIMIT
-    for strict, spacing in [(t, sp) for t in (True, False) for sp in steps]:
-        reach = max(oline[2] - oline[0], oline[3] - oline[1]) // spacing + 2
-        centre = _centre(cons, x0, y0, oline, row)
-        # every ring up to the board's reach is enumerated (a fine ring spacing on a large board would
-        # otherwise end on the enumeration limit before it has seen the far side of the board)
-        full = (2 * reach + 1) ** 2 * len(rots)
-        base = max_candidates * 40
-        max_enum = base + max(0, min(full - base, spare))
-        spare -= max_enum - base
-        ring_mask = _native_ring_mask(occ, shapes, row, side, rots, oline, strict)
-        if ring_mask is None:
-            k_max = _lattice_reach(max_enum, len(rots), reach)
-            ring_mask = _lattice_ring_mask(
-                occ, shapes, row, side, rots, oline, strict, centre, spacing, k_max
+    centre = _centre(cons, x0, y0, oline, row)
+    for strict in (True, False):
+        # Spacings run coarse to fine, but a find does not end the tier: a finer spacing may hold a nearer
+        # site (a narrow gap the coarse lattice steps over), so it searches only the rings closer than the
+        # best site so far.
+        best: Site | None = None
+        best_d: int = 0
+        for spacing in steps:
+            reach: int = max(oline[2] - oline[0], oline[3] - oline[1]) // spacing + 2
+            if best is not None:
+                reach = min(reach, (best_d - 1) // spacing)
+                if reach < 0:
+                    continue
+            # every ring up to the board's reach is enumerated (a fine ring spacing on a large board would
+            # otherwise end on the enumeration limit before it has seen the far side of the board)
+            full = (2 * reach + 1) ** 2 * len(rots)
+            base = max_candidates * 40
+            max_enum = base + max(0, min(full - base, spare))
+            spare -= max_enum - base
+            ring_mask = _native_ring_mask(occ, shapes, row, side, rots, oline, strict)
+            if ring_mask is None:
+                k_max = _lattice_reach(max_enum, len(rots), reach)
+                ring_mask = _lattice_ring_mask(
+                    occ, shapes, row, side, rots, oline, strict, centre, spacing, k_max
+                )
+            site = search_site(
+                obj,
+                row,
+                centre=centre,
+                rots=rots,
+                spacing=spacing,
+                rings=reach,
+                prefilter=prefilter(strict),
+                ring_mask=_within_tether(cons, row, len(rots), ring_mask),
+                max_checks=max_candidates,
+                max_enum=max_enum,
+                spend=rec.spend,
+                stop=rec.halted,
+                clear={} if stray else None,
+                must_move=stray,
+                shaping_scale=obj.config.shaping_scale,
             )
-        site = search_site(
-            obj,
-            row,
-            centre=centre,
-            rots=rots,
-            spacing=spacing,
-            rings=reach,
-            prefilter=prefilter(strict),
-            ring_mask=_within_tether(cons, row, len(rots), ring_mask),
-            max_checks=max_candidates,
-            max_enum=max_enum,
-            spend=rec.spend,
-            stop=rec.halted,
-            clear={} if stray else None,
-            must_move=stray,
-            shaping_scale=obj.config.shaping_scale,
-        )
-        tried += site.checks
-        capped = capped or site.status == "budget"
-        if site.status in ("found", "spent"):
+            tried += site.checks
+            capped = capped or site.status == "budget"
+            if site.status == "spent":
+                return None
+            if site.status == "found" and site.pose is not None:
+                best = site
+                best_d = max(abs(site.pose[0] - centre[0]), abs(site.pose[1] - centre[1]))
+        if best is not None:
+            site = best
             break
     assert site is not None
-    if site.status == "spent":
-        return None
     if site.pose is None:
         if why is not None:
             why[row] = _no_site_reason(cmin, oline, tried, capped)

@@ -42,10 +42,12 @@ def test_overlapping_square_goes_to_the_nearest_free_grid_point() -> None:
     # A is locked at the origin. B (1 mm square) sits 0.2 mm to its right. The ring spacing is a quarter of
     # the side rounded up to the 0.1 mm grid: 0.3 mm. Free (touching is fine) needs |x| >= 1 or |y| >= 1;
     # the first free point in ring order is ring 3, east column, top row: (0.2 + 0.9, -0.9) = (1.1, -0.9).
+    # The finer spacings then look only at rings closer than that site: the 0.1 mm lattice has (1.0, -0.8),
+    # nearer by 0.1 mm, and that wins.
     static, pl, rt = build([Part("A", MM, MM, 0, 0, locked=True), Part("B", MM, MM, 200_000, 0)])
     obj, res = run_legalise(static, pl, rt)
     b = row(static, "B")
-    assert obj.pose(b)[:2] == (1_100_000, -900_000)
+    assert obj.pose(b)[:2] == (1_000_000, -800_000)
     assert obj.key()[:2] == (0, 0)
     assert obj.pose(row(static, "A"))[:2] == (0, 0)
     assert res.moved == [b] and not res.unplaceable
@@ -263,3 +265,64 @@ def test_reason_prefers_the_candidate_limit_over_failed_checks() -> None:
     assert "candidate limit" in _no_site_reason(cmin, oline, 50, True)
     assert "none lowered" in _no_site_reason(cmin, oline, 50, False)
     assert "fits nowhere" in _no_site_reason(cmin, oline, 0, False)
+
+
+def _gap_board() -> tuple[BoardStatic, Placement, Routing]:
+    # 80 x 10 mm board. Locked L fills x 0..28.3 and locked R x 32.5..40 (full height): the gap between them
+    # is 4.2 mm wide, so a 4 mm part fits only with its centre at x 30.3 .. 30.5 on the 0.1 mm grid. The
+    # coarse 1 mm ring lattice from B's start (29, 5) steps over that window; the 0.5 mm one does not. The
+    # area right of R (x 40..80) is free and wide.
+    outline = Outline(rect(0, 0, 80 * MM, 10 * MM))
+    return build(
+        [
+            Part("L", 28_300_000, 10 * MM, 14_150_000, 5 * MM, locked=True),
+            Part("R", 7_500_000, 10 * MM, 36_250_000, 5 * MM, locked=True),
+            Part("B", 4 * MM, 4 * MM, 29 * MM, 5 * MM),
+        ],
+        outline,
+    )
+
+
+def test_a_narrow_gap_beside_the_row_beats_a_far_free_area() -> None:
+    static, pl, rt = _gap_board()
+    obj, res = run_legalise(static, pl, rt)
+    x = obj.pose(row(static, "B"))[0]
+    assert obj.key()[:2] == (0, 0) and not res.unplaceable
+    assert 30_300_000 <= x <= 30_500_000
+
+
+def test_only_a_far_area_free_is_still_found() -> None:
+    outline = Outline(rect(0, 0, 80 * MM, 10 * MM))
+    static, pl, rt = build(
+        [
+            Part("L", 40 * MM, 10 * MM, 20 * MM, 5 * MM, locked=True),
+            Part("B", 4 * MM, 4 * MM, 19 * MM, 5 * MM),
+        ],
+        outline,
+    )
+    obj, res = run_legalise(static, pl, rt)
+    assert obj.key()[:2] == (0, 0) and not res.unplaceable
+    assert obj.pose(row(static, "B"))[0] >= 42 * MM
+
+
+def test_enumeration_per_call_stays_within_base_plus_full_cover_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[int] = []
+    real = legalise_mod.search_site
+
+    def spy(*a: object, **kw: object) -> object:
+        seen.append(int(kw["max_enum"]))  # type: ignore[call-overload]
+        return real(*a, **kw)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(legalise_mod, "search_site", spy)
+    static, pl, rt = _gap_board()
+    run_legalise(static, pl, rt)
+    base = PlaceConfig().legalise_max_candidates * 40
+    assert seen and sum(m - base for m in seen) <= legalise_mod.FULL_COVER_ENUM_LIMIT
+
+
+def test_two_runs_of_the_gap_board_give_the_same_poses() -> None:
+    a = run_legalise(*_gap_board())[0]
+    b = run_legalise(*_gap_board())[0]
+    assert [a.pose(i) for i in range(3)] == [b.pose(i) for i in range(3)]
