@@ -286,6 +286,22 @@ def test_kinds_unknowns_and_verify_of_an_empty_intent(ctx: Ctx) -> None:
 # ---- proposing ----------------------------------------------------------------------------------------
 
 
+def test_proposing_inside_an_open_transaction_is_refused_until_it_closes(ctx: Ctx, tmp_path: Path) -> None:
+    doc = add_html(ctx, tmp_path)
+    ctx.c.ok("begin", session=ctx.sid, label="t")
+    ctx.c.err(
+        "propose_intent",
+        "transaction_open",
+        session=ctx.sid,
+        entries=[{"section": "limits", "entry": limit_entry(doc)}],
+    )
+    assert not ctx.intent.exists() or "C1_DECAP" not in ctx.intent.read_text(encoding="utf-8")
+    dry = propose(ctx, entries=[{"section": "limits", "entry": limit_entry(doc)}], dry_run=True)
+    assert dry["written"] is False
+    ctx.c.ok("rollback", session=ctx.sid)
+    assert propose(ctx, entries=[{"section": "limits", "entry": limit_entry(doc)}])["written"] is True
+
+
 def test_cited_limit_round_trip_proposed_only(ctx: Ctx, tmp_path: Path) -> None:
     doc = add_html(ctx, tmp_path)
     board_bytes = ctx.board.read_bytes()

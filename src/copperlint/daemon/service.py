@@ -281,6 +281,10 @@ class BoardSessionService(Protocol):
         meanwhile; raises ``transaction_open``, before ``write`` runs, while one is open."""
         ...
 
+    def refuse_open_transaction(self) -> None:
+        """Raise ``transaction_open`` while a transaction is open or waits for a person."""
+        ...
+
     def intent_written(self, path: Path) -> None:
         """The intent file ``path`` was written by the planner tools: adopt it as the session's intent
         file when it had none, read it again and re-lint."""
