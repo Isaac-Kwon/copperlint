@@ -23,7 +23,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final
 
-from copperlint import __version__
+from copperlint import __version__, _native
 from copperlint.copper import CopperModel
 from copperlint.copper.kernels import idist
 from copperlint.core.model import BoardStatic, Placement, Routing, Track, Via
@@ -46,7 +46,7 @@ from copperlint.pouring import _via_rule  # pyright: ignore[reportPrivateUsage]
 from copperlint.rules.engine import lint
 from copperlint.rules.report import body_hash
 from copperlint.solver.pour import POUR_PREFIX, StitchSettings, plan_stitching
-from copperlint.solver.route import KERNEL_VERSION, RouteOptions, RouteResult, route_board
+from copperlint.solver.route import RouteOptions, RouteResult, maze, route_board
 from copperlint.solver.route.joins import Guard, Join, JoinPlan, plan_joins
 from copperlint.solver.route.plan import POUR
 from copperlint.solver.wire import WireRules
@@ -321,6 +321,7 @@ def route_file(
     )
 
     t0 = time.monotonic()
+    native_before = maze.NATIVE_CALLS[0]
     result = route_board(static, placement, routing, intent_doc, fab_doc, facts, rules, options)
     pour_nets = frozenset(n.name for n in result.nets if n.method == POUR)
     joined = plan_joins(
@@ -485,7 +486,7 @@ def route_file(
         "intent_hash": content_hash(intent_body),
         "fab": str(fab_doc.get("name", "none")),
         "seed": options.seed,
-        "kernel_version": KERNEL_VERSION,
+        "kernel_version": _native.KERNEL_VERSION,
         "reproducible": True,
         "params": {
             "pitch_mm": nm_to_mm(result.pitch_nm),
@@ -562,7 +563,7 @@ def route_file(
             "generated_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "wall_s": round(wall, 3),
             "tool": {"name": "copperlint", "version": __version__},
-            "native": False,
+            "native": maze.NATIVE_CALLS[0] > native_before,
             "body_hash": body_hash(body),
         },
         "body": body,

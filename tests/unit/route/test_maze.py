@@ -100,3 +100,31 @@ def test_budget_returns_the_nearest_state() -> None:
 
 
 GOLDEN: tuple[int, ...] = (0, 7, 14, 15, 16)
+
+
+def test_window_doubles_until_the_detour_fits() -> None:
+    blk = [0] * (NL * N)
+    for layer in range(NL):
+        for y in range(1, NY):
+            blk[layer * N + y * NX + 3] = 1  # a wall with its only gap on row 0
+    start, goal = 2 * NX, 2 * NX + 5
+    whole = maze.search(space(blk), 0, 2, {start: 0}, {goal: 0}, 0, set(), False, -1)
+    narrow = space(blk)
+    narrow.window = 1  # rows 1..3 only: no path, so the margin doubles to the whole board
+    got = maze.search(narrow, 0, 2, {start: 0}, {goal: 0}, 0, set(), False, -1)
+    assert whole.status == got.status == maze.ROUTED
+    assert got.path == whole.path
+    assert got.used > whole.used  # the failed window counts too
+    # a budget spent by the failed window is not given back
+    low = maze.search(narrow, 0, 2, {start: 0}, {goal: 0}, 0, set(), False, whole.used)
+    assert low.status == maze.BUDGET
+
+
+def test_open_connection_names_its_nearest_path() -> None:
+    blk = [0] * (NL * N)
+    for layer in range(NL):
+        for y in range(NY):
+            blk[layer * N + y * NX + 3] = 1
+    found = maze.search(space(blk), 0, 2, {2 * NX: 0}, {2 * NX + 5: 0}, 0, set(), False, -1)
+    assert found.status == maze.NO_PATH
+    assert found.near_path[0] == 2 * NX and found.near_path[-1] == found.nearest

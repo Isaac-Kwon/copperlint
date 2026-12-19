@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import heapq
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Final
 
 from copperlint import _native
@@ -32,7 +32,21 @@ POUR_LAYER_MULT: Final = 3000
 DROP_LIMIT_NM: Final = 2_000_000
 """Heuristic: a pour drop is at most this much track."""
 
+WINDOW_NM: Final = 2_000_000
+"""Heuristic: a connection first searches its bounding box grown by this much; it doubles on failure."""
+RIPUP_ROUNDS: Final = 3
+"""Heuristic: rip-up rounds after the legal pass."""
+WINDOW_MAX: Final = 1 << 24
+ROUNDS_MAX: Final = 100
+
 ROUTED, NO_PATH, BUDGET = 0, 1, 2
+NATIVE_CALLS: Final = [0]
+"""Kernel calls the native module answered: a record for the result envelope, not part of the routing."""
+
+
+def pack_window(window_cells: int, rounds: int) -> int:
+    """``params[15]``: search window margin in cells (low 32 bits, 0 = whole board) and rip-up rounds."""
+    return window_cells | rounds << 32
 
 
 @dataclass(slots=True)
@@ -58,6 +72,8 @@ class Space:
     exp_search: int
     drop_limit: int
     """Longest pour drop in ``orth`` / ``diag`` units."""
+    window: int = 0
+    """Margin in cells of the first search window; 0 searches the whole board."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,6 +84,8 @@ class Found:
     nearest: int
     """State closest to the target when not routed, else -1."""
     used: int
+    near_path: tuple[int, ...] = ()
+    """States from a source to ``nearest`` when not routed, else empty."""
 
 
 def search(
@@ -83,7 +101,48 @@ def search(
 ) -> Found:
     """One connection of class ``k``. ``sources`` and ``targets``: state -> ``g0``. ``pour_mask`` != 0: a
     drop to a pour layer (``targets`` is ignored). ``via_block``: cells this net may not put a via on.
-    ``budget``: expansions left, or a negative number for no limit beyond ``exp_search``."""
+    ``budget``: expansions left, or a negative number for no limit beyond ``exp_search``. A trace
+    connection first searches the box of its sources and targets grown by ``sp.window`` cells; when that finds
+    no path the margin doubles, up to the board. Expansions add up over the tries."""
+    nx, ny = sp.nx, sp.ny
+    n = nx * ny
+    full = (0, nx - 1, 0, ny - 1)
+    if sp.window <= 0 or pour_mask != 0 or not targets or not sources:
+        return _search(sp, k, owner, sources, targets, pour_mask, via_block, legal, budget, full)
+    cells = [s % n for s in (*sources, *targets)]
+    bx0, bx1 = min(c % nx for c in cells), max(c % nx for c in cells)
+    by0, by1 = min(c // nx for c in cells), max(c // nx for c in cells)
+    margin = sp.window
+    used = 0
+    while True:
+        bounds = (
+            max(bx0 - margin, 0),
+            min(bx1 + margin, nx - 1),
+            max(by0 - margin, 0),
+            min(by1 + margin, ny - 1),
+        )
+        left = budget if budget < 0 else max(budget - used, 0)
+        found = _search(sp, k, owner, sources, targets, pour_mask, via_block, legal, left, bounds)
+        used += found.used
+        if found.status != NO_PATH or bounds == full:
+            return replace(found, used=used)
+        margin = min(margin * 2, 1 << 30)
+
+
+def _search(
+    sp: Space,
+    k: int,
+    owner: int,
+    sources: Mapping[int, int],
+    targets: Mapping[int, int],
+    pour_mask: int,
+    via_block: set[int],
+    legal: bool,
+    budget: int,
+    bounds: tuple[int, int, int, int],
+) -> Found:
+    """``search`` inside the cells ``bounds = (x0, x1, y0, y1)``, ends included."""
+    wx0, wx1, wy0, wy1 = bounds
     nx, ny, nl = sp.nx, sp.ny, sp.nl
     n = nx * ny
     states = nl * n
@@ -128,8 +187,11 @@ def search(
             out.append(key // 9)
         return tuple(reversed(out))
 
+    def near_path(key: int) -> tuple[int, ...]:
+        return path_to(key) if key >= 0 else ()
+
     used = 0
-    near, near_h = -1, -1
+    near, near_h, near_key = -1, -1, -1
     while queue:
         _f, h, s, d, g = heapq.heappop(queue)
         if s >= states:
@@ -138,10 +200,10 @@ def search(
         if g > best[key]:
             continue
         if used >= limit:
-            return Found(BUDGET, (), near, used)
+            return Found(BUDGET, (), near, used, near_path(near_key))
         used += 1
         if near < 0 or h < near_h:
-            near, near_h = s, h
+            near, near_h, near_key = s, h, key
         layer, c = divmod(s, n)
         if drop:
             if d == NO_DIR and key in parent and pour_mask >> layer & 1:
@@ -164,7 +226,7 @@ def search(
                         bend = sp.bend45 if turn == 1 else sp.bend90
                 dx, dy = DIRS[nd]
                 ax, ay = x + dx, y + dy
-                if ax < 0 or ax >= nx or ay < 0 or ay >= ny:
+                if ax < wx0 or ax > wx1 or ay < wy0 or ay > wy1:
                     continue
                 c2 = ay * nx + ax
                 v = blk[base + c2]
@@ -214,7 +276,7 @@ def search(
                         length[key2] = length.get(key, 0)
                         h2 = h_of(s2)
                         heapq.heappush(queue, (g2 + h2, h2, s2, NO_DIR, g2))
-    return Found(NO_PATH, (), near, used)
+    return Found(NO_PATH, (), near, used, near_path(near_key))
 
 
 def route_grid(*args: Any) -> bytearray | None:
@@ -228,6 +290,7 @@ def route_grid(*args: Any) -> bytearray | None:
         except _native.BAD_ARGUMENT:
             out = None
         if out is not None:
+            NATIVE_CALLS[0] += 1
             return out
 
     return route_grid_py(*args)

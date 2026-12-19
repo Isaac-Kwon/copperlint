@@ -18,6 +18,8 @@ raises `OverflowError` for a number beyond 128 bits). Results are the same eithe
 
 Any change to what a kernel means bumps `KERNEL_VERSION` in `src/lib.rs` and in `src/copperlint/_native.py`.
 
+`route_grid` (version 5) takes the search window margin (cells) and the number of rip-up rounds in `params[15]`: low 32 bits and bits 32 and up. A trace connection searches its bounding box plus the margin, doubling it on failure up to the board; after the legal pass of a mode 0 run, rip-up rounds put open nets first, raise `hist` along their nearest path and repeat the legal pass, keeping the result with the fewest open connections. `route@0` records `kernel_version` (the same with or without the module) and the envelope's `native`.
+
 ## Build (opt-in)
 
 Needs a Rust toolchain (`cargo`) and maturin; maturin is a build tool and is not a dependency of copperlint.
