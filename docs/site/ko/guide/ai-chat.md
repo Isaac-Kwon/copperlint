@@ -63,7 +63,7 @@ legalise 3/5, 42 s`)이 표시되고, 모델은 최종 결과만 받습니다. �
 | NVIDIA API 결정 모델 | Decisions (`POST /decisions`) | `https://integrate.api.nvidia.com/v1` | `NVIDIA_API_KEY` |
 | 기타 결정 모델 서버 | Decisions (`POST /decisions`) | 그 서버의 기본 URL | 선택 |
 
-결정 모델 서비스는 어셈블러 단계에만 응답합니다([아래](#a-decision-model-for-the-steps) 참고).
+결정 모델 서비스는 어셈블러 단계에만 응답합니다([아래](#_7) 참고).
 
 NVIDIA API는 요청에서 따로 지정하지 않으면 응답을 1024토큰에서 자릅니다. 따라서 채팅은 NVIDIA API에 `max_tokens`를 보냅니다.
 이 값은 응답에 허용된 토큰 수에 추론 모델용 8192토큰을 더한 값입니다. 모델이 이 값을 거부하면 8192를 더하지 않은 원래 값으로 한 번 다시 요청합니다.

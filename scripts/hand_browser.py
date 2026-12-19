@@ -3,7 +3,9 @@
 The steps are the browser run of the hand placement acceptance list: the daemon (a real offline board session,
 no fake KiCad) holds the I2C moisture sensor fixture with every part dropped beside the outline and a plan
 whose leaf group is set to ``person``. The window places the parts from the bin, drags, rotates, aligns and
-rows them, then Applies and presses Done. Each step prints PASS or FAIL.
+rows them, then Applies and presses Done. The Assembly tab steps follow: the ask-a-person checkbox on a
+connector, Auto stopping there, the floor ghosts and a ghost click (a preview, nothing applied), and a region
+drag that saves one ``set_region`` op. Each step prints PASS or FAIL.
 
 Usage: py -m uv run python scripts/hand_browser.py [OUT_DIR]   (default: %TEMP%/copperlint-hand)
 Exit code 0 when every step passes, 1 when one fails, 2 when no browser is found.
@@ -47,6 +49,7 @@ shots = _shots()
 Ws = shots.Ws
 BOARD = "i2c-moisture-sensor"
 LEAF = "cl-45bfe24e81"
+OTHER = "cl-4c33ea10f5"  # a connector leaf that keeps the region for the region drag step
 PERSON = "human:ui"
 
 
@@ -222,7 +225,15 @@ def main(argv: list[str]) -> int:
     sess = daemon.get_session("s1")
     proposal = sess.propose_assembly({"start": "proposal", "ops": [FAST_PARAMS]}, "agent:t")
     assert proposal["written"], proposal
-    ops = [{"op": "set", "cluster": LEAF, "fields": {"placement": "person"}}]
+    x0, y0, x1, y1 = sess._outline_bbox_mm()  # pyright: ignore[reportPrivateUsage]
+    w, h = x1 - x0, y1 - y0  # a free rectangular region in the middle of the board, for the region drag step
+    left, right, top, bottom = (round(v, 3) for v in (x0 + w * 0.3, x0 + w * 0.7, y0 + h * 0.3, y0 + h * 0.5))
+    bay = [[left, top], [right, top], [right, bottom], [left, bottom]]
+    ops = [
+        {"op": "set", "cluster": LEAF, "fields": {"placement": "person"}},
+        {"op": "set_region", "region": {"id": "bay", "domain": "digital", "polygon_mm": bay}},
+        {"op": "set", "cluster": OTHER, "fields": {"region": "bay"}},
+    ]
     assert sess.propose_assembly({"ops": ops}, PERSON)["written"]
     shots.api(server, token, "POST", "/api/v1/window", {"session": "s1"})
     link = console.link()
@@ -475,6 +486,128 @@ def steps(run: Run, page: Page, sess: Any, board: Path, board_hash: str) -> None
         page.shot(out, "7-done")
         return ", ".join(saw) or "Done"
 
+    def asm_open() -> str:
+        """The Assembly tab: pick a leaf other than the hand group, tick the ask-a-person box, run Auto."""
+        page.js(
+            "window.__reqs = []; const f = window.fetch; window.fetch = function (u, o) {"
+            " if (o && o.method && o.method !== 'GET')"
+            " window.__reqs.push({m: o.method, u: String(u), b: o.body || ''});"
+            " const q = f.apply(this, arguments);"
+            " q.then(r => { if (!r.ok) r.clone().text().then(t => window.__reqs.push("
+            "{m: 'ERR', u: String(u), b: r.status + ' ' + t.slice(0, 300)})); });"
+            " return q; }"
+        )
+        page.click_id("tab-asm")
+        page.wait("!document.getElementById('p-asm').hidden", "the Assembly tab")
+        page.wait("document.querySelector('#asm-tree [role=treeitem]')", "the cluster tree")
+        leaves = page.js(
+            "[...document.querySelectorAll('#asm-tree [role=treeitem]')]"
+            ".filter(e => !e.hasAttribute('aria-expanded'))"
+            ".map(e => e.id.slice(6))"
+        )
+        todo = [c for c in leaves if not c.startswith(LEAF)]  # not under the hand group
+        assert todo, f"no leaf cluster outside the hand group: {leaves}"
+        state["ask"] = todo[0]
+        page.click_id(f"asm-c-{todo[0]}")
+        page.js(f"document.querySelector('#asm-c-{todo[0]} .asm-id').click()")
+        page.wait("document.getElementById('asm-ask-person')", "the ask-a-person checkbox")
+        page.click_id("asm-ask-person")
+        page.wait(
+            "document.getElementById('asm-ask-person').checked"
+            " && __reqs.some(r => /assembly\\/plan/.test(r.u))",
+            "the checkbox to save",
+        )
+        req = next(r for r in page.js("window.__reqs") if "assembly/plan" in r["u"])
+        body = json.loads(req["b"])
+        assert body["ops"][0]["fields"] == {"ask_person": True}, body
+        doc = sess._assembly().plan_doc()  # pyright: ignore[reportPrivateUsage]
+        cl = next(c for c in doc["clusters"] if c["id"] == todo[0])
+        assert cl.get("ask_person") is True, "the plan did not take ask_person"
+        redo = (
+            f"[...document.querySelectorAll('#asm-c-{todo[0]} button')].find(b => b.textContent === 'Redo')"
+        )
+        if page.js(
+            f"!!({redo})"
+        ):  # a leaf that is already placed is redone, so that Auto reaches its floor step
+            page.js(f"{redo}.click()")
+            page.wait(
+                f"document.querySelector('#asm-c-{todo[0]} .asm-status.todo')", "the leaf to be todo again"
+            )
+        return f"ask_person set on {todo[0]} (op {body['ops'][0]['op']})"
+
+    def asm_auto() -> str:
+        page.wait("document.getElementById('asm-auto-n')", "the Auto box")
+        page.js("document.getElementById('asm-auto-n').value = '1000'")
+        page.click_id("asm-auto")
+        try:
+            page.wait("document.getElementById('asm-needs')", "the needs-a-person alert", 90.0)
+        except TimeoutError as exc:
+            raise TimeoutError(
+                "no needs-a-person alert; card " + str(sess.get_assembly("card", None, None, PERSON))
+            ) from exc
+        page.shot(out, "8-needs")
+        return "Auto stopped at the ask-a-person step"
+
+    def asm_ghosts() -> str:
+        page.click_id("asm-pic")
+        page.wait("document.querySelector('.asm-ghost')", "floor ghosts")
+        n_ghost = page.js("document.querySelectorAll('.asm-ghost').length")
+        rows = page.js("document.querySelectorAll('#asm-cands tbody tr').length")
+        assert n_ghost == rows and n_ghost, f"{n_ghost} ghosts for {rows} candidate rows"
+        page.js("document.querySelector('.asm-ghost').dispatchEvent(new MouseEvent('mouseenter'))")
+        assert page.js("document.querySelectorAll('[data-cand].hl').length") >= 1, "hover did not highlight"
+        page.js("document.querySelector('.asm-ghost').dispatchEvent(new MouseEvent('mouseleave'))")
+        page.shot(out, "9-ghosts")
+        return f"{n_ghost} ghosts, one per candidate row"
+
+    def asm_choose() -> str:
+        before = len(page.js("window.__reqs"))
+        box = page.js(
+            "(() => { const r = document.querySelector('.asm-ghost').getBoundingClientRect();"
+            " return [r.left + r.width / 2, r.top + r.height / 2]; })()"
+        )
+        page.click(*box)
+        page.wait(
+            f"__reqs.slice({before}).some(r => /assembly\\/step/.test(r.u))",
+            "the preview request after a ghost click",
+        )
+        reqs = page.js(f"window.__reqs.slice({before})")
+        assert not any("step/apply" in r["u"] for r in reqs), "a ghost click applied the step"
+        step = next(json.loads(r["b"]) for r in reqs if "assembly/step" in r["u"])
+        assert step.get("answer") == "choose", step
+        page.shot(out, "10-choose")
+        return f"ghost click sent {step.get('answer')} {step.get('index')}, nothing applied"
+
+    def asm_region() -> str:
+        # the picture shows the region of the cluster in focus: focus the connector that owns the free region
+        page.js(
+            f"[...document.querySelectorAll('#asm-c-{OTHER} button')]"
+            ".find(b => b.textContent === 'Show').click()"
+        )
+        page.click_id("asm-region-edit")
+        page.wait("document.querySelector('.asm-region:not(.fixed)')", "a draggable region")
+        doc = sess._assembly().plan_doc()  # pyright: ignore[reportPrivateUsage]
+        before = json.dumps(doc.get("regions"), sort_keys=True)
+        pos = page.js(
+            "(() => { const r = document.querySelector('.asm-region:not(.fixed)');"
+            " const q = r.getBoundingClientRect();"
+            " return [q.left + q.width / 2, q.top + q.height / 2, r.dataset.region]; })()"
+        )
+        n0 = len(page.js("window.__reqs"))
+        page.drag((pos[0], pos[1]), (pos[0] + 40, pos[1] + 30))
+        page.wait(
+            f"__reqs.slice({n0}).some(r => /assembly\\/plan/.test(r.u))", "the plan save after a region drag"
+        )
+        req = next(r for r in page.js(f"window.__reqs.slice({n0})") if "assembly/plan" in r["u"])
+        op = json.loads(req["b"])["ops"][0]
+        assert op["op"] == "set_region" and op["region"]["id"] == pos[2], op
+        assert "expected_plan_hash" in json.loads(req["b"]), "no expected plan hash"
+        page.ws.pump(0.5, page.events)
+        after = json.dumps(sess._assembly().plan_doc().get("regions"), sort_keys=True)  # pyright: ignore[reportPrivateUsage]
+        assert after != before, "the region did not move in the saved plan"
+        page.shot(out, "11-region")
+        return f"region {pos[2]} dragged, one set_region op saved"
+
     def session_copy() -> str:
         assert sha(board) == board_hash, "the board file the session was opened from changed"
         return "the opened board file is byte-identical"
@@ -488,6 +621,12 @@ def steps(run: Run, page: Page, sess: Any, board: Path, board_hash: str) -> None
         run.step("row: all parts in a row", row)
         run.step("apply: preview, Apply, draft cleared", preview_then_apply)
         run.step("done: the group is marked done", done)
+        run.step("assembly: tick ask a person on a leaf", asm_open)
+        if run.results[-1][1]:
+            run.step("assembly: Auto stops with the needs-a-person alert", asm_auto)
+            run.step("assembly: floor ghosts match the candidate rows", asm_ghosts)
+            run.step("assembly: a ghost click previews and applies nothing", asm_choose)
+            run.step("assembly: dragging a region saves set_region", asm_region)
         run.step("offline: the opened board file is untouched", session_copy)
 
 

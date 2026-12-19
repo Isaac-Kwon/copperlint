@@ -97,6 +97,8 @@ export function createApi({ fetchImpl = (...a) => fetch(...a), getCsrf = () => n
     assemblyStepApply: (sid, id, hash) => call("POST", `${S(sid)}/assembly/step/apply`, { preview_id: id, expected_state_hash: hash }),
     fixPreview: (sid, body) => call("POST", `${S(sid)}/fix/preview`, body),
     fixApply: (sid, body) => call("POST", `${S(sid)}/fix/apply`, body),
+    corrections: (sid) => call("GET", `${S(sid)}/corrections`),
+    correctionAnswer: (sid, body) => call("POST", `${S(sid)}/corrections/answer`, body),
     intentWaive: (sid, body) => call("POST", `${S(sid)}/intent/waive`, body),
     intentPart: (sid, body) => call("POST", `${S(sid)}/intent/part`, body),
     intentAllowable: (sid) => call("GET", `${S(sid)}/intent/allowable`),

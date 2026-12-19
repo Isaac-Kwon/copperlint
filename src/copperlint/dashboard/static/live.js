@@ -11,6 +11,7 @@ import { fetchJob, initWhy, noteJob, resetWhy, setWhyReport, whyDetail, whyFlow,
 import { initIntentView, renderIntent } from "./intentview.js";
 import { confirmSend, editingLimits, initPending, renderGovernance, renderPendingCard } from "./pending.js";
 import { initSignoff, openSignoff } from "./signoff.js";
+import { initCapture, reloadCapture, renderCapture } from "./capture.js";
 import { closePartMenu, drawGhosts, initPreview, openAllow, openPartMenu, openWaive, previewFix, previewPlace, previewStep, renderPreviewBar, resetPreview } from "./preview.js";
 import { drawAsmPic, hoverCandidate } from "./asmpic.js";
 import { daemonHostResult, daemonView, settingsRows } from "./toolsview.js";
@@ -1400,6 +1401,7 @@ function renderLog() {
   const stick = root.scrollTop + root.clientHeight >= root.scrollHeight - 30;
   clear(root);
   root.setAttribute("role", "tabpanel");
+  renderCapture(root);
   const line = (at, text, cls = "") => el("div", { class: `logline ${cls}` }, el("time", { text: (at || "").slice(11, 19) }), el("span", { text }));
   if (!S.earlier.length && !S.model.log.length) root.append(el("p", { class: "muted", text: t("log.empty", "Nothing logged yet.") }));
   for (const e of S.earlier) root.append(line(e.t, logEntryLine(e), "earlier"));
@@ -1916,7 +1918,7 @@ function asmPicEnv(width) {
       A.chosen = i;
       A.sig = "";
       renderAsm();
-      previewStep({ answer: "choose", step_id: A.card.step_id, index: i }).catch((e) => toast(errorText(e), true));
+      previewStep({ answer: "choose", step_id: A.card.step_id, index: i, expected_plan_hash: A.card.plan_hash, expected_card: A.card.card_id }).catch((e) => toast(errorText(e), true));
     },
     onRegion: (body) => asmSaveRegion(body),
     onSlack: (cluster, mm) => {
@@ -3042,6 +3044,7 @@ function setTab(name, focus = false) {
     renderAgents();
     S.accountingTimer = setInterval(renderAgents, 10000);
   }
+  if (name === "log") reloadCapture();
   if (name === "chat") refreshChats();
   if (name === "asm") loadAssembly(true).then(renderAsm);
   renderPlan();
@@ -3420,6 +3423,21 @@ export async function start(boot, { fetchImpl } = {}) {
     redraw: () => renderFlow(),
   });
   initWhy({ api, sid, guarded, redrawLog: renderLog, openReview: () => openTool("review_all") });
+  initCapture({
+    api: () => api,
+    sid,
+    name: () => S.name,
+    setName: (n) => {
+      S.name = n;
+      try {
+        localStorage.setItem(NAME_KEY, n);
+      } catch { /* storage may be disabled */ }
+    },
+    toast,
+    errorText,
+    openAllow,
+    refresh: () => schedule("all"),
+  });
   initPreview({
     api: () => api,
     sid,

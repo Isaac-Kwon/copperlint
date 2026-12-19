@@ -69,7 +69,7 @@ annullato. Anche il modello può annullare un job del placer.
 | Modello decisionale dell'API NVIDIA | Decisions (`POST /decisions`) | `https://integrate.api.nvidia.com/v1` | `NVIDIA_API_KEY` |
 | Altro server di modelli decisionali | Decisions (`POST /decisions`) | il suo URL di base | facoltativa |
 
-I servizi di modelli decisionali rispondono solo ai passi dell'assembler (vedi [sotto](#a-decision-model-for-the-steps)).
+I servizi di modelli decisionali rispondono solo ai passi dell'assembler (vedi [sotto](#un-modello-decisionale-per-i-passi)).
 
 L'API NVIDIA ferma una risposta a 1024 token se la richiesta non dice altro, quindi la chat vi invia `max_tokens`: il
 budget della risposta più 8192 per un modello che ragiona. Se un modello rifiuta quel numero, la richiesta parte
