@@ -15,6 +15,7 @@ from copperlint.solver.assemble import policy
 from .asm_cards import SUMMARY, card_set, eval_cards, fill_card, floor_card, stage_card
 
 GOLDEN = Path(__file__).resolve().parents[2] / "golden" / "chat" / "asm_steps.txt"
+GOLDEN_SYSTEM = Path(__file__).resolve().parents[2] / "golden" / "chat" / "asm_system.txt"
 
 
 def _text(card: dict[str, Any], **kw: Any) -> str:
@@ -293,7 +294,7 @@ def test_v3_text_states_the_current_rule() -> None:
     assert "retry only when the run was cut short" in system
     assert "choose retry while retry is offered" not in system
     assert "choose retry while retry is offered" in ap.system_text(style="v2")
-    assert ap.ASM_PROMPT_VERSION == 3 and "v3" in ap.STYLES
+    assert ap.ASM_PROMPT_VERSION == 4 and "v3" in ap.STYLES
 
 
 def test_v3_step_says_whether_the_run_was_cut_short() -> None:
@@ -339,3 +340,34 @@ def test_the_phases_between_floor_and_fill_have_a_menu(phase: str, answers: list
     assert ap.fit(ap.system_text(style=style), ap.render_step(card, SUMMARY, menu, style=style), 8192, 512)[1]
     narrowed = ap.build_menu({**card, "answers": ["skip"]}, style=style)
     assert [m.answer for m in narrowed] == ["skip"]
+
+
+@pytest.mark.parametrize("style", ["v1", "v2", "v3"])
+def test_v4_text_names_the_late_phases(style: str) -> None:
+    system = ap.system_text(style=style)
+    if style == "v1":
+        assert "- anchor (" not in system
+    else:
+        cut = system.index("Answer with one JSON object")
+        for word in ("- anchor (", "compact (", "refine ("):
+            assert system.count(word) == 1
+            assert system.index(word) < cut
+    assert len(ap.system_text("x" * 5000, style=style)) <= ap.SYSTEM_MAX
+    assert "[cut]" in ap.system_text("x" * 5000, style=style)
+
+
+def test_v4_decision_request_carries_the_refine_line() -> None:
+    card = {**fill_card(), "step_id": "re:board:1", "phase": "refine", "answers": ["accept", "retry", "skip"]}
+    menu = ap.build_menu(card)
+    body = ap.render_step(card, SUMMARY, menu)
+    instructions = ap.decision_request(ap.system_text(), body, menu)[0]
+    assert "refine (" in instructions
+    assert instructions.endswith(ap.DECIDE_QUESTION)
+    assert "JSON" not in instructions
+
+
+def test_golden_system() -> None:
+    got = ap.system_text(style="v3") + "\n=====\n" + ap.system_text(style="v2") + "\n"
+    if not GOLDEN_SYSTEM.exists():  # first run writes it; review the diff before committing
+        GOLDEN_SYSTEM.write_text(got, encoding="utf-8", newline="\n")
+    assert got == GOLDEN_SYSTEM.read_text(encoding="utf-8").replace("\r\n", "\n")
