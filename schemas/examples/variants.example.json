@@ -1,0 +1,97 @@
+{
+  "base": {
+    "fab_hash": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "intent_hash": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "kernel_version": "0.2.0",
+    "plan_hash": null,
+    "state_hash": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "dropped": [],
+  "kind": "index",
+  "picked": null,
+  "request": {
+    "mode": null,
+    "n": 2,
+    "route_top_k": 1,
+    "seed": 7,
+    "strategies": [
+      "seed",
+      "rotations"
+    ]
+  },
+  "schema": "copperlint/variants@0",
+  "scope": {
+    "board": true
+  },
+  "set": "vs-dd60db0f88",
+  "variants": [
+    {
+      "id": "va-0407088c63",
+      "label": "A1",
+      "metrics": {
+        "coarse": {
+          "connections": 40,
+          "open": 3
+        },
+        "hpwl_mm": 120.5,
+        "moved": 2,
+        "route": null,
+        "rudy_overflow_tiles": null,
+        "rudy_peak": null,
+        "spread_ratio": 0.8
+      },
+      "moves_hash": "sha256:c543e240c3b7b0a5473e99f681f1209b6e08211434476891cbbfe9f80ac9c11c",
+      "rank": 1,
+      "rank_basis": "coarse",
+      "score": {
+        "by_rule": {
+          "PLACE-SPREAD": [
+            1,
+            0.0,
+            1.5
+          ]
+        },
+        "hard": 0,
+        "hard_mag": 0.0,
+        "soft": 1.5
+      },
+      "seed": 11,
+      "status": "ready",
+      "strategy": "seed"
+    },
+    {
+      "id": "va-65ce314926",
+      "label": "A2",
+      "metrics": {
+        "coarse": {
+          "connections": 40,
+          "open": 4
+        },
+        "hpwl_mm": 120.5,
+        "moved": 2,
+        "route": null,
+        "rudy_overflow_tiles": null,
+        "rudy_peak": null,
+        "spread_ratio": 0.8
+      },
+      "moves_hash": "sha256:b2daa43115ed5eb5e8308243718894ddf5264b153bee34a8bf09f8f07d0b2e9b",
+      "rank": 2,
+      "rank_basis": "coarse",
+      "score": {
+        "by_rule": {
+          "PLACE-SPREAD": [
+            1,
+            0.0,
+            2.5
+          ]
+        },
+        "hard": 0,
+        "hard_mag": 0.0,
+        "soft": 2.5
+      },
+      "seed": 12,
+      "status": "ready",
+      "strategy": "seed"
+    }
+  ]
+}
