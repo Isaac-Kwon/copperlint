@@ -116,6 +116,14 @@ def merge(target: Cells, hit: tuple[Window, Mask], value: int) -> None:
     cur[...] = np.where(mask, new, cur)  # pyright: ignore[reportUnknownMemberType]
 
 
+def stamp(target: Cells, hit: tuple[Window, Mask], value: int) -> None:
+    """Reserve the free cells of ``hit`` in the 2-D ``target`` for net value ``value``; cells already
+    blocked or reserved are left as they are."""
+    (j0, j1, i0, i1), mask = hit
+    cur = target[j0:j1, i0:i1]
+    cur[...] = np.where(mask & (cur == 0), np.uint32(value), cur)  # pyright: ignore[reportUnknownMemberType]
+
+
 @dataclass(slots=True)
 class Raster:
     """``blk[k, l, j, i]`` and ``via_ok[k, j, i]`` for the classes and grid layers."""
