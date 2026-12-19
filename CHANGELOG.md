@@ -4,6 +4,15 @@ User-facing changes per release.
 
 ## Unreleased
 
+### Person controls guide, snapshots and the floor step
+
+- New guide page on the person's controls in the human loop, in English, Korean, Italian, French and German.
+- PNG snapshot rendering waits for the browser when an Edge instance is already running, instead of failing.
+- The Korean AI chat page has a stable anchor for its decision-model step.
+- Proposing intent through the agent tool is refused while a step is open.
+- A repeated click on a special-case answer no longer writes the entry twice.
+- The floor step of the assembler looks for the nearest legal site, which gives a smaller group spread on the 100-part board.
+
 ### Log reasons, ghost clicks and guide links
 
 - The Log tab captures a one-click reason for a decision: the rule is wrong here, a special case, or later.
