@@ -46,8 +46,18 @@ from copperlint.pouring import _via_rule  # pyright: ignore[reportPrivateUsage]
 from copperlint.rules.engine import lint
 from copperlint.rules.report import body_hash
 from copperlint.solver.pour import POUR_PREFIX, StitchSettings, plan_stitching
-from copperlint.solver.route import RouteOptions, RouteResult, maze, route_board
-from copperlint.solver.route.joins import Guard, Join, JoinPlan, plan_joins
+from copperlint.solver.route import KERNEL_VERSION, RouteOptions, RouteResult, maze, route_board
+from copperlint.solver.route.joins import (
+    STARVED,
+    TRACE,
+    Guard,
+    Join,
+    JoinPlan,
+    plan_joins,
+    starved_pads,
+    starved_tracks,
+    via_joins,
+)
 from copperlint.solver.route.plan import POUR
 from copperlint.solver.wire import WireRules
 from copperlint.tools.label_miner import ProjectNets, parse_project
@@ -62,7 +72,7 @@ ROUTE_SCHEMA: Final = "copperlint/route@0"
 LINT_RULES: Final = ("ROUTE-OPEN", "ROUTE-VIA", "TOMBSTONE")
 """Counted before and after; an id this build does not register is left out."""
 DRC_TIMEOUT_S: Final = 600.0
-REPAIR_ROUNDS: Final = 2
+REPAIR_ROUNDS: Final = 3
 """Heuristic: passes that join the pads a refilled pour left apart."""
 NO_RULES: Final = "(version 1)\n"
 
@@ -194,6 +204,37 @@ def _lint_row(
         if str(v.get("rule", "")) == "TOMBSTONE"
     ]
     return row, tomb
+
+
+def _tombstone_after(
+    read: Any,
+    intent: Mapping[str, Any],
+    fab: Mapping[str, Any],
+    facts: Mapping[str, Any],
+    guards: Sequence[Guard],
+    guarded: list[dict[str, Any]],
+    notes: list[str],
+) -> list[dict[str, Any]]:
+    """TOMBSTONE alone on the refilled copy (tracks the repair passes added included). A part over the limit
+    that the guard did not fix (widen / spokes) is recorded as ``unresolved`` in the guard list."""
+    full = default_ruleset()
+    only = replace(full, rules=tuple(r for r in full.rules if r.id == "TOMBSTONE"))
+    body = lint(read.static, read.placement, read.routing, intent, fab, only, facts=facts)["body"]
+    fixed = {g.ref for g in guards if g.action in ("widen", "spokes")}
+    out: list[dict[str, Any]] = []
+    for v in body["violations"]:
+        if str(v.get("rule", "")) != "TOMBSTONE":
+            continue
+        ref = v["refs"][0]
+        out.append({"ref": ref, "ratio": v["measured"]})
+        if ref not in fixed:
+            guarded[:] = [g for g in guarded if g["ref"] != ref or g["action"] != "none"]
+            if not any(g["ref"] == ref for g in guarded):
+                guarded.append({"ref": ref, "ratio_pred": v["measured"], "action": "unresolved"})
+            notes.append(
+                f"{ref}: tombstone ratio {v['measured']:.1f} on the refilled copy, not fixed by the guard"
+            )
+    return out
 
 
 # --------------------------------------------------------------------------- result body
@@ -417,9 +458,12 @@ def route_file(
             # A pour does not reach every pad: tracks of other nets cut it up, and a drop via can land in an
             # island the fill removes. What is still apart after the refill is joined with tracks.
             repaired = 0
-            for _ in range(REPAIR_ROUNDS):
+            for round_no in range(REPAIR_ROUNDS + 1):
                 apart = _open_nets(text, tuple(layered))
                 if not apart:
+                    break
+                if round_no == REPAIR_ROUNDS:
+                    notes.append(f"join loop: {', '.join(apart)} still apart after {REPAIR_ROUNDS} rounds")
                     break
                 now = parse_board(text)
                 more = route_board(
@@ -436,11 +480,54 @@ def route_file(
                 new_tracks = [t for t in more.tracks if t.uuid not in had]
                 new_vias = [v for v in more.vias if v.uuid not in had]
                 if not new_tracks and not new_vias:
-                    break
+                    # the router found nothing: drop a via beside each pad of the smaller pieces instead
+                    pieces = [
+                        pad
+                        for net in apart
+                        for comp in sorted(
+                            CopperModel(now.static, now.placement, now.routing).net(net).pad_components(),
+                            key=lambda c: (-len(c), c),
+                        )[1:]
+                        for pad in comp
+                    ]
+                    new_tracks, new_vias, left = via_joins(
+                        now.static, now.placement, now.routing, rules, pieces, sizes
+                    )
+                    if left:
+                        notes.append(f"join loop: no via position joins pad(s) {', '.join(left)}")
+                    if not new_tracks and not new_vias:
+                        notes.append(f"join loop: no track reaches the pads of {', '.join(apart)}")
+                        break
                 tracks, vias = [*tracks, *new_tracks], [*vias, *new_vias]
                 text, report = again(tracks, vias)
                 text, report, tracks, vias = _prune_dangling(again, text, report, tracks, vias)
                 repaired += 1
+            # A pad KiCad leaves with fewer than two spokes gets a track join (source "starved").
+            now = parse_board(text)
+            starved = starved_pads(
+                CopperModel(now.static, now.placement, now.routing), report, now.static.origin, tuple(layered)
+            )
+            if starved:
+                extra, left = starved_tracks(now.static, now.placement, now.routing, rules, starved)
+                if extra:
+                    tracks = [*tracks, *extra]
+                    text, report = again(tracks, vias)
+                    text, report, tracks, vias = _prune_dangling(again, text, report, tracks, vias)
+                    names = {
+                        f"{now.static.footprints[r.fp].ref}.{now.static.footprints[r.fp].pads[r.pad].number}"
+                        for r in starved
+                    }
+                    joined = replace(
+                        joined,
+                        joins=tuple(
+                            replace(j, join=TRACE, source=STARVED, spoke_width=None, gap=None)
+                            if j.pad in names and j.pad not in left
+                            else j
+                            for j in joined.joins
+                        ),
+                    )
+                if left:
+                    notes.append(f"starved thermal pad(s) no track reaches: {', '.join(left)}")
             after_drc = dict(report)
             if pruned_vias or pruned_tracks:
                 notes.append(
@@ -547,14 +634,16 @@ def route_file(
             raise PipelineError(str(exc)) from exc
         body["drc"] = drc_delta(before, after, new)
         body["drc"]["kicad_version"] = str(after.get("kicad_version", ""))
+    if cli is not None:
+        body["tombstone"]["after"] = _tombstone_after(
+            read_after, intent_doc, fab_doc, facts_after, joined.guards, body["tombstone"]["guarded"], notes
+        )
     if lint_after:
         body["lint_before"] = _lint_row(static, placement, routing, intent_doc, fab_doc, facts)[0]
-        row, tomb = _lint_row(
+        row, _tomb = _lint_row(
             read_after.static, read_after.placement, read_after.routing, intent_doc, fab_doc, facts_after
         )
         body["lint_after"] = row
-        if cli is not None:
-            body["tombstone"]["after"] = tomb
     body["notes"] = list(dict.fromkeys(notes))
 
     doc: dict[str, Any] = {
