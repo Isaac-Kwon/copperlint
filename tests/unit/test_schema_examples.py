@@ -24,6 +24,7 @@ KINDS = (
     "assembly",
     "route",
     "variants",
+    "placement-map",
 )
 
 
