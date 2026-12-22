@@ -70,7 +70,7 @@ some of the nets. The kernel walls a net off its ``wall_*`` cells except its own
 ``price_*`` cells, retries a connection with no path once with its walls as prices, and reads gate masks
 only on zones whose crossing weight is not 0.
 
-Who gives way where the zones leave a conflict (``yield_by_speed``, spec zone routing section 9): each net
+Who gives way where the zones leave a conflict (``yield_by_speed``): each net
 gets a yield factor in thousandths from its yield rank (``_signal.yield_ranked``: the speed rank, with crystal
 nets and nets the intent claims analog at 0 whatever their speed) and the order, by its position in the
 order: 2000, 1500, 1000, 500 (heuristic). ``analog_first`` (default) puts slow, medium, fast digital nets,
@@ -144,7 +144,7 @@ SHARED_TOL: Final = pcr.SHARED_TOL
 MODE_CODE: Final = {"cost": 1, "wall": 2}
 """Mode word of the ``ZONES`` section."""
 ZONES_TAG: Final = 4
-"""Tag of the ``ZONES`` aux section (spec zone routing §8)."""
+"""Tag of the ``ZONES`` aux section."""
 YIELD_TAG: Final = 5
 """Tag of the ``NET_YIELD`` aux section."""
 CROSS_TAG: Final = 7

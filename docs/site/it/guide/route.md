@@ -1,5 +1,5 @@
 ---
-translates: d683ad66abcf
+translates: c984f0111493
 ---
 
 # Routing di una copia
@@ -156,7 +156,8 @@ mai.
 Con `--zones wall`, quando le celle sovrautilizzate smettono di diminuire, un net murato che può cedere e il cui
 percorso ha occupato celle sovrautilizzate sul suo muro o accanto per più di tre iterazioni di fila viene
 instradato attraverso i suoi muri (il primo nell'ordine; a parità, il più tardo
-nel piano). Un net murato rimasto con una connessione aperta viene instradato ancora una volta senza le sue zone. Il
+nel piano). Un net murato rimasto con una connessione aperta viene instradato ancora una volta senza le sue zone, salvo con `--yield off` (questo passo appartiene alla cessione di precedenza; la
+ricerca con le sue zone, descritta sopra, gira comunque, qualunque sia `--yield`). Il
 risultato elenca tali connessioni sotto `partition_zones.relaxed` con la causa `yield` o `unzoned`, e
 `partition_zones.per_net` le conta per net con il rango del net, il suo fattore e il motivo di quel rango;
 `params.costs` contiene il fattore di ogni rango. L'ordine agisce solo quando viene costruita una zona.
@@ -230,8 +231,9 @@ Il file dei risultati elenca anche, sotto `needs_sim`, i tratti accoppiati che `
 | `--verify-drc` | confronta il DRC di input e copia |
 | `--lint` | analizza prima e dopo il routing |
 | `--pitch MM` | passo della griglia, almeno 0.05 (predefinito: dalle regole) |
-| `--budget N` | limite alle espansioni di ricerca (predefinito: nessuno) |
-| `--seed N` | registrato solo nel risultato; non cambia il routing |
+| `--lns` | cerca i net aperti con una ricerca a grande vicinato e rilancia il kernel sul rame che il controllo esatto rifiuta (predefinito: spento) |
+| `--units N`, `--budget N` | limite alle unità di lavoro (espansioni di ricerca), ripartito tra le fasi del router; i due nomi sono la stessa opzione (predefinito: nessuno) |
+| `--seed N` | seme della ricerca a grande vicinato, quindi agisce solo con `--lns`; registrato anche nel risultato |
 | `--fab NAME`, `--intent PATH` | profilo del produttore e intent di progetto |
 | `--result PATH` | file dei risultati |
 | `--overwrite-copy` | sostituisce una copia di output esistente |

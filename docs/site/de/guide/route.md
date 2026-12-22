@@ -1,5 +1,5 @@
 ---
-translates: d683ad66abcf
+translates: c984f0111493
 ---
 
 # Eine Kopie routen
@@ -157,7 +157,8 @@ Mit `--zones wall` wird, wenn die überbelegten Zellen nicht mehr weniger werden
 darf und dessen Weg mehr als drei Iterationen in Folge überbelegte Zellen auf oder neben seiner Wand belegt hat,
 durch seine Wände geroutet (das in der Reihenfolge vorderste;
 bei Gleichstand das im Plan spätere). Ein ummauertes Netz mit einer offenen Verbindung wird noch einmal ohne seine
-Zonen geroutet. Das Ergebnis listet solche Verbindungen unter `partition_zones.relaxed` mit der Ursache `yield` oder
+Zonen geroutet, außer bei `--yield off` (dieser Schritt gehört zum Nachgeben; die oben beschriebene Suche mit den
+Zonen läuft unabhängig von `--yield`). Das Ergebnis listet solche Verbindungen unter `partition_zones.relaxed` mit der Ursache `yield` oder
 `unzoned`, und `partition_zones.per_net` zählt sie pro Netz mit dem Rang des Netzes, seinem Faktor und dem Grund für
 den Rang; `params.costs` enthält den Faktor jedes Rangs. Die Reihenfolge wirkt nur, wenn eine Zone gebaut wird.
 
@@ -234,8 +235,9 @@ Die Ergebnisdatei listet außerdem unter `needs_sim` die gekoppelten Abschnitte,
 | `--verify-drc` | DRC von Eingabe und Kopie vergleichen |
 | `--lint` | vor und nach dem Routing prüfen |
 | `--pitch MM` | Rasterabstand, mindestens 0.05 (Standard: aus den Regeln) |
-| `--budget N` | Obergrenze für Suchexpansionen (Standard: keine) |
-| `--seed N` | nur im Ergebnis vermerkt; ändert das Routing nicht |
+| `--lns` | sucht die offenen Netze mit einer Large-Neighbourhood-Suche und lässt den Kernel erneut auf Kupfer laufen, das die exakte Prüfung ablehnt (Standard: aus) |
+| `--units N`, `--budget N` | Obergrenze für Arbeitseinheiten (Suchexpansionen), auf die Router-Stufen verteilt; beide Namen sind dieselbe Option (Standard: keine) |
+| `--seed N` | Startwert der Large-Neighbourhood-Suche, wirkt also nur mit `--lns`; wird auch im Ergebnis vermerkt |
 | `--fab NAME`, `--intent PATH` | Fertigungsprofil und Design-Intent |
 | `--result PATH` | Ergebnisdatei |
 | `--overwrite-copy` | eine vorhandene Ausgabe-Kopie ersetzen |

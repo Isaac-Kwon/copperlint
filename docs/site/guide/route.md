@@ -146,7 +146,8 @@ commits the nets that never give way first within their group.
 With `--zones wall`, when the overused cells stop going down, a walled net that may give way and whose route has
 held overused cells on or next to its wall for more than three iterations in a row is routed through its walls (the
 one first in the order; on a tie the later one in the plan).
-A walled net left with an open connection is routed once more without its zones. The result lists such
+A walled net left with an open connection is routed once more without its zones, unless `--yield off` is set (that
+step belongs to the yield step; the search with its zones, described above, runs whatever `--yield` says). The result lists such
 connections under `partition_zones.relaxed` with the cause `yield` or `unzoned`, and `partition_zones.per_net`
 counts them per net with the net's rank, its factor and why it has that rank; `params.costs` holds the factor of
 each rank. The order acts only when a zone is built.
@@ -219,8 +220,9 @@ exit code of 0 does not mean that every net is routed**: check the summary or th
 | `--verify-drc` | compare the DRC of input and copy |
 | `--lint` | lint before and after |
 | `--pitch MM` | grid pitch, at least 0.05 (default: from the rules) |
-| `--budget N` | cap on search expansions (default: none) |
-| `--seed N` | recorded in the result only; it does not change the routing |
+| `--lns` | search the open nets with a large-neighbourhood search and run the kernel again on copper the exact check refuses (default: off) |
+| `--units N`, `--budget N` | cap on work units (search expansions), shared out over the router stages; the two names are one option (default: none) |
+| `--seed N` | seeds the large-neighbourhood search, so it matters only with `--lns`; it is also recorded in the result |
 | `--fab NAME`, `--intent PATH` | fab profile and design intent |
 | `--result PATH` | result file |
 | `--overwrite-copy` | replace an existing output copy |
