@@ -274,6 +274,17 @@ def test_undo_is_window_only(win: Window) -> None:
     assert win.intent.read_bytes() == sig
 
 
+def test_the_token_does_not_read_person_moves_from_the_log(win: Window) -> None:
+    rid = _move_until_rows(win)["rows"][0]["id"]
+    assert win.post("/corrections/answer", {"row": rid, "answer": "later", "by": WHO}).status == 200
+    seen = {e["event"] for e in win.get("/log").json()["events"]}
+    assert {"person_move", "correction_answer"} <= seen  # the window sees them
+    got = win.run.request("GET", win.url("/log"))  # the daemon token alone
+    assert got.status == 200
+    kinds = {e["event"] for e in got.json()["events"]}
+    assert kinds and not kinds & {"person_move", "correction_answer"}
+
+
 def test_later_needs_a_person_name_too(win: Window) -> None:
     rid = _move_until_rows(win)["rows"][0]["id"]
     for who in ("policy:x", "claude", "x" * 300):
