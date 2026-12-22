@@ -11,6 +11,7 @@ from copperlint.core.model import BoardStatic
 from copperlint.rules.base import RuleContext
 from copperlint.rules.builtin._intent import approved, as_map
 from copperlint.rules.builtin._prox import as_list
+from copperlint.rules.builtin._signal import record_scope
 
 # Names of nets that carry fast edges: clocks, USB, Ethernet, MIPI, SD / QSPI, LVDS. Provisional.
 _HS_NAME = re.compile(
@@ -21,9 +22,12 @@ _HS_NAME = re.compile(
 _HS_CLASSES = frozenset({"high_speed", "clock"})
 
 
-def hs_scope(static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext) -> list[str]:
-    """Scope nets, sorted: signal nets with a fast-signal name, facts diff-pair candidates, and the nets of
-    approved intent classes of kind high_speed or clock (and approved intent pairs)."""
+def hs_scope(
+    static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext, max_rise_ps: float
+) -> list[str]:
+    """Scope nets, sorted: signal nets with a fast-signal name, facts diff-pair candidates, the nets of
+    approved intent classes of kind high_speed or clock (and approved intent pairs), and the nets an approved
+    ``net_signals`` record gives an edge of at most ``max_rise_ps``."""
     names = {n.name for n in static.nets}
     kinds = {str(n.get("name")): str(n.get("kind")) for n in as_list(ctx.facts.get("nets"))}
     chosen = {n for n in names if _HS_NAME.search(n)}
@@ -35,4 +39,5 @@ def hs_scope(static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext) -
             chosen.update(str(x) for x in as_list(entry.get("nets")) if str(x) in names)
     for entry in approved(intent, "diff_pairs"):
         chosen.update(x for x in (str(entry.get("p")), str(entry.get("n"))) if x in names)
+    chosen |= record_scope(static, intent, ctx, max_rise_ps)
     return sorted(n for n in chosen if kinds.get(n, "signal") == "signal")

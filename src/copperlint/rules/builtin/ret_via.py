@@ -27,6 +27,7 @@ from copperlint.core.units import mm_to_nm, nm_to_mm
 from copperlint.rules.base import FixAction, Limit, Param, Priority, RuleContext, Tier, Violation
 from copperlint.rules.builtin import _return_common as rc
 from copperlint.rules.builtin._routing_only import RoutingOnly
+from copperlint.rules.builtin._signal import SCOPE_MAX_RISE_PARAM, record_scope
 from copperlint.rules.params import net_key, with_overrides
 from copperlint.rules.registry import REGISTRY
 
@@ -74,6 +75,7 @@ PARAMS: Mapping[str, Param] = {
         "candidates and nets with a clock / SPI / serial-converter name; all_signals adds every signal net",
         choices=("classified", "all_signals"),
     ),
+    "scope_max_rise_ps": SCOPE_MAX_RISE_PARAM,
 }
 
 
@@ -124,7 +126,12 @@ def _analyse(
     outer = ctx
     ctx = with_overrides(ctx, static, intent, PARAMS)
     plane = rc.plane_nets(ctx, static)
-    scope = rc.scope_nets(static, intent, ctx, plane, str(ctx.param("scope", PARAMS)))
+    scope = sorted(
+        {
+            *rc.scope_nets(static, intent, ctx, plane, str(ctx.param("scope", PARAMS))),
+            *(record_scope(static, intent, ctx, float(ctx.param("scope_max_rise_ps", PARAMS))) - plane),
+        }
+    )
     if not scope:
         outer.not_applicable("no high-speed, clock or converter signal nets to judge")
         return None
@@ -241,7 +248,7 @@ def cases(
 class RetVia(RoutingOnly):
     id = RULE_ID
     tier: Tier = "SOFT"
-    version = 1
+    version = 2
     default_priority: Priority | None = Priority.P2
     params: Mapping[str, Param] = PARAMS
     needs: frozenset[str] = frozenset({"tracks", "vias", "zones"})

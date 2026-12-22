@@ -31,7 +31,7 @@ from decimal import Decimal
 from typing import Any, Final
 
 from copperlint.core.model import BoardStatic
-from copperlint.rules.base import RuleContext
+from copperlint.rules.base import Param, RuleContext
 from copperlint.rules.builtin._clock import read_clocks
 from copperlint.rules.builtin._intent import approved, as_map
 from copperlint.rules.builtin._mixed import (
@@ -385,6 +385,40 @@ def _ranked(
         else:
             out[name] = (1, "default")
     return out
+
+
+SCOPE_MAX_RISE_PARAM: Final = Param(
+    10000,
+    "ps",
+    "heuristic: a net whose approved net_signals record gives an edge of at most this many ps is judged "
+    "as a fast net, besides the nets the classes, pairs and names already pick (the medium bound of the "
+    "speed rank); nets with no record keep their scope",
+    minimum=0.0,
+)
+"""One definition of the record scope parameter shared by RET-PATH, RET-VIA, STACK-REF, HS-BEND and STUB."""
+
+
+def record_scope(
+    static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext, max_rise_ps: float
+) -> frozenset[str]:
+    """Nets a return-path or corner rule judges because an approved record says they are fast: the record
+    decides the speed rank (source ``record:``), the rank is not quiet, and ``edge_rise_ps`` is at most
+    ``max_rise_ps``. Empty when the intent has no approved ``net_signals`` entry. Unknowns of the record
+    reading are left to ROUTE-DETOUR (the context is a quiet view)."""
+    if not approved(intent, SECTION):
+        return frozenset()
+    q = quiet(ctx)
+    recs = net_signals(static, intent, q)
+    ranked = _ranked(static, intent, q, recs)
+    return frozenset(
+        n
+        for n, (rank, src) in ranked.items()
+        if rank > 0
+        and src.startswith("record:")
+        and (rec := recs.get(n)) is not None
+        and rec.edge_rise_ps is not None
+        and rec.edge_rise_ps <= max_rise_ps
+    )
 
 
 def speed_ranked(
