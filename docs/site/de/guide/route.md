@@ -1,5 +1,5 @@
 ---
-translates: 757138884e20
+translates: dec3e3ee2c04
 ---
 
 # Eine Kopie routen
@@ -121,12 +121,14 @@ Wo die Zonen noch zwei Netze dieselben Zellen wollen lassen, sagt `--yield` (ode
 - `off`: Keines wird bevorzugt.
 
 Ein Netz, das nie ausweicht, wird nie für ein anderes Netz durch seine Wände geroutet. Sonst wird es bevorzugt,
-ohne dass ihm der kürzere Weg zugesichert ist: Es wird in seiner Gruppe zuerst geroutet, eine geteilte Zelle kostet
-es weniger als die anderen, eine Rip-up-Runde routet es vor den gescheiterten Netzen, die ausweichen dürfen, und
-bleibt es offen, nimmt die Suche es zuerst. Hat das andere Netz keinen Umweg, kann es sich trotzdem bewegen.
+ohne dass ihm der kürzere Weg zugesichert ist: Eine geteilte Zelle kostet es weniger als die anderen, eine
+Rip-up-Runde routet es vor den gescheiterten Netzen, die ausweichen dürfen, und bleibt es offen, nimmt die Suche es
+zuerst. Hat das andere Netz keinen Umweg, kann es sich trotzdem bewegen. Die Netze werden in der Reihenfolge des
+Plans festgeschrieben; der Routing-Parameter `yield_commit_order: quiet_first` schreibt die Netze, die nie
+ausweichen, in ihrer Gruppe zuerst fest.
 
 Mit `--zones wall` wird, wenn die überbelegten Zellen nicht mehr weniger werden, ein ummauertes Netz, das ausweichen
-darf und dessen geteilte Zellen an seiner Wand liegen, durch seine Wände geroutet (das in der Reihenfolge vorderste;
+darf und dessen Weg eine der überbelegt bleibenden Zellen belegt, durch seine Wände geroutet (das in der Reihenfolge vorderste;
 bei Gleichstand das im Plan spätere). Ein ummauertes Netz mit einer offenen Verbindung wird noch einmal ohne seine
 Zonen geroutet. Das Ergebnis listet solche Verbindungen unter `partition_zones.relaxed` mit der Ursache `yield` oder
 `unzoned`, und `partition_zones.per_net` zählt sie pro Netz mit dem Rang des Netzes, seinem Faktor und dem Grund für

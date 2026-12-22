@@ -1,5 +1,5 @@
 ---
-translates: 757138884e20
+translates: dec3e3ee2c04
 ---
 
 # Routing di una copia
@@ -118,12 +118,14 @@ dice quale cede, secondo il rango di velocità di ogni net (quiet, slow, medium,
 - `off`: nessuno ha la precedenza.
 
 Un net che non cede mai non viene mai instradato attraverso i suoi muri per un altro net. Altrove ha la precedenza,
-senza che gli sia promesso il percorso più corto: viene instradato per primo nel suo gruppo, una cella condivisa gli
-costa meno che agli altri, un giro di rip-up lo instrada prima dei net falliti che possono cedere, e se resta aperto
-la ricerca lo prende per primo. Quando l'altro net non ha un giro alternativo, può comunque spostarsi.
+senza che gli sia promesso il percorso più corto: una cella condivisa gli costa meno che agli altri, un giro di
+rip-up lo instrada prima dei net falliti che possono cedere, e se resta aperto la ricerca lo prende per primo.
+Quando l'altro net non ha un giro alternativo, può comunque spostarsi. I net vengono fissati nell'ordine del piano;
+il parametro di routing `yield_commit_order: quiet_first` fissa per primi, nel loro gruppo, i net che non cedono
+mai.
 
-Con `--zones wall`, quando le celle sovrautilizzate smettono di diminuire, un net murato che può cedere e le cui celle
-condivise toccano il suo muro viene instradato attraverso i suoi muri (il primo nell'ordine; a parità, il più tardo
+Con `--zones wall`, quando le celle sovrautilizzate smettono di diminuire, un net murato che può cedere e il cui
+percorso occupa una delle celle che restano sovrautilizzate viene instradato attraverso i suoi muri (il primo nell'ordine; a parità, il più tardo
 nel piano). Un net murato rimasto con una connessione aperta viene instradato ancora una volta senza le sue zone. Il
 risultato elenca tali connessioni sotto `partition_zones.relaxed` con la causa `yield` o `unzoned`, e
 `partition_zones.per_net` le conta per net con il rango del net, il suo fattore e il motivo di quel rango;

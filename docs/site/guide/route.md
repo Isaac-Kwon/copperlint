@@ -110,12 +110,13 @@ says which one gives way, by the speed rank of each net (quiet, slow, medium, fa
 - `off`: nobody is preferred.
 
 A net that never gives way is never routed through its walls for another net. Elsewhere it is preferred, not
-promised the shorter path: it is routed first within its group, a shared cell costs it less than the others, a
-rip-up round routes it before the failed nets that may give way, and when it is left open the search serves it
-first. When the other net has no way round, it can still move.
+promised the shorter path: a shared cell costs it less than the others, a rip-up round routes it before the failed
+nets that may give way, and when it is left open the search serves it first. When the other net has no way round,
+it can still move. Nets are committed in the plan order; the routing parameter `yield_commit_order: quiet_first`
+commits the nets that never give way first within their group.
 
-With `--zones wall`, when the overused cells stop going down, a walled net that may give way and whose shared cells
-lie next to its wall is routed through its walls (the one first in the order; on a tie the later one in the plan).
+With `--zones wall`, when the overused cells stop going down, a walled net that may give way and whose route holds
+one of the cells that stay overused is routed through its walls (the one first in the order; on a tie the later one in the plan).
 A walled net left with an open connection is routed once more without its zones. The result lists such
 connections under `partition_zones.relaxed` with the cause `yield` or `unzoned`, and `partition_zones.per_net`
 counts them per net with the net's rank, its factor and why it has that rank; `params.costs` holds the factor of
