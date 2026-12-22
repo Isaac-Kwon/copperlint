@@ -1,5 +1,5 @@
 ---
-translates: b71be740c795
+translates: d0909a7a12bf
 ---
 
 # Eine Kopie routen
@@ -106,6 +106,24 @@ keine Zone, sein Ergebnis ist also dasselbe wie mit `--zones off`. Hat ein Board
 Zone (zum Beispiel ist `PART-AD` aus, oder jedes Netz quert nur eine Grenze), sagt eine Notiz im Ergebnis, warum. Querungen einer Partitionsgrenze werden noch weder
 gesperrt noch bepreist: Keine Regel meldet sie.
 
+### Wer ausweicht
+
+Wo die Zonen noch zwei Netze dieselben Zellen wollen lassen, sagt `--yield` (oder der Routing-Parameter
+`yield_by_speed`), welches ausweicht, nach dem Geschwindigkeitsrang jedes Netzes (quiet, slow, medium, fast):
+
+- `analog_first` (Standard): Analoge, Referenz-, Hi-Z-, Guard-, Masse- und Versorgungsnetze weichen nie aus.
+  Digitale Netze weichen aus, das langsamere zuerst, sodass ein schnelles Netz am wenigsten abknickt.
+- `faster`: Das schnelle Netz weicht zuerst aus; ruhige Netze nie.
+- `slower`: Das ruhige Netz weicht zuerst aus; schnelle Netze nie.
+- `off`: Keines wird bevorzugt.
+
+Der Router routet die ausweichenden Netze innerhalb ihrer Gruppe später, macht eine geteilte Zelle für sie teurer und
+reißt sie zuerst heraus. Mit `--zones wall` wird, wenn die überbelegten Zellen nicht mehr weniger werden, das ummauerte
+Netz, das in der Reihenfolge vorn steht, durch seine Wände geroutet, und ein ummauertes Netz mit einer offenen
+Verbindung wird noch einmal ohne seine Zonen geroutet. Das Ergebnis listet solche Verbindungen unter
+`partition_zones.relaxed` mit der Ursache `yield` oder `unzoned`, und `partition_zones.per_net` zählt sie pro Netz.
+Die Reihenfolge wirkt nur, wenn eine Zone gebaut wird.
+
 ## Zonen und `kicad-cli`
 
 Der Router plant die Pour-Zonen, füllt sie aber nicht. Wenn `kicad-cli` gefunden wird, werden die Zonen der Kopie neu
@@ -145,6 +163,7 @@ Die Ergebnisdatei listet außerdem unter `needs_sim` die gekoppelten Abschnitte,
 | `--layers LAYER[,...]` | Leiterbahn-Lagen (Standard: die Lagen der Routing-Einträge, sonst alle) |
 | `--include-proposed` | auch vorgeschlagene Routing-Einträge verwenden |
 | `--zones off\|cost\|wall` | Partitionszonen (Standard: `zone_mode` des Intents, sonst `off`) |
+| `--yield analog_first\|faster\|slower\|off` | wer ausweicht, wo die Zonen einen Konflikt lassen (Standard: `yield_by_speed` des Intents, sonst `analog_first`) |
 | `--refill`, `--no-refill` | Zonen der Kopie mit `kicad-cli` neu füllen (Standard: an, wenn es gefunden wird) |
 | `--verify-drc` | DRC von Eingabe und Kopie vergleichen |
 | `--lint` | vor und nach dem Routing prüfen |

@@ -1,5 +1,5 @@
 ---
-translates: b71be740c795
+translates: d0909a7a12bf
 ---
 
 # 사본 배선
@@ -69,6 +69,17 @@ critical 넷과 clock, critical 넷 클래스는 다른 넷보다 먼저 배선�
 
 `wall` 모드에서도 가격만 받는 쌍이 있습니다. 예를 들어 파티션 안에 패드가 있는 넷입니다. 결과는 이런 쌍을 이유와 함께 `partition_zones.cost_only`에 나열하고, 요약에도 출력합니다. pour되는 넷은 벽도 가격도 받지 않으며, 존은 트랙 층에만 놓입니다. 파티션이 없는 보드는 존을 만들지 않으므로 결과가 `--zones off`와 같습니다. 파티션은 있지만 존이 하나도 만들어지지 않으면(예: `PART-AD`가 꺼져 있거나, 모든 넷이 경계를 가로지르기만 할 때) 결과의 노트가 그 이유를 알려 줍니다. 파티션 경계를 가로지르는 것은 아직 벽도 가격도 받지 않습니다. 그것을 보고하는 규칙이 아직 없습니다.
 
+### 누가 비켜 주는가
+
+존을 적용한 뒤에도 두 넷이 같은 셀을 원하면, `--yield`(또는 routing 파라미터 `yield_by_speed`)가 각 넷의 속도 등급(quiet, slow, medium, fast)에 따라 어느 쪽이 비켜 줄지 정합니다.
+
+- `analog_first`(기본값): 아날로그, 기준(reference), hi-Z, 가드, 접지, 전원 넷은 비켜 주지 않습니다. 디지털 넷이 비켜 주며, 느린 넷이 먼저 비켜 주므로 빠른 넷이 가장 덜 꺾입니다.
+- `faster`: 빠른 넷이 먼저 비켜 줍니다. quiet 넷은 비켜 주지 않습니다.
+- `slower`: quiet 넷이 먼저 비켜 줍니다. 빠른 넷은 비켜 주지 않습니다.
+- `off`: 어느 쪽도 우선하지 않습니다.
+
+라우터는 비켜 주는 넷을 같은 묶음 안에서 나중에 배선하고, 공유하는 셀을 그 넷에게 더 비싸게 하며, 그 넷부터 뜯어냅니다. `--zones wall`에서 과사용 셀이 더 줄지 않으면, 순서에서 맨 앞의 벽에 막힌 넷을 그 벽을 지나도록 배선하고, 연결이 열린 채 남은 벽에 막힌 넷은 존 없이 한 번 더 배선합니다. 결과는 그런 연결을 `partition_zones.relaxed`에 원인 `yield` 또는 `unzoned`와 함께 나열하고, `partition_zones.per_net`이 넷별로 셉니다. 이 순서는 존이 만들어졌을 때만 작동합니다.
+
 ## 존과 `kicad-cli`
 
 라우저는 pour 존을 계획하지만 채우지는 않습니다. `kicad-cli`를 찾으면 사본의 존을 다시 채우고(copperlint 자체 임시 사본에서), 두 개 이상의 층에 pour되는 넷에 스티칭 비아를 놓고, 새로 생긴 끊어진(dangling) 트랙과 비아를 지운 뒤, 다시 채운 보드에서 모든 넷의 연결 수를 셉니다.
@@ -99,6 +110,7 @@ critical 넷과 clock, critical 넷 클래스는 다른 넷보다 먼저 배선�
 | `--layers LAYER[,...]` | 트랙 층 (기본: routing 항목의 층, 없으면 전체) |
 | `--include-proposed` | 제안 routing 항목도 사용합니다 |
 | `--zones off\|cost\|wall` | 파티션 존(기본값: 의도의 `zone_mode`, 없으면 `off`) |
+| `--yield analog_first\|faster\|slower\|off` | 존이 남긴 충돌에서 누가 비켜 줄지(기본값: 의도의 `yield_by_speed`, 없으면 `analog_first`) |
 | `--refill`, `--no-refill` | `kicad-cli`로 사본의 존을 다시 채웁니다 (찾으면 기본 켜짐) |
 | `--verify-drc` | 입력과 사본의 DRC를 비교합니다 |
 | `--lint` | 배선 전후를 린트합니다 |

@@ -1,5 +1,5 @@
 ---
-translates: b71be740c795
+translates: d0909a7a12bf
 ---
 
 # Routing di una copia
@@ -103,6 +103,24 @@ costruita alcuna zona (per esempio `PART-AD` è disattivata, o ogni net attraver
 risultato dice perché. Gli attraversamenti di un confine di partizione
 non ricevono ancora né muro né prezzo: nessuna regola li segnala.
 
+### Chi cede il passo
+
+Dove le zone lasciano ancora due net a volere le stesse celle, `--yield` (o il parametro di routing `yield_by_speed`)
+dice quale cede, secondo il rango di velocità di ogni net (quiet, slow, medium, fast):
+
+- `analog_first` (predefinito): i net analogici, di riferimento, hi-Z, di guardia, di massa e di alimentazione non
+  cedono mai. I net digitali cedono, il più lento per primo, così un net veloce viene piegato il meno possibile.
+- `faster`: cede per primo il net veloce; i net quieti mai.
+- `slower`: cede per primo il net quieto; i net veloci mai.
+- `off`: nessuno ha la precedenza.
+
+Il router instrada più tardi, nel loro gruppo, i net che cedono, rende per loro più cara una cella condivisa e li
+strappa per primi. Con `--zones wall`, quando le celle sovrautilizzate smettono di diminuire, il net murato primo
+nell'ordine viene instradato attraverso i suoi muri, e un net murato rimasto con una connessione aperta viene
+instradato ancora una volta senza le sue zone. Il risultato elenca tali connessioni sotto `partition_zones.relaxed` con
+la causa `yield` o `unzoned`, e `partition_zones.per_net` le conta per net. L'ordine agisce solo quando viene costruita
+una zona.
+
 ## Zone e `kicad-cli`
 
 Il router pianifica le zone di pour ma non le riempie. Quando trova `kicad-cli`, le zone della copia vengono riempite di nuovo (su una
@@ -139,6 +157,7 @@ Il file dei risultati elenca anche, sotto `needs_sim`, i tratti accoppiati che `
 | `--layers LAYER[,...]` | strati delle piste (predefinito: quelli delle voci di routing, altrimenti tutti) |
 | `--include-proposed` | usa anche le voci di routing proposte |
 | `--zones off\|cost\|wall` | zone di partizione (predefinito: lo `zone_mode` dell'intent, altrimenti `off`) |
+| `--yield analog_first\|faster\|slower\|off` | chi cede dove le zone lasciano un conflitto (predefinito: lo `yield_by_speed` dell'intent, altrimenti `analog_first`) |
 | `--refill`, `--no-refill` | riempi di nuovo le zone della copia con `kicad-cli` (predefinito: attivo quando viene trovato) |
 | `--verify-drc` | confronta il DRC di input e copia |
 | `--lint` | analizza prima e dopo il routing |

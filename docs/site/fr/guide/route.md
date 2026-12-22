@@ -1,5 +1,5 @@
 ---
-translates: b71be740c795
+translates: d0909a7a12bf
 ---
 
 # Router une copie
@@ -107,6 +107,23 @@ n'est construite (par exemple `PART-AD` est désactivée, ou chaque net ne fait 
 résultat dit pourquoi. Les traversées d'une frontière de partition ne sont pas
 encore murées ni tarifées : aucune règle ne les signale.
 
+### Qui cède le passage
+
+Là où les zones laissent encore deux nets vouloir les mêmes cellules, `--yield` (ou le paramètre de routage
+`yield_by_speed`) dit lequel cède, selon le rang de vitesse de chaque net (quiet, slow, medium, fast) :
+
+- `analog_first` (par défaut) : les nets analogiques, de référence, hi-Z, de garde, de masse et d'alimentation ne
+  cèdent jamais. Les nets numériques cèdent, le plus lent d'abord, si bien qu'un net rapide est le moins dévié.
+- `faster` : le net rapide cède d'abord ; les nets calmes jamais.
+- `slower` : le net calme cède d'abord ; les nets rapides jamais.
+- `off` : aucun n'est privilégié.
+
+Le routeur route plus tard, dans leur groupe, les nets qui cèdent, leur rend une cellule partagée plus chère et les
+arrache en premier. Avec `--zones wall`, quand les cellules surutilisées cessent de diminuer, le net muré placé en tête
+de l'ordre est routé à travers ses murs, et un net muré resté avec une connexion ouverte est routé une fois de plus
+sans ses zones. Le résultat liste ces connexions sous `partition_zones.relaxed` avec la cause `yield` ou `unzoned`, et
+`partition_zones.per_net` les compte par net. L'ordre n'agit que lorsqu'une zone est construite.
+
 ## Zones et `kicad-cli`
 
 Le routeur prévoit les zones des plans de masse mais ne les remplit pas. Lorsque `kicad-cli` est trouvé, les zones de la
@@ -146,6 +163,7 @@ Le fichier de résultat liste aussi, sous `needs_sim`, les tronçons couplés qu
 | `--layers LAYER[,...]` | couches de pistes (par défaut : les couches des entrées de routage, sinon toutes) |
 | `--include-proposed` | utiliser aussi les entrées de routage proposées |
 | `--zones off\|cost\|wall` | zones de partition (par défaut : le `zone_mode` de l'intention, sinon `off`) |
+| `--yield analog_first\|faster\|slower\|off` | qui cède là où les zones laissent un conflit (par défaut : le `yield_by_speed` de l'intention, sinon `analog_first`) |
 | `--refill`, `--no-refill` | remplir de nouveau les zones de la copie avec `kicad-cli` (par défaut : activé lorsqu'il est trouvé) |
 | `--verify-drc` | comparer le DRC de l'entrée et de la copie |
 | `--lint` | vérifier avant et après |
