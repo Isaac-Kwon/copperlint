@@ -445,3 +445,6 @@ schemas:
   variants.schema.json:
     src: 8b2621070471
     text: copperlint 배치 후보 (index, variant, route)
+  placement-map.schema.json:
+    src: 2c4af203feb1
+    text: copperlint 배치 색상 지도
