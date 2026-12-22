@@ -31,6 +31,9 @@ A set that cannot be made says why at once, and no candidate is made:
 
 Each row is one candidate: **Rank**, **Name**, **Strategy**, HARD, SOFT, **Moved** (parts), **Open (coarse)** and, for
 candidates that were routed, **Routed** (completion), **Vias** and **Open**. Click a column to sort by it.
+The first row, in italics, is the reference: the board as it is now, scored the same way. It is the default run each
+candidate is compared against; it has no rank and cannot be picked. Above the table the tab lists which groups were
+kept fixed (not placed again, with the reason); every other group of the scope was varied.
 
 The rank puts fewer HARD findings first, then the size of them, then the coarse count of open links, then SOFT. The
 coarse count is an estimate. A candidate that was routed on a copy is ranked again among the routed ones by the lint
@@ -57,7 +60,8 @@ board as it is now in your session, so unsaved moves and tracks count.
 If the router closed a connection although a HARD rule breaks, a warning under the picture says so and lists the
 first five of them. The route document of a candidate also lists, under `needs_sim`, the coupled runs that
 `MS-DIG-AWAY`, `MS-CLK-ADC` and `NOISE-3W` pass but do not judge (the same items as the route result file; the first
-50, with the rest counted in `needs_sim_more`). Check them in a circuit simulation.
+50, with the rest counted in `needs_sim_more`). Check them in a circuit simulation. The window shows the count under the picture, with the first few
+of them.
 
 ## Keys
 

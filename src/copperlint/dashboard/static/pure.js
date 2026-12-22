@@ -3070,6 +3070,40 @@ export function varRouteLine(row, route) {
   return { kind: "coarse", open: route?.coarse?.open ?? row?.coarse_open ?? null, stale: !!route?.stale, forced: 0, forcedItems: [], forcedMore: 0 };
 }
 
+/** The board as it is, from the table answer's `body.reference`, as a row-shaped object; null when the set has none. */
+export function varReference(doc) {
+  const r = doc?.body?.reference;
+  if (!r || typeof r !== "object") return null;
+  return { label: String(r.label ?? ""), hard: r.hard ?? null, soft: r.soft ?? null, coarse_open: r.coarse_open ?? null, moved: 0 };
+}
+
+const VAR_KEPT_REASONS = Object.freeze(["copper", "hand_group", "invalid_plan"]);
+
+/** Groups the runs left in place, from `body.kept`: [{cluster, reason}] (reason is the daemon's code, or "other"). */
+export function varKept(doc) {
+  const k = Array.isArray(doc?.body?.kept) ? doc.body.kept : [];
+  return k
+    .filter((x) => x && typeof x.cluster === "string" && x.cluster)
+    .map((x) => ({ cluster: x.cluster, reason: VAR_KEPT_REASONS.includes(x.reason) ? x.reason : "other" }));
+}
+
+/**
+ * Coupled runs of a variant's routed copy that the lint passes but does not judge, from the route document's
+ * `full.needs_sim` (first 50) and `full.needs_sim_more` (how many came after those). `total` counts both.
+ * Items: [{rule, victim, aggressor, coupledMm, allowMm, gapMm}]; null when there is no full route to ask.
+ */
+export function varNeedsSim(route) {
+  const f = route?.full;
+  if (!f) return null;
+  const raw = Array.isArray(f.needs_sim) ? f.needs_sim : [];
+  const mm = (nm) => (Number.isFinite(nm) ? Math.round(nm / 1e3) / 1e3 : null);
+  const items = raw
+    .filter((x) => x && typeof x.rule === "string")
+    .map((x) => ({ rule: x.rule, victim: x.victim ?? "", aggressor: x.aggressor ?? "", coupledMm: mm(x.coupled_nm), allowMm: mm(x.allow_nm), gapMm: mm(x.gap_nm) }));
+  const more = Math.max(0, Number(f.needs_sim_more) || 0);
+  return { items, more, total: items.length + more };
+}
+
 /** Why a pick or a preview was refused: {code, reason, parts, hardBefore, hardAfter}; every field optional text. No override exists. */
 export function varRefusal(e) {
   const d = e?.details && typeof e.details === "object" ? e.details : {};
