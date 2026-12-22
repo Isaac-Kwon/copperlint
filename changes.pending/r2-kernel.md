@@ -1,0 +1,1 @@
+- Routing kernel 6: a second entry point splits a work-unit budget over the negotiation, legal and rip-up stages and returns the units each used and a routing key (open connections, tie-break length); the old entry and the lint report are unchanged. A bounded `--budget` now divides over the stages, so bounded runs may route differently than before; unlimited runs are unchanged.

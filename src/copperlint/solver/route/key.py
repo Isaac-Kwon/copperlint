@@ -1,0 +1,71 @@
+"""The routing key and the fixed-point formulas: the Python twin of the kernel's ``score`` module,
+same integers.
+
+``Key = (open, hard_count, hard_magnitude, soft, tie)``, compared in that order, lower is better. Soft
+quantities are ints with 16 fractional bits (Q16). Every formula multiplies exact ints and floors once, at its
+end. Inputs outside +-2^40 (weights and limits: 0..2^40) give ``None``, as does a result outside int64.
+"""
+
+from __future__ import annotations
+
+from typing import Final, NamedTuple
+
+__all__ = ["LIM", "Key", "f1", "f2", "f3", "f8", "gain", "hard_not_worse"]
+
+LIM: Final = 1 << 40
+_I64: Final = 1 << 63
+
+
+class Key(NamedTuple):
+    open: int
+    hard_count: int = 0
+    hard_magnitude: int = 0
+    soft: int = 0
+    tie: int = 0
+
+
+def hard_not_worse(a: Key, base: Key) -> bool:
+    """``a`` is not worse than ``base`` on ``(open, hard_count, hard_magnitude)``."""
+    return a[:3] <= base[:3]
+
+
+def gain(a: Key, b: Key) -> bool:
+    """``a`` beats ``b`` on the first four fields; the tie-break never counts."""
+    return a[:4] < b[:4]
+
+
+def _dom(v: int) -> bool:
+    return -LIM <= v <= LIM
+
+
+def _fit(v: int) -> int | None:
+    return v if -_I64 <= v < _I64 else None
+
+
+def f1(w: int, x: int, limit: int, m: int) -> int | None:
+    """At-most hinge: ``w * max(0, x - (limit - m))^2 / m``."""
+    if not 0 <= w <= LIM or not _dom(x) or not _dom(limit) or not 1 <= m <= LIM:
+        return None
+    d = max(0, x - (limit - m))
+    return _fit(w * d * d // m)
+
+
+def f2(w: int, x: int, limit: int, m: int) -> int | None:
+    """At-least hinge: F1 of the negated measure."""
+    if not _dom(x) or not _dom(limit):
+        return None
+    return f1(w, -x, -limit, m)
+
+
+def f3(w: int, x: int, limit: int, d: int) -> int | None:
+    """Rule cost in Q16: ``w * max(0, x - limit) / d``."""
+    if not 0 <= w <= LIM or not _dom(x) or not _dom(limit) or not 1 <= d <= LIM:
+        return None
+    return _fit(w * max(0, x - limit) // d)
+
+
+def f8(t: int, num: int) -> int | None:
+    """Cooling: ``t * num / 16``."""
+    if not 0 <= t <= LIM or not 0 <= num <= 16:
+        return None
+    return t * num // 16

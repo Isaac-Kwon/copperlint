@@ -6,6 +6,19 @@
 * per net in input order ``[net, n_conn]``;
 * per connection ``[to_pin, status, n, (layer, cell) * n, nearest_layer, nearest_cell]``.
 
+``route_grid2_py`` takes 32 parameter words and the ``aux`` sections (none are built yet: it must be empty)
+and
+returns format 2: the header ``[2, iterations_run, expansions_used, overused_final, N, 9, units_negotiate,
+units_legal, units_ripup, lns_steps, lns_accepts, lns_lateral, lns_refused, lns_end, best_step, 5, open,
+hard_count, hard_magnitude, soft, tie]`` (the two length words let later tasks append fields),
+then the per-net
+part above unchanged. ``route_grid_py`` is the v1 entry: the same search with the budget as one pool.
+
+The units (expansions) of ``params[10]`` (0 is unlimited) are split into stages (``budget.py``): negotiate,
+legal,
+and rip-up rounds, each a share of what the stage before left. A stage that has nothing left makes every later
+search of it return BUDGET at once.
+
 A trace net (``net_meta`` pour mask 0) connects its pins in the given order, each to the tree of the ones
 connected so far. A pour net drops each listed pin to a pour layer through a via. After a connection the
 net keeps its next vias clear of the ones it has (other than on the same cell). ``params[14]`` is the
@@ -19,18 +32,53 @@ reduce them.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any, Final
 
 import numpy as np
 from numpy.typing import NDArray
 
+from copperlint.solver.route.budget import Budget
 from copperlint.solver.route.grid import DIRS, NO_DIR
+from copperlint.solver.route.key import Key
 from copperlint.solver.route.maze import ROUNDS_MAX, ROUTED, WINDOW_MAX, Found, Space, search
 from copperlint.solver.route.obstacles import TT, TV, VT, VV
 
 _MAX_CLASSES: Final = 16
+_MAX_FACTOR: Final = 1 << 24
+V2_DEFAULTS: Final = (2, 1000, 1000, 1000, 0, 0, 4, 64, 65536, 15, 10_000, 0, 0, 0, 0, 0)
+"""Words 16..31 of a v1 call: shares of 1000 keep the single pool of the v1 entry."""
 Ints = NDArray[np.int64]
 _Conn = tuple[int, Found]
+
+
+@dataclass(slots=True)
+class _Outcome:
+    iterations_run: int
+    used_total: int
+    overused: int
+    units: tuple[int, int, int]
+    """Units spent by the negotiate, legal and rip-up stages; they add up to ``used_total``."""
+    key: Key
+    results: list[list[_Conn]]
+    n: int
+
+
+def _v2_ok(p: list[int]) -> bool:
+    """The extra words of a v2 call (16..31). LNS and terms are not built: only 0 is taken."""
+    return (
+        p[0] == 2
+        and all(0 <= v <= 1000 for v in p[1:4])
+        and p[4] == 0
+        and 1 <= p[6] <= 64
+        and 1 <= p[7] <= 1_000_000
+        and 0 <= p[8] <= 1 << 40
+        and 0 <= p[9] <= 16
+        and 1 <= p[10] <= 10_000_000
+        and p[11] == 0
+        and 0 <= p[12] <= _MAX_FACTOR
+        and not any(p[13:])
+    )
 
 
 def route_grid_py(
@@ -51,7 +99,97 @@ def route_grid_py(
     occ_init: NDArray[np.uint16],
     params: Ints,
 ) -> bytearray | None:
-    """See the module docstring. None when the shapes or indices are not supported."""
+    """See the module docstring (format 1). None when the shapes or indices are not supported."""
+    if params.shape != (16,):
+        return None
+    full = np.concatenate([params, np.array(V2_DEFAULTS, dtype=np.int64)])  # pyright: ignore[reportUnknownMemberType]
+    out = _route(
+        nx, ny, nl, nk, blk, via_ok, layer_mult, stencil_off, stencil_idx, access, pin_ptr, net_ptr, net_meta,
+        order, occ_init, full,
+    )  # fmt: skip
+    return None if out is None else _encode(out, False)
+
+
+def route_grid2_py(
+    nx: int,
+    ny: int,
+    nl: int,
+    nk: int,
+    blk: NDArray[np.uint32],
+    via_ok: NDArray[np.uint32],
+    layer_mult: Ints,
+    stencil_off: NDArray[np.int32],
+    stencil_idx: Ints,
+    access: Ints,
+    pin_ptr: Ints,
+    net_ptr: Ints,
+    net_meta: Ints,
+    order: Ints,
+    occ_init: NDArray[np.uint16],
+    params: Ints,
+    aux: Ints,
+) -> bytearray | None:
+    """See the module docstring (format 2). None when the shapes, indices or numbers are not supported."""
+    if params.shape != (32,) or aux.shape != (0,) or not _v2_ok([int(v) for v in params[16:]]):
+        return None
+    out = _route(
+        nx, ny, nl, nk, blk, via_ok, layer_mult, stencil_off, stencil_idx, access, pin_ptr, net_ptr, net_meta,
+        order, occ_init, params,
+    )  # fmt: skip
+    return None if out is None else _encode(out, True)
+
+
+def _encode(o: _Outcome, v2: bool) -> bytearray:
+    n_nets = len(o.results)
+    if v2:
+        out = [
+            2,
+            o.iterations_run,
+            o.used_total,
+            o.overused,
+            n_nets,
+            9,
+            *o.units,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            5,
+            *o.key,
+        ]
+    else:
+        out = [1, o.iterations_run, o.used_total, o.overused, n_nets]
+    for net, conns in enumerate(o.results):
+        out += [net, len(conns)]
+        for pin, found in conns:
+            out += [pin, found.status, len(found.path)]
+            for s in found.path:
+                out += divmod(s, o.n)
+            out += divmod(found.nearest, o.n) if found.nearest >= 0 else (-1, -1)
+    return bytearray(np.array(out, dtype=np.int64).tobytes())
+
+
+def _route(
+    nx: int,
+    ny: int,
+    nl: int,
+    nk: int,
+    blk: NDArray[np.uint32],
+    via_ok: NDArray[np.uint32],
+    layer_mult: Ints,
+    stencil_off: NDArray[np.int32],
+    stencil_idx: Ints,
+    access: Ints,
+    pin_ptr: Ints,
+    net_ptr: Ints,
+    net_meta: Ints,
+    order: Ints,
+    occ_init: NDArray[np.uint16],
+    params: Ints,
+) -> _Outcome | None:
+    """The search; ``params`` has the 32 words (the extra ones already checked)."""
     n = nx * ny
     n_nets = net_meta.shape[0]
     n_pins = pin_ptr.shape[0] - 1
@@ -66,7 +204,7 @@ def route_grid_py(
         or stencil_idx.shape != (4, nk, nk, 9, 2)
         or net_ptr.shape != (n_nets + 1,)
         or order.shape != (n_nets,)
-        or params.shape != (16,)
+        or params.shape != (32,)
         or not 0 <= int(params[15]) < 1 << 32 + 7
         or int(params[15]) >> 32 > ROUNDS_MAX
         or int(params[15]) & 0xFFFFFFFF > WINDOW_MAX
@@ -91,6 +229,7 @@ def route_grid_py(
     orth, diag, bend45, bend90, via, pres0, growth, hist_add = (int(v) for v in params[:8])
     iterations, exp_search, exp_total, mode, hist_cap, pres_cap, drop_limit = (int(v) for v in params[8:15])
     window, rounds = int(params[15]) & 0xFFFFFFFF, int(params[15]) >> 32
+    share_negotiate, share_legal, share_ripup = (int(v) for v in params[17:20])
     per_class = (nl + 1) * n
     # occ_init[0] holds the pre-stamped cells of the layers and the vias
     occ = occ_init[0].copy().reshape(-1)
@@ -122,6 +261,8 @@ def route_grid_py(
     sidx: list[Any] = stencil_idx.tolist()
     off = stencil_off.astype(np.int64)
     used_total = 0
+    budget = Budget(max(exp_total, 0) if exp_total else -1)
+    stage = budget.split(share_negotiate)
 
     def pin_access(p: int) -> dict[int, int]:
         out: dict[int, int] = {}
@@ -133,6 +274,11 @@ def route_grid_py(
     def offsets(family: int, a: int, b: int, d: int) -> Ints:
         start, count = sidx[family][a][b][d]
         return off[start : start + count]
+
+    def next_stage(permille: int) -> None:
+        nonlocal stage
+        budget.give_back(stage)
+        stage = budget.split(permille)
 
     def route_net(net: int, legal: bool) -> list[_Conn]:
         nonlocal used_total
@@ -146,10 +292,10 @@ def route_grid_py(
             tree = pin_access(pins[0])
         for p in pins if pour else pins[1:]:
             goal = pin_access(p)
-            budget = max(exp_total - used_total, 0) if exp_total else -1
             sources, targets = (goal, {}) if pour else (tree, goal)
-            found = search(space, k, owner, sources, targets, pour, via_block, legal, budget)
+            found = search(space, k, owner, sources, targets, pour, via_block, legal, stage.left())
             used_total += found.used
+            stage.spend(found.used)  # a search never uses more than the stage has left
             out.append((p, found))
             if found.status != ROUTED:
                 continue
@@ -235,6 +381,7 @@ def route_grid_py(
             for c in over:
                 hist[c] = min(hist[c] + hist_add, hist_cap)
             space.pres = min(space.pres * growth // 1000, pres_cap)
+    units_negotiate = stage.used
 
     def legal_pass(order_now: list[int], again: set[int]) -> None:
         """A net not in ``again`` keeps its route when no net before it has a cell of it."""
@@ -252,12 +399,15 @@ def route_grid_py(
         return any(found.status != ROUTED for _pin, found in results[net])
 
     order_now = ordered
+    next_stage(share_legal)
     legal_pass(order_now, set())
+    units_legal = stage.used
+    next_stage(share_ripup)
     open_count = sum(found.status != ROUTED for net in range(n_nets) for _pin, found in results[net])
     best = (open_count, list(results))
     if mode == 0:
         for _round in range(rounds):
-            if not best[0] or (exp_total and used_total >= exp_total):
+            if not best[0] or stage.exhausted():
                 break
             failed = [net for net in order_now if open_of(net)]
             for net in failed:
@@ -273,12 +423,30 @@ def route_grid_py(
             best = (open_count, list(results))
         results = best[1]
 
-    out: list[int] = [1, iterations_run, used_total, overused, n_nets]
-    for net in range(n_nets):
-        out += [net, len(results[net])]
-        for pin, found in results[net]:
-            out += [pin, found.status, len(found.path)]
-            for s in found.path:
-                out += divmod(s, n)
-            out += divmod(found.nearest, n) if found.nearest >= 0 else (-1, -1)
-    return bytearray(np.array(out, dtype=np.int64).tobytes())
+    return _Outcome(
+        iterations_run,
+        used_total,
+        overused,
+        (units_negotiate, units_legal, stage.used),
+        _key_of(results, nx, n, orth, diag, via),
+        results,
+        n,
+    )
+
+
+def _key_of(results: list[list[_Conn]], nx: int, n: int, orth: int, diag: int, via: int) -> Key:
+    """The routing key of the final routes: open connections, no HARD or soft terms yet, and the tie-break of
+    the base step costs along every routed path."""
+    opened = tie = 0
+    for conns in results:
+        for _pin, found in conns:
+            if found.status != ROUTED:
+                opened += 1
+                continue
+            for a, b in zip(found.path, found.path[1:], strict=False):
+                if a // n != b // n:
+                    tie += via
+                else:
+                    dx, dy = (b % n) % nx - (a % n) % nx, (b % n) // nx - (a % n) // nx
+                    tie += orth if dx == 0 or dy == 0 else diag
+    return Key(opened, 0, 0, 0, tie)

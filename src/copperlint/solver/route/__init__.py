@@ -32,9 +32,11 @@ from copperlint.solver.pour import (
     plan_pour,
 )
 from copperlint.solver.route import maze
+from copperlint.solver.route.budget import SHARES
 from copperlint.solver.route.commit import NetWork, Session, Unrouted
 from copperlint.solver.route.fanout import MAX_NM, FanoutMiss, FanoutNet, FanoutResult, fanout
 from copperlint.solver.route.grid import Grid, make_grid, pitch_for
+from copperlint.solver.route.key import Key
 from copperlint.solver.route.obstacles import BLOCKED, RuleClass, rasterise, stencils
 from copperlint.solver.route.plan import POUR, PlanNet, RouteOptions, RoutingPlan, make_plan
 from copperlint.solver.route.planes import PlaneMap, PlaneRow
@@ -92,6 +94,11 @@ class RouteResult:
     fanout_misses: tuple[FanoutMiss, ...] = ()
     fanout_pads: Mapping[tuple[str, str], str] = field(default_factory=lambda: {})
     """``(REF.number, part key)`` -> uuid of the via, for the pads that got a fanout via."""
+    units: Mapping[str, int] = field(default_factory=lambda: dict.fromkeys(SHARES, 0))
+    """Work units (expansions) spent per stage: negotiate, legal, ripup, retry, joins. Their sum is
+    ``expansions_used`` once the caller has added its ``joins``."""
+    key: Key = Key(0)
+    """The routing key (open connections, HARD, soft, tie-break) of the committed copper."""
 
 
 def _allow_in_pads(
@@ -431,7 +438,10 @@ def _prepare(
             maze.DROP_LIMIT_NM * maze.ORTH // grid.p,
             maze.pack_window(-(-maze.WINDOW_NM // grid.p), maze.RIPUP_ROUNDS),
         ]
-        session = Session(static, placement, obs, grid, raster, works, mult, off, idx, params, allow)
+        shares = {**SHARES, **options.shares}
+        session = Session(
+            static, placement, obs, grid, raster, works, mult, off, idx, params, allow, shares=shares
+        )
     return _Prepared(
         plan,
         model,
@@ -466,7 +476,7 @@ def count_unrouted(
     if pre.session is None:
         return 0, total, 0
     open_ = 0
-    for pins, conns in pre.session.run(range(len(pre.works)), 0):
+    for pins, conns in pre.session.run(range(len(pre.works)), 0, staged=False):
         open_ += len(pins.missing) + sum(c.status != maze.ROUTED for c in conns)
     open_ += sum(len(v) for v in pre.late.values())
     return open_, total, pre.session.expansions
@@ -542,6 +552,8 @@ def route_board(
         frozenset(i.uuid for i in (*fan.tracks, *fan.vias) if i.uuid) if fan else frozenset(),
         fan.misses if fan else (),
         _fanout_pads(static, fan),
+        dict(session.units) if session else dict.fromkeys(SHARES, 0),
+        session.key if session else Key(0),
     )
 
 

@@ -7,7 +7,7 @@ again against everything committed so far.
 from __future__ import annotations
 
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Final
 
@@ -17,8 +17,10 @@ from copperlint.copper.kernels import idist
 from copperlint.copper.values import PadRef
 from copperlint.core.model import BoardStatic, Placement, Track, Via
 from copperlint.solver.route import maze
+from copperlint.solver.route.budget import SHARES, Budget, Stage
 from copperlint.solver.route.cleanup import Seg, chamfer, drop_dangling, merge_edges
 from copperlint.solver.route.grid import Grid, Pt
+from copperlint.solver.route.key import Key
 from copperlint.solver.route.obstacles import BLOCKED, Raster, disc_vs_segment, stamp
 from copperlint.solver.route.plan import POUR, PlanNet
 from copperlint.solver.route.tree import Access, Group, access_points
@@ -95,6 +97,20 @@ class Session:
     overused: int = 0
     exact_rejects: int = 0
     retries: int = 0
+    refused: int = 0
+    """Connections the exact check refused (all passes)."""
+    shares: Mapping[str, int] = field(default_factory=lambda: dict(SHARES))
+    """Stage -> share of the units left, in thousandths."""
+    budget: Budget = field(init=False)
+    """The run's units (``costs[10]``, 0 is unlimited) less what the stages spent."""
+    units: dict[str, int] = field(default_factory=lambda: dict.fromkeys(SHARES, 0))
+    """Units spent per stage; ``joins`` is spent by the caller's repair calls."""
+    key: Key = Key(0)
+    """The routing key of the last ``commit_all``: the kernel's, plus the connections the exact check
+    refused."""
+
+    def __post_init__(self) -> None:
+        self.budget = Budget(self.costs[10] if self.costs[10] else -1)
 
     # ------------------------------------------------------------------ kernel
 
@@ -130,8 +146,12 @@ class Session:
                 out.missing.append((group, reason))
         return out
 
-    def run(self, indices: Sequence[int], mode: int) -> list[tuple[_Pins, list[_Conn]]]:
-        """One kernel call for the nets ``indices`` (in routing order)."""
+    def run(
+        self, indices: Sequence[int], mode: int, stage: Stage | None = None, *, staged: bool = True
+    ) -> list[tuple[_Pins, list[_Conn]]]:
+        """One kernel call for the nets ``indices`` (in routing order). ``staged``: the v2 kernel, the units
+        coming out of ``stage`` (default: the whole budget; the kernel splits them over its stages in mode 0).
+        Not staged: the v1 kernel with the one pool of ``costs[10]`` (``count_unrouted``)."""
         pins = [self._pins(self.nets[i]) for i in indices]
         rows: list[tuple[int, int, int]] = []
         pin_ptr, net_ptr = [0], [0]
@@ -144,9 +164,19 @@ class Session:
         nk, nl = len(self.raster.classes), len(self.raster.layers)
         params = list(self.costs)
         params[11] = mode
-        if params[10]:  # the run's expansion budget, less what is spent
-            params[10] = max(params[10] - self.expansions, 1)
-        stream = maze.route_grid(
+        own = stage is None
+        share = self.budget.split(1000) if stage is None else stage
+        if not staged:
+            if params[10]:  # the run's expansion budget, less what is spent
+                params[10] = max(params[10] - self.expansions, 1)
+        else:
+            params[10] = max(share.left(), 1) if share.cap >= 0 else 0
+            # mode 1 is the retry stage alone: it takes its units whole
+            cuts = (
+                (1000, 1000, 1000) if mode else tuple(self.shares[k] for k in ("negotiate", "legal", "ripup"))
+            )
+            params += [2, *cuts, 0, 0, 4, 64, 65536, 15, 10_000, 0, 0, 0, 0, 0]
+        args = (
             self.grid.nx,
             self.grid.ny,
             nl,
@@ -164,14 +194,30 @@ class Session:
             np.zeros((2, nk, nl + 1, self.grid.ny, self.grid.nx), dtype=np.uint16),
             np.array(params, dtype=np.int64),
         )
+        stream = maze.route_grid2(*args, np.zeros(0, dtype=np.int64)) if staged else maze.route_grid(*args)
         if stream is None:
+            if own:
+                self.budget.give_back(share)
             raise ValueError("the routing kernel does not support this input (more than 16 rule classes?)")
         data: list[int] = np.frombuffer(stream, dtype=np.int64).tolist()  # pyright: ignore[reportUnknownMemberType]
-        _fmt, iterations, used, overused, count = data[:5]
+        fmt, iterations, used, overused, count = data[:5]
+        at = 5
+        spent: dict[str, int] = {"retry": used} if mode else {}
+        if fmt == 2:  # [.., len, per-stage units and LNS words.., len, key words..]
+            end = 6 + data[5]
+            if not mode:
+                spent = dict(zip(("negotiate", "legal", "ripup"), data[6:9], strict=True))
+                self.key = Key(*data[end + 1 : end + 6])
+            at = end + 1 + data[end]
+        if staged:
+            share.spend(min(used, share.cap) if share.cap >= 0 else used)  # the kernel may add one unit to 0
+            if own:
+                self.budget.give_back(share)
         if mode == 0:
             self.iterations_run, self.overused = iterations, overused
+        for name, n in spent.items():
+            self.units[name] += n
         self.expansions += used
-        at = 5
         out: list[tuple[_Pins, list[_Conn]]] = []
         base = 0
         for k in range(count):
@@ -241,18 +287,26 @@ class Session:
     def commit_all(self) -> list[NetDone]:
         self.reserve()
         first = self.run(range(len(self.nets)), 0) if self.nets else []
+        kernel_open = self.key.open
+        refused_first = 0
+        retry = self.budget.split(self.shares["retry"])
         out: list[NetDone] = []
         for index, work in enumerate(self.nets):
             pins, conns = first[index]
+            before = self.refused
             done, rejected = self._check(work, pins, conns)
+            refused_first += self.refused - before
             for _ in range(MAX_RETRIES):
-                if not rejected:
+                if not rejected or retry.exhausted():
                     break
                 self.retries += 1
-                ((pins, conns),) = self.run([index], 1)
+                ((pins, conns),) = self.run([index], 1, retry)
                 done, rejected = self._check(work, pins, conns)
             self._add(work, done)
             out.append(done)
+        self.budget.give_back(retry)
+        # a connection the exact check refused is an open one
+        self.key = self.key._replace(open=kernel_open + refused_first)
         return out
 
     def _name(self, ref: PadRef) -> str:
@@ -329,6 +383,7 @@ class Session:
                 owners = [conn.pin] if pour else connected
                 options = [a for p in owners for a in pins.access[p] if (a.layer, a.cell) == path[0]]
                 if not options:
+                    self.refused += 1
                     fail("depends on a rejected connection")
                     continue
                 ends.append(min(options, key=lambda a: a.g0))
@@ -400,6 +455,7 @@ class Session:
 
             if why_first:
                 rejected = True
+                self.refused += 1
                 fail(why_first, blockers=(why_first,))
                 continue
             edges += moves

@@ -8,6 +8,9 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};
 
+use crate::opt::{Budget, Stage};
+use crate::score::Key;
+
 const DIRS: [(i64, i64); 8] = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)];
 const NO_DIR: u8 = 8;
 const MAX_CLASSES: usize = 16;
@@ -78,14 +81,38 @@ struct Params {
     window: i64,
     /// Rip-up rounds after the legal pass.
     rounds: i64,
+    /// Shares of the units left, in thousandths, for the negotiate, legal and rip-up stages.
+    share_negotiate: i64,
+    share_legal: i64,
+    share_ripup: i64,
 }
 
 /// Largest window margin and round count taken.
 const MAX_WINDOW: i64 = 1 << 24;
 const MAX_ROUNDS: i64 = 100;
 
-fn params(p: &[i64]) -> Option<Params> {
-    if p.len() != 16 {
+/// The words 16..32 of a v1 call: shares of 1000 keep the single pool of the v1 entry.
+const V1_EXTRA: [i64; 16] = [2, 1000, 1000, 1000, 0, 0, 4, 64, 65536, 15, 10_000, 0, 0, 0, 0, 0];
+
+/// `p` has 16 words (v1: the defaults of `V1_EXTRA`) or, with `v2`, 32.
+fn params(p: &[i64], v2: bool) -> Option<Params> {
+    if p.len() != if v2 { 32 } else { 16 } {
+        return None;
+    }
+    let extra = if v2 { &p[16..] } else { &V1_EXTRA[..] };
+    let shares_ok = extra[1..4].iter().all(|v| (0..=1000).contains(v));
+    // LNS (word 4) and terms (word 11) are not built yet: only 0 is taken
+    let rest_ok = extra[0] == 2
+        && extra[4] == 0
+        && (1..=64).contains(&extra[6])
+        && (1..=1_000_000).contains(&extra[7])
+        && (0..=1 << 40).contains(&extra[8])
+        && (0..=16).contains(&extra[9])
+        && (1..=10_000_000).contains(&extra[10])
+        && extra[11] == 0
+        && (0..=MAX_FACTOR).contains(&extra[12])
+        && extra[13..].iter().all(|&v| v == 0);
+    if !shares_ok || !rest_ok {
         return None;
     }
     let factors = [p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7], p[12], p[13]];
@@ -114,6 +141,9 @@ fn params(p: &[i64]) -> Option<Params> {
         drop_limit: p[14],
         window,
         rounds,
+        share_negotiate: extra[1],
+        share_legal: extra[2],
+        share_ripup: extra[3],
     })
 }
 
@@ -515,6 +545,8 @@ struct Router<'a> {
     occ: Vec<u16>,
     hist: Vec<i64>,
     used_total: i64,
+    /// The stage whose units the searches spend.
+    stage: Stage,
     memory: Memory,
     queue: Queue,
     via_block: Vec<bool>,
@@ -542,6 +574,7 @@ impl<'a> Router<'a> {
             occ: input.occ_init[..cells].to_vec(),
             hist: vec![0; per_class],
             used_total: 0,
+            stage: Budget::new(-1).split(1000),
             memory: Memory::new(input.nl * n * 9),
             queue: BinaryHeap::new(),
             via_block: vec![false; n],
@@ -595,11 +628,7 @@ impl<'a> Router<'a> {
         }
         for pin in first..pins.end {
             let goal = self.pin_access(pin);
-            let budget = if self.p.exp_total != 0 {
-                self.p.exp_total.saturating_sub(self.used_total).max(0)
-            } else {
-                -1
-            };
+            let budget = self.stage.left();
             let (sources, targets) = if pour != 0 { (&goal, &empty) } else { (&tree, &goal) };
             let mut query = Query {
                 k,
@@ -623,6 +652,9 @@ impl<'a> Router<'a> {
                 &mut self.queue,
             )?;
             self.used_total += found.used;
+            // a search never uses more than the stage has left
+            let fits = self.stage.spend(found.used);
+            debug_assert!(fits);
             if found.status == ROUTED {
                 for w in found.path.windows(2) {
                     let (a, b) = (w[0] as usize, w[1] as usize);
@@ -766,13 +798,45 @@ impl<'a> Router<'a> {
         Ok(())
     }
 
-    fn run(mut self) -> Result<Vec<i64>, TooLarge> {
+    /// The routing key of the final routes (spec: router v2 section 1): open connections, no HARD terms yet,
+    /// no soft terms yet, and the tie-break of the base step costs along every routed path.
+    fn key_of(&self, results: &[Conns]) -> Key {
+        let (nx, n) = (self.input.nx, self.input.nx * self.input.ny);
+        let mut key = Key::default();
+        for (_, found) in results.iter().flatten() {
+            if found.status != ROUTED {
+                key.open += 1;
+                continue;
+            }
+            for w in found.path.windows(2) {
+                let (a, b) = (w[0] as usize, w[1] as usize);
+                key.tie += if a / n != b / n {
+                    self.p.via
+                } else {
+                    let (dx, dy) = ((b % n % nx) as i64 - (a % n % nx) as i64, (b % n / nx) as i64 - (a % n / nx) as i64);
+                    if dx == 0 || dy == 0 { self.p.orth } else { self.p.diag }
+                };
+            }
+        }
+        key
+    }
+
+    /// Opens the next stage: a share of what is left; the previous one gives back what it did not spend.
+    fn next_stage(&mut self, budget: &mut Budget, permille: i64) {
+        budget.give_back(&self.stage);
+        self.stage = budget.split(permille);
+    }
+
+    fn run(mut self) -> Result<Outcome, TooLarge> {
         let input = self.input;
         let n_nets = input.order.len();
         let mut results: Vec<Conns> = (0..n_nets).map(|_| Vec::new()).collect();
         let mut prints: Vec<Option<Print>> = (0..n_nets).map(|_| None).collect();
         let mut iterations_run = 0;
         let mut overused = 0;
+        let mut units = [0i64; 3];
+        let mut budget = Budget::new(if self.p.exp_total == 0 { -1 } else { self.p.exp_total.max(0) });
+        self.stage = budget.split(self.p.share_negotiate);
         if self.p.mode == 0 {
             for it in 1..=self.p.iterations {
                 iterations_run = it;
@@ -801,15 +865,20 @@ impl<'a> Router<'a> {
                 self.pres = (self.pres * self.p.growth / 1000).min(self.p.pres_cap);
             }
         }
+        units[0] = self.stage.used();
 
+        self.next_stage(&mut budget, self.p.share_legal);
         let mut order: Vec<usize> = input.order.iter().map(|&v| v as usize).collect();
         self.legal_pass(&order, &[], &mut results, &mut prints)?;
+        units[1] = self.stage.used();
+
+        self.next_stage(&mut budget, self.p.share_ripup);
         let open = |r: &[Conns]| r.iter().flatten().filter(|(_, f)| f.status != ROUTED).count();
         let mut best_open = open(&results);
         let mut best = results.clone();
         if self.p.mode == 0 {
             for _ in 0..self.p.rounds {
-                if best_open == 0 || (self.p.exp_total != 0 && self.used_total >= self.p.exp_total) {
+                if best_open == 0 || self.stage.exhausted() {
                     break;
                 }
                 let failed: Vec<usize> =
@@ -839,10 +908,38 @@ impl<'a> Router<'a> {
             }
             results = best;
         }
+        units[2] = self.stage.used();
+        let key = self.key_of(&results);
+        Ok(Outcome { iterations_run, used_total: self.used_total, overused: overused as i64, units, key, results })
+    }
+}
 
-        let n = input.nx * input.ny;
-        let mut out = vec![1, iterations_run, self.used_total, overused as i64, n_nets as i64];
-        for (net, conns) in results.iter().enumerate() {
+/// What a run gives back; `encode` writes it as format 1 (the v1 entry) or format 2.
+struct Outcome {
+    iterations_run: i64,
+    used_total: i64,
+    overused: i64,
+    /// Units spent by the negotiate, legal and rip-up stages; they add up to `used_total`.
+    units: [i64; 3],
+    key: Key,
+    results: Vec<Conns>,
+}
+
+impl Outcome {
+    fn encode(&self, n: usize, v2: bool) -> Vec<i64> {
+        let n_nets = self.results.len() as i64;
+        let mut out;
+        if v2 {
+            out = vec![2, self.iterations_run, self.used_total, self.overused, n_nets, 9];
+            // units per stage, then the LNS words (steps, accepts, lateral, refused, end, best step): LNS is off
+            out.extend(self.units);
+            out.extend([0, 0, 0, 0, 0, 0]);
+            out.push(5);
+            out.extend(self.key.words());
+        } else {
+            out = vec![1, self.iterations_run, self.used_total, self.overused, n_nets];
+        }
+        for (net, conns) in self.results.iter().enumerate() {
             out.extend([net as i64, conns.len() as i64]);
             for (pin, found) in conns {
                 out.extend([*pin as i64, found.status, found.path.len() as i64]);
@@ -855,17 +952,30 @@ impl<'a> Router<'a> {
                 }
             }
         }
-        Ok(out)
+        out
     }
 }
 
-/// The output stream of `route_grid_py`, or `None` when the shapes, indices or numbers are not supported.
+/// The output stream of `route_grid_py` (format 1), or `None` when the shapes, indices or numbers are not
+/// supported.
 pub fn route_grid(input: &Input<'_>) -> Option<Vec<i64>> {
-    let p = params(input.params)?;
+    let p = params(input.params, false)?;
     if !valid(input) {
         return None;
     }
-    Router::new(input, p).run().ok()
+    let out = Router::new(input, p).run().ok()?;
+    Some(out.encode(input.nx * input.ny, false))
+}
+
+/// The output stream of `route_grid2_py` (format 2). `aux` carries the optional sections (none are built yet:
+/// anything but an empty `aux` is declined).
+pub fn route_grid2(input: &Input<'_>, aux: &[i64]) -> Option<Vec<i64>> {
+    let p = params(input.params, true)?;
+    if !valid(input) || !aux.is_empty() {
+        return None;
+    }
+    let out = Router::new(input, p).run().ok()?;
+    Some(out.encode(input.nx * input.ny, true))
 }
 
 #[cfg(test)]
@@ -998,7 +1108,7 @@ mod tests {
             occ_init: &[0; 16],
             params: &b.params,
         };
-        let mut router = Router::new(&input, params(&b.params).unwrap());
+        let mut router = Router::new(&input, params(&b.params, false).unwrap());
         let conns = router.route_net(0, false).ok().unwrap();
         let mut print = router.footprint(0, &conns);
         print.stamp.sort_unstable();
@@ -1021,6 +1131,64 @@ mod tests {
         let got = paths(&run(&b).unwrap());
         assert_eq!((got[0].0, got[1].0), (ROUTED, ROUTED));
         assert!(got[1].1.iter().any(|p| p.0 == 1));
+    }
+
+    /// The 32 words of a v2 call with the defaults of the spec.
+    fn v2_params(b: &Board) -> Vec<i64> {
+        let mut p = b.params.to_vec();
+        p.extend([2, 600, 500, 800, 0, 0, 4, 64, 65536, 15, 10_000, 0, 0, 0, 0, 0]);
+        p
+    }
+
+    fn run2(b: &Board, params: &[i64], aux: &[i64]) -> Option<Vec<i64>> {
+        let n = b.nx * b.ny;
+        route_grid2(
+            &Input {
+                nx: b.nx,
+                ny: b.ny,
+                nl: b.nl,
+                nk: 1,
+                blk: &vec![0; b.nl * n],
+                via_ok: &vec![0; n],
+                layer_mult: &vec![1000; b.nl],
+                stencil_off: &b.stencil_off,
+                stencil_idx: &b.stencil_idx,
+                access: &b.access,
+                pin_ptr: &b.pin_ptr,
+                net_ptr: &b.net_ptr,
+                net_meta: &b.net_meta,
+                order: &b.order,
+                occ_init: &vec![0; 2 * (b.nl + 1) * n],
+                params,
+            },
+            aux,
+        )
+    }
+
+    #[test]
+    fn format_two_has_the_v1_nets_after_its_header() {
+        let b = board(6, 5, 2, &[(0, 16), (5, 23)]);
+        let one = run(&b).unwrap();
+        let two = run2(&b, &v2_params(&b), &[]).unwrap();
+        assert_eq!((two[0], two[5], two[15]), (2, 9, 5));
+        assert_eq!(two[6] + two[7] + two[8], two[2], "units add up to the expansions");
+        assert_eq!(&two[21..], &one[5..]);
+        assert_eq!(&two[16..21], [0, 0, 0, 0, two[20]]);
+        assert!(two[20] > 0, "the tie-break counts the routed steps");
+    }
+
+    #[test]
+    fn v2_declines_what_it_cannot_do() {
+        let b = board(4, 4, 1, &[(0, 3)]);
+        let ok = v2_params(&b);
+        assert!(run2(&b, &ok, &[]).is_some());
+        assert!(run2(&b, &ok, &[1, 0]).is_none());
+        for (at, v) in [(16, 1), (17, 1001), (20, 1), (22, 0), (27, 1), (31, 1)] {
+            let mut p = ok.clone();
+            p[at] = v;
+            assert!(run2(&b, &p, &[]).is_none(), "word {at}");
+        }
+        assert!(run2(&b, &ok[..16], &[]).is_none());
     }
 
     #[test]

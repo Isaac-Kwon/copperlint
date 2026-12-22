@@ -294,3 +294,21 @@ def route_grid(*args: Any) -> bytearray | None:
             return out
 
     return route_grid_py(*args)
+
+
+def route_grid2(*args: Any) -> bytearray | None:
+    """The v2 kernel call (arguments of ``negotiate.route_grid2_py``: ``route_grid``'s with 32
+    parameter words, then ``aux``): the native kernel when it is built and takes the input, else the
+    Python reference. Both give the same bytes (format 2). None: the input is not supported."""
+    from copperlint.solver.route.negotiate import route_grid2_py
+
+    if _native.NATIVE is not None:
+        try:
+            out: bytearray | None = _native.NATIVE.route_grid2(*args)
+        except _native.BAD_ARGUMENT:
+            out = None
+        if out is not None:
+            NATIVE_CALLS[0] += 1
+            return out
+
+    return route_grid2_py(*args)
