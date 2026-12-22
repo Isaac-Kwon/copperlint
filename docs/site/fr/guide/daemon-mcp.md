@@ -1,5 +1,5 @@
 ---
-translates: 69c4e13cae2b
+translates: 17cde28f49a0
 ---
 
 # Démon et MCP pour les agents de codage
@@ -180,8 +180,8 @@ Les outils de planification appartiennent à l'[agent planificateur](planner.md)
 `run_placer` avec `variants` (2 à 8) crée autant de candidats de placement pour la carte, ou pour un groupe avec la
 portée `cluster`. Rien n'est appliqué. On les lit avec `get_assembly` et `kind: variants` : d'abord le tableau de
 classement, puis les déplacements de chaque candidat par pages. La personne compare et choisit dans la fenêtre (voir les
-[variantes de placement](variants.md)). Un agent ne peut pas choisir. Il peut envoyer les déplacements d'un candidat par
-`apply_actions`, qui les contrôle comme toute autre modification et ne compte pas comme un choix. Les aperçus de routage
+[variantes de placement](variants.md)). Un agent ne choisit pas et n'envoie pas les déplacements d'un candidat par `apply_actions`. Il peut lancer, lister et
+montrer les candidats et renvoyer la personne vers la fenêtre, où seule la personne choisit. Les aperçus de routage
 tournent sur une copie et ne sont jamais appliqués.
 
 La carte de couleurs **Where can it go?** est une fonction de la fenêtre, une question en lecture seule posée au daemon
