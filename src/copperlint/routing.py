@@ -610,6 +610,8 @@ def route_file(
         "input_hash": text_hash(raw),
         "intent_hash": content_hash(intent_body),
         "fab": str(fab_doc.get("name", "none")),
+        "fab_hash": content_hash(fab_doc),
+        "project_hash": text_hash(pj),
         "seed": options.seed,
         "kernel_version": _native.KERNEL_VERSION,
         "reproducible": True,
@@ -661,6 +663,8 @@ def route_file(
         body["counts"]["fanout_vias"] = sum(n["fanout_vias"] for n in nets)
     if stitching is not None:
         body["stitching"] = stitching
+    if after_drc is not None:
+        body["refill"] = {"kicad_version": str(after_drc.get("kicad_version", ""))}
 
     if verify_drc:
         new = [t.uuid for t in joined.tracks if t.uuid] + [z.uuid for z in zones]

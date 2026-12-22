@@ -67,6 +67,7 @@ def test_writes_only_the_copy_and_the_result(src: Path, tmp_path: Path) -> None:
 
     again = route_file(src, out_dir / "b.kicad_pcb")
     assert again.text == res.text
+    assert again.result["envelope"]["body_hash"] == res.result["envelope"]["body_hash"]
 
 
 def test_a_solid_join_writes_the_rules_file(src: Path, tmp_path: Path) -> None:
