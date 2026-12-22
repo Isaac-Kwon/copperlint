@@ -102,6 +102,56 @@ def public(manifests: Sequence[tuple[Path, Path]]) -> list[BenchBoard]:
             out.append(BenchBoard(name, "public", board, _project(board)))
     return out
 
+# Public boards that R2-P2 (router baseline on f54fc17, 2026-12-22) routes at >= 90 % completion:
+# the no-regression set for router changes. Source: bench/results/local/route/public.txt of that run.
+PUBLIC_GUARD: tuple[str, ...] = (
+    "arxwtf-piezopreamp3",
+    "battery-can-monitor",
+    "bitmorse-speckle-amp-rev2",
+    "cn105-heatpump",
+    "danchouzhou-nudac",
+    "dgaddy-emg-v2",
+    "dmxsun-ioboard-4p-isolated",
+    "eez-dib-mio-afe3",
+    "emeb-sgtl5000-pmod",
+    "emeb-tlv320aic3101-pmod",
+    "fgallud-adc-ads1262",
+    "fgallud-dac-ad5764",
+    "foukouda-open-temp",
+    "frohro-sdr-trx-v02",
+    "funbox-v3",
+    "gabeak2-milliohm-meter",
+    "giuseppe499-gy-pcm5102a",
+    "hasp-switchplate",
+    "i2c-moisture-sensor",
+    "iorodeo-potentiostat-teensy",
+    "leicht-beogram-riaa",
+    "leo-silva-eeg",
+    "libresolar-mppt-2420-hc",
+    "mars0x1-lab",
+    "mountaineer",
+    "musicbrain-ad5754r",
+    "n0183to2k",
+    "olimex-bb-ads1220",
+    "openeew-sensor",
+    "rtes-digitsynth",
+    "skiselev-i2s-audio-phat",
+    "skunkforce-ads131m02",
+    "soldered-ads1115",
+    "stustup-bhoa",
+    "tanaes-kilnhat",
+    "teerat0-usbsoundcard-v2",
+    "tianyun-ada4530-tia",
+    "tinoest-ltc3780",
+    "triglav-uamp",
+    "usb-lidar-vl53l9",
+)
+
+
+def public_guard(boards: Sequence[BenchBoard]) -> list[BenchBoard]:
+    """The public boards that are in ``PUBLIC_GUARD``, in the order given."""
+    return [b for b in boards if b.name in PUBLIC_GUARD]
+
 
 def working_copy(spec: BenchBoard, folder: Path) -> Path:
     """``<folder>/<name>.kicad_pcb`` (with the project file and ``<name>.intent.yaml``) as a copy of the
