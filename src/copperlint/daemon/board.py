@@ -117,10 +117,9 @@ Emit = Callable[[str, JsonDict], None]
 NO_RETRY: Final = RetryPolicy(initial_delay=0.05, max_total=0.0)
 """One attempt; a busy reply raises ``BusyTimeout`` at once (polls, first try of a UI write)."""
 LINT_LOCK: Final = threading.RLock()
-_MAP_PREDICT_CELLS: Final = 600
-"""Cells one map call prices by default (nearest first; the rest stay not computed). Measured on a board with a
-complex outline: about 6 ms a cell, mostly in the outline rule, so a call stays near 5 s."""
 """Lints of all board sessions run one at a time (component-knowledge cache writes are shared)."""
+_MAP_PREDICT_CELLS: Final = 600
+"""Cells one map call prices by default, nearest first (about 6 ms a cell on a board with a complex outline)."""
 MARKER_RADIUS_NM: Final = {"HARD": 1_000_000, "SOFT": 600_000}
 MARKER_WIDTH_NM: Final = 100_000
 WINDOW_TTL_S: Final = 90.0
