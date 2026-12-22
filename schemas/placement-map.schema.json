@@ -1,0 +1,67 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://isaac-kwon.github.io/copperlint/schemas/placement-map@0.json",
+  "title": "copperlint placement colour map",
+  "description": "How the lint key would change if one part's origin moved to each point of a grid around it, every other part fixed. Version @0 may change until the contracts freeze at @1. Integers only: lengths in nm (KiCad frame for cell centres: (i0 + col) * pitch_nm, (j0 + row) * pitch_nm), costs in micro-cost (10^-6 of the report's soft cost). Per-cell arrays are row-major, rows ascending in y, then columns ascending in x, length nx * ny. Read only: the map never changes the board or the lint report. Rules that read copper are not re-priced and are listed in not_repriced.",
+  "type": "object",
+  "required": ["schema", "map_version", "state_hash", "ref", "row", "pose", "rot", "origin", "pitch_nm", "pitch_raised_from", "i0", "j0", "nx", "ny", "state", "dc", "dm", "ds", "dh", "colour", "hard_down", "here", "clip", "exact", "not_repriced", "spent_predict", "spent_exact", "hard_drift", "soft_gap_max"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {"const": "copperlint/placement-map@0"},
+    "map_version": {"type": "integer", "minimum": 0},
+    "state_hash": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "ref": {"type": "string"},
+    "row": {"type": "integer", "minimum": 0},
+    "pose": {
+      "description": "The part's current pose, board-local: nm, millidegrees, side 0 top / 1 bottom.",
+      "type": "object",
+      "required": ["x", "y", "rot", "side"],
+      "additionalProperties": false,
+      "properties": {
+        "x": {"type": "integer"},
+        "y": {"type": "integer"},
+        "rot": {"type": "integer"},
+        "side": {"enum": [0, 1]}
+      }
+    },
+    "rot": {"type": "integer", "description": "Rotation of every cell's move, millidegrees."},
+    "origin": {"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2, "description": "KiCad coordinates of the board-local origin, nm."},
+    "pitch_nm": {"enum": [250000, 500000, 1000000, 2000000]},
+    "pitch_raised_from": {"type": ["integer", "null"], "description": "The pitch that was asked for, when the cell cap raised it."},
+    "i0": {"type": "integer"},
+    "j0": {"type": "integer"},
+    "nx": {"type": "integer", "minimum": 0},
+    "ny": {"type": "integer", "minimum": 0},
+    "state": {"type": "array", "items": {"enum": [0, 1, 2, 3]}, "description": "0 not computed, 1 off board, 2 predicted, 3 exact."},
+    "dc": {"type": "array", "items": {"type": "integer"}, "description": "Change of the HARD count."},
+    "dm": {"type": "array", "items": {"type": "integer"}, "description": "Change of the HARD magnitude, nm."},
+    "ds": {"type": "array", "items": {"type": "integer"}, "description": "Change of the weighted SOFT cost, micro-cost."},
+    "dh": {"type": "array", "items": {"type": "integer"}, "description": "Change of the shaping term (never reported), micro-cost."},
+    "colour": {"type": "array", "items": {"type": "integer", "minimum": -1, "maximum": 8}, "description": "0..8 with 4 = no change, below 4 better, above 4 worse; -1 where HARD rises."},
+    "hard_down": {"type": "array", "items": {"type": "integer", "minimum": 0}, "description": "Cell indices where HARD falls."},
+    "here": {"type": ["integer", "null"], "description": "Cell index of the current pose, if the grid has it."},
+    "clip": {"type": "integer", "minimum": 0, "description": "95th percentile of |ds| over cells with a SOFT change only; the colour scale ends here."},
+    "exact": {
+      "type": "array",
+      "description": "Cells verified by a full evaluation, with the rules that moved their SOFT cost most.",
+      "items": {
+        "type": "object",
+        "required": ["cell", "why"],
+        "additionalProperties": false,
+        "properties": {
+          "cell": {"type": "integer", "minimum": 0},
+          "why": {
+            "type": "array",
+            "maxItems": 3,
+            "items": {"type": "array", "prefixItems": [{"type": "string"}, {"type": "integer"}], "items": false, "minItems": 2}
+          }
+        }
+      }
+    },
+    "not_repriced": {"type": "array", "items": {"type": "string"}, "description": "Rule ids that read or hold copper and are left out of every value above."},
+    "spent_predict": {"type": "integer", "minimum": 0},
+    "spent_exact": {"type": "integer", "minimum": 0},
+    "hard_drift": {"type": "integer", "minimum": 0, "description": "Exact cells whose HARD change differs from the predicted one; 0 expected."},
+    "soft_gap_max": {"type": "integer", "minimum": 0, "description": "Largest |exact - predicted| SOFT change, micro-cost."}
+  }
+}
