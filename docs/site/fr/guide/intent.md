@@ -1,5 +1,5 @@
 ---
-translates: 41f5c09ec00b
+translates: 5ac2390f5937
 ---
 
 # Intention de conception
@@ -75,7 +75,7 @@ Les contraintes et les limites peuvent comporter des `citations` (hachage du doc
 
 `net_signals` contient des faits de vitesse et de bruit par net, afin que les contrôles ultérieurs et le routeur sachent
 à quelle vitesse un net commute et quel bruit il tolère. Chaque enregistrement nomme des `nets` (noms ou motifs glob) et
-donne certains des champs suivants, tous entiers :
+donne certains des champs suivants, tous entiers. Si un net figure dans plusieurs enregistrements approuvés, chaque champ prend la valeur prudente (le plus petit `edge_rise_ps` et `noise_tolerance_uv`, le plus grand `swing_mv`, `toggle_khz` et `bandwidth_khz`) ; des rôles différents deviennent `both`. Le rapport de lint note le recouvrement, ainsi qu'un motif qui ne correspond à aucun net :
 
 | Champ | Unité | Signification |
 | --- | --- | --- |
@@ -90,11 +90,11 @@ Un champ omis est inconnu, jamais nul. Chaque nombre exige une `basis` (`datashe
 `datasheet` comme `intent` exigent aussi une `cite` : la fiche technique avec page ou tableau, ou l'identifiant de
 l'entrée d'intention dont vient le nombre. Les `bandwidth_khz` et `noise_tolerance_uv` d'une victime viennent
 uniquement d'une fiche technique et ne sont jamais devinés ; une victime qui n'en a pas est considérée comme
-intolérante. Le planificateur propose des enregistrements avec des valeurs par défaut approximatives par catégorie,
+intolérante. Le contrôle d'intention signale comme erreurs une `basis` manquante, une `basis` sans valeur, une citation manquante et une `basis` autre que `datasheet` sur un champ de victime. Les règles traitent un champ sans `basis` valide comme heuristique, ignorent un champ de victime dont la `basis` n'est pas `datasheet` (signalé comme inconnue de contexte) et ignorent toute valeur qui n'est pas un entier ou qui est sous son minimum (`edge_rise_ps`, `swing_mv` et `noise_tolerance_uv` au moins 1 ; `toggle_khz` et `bandwidth_khz` au moins 0). Le planificateur propose des enregistrements avec des valeurs par défaut approximatives par catégorie,
 marquées `heuristic` ; une personne les approuve comme toute autre entrée, et seuls les enregistrements approuvés sont
-lus. Un enregistrement qui contredit une classe de net (une victime sur un net `clock`, un agresseur rapide sur un net
-`analog`) est un avertissement du contrôle d'intention. Aucune règle ne lit encore ces enregistrements : ils modifient
-le hachage de l'intention et rien d'autre dans le rapport de lint.
+lus. Un enregistrement qui contredit une classe de net est un avertissement du contrôle d'intention (`signal-class-conflict`) : une victime sur un net `clock` ou `high_speed`, ou un agresseur dont le front est de 10 ns (10000 ps) ou plus rapide sur un net `analog` ou `sensitive`.
+
+Les enregistrements approuvés sont lus par les règles de lint. Un enregistrement dont le front est inférieur ou égal à la limite de périmètre (`scope_max_rise_ps`, 10 ns par défaut) fait entrer son net dans le périmètre des règles haute vitesse et de chemin de retour (`HS-BEND`, `RET-PATH`, `RET-VIA`, `STACK-REF`, `STUB`). Un enregistrement de victime intolérante (rôle `victim` ou `both` sans `noise_tolerance_uv` de fiche technique) fait aussi lister comme nécessitant une simulation les tronçons de `MS-CLK-ADC`, `MS-DIG-AWAY` et `NOISE-3W` sur son net qui atteignent `sim_margin_ratio` de la tolérance, en plus des tronçons proches de la tolérance. Les enregistrements fixent aussi l'ordre de vitesse des nets que `ROUTE-DETOUR` utilise. Approuver un enregistrement peut donc modifier le rapport de lint, et pas seulement le hachage de l'intention.
 
 ## Autres sections
 

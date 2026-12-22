@@ -392,7 +392,9 @@ SCOPE_MAX_RISE_PARAM: Final = Param(
     "ps",
     "heuristic: a net whose approved net_signals record gives an edge of at most this many ps is judged "
     "as a fast net, besides the nets the classes, pairs and names already pick (the medium bound of the "
-    "speed rank); nets with no record keep their scope",
+    "speed rank); nets with no record keep their scope; a record adds no net it marks a victim, no "
+    "analog or guard net it does not mark an aggressor and no ground or power net; plane nets are never "
+    "judged",
     minimum=0.0,
 )
 """One definition of the record scope parameter shared by RET-PATH, RET-VIA, STACK-REF, HS-BEND and STUB."""

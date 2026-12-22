@@ -1,5 +1,5 @@
 ---
-translates: f731b0587f99
+translates: df57eee0c67d
 ---
 
 # Eine Kopie routen
@@ -11,7 +11,7 @@ Board und schreibt eine separate Kopie. Es gibt keinen Befehl, der das Routing a
 copperlint route BOARD.kicad_pcb -o build/routed.kicad_pcb --lint --verify-drc
 ```
 
-Vorhandene Leiterbahnen, Vias und Zonen bleiben unverändert; der Router fügt nur Elemente hinzu. Dasselbe Board, dieselben
+Vorhandene Leiterbahnen, Vias und Zonen bleiben erhalten; der Router fügt nur Elemente hinzu. Die Füllung einer Zone, die als Innenlagen-Plane dient, wird beim Neufüllen der Kopie neu berechnet. Pour-Zonen eines früheren copperlint-Laufs werden wiederverwendet, nicht doppelt angelegt. Dasselbe Board, dieselben
 Optionen und derselbe Intent ergeben dieselben Elemente mit denselben IDs.
 
 ## Was geschrieben wird
@@ -35,8 +35,7 @@ Geroutet werden nur Netze mit mindestens zwei Pads. Der Geltungsbereich ist, in 
 2. sonst die Netze, die in den freigegebenen `routing`-Einträgen des [Design-Intents](intent.md) genannt sind;
 3. sonst, wenn es keinen solchen Eintrag gibt, alle Netze.
 
-Ein Netz wird entweder mit **Leiterbahnen** verbunden oder **gepourt**. Masse-Netze werden gepourt, und `--pour` nennt
-weitere Netze. Ein Routing-Eintrag kann die Methode eines Netzes festlegen (`trace`, `pour` oder `auto`). Bei `auto`
+Ein Netz wird entweder mit **Leiterbahnen** verbunden oder **gepourt**. Masse-Netze werden gepourt, und `--pour` nennt weitere Netze. Bei einem Board mit vier oder mehr Kupferlagen sucht der Router zuerst nach Innenlagen-Planes: ein genehmigter Eintrag `routing.planes`, die großen Innenlagen-Zonen des Boards selbst oder der Standardaufbau Signal/Masse/Versorgung/Signal. Masse- und Versorgungsnetze mit einer Plane liegen auf dieser Plane, jedes Pad bekommt ein Fanout-Via, und die Ergebnisdatei listet sie unter `planes`. Hat ein Masse-Netz keine Plane, wird es mit Leiterbahnen geroutet, außer `--pour` oder `--pour-layers` nennt es. Ein Routing-Eintrag kann die Methode eines Netzes festlegen (`trace`, `pour` oder `auto`). Bei `auto`
 wird auch ein Versorgungsnetz gepourt, wenn das Board vier oder mehr Kupferlagen hat und der Eintrag dem Netz Lagen
 zuweist. Eine Kupferlage trägt den Pour genau eines Netzes; ein Netz, das keine freie Pour-Lage findet, wird mit
 Leiterbahnen geroutet, und ein Hinweis meldet das. Die Standard-Pour-Lage ist die letzte Kupferlage; `--pour-layers`
@@ -118,7 +117,7 @@ Die Ergebnisdatei listet außerdem unter `needs_sim` die gekoppelten Abschnitte,
 | `--nets all\|NET[,NET...]` | zu routende Netze; kann wiederholt werden |
 | `--pour NET[,NET...]` | diese Netze zusätzlich pouren |
 | `--pour-layers LAYER[,...]` | Pour-Lagen (Standard: die letzte Kupferlage) |
-| `--layers LAYER[,...]` | Leiterbahn-Lagen (Standard: die Lagen der Routing-Einträge, sonst alle) |
+| `--layers LAYER[,...]` | Leiterbahn-Lagen (Standard: die Lagen der Routing-Einträge, sonst alle Kupferlagen außer den Innenlagen-Planes, es sei denn, der Lagenaufbau markiert eine Lage als `mixed`) |
 | `--include-proposed` | auch vorgeschlagene Routing-Einträge verwenden |
 | `--refill`, `--no-refill` | Zonen der Kopie mit `kicad-cli` neu füllen (Standard: an, wenn es gefunden wird) |
 | `--verify-drc` | DRC von Eingabe und Kopie vergleichen |

@@ -1,5 +1,5 @@
 ---
-translates: 41f5c09ec00b
+translates: 5ac2390f5937
 ---
 
 # Design Intent
@@ -78,7 +78,7 @@ zurückverfolgen lässt.
 
 `net_signals` enthält Geschwindigkeits- und Rauschangaben je Netz, damit spätere Prüfungen und der Router wissen, wie
 schnell ein Netz schaltet und wie viel Rauschen es verträgt. Jeder Eintrag nennt `nets` (Namen oder Glob-Muster) und
-gibt einige der folgenden Felder an, alle als ganze Zahlen:
+gibt einige der folgenden Felder an, alle als ganze Zahlen. Liegt ein Netz in mehreren genehmigten Einträgen, nimmt jedes Feld den konservativen Wert (kleinstes `edge_rise_ps` und `noise_tolerance_uv`, größtes `swing_mv`, `toggle_khz` und `bandwidth_khz`); abweichende Rollen werden zu `both`. Der Lint-Bericht vermerkt die Überschneidung und auch ein Muster, das auf kein Netz passt:
 
 | Feld | Einheit | Bedeutung |
 | --- | --- | --- |
@@ -92,11 +92,11 @@ gibt einige der folgenden Felder an, alle als ganze Zahlen:
 Ein fehlendes Feld ist unbekannt, nie null. Jede Zahl braucht eine `basis` (`datasheet`, `intent` oder `heuristic`),
 und `datasheet` sowie `intent` brauchen zusätzlich eine `cite`: das Datenblatt mit Seite oder Tabelle oder die ID des
 Intent-Eintrags, aus dem die Zahl stammt. `bandwidth_khz` und `noise_tolerance_uv` eines Victims stammen nur aus einem
-Datenblatt und werden nie geschätzt; ein Victim ohne sie gilt als nicht tolerant. Der Planer schlägt Einträge mit
+Datenblatt und werden nie geschätzt; ein Victim ohne sie gilt als nicht tolerant. Die Intent-Prüfung meldet eine fehlende Basis, eine Basis ohne Wert, eine fehlende Quellenangabe und eine Basis ohne Datenblatt bei einem Victim-Feld als Fehler. Die Regeln behandeln ein Feld ohne gültige Basis als heuristisch, ignorieren ein Victim-Feld, dessen Basis nicht `datasheet` ist (als Kontext-Unbekanntes gemeldet), und ignorieren jeden Wert, der keine ganze Zahl ist oder unter seinem Minimum liegt (`edge_rise_ps`, `swing_mv` und `noise_tolerance_uv` mindestens 1; `toggle_khz` und `bandwidth_khz` mindestens 0). Der Planer schlägt Einträge mit
 groben Standardwerten je Kategorie vor, die als `heuristic` markiert sind; eine Person genehmigt sie wie jeden anderen
-Eintrag, und nur genehmigte Einträge werden gelesen. Ein Eintrag, der einer Netzklasse widerspricht (ein Victim an einem
-`clock`-Netz, ein schneller Aggressor an einem `analog`-Netz), ist in der Intent-Prüfung eine Warnung. Noch liest keine
-Regel diese Einträge; sie ändern den Intent-Hash und sonst nichts im Lint-Bericht.
+Eintrag, und nur genehmigte Einträge werden gelesen. Ein Eintrag, der einer Netzklasse widerspricht, ist in der Intent-Prüfung eine Warnung (`signal-class-conflict`): ein Victim an einem `clock`- oder `high_speed`-Netz oder ein Aggressor mit einer Flanke von 10 ns (10000 ps) oder schneller an einem `analog`- oder `sensitive`-Netz.
+
+Genehmigte Einträge werden von den Lint-Regeln gelesen. Ein Eintrag mit einer Flanke bis zur Bereichsgrenze (`scope_max_rise_ps`, Standard 10 ns) nimmt sein Netz in den Geltungsbereich der Hochgeschwindigkeits- und Rückweg-Regeln auf (`HS-BEND`, `RET-PATH`, `RET-VIA`, `STACK-REF`, `STUB`). Ein nicht toleranter Victim-Eintrag (Rolle `victim` oder `both` ohne `noise_tolerance_uv` aus dem Datenblatt) lässt außerdem die Abschnitte von `MS-CLK-ADC`, `MS-DIG-AWAY` und `NOISE-3W` an seinem Netz, die `sim_margin_ratio` des Grenzwerts erreichen, als simulationsbedürftig auflisten, neben den Abschnitten nahe am Grenzwert. Die Einträge legen außerdem die Geschwindigkeitsreihenfolge der Netze fest, die `ROUTE-DETOUR` verwendet. Das Genehmigen eines Eintrags kann also den Lint-Bericht ändern, nicht nur den Intent-Hash.
 
 ## Weitere Abschnitte
 

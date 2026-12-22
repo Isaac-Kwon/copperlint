@@ -100,8 +100,8 @@ PARAMS: Mapping[str, Param] = {
         0.5,
         "mm",
         "(heuristic) copper that crosses the outline and comes back within less than this length of track "
-        "is no crossing (a clipped corner, a track along a drawn edge); the value of PART-AD's "
-        "min_net_inside_mm",
+        "is no crossing (a clipped corner, a track along a drawn edge); an independent parameter whose "
+        "default equals PART-AD's min_net_inside_mm default (0.5 mm)",
         minimum=0.0,
     ),
 }

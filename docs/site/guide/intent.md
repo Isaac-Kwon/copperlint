@@ -71,7 +71,9 @@ Constraints and limits may carry `citations` (document hash, page, quote) so a n
 
 `net_signals` holds per-net speed and noise facts, so that later checks and the router can tell how fast a net is
 and how much noise a net tolerates. Each record names `nets` (names or globs) and gives some of these fields, all
-integers:
+integers. If a net is in several approved records, each field takes the conservative value (smallest `edge_rise_ps` and
+`noise_tolerance_uv`, largest `swing_mv`, `toggle_khz` and `bandwidth_khz`) and differing roles become `both`. The lint
+report notes the overlap, and also a pattern that matches no net:
 
 | Field | Unit | Meaning |
 | --- | --- | --- |
@@ -85,11 +87,22 @@ integers:
 A field that is left out is unknown, never zero. Every number needs a `basis` (`datasheet`, `intent` or
 `heuristic`), and `datasheet` and `intent` also need a `cite`: the datasheet with page or table, or the id of the
 intent entry the number comes from. A victim's `bandwidth_khz` and `noise_tolerance_uv` come from a datasheet only
-and are never guessed; a victim without them counts as intolerant. The planner proposes records with rough
+and are never guessed; a victim without them counts as intolerant. The intent check reports a missing basis, a basis
+without a value, a missing citation, and a non-datasheet basis on a victim field as errors. The rules treat a field
+with no valid basis as heuristic, ignore a victim field whose basis is not datasheet (reported as a context unknown),
+and ignore any value that is not an integer or is below its minimum (`edge_rise_ps`, `swing_mv` and
+`noise_tolerance_uv` at least 1; `toggle_khz` and `bandwidth_khz` at least 0). The planner proposes records with rough
 per-category defaults marked `heuristic`; a person approves them like any other entry, and only approved records
-are read. A record that contradicts a net class (a victim on a `clock` net, a fast aggressor on an `analog` net)
-is a warning in the intent check. No rule reads the records yet, so they change the intent hash and nothing else
-in the lint report.
+are read. A record that contradicts a net class is a warning in the intent check (`signal-class-conflict`): a victim on a `clock`
+or `high_speed` net, or an aggressor with an edge of 10 ns (10000 ps) or faster on an `analog` or `sensitive` net.
+
+Approved records are read by the lint rules. A record with an edge at or below the scope limit (`scope_max_rise_ps`,
+default 10 ns) brings its net into the scope of the high-speed and return-path rules (`HS-BEND`, `RET-PATH`, `RET-VIA`,
+`STACK-REF`, `STUB`). A victim record that is intolerant (role `victim` or `both` with no datasheet
+`noise_tolerance_uv`) also has the `MS-CLK-ADC`, `MS-DIG-AWAY` and `NOISE-3W` runs on its net that reach
+`sim_margin_ratio` of the allowance listed as needing simulation, besides the runs close to the allowance. The
+records also set the net speed order that `ROUTE-DETOUR` uses.
+Approving a record can therefore change the lint report as well as the intent hash.
 
 ## Other sections
 

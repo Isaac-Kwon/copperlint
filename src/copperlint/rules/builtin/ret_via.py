@@ -73,8 +73,10 @@ PARAMS: Mapping[str, Param] = {
     "scope": Param(
         "classified",
         "text",
-        "provisional default: classified = nets of kind high-speed, clock or sensitive, differential pair "
-        "candidates and nets with a clock / SPI / serial-converter name; all_signals adds every signal net",
+        "provisional default: classified = nets of an approved class of kind high_speed or clock, nets with "
+        "a fast-signal name (clock, SPI, converter, USB, Ethernet, MIPI, SD/QSPI, LVDS, HDMI, PCIe, SATA), "
+        "and differential pair candidates where one net has a fast name or class; nets the intent marks "
+        "as slow analog are skipped unless a class opts them in; all_signals adds every signal net",
         choices=("classified", "all_signals"),
     ),
     "scope_max_rise_ps": SCOPE_MAX_RISE_PARAM,

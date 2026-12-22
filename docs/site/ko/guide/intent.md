@@ -1,10 +1,10 @@
 ---
-translates: 41f5c09ec00b
+translates: 5ac2390f5937
 ---
 
 # 설계 의도 (Design intent)
 
-넷리스트는 무엇이 연결되어 있는지를 알려줍니다. *설계 의도* 파일은 그 너머에 엔지니어가 원하는 것을 담습니다.
+넷리스트는 무엇이 연결되어 있는지를 알려줍니다. *설계 의도* 파일은 그 밖에 엔지니어가 원하는 것을 담습니다.
 어떤 부품들이 함께 있어야 하는지, 어떤 커넥터가 어느 가장자리에 놓이는지, 디커플링 캡이 핀에 얼마나 가까워야
 하는지 같은 것들입니다. 기본 위치는 `<보드 폴더>/copperlint/design_intent.yaml`이며, 다른 파일은 `--intent`로
 지정합니다. 파일 형식은 `schema: copperlint/intent@0`입니다. [설계 의도 스키마](../schemas/index.md)와 예제를
@@ -12,7 +12,7 @@ translates: 41f5c09ec00b
 
 ## 승인
 
-모든 항목에는 `provenance`(누가 또는 무엇이 어떤 근거로 만들었는가)와 `status`가 있습니다.
+모든 항목에는 `provenance`(누가 또는 무엇이 어떤 근거로 만들었는지)와 `status`가 있습니다.
 
 - `proposed`: 에이전트, 스킬 또는 라벨 마이너가 작성한 것. **룰이 무시합니다.**
 - `approved`: 사람이 수락한 것. 승인된 항목만 린트 결과를 바꿉니다.
@@ -29,7 +29,7 @@ copperlint intent propose-merge ...              # merge a draft or an agent pro
 ```
 
 `intent approve --dry-run`은 무엇이 바뀔지 보여줍니다. *승인 정책*(`schema: copperlint/approval-policy@0`)은 에이전트가
-제안할 수 있는 항목의 종류와 자동 승인이 허용되는 제안을 정합니다. 예를 들면 넷리스트에서 추출했고 근거가 붙은
+제안할 수 있는 항목의 종류와 자동 승인이 허용되는 제안을 정합니다. 예를 들면 넷리스트에서 추출되어 근거가 붙은
 디커플링 근접 항목이 있습니다.
 
 ## 한계값 (Limits)
@@ -48,7 +48,7 @@ limits:
 ```
 
 우선순위(높은 순): 승인된 인스턴스별 `limits` 항목, 보드 수준 `rules.<RULE-ID>.params`, 명령줄 `--param`,
-fab 프로파일, 룰의 기본값. 각 지적 사항은 한계값의 출처(`limit_source`)를 밝히고, 리포트는 사용된 모든 override를
+fab 프로파일, 룰의 기본값. 각 지적 사항에는 한계값의 출처(`limit_source`)가 표시되고, 리포트는 사용된 모든 override를
 나열합니다. 부품을 지정하는 항목은 `bound` 해시를 갖고 있어, 부품이 바뀌면 무효(stale) 항목이 되어 적용되지 않습니다.
 
 어떤 파라미터가 인스턴스별 값을 받는지, "더 엄격함"이 어느 방향인지는 각
@@ -73,8 +73,8 @@ SOFT 룰입니다.
 
 ## 넷 신호 (Net signals)
 
-`net_signals`는 넷별 속도와 노이즈 정보를 담아, 이후의 검사와 라우터가 넷이 얼마나 빠른지, 얼마나 많은 노이즈를
-견디는지 알 수 있게 합니다. 각 레코드는 `nets`(이름 또는 글롭)를 지정하고 아래 필드 중 일부를 정수로 적습니다.
+`net_signals`는 넷별 속도와 노이즈 정보를 담아, 이후의 검사와 라우터가 넷이 얼마나 빠른지, 노이즈를 얼마나
+견디는지 알 수 있게 합니다. 각 레코드는 `nets`(이름 또는 글롭)를 지정하고 아래 필드 중 일부를 정수로 적습니다. 한 넷이 승인된 레코드 여러 개에 들어 있으면 필드마다 보수적인 값을 씁니다(`edge_rise_ps`와 `noise_tolerance_uv`는 가장 작은 값, `swing_mv`, `toggle_khz`, `bandwidth_khz`는 가장 큰 값). 역할이 서로 다르면 `both`가 됩니다. 린트 리포트는 겹치는 항목과 어떤 넷에도 일치하지 않는 패턴도 알려 줍니다.
 
 | 필드 | 단위 | 의미 |
 | --- | --- | --- |
@@ -85,20 +85,21 @@ SOFT 룰입니다.
 | `swing_mv` | mV | aggressor: 엣지의 전압 변화폭 |
 | `noise_tolerance_uv` | uV | victim: 넷이 견디는 최대 결합 노이즈. 컨버터 입력이면 0.5 LSB |
 
-적지 않은 필드는 0이 아니라 알 수 없음으로 취급합니다. 모든 숫자에는 `basis`(`datasheet`, `intent`, `heuristic`)가
+생략한 필드는 0이 아니라 알 수 없음으로 취급합니다. 모든 숫자에는 `basis`(`datasheet`, `intent`, `heuristic`)가
 필요하고, `datasheet`와 `intent`에는 `cite`도 필요합니다. 데이터시트의 페이지나 표, 또는 숫자의 출처인 설계 의도
 항목의 id입니다. victim의 `bandwidth_khz`와 `noise_tolerance_uv`는 데이터시트에서만 가져오며 추정하지 않습니다.
-이 값이 없는 victim은 노이즈를 견디지 못하는 것으로 봅니다. 플래너는 카테고리별 대략의 기본값을 `heuristic`으로
+이 값이 없는 victim은 노이즈를 견디지 못하는 것으로 봅니다. 설계 의도 검사는 basis 누락, 값 없는 basis, cite 누락, victim 필드의 데이터시트가 아닌 basis를 오류로 보고합니다. 룰은 유효한 basis가 없는 필드를 heuristic으로 취급하고, basis가 데이터시트가 아닌 victim 필드는 무시하며(컨텍스트 unknown으로 보고), 정수가 아니거나 최솟값보다 작은 값도 무시합니다(`edge_rise_ps`, `swing_mv`, `noise_tolerance_uv`는 1 이상, `toggle_khz`와 `bandwidth_khz`는 0 이상). 플래너는 카테고리별 대략적인 기본값을 `heuristic`으로
 표시해 레코드를 제안하고, 사람이 다른 항목과 똑같이 승인하며, 승인된 레코드만 읽힙니다. 넷 클래스와 모순되는
-레코드(`clock` 넷의 victim, `analog` 넷의 빠른 aggressor)는 설계 의도 검사에서 경고가 됩니다. 아직 이 레코드를 읽는
-룰은 없으므로, 레코드는 설계 의도 해시만 바꾸고 린트 리포트는 바꾸지 않습니다.
+레코드는 설계 의도 검사에서 경고(`signal-class-conflict`)로 보고됩니다. `clock`이나 `high_speed` 넷의 victim, 또는 `analog`이나 `sensitive` 넷에서 엣지가 10 ns(10000 ps) 이하인 aggressor입니다.
+
+승인된 레코드는 린트 룰이 읽습니다. 엣지가 범위 한계(`scope_max_rise_ps`, 기본 10 ns) 이하인 레코드가 있으면 그 넷은 고속·리턴 경로 룰(`HS-BEND`, `RET-PATH`, `RET-VIA`, `STACK-REF`, `STUB`)의 적용 범위에 들어갑니다. 노이즈를 견디지 못하는 victim 레코드(역할이 `victim`이나 `both`이고 데이터시트 근거의 `noise_tolerance_uv`가 없는 레코드)가 있으면, 그 넷에서는 허용치에 가까운 구간뿐 아니라 허용치의 `sim_margin_ratio`에 이르는 `MS-CLK-ADC`, `MS-DIG-AWAY`, `NOISE-3W` 구간도 시뮬레이션이 필요한 것으로 나열됩니다. 레코드는 `ROUTE-DETOUR`가 쓰는 넷 속도 순서도 정합니다. 따라서 레코드를 승인하면 설계 의도 해시뿐 아니라 린트 리포트도 바뀔 수 있습니다.
 
 ## 그 밖의 섹션
 
 `groups`, `anchors`, `partitions`, `proximity_rules`, `hot_loops`, `net_classes`, `matched_groups`, `diff_pairs`,
 `current_paths`, `kelvin`, `decap`, `thermal_pairs`, `locks`는 룰과 플레이서에 입력됩니다. 부품은 `components`
-테이블로 해석되는 별칭으로 지정합니다. 심볼 경로가 먼저, 보드에만 있는 항목은 풋프린트 UUID, 레퍼런스 지정자(reference
-designator)는 마지막이며 경고가 붙습니다. 모든 필드는 스키마에 문서화되어 있습니다.
+테이블을 통해 해석되는 별칭으로 지정합니다. 심볼 경로가 우선이며, 보드에만 있는 항목에는 풋프린트 UUID를 쓰고, 레퍼런스 지정자(reference
+designator)는 마지막 순위이며 경고가 붙습니다. 모든 필드는 스키마에 문서화되어 있습니다.
 
 `layout_patterns`는 채널 배열, 데이지 체인, 커넥터 줄처럼 반복되거나 순서가 있는 배치를 선언합니다.
 [레이아웃 패턴](patterns.md)을 참고하세요.

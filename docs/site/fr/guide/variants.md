@@ -1,5 +1,5 @@
 ---
-translates: f5c2d10c88ff
+translates: 57cdc7b808b2
 ---
 
 # Variantes de placement
@@ -15,7 +15,7 @@ lire, mais il ne peut pas en choisir un.
 ## Créer un ensemble
 
 Ouvrez l'onglet **Variants**. En haut, écrivez le **Scope** (`board`, ou l'id d'un groupe) et le nombre de
-**Candidates** (2 à 8), puis appuyez sur **Run candidates**. La carte ne change pas pendant la création. Un agent peut
+**Candidates** (2 à 8, le maximum demandé ; copperlint tente jusqu'à trois fois plus d'exécutions et écarte celles qui finissent avec les mêmes déplacements, un ensemble peut donc avoir moins de lignes que demandé), puis appuyez sur **Run candidates**. La carte ne change pas pendant la création. Un agent peut
 demander la même chose avec `run_placer` et son argument `variants`, et lire le résultat avec `get_assembly`
 (`kind: variants`) ; l'ensemble apparaît aussi dans cet onglet.
 
@@ -36,16 +36,15 @@ Un ensemble qui ne peut pas être créé le dit tout de suite, et aucun candidat
 ## Lire le tableau
 
 Chaque ligne est un candidat : **Rank**, **Name**, **Strategy**, HARD, SOFT, **Moved** (composants), **Open (coarse)** et,
-pour les candidats routés, **Routed** (taux), **Vias** et **Open**. Un clic sur une colonne trie selon elle. La première ligne, en italique, est la référence : la carte telle qu'elle est maintenant, notée de la même façon. C'est l'exécution par défaut à laquelle chaque candidat est comparé ; elle n'a pas de rang et ne peut pas être choisie. Au-dessus du tableau figurent les groupes laissés fixes (non replacés, avec la raison) ; tous les autres groupes du périmètre ont été variés.
+pour les candidats routés, **Routed** (taux), **Vias** et **Open**. À la création d'un ensemble, copperlint route par défaut les deux meilleurs candidats sur une copie et les reclasse d'après le résultat. Les autres n'affichent que le nombre approximatif jusqu'à ce que vous appuyiez sur **Route fully (R)**. Un clic sur une colonne trie selon elle. La première ligne, en italique, est la référence : la carte telle qu'elle est maintenant, notée de la même façon. C'est l'exécution par défaut à laquelle chaque candidat est comparé ; elle n'a pas de rang et ne peut pas être choisie. Au-dessus du tableau figurent les groupes laissés fixes (non replacés, avec la raison) ; tous les autres groupes du périmètre ont été variés.
 
 Le classement place d'abord le moins de constats HARD, puis leur ampleur, puis le nombre approximatif de liaisons
 ouvertes, puis SOFT. Ce nombre approximatif est une estimation. Un candidat routé sur une copie est reclassé parmi les
-routés d'après le lint de cette copie. Les autres colonnes, comme la dispersion, ne servent qu'à la lecture. Un candidat
-qui n'a pas abouti affiche **failed** et ne peut pas être choisi.
+routés d'après le lint de cette copie. Les autres colonnes, comme la dispersion, ne servent qu'à la lecture. Un candidat qui n'a pas abouti affiche **failed**. Un candidat qui a atteint sa limite de temps (capped) affiche un numéro de rang mais passe après tous les candidats terminés. Vous ne pouvez choisir ni l'un ni l'autre (la fenêtre dit « This candidate did not finish, so it cannot be picked »), ni les router entièrement.
 
 ## En comparer deux
 
-Deux images, **A** et **B**, sont côte à côte, avec le même zoom et un défilement commun. Sélectionnez une ligne pour A
+Deux images, **A** et **B**, sont côte à côte. Ce sont des images fixes : il n'y a ni zoom ni défilement. Sélectionnez une ligne pour A
 et appuyez sur **Space** pour mettre une autre ligne en B. **X** les échange. Sous chaque image figurent ses chiffres :
 taux de routage, vias et liaisons ouvertes, ou « Coarse only ».
 
@@ -70,10 +69,10 @@ focus, et chaque touche a aussi un bouton.
 
 ## Aperçu, puis Apply
 
-**Entrée** (ou le bouton **Preview**) montre le candidat en fantômes et le nombre de HARD avant et après. Ensuite :
+**Entrée** (ou le bouton **Preview**) demande au démon ce que le choix ferait et montre le nombre de HARD avant et après, avec un avertissement s'il augmentait. Entrée une seconde fois déplace le focus sur **Apply** ; une touche n'applique jamais d'elle-même. Ensuite :
 
 - **Apply** applique tous les déplacements à la carte en une seule étape. Dans KiCad, **Ctrl+Z** annule toute l'étape.
-  Cela ne marche que sur la carte pour laquelle le candidat a été fait.
+  Cela ne marche que sur la carte pour laquelle le candidat a été fait. Un choix peut aussi signaler « waiting for KiCad » (rien n'est définitif tant que KiCad n'a pas répondu) ou « rolled back by the check » (rien n'a changé). Un choix réussi enregistre aussi les nouvelles positions des groupes dans le plan d'assemblage.
 - **Discard** abandonne l'aperçu.
 
 copperlint refuse le choix, sans rien changer, quand :
