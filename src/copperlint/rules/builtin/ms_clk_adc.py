@@ -13,6 +13,13 @@ its loads), and every load of it, the rule measures the copper link from the sou
 * ``digital_near``: the same against a digital net of the intent that is not part of the clock;
 * ``multiple_sources``: two sources of the intent reach the load's net (a sample clock has one source).
 
+Below ``max_coupled_mm`` the ``analog_near`` check does not judge a run: a clock link and analog net with
+coupled length above 0 and at most the allowance is listed as needs simulation (report ``needs_sim``) when it
+is within ``sim_margin_ratio`` of the allowance, or when the analog net has an approved ``net_signals``
+record that marks it sensitive and the run is at least ``sim_margin_ratio`` of the allowance. The list is
+information only: no cost, nothing the solver optimises. The link length and via checks are not coupling and
+are never listed.
+
 Routed-only: copper does not move with a part, so ``delta_cost`` is zero and the placer holds the rule.
 Sources of the qualitative guidance: TI ADC364x data sheet (SBAS886A, layout guidelines: "Traces should be as
 short as possible and vias should be avoided where possible"), TI ADC342x / ADC34J2x data sheets (sampling
@@ -37,16 +44,19 @@ from copperlint.rules.base import (
     Param,
     Priority,
     RuleContext,
+    SimItem,
     Tier,
     Violation,
 )
 from copperlint.rules.builtin import _clock as ck
 from copperlint.rules.builtin import _mixed as mx
+from copperlint.rules.builtin import _needs_sim as ns
 from copperlint.rules.builtin import _paths as pp
 from copperlint.rules.builtin import _return_common as rc
-from copperlint.rules.builtin._mixed_copper import Seg, coupled_length, net_segments
+from copperlint.rules.builtin._mixed_copper import Seg, coupled_detail, coupled_length, net_segments
 from copperlint.rules.builtin._prox import as_map, fmt_mm
 from copperlint.rules.builtin._routing_only import RoutingOnly
+from copperlint.rules.builtin._signal import SignalRec, net_signals
 from copperlint.rules.params import group_key, net_key, with_overrides
 from copperlint.rules.registry import REGISTRY
 
@@ -77,7 +87,7 @@ PARAMS: Mapping[str, Param] = {
         "mm",
         "(heuristic) edge gap the clock keeps from analog and other digital copper on its layer; TI "
         "ADC3421 / ADC34J2x put the clock pin perpendicular to the analog inputs for the same reason, "
-        "without a number",
+        "without a number" + ns.HEURISTIC_TAIL,
         minimum=0.0,
         keys=_KEYS,
         stricter="higher",
@@ -86,10 +96,18 @@ PARAMS: Mapping[str, Param] = {
         1.0,
         "mm",
         "(heuristic) clock length allowed inside the gap before the pair is reported (a pin fan-out or a "
-        "short crossing)",
+        "short crossing)" + ns.HEURISTIC_TAIL,
         minimum=0.0,
         keys=_KEYS,
         stricter="lower",
+    ),
+    "sim_margin_ratio": Param(
+        0.2,
+        "ratio",
+        ns.RATIO_SOURCE,
+        minimum=0.0,
+        keys=_KEYS,
+        stricter="higher",
     ),
 }
 
@@ -112,9 +130,14 @@ def band_nm(ctx: RuleContext, keys: Sequence[InstanceKey], w_a: int, w_b: int) -
 
 
 def _evaluate(
-    static: BoardStatic, placement: Placement, routing: Routing, intent: Mapping[str, Any], ctx: RuleContext
+    static: BoardStatic,
+    placement: Placement,
+    routing: Routing,
+    intent: Mapping[str, Any],
+    ctx: RuleContext,
+    sim: list[SimItem] | None = None,
 ) -> tuple[list[Violation], int, int]:
-    """Findings, checks made, sample clocks judged."""
+    """Findings, checks made, sample clocks judged; ``sim`` (when given) collects the needs-simulation items."""
     model = pp.copper_of(ctx, static, placement, routing)
     ctx = with_overrides(ctx, static, intent, PARAMS)
     clocks = [c for c in ck.read_clocks(static, intent, ctx, RULE_ID) if c.kind == "sample"]
@@ -126,6 +149,7 @@ def _evaluate(
             net = static.footprints[load.fp].pads[load.pad].net
             if net is not None:
                 claims.setdefault(net, set()).update(c.sources)
+    recs: dict[str, SignalRec] = net_signals(static, intent, mx.quiet(ctx)) if sim is not None else {}
     found: list[Violation] = []
     checked = 0
     judged = 0
@@ -141,7 +165,7 @@ def _evaluate(
             if link is None:
                 continue
             judged += 1
-            found.extend(_link_findings(static, model, ctx, c, link, analog, digital, claims))
+            found.extend(_link_findings(static, model, ctx, c, link, analog, digital, claims, sim, recs))
             checked += len(CHECKS)
     return found, checked, len(clocks)
 
@@ -155,6 +179,8 @@ def _link_findings(
     analog: frozenset[str],
     digital: frozenset[str],
     claims: Mapping[str, set[PadRef]],
+    sim: list[SimItem] | None = None,
+    recs: Mapping[str, SignalRec] | None = None,
 ) -> list[Violation]:
     load_net = link.nets[-1]
     keys = list(link_keys(c.id, load_net))
@@ -207,6 +233,29 @@ def _link_findings(
             if not segs:
                 continue
             total, first = coupled_length(clock_segs, segs, (0,), diameter)
+            if sim is not None and check == "analog_near" and 0 < total <= coupled_limit:
+                ratio = ctx.limit_for("sim_margin_ratio", PARAMS, keys)
+                rec = (recs or {}).get(other)
+                why = ns.reasons_of(total, coupled_limit, ns.ratio_pq(ratio.value), rec)
+                if why:
+                    d = coupled_detail(clock_segs, segs, (0,), diameter)
+                    sim.append(
+                        ns.item(
+                            RULE_ID,
+                            f"{c.id}|{pin}|{check}|{other}",
+                            other,
+                            load_net,
+                            [model.layers[i] for i in d.layers],
+                            total,
+                            coupled_limit,
+                            d.gap,
+                            (d.widths[1], d.widths[0]),
+                            d.at or at,
+                            why,
+                            rec,
+                            f"clocks/{c.id}|{pin}",
+                        )
+                    )
             if total > coupled_limit:
                 out.append(
                     Violation(
@@ -241,7 +290,7 @@ def _link_findings(
 class MsClkAdc(RoutingOnly):
     id = RULE_ID
     tier: Tier = "SOFT"
-    version = 1
+    version = 2
     default_priority: Priority | None = Priority.P1
     params: Mapping[str, Param] = PARAMS
     needs: frozenset[str] = frozenset({"tracks"})
@@ -260,6 +309,18 @@ class MsClkAdc(RoutingOnly):
                 "no approved clocks entry of kind sample (an entry with a converter clock pin)"
             )
         return found
+
+    def needs_simulation(
+        self,
+        static: BoardStatic,
+        placement: Placement,
+        routing: Routing,
+        intent: Mapping[str, Any],
+        ctx: RuleContext,
+    ) -> list[SimItem]:
+        out: list[SimItem] = []
+        _evaluate(static, placement, routing, intent, ctx, out)
+        return out
 
     def instance_counts(
         self,

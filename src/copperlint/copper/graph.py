@@ -808,6 +808,33 @@ class NetGraph:
         self._cache[key] = out
         return out
 
+    def paths_from(self, src: PadRef | Iterable[PadRef], dsts: Sequence[PadRef]) -> list[CopperPath | None]:
+        """The shortest copper path from ``src`` to each pad of ``dsts`` (``None`` where one shares no copper
+        with it), from one full search: the shortest-path tree of ``src``. Each path equals what
+        ``shortest_path`` returns up to ties between equally short routes. Cached."""
+        srefs = self._pad_set(src)
+        key = ("tree", tuple(srefs), tuple(dsts))
+        hit = self._cache.get(key)
+        if hit is not None:
+            return hit  # type: ignore[return-value]
+        sn = self.nodes_of(srefs)
+        out: list[CopperPath | None] = []
+        if sn:
+            dist, pred, _ = self._search(sn, None)
+            sset = set(sn)
+            for d in dsts:
+                cand = [v for v in self.nodes_of(d) if dist[v] < _INF]
+                if not cand:
+                    out.append(None)
+                    continue
+                v = min(cand, key=lambda x: (dist[x], self.nid[x]))
+                nodes, steps = self._make_path(pred, v, sset)
+                out.append(self._finish(nodes, steps, self._owner(nodes[0], srefs), d))
+        else:
+            out = [None] * len(dsts)
+        self._cache[key] = out
+        return out
+
     def distances_from(self, src: PadRef | Iterable[PadRef]) -> dict[int, int]:
         """Shortest distance from the pad (set) to every reachable node (full search, cached)."""
         srefs = self._pad_set(src)

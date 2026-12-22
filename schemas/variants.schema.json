@@ -79,6 +79,7 @@
         "open": {"type": "integer", "minimum": 0},
         "length_mm": {"type": "number", "minimum": 0},
         "route_open": {"type": "integer", "minimum": 0},
+        "force_closed": {"type": "integer", "minimum": 0, "description": "Connections closed although a HARD rule breaks (route@0 counts.force_closed)."},
         "routed_key": {
           "type": "array",
           "prefixItems": [{"type": "integer"}, {"type": "number"}, {"type": "number"}],
@@ -147,6 +148,28 @@
             "additionalProperties": false
           }
         },
+        "reference": {
+          "description": "The board as it is, scored as a row is: the reference the set is read against. No moves, never picked, not one of the N.",
+          "type": "object",
+          "required": ["label", "moves_hash", "score", "metrics"],
+          "properties": {
+            "label": {"type": "string"},
+            "moves_hash": {"$ref": "#/$defs/hash"},
+            "score": {"$ref": "#/$defs/score"},
+            "metrics": {"$ref": "#/$defs/metrics"}
+          },
+          "additionalProperties": false
+        },
+        "kept": {
+          "description": "Clusters of the scope the runs did not place again, with the reason (copper: tracks hold one of its parts; hand_group, invalid_plan: the plan does not let it be placed again). Parts of such a cluster that no track holds can still move a little when the loose parts are tidied.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["cluster", "reason"],
+            "properties": {"cluster": {"type": "string", "minLength": 1}, "reason": {"type": "string", "minLength": 1}},
+            "additionalProperties": false
+          }
+        },
         "picked": {
           "oneOf": [
             {"type": "null"},
@@ -158,7 +181,7 @@
                 "by": {"type": "string"},
                 "login": {"type": "string"},
                 "at": {"type": "string"},
-                "txn": {"type": "string"},
+                "txn": {"type": "integer", "minimum": 0},
                 "state_hash_after": {"$ref": "#/$defs/hash"}
               },
               "additionalProperties": false
@@ -258,18 +281,18 @@
             {"type": "null"},
             {
               "type": "object",
-              "required": ["completion", "vias", "open", "length_mm", "route_hash", "layers", "tracks", "vias_list", "open_list"],
+              "required": ["completion", "vias", "open", "length_mm", "route_hash", "layers", "tracks"],
               "properties": {
                 "completion": {"type": "number", "minimum": 0, "maximum": 1},
-                "vias": {"type": "integer", "minimum": 0},
-                "open": {"type": "integer", "minimum": 0},
+                "vias": {"type": "array", "items": {"type": "array", "prefixItems": [{"type": "number"}, {"type": "number"}, {"type": "number"}], "items": false, "minItems": 3}},
+                "open": {"type": "array", "maxItems": 2000, "items": {"type": "array", "prefixItems": [{"type": "string"}, {"type": "number"}, {"type": "number"}, {"type": "number"}, {"type": "number"}], "items": false, "minItems": 5}},
                 "length_mm": {"type": "number", "minimum": 0},
                 "route_hash": {"$ref": "#/$defs/hash"},
                 "layers": {"type": "array", "items": {"type": "string"}},
                 "tracks": {"type": "array", "maxItems": 20000, "items": {"type": "array", "prefixItems": [{"type": "integer", "minimum": 0}, {"type": "number"}, {"type": "number"}, {"type": "number"}, {"type": "number"}, {"type": "number"}], "items": false, "minItems": 6}},
-                "vias_list": {"type": "array", "items": {"type": "array", "prefixItems": [{"type": "number"}, {"type": "number"}, {"type": "number"}], "items": false, "minItems": 3}},
-                "open_list": {"type": "array", "items": {"type": "array", "prefixItems": [{"type": "string"}, {"type": "number"}, {"type": "number"}, {"type": "number"}, {"type": "number"}], "items": false, "minItems": 5}},
-                "more": {"type": "integer", "minimum": 1}
+                "more": {"type": "integer", "minimum": 1},
+                "force_closed": {"type": "array", "maxItems": 50, "items": {"type": "object", "required": ["net", "rule", "finding", "magnitude_nm", "rise_nm", "connections", "refs"], "properties": {"net": {"type": ["string", "null"]}, "rule": {"type": "string"}, "finding": {"type": "string"}, "magnitude_nm": {"type": "integer", "minimum": 0}, "rise_nm": {"type": "integer", "minimum": 0}, "connections": {"type": "integer", "minimum": 0}, "refs": {"type": "array", "maxItems": 16, "items": {"type": "string"}}}, "additionalProperties": false}},
+                "force_closed_more": {"type": "integer", "minimum": 1}
               },
               "additionalProperties": false
             }

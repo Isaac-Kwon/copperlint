@@ -52,6 +52,7 @@ LIST_KINDS: Final = (
     "layout_patterns",
     "routing",
     "fact_overrides",
+    "net_signals",
 )
 SINGLETON_KINDS: Final = ("board", "decap")
 RULES_KIND: Final = "rules"

@@ -514,6 +514,25 @@ _LINT_OUT = _out(
         ),
         "violations": arr(ref("cviolation")),
         "stale_routing": obj({"count": _I, "cost": _N, "refs": _STRS}, ["count", "cost", "refs"]),
+        "needs_sim": arr(
+            obj(
+                {
+                    "id": _S,
+                    "rule": _S,
+                    "victim": _S,
+                    "aggressor": _S,
+                    "link": _S,
+                    "layers": _STRS,
+                    "coupled_mm": _N,
+                    "allow_mm": _N,
+                    "gap_mm": _N,
+                    "reasons": _STRS,
+                },
+                ["id", "rule", "victim", "aggressor"],
+            )
+        ),
+        "needs_sim_total": _I,
+        "needs_sim_more": _S,
         "group_fixes": arr(
             obj(
                 {

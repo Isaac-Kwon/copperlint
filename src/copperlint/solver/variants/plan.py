@@ -1,8 +1,9 @@
 """Which runs make a variants set. Pure and deterministic: no clock, no randomness beyond ``run_seed``.
 
 A scope is ``"board"`` or a cluster id. The default strategy list of the scope is cycled in a fixed order
-until ``max_runs`` runs exist; the daemon runs them (any number of workers) and ``dedup`` keeps the first N
-with distinct ``moves_hash``.
+until ``max_runs`` runs exist; the daemon runs them in run order (any number of workers at a time) until
+``cut_index`` says the N-th distinct ``moves_hash`` is there, and ``dedup`` keeps the first N with distinct
+``moves_hash``.
 """
 
 from __future__ import annotations
@@ -100,6 +101,21 @@ def dedup(
             seen[mh] = vid
             kept.append((vid, mh, payload))
     return kept, dropped
+
+
+def cut_index(hashes: Sequence[str | None], n: int) -> int | None:
+    """``hashes``: the ``moves_hash`` of each run computed so far, in run order (``None``: a failed run).
+    The end (exclusive) of the set: one past the run where the ``n``-th distinct hash appears, or ``None``
+    while fewer than ``n`` are there. Runs past the end are not part of the set, however many were
+    computed, so the set does not depend on the number of workers."""
+    seen: set[str] = set()
+    for i, h in enumerate(hashes):
+        if h is None:
+            continue
+        seen.add(h)
+        if len(seen) >= n:
+            return i + 1
+    return None
 
 
 def strategy_index(kind: str) -> int:

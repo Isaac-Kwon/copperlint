@@ -233,6 +233,30 @@ class Violation:
 
 
 @dataclass(frozen=True, slots=True)
+class SimItem:
+    """A coupled run a band rule passes but does not judge: it lies within the allowance and is either close
+    to it or on a net whose approved record marks it sensitive. Information only: no cost, no count in the
+    summary, nothing a solver or agent optimises. Lengths in nm; ``at`` in the board's local frame.
+    ``layers`` are layer names in stack order; ``widths`` are the victim's and the aggressor's track width
+    at the closest piece; ``reasons`` are sorted; ``records`` are the ``net_signals`` ids behind
+    ``sensitive_victim``. ``discriminator`` separates items of one rule and holds no measured value."""
+
+    rule: str
+    discriminator: str
+    victim: str
+    aggressor: str
+    layers: tuple[str, ...]
+    coupled: int
+    allow: int
+    gap: int
+    widths: tuple[int, int]
+    at: Point
+    reasons: tuple[str, ...]
+    records: tuple[str, ...] = ()
+    link: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class Move:
     """New pose for one or more rows (a swap is two rows). Tuples are parallel to ``rows``."""
 
@@ -671,6 +695,22 @@ class LocalRule(Protocol):
     def row_findings(
         self, state: RuleState, placement: Placement, rows: Collection[int]
     ) -> list[RowFinding]: ...
+
+
+@runtime_checkable
+class SimulationRule(Protocol):
+    """Optional: the coupled runs the rule passes that a circuit simulation should judge."""
+
+    def needs_simulation(
+        self,
+        static: BoardStatic,
+        placement: Placement,
+        routing: Routing,
+        intent: Mapping[str, Any],
+        ctx: RuleContext,
+    ) -> list[SimItem]:
+        """The items, in any order; the engine sorts them."""
+        ...
 
 
 @runtime_checkable

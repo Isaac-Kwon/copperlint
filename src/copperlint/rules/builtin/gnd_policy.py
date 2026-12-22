@@ -207,6 +207,51 @@ def _read_parts(
     return out
 
 
+# --------------------------------------------------------------------------- bridge windows (exports)
+
+Window = tuple[tuple[int, int, int, int], Ring]
+"""A bridge window: its courtyard polygon's box grown by the margin, and the polygon."""
+
+
+def window_rings(polys: Sequence[Polygon], margin: int) -> list[Window]:
+    """The bridge windows of the boundary courtyards ``polys`` for a window margin of ``margin`` nm."""
+    out: list[Window] = []
+    for poly in polys:
+        lo, hi = poly.pts.min(axis=0), poly.pts.max(axis=0)
+        box = (int(lo[0]) - margin, int(lo[1]) - margin, int(hi[0]) + margin, int(hi[1]) + margin)
+        out.append((box, Ring(poly)))
+    return out
+
+
+def in_windows(windows: Sequence[Window], margin: int, p: Pt) -> bool:
+    """Whether ``p`` is inside a boundary courtyard or within ``margin`` nm of its outline."""
+    m2 = margin * margin
+    for (x0, y0, x1, y1), ring in windows:
+        if not (x0 <= p[0] <= x1 and y0 <= p[1] <= y1):
+            continue
+        if ring.contains(p) >= 0:
+            return True
+        for cx, cy, dx, dy in ring.edge_list():
+            if point_segment_dist2(p, (cx, cy), (dx, dy)) <= m2:
+                return True
+    return False
+
+
+def bridge_margin(static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext) -> int:
+    """The window margin ``bridge_margin_mm`` in nm, with the intent's overrides."""
+    ctx = with_overrides(ctx, static, intent, PARAMS)
+    return mm_to_nm(float(ctx.param("bridge_margin_mm", PARAMS)))
+
+
+def bridge_windows(
+    static: BoardStatic, placement: Placement, intent: Mapping[str, Any], ctx: RuleContext
+) -> dict[str, tuple[Polygon, ...]]:
+    """Per partition id (those with a ground policy and a region), the courtyards of its boundary parts;
+    grown by ``bridge_margin`` they are the windows where the planes may meet."""
+    ctx = with_overrides(ctx, static, intent, PARAMS)
+    return {p.pid: p.windows for p in _read_parts(static, placement, intent, ctx)}
+
+
 # --------------------------------------------------------------------------- boundary walk
 
 
@@ -269,26 +314,13 @@ class _Boundary:
         self.outer_ring = Ring(ol.outer)
         self.holes = [Ring(h) for h in ol.holes]
         self.margin = margin
-        self.win: list[tuple[tuple[int, int, int, int], Ring]] = []
-        for poly in part.windows:
-            lo, hi = poly.pts.min(axis=0), poly.pts.max(axis=0)
-            box = (int(lo[0]) - margin, int(lo[1]) - margin, int(hi[0]) + margin, int(hi[1]) + margin)
-            self.win.append((box, Ring(poly)))
+        self.win = window_rings(part.windows, margin)
         n = max(1, -(-self.walk.length // step)) if self.walk.length else 1
         self.pos: list[int] = [min(k * step, self.walk.length) for k in range(n + 1)]
         self._cache: dict[int, _Sample] = {}
 
     def _in_window(self, p: Pt) -> bool:
-        m2 = self.margin * self.margin
-        for (x0, y0, x1, y1), ring in self.win:
-            if not (x0 <= p[0] <= x1 and y0 <= p[1] <= y1):
-                continue
-            if ring.contains(p) >= 0:
-                return True
-            for cx, cy, dx, dy in ring.edge_list():
-                if point_segment_dist2(p, (cx, cy), (dx, dy)) <= m2:
-                    return True
-        return False
+        return in_windows(self.win, self.margin, p)
 
     def sample(self, s: int) -> _Sample:
         hit = self._cache.get(s)

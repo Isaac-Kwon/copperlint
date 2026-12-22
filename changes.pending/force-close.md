@@ -1,0 +1,1 @@
+- Routing: a connection the router closes although a HARD rule breaks (for example a path longer than a length limit) is now listed as force-closed in the route result (`force_closed`), the CLI summary and the Variants tab; the lint report is unchanged.

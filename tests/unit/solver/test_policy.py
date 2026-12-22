@@ -45,6 +45,16 @@ def test_floor_rows() -> None:
     assert decide({**ev, "candidates": [], "attempts": 3}).action == "skip"
 
 
+def test_a_floor_retry_without_eviction_is_capped() -> None:
+    # a card without the evicted mark (a floor with no body) cannot loop until the step limit
+    card = {"phase": "floor", "candidates": []}
+    assert decide({**card, "attempts": 2}).action == "retry"
+    assert decide({**card, "attempts": 3}).action == "skip"
+    assert decide({**card, "attempts": 3, "has_children": True}).action == "split"
+    # the no-body card says the eviction was tried: it goes on at once
+    assert decide({**card, "evicted": True}).action == "skip"
+
+
 def test_fill_refine_anchor_and_blocked() -> None:
     assert decide({"phase": "fill"}).action == "accept"
     assert decide({"phase": "fill", "new_hard": 1}).action == "retry"

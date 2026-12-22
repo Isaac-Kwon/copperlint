@@ -1,5 +1,5 @@
 ---
-translates: e013ba4166d2
+translates: 9b653b77e1cc
 ---
 
 # Platzierungsvarianten
@@ -19,6 +19,18 @@ dasselbe mit `run_placer` und dem Argument `variants` anstoßen und das Ergebnis
 lesen; der Satz erscheint dann auch in diesem Tab.
 
 Gleiche Eingaben ergeben gleiche Kandidaten, ein Satz lässt sich also mit demselben Ergebnis neu erzeugen.
+
+Für die ganze Platine nimmt jeder Kandidat alle Gruppen von der Platine und setzt sie alle neu, danach ordnet er
+die einzelnen Bauteile. Eine Gruppe, deren Bauteile von Leiterbahnen gehalten werden, wird nicht neu gesetzt; der
+Satz führt sie als behalten. Ihre Bauteile ohne Leiterbahn können sich beim Ordnen der einzelnen Bauteile noch etwas bewegen. Der Satz enthält außerdem die Platine, wie sie jetzt ist, als Vergleichsreferenz; sie ist
+kein Kandidat und kann nicht gewählt werden.
+
+Ein Satz, der nicht erzeugt werden kann, sagt sofort warum, und es entsteht kein Kandidat:
+
+- es gibt keinen Bestückungsplan (zuerst einen vorschlagen und freigeben);
+- Leiterbahnen halten jedes Bauteil, das ein Lauf bewegen könnte, oder ein Bauteil jeder platzierten Gruppe (diese
+  Leiterbahnen in KiCad entfernen);
+- auf der Platine wurde noch nichts mit Assemble platziert (zuerst Assemble ausführen).
 
 ## Die Tabelle lesen
 
@@ -45,6 +57,9 @@ Schalter für die Bilder:
 
 **Route fully (R)** routet den gewählten Kandidaten auf einer Kopie, damit sein Bild echte Leiterbahnen zeigt. Routing ist
 nur eine Vorschau: Die Bahnen werden nie auf Ihre Platine angewendet, und die Kopie bleibt nicht neben ihr liegen. Die Kopie wird von der Platine so erstellt, wie sie jetzt in Ihrer Sitzung vorliegt, daher zählen nicht gespeicherte Verschiebungen und Bahnen mit.
+
+Hat der Router eine Verbindung geschlossen, obwohl eine HARD-Regel verletzt wird, sagt das eine Warnung unter dem Bild
+und nennt die ersten fünf.
 
 ## Tasten
 

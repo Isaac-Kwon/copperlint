@@ -22,7 +22,7 @@ rules:
   - {id: PROX-DECAP, tier: SOFT, stage: placement, milestone: M1, status: implemented}
   - {id: PROX-CRIT, tier: SOFT, stage: placement, milestone: M1, status: implemented}
   - {id: PROX-GROUP, tier: SOFT, stage: placement, milestone: M2, status: implemented}
-  - {id: PART-AD, tier: SOFT, stage: placement, milestone: M2, status: implemented}
+  - {id: PART-AD, tier: SOFT, stage: both, milestone: M2, status: implemented}
   - {id: LOOP-AREA, tier: SOFT, stage: both, milestone: M2, status: implemented}
   - {id: ESD-FIRST, tier: SOFT, stage: both, milestone: M2, status: implemented}
   - {id: ESD-RETURN, tier: SOFT, stage: routing, milestone: M2, status: implemented}
@@ -94,6 +94,7 @@ rules:
   - {id: PLANE-FRAG, tier: SOFT, stage: routing, milestone: M5, status: implemented}
   - {id: ROUTE-OPEN, tier: SOFT, stage: routing, milestone: M5, status: implemented}
   - {id: ROUTE-VIA, tier: SOFT, stage: routing, milestone: M5, status: implemented}
+  - {id: ROUTE-DETOUR, tier: SOFT, stage: routing, milestone: M5, status: implemented}
   - {id: GND-POLICY, tier: SOFT, stage: routing, milestone: M5, status: implemented}
   - {id: PWR-IND-CLEAR, tier: SOFT, stage: both, milestone: M4, status: implemented}
   - {id: MS-CLK-ADC, tier: SOFT, stage: routing, milestone: M4, status: implemented}

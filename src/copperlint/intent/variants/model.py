@@ -96,7 +96,18 @@ def _metrics(v: Any, path: str) -> None:
     route = d["route"]
     if route is not None:
         r = _mapping(route, f"{path}.route")
-        _keys(r, f"{path}.route", ("completion", "vias", "open", "length_mm", "route_open", "routed_key"))
+        _keys(
+            r,
+            f"{path}.route",
+            ("completion", "vias", "open", "length_mm", "route_open", "routed_key"),
+            ("force_closed",),
+        )
+        if "force_closed" in r:
+            _need(
+                _is_int(r["force_closed"]) and r["force_closed"] >= 0,
+                f"{path}.route.force_closed",
+                "non-negative integer",
+            )
         key: Any = r["routed_key"]
         _need(
             isinstance(key, list) and len(cast("list[Any]", key)) == 3, f"{path}.route.routed_key", "3 items"
@@ -149,7 +160,12 @@ def validate(doc: Any) -> str:
     _id(d.get("set"), "vs-", "$.set")
     _base(d.get("base"), "$.base")
     if kind == "index":
-        _keys(d, "$", ("schema", "kind", "set", "scope", "base", "request", "variants", "dropped", "picked"))
+        _keys(
+            d,
+            "$",
+            ("schema", "kind", "set", "scope", "base", "request", "variants", "dropped", "picked"),
+            ("reference", "kept"),
+        )
         _scope(d["scope"], "$.scope")
         _request(d["request"], "$.request")
         _need(isinstance(d["variants"], list), "$.variants", "array")
@@ -160,10 +176,32 @@ def validate(doc: Any) -> str:
         _need(isinstance(d["dropped"], list), "$.dropped", "array")
         for i, x in enumerate(d["dropped"]):
             _keys(_mapping(x, f"$.dropped[{i}]"), f"$.dropped[{i}]", ("id", "same_as"))
+        if "reference" in d:  # the board as it is: scored like a row, no moves, never picked
+            ref = _mapping(d["reference"], "$.reference")
+            _keys(ref, "$.reference", ("label", "moves_hash", "score", "metrics"))
+            _need(isinstance(ref["label"], str), "$.reference.label", "string")
+            _need(
+                isinstance(ref["moves_hash"], str) and bool(ref["moves_hash"]),
+                "$.reference.moves_hash",
+                "hash",
+            )
+            _score(ref["score"], "$.reference.score")
+            _metrics(ref["metrics"], "$.reference.metrics")
+        if "kept" in d:  # clusters of the scope the runs left where they are, with the reason
+            _need(isinstance(d["kept"], list), "$.kept", "array")
+            for i, x in enumerate(d["kept"]):
+                k = _mapping(x, f"$.kept[{i}]")
+                _keys(k, f"$.kept[{i}]", ("cluster", "reason"))
+                _need(
+                    all(isinstance(k[f], str) and k[f] for f in ("cluster", "reason")),
+                    f"$.kept[{i}]",
+                    "strings",
+                )
         if d["picked"] is not None:
             p = _mapping(d["picked"], "$.picked")
             _keys(p, "$.picked", ("id", "by", "at", "txn", "state_hash_after"), ("login",))
             _need(p["id"] in {r["id"] for r in d["variants"]}, "$.picked.id", "not in variants")
+            _need(type(p["txn"]) is int and p["txn"] >= 0, "$.picked.txn", "integer")
     elif kind == "variant":
         _keys(
             d,

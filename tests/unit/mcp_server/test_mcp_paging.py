@@ -282,3 +282,82 @@ def test_compact_violation_carries_limit_layer() -> None:
     assert out["limit_layer"] == "board" and out["limit_entry"] == "limits/1"
     assert "limit_source" not in out
     assert compact_violation(v, full=True)["limit_source"]["layer"] == "board"
+
+
+def sim_row(i: int, link: bool = False) -> dict[str, Any]:
+    row: dict[str, Any] = {
+        "id": f"MS-CLK-ADC:sim:{i:012d}",
+        "rule": "MS-CLK-ADC",
+        "victim": f"AIN{i}",
+        "aggressor": "CLK",
+        "layers": ["F.Cu"],
+        "coupled_mm": 9.0,
+        "allow_mm": 10.0,
+        "gap_mm": 0.3,
+        "widths_mm": [0.2, 0.2],
+        "at_mm": [0.0, 0.0],
+        "reasons": ["near_allowance", "sensitive_victim"],
+        "records": ["REC1"],
+    }
+    if link:
+        row["link"] = "clocks/CLK1|U2.1"
+    return row
+
+
+def with_sims(n: int, monkeypatch: Any) -> None:
+    from mcp_fakes import FakeBoard
+
+    build = FakeBoard._build_report  # pyright: ignore[reportPrivateUsage]
+
+    def patched(self: Any) -> dict[str, Any]:
+        rep = build(self)
+        rep["body"]["needs_sim"] = [sim_row(i, link=i == 0) for i in range(n)]
+        return rep
+
+    monkeypatch.setattr(FakeBoard, "_build_report", patched)
+
+
+def test_needs_sim_first_page_rows_total_and_pointer(make_env: MakeEnv, monkeypatch: Any) -> None:
+    e = make_env()
+    with_sims(25, monkeypatch)
+    c = e.client()
+    e.open_board(c)
+    out = c.ok("get_lint_report")
+    assert out["needs_sim_total"] == 25 and len(out["needs_sim"]) == 10
+    assert out["needs_sim"][0]["id"] == "MS-CLK-ADC:sim:000000000000"
+    assert out["needs_sim"][0]["link"] == "clocks/CLK1|U2.1" and "link" not in out["needs_sim"][1]
+    assert "body.needs_sim" in out["needs_sim_more"]
+    assert "needs_sim" not in c.ok("get_lint_report", view="summary")
+    assert c.ok("get_lint_report", view="summary")["needs_sim_total"] == 25
+    few = c.ok("get_lint_report", top=1)
+    assert few["needs_sim_total"] == 25
+
+
+def test_needs_sim_count_survives_a_busy_first_page(make_env: MakeEnv, monkeypatch: Any) -> None:
+    e = make_env(parts=many())
+    with_sims(25, monkeypatch)
+    c = e.client()
+    e.open_board(c)
+    out = c.ok("get_lint_report", top=50)
+    assert out["needs_sim_total"] == 25 and len(out["needs_sim"]) <= 10
+    assert (len(out["needs_sim"]) == 10) or "needs_sim_more" in out
+    assert all("id" in r for r in out["needs_sim"])
+
+
+def test_needs_sim_without_runs_writes_nothing(env: Env) -> None:
+    c = env.client()
+    env.open_board(c)
+    out = c.ok("get_lint_report")
+    assert not any(k.startswith("needs_sim") for k in out)
+    assert not any(k.startswith("needs_sim") for k in c.ok("get_lint_report", view="summary"))
+
+
+def test_needs_sim_trimming_keeps_the_count_and_the_ids() -> None:
+    from copperlint.mcp import tools
+
+    body = {"needs_sim": [sim_row(i, link=True) for i in range(25)]}
+    rows, total = tools._needs_sim(body)  # pyright: ignore[reportPrivateUsage]
+    assert total == 25 and len(rows) == tools.SIM_ROWS
+    short = tools._short_sim_rows(rows)  # pyright: ignore[reportPrivateUsage]
+    assert all(set(r) == {"id", "rule", "victim", "aggressor", "link"} for r in short)
+    assert [r["id"] for r in short] == [r["id"] for r in rows]

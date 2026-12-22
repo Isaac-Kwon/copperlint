@@ -1,5 +1,5 @@
 ---
-translates: e013ba4166d2
+translates: 9b653b77e1cc
 ---
 
 # Varianti di piazzamento
@@ -20,6 +20,17 @@ può chiedere lo stesso con `run_placer` e l'argomento `variants`, e leggere il 
 (`kind: variants`); l'insieme compare anche in questa scheda.
 
 Gli stessi input danno gli stessi candidati, quindi un insieme si può rifare con lo stesso risultato.
+
+Per tutta la scheda, ogni candidato toglie tutti i gruppi dalla scheda e li ripiazza tutti, poi sistema le parti
+sciolte. Un gruppo con parti tenute da piste non viene ripiazzato, e l'insieme lo elenca come mantenuto; le sue parti non tenute da piste possono ancora spostarsi un poco quando le parti sciolte vengono sistemate. L'insieme porta anche la
+scheda com'è ora, come riferimento per il confronto; non è un candidato e non si può scegliere.
+
+Un insieme che non si può creare lo dice subito, e non viene creato alcun candidato:
+
+- non c'è un piano di assemblaggio (proponine uno e approvalo prima);
+- le piste tengono ogni parte che un'esecuzione potrebbe spostare, o una parte di ogni gruppo piazzato (togli quelle
+  piste in KiCad);
+- nulla sulla scheda è stato ancora piazzato da Assemble (esegui prima Assemble).
 
 ## Leggere la tabella
 
@@ -46,6 +57,9 @@ Interruttori per le immagini:
 
 **Route fully (R)** instrada il candidato scelto su una copia, così la sua immagine mostra piste vere. L'instradamento è
 solo un'anteprima: le piste non vengono mai applicate alla tua scheda e la copia non resta accanto ad essa. La copia è fatta dalla scheda così com'è ora nella tua sessione, quindi contano gli spostamenti e le piste non salvati.
+
+Se il router ha chiuso una connessione benché una regola HARD sia violata, un avviso sotto l'immagine lo segnala ed
+elenca le prime cinque.
 
 ## Tasti
 
