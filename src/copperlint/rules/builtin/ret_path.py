@@ -1,7 +1,8 @@
 """RET-PATH: a fast signal runs over a hole, split or slot in its reference plane.
 
 Scope nets are the ones classed high-speed, clock or sensitive (intent net classes) plus differential pair
-candidates and crystal nets from the facts; plane nets are never in scope. A track piece on layer L is judged
+candidates and crystal nets from the facts, plus nets an approved ``net_signals`` record gives an edge of at
+most ``scope_max_rise_ps``; plane nets are never in scope. A track piece on layer L is judged
 against the adjacent copper layers that qualify as a reference (plane copper over at least a share of the
 board, a known fill). A point counts as referenced when any qualifying adjacent layer has plane copper under
 it. Uncovered stretches ("void runs") are joined along a track path, classified by the plane copper at their

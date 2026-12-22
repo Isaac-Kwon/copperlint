@@ -1,8 +1,10 @@
 """RET-VIA: a fast signal changes layer without a return (ground) via beside it.
 
-A signal via on a scope net (a via where the net's copper reaches two or more copper layers) moves the
-signal from the reference plane next to its upper layer to the one next to its lower layer. The return
-current has to follow, through a via of the reference nets (or a ground net) that connects the planes:
+Scope nets are the classified fast nets plus nets an approved ``net_signals`` record gives an edge of at
+most ``scope_max_rise_ps``. A signal via on a scope net (a via where the net's copper reaches two or more
+copper layers) moves the signal from the reference plane next to its upper layer to the one next to its
+lower layer. The return current has to follow, through a via of the reference nets (or a ground
+net) that connects the planes:
 
 * ``ref_net_change``: the two ends are referenced to planes of different nets (for example GND and a supply);
 * ``ref_layer_change``: same reference net, different plane layers.
