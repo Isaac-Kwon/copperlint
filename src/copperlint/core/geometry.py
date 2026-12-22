@@ -1025,6 +1025,115 @@ def _cmp_t(a: tuple[int, int], b: tuple[int, int]) -> int:
     return a[0] * b[1] - b[0] * a[1]
 
 
+class _PreparedOutline:
+    """An outline's rings, bounding boxes and edge-box arrays, built once for ``outside_distance``."""
+
+    __slots__ = (
+        "outline",
+        "outer",
+        "holes",
+        "rings",
+        "boxes",
+        "segs",
+        "sxlo",
+        "sxhi",
+        "sylo",
+        "syhi",
+        "ebox",
+    )
+
+    def __init__(self, outline: Outline) -> None:
+        self.outline = outline  # keeps the object alive, so its id() stays unique while cached
+        self.outer = _ring(outline.outer)
+        self.holes = [_ring(h) for h in outline.holes]
+        self.rings = [self.outer, *self.holes]
+        self.boxes = [_bbox(r) for r in self.rings]
+        # per ring, edges as (xlo, xhi, ylo, yhi, a, b), the box first for cheap lower bounds
+        self.ebox: list[list[tuple[int, int, int, int, _Pt, _Pt]]] = []
+        segs: list[tuple[_Pt, _Pt]] = []
+        for r in self.rings:
+            es: list[tuple[int, int, int, int, _Pt, _Pt]] = []
+            u = r[-1]
+            for v in r:
+                es.append((min(u[0], v[0]), max(u[0], v[0]), min(u[1], v[1]), max(u[1], v[1]), u, v))
+                segs.append((u, v))
+                u = v
+            self.ebox.append(es)
+        self.segs = segs
+        self.sxlo = np.array([min(a[0], b[0]) for a, b in segs], dtype=np.int64)
+        self.sxhi = np.array([max(a[0], b[0]) for a, b in segs], dtype=np.int64)
+        self.sylo = np.array([min(a[1], b[1]) for a, b in segs], dtype=np.int64)
+        self.syhi = np.array([max(a[1], b[1]) for a, b in segs], dtype=np.int64)
+
+    def touching(self, x0: int, y0: int, x1: int, y1: int) -> list[tuple[_Pt, _Pt]]:
+        """Outline edges whose box meets the box ``[x0, x1] x [y0, y1]`` (closed), in ring order."""
+        m = (self.sxlo <= x1) & (self.sxhi >= x0) & (self.sylo <= y1) & (self.syhi >= y0)
+        segs = self.segs
+        return [segs[i] for i in np.flatnonzero(m).tolist()]
+
+    def in_region(self, px: int, py: int, pw: int) -> bool:
+        """``_in_region`` with a box test per ring first: outside a ring's box means outside it."""
+        b = self.boxes[0]
+        if px < b[0] * pw or px > b[2] * pw or py < b[1] * pw or py > b[3] * pw:
+            return False
+        if _point_in_ring_h(px, py, pw, self.outer) < 0:
+            return False
+        for h, hb in zip(self.holes, self.boxes[1:], strict=True):
+            if (
+                hb[0] * pw <= px <= hb[2] * pw
+                and hb[1] * pw <= py <= hb[3] * pw
+                and _point_in_ring_h(px, py, pw, h) > 0
+            ):
+                return False
+        return True
+
+    def boundary_d2(self, px: int, py: int, pw: int) -> tuple[int, int]:
+        """Squared distance of ``(px / pw, py / pw)`` to the rings as ``(num, den)``; edges whose box is
+        already no nearer than the best so far are skipped (the box is a lower bound)."""
+        bn = -1
+        bd = 1
+        if pw == 1:
+            # nearest-box-first over all edges: stop once the box bound (float, with margin) exceeds the best
+            ex = np.maximum(np.maximum(self.sxlo - px, px - self.sxhi), 0).astype(np.float64)
+            ey = np.maximum(np.maximum(self.sylo - py, py - self.syhi), 0).astype(np.float64)
+            lb = ex * ex + ey * ey
+            segs = self.segs
+            for i in np.argsort(lb, kind="stable").tolist():
+                if bn >= 0 and lb[i] * (1 - 1e-9) > bn / bd:
+                    break
+                a, b = segs[i]
+                n, d = _pt_seg_d2_h(px, py, 1, a, b)
+                if bn < 0 or n * bd < bn * d:
+                    bn, bd = n, d
+            return bn, bd
+        p2 = pw * pw
+        for es in self.ebox:
+            for xlo, xhi, ylo, yhi, a, b in es:
+                if bn >= 0:
+                    ex = xlo * pw - px if px < xlo * pw else px - xhi * pw if px > xhi * pw else 0
+                    ey = ylo * pw - py if py < ylo * pw else py - yhi * pw if py > yhi * pw else 0
+                    if (ex * ex + ey * ey) * bd >= bn * p2:
+                        continue
+                n, d = _pt_seg_d2_h(px, py, pw, a, b)
+                if bn < 0 or n * bd < bn * d:
+                    bn, bd = n, d
+        return bn, bd
+
+
+_PREPARED: dict[int, _PreparedOutline] = {}
+_PREPARED_MAX = 8
+
+
+def _prepared(outline: Outline) -> _PreparedOutline:
+    key = id(outline)
+    prep = _PREPARED.get(key)
+    if prep is None or prep.outline is not outline:
+        if len(_PREPARED) >= _PREPARED_MAX:
+            _PREPARED.pop(next(iter(_PREPARED)))
+        prep = _PREPARED[key] = _PreparedOutline(outline)
+    return prep
+
+
 def outside_distance(poly: Polygon, outline: Outline) -> Nm:
     """Largest distance by which the polygon lies outside the outline region (0 when inside).
 
@@ -1037,15 +1146,21 @@ def outside_distance(poly: Polygon, outline: Outline) -> Nm:
     Rational witness points are kept as ``(x, y, w)`` integer triples (the point is ``(x / w, y / w)``) and
     distances as ``(num, den)`` pairs compared by cross-multiplication: no ``Fraction`` on this path.
     """
+    pre = _prepared(outline)
     r = _ring(poly)
-    outer = _ring(outline.outer)
-    holes = [_ring(h) for h in outline.holes]
-    rings = [outer, *holes]
+    holes = pre.holes
     worst = (0, 1)
     flagged = False
-    for vx, vy in r:
-        if not _in_region(vx, vy, 1, outer, holes):
-            cand = _boundary_d2(vx, vy, 1, rings)
+    first_in = pre.in_region(r[0][0], r[0][1], 1)
+    if first_in:
+        # no outline edge near the polygon's box: the box lies in one face, so the polygon is inside
+        xs = [v[0] for v in r]
+        ys = [v[1] for v in r]
+        if not pre.touching(min(xs), min(ys), max(xs), max(ys)):
+            return 0
+    for k, (vx, vy) in enumerate(r):
+        if not (first_in if k == 0 else pre.in_region(vx, vy, 1)):
+            cand = pre.boundary_d2(vx, vy, 1)
             if cand[0] * worst[1] > worst[0] * cand[1]:
                 worst = cand
             flagged = True
@@ -1055,18 +1170,17 @@ def outside_distance(poly: Polygon, outline: Outline) -> Nm:
     for i in range(n):
         p, q = r[i], r[(i + 1) % n]
         ts = {(0, 1), (1, 1)}
-        for br in rings:
-            bx, by = br[-1]
-            for cx, cy in br:
-                ts.update(_edge_hits(p, q, (bx, by), (cx, cy)))
-                bx, by = cx, cy
+        for (bx, by), (cx, cy) in pre.touching(
+            min(p[0], q[0]), min(p[1], q[1]), max(p[0], q[0]), max(p[1], q[1])
+        ):
+            ts.update(_edge_hits(p, q, (bx, by), (cx, cy)))
         order = sorted(ts, key=cmp_to_key(_cmp_t))
         for (n0, d0), (n1, d1) in zip(order, order[1:], strict=False):
             w = 2 * d0 * d1  # the midpoint parameter is (n0 d1 + n1 d0) / w
             tn = n0 * d1 + n1 * d0
             mx, my = p[0] * w + tn * (q[0] - p[0]), p[1] * w + tn * (q[1] - p[1])
-            if not _in_region(mx, my, w, outer, holes):
-                cand = _boundary_d2(mx, my, w, rings)
+            if not pre.in_region(mx, my, w):
+                cand = pre.boundary_d2(mx, my, w)
                 if cand[0] * worst[1] > worst[0] * cand[1]:
                     worst = cand
                 flagged = True
