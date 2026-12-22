@@ -192,6 +192,30 @@ def endpoint(
     return row, pads, pin
 
 
+def pin_pair(
+    static: BoardStatic, intent: Mapping[str, Any], data: Mapping[str, Any]
+) -> tuple[int, tuple[int, ...], str, int, tuple[int, ...], str, str]:
+    """``(from row, from pads, from pin, to row, to pads, to pin, net)`` of an entry's ``from`` / ``to`` pins.
+
+    Both ends must be pins on different parts, all on exactly one net, and that net must be the entry's
+    ``net`` when one is given; else ``FieldError``. One definition for CON-NET-LEN and for the rules
+    that ask which net a length entry owns.
+    """
+    ra, pa, pin_a = endpoint(static, intent, data.get("from"), "from")
+    rb, pb, pin_b = endpoint(static, intent, data.get("to"), "to")
+    if pa is None or pb is None or pin_a is None or pin_b is None:
+        raise FieldError("from and to must be pins")
+    if ra == rb:
+        raise FieldError("from and to are on the same part")
+    nets = {static.footprints[ra].pads[i].net for i in pa} | {static.footprints[rb].pads[i].net for i in pb}
+    if len(nets) != 1 or None in nets:
+        raise FieldError("from and to are not on one net")
+    net = str(next(iter(nets)))
+    if data.get("net") is not None and data.get("net") != net:
+        raise FieldError(f"from and to are on {net}, not {data.get('net')}")
+    return ra, pa, pin_a, rb, pb, pin_b, net
+
+
 def component_rows(
     static: BoardStatic,
     intent: Mapping[str, Any],

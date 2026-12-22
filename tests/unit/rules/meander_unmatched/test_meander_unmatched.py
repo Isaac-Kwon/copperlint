@@ -118,3 +118,20 @@ def test_instance_counts_hint_and_fix() -> None:
     vs, ctx = run(RULE, b)
     assert RULE.instance_counts(*b, {}, ctx, vs) == (1, 1)
     assert RULE.hint(vs[0]) and RULE.fix_actions(vs[0])
+
+
+def test_clock_and_pin_form_owners_exempt_and_unusable_ones_do_not() -> None:
+    spec = serpentine(4)
+    clock = {"id": "C1", "source": "J1.1", "loads": ["U1.1"]}
+    assert len(go(spec, intent=intent("clocks", clock))) == 1  # a clock with no limit owns nothing
+    assert go(spec, intent=intent("clocks", {**clock, "matched": True})) == []
+    assert go(spec, intent=intent("clocks", {**clock, "max_length_mm": 40})) == []
+    pins = {"kind": "CON-NET-LEN", "from": "J1.1", "to": "U1.1", "max_length_mm": 40}
+    assert go(spec, intent=intent("constraints", pins)) == []
+    for bad in ({**pins, "to": "U1"}, {**pins, "to": None}, {**pins, "net": "OTHER"}):
+        assert len(go(spec, intent=intent("constraints", bad))) == 1, bad
+    assert go(spec, intent=intent("matched_groups", {"nets": ["S*"]})) == []
+    assert (
+        len(go(spec, intent=intent("net_classes", {"nets": ["SIG"], "kind": "other", "max_length_mm": None})))
+        == 1
+    )
