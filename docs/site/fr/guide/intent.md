@@ -1,5 +1,5 @@
 ---
-translates: 8bd6fa5f4ba3
+translates: 41f5c09ec00b
 ---
 
 # Intention de conception
@@ -70,6 +70,31 @@ approuvées :
 | `CON-NET-VIAS` | le nombre maximal de vias sur un net |
 
 Les contraintes et les limites peuvent comporter des `citations` (hachage du document, page, extrait) afin qu'une valeur puisse être rattachée à sa source.
+
+## Signaux des nets
+
+`net_signals` contient des faits de vitesse et de bruit par net, afin que les contrôles ultérieurs et le routeur sachent
+à quelle vitesse un net commute et quel bruit il tolère. Chaque enregistrement nomme des `nets` (noms ou motifs glob) et
+donne certains des champs suivants, tous entiers :
+
+| Champ | Unité | Signification |
+| --- | --- | --- |
+| `role` | | `aggressor` (génère des fronts rapides), `victim` (exige un chemin silencieux) ou `both` |
+| `edge_rise_ps` | ps | front 10-90 % le plus rapide du net, avec sa charge et son alimentation |
+| `toggle_khz` | kHz | fréquence maximale d'horloge, de bit ou de basculement ; 0 signifie statique |
+| `bandwidth_khz` | kHz | victime : la bande de signal qui doit rester propre |
+| `swing_mv` | mV | agresseur : l'amplitude d'un front |
+| `noise_tolerance_uv` | uV | victime : le bruit couplé maximal que le net tolère ; pour une entrée de convertisseur, un demi-LSB |
+
+Un champ omis est inconnu, jamais nul. Chaque nombre exige une `basis` (`datasheet`, `intent` ou `heuristic`), et
+`datasheet` comme `intent` exigent aussi une `cite` : la fiche technique avec page ou tableau, ou l'identifiant de
+l'entrée d'intention dont vient le nombre. Les `bandwidth_khz` et `noise_tolerance_uv` d'une victime viennent
+uniquement d'une fiche technique et ne sont jamais devinés ; une victime qui n'en a pas est considérée comme
+intolérante. Le planificateur propose des enregistrements avec des valeurs par défaut approximatives par catégorie,
+marquées `heuristic` ; une personne les approuve comme toute autre entrée, et seuls les enregistrements approuvés sont
+lus. Un enregistrement qui contredit une classe de net (une victime sur un net `clock`, un agresseur rapide sur un net
+`analog`) est un avertissement du contrôle d'intention. Aucune règle ne lit encore ces enregistrements : ils modifient
+le hachage de l'intention et rien d'autre dans le rapport de lint.
 
 ## Autres sections
 

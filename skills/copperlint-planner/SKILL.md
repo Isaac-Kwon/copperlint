@@ -50,6 +50,15 @@ its tools. Field lists and tables are in `references/`.
      `analog_channels`, `ac_couplings`, `filters`, `guards`, `regulators`, `ldos`, `decap_requirements`, ...
      Take proposer drafts for these with `accept: [refs]` and then correct them with a full entry of the same
      id when the datasheet says otherwise.
+   - Per-net speed and noise: `net_signals` records (`nets`, `role`, `edge_rise_ps`, `toggle_khz`,
+     `bandwidth_khz`, `swing_mv`, `noise_tolerance_uv`, all integers) with a `basis` per number
+     (`datasheet`, `intent` or `heuristic`) and a `cite` per number for the first two: a datasheet name with
+     page or table, or the id of the intent entry the number comes from. Edge times and swing of a driver may
+     use the category defaults of `references/intent-sections.md` with `basis: heuristic`; say so in the
+     hand-over. A victim's `bandwidth_khz` and `noise_tolerance_uv` come from a datasheet only (converter
+     input band or filter corner; half an LSB = Vref / 2^(N+1)). Never guess them: leave them out, the net then
+     counts as intolerant. Every number needs a basis and a `datasheet` or `intent` basis needs a cite, or the
+     proposal is refused; a `heuristic` number takes no cite. A record that contradicts a net class is a warning; read it and fix or explain it.
    - Names: reference designators (`U4`, pin `U4.2`) are accepted; copperlint resolves them to symbol paths.
 7. **Propose.** `propose_intent {session, entries, accept, withdraw, dry_run, expected_intent_hash}`, at
    most 20 items per call. Always `dry_run: true` first and read every `results[]` row: `proposed`,
@@ -240,6 +249,8 @@ A value the datasheet does not give is not a number you may set.
   schematic or the facts. Write `provenance.evidence` as what you saw, and mark an engineering choice that no
   document backs with the prefix `(heuristic)`, e.g. `(heuristic) crystal with its two load capacitors
   as one group`. Say in the hand-over which entries are heuristic.
+- `net_signals` numbers may be `basis: heuristic` (a category default, no citation), but a victim's band and
+  noise tolerance may not: `propose_intent` refuses them without a datasheet basis and citation.
 - A number from the proposers is already labelled with its basis in `evidence`; keep that text.
 
 ## Mixed ADC / DAC boards: decision checklist

@@ -67,6 +67,30 @@ entries:
 
 Constraints and limits may carry `citations` (document hash, page, quote) so a number can be traced to its source.
 
+## Net signals
+
+`net_signals` holds per-net speed and noise facts, so that later checks and the router can tell how fast a net is
+and how much noise a net tolerates. Each record names `nets` (names or globs) and gives some of these fields, all
+integers:
+
+| Field | Unit | Meaning |
+| --- | --- | --- |
+| `role` | | `aggressor` (drives fast edges), `victim` (needs a quiet path) or `both` |
+| `edge_rise_ps` | ps | fastest 10-90 % edge on the net, at its load and supply |
+| `toggle_khz` | kHz | highest clock, bit or toggle rate; 0 is static |
+| `bandwidth_khz` | kHz | victim: the signal band that must stay clean |
+| `swing_mv` | mV | aggressor: the voltage step of an edge |
+| `noise_tolerance_uv` | uV | victim: the largest coupled noise the net tolerates, for a converter input half an LSB |
+
+A field that is left out is unknown, never zero. Every number needs a `basis` (`datasheet`, `intent` or
+`heuristic`), and `datasheet` and `intent` also need a `cite`: the datasheet with page or table, or the id of the
+intent entry the number comes from. A victim's `bandwidth_khz` and `noise_tolerance_uv` come from a datasheet only
+and are never guessed; a victim without them counts as intolerant. The planner proposes records with rough
+per-category defaults marked `heuristic`; a person approves them like any other entry, and only approved records
+are read. A record that contradicts a net class (a victim on a `clock` net, a fast aggressor on an `analog` net)
+is a warning in the intent check. No rule reads the records yet, so they change the intent hash and nothing else
+in the lint report.
+
 ## Other sections
 
 `groups`, `anchors`, `partitions`, `proximity_rules`, `hot_loops`, `net_classes`, `matched_groups`, `diff_pairs`,

@@ -50,12 +50,35 @@ conversion in `note`.
 | `ldos` | PSU-AN-LDO | `ic`, `input_pin`, `output_pin`, `ground_pin`, `ground_nets`, `loads`, `source`, `sense`, `max_cap_dist_mm` |
 | `supply_chains` | PSU-AN-ORDER | `rails` (noisy first), `sensitive_loads`, `noisy_loads` |
 | `decap_requirements` | PDN-CAPSET | `ic`, `rail`, `items` (one row per vendor table row), `max_dist_mm`, `value_tolerance` |
+| `net_signals` | none yet (read by the router and later rules) | `nets`, `role` (aggressor / victim / both), `edge_rise_ps`, `toggle_khz`, `bandwidth_khz`, `swing_mv`, `noise_tolerance_uv`, `basis` and `cite` per field |
 | `hot_loops`, `net_classes`, `diff_pairs`, `matched_groups`, `current_paths`, `kelvin`, `interfaces`, `thermal_pairs` | power loops, widths, pairs, sense | see schema |
 
 Numbers in these sections that are limits (`max_length_mm`, `min_gap_mm`, `max_dist_mm`, ...) follow the same
 rule as `limits`: set them only from a document, else leave them out and the rule uses its default or reports
 the value as required input. Pin lists and part names are not numbers; take them from the pin table and the
 netlist.
+
+### `net_signals`: per-net speed and noise
+
+Integers only: ps, kHz, mV, uV. A field you leave out is unknown, never zero. `basis` maps each given field to
+`datasheet`, `intent` or `heuristic`; `cite` maps it to the datasheet name with page or table, or to the
+intent entry id (`clocks/CLK_SAMPLE`). `cite` is required for `datasheet` and `intent`, left out for
+`heuristic`. Order of sources: the driver or converter datasheet, then the approved intent, then these
+category defaults. All defaults are heuristic (from memory, unverified); the person approves or changes them.
+
+| Net category (how you find it) | `role` | `edge_rise_ps` | `swing_mv` |
+| --- | --- | --- | --- |
+| `clocks` entry with `rise_time_ns` | aggressor | `rise_time_ns` x 1000, basis `intent`, cite `clocks/<id>` | I/O rail |
+| clock source with no rise time; `high_speed` class; usb2, usb3, pcie, hdmi, lvds, mipi_dphy, jesd204, ethernet_mdi interfaces; differential pairs | aggressor | 500 | I/O rail |
+| `spi` interfaces; converter digital and clock pins | aggressor | 2000 | I/O rail |
+| other digital nets | aggressor | 20000 | I/O rail |
+| analog, reference, `sensitive`, `guards` nets | victim | none | none |
+
+I/O rail: `voltage_v` of the net class of the driver's I/O supply net, or the output voltage of the regulator
+entry of that rail (basis `intent`, cite the class or regulator id),
+else 3300 (heuristic). Victim nets get `bandwidth_khz` and `noise_tolerance_uv` only from a datasheet; with
+none, propose the record with `role: victim` and no number. Record victim and aggressor nets in separate
+entries. You propose; a person approves (every entry you write is `status: proposed`).
 
 ## Tool arguments at a glance
 
