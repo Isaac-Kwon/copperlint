@@ -1414,6 +1414,8 @@ def _route_view(route: Mapping[str, Any], stale: bool) -> JsonDict:
             "length_mm": full["length_mm"], "tracks": len(full["tracks"]) + int(full.get("more", 0)),
             "force_closed": full.get("force_closed", []),
             "force_closed_more": int(full.get("force_closed_more", 0)),
+            "needs_sim": full.get("needs_sim", []),
+            "needs_sim_more": int(full.get("needs_sim_more", 0)),
         }  # fmt: skip
     return out
 

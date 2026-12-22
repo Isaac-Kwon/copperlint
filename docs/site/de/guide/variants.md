@@ -1,5 +1,5 @@
 ---
-translates: 9b653b77e1cc
+translates: c4c2b0e26593
 ---
 
 # Platzierungsvarianten
@@ -59,7 +59,7 @@ Schalter für die Bilder:
 nur eine Vorschau: Die Bahnen werden nie auf Ihre Platine angewendet, und die Kopie bleibt nicht neben ihr liegen. Die Kopie wird von der Platine so erstellt, wie sie jetzt in Ihrer Sitzung vorliegt, daher zählen nicht gespeicherte Verschiebungen und Bahnen mit.
 
 Hat der Router eine Verbindung geschlossen, obwohl eine HARD-Regel verletzt wird, sagt das eine Warnung unter dem Bild
-und nennt die ersten fünf.
+und nennt die ersten fünf. Das Routing-Dokument eines Kandidaten listet unter `needs_sim` außerdem die gekoppelten Strecken, die `MS-DIG-AWAY`, `MS-CLK-ADC` und `NOISE-3W` durchlassen, aber nicht beurteilen (dieselben Einträge wie in der Ergebnisdatei von route; die ersten 50, der Rest wird in `needs_sim_more` gezählt). Prüfen Sie sie in einer Schaltungssimulation.
 
 ## Tasten
 

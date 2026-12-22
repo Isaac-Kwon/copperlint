@@ -271,7 +271,11 @@ def _needs_sim(
     ``needs_sim`` rows from a lint of those rules alone), lengths in nm. Reporting only."""
     full = default_ruleset()
     only = replace(full, rules=tuple(r for r in full.rules if r.id in SIM_RULES))
-    body = lint(static, placement, routing, intent, fab, only, facts=facts)["body"]
+    return sim_rows_nm(lint(static, placement, routing, intent, fab, only, facts=facts)["body"])
+
+
+def sim_rows_nm(body: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The ``needs_sim`` rows of a lint report body in the route document's shape (lengths in nm)."""
     out: list[dict[str, Any]] = []
     for row in body.get("needs_sim", []):
         item: dict[str, Any] = {

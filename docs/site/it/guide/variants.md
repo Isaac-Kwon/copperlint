@@ -1,5 +1,5 @@
 ---
-translates: 9b653b77e1cc
+translates: c4c2b0e26593
 ---
 
 # Varianti di piazzamento
@@ -59,7 +59,7 @@ Interruttori per le immagini:
 solo un'anteprima: le piste non vengono mai applicate alla tua scheda e la copia non resta accanto ad essa. La copia è fatta dalla scheda così com'è ora nella tua sessione, quindi contano gli spostamenti e le piste non salvati.
 
 Se il router ha chiuso una connessione benché una regola HARD sia violata, un avviso sotto l'immagine lo segnala ed
-elenca le prime cinque.
+elenca le prime cinque. Il documento di routing di un candidato elenca anche, sotto `needs_sim`, i tratti accoppiati che `MS-DIG-AWAY`, `MS-CLK-ADC` e `NOISE-3W` lasciano passare senza giudicarli (le stesse voci del file dei risultati di route; le prime 50, il resto è contato in `needs_sim_more`). Verificali in una simulazione di circuito.
 
 ## Tasti
 
