@@ -5,7 +5,9 @@
     uv run --no-sync python -m bench.route.run --set synthetic4 --corpus private/corpus \
         --placed bench/results/local
     uv run --no-sync python -m bench.route.run --set public --corpus private/corpus
+    uv run --no-sync python -m bench.route.run --set public-guard --corpus private/corpus
 
+``--list`` prints the boards the set resolves to and exits without routing anything.
 Each board runs in its own process with a time limit, on a copy under ``--out`` (git-ignored). DRC needs
 ``kicad-cli``; the Freerouting comparison runs only when Java and ``COPPERLINT_FREEROUTING_JAR`` are there.
 Timing runs are valid only when nothing else is benchmarking on the machine.
@@ -19,13 +21,14 @@ import statistics
 import subprocess
 import sys
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 from copperlint.pipeline import ROOT, default_ruleset
 from copperlint.tools import bench_history
 
-from .boards import BenchBoard, public, synthetic, synthetic4
+from .boards import PUBLIC_GUARD, BenchBoard, public, public_guard, synthetic, synthetic4
 
 DEFAULT_OUT = ROOT / "bench" / "results" / "local" / "route"
 
@@ -132,7 +135,14 @@ def history_entries(records: Sequence[Mapping[str, Any]], note: str) -> list[dic
 
 def main(argv: Sequence[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--set", choices=("synthetic", "synthetic4", "public", "all"), default="all", dest="set_")
+    ap.add_argument(
+        "--set",
+        choices=("synthetic", "synthetic4", "public", "public-guard", "all"),
+        default="all",
+        dest="set_",
+        help="public-guard: the 40 public boards of the no-regression list (not part of all)",
+    )
+    ap.add_argument("--list", action="store_true", help="print the boards of the set and exit")
     ap.add_argument("--corpus", type=Path, default=ROOT / "private" / "corpus", help="local corpus folder")
     ap.add_argument(
         "--placed",
@@ -157,13 +167,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         boards += synthetic(ns.corpus, ns.placed, ns.placed_name)
     if ns.set_ == "synthetic4":
         boards += synthetic4(ns.corpus, ns.placed, ns.placed_name)
-    if ns.set_ in ("public", "all"):
-        boards += public(
+    if ns.set_ in ("public", "public-guard", "all"):
+        public_boards = public(
             [
                 (ROOT / "fixtures" / "manifest.toml", ns.fetched),
                 (ns.corpus / "manifest.toml", ns.corpus / "fetched"),
             ]
         )
+        if ns.set_ == "public-guard":
+            boards += [replace(b, set="public-guard") for b in public_guard(public_boards)]
+        else:
+            boards += public_boards
+        if ns.set_ == "public-guard" and len(boards) != len(PUBLIC_GUARD):
+            print(f"public-guard: {len(boards)} of {len(PUBLIC_GUARD)} boards resolve here", flush=True)
     if ns.only:
         wanted = set(ns.only.split(","))
         boards = [b for b in boards if b.name in wanted]
@@ -172,6 +188,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         if len(kept) < len(boards):
             print(f"skipped {len(boards) - len(kept)} boards over {ns.max_parts} parts")
         boards = kept
+    if ns.list:
+        for spec in boards:
+            print(f"{spec.set}\t{spec.name}\t{spec.board}")
+        print(f"{len(boards)} boards in {ns.set_}")
+        return 0 if boards else 2
     if not boards:
         print("no boards to run")
         return 2

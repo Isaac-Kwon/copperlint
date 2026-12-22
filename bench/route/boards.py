@@ -1,6 +1,6 @@
 """Which boards the router bench runs, and the private working copy each run reads.
 
-Three sets:
+Four sets:
 
 - ``synthetic``: generated boards ``<corpus>/synthetic/<name>/`` (never committed), taken at the placement
   in ``<placed>/<name>/plan.kicad_pcb``, with the board's own project file and ``plan.yaml`` intent;
@@ -8,6 +8,8 @@ Three sets:
   (generated boards only, never committed), at the placements in ``<placed>/synthetic4/<name>-4l/``;
 - ``public``: the committed fixtures and the fetched boards of the manifests that are not holdouts, with
   every track, via and zone fill removed. The placement stays the person's.
+- ``public-guard``: the ``public`` boards named in ``PUBLIC_GUARD`` (the 40-board no-regression list), with
+  the same stripping. Its results keep their own folder and are not added to the bench history.
 
 Sources are only read. Every run works on a copy under the output folder.
 """
@@ -101,6 +103,57 @@ def public(manifests: Sequence[tuple[Path, Path]]) -> list[BenchBoard]:
             seen.add(name)
             out.append(BenchBoard(name, "public", board, _project(board)))
     return out
+
+
+# Guard set: public boards that routed at 90 % or more on the baseline of 2026-12-22 (commit f54fc17).
+# It is the no-regression set for router changes. Source: bench/results/local/route/public.txt of that run.
+PUBLIC_GUARD: tuple[str, ...] = (
+    "arxwtf-piezopreamp3",
+    "battery-can-monitor",
+    "bitmorse-speckle-amp-rev2",
+    "cn105-heatpump",
+    "danchouzhou-nudac",
+    "dgaddy-emg-v2",
+    "dmxsun-ioboard-4p-isolated",
+    "eez-dib-mio-afe3",
+    "emeb-sgtl5000-pmod",
+    "emeb-tlv320aic3101-pmod",
+    "fgallud-adc-ads1262",
+    "fgallud-dac-ad5764",
+    "foukouda-open-temp",
+    "frohro-sdr-trx-v02",
+    "funbox-v3",
+    "gabeak2-milliohm-meter",
+    "giuseppe499-gy-pcm5102a",
+    "hasp-switchplate",
+    "i2c-moisture-sensor",
+    "iorodeo-potentiostat-teensy",
+    "leicht-beogram-riaa",
+    "leo-silva-eeg",
+    "libresolar-mppt-2420-hc",
+    "mars0x1-lab",
+    "mountaineer",
+    "musicbrain-ad5754r",
+    "n0183to2k",
+    "olimex-bb-ads1220",
+    "openeew-sensor",
+    "rtes-digitsynth",
+    "skiselev-i2s-audio-phat",
+    "skunkforce-ads131m02",
+    "soldered-ads1115",
+    "stustup-bhoa",
+    "tanaes-kilnhat",
+    "teerat0-usbsoundcard-v2",
+    "tianyun-ada4530-tia",
+    "tinoest-ltc3780",
+    "triglav-uamp",
+    "usb-lidar-vl53l9",
+)
+
+
+def public_guard(boards: Sequence[BenchBoard]) -> list[BenchBoard]:
+    """The public boards that are in ``PUBLIC_GUARD``, in the order given."""
+    return [b for b in boards if b.name in PUBLIC_GUARD]
 
 
 def working_copy(spec: BenchBoard, folder: Path) -> Path:
