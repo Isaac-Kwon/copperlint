@@ -110,6 +110,10 @@ def route_record(body: Mapping[str, Any]) -> dict[str, Any]:
             if n["routed_connections"] < n["connections"]
         ],
         "stats": dict(body.get("stats", {})),
+        "units": dict(body.get("stats", {}).get("units", {})),
+        # grid key (open, hard_count, hard_magnitude, soft) as far as the body shows it; the kernel's key
+        # (with tie) is not in route@0. TODO(integrator): take RouteResult.key when the kernel lands.
+        "key": [counts["unrouted"], 0, 0, 0],
         "tombstone_after": body["tombstone"].get("after", []),
         "notes": body.get("notes", []),
     }

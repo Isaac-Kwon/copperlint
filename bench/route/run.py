@@ -64,7 +64,8 @@ def table(records: Sequence[Mapping[str, Any]]) -> str:
     lines = [
         f"{'board':<28} {'parts':>5} {'done':>11} {'pct':>6} {'trace%':>6} {'vias':>5} {'trace_v':>7} "
         f"{'tr_v/c':>6} {'pour_v':>6} {'human':>6} {'acc':>4} {'blk':>4} {'bud':>4} {'drop':>4} {'pour':>4} "
-        f"{'new_drc':>7} {'wall_s':>7} {'total_s':>7} {'HARD':>9} DRC"
+        f"{'units':>9} {'u_neg':>8} {'u_leg':>8} {'u_rip':>8} "
+        f"{'u_ret':>8} {'u_join':>8} {'key':>9} {'new_drc':>7} {'wall_s':>7} {'total_s':>7} {'HARD':>9} DRC"
     ]
     for r in records:
         if "error" in r:
@@ -89,6 +90,7 @@ def table(records: Sequence[Mapping[str, Any]]) -> str:
                 " (zone fills only)" if r.get("same_copy_without_fills") else ""
             )
         opens = r.get("opens_by_reason", {})
+        units = r.get("units", {})
         lines.append(
             f"{r['board']:<28} {r['parts']:>5} {r['routed']:>5}/{r['connections']:<5} "
             f"{_num(r['completion_pct']):>6} {_num(r['trace_completion_pct']):>6} {r['vias']:>5} "
@@ -96,6 +98,9 @@ def table(records: Sequence[Mapping[str, Any]]) -> str:
             f"{r.get('pour_vias', 0):>6} {_num(human):>6} "
             f"{opens.get('no_access', 0):>4} {opens.get('blocked', 0):>4} {opens.get('budget', 0):>4} "
             f"{opens.get('pour_drop', 0):>4} {r.get('pour_open_after_refill', 0):>4} "
+            f"{sum(units.values()):>9} {units.get('negotiate', 0):>8} {units.get('legal', 0):>8} "
+            f"{units.get('ripup', 0):>8} {units.get('retry', 0):>8} {units.get('joins', 0):>8} "
+            f"{'/'.join(str(k) for k in r.get('key', [])):>9} "
             f"{_num(new_drc):>7} {r['wall_s']:>7.1f} {r['total_s']:>7.1f} {hard:>9} {verdict}"
         )
     done = [r["completion_pct"] for r in records if r.get("completion_pct") is not None]

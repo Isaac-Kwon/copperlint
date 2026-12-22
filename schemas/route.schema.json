@@ -15,6 +15,13 @@
       "properties": {
         "generated_at": {"type": "string", "format": "date-time"},
         "wall_s": {"type": "number", "minimum": 0},
+        "wall_split": {
+          "description": "Wall seconds of the router and of the kicad-cli refill / DRC calls. Never read back by the router.",
+          "type": "object",
+          "required": ["route_s", "kicad_s"],
+          "additionalProperties": false,
+          "properties": {"route_s": {"type": "number", "minimum": 0}, "kicad_s": {"type": "number", "minimum": 0}}
+        },
         "tool": {
           "type": "object",
           "required": ["name", "version"],
@@ -53,6 +60,7 @@
             "costs": {"type": "object", "additionalProperties": {"type": "integer"}},
             "iterations": {"type": "integer", "minimum": 0},
             "budget": {"type": "integer", "minimum": 0},
+            "units": {"description": "Work-unit budget asked for (0 = none); the same number as `budget`.", "type": "integer", "minimum": 0},
             "classes": {
               "type": "array",
               "items": {
@@ -78,7 +86,33 @@
             "expansions_used": {"$ref": "#/$defs/count"},
             "overused_final": {"$ref": "#/$defs/count"},
             "exact_rejects": {"$ref": "#/$defs/count"},
-            "retries": {"$ref": "#/$defs/count"}
+            "retries": {"$ref": "#/$defs/count"},
+            "units": {
+              "description": "Work units (A* expansions) spent per stage.",
+              "type": "object",
+              "required": ["negotiate", "legal", "ripup", "retry", "joins"],
+              "additionalProperties": false,
+              "properties": {
+                "negotiate": {"$ref": "#/$defs/count"},
+                "legal": {"$ref": "#/$defs/count"},
+                "ripup": {"$ref": "#/$defs/count"},
+                "retry": {"$ref": "#/$defs/count"},
+                "joins": {"$ref": "#/$defs/count"}
+              }
+            },
+            "lns": {
+              "description": "Only when the large-neighbourhood search ran.",
+              "type": "object",
+              "required": ["steps", "accepts", "lateral", "refused", "end"],
+              "additionalProperties": false,
+              "properties": {
+                "steps": {"$ref": "#/$defs/count"},
+                "accepts": {"$ref": "#/$defs/count"},
+                "lateral": {"$ref": "#/$defs/count"},
+                "refused": {"$ref": "#/$defs/count"},
+                "end": {"enum": ["stall", "units", "empty", "max_steps"]}
+              }
+            }
           }
         },
         "counts": {

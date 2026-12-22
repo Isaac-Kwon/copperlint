@@ -180,3 +180,27 @@ def test_body_hash_moves_with_fab_project_and_refill_version(src: Path, tmp_path
     a = {"refill": {"kicad_version": "9.0.1"}}
     b = {"refill": {"kicad_version": "9.0.2"}}
     assert body_hash(a) != body_hash(b)
+
+
+def test_units_are_recorded_per_stage(src: Path, tmp_path: Path) -> None:
+    res = route_file(src, tmp_path / "u.kicad_pcb", options=RouteOptions(budget=0))
+    _valid(res.result)
+    b = res.result["body"]
+    units = b["stats"]["units"]
+    assert list(units) == ["negotiate", "legal", "ripup", "retry", "joins"]
+    assert sum(units.values()) - units["joins"] == b["stats"]["expansions_used"]
+    assert b["params"]["units"] == b["params"]["budget"] == 0
+    split = res.result["envelope"]["wall_split"]
+    assert split["route_s"] >= 0 and split["kicad_s"] == 0
+
+
+def test_units_option_is_the_budget(src: Path, tmp_path: Path) -> None:
+    a, b = tmp_path / "a.kicad_pcb", tmp_path / "b.kicad_pcb"
+    args = ["route", str(src), "--nets", "SIG", "--no-refill"]
+    assert main([*args, "-o", str(a), "--units", "500000"]) == 0
+    assert main([*args, "-o", str(b), "--budget", "500000"]) == 0
+    da = json.loads(a.with_name(a.name + ".route.json").read_text(encoding="utf-8"))
+    db = json.loads(b.with_name(b.name + ".route.json").read_text(encoding="utf-8"))
+    _valid(da)
+    assert da["body"]["params"]["units"] == 500000
+    assert da["envelope"]["body_hash"] == db["envelope"]["body_hash"]

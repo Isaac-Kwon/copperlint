@@ -77,6 +77,46 @@ REPAIR_ROUNDS: Final = 3
 FANOUT: Final = "fanout"
 """``joins[].source`` of a pad that reaches its plane by a fanout via."""
 NO_RULES: Final = "(version 1)\n"
+STAGES: Final = ("negotiate", "legal", "ripup", "retry", "joins")
+"""The work-unit stages of one run, in order (``stats.units``)."""
+
+
+class _Timed:
+    """A kicad-cli handle that adds the wall time of every refill / DRC call to ``wall`` (envelope only)."""
+
+    def __init__(self, inner: KicadCli) -> None:
+        self.inner = inner
+        self.wall = 0.0
+
+    def refill_drc(self, *args: Any, **kwargs: Any) -> Any:
+        t = time.monotonic()
+        try:
+            return self.inner.refill_drc(*args, **kwargs)
+        finally:
+            self.wall += time.monotonic() - t
+
+    def run_drc(self, *args: Any, **kwargs: Any) -> Any:
+        t = time.monotonic()
+        try:
+            return self.inner.run_drc(*args, **kwargs)
+        finally:
+            self.wall += time.monotonic() - t
+
+
+def _stage_units(result: RouteResult) -> dict[str, int]:
+    """Units per stage of the kernel call and the retries (stages 1..4) as ``route_board`` reports them.
+
+    TODO(integrator): ``RouteResult.units`` comes from the kernel branch (a mapping or a tuple of the first
+    four stages). Until it exists every unit is booked on ``negotiate`` so the sum stays ``expansions_used``.
+    """
+    got: Any = getattr(result, "units", None)
+    names = STAGES[:4]
+    if isinstance(got, Mapping):
+        return {n: int(got.get(n, 0)) for n in names}  # pyright: ignore[reportUnknownArgumentType]
+    if got is not None:
+        return {n: int(v) for n, v in zip(names, got, strict=True)}  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]
+    return {n: (result.expansions_used if n == "negotiate" else 0) for n in names}
+
 
 __all__ = ["ROUTE_SCHEMA", "RouteOutcome", "route_file", "summary_text"]
 
@@ -412,6 +452,8 @@ def route_file(
         options.include_proposed,
     )
     wall = time.monotonic() - t0
+    stage_units = _stage_units(result)
+    joins_units = 0
     notes = [*result.notes, *joined.notes]
 
     # zones an earlier run wrote are reused, not added twice
@@ -431,7 +473,8 @@ def route_file(
     dru = _dru_text(dru_path, joined.rules)
     rules_text = dru if dru is not None else NO_RULES
     pj = minimal_project_json(project)
-    cli = _cli() if refill else None
+    found = _cli() if refill else None
+    cli = _Timed(found) if found is not None else None
     after_drc: dict[str, Any] | None = None
     stitched: list[Via] = []
     stitching: dict[str, Any] | None = None
@@ -502,6 +545,12 @@ def route_file(
                 if round_no == REPAIR_ROUNDS:
                     notes.append(f"join loop: {', '.join(apart)} still apart after {REPAIR_ROUNDS} rounds")
                     break
+                units_left = (
+                    options.budget - sum(stage_units.values()) - joins_units if options.budget > 0 else 0
+                )
+                if options.budget > 0 and units_left <= 0:
+                    notes.append("join loop: the unit budget is spent")
+                    break
                 now = parse_board(text)
                 more = route_board(
                     now.static,
@@ -511,8 +560,9 @@ def route_file(
                     fab_doc,
                     facts,
                     rules,
-                    replace(options, nets=apart, exclude_nets=(), trace_only=True),
+                    replace(options, nets=apart, exclude_nets=(), trace_only=True, budget=max(units_left, 0)),
                 )
+                joins_units += more.expansions_used
                 had = {t.uuid for t in tracks} | {v.uuid for v in vias}
                 new_tracks = [t for t in more.tracks if t.uuid not in had]
                 new_vias = [v for v in more.vias if v.uuid not in had]
@@ -620,6 +670,7 @@ def route_file(
             "costs": costs,
             "iterations": result.costs["iterations"],
             "budget": result.costs["budget"],
+            "units": result.costs["budget"],
             "classes": [
                 {
                     "width_mm": nm_to_mm(c.width),
@@ -636,6 +687,7 @@ def route_file(
             "overused_final": result.overused_final,
             "exact_rejects": result.exact_rejects,
             "retries": result.retries,
+            "units": {**stage_units, "joins": joins_units},
         },
         "counts": {
             "nets": len(nets),
@@ -670,7 +722,7 @@ def route_file(
         new = [t.uuid for t in joined.tracks if t.uuid] + [z.uuid for z in zones]
         new += [v.uuid for v in (*result.vias, *stitched) if v.uuid]
         try:
-            checker = cli or KicadCli()
+            checker = cli or _Timed(KicadCli())
             if after_drc is not None:
                 before = checker.refill_drc(
                     raw, project_json=pj, timeout_s=DRC_TIMEOUT_S, extra_rules=NO_RULES
@@ -700,6 +752,10 @@ def route_file(
         "envelope": {
             "generated_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "wall_s": round(wall, 3),
+            "wall_split": {
+                "route_s": round(wall, 3),
+                "kicad_s": round(cli.wall if cli is not None else 0.0, 3),
+            },
             "tool": {"name": "copperlint", "version": __version__},
             "native": maze.NATIVE_CALLS[0] > native_before,
             "body_hash": body_hash(body),
