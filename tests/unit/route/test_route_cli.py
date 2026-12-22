@@ -19,6 +19,7 @@ from copperlint.io.kicad_file.kicad_cli import ENV_VAR
 from copperlint.io.kicad_file.reader import parse_board
 from copperlint.pipeline import PipelineError
 from copperlint.routing import _prune_dangling, route_file  # pyright: ignore[reportPrivateUsage]
+from copperlint.rules.report import body_hash
 from copperlint.solver.route import RouteOptions
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -67,6 +68,7 @@ def test_writes_only_the_copy_and_the_result(src: Path, tmp_path: Path) -> None:
 
     again = route_file(src, out_dir / "b.kicad_pcb")
     assert again.text == res.text
+    assert again.result["envelope"]["body_hash"] == res.result["envelope"]["body_hash"]
 
 
 def test_a_solid_join_writes_the_rules_file(src: Path, tmp_path: Path) -> None:
@@ -157,3 +159,24 @@ def test_a_dangling_via_goes_with_its_stub() -> None:
     )
     assert calls == [(2, 0), (1, 0)]
     assert (text, tracks, vias) == ("round 2", [other], [])
+
+
+def _hash_of(src: Path, out_dir: Path, **kw: Any) -> str:
+    out_dir.mkdir()
+    res = route_file(src, out_dir / "out.kicad_pcb", **kw)
+    return res.result["envelope"]["body_hash"]
+
+
+def test_body_hash_moves_with_fab_project_and_refill_version(src: Path, tmp_path: Path) -> None:
+    base = _hash_of(src, tmp_path / "base")
+    assert _hash_of(src, tmp_path / "again") == base
+    assert _hash_of(src, tmp_path / "fab_a", fab="jlcpcb_2l_standard") != _hash_of(
+        src, tmp_path / "fab_b", fab="jlcpcb_4l_standard"
+    )
+    src.with_suffix(".kicad_pro").write_text(
+        json.dumps({"net_settings": {"classes": [{"name": "Default", "track_width": 0.3}]}}), encoding="utf-8"
+    )
+    assert _hash_of(src, tmp_path / "pro") != base
+    a = {"refill": {"kicad_version": "9.0.1"}}
+    b = {"refill": {"kicad_version": "9.0.2"}}
+    assert body_hash(a) != body_hash(b)
