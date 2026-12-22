@@ -1,0 +1,1 @@
+- The window's placement colour map: a request for more than the default 600 cells (up to the whole 65 x 65 grid) now starts a background job and answers with its id; the window polls it, shows progress and can cancel. The result is cached as before, so asking again answers at once. The default map and the MCP tool stay synchronous and capped at 600 cells.
