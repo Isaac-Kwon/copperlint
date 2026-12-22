@@ -174,6 +174,11 @@ def _centre_limit(factor: Fraction, w: int) -> int:
     return limit
 
 
+def pair_keys(victim: str, aggressor: str) -> tuple[InstanceKey, ...]:
+    """Instance keys the limits of one (victim, aggressor) pair are resolved with, most specific first."""
+    return (net_key(victim), net_key(aggressor))
+
+
 def band_nm(ctx: RuleContext, keys: Sequence[InstanceKey], w_a: int, w_b: int) -> int:
     """Centre-to-centre distance below which (strict) two pieces of widths ``w_a`` and ``w_b`` count as
     coupled, nm."""
@@ -276,7 +281,7 @@ class Noise3W(sw.RoutedRule):
                     continue
                 done.add(pair)
                 a_layers, v_layers = of(agg), of(vic)
-                keys: list[InstanceKey] = [net_key(vic), net_key(agg)]
+                keys: list[InstanceKey] = list(pair_keys(vic, agg))
                 w_ref = ctx.limit_for("spacing_w", PARAMS, keys)
                 l_ref = ctx.limit_for("max_parallel_mm", PARAMS, keys)
                 limit = mm_to_nm(float(l_ref.value))

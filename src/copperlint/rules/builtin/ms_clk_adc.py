@@ -98,6 +98,12 @@ def _cost(measured: int, limit: int) -> float:
     return (measured - limit) / (limit if limit > 1_000_000 else 1_000_000)
 
 
+def link_keys(clock: str, load_net: str) -> tuple[InstanceKey, ...]:
+    """Instance keys the limits of one clock link are resolved with: the clock entry, then the load net.
+    Every check of the link (length, vias, the gap to each other net) uses them."""
+    return (group_key(f"clocks/{clock}"), net_key(load_net))
+
+
 def band_nm(ctx: RuleContext, keys: Sequence[InstanceKey], w_a: int, w_b: int) -> int:
     """Capsule diameter below which two segments of widths ``w_a`` and ``w_b`` count as coupled, nm: the edge
     gap ``min_gap_mm`` as a centreline distance."""
@@ -151,7 +157,7 @@ def _link_findings(
     claims: Mapping[str, set[PadRef]],
 ) -> list[Violation]:
     load_net = link.nets[-1]
-    keys = [group_key(f"clocks/{c.id}"), net_key(load_net)]
+    keys = list(link_keys(c.id, load_net))
     pin = ck.pin_name(static, link.load)
     ids = (static.footprints[link.load.fp].key,)
     refs = (static.footprints[link.load.fp].ref,)

@@ -9,7 +9,9 @@ A G1 field row names three things of the rule's module, so a term carries no cop
 - ``allow_param``: the parameter holding the length the lint allows inside the band;
 - ``band_fn``: the module's ``band_nm(ctx, keys, w_a, w_b)``, the distance the lint compares, in the lint's
   own form (``band_form``: a capsule ``diameter`` or a centreline ``radius``);
-- ``cost_fn``: the module's ``_cost(measured, limit)``, which the term's F3 must agree with.
+- ``cost_fn``: the module's ``_cost(measured, limit)``, which the term's F3 must agree with;
+- ``keys_fn``: the module's function that gives the instance keys the lint resolves those limits with, for
+  one (victim, aggressor) pair (``pair_keys``) or one clock link (``link_keys``).
 
 A field row without ``band_fn`` builds no term.
 """
@@ -41,6 +43,7 @@ TermKind = str
 
 BandForm = Literal["", "diameter", "radius"]
 Role = Literal["aggressor", "victim"]
+PayerUnit = Literal["net", "link"]
 
 F3Fn = Callable[[int, int, int, int], int | None]
 """``f3(w_q16, x, limit, den)``: the router's rule-cost formula (``solver.route.key.f3``), passed in so the
@@ -91,8 +94,18 @@ class TermRow:
     """Field rows: the module's ``(measured, limit) -> float`` cost."""
     axis_only: bool = False
     """Field rows: the lint counts parallel runs only, so a move counts along the nearest source axis only."""
-    area_sources: bool = True
-    """Field rows: whether pads and other area copper may be a source (the lint judges them)."""
+    area_sources: bool = False
+    """Field rows: whether pads and other area copper may be a source. Only once a rule judges area copper;
+    the three field rules measure track, arc and via copper only."""
+    keys_fn: str = ""
+    """Field rows: the module's key function, ``pair_keys(victim, aggressor)`` or, for a link row,
+    ``link_keys(clock, load_net)``."""
+    per_layer: bool = False
+    """Field rows: the lint applies the allowance per (pair, layer), so a term names exactly one layer."""
+    payer_unit: PayerUnit = "net"
+    """Field rows: ``net`` when the lint measures each paying net alone against the allowance; ``link`` when
+    it sums the coupled length over the nets of one clock link (source to load through a series part), so
+    the term's payers are exactly that link's nets and ``soft`` sums F10 over them before F3."""
 
 
 def term_kind(term: CopperTerm) -> TermKind:
@@ -133,6 +146,7 @@ I9_TERMS: Final[tuple[TermRow, ...]] = (
         band_fn="band_nm",
         band_form="diameter",
         cost_fn="_cost",
+        keys_fn="pair_keys",
     ),
     TermRow(
         "HIZ-UNDER",
@@ -153,6 +167,8 @@ I9_TERMS: Final[tuple[TermRow, ...]] = (
         band_fn="band_nm",
         band_form="diameter",
         cost_fn="_cost",
+        keys_fn="link_keys",
+        payer_unit="link",
     ),
     TermRow(
         "MS-CLK-ADC", "path:length", "clock length (nm)", "SOFT", ("max_length_mm",), measure_fn="_evaluate"
@@ -176,8 +192,9 @@ I9_TERMS: Final[tuple[TermRow, ...]] = (
         band_fn="band_nm",
         band_form="radius",
         cost_fn="_cost",
+        keys_fn="pair_keys",
         axis_only=True,
-        area_sources=False,
+        per_layer=True,
     ),
     TermRow("TIMING-LEN", "net:length", "length (nm)", "HARD", ("max_length_mm",), measure_fn="_measure"),
     TermRow("TIMING-LEN", "net:skew", "skew (nm)", "HARD", ("max_skew_mm",), measure_fn=""),
@@ -187,6 +204,15 @@ I9_TERMS: Final[tuple[TermRow, ...]] = (
 
 TERM_RULE_IDS: Final[frozenset[str]] = frozenset(r.rule for r in I9_TERMS)
 """Rules allowed to implement ``CopperShapingRule``. Key fields (ROUTE-OPEN, exact check) are not terms."""
+
+
+@dataclass(frozen=True, slots=True)
+class TermLink:
+    """One clock link, as the lint follows it: the clock entry's id and the link's nets from the source to
+    the load (the load net last). A builder passes it with every term of a ``payer_unit="link"`` row."""
+
+    clock: str
+    nets: tuple[str, ...]
 
 
 def rows_for(rule_id: str) -> tuple[TermRow, ...]:
@@ -262,7 +288,7 @@ def check_table(rules: Iterable[Rule]) -> list[str]:
                     out.append(f"{tag}: a field row with a band needs allow_param")
                 if row.band_form not in ("diameter", "radius"):
                     out.append(f"{tag}: band_form must be diameter or radius")
-                for name in (row.band_fn, row.cost_fn):
+                for name in (row.band_fn, row.cost_fn, row.keys_fn):
                     if not _callable_in(mod, name):
                         out.append(f"{tag}: no callable {name!r} in the rule's module")
             elif not row.limit_note:
@@ -283,15 +309,34 @@ def _limit_in_term_unit(rule: Rule, param: str, value: object) -> int | None:
     return None
 
 
+def _key_groups(
+    rule: Rule, row: TermRow, t: FieldSpec, mod: ModuleType | None, link: TermLink | None
+) -> list[tuple[str, Sequence[InstanceKey]]]:
+    """The instance keys the lint resolves this term's limits with: one group per (payer, source) pair, or
+    one per clock link for a link row, each with a label for messages."""
+    fn = cast(Callable[[str, str], Sequence[InstanceKey]], getattr(mod, row.keys_fn))
+    if row.payer_unit == "link":
+        return (
+            [] if link is None or not link.nets else [(f"clocks/{link.clock}", fn(link.clock, link.nets[-1]))]
+        )
+    role = FIELD_PAYER.get(rule.id, PAYER_DEFAULT)
+    out: list[tuple[str, Sequence[InstanceKey]]] = []
+    for payer in t.nets:
+        for src in t.source_nets:
+            victim, aggressor = (src, payer) if role == "aggressor" else (payer, src)
+            out.append((f"{victim}|{aggressor}", fn(victim, aggressor)))
+    return out
+
+
 def _check_field(
     rule: Rule,
     row: TermRow,
     t: FieldSpec,
     ctx: RuleContext | None,
-    keys: Sequence[InstanceKey],
     pitch_nm: int | None,
     f3: F3Fn | None,
     victims: Collection[str] | None,
+    link: TermLink | None,
 ) -> list[str]:
     rid = rule.id
     out: list[str] = []
@@ -300,12 +345,16 @@ def _check_field(
     # Applicability: the term exists because nets are in scope, so both sides must resolve.
     if not t.nets or not t.source_nets:
         out.append(f"{rid}: field term needs at least one paying net and one source net")
+    if t.source == "nets" and len(t.source_nets) > 1:
+        out.append(f"{rid}: one field term per source net, the lint reports per pair")
     if len(set(t.nets)) != len(t.nets) or len(set(t.source_nets)) != len(t.source_nets):
         out.append(f"{rid}: field term lists a net twice")
     if set(t.nets) & set(t.source_nets):
         out.append(f"{rid}: a net both pays and sources the field")
     if not t.layers:
         out.append(f"{rid}: field term has no layer")
+    if row.per_layer and len(t.layers) > 1:
+        out.append(f"{rid}: the lint applies the allowance per layer, so one field term per layer")
     if t.source == "cells" and not row.area_sources:
         out.append(f"{rid}: the lint does not judge area copper, so it is no source")
     if t.axis_only != row.axis_only:
@@ -314,9 +363,17 @@ def _check_field(
         out.append(f"{rid}: field term widths must be positive")
     if t.band_nm < 0 or t.allow_nm < 0 or t.den_nm < 1:
         out.append(f"{rid}: band and allowance must be >= 0 and the denominator >= 1")
-    floor = margin_floor_nm(t.band_nm, pitch_nm or 0)
-    if t.margin_nm < floor:
-        out.append(f"{rid}: margin {t.margin_nm} is below the floor {floor}")
+    if pitch_nm is None:
+        out.append(f"{rid}: the margin check needs the grid pitch")
+    else:
+        floor = margin_floor_nm(t.band_nm, pitch_nm)
+        if t.margin_nm < floor:
+            out.append(f"{rid}: margin {t.margin_nm} is below the floor {floor}")
+    if row.payer_unit == "link":
+        if link is None or not link.nets:
+            out.append(f"{rid}: a link term needs the clock link it prices")
+        elif set(t.nets) != set(link.nets):
+            out.append(f"{rid}: the paying nets must be exactly the nets of clock link {link.clock!r}")
     if victims is not None:
         role = FIELD_PAYER.get(rid, PAYER_DEFAULT)
         vic = set(victims)
@@ -334,16 +391,20 @@ def _check_field(
             out.append(f"{rid}: F3 gives {got} at allowance + 1 mm, the rule's cost gives {want}")
     if ctx is None:
         return out
-    try:
-        allow = int(mm_to_nm(float(ctx.limit_for(row.allow_param, rule.params, keys).value)))
-        lint_band = int(getattr(mod, row.band_fn)(ctx, keys, t.w_payer_nm, t.w_source_nm))
-    except (TypeError, ValueError) as exc:
-        return [*out, f"{rid}: cannot resolve the rule's limits for these keys ({exc})"]
-    if t.allow_nm != allow:
-        out.append(f"{rid}: term allowance {t.allow_nm} is not the rule's {row.allow_param} ({allow})")
-    band = term_band_nm(row.band_form, lint_band, t.source, t.w_source_nm)
-    if t.band_nm != band:
-        out.append(f"{rid}: term band {t.band_nm} is not the rule's {row.band_fn} as a radius ({band})")
+    band_fn = getattr(mod, row.band_fn)
+    for label, keys in _key_groups(rule, row, t, mod, link):
+        try:
+            allow = int(mm_to_nm(float(ctx.limit_for(row.allow_param, rule.params, keys).value)))
+            lint_band = int(band_fn(ctx, keys, t.w_payer_nm, t.w_source_nm))
+        except (TypeError, ValueError) as exc:
+            out.append(f"{rid}: cannot resolve the rule's limits for {label} ({exc})")
+            continue
+        if t.allow_nm != allow:
+            name = row.allow_param
+            out.append(f"{rid}: term allowance {t.allow_nm} is not the rule's {name} for {label} ({allow})")
+        band = term_band_nm(row.band_form, lint_band, t.source, t.w_source_nm)
+        if t.band_nm != band:
+            out.append(f"{rid}: term band {t.band_nm} is not the rule's {row.band_fn} for {label} ({band})")
     return out
 
 
@@ -356,17 +417,21 @@ def check_terms(
     pitch_nm: int | None = None,
     f3: F3Fn | None = None,
     victims: Collection[str] | None = None,
+    link: TermLink | None = None,
 ) -> list[str]:
-    """Problems of the terms one rule returned (one call per instance key group).
+    """Problems of the terms one rule returned.
 
     Always: the term names the rule, its kind is a row, a net term's tier equals the rule's tier (a SOFT
     rule's term is never priced HARD) and its groups make sense; a field term has a band function in its row,
-    both a paying and a source net, consistent flags and a margin at least ``margin_floor_nm`` (with the grid
-    pitch when ``pitch_nm`` is given). With ``f3``: the term's F3 agrees with the rule's ``_cost`` one
-    millimetre over the allowance, within 1 LSB. With ``victims``: the payer side is the one ``FIELD_PAYER``
-    names. With ``ctx``: the weight is the rule's own (``round(ctx.weight * 65536)``, SOFT only), a field
-    term's allowance is the rule's ``allow_param`` and its band the rule's ``band_fn`` for its widths, and a
-    path or net term's limit is the first limit parameter, each as the rule itself resolves it for ``keys``.
+    a paying net and exactly one source net, one layer when its row is ``per_layer``, a link row's payers
+    equal to ``link``'s nets, consistent flags and a margin at least ``margin_floor_nm`` (``pitch_nm`` is
+    required for a field term). With ``f3``: the term's F3 agrees with the rule's ``_cost`` one millimetre
+    over the allowance, within 1 LSB. With ``victims``: the payer side is the one ``FIELD_PAYER`` names.
+    With ``ctx``: the weight is the rule's own (``round(ctx.weight * 65536)``, SOFT only); a field term's
+    allowance and band equal the rule's ``allow_param`` and ``band_fn`` for every (payer, source) pair of
+    the term, each resolved with the keys the rule's ``keys_fn`` gives for that pair (a builder splits a term
+    whose pairs resolve differently); a path or net term's limit is the first limit parameter as the rule
+    resolves it for ``keys``. ``ctx`` should carry the run's overrides (``check_rule_terms`` builds one).
     """
     rows = {r.kind: r for r in rows_for(rule.id)}
     out: list[str] = []
@@ -383,7 +448,7 @@ def check_terms(
         if ctx is not None and row.tier == "SOFT" and t.w_q16 != round(ctx.weight * 65536):
             out.append(f"{rule.id}: term weight {t.w_q16} is not the rule weight")
         if isinstance(t, FieldSpec):
-            out.extend(_check_field(rule, row, t, ctx, keys, pitch_nm, f3, victims))
+            out.extend(_check_field(rule, row, t, ctx, pitch_nm, f3, victims, link))
             continue
         if isinstance(t, NetSpec):
             if t.tier.upper() != row.tier:

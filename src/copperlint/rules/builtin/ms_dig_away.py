@@ -68,6 +68,11 @@ def _cost(measured: int, limit: int) -> float:
     return (measured - limit) / (limit if limit > 1_000_000 else 1_000_000)
 
 
+def pair_keys(victim: str, aggressor: str) -> tuple[InstanceKey, ...]:
+    """Instance keys the limits of one (victim, aggressor) pair are resolved with, most specific first."""
+    return (net_key(victim), net_key(aggressor))
+
+
 def band_nm(ctx: RuleContext, keys: Sequence[InstanceKey], w_a: int, w_b: int) -> int:
     """Capsule diameter below which two segments of widths ``w_a`` and ``w_b`` count as coupled, nm."""
     k = float(ctx.limit_for("spacing_w", PARAMS, keys).value)
@@ -93,7 +98,7 @@ def _evaluate(
         for an in aggressors:
             if not asegs[an]:
                 continue
-            keys = (net_key(vn), net_key(an))
+            keys = pair_keys(vn, an)
             space = ctx.limit_for("spacing_w", PARAMS, keys)
             lim_ref = ctx.limit_for("max_coupled_mm", PARAMS, keys)
             k = float(space.value)

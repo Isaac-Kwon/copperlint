@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
+from routed_path_support import BoardSpec, PadSpec, PartSpec
 
 import copperlint.rules.builtin  # noqa: F401  (registers the rules)
+from copperlint.core.model import BoardStatic
 from copperlint.core.units import mm_to_nm
 from copperlint.rules.base import (
     CopperMove,
@@ -21,6 +25,7 @@ from copperlint.rules.copper_terms import (
     I9_TERMS,
     PAYER_DEFAULT,
     TERM_RULE_IDS,
+    TermLink,
     check_registry,
     check_table,
     check_terms,
@@ -31,7 +36,6 @@ from copperlint.rules.copper_terms import (
     term_band_nm,
     term_kind,
 )
-from copperlint.rules.params import net_key
 from copperlint.rules.registry import REGISTRY, Registry, RegistryError
 from copperlint.solver.route import key
 from copperlint.solver.route.copper_shaping import check_rule_terms
@@ -39,6 +43,7 @@ from copperlint.solver.route.copper_shaping import check_rule_terms
 W = 65536
 WA, WB = 200_000, 250_000
 PITCH = 100_000
+MODS = {"MS-DIG-AWAY": ms_dig_away, "MS-CLK-ADC": ms_clk_adc, "NOISE-3W": noise_3w}
 
 
 def test_table_matches_registered_rules() -> None:
@@ -65,7 +70,7 @@ def _field(rule: str, **kw: object) -> FieldSpec:
         "source_nets": ("A",),
         "nets": ("B",),
         "band_nm": 1000,
-        "margin_nm": margin_floor_nm(1000, 0),
+        "margin_nm": margin_floor_nm(1000, PITCH),
         "allow_nm": 0,
         "den_nm": 1_000_000,
         "scale_q16": W,
@@ -77,12 +82,16 @@ def _field(rule: str, **kw: object) -> FieldSpec:
     return FieldSpec(**base)  # type: ignore[arg-type]
 
 
+def _check(rid: str, link: TermLink | None = None, **kw: object) -> list[str]:
+    return check_terms(REGISTRY.get(rid), [_field(rid, **kw)], pitch_nm=PITCH, link=link)
+
+
 def test_term_kinds_and_validation() -> None:
     f = _field("NOISE-3W")
     p = PathSpec("ROUTE-VIA", 65536, "vias", ("A",), 2, 65536)
     n = NetSpec("TIMING-LEN", 65536, "hard", "skew", (("A", "B"),), 1000, 0)
     assert [term_kind(t) for t in (f, p, n)] == ["field:at_least", "path:vias", "net:skew"]
-    assert check_terms(REGISTRY.get("NOISE-3W"), [f]) == []
+    assert check_terms(REGISTRY.get("NOISE-3W"), [f], pitch_nm=PITCH) == []
     assert check_terms(REGISTRY.get("ROUTE-VIA"), [p]) == []
     assert check_terms(REGISTRY.get("TIMING-LEN"), [n]) == []
     assert check_terms(REGISTRY.get("ROUTE-VIA"), [f])  # wrong rule and wrong kind
@@ -99,28 +108,59 @@ def test_bend_row_is_out_and_fields_without_a_band_build_no_term() -> None:
 
 
 def test_field_rows_name_the_rule_functions_not_a_copy() -> None:
-    mods = {"MS-DIG-AWAY": ms_dig_away, "MS-CLK-ADC": ms_clk_adc, "NOISE-3W": noise_3w}
-    for rid, mod in mods.items():
+    for rid, mod in MODS.items():
         (row,) = [r for r in rows_for(rid) if r.kind.startswith("field:")]
         assert getattr(mod, row.band_fn) is mod.band_nm
         assert getattr(mod, row.cost_fn) is mod._cost  # pyright: ignore[reportPrivateUsage]
+        assert callable(getattr(mod, row.keys_fn))
         assert row.allow_param in mod.PARAMS
         assert not row.limit_params
     assert [r.band_form for r in I9_TERMS if r.band_fn] == ["diameter", "diameter", "radius"]
+    assert [r.keys_fn for r in I9_TERMS if r.band_fn] == ["pair_keys", "link_keys", "pair_keys"]
     assert [r.rule for r in I9_TERMS if r.axis_only] == ["NOISE-3W"]
 
 
 def test_field_term_shape_checks_without_context() -> None:
-    rule = REGISTRY.get("MS-DIG-AWAY")
-    assert check_terms(rule, [_field("MS-DIG-AWAY")]) == []
-    assert check_terms(rule, [_field("MS-DIG-AWAY", nets=())])  # no payer resolves: no term
-    assert check_terms(rule, [_field("MS-DIG-AWAY", source_nets=())])
-    assert check_terms(rule, [_field("MS-DIG-AWAY", nets=("A",))])  # pays and sources
-    assert check_terms(rule, [_field("MS-DIG-AWAY", axis_only=True)])
-    assert check_terms(rule, [_field("MS-DIG-AWAY", den_nm=0)])
-    assert check_terms(rule, [_field("MS-DIG-AWAY", w_payer_nm=0)])
-    assert check_terms(REGISTRY.get("NOISE-3W"), [_field("NOISE-3W", source="cells")])  # pads are no source
-    assert check_terms(rule, [_field("MS-DIG-AWAY", source="cells")]) == []
+    assert _check("MS-DIG-AWAY") == []
+    assert _check("MS-DIG-AWAY", nets=())  # no payer resolves: no term
+    assert _check("MS-DIG-AWAY", source_nets=())
+    assert _check("MS-DIG-AWAY", nets=("A",))  # pays and sources
+    assert _check("MS-DIG-AWAY", axis_only=True)
+    assert _check("MS-DIG-AWAY", den_nm=0)
+    assert _check("MS-DIG-AWAY", w_payer_nm=0)
+    # one source net per term: the lint reports per (victim, aggressor) pair
+    assert any("per source net" in p for p in _check("MS-DIG-AWAY", source_nets=("A", "A2")))
+    assert _check("MS-DIG-AWAY", nets=("B", "B2")) == []  # several payers of one source
+
+
+def test_area_copper_is_no_source() -> None:
+    """None of the three field rules judges pad or pour copper (they measure tracks, arcs and vias)."""
+    for rid in MODS:
+        (row,) = [r for r in rows_for(rid) if r.kind.startswith("field:")]
+        assert not row.area_sources
+        link = TermLink("CLK1", ("B",)) if rid == "MS-CLK-ADC" else None
+        assert _check(rid, link) == []
+        assert any("area copper" in p for p in _check(rid, link, source="cells"))
+
+
+def test_noise_3w_terms_are_per_layer() -> None:
+    """The lint applies the allowance per (aggressor, victim, layer): a term over two layers would sum 4 mm
+    on F.Cu and 4 mm on B.Cu against one 5 mm allowance where the lint reports nothing."""
+    assert [r.rule for r in I9_TERMS if r.per_layer] == ["NOISE-3W"]
+    assert any("per layer" in p for p in _check("NOISE-3W", layers=("F.Cu", "B.Cu")))
+    assert _check("NOISE-3W", layers=("B.Cu",)) == []
+    # the other two rules sum the coupled length over the layers, so their terms may span them
+    assert _check("MS-DIG-AWAY", layers=("F.Cu", "B.Cu")) == []
+
+
+def test_clock_link_term_pays_with_the_whole_link() -> None:
+    """MS-CLK-ADC sums the coupled length over the nets of one clock link, so its gap term's payers are
+    exactly that link's nets."""
+    assert [r.rule for r in I9_TERMS if r.payer_unit == "link"] == ["MS-CLK-ADC"]
+    link = TermLink("CLK1", ("CLKO", "CLKI"))
+    assert _check("MS-CLK-ADC", link, nets=("CLKO", "CLKI")) == []
+    assert any("clock link" in p for p in _check("MS-CLK-ADC", None, nets=("CLKO", "CLKI")))
+    assert any("exactly the nets" in p for p in _check("MS-CLK-ADC", link, nets=("CLKI",)))
 
 
 def test_margin_floor_and_default() -> None:
@@ -131,7 +171,7 @@ def test_margin_floor_and_default() -> None:
     assert default_margin_nm(4_000_000, PITCH) == 2_000_000
     rule = REGISTRY.get("MS-DIG-AWAY")
     low = _field("MS-DIG-AWAY", margin_nm=PITCH + 79)
-    assert check_terms(rule, [low]) == []  # without the pitch the floor is the chamfer error only
+    assert any("grid pitch" in p for p in check_terms(rule, [_field("MS-DIG-AWAY")]))  # no floor without it
     assert any("margin" in p for p in check_terms(rule, [low], pitch_nm=PITCH))
     assert check_terms(rule, [_field("MS-DIG-AWAY", margin_nm=PITCH + 80)], pitch_nm=PITCH) == []
 
@@ -143,13 +183,30 @@ def test_term_band_is_the_lint_band_as_a_radius() -> None:
     assert term_band_nm("diameter", 100, "cells", WB) == 0
 
 
+def _board(*nets: str) -> BoardStatic:
+    """A board that has the named nets (per-net values resolve against the board's nets)."""
+    pads = [PadSpec(str(i + 1), (i, 0), n) for i, n in enumerate(nets)]
+    return BoardSpec(parts=[PartSpec("U1", pads, at=(0, 0))]).build()[0]
+
+
+def _limit(rule: str, param: str, value: float, net: str) -> dict[str, Any]:
+    return {
+        "id": "L1",
+        "rule": rule,
+        "param": param,
+        "value": value,
+        "on": {"net": net},
+        "status": "approved",
+        "provenance": {"by": "human"},
+    }
+
+
 def _bound(rid: str, keys: tuple[InstanceKey, ...], **kw: object) -> tuple[FieldSpec, RuleContext]:
     """A term built the way a builder must: band, allowance and denominator from the rule itself."""
     rule = REGISTRY.get(rid)
-    mod = {"MS-DIG-AWAY": ms_dig_away, "MS-CLK-ADC": ms_clk_adc, "NOISE-3W": noise_3w}[rid]
     (row,) = [r for r in rows_for(rid) if r.kind.startswith("field:")]
     ctx = RuleContext(rid, 1.0, {})
-    band = term_band_nm(row.band_form, mod.band_nm(ctx, keys, WA, WB), "nets", WB)
+    band = term_band_nm(row.band_form, MODS[rid].band_nm(ctx, keys, WA, WB), "nets", WB)
     allow = mm_to_nm(float(ctx.limit_for(row.allow_param, rule.params, keys).value))
     den = max(allow, 1) if rid == "NOISE-3W" else max(allow, 1_000_000)
     fields: dict[str, object] = {
@@ -166,17 +223,19 @@ def _bound(rid: str, keys: tuple[InstanceKey, ...], **kw: object) -> tuple[Field
 @pytest.mark.parametrize(
     ("rid", "keys"),
     [
-        ("MS-DIG-AWAY", (net_key("A"), net_key("D"))),
-        ("MS-CLK-ADC", ()),
-        ("NOISE-3W", (net_key("A"), net_key("D"))),
+        ("MS-DIG-AWAY", ms_dig_away.pair_keys("A", "D")),
+        ("MS-CLK-ADC", ms_clk_adc.link_keys("CLK1", "D")),
+        ("NOISE-3W", noise_3w.pair_keys("A", "D")),
     ],
 )
 def test_field_term_bound_to_the_rule_band_allowance_and_cost(
     rid: str, keys: tuple[InstanceKey, ...]
 ) -> None:
     rule = REGISTRY.get(rid)
+    static = _board("A", "D")
+    link = TermLink("CLK1", ("D",)) if rid == "MS-CLK-ADC" else None
     good, ctx = _bound(rid, keys)
-    assert check_rule_terms(rule, [good], ctx, keys, PITCH, victims={"A"}) == []
+    assert check_rule_terms(rule, [good], ctx, static, {}, PITCH, victims={"A"}, link=link) == []
     for change, word in (
         ({"band_nm": good.band_nm + 1}, "band"),
         ({"allow_nm": good.allow_nm + 1}, "allowance"),
@@ -185,18 +244,49 @@ def test_field_term_bound_to_the_rule_band_allowance_and_cost(
         ({"w_payer_nm": WA * 3}, "band"),
     ):
         bad, _ = _bound(rid, keys, **change)
-        assert any(word in p for p in check_rule_terms(rule, [bad], ctx, keys, PITCH)), (rid, change)
+        problems = check_rule_terms(rule, [bad], ctx, static, {}, PITCH, link=link)
+        assert any(word in p for p in problems), (rid, change)
     # who pays: the aggressor by default, so the victim side may not pay
     flipped, _ = _bound(rid, keys, nets=("A",), source_nets=("D",))
-    assert any("must pay" in p for p in check_rule_terms(rule, [flipped], ctx, keys, PITCH, victims={"A"}))
+    flip_link = TermLink("CLK1", ("A",)) if link else None
+    problems = check_rule_terms(rule, [flipped], ctx, static, {}, PITCH, victims={"A"}, link=flip_link)
+    assert any("must pay" in p for p in problems)
+
+
+@pytest.mark.parametrize(
+    ("rid", "param"), [("MS-DIG-AWAY", "max_coupled_mm"), ("NOISE-3W", "max_parallel_mm")]
+)
+def test_allowance_is_checked_for_every_pair_of_the_term(rid: str, param: str) -> None:
+    """An approved per-net value on one of two payers: a term built with the other payer's allowance does
+    not pass for it. The check resolves on its own context with the run's overrides."""
+    rule = REGISTRY.get(rid)
+    static = _board("A", "D1", "D2")
+    intent = {"limits": [_limit(rid, param, 10.0, "D1")]}
+    keys = MODS[rid].pair_keys("A", "D2")
+    both, ctx = _bound(rid, keys, nets=("D1", "D2"))
+    problems = check_rule_terms(rule, [both], ctx, static, intent, PITCH, victims={"A"})
+    assert any("allowance" in p and "A|D1" in p for p in problems), problems
+    assert not any("A|D2" in p for p in problems)
+    # split per payer: D2 keeps the declared allowance, D1 takes the approved value
+    d2, _ = _bound(rid, keys, nets=("D2",))
+    assert check_rule_terms(rule, [d2], ctx, static, intent, PITCH, victims={"A"}) == []
+    d1, _ = _bound(rid, keys, nets=("D1",))
+    assert any("allowance" in p for p in check_rule_terms(rule, [d1], ctx, static, intent, PITCH))
+    ten = mm_to_nm(10.0)
+    d1_ok, _ = _bound(rid, keys, nets=("D1",), allow_nm=ten, den_nm=ten)
+    assert check_rule_terms(rule, [d1_ok], ctx, static, intent, PITCH, victims={"A"}) == []
+    # without the intent the approved value is not seen, so the bare context cannot pass d1_ok
+    assert any("allowance" in p for p in check_rule_terms(rule, [d1_ok], ctx, static, {}, PITCH))
+    # the caller's collectors stay untouched
+    assert not ctx.used and not ctx.matched and not ctx.unknowns
 
 
 def test_f3_probe_runs_only_with_the_formula() -> None:
     rule = REGISTRY.get("MS-DIG-AWAY")
     wrong_den = _field("MS-DIG-AWAY", den_nm=2_000_000)
-    assert check_terms(rule, [wrong_den]) == []
-    assert any("F3" in p for p in check_terms(rule, [wrong_den], f3=key.f3))
-    assert check_terms(rule, [_field("MS-DIG-AWAY")], f3=key.f3) == []
+    assert check_terms(rule, [wrong_den], pitch_nm=PITCH) == []
+    assert any("F3" in p for p in check_terms(rule, [wrong_den], pitch_nm=PITCH, f3=key.f3))
+    assert check_terms(rule, [_field("MS-DIG-AWAY")], pitch_nm=PITCH, f3=key.f3) == []
 
 
 def test_payer_side_default() -> None:

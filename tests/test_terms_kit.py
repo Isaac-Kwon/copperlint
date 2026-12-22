@@ -1,8 +1,9 @@
 """G5 kit for router terms: (a) zero inside, (b) monotone, (c) Python reference equals the kernel term,
 (d) a term never reaches the report. (c) and (d) wait for a kernel term and a rule term.
 
-The hinge values themselves are the key's formulas (``key.py``) and are tested there; here the field is
-checked to call them with its band and margin, and the G1 sums to count what the lint counts."""
+The hinge values are the key's formulas (``key.py``); rev 2 values are pinned here, so a key module that
+still carries the rev 1 hinges fails. The field is checked to call them with its band and margin, and the G1
+sums to count what the lint counts (per layer for NOISE-3W, per clock link for MS-CLK-ADC)."""
 
 from __future__ import annotations
 
@@ -21,19 +22,31 @@ MARGIN = 200_000
 ALLOW = 5_000_000
 
 
-def _field(kind: str = "at_least", *, margin: int = MARGIN, axis_only: bool = False) -> FieldSpec:
+def _field(
+    kind: str = "at_least",
+    *,
+    margin: int = MARGIN,
+    axis_only: bool = False,
+    w: int = W,
+    band: int = BAND,
+    allow: int = ALLOW,
+    den: int = ALLOW,
+    rule: str = "NOISE-3W",
+    layers: tuple[str, ...] = ("F.Cu",),
+    nets: tuple[str, ...] = ("B",),
+) -> FieldSpec:
     return FieldSpec(
-        "NOISE-3W",
-        W,
+        rule,
+        w,
         kind,  # type: ignore[arg-type]
-        ("F.Cu",),
+        layers,
         "nets",
         ("A",),
-        ("B",),
-        BAND,
+        nets,
+        band,
         margin,
-        ALLOW,
-        ALLOW,
+        allow,
+        den,
         W,
         200_000,
         200_000,
@@ -62,6 +75,45 @@ def test_field_calls_the_key_hinges_with_band_and_margin() -> None:
         assert cs.field_value(_field("at_least"), d) == key.f2(W, d, BAND, MARGIN)
         assert cs.field_value(_field("at_most"), d) == key.f1(W, d, BAND, MARGIN)
     assert cs.pair_cost(_field(), ALLOW + 1_000_000) == key.f3(W, ALLOW + 1_000_000, ALLOW, ALLOW)
+
+
+def test_hinges_are_rev_2_dimensionless_and_saturating() -> None:
+    """F1 / F2 rev 2: ``w`` at and past the limit, 0 a margin away, a quarter half a margin away; never above
+    the weight, whatever the unit or size of the measure."""
+    at_least, at_most = _field("at_least"), _field("at_most")
+    for d in (0, 1, BAND // 2, BAND - 1, BAND):
+        assert cs.field_value(at_least, d) == W
+        assert cs.field_value(at_most, 2 * BAND - d) == W
+    for d in (BAND + MARGIN, BAND + MARGIN + 1, 10 * BAND):
+        assert cs.field_value(at_least, d) == 0
+    for d in (BAND - MARGIN, BAND - MARGIN - 1, 0):
+        assert cs.field_value(at_most, d) == 0
+    assert cs.field_value(at_least, BAND + MARGIN // 2) == W // 4
+    assert cs.field_value(at_most, BAND - MARGIN // 2) == W // 4
+    # pinned values: one floor at / m^2
+    assert key.f1(W, 150, 100, 100) == W
+    assert key.f1(W, 50, 100, 100) == W // 4
+    assert key.f1(W, 1, 100, 100) == W * 1 // 10_000
+    assert key.f1(3, 50, 100, 100) == 0
+    assert key.f2(W, 0, 100, 100) == W
+    assert key.f2(W, 150, 100, 100) == W // 4
+    assert key.f2(W, 200, 100, 100) == 0
+    assert key.f1(W, 0, 100, 0) is None
+    assert key.f1(key.LIM + 1, 0, 100, 100) is None
+
+
+def test_payer_value_never_declines_in_the_domain() -> None:
+    """Rev 1 grew with the margin in nm and declined past 2^40 for a weight of 2 or more on an ordinary
+    board (2 mm gap, 0.2 mm tracks); rev 2 is bounded by the weight."""
+    band, margin = 2_200_000, 1_100_000
+    for w in (W, 2 * W, 100 * W, key.LIM):
+        f = _field(w=w, band=band, margin=margin, allow=1_000_000, den=1_000_000)
+        assert cs.field_value(f, 0) == w
+        for d in (0, band // 2, band, band + margin // 2, band + margin, 10**9):
+            got = cs.payer_value(f, [_run(d, 200, 1414) + _run(d, 200)], PITCH)
+            assert got is not None, (w, d)
+            soft, shape = got
+            assert soft >= 0 and shape >= 0
 
 
 def test_declines_outside_the_domain_instead_of_clamping() -> None:
@@ -131,6 +183,37 @@ def test_under_the_allowance_pulls_only_through_shape() -> None:
     assert cs.payer_value(f, over, PITCH, pull_below_allowance=False) == cs.payer_value(
         f, over, PITCH, pull_below_allowance=True
     )
+
+
+def test_per_layer_terms_follow_the_lint_allowance_per_layer() -> None:
+    """NOISE-3W: 4 mm alongside on F.Cu and 4 mm on B.Cu, allowance 5 mm: the lint reports nothing, so the
+    two per-layer terms add no reported cost (one term over both layers would)."""
+    run4 = _run(0, 4_000_000 // PITCH)
+    top, bottom = _field(layers=("F.Cu",)), _field(layers=("B.Cu",))
+    assert cs.payer_value(top, [run4], PITCH) == (0, cs.shape_q16(top, run4, PITCH))
+    assert (cs.payer_value(bottom, [run4], PITCH) or (-1, -1))[0] == 0
+    summed = key.f3(W, 8_000_000, ALLOW, ALLOW)
+    assert summed is not None and summed > 0  # what a two-layer store would have charged
+
+
+def test_link_soft_sums_the_link_before_the_allowance() -> None:
+    """MS-CLK-ADC: the clock source net runs 3 mm and the load net 3 mm along the ADC input, allowance 5 mm.
+    The lint sums the link (6 mm > 5 mm); per net each is under, so only the link sum reports the cost."""
+    allow = 5_000_000
+    f = _field(rule="MS-CLK-ADC", allow=allow, den=allow, nets=("CLKO", "CLKI"))
+    three = _run(0, 3_000_000 // PITCH)
+    got = cs.link_value(f, [[three], [three]], PITCH)
+    assert got is not None
+    soft, shapes = got
+    assert soft == key.f3(W, 6_000_000, allow, allow) == W // 5
+    assert all(cs.payer_value(f, [three], PITCH) == (0, s) for s in shapes)
+    assert shapes == (cs.shape_q16(f, three, PITCH),) * 2
+    # under the allowance in sum: no reported cost, the pull only through shape (or nothing)
+    one = _run(0, 1_000_000 // PITCH)
+    assert cs.link_value(f, [[one], [one]], PITCH, pull_below_allowance=False) == (0, (0, 0))
+    pull = (cs.shape_q16(f, one, PITCH),) * 2
+    assert cs.link_value(f, [[one], [one]], PITCH, pull_below_allowance=True) == (0, pull)
+    assert cs.link_value(f, [[one], []], PITCH) is None  # every payer is seen by every store
 
 
 def test_floor_once_integers_only() -> None:

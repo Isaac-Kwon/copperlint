@@ -12,6 +12,11 @@ A G1 field gives two numbers per (term, paying net):
 - ``shape``: the unreported pull, F9 over the payer's moves in the margin and the band. It ranks after every
   reported cost in the key, so it can break a tie between equal reported costs and never buy one.
 
+A term of a ``payer_unit="link"`` row (MS-CLK-ADC: the lint sums the coupled length over the nets of one
+clock link) is valued with ``link_value``: ``soft`` is F3 of the F10 sum over all its payers, per store, and
+is the term's, not one net's; ``shape`` stays F9 per paying net. A ``per_layer`` row's term names one layer,
+so its store is that layer's.
+
 TODO (integrator): ``plan.py`` builds ``aux`` sections from the terms of ``CopperShapingRule`` rules, skipping
 rules switched off in an intent routing entry's ``terms``, and refuses every term that ``check_rule_terms``
 objects to.
@@ -19,12 +24,14 @@ objects to.
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable, Sequence
-from dataclasses import dataclass
-from typing import Final
+from collections.abc import Collection, Iterable, Mapping, Sequence
+from dataclasses import dataclass, replace
+from typing import Any, Final
 
+from copperlint.core.model import BoardStatic
 from copperlint.rules.base import CopperTerm, FieldSpec, InstanceKey, PathSpec, Rule, RuleContext
-from copperlint.rules.copper_terms import check_terms
+from copperlint.rules.copper_terms import TermLink, check_terms
+from copperlint.rules.params import with_overrides
 from copperlint.solver.route import key
 
 Q16: Final = 65536
@@ -136,6 +143,48 @@ def payer_value(
     return None if shape is None else (soft, shape)
 
 
+def link_value(
+    spec: FieldSpec,
+    payers: Sequence[Sequence[Sequence[FieldMove]]],
+    pitch_nm: int,
+    *,
+    pull_below_allowance: bool = PULL_BELOW_ALLOWANCE,
+) -> tuple[int, tuple[int, ...]] | None:
+    """``(soft, shapes)`` of one link term: ``payers[i][j]`` are the moves of the term's ``i``-th paying net
+    as seen by its ``j``-th source store.
+
+    The lint compares the coupled length summed over the link's nets with the allowance once, so ``soft`` is
+    F3 of the F10 sum over the payers, per store, summed over the stores; it belongs to the term. ``shapes``
+    holds F9 per paying net, in ``payers`` order, each floored once. ``None`` when any formula declines.
+    """
+    n_stores = max((len(stores) for stores in payers), default=0)
+    if any(len(stores) != n_stores for stores in payers):
+        return None
+    soft = 0
+    over = False
+    for j in range(n_stores):
+        total = 0
+        for stores in payers:
+            length = in_band_nm(spec, stores[j], pitch_nm)
+            if length is None:
+                return None
+            total += length
+        cost = pair_cost(spec, total)
+        if cost is None:
+            return None
+        soft += cost
+        over = over or total > spec.allow_nm
+    if not (pull_below_allowance or over):
+        return soft, tuple(0 for _ in payers)
+    shapes: list[int] = []
+    for stores in payers:
+        shape = shape_q16(spec, (m for moves in stores for m in moves), pitch_nm)
+        if shape is None:
+            return None
+        shapes.append(shape)
+    return soft, tuple(shapes)
+
+
 def path_multiplier(spec: PathSpec, mult_q16: int, measured: int) -> int:
     """The net's multiplier after one negotiation iteration in which the rule's measure was ``measured``."""
     return f6(mult_q16, spec.eta_q16, measured, spec.limit)
@@ -145,10 +194,30 @@ def check_rule_terms(
     rule: Rule,
     terms: Sequence[CopperTerm],
     ctx: RuleContext,
-    keys: Sequence[InstanceKey],
+    static: BoardStatic,
+    intent: Mapping[str, Any],
     pitch_nm: int,
+    *,
+    keys: Sequence[InstanceKey] = (),
     victims: Collection[str] | None = None,
+    link: TermLink | None = None,
 ) -> list[str]:
     """Every check of the term contract, F3 against the rule's cost included: what a builder must run on a
-    rule's terms before they reach the kernel (empty = accept)."""
-    return check_terms(rule, terms, ctx, keys, pitch_nm=pitch_nm, f3=key.f3, victims=victims)
+    rule's terms before they reach the kernel (empty = accept).
+
+    The limits are resolved as the lint resolves them: on a fresh context with the run's values and the
+    approved per-instance overrides of ``intent`` (``with_overrides``), so the check sees the lint's limits
+    and adds nothing to the engine's collectors. Field terms derive their keys per (payer, source) pair, or
+    from ``link``; ``keys`` serves path and net terms.
+    """
+    fresh = replace(
+        ctx,
+        fab_applied={},
+        unknowns=[],
+        used=set(),
+        matched=set(),
+        copper=None,
+        not_applicable_reason=None,
+    )
+    view = with_overrides(fresh, static, intent, rule.params)
+    return check_terms(rule, terms, view, keys, pitch_nm=pitch_nm, f3=key.f3, victims=victims, link=link)
