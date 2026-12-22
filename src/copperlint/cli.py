@@ -464,7 +464,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     ro.add_argument("--lint", action="store_true", help="also lint before and after")
     ro.add_argument("--seed", type=int, default=0, help="recorded only")
-    ro.add_argument("--budget", type=int, default=0, help="cap on search expansions (default: none)")
+    ro.add_argument(
+        "--units",
+        "--budget",
+        dest="budget",
+        type=int,
+        default=0,
+        help="cap on work units (search expansions), shared out over the router stages "
+        "negotiate, legal, ripup, retry and joins; 0 = no cap (default). --budget is the same option",
+    )
     ro.add_argument("--pitch", type=float, metavar="MM", help="grid pitch (default: from the rules)")
     ro.add_argument("--fab", help="fab profile name or path")
     ro.add_argument("--intent", type=Path, help="design intent YAML (routing entries)")
