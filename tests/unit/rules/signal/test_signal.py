@@ -59,10 +59,12 @@ def test_only_approved_entries_are_read_and_globs_resolve_in_name_order() -> Non
 
 def test_a_net_that_is_not_on_the_board_is_an_unknown() -> None:
     _, ctx = read(rec_entry("A", ["NOPE", "GPIO1"], edge_rise_ps=500, basis={"edge_rise_ps": "heuristic"}))
-    assert [u.kind for u in ctx.unknowns] == ["SIGNAL:net_missing"]
+    (u,) = ctx.unknowns
+    assert u.kind == "SIGNAL:net_missing" and "net_signals/A" in u.detail and "'NOPE'" in u.detail
+    assert u.ids == ()  # a record is not a component: the report schema allows only component ids there
 
 
-def test_two_records_keep_the_conservative_value_and_log_both_ids() -> None:
+def test_two_records_keep_the_conservative_value_and_name_both_records() -> None:
     a = rec_entry(
         "A",
         ["GPIO1"],
@@ -86,7 +88,8 @@ def test_two_records_keep_the_conservative_value_and_log_both_ids() -> None:
     assert (r.edge_rise_ps, r.swing_mv, r.noise_tolerance_uv, r.role) == (500, 3300, 40, "both")
     assert r.ids == ("A", "B") and r.cite_of("noise_tolerance_uv") == "ADC datasheet table 3"
     (u,) = ctx.unknowns
-    assert u.kind == "SIGNAL:net_in_two_records" and u.ids == ("net_signals/A", "net_signals/B")
+    assert u.kind == "SIGNAL:net_in_two_records" and u.refs == ("GPIO1",) and u.ids == ()
+    assert "net_signals/A and net_signals/B" in u.detail
 
 
 def test_a_victim_field_without_a_datasheet_basis_is_dropped() -> None:
@@ -101,7 +104,51 @@ def test_a_victim_field_without_a_datasheet_basis_is_dropped() -> None:
     )
     recs, ctx = read(e)
     assert recs["AIN"].bandwidth_khz is None and recs["AIN"].noise_tolerance_uv == 38
-    assert [u.kind for u in ctx.unknowns] == ["SIGNAL:victim_field_not_datasheet"]
+    (u,) = ctx.unknowns
+    assert u.kind == "SIGNAL:victim_field_not_datasheet" and "net_signals/V: bandwidth_khz" in u.detail
+    assert u.ids == ()
+
+
+def test_a_report_with_every_signal_unknown_validates_against_the_schema() -> None:
+    import json
+    from pathlib import Path
+
+    from jsonschema import Draft202012Validator, FormatChecker
+    from mixed_support import trk
+
+    import copperlint.rules.builtin  # noqa: F401
+    from copperlint.rules.engine import lint
+    from copperlint.rules.registry import REGISTRY, RuleSet, load_catalog
+
+    # one routed net in two records, a pattern that names no net and a victim field without a datasheet
+    parts = [
+        PartSpec("R0", [PadSpec("1", (0, 0), "N")], at=(0, 0)),
+        PartSpec("R1", [PadSpec("1", (0, 0), "N")], at=(20, 0)),
+    ]
+    static, pl, routing = BoardSpec(parts=parts, tracks=[trk(0, 0, 20, 0, net="N")]).build()
+    a = rec_entry("A", ["N", "NOPE"], edge_rise_ps=500, basis={"edge_rise_ps": "heuristic"})
+    b = rec_entry(
+        "B",
+        ["N"],
+        role="victim",
+        edge_rise_ps=2000,
+        bandwidth_khz=500,
+        basis={"edge_rise_ps": "heuristic", "bandwidth_khz": "heuristic"},
+    )
+    ruleset = RuleSet.from_registry(REGISTRY, load_catalog(), "0.1.0")
+    intent = {"net_signals": [a, b]}
+    report = lint(static, pl, routing, intent, {}, ruleset, generated_at="2026-01-01T00:00:00Z")
+    rows = [u for u in report["body"]["summary"]["unknowns"] if u["kind"].startswith("SIGNAL:")]
+    assert sorted(u["kind"] for u in rows) == [
+        "SIGNAL:net_in_two_records",
+        "SIGNAL:net_missing",
+        "SIGNAL:victim_field_not_datasheet",
+    ]
+    assert all("ids" not in u for u in rows)
+    root = Path(__file__).resolve().parents[4]
+    schema = json.loads((root / "schemas" / "report.schema.json").read_text(encoding="utf-8"))
+    check = Draft202012Validator(schema, format_checker=FormatChecker())
+    assert [e.message for e in check.iter_errors(report)] == []
 
 
 def test_unknown_victim_is_intolerant_and_a_datasheet_number_lifts_it() -> None:

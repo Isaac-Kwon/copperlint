@@ -23,7 +23,7 @@
     "reason": "no fully routed fast or medium net outside the length intent",
     "status": "not_applicable",
     "tier": "SOFT",
-    "version": 1,
+    "version": 2,
     "weight": 3.0
   },
   "violations": []
