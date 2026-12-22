@@ -114,11 +114,16 @@ class _Analysis:
     cases: tuple[Case, ...] = ()
 
 
-def judged_nets(static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext) -> list[str]:
-    """Sorted names of the nets this rule judges, as its own run picks them (``ctx`` with the overrides
-    applied): the router prices only these."""
+def _scope(static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext) -> list[str]:
+    """Sorted names of the nets the rule judges (``ctx`` with the overrides applied). The one definition: the
+    rule's run and the router's prices both read it."""
     plane = rc.plane_nets(ctx, static)
     return rc.scope_nets(static, intent, ctx, plane, str(ctx.param("scope", PARAMS)))
+
+
+def judged_nets(static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext) -> list[str]:
+    """The nets this rule judges, as its own run picks them: the router prices only these."""
+    return _scope(static, intent, ctx)
 
 
 def _analyse(
@@ -131,7 +136,7 @@ def _analyse(
     outer = ctx
     ctx = with_overrides(ctx, static, intent, PARAMS)
     plane = rc.plane_nets(ctx, static)
-    scope = rc.scope_nets(static, intent, ctx, plane, str(ctx.param("scope", PARAMS)))
+    scope = _scope(static, intent, ctx)
     if not scope:
         outer.not_applicable("no high-speed, clock or converter signal nets to judge")
         return None

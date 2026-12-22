@@ -441,6 +441,7 @@ def _with_reference(
         pours=pours,
         returns=returns,
         skip=frozenset(n.name for n in plan.nets if n.method == POUR),
+        via_radius=max((n.via for n in plan.nets), default=0) // 2,
     )
     if built is None:
         return zone_plan

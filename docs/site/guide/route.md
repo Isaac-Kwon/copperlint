@@ -133,6 +133,9 @@ makes the fast and medium nets pay for that in the search, by what the lint woul
 - a track over a gap or a split in the plane of an adjacent layer, for the nets `RET-PATH` judges. The plane is
   the outline of the plane-net zones on the layer next to the track (the board's and the router's own), counted
   when it covers at least `min_ref_coverage` of the board; the border between two plane nets counts as a gap.
+  As in the rule, a gap between two separate pieces of the plane is a split and always costs; a void inside one
+  piece costs only from `min_void_run_mm` on, and the length within `escape_mm` of the track's ends and vias is
+  not counted.
 - a via between two layers that both have a reference and share none, far from a ground or plane-net return via
   (`max_return_via_mm`, `min_return_vias`), for the nets `RET-VIA` judges. Through vias and through-hole pads of
   those nets count as returns, and so do the router's own plane vias.
@@ -142,8 +145,9 @@ makes the fast and medium nets pay for that in the search, by what the lint woul
 Each rule's weight and parameters apply as in the lint run, and a rule that is off adds nothing. Nothing is
 walled: a net still takes the gap when every other way costs more. Slow and quiet nets, poured nets and a net
 with a limit of its own for one of these rules are not priced for it. The result lists the priced nets per term
-under `partition_zones.detour_reference`. The outline is not the fill: antipads and the space around pads are
-not counted, so check the lint of the refilled copy. `--detour-reference off` routes as before.
+under `partition_zones.detour_reference`. The prices are an estimate of what the lint would report: the outline
+is not the fill, so antipads, the space around pads and the tracks on the plane layer that cut its fill are not
+seen. Check the lint of the refilled copy. `--detour-reference off` routes as before.
 
 ## Zones and `kicad-cli`
 

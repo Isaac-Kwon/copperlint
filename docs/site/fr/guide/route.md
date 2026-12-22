@@ -1,5 +1,5 @@
 ---
-translates: c74da2f3f62f
+translates: f9982d502a4b
 ---
 
 # Router une copie
@@ -148,7 +148,9 @@ recherche, à hauteur de ce que le lint signalerait :
 - une piste au-dessus d'un trou ou d'une coupure dans le plan d'une couche voisine, pour les nets que `RET-PATH`
   juge. Le plan est le contour des zones des nets de plan sur la couche voisine de la piste (celles de la carte et
   celles du routeur), compté quand il couvre au moins `min_ref_coverage` de la carte ; la frontière entre deux nets
-  de plan compte comme un trou.
+  de plan compte comme un trou. Comme dans la règle, un trou entre deux morceaux séparés du plan est une coupure et
+  coûte toujours ; un vide dans un seul morceau ne coûte qu'à partir de `min_void_run_mm`, et la longueur à moins
+  de `escape_mm` des extrémités et des vias de la piste n'est pas comptée.
 - un via entre deux couches qui ont chacune une référence et n'en partagent aucune, loin d'un via de retour d'un
   net de masse ou de plan (`max_return_via_mm`, `min_return_vias`), pour les nets que `RET-VIA` juge. Les vias
   traversants et les pastilles traversantes de ces nets comptent comme retours, de même que les vias de plan du
@@ -160,9 +162,10 @@ recherche, à hauteur de ce que le lint signalerait :
 Le poids et les paramètres de chaque règle s'appliquent comme dans le lint, et une règle désactivée n'ajoute
 rien. Rien n'est muré : un net prend encore le trou quand tout autre chemin coûte plus. Les nets lents et calmes,
 les nets coulés et un net qui a sa propre limite pour l'une de ces règles n'ont pas ce prix. Le résultat liste les
-nets taxés par terme sous `partition_zones.detour_reference`. Le contour n'est pas le remplissage : les antipads et
-l'espace autour des pastilles ne sont pas comptés, vérifiez donc le lint de la copie remplie. `--detour-reference
-off` route comme avant.
+nets taxés par terme sous `partition_zones.detour_reference`. Les prix estiment ce que le lint signalerait : le
+contour n'est pas le remplissage, donc les antipads, l'espace autour des pastilles et les pistes de la couche de
+plan qui coupent son remplissage ne sont pas vus. Vérifiez le lint de la copie remplie. `--detour-reference off`
+route comme avant.
 
 ## Zones et `kicad-cli`
 

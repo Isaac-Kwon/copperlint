@@ -19,7 +19,17 @@ from copperlint.rules.engine import active_rules
 from copperlint.rules.registry import REGISTRY, RuleSet
 from copperlint.solver.route.grid import Grid
 from copperlint.solver.route.plan import RouteOptions
-from copperlint.solver.route.refs import REF_GAP, REF_LAYER, REF_VIA, REFS_TAG, _isqrt, _solid, build_refs
+from copperlint.solver.route.refs import (
+    REF_GAP,
+    REF_LAYER,
+    REF_VIA,
+    REFS_TAG,
+    _id_runs,
+    _islands,
+    _isqrt,
+    _solid,
+    build_refs,
+)
 
 MM = 1_000_000
 GRID = Grid(0, 0, 500_000, 81, 61)
@@ -28,6 +38,22 @@ LAYERS = (0, 1, 2, 3)
 TRACK = (0, 3)
 """F.Cu and B.Cu take tracks; the inner layers are planes."""
 CLOCK = {"id": "nc1", "status": "approved", "kind": "high_speed", "impedance_ohm": 50, "nets": ["SPI_SCLK"]}
+
+
+def _parts(head: tuple[int, ...], nl: int = 4) -> dict[str, Any]:
+    """The words of a ``REFS`` payload head by name."""
+    at = 6
+    runs = head[at + 1 : at + 1 + 2 * head[at]]
+    at += 1 + 2 * head[at]
+    isles = head[at + 1 : at + 1 + 3 * head[at]]
+    at += 1 + 3 * head[at]
+    return {
+        "escape": head[5],
+        "runs": runs,
+        "islands": isles,
+        "entry": head[at : at + nl],
+        "vpair": head[at + nl : at + 2 * nl],
+    }
 
 
 def _board(zones: list[Zone], returns: bool = True) -> tuple[Any, Any, Any]:
@@ -88,7 +114,9 @@ def test_a_plane_on_both_sides_judges_the_layer_change_and_nothing_else() -> Non
     assert bits["LED"] == 0 and bits["GND"] == 0  # slow, and a plane net
     assert plan.via_pairs == (("F.Cu", "B.Cu"),) and plan.flat_layers == () and plan.gap_cells == 0
     # the pair, and each of its layers with the inner layers that take no track (no unpriced hop)
-    assert plan.head[5] == 0 and plan.head[10:14] == (0b1110, 0b1001, 0b1001, 0b0111)
+    words = _parts(plan.head)
+    assert words["runs"] == () and words["vpair"] == (0b1110, 0b1001, 0b1001, 0b0111)
+    assert words["escape"] == 500_000  # RET-PATH's escape_mm, no via radius given
     # the field is 0 within 5.08 mm of the ground THT pad and weighted distance / radius further out
     head = plan.head
     n = GRID.n
@@ -124,13 +152,19 @@ def test_a_split_plane_prices_the_border_and_a_missing_plane_the_layer() -> None
     assert bits["SPI_SCLK"] == REF_GAP | REF_LAYER  # B shares no reference with F, but has none: no via pair
     assert plan.flat_layers == ("B.Cu",) and plan.via_pairs == ()
     assert plan.gap_cells > 0
-    runs = plan.head[6 : 6 + 2 * plan.head[5]]
+    words = _parts(plan.head)
+    runs = words["runs"]
     cells = {s + k for s, length in zip(runs[0::2], runs[1::2], strict=True) for k in range(length)}
     assert all(c < GRID.n for c in cells)  # gap cells on F only (B has no reference to have a gap in)
     columns = {c % GRID.nx for c in cells}
     assert columns <= {39, 40, 41}  # the border band at 20 mm, both sides
-    entry = plan.head[6 + 2 * plan.head[5] : 6 + 2 * plan.head[5] + 4]
-    assert entry == (0, 0, 0, 8000)
+    assert words["entry"] == (0, 0, 0, 8000)
+    # the two plane nets are two islands on F, the border band between them is in neither
+    isles = words["islands"]
+    ids = set(isles[2::3])
+    assert ids == {1, 2}
+    owned = {s + k for s, length in zip(isles[0::3], isles[1::3], strict=True) for k in range(length)}
+    assert not owned & cells and all(c < GRID.n for c in owned)
 
 
 def test_a_higher_priority_zone_wins_and_a_hatched_one_is_no_reference() -> None:
@@ -166,6 +200,16 @@ def test_the_section_follows_the_call_and_is_empty_without_bits() -> None:
     assert sec[0] == REFS_TAG and sec[1] == len(sec) - 2 and sec[-1] == REF_VIA
     assert plan.section([nets.index("LED")]) == []
     assert plan.summary(nets)["nets"] == {"gap": [], "layer": [], "via": ["SPI_SCLK"]}
+
+
+def test_islands_are_eight_connected_components() -> None:
+    solid = np.zeros((4, 6), dtype=np.bool_)
+    solid[0, 0:2] = True
+    solid[1, 2] = True  # touches the first run diagonally
+    solid[3, 4:6] = True
+    labels = _islands(solid)
+    assert labels[0, 0] == labels[1, 2] == 1 and labels[3, 5] == 2 and labels[2].max() == 0
+    assert _id_runs(np.array([0, 1, 1, 0, 2, 2, 2], dtype=np.int64)) == [(1, 2, 1), (4, 3, 2)]
 
 
 def test_solid_cells_drop_the_border_between_two_nets() -> None:

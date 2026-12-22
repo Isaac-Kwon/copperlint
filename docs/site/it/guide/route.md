@@ -1,5 +1,5 @@
 ---
-translates: c74da2f3f62f
+translates: f9982d502a4b
 ---
 
 # Routing di una copia
@@ -144,7 +144,9 @@ ricerca, pari a ciò che il lint segnalerebbe:
 - una pista sopra un vuoto o una separazione nel piano di un layer adiacente, per i net che `RET-PATH` giudica.
   Il piano è il contorno delle zone dei net di piano sul layer accanto alla pista (quelle della scheda e quelle del
   router), contato quando copre almeno `min_ref_coverage` della scheda; il confine tra due net di piano conta come
-  vuoto.
+  vuoto. Come nella regola, un vuoto tra due pezzi separati del piano è una separazione e costa sempre; un vuoto
+  dentro un solo pezzo costa solo da `min_void_run_mm` in su, e la lunghezza entro `escape_mm` dalle estremità e
+  dai via della pista non è contata.
 - un via tra due layer che hanno entrambi un riferimento e non ne condividono nessuno, lontano da un via di ritorno
   di un net di massa o di piano (`max_return_via_mm`, `min_return_vias`), per i net che `RET-VIA` giudica. I via
   passanti e i pad passanti di quei net contano come ritorni, e così i via di piano del router.
@@ -154,8 +156,9 @@ ricerca, pari a ciò che il lint segnalerebbe:
 Peso e parametri di ogni regola si applicano come nel lint, e una regola spenta non aggiunge nulla. Nulla viene
 murato: un net prende ancora il vuoto quando ogni altra strada costa di più. I net lenti e quieti, i net colati e
 un net con un proprio limite per una di queste regole non ricevono quel prezzo. Il risultato elenca i net prezzati
-per termine sotto `partition_zones.detour_reference`. Il contorno non è il riempimento: antipad e spazio intorno ai
-pad non sono contati, quindi controllate il lint della copia riempita. `--detour-reference off` instrada come
+per termine sotto `partition_zones.detour_reference`. I prezzi stimano ciò che il lint segnalerebbe: il contorno
+non è il riempimento, quindi antipad, spazio intorno ai pad e piste sul layer del piano che ne tagliano il
+riempimento non sono visti. Controllate il lint della copia riempita. `--detour-reference off` instrada come
 prima.
 
 ## Zone e `kicad-cli`

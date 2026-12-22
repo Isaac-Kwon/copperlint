@@ -142,7 +142,9 @@ class ZoneQ:
 class RefCells:
     """The kernel's ``REFS`` section: per state (``layer * n + cell``) whether it lies over a gap of the
     layer's reference plane, the gap prices and weight, per layer the price of a via landing on it, per layer
-    the layers a via to which is judged (bit mask), and per cell the weighted cost (Q16) of a judged via."""
+    the layers a via to which is judged (bit mask), and per cell the weighted cost (Q16) of a judged via.
+    ``island``: per state the id of the reference island under it (0: none); ``escape``: RET-PATH's allowance
+    in nm."""
 
     n: int
     pitch: int
@@ -150,7 +152,9 @@ class RefCells:
     min_void: int
     gap_mult: int
     gap_entry: int
+    escape: int
     gap: bytes
+    island: tuple[int, ...]
     entry: tuple[int, ...]
     vpair: tuple[int, ...]
     via_unit: int
@@ -487,12 +491,16 @@ def _search(
                     h2 = h_of(s2)
                     heapq.heappush(queue, (g2 + h2, h2, s2, nd, g2))
         v = via_ok[via_k + c]
+        # a state a via reached takes a second via on the same cell only back to the layer it came from: a
+        # chain through a middle layer would be priced by its hops, not by its ends (the direct move to the
+        # far layer is open and never dearer, so this changes no route without the reference prices)
+        back = parent[key] // 9 // n if d == NO_DIR and key in parent else -1
         if nl > 1 and (v == 0 or v == owner) and c not in via_block:
             crowd = occ[occ_k + nl * n + c]
             if not (legal and crowd):
                 g2 = g + sp.via * (1000 + hist[nl * n + c]) * (1000 + pres * crowd) // 10**6
                 for l2 in range(nl):
-                    if l2 == layer:
+                    if l2 == layer or back not in (-1, l2):
                         continue
                     s2 = l2 * n + c
                     g3 = g2

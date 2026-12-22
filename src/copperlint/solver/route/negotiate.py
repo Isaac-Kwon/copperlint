@@ -349,9 +349,10 @@ class _Refs:
 
 
 def _parse_refs(body: list[int], n: int, nl: int, n_nets: int) -> _Refs | None:
-    """``[pitch_nm, gap_w, min_void_nm, gap_mult, gap_entry, n_runs, (start, len) * n_runs, entry * nl,
-    vpair * nl, via_unit, n_field, field * n_field, mask * n_nets]``. Runs cover the flat state index
-    ``layer * n + cell``, ascending, disjoint, ``len >= 1``; ``vpair`` is symmetric without a layer's own bit;
+    """``[pitch_nm, gap_w, min_void_nm, gap_mult, gap_entry, escape_nm, n_runs, (start, len) * n_runs,
+    n_islands, (start, len, id) * n_islands, entry * nl, vpair * nl, via_unit, n_field, field * n_field,
+    mask * n_nets]``. Runs cover the flat state index ``layer * n + cell``, ascending, disjoint, ``len >= 1``,
+    island ids ``1..2^31``; ``vpair`` is symmetric without a layer's own bit;
     ``n_field`` is ``n`` exactly when some pair is judged, else 0; a net's gap bit needs a gap cell, its layer
     bit a priced layer, its via bit the field. None: malformed."""
     at = 0
@@ -364,13 +365,15 @@ def _parse_refs(body: list[int], n: int, nl: int, n_nets: int) -> _Refs | None:
         at += count
         return out
 
-    head = take(6)
+    head = take(7)
     if head is None:
         return None
-    pitch, gap_w, min_void, gap_mult, gap_entry, runs = head
+    pitch, gap_w, min_void, gap_mult, gap_entry, escape, runs = head
     if not 1 <= pitch <= 1 << 30 or not 0 <= gap_w <= LIM or not 1 <= min_void <= LIM:
         return None
-    if not 0 <= gap_mult <= _MAX_FACTOR or not 0 <= gap_entry <= _MAX_FACTOR or runs < 0:
+    if not 0 <= gap_mult <= _MAX_FACTOR or not 0 <= gap_entry <= _MAX_FACTOR or not 0 <= escape <= LIM:
+        return None
+    if runs < 0:
         return None
     gap = bytearray(nl * n)
     end = 0
@@ -382,6 +385,20 @@ def _parse_refs(body: list[int], n: int, nl: int, n_nets: int) -> _Refs | None:
         if start < end or length < 1 or start + length > nl * n:
             return None
         gap[start : start + length] = b"\x01" * length
+        end = start + length
+    count = take(1)
+    if count is None or count[0] < 0:
+        return None
+    island = [0] * (nl * n)
+    end = 0
+    for _ in range(count[0]):
+        row = take(3)
+        if row is None:
+            return None
+        start, length, ident = row
+        if start < end or length < 1 or start + length > nl * n or not 1 <= ident <= 1 << 31:
+            return None
+        island[start : start + length] = [ident] * length
         end = start + length
     entry = take(nl)
     vpair = take(nl)
@@ -410,8 +427,8 @@ def _parse_refs(body: list[int], n: int, nl: int, n_nets: int) -> _Refs | None:
         if (m & REF_GAP and not runs) or (m & REF_LAYER and not any(entry)) or (m & REF_VIA and not judged):
             return None
     cells = RefCells(
-        n, pitch, gap_w, min_void, gap_mult, gap_entry, bytes(gap), tuple(entry), tuple(vpair), via_unit,
-        tuple(field),
+        n, pitch, gap_w, min_void, gap_mult, gap_entry, escape, bytes(gap), tuple(island), tuple(entry),
+        tuple(vpair), via_unit, tuple(field),
     )  # fmt: skip
     return _Refs(cells, tuple(masks))
 
@@ -1034,30 +1051,69 @@ def _net_key(
 
 
 def _ref_soft(refs: _Refs, net: int, conns: list[_Conn], nx: int, n: int, orth: int, diag: int) -> int:
-    """The reference part of a net's ``soft``: per run of its routed moves over gap cells (a run starts at a
-    track move from a cell that is not one, or at a via landing on one) the gap weight ``w``, plus
-    ``F3(w, length, 0, min_void)`` over all such moves, plus per judged via the cost of its cell. Capped at
-    ``LIM``."""
+    """The reference part of a net's ``soft``: RET-PATH's cost of each run of a routed path over gap
+    cells, plus per judged via the cost of its cell (RET-VIA); capped at ``LIM``. A run ends at the path's
+    ends and at its vias. A run between two cells of one island, or one that reaches an end, is a void:
+    ``w * len / min_void`` from ``min_void`` on, else 0; between two islands a split or slot:
+    ``w + w * len / min_void``. ``len`` counts the gap steps whose cell lies beyond ``escape`` of the path's
+    ends and vias; a run with none costs 0."""
     m = refs.nets[net]
     if not m:
         return 0
     r = refs.cells
-    runs = steps = vias = 0
+
+    def close(steps: int, void: bool) -> int:
+        if steps == 0:
+            return 0
+        length = f10([steps], r.pitch)
+        if length is None:
+            return LIM
+        part = f3(r.gap_w, length, 0, r.min_void)
+        part = LIM if part is None else part
+        if void:
+            return part if length >= r.min_void else 0
+        return r.gap_w + part
+
+    total = 0
+    gap_on = bool(m & REF_GAP)
+    e2 = r.escape * r.escape
     for _pin, found in conns:
-        for a, b in zip(found.path, found.path[1:], strict=False):
+        path = found.path
+        if not path:
+            continue
+        stops = [path[0] % n, path[-1] % n]
+        stops += [a % n for a, b in zip(path, path[1:], strict=False) if a // n != b // n]
+
+        def near(c: int) -> bool:
+            return any(
+                ((c % nx - t % nx) * r.pitch) ** 2 + ((c // nx - t // nx) * r.pitch) ** 2 <= e2
+                for t in stops  # noqa: B023
+            )
+
+        run: list[int] | None = [0, 0] if gap_on and r.gap[path[0]] else None  # island before, counted steps
+        for a, b in zip(path, path[1:], strict=False):
             if a // n != b // n:
-                if m & REF_GAP and r.gap[b]:
-                    runs += 1
+                if run is not None:
+                    total += close(run[1], True)
+                    run = None
+                if gap_on and r.gap[b]:
+                    run = [0, 0]
                 if m & REF_VIA and r.vpair[a // n] >> (b // n) & 1:
-                    vias += r.field[a % n]
-            elif m & REF_GAP and r.gap[b]:
+                    total += r.field[a % n]
+            elif gap_on and r.gap[b]:
                 ca, cb = a % n, b % n
-                steps += diag if ca % nx != cb % nx and ca // nx != cb // nx else orth
-                if not r.gap[a]:
-                    runs += 1
-    x = f10([steps], r.pitch)
-    length = None if x is None else f3(r.gap_w, x, 0, r.min_void)
-    return min(r.gap_w * runs + (LIM if length is None else length) + vias, LIM)
+                step = diag if ca % nx != cb % nx and ca // nx != cb // nx else orth
+                if run is None:
+                    run = [r.island[a], 0]
+                if not near(cb):
+                    run[1] += step
+            elif run is not None:
+                before, after = run[0], r.island[b]
+                total += close(run[1], before == 0 or after == 0 or before == after)
+                run = None
+        if run is not None:
+            total += close(run[1], True)
+    return min(total, LIM)
 
 
 def _zone_soft(zones: _Zones, net: int, conns: list[_Conn], nx: int, n: int, orth: int, diag: int) -> int:

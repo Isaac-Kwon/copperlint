@@ -520,8 +520,14 @@ struct Refs {
     /// F12 multiplier of a move into a gap cell, and the price of a move that starts a run there.
     gap_mult: i64,
     gap_entry: i64,
+    /// A gap step whose cell centre lies within this distance (nm) of a via or an end of the connection's own
+    /// path is not counted (RET-PATH's escape allowance).
+    escape: i64,
     /// Per state (`layer * n + cell`): over a gap of the layer's reference plane.
     gap: Vec<bool>,
+    /// Per state: the id (1..) of the reference island under it, 0 for none; a run between two cells of one
+    /// island is a void, between two islands a split or slot.
+    island: Vec<i64>,
     /// Per layer: the price of a via landing on it for a net the layer rule judges (0: it has a reference).
     entry: Vec<i64>,
     /// Per layer: bit `l2` set when a via between it and `l2` is judged.
@@ -534,9 +540,9 @@ struct Refs {
     nets: Vec<u8>,
 }
 
-/// `[pitch_nm, gap_w, min_void_nm, gap_mult, gap_entry, n_runs, (start, len) * n_runs, entry * nl, vpair * nl,
-/// via_unit, n_field, field * n_field, mask * n_nets]`. Runs cover the flat state index `layer * n + cell`,
-/// ascending, disjoint, `len >= 1`; `vpair` is symmetric without a layer's own bit; `n_field` is `n` exactly when
+/// `[pitch_nm, gap_w, min_void_nm, gap_mult, gap_entry, escape_nm, n_runs, (start, len) * n_runs, n_islands,
+/// (start, len, id) * n_islands, entry * nl, vpair * nl, via_unit, n_field, field * n_field, mask * n_nets]`. Runs
+/// cover the flat state index `layer * n + cell`, ascending, disjoint, `len >= 1`, island ids `1..=2^31`; `vpair` is symmetric without a layer's own bit; `n_field` is `n` exactly when
 /// some pair is judged, else 0; a net's gap bit needs a gap cell, its layer bit a priced layer, its via bit the
 /// field. `None`: malformed.
 fn parse_refs(i: &Input<'_>, body: &[i64]) -> Option<Refs> {
@@ -548,11 +554,13 @@ fn parse_refs(i: &Input<'_>, body: &[i64]) -> Option<Refs> {
         Some(v)
     };
     let (pitch, gap_w, min_void, gap_mult, gap_entry) = (next()?, next()?, next()?, next()?, next()?);
+    let escape = next()?;
     if !(1..=1 << 30).contains(&pitch)
         || !(0..=ZONE_LIM).contains(&gap_w)
         || !(1..=ZONE_LIM).contains(&min_void)
         || !(0..=MAX_FACTOR).contains(&gap_mult)
         || !(0..=MAX_FACTOR).contains(&gap_entry)
+        || !(0..=ZONE_LIM).contains(&escape)
     {
         return None;
     }
@@ -566,6 +574,19 @@ fn parse_refs(i: &Input<'_>, body: &[i64]) -> Option<Refs> {
             return None;
         }
         gap[start..stop].iter_mut().for_each(|g| *g = true);
+        end = stop;
+    }
+    let mut island = vec![0i64; nl * n];
+    let islands = usize::try_from(next()?).ok()?;
+    let mut end = 0usize;
+    for _ in 0..islands {
+        let (start, len) = (usize::try_from(next()?).ok()?, usize::try_from(next()?).ok()?);
+        let id = next()?;
+        let stop = start.checked_add(len)?;
+        if start < end || len == 0 || stop > nl * n || !(1..=1 << 31).contains(&id) {
+            return None;
+        }
+        island[start..stop].iter_mut().for_each(|v| *v = id);
         end = stop;
     }
     let mut entry = Vec::with_capacity(nl);
@@ -621,7 +642,9 @@ fn parse_refs(i: &Input<'_>, body: &[i64]) -> Option<Refs> {
         min_void,
         gap_mult,
         gap_entry,
+        escape,
         gap,
+        island,
         entry,
         vpair,
         via_unit,
@@ -981,13 +1004,17 @@ fn search_once(
                 }
             }
         }
+        // a state a via reached takes a second via on the same cell only back to the layer it came from: a chain
+        // through a middle layer would be priced by its hops, not by its ends (the direct move to the far layer
+        // is open and never dearer, so this changes no route without the reference prices)
+        let back = (d == NO_DIR && slot.parent != NO_PARENT).then(|| (slot.parent / 9) as usize / n);
         if nl > 1 && free(grid.via_ok[via_k + c]) && !q.via_block[c] {
             let crowd = i64::from(occ[occ_k + nl * n + c]);
             if !(q.legal && crowd != 0) {
                 let cost =
                     i128::from(p.via) * i128::from(1000 + hist[nl * n + c]) * i128::from(1000 + pres * crowd) / 1_000_000;
                 let g2 = add(g, cost)?;
-                for l2 in (0..nl).filter(|&l2| l2 != layer) {
+                for l2 in (0..nl).filter(|&l2| l2 != layer && back.is_none_or(|b| b == l2)) {
                     let s2 = l2 * n + c;
                     let mut g3 = g2;
                     if let Some(zq) = &q.zone {
@@ -1770,10 +1797,11 @@ impl<'a> Router<'a> {
         Key { open, soft: self.zone_soft(net, conns) + self.ref_soft(net, conns), tie, ..Key::default() }
     }
 
-    /// The reference part of a net's `soft`: per run of its routed moves over gap cells (a run starts at a
-    /// track move from a cell that is not one, or at a via landing on one) `w`, plus `w * length / min_void`
-    /// over all such moves (RET-PATH's split cost, F3 of the length with no allowance), plus per judged via the
-    /// cost of its cell (RET-VIA). Capped at `LIM`.
+    /// The reference part of a net's `soft`: RET-PATH's cost of each run of a routed path over gap cells, plus
+    /// per judged via the cost of its cell (RET-VIA); capped at `LIM`. A run ends at the path's ends and at its
+    /// vias. A run between two cells of one island, or one that reaches an end, is a void: `w * len / min_void`
+    /// from `min_void` on, else 0; between two islands a split or slot: `w + w * len / min_void`. `len` counts
+    /// the gap steps whose cell lies beyond `escape` of the path's ends and vias; a run with none costs 0.
     fn ref_soft(&self, net: usize, conns: &Conns) -> i64 {
         let Some(r) = self.refs else { return 0 };
         let m = r.nets[net];
@@ -1781,28 +1809,71 @@ impl<'a> Router<'a> {
             return 0;
         }
         let (nx, n) = (self.input.nx, self.input.nx * self.input.ny);
-        let (mut runs, mut steps, mut vias) = (0i64, 0i64, 0i64);
+        let lim = crate::score::LIM;
+        let mut total = 0i64;
+        let close = |steps: i64, void: bool| -> i64 {
+            if steps == 0 {
+                return 0;
+            }
+            let Some(len) = f10([steps], r.pitch) else { return lim };
+            let part = f3(r.gap_w, len, 0, r.min_void).unwrap_or(lim);
+            if void {
+                if len >= r.min_void { part } else { 0 }
+            } else {
+                r.gap_w.saturating_add(part)
+            }
+        };
         for (_, found) in conns {
-            for w in found.path.windows(2) {
-                let (a, b) = (w[0] as usize, w[1] as usize);
-                if a / n != b / n {
-                    if m & REF_GAP != 0 && r.gap[b] {
-                        runs += 1;
-                    }
-                    if m & REF_VIA != 0 && r.vpair[a / n] >> (b / n) & 1 != 0 {
-                        vias = vias.saturating_add(r.field[a % n]);
-                    }
-                } else if m & REF_GAP != 0 && r.gap[b] {
-                    let (ca, cb) = (a % n, b % n);
-                    steps += if ca % nx != cb % nx && ca / nx != cb / nx { self.p.diag } else { self.p.orth };
-                    if !r.gap[a] {
-                        runs += 1;
-                    }
+            let path = &found.path;
+            if path.is_empty() {
+                continue;
+            }
+            let mut stops: Vec<usize> = vec![path[0] as usize % n, path[path.len() - 1] as usize % n];
+            for w in path.windows(2) {
+                if w[0] as usize / n != w[1] as usize / n {
+                    stops.push(w[0] as usize % n);
                 }
             }
+            let e2 = i128::from(r.escape) * i128::from(r.escape);
+            let near = |c: usize| {
+                stops.iter().any(|&t| {
+                    let dx = i128::from((c % nx) as i64 - (t % nx) as i64) * i128::from(r.pitch);
+                    let dy = i128::from((c / nx) as i64 - (t / nx) as i64) * i128::from(r.pitch);
+                    dx * dx + dy * dy <= e2
+                })
+            };
+            let gap_on = m & REF_GAP != 0;
+            // the open run: (island before it, 0 for a path end or a via; counted steps)
+            let mut run: Option<(i64, i64)> = (gap_on && r.gap[path[0] as usize]).then_some((0, 0));
+            for w in path.windows(2) {
+                let (a, b) = (w[0] as usize, w[1] as usize);
+                if a / n != b / n {
+                    if let Some((_, steps)) = run.take() {
+                        total = total.saturating_add(close(steps, true));
+                    }
+                    if gap_on && r.gap[b] {
+                        run = Some((0, 0));
+                    }
+                    if m & REF_VIA != 0 && r.vpair[a / n] >> (b / n) & 1 != 0 {
+                        total = total.saturating_add(r.field[a % n]);
+                    }
+                } else if gap_on && r.gap[b] {
+                    let (ca, cb) = (a % n, b % n);
+                    let step = if ca % nx != cb % nx && ca / nx != cb / nx { self.p.diag } else { self.p.orth };
+                    let open = run.get_or_insert((r.island[a], 0));
+                    if !near(cb) {
+                        open.1 += step;
+                    }
+                } else if let Some((before, steps)) = run.take() {
+                    let after = r.island[b];
+                    total = total.saturating_add(close(steps, before == 0 || after == 0 || before == after));
+                }
+            }
+            if let Some((_, steps)) = run.take() {
+                total = total.saturating_add(close(steps, true));
+            }
         }
-        let length = f10([steps], r.pitch).and_then(|x| f3(r.gap_w, x, 0, r.min_void)).unwrap_or(crate::score::LIM);
-        r.gap_w.saturating_mul(runs).saturating_add(length).saturating_add(vias).min(crate::score::LIM)
+        total.min(lim)
     }
 
     /// The zone part of a net's `soft` (spec: zone routing F13, F14): per zone the net is foreign to, the
@@ -2863,11 +2934,27 @@ mod tests {
         vpair: &[i64],
         masks: &[i64],
     ) -> Vec<i64> {
+        refs_with_islands(b, words, runs, &[], entry, vpair, masks)
+    }
+
+    /// `refs_section` with island runs `(start, len, id)` and no escape distance.
+    fn refs_with_islands(
+        b: &Board,
+        words: [i64; 5],
+        runs: &[(i64, i64)],
+        islands: &[(i64, i64, i64)],
+        entry: &[i64],
+        vpair: &[i64],
+        masks: &[i64],
+    ) -> Vec<i64> {
         let n = (b.nx * b.ny) as i64;
         let mut s = vec![TAG_REFS, 0, 100_000];
         s.extend(words);
+        s.push(0);
         s.push(runs.len() as i64);
         s.extend(runs.iter().flat_map(|&(a, l)| [a, l]));
+        s.push(islands.len() as i64);
+        s.extend(islands.iter().flat_map(|&(a, l, id)| [a, l, id]));
         s.extend(entry);
         s.extend(vpair);
         let judged = vpair.iter().any(|&v| v != 0);
@@ -2896,6 +2983,8 @@ mod tests {
             refs_section(&b, w, &[(3, 1)], &[0, 8000], &[0, 0], &[4, 0]),
             refs_section(&b, w, &[(3, 2), (4, 1)], &[0, 8000], &[2, 1], &[1, 0]),
             refs_section(&b, w, &[(69, 2)], &[0, 8000], &[2, 1], &[1, 0]),
+            refs_with_islands(&b, w, &[(3, 1)], &[(4, 2, 0)], &[0, 8000], &[2, 1], &[1, 0]),
+            refs_with_islands(&b, w, &[(3, 1)], &[(4, 2, 1), (5, 1, 2)], &[0, 8000], &[2, 1], &[1, 0]),
         ];
         let mut long = good.clone();
         long.push(0);
@@ -2917,12 +3006,20 @@ mod tests {
         let out = run2(&b, &p, &priced).unwrap();
         let path = &cells(&out)[0].1;
         assert!(path.iter().all(|c| !(15..20).contains(c)), "{path:?}");
-        // the same gap with no price: the straight route, one run of five steps, w + w * 5 * pitch / min_void
-        let counted = refs_section(&b, [65536, 100_000, 0, 0, 0], &gap, &[0], &[0], &[1]);
+        // the same gap with no price: the straight route, one run of five steps between two islands, a split:
+        // w + w * 5 * pitch / min_void
+        let two = [(0, 15, 1), (20, 15, 2)];
+        let counted = refs_with_islands(&b, [65536, 100_000, 0, 0, 0], &gap, &two, &[0], &[0], &[1]);
         let out = run2(&b, &p, &counted).unwrap();
         assert_eq!(cells(&out), cells(&plain));
         let (_, key, _) = key_of(&out);
         assert_eq!(key[3], 65536 + 65536 * 5);
+        // one island on both sides: a void, w * len / min_void, and 0 below min_void
+        let one = [(0, 15, 1), (20, 15, 1)];
+        let void = refs_with_islands(&b, [65536, 100_000, 0, 0, 0], &gap, &one, &[0], &[0], &[1]);
+        assert_eq!(key_of(&run2(&b, &p, &void).unwrap()).1[3], 65536 * 5);
+        let short = refs_with_islands(&b, [65536, 1_000_000, 0, 0, 0], &gap, &one, &[0], &[0], &[1]);
+        assert_eq!(key_of(&run2(&b, &p, &short).unwrap()).1[3], 0);
         // the bit off: nothing changes at all
         let off = refs_section(&b, [65536, 100_000, 1 << 20, 1 << 20, 0], &gap, &[0], &[0], &[0]);
         assert_eq!(run2(&b, &p, &off).unwrap(), plain);

@@ -62,8 +62,8 @@ REF_LAYER: Final = 2
 REF_VIA: Final = 4
 MIN_RANK: Final = 2
 """Fast (3) and medium (2) nets are priced; a slow or quiet net detours as before."""
-_CHUNK: Final = 1 << 14
-"""Cells per block of the return-via distance pass (memory bound)."""
+_CELLS_X_RETURNS: Final = 1 << 22
+"""Cells times return vias per block of the return-via distance pass: about 32 MB per int64 temporary."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -190,6 +190,55 @@ def _solid(cover: NDArray[np.int32]) -> NDArray[np.bool_]:
     return (cover != 0) & ~border
 
 
+def _islands(solid: NDArray[np.bool_]) -> NDArray[np.int64]:
+    """8-connected components of ``solid`` (``(ny, nx)``), labelled 1.. in scan order of their first cell; 0
+    elsewhere. Union-find over the row runs."""
+    ny, nx = solid.shape
+    runs: list[tuple[int, int, int]] = []  # (row, i0, i1) inclusive
+    row_at: list[int] = []
+    for j in range(ny):
+        row_at.append(len(runs))
+        flat = np.zeros(nx + 2, dtype=np.int8)
+        flat[1:-1] = solid[j]
+        delta = flat[1:] - flat[:-1]
+        starts: list[int] = np.nonzero(delta == 1)[0].tolist()
+        ends: list[int] = np.nonzero(delta == -1)[0].tolist()
+        runs += [(j, a, b - 1) for a, b in zip(starts, ends, strict=True)]
+    row_at.append(len(runs))
+    up = list(range(len(runs)))
+
+    def root(k: int) -> int:
+        while up[k] != k:
+            up[k] = up[up[k]]
+            k = up[k]
+        return k
+
+    for k, (j, a, b) in enumerate(runs):
+        if j == 0:
+            continue
+        for q in range(row_at[j - 1], row_at[j]):
+            _, c, d = runs[q]
+            if c <= b + 1 and d >= a - 1:  # touching, diagonals included
+                ra, rb = root(k), root(q)
+                if ra != rb:
+                    up[max(ra, rb)] = min(ra, rb)
+    out: NDArray[np.int64] = np.zeros((ny, nx), dtype=np.int64)
+    ids: dict[int, int] = {}
+    for k, (j, a, b) in enumerate(runs):
+        out[j, a : b + 1] = ids.setdefault(root(k), len(ids) + 1)
+    return out
+
+
+def _id_runs(labels: NDArray[np.int64]) -> list[tuple[int, int, int]]:
+    """``(start, length, id)`` runs of the non-zero values of a flat label array, ascending."""
+    if labels.size == 0:
+        return []
+    change = labels[1:] != labels[:-1]
+    edge: list[int] = (np.nonzero(change)[0] + 1).tolist()
+    starts, stops = [0, *edge], [*edge, int(labels.size)]
+    return [(a, b - a, int(labels[a])) for a, b in zip(starts, stops, strict=True) if labels[a]]
+
+
 def _board_mask(placement: Placement, grid: Grid) -> NDArray[np.bool_]:
     inside = polygon_mask((placement.outline.outer,), grid)
     if placement.outline.holes:
@@ -216,13 +265,16 @@ def build_refs(
     pours: Sequence[PourZone] = (),
     returns: Sequence[tuple[str, tuple[int, int], tuple[int, ...]]] = (),
     skip: frozenset[str] = frozenset(),
+    via_radius: int = 0,
 ) -> RefPlan | None:
     """The reference prices of one routing call, or None when no net of ``nets`` is judged by a term.
 
     ``layers`` are the grid's model layer indices, ``track`` the grid layer indices that take tracks, ``nets``
     the plan's net names in kernel order, ``pours`` the zones the router adds (their outlines count as
     planes), ``returns`` extra return vias ``(net, at, model layers spanned)`` (the fanout's), ``skip`` the
-    nets that get no bit (poured). Deterministic: nets in the given order, cells as integers."""
+    nets that get no bit (poured), ``via_radius`` the largest via radius of the call (added to RET-PATH's
+    ``escape_mm``: a gap step that close to the path's vias or ends is not counted). Deterministic: nets in
+    the given order, cells as integers."""
     if len(model.layers) < 2 or not track:
         return None
     base = RuleContext(ret_path.RULE_ID, 1.0, fab or {}, facts=facts)
@@ -233,6 +285,8 @@ def build_refs(
         rid: with_overrides(rule_ctx(base, act, intent, overrides), static, intent, mod.PARAMS)
         for (rid, act), mod in zip(acts.items(), (ret_path, ret_via, stack_ref), strict=True)
     }
+    # STACK-REF reads its parameters without the intent's per-instance overrides; so does its price
+    ctxs[stack_ref.RULE_ID] = rule_ctx(base, acts[stack_ref.RULE_ID], intent, overrides)
     use = {rid: _usable(act) and w_q16(act) > 0 for rid, act in acts.items()}
     if not any(use.values()):
         return None
@@ -276,7 +330,9 @@ def build_refs(
 
     # ---- gap cells (RET-PATH)
     gap: NDArray[np.bool_] = np.zeros((nl, n), dtype=np.bool_)
+    island: NDArray[np.int64] = np.zeros((nl, n), dtype=np.int64)
     rp_ctx = ctxs[ret_path.RULE_ID]
+    escape = mm_to_nm(float(rp_ctx.param("escape_mm", ret_path.PARAMS))) + via_radius
     rp_w = w_q16(acts[ret_path.RULE_ID])
     min_void = mm_to_nm(float(rp_ctx.limit_for("min_void_run_mm", ret_path.PARAMS).value))
     if scope[ret_path.RULE_ID]:
@@ -289,6 +345,8 @@ def build_refs(
             for r in refs:
                 solid |= _solid(covers[r])
             gap[gl] = (board & ~solid).ravel()
+            labels = _islands(solid & board)
+            island[gl] = (labels + int(island.max()) * (labels > 0)).ravel()
         for net in sorted(scope[ret_path.RULE_ID]):
             if _own_limit(rp_ctx, ret_path.PARAMS, ("min_ref_coverage",), net):
                 scope[ret_path.RULE_ID].discard(net)
@@ -363,12 +421,18 @@ def build_refs(
     )
     if not any(masks):
         return None
-    runs = to_runs(gap) if scope[ret_path.RULE_ID] else ()
+    on_gap = bool(scope[ret_path.RULE_ID])
+    runs = to_runs(gap) if on_gap else ()
+    isles = _id_runs(island.ravel()) if on_gap else []
     gap_mult = _clamp(rp_w * via_cost * grid.p // (Q16 * min_void), MAX_FACTOR)
     gap_entry = _clamp(rp_w * via_cost // Q16, MAX_FACTOR)
-    head: list[int] = [grid.p, min(rp_w, LIM), max(min_void, 1), gap_mult, gap_entry, len(runs)]
+    head: list[int] = [grid.p, min(rp_w, LIM), max(min_void, 1), gap_mult, gap_entry, min(escape, LIM)]
+    head.append(len(runs))
     for start, length in runs:
         head += [start, length]
+    head.append(len(isles))
+    for start, length, ident in isles:
+        head += [start, length, ident]
     head += entry
     head += vpair
     judged = any(vpair)
@@ -434,8 +498,9 @@ def _field(
             continue
         px = np.array([p[0] for p in pts], dtype=np.int64)
         py = np.array([p[1] for p in pts], dtype=np.int64)
-        for s in range(0, n, _CHUNK):
-            e = min(s + _CHUNK, n)
+        chunk = max(1, _CELLS_X_RETURNS // len(pts))  # bounded memory however many returns there are
+        for s in range(0, n, chunk):
+            e = min(s + chunk, n)
             d2 = (cx[s:e, None] - px[None, :]) ** 2 + (cy[s:e, None] - py[None, :]) ** 2
             d2.partition(count - 1, axis=1)
             kth = d2[:, count - 1]

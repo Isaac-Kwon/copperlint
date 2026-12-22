@@ -108,10 +108,14 @@ def _controlled(
     return frozenset(out - plane)
 
 
+def _scope(static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext) -> frozenset[str]:
+    """The nets the rule judges. The one definition: the rule's run and the router's prices both read it."""
+    return _controlled(static, intent, ctx, rc.plane_nets(ctx, static), str(ctx.param("scope", PARAMS)))
+
+
 def judged_nets(static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext) -> list[str]:
     """Sorted names of the nets this rule judges, as its own run picks them: the router prices only these."""
-    plane = rc.plane_nets(ctx, static)
-    return sorted(_controlled(static, intent, ctx, plane, str(ctx.param("scope", PARAMS))))
+    return sorted(_scope(static, intent, ctx))
 
 
 def _length(a: tuple[int, int], b: tuple[int, int]) -> int:
@@ -161,7 +165,7 @@ def _analyse(
     static: BoardStatic, placement: Placement, routing: Routing, intent: Mapping[str, Any], ctx: RuleContext
 ) -> tuple[list[_Finding], int] | None:
     plane = rc.plane_nets(ctx, static)
-    nets = _controlled(static, intent, ctx, plane, str(ctx.param("scope", PARAMS)))
+    nets = _scope(static, intent, ctx)
     if not nets:
         ctx.not_applicable("no approved net class sets an impedance target or kind high_speed")
         return None

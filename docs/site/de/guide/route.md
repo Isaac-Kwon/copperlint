@@ -1,5 +1,5 @@
 ---
-translates: c74da2f3f62f
+translates: f9982d502a4b
 ---
 
 # Eine Kopie routen
@@ -146,7 +146,9 @@ dem, was der Lint dafür melden würde:
 - eine Leiterbahn über einer Lücke oder Trennung in der Ebene einer Nachbarlage, für die Netze, die `RET-PATH`
   beurteilt. Die Ebene ist der Umriss der Zonen der Ebenennetze auf der Lage neben der Leiterbahn (die der Platine
   und die eigenen des Routers), gezählt, wenn er mindestens `min_ref_coverage` der Platine bedeckt; die Grenze
-  zwischen zwei Ebenennetzen zählt als Lücke.
+  zwischen zwei Ebenennetzen zählt als Lücke. Wie in der Regel ist eine Lücke zwischen zwei getrennten Stücken der
+  Ebene eine Trennung und kostet immer; eine Aussparung in einem Stück kostet erst ab `min_void_run_mm`, und die
+  Länge innerhalb von `escape_mm` um die Enden und Vias der Leiterbahn wird nicht gezählt.
 - eine Via zwischen zwei Lagen, die beide eine Referenz haben und keine teilen, weit von einer Rückführungsvia
   eines Masse- oder Ebenennetzes (`max_return_via_mm`, `min_return_vias`), für die Netze, die `RET-VIA` beurteilt.
   Durchgehende Vias und Durchsteck-Pads dieser Netze zählen als Rückführung, ebenso die Ebenenvias des Routers.
@@ -157,9 +159,10 @@ dem, was der Lint dafür melden würde:
 Gewicht und Parameter jeder Regel gelten wie im Lint-Lauf, und eine abgeschaltete Regel trägt nichts bei. Nichts
 wird gesperrt: Ein Netz nimmt die Lücke weiterhin, wenn jeder andere Weg mehr kostet. Langsame und ruhige Netze,
 gegossene Netze und ein Netz mit einem eigenen Grenzwert für eine dieser Regeln erhalten dafür keinen Preis. Das
-Ergebnis listet die bepreisten Netze je Term unter `partition_zones.detour_reference`. Der Umriss ist nicht die
-Füllung: Antipads und der Raum um Pads werden nicht gezählt, prüfen Sie daher den Lint der neu gefüllten Kopie.
-`--detour-reference off` routet wie zuvor.
+Ergebnis listet die bepreisten Netze je Term unter `partition_zones.detour_reference`. Die Preise schätzen, was
+der Lint melden würde: Der Umriss ist nicht die Füllung, daher bleiben Antipads, der Raum um Pads und die
+Leiterbahnen auf der Ebenenlage, die ihre Füllung schneiden, ungesehen. Prüfen Sie den Lint der neu gefüllten
+Kopie. `--detour-reference off` routet wie zuvor.
 
 ## Zonen und `kicad-cli`
 
