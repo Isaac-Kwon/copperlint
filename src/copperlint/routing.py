@@ -415,6 +415,7 @@ def route_file(
         layers=options.layers,
         include_proposed=options.include_proposed,
         seed=options.seed,
+        lns=options.lns,
         budget=options.budget,
         pitch=options.pitch,
         iterations=options.iterations,
