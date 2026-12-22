@@ -2085,9 +2085,7 @@ def t_get_flow(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
     return out
 
 
-def _run_variants(
-    s: BoardSessionService, ms: McpSession, info: JsonDict, args: JsonDict, cap: int
-) -> JsonDict:
+def _run_variants(s: BoardSessionService, ms: McpSession, info: JsonDict, args: JsonDict) -> JsonDict:
     """``run_placer`` with ``variants n``: n placement candidates for a person to compare and pick in the
     window. An agent runs and reads them; it has no way to pick or apply one."""
     scope = args.get("scope")
@@ -2101,9 +2099,6 @@ def _run_variants(
     return {
         "session": s.sid,
         "job": job,
-        "mode": "improve",
-        "mode_reason": "variants: candidates for a person to pick in the window; nothing is applied",
-        "time_cap_s": cap,
         "movable": int(b.get("movable", 0)),
         "held": int(b.get("held", 0)),
     }
@@ -2115,7 +2110,7 @@ def t_run_placer(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
     _write_gate(env, ms, info, step=True, board=s)
     cap = int(args.get("time_cap_s", DEFAULT_TIME_CAP_S))
     if args.get("variants") is not None:
-        return _run_variants(s, ms, info, args, cap)
+        return _run_variants(s, ms, info, args)
     job = s.run_placer(
         args.get("mode"),
         int(args.get("seed", 1)),

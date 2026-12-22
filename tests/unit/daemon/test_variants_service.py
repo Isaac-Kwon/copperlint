@@ -317,3 +317,58 @@ def test_variant_routes_and_their_auth() -> None:
     reads = [k for k in by if k[0] == "GET"]
     assert len(reads) == 2 and all(by[k] == "api" for k in reads)
     assert "variants" in api.ASM_KINDS
+
+
+# -- scope, parked parts, ids and paths
+
+
+def test_a_cluster_scope_is_its_subtree_and_its_members_rows() -> None:
+    doc = {"clusters": [
+        {"id": "r", "parent": None, "members": [{"id": "a"}]},
+        {"id": "k", "parent": "r", "members": [{"id": "b"}]},
+        {"id": "o", "parent": None, "members": [{"id": "c"}]},
+    ]}  # fmt: skip
+    sub = dv.subtree_ids(doc, "r")
+    assert sub == {"r", "k"}
+    static = SimpleNamespace(index={"a": 0, "b": 1, "c": 2})
+    assert dv.scope_rows(doc, sub, static) == {0, 1}
+    assert dv._scope_done(
+        {"clusters": [{"id": "r", "status": "placed"}, {"id": "k", "status": "skipped"}]}, sub
+    )  # pyright: ignore[reportPrivateUsage]
+    assert not dv._scope_done(
+        {"clusters": [{"id": "r", "status": "placed"}, {"id": "k", "status": "todo"}]}, sub
+    )  # pyright: ignore[reportPrivateUsage]
+
+
+def test_a_pick_releases_the_parked_parts_it_places(
+    svc: dv.VariantService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def parked() -> Any:
+        snap = FakeSession.assembly_snapshot(svc.s)  # type: ignore[arg-type]
+        snap.parked = frozenset({0})
+        return snap
+
+    monkeypatch.setattr(svc.s, "assembly_snapshot", parked)
+    svc.pick(args(), "human:ui")
+    assert svc.s.commits[0][2] == (0,)  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize("bad", ["../x", "va-../../x", "vs-zz", "va-FFFFFFFFFF"])
+def test_ids_are_checked_before_any_file_is_touched(svc: dv.VariantService, bad: str) -> None:
+    with pytest.raises(ServiceError):
+        svc._folder(bad)  # pyright: ignore[reportPrivateUsage]
+    assert code(svc.pick, args(id=bad), "human:ui").code == "unknown_variant"
+    assert code(svc.pick, args(**{"set": bad}), "human:ui").code == "invalid_arguments"
+    assert code(svc.route, {"scope": "board", "id": bad}, "human:ui").code in (
+        "unknown_variant",
+        "stale_state",
+    )
+
+
+def test_a_scratch_folder_stays_inside_the_sessions_variants_folder(tmp_path: Path) -> None:
+    from copperlint.variants_route import PreviewError, _scratch_folder  # pyright: ignore[reportPrivateUsage]
+
+    board = tmp_path / "board" / "b.kicad_pcb"
+    with pytest.raises(PreviewError):
+        _scratch_folder(board, tmp_path / "tmp", "../../escape")
+    assert _scratch_folder(board, tmp_path / "tmp", OK).parent == (tmp_path / "tmp" / "variants").resolve()
