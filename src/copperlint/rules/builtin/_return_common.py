@@ -61,6 +61,12 @@ def analog_nets(static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext
     return frozenset(out)
 
 
+def claimed_analog_nets(static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext) -> frozenset[str]:
+    """:func:`analog_nets` plus the nets an analog claim names that another claim contests (also claimed
+    digital): a contested net is no digital net either."""
+    return analog_nets(static, intent, ctx) | net_domains(static, intent, quiet(ctx)).claimed_analog
+
+
 def scope_nets(
     static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext, plane: frozenset[str], mode: str
 ) -> list[str]:
