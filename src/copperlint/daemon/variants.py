@@ -29,8 +29,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
-import numpy as np
-
 from copperlint import _native
 from copperlint.assembling import (
     Assembler,
@@ -574,17 +572,28 @@ class VariantService:
         fulls: dict[str, FullRoute] = {}
         order = vrank.rank([cand(r) for r in by_vid.values()], req.route_top_k)
         board_file = self._board_file()
-        on_disk = board_file is not None and _file_matches(board_file, snap)  # else no full route: not fresh
-        for item in order[: req.route_top_k]:
-            vid = item.candidate.id
-            if item.candidate.status != "ready" or cancelled() or board_file is None or not on_disk:
+        notes: dict[str, str] = {}
+        source, why = (None, "")
+        todo = [it.candidate.id for it in order[: req.route_top_k] if it.candidate.status == "ready"]
+        if todo and board_file is None:
+            why = "the session has no board file to name a scratch copy after"
+        elif todo:
+            source, why = self._source_text()
+        for vid in todo:
+            if cancelled():
+                notes[vid] = "the run was cancelled before this variant was routed"
+                continue
+            if board_file is None or source is None:
+                notes[vid] = why
                 continue
             try:
                 full = full_preview(
                     board_file, by_vid[vid].moves, self._root().parent, vid,
                     fab=self._fab_spec(snap), intent=snap.intent, seed=by_vid[vid].run.seed,
+                    source_text=source,
                 )  # fmt: skip
-            except (PreviewError, OSError, ValueError, AssemblyError):
+            except (PreviewError, OSError, ValueError, AssemblyError) as exc:
+                notes[vid] = f"the full route failed: {str(exc)[:200]}"
                 continue
             fulls[vid] = full
             info[vid]["metrics"]["route"] = full.metrics
@@ -616,7 +625,7 @@ class VariantService:
                 f = fulls.get(c.id)
                 _write(
                     folder / f"{c.id}.route.json",
-                    route_doc(sid, c.id, base, coarse[c.id], None if f is None else f.doc),
+                    route_doc(sid, c.id, base, coarse[c.id], None if f is None else f.doc, notes.get(c.id)),
                 )
         index: JsonDict = {
             "schema": vm.SCHEMA, "kind": "index", "set": sid, "scope": scope_doc(scope), "base": base,
@@ -629,6 +638,17 @@ class VariantService:
     def _fab_spec(self, snap: Any) -> str | None:
         spec = getattr(self.s, "_fab_spec", None)
         return spec if isinstance(spec, str) else fab_spec(snap)
+
+    def _source_text(self) -> tuple[str | None, str]:
+        """The board as the session holds it now, written by the session copy writer (live copper and poses
+        included, whether or not the file on disk was saved). ``(None, reason)`` when it cannot be made."""
+        fn = getattr(self.s, "scratch_copy_text", None)
+        if fn is None:
+            return None, "this session cannot write a copy of its board"
+        try:
+            return str(fn()), ""
+        except (ServiceError, OSError, ValueError) as exc:
+            return None, f"could not write a copy of the board as it is now: {str(exc)[:200]}"
 
     def _board_file(self) -> Path | None:
         p = getattr(self.s, "_board_path", None)
@@ -800,18 +820,19 @@ class VariantService:
             raise ServiceError("unavailable", "the session has no board file to route a copy of")
         moves = {m["id"]: vm.move_pose(m) for m in v["moves"]}
         snap = self.s.assembly_snapshot()
-        if not _file_matches(board, snap):
+        source, why = self._source_text()
+        if source is None:
             raise ServiceError(
                 "board_unsaved",
-                "the board file differs from the board as it is now; save it in KiCad, then route again",
-                details={"source": "file", "fresh": False},
+                f"{why}. Check that KiCad is still connected, or export a copy of the board and open that.",
+                details={"source": "session", "fresh": False},
             )
 
         def body(job: Any) -> tuple[str, JsonDict]:
             try:
                 full = full_preview(
                     board, moves, self._root().parent, vid, fab=self._fab_spec(snap), intent=snap.intent,
-                    seed=int(v["seed"]),
+                    seed=int(v["seed"]), source_text=source,
                 )  # fmt: skip
             except (PreviewError, OSError, ValueError) as exc:
                 raise ServiceError("route_failed", str(exc)[:300]) from exc
@@ -989,20 +1010,6 @@ def fab_spec(snap: Any) -> str | None:
     proj = snap.intent.get("project") if hasattr(snap.intent, "get") else None
     spec = proj.get("fab_profile") if isinstance(proj, Mapping) else None
     return spec if isinstance(spec, str) else None
-
-
-def _file_matches(board: Path, snap: Any) -> bool:
-    """The board file holds the poses of the snapshot: a copy patched from it is the board as it is now."""
-    from copperlint.io.kicad_file.reader import parse_board
-
-    try:
-        read = parse_board(board.read_text(encoding="utf-8"))
-    except Exception:  # noqa: BLE001 - unreadable or unparsable: not the same board
-        return False
-    a, b = read.placement, snap.placement
-    if [f.key for f in read.static.footprints] != [f.key for f in snap.static.footprints]:
-        return False
-    return all(np.array_equal(getattr(a, f), getattr(b, f)) for f in ("x", "y", "rot", "side"))
 
 
 def _utc() -> str:

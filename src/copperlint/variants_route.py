@@ -168,14 +168,27 @@ def full_preview(
     intent: Path | Mapping[str, Any] | None = None,
     seed: int = 0,
     refill: bool = True,
+    source_text: str | None = None,
 ) -> FullRoute:
     """Route a scratch copy of ``board`` with ``moves``.
+
+    ``source_text`` is the board as the session holds it (poses and copper, from the session copy writer);
+    with it the file at ``board`` is neither read nor compared, it only names the folder the scratch copy
+    must stay out of. Without it the file's own text is the base.
 
     The result holds the document's ``full`` object and the row's ``metrics.route``.
 
     Files are written only under ``tmp_dir/variants/<vid>/``; ``board`` is read, never written. Raises
     ``PreviewError`` / ``PipelineError`` when the copy cannot be written or routed."""
-    _text, read = _load_text_and_board(board)
+    if source_text is None:
+        _text, read = _load_text_and_board(board)
+        raw = board.read_bytes().decode("utf-8")
+    else:
+        raw = source_text
+        try:
+            read = parse_board(raw)
+        except ValueError as exc:
+            raise PreviewError(f"cannot read the session copy of the board: {exc}") from exc
     static, placement = read.static, read.placement
     moved = apply_moves(static, placement, moves)
     folder = _scratch_folder(board, tmp_dir, vid)
@@ -183,7 +196,6 @@ def full_preview(
     routed = folder / f"{vid}.routed.kicad_pcb"
     check_output_path(board, copy, True)
     check_output_path(board, routed, True)
-    raw = board.read_bytes().decode("utf-8")
     copy_text = patch_board(raw, static, placement, moved)
     copy.write_bytes(copy_text.encode("utf-8"))
     outcome = route_file(
@@ -278,10 +290,11 @@ def route_doc(
     base: Mapping[str, Any],
     coarse: CoarsePreview,
     full: Mapping[str, Any] | None,
+    full_note: str | None = None,
 ) -> dict[str, Any]:
     """The ``kind: route`` document: coarse numbers, the RUDY grid and ``full`` (``FullRoute.doc``, or None
-    when no full route was made)."""
-    return {
+    when no full route was made; ``full_note`` then says why)."""
+    doc: dict[str, Any] = {
         "schema": SCHEMA,
         "kind": "route",
         "set": set_id,
@@ -297,3 +310,6 @@ def route_doc(
         "rudy": coarse.rudy,
         "full": dict(full) if full is not None else None,
     }
+    if full is None and full_note:
+        doc["full_note"] = full_note[:300]
+    return doc

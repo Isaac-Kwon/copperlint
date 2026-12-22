@@ -319,6 +319,20 @@ def test_variant_routes_and_their_auth() -> None:
     assert "variants" in api.ASM_KINDS
 
 
+def test_the_full_route_needs_the_session_copy_not_the_file(svc: dv.VariantService) -> None:
+    """A session that cannot write its copy says why; there is no comparison with the file on disk."""
+
+    def fail() -> str:
+        raise dv.ServiceError("unavailable", "KiCad is not connected")
+
+    svc.s.scratch_copy_text = fail  # type: ignore[attr-defined]
+    text, why = svc._source_text()  # pyright: ignore[reportPrivateUsage]
+    assert text is None and "KiCad is not connected" in why
+    svc.s.scratch_copy_text = lambda: "(kicad_pcb)"  # type: ignore[attr-defined]
+    assert svc._source_text() == ("(kicad_pcb)", "")  # pyright: ignore[reportPrivateUsage]
+    assert not hasattr(dv, "_file_matches")
+
+
 # -- scope, parked parts, ids and paths
 
 

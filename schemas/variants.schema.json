@@ -240,6 +240,7 @@
           },
           "additionalProperties": false
         },
+        "full_note": {"type": "string", "maxLength": 300},
         "rudy": {
           "type": "object",
           "required": ["tile_mm", "grid", "origin_mm", "peak_utilisation", "util_permille"],

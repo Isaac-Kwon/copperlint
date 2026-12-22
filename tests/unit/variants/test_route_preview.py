@@ -127,6 +127,31 @@ def test_full_preview_writes_only_in_the_scratch_folder(board: Path, tmp_path: P
     assert again.doc == full.doc and again.metrics == m
 
 
+def test_full_preview_uses_the_session_text_not_the_file(board: Path, tmp_path: Path) -> None:
+    """The base of the copy is the text the session gives, whatever the file on disk holds."""
+    read, _ = _model(board)
+    key = read.static.footprints[2].key
+    session_text = board.read_text(encoding="utf-8")
+    board.write_text("(kicad_pcb (version 0))\n", encoding="utf-8")  # a stale, unreadable file
+    before = board.read_bytes()
+    scratch = tmp_path / "session-tmp"
+    full = full_preview(
+        board, {key: (9 * MM, 11 * MM, 0)}, scratch, VID, refill=False, source_text=session_text
+    )
+    assert board.read_bytes() == before
+    moved = parse_board((scratch / "variants" / VID / f"{VID}.kicad_pcb").read_text(encoding="utf-8"))
+    assert int(moved.placement.x[2]) == 9 * MM
+    assert full.doc["tracks"]
+
+
+def test_a_route_doc_carries_the_reason_when_not_routed(board: Path) -> None:
+    read, _ = _model(board)
+    cp = coarse_preview(read.static, read.placement, read.routing, load_intent(None), load_fab(None), {}, {})
+    doc = route_doc("vs-" + "0" * 10, VID, BASE, cp, None, "no copy could be written")
+    assert doc["full"] is None and doc["full_note"] == "no copy could be written"
+    assert "full_note" not in route_doc("vs-" + "0" * 10, VID, BASE, cp, None)
+
+
 def test_full_preview_refuses_a_locked_footprint(board: Path, tmp_path: Path) -> None:
     text = board.read_text(encoding="utf-8").replace(
         '(layer "F.Cu")\n', '(layer "F.Cu")\n\t\t(locked yes)\n', 1

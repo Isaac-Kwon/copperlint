@@ -31,6 +31,7 @@ import queue
 import shutil
 import threading
 import time
+import uuid
 from collections import OrderedDict, deque
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from concurrent.futures import Future
@@ -2747,6 +2748,29 @@ class BoardSession:
             return self._snap_info
 
         return self._call(run, HUMAN_PRIORITY)
+
+    def scratch_copy_text(self) -> str:
+        """The board as the session holds it now (poses, tracks, vias, zones), as text.
+
+        It is written with the session's copy writer to a throw-away file under the session temp folder and
+        read back; the user's board file is neither read nor written."""
+
+        def run() -> str:
+            self._require_board()
+            assert self._bridge is not None
+            if self._tmp_dir is None:
+                raise ServiceError("unavailable", "no temporary folder for board copies")
+            folder = self._tmp_dir / f"copy-{uuid.uuid4().hex[:12]}"
+            copy = folder / "board.kicad_pcb"
+            try:
+                with self._errors():
+                    copy.parent.mkdir(parents=True, exist_ok=True)
+                    self._bridge.save_copy(str(copy))
+                return copy.read_text(encoding="utf-8")
+            finally:
+                shutil.rmtree(folder, ignore_errors=True)
+
+        return self._call(run, AGENT_PRIORITY)
 
     def run_drc(self) -> str:
         def run() -> str:
