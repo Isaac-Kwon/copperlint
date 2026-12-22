@@ -2786,3 +2786,293 @@ export function askPersonOp(cluster, on, planHash) {
   if (planHash) out.expected_plan_hash = planHash;
   return out;
 }
+
+// ---- placement colour map (read only layer; response shape of the daemon's placement-map route) ---------------
+// The view is the engine body in int nm plus `session` and `draft_hash`: {state_hash, draft_hash, ref, pitch_nm,
+// i0, j0, nx, ny, state[], colour[], dc[], dm[], ds[], dh[], hard_down[], here, clip, exact: [[cell, why]],
+// not_repriced[], pitch_raised_from, counts?}. Arrays are row-major, j ascending then i ascending. A compact
+// `rows` form (one char per cell) is accepted in place of `state` / `colour`. Floats appear only in drawing.
+
+/** ColorBrewer 2.0: blue half of 9-class RdBu, orange half of 9-class PuOr; index 4 (no change) is not filled. */
+export const MAP_PALETTE = Object.freeze(["#2166ac", "#4393c3", "#92c5de", "#d1e5f0", "", "#fee0b6", "#fdb863", "#e08214", "#b35806"]);
+export const MAP_STATE = Object.freeze({ none: 0, off: 1, predicted: 2, exact: 3 });
+export const MAP_OPACITY = Object.freeze({ exact: 0.7, predicted: 0.3, stale: 0.15, hatchPredicted: 0.5, hatchExact: 1 });
+/** The route of the daemon, relative to the session. 404 and 501 mean the daemon has no map. */
+export const MAP_ROUTE = "placement-map";
+
+/** The colour index 0..8 of a SOFT change `ds` (int) for `clip` (int), as the engine's colour_index. */
+export function mapColour(ds, clip) {
+  if (!ds || !clip) return 4;
+  const a = Math.min(Math.abs(ds), clip);
+  const k = 64 * a <= clip ? 1 : 16 * a <= clip ? 2 : 4 * a <= clip ? 3 : 4;
+  return ds < 0 ? 4 - k : 4 + k;
+}
+
+/**
+ * Row strings to cells. `0`-`8` predicted colour, `a`-`i` exact colour, `x` HARD-up predicted, `X` HARD-up exact,
+ * `+` HARD-down, `.` not computed, space off board. Gives {nx, ny, state[], colour[], up[], down[]}.
+ */
+export function mapDecodeRows(rows) {
+  const list = Array.isArray(rows) ? rows : [];
+  const ny = list.length;
+  const nx = list.reduce((m, r) => Math.max(m, String(r).length), 0);
+  const out = { nx, ny, state: [], colour: [], up: [], down: [] };
+  for (const r of list) {
+    const row = String(r).padEnd(nx, " ");
+    for (const ch of row) {
+      let s = MAP_STATE.off, c = 4, up = false, down = false;
+      if (ch >= "0" && ch <= "8") { s = MAP_STATE.predicted; c = ch.charCodeAt(0) - 48; }
+      else if (ch >= "a" && ch <= "i") { s = MAP_STATE.exact; c = ch.charCodeAt(0) - 97; }
+      else if (ch === "x") { s = MAP_STATE.predicted; up = true; }
+      else if (ch === "X") { s = MAP_STATE.exact; up = true; }
+      else if (ch === "+") { s = MAP_STATE.predicted; c = 0; down = true; }
+      else if (ch === ".") s = MAP_STATE.none;
+      out.state.push(s);
+      out.colour.push(c);
+      out.up.push(up);
+      out.down.push(down);
+    }
+  }
+  return out;
+}
+
+const isIntList = (a) => Array.isArray(a) && a.every(Number.isInteger);
+
+/** Is a response usable as a map view? (shape check only; nothing is repaired). */
+export function mapValid(v) {
+  if (!v || typeof v !== "object" || !Number.isInteger(v.nx) || !Number.isInteger(v.ny) || v.nx < 1 || v.ny < 1) return false;
+  if (!Number.isInteger(v.pitch_nm) || v.pitch_nm <= 0 || !Number.isInteger(v.i0) || !Number.isInteger(v.j0)) return false;
+  const n = v.nx * v.ny;
+  if (Array.isArray(v.rows)) return v.rows.length === v.ny;
+  return isIntList(v.state) && isIntList(v.colour) && v.state.length === n && v.colour.length === n;
+}
+
+/** The cells of a view in row-major order: {col, row, state, colour, up, down, dc, dm, ds, dh, here, why}. */
+export function mapCells(v) {
+  if (!mapValid(v)) return [];
+  const n = v.nx * v.ny;
+  const dec = Array.isArray(v.rows) ? mapDecodeRows(v.rows) : null;
+  const down = new Set(v.hard_down ?? []);
+  const why = new Map((v.exact ?? []).map((e) => [e[0], e[1]]));
+  const at = (a, k) => (Array.isArray(a) ? a[k] ?? 0 : 0);
+  const cells = [];
+  for (let k = 0; k < n; k++) {
+    const colour = dec ? dec.colour[k] : v.colour[k];
+    const state = dec ? dec.state[k] : v.state[k];
+    const up = dec ? dec.up[k] : colour < 0 || at(v.dc, k) > 0 || (at(v.dc, k) === 0 && at(v.dm, k) > 0);
+    const isDown = dec ? dec.down[k] : down.has(k);
+    cells.push({
+      col: k % v.nx, row: Math.floor(k / v.nx), state, colour: colour < 0 ? 4 : colour, up: up && state >= MAP_STATE.predicted, down: isDown,
+      dc: at(v.dc, k), dm: at(v.dm, k), ds: at(v.ds, k), dh: at(v.dh, k), here: v.here === k, why: why.get(k) ?? [],
+    });
+  }
+  return cells;
+}
+
+/** Box of a cell in mm, [x0, y0, x1, y1] in the KiCad frame, to hand to boxOnPicture. Division only here. */
+export function mapCellBox(v, col, row) {
+  const p = v.pitch_nm;
+  const cx = (v.i0 + col) * p;
+  const cy = (v.j0 + row) * p;
+  return [(cx - p / 2) / 1e6, (cy - p / 2) / 1e6, (cx + p / 2) / 1e6, (cy + p / 2) / 1e6];
+}
+
+/** Centre of a cell in int nm (a hand-snap point). */
+export const mapCellCentre = (v, col, row) => [(v.i0 + col) * v.pitch_nm, (v.j0 + row) * v.pitch_nm];
+
+/** Legend numbers and notes of a view; texts are made by the caller. */
+export function mapLegend(v) {
+  const cells = mapCells(v);
+  const counts = { exact: 0, predicted: 0, hard: 0, none: 0, off: 0 };
+  for (const c of cells) {
+    if (c.state === MAP_STATE.exact) counts.exact++;
+    else if (c.state === MAP_STATE.predicted) counts.predicted++;
+    else if (c.state === MAP_STATE.none) counts.none++;
+    else counts.off++;
+    if (c.up) counts.hard++;
+  }
+  const clip = Number.isInteger(v?.clip) ? v.clip : 0;
+  return {
+    counts,
+    clipText: (clip / 1e6).toFixed(6).replace(/\.?0+$/, ""),
+    notRepriced: [...(v?.not_repriced ?? [])].sort(),
+    raisedFromMm: Number.isInteger(v?.pitch_raised_from) ? v.pitch_raised_from / 1e6 : null,
+    pitchMm: v?.pitch_nm / 1e6,
+  };
+}
+
+/** A map is stale when the board state or the draft moved on since it was made. */
+export function mapStale(v, stateHash, draftHash = "") {
+  if (!v) return false;
+  return (v.state_hash || "") !== (stateHash || "") || (v.draft_hash || "") !== (draftHash || "");
+}
+
+/** The route said it has no map (old daemon): 404 or 501. */
+export const mapUnavailable = (status) => status === 404 || status === 501;
+
+/** Words for a cell's tooltip as numbers: [x_mm, y_mm, ΔHARD count, ΔHARD mm, ΔSOFT, Δshaping] (6 decimals). */
+export function mapCellFacts(v, c) {
+  const [x, y] = mapCellCentre(v, c.col, c.row);
+  return { x: (x / 1e6).toFixed(3), y: (y / 1e6).toFixed(3), dc: c.dc, dm: (c.dm / 1e6).toFixed(3), ds: (c.ds / 1e6).toFixed(6), dh: (c.dh / 1e6).toFixed(6) };
+}
+
+// ---- placement variants panel (VA-5b): rows, keys, pictures from the daemon's variants documents ---------------
+// The daemon's table row: {id, rank, label, strategy, status, hard, hard_mag, soft, moved, coarse_open, basis,
+// route?: {completion, vias, open}}. A route document: {coarse, rudy: {tile_mm, grid: [nx, ny], origin_mm, util_permille},
+// full: null | {completion, vias, layers, tracks: [[layer_i, x0, y0, x1, y1, w]], open: [[net, x0, y0, x1, y1]]}}.
+
+/** The valid rows of a variants answer (an array, possibly empty). */
+export function varRows(doc) {
+  const rows = Array.isArray(doc?.rows) ? doc.rows : [];
+  return rows.filter((r) => r && typeof r.id === "string" && Number.isFinite(r.rank));
+}
+
+export const VAR_COLUMNS = Object.freeze(["rank", "label", "strategy", "hard", "soft", "moved", "coarse_open", "completion", "vias", "open"]);
+
+/** One cell value of a row for sorting and showing; null when the row has no such number (a route not made). */
+export function varCell(row, col) {
+  if (col === "completion" || col === "vias" || col === "open") return row.route && Number.isFinite(row.route[col]) ? row.route[col] : null;
+  const v = row[col];
+  return v === undefined ? null : v;
+}
+
+/** Rows sorted by a column (`dir` 1 up, -1 down); empty cells last, ties by rank. Failed variants sort last on rank. */
+export function varSort(rows, col = "rank", dir = 1) {
+  const key = VAR_COLUMNS.includes(col) ? col : "rank";
+  return rows.slice().sort((a, b) => {
+    const x = varCell(a, key);
+    const y = varCell(b, key);
+    if (x === null && y === null) return a.rank - b.rank;
+    if (x === null) return 1;
+    if (y === null) return -1;
+    const c = typeof x === "string" ? x.localeCompare(y) : x - y;
+    return c !== 0 ? c * dir : a.rank - b.rank;
+  });
+}
+
+/** `completion` is 0..1 or a percent already; the table shows a whole percent. */
+export const varPercent = (c) => (Number.isFinite(c) ? `${Math.round(c <= 1 ? c * 100 : c)}%` : "");
+
+/** Next selected index for an arrow step, clamped. */
+export const varStep = (sel, n, delta) => (n <= 0 ? -1 : Math.min(n - 1, Math.max(0, (sel < 0 ? 0 : sel) + delta)));
+
+/**
+ * The action of a key while the Variants panel has focus, or null (let it be). Plain keys only: with Ctrl, Alt or Meta
+ * nothing here, so browser shortcuts keep working. `typing` is true in an input or select.
+ */
+export function varKeyAction(e, typing = false) {
+  if (typing || e.ctrlKey || e.altKey || e.metaKey) return null;
+  const k = e.key;
+  if (k === "ArrowDown" || k === "j" || k === "J") return { act: "step", by: 1 };
+  if (k === "ArrowUp" || k === "k" || k === "K") return { act: "step", by: -1 };
+  if (/^[1-9]$/.test(k)) return { act: "jump", at: Number(k) - 1 };
+  if (k === " " || k === "Spacebar") return { act: "toB" };
+  if (k === "Enter") return { act: "preview" };
+  if (k === "Escape") return { act: "discard" };
+  const l = k.length === 1 ? k.toLowerCase() : "";
+  const map = { x: "swap", t: "tracks", c: "heat", n: "ratsnest", d: "diff", r: "route" };
+  return map[l] ? { act: map[l] } : null;
+}
+
+const rotBox = (b, ox, oy, turns) => {
+  let [x0, y0, x1, y1] = [b[0] - ox, b[1] - oy, b[2] - ox, b[3] - oy];
+  for (let i = 0; i < ((turns % 4) + 4) % 4; i += 1) [x0, y0, x1, y1] = [-y1, x0, -y0, x1];
+  return [x0 + ox, y0 + oy, x1 + ox, y1 + oy];
+};
+
+/**
+ * Part boxes (mm) of a variant: every board footprint at its place, a moved one with its box centred on the move's
+ * pose (the daemon's pose is the part origin; the picture is a picture, the numbers are the daemon's).
+ * `moves`: [{id, pose: [x_mm, y_mm, rot_deg]}]. Returns [{id, ref, box, moved, locked, from}] with `from` the box
+ * before the move (moved parts only).
+ */
+export function varBoxes(footprints, moves) {
+  const by = new Map((Array.isArray(moves) ? moves : []).map((m) => [m.id, m.pose]));
+  const out = [];
+  for (const f of Array.isArray(footprints) ? footprints : []) {
+    const b = f?.bbox_mm;
+    if (!Array.isArray(b) || b.length < 4) continue;
+    const p = by.get(f.id);
+    if (!p) {
+      out.push({ id: f.id, ref: f.ref, box: b, moved: false, locked: !!f.locked });
+      continue;
+    }
+    const w = b[2] - b[0];
+    const h = b[3] - b[1];
+    const turn = Math.round((Number(p[2]) || 0) / 90);
+    const sw = turn % 2 !== 0 ? [h, w] : [w, h];
+    out.push({ id: f.id, ref: f.ref, box: [p[0] - sw[0] / 2, p[1] - sw[1] / 2, p[0] + sw[0] / 2, p[1] + sw[1] / 2], moved: true, locked: !!f.locked, from: b });
+  }
+  return out;
+}
+
+/** [x, y, w, h] around every box and the optional outline box, with a margin. */
+export function varViewBox(boxes, outline = null, margin = 2) {
+  const all = boxes.map((b) => b.box).concat(Array.isArray(outline) && outline.length >= 4 ? [outline] : []);
+  if (!all.length) return [0, 0, 100, 100];
+  const x0 = Math.min(...all.map((b) => b[0])) - margin;
+  const y0 = Math.min(...all.map((b) => b[1])) - margin;
+  const x1 = Math.max(...all.map((b) => b[2])) + margin;
+  const y1 = Math.max(...all.map((b) => b[3])) + margin;
+  return [x0, y0, Math.max(1, x1 - x0), Math.max(1, y1 - y0)];
+}
+
+/** Ghost track segments of a routing preview: [{layer, x0, y0, x1, y1, w}] (mm); none without a full route. */
+export function varGhostTracks(route) {
+  const f = route?.full;
+  if (!f || !Array.isArray(f.tracks)) return [];
+  const layers = Array.isArray(f.layers) ? f.layers : [];
+  return f.tracks.filter((t) => Array.isArray(t) && t.length >= 6).map((t) => ({ layer: layers[t[0]] ?? String(t[0]), x0: t[1], y0: t[2], x1: t[3], y1: t[4], w: t[5] }));
+}
+
+/** Open connections of a full route as segments [{net, x0, y0, x1, y1}]. */
+export function varOpenLines(route) {
+  const o = route?.full?.open;
+  return Array.isArray(o) ? o.filter((l) => Array.isArray(l) && l.length >= 5).map((l) => ({ net: l[0], x0: l[1], y0: l[2], x1: l[3], y1: l[4] })) : [];
+}
+
+/** Heat tiles of the RUDY grid worth drawing: level 1 from 50 % use, 2 from 80 %, 3 from 100 % (a number of permille). */
+export function varHeatTiles(route) {
+  const r = route?.rudy;
+  if (!r || !Array.isArray(r.grid) || !Array.isArray(r.util_permille) || !Array.isArray(r.origin_mm)) return [];
+  const [nx] = r.grid;
+  const tile = Number(r.tile_mm);
+  if (!(nx > 0) || !(tile > 0)) return [];
+  const out = [];
+  r.util_permille.forEach((u, i) => {
+    const level = u >= 1000 ? 3 : u >= 800 ? 2 : u >= 500 ? 1 : 0;
+    if (level) out.push({ x: r.origin_mm[0] + (i % nx) * tile, y: r.origin_mm[1] + Math.floor(i / nx) * tile, w: tile, level, util: u });
+  });
+  return out;
+}
+
+/** Under a picture: what the routing preview knows ("coarse" without a full route). */
+export function varRouteLine(row, route) {
+  const f = route?.full;
+  if (f) return { kind: "full", completion: f.completion, vias: Array.isArray(f.vias) ? f.vias.length : f.vias, open: Array.isArray(f.open) ? f.open.length : f.open, stale: !!route.stale };
+  if (row?.route) return { kind: "full", completion: row.route.completion, vias: row.route.vias, open: row.route.open, stale: false };
+  return { kind: "coarse", open: route?.coarse?.open ?? row?.coarse_open ?? null, stale: !!route?.stale };
+}
+
+/** Why a pick or a preview was refused: {code, reason, parts, hardBefore, hardAfter}; every field optional text. No override exists. */
+export function varRefusal(e) {
+  const d = e?.details && typeof e.details === "object" ? e.details : {};
+  const parts = d.parts && typeof d.parts === "object" ? Object.values(d.parts).flat().map(String) : [];
+  const found = Array.isArray(d.new_hard) ? d.new_hard : Array.isArray(d.findings) ? d.findings : [];
+  return {
+    code: e?.code || "error",
+    reason: typeof d.reason === "string" ? d.reason : "",
+    parts: parts.slice(0, 12),
+    hardBefore: d.hard_before ?? null,
+    hardAfter: d.hard_after ?? null,
+    found: found.slice(0, 8).map((f) => (typeof f === "string" ? f : `${f.rule ?? f.id ?? "?"}${f.refs?.length ? ` ${f.refs.join(", ")}` : ""}`)),
+    message: String(e?.message || ""),
+    stale: e?.code === "stale_state",
+  };
+}
+
+/** The set is stale (body.stale), or its base state differs from the window's current state hash. */
+export const varStale = (doc, stateHash) => !!doc?.body?.stale || (!!doc?.body?.base?.state_hash && !!stateHash && doc.body.base.state_hash !== stateHash);
+
+/** The next page request of a variant's moves, or null: the daemon's page.next_cursor is `<id>.<offset>`. */
+export const varNextPage = (doc) => (typeof doc?.page?.next_cursor === "string" ? doc.page.next_cursor : null);

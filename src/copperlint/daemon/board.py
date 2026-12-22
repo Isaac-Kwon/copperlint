@@ -102,8 +102,9 @@ from copperlint.session.transaction import (
     TransactionError,
     TxState,
 )
-from copperlint.solver.actions import Resolution, resolve_actions
+from copperlint.solver.actions import Resolution, frozen_rows, resolve_actions
 from copperlint.solver.evaluate import Evaluator
+from copperlint.solver.place_map import MAP_PITCHES_NM, MapRequest, map_evaluator, placement_map
 
 __all__ = ["BoardOptions", "BoardSession", "create_session", "jobs"]
 
@@ -117,6 +118,8 @@ NO_RETRY: Final = RetryPolicy(initial_delay=0.05, max_total=0.0)
 """One attempt; a busy reply raises ``BusyTimeout`` at once (polls, first try of a UI write)."""
 LINT_LOCK: Final = threading.RLock()
 """Lints of all board sessions run one at a time (component-knowledge cache writes are shared)."""
+_MAP_PREDICT_CELLS: Final = 600
+"""Cells one map call prices by default, nearest first (about 6 ms a cell on a complex outline)."""
 MARKER_RADIUS_NM: Final = {"HARD": 1_000_000, "SOFT": 600_000}
 MARKER_WIDTH_NM: Final = 100_000
 WINDOW_TTL_S: Final = 90.0
@@ -358,6 +361,10 @@ class BoardSession:
         self._report: Mapping[str, Any] = {}
         self._reports: OrderedDict[str, Mapping[str, Any]] = OrderedDict()
         self._evaluator: tuple[str, Evaluator] | None = None
+        self._map_cache: tuple[str, JsonDict] | None = (
+            None  # the last map answer, by placement hash + request
+        )
+        self._map_ev: tuple[str, Evaluator] | None = None  # the colour map's evaluator, by placement hash
         self._last_lint_s = 0.0
         self.stats: dict[str, int] = {
             "lints": 0,
@@ -713,6 +720,8 @@ class BoardSession:
                 self._facts = provider(read.static, read.placement, read.routing, self._lint_intent)
             self._facts_key = (sh, rh)
         self._evaluator = None
+        self._map_ev = None
+        self._map_cache = None
         self._snap_static = None
         if self._log is not None:
             self._log.append(
@@ -3780,6 +3789,160 @@ class BoardSession:
     ) -> JsonDict:
         out = self._assembly().get(kind, cluster, cursor, actor, compact=compact, ids=ids)
         return {"session": self.sid, **out}
+
+    # ------------------------------------------------------------------ placement variants
+
+    def variants_run(self, args: Mapping[str, Any], actor: str) -> JsonDict:
+        """Start a variants run (a job); nothing is applied. Agents may run it."""
+        self._require_board()
+        return {"session": self.sid, **self._assembly().variants().run(args, actor)}
+
+    def variants_route(self, args: Mapping[str, Any], actor: str) -> JsonDict:
+        """Make the full routing preview of one variant (a job)."""
+        self._require_board()
+        return {"session": self.sid, **self._assembly().variants().route(args, actor)}
+
+    def variants_svg(self, scope: str, vid: str, opts: Mapping[str, Any]) -> str:
+        self._require_board()
+        return str(self._assembly().variants().board_svg(scope, vid, opts))
+
+    def variants_route_doc(self, scope: str, vid: str) -> JsonDict:
+        return self._assembly().variants().route_doc(scope, vid)
+
+    def variants_preview(self, args: Mapping[str, Any], actor: str) -> JsonDict:
+        """A person's preview of one variant: moves, score change, new HARD. Nothing is applied."""
+        self._require_board()
+        if self._pending is not None:
+            raise self._pending_error("accept or reject the waiting commit first")
+        return {"session": self.sid, **self._assembly().variants().preview(args, actor)}
+
+    def variants_pick(self, args: Mapping[str, Any], actor: str, login: str | None = None) -> JsonDict:
+        """A person's pick: all moves of one variant as one transaction with the HARD gate."""
+        self._require_board()
+        if self._pending is not None:
+            raise self._pending_error("accept or reject the waiting commit first")
+        return {"session": self.sid, **self._assembly().variants().pick(args, actor, login)}
+
+    # ------------------------------------------------------------------ placement colour map
+
+    def _map_evaluator_for(self, placement: Placement) -> Evaluator:
+        """The colour map's evaluator for ``placement`` (copper rules left out), one cached entry."""
+        assert self._read is not None and self._ruleset is not None
+        h = self._state_hash(placement)
+        if self._map_ev is None or self._map_ev[0] != h:
+            with LINT_LOCK:
+                ev = map_evaluator(
+                    self._read.static,
+                    placement,
+                    self._read.routing,
+                    self._lint_intent,
+                    self._fab_doc,
+                    self._ruleset,
+                    self._facts,
+                )
+            self._map_ev = (h, ev)
+        return self._map_ev[1]
+
+    def placement_map(self, args: Mapping[str, Any], actor: str) -> JsonDict:
+        """Where one part could go: the colour map of the lint-key change for each grid point around it.
+        Read only. With ``cluster`` and ``actions`` (a person's hand draft) the map is for the board with the
+        draft applied (previewed, never legalised); without them, for the board now. Synchronous, with the
+        cell caps of the engine."""
+        self._require_board()
+        cid, actions = args.get("cluster"), args.get("actions")
+        if (cid is None) != (actions is None):
+            raise ServiceError("invalid_arguments", "cluster and actions go together")
+        scope: frozenset[str] = frozenset()
+        if cid is not None:
+            self._person_only(actor)
+            if self.mode == "report":
+                raise ServiceError("read_only", "report sessions are read only")
+            scope = self._assembly().hand_scope(str(cid), list(actions or ()))
+        token = args.get("ref") if args.get("ref") is not None else args.get("id")
+        if not isinstance(token, str) or not token:
+            raise ServiceError("invalid_arguments", "give ref or id")
+        expected = args.get("expected_state_hash")
+
+        def run() -> JsonDict:
+            from copperlint.rules.tokens import resolve_token
+
+            with self._errors():
+                self._ensure_fresh()
+            assert self._read is not None and self._live is not None
+            current = str(self._report["body"]["state_hash"])
+            if expected is not None and expected != current:
+                raise ServiceError(
+                    "stale_state",
+                    "the board changed since that state",
+                    details={"current_state_hash": current},
+                )
+            static = self._read.static
+            draft_hash: str | None = None
+            if cid is not None:
+                prep = self._prepare(
+                    list(actions or ()), expected, False, fresh=False, preview=True, release_keys=scope
+                )
+                placement, state_hash = prep.final, str(prep.after["body"]["state_hash"])
+                draft_hash = state_hash
+            else:
+                placement, state_hash = self._placement_of(self._live), current
+            row = resolve_token(static, self._intent_doc, token)
+            if row is None:
+                raise ServiceError("unknown_component", f"there is no single part {token} on the board")
+            fp = static.footprints[row]
+            if row in frozen_rows(static, placement, self._lint_intent):
+                raise ServiceError(
+                    "locked", f"{fp.ref} is locked, so it has no map", details={"refs": [fp.ref]}
+                )
+            pitch = args.get("pitch_nm", 500_000)
+            if pitch not in MAP_PITCHES_NM:
+                raise ServiceError("invalid_arguments", f"pitch_nm must be one of {list(MAP_PITCHES_NM)}")
+            centre = args.get("centre_nm")
+            ox, oy = static.origin
+            pts = placement.outline.outer.pts
+            box = (
+                (
+                    int(pts[:, 0].min()) + ox,
+                    int(pts[:, 1].min()) + oy,
+                    int(pts[:, 0].max()) + ox,
+                    int(pts[:, 1].max()) + oy,
+                )
+                if len(pts)
+                else None
+            )
+            session_held = self._session.held() if self._session is not None else frozenset()
+            held = fp.fp_uuid in session_held and fp.key not in scope
+            # only a window login may ask for more than the default share of the grid
+            predict = int(args.get("predict_cells", _MAP_PREDICT_CELLS))
+            if is_agent(actor):
+                predict = min(predict, _MAP_PREDICT_CELLS)
+            try:
+                req = MapRequest(
+                    row=row,
+                    rot=None if args.get("rot_mdeg") is None else int(args["rot_mdeg"]),
+                    pitch_nm=int(pitch),
+                    radius_nm=int(args.get("radius_nm", 8_000_000)),
+                    centre_nm=None if centre is None else (int(centre[0]), int(centre[1])),
+                    exact_cells=int(args.get("exact_cells", 8)),
+                    predict_cells=predict,
+                    max_cells=int(args.get("max_cells", 4_225)),
+                )
+                key = f"{self._state_hash(placement)}|{draft_hash}|{held}|{req!r}"
+                if self._map_cache is not None and self._map_cache[0] == key:
+                    return {**self._map_cache[1], "session": self.sid}
+                ev = self._map_evaluator_for(placement)
+                pm = placement_map(ev, req, state_hash=state_hash, outline_box=box, locked=False)
+            except ValueError as exc:
+                raise ServiceError("invalid_arguments", str(exc)) from exc
+            out: JsonDict = {"session": self.sid, **pm.body()}
+            if draft_hash is not None:
+                out["draft_hash"] = draft_hash
+            if held:
+                out["held"] = True
+            self._map_cache = (key, out)
+            return out
+
+        return self._call(run, AGENT_PRIORITY if is_agent(actor) else HUMAN_PRIORITY)
 
     def _assembly_doc_or_none(self) -> JsonDict | None:
         """The parsed plan file for the flow; a missing or broken file counts as no plan."""

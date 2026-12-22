@@ -1,5 +1,5 @@
 ---
-translates: 75703f8a0a19
+translates: a149de0ae1fd
 ---
 
 # Piazzare un gruppo a mano
@@ -81,6 +81,24 @@ frattempo la scheda è cambiata (una modifica in KiCad, un passo dell'esecuzione
 vecchio. La finestra rilegge la scheda e riofferisce la bozza come posizioni sulla nuova scheda, elencando le modifiche le
 cui parti si sono spostate. Le parti spostate diventano held, come quando le spostate in KiCad. Con una bozza in attesa,
 aprire un altro gruppo o lasciare la scheda chiede se applicare, scartare o restare.
+
+<a id="where-can-it-go"></a>
+
+## Where can it go?
+
+Nella vista del gruppo scegli esattamente una parte e premi **Where can it go?**. La griglia attorno alla parte viene
+colorata in base a come cambierebbe il punteggio del lint se la parte stesse lì. È di sola lettura: nulla si muove e la
+mappa non è una scelta. Un clic su una cella porta la parte lì nella bozza, e Apply la controlla come sempre.
+
+- I colori freddi (blu) sono meglio della posizione attuale, quelli caldi (arancio) peggio. Una cella senza riempimento
+  significa nessuna variazione. La legenda mostra la scala e la variazione SOFT agli estremi.
+- Le celle **verified** (piene, con bordo) sono valutate con il lint completo. Le celle **predicted** (tenui) sono stime
+  rapide. Il tooltip dice quale delle due è e la variazione di HARD e SOFT.
+- Una cella **tratteggiata** farebbe salire HARD, quindi Hand la rifiuterebbe. Un piccolo segno di spunta indica che
+  HARD scenderebbe.
+- **Copper not re-priced** elenca le regole che leggono le piste. Il rame non si muove con la parte, quindi la mappa
+  lascia fuori quelle regole invece di tirare a indovinare.
+- Se la scheda o la bozza cambiano, la mappa sbiadisce e lo dice. **Refresh** la rifà; non si riesegue mai da sola.
 
 ## L'aiuto di copperlint
 

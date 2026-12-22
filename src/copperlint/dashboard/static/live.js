@@ -13,6 +13,8 @@ import { confirmSend, editingLimits, initPending, renderGovernance, renderPendin
 import { initSignoff, openSignoff } from "./signoff.js";
 import { initCapture, reloadCapture, renderCapture } from "./capture.js";
 import { closePartMenu, drawGhosts, initPreview, openAllow, openPartMenu, openWaive, previewFix, previewPlace, previewStep, renderPreviewBar, resetPreview } from "./preview.js";
+import { clearMap, initPlaceMap, renderMapBar, renderMapLayer } from "./placemap.js";
+import { clearVariants, initVariants, loadVariants, renderVariants } from "./variants.js";
 import { drawAsmPic, hoverCandidate } from "./asmpic.js";
 import { daemonHostResult, daemonView, settingsRows } from "./toolsview.js";
 import {
@@ -317,6 +319,8 @@ async function refreshAll() {
   S.selected = -1;
   S.meta = null;
   S.partSel = { ids: [], refs: [] };
+  clearMap();
+  clearVariants();
   S.model.log = [];
   S.model.checkpoints = [];
   S.model.selection = { ids: [], refs: [], origin: null };
@@ -776,6 +780,8 @@ function renderHits() {
     B.byRef = findingsByRef(S.shown);
   }
   renderShapes();
+  renderMapLayer(S.meta, picWidth(), B.size.h * B.view.z);
+  renderMapBar(S.meta && S.partSel.refs.length === 1 ? S.partSel.refs[0] : "");
   renderIntent(S.meta, picWidth(), B.size.h * B.view.z);
   renderParts();
   renderLint();
@@ -3026,9 +3032,9 @@ function wireChat() {
 
 // ---- tabs ----------------------------------------------------------------------------------------------------
 
-const TABS = ["flow", "asm", "plan", "hand", "detail", "log", "history", "controls", "agents", "chat"];
+const TABS = ["flow", "asm", "plan", "hand", "var", "detail", "log", "history", "controls", "agents", "chat"];
 // digits 1-8 keep the tabs they had before the Plan tab; 9 opens it
-const DIGIT_TABS = [...TABS.filter((n) => n !== "plan" && n !== "hand"), "plan"];
+const DIGIT_TABS = [...TABS.filter((n) => n !== "plan" && n !== "hand" && n !== "var"), "plan"];
 
 function setTab(name, focus = false) {
   S.tab = name;
@@ -3047,6 +3053,8 @@ function setTab(name, focus = false) {
   if (name === "log") reloadCapture();
   if (name === "chat") refreshChats();
   if (name === "asm") loadAssembly(true).then(renderAsm);
+  if (name === "var") loadVariants(true);
+  renderVariants();
   renderPlan();
   renderHand();
   renderLog();
@@ -3407,6 +3415,8 @@ export async function start(boot, { fetchImpl } = {}) {
   onHandIndex(() => {
     if (S.tab === "asm") renderAsm();
   });
+  initVariants({ api: () => api, sid, info, toast, meta: () => S.meta });
+  initPlaceMap({ api: () => api, sid, hash: () => info()?.state_hash || "", toast, redraw: () => renderHits() });
   initPlan({ api, sid, info, toast, act, guarded, setTab, selection: () => S.model.selection });
   initFacts({
     api: () => api,

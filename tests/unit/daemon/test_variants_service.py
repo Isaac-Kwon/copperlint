@@ -1,0 +1,374 @@
+"""Variants in the daemon: strategy hooks, plan deltas, and the order of a pick's checks (person only, stale,
+unknown / failed, locked, HARD gate, one commit), over fakes of the session and the assembly service."""
+
+from __future__ import annotations
+
+import threading
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import numpy as np
+import pytest
+
+from copperlint.assembling import Commit
+from copperlint.daemon import api
+from copperlint.daemon import variants as dv
+from copperlint.daemon.errors import ServiceError
+from copperlint.intent.variants import model as vm
+from copperlint.solver.variants import ids as vids
+
+BASE = {
+    "state_hash": "sha256:state",
+    "plan_hash": None,
+    "intent_hash": "sha256:intent",
+    "fab_hash": "sha256:fab",
+    "kernel_version": "k1",
+}
+SCORE = {"hard": 0, "hard_mag": 0.0, "soft": 1.5, "by_rule": {}}
+METRICS = {
+    "moved": 1, "spread_ratio": 0.1, "hpwl_mm": 3.0, "rudy_peak": 0.2, "rudy_overflow_tiles": 0,
+    "coarse": {"open": 0, "connections": 4}, "route": None,
+}  # fmt: skip
+
+
+def _id(tag: str) -> str:
+    return "va-" + (tag * 10)[:10]
+
+
+def _row(vid: str, rank: int, status: str = "ready") -> dict[str, Any]:
+    return {
+        "id": vid, "rank": rank, "label": "AB"[rank - 1], "strategy": "seed", "seed": rank, "status": status,
+        "moves_hash": vids.moves_hash([]), "score": SCORE, "metrics": METRICS, "rank_basis": "coarse",
+    }  # fmt: skip
+
+
+def _variant(vid: str, status: str = "ready") -> dict[str, Any]:
+    return {
+        "schema": vm.SCHEMA, "kind": "variant", "set": SET, "id": vid, "base": BASE,
+        "strategy": {"kind": "seed", "params": {"round": 0}}, "seed": 1, "status": status,
+        "deterministic": True, "moves": [vm.move_doc("a", 1_000_000, 2_000_000, 90_000)],
+        "score": SCORE, "metrics": METRICS,
+    }  # fmt: skip
+
+
+SET = "vs-" + "0" * 10
+OK, BAD = _id("1"), _id("2")
+
+
+class FakeAsm:
+    def __init__(self) -> None:
+        self.lock = threading.RLock()
+        self._job = None
+
+    def plan_doc(self) -> None:
+        return None
+
+    def hand_fixed_keys(self) -> frozenset[str]:
+        return frozenset()
+
+    def _busy(self) -> ServiceError:
+        return ServiceError("assembly_busy", "busy")
+
+
+class FakeLog:
+    def __init__(self) -> None:
+        self.rows: list[tuple[str, dict[str, Any]]] = []
+
+    def append(self, kind: str, **kw: Any) -> None:
+        self.rows.append((kind, kw))
+
+
+class FakeSession:
+    sid = "s1"
+
+    def __init__(self, tmp: Path, hard_rises: bool = False, committed: bool = True) -> None:
+        self._tmp_dir = tmp
+        self._log = FakeLog()
+        self.hard_rises, self.committed = hard_rises, committed
+        self.commits: list[tuple[Any, ...]] = []
+        self.state = BASE["state_hash"]
+
+    def assembly_snapshot(self) -> Any:
+        static = SimpleNamespace(
+            index={"a": 0, "b": 1}, footprints=[SimpleNamespace(ref="R1"), SimpleNamespace(ref="R2")]
+        )
+        pl = SimpleNamespace(locked=np.array([False, False]))
+        return SimpleNamespace(
+            state_hash=self.state, intent={}, fab={}, static=static, placement=pl, frozen=frozenset()
+        )
+
+    def preview_poses(self, poses: Any, expected: str) -> dict[str, Any]:
+        before, after = 0, 1 if self.hard_rises else 0
+        return {
+            "would_raise_hard": after > before, "new_hard": [{"id": "x"}] if after > before else [],
+            "score_before": {"hard": before}, "score_after_est": {"hard": after},
+        }  # fmt: skip
+
+    def assembly_commit(self, poses: Any, label: str, release: Any, expected: str, actor: str) -> Commit:
+        self.commits.append((dict(poses), label, tuple(release), expected, actor))
+        return Commit(
+            self.committed, 0, 0 if self.committed else 1, len(poses), {"id": 7, "state": "committed"}
+        )
+
+    def current_hash(self) -> str:
+        return "sha256:after"
+
+
+@pytest.fixture
+def svc(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dv.VariantService:
+    monkeypatch.setattr(dv, "frozen_rows", lambda static, pl, intent: {})
+    s = dv.VariantService(FakeAsm(), FakeSession(tmp_path))  # type: ignore[arg-type]
+    monkeypatch.setattr(
+        s,
+        "_current",
+        lambda snap=None: {**BASE, "state_hash": s.s.state, "kernel_version": "k1"},  # type: ignore[attr-defined]
+    )
+    index = {
+        "schema": vm.SCHEMA, "kind": "index", "set": SET, "scope": {"board": True}, "base": BASE,
+        "request": {"n": 2, "strategies": [], "route_top_k": 0, "seed": 0, "mode": None},
+        "variants": [_row(OK, 1), _row(BAD, 2, "failed")], "dropped": [], "picked": None,
+    }  # fmt: skip
+    folder = tmp_path / "variants" / SET
+    dv._write(folder / "index.json", index)  # pyright: ignore[reportPrivateUsage]
+    dv._write(folder / f"{OK}.json", _variant(OK))  # pyright: ignore[reportPrivateUsage]
+    dv._write(folder / f"{BAD}.json", {**_variant(BAD, "failed"), "moves": [], "error": "no plan"})  # pyright: ignore[reportPrivateUsage]
+    s._latest["board"] = SET  # pyright: ignore[reportPrivateUsage]
+    return s
+
+
+def _picked(svc: dv.VariantService) -> Any:
+    idx = svc._index("board")  # pyright: ignore[reportPrivateUsage]
+    assert idx is not None
+    return idx["picked"]
+
+
+def args(**kw: Any) -> dict[str, Any]:
+    return {"scope": "board", "id": OK, "expected_state_hash": BASE["state_hash"], **kw}
+
+
+def code(fn: Any, *a: Any) -> ServiceError:
+    with pytest.raises(ServiceError) as e:
+        fn(*a)
+    return e.value
+
+
+def test_only_a_person_picks_or_previews(svc: dv.VariantService) -> None:
+    for fn in (svc.pick, svc.preview):
+        for actor in ("agent:claude", "cli", "agent:chat-1"):
+            assert code(fn, args(), actor).code == "person_only"
+    assert not svc.s.commits  # type: ignore[attr-defined]
+
+
+def test_stale_state_comes_before_the_variant_checks(svc: dv.VariantService) -> None:
+    e = code(svc.pick, args(id="va-ffffffffff", expected_state_hash="sha256:older"), "human:ui")
+    assert (
+        e.code == "stale_state"
+        and e.details is not None
+        and e.details["current_state_hash"] == BASE["state_hash"]
+    )
+    svc.s.state = "sha256:moved"  # type: ignore[attr-defined]
+    assert code(svc.pick, args(), "human:ui").code == "stale_state"
+    assert not svc.s.commits  # type: ignore[attr-defined]
+
+
+def test_unknown_and_failed_variants(svc: dv.VariantService) -> None:
+    e = code(svc.pick, args(id="va-ffffffffff"), "human:ui")
+    assert e.code == "unknown_variant" and e.http_status == 404
+    e = code(svc.pick, args(id=BAD), "human:ui")
+    assert e.code == "variant_failed" and e.http_status == 409
+
+
+@pytest.mark.parametrize("why", ["locked", "held", "hand_group"])
+def test_a_part_that_is_no_longer_free_refuses_the_whole_pick(
+    svc: dv.VariantService, monkeypatch: pytest.MonkeyPatch, why: str
+) -> None:
+    if why == "locked":
+        monkeypatch.setattr(dv, "frozen_rows", lambda static, pl, intent: {0: "intent_lock"})
+    elif why == "held":
+        monkeypatch.setattr(svc.s, "assembly_snapshot", lambda: _held(svc.s))
+    else:
+        monkeypatch.setattr(svc.asm, "hand_fixed_keys", lambda: frozenset({"a"}))
+    e = code(svc.pick, args(), "human:ui")
+    assert e.code == why and e.details is not None and e.details["parts"][why] == ["R1"]
+    assert not svc.s.commits  # type: ignore[attr-defined]
+
+
+def _held(s: Any) -> Any:
+    snap = FakeSession.assembly_snapshot(s)
+    snap.frozen = frozenset({0})
+    return snap
+
+
+def test_would_raise_hard_applies_nothing(tmp_path: Path, svc: dv.VariantService) -> None:
+    svc.s.hard_rises = True  # type: ignore[attr-defined]
+    e = code(svc.pick, args(), "human:ui")
+    assert e.code == "would_raise_hard"
+    assert e.details == {"hard_before": 0, "hard_after": 1, "new_hard": [{"id": "x"}]}
+    assert not svc.s.commits  # type: ignore[attr-defined]
+
+
+def test_a_rolled_back_commit_leaves_the_set_unpicked(svc: dv.VariantService) -> None:
+    svc.s.committed = False  # type: ignore[attr-defined]
+    out = svc.pick(args(), "human:ui")
+    assert out["applied"] is False and out["txn_state"] == "rolled_back"
+    assert _picked(svc) is None
+
+
+def test_a_pick_is_one_commit_with_a_short_message_and_is_recorded(svc: dv.VariantService) -> None:
+    out = svc.pick(args(), "human:ui", "login-1")
+    assert out["applied"] is True and out["txn_state"] == "committed" and out["moved"] == 1
+    (call,) = svc.s.commits  # type: ignore[attr-defined]
+    poses, label, release, expected, actor = call
+    assert poses == {0: (1_000_000, 2_000_000, 90_000)}
+    assert label == "copperlint: variant A" and len(label) <= dv.MESSAGE_MAX and release == ()
+    assert expected == BASE["state_hash"] and actor == "human:ui"
+    picked = _picked(svc)
+    assert picked["id"] == OK and picked["by"] == "person" and picked["login"] == "login-1"
+    assert picked["state_hash_after"] == "sha256:after" and picked["txn"] == 7
+    assert svc.s._log.rows == [("variant_picked", {"set": SET, "id": OK, "moved": 1, "txn": 7})]  # type: ignore[attr-defined]
+
+
+def test_preview_applies_nothing(svc: dv.VariantService) -> None:
+    out = svc.preview(args(), "human:ui")
+    assert out["applied"] is False and out["id"] == OK and out["start_state_hash"] == BASE["state_hash"]
+    assert not svc.s.commits  # type: ignore[attr-defined]
+
+
+def test_reads_show_the_table_stale_flag_and_paged_moves(svc: dv.VariantService) -> None:
+    out = svc.read(None, None, None, compact=True)
+    assert out["kind"] == "variants" and out["status"] == "ready" and out["body"]["set"] == SET
+    assert out["body"]["stale"] is False
+    assert [r["id"] for r in out["rows"]] == [OK, BAD] and "moves" not in out["rows"][0]
+    one = svc.read(None, "A", None, compact=True)
+    assert (
+        one["rows"] == [{"t": "m", "id": "a", "pose": [1.0, 2.0, 90.0]}]
+        and one["page"]["next_cursor"] is None
+    )
+    svc.s.state = "sha256:moved"  # type: ignore[attr-defined]
+    stale = svc.read(None, None, None, compact=True)
+    assert stale["body"]["stale"] is True and stale["body"]["reason"] == "state"
+    assert code(svc.read, None, "va-ffffffffff", None).code == "unknown_variant"  # type: ignore[arg-type]
+
+
+def test_a_scope_without_a_set_is_none(svc: dv.VariantService) -> None:
+    assert svc.read("c1", None, None, compact=True) == {
+        "kind": "variants",
+        "status": "none",
+        "body": {"scope": "c1", "set": None},
+    }
+
+
+# -- strategies and the memory board
+
+
+def test_hooks_only_change_order_or_set() -> None:
+    assert dv.hooks_for("seed", 1) is None and dv.hooks_for("region", 1) is None
+    h = dv.hooks_for("rotations", 5)
+    assert h is not None and h.rotations is not None
+    quarters = h.rotations(None)  # type: ignore[arg-type]
+    assert sorted(quarters) == [0, 1, 2, 3]
+    assert dv.hooks_for("rotations", 5).rotations(None) == quarters  # type: ignore[union-attr,arg-type]
+    n = dv.hooks_for("nearest_site", 1)
+    assert n is not None and n.nearest_site is not None and n.nearest_site("fill") is True
+    f = dv.hooks_for("floor_order", 3)
+    assert f is not None and f.floor_order is not None
+    plan = SimpleNamespace(
+        clusters=[SimpleNamespace(id="a", parent=None), SimpleNamespace(id="b", parent="a")]
+    )
+    out = f.floor_order(plan, None, {"z": (0, 0)})  # type: ignore[arg-type]
+    assert out["z"] == (0, 0) and out["a"][0] == 2 and "b" not in out
+    assert f.floor_order(plan, None, {"z": (0, 0)}) == out  # type: ignore[arg-type]
+
+
+def test_replace_ops_per_scope() -> None:
+    doc = {"clusters": [
+        {"id": "r1", "parent": None, "status": "placed"}, {"id": "r2", "parent": None, "status": "todo"},
+        {"id": "k1", "parent": "r1", "status": "placed"},
+    ]}  # fmt: skip
+    assert dv.replace_ops(doc, "board") == [{"op": "replace_cluster", "cluster": "r1"}]
+    assert dv.replace_ops(doc, "k1") == [{"op": "replace_cluster", "cluster": "k1"}]
+    with pytest.raises(ValueError):
+        dv.replace_ops(doc, "nope")
+
+
+def test_plan_delta_keeps_only_what_a_run_changed() -> None:
+    before = {"clusters": [{"id": "a", "status": "placed"}, {"id": "b", "status": "placed"}],
+              "progress": {"bodies": {"a": {"w": 1}, "b": {"w": 2}}}}  # fmt: skip
+    after = {"clusters": [{"id": "a", "status": "placed"}, {"id": "b", "status": "staged"}],
+             "progress": {"bodies": {"a": {"w": 1}, "b": {"w": 3}}}}  # fmt: skip
+    assert dv.plan_delta(before, after) == ({"b": {"w": 3}}, {"b": "staged"})
+
+
+def test_a_run_without_a_plan_fails_with_a_reason() -> None:
+    from copperlint.solver.variants.plan import Run
+
+    r = dv.run_one(None, None, "board", Run(0, "seed", (("round", 0),), 5), BASE, None, lambda: False)  # type: ignore[arg-type]
+    assert r.status == "failed" and "plan" in (r.error or "") and r.moves == {}
+
+
+# -- the routes
+
+
+def test_variant_routes_and_their_auth() -> None:
+    by = {(r.method, r.pattern.pattern): r.auth for r in api.ROUTES if "/variants" in r.pattern.pattern}
+    writes = [k for k, a in by.items() if k[0] == "POST"]
+    assert len(writes) == 4 and all(by[k] == "window" for k in writes)
+    reads = [k for k in by if k[0] == "GET"]
+    assert len(reads) == 2 and all(by[k] == "api" for k in reads)
+    assert "variants" in api.ASM_KINDS
+
+
+# -- scope, parked parts, ids and paths
+
+
+def test_a_cluster_scope_is_its_subtree_and_its_members_rows() -> None:
+    doc = {"clusters": [
+        {"id": "r", "parent": None, "members": [{"id": "a"}]},
+        {"id": "k", "parent": "r", "members": [{"id": "b"}]},
+        {"id": "o", "parent": None, "members": [{"id": "c"}]},
+    ]}  # fmt: skip
+    sub = dv.subtree_ids(doc, "r")
+    assert sub == {"r", "k"}
+    static = SimpleNamespace(index={"a": 0, "b": 1, "c": 2})
+    assert dv.scope_rows(doc, sub, static) == {0, 1}
+    assert dv._scope_done(
+        {"clusters": [{"id": "r", "status": "placed"}, {"id": "k", "status": "skipped"}]}, sub
+    )  # pyright: ignore[reportPrivateUsage]
+    assert not dv._scope_done(
+        {"clusters": [{"id": "r", "status": "placed"}, {"id": "k", "status": "todo"}]}, sub
+    )  # pyright: ignore[reportPrivateUsage]
+
+
+def test_a_pick_releases_the_parked_parts_it_places(
+    svc: dv.VariantService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def parked() -> Any:
+        snap = FakeSession.assembly_snapshot(svc.s)  # type: ignore[arg-type]
+        snap.parked = frozenset({0})
+        return snap
+
+    monkeypatch.setattr(svc.s, "assembly_snapshot", parked)
+    svc.pick(args(), "human:ui")
+    assert svc.s.commits[0][2] == (0,)  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize("bad", ["../x", "va-../../x", "vs-zz", "va-FFFFFFFFFF"])
+def test_ids_are_checked_before_any_file_is_touched(svc: dv.VariantService, bad: str) -> None:
+    with pytest.raises(ServiceError):
+        svc._folder(bad)  # pyright: ignore[reportPrivateUsage]
+    assert code(svc.pick, args(id=bad), "human:ui").code == "unknown_variant"
+    assert code(svc.pick, args(**{"set": bad}), "human:ui").code == "invalid_arguments"
+    assert code(svc.route, {"scope": "board", "id": bad}, "human:ui").code in (
+        "unknown_variant",
+        "stale_state",
+    )
+
+
+def test_a_scratch_folder_stays_inside_the_sessions_variants_folder(tmp_path: Path) -> None:
+    from copperlint.variants_route import PreviewError, _scratch_folder  # pyright: ignore[reportPrivateUsage]
+
+    board = tmp_path / "board" / "b.kicad_pcb"
+    with pytest.raises(PreviewError):
+        _scratch_folder(board, tmp_path / "tmp", "../../escape")
+    assert _scratch_folder(board, tmp_path / "tmp", OK).parent == (tmp_path / "tmp" / "variants").resolve()

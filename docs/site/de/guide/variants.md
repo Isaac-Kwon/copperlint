@@ -1,0 +1,78 @@
+---
+translates: 7a4fa567be0d
+---
+
+# Platzierungsvarianten
+
+Ein Lauf liefert eine Platzierung. Wenn Sie wählen möchten, kann copperlint mehrere Kandidaten für die ganze Platine
+oder für eine Gruppe von Bauteilen (eine Teilschaltung) erzeugen, sie ordnen und nebeneinander zeigen. Sie vergleichen
+und Sie wählen. Nichts bewegt sich, bis Sie **Apply** drücken.
+
+Kandidaten und die Farbkarte sind Vorschauen. Sie werden auf Kopien berechnet und als Geister im Platinenbild gezeichnet.
+Nur eine Person wendet einen Kandidaten an, im Fenster. Ein Agent kann einen Satz starten und lesen, aber nicht wählen.
+
+## Einen Satz erzeugen
+
+Öffnen Sie den Tab **Variants**. Tragen Sie oben den **Scope** (`board` oder die ID einer Gruppe) und die Zahl der
+**Candidates** (2 bis 8) ein und drücken Sie **Run candidates**. Die Platine ändert sich dabei nicht. Ein Agent kann
+dasselbe mit `run_placer` und dem Argument `variants` anstoßen und das Ergebnis mit `get_assembly` (`kind: variants`)
+lesen; der Satz erscheint dann auch in diesem Tab.
+
+Gleiche Eingaben ergeben gleiche Kandidaten, ein Satz lässt sich also mit demselben Ergebnis neu erzeugen.
+
+## Die Tabelle lesen
+
+Jede Zeile ist ein Kandidat: **Rank**, **Name**, **Strategy**, HARD, SOFT, **Moved** (Bauteile), **Open (coarse)** und
+bei gerouteten Kandidaten **Routed** (Fertigstellung), **Vias** und **Open**. Ein Klick auf eine Spalte sortiert danach.
+
+Die Rangfolge setzt zuerst weniger HARD-Befunde, dann deren Größe, dann die grobe Zahl offener Verbindungen, dann SOFT.
+Die grobe Zahl ist eine Schätzung. Ein auf einer Kopie gerouteter Kandidat wird unter den gerouteten nach dem Lint dieser
+Kopie neu eingeordnet. Andere Spalten, etwa die Streuung, dienen nur zum Lesen. Ein Kandidat, der nicht fertig wurde,
+zeigt **failed** und lässt sich nicht wählen.
+
+## Zwei vergleichen
+
+Zwei Bilder, **A** und **B**, liegen nebeneinander mit gleichem Zoom und verschieben sich gemeinsam. Wählen Sie eine
+Zeile für A und drücken Sie **Space**, um eine andere Zeile nach B zu setzen. **X** tauscht beide. Unter jedem Bild
+stehen seine Zahlen: Fertigstellung, Vias und offene Verbindungen, oder "Coarse only".
+
+Schalter für die Bilder:
+
+- **Ghost tracks (T)**: die Leiterbahnen einer gerouteten Kopie, blass gezeichnet.
+- **Heat tiles (C)**: wo die Verdrahtung eng würde.
+- **Open links (N)**: die noch nicht gerouteten Verbindungen.
+- **Differences (D)**: die gegenüber der Platine verschobenen Bauteile.
+
+**Route fully (R)** routet den gewählten Kandidaten auf einer Kopie, damit sein Bild echte Leiterbahnen zeigt. Routing ist
+nur eine Vorschau: Die Bahnen werden nie auf Ihre Platine angewendet, und die Kopie bleibt nicht neben ihr liegen.
+
+## Tasten
+
+Hoch und Runter oder J und K wählen eine Zeile, 1 bis 9 springen zu einer Zeile. Space setzt B, X tauscht, T, C, N und D
+sind die obigen Schalter, R routet vollständig, Enter zeigt die Vorschau, Esc verwirft sie. Die Tasten wirken, wenn das
+Panel den Fokus hat; jede Taste hat auch eine Schaltfläche.
+
+## Vorschau, dann Apply
+
+**Enter** (oder die Schaltfläche **Preview**) zeigt den Kandidaten als Geister und die HARD-Zahl vorher und nachher.
+Danach:
+
+- **Apply** überträgt alle Verschiebungen als einen Schritt auf die Platine. In KiCad macht **Strg+Z** den ganzen Schritt
+  rückgängig. Es geht nur auf der Platine, für die der Kandidat erzeugt wurde.
+- **Discard** verwirft die Vorschau.
+
+copperlint lehnt die Wahl ab und ändert nichts, wenn:
+
+- sie die HARD-Zahl erhöhen würde oder die Commit-Prüfung sie zurückrollen würde;
+- eines ihrer Bauteile gesperrt, gehalten oder in einer Handgruppe ist, denn eine Wahl gilt ganz oder gar nicht;
+- sich Platine oder Plan seit dem Erzeugen des Satzes geändert haben (die Zeilen werden grau, und der Tab verlangt einen
+  neuen Lauf).
+
+Offline geht die Wahl nur in die getrennte Kopie, nie in Ihre Platinendatei.
+
+## Siehe auch
+
+- Der [Plan-Tab](plan-tab.md) und die [gestufte Montage](assembly.md), wo Gruppen vorbereitet und platziert werden.
+- [Eine Gruppe von Hand platzieren](hand.md), mit der Farbkarte **Where can it go?**.
+- [Wo eine Person eingreift](human-loop.md) für die übrigen Vorschauen und die Apply-Regel.
+- [Daemon und MCP](daemon-mcp.md) für die Agentenseite.
