@@ -3781,6 +3781,35 @@ class BoardSession:
         out = self._assembly().get(kind, cluster, cursor, actor, compact=compact, ids=ids)
         return {"session": self.sid, **out}
 
+    # ------------------------------------------------------------------ placement variants
+
+    def variants_run(self, args: Mapping[str, Any], actor: str) -> JsonDict:
+        """Start a variants run (a job); nothing is applied. Agents may run it."""
+        self._require_board()
+        return {"session": self.sid, **self._assembly().variants().run(args, actor)}
+
+    def variants_route(self, args: Mapping[str, Any], actor: str) -> JsonDict:
+        """Make the full routing preview of one variant (a job)."""
+        self._require_board()
+        return {"session": self.sid, **self._assembly().variants().route(args, actor)}
+
+    def variants_route_doc(self, scope: str, vid: str) -> JsonDict:
+        return self._assembly().variants().route_doc(scope, vid)
+
+    def variants_preview(self, args: Mapping[str, Any], actor: str) -> JsonDict:
+        """A person's preview of one variant: moves, score change, new HARD. Nothing is applied."""
+        self._require_board()
+        if self._pending is not None:
+            raise self._pending_error("accept or reject the waiting commit first")
+        return {"session": self.sid, **self._assembly().variants().preview(args, actor)}
+
+    def variants_pick(self, args: Mapping[str, Any], actor: str, login: str | None = None) -> JsonDict:
+        """A person's pick: all moves of one variant as one transaction with the HARD gate."""
+        self._require_board()
+        if self._pending is not None:
+            raise self._pending_error("accept or reject the waiting commit first")
+        return {"session": self.sid, **self._assembly().variants().pick(args, actor, login)}
+
     def _assembly_doc_or_none(self) -> JsonDict | None:
         """The parsed plan file for the flow; a missing or broken file counts as no plan."""
         if self.assembly_plan_path() is None:

@@ -67,7 +67,7 @@ _log = logging.getLogger("copperlint.daemon.assembly")
 RECORD_WAIT_S: Final = 5.0
 """How long an accept waits for the lock before it leaves the plan record to the next write."""
 CHAT_ACTOR_PREFIX: Final = "agent:chat-"
-READ_KINDS: Final = ("summary", "plan", "cluster", "proposal", "ties", "tree")
+READ_KINDS: Final = ("summary", "plan", "cluster", "proposal", "ties", "tree", "variants")
 TIE_ROWS: Final = 60
 """Most tie rows on one page (the page also stops at ``PAGE_CHARS``)."""
 ERRORS_CHARS: Final = 3500
@@ -200,6 +200,7 @@ class AssemblyService:
         """The netlist graph of the plan check: ``(key, facts, graph)``."""
         self._tree: tuple[tuple[Any, ...], JsonDict, list[JsonDict]] | None = None
         """The tree built last (key, head, rows), for its further pages."""
+        self._variants: Any = None
 
     # ------------------------------------------------------------------ plumbing
 
@@ -211,6 +212,15 @@ class AssemblyService:
                     raise ServiceError("unavailable", "the session has no project folder for the plan file")
                 self._store = PlanStore(Path(path))
             return self._store
+
+    def variants(self) -> Any:
+        """The placement variants of this session (``daemon.variants.VariantService``)."""
+        with self._store_guard:
+            if self._variants is None:
+                from copperlint.daemon.variants import VariantService
+
+                self._variants = VariantService(self, self.s)
+            return self._variants
 
     def plan_doc(self) -> dict[str, Any] | None:
         """The last saved plan document (under the store's lock: never while the runner replaces it)."""
@@ -353,6 +363,8 @@ class AssemblyService:
                 return self.fill_card_packages(self._card(actor))
             if kind == "hand":
                 return self._hand_read(cluster, cursor, actor, compact=compact, ids=ids)
+            if kind == "variants":  # cluster = the scope, cursor = one variant (id or label) to show
+                return self.variants().read(cluster, cursor, None, compact=compact)
             if kind not in READ_KINDS:
                 raise ServiceError(
                     "invalid_arguments", f"kind must be card or one of {', '.join(READ_KINDS)}"

@@ -893,7 +893,9 @@ TOOLS: tuple[ToolDef, ...] = (
         "get_flow says found_placement: ignore, else improve (mode_reason). time_cap_s (default 120): the "
         "best so far is applied (time_capped). "
         "scope (refs, cluster ids or one cluster) places only those; slack plan keeps the plan's room. "
-        "Locked, held and routed parts stay.",
+        "Locked, held and routed parts stay. "
+        "variants n: n placement candidates (no scope or one cluster) for a person to compare and pick "
+        "in the window; nothing is applied; read them with get_assembly kind variants.",
         _in(
             {
                 "mode": {"enum": ["scratch", "improve", "readjust"]},
@@ -907,6 +909,7 @@ TOOLS: tuple[ToolDef, ...] = (
                     ]
                 },
                 "slack": {"enum": ["plan", "none"], "default": "plan"},
+                "variants": {"type": "integer", "minimum": 2, "maximum": 8},
                 "patterns": {
                     "enum": ["rigid", "off"],
                     "default": "rigid",
@@ -1278,11 +1281,22 @@ TOOLS = TOOLS + (
         "answers, at most 1.5 kB), summary, plan (clusters with label and first member refs, paged), "
         "cluster (members {ref, sid, tie, via, slack_mm}, paged; ids: full ids), proposal (the unwritten "
         "draft as plan rows, with a diff), ties (the proposer's schematic ties, paged), tree (plan and parts "
-        "as one tree, loose parts by sheet; works without a plan), hand (hand groups).",
+        "as one tree, loose parts by sheet; works without a plan), hand (hand groups), variants (placement "
+        "candidates: the rank table, then each one's moves, paged; cluster = a subcircuit's set).",
         _in(
             {
                 "kind": {
-                    "enum": ["card", "summary", "plan", "cluster", "proposal", "ties", "tree", "hand"],
+                    "enum": [
+                        "card",
+                        "summary",
+                        "plan",
+                        "cluster",
+                        "proposal",
+                        "ties",
+                        "tree",
+                        "hand",
+                        "variants",
+                    ],
                     "default": "card",
                 },
                 "cluster": ref("clusterId"),
