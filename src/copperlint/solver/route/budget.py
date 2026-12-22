@@ -10,11 +10,16 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Final
 
-__all__ = ["SHARES", "Budget", "Stage"]
+__all__ = ["LNS_CAP", "SHARES", "Budget", "Stage"]
 
 SHARES: Final = {"negotiate": 600, "legal": 500, "ripup": 800, "retry": 500, "joins": 1000}
 """Heuristic: share of the units left, in thousandths, that each stage takes (no source; recalibrated from
 benchmarks)."""
+
+
+LNS_CAP: Final = 1000
+"""Heuristic (no source): on an unlimited run the LNS stage may spend this many thousandths of the units the
+negotiate and legal stages spent (kernel params word 29; 0 = no cap). Bounded runs keep the share rule."""
 
 
 @dataclass(slots=True)

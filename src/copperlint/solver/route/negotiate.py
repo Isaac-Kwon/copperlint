@@ -27,7 +27,9 @@ each round raises ``hist`` along the ``nearest`` path of every open connection, 
 first in the order and redoes the legal pass (a net keeps its route when nothing earlier is on it); the
 result with the fewest open connections is the output; the rounds end at the first one that does not
 reduce them. With ``params[20] == 1`` the rounds are replaced by the large-neighbourhood search of ``lns.py``
-(seeded by ``params[21]``). With WARM stages 1 and 2 are skipped: the given routes are stamped in order.
+(seeded by ``params[21]``). On an unlimited run ``params[29]`` caps that stage at that many thousandths of the
+units the first two stages spent (0: no cap). With WARM stages 1 and 2 are skipped: the given routes are
+stamped in order.
 """
 
 from __future__ import annotations
@@ -79,7 +81,8 @@ def _v2_ok(p: list[int]) -> bool:
         and 1 <= p[10] <= 10_000_000
         and p[11] == 0
         and 0 <= p[12] <= _MAX_FACTOR
-        and not any(p[13:])
+        and 0 <= p[13] <= 10_000
+        and not any(p[14:])
     )
 
 
@@ -526,6 +529,10 @@ def _route(
         legal_pass(order_now, set())
     units_legal = stage.used
     next_stage(share_ripup)
+    # an unlimited run still bounds the LNS: params[29] / 1000 of what stages 1 and 2 spent
+    base = units_negotiate + units_legal
+    if mode == 0 and lns_on and warm is None and int(params[29]) > 0 and base > 0 and stage.cap < 0:
+        stage.cap = base * int(params[29]) // 1000
     open_count = sum(found.status != ROUTED for net in range(n_nets) for _pin, found in results[net])
     best = (open_count, list(results))
     lns = LnsStats()

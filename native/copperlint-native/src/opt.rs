@@ -54,6 +54,13 @@ impl Stage {
         self.used
     }
 
+    /// An unlimited stage becomes bounded at `cap` units; a bounded one keeps its cap.
+    pub fn cap_unlimited(&mut self, cap: i128) {
+        if self.cap < 0 {
+            self.cap = cap.clamp(0, i128::from(i64::MAX)) as i64;
+        }
+    }
+
     /// Spends `n` units. When they do not fit nothing is spent and the answer is false.
     pub fn spend(&mut self, n: i64) -> bool {
         let Some(total) = self.used.checked_add(n) else { return false };
@@ -102,6 +109,15 @@ mod tests {
         s2.spend(10);
         b2.give_back(&s2);
         assert_eq!(b2.left(), 90);
+    }
+
+    #[test]
+    fn an_unlimited_stage_takes_a_cap_once() {
+        let mut s = Budget::new(-1).split(800);
+        s.cap_unlimited(10);
+        assert!(s.spend(10) && s.exhausted() && !s.spend(1));
+        s.cap_unlimited(99);
+        assert_eq!(s.cap(), 10);
     }
 
     #[test]

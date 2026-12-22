@@ -17,7 +17,7 @@ from copperlint.copper.kernels import idist
 from copperlint.copper.values import PadRef
 from copperlint.core.model import BoardStatic, Placement, Track, Via
 from copperlint.solver.route import maze
-from copperlint.solver.route.budget import SHARES, Budget, Stage
+from copperlint.solver.route.budget import LNS_CAP, SHARES, Budget, Stage
 from copperlint.solver.route.cleanup import Seg, chamfer, drop_dangling, merge_edges
 from copperlint.solver.route.grid import Grid, Pt
 from copperlint.solver.route.key import Key
@@ -202,7 +202,7 @@ class Session:
             on = int(self.lns and not mode)
             seed = self.seed % (1 << 64)
             seed = seed - (1 << 64) if seed >= 1 << 63 else seed
-            params += [2, *cuts, on, seed, 4, 64, 65536, 15, 10_000, 0, 0, 0, 0, 0]
+            params += [2, *cuts, on, seed, 4, 64, 65536, 15, 10_000, 0, 0, LNS_CAP, 0, 0]
         args = (
             self.grid.nx,
             self.grid.ny,

@@ -94,6 +94,9 @@ struct Params {
     lns_t0: i64,
     lns_cool: i64,
     lns_max_steps: i64,
+    /// Cap of the rip-up / LNS stage on an unlimited run, in thousandths of the units the negotiate and legal
+    /// stages spent (0: no cap).
+    lns_cap: i64,
     /// v2 entry: negotiation ends when its share is spent (the v1 entry runs on, as it always did).
     stop_negotiate: bool,
 }
@@ -122,7 +125,8 @@ fn params(p: &[i64], v2: bool) -> Option<Params> {
         && (1..=10_000_000).contains(&extra[10])
         && extra[11] == 0
         && (0..=MAX_FACTOR).contains(&extra[12])
-        && extra[13..].iter().all(|&v| v == 0);
+        && (0..=10_000).contains(&extra[13])
+        && extra[14..].iter().all(|&v| v == 0);
     if !shares_ok || !rest_ok {
         return None;
     }
@@ -162,6 +166,7 @@ fn params(p: &[i64], v2: bool) -> Option<Params> {
         lns_t0: extra[8],
         lns_cool: extra[9],
         lns_max_steps: extra[10],
+        lns_cap: extra[13],
         stop_negotiate: v2,
     })
 }
@@ -1259,6 +1264,11 @@ impl<'a> Router<'a> {
         units[1] = self.stage.used();
 
         self.next_stage(&mut budget, self.p.share_ripup);
+        // an unlimited run still bounds the LNS: r / 1000 of what stages 1 and 2 spent (warm rounds spent none)
+        let base = units[0] + units[1];
+        if self.p.mode == 0 && self.p.lns && aux.warm.is_none() && self.p.lns_cap > 0 && base > 0 {
+            self.stage.cap_unlimited(i128::from(base) * i128::from(self.p.lns_cap) / 1000);
+        }
         let open = |r: &[Conns]| r.iter().flatten().filter(|(_, f)| f.status != ROUTED).count();
         let mut best_open = open(&results);
         let mut best = results.clone();
