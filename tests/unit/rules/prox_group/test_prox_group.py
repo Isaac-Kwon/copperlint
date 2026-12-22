@@ -7,7 +7,7 @@ import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 from perturb import rotate90, translate
-from soft_board_builder import MM, Part, build, check_deltas, move_of, placed, run
+from soft_board_builder import MM, Part, build, check_deltas, move_of, placed, prepared, run
 
 import copperlint.rules.builtin  # noqa: F401
 from copperlint.core.model import Routing
@@ -190,3 +190,51 @@ def test_smoke_committed_boards(name: str) -> None:
     first, _ = run(RULE, res.static, res.placement, res.routing, intent=intent)
     again, _ = run(RULE, res.static, res.placement, res.routing, intent=intent)
     assert first == again
+
+
+def test_shaping_pulls_a_group_inside_its_limit_and_is_never_reported() -> None:
+    # two 2 x 2 mm parts 4 mm apart: hull 6 x 2 = 12 mm2 on a baseline of 8 mm2, inside every limit used here
+    static, pl = two(4 * MM)
+    closer = move_of(pl, 1, x=3 * MM)
+    intent = group(["U1", "C1"])
+    assert run(RULE, static, pl, intent=intent)[0] == []
+    state = prepared(RULE, static, pl, intent=intent)
+    assert RULE.delta_cost(state, closer).soft == 0.0  # the reported cost stays 0 under the limit
+    assert RULE.shaping(state, closer) < 0.0  # packing tighter lowers the solver term
+
+
+def test_shaping_is_stronger_for_a_smaller_group_limit() -> None:
+    static, pl = two(4 * MM)
+    closer = move_of(pl, 1, x=3 * MM)
+
+    def drop(ratio: float) -> float:
+        lim = {
+            "id": "L1", "rule": "PROX-GROUP", "param": "max_spread_ratio", "value": ratio,
+            "on": {"group": "groups/G1"}, "provenance": {"by": "human"}, "status": "approved",
+        }  # fmt: skip
+        intent = {**group(["U1", "C1"]), "limits": [lim]}
+        return RULE.shaping(prepared(RULE, static, pl, intent=intent), closer)
+
+    assert drop(1.6) < drop(3.0) < drop(8.0) < 0.0
+
+
+def test_shaping_stops_at_the_limit() -> None:
+    # beyond the limit only the reported cost moves; the shaping term is flat there
+    static, pl = two(40 * MM)
+    state = prepared(RULE, static, pl, intent=group(["U1", "C1"]))
+    assert RULE.shaping(state, move_of(pl, 1, x=30 * MM)) == 0.0
+    assert RULE.delta_cost(state, move_of(pl, 1, x=30 * MM)).soft < 0.0
+
+
+def test_shaping_total_equals_sum_of_shaping_deltas() -> None:
+    static, pl, _ = build([Part(f"P{i}", at=(i * 3 * MM, 0), half=HALF) for i in range(4)])
+    intent = group(["P0", "P1", "P2", "P3"])
+    moves = [move_of(pl, 3, x=5 * MM), move_of(pl, 0, y=4 * MM), move_of(pl, 2, x=-7 * MM, y=MM)]
+    state = prepared(RULE, static, pl, intent=intent, weight=3.0)
+    total = RULE.shaping_total(state)
+    cur = pl
+    for mv in moves:
+        total += RULE.shaping(state, mv)
+        state = RULE.apply(state, mv)
+        cur = placed(cur, mv)
+    assert abs(total - RULE.shaping_total(prepared(RULE, static, cur, intent=intent, weight=3.0))) < 1e-9

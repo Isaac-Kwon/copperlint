@@ -4,6 +4,14 @@ User-facing changes per release.
 
 ## Unreleased
 
+### Placer pull, route hashes and fanout nets
+
+- Assembly: a layout copy that is already staged no longer holds its ancestors back in the walk.
+- Routing: a plane net left open because it has no zone now reports one unrouted row per connection, not per pad. On a plane made of your own zone, a fanout via stays inside that net's zone when it has one zone on the layer.
+- PROX-GROUP now gives the placer a below-limit gradient, so `max_spread_ratio` of a group (default 8, planner groups 2.5, per-group limits) pulls its members together even while the group is inside the limit; a smaller ratio pulls harder. Lint reports are unchanged.
+- Route results record the hashes of the project rules and the fab profile, and the KiCad version of a refill, so two runs that differ in those inputs no longer look identical; a committed route golden guards the body on every OS.
+- A four-layer example intent file is added.
+
 ### Variant copies, stage memo and four-layer planes
 
 - Assembly: a copied cluster layout turns and mirrors as one rigid body, and a parent group waits for a waiting child group before it is placed.

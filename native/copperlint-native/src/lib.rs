@@ -10,6 +10,7 @@ pub mod geom;
 pub mod hungarian;
 pub mod opt;
 pub mod ring;
+pub mod rng;
 pub mod route;
 pub mod scan;
 pub mod score;
