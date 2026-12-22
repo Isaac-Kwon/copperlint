@@ -1,0 +1,22 @@
+{
+  "by_rule": null,
+  "rule": "PART-CROSS",
+  "ruleset_entry": {
+    "needs": [
+      "tracks"
+    ],
+    "params": {
+      "max_crossings": {
+        "source": "(heuristic) crossings in the windows one net may make per partition: in and out once; more crossings mean more return-current loops across the boundary",
+        "value": 2
+      }
+    },
+    "priority": "P1",
+    "reason": "no approved analog or digital partition in the intent",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 9.0
+  },
+  "violations": []
+}
