@@ -193,8 +193,9 @@ def _gap_board() -> tuple[Any, Any, dict[str, Any]]:
     return static, pl, intent
 
 
-def _route_gap(order: str) -> RouteResult:
+def _route_gap(order: str, extra: dict[str, Any] | None = None) -> RouteResult:
     static, pl, intent = _gap_board()
+    intent = {**intent, **(extra or {})}
     static = replace(static, stackup=stackup(("F.Cu", "B.Cu")))
     pl = replace(pl, outline=Outline(rect(20 * MM, 20 * MM)))
     options = RouteOptions(zones="wall", yield_by_speed=order, layers=("F.Cu",))
@@ -325,3 +326,35 @@ def test_a_walled_net_left_open_is_routed_once_more_without_its_zones(
     assert rows[0]["unzoned"] == 1 and rows[0]["yielded"] == 0
     off = _route_gap("off")
     assert off.key.open == 1, "yield off: no reroute without zones, S1 stays open"
+    assert not any("never gives way" in n for n in r.notes), "S1 may give way: no note"
+
+
+def test_a_net_that_never_gives_way_routed_through_its_wall_gets_a_note(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """S1 is a sensor chain net (yield rank 0) left open by every zoned call: the reroute without zones still
+    routes it through its wall, and the route notes say that a net that never gives way had no way round."""
+    original = commit_module.Session.run
+
+    def run(self: Any, indices: Any, mode: int, stage: Any = None, **kw: Any) -> Any:
+        out = original(self, indices, mode, stage, **kw)
+        if not kw.get("zoned", True):
+            return out
+        for i, (_pins, conns) in zip(indices, out, strict=True):
+            if self.nets[i].plan.name == "S1":
+                conns[:] = [replace(c, status=maze.NO_PATH, path=()) for c in conns]
+        return out
+
+    monkeypatch.setattr(commit_module.Session, "run", run)
+    chain = {"provenance": {"by": "human"}, "status": "approved", "id": "SC", "p": "S1", "n": "S1"}
+    r = _route_gap("analog_first", {"sensor_chains": [chain]})
+    assert [(net, cause) for net, _, cause in r.relaxed] == [("S2", "yield"), ("S1", "unzoned")], (
+        "the clock gives way in the gap; S1 is routed without zones"
+    )
+    assert r.partition_zones is not None
+    rows = partition_zones_json(r.partition_zones, r.relaxed)["per_net"]
+    assert [(row["net"], row["rank"], row["factor"]) for row in rows] == [("S1", 0, 500), ("S2", 3, 1000)]
+    assert [n for n in r.notes if "never gives way" in n] == [
+        "zones: S1 never gives way (yield rank 0) but had no way round: routed through its wall in ANA1 "
+        "(cause unzoned)"
+    ]

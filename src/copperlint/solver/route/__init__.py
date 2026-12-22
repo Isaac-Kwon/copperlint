@@ -54,7 +54,14 @@ from copperlint.solver.route.obstacles import BLOCKED, RuleClass, rasterise, ste
 from copperlint.solver.route.plan import POUR, PlanNet, RouteOptions, RoutingPlan, make_plan
 from copperlint.solver.route.planes import PlaneMap, PlaneRow
 from copperlint.solver.route.tree import Group, pin_of, prim_order
-from copperlint.solver.route.zones import YIELD_STALL, ZonePlan, build_zones, quiet_first, yield_permille
+from copperlint.solver.route.zones import (
+    YIELD_KEEPS,
+    YIELD_STALL,
+    ZonePlan,
+    build_zones,
+    quiet_first,
+    yield_permille,
+)
 from copperlint.solver.wire import Obstacles, WireRules
 
 KERNEL_VERSION: Final = 0
@@ -668,6 +675,17 @@ def route_board(
         for rank, name in enumerate(("quiet", "slow", "medium", "fast")):
             zone_costs[f"yield_{name}_permille"] = yield_permille(order, rank)
         zone_costs["yield_stall"] = YIELD_STALL
+        # a net that never gives way can still be routed through its walls when it has no way round at all
+        # (the relaxed retry, the reroute without zones): say so
+        names = [nz.net for nz in zone_plan.nets]
+        factor = dict(zip(names, zone_plan.yields, strict=True))
+        rank = dict(zip(names, zone_plan.ranks, strict=True))
+        for net, zone, cause in session.relaxed if session is not None else ():
+            if factor.get(net, YIELD_KEEPS) < YIELD_KEEPS:
+                notes.append(
+                    f"zones: {net} never gives way (yield rank {rank[net]}) but had no way round: routed "
+                    f"through its wall in {zone} (cause {cause})"
+                )
     return RouteResult(
         tuple(sorted(results, key=lambda r: r.name)),
         tuple(tracks),

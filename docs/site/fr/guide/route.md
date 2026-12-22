@@ -1,5 +1,5 @@
 ---
-translates: dec3e3ee2c04
+translates: 4296d1bd284b
 ---
 
 # Router une copie
@@ -121,7 +121,9 @@ Là où les zones laissent encore deux nets vouloir les mêmes cellules, `--yiel
 - `slower` : le net calme cède d'abord ; les nets rapides jamais.
 - `off` : aucun n'est privilégié.
 
-Un net qui ne cède jamais n'est jamais routé à travers ses murs pour un autre net. Ailleurs il est privilégié, sans
+Un net qui ne cède jamais n'est jamais choisi pour céder ses murs à un autre net. S'il n'a aucun détour, la
+nouvelle recherche assouplie ou le routage sans zones le fait quand même passer à travers ses murs, et les notes du
+routage le disent. Ailleurs il est privilégié, sans
 que le chemin le plus court lui soit promis : une cellule partagée lui coûte moins qu'aux autres, une ronde de
 rip-up le route avant les nets en échec qui peuvent céder, et s'il reste ouvert la recherche le prend en premier.
 Quand l'autre net n'a pas de détour, il peut quand même bouger. Les nets sont validés dans l'ordre du plan ; le
@@ -129,7 +131,8 @@ paramètre de routage `yield_commit_order: quiet_first` valide d'abord, dans leu
 jamais.
 
 Avec `--zones wall`, quand les cellules surutilisées cessent de diminuer, un net muré qui peut céder et dont le
-chemin occupe une des cellules qui restent surutilisées est routé à travers ses murs (celui placé en tête de l'ordre ; à égalité, le plus
+chemin a occupé des cellules surutilisées sur son mur ou à côté pendant plus de trois itérations de suite est routé
+à travers ses murs (celui placé en tête de l'ordre ; à égalité, le plus
 tardif dans le plan). Un net muré resté avec une connexion ouverte est routé une fois de plus sans ses zones. Le
 résultat liste ces connexions sous `partition_zones.relaxed` avec la cause `yield` ou `unzoned`, et
 `partition_zones.per_net` les compte par net avec le rang du net, son facteur et la raison de ce rang ;
