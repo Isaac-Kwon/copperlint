@@ -1,5 +1,5 @@
 ---
-translates: d59f5b4da344
+translates: b73bd58b32a7
 ---
 
 # KI-Chat im Fenster
@@ -138,10 +138,10 @@ dessen, was die Rolle darf. Die Stufen-Werkzeugsätze sind die [Profile](daemon-
 
 | Rolle | Stufen-Werkzeuge an | Stufen-Werkzeuge aus |
 | --- | --- | --- |
-| Placer | 14 Werkzeuge (`placer`) | 14 Werkzeuge |
+| Placer | 15 Werkzeuge (`placer`) | 15 Werkzeuge |
 | Planner | 15 Werkzeuge (`planner`: keine Vorschau) | 16 Werkzeuge |
 | Assembler | 6 Werkzeuge (`assembly`) | 6 Werkzeuge |
-| Flow | die Werkzeuge der aktuellen Ablaufstufe des Boards: 17 bei einer Planner- oder Placer-Stufe, 20 bei assemble | 25 Werkzeuge |
+| Flow | die Werkzeuge der aktuellen Ablaufstufe des Boards: 17 bei einer Planner-Stufe, 19 bei einer Placer-Stufe, 20 bei assemble | 26 Werkzeuge |
 | Ask only | 8 Werkzeuge (keine Stufe) | 8 Werkzeuge |
 
 Die Rolle Flow folgt dem Board: Ist eine Stufe erledigt, bietet die nächste Anfrage an das Modell die Werkzeuge der nächsten

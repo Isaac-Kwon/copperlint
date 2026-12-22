@@ -66,8 +66,13 @@ def test_writes_only_the_copy_and_the_result(src: Path, tmp_path: Path) -> None:
     assert len(back.routing.tracks) == b["counts"]["tracks"]
     assert len(back.routing.vias) == b["counts"]["vias"]
 
-    again = route_file(src, out_dir / "b.kicad_pcb")
+    # the same input routed again to the same file name in another folder gives the same bytes (the body
+    # records the output names, so the second run keeps the name)
+    other = tmp_path / "out2"
+    other.mkdir()
+    again = route_file(src, other / "a.kicad_pcb")
     assert again.text == res.text
+    assert again.result["body"] == res.result["body"]
     assert again.result["envelope"]["body_hash"] == res.result["envelope"]["body_hash"]
 
 

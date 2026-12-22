@@ -1,5 +1,5 @@
 ---
-translates: d59f5b4da344
+translates: b73bd58b32a7
 ---
 
 # Chat IA nella finestra
@@ -141,10 +141,10 @@ del server MCP.
 
 | Ruolo | Strumenti per fase attivi | Strumenti per fase disattivati |
 | --- | --- | --- |
-| Placer | 14 strumenti (`placer`) | 14 strumenti |
+| Placer | 15 strumenti (`placer`) | 15 strumenti |
 | Planner | 15 strumenti (`planner`: senza anteprima) | 16 strumenti |
 | Assembler | 6 strumenti (`assembly`) | 6 strumenti |
-| Flow | gli strumenti della fase corrente del flusso della scheda: 17 in una fase planner o placer, 20 in assemble | 25 strumenti |
+| Flow | gli strumenti della fase corrente del flusso della scheda: 17 in una fase planner, 19 in una fase placer, 20 in assemble | 26 strumenti |
 | Ask only | 8 strumenti (nessuna fase) | 8 strumenti |
 
 Il ruolo Flow segue la scheda: quando una fase è finita, la richiesta successiva al modello offre gli strumenti della fase

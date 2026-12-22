@@ -114,7 +114,9 @@ def test_rotations_hook_sets_the_quarter_order(tmp_path: Path) -> None:
     assert plain._quarters(c) == (0, 1, 2, 3)
     _, asm = _asm(tmp_path, "r1", hooks=StrategyHooks(rotations=lambda cl: (2, 0)))
     assert asm._quarters(c) == (2, 0)
-    for bad in ((), (1, 1), (0, 5), (4,)):
+    # an answer with any entry that is not a distinct quarter 0..3 is refused whole (never trimmed to its
+    # good entries: (0, 5) is not (0,))
+    for bad in ((), (1, 1), (0, 5), (4,), (2, -1), (0, 2, 9)):
         _, a = _asm(tmp_path, f"r{len(bad)}{sum(bad)}", hooks=StrategyHooks(rotations=lambda cl, b=bad: b))
         assert a._quarters(c) == (0, 1, 2, 3)
 

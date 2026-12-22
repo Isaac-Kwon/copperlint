@@ -30,8 +30,9 @@ def test_a_board_zone_plane_keeps_the_via_in_its_own_zone() -> None:
     (net,) = _call([_zone("GND", 0, 20_000_000), _zone("VCC", 30_000_000, 40_000_000)])
     assert net.region is not None
     assert len(net.exclude) == 1  # the other net's zone is still kept out
-    inside = (10_000_000, 5_000_000)
-    assert net.region.contains(inside) < 0
+    # Ring.contains: 1 inside, -1 outside; the region is the net's own zone, not the other net's
+    assert net.region.contains((10_000_000, 5_000_000)) > 0
+    assert net.region.contains((35_000_000, 5_000_000)) < 0
 
 
 def test_two_own_zones_on_the_layer_give_no_region() -> None:

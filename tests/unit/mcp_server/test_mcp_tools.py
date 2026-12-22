@@ -39,6 +39,7 @@ def valid_calls(env: Env, client: McpClient) -> dict[str, dict[str, Any]]:
         "get_components": {"refs": ["U1"]},
         "get_facts": {"kinds": ["board"]},
         "get_pins": {"ref": "D3"},
+        "get_placement_map": {"ref": "U1", "best": 2},
         "get_board_digest": {"pins": False},
         "get_project_docs": {},
         "get_netgraph": {"view": "summary"},
@@ -80,6 +81,7 @@ INVALID: dict[str, dict[str, Any]] = {
     "get_components": {"refs": "C1"},
     "get_facts": {"kinds": [1]},
     "get_pins": {"ref": "U1", "net": "x"},
+    "get_placement_map": {"ref": "U1", "pitch_mm": 0.3},
     "get_board_digest": {"pins": "yes"},
     "get_project_docs": {"path": ""},
     "get_netgraph": {"view": "nope"},
@@ -123,7 +125,7 @@ def test_every_operation_valid_and_invalid_under_its_tool_and_its_old_name(
     env.board.overlay_layer = "User.1"
     env.board.mode = "live"  # select_in_kicad needs live
     calls = valid_calls(env, c)
-    assert set(calls) == set(schemas.OP_NAMES) == set(INVALID) and len(calls) == 33
+    assert set(calls) == set(schemas.OP_NAMES) == set(INVALID) and len(calls) == 34
     assert set(schemas.ALIASES) <= set(schemas.OP_NAMES)
     assert set(schemas.TOOL_NAMES) - set(schemas.OP_NAMES) == {"transaction", "overlays"}
     assert len(schemas.TOOL_NAMES) == 28 and not set(schemas.TOOL_NAMES) & set(schemas.ALIASES)

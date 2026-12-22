@@ -244,12 +244,14 @@ def placement_map(
 ) -> PlacementMap:
     """Build the map for ``req.row``. ``ev`` is not changed. ``locked`` (and a row locked in the placement)
     is refused. ``outline_box`` is the board outline's bounding box in the KiCad frame, or ``None``."""
-    if locked or bool(ev.base.locked[req.row]):
+    if locked:
         raise ValueError("locked")
     if not (ev.loop_only and not ev.lazy and ev.track_shape):
         raise ValueError("evaluator must be built with loop_only=True, lazy=False, shaping=True")
-    if not 0 <= req.row < ev.n:
+    if not 0 <= req.row < ev.n:  # before any read of the row: a negative row would index another part
         raise ValueError(f"row {req.row} out of range")
+    if bool(ev.base.locked[req.row]):
+        raise ValueError("locked")
     if req.pitch_nm not in MAP_PITCHES_NM:
         raise ValueError(f"pitch must be one of {MAP_PITCHES_NM}")
     if not _MIN_RADIUS_NM <= req.radius_nm <= _MAX_RADIUS_NM:

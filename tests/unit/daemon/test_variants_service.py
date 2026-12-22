@@ -95,8 +95,9 @@ class FakeSession:
         )
         pl = SimpleNamespace(locked=np.array([False, False]))
         return SimpleNamespace(
-            state_hash=self.state, intent={}, fab={}, static=static, placement=pl, frozen=frozenset()
-        )
+            state_hash=self.state, intent={}, fab={}, static=static, placement=pl, frozen=frozenset(),
+            parked=frozenset(), ruleset=None,
+        )  # fmt: skip
 
     def preview_poses(self, poses: Any, expected: str) -> dict[str, Any]:
         before, after = 0, 1 if self.hard_rises else 0
@@ -248,7 +249,7 @@ def test_reads_show_the_table_stale_flag_and_paged_moves(svc: dv.VariantService)
     svc.s.state = "sha256:moved"  # type: ignore[attr-defined]
     stale = svc.read(None, None, None, compact=True)
     assert stale["body"]["stale"] is True and stale["body"]["reason"] == "state"
-    assert code(svc.read, None, "va-ffffffffff", None).code == "unknown_variant"  # type: ignore[arg-type]
+    assert code(lambda: svc.read(None, "va-ffffffffff", None, compact=True)).code == "unknown_variant"
 
 
 def test_a_scope_without_a_set_is_none(svc: dv.VariantService) -> None:
@@ -430,8 +431,8 @@ def test_variant_routes_and_their_auth() -> None:
     by = {(r.method, r.pattern.pattern): r.auth for r in api.ROUTES if "/variants" in r.pattern.pattern}
     writes = [k for k, a in by.items() if k[0] == "POST"]
     assert len(writes) == 4 and all(by[k] == "window" for k in writes)
-    reads = [k for k in by if k[0] == "GET"]
-    assert len(reads) == 2 and all(by[k] == "api" for k in reads)
+    reads = [k for k in by if k[0] == "GET"]  # the table, a candidate's route document, its picture
+    assert len(reads) == 3 and all(by[k] == "api" for k in reads)
     assert "variants" in api.ASM_KINDS
 
 
@@ -603,7 +604,8 @@ def test_build_set_writes_the_route_note_when_the_board_copy_fails(
               "util_permille": [1]},
         open=0, connections=4, expansions=1, pitch_nm=1_000_000, budget=10,
     )  # fmt: skip
-    monkeypatch.setattr(dv, "lint", lambda *a, **k: {"body": {"summary": {}}})
+    summary = {"hard": 0, "hard_magnitude": 0.0, "soft_cost": 0.0, "by_rule": {}}  # a lint summary
+    monkeypatch.setattr(dv, "lint", lambda *a, **k: {"body": {"summary": summary}})
     monkeypatch.setattr(dv, "coarse_preview", lambda *a, **k: cp)
     monkeypatch.setattr(dv, "spread_ratio", lambda *a, **k: 0.1)
     monkeypatch.setattr(dv, "hpwl_mm", lambda *a, **k: 3.0)
@@ -611,8 +613,8 @@ def test_build_set_writes_the_route_note_when_the_board_copy_fails(
     result = dv.RunResult(run, OK, "ready", moves={"a": (1_000_000, 2_000_000, 90_000)}, final=object())  # type: ignore[arg-type]
     snap = svc.s.assembly_snapshot()
     snap.routing, snap.facts = None, None
-    req = vplan.Request(n=1, route_top_k=1)
-    request = {"n": 1, "strategies": [], "route_top_k": 1, "seed": 0, "mode": None}
+    req = vplan.Request(n=2, route_top_k=1)  # a set asks for 2..8 candidates
+    request = {"n": 2, "strategies": [], "route_top_k": 1, "seed": 0, "mode": None}
     svc.build_set(snap, BASE, "board", SET, request, req, [result], lambda: False)
     folder = tmp_path / "variants" / SET
     doc = vm.loads((folder / f"{OK}.route.json").read_text(encoding="utf-8"))

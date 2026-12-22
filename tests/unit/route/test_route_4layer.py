@@ -85,7 +85,7 @@ def test_two_layer_board_has_no_planes_and_no_fanout() -> None:
     )
     static, pl, rt = spec.build()
     res = route_board(static, pl, rt, {}, {}, FACTS, WireRules(), RouteOptions(iterations=2, budget=500_000))
-    assert res.planes == () and res.fanout_ids == frozenset() and res.fanout_pads == frozenset()
+    assert res.planes == () and res.fanout_ids == frozenset() and dict(res.fanout_pads) == {}
     assert all(n.fanout_vias == 0 for n in res.nets)
 
 
