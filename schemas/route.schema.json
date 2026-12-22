@@ -240,12 +240,13 @@
                 "required": ["id", "kind", "cells", "gate_cells", "window_cells", "layer_mask"],
                 "additionalProperties": false,
                 "properties": {
-                  "id": {"type": "string", "description": "Partition id, or `body:<part key>`."},
+                  "id": {"type": "string", "description": "Partition id, `<partition id>:outline` (a split ground crossed on its pour's outline), `<partition id>:unzoned` (the closed band an analog partition holds against digital nets of parts outside every partition), or `body:<part key>`."},
                   "kind": {"enum": ["partition", "body"]},
                   "cells": {"$ref": "#/$defs/count"},
                   "gate_cells": {"$ref": "#/$defs/count"},
                   "window_cells": {"$ref": "#/$defs/count"},
-                  "layer_mask": {"description": "Grid layers the zone is on (bit per track layer).", "type": "integer", "minimum": 0}
+                  "layer_mask": {"description": "Grid layers the zone is on (bit per track layer).", "type": "integer", "minimum": 0},
+                  "role": {"description": "`inside` (the partition's PART-AD region, or a body zone), `outline` (the pour's outline of a split ground, crossing only) or `unzoned` (no window, crossing only). Absent in bodies written before it existed.", "enum": ["inside", "outline", "unzoned"]}
                 }
               }
             },
@@ -263,7 +264,7 @@
             "walled_pairs": {"$ref": "#/$defs/count"},
             "priced_pairs": {"$ref": "#/$defs/count"},
             "cost_only": {
-              "description": "(net, zone) pairs priced instead of walled, and why: `pin_inside` (a pad of the net lies in the walled cells), `no_window` (a crossing net and a zone with no crossing window), `speed` (below `zone_wall_min_speed`), `net_limit` (the net has a limit of its own).",
+              "description": "(net, zone) pairs priced instead of walled, and why: `pin_inside` (a pad of the net lies in the walled cells), `no_window` (a crossing net and a zone with no crossing window), `speed` (below `zone_wall_min_speed`), `net_limit` (the net has an allowance of its own under a body zone).",
               "type": "array",
               "items": {
                 "type": "object",

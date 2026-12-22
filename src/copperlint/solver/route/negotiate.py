@@ -70,7 +70,7 @@ stamped in order.
 from __future__ import annotations
 
 from collections.abc import Collection, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Final
 
 import numpy as np
@@ -204,6 +204,7 @@ _TAG_FORCE: Final = 2
 _TAG_ZONES: Final = 4
 _TAG_YIELD: Final = 5
 _TAG_REFS: Final = 6
+_TAG_CROSS: Final = 7
 YIELD_MIN: Final = 250
 YIELD_MAX: Final = 4000
 """Bounds of a net's yield factor in thousandths (aux tag 5)."""
@@ -248,6 +249,10 @@ class _Zones:
     cells: ZoneCells
     zone: tuple[_ZoneCost, ...]
     nets: tuple[_NetZones, ...]
+    zon: tuple[int, ...] = ()
+    """Per cell the zones whose outline holds its centre (``CROSS``); empty without the section."""
+    fold: tuple[int, ...] = ()
+    """Per zone the fold length in nm (``CROSS``); empty without the section (nothing folds)."""
 
 
 def _parse_zones(body: list[int], n: int, nl: int, n_nets: int) -> _Zones | None:
@@ -321,6 +326,39 @@ def _parse_zones(body: list[int], n: int, nl: int, n_nets: int) -> _Zones | None
     if at != len(body):
         return None
     return _Zones(ZoneCells(zin, zgate, zwin, lmask, mult, pitch), tuple(zone), tuple(nets))
+
+
+def _parse_cross(body: list[int], n: int, zones: _Zones | None) -> _Zones | None:
+    """``[per zone of the ZONES section (fold_nm, n_on, (start, len) * n_on)]``: per zone the length below
+    which a run between two places on the outline folds, and the cells on its outline (never one of its
+    interior cells). Needs the ZONES section. None: malformed."""
+    if zones is None:
+        return None
+    zon = [0] * n
+    fold: list[int] = []
+    at = 0
+    for zi in range(len(zones.zone)):
+        if at + 2 > len(body):
+            return None
+        f, count = body[at], body[at + 1]
+        at += 2
+        if not 0 <= f <= LIM or count < 0 or at + 2 * count > len(body):
+            return None
+        end = 0
+        for _ in range(count):
+            start, length = body[at], body[at + 1]
+            at += 2
+            if start < end or length < 1 or start + length > n:
+                return None
+            for c in range(start, start + length):
+                if zones.cells.zin[c] >> zi & 1:
+                    return None
+                zon[c] |= 1 << zi
+            end = start + length
+        fold.append(f)
+    if at != len(body):
+        return None
+    return replace(zones, zon=tuple(zon), fold=tuple(fold))
 
 
 def _bits(m: int) -> list[int]:
@@ -440,7 +478,8 @@ def _parse_aux(
 
     WARM: per net ``[net, n_conn, per conn: pin, status, n, (layer, cell) * n]``, the routes of an earlier
     round (every step a unit move on one layer or a via on one cell). FORCE: ascending net indices. ZONES:
-    see ``_parse_zones``. NET_YIELD: see ``_parse_yields``. REFS: see ``_parse_refs``. None: malformed."""
+    see ``_parse_zones``. NET_YIELD: see ``_parse_yields``. REFS: see ``_parse_refs``. CROSS: see
+    ``_parse_cross`` (after ZONES). None: malformed."""
     data: list[int] = aux.tolist()
     n_nets = len(net_meta)
     warm: _Warm | None = None
@@ -515,6 +554,10 @@ def _parse_aux(
         elif tag == _TAG_REFS:
             refs = _parse_refs(body, n, nl, n_nets)
             if refs is None:
+                return None
+        elif tag == _TAG_CROSS:
+            zones = _parse_cross(body, n, zones)
+            if zones is None:
                 return None
         else:
             return None
@@ -1116,6 +1159,83 @@ def _ref_soft(refs: _Refs, net: int, conns: list[_Conn], nx: int, n: int, orth: 
     return min(total, LIM)
 
 
+def _crossings(zones: _Zones, zi: int, path: Sequence[int], nx: int, n: int, orth: int, diag: int) -> int:
+    """F14's count of one path on zone ``zi``: the places where the path crosses the zone's outline outside
+    its windows, as the crossing rule reads copper. Each cell is inside (the zone's interior), on the outline
+    (``CROSS``) or outside. A run is a stretch of moves on one side; a place is where two runs meet: a move
+    from inside to outside, or the cells on the outline between them. A run between two places whose length
+    (its moves, in nm) is below the zone's fold length is no excursion: its two places are one. A place is a
+    crossing when the runs on its two sides lie on different sides, and it is not counted when a cell of it,
+    of a folded run in it, or next to it lies in the zone's window cells. Vias leave the cell; a move on a
+    layer without the zone starts the path anew after it."""
+    z = zones.cells
+    bit = 1 << zi
+    fold = zones.fold[zi] if zones.fold else 0
+    zon = zones.zon
+    count = 0
+    tokens: list[list[int]] = []
+    """``[is_run, side, length, windowed]``; a place has side 0."""
+    last = -1
+
+    def cls(c: int) -> int:
+        if z.zin[c] & bit:
+            return 1
+        return 0 if zon and zon[c] & bit else -1
+
+    def win(c: int) -> int:
+        return 1 if z.zwin[c] & bit else 0
+
+    def close() -> int:
+        found = 0
+        g_open, g_from, g_win, side = False, 0, 0, 0
+        m = len(tokens)
+        for k, (is_run, t_side, length, t_win) in enumerate(tokens):
+            if is_run:
+                if 0 < k < m - 1:
+                    x = f10([length], z.pitch)
+                    if x is not None and x < fold:
+                        g_win |= t_win
+                        continue
+                if g_open:
+                    if g_from and g_from != t_side and not g_win:
+                        found += 1
+                    g_open = False
+                side = t_side
+            elif g_open:
+                g_win |= t_win
+            else:
+                g_open, g_from, g_win = True, side, t_win
+        tokens.clear()
+        return found
+
+    for a, b in zip(path, path[1:], strict=False):
+        if a // n != b // n:
+            continue
+        ca, cb = a % n, b % n
+        if not z.lmask[a // n] & bit:
+            continue
+        if ca != last:
+            count += close()
+            k0 = cls(ca)
+            tokens.append([1 if k0 else 0, k0, 0, win(ca)])
+        ka, kb = cls(ca), cls(cb)
+        cur = tokens[-1]
+        if ka == kb:
+            if ka:
+                cur[2] += diag if ca % nx != cb % nx and ca // nx != cb // nx else orth
+            cur[3] |= win(cb)
+        elif ka and not kb:
+            tokens.append([0, 0, 0, win(ca) | win(cb)])
+        elif not ka:
+            cur[3] |= win(cb)
+            tokens.append([1, kb, 0, win(cb)])
+        else:
+            tokens.append([0, 0, 0, win(ca) | win(cb)])
+            tokens.append([1, kb, 0, win(cb)])
+        last = cb
+    return count + close()
+
+
 def _zone_soft(zones: _Zones, net: int, conns: list[_Conn], nx: int, n: int, orth: int, diag: int) -> int:
     """The zone part of a net's ``soft``: per zone the net is foreign to, F13 (a body zone F3) on its routed
     moves into the zone's interior, or its pad-tree cost while a connection is open; per zone it crosses, F14
@@ -1138,8 +1258,8 @@ def _zone_soft(zones: _Zones, net: int, conns: list[_Conn], nx: int, n: int, ort
             step = diag if ca % nx != cb % nx and ca // nx != cb // nx else orth
             for zi in _bits(z.zin[cb] & foreign & lm):
                 inside[zi] += step
-            for zi in _bits((z.zin[ca] ^ z.zin[cb]) & crossing & lm & ~(z.zwin[ca] | z.zwin[cb])):
-                cross[zi] += 1
+        for zi in _bits(crossing):
+            cross[zi] += _crossings(zones, zi, found.path, nx, n, orth, diag)
     soft = 0
     for zi in _bits(foreign):
         c = zones.zone[zi]

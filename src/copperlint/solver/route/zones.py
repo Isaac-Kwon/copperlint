@@ -23,9 +23,22 @@ window runs are in the section for the crossing cost and for validation, not for
 Rules are read as the lint engine reads them: the caller passes the engine's ``active_rules`` result, and the
 builder takes each rule's weight, its parameters (ruleset overrides included) and its per-instance overrides
 from it. A partition zone is built only for a PART-AD that runs, a body zone only for an AN-DIG-UNDER that
-runs (a rule that only lacks tracks, which routing is about to make, counts as running). Crossing nets get a
-gate wall or price only while the crossing rule (PART-CROSS) runs, and not on a split-ground partition
-without ``region_mm``: the rule measures that one on the pour's outline, which is not the zone's region.
+runs (a rule that only lacks tracks, which routing is about to make, counts as running).
+
+Crossing walls follow what the crossing rule (PART-CROSS) judges, while it runs, through
+``part_cross.judged_partitions`` (one definition): per partition the outline it measures and the judged
+nets, signal, supply and ground alike (a plane or poured net is not judged). ``crossing`` nets, and ``own``
+nets of a partition with a drawn outline (``region_mm`` or a split ground), get the gate wall of the
+partition's zone. A split-ground partition without ``region_mm`` is crossed on the pour's outline: its
+crossing nets go on a zone ``<pid>:outline`` built on that outline (no PART-AD price). Digital signal nets of
+parts outside every partition (``unzoned``) go on a twin zone ``<pid>:unzoned`` of an analog partition: no
+window, a gate band all round, no PART-AD price. Window cells are grown by one cell, so a move whose
+crossing point may lie in a window is neither walled nor counted. Zones that share an outline (a cell of one
+within one cell of the other's) open their gate bands at each other's windows there, and the later zone does
+not count a move the earlier one counts there: the rule reads that as one crossing. The ``CROSS`` section
+(tag 7, ``ZonePlan.cross_section``) gives the kernel per zone the cells on the outline and the fold length
+``min_excursion_mm`` plus two pitches, so the kernel counts the rule's places and folds the excursions the
+rule folds; the count is never above what the rule reports on the same centrelines.
 
 Per (net, zone) the net gets a mask bit in one of four masks: ``wall_in`` (closed on the interior),
 ``wall_gate`` (closed on the gate band), ``price_in`` / ``price_gate`` (a search price instead of a wall).
@@ -55,7 +68,7 @@ to throw-away contexts and come back as notes, once, so they do not pile up in a
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from fractions import Fraction
 from typing import TYPE_CHECKING, Any, Final, Literal
@@ -83,7 +96,7 @@ from copperlint.rules.builtin import _signal
 from copperlint.rules.builtin import an_dig_under as adu
 from copperlint.rules.builtin import gnd_policy as gnd
 from copperlint.rules.builtin import part_ad as pad
-from copperlint.rules.builtin._prox import facts_nets
+from copperlint.rules.builtin import part_cross as pcr
 from copperlint.rules.builtin._soft_common import poses
 from copperlint.rules.engine import ActiveRule, rule_context
 from copperlint.rules.params import OverrideIndex, net_key, resolve_params, with_overrides
@@ -102,6 +115,8 @@ ZONES_TAG: Final = 4
 """Tag of the ``ZONES`` aux section (spec zone routing §8)."""
 YIELD_TAG: Final = 5
 """Tag of the ``NET_YIELD`` aux section."""
+CROSS_TAG: Final = 7
+"""Tag of the ``CROSS`` aux section: how the kernel counts crossings of each zone's outline."""
 YIELD_RANKS: Final = {"analog_first": (1, 2, 3, 0), "faster": (3, 2, 1, 0), "slower": (0, 1, 2, 3)}
 """Speed ranks (3 fast, 2 medium, 1 slow, 0 quiet) in yield order, most first."""
 YIELD_PERMILLE: Final = (2000, 1500, 1000, 500)
@@ -146,6 +161,16 @@ class Zone:
     """``analog`` / ``digital`` for a partition zone."""
     w_cross_q16: int = 0
     """Weight of the crossing rule in Q16; 0 until a crossing rule is registered."""
+    outline: Runs = ()
+    """Cells whose centre lies on the region's outline (neither inside nor outside): a crossing that runs
+    along them is one place, as the crossing rule reads it (``CROSS`` section)."""
+    fold_nm: int = 0
+    """A run of a path on one side of the outline, between two places where it meets the outline, shorter
+    than this (nm) is no excursion: its two places are one (``CROSS`` section; 0 folds nothing)."""
+    role: str = "inside"
+    """``inside`` (the partition's PART-AD region: foreign nets, and crossing nets where the crossing rule
+    measures the same outline), ``outline`` (the split ground's outline the crossing rule measures instead),
+    ``unzoned`` (the analog region closed to nets of parts outside every partition, no windows), ``body``."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -221,6 +246,24 @@ class ZonePlan:
             nz = self.nets[i]
             words += [nz.wall_in, nz.wall_gate, nz.price_in, nz.price_gate, *nz.mst_q16]
         return words
+
+    def cross_payload(self) -> list[int]:
+        """The words of the ``CROSS`` section: per zone ``(fold_nm, n_on, (start, len) * n_on)``; empty when
+        no zone folds or has outline cells (the kernel then counts every move across the outline)."""
+        if not self.zones or not any(z.fold_nm or z.outline for z in self.zones):
+            return []
+        words: list[int] = []
+        for z in self.zones:
+            words += [z.fold_nm, len(z.outline)]
+            for start, length in z.outline:
+                words += [start, length]
+        return words
+
+    def cross_section(self) -> list[int]:
+        """``[tag, length, *cross_payload()]``, empty when the payload is; the same for every call (no per-net
+        part)."""
+        body = self.cross_payload()
+        return [CROSS_TAG, len(body), *body] if body else []
 
     def aux_section(self) -> list[int]:
         """``[tag, length, *payload]``; empty when there is no zone, so the call is as it was without zones.
@@ -332,6 +375,7 @@ class ZonePlan:
                     "gate_cells": z.gate_cells,
                     "window_cells": z.window_cells,
                     "layer_mask": z.layer_mask,
+                    "role": z.role,
                 }
                 for z in self.zones
             ],
@@ -463,6 +507,53 @@ def gate_mask(inside: NDArray[np.bool_]) -> NDArray[np.bool_]:
     return inside & outside
 
 
+def outline_mask(polys: Iterable[Polygon], grid: Grid) -> NDArray[np.bool_]:
+    """``(ny, nx)`` mask of the cells whose centre lies exactly on an edge of any of ``polys`` (integers
+    only). A centre on one polygon's edge that is strictly inside another is still on this mask; callers
+    take the inside cells away."""
+    mask: NDArray[np.bool_] = np.zeros((grid.ny, grid.nx), dtype=np.bool_)
+    p, x0, y0 = grid.p, grid.x0, grid.y0
+    for poly in polys:
+        pts = [(int(x), int(y)) for x, y in poly.pts.tolist()]
+        if len(pts) > 1 and pts[0] == pts[-1]:
+            pts.pop()
+        for k in range(len(pts)):
+            (xa, ya), (xb, yb) = pts[k], pts[(k + 1) % len(pts)]
+            dx, dy = xb - xa, yb - ya
+            if dx == 0 and dy == 0:
+                continue
+            if dy == 0:
+                if (ya - y0) % p:
+                    continue
+                j = (ya - y0) // p
+                i0, i1 = grid.span(min(xa, xb), max(xa, xb), x0, grid.nx)
+                if 0 <= j < grid.ny and i0 < i1:
+                    mask[j, i0:i1] = True
+                continue
+            j0, j1 = grid.span(min(ya, yb), max(ya, yb), y0, grid.ny)
+            for j in range(j0, j1):
+                num = (y0 + j * p - ya) * dx
+                if num % dy:
+                    continue
+                x = xa + num // dy
+                if (x - x0) % p == 0 and 0 <= (x - x0) // p < grid.nx:
+                    mask[j, (x - x0) // p] = True
+    return mask
+
+
+def dilate(mask: NDArray[np.bool_]) -> NDArray[np.bool_]:
+    """``mask`` grown by one cell (8-neighbours)."""
+    ny, nx = mask.shape
+    padded: NDArray[np.bool_] = np.zeros((ny + 2, nx + 2), dtype=np.bool_)
+    padded[1:-1, 1:-1] = mask
+    out = mask.copy()
+    for dy in (-1, 0, 1):
+        for dx in (-1, 0, 1):
+            if dy or dx:
+                out |= padded[1 + dy : 1 + dy + ny, 1 + dx : 1 + dx + nx]
+    return out
+
+
 def to_runs(mask: NDArray[np.bool_]) -> Runs:
     """Runs of the true cells over the flat index ``j * nx + i``."""
     flat: NDArray[np.int8] = np.zeros(mask.size + 2, dtype=np.int8)
@@ -494,10 +585,79 @@ def cells_in(grid: Grid, lo: tuple[int, int], hi: tuple[int, int]) -> list[int]:
 class _Z:
     """A zone while it is built."""
 
-    z: Zone
+    id: str
+    kind: Literal["partition", "body"]
+    subject: str
+    partition_kind: str
+    role: str
     inside: NDArray[np.bool_]
-    gate: NDArray[np.bool_]
-    has_window: bool
+    on: NDArray[np.bool_]
+    """Cells on the region's outline (for a zone with crossing nets; else none)."""
+    windows: NDArray[np.bool_]
+    """The zone's own window cells, before the windows of a zone it shares an outline with."""
+    foreign: tuple[str, ...]
+    crossing: tuple[str, ...]
+    """Nets walled or priced on the gate band: the crossing rule's ``window`` or ``unzoned`` nets."""
+    family: str
+    """``window`` or ``unzoned`` for a zone with crossing nets (only zones of one family share an outline),
+    else empty."""
+    w_q16: int
+    min_nm: int
+    l0_nm: int
+    w_cross: int
+    fold: int
+    gate: NDArray[np.bool_] | None = None
+    count_win: NDArray[np.bool_] | None = None
+    """Cells where a move across the outline is not counted: windows grown by one cell, and the cells of an
+    earlier zone it shares an outline with (that zone counts the crossing)."""
+    has_window: bool = False
+
+
+def _known(mask: NDArray[np.bool_] | None) -> NDArray[np.bool_]:
+    if mask is None:
+        raise ValueError("zone not finished")
+    return mask
+
+
+def _same_region(a: pad.Region, b: pad.Region) -> bool:
+    """The two regions have the same polygons."""
+    return len(a.hulls) == len(b.hulls) and all(
+        p.pts.tolist() == q.pts.tolist() for p, q in zip(a.hulls, b.hulls, strict=True)
+    )
+
+
+def _finish(live: Sequence[_Z]) -> None:
+    """The gate band and the uncounted cells of each zone, with the zones it shares an outline with.
+
+    A zone with crossing nets shares an outline with another zone of the same family when a cell of one
+    (inside or on its outline) lies within one cell of the other's. The crossing rule reads a crossing there
+    as one crossing, allowed in a window of either partition: so each gets the other's window cells that lie
+    within one cell of it (its gate band opens there), and the later zone does not count a move across the
+    outline that touches the earlier zone's cells next to it (the earlier zone counts it once). Windows are
+    grown by one cell, so a move whose crossing point may lie in a window is never counted or walled. Body
+    zones have neither a gate band nor windows."""
+    near = {id(z): dilate(z.inside | z.on) for z in live if z.family}
+    for k, z in enumerate(live):
+        if z.kind == "body":
+            z.gate = np.zeros_like(z.inside)
+            z.count_win = np.zeros_like(z.inside)
+            continue
+        cwin = z.windows.copy()
+        exempt = np.zeros_like(z.inside)
+        if z.family:
+            here = near[id(z)]
+            for m, o in enumerate(live):
+                if o is z or o.family != z.family or o.subject == z.subject:
+                    continue
+                if not (here & (o.inside | o.on)).any():
+                    continue
+                cwin |= o.windows & here
+                if m < k:
+                    exempt |= (o.inside | o.on) & here
+        grown = dilate(cwin) if cwin.any() else cwin
+        z.gate = gate_mask(z.inside) & ~grown
+        z.count_win = grown | exempt
+        z.has_window = bool(cwin.any())
 
 
 def active_of(rule_id: str, active: Mapping[str, ActiveRule] | None, intent: Mapping[str, Any]) -> ActiveRule:
@@ -541,12 +701,11 @@ def w_q16(act: ActiveRule) -> int:
 
 @dataclass(frozen=True, slots=True)
 class _Cross:
-    """The crossing rule as the builder needs it: its weight, the crossings it allows, and which nets have
-    a limit of their own (those pairs are priced, not walled)."""
+    """The crossing rule as the builder needs it: its weight and ``min_excursion_mm`` (nm). Crossings
+    outside the windows have no allowance, so no limit of the rule changes a wall or a price."""
 
     w_q16: int
-    limit: int
-    own_limit: Callable[[str], bool]
+    excursion_nm: int = 0
 
 
 CROSSING_RULE: Final = "PART-CROSS"
@@ -554,7 +713,6 @@ PART_AD_RULE: Final = "PART-AD"
 
 
 def _crossing_rule(
-    static: BoardStatic,
     intent: Mapping[str, Any],
     base: RuleContext,
     active: Mapping[str, ActiveRule] | None,
@@ -570,17 +728,15 @@ def _crossing_rule(
         notes.append(f"{CROSSING_RULE} does not run: crossing nets are neither walled nor priced")
         return None
     ctx = rule_ctx(base, act, intent, overrides)
-    declared = act.rule.params
-    if "max_crossings" not in declared:
-        return _Cross(w_q16(act), 0, lambda _n: False)
-    ctx = with_overrides(ctx, static, intent, declared)
-    board = int(ctx.limit_for("max_crossings", declared).value)
-    per_net = "net" in declared["max_crossings"].keys
+    excursion = pcr.min_excursion(ctx) if "min_excursion_mm" in act.rule.params else 0
+    return _Cross(w_q16(act), excursion)
 
-    def own_limit(net: str) -> bool:
-        return per_net and int(ctx.limit_for("max_crossings", declared, (net_key(net),)).value) != board
 
-    return _Cross(w_q16(act), board, own_limit)
+def fold_nm(excursion: int, pitch: int) -> int:
+    """The kernel's fold length for the crossing rule's ``min_excursion_mm`` (nm) on a grid of ``pitch``:
+    the excursion plus two pitches (a grid run is shorter than the copper the lint measures by the parts of
+    its two end moves, and corner chamfers shorten it; heuristic), 0 when the rule folds nothing."""
+    return excursion + 2 * pitch if excursion > 0 else 0
 
 
 def build_zones(
@@ -621,7 +777,6 @@ def build_zones(
     cost_only: list[CostOnly] = []
     layer_mask = sum(1 << int(li) for li in layers)
     wanted = {n: k for k, n in enumerate(nets)}
-    kinds = facts_nets(facts)
 
     # ---- the rules' own views, each with a context of its own
     ad_act = active_of(PART_AD_RULE, active, intent)
@@ -631,7 +786,7 @@ def build_zones(
     adu_ctx = with_overrides(rule_ctx(base, adu_act, intent, overrides), static, intent, adu.PARAMS)
     speed_ctx = replace(base, unknowns=[])
     cross_notes: list[str] = []
-    cross = _crossing_rule(static, intent, base, active, overrides, cross_notes)
+    cross = _crossing_rule(intent, base, active, overrides, cross_notes)
     use_ad, use_adu = _usable(ad_act), _usable(adu_act)
     if not use_ad:
         notes.append(f"{PART_AD_RULE} is off or not applicable: no partition zone")
@@ -646,7 +801,19 @@ def build_zones(
         gnd.bridge_windows(static, placement, intent, gnd_ctx, include_proposed=include) if use_ad else {}
     )
     margin = gnd.bridge_margin(static, intent, gnd_ctx)
-    policies = gnd.approved_policies(intent)
+    # what the crossing rule judges on each partition: its outline and its nets (one definition)
+    judged = (
+        {
+            j.spec.pid: j
+            for j in pcr.judged_partitions(
+                static, placement, intent, lay, replace(gnd_ctx, unknowns=[]), replace(base, unknowns=[])
+            )
+        }
+        if use_ad and cross is not None
+        else {}
+    )
+    fold = fold_nm(cross.excursion_nm, grid.p) if cross is not None else 0
+    w_cross = cross.w_q16 if cross is not None else 0
 
     # ---- pad cells of each net, for the pin-inside rule
     fps = static.footprints
@@ -667,69 +834,82 @@ def build_zones(
 
     built: list[_Z] = []
     rel_of: dict[str, dict[str, Relation]] = {}
-    foreign_of: dict[str, tuple[str, ...]] = {}
-    crossing_of: dict[str, tuple[str, ...]] = {}
     mst_of: dict[str, dict[str, int]] = {}
     own_allow: dict[str, set[str]] = {}
     """Body zone id -> nets whose allowance differs from the subject's (priced, not walled)."""
+    none = np.zeros((grid.ny, grid.nx), dtype=np.bool_)
 
-    def add(z: Zone, inside: NDArray[np.bool_], gate: NDArray[np.bool_], has_window: bool) -> None:
-        built.append(_Z(z, inside, gate, has_window))
+    def partition_zone(
+        zid: str,
+        sp: pad.Spec,
+        role: str,
+        inside: NDArray[np.bool_],
+        windows: NDArray[np.bool_],
+        foreign: tuple[str, ...],
+        crossing: tuple[str, ...],
+        family: str,
+        on: NDArray[np.bool_],
+    ) -> _Z:
+        return _Z(
+            zid,
+            "partition",
+            sp.pid,
+            sp.kind,
+            role,
+            inside,
+            on if crossing else none,
+            windows,
+            foreign,
+            crossing,
+            family if crossing else "",
+            w_q16(ad_act) if role == "inside" else 0,
+            zone_cost.min_net_nm,
+            zone_cost.l0,
+            w_cross,
+            fold if crossing else 0,
+        )
 
-    # ---- partition zones (by partition id)
+    # ---- partition zones (by partition id): the region, then the split outline, then the unzoned twin
     for sp, reg in zip(lay.specs if use_ad else (), lay.regions if use_ad else (), strict=True):
         per = relations[sp.pid]
         if reg is None:
             notes.append(f"zone {sp.pid}: the partition has no region; no zone")
             continue
         inside = polygon_mask(reg.hulls, grid)
-        n_in = int(inside.sum())
-        if n_in == 0:
+        if not inside.any():
             notes.append(f"zone {sp.pid}: the region holds no cell centre at pitch {grid.p} nm; no zone")
             continue
         windows = gnd.window_rings(win_polys.get(sp.pid, ()), margin)
-        wmask = window_mask(windows, grid) if windows.rings else np.zeros_like(inside)
-        gate = gate_mask(inside) & ~wmask
+        wmask = window_mask(windows, grid) if windows.rings else none
         rel_of[sp.pid] = {n: r for n, r in per.items() if n in wanted}
-        foreign_of[sp.pid] = tuple(n for n in sp.foreign if n in wanted)
-        crossing = tuple(
-            n
-            for n, r in per.items()
-            if cross is not None and r == "crossing" and n in wanted and kinds.get(n) == "signal"
-        )
-        if crossing and policies.get(sp.pid) == "split_at_boundary" and sp.fixed is None:
-            # the crossing rule measures a split partition on the pour's outline, which is not this region
-            notes.append(
-                f"zone {sp.pid}: a split ground without region_mm is crossed on the pour's outline, not on "
-                "this region; its crossing nets are neither walled nor priced"
-            )
-            crossing = ()
-        crossing_of[sp.pid] = crossing
         mst_of[sp.pid] = mst.get(sp.pid, {})
-        add(
-            Zone(
-                0,
-                sp.pid,
-                "partition",
-                layer_mask,
-                to_runs(inside),
-                to_runs(gate),
-                to_runs(wmask),
-                n_in,
-                int(gate.sum()),
-                int(wmask.sum()),
-                w_q16(ad_act),
-                zone_cost.min_net_nm,
-                zone_cost.l0,
-                cross.limit if cross is not None else 0,
-                sp.pid,
-                sp.kind,
-                cross.w_q16 if cross is not None else 0,
-            ),
-            inside,
-            gate,
-            bool(windows.rings),
-        )
+        foreign = tuple(n for n in sp.foreign if n in wanted)
+        jd = judged.get(sp.pid)
+        judges = {n: j for n, j in jd.judges.items() if n in wanted} if jd is not None else {}
+        win_nets = tuple(n for n, j in judges.items() if j == "window")
+        unz_nets = tuple(n for n, j in judges.items() if j == "unzoned")
+        same = jd is None or jd.region is None or _same_region(jd.region, reg)
+        cinside = inside
+        if not same and jd is not None and jd.region is not None and (win_nets or unz_nets):
+            cinside = polygon_mask(jd.region.hulls, grid)
+            if not cinside.any():
+                notes.append(
+                    f"zone {sp.pid}: the split ground's outline holds no cell centre at pitch {grid.p} nm; "
+                    "its crossing nets are neither walled nor priced"
+                )
+                win_nets, unz_nets = (), ()
+        outline = jd.region.hulls if not same and jd is not None and jd.region is not None else reg.hulls
+        on = outline_mask(outline, grid) & ~cinside if win_nets or unz_nets else none
+        main_cross = win_nets if same else ()
+        built.append(partition_zone(sp.pid, sp, "inside", inside, wmask, foreign, main_cross, "window", on))
+        if not same and win_nets:
+            built.append(
+                partition_zone(f"{sp.pid}:outline", sp, "outline", cinside, wmask, (), win_nets, "window", on)
+            )
+        if unz_nets:
+            built.append(
+                partition_zone(f"{sp.pid}:unzoned", sp, "unzoned", cinside, none, (), unz_nets, "unzoned", on)
+            )
 
     # ---- body zones (by part key)
     subs = adu.subjects(static, intent, adu_ctx) if use_adu else []
@@ -745,8 +925,7 @@ def build_zones(
         if not foreign:
             continue
         inside = polygon_mask(polys, grid)
-        n_in = int(inside.sum())
-        if n_in == 0:
+        if not inside.any():
             notes.append(f"zone {zid}: the body holds no cell centre at pitch {grid.p} nm; no zone")
             continue
         allow = _allowance(adu_ctx, sub)
@@ -759,47 +938,66 @@ def build_zones(
         if own:
             own_allow[zid] = set(own)
         rel_of[zid] = dict.fromkeys(foreign, "foreign")
-        foreign_of[zid] = foreign
-        crossing_of[zid] = ()
         mst_of[zid] = {}
-        add(
-            Zone(
-                0,
+        built.append(
+            _Z(
                 zid,
                 "body",
-                layer_mask,
-                to_runs(inside),
+                fp.key,
+                "",
+                "body",
+                inside,
+                none,
+                none,
+                foreign,
                 (),
-                (),
-                n_in,
-                0,
-                0,
+                "",
                 w_q16(adu_act),
                 allow,
                 max(allow, 1_000_000),
                 0,
-                fp.key,
-            ),
-            inside,
-            np.zeros_like(inside),
-            False,
+                0,
+            )  # fmt: skip
         )
 
     if cross is None and any("crossing" in r.values() for r in rel_of.values()):
         notes.extend(cross_notes)
 
     # ---- relate: zones with no net pair are no zone at all
-    pairs_of: dict[str, bool] = {z.z.id: bool(foreign_of[z.z.id] or crossing_of[z.z.id]) for z in built}
-    live = [z for z in built if pairs_of[z.z.id]]
+    live = [z for z in built if z.foreign or z.crossing]
     if len(live) > MAX_ZONES:
         for z in live[MAX_ZONES:]:
-            notes.append(f"zone {z.z.id}: past {MAX_ZONES} zones, not built")
+            notes.append(f"zone {z.id}: past {MAX_ZONES} zones, not built")
         live = live[:MAX_ZONES]
     if not live:
         _unknowns(notes, (ad_ctx, gnd_ctx, adu_ctx, speed_ctx))
         return ZonePlan(zp.mode, zp.zone_mult, (), (), {}, (), tuple(notes), grid.p, len(lay.specs))
-    zones = tuple(replace(z.z, index=k) for k, z in enumerate(live))
-    flat = {z.z.id: (z.inside.ravel(), z.gate.ravel(), z.has_window) for z in live}
+    _finish(live)
+    zones = tuple(
+        Zone(
+            k,
+            z.id,
+            z.kind,
+            layer_mask,
+            to_runs(z.inside),
+            to_runs(_known(z.gate)),
+            to_runs(_known(z.count_win)),
+            int(z.inside.sum()),
+            int(_known(z.gate).sum()),
+            int(_known(z.count_win).sum()),
+            z.w_q16,
+            z.min_nm,
+            z.l0_nm,
+            0,
+            z.subject,
+            z.partition_kind,
+            z.w_cross if z.kind == "partition" else 0,
+            to_runs(z.on),
+            z.fold,
+            z.role,
+        )
+        for k, z in enumerate(live)
+    )
 
     # ---- per net masks
     masks: dict[str, list[int]] = {n: [0, 0, 0, 0] for n in nets}
@@ -807,10 +1005,10 @@ def build_zones(
     ranks: dict[str, int] = {}
     if zp.wall_min_speed > 0:
         ranks = {**_signal.speed_rank(static, intent, speed_ctx), **(speed_rank or {})}
-    for zone in zones:
-        inside_f, gate_f, has_window = flat[zone.id]
+    for zone, z in zip(zones, live, strict=True):
+        inside_f, gate_f = z.inside.ravel(), _known(z.gate).ravel()
         bit = 1 << zone.index
-        for net in foreign_of[zone.id]:
+        for net in z.foreign:
             row = masks[net]
             reason = ""
             if zp.mode == "cost":
@@ -828,21 +1026,23 @@ def build_zones(
             else:
                 row[0] |= bit
             if zone.kind == "partition":
-                x = mst_of[zone.id].get(net, 0)
+                x = mst_of[zone.subject].get(net, 0)
                 if x > zone.min_nm:
                     mst_words[net][zone.index] = zone.w_q16 + (
                         zone.w_q16 * x // zone.l0_nm if zone.l0_nm > 0 else 0
                     )
-        for net in crossing_of[zone.id]:
+        for net in z.crossing:
             row = masks[net]
             reason = ""
             if zp.mode == "cost":
                 reason = "mode"
-            elif cross is not None and cross.own_limit(net):
-                reason = "net_limit"
-            elif not has_window:
+            elif z.family == "unzoned" and zp.wall_min_speed > 0 and ranks.get(net, 0) < zp.wall_min_speed:
+                reason = "speed"
+            elif z.family == "window" and not z.has_window:
                 reason = "no_window"
-            elif cells_of(net).size and bool(gate_f[cells_of(net)].any()):
+            elif cells_of(net).size and bool(
+                (inside_f if z.family == "unzoned" else gate_f)[cells_of(net)].any()
+            ):
                 reason = "pin_inside"
             if reason:
                 row[3] |= bit
@@ -873,7 +1073,7 @@ def build_zones(
     nz = tuple(
         NetZones(n, masks[n][0], masks[n][1], masks[n][2], masks[n][3], tuple(mst_words[n])) for n in nets
     )
-    kept = {z.id for z in zones}
+    kept = {z.id for z in zones} | {z.subject for z in zones if z.kind == "partition"}
     yrank = [yranked.get(n, (0, "quiet")) for n in nets] if order != "off" else []
     return ZonePlan(
         zp.mode,

@@ -249,19 +249,27 @@ def warm_and_force(first: bytes | bytearray, zones: list[int] | None = None) -> 
 
 
 @st.composite
-def zones_aux(draw: st.DrawFn, nx: int, ny: int, nl: int, n_nets: int) -> list[int]:
+def zones_aux(draw: st.DrawFn, nx: int, ny: int, nl: int, n_nets: int, cross: bool = False) -> list[int]:
     """A random ``ZONES`` section: 1-3 zones of random cells on random layers, gate bands and windows,
     partition and body cost words, crossing weight on or off, cost or wall mode, and per net one relation per
-    zone (none, walled or priced inside, walled or priced on the gate) with a pad-tree cost."""
+    zone (none, walled or priced inside, walled or priced on the gate) with a pad-tree cost. With ``cross``
+    a ``CROSS`` section follows: per zone a fold length and random outline cells outside its interior."""
     from copperlint.solver.route.zones import to_runs
 
     n = nx * ny
     rng = np.random.default_rng(draw(st.integers(0, 2**32 - 1)))
     nz = draw(st.integers(1, 3))
     body = [nz, draw(st.sampled_from([1, 2, 2])), draw(st.sampled_from([0, 500, 8000])), PITCH]
+    outline: list[int] = []
     for _ in range(nz):
         body.append(draw(st.integers(1, (1 << nl) - 1)))
         inside = rng.random(n) < draw(st.sampled_from([0.2, 0.5, 0.9]))
+        if cross:
+            on = ~inside & (rng.random(n) < draw(st.sampled_from([0.0, 0.2, 0.5])))
+            on_runs = to_runs(on.reshape(ny, nx))
+            outline += [draw(st.sampled_from([0, 0, 1, PITCH, 3 * PITCH, 40 * PITCH])), len(on_runs)]
+            for start, length in on_runs:
+                outline += [start, length]
         gate = inside & (rng.random(n) < 0.5)
         window = rng.random(n) < 0.2
         for mask in (inside, gate, window):
@@ -273,7 +281,7 @@ def zones_aux(draw: st.DrawFn, nx: int, ny: int, nl: int, n_nets: int) -> list[i
         l0 = draw(st.sampled_from([0, 1_000_000, 35_000_000])) if kind == 0 else 1_000_000
         body += [
             draw(st.sampled_from([0, 65536, 589_824])),
-            draw(st.sampled_from([0, 0, 65536])),
+            65536 if cross else draw(st.sampled_from([0, 0, 65536])),
             draw(st.sampled_from([0, 100_000, 500_000])),
             l0,
             draw(st.integers(0, 2)),
@@ -282,11 +290,11 @@ def zones_aux(draw: st.DrawFn, nx: int, ny: int, nl: int, n_nets: int) -> list[i
     for _ in range(n_nets):
         masks = [0, 0, 0, 0]
         for zi in range(nz):
-            which = draw(st.sampled_from([-1, -1, 0, 0, 1, 2, 3]))
+            which = draw(st.sampled_from([1, 3, 3, 3, 0, 2] if cross else [-1, -1, 0, 0, 1, 2, 3]))
             if which >= 0:
                 masks[which] |= 1 << zi
         body += masks + [draw(st.sampled_from([0, 0, 1000, 70_000])) for _ in range(nz)]
-    return [4, len(body), *body]
+    return [4, len(body), *body] + ([7, len(outline), *outline] if cross else [])
 
 
 @st.composite
@@ -310,6 +318,28 @@ def test_v2_zones_native_equals_python(args: tuple[Any, ...]) -> None:
     assert words[5] == 10
     assert sum(words[6:9]) == words[2]
     assert words[15] >= 0
+
+
+@st.composite
+def kernel_input_crossings(draw: st.DrawFn) -> tuple[Any, ...]:
+    """A v2 input (LNS off or on) with random ``ZONES`` and ``CROSS`` sections."""
+    args = draw(st.one_of(kernel_input2(), kernel_input_lns()))
+    nx, ny, nl, n_nets = args[0], args[1], args[2], args[12].shape[0]
+    aux = draw(zones_aux(nx, ny, nl, n_nets, cross=True))
+    return (*args[:-1], np.array(aux, dtype=np.int64))
+
+
+@settings(deadline=None, max_examples=200, derandomize=True)
+@given(kernel_input_crossings())
+def test_v2_crossings_native_equals_python(args: tuple[Any, ...]) -> None:
+    """The crossing count with outline cells and fold lengths (``CROSS``), in the key at every compare
+    point: byte-equal, LNS off and on, cost and wall mode, also from a warm start with a forced net."""
+    want = route_grid2_py(*args)
+    assert want is not None
+    assert _native.NATIVE.route_grid2(*args) == want
+    warm: tuple[Any, ...] = (*args[:-1], np.array(warm_and_force(want, args[-1].tolist()), dtype=np.int64))
+    again = route_grid2_py(*warm)  # type: ignore[arg-type]
+    assert _native.NATIVE.route_grid2(*warm) == again
 
 
 @settings(deadline=None, max_examples=150, derandomize=True)
@@ -474,6 +504,105 @@ def test_v2_walled_trees_native_equals_python(seed: int, yields: bool) -> None:
     want = route_grid2_py(*args)
     assert want is not None
     assert _native.NATIVE.route_grid2(*args) == want
+
+
+def crossing_case(seed: int, cross: bool = True) -> tuple[Any, ...]:
+    """1-3 nets of 2-3 pins on a 9 x 7 grid of 1-2 layers (some blocked cells) and a rectangular zone: its
+    interior a rectangle, its gate band the interior's border cells, a window over a few border cells, and
+    (with ``cross``) a ``CROSS`` section that puts the cells around the rectangle on its outline and folds
+    runs below 0 to 5 pitches. Each net is priced or walled on the gate band (crossing weight 1.0), so routes
+    cross the outline in and out, along it and in its window."""
+    import random
+
+    from copperlint.solver.route.grid import DIRS
+
+    rng = random.Random(seed)
+    nx, ny = 9, 7
+    n = nx * ny
+    nl = rng.randint(1, 2)
+    x0, x1 = rng.randint(1, 3), rng.randint(5, 7)
+    y0, y1 = rng.randint(1, 2), rng.randint(4, 5)
+    inside = [y * nx + x for y in range(y0, y1 + 1) for x in range(x0, x1 + 1)]
+    gate = [c for c in inside if c % nx in (x0, x1) or c // nx in (y0, y1)]
+    ring = [
+        y * nx + x
+        for y in range(y0 - 1, y1 + 2)
+        for x in range(x0 - 1, x1 + 2)
+        if 0 <= x < nx and 0 <= y < ny and not (x0 <= x <= x1 and y0 <= y <= y1)
+    ]
+    window = rng.sample(gate, rng.randint(0, 3))
+    window += [c for c in ring if any(abs(c % nx - w % nx) + abs(c // nx - w // nx) == 1 for w in window)]
+    sizes = [rng.randint(2, 3) for _ in range(rng.randint(1, 3))]
+    cells = rng.sample(range(n), sum(sizes))
+    blk = [BLOCKED if rng.random() < 0.1 and c % n not in cells else 0 for c in range(nl * n)]
+    off: list[int] = []
+    idx = np.zeros((4, 1, 1, 9, 2), dtype=np.int64)
+    for d, (dx, dy) in enumerate(DIRS):
+        idx[0, 0, 0, d] = (len(off) // 2, 2)
+        off += [0, 0, dx, dy]
+    rows: list[tuple[int, int, int]] = []
+    pin_ptr, net_ptr = [0], [0]
+    at = 0
+    for size in sizes:
+        for c in cells[at : at + size]:
+            rows.append((rng.randrange(nl), c, 0))
+            pin_ptr.append(len(rows))
+        at += size
+        net_ptr.append(net_ptr[-1] + size)
+    n_nets = len(sizes)
+
+    def runs_of(cs: list[int]) -> list[int]:
+        out: list[int] = []
+        for c in sorted(set(cs)):
+            if out and out[-2] + out[-1] == c:
+                out[-1] += 1
+            else:
+                out += [c, 1]
+        return [len(out) // 2, *out]
+
+    body = [1, rng.choice([1, 2, 2]), rng.choice([0, 500, 8000]), PITCH, (1 << nl) - 1]
+    body += [*runs_of(inside), *runs_of(gate), *runs_of(window), 0, 65536, 0, 1_000_000, 0, 0]
+    for _ in range(n_nets):
+        body += [*rng.choice([(0, 0, 0, 1), (0, 0, 0, 1), (0, 1, 0, 0), (0, 0, 0, 0)]), 0]
+    aux = [4, len(body), *body]
+    if cross:
+        on = runs_of(ring)
+        fold = rng.choice([0, 1, PITCH, 2 * PITCH, 5 * PITCH])
+        aux += [7, 1 + len(on), fold, *on]
+    params = [1000, 1414, 200, 1000, 8000, 500, 1500, 200, rng.choice([6, 30]), 2_000_000, 0, 0]
+    params += [1_000_000, 1_000_000, 0, 0, 2, 600, 500, 800, 0, 0, 4, 64, 65536, 15, 10_000, 0, 0, 0, 0, 0]
+    return (
+        nx,
+        ny,
+        nl,
+        1,
+        np.array(blk, dtype=np.uint32).reshape(1, nl, ny, nx),
+        np.zeros((1, ny, nx), dtype=np.uint32),
+        np.array([1000] * nl, dtype=np.int64),
+        np.array(off, dtype=np.int32).reshape(-1, 2),
+        idx,
+        np.array(rows, dtype=np.int64).reshape(-1, 3),
+        np.array(pin_ptr, dtype=np.int64),
+        np.array(net_ptr, dtype=np.int64),
+        np.array([(0, i + 1, 0, 0) for i in range(n_nets)], dtype=np.int64).reshape(-1, 4),
+        np.arange(n_nets, dtype=np.int64),
+        np.zeros((2, 1, nl + 1, ny, nx), dtype=np.uint16),
+        np.array(params, dtype=np.int64),
+        np.array(aux, dtype=np.int64),
+    )
+
+
+def test_v2_crossings_of_a_rectangle_native_equals_python() -> None:
+    """300 rectangle zones with outline cells and fold lengths: byte-equal; the ``CROSS`` section changes
+    the key (the crossing count) in some of them, so the cases reach the count."""
+    changed = 0
+    for seed in range(300):
+        args = crossing_case(seed)
+        want = route_grid2_py(*args)
+        assert want is not None
+        assert _native.NATIVE.route_grid2(*args) == want, seed
+        changed += want != route_grid2_py(*crossing_case(seed, cross=False))
+    assert changed >= 10, changed
 
 
 def contested_case(seed: int) -> tuple[tuple[Any, ...], list[int] | None, list[int]]:

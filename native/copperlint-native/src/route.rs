@@ -194,6 +194,7 @@ const TAG_FORCE: i64 = 2;
 const TAG_ZONES: i64 = 4;
 const TAG_YIELD: i64 = 5;
 const TAG_REFS: i64 = 6;
+const TAG_CROSS: i64 = 7;
 /// Per-net bits of the `REFS` section: judged over gaps of its reference plane, judged on layers without a
 /// reference, judged at layer changes that need a return via.
 const REF_GAP: u8 = 1;
@@ -254,6 +255,10 @@ struct Zones {
     lmask: Vec<u16>,
     zone: Vec<ZoneCost>,
     nets: Vec<NetZones>,
+    /// Per cell the zones whose outline holds its centre (`CROSS`); all 0 without the section.
+    zon: Vec<u16>,
+    /// Per zone the fold length in nm (`CROSS`); all 0 without the section (nothing folds).
+    fold: Vec<i64>,
 }
 
 /// The bits of a zone mask, lowest first.
@@ -295,6 +300,8 @@ fn parse_zones(i: &Input<'_>, body: &[i64]) -> Option<Zones> {
         lmask: vec![0; nl],
         zone: Vec::with_capacity(nz),
         nets: Vec::with_capacity(n_nets),
+        zon: vec![0; n],
+        fold: vec![0; nz],
     };
     for zi in 0..nz {
         let bit = 1u16 << zi;
@@ -355,6 +362,128 @@ fn parse_zones(i: &Input<'_>, body: &[i64]) -> Option<Zones> {
         z.nets.push(NetZones { wall_in, wall_gate, price_in, price_gate, mst });
     }
     (at == body.len()).then_some(z)
+}
+
+/// `[per zone of the ZONES section (fold_nm, n_on, (start, len) * n_on)]`: per zone the length below which a
+/// run between two places on the outline folds, and the cells on its outline (never one of its interior
+/// cells). Needs the ZONES section. `None`: malformed.
+fn parse_cross(i: &Input<'_>, z: &mut Zones, body: &[i64]) -> Option<()> {
+    let n = i.nx * i.ny;
+    let mut at = 0;
+    for zi in 0..z.zone.len() {
+        let (fold, count) = (*body.get(at)?, usize::try_from(*body.get(at + 1)?).ok()?);
+        at += 2;
+        if !(0..=crate::score::LIM).contains(&fold) {
+            return None;
+        }
+        let bit = 1u16 << zi;
+        let mut end = 0usize;
+        for _ in 0..count {
+            let (start, len) = (usize::try_from(*body.get(at)?).ok()?, usize::try_from(*body.get(at + 1)?).ok()?);
+            at += 2;
+            let stop = start.checked_add(len)?;
+            if start < end || len == 0 || stop > n {
+                return None;
+            }
+            for c in start..stop {
+                if z.zin[c] & bit != 0 {
+                    return None;
+                }
+                z.zon[c] |= bit;
+            }
+            end = stop;
+        }
+        z.fold[zi] = fold;
+    }
+    (at == body.len()).then_some(())
+}
+
+/// One stretch of a path for F14's count: a run on one side of a zone's outline (side 1 inside, -1 outside,
+/// its length in move steps) or a place where runs meet (side 0); `win` when a cell of it lies in a window.
+struct Piece {
+    side: i8,
+    len: i64,
+    win: bool,
+}
+
+/// F14's count of one path on zone `zi`: the places where the path crosses the zone's outline outside its
+/// windows, as the crossing rule reads copper. Each cell is inside (the zone's interior), on the outline
+/// (`CROSS`) or outside. A run is a stretch of moves on one side; a place is where two runs meet: a move
+/// from inside to outside, or the cells on the outline between them. A run between two places whose length
+/// (its moves, in nm) is below the zone's fold length is no excursion: its two places are one. A place is a
+/// crossing when the runs on its two sides lie on different sides, and it is not counted when a cell of it,
+/// of a folded run in it, or next to it lies in the zone's window cells. Vias leave the cell; a move on a
+/// layer without the zone starts the path anew after it.
+fn crossings(z: &Zones, zi: usize, path: &[u32], nx: usize, n: usize, orth: i64, diag: i64) -> i64 {
+    let bit = 1u16 << zi;
+    let fold = z.fold[zi];
+    let cls = |c: usize| -> i8 {
+        if z.zin[c] & bit != 0 {
+            1
+        } else if z.zon[c] & bit != 0 {
+            0
+        } else {
+            -1
+        }
+    };
+    let win = |c: usize| z.zwin[c] & bit != 0;
+    let close = |pieces: &mut Vec<Piece>| -> i64 {
+        let (mut found, mut open, mut from, mut g_win, mut side) = (0, false, 0i8, false, 0i8);
+        let m = pieces.len();
+        for (k, t) in pieces.iter().enumerate() {
+            if t.side != 0 {
+                if 0 < k && k + 1 < m && f10([t.len], z.pitch).is_some_and(|x| x < fold) {
+                    g_win |= t.win;
+                    continue;
+                }
+                if open {
+                    if from != 0 && from != t.side && !g_win {
+                        found += 1;
+                    }
+                    open = false;
+                }
+                side = t.side;
+            } else if open {
+                g_win |= t.win;
+            } else {
+                (open, from, g_win) = (true, side, t.win);
+            }
+        }
+        pieces.clear();
+        found
+    };
+    let mut count = 0;
+    let mut pieces: Vec<Piece> = Vec::new();
+    let mut last = usize::MAX;
+    for w in path.windows(2) {
+        let (a, b) = (w[0] as usize, w[1] as usize);
+        if a / n != b / n || z.lmask[a / n] & bit == 0 {
+            continue;
+        }
+        let (ca, cb) = (a % n, b % n);
+        if ca != last {
+            count += close(&mut pieces);
+            pieces.push(Piece { side: cls(ca), len: 0, win: win(ca) });
+        }
+        let (ka, kb) = (cls(ca), cls(cb));
+        let cur = pieces.last_mut().expect("a piece is open");
+        if ka == kb {
+            if ka != 0 {
+                cur.len += if ca % nx != cb % nx && ca / nx != cb / nx { diag } else { orth };
+            }
+            cur.win |= win(cb);
+        } else if ka != 0 && kb == 0 {
+            pieces.push(Piece { side: 0, len: 0, win: win(ca) || win(cb) });
+        } else if ka == 0 {
+            cur.win |= win(cb);
+            pieces.push(Piece { side: kb, len: 0, win: win(cb) });
+        } else {
+            pieces.push(Piece { side: 0, len: 0, win: win(ca) || win(cb) });
+            pieces.push(Piece { side: kb, len: 0, win: win(cb) });
+        }
+        last = cb;
+    }
+    count + close(&mut pieces)
 }
 
 /// What one search needs of the zones: the net's masks and its own access states, which are never walled
@@ -482,6 +611,7 @@ fn parse_aux(i: &Input<'_>, aux: &[i64]) -> Option<Aux> {
             TAG_ZONES => out.zones = Some(parse_zones(i, body)?),
             TAG_YIELD => out.yields = Some(parse_yields(body, n_nets)?),
             TAG_REFS => out.refs = Some(parse_refs(i, body)?),
+            TAG_CROSS => parse_cross(i, out.zones.as_mut()?, body)?,
             _ => return None,
         }
         at = end;
@@ -1905,9 +2035,9 @@ impl<'a> Router<'a> {
                 for zi in bits(z.zin[cb] & foreign & lm) {
                     inside[zi] += step;
                 }
-                for zi in bits((z.zin[ca] ^ z.zin[cb]) & crossing & lm & !(z.zwin[ca] | z.zwin[cb])) {
-                    cross[zi] += 1;
-                }
+            }
+            for zi in bits(crossing) {
+                cross[zi] += crossings(z, zi, &found.path, nx, n, self.p.orth, self.p.diag);
             }
         }
         let mut soft = 0i64;
@@ -2744,6 +2874,38 @@ mod tests {
         let mut wrong = vec![TAG_ZONES + 12, 0];
         wrong.extend(&ok);
         assert!(run2(&b, &p, &wrong).is_none());
+    }
+
+    #[test]
+    fn crossings_follow_the_outline_cells_and_the_fold_of_the_cross_section() {
+        // the zone holds row 2 of 7 x 5 but column 3; the net runs straight along row 2 (no search price)
+        let b = board(7, 5, 1, &[(14, 20)]);
+        let p = v2_params(&b);
+        let crossed = [65536, 65536, 0, 1_000_000, 0, 0];
+        let mut zones = zone_section(2, &[(15, 2), (18, 2)], &[(15, 2), (18, 2)], crossed, &[[0, 0, 0, 1, 0]]);
+        zones[4] = 0;
+        let run_with = |cross: &[i64]| {
+            let mut aux = zones.clone();
+            aux.extend(cross);
+            run2(&b, &p, &aux)
+        };
+        let soft = |cross: &[i64]| {
+            let out = run_with(cross).unwrap();
+            assert_eq!(cells(&out)[0].1, (14..21).collect::<Vec<i64>>());
+            key_of(&out).1[3]
+        };
+        assert_eq!(soft(&[]), 4 * 65536, "out, in, out, in, out: four moves across the outline");
+        assert_eq!(soft(&[TAG_CROSS, 2, 0, 0]), 4 * 65536, "no fold, no outline cell: as without");
+        assert_eq!(soft(&[TAG_CROSS, 4, 0, 1, 17, 1]), 2 * 65536, "column 3 on the outline: in and out once");
+        assert_eq!(soft(&[TAG_CROSS, 4, 100_001, 1, 17, 1]), 0, "both inside runs shorter than the fold");
+        assert_eq!(soft(&[TAG_CROSS, 4, 100_000, 1, 17, 1]), 2 * 65536, "a run as long as the fold counts");
+        assert!(run_with(&[TAG_CROSS, 4, 0, 1, 16, 1]).is_none(), "an interior cell on the outline");
+        assert!(run_with(&[TAG_CROSS, 4, -1, 1, 17, 1]).is_none(), "fold below 0");
+        assert!(run_with(&[TAG_CROSS, 4, 0, 1, 17, 0]).is_none(), "empty run");
+        assert!(run_with(&[TAG_CROSS, 4, 0, 1, 34, 2]).is_none(), "run past the grid");
+        assert!(run_with(&[TAG_CROSS, 3, 0, 1, 17]).is_none(), "a word short");
+        assert!(run_with(&[TAG_CROSS, 4, 0, 0, 0, 0]).is_none(), "a zone too many");
+        assert!(run2(&b, &p, &[TAG_CROSS, 2, 0, 0]).is_none(), "no zones before it");
     }
 
     #[test]

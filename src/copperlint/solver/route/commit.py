@@ -258,6 +258,7 @@ class Session:
             aux = insert_section(aux, sent_yield)
             if zones.reference is not None:
                 aux = insert_section(aux, zones.reference.section(list(indices)))
+            aux = insert_section(aux, zones.cross_section())
         stream = maze.route_grid2(*args, np.array(aux, dtype=np.int64)) if staged else maze.route_grid(*args)
         if stream is None:
             if own:
