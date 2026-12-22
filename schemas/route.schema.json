@@ -34,7 +34,7 @@
         "intent_hash": {"$ref": "#/$defs/hash"},
         "fab": {"type": "string"},
         "fab_hash": {"$ref": "#/$defs/hash"},
-        "project_hash": {"$ref": "#/$defs/hash"},
+        "project_hash": {"$ref": "#/$defs/hash", "description": "Hash of the whole minimal project file (net classes, vias, design rules) that was used."},
         "refill": {
           "type": "object",
           "required": ["kicad_version"],
