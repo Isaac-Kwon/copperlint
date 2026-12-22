@@ -9,6 +9,10 @@
       "max_crossings": {
         "source": "(heuristic) crossings in the windows one net may make per partition: in and out once; more crossings mean more return-current loops across the boundary",
         "value": 2
+      },
+      "min_excursion_mm": {
+        "source": "(heuristic) copper that crosses the outline and comes back within less than this length of track is no crossing (a clipped corner, a track along a drawn edge); the value of PART-AD's min_net_inside_mm",
+        "value": 0.5
       }
     },
     "priority": "P1",

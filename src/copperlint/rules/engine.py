@@ -127,6 +127,8 @@ class ActiveRule:
     reason: str | None = None
     params: Mapping[str, ResolvedParam] = field(default_factory=lambda: {})
     issues: tuple[Unknown, ...] = ()
+    run_params: Mapping[str, Mapping[str, ParamValue]] = field(default_factory=lambda: {})
+    """The parameter values of every rule of the ruleset, by rule id (shared by the run's rules)."""
 
 
 def active_rules(ruleset: RuleSet, intent_doc: Mapping[str, Any], routing: Routing) -> tuple[ActiveRule, ...]:
@@ -137,12 +139,14 @@ def active_rules(ruleset: RuleSet, intent_doc: Mapping[str, Any], routing: Routi
     """
     available = available_inputs(routing)
     out: list[ActiveRule] = []
+    run: dict[str, Mapping[str, ParamValue]] = {}
     for rule in ruleset.rules:
         params, issues = resolve_params(rule, intent_doc, ruleset.param_overrides)
+        run[rule.id] = {name: p.value for name, p in params.items()}
         priority = resolve_priority(rule, intent_doc)
         if priority == OFF:
             out.append(
-                ActiveRule(rule, None, 0.0, "skipped", "turned off by the intent", params, tuple(issues))
+                ActiveRule(rule, None, 0.0, "skipped", "turned off by the intent", params, tuple(issues), run)
             )
             continue
         assert priority is None or isinstance(priority, Priority)
@@ -160,10 +164,11 @@ def active_rules(ruleset: RuleSet, intent_doc: Mapping[str, Any], routing: Routi
                     f"needs {', '.join(missing)}",
                     params,
                     tuple(issues),
+                    run,
                 )
             )
             continue
-        out.append(ActiveRule(rule, priority, weight, "ran", None, params, tuple(issues)))
+        out.append(ActiveRule(rule, priority, weight, "ran", None, params, tuple(issues), run))
     return tuple(sorted(out, key=lambda a: a.rule.id))
 
 
@@ -191,6 +196,7 @@ def rule_context(
         values,
         overrides=overrides,
         board_params=dict(active.params),
+        run_params=active.run_params,
         used=used if used is not None else set(),
         matched=matched if matched is not None else set(),
     )

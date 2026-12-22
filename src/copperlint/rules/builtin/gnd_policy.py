@@ -260,6 +260,14 @@ def bridge_windows(
     return {p.pid: p.windows for p in _read_parts(static, placement, intent, ctx)}
 
 
+def policy_regions(
+    static: BoardStatic, placement: Placement, intent: Mapping[str, Any], ctx: RuleContext
+) -> dict[str, tuple[str, Region]]:
+    """Per partition id (those with a ground policy and a region), its policy and the region this rule walks:
+    ``region_mm``, else the convex hull of its components' courtyards (the outline the pour splits along)."""
+    return {p.pid: (p.policy, p.region) for p in _read_parts(static, placement, intent, ctx)}
+
+
 # --------------------------------------------------------------------------- boundary walk
 
 

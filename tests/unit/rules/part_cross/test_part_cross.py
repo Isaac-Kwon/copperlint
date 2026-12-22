@@ -45,14 +45,28 @@ def parts() -> list[PartSpec]:
 MEMBERS = ("A1", "A2", "A3")
 
 
-def analog(policy: str = "solid_partitioned", components: tuple[str, ...] = MEMBERS) -> dict[str, Any]:
+def analog(
+    policy: str | None = "solid_partitioned",
+    components: tuple[str, ...] = MEMBERS,
+    region: list[list[int]] | None = ANA,
+    **kw: Any,
+) -> dict[str, Any]:
+    more: dict[str, Any] = dict(kw)
+    if policy is not None:
+        more["ground_policy"] = policy
+    if region is not None:
+        more["region_mm"] = region
+    return entry(id="ANA", kind="analog", components=list(components), boundary_components=["U1"], **more)
+
+
+def digital_right(components: tuple[str, ...] = ("D1", "D2")) -> dict[str, Any]:
+    """A digital partition on the right half, sharing the outline x = 20 mm with the analog one."""
     return entry(
-        id="ANA",
-        kind="analog",
+        id="DIG",
+        kind="digital",
         components=list(components),
-        boundary_components=["U1"],
-        ground_policy=policy,
-        region_mm=ANA,
+        ground_policy="solid_partitioned",
+        region_mm=[[20, 0], [40, 0], [40, 40], [20, 40]],
     )
 
 
@@ -72,12 +86,21 @@ def limit(on: Mapping[str, str], value: int, id_: str = "L1") -> dict[str, Any]:
 
 
 def lint(
-    tracks: list[Any], intent: Mapping[str, Any], extra: list[PartSpec] | None = None
+    tracks: list[Any],
+    intent: Mapping[str, Any],
+    extra: list[PartSpec] | None = None,
+    run_params: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> tuple[list[Violation], RuleContext]:
     spec = BoardSpec(parts=parts() + (extra or []), tracks=tracks)
     static, pl, routing = spec.build()
-    ctx = RuleContext(RULE.id, 9.0, {}, facts=facts_of(static, kinds=KINDS))
+    ctx = RuleContext(
+        RULE.id, 9.0, {}, facts=facts_of(static, kinds=KINDS), run_params=dict(run_params or {})
+    )
     return RULE.violations(static, pl, routing, intent, ctx), ctx
+
+
+def path(net: str, pts: list[tuple[float, float]]) -> list[Any]:
+    return [trk(a[0], a[1], b[0], b[1], net=net) for a, b in zip(pts, pts[1:], strict=False)]
 
 
 def straight(net: str, y: float) -> list[Any]:
@@ -118,20 +141,110 @@ def test_a_supply_line_crosses_only_in_a_window() -> None:
     assert lint(tracks, {"partitions": [analog()]})[0] == []
 
 
-def test_a_bridge_part_opens_a_window_only_where_the_pour_is_open() -> None:
+def test_a_bridge_part_opens_a_window_only_on_a_solid_partitioned_partition() -> None:
     tracks = straight("AVDD", 10)  # crosses at (20, 10), on the ferrite FB1
     solid = {"partitions": [analog("solid_partitioned")], "ground_domains": [bridge()]}
     assert lint(tracks, solid)[0] == []
     split = {"partitions": [analog("split_at_boundary")], "ground_domains": [bridge()]}
     assert found(lint(tracks, split)[0]) == [("ANA|AVDD|outside", 1)]
+    none = {"partitions": [analog(None)], "ground_domains": [bridge()]}
+    assert found(lint(tracks, none)[0]) == [("ANA|AVDD|outside", 1)]
 
 
-def test_a_net_of_the_partition_alone_is_not_judged() -> None:
-    extra = [one_pad("A4", (5, 35), "AOWN"), one_pad("A5", (10, 35), "AOWN")]
-    it = {"partitions": [analog(components=("A1", "A2", "A3", "A4", "A5"))]}
-    pts = [(5, 35), (5, 38), (25, 38), (25, 36), (10, 36), (10, 35)]
-    tracks = [trk(a[0], a[1], b[0], b[1], net="AOWN") for a, b in zip(pts, pts[1:], strict=False)]
-    assert lint(tracks, it, extra)[0] == []
+def test_the_policy_is_read_from_approved_entries_only() -> None:
+    draft = analog("split_at_boundary", status="proposed")
+    it = {"partitions": [draft, analog("solid_partitioned")], "ground_domains": [bridge()]}
+    assert lint(straight("AVDD", 10), it)[0] == []
+
+
+OWN = ("A1", "A2", "A3", "A4", "A5")
+
+
+def own_parts() -> list[PartSpec]:
+    return [one_pad("A4", (5, 35), "AOWN"), one_pad("A5", (10, 35), "AOWN")]
+
+
+def test_a_net_of_the_partition_alone_is_judged_on_a_drawn_or_split_outline_only() -> None:
+    tracks = path("AOWN", [(5, 35), (5, 38), (25, 38), (25, 36), (10, 36), (10, 35)])
+    drawn = {"partitions": [analog(components=OWN)]}
+    assert found(lint(tracks, drawn, own_parts())[0]) == [("ANA|AOWN|outside", 2)]
+    # split without region_mm: the outline is the hull of the members' courtyards, where the pour splits
+    split = {"partitions": [analog("split_at_boundary", OWN, None)]}
+    assert found(lint(tracks, split, own_parts())[0]) == [("ANA|AOWN|outside", 2)]
+    # an outline derived from clusters of parts: not judged
+    derived = {"partitions": [analog("solid_partitioned", OWN, None)]}
+    assert lint(tracks, derived, own_parts())[0] == []
+
+
+def test_a_short_excursion_across_the_outline_is_no_crossing() -> None:
+    it = {"partitions": [analog(components=OWN)]}
+    # out to x = 20.1 and back: 0.4 mm of copper outside the region
+    graze = path("AOWN", [(5, 35), (20.1, 35), (20.1, 35.2), (10, 35.2), (10, 35)])
+    assert lint(graze, it, own_parts())[0] == []
+    # out to x = 20.6 and back: 1.4 mm outside, two crossings
+    real = path("AOWN", [(5, 35), (20.6, 35), (20.6, 35.2), (10, 35.2), (10, 35)])
+    assert found(lint(real, it, own_parts())[0]) == [("ANA|AOWN|outside", 2)]
+    # the threshold is a parameter
+    ctx_params = {"min_excursion_mm": 0.1}
+    spec = BoardSpec(parts=parts() + own_parts(), tracks=graze)
+    static, pl, routing = spec.build()
+    ctx = RuleContext(RULE.id, 9.0, {}, facts=facts_of(static, kinds=KINDS), params=ctx_params)
+    assert found(RULE.violations(static, pl, routing, it, ctx)) == [("ANA|AOWN|outside", 2)]
+
+
+def test_a_crossing_of_a_shared_outline_is_judged_once_against_both_windows() -> None:
+    it = {"partitions": [analog(), digital_right()]}
+    # DIN crosses x = 20 in U1's window, a window of the analog partition only: allowed for both
+    vs, ctx = lint(straight("DIN", 20), it)
+    assert vs == []
+    # DOUT crosses the shared outline outside every window: one finding under both ids
+    vs, ctx = lint(straight("DOUT", 30), it)
+    (v,) = vs
+    assert (v.discriminator, v.measured, v.cost) == ("ANA+DIG|DOUT|outside", 1, 1.0)
+    assert list(v.extra["partitions"]) == ["ANA", "DIG"]
+    assert "partitions ANA and DIG" in RULE.hint(v) and "U1" in RULE.hint(v)
+    # the digital partition has no window of its own: said once, as an unknown
+    assert [u.kind for u in ctx.unknowns if u.kind.startswith("PART-CROSS")] == ["PART-CROSS:no_window"]
+    spec = BoardSpec(parts=parts(), tracks=straight("DOUT", 30))
+    static, pl, routing = spec.build()
+    ctx = RuleContext(RULE.id, 9.0, {}, facts=facts_of(static, kinds=KINDS))
+    assert RULE.instance_counts(static, pl, routing, it, ctx, vs) == (2, 2)
+
+
+def test_the_window_is_judged_where_the_outside_copper_meets_the_outline() -> None:
+    # along the outline from U1's window at (20, 20) to (20, 28.5), then out: the exit is outside the window
+    tracks = path("DIN", [(5, 20), (20, 20), (20, 28.5), (35, 28.5), (35, 20)])
+    vs, _ = lint(tracks, {"partitions": [analog()]})
+    (v,) = vs
+    assert (v.discriminator, v.measured) == ("ANA|DIN|outside", 1)
+
+
+def test_a_partly_routed_net_is_judged_by_the_copper_it_has() -> None:
+    vs, _ = lint([trk(5, 30, 25, 30, net="DOUT")], {"partitions": [analog()]})
+    assert found(vs) == [("ANA|DOUT|outside", 1)]
+
+
+def test_the_run_values_of_gnd_policy_reach_the_windows() -> None:
+    tracks = straight("DIN", 20.8)  # inside U1's window with the 1 mm margin, outside it with none
+    it = {"partitions": [analog()]}
+    assert lint(tracks, it)[0] == []
+    vs, _ = lint(tracks, it, run_params={"GND-POLICY": {"bridge_margin_mm": 0.0}})
+    assert found(vs) == [("ANA|DIN|outside", 1)]
+
+
+def test_a_ruleset_override_of_gnd_policy_reaches_the_rule_through_the_engine() -> None:
+    from copperlint.rules.engine import active_rules, rule_context
+    from copperlint.rules.registry import RuleSet
+
+    rs = RuleSet.from_registry(REGISTRY, load_catalog(), "0.0.1").with_param_overrides(
+        ["GND-POLICY.bridge_margin_mm=0"]
+    )
+    it = {"partitions": [analog()]}
+    spec = BoardSpec(parts=parts(), tracks=straight("DIN", 20.8))
+    static, pl, routing = spec.build()
+    act = next(a for a in active_rules(rs, it, routing) if a.rule.id == RULE.id)
+    ctx = rule_context(act, {}, facts_of(static, kinds=KINDS))
+    assert found(RULE.violations(static, pl, routing, it, ctx)) == [("ANA|DIN|outside", 1)]
 
 
 def test_without_a_partition_or_copper_not_applicable() -> None:
@@ -191,8 +304,29 @@ def test_touching_or_running_along_the_outline() -> None:
     assert pc.crossings(seg((25, 25), (20, 26), (25, 27)), ring) == []  # touches at one point
     assert pc.crossings(seg((25, 5), (20, 5), (20, 8), (25, 8)), ring) == []  # along it, back out
     (c,) = pc.crossings(seg((25, 5), (20, 5), (20, 8), (15, 8)), ring)  # along it, then in: one crossing
-    assert c == ((20 * MM, 5 * MM), (20 * MM, 8 * MM))
+    assert c.points == ((20 * MM, 5 * MM), (20 * MM, 8 * MM)) and c.exits == ((20 * MM, 5 * MM),)
     assert len(pc.crossings(seg((25, 5), (15, 5), (25, 6)), ring)) == 2
+
+
+def test_a_corner_graze_and_a_short_stub() -> None:
+    ring = [Ring(Polygon(np.array([[0, 0], [nm(20), 0], [nm(20), nm(40)], [0, nm(40)]], dtype=np.int64)))]
+    half = nm(0.5)
+
+    def seg(*pts: tuple[float, float]) -> list[Any]:
+        return [(nm(a[0]), nm(a[1]), nm(b[0]), nm(b[1]), -1, -1) for a, b in zip(pts, pts[1:], strict=False)]
+
+    # outside copper that clips the corner (20, 40) for 0.14 mm: two crossings without the tolerance, none
+    # with it
+    clip = seg((20.2, 39.7), (19.7, 40.2))
+    assert [c.points for c in pc.crossings(clip, ring)] == [((nm(19.9), nm(40)),), ((nm(20), nm(39.9)),)]
+    assert pc.crossings(clip, ring, half) == []
+    # a real excursion: 1 mm out and back
+    assert len(pc.crossings(seg((15, 5), (21, 5), (21, 6), (15, 6)), ring, half)) == 2
+    # a short stub that ends just outside (at a pad) still crosses
+    assert len(pc.crossings(seg((15, 5), (20.2, 5)), ring, half)) == 1
+    # a wiggle on the outline between a long inside and a long outside run is one crossing
+    wiggle = seg((10, 5), (20.1, 5), (20.1, 5.1), (19.9, 5.1), (19.9, 5.2), (30, 5.2))
+    assert len(pc.crossings(wiggle, ring)) == 3 and len(pc.crossings(wiggle, ring, half)) == 1
 
 
 def test_two_runs_are_identical() -> None:

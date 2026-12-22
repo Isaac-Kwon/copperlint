@@ -1,10 +1,11 @@
 ---
-translates: e5f5cca0fbe7
+translates: 3c33b1de39f2
 ---
 
 # Plans de masse : lint, pour et refill
 
-Cinq règles de lint de l'étape de routage jugent le cuivre de masse d'une carte routée, et deux commandes, `copperlint pour`
+Cinq règles de lint de l'étape de routage jugent le cuivre de masse d'une carte routée, une sixième les pistes qui
+traversent le contour d'une partition, et deux commandes, `copperlint pour`
 et `copperlint refill`, écrivent des remplissages de masse dans une copie séparée de la carte. Les règles et tous leurs
 paramètres figurent dans la [référence des règles](../rules/index.md).
 
@@ -21,6 +22,7 @@ comme inconnue (« remplissez à nouveau les zones dans KiCad »), jamais comme 
 | `STITCH` | Des remplissages de masse sur deux couches de cuivre qui se recouvrent sans être reliés par assez de vias. La règle donne le point le plus éloigné d'un via de liaison ou d'un pin traversant, et la surface au-delà de la limite. |
 | `EMC-EDGE-STITCH` | Une clôture de vias manquante au bord de la carte, là où les remplissages de masse de deux couches l'atteignent. |
 | `GND-POLICY` | Un plan de masse qui ne suit pas le `ground_policy` d'une partition approuvée (voir plus bas). |
+| `PART-CROSS` | Une piste qui traverse le contour d'une partition analogique ou numérique approuvée hors de ses fenêtres de passage (voir plus bas). Les pistes de signal, d'alimentation et de masse sont jugées ; le remplissage lui-même relève de `GND-POLICY`. |
 
 `EMC-EDGE-STITCH` ne tourne que si la carte donne `max_freq_mhz` (le pas vaut alors un vingtième de la longueur d'onde sur
 FR-4, `er` 4,2) ou `pitch_mm` ; sans l'un ni l'autre, elle indique « non applicable ». `GND-POLICY` demande une partition
@@ -110,6 +112,29 @@ nommées `copperlint:split:*`, larges de `--split-gap-mm` (1 par défaut), laiss
 défaut) autour du courtyard de chaque composant de limite. Si une entrée `ground_domains` approuvée a deux nets de masse,
 nommez-les tous deux avec `--net` ; le net de masse propre à la partition reçoit alors sa propre zone sur la partition.
 
+## Traverser le contour d'une partition : `PART-CROSS`
+
+Les pistes ont les mêmes fenêtres que la masse. Un net qui a une broche dans une partition analogique ou numérique et une
+broche hors d'elle ne peut traverser le contour de la partition qu'à moins de `bridge_margin_mm` (1 mm) du courtyard d'un
+composant de `boundary_components` ou, sur une partition `solid_partitioned`, d'un composant de pont d'une entrée
+`ground_domains` approuvée. Sur une partition `split_at_boundary`, le remplissage ne s'ouvre qu'aux composants de limite :
+eux seuls ouvrent une fenêtre, et le contour est celui le long duquel le remplissage est coupé. `PART-CROSS` signale :
+
+- chaque traversée hors des fenêtres (coût : le nombre) ;
+- plus de `max_crossings` (2) traversées d'un net dans les fenêtres, une limite réglable par net ou par partition ;
+- sur une partition analogique, un net de signal de composants hors de toute partition dont le cuivre y entre ;
+- sur un contour `region_mm` dessiné ou une partition coupée, un net qui reste sur les composants de la partition mais sort
+  du contour et y revient.
+
+Une piste qui traverse et revient en moins de `min_excursion_mm` (0,5) de cuivre, comme un coin rogné, ne compte pas. Quand
+deux partitions partagent un contour, une traversée à cet endroit est jugée une seule fois, par rapport aux fenêtres des
+deux, et signalée une seule fois sous les deux identifiants. Les nets que PART-AD signale (un net numérique qui passe dans la
+région analogique) lui sont laissés.
+
+Listez le convertisseur, les isolateurs et les composants du filtre d'alimentation comme `boundary_components` des deux
+partitions qu'ils relient : chaque ligne qui doit traverser a alors une fenêtre de chaque côté, et un remplissage coupé s'y
+ouvre aussi. Une partition sans aucune fenêtre mais traversée est signalée une fois comme inconnue.
+
 ## Le fichier de résultats
 
 À côté de la copie, `COPY.pour.json` (ou `--result FILE`) porte `schema: copperlint/pour@0`. Il liste chaque zone, chaque
@@ -124,6 +149,9 @@ qui gêne un via de couture, restent des constats de lint à corriger. Voir les 
 - Les remplissages ne sont écrits que dans une copie séparée. Il n'y a pas de validation en direct des remplissages dans
   KiCad ; la carte ouverte n'est pas touchée.
 - Les zones existantes restent telles quelles. Une couche avec votre zone de priorité 0 n'est pas remplie.
+- `PART-CROSS` mesure une partition sans `region_mm` (et sans masse coupée) par rapport à la région de PART-AD : les
+  enveloppes des groupes de ses composants. Une piste qui passe entre deux groupes traverse aussi ce contour. Dessinez
+  `region_mm` pour une partition dont les traversées comptent.
 - Les seuils et les pas de grille et de clôture sont des valeurs heuristiques par défaut. C'est un point de départ à remplacer
   par carte ou par net, pas une validation.
 - Le remplissage et la couture demandent `kicad-cli` : définissez `COPPERLINT_KICAD_CLI`, mettez-le dans le `PATH`

@@ -328,6 +328,9 @@ class RuleContext:
     """Approved per-instance values of the run; ``None`` reads as none."""
     board_params: Mapping[str, ResolvedParam] = field(default_factory=lambda: {})
     """Board-level resolution of every declared parameter, with its layer."""
+    run_params: Mapping[str, Mapping[str, ParamValue]] = field(default_factory=lambda: {})
+    """Board-level parameter values of every rule of the run, by rule id, for a rule that judges with
+    another rule's definitions (a region, a window margin); empty when the caller gave none."""
     used: set[tuple[str, str, str, str]] = field(default_factory=lambda: set())
     """``(entry, rule, param, key text)`` of every override a lookup returned; shared with the engine."""
     matched: set[tuple[str, str, str, str]] = field(default_factory=lambda: set())
