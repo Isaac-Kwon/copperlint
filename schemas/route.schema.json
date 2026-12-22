@@ -113,7 +113,8 @@
                 "refused": {"$ref": "#/$defs/count"},
                 "end": {"enum": ["stall", "units", "empty", "max_steps"]}
               }
-            }
+            },
+            "zone_relaxed": {"description": "Only with `partition_zones`: committed connections whose path enters a cell walled for their net. A connection that finds no path with its walls is routed once more with the walls as a search price, so walls never leave it open; the lint reports what it then costs (PART-AD, AN-DIG-UNDER).", "$ref": "#/$defs/count"}
           }
         },
         "counts": {
@@ -197,6 +198,60 @@
               "connections": {"$ref": "#/$defs/count"},
               "refs": {"type": "array", "maxItems": 16, "items": {"type": "string"}}
             }
+          }
+        },
+        "partition_zones": {
+          "description": "Only when the router kept nets out of partition zones (`--zones cost` or `wall`, or the intent's `routing[].params.zone_mode`) and at least one zone was built. Partition zones are the approved analog / digital partitions PART-AD judges, with its region; body zones are the courtyards AN-DIG-UNDER judges. A net foreign to a zone is walled there (`wall`) or pays a search price (`cost`); the key carries the reported cost. Pairs that cannot be walled are priced and listed in `cost_only` with the reason.",
+          "type": "object",
+          "required": ["mode", "zone_mult", "zones", "relations", "walled_pairs", "priced_pairs", "cost_only", "notes"],
+          "additionalProperties": false,
+          "properties": {
+            "mode": {"enum": ["cost", "wall"]},
+            "zone_mult": {"description": "Search price of a priced cell in thousandths of a step.", "type": "integer", "minimum": 0},
+            "zones": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["id", "kind", "cells", "gate_cells", "window_cells", "layer_mask"],
+                "additionalProperties": false,
+                "properties": {
+                  "id": {"type": "string", "description": "Partition id, or `body:<part key>`."},
+                  "kind": {"enum": ["partition", "body"]},
+                  "cells": {"$ref": "#/$defs/count"},
+                  "gate_cells": {"$ref": "#/$defs/count"},
+                  "window_cells": {"$ref": "#/$defs/count"},
+                  "layer_mask": {"description": "Grid layers the zone is on (bit per track layer).", "type": "integer", "minimum": 0}
+                }
+              }
+            },
+            "relations": {
+              "type": "object",
+              "required": ["own", "crossing", "foreign", "none"],
+              "additionalProperties": false,
+              "properties": {
+                "own": {"$ref": "#/$defs/count"},
+                "crossing": {"$ref": "#/$defs/count"},
+                "foreign": {"$ref": "#/$defs/count"},
+                "none": {"$ref": "#/$defs/count"}
+              }
+            },
+            "walled_pairs": {"$ref": "#/$defs/count"},
+            "priced_pairs": {"$ref": "#/$defs/count"},
+            "cost_only": {
+              "description": "(net, zone) pairs priced instead of walled, and why: `pin_inside` (a pad of the net lies in the walled cells), `no_window` (a crossing net and a zone with no crossing window), `speed` (below `zone_wall_min_speed`), `net_limit` (the net has a limit of its own).",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["net", "zone", "reason"],
+                "additionalProperties": false,
+                "properties": {
+                  "net": {"type": "string"},
+                  "zone": {"type": "string"},
+                  "reason": {"enum": ["pin_inside", "no_window", "speed", "net_limit"]}
+                }
+              }
+            },
+            "notes": {"type": "array", "items": {"type": "string"}}
           }
         },
         "needs_sim": {

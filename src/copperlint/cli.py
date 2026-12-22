@@ -246,6 +246,7 @@ def _cmd_route(ns: argparse.Namespace) -> int:
             lns=ns.lns,
             budget=ns.budget,
             pitch=pitch_from_mm(ns.pitch),
+            zones=ns.zones,
         )
         outcome = route_file(
             ns.board,
@@ -484,6 +485,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         "negotiate, legal, ripup, retry and joins; 0 = no cap (default). --budget is the same option",
     )
     ro.add_argument("--pitch", type=float, metavar="MM", help="grid pitch (default: from the rules)")
+    ro.add_argument(
+        "--zones",
+        choices=("off", "cost", "wall"),
+        default=None,
+        help="partition zones: keep nets out of the analog / digital partitions they are foreign to, by "
+        "a wall with a relaxed retry (wall) or a search price (cost); default: the intent's zone_mode, "
+        "else off",
+    )
     ro.add_argument("--fab", help="fab profile name or path")
     ro.add_argument("--intent", type=Path, help="design intent YAML (routing entries)")
     ro.add_argument("--result", type=Path, help="result file (default: <out>.route.json)")

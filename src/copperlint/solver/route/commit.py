@@ -24,6 +24,7 @@ from copperlint.solver.route.key import KEY_WORDS, Key, from_words
 from copperlint.solver.route.obstacles import BLOCKED, Raster, disc_vs_segment, stamp
 from copperlint.solver.route.plan import POUR, PlanNet
 from copperlint.solver.route.tree import Access, Group, access_points
+from copperlint.solver.route.zones import ZonePlan, insert_section
 from copperlint.solver.wire import Obstacles
 
 NS_ROUTE: Final = uuid.UUID("8d1b6c3e-2f4a-4e7b-b1c9-5a0e7d3f9c26")
@@ -60,6 +61,8 @@ class NetDone:
     segments: list[Seg] = field(default_factory=lambda: [])
     vias: list[Pt] = field(default_factory=lambda: [])
     unrouted: list[Unrouted] = field(default_factory=lambda: [])
+    relaxed: int = 0
+    """Committed connections whose path enters a cell walled for the net (a relaxed search found them)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,6 +119,11 @@ class Session:
     """Seeds the search."""
     lns_stats: dict[str, int] = field(default_factory=lambda: {})
     """Steps, accepts, lateral, refused and the last end code of the kernel's search, summed over rounds."""
+    zones: ZonePlan | None = None
+    """Partition zones of the nets (in ``nets`` order); every kernel call of the session carries them."""
+    zone_relaxed: int = 0
+    """Committed connections of the last ``commit_all`` that enter a cell walled for their net."""
+    _walls: tuple[np.ndarray, np.ndarray, list[int]] | None = None  # type: ignore[type-arg]
     _marks: list[tuple[bool, int, int, int, int]] | None = None
     """While a scratch round runs: the cells ``_check`` blocked (``via``, class, layer, row, column)."""
 
@@ -226,6 +234,8 @@ class Session:
             aux += self._warm_section(indices, pins, warm)
         if force:
             aux += [2, len(force), *force]
+        if staged and self.zones is not None:
+            aux = insert_section(aux, self.zones.section(list(indices)))
         stream = maze.route_grid2(*args, np.array(aux, dtype=np.int64)) if staged else maze.route_grid(*args)
         if stream is None:
             if own:
@@ -236,7 +246,7 @@ class Session:
         at = 5
         spent: dict[str, int] = {"retry": used} if mode else {}
         if fmt == 2:  # [.., len, per-stage units and LNS words.., len, key words.., len, term-state words..]
-            if data[5] < 9 or 6 + data[5] + 1 + KEY_WORDS >= len(data):
+            if data[5] not in (9, 10) or 6 + data[5] + 1 + KEY_WORDS >= len(data):
                 raise ValueError(f"routing kernel header of {data[5]} words does not fit the stream")
             end = 6 + data[5]
             if data[end] != KEY_WORDS:
@@ -415,6 +425,7 @@ class Session:
         # open connections of the committed copper (the kernel's after the exact check and the retries);
         # a pin without an access is not a kernel connection and is left out
         opened = sum(not u.reason.startswith("no access:") for d in out for u in d.unrouted)
+        self.zone_relaxed = sum(d.relaxed for d in out)
         self.key = self.key._replace(open=opened)
         return out
 
@@ -631,6 +642,7 @@ class Session:
                 self.refused += 1
                 fail(why_first, blockers=(why_first,))
                 continue
+            done.relaxed += self._enters_wall(work, pins, path)
             edges += moves
             done.vias += [v for v in new_vias if v not in done.vias]
             tree |= set(path)
@@ -654,6 +666,25 @@ class Session:
         pads = {self.obs.model.pad(r).center for r in work.terminals}
         done.segments = drop_dangling(merged + sorted(stubs), pads | set(done.vias))
         return done, rejected
+
+    def _enters_wall(self, work: NetWork, pins: _Pins, path: Sequence[tuple[int, int]]) -> int:
+        """1 when ``path`` moves into a cell walled for the net that is not one of its own access cells (the
+        kernel's test, so only a relaxed search makes such a path), else 0."""
+        if self.zones is None or not self.zones.zones:
+            return 0
+        i = next(i for i, w in enumerate(self.nets) if w is work)
+        wall_in, wall_gate = self.zones.wall_masks(i)
+        if not wall_in | wall_gate:
+            return 0
+        if self._walls is None:
+            self._walls = self.zones.walls(self.grid.nx * self.grid.ny, len(self.raster.layers))
+        zin, zgate, lmask = self._walls
+        own = {(a.layer, a.cell) for acc in pins.access for a in acc}
+        for layer, cell in path[1:]:
+            hit = ((int(zin[cell]) & wall_in) | (int(zgate[cell]) & wall_gate)) & lmask[layer]
+            if hit and (layer, cell) not in own:
+                return 1
+        return 0
 
     def _add(self, work: NetWork, done: NetDone) -> None:
         before = len(self.obs.items)

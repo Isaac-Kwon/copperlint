@@ -529,11 +529,13 @@ def route_file(
         via_cost=options.via_cost,
         vias=sizes,
         default_via=_via_rule(project, "", fab_doc)[:2],
+        zones=options.zones,
     )
+    ruleset = default_ruleset()
 
     t0 = time.monotonic()
     native_before = maze.NATIVE_CALLS[0]
-    result = route_board(static, placement, routing, intent_doc, fab_doc, facts, rules, options)
+    result = route_board(static, placement, routing, intent_doc, fab_doc, facts, rules, options, ruleset)
     pour_nets = frozenset(n.name for n in result.nets if n.method == POUR)
     joined = plan_joins(
         static,
@@ -552,6 +554,7 @@ def route_file(
     wall = time.monotonic() - t0
     stage_units = _stage_units(result)
     joins_units = 0
+    repair_relaxed = 0
     repair_s = 0.0
     budget_units: int = result.costs["budget"]
     notes = [*result.notes, *joined.notes]
@@ -660,9 +663,11 @@ def route_file(
                     facts,
                     rules,
                     replace(options, nets=apart, exclude_nets=(), trace_only=True, budget=max(units_left, 0)),
+                    ruleset,
                 )
                 repair_s += time.monotonic() - t_more
                 joins_units += more.expansions_used
+                repair_relaxed += more.zone_relaxed
                 had = {t.uuid for t in tracks} | {v.uuid for v in vias}
                 new_tracks = [t for t in more.tracks if t.uuid not in had]
                 new_vias = [v for v in more.vias if v.uuid not in had]
@@ -802,6 +807,11 @@ def route_file(
             "retries": result.retries,
             "units": {**stage_units, "joins": joins_units},
             **({"lns": dict(result.lns)} if result.lns else {}),
+            **(
+                {"zone_relaxed": result.zone_relaxed + repair_relaxed}
+                if result.partition_zones is not None
+                else {}
+            ),
         },
         "counts": {
             "nets": len(nets),
@@ -831,6 +841,8 @@ def route_file(
                 pour["role"] = roles[pour["layer"]]
         body["planes"] = _planes_json(result)
         body["counts"]["fanout_vias"] = sum(n["fanout_vias"] for n in nets)
+    if result.partition_zones is not None:
+        body["partition_zones"] = result.partition_zones.summary()
     if stitching is not None:
         body["stitching"] = stitching
     if after_drc is not None:
@@ -946,6 +958,15 @@ def summary_text(doc: Mapping[str, Any]) -> str:
         if len(sims) > SIM_SUMMARY_ROWS:
             sim_block.append(f"  ... and {len(sims) - SIM_SUMMARY_ROWS} more (body.needs_sim)")
         lines[at:at] = sim_block
+    pz = b.get("partition_zones")
+    if pz is not None:
+        lines.append(
+            f"partition zones ({pz['mode']}): {len(pz['zones'])} zone(s), {pz['walled_pairs']} walled and "
+            f"{pz['priced_pairs']} priced net pair(s), {b['stats'].get('zone_relaxed', 0)} connection(s) "
+            "routed through a wall"
+        )
+        for c in pz["cost_only"]:
+            lines.append(f"  zone {c['zone']}: net {c['net']} priced, not walled ({c['reason']})")
     for n in b["nets"]:
         if n["status"] not in ("routed", "poured"):
             lines.append(

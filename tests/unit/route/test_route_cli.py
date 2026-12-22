@@ -204,3 +204,23 @@ def test_units_option_is_the_budget(src: Path, tmp_path: Path) -> None:
     _valid(da)
     assert da["body"]["params"]["units"] == 500000
     assert da["envelope"]["body_hash"] == db["envelope"]["body_hash"]
+
+
+def test_zones_with_no_partition_change_nothing(src: Path, tmp_path: Path) -> None:
+    """A board without partitions builds no zone: ``--zones wall`` gives the bytes of ``--zones off``, with
+    no zone field in the result (same copy name: the result names its copy)."""
+    docs = []
+    for mode in ("off", "wall"):
+        (tmp_path / mode).mkdir()
+        out = tmp_path / mode / "z.kicad_pcb"
+        assert main(["route", str(src), "-o", str(out), "--no-refill", "--zones", mode]) == 0
+        docs.append(
+            (out.read_bytes(), json.loads(out.with_name(out.name + ".route.json").read_text("utf-8")))
+        )
+    (copy_a, doc_a), (copy_b, doc_b) = docs
+    _valid(doc_b)
+    assert copy_a == copy_b
+    assert doc_a["envelope"]["body_hash"] == doc_b["envelope"]["body_hash"]
+    assert "partition_zones" not in doc_b["body"] and "zone_relaxed" not in doc_b["body"]["stats"]
+    with pytest.raises(ValueError, match="one of off, cost, wall"):
+        RouteOptions(zones="maybe")

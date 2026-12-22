@@ -507,8 +507,8 @@ def test_aux_section_layout_and_two_runs_give_the_same_words(monkeypatch: pytest
     assert words == again.aux_section() and plan.summary() == again.summary()
     assert words[0] == ZONES_TAG and words[1] == len(words) - 2
     body = words[2:]
-    assert body[:3] == [len(plan.zones), 2, DEFAULT_ZONE_MULT]
-    at = 3
+    assert body[:4] == [len(plan.zones), 2, DEFAULT_ZONE_MULT, GRID.p]
+    at = 4
     for z in plan.zones:
         assert body[at] == z.layer_mask
         at += 1
@@ -547,3 +547,58 @@ def test_window_mask_is_the_windows_own_test() -> None:
     for j in range(0, GRID.ny, 7):
         for i in range(0, GRID.nx, 5):
             assert bool(mask[j, i]) == win.contains((GRID.x0 + i * GRID.p, GRID.y0 + j * GRID.p))
+
+
+def test_a_call_on_some_nets_carries_their_rows_only_and_the_pitch(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The kernel's net order is the call's: the section for nets (2, 0) has their rows in that order."""
+    crossing_rule(monkeypatch)
+    _static, _pl, _it, nets, plan = build(mixed_board)
+    assert plan is not None and plan.zones and plan.pitch_nm == GRID.p
+    whole = plan.payload()
+    rows = 4 + len(plan.zones)
+    head = len(whole) - len(nets) * rows
+    some = plan.section([2, 0])
+    assert some[0] == ZONES_TAG and some[1] == len(some) - 2
+    body = some[2:]
+    assert body[:head] == whole[:head]
+    assert body[head:] == whole[head + 2 * rows : head + 3 * rows] + whole[head : head + rows]
+    assert plan.section(None) == plan.aux_section()
+
+
+def test_without_drops_a_nets_walls_prices_and_pad_tree_cost_with_a_note() -> None:
+    _static, _pl, _it, _nets, plan = build(mixed_board)
+    assert plan is not None
+    paired = [nz.net for nz in plan.nets if nz.wall_in | nz.price_in]
+    assert paired
+    out = plan.without([paired[0]], "poured")
+    (row,) = [nz for nz in out.nets if nz.net == paired[0]]
+    assert (row.wall_in, row.wall_gate, row.price_in, row.price_gate) == (0, 0, 0, 0)
+    assert not any(row.mst_q16) and len(row.mst_q16) == len(plan.zones)
+    assert f"net {paired[0]}: no zone wall or price (poured)" in out.notes
+    assert [nz for nz in out.nets if nz.net != paired[0]] == [nz for nz in plan.nets if nz.net != paired[0]]
+    assert plan.without(["no such net"], "poured") == plan
+
+
+def test_the_wall_test_matches_the_kernels_reading(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``walls`` and ``wall_masks`` read the section as the kernel does: cells per zone bit, zones per layer,
+    no wall in cost mode, gate walls only with a crossing weight."""
+    crossing_rule(monkeypatch)
+    _static, _pl, _it, _nets, plan = build(mixed_board)
+    assert plan is not None
+    zin, zgate, lmask = plan.walls(GRID.nx * GRID.ny, 3)
+    for z in plan.zones:
+        bit = 1 << z.index
+        assert int(((zin & bit) != 0).sum()) == z.cells
+        assert int(((zgate & bit) != 0).sum()) == z.gate_cells
+    assert lmask[2] == 0
+    assert all(
+        bool(lmask[li] >> z.index & 1) == bool(z.layer_mask >> li & 1) for z in plan.zones for li in (0, 1)
+    )
+    gated = [i for i, nz in enumerate(plan.nets) if nz.wall_gate]
+    assert gated and plan.wall_masks(gated[0])[1] == plan.nets[gated[0]].wall_gate
+    cost = build(mixed_board, mode="cost")[4]
+    assert cost is not None and all(cost.wall_masks(i) == (0, 0) for i in range(len(cost.nets)))
+    monkeypatch.setattr(zmod, "_crossing_rule", lambda *a, **k: zmod._Cross(0, 0, lambda n: False))
+    quiet = build(mixed_board)[4]
+    assert quiet is not None
+    assert all(quiet.wall_masks(i)[1] == 0 for i in range(len(quiet.nets)))

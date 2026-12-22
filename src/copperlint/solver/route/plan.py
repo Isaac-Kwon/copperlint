@@ -58,8 +58,12 @@ class RouteOptions:
     default_via: tuple[int, int] = DEFAULT_VIA
     trace_only: bool = False
     """Route every net with tracks: the repair of a poured net the refilled zone does not close."""
+    zones: str | None = None
+    """Partition zones: ``off``, ``cost`` or ``wall``; None takes the intent's ``zone_mode`` (default off)."""
 
     def __post_init__(self) -> None:
+        if self.zones not in (None, "off", "cost", "wall"):
+            raise ValueError(f"route zones {self.zones!r}: one of off, cost, wall")
         for stage, share in self.shares.items():
             if stage not in SHARES or not 0 <= share <= 1000:
                 raise ValueError(

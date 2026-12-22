@@ -32,7 +32,10 @@ crossing net's zone has no window at all), when the mode is ``cost``, or when ``
 each such pair is listed in ``ZonePlan.cost_only`` and in the notes, never silently.
 
 Nothing here reads copper or writes a file: the builder returns a value; ``ZonePlan.aux_section`` is the
-``ZONES`` payload the kernel call takes (tag 4), as ints.
+``ZONES`` payload the kernel call takes (tag 4), as ints, and ``ZonePlan.section`` the same for a call on
+some of the nets. The kernel walls a net off its ``wall_*`` cells except its own access cells, prices its
+``price_*`` cells, retries a connection with no path once with its walls as prices, and reads gate masks
+only on zones whose crossing weight is not 0.
 
 Core purity: this module imports no KiCad, network or file-writing code. Unknowns of the rules it reads go
 to throw-away contexts and come back as notes, once, so they do not pile up in a caller's report.
@@ -153,13 +156,16 @@ class ZonePlan:
     ``none``); body zones list only their foreign nets."""
     cost_only: tuple[CostOnly, ...]
     notes: tuple[str, ...]
+    pitch_nm: int = 0
+    """The grid pitch the cells are on: the kernel turns moves into nm with it."""
 
-    def payload(self) -> list[int]:
-        """The words of the ``ZONES`` section: ``[n_zones, mode, zone_mult, per zone ..., per net ...]``;
-        empty when there is no zone."""
+    def payload(self, indices: Sequence[int] | None = None) -> list[int]:
+        """The words of the ``ZONES`` section: ``[n_zones, mode, zone_mult, pitch_nm, per zone ..., per net
+        ...]``, the nets of ``indices`` (positions in ``nets``, in call order; default all); empty when there
+        is no zone."""
         if not self.zones:
             return []
-        words = [len(self.zones), MODE_CODE[self.mode], self.zone_mult]
+        words = [len(self.zones), MODE_CODE[self.mode], self.zone_mult, self.pitch_nm]
         for z in self.zones:
             words.append(z.layer_mask)
             for runs in (z.interior, z.gate, z.window):
@@ -167,17 +173,59 @@ class ZonePlan:
                 for start, length in runs:
                     words += [start, length]
             words += [z.w_q16, z.w_cross_q16, z.min_nm, z.l0_nm, z.limit, 0 if z.kind == "partition" else 1]
-        for nz in self.nets:
+        for i in range(len(self.nets)) if indices is None else indices:
+            nz = self.nets[i]
             words += [nz.wall_in, nz.wall_gate, nz.price_in, nz.price_gate, *nz.mst_q16]
         return words
 
     def aux_section(self) -> list[int]:
         """``[tag, length, *payload]``; empty when there is no zone, so the call is as it was without zones.
         Tags in ``aux`` ascend: put the section in tag order with :func:`insert_section`."""
-        body = self.payload()
+        return self.section(None)
+
+    def section(self, indices: Sequence[int] | None) -> list[int]:
+        """``[tag, length, *payload(indices)]`` for a kernel call on the nets ``indices``; empty when there
+        is no zone."""
+        body = self.payload(indices)
         if not body:
             return []
         return [ZONES_TAG, len(body), *body]
+
+    def without(self, names: Iterable[str], why: str) -> ZonePlan:
+        """The plan with no wall, price or pad-tree cost for the nets ``names`` (each one that had a pair is
+        noted with ``why``)."""
+        drop = set(names)
+        nets: list[NetZones] = []
+        notes = list(self.notes)
+        for nz in self.nets:
+            paired = nz.wall_in | nz.wall_gate | nz.price_in | nz.price_gate or any(nz.mst_q16)
+            if nz.net in drop and paired:
+                nz = NetZones(nz.net, mst_q16=(0,) * len(nz.mst_q16))
+                notes.append(f"net {nz.net}: no zone wall or price ({why})")
+            nets.append(nz)
+        return replace(self, nets=tuple(nets), notes=tuple(notes))
+
+    def walls(self, n: int, nl: int) -> tuple[NDArray[np.uint16], NDArray[np.uint16], list[int]]:
+        """Per cell of a grid of ``n`` cells the interior and gate bits, and per grid layer (``nl``) the zones
+        on it; with ``wall_masks`` the kernel's wall test."""
+        zin = np.zeros(n, dtype=np.uint16)
+        zgate = np.zeros(n, dtype=np.uint16)
+        for z in self.zones:
+            bit = np.uint16(1 << z.index)
+            for runs, cells in ((z.interior, zin), (z.gate, zgate)):
+                for start, length in runs:
+                    cells[start : start + length] |= bit
+        lmask = [sum(1 << z.index for z in self.zones if z.layer_mask >> li & 1) for li in range(nl)]
+        return zin, zgate, lmask
+
+    def wall_masks(self, i: int) -> tuple[int, int]:
+        """``(wall_in, wall_gate)`` of net position ``i`` as the kernel reads them: none in cost mode, gate
+        bits only on zones whose crossing weight is not 0."""
+        if self.mode != "wall" or not self.zones:
+            return 0, 0
+        nz = self.nets[i]
+        gate_on = sum(1 << z.index for z in self.zones if z.w_cross_q16)
+        return nz.wall_in, nz.wall_gate & gate_on
 
     def summary(self) -> dict[str, Any]:
         """Counts for a report: JSON-able, deterministic."""
@@ -191,6 +239,7 @@ class ZonePlan:
                 rel[r] += 1
         return {
             "mode": self.mode,
+            "zone_mult": self.zone_mult,
             "zones": [
                 {
                     "id": z.id,
@@ -205,7 +254,7 @@ class ZonePlan:
             "relations": rel,
             "walled_pairs": pairs["wall"],
             "priced_pairs": pairs["price"],
-            "cost_only": len(self.cost_only),
+            "cost_only": [{"net": c.net, "zone": c.zone, "reason": c.reason} for c in self.cost_only],
             "notes": list(self.notes),
         }
 
@@ -652,7 +701,7 @@ def build_zones(
         live = live[:MAX_ZONES]
     if not live:
         _unknowns(notes, (ad_ctx, gnd_ctx, adu_ctx, speed_ctx))
-        return ZonePlan(zp.mode, zp.zone_mult, (), (), {}, (), tuple(notes))
+        return ZonePlan(zp.mode, zp.zone_mult, (), (), {}, (), tuple(notes), grid.p)
     zones = tuple(replace(z.z, index=k) for k, z in enumerate(live))
     flat = {z.z.id: (z.inside.ravel(), z.gate.ravel(), z.has_window) for z in live}
 
@@ -723,6 +772,7 @@ def build_zones(
         {zid: dict(r) for zid, r in sorted(rel_of.items()) if zid in kept},
         tuple(cost_only),
         tuple(notes),
+        grid.p,
     )
 
 

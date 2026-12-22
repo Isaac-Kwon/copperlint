@@ -39,7 +39,9 @@ from copperlint.rules.base import (
 
 TermKind = str
 """One of ``field:at_most``, ``field:at_least``, ``path:length``, ``path:vias``, ``net:skew``,
-``net:length``."""
+``net:length``, ``zone:inside``. A ``zone`` row is no term a rule declares: the router builds the zone itself
+(``solver.route.zones``) from the rule's own measure, walls the net there or prices it, and puts the rule's
+reported cost into ``soft``."""
 
 BandForm = Literal["", "diameter", "radius"]
 Role = Literal["aggressor", "victim"]
@@ -199,8 +201,28 @@ I9_TERMS: Final[tuple[TermRow, ...]] = (
     TermRow("TIMING-LEN", "net:length", "length (nm)", "HARD", ("max_length_mm",), measure_fn="_measure"),
     TermRow("TIMING-LEN", "net:skew", "skew (nm)", "HARD", ("max_skew_mm",), measure_fn=""),
     TermRow("DIFF-COUPLE", "net:skew", "skew (nm)", "SOFT", ("max_skew_mm",), measure_fn="_measure"),
+    TermRow(
+        "PART-AD",
+        "zone:inside",
+        "length of a foreign net inside the partition region (nm)",
+        "SOFT",
+        ("min_net_inside_mm",),
+        "zone wall or price on the region; soft gets 1 + length / L0 past min_net_inside_mm, times the "
+        "weight",
+        measure_fn="length_in",
+    ),
+    TermRow(
+        "AN-DIG-UNDER",
+        "zone:inside",
+        "digital length inside the body courtyard (nm)",
+        "SOFT",
+        ("max_under_mm",),
+        "zone wall or price on the body; soft gets F3 past max_under_mm over max(max_under_mm, 1 mm)",
+        measure_fn="_evaluate",
+    ),
 )
-"""Every term a rule may declare. Adding a row needs the rule to expose that measure."""
+"""Every term a rule may declare, and the zones the router builds from a rule's measure. Adding a row needs
+the rule to expose that measure."""
 
 TERM_RULE_IDS: Final[frozenset[str]] = frozenset(r.rule for r in I9_TERMS)
 """Rules allowed to implement ``CopperShapingRule``. Key fields (ROUTE-OPEN, exact check) are not terms."""
