@@ -63,6 +63,7 @@ class FakeBoard:
         self.pending_bulk: JsonDict | None = None
         self.placer_calls: list[tuple[str | None, int, str, float | None]] = []
         self.cancelled: list[str] = []
+        self.variant_runs: list[tuple[JsonDict, str]] = []
         self.job_script: list[JsonDict] = []
         """Views get_job sees in turn (the last one stays); empty: the fixed done DRC job."""
         self.job_reads = 0
@@ -737,6 +738,26 @@ class FakeBoard:
 
     def propose_assembly(self, args: Mapping[str, Any], actor: str, should_yield: Any = None) -> JsonDict:
         return {"session": self.sid, "plan_hash_after": "sha256:" + "0" * 64, "written": False}
+
+    def variants_run(self, args: Mapping[str, Any], actor: str) -> JsonDict:
+        self.variant_runs.append((dict(args), actor))
+        return {"session": self.sid, "kind": "variants_run", "scope": args.get("scope", "board"),
+                "job": "job-9", "applied": False}  # fmt: skip
+
+    def variants_route(self, args: Mapping[str, Any], actor: str) -> JsonDict:
+        raise ServiceError("not_implemented", "the fake board has no variants")
+
+    def variants_route_doc(self, scope: str, vid: str) -> JsonDict:
+        raise ServiceError("not_implemented", "the fake board has no variants")
+
+    def variants_svg(self, scope: str, vid: str, opts: Mapping[str, Any]) -> str:
+        raise ServiceError("not_implemented", "the fake board has no variants")
+
+    def variants_preview(self, args: Mapping[str, Any], actor: str) -> JsonDict:
+        raise ServiceError("not_implemented", "the fake board has no variants")
+
+    def variants_pick(self, args: Mapping[str, Any], actor: str, login: str | None = None) -> JsonDict:
+        raise ServiceError("not_implemented", "the fake board has no variants")
 
     def set_assembly_review(self, state: str, by: str, actor: str) -> JsonDict:
         raise ServiceError("no_plan", "the fake board has no assembly plan")

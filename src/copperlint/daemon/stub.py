@@ -374,6 +374,24 @@ class StubSession:
     ) -> JsonDict:
         _nope("the assembly plan")
 
+    def variants_run(self, args: Mapping[str, Any], actor: str) -> JsonDict:
+        _nope("placement variants")
+
+    def variants_route(self, args: Mapping[str, Any], actor: str) -> JsonDict:
+        _nope("placement variants")
+
+    def variants_route_doc(self, scope: str, vid: str) -> JsonDict:
+        _nope("placement variants")
+
+    def variants_svg(self, scope: str, vid: str, opts: Mapping[str, Any]) -> str:
+        _nope("placement variants")
+
+    def variants_preview(self, args: Mapping[str, Any], actor: str) -> JsonDict:
+        _nope("placement variants")
+
+    def variants_pick(self, args: Mapping[str, Any], actor: str, login: str | None = None) -> JsonDict:
+        _nope("placement variants")
+
     def set_assembly_review(self, state: str, by: str, actor: str) -> JsonDict:
         _nope("the assembly plan")
 

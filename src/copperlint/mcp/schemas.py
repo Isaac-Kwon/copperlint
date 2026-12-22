@@ -893,7 +893,9 @@ TOOLS: tuple[ToolDef, ...] = (
         "get_flow says found_placement: ignore, else improve (mode_reason). time_cap_s (default 120): the "
         "best so far is applied (time_capped). "
         "scope (refs, cluster ids or one cluster) places only those; slack plan keeps the plan's room. "
-        "Locked, held and routed parts stay.",
+        "Locked, held and routed parts stay. "
+        "variants n: n placement candidates (no scope or one cluster) for a person to compare and pick "
+        "in the window; nothing is applied; read them with get_assembly kind variants.",
         _in(
             {
                 "mode": {"enum": ["scratch", "improve", "readjust"]},
@@ -907,6 +909,7 @@ TOOLS: tuple[ToolDef, ...] = (
                     ]
                 },
                 "slack": {"enum": ["plan", "none"], "default": "plan"},
+                "variants": {"type": "integer", "minimum": 2, "maximum": 8},
                 "patterns": {
                     "enum": ["rigid", "off"],
                     "default": "rigid",
@@ -915,21 +918,29 @@ TOOLS: tuple[ToolDef, ...] = (
                 **_NOTE,
             }
         ),
-        _out(
-            {
-                "job": {"type": "string", "pattern": "^job-[1-9][0-9]*$"},
-                "mode": {"enum": ["scratch", "improve", "readjust"]},
-                "mode_reason": _S,
-                "time_cap_s": _I,
-                "movable": _I,
-                "held": _I,
-                "pending_bulk_change": nullable(_BULK_OUT),
-                "warning": _S,
-                "patterns_held": _STRS,
-                "pattern_notes": _STRS,
-            },
-            ["job", "mode", "mode_reason", "time_cap_s", "movable", "held"],
-        ),
+        {
+            **_out(
+                {
+                    "job": {"type": "string", "pattern": "^job-[1-9][0-9]*$"},
+                    "mode": {"enum": ["scratch", "improve", "readjust"]},
+                    "mode_reason": _S,
+                    "time_cap_s": _I,
+                    "movable": _I,
+                    "held": _I,
+                    "variants": _I,
+                    "pending_bulk_change": nullable(_BULK_OUT),
+                    "warning": _S,
+                    "patterns_held": _STRS,
+                    "pattern_notes": _STRS,
+                },
+                ["job", "movable", "held"],
+            ),
+            # a normal run reports its mode and time cap; a variants run (it carries ``variants``) does not
+            "oneOf": [
+                {"required": ["mode", "mode_reason", "time_cap_s"], "not": {"required": ["variants"]}},
+                {"required": ["variants"]},
+            ],
+        },
         writes=True,
     ),
     ToolDef(
@@ -1278,11 +1289,23 @@ TOOLS = TOOLS + (
         "answers, at most 1.5 kB), summary, plan (clusters with label and first member refs, paged), "
         "cluster (members {ref, sid, tie, via, slack_mm}, paged; ids: full ids), proposal (the unwritten "
         "draft as plan rows, with a diff), ties (the proposer's schematic ties, paged), tree (plan and parts "
-        "as one tree, loose parts by sheet; works without a plan), hand (hand groups).",
+        "as one tree, loose parts by sheet; works without a plan), hand (hand groups), variants (placement "
+        "candidates: the rank table; cursor = a variant id or label pages its moves; cluster = a "
+        "subcircuit's set).",
         _in(
             {
                 "kind": {
-                    "enum": ["card", "summary", "plan", "cluster", "proposal", "ties", "tree", "hand"],
+                    "enum": [
+                        "card",
+                        "summary",
+                        "plan",
+                        "cluster",
+                        "proposal",
+                        "ties",
+                        "tree",
+                        "hand",
+                        "variants",
+                    ],
                     "default": "card",
                 },
                 "cluster": ref("clusterId"),

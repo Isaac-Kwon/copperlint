@@ -530,7 +530,7 @@ def _overlay_clear(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
 
 # ---- staged assembly ---------------------------------------------------------------------------------
 
-ASM_KINDS = ("card", "summary", "plan", "cluster", "proposal", "tree", "hand")
+ASM_KINDS = ("card", "summary", "plan", "cluster", "proposal", "tree", "hand", "variants")
 ASM_STARTS = ("proposal", "empty", "sheets")
 ASM_ANSWERS = ("accept", "choose", "retry", "split", "skip", "merge_into", "auto", "let_ai", "restage")
 ASM_PARTS = ("slots", "regions", "bodies")
@@ -1061,6 +1061,89 @@ def _assembly_step_apply(s: DaemonServer, req: Request, m: re.Match[str]) -> Res
     out = _sess(s, m).assembly_step_apply(key, _expected_hash(doc), ACTOR, "person", req.login_id or None)
     s.logger.info(
         "assembly: preview %s applied by window login %s (session %s)", key, req.login_id or "-", m["sid"]
+    )
+    return Response.json(out)
+
+
+# ---- placement variants (a person picks; reads and runs are open to the bearer) ------------------------
+
+
+def _variants_scope(doc: dict[str, Any]) -> str:
+    return _opt_str(doc, "scope") or "board"
+
+
+def _variants_get(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    scope, variant = req.q1("scope") or None, req.q1("variant") or None
+    for name, val in (("scope", scope), ("variant", variant)):
+        if val is not None and len(val) > 200:
+            raise ServiceError("invalid_arguments", f"{name} is too long")
+    return Response.json(_sess(s, m).get_assembly("variants", scope, variant, ACTOR))
+
+
+def _variants_route_get(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    scope = req.q1("scope") or "board"
+    if len(scope) > 200:
+        raise ServiceError("invalid_arguments", "scope is too long")
+    return Response.json(_sess(s, m).variants_route_doc(scope, m["vid"]))
+
+
+def _variants_run(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    doc = req.json_object()
+    args: dict[str, Any] = {"scope": _variants_scope(doc)}
+    for key, lo, hi in (("n", 2, 8), ("route_top_k", 0, 3), ("seed", 0, 2**31 - 1)):
+        v = _opt_int(doc, key, lo, hi)
+        if v is not None:
+            args[key] = v
+    if "strategies" in doc:
+        args["strategies"] = _str_list(doc, "strategies")
+    return Response.json(_sess(s, m).variants_run(args, ACTOR))
+
+
+def _variants_svg(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    opts = {k: req.q1(k) in ("1", "true") for k in ("tracks", "congestion", "ratsnest", "diff")}
+    scope = req.q1("scope") or "board"
+    if len(scope) > 200:
+        raise ServiceError("invalid_arguments", "scope is too long")
+    svg = _sess(s, m).variants_svg(scope, m["vid"], opts)
+    return Response(200, svg.encode("utf-8"), "image/svg+xml; charset=utf-8", csp=SVG_CSP)
+
+
+_SET_ID = re.compile(r"vs-[0-9a-f]{10}")
+_VARIANT_ID = re.compile(r"va-[0-9a-f]{10}")
+
+
+def _variants_route(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    doc = req.json_object()
+    vid = _opt_str(doc, "id")
+    if vid is None or not _VARIANT_ID.fullmatch(vid):
+        raise ServiceError("invalid_arguments", "id must be a variant id (va- and ten hex digits)")
+    return Response.json(_sess(s, m).variants_route({"scope": _variants_scope(doc), "id": vid}, ACTOR))
+
+
+def _variants_pick_args(doc: dict[str, Any]) -> dict[str, Any]:
+    vid = _opt_str(doc, "id")
+    if vid is None or not _VARIANT_ID.fullmatch(vid):
+        raise ServiceError("invalid_arguments", "id must be a variant id (va- and ten hex digits)")
+    set_id = _opt_str(doc, "set")
+    if set_id is not None and not _SET_ID.fullmatch(set_id):
+        raise ServiceError("invalid_arguments", "set must be a variants set id (vs- and ten hex digits)")
+    return {
+        "scope": _variants_scope(doc), "id": vid, "set": set_id,
+        "expected_state_hash": _expected_hash(doc),
+    }  # fmt: skip
+
+
+def _variants_preview(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    return Response.json(_sess(s, m).variants_preview(_variants_pick_args(req.json_object()), ACTOR))
+
+
+def _variants_pick(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
+    out = _sess(s, m).variants_pick(_variants_pick_args(req.json_object()), ACTOR, req.login_id or None)
+    s.logger.info(
+        "variants: variant %s picked by window login %s (session %s)",
+        out.get("id"),
+        req.login_id or "-",
+        m["sid"],
     )
     return Response.json(out)
 
@@ -1617,6 +1700,7 @@ _PARAMS = {
     "job": r"(?P<job>[A-Za-z0-9_-]{1,64})",
     "n": r"(?P<n>[0-9]{1,9})",
     "cid": r"(?P<cid>c[1-9][0-9]{0,8})",
+    "vid": r"(?P<vid>va-[0-9a-f]{10})",
     "lid": r"(?P<lid>[0-9a-f]{8})",
 }
 S = "/api/v1/sessions/{sid}"
@@ -1693,6 +1777,13 @@ ROUTES: tuple[Route, ...] = (
     _r("POST", S + "/place/apply", _place_apply, "window"),
     _r("POST", S + "/preview/discard", _preview_discard, "window"),
     _r("POST", S + "/assembly/step/apply", _assembly_step_apply, "window"),
+    _r("GET", S + "/variants", _variants_get),
+    _r("GET", S + "/variants/{vid}/route", _variants_route_get),
+    _r("GET", S + "/variants/{vid}/board.svg", _variants_svg),
+    _r("POST", S + "/variants/run", _variants_run, "window"),
+    _r("POST", S + "/variants/route", _variants_route, "window"),
+    _r("POST", S + "/variants/preview", _variants_preview, "window"),
+    _r("POST", S + "/variants/pick", _variants_pick, "window"),
     _r("POST", S + "/fix/preview", _fix_preview, "window"),
     _r("POST", S + "/fix/apply", _fix_apply, "window"),
     _r("GET", S + "/intent/allowable", _intent_allowable, "window"),
