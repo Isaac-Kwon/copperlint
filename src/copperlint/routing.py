@@ -444,6 +444,8 @@ def route_file(
     wall = time.monotonic() - t0
     stage_units = _stage_units(result)
     joins_units = 0
+    repair_s = 0.0
+    budget_units: int = result.costs["budget"]
     notes = [*result.notes, *joined.notes]
 
     # zones an earlier run wrote are reused, not added twice
@@ -535,13 +537,12 @@ def route_file(
                 if round_no == REPAIR_ROUNDS:
                     notes.append(f"join loop: {', '.join(apart)} still apart after {REPAIR_ROUNDS} rounds")
                     break
-                units_left = (
-                    options.budget - sum(stage_units.values()) - joins_units if options.budget > 0 else 0
-                )
-                if options.budget > 0 and units_left <= 0:
+                units_left = budget_units - sum(stage_units.values()) - joins_units if budget_units > 0 else 0
+                if budget_units > 0 and units_left <= 0:
                     notes.append("join loop: the unit budget is spent")
                     break
                 now = parse_board(text)
+                t_more = time.monotonic()
                 more = route_board(
                     now.static,
                     now.placement,
@@ -552,6 +553,7 @@ def route_file(
                     rules,
                     replace(options, nets=apart, exclude_nets=(), trace_only=True, budget=max(units_left, 0)),
                 )
+                repair_s += time.monotonic() - t_more
                 joins_units += more.expansions_used
                 had = {t.uuid for t in tracks} | {v.uuid for v in vias}
                 new_tracks = [t for t in more.tracks if t.uuid not in had]
@@ -678,7 +680,6 @@ def route_file(
             "exact_rejects": result.exact_rejects,
             "retries": result.retries,
             "units": {**stage_units, "joins": joins_units},
-            "key": list(result.key),
         },
         "counts": {
             "nets": len(nets),
@@ -742,9 +743,9 @@ def route_file(
         "schema": ROUTE_SCHEMA,
         "envelope": {
             "generated_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "wall_s": round(wall, 3),
+            "wall_s": round(wall + repair_s, 3),
             "wall_split": {
-                "route_s": round(wall, 3),
+                "route_s": round(wall + repair_s, 3),
                 "kicad_s": round(cli.wall if cli is not None else 0.0, 3),
             },
             "tool": {"name": "copperlint", "version": __version__},

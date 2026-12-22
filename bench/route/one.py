@@ -111,8 +111,6 @@ def route_record(body: Mapping[str, Any]) -> dict[str, Any]:
         ],
         "stats": dict(body.get("stats", {})),
         "units": dict(body.get("stats", {}).get("units", {})),
-        # the kernel's routing key (open, hard_count, hard_magnitude, soft, tie)
-        "key": list(body.get("stats", {}).get("key", [counts["unrouted"], 0, 0, 0, 0])),
         "tombstone_after": body["tombstone"].get("after", []),
         "notes": body.get("notes", []),
     }
