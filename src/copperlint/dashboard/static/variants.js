@@ -27,6 +27,7 @@ const V = {
   show: { tracks: true, heat: false, ratsnest: false, diff: true },
   runN: 4,
   busy: false,
+  noSvg: false, // the daemon has no picture route: draw in the browser
   preview: null, // {id, label, view, hash}
   note: "", // a status or refusal line
   refusal: null,
@@ -146,7 +147,7 @@ async function run() {
     startPoll();
   } catch (e) {
     V.busy = false;
-    V.note = e?.code === "assembly_busy" ? t("var.msg.busy", "Another assembly job is running on this scope. Wait for it, then run again.") : errorText(e);
+    V.note = e?.code === "board_unsaved" ? t("var.msg.unsaved", "The board file differs from the board as it is now. Save it in KiCad, then route again.") : e?.code === "assembly_busy" ? t("var.msg.busy", "Another assembly job is running on this scope. Wait for it, then run again.") : errorText(e);
     renderVariants();
   }
 }
@@ -167,7 +168,7 @@ async function routeFully(id) {
     startPoll();
   } catch (e) {
     V.busy = false;
-    V.note = errorText(e);
+    V.note = e?.code === "board_unsaved" ? t("var.msg.unsaved", "The board file differs from the board as it is now. Save it in KiCad, then route again.") : errorText(e);
     renderVariants();
   }
 }
@@ -424,6 +425,17 @@ function slot(letter, id) {
 /** One variant as an inline SVG in board millimetres: parts, differences, heat, ghost tracks, open links. */
 function picture(row) {
   const d = V.deps;
+  if (!V.noSvg) {
+    // the daemon draws the picture; if that route is missing (404) the client-side drawing below takes over
+    const other = V.a === row.id ? V.b : V.a;
+    const url = d.api().variantSvgUrl(d.sid(), row.id, { scope: V.scope, tracks: V.show.tracks, congestion: V.show.heat, ratsnest: V.show.ratsnest, diff: V.show.diff && other && other !== row.id, v: stateHash().slice(0, 12) });
+    const img = el("img", { class: "var-svg", src: url, alt: t("var.pic-aria", "Candidate {label}", { label: row.label }) });
+    img.addEventListener("error", () => {
+      V.noSvg = true;
+      renderVariants();
+    });
+    return img;
+  }
   const meta = d.meta?.();
   const boxes = varBoxes(meta?.footprints ?? [], V.moves[row.id] ?? []);
   const other = V.a === row.id ? V.b : V.a;

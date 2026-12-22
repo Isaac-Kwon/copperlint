@@ -96,6 +96,7 @@ export function createApi({ fetchImpl = (...a) => fetch(...a), getCsrf = () => n
     placeApply: (sid, job, hash) => call("POST", `${S(sid)}/place/apply`, { job, expected_state_hash: hash }),
     previewDiscard: (sid, key) => call("POST", `${S(sid)}/preview/discard`, { key }),
     variants: (sid, { scope, variant } = {}) => call("GET", `${S(sid)}/variants${q({ scope, variant })}`),
+    variantSvgUrl: (sid, vid, { scope, tracks, congestion, ratsnest, diff, v } = {}) => `${S(sid)}/variants/${encodeURIComponent(vid)}/board.svg${q({ scope, tracks: tracks ? 1 : "", congestion: congestion ? 1 : "", ratsnest: ratsnest ? 1 : "", diff: diff ? 1 : "", v })}`,
     variantRoute: (sid, vid, scope) => call("GET", `${S(sid)}/variants/${encodeURIComponent(vid)}/route${q({ scope })}`),
     variantsRun: (sid, body) => call("POST", `${S(sid)}/variants/run`, body),
     variantsRoute: (sid, body) => call("POST", `${S(sid)}/variants/route`, body),
