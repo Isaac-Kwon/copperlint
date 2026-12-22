@@ -161,6 +161,17 @@ open questions, and `propose_intent` writes cited entries as `status: proposed`,
 a person approves them. `get_project_docs`, `get_netgraph` and `propose_assembly` are used to build the assembly plan
 of a large board; see [planning a large board](planning.md).
 
+## Variants and the colour map
+
+`run_placer` with `variants` (2 to 8) makes that many placement candidates for the board, or for one group with a
+`cluster` scope. Nothing is applied. Read them with `get_assembly` and `kind: variants`: the rank table first, then the
+moves of each candidate in pages. The person compares and picks in the window (see [placement variants](variants.md)).
+An agent cannot pick. It can send a candidate's moves through `apply_actions`, which checks them like any other change
+and does not count as a pick. Routing previews run on a copy and are never applied.
+
+The colour map **Where can it go?** is a window feature, a read-only question to the daemon about one part. It moves
+nothing, and an agent has no tool for it. See [placing a group by hand](hand.md#where-can-it-go).
+
 ## Prompts and skills
 
 `get_flow` says where the board stands between schematic and placed board and how to do the next stage;

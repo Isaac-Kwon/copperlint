@@ -1,5 +1,5 @@
 ---
-translates: 75703f8a0a19
+translates: a149de0ae1fd
 ---
 
 # Placer un groupe à la main
@@ -87,6 +87,25 @@ est périmé. La fenêtre relit alors la carte et propose de nouveau le brouillo
 listant les changements dont les pièces ont bougé. Les pièces déplacées deviennent held, comme quand vous les déplacez
 dans KiCad. Avec un brouillon en attente, ouvrir un autre groupe ou quitter l'onglet demande s'il faut appliquer, jeter
 ou rester.
+
+<a id="where-can-it-go"></a>
+
+## Where can it go?
+
+Dans la vue du groupe, choisissez exactement un composant et appuyez sur **Where can it go?**. La grille autour du
+composant est colorée selon la façon dont le score du lint changerait si le composant était là. C'est en lecture seule :
+rien ne bouge, et la carte n'est pas un choix. Un clic sur une cellule y place le composant dans votre brouillon, et
+Apply le vérifie comme d'habitude.
+
+- Les couleurs froides (bleu) sont meilleures que la position actuelle, les chaudes (orange) pires. Une cellule non
+  remplie veut dire aucun changement. La légende donne l'échelle et la variation SOFT aux extrémités.
+- Les cellules **verified** (pleines, avec un contour) ont été notées avec le lint complet. Les cellules **predicted**
+  (pâles) sont des estimations rapides. L'infobulle dit laquelle c'est, avec la variation de HARD et de SOFT.
+- Une cellule **hachurée** ferait monter HARD, donc Hand la refuserait. Une petite coche signifie que HARD baisserait.
+- **Copper not re-priced** liste les règles qui lisent les pistes. Le cuivre ne bouge pas avec le composant : la carte
+  laisse ces règles de côté au lieu de deviner.
+- Si la carte ou le brouillon changent, la carte s'estompe et le dit. **Refresh** la refait ; elle ne se relance jamais
+  seule.
 
 ## L'aide de copperlint
 

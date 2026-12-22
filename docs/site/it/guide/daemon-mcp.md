@@ -1,5 +1,5 @@
 ---
-translates: d1e4a2b2d844
+translates: 69c4e13cae2b
 ---
 
 # Daemon e MCP per agenti di coding
@@ -174,6 +174,18 @@ Gli strumenti di pianificazione appartengono all'[agente planner](planner.md): `
 le questioni aperte, mentre `propose_intent` scrive voci corredate di citazioni con `status: proposed`, che non cambiano alcun risultato del lint finché una
 persona non le approva. `get_project_docs`, `get_netgraph` e `propose_assembly` servono a costruire il piano di assemblaggio
 di una scheda grande; vedi [pianificare una scheda grande](planning.md).
+
+## Varianti e mappa a colori
+
+`run_placer` con `variants` (da 2 a 8) crea quel numero di candidati di piazzamento per la scheda, o per un gruppo con
+l'ambito `cluster`. Nulla viene applicato. Si leggono con `get_assembly` e `kind: variants`: prima la tabella dell'ordine,
+poi gli spostamenti di ogni candidato a pagine. La persona confronta e sceglie nella finestra (vedi le
+[varianti di piazzamento](variants.md)). Un agente non può scegliere. Può inviare gli spostamenti di un candidato con
+`apply_actions`, che li controlla come ogni altra modifica e non conta come scelta. Le anteprime di instradamento girano
+su una copia e non vengono mai applicate.
+
+La mappa a colori **Where can it go?** è una funzione della finestra, una domanda di sola lettura al daemon su una parte.
+Non muove nulla e un agente non ha uno strumento per essa. Vedi [piazzare un gruppo a mano](hand.md#where-can-it-go).
 
 ## Prompt e skill
 

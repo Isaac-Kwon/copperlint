@@ -442,3 +442,6 @@ schemas:
   route.schema.json:
     src: 6157016d75fd
     text: copperlint 자동 배선 결과
+  variants.schema.json:
+    src: 8b2621070471
+    text: copperlint 배치 후보 (index, variant, route)
