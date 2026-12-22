@@ -40,7 +40,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from fractions import Fraction
 from functools import lru_cache
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 import numpy as np
 from numpy.typing import NDArray
@@ -85,6 +85,7 @@ from copperlint.rules.registry import REGISTRY
 from copperlint.rules.tokens import resolve_token
 
 KINDS = ("analog", "digital")
+_OTHER = {"analog": "digital", "digital": "analog"}
 EPSILON = 0.05
 """Weight of the below-tolerance boundary gradient used by the solver only."""
 
@@ -534,13 +535,50 @@ def _frozen_copper(routing: Routing) -> dict[str, list[Seg]]:
     return out
 
 
-def build_state(
-    static: BoardStatic,
-    placement: Placement,
-    routing: Routing,
-    intent: Mapping[str, Any],
-    ctx: RuleContext,
-) -> PartState:
+@dataclass(frozen=True, slots=True)
+class _Layout:
+    """What the partitions of an intent look like on one placement: the part of ``build_state`` that does
+    not read copper, shared by the rule and the exports below."""
+
+    ctx: RuleContext
+    pose: tuple[Pose, ...]
+    polys: tuple[tuple[Polygon, ...], ...]
+    boxes: tuple[tuple[tuple[int, int, int, int], ...], ...]
+    link_gap: int
+    tol_ref: Limit
+    tol: int
+    min_net: int
+    active: bool
+    specs: tuple[Spec, ...]
+    regions: tuple[Region | None, ...]
+    net_pads: Mapping[str, tuple[tuple[int, int], ...]]
+    net_rows: Mapping[str, tuple[int, ...]]
+    row_nets: Mapping[int, tuple[str, ...]]
+
+
+def is_foreign(
+    rows: Sequence[int],
+    members: frozenset[int] | set[int],
+    boundary_all: frozenset[int] | set[int],
+    members_of_kind: Mapping[str, set[int]],
+    kind: str,
+    complement: bool,
+) -> bool:
+    """Whether a net whose pins sit on ``rows`` is foreign to a partition of ``kind`` with ``members``.
+
+    No pin on a member or any boundary part, and either (complement mode) no pin on a member of the kind,
+    or at least one pin on the other kind's members and none on this kind's.
+    """
+    if any(r in members or r in boundary_all for r in rows):
+        return False
+    if any(r in members_of_kind[kind] for r in rows):
+        return False
+    return complement or any(r in members_of_kind[_OTHER[kind]] for r in rows)
+
+
+def _layout(
+    static: BoardStatic, placement: Placement, intent: Mapping[str, Any], ctx: RuleContext
+) -> _Layout:
     ctx = with_overrides(ctx, static, intent, PARAMS)
     pose = poses(placement)
     fps = static.footprints
@@ -638,7 +676,7 @@ def build_state(
     for pid, kind, mem, bound, fixed in raw:
         opposite = tuple(j for j, rec in enumerate(raw) if rec[1] != kind)
         complement = complement_mode and kind == "analog"
-        other_kind = "digital" if kind == "analog" else "analog"
+        other_kind = _OTHER[kind]
         mem_set = set(mem)
         if complement:
             mem_nets = {n for r in mem for n in row_nets_l.get(r, ())}
@@ -653,17 +691,8 @@ def build_state(
         foreign: list[str] = []
         for n in sorted(net_rows):
             rows = net_rows[n]
-            if any(r in mem_set or r in boundary_all for r in rows):
-                continue
-            if complement:
-                if any(r in members_of_kind[kind] for r in rows):
-                    continue
-            else:
-                if not any(r in members_of_kind[other_kind] for r in rows):
-                    continue
-                if any(r in members_of_kind[kind] for r in rows):
-                    continue
-            foreign.append(n)
+            if is_foreign(rows, mem_set, boundary_all, members_of_kind, kind, complement):
+                foreign.append(n)
         specs.append(
             Spec(
                 pid,
@@ -696,6 +725,36 @@ def build_state(
             continue
         regions.append(derive_region(placed, polys, link_gap))
 
+    return _Layout(
+        ctx,
+        pose,
+        polys,
+        boxes,
+        link_gap,
+        tol_ref,
+        tol,
+        min_net,
+        active,
+        tuple(specs),
+        tuple(regions),
+        net_pads,
+        {n: tuple(v) for n, v in net_rows.items()},
+        {r: tuple(v) for r, v in row_nets_l.items()},
+    )
+
+
+def build_state(
+    static: BoardStatic,
+    placement: Placement,
+    routing: Routing,
+    intent: Mapping[str, Any],
+    ctx: RuleContext,
+) -> PartState:
+    lay = _layout(static, placement, intent, ctx)
+    ctx, pose, polys, boxes, link_gap = lay.ctx, lay.pose, lay.polys, lay.boxes, lay.link_gap
+    tol_ref, tol, min_net, active = lay.tol_ref, lay.tol, lay.min_net, lay.active
+    specs, regions, net_pads = lay.specs, lay.regions, lay.net_pads
+    fps = static.footprints
     frozen = _frozen_copper(routing)
     used_nets = sorted({n for sp in specs for n in sp.foreign})
     dynamic: set[str] = set(used_nets)
@@ -743,7 +802,7 @@ def build_state(
         segs,
         frozenset(dynamic),
         net_pads,
-        {r: tuple(v) for r, v in row_nets_l.items()},
+        lay.row_nets,
         tuple(intr),
         tuple(netin),
         {},
@@ -763,6 +822,74 @@ def build_state(
     )
     bd = _boundary(state, state.regions, state.polys, None, set(), {})
     return _replace(state, bdist=bd)
+
+
+# --------------------------------------------------------------------------- exports for the router
+
+
+Relation = Literal["own", "crossing", "foreign", "none"]
+"""How a net stands to a partition: every pin on a member or boundary part (own), some pins there and some
+elsewhere (crossing), PART-AD's foreign nets (foreign), or none of these (no zone)."""
+
+
+@dataclass(frozen=True, slots=True)
+class ZoneCost:
+    """The numbers of the ``net:`` finding's cost: stretches of at most ``min_net_nm`` are ignored and the
+    cost of a longer one is ``net_cost(length, l0)``."""
+
+    min_net_nm: int
+    l0: int
+
+
+def net_cost(length: int, l0: int) -> float:
+    """Cost of a foreign net whose connection runs ``length`` nm inside a region (``1 + length / L0``)."""
+    return 1.0 + (length / l0 if l0 > 0 else 0.0)
+
+
+def zone_regions(
+    static: BoardStatic, placement: Placement, intent: Mapping[str, Any], ctx: RuleContext
+) -> tuple[tuple[Spec, Region | None], ...]:
+    """Each approved analog / digital partition (ordered by id) with the region PART-AD judges it by
+    (``None`` when it has none), as the rule itself builds them."""
+    lay = _layout(static, placement, intent, ctx)
+    return tuple(zip(lay.specs, lay.regions, strict=True))
+
+
+def foreign_nets(
+    static: BoardStatic, placement: Placement, intent: Mapping[str, Any], ctx: RuleContext
+) -> dict[str, tuple[str, ...]]:
+    """Per partition id, the nets foreign to it (sorted), PART-AD's own list."""
+    lay = _layout(static, placement, intent, ctx)
+    return {sp.pid: sp.foreign for sp in lay.specs}
+
+
+def net_relations(
+    static: BoardStatic, placement: Placement, intent: Mapping[str, Any], ctx: RuleContext
+) -> dict[str, dict[str, Relation]]:
+    """Per partition id, the relation of every routable net to it (nets in sorted order)."""
+    lay = _layout(static, placement, intent, ctx)
+    out: dict[str, dict[str, Relation]] = {}
+    for sp in lay.specs:
+        rel: dict[str, Relation] = {}
+        own_rows = sp.member_set | frozenset(sp.boundary)
+        for n in sorted(lay.net_rows):
+            rows = lay.net_rows[n]
+            if n in sp.foreign_set:
+                rel[n] = "foreign"
+            elif not any(r in own_rows for r in rows):
+                rel[n] = "none"
+            elif all(r in own_rows for r in rows):
+                rel[n] = "own"
+            else:
+                rel[n] = "crossing"
+        out[sp.pid] = rel
+    return out
+
+
+def zone_cost(static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext) -> ZoneCost:
+    """The ``min_net_inside_mm`` threshold (nm) and the board's size constant of the ``net:`` cost."""
+    ctx = with_overrides(ctx, static, intent, PARAMS)
+    return ZoneCost(mm_to_nm(float(ctx.param("min_net_inside_mm", PARAMS))), courtyard_l0(static))
 
 
 def _replace(s: PartState, **kw: Any) -> PartState:
@@ -1016,7 +1143,7 @@ class PartAd:
                         0,
                         "mm",
                         ((first[0] + first[2]) // 2, (first[1] + first[3]) // 2),
-                        cost=1.0 + (length / s.l0 if s.l0 > 0 else 0.0),
+                        cost=net_cost(length, s.l0),
                         nets=(n,),
                         extra={
                             "kind": "net",

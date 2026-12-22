@@ -13,12 +13,12 @@ its start value."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from copperlint.copper import CopperModel, Ring
-from copperlint.core.model import BoardStatic, Placement, Routing
+from copperlint.core.model import BoardStatic, Footprint, Placement, Polygon, Routing
 from copperlint.core.units import mm_to_nm
 from copperlint.rules.base import FixAction, InstanceKey, Param, Priority, RuleContext, Tier, Violation
 from copperlint.rules.builtin import _mixed as mx
@@ -49,37 +49,47 @@ PARAMS: Mapping[str, Param] = {
 
 
 @dataclass(frozen=True, slots=True)
-class _Subject:
+class Subject:
     row: int
     keys: tuple[InstanceKey, ...]
     """Entry (most specific), then the part."""
     why: str
 
 
-def _subjects(static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext) -> list[_Subject]:
-    out: dict[int, _Subject] = {}
+def subjects(static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext) -> list[Subject]:
+    out: dict[int, Subject] = {}
     for c in mx.read_converters(static, intent, ctx, RULE_ID):
         fp = static.footprints[c.row]
         out.setdefault(
-            c.row, _Subject(c.row, (group_key(f"data_converters/{c.id}"), part_key(fp)), "converter")
+            c.row, Subject(c.row, (group_key(f"data_converters/{c.id}"), part_key(fp)), "converter")
         )
     for r in mx.read_references(static, intent, ctx, RULE_ID):
         fp = static.footprints[r.row]
-        out.setdefault(r.row, _Subject(r.row, (group_key(f"references/{r.id}"), part_key(fp)), "reference"))
+        out.setdefault(r.row, Subject(r.row, (group_key(f"references/{r.id}"), part_key(fp)), "reference"))
     for e in approved(intent, "partitions"):
         if e.get("kind") != "analog":
             continue
         for tok in as_list(e.get("boundary_components")):
             row = resolve_token(static, intent, str(tok))
             if row is not None:
-                out.setdefault(
-                    row, _Subject(row, (part_key(static.footprints[row]),), "analog boundary part")
-                )
+                out.setdefault(row, Subject(row, (part_key(static.footprints[row]),), "analog boundary part"))
     return [out[r] for r in sorted(out)]
 
 
-def _cost(measured: int, limit: int) -> float:
+def body_cost(measured: int, limit: int) -> float:
+    """Cost of ``measured`` nm of digital copper under a body against the allowance ``limit``."""
     return (measured - limit) / (limit if limit > 1_000_000 else 1_000_000)
+
+
+def body_polygons(static: BoardStatic, placement: Placement, subject: Subject) -> tuple[Polygon, ...]:
+    """The courtyard polygons (else the box around the pads) the subject's body is judged by."""
+    return cover(static.footprints[subject.row], poses(placement)[subject.row])
+
+
+def foreign_digital_nets(fp: Footprint, digital: Iterable[str]) -> tuple[str, ...]:
+    """The digital nets measured under part ``fp``: all but the ones on its own pads, in sorted order."""
+    own = {p.net for p in fp.pads if p.net is not None}
+    return tuple(n for n in sorted(digital) if n not in own)
 
 
 def _evaluate(
@@ -91,24 +101,21 @@ def _evaluate(
     model: CopperModel = pp.copper_of(ctx, static, placement, routing)
     ctx = with_overrides(ctx, static, intent, PARAMS)
     domains = mx.net_domains(static, intent, ctx)
-    subjects = _subjects(static, intent, ctx)
+    subs = subjects(static, intent, ctx)
     found: list[Violation] = []
-    if not subjects or not domains.digital:
-        return found, len(subjects), len(domains.digital)
-    pose = poses(placement)
+    if not subs or not domains.digital:
+        return found, len(subs), len(domains.digital)
     foreign = 0
     segs = {n: net_segments(model, n) for n in sorted(domains.digital)}
-    for sub in subjects:
+    for sub in subs:
         fp = static.footprints[sub.row]
-        polys = cover(fp, pose[sub.row])
+        polys = body_polygons(static, placement, sub)
         if not polys:
             ctx.unknown(f"{RULE_ID}:courtyard_missing", f"{fp.ref}: no courtyard and no pads", (fp.ref,))
             continue
         rings: list[Ring] = [ring_of(p) for p in polys]
-        own = {p.net for p in fp.pads if p.net is not None}
-        for net, ss in segs.items():
-            if net in own:
-                continue
+        for net in foreign_digital_nets(fp, segs):
+            ss = segs[net]
             foreign += 1
             total = 0
             first: tuple[int, int] | None = None
@@ -149,13 +156,13 @@ def _evaluate(
                     limit,
                     "mm",
                     first,
-                    cost=_cost(total, limit),
+                    cost=body_cost(total, limit),
                     nets=(net,),
                     extra={"net": net, "part": fp.ref, "subject": sub.why, "layers": sorted(layers)},
                     limit_ref=limit_ref,
                 )
             )
-    return found, len(subjects), foreign
+    return found, len(subs), foreign
 
 
 class AnDigUnder(RoutingOnly):
