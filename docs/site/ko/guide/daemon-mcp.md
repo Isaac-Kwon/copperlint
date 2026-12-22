@@ -1,5 +1,5 @@
 ---
-translates: 69c4e13cae2b
+translates: fa1975808116
 ---
 
 # 데몬과 코딩 에이전트용 MCP

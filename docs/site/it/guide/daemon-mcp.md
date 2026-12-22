@@ -1,5 +1,5 @@
 ---
-translates: 69c4e13cae2b
+translates: fa1975808116
 ---
 
 # Daemon e MCP per agenti di coding
