@@ -147,6 +147,28 @@
             "additionalProperties": false
           }
         },
+        "reference": {
+          "description": "The board as it is, scored as a row is: the reference the set is read against. No moves, never picked, not one of the N.",
+          "type": "object",
+          "required": ["label", "moves_hash", "score", "metrics"],
+          "properties": {
+            "label": {"type": "string"},
+            "moves_hash": {"$ref": "#/$defs/hash"},
+            "score": {"$ref": "#/$defs/score"},
+            "metrics": {"$ref": "#/$defs/metrics"}
+          },
+          "additionalProperties": false
+        },
+        "kept": {
+          "description": "Clusters of the scope the runs did not place again, with the reason (copper: tracks hold one of its parts; hand_group, invalid_plan: the plan does not let it be placed again). Parts of such a cluster that no track holds can still move a little when the loose parts are tidied.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["cluster", "reason"],
+            "properties": {"cluster": {"type": "string", "minLength": 1}, "reason": {"type": "string", "minLength": 1}},
+            "additionalProperties": false
+          }
+        },
         "picked": {
           "oneOf": [
             {"type": "null"},
@@ -158,7 +180,7 @@
                 "by": {"type": "string"},
                 "login": {"type": "string"},
                 "at": {"type": "string"},
-                "txn": {"type": "string"},
+                "txn": {"type": "integer", "minimum": 0},
                 "state_hash_after": {"$ref": "#/$defs/hash"}
               },
               "additionalProperties": false

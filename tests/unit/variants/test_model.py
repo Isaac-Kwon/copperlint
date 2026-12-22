@@ -16,7 +16,7 @@ from copperlint.intent.variants.model import (
     validate,
 )
 
-from .helpers import BASE, index, variant
+from .helpers import BASE, index, metrics, score, variant
 
 SCHEMA = Path(__file__).resolve().parents[3] / "schemas" / "variants.schema.json"
 
@@ -50,7 +50,7 @@ def test_rejects() -> None:
     broken(lambda d: d["variants"][0]["strategy"].__class__ and d["variants"][0].update(strategy="side"))
     broken(
         lambda d: d.update(
-            picked={"id": "va-0000000000", "by": "u", "at": "t", "txn": "x", "state_hash_after": "h"}
+            picked={"id": "va-0000000000", "by": "u", "at": "t", "txn": 7, "state_hash_after": "h"}
         )
     )
     with pytest.raises(VariantsError):
@@ -86,3 +86,50 @@ def test_docs_match_json_schema() -> None:
     bad = index()
     bad["variants"][0]["strategy"] = "side"
     assert list(v.iter_errors(bad))
+
+
+def _with_reference(doc: dict) -> dict:  # type: ignore[type-arg]
+    doc["reference"] = {
+        "label": "now",
+        "moves_hash": "sha256:" + "0" * 64,
+        "score": score(),
+        "metrics": metrics(),
+    }
+    doc["kept"] = [{"cluster": "c-power", "reason": "copper"}]
+    return doc
+
+
+def test_index_reference_row_and_kept_clusters() -> None:
+    doc = _with_reference(index())
+    assert validate(doc) == "index"
+    assert not list(Draft202012Validator(json.loads(SCHEMA.read_text(encoding="utf-8"))).iter_errors(doc))
+    for bad in (
+        lambda d: d["reference"].update(moves=[]),
+        lambda d: d["reference"].pop("score"),
+        lambda d: d["kept"].append({"cluster": "x"}),
+        lambda d: d["kept"].append({"cluster": "", "reason": "copper"}),
+    ):
+        broken = _with_reference(index())
+        bad(broken)
+        with pytest.raises(VariantsError):
+            validate(broken)
+
+
+def test_a_picked_index_follows_the_schema_and_the_validator() -> None:
+    v = Draft202012Validator(json.loads(SCHEMA.read_text(encoding="utf-8")))
+    doc = index()
+    pick = {
+        "id": doc["variants"][0]["id"],
+        "by": "u",
+        "at": "t",
+        "txn": 7,
+        "state_hash_after": BASE["state_hash"],
+    }
+    doc["picked"] = pick
+    assert validate(doc) == "index"
+    assert not list(v.iter_errors(doc))
+    for bad in ("7", -1, 1.5, True):
+        doc["picked"] = {**pick, "txn": bad}
+        assert list(v.iter_errors(doc))
+        with pytest.raises(VariantsError):
+            validate(doc)

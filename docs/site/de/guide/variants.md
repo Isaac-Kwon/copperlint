@@ -1,5 +1,5 @@
 ---
-translates: e013ba4166d2
+translates: 1206b59fa062
 ---
 
 # Platzierungsvarianten
@@ -19,6 +19,18 @@ dasselbe mit `run_placer` und dem Argument `variants` anstoßen und das Ergebnis
 lesen; der Satz erscheint dann auch in diesem Tab.
 
 Gleiche Eingaben ergeben gleiche Kandidaten, ein Satz lässt sich also mit demselben Ergebnis neu erzeugen.
+
+Für die ganze Platine nimmt jeder Kandidat alle Gruppen von der Platine und setzt sie alle neu, danach ordnet er
+die einzelnen Bauteile. Eine Gruppe, deren Bauteile von Leiterbahnen gehalten werden, wird nicht neu gesetzt; der
+Satz führt sie als behalten. Ihre Bauteile ohne Leiterbahn können sich beim Ordnen der einzelnen Bauteile noch etwas bewegen. Der Satz enthält außerdem die Platine, wie sie jetzt ist, als Vergleichsreferenz; sie ist
+kein Kandidat und kann nicht gewählt werden.
+
+Ein Satz, der nicht erzeugt werden kann, sagt sofort warum, und es entsteht kein Kandidat:
+
+- es gibt keinen Bestückungsplan (zuerst einen vorschlagen und freigeben);
+- Leiterbahnen halten jedes Bauteil, das ein Lauf bewegen könnte, oder ein Bauteil jeder platzierten Gruppe (diese
+  Leiterbahnen in KiCad entfernen);
+- auf der Platine wurde noch nichts mit Assemble platziert (zuerst Assemble ausführen).
 
 ## Die Tabelle lesen
 
