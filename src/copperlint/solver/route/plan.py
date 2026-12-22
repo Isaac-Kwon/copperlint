@@ -79,6 +79,8 @@ class RoutingPlan:
     notes: tuple[str, ...]
     planes: PlaneMap = field(default_factory=PlaneMap)
     """Inner plane layers; empty on boards with fewer than four copper layers."""
+    fanout_max: int = 0
+    """Furthest a fanout via may sit from its pad (nm); 0: the default."""
 
 
 def _map(x: object) -> Mapping[str, Any]:
@@ -221,7 +223,7 @@ def make_plan(
         prow = planes.row_for_net(net)
         if prow is not None and not options.trace_only and how in ("auto", POUR):
             # a plane net rides its plane; region nets share the layer of their plane
-            if prow.layer in blocked_layers(routing, (prow.layer,)):
+            if prow.source != "board_zone" and prow.layer in blocked_layers(routing, (prow.layer,)):
                 notes.append(f"net {net}: plane layer {prow.layer} is blocked, so it is routed with tracks")
                 how = TRACE
             else:
@@ -290,4 +292,5 @@ def make_plan(
         options.budget or int(params.get("budget", 0)),
         tuple(notes),
         planes,
+        mm_to_nm(fan_mm) if isinstance(fan_mm := params.get("fanout_max_mm"), int | float) else 0,
     )

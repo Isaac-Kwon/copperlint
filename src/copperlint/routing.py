@@ -73,6 +73,8 @@ LINT_RULES: Final = ("ROUTE-OPEN", "ROUTE-VIA", "TOMBSTONE")
 """Counted before and after; an id this build does not register is left out."""
 DRC_TIMEOUT_S: Final = 600.0
 REPAIR_ROUNDS: Final = 3
+FANOUT: Final = "fanout"
+"""``joins[].source`` of a pad that reaches its plane by a fanout via."""
 """Heuristic: passes that join the pads a refilled pour left apart."""
 NO_RULES: Final = "(version 1)\n"
 
@@ -256,6 +258,29 @@ def _guard_json(g: Guard) -> dict[str, Any]:
     return d
 
 
+def _fanout_joins(joins: Sequence[Join], result: RouteResult) -> list[Join]:
+    """Pads that reach their plane by a fanout via say so in their join."""
+    if not result.fanout_pads:
+        return list(joins)
+    return [
+        replace(j, source=FANOUT) if j.join == TRACE and (j.pad, j.path) in result.fanout_pads else j
+        for j in joins
+    ]
+
+
+def _planes_json(result: RouteResult) -> list[dict[str, Any]]:
+    return [
+        {
+            "layer": r.layer,
+            "net": r.net,
+            "role": r.role,
+            "source": r.source,
+            "regions": [{"partition": pid, "net": net} for pid, net in r.regions],
+        }
+        for r in result.planes
+    ]
+
+
 def _nets_json(
     result: RouteResult,
     joined: JoinPlan,
@@ -310,6 +335,10 @@ def _nets_json(
                 "unrouted": unrouted,
             }
         )
+        if result.planes:
+            out[-1]["fanout_vias"] = sum(
+                1 for v in result.vias if v.net == n.name and v.uuid in result.fanout_ids
+            )
     return out
 
 
@@ -562,6 +591,7 @@ def route_file(
 
     connections = sum(n["connections"] for n in nets)
     routed = sum(n["routed_connections"] for n in nets)
+    joined = replace(joined, joins=tuple(_fanout_joins(joined.joins, result)))
     kinds = Counter(j.join for j in joined.joins)
     files = {"copy": out.name, "result": rp.name}
     if dru is not None:
@@ -614,6 +644,13 @@ def route_file(
         "pours": [{"name": z.name, "net": z.net, "layer": z.layer} for z in joined.zones],
         "files": files,
     }
+    if result.planes:
+        roles = {r.layer: r.role for r in result.planes}
+        for pour in body["pours"]:
+            if pour["layer"] in roles:
+                pour["role"] = roles[pour["layer"]]
+        body["planes"] = _planes_json(result)
+        body["counts"]["fanout_vias"] = sum(n["fanout_vias"] for n in nets)
     if stitching is not None:
         body["stitching"] = stitching
 

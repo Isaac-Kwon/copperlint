@@ -85,6 +85,7 @@
             "partial_nets": {"$ref": "#/$defs/count"},
             "tracks": {"$ref": "#/$defs/count"},
             "vias": {"$ref": "#/$defs/count"},
+            "fanout_vias": {"description": "Of `vias`: the dog-bone vias of plane nets.", "$ref": "#/$defs/count"},
             "zones": {"$ref": "#/$defs/count"},
             "joins": {
               "type": "object",
@@ -114,6 +115,7 @@
               "segments": {"$ref": "#/$defs/count"},
               "length_mm": {"type": "number", "minimum": 0},
               "vias": {"$ref": "#/$defs/count"},
+              "fanout_vias": {"description": "Of `vias`: the dog-bone vias of a plane net.", "$ref": "#/$defs/count"},
               "layers": {"type": "array", "items": {"type": "string"}},
               "width_mm": {"type": "number", "exclusiveMinimum": 0},
               "unrouted": {
@@ -147,7 +149,7 @@
               "join": {"enum": ["thermal", "solid", "trace"]},
               "spoke_width_mm": {"type": "number", "exclusiveMinimum": 0},
               "gap_mm": {"type": "number", "minimum": 0},
-              "source": {"type": "string", "pattern": "^(default|exposed_pad|intent:.+)$"}
+              "source": {"type": "string", "pattern": "^(default|exposed_pad|fanout|starved|intent:.+)$"}
             }
           }
         },
@@ -187,7 +189,36 @@
             "type": "object",
             "required": ["name", "net", "layer"],
             "additionalProperties": false,
-            "properties": {"name": {"type": "string"}, "net": {"type": "string"}, "layer": {"type": "string"}}
+            "properties": {
+              "name": {"type": "string"},
+              "net": {"type": "string"},
+              "layer": {"type": "string"},
+              "role": {"enum": ["ground", "power"]}
+            }
+          }
+        },
+        "planes": {
+          "description": "Inner plane layers that carry a routed net, in stack order. Absent on boards with fewer than four copper layers.",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["layer", "net", "role", "source", "regions"],
+            "additionalProperties": false,
+            "properties": {
+              "layer": {"type": "string"},
+              "net": {"type": "string"},
+              "role": {"enum": ["ground", "power"]},
+              "source": {"type": "string", "pattern": "^(default|board_zone|layer_usage|intent:.+)$"},
+              "regions": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["partition", "net"],
+                  "additionalProperties": false,
+                  "properties": {"partition": {"type": "string"}, "net": {"type": "string"}}
+                }
+              }
+            }
           }
         },
         "stitching": {

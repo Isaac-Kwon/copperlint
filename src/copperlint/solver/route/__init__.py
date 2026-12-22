@@ -7,24 +7,36 @@ not filled: a poured net is verified only after a refill.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from collections import Counter
+from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from typing import Any, Final
 
-from copperlint.copper import CopperModel
+import numpy as np
+
+from copperlint.copper import CopperModel, Ring
 from copperlint.copper.kernels import idist
 from copperlint.copper.values import PadRef
-from copperlint.core.model import BoardStatic, Placement, Routing, Track, Via
+from copperlint.core.model import BoardStatic, Placement, Polygon, Routing, Track, Via
 from copperlint.rules.base import RuleContext
 from copperlint.rules.builtin.via_in_pad import PARAMS as VIA_IN_PAD_PARAMS
 from copperlint.rules.builtin.via_in_pad import allowed_via_in_pad, exposed_pads
 from copperlint.rules.params import part_key, pin_key, with_overrides
-from copperlint.solver.pour import PourSettings, PourZone, plan_pour
+from copperlint.solver.pour import (
+    DEFAULT_SPLIT_GAP_NM,
+    PourSettings,
+    PourZone,
+    SplitArea,
+    plan_planes,
+    plan_pour,
+)
 from copperlint.solver.route import maze
 from copperlint.solver.route.commit import NetWork, Session, Unrouted
+from copperlint.solver.route.fanout import MAX_NM, FanoutMiss, FanoutNet, FanoutResult, fanout
 from copperlint.solver.route.grid import Grid, make_grid, pitch_for
 from copperlint.solver.route.obstacles import BLOCKED, RuleClass, rasterise, stencils
 from copperlint.solver.route.plan import POUR, PlanNet, RouteOptions, RoutingPlan, make_plan
+from copperlint.solver.route.planes import PlaneMap, PlaneRow
 from copperlint.solver.route.tree import Group, pin_of, prim_order
 from copperlint.solver.wire import Obstacles, WireRules
 
@@ -33,8 +45,9 @@ KERNEL_VERSION: Final = 0
 MIN_SPOKE_NM: Final = 250_000
 """Heuristic: smallest thermal spoke width of a router pour."""
 MIN_THERMAL_GAP_NM: Final = 200_000
+BOARD_ZONE: Final = "board_zone"
 
-__all__ = ["NetResult", "RouteOptions", "RouteResult", "Unrouted", "route_board"]
+__all__ = ["NetResult", "PlaneRow", "RouteOptions", "RouteResult", "Unrouted", "route_board"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,6 +64,8 @@ class NetResult:
     layers: tuple[str, ...]
     width_nm: int
     unrouted: tuple[Unrouted, ...]
+    fanout_vias: int = 0
+    """Of ``vias``: the dog-bone vias of a plane net."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,6 +84,13 @@ class RouteResult:
     exact_rejects: int
     retries: int
     notes: tuple[str, ...]
+    planes: tuple[PlaneRow, ...] = ()
+    """The plane rows that carry a routed net, in stack order."""
+    fanout_ids: frozenset[str] = frozenset()
+    """Uuids of the fanout vias and their stubs (also in ``vias`` and ``tracks``)."""
+    fanout_misses: tuple[FanoutMiss, ...] = ()
+    fanout_pads: frozenset[tuple[str, str]] = frozenset()
+    """``(REF.number, part key)`` of the pads that got a fanout via."""
 
 
 def _allow_in_pads(
@@ -90,6 +112,20 @@ def _allow_in_pads(
     return frozenset(out)
 
 
+def _plane_net(plan: RoutingPlan, net: PlanNet) -> PlaneRow | None:
+    """The plane row ``net`` rides, when the plan pours it there."""
+    row = plan.planes.row_for_net(net.name)
+    if row is not None and net.method == POUR and net.pour_layers == (row.layer,):
+        return row
+    return None
+
+
+def _live_rows(plan: RoutingPlan) -> tuple[PlaneRow, ...]:
+    """Plane rows whose own net the plan pours on that plane, in stack order."""
+    own = {n.name for n in plan.nets if _plane_net(plan, n) is not None}
+    return tuple(r for r in plan.planes.rows if r.net in own)
+
+
 def _zones(
     static: BoardStatic,
     placement: Placement,
@@ -98,9 +134,30 @@ def _zones(
     rules: WireRules,
     plan: RoutingPlan,
     notes: list[str],
-) -> list[PourZone]:
+) -> tuple[list[PourZone], list[SplitArea]]:
     out: list[PourZone] = []
-    for net in sorted((n for n in plan.nets if n.method == POUR), key=lambda n: n.name):
+    areas: list[SplitArea] = []
+    on_plane = {n.name for n in plan.nets if _plane_net(plan, n) is not None}
+    rows = tuple(r for r in _live_rows(plan) if r.source != BOARD_ZONE)  # a board zone is the plane already
+    if rows:
+        nets = [n for n in plan.nets if n.name in on_plane]
+        clearance = max(n.clearance for n in nets)
+        settings = PourSettings(
+            nets=(),
+            layers=(),
+            policy="auto",
+            clearance=clearance,
+            thermal_gap=max(clearance, MIN_THERMAL_GAP_NM),
+            thermal_bridge=max(max(n.width for n in nets), rules.min_width, MIN_SPOKE_NM),
+            net_clearance={n.name: n.clearance for n in nets},
+        )
+        made = plan_planes(static, placement, routing, intent, PlaneMap(rows), settings)
+        out += made.zones
+        areas += made.areas
+        notes += made.notes
+    for net in sorted(
+        (n for n in plan.nets if n.method == POUR and n.name not in on_plane), key=lambda n: n.name
+    ):
         settings = PourSettings(
             nets=(net.name,),
             layers=net.pour_layers,
@@ -112,18 +169,86 @@ def _zones(
         made = plan_pour(static, placement, routing, intent, settings)
         out += made.zones
         notes += made.notes
+    return out, areas
+
+
+def _ring(pts: Sequence[tuple[int, int]]) -> Ring:
+    return Ring(Polygon(np.array(pts, dtype=np.int64)))
+
+
+def _fanout_nets(
+    model: CopperModel,
+    plan: RoutingPlan,
+    zones: Sequence[PourZone],
+    areas: Sequence[SplitArea],
+) -> list[FanoutNet]:
+    """One entry per plane net: its plane layer, and the regions its vias must stay in or out of."""
+    out: list[FanoutNet] = []
+    for n in sorted(plan.nets, key=lambda n: n.name):
+        row = _plane_net(plan, n)
+        if row is None or row.layer not in model.layer_index:
+            continue
+        here = sorted((z for z in zones if z.layer == row.layer), key=lambda z: z.name)
+        cut = tuple(_ring(a.outline) for a in sorted(areas, key=lambda a: a.name) if row.layer in a.layers)
+        if n.name == row.net:
+            others = tuple(_ring(z.outline) for z in here if z.net != row.net)
+            out.append(
+                FanoutNet(n.name, model.layer_index[row.layer], n.width, n.via, n.drill, exclude=others + cut)
+            )
+            continue
+        zone = next((z for z in here if z.net == n.name), None)
+        if zone is None:
+            continue
+        pid = zone.name.rsplit(":", 1)[-1] if zone.name.count(":") >= 3 else ""
+        out.append(
+            FanoutNet(
+                n.name,
+                model.layer_index[row.layer],
+                n.width,
+                n.via,
+                n.drill,
+                region=_ring(zone.outline),
+                region_id=pid,
+                region_inset=DEFAULT_SPLIT_GAP_NM // 2,
+                exclude=cut,
+            )
+        )
     return out
 
 
+def _without_plane_fill(routing: Routing, layers: frozenset[str]) -> Routing:
+    """``routing`` with the fill of every zone on a plane layer dropped: the router refills those planes."""
+    if not any(z.filled and layers.intersection(z.layers) for z in routing.zones):
+        return routing
+    zones = tuple(
+        replace(z, filled=()) if z.filled and layers.intersection(z.layers) else z for z in routing.zones
+    )
+    return Routing(routing.tracks, routing.arcs, routing.vias, zones)
+
+
 def _groups(
-    static: BoardStatic, obs: Obstacles, net: PlanNet, pour_layers: frozenset[int]
+    static: BoardStatic,
+    obs: Obstacles,
+    net: PlanNet,
+    pour_layers: frozenset[int],
+    fanned: Collection[PadRef] = (),
+    held: Collection[PadRef] = (),
 ) -> tuple[list[Group], int]:
-    """The terminal groups to connect, in order, and the number of pads of the net."""
+    """The terminal groups to connect, in order, and the number of pads of the net.
+
+    A pad with a fanout via is joined to its plane already; a ``held`` pad (a region net's fanout miss)
+    gets no kernel drop, which could land in another net's region."""
     groups: list[Group] = []
     pads = 0
     for refs in obs.model.net(net.name).pad_components():
+        pads += len(refs)
+        if net.method == POUR:
+            if any(r in fanned for r in refs):
+                continue
+            refs = [r for r in refs if r not in held]
         pins = sorted((pin_of(static, obs, r) for r in refs), key=lambda p: p.key)
-        pads += len(pins)
+        if not pins:
+            continue
         if net.method == POUR and any(pour_layers.intersection(obs.model.pad(r).layers) for r in refs):
             continue
         groups.append(Group(tuple(pins)))
@@ -144,6 +269,9 @@ class _Prepared:
     session: Session | None
     """None when no net is in scope."""
     notes: list[str]
+    fan: FanoutResult | None = None
+    late: Mapping[str, tuple[Unrouted, ...]] = field(default_factory=lambda: {})
+    """Connections no fanout reaches and no kernel drop may try (a region net's pad)."""
 
 
 def _prepare(
@@ -160,11 +288,18 @@ def _prepare(
     obs = Obstacles(static, placement, routing, model, rules)
     plan = make_plan(static, placement, routing, intent, fab, facts, rules, model, options)
     notes = list(plan.notes)
+    if plan.planes:
+        # the planes are refilled in the copy, so the fill the file holds is not an obstacle
+        bare = _without_plane_fill(routing, frozenset(plan.planes.layers))
+        if bare is not routing:
+            routing = bare
+            model = CopperModel(static, placement, routing)
+            obs = Obstacles(static, placement, routing, model, rules)
     if model.unfilled_zones:
         notes.append(
             f"{len(model.unfilled_zones)} zone(s) are not filled in the file; their later fill is not checked"
         )
-    zones = _zones(static, placement, routing, intent, rules, plan, notes)
+    zones, areas = _zones(static, placement, routing, intent, rules, plan, notes)
 
     keys = {n.name: RuleClass(n.width, n.clearance, n.via, n.drill) for n in plan.nets}
     classes = sorted(set(keys.values()), key=lambda c: (c.width, c.clearance, c.via, c.drill))
@@ -184,13 +319,32 @@ def _prepare(
     pour_nets = frozenset(n.name for n in plan.nets if n.method == POUR)
     allow = _allow_in_pads(static, intent, fab, pour_nets)
 
+    fan: FanoutResult | None = None
+    late: dict[str, list[Unrouted]] = {}
+    held: set[PadRef] = set()
+    fan_nets = _fanout_nets(model, plan, zones, areas) if pour_nets else []
+    if fan_nets:
+        limit = plan.fanout_max or MAX_NM
+        fan = fanout(static, placement, obs, fan_nets, via_in_pad=allow, max_nm=limit, origin=static.origin)
+        region = {n.name for n in fan_nets if n.region is not None}
+        for miss in fan.misses:
+            if miss.net in region:
+                held.add(miss.pad)
+                fp = static.footprints[miss.pad.fp]
+                name = f"{fp.ref}.{fp.pads[miss.pad.pad].number}"
+                late.setdefault(miss.net, []).append(Unrouted(miss.net, "", name, miss.reason))
+        if fan.misses:
+            notes.append(
+                f"fanout: {len(fan.misses)} plane pad(s) have no via position, so they keep the drop"
+            )
+
     works: list[NetWork] = []
     pads: dict[str, int] = {}
     for i, n in enumerate(plan.nets):
         # Only the last pour layer (the plane) joins a pad by itself. A pour on another layer is cut up by
         # tracks, so its pads also drop to the plane.
         on = frozenset(model.layer_index[name] for name in n.pour_layers[-1:])
-        groups, pads[n.name] = _groups(static, obs, n, on)
+        groups, pads[n.name] = _groups(static, obs, n, on, fan.pads if fan else (), held)
         mask = sum(1 << li for li, b in enumerate(layers) if b in on)
         k = classes.index(keys[n.name])
         works.append(NetWork(n, k, i + 1, groups, mask, frozenset(model.net_pads(n.name))))
@@ -227,7 +381,21 @@ def _prepare(
             maze.pack_window(-(-maze.WINDOW_NM // grid.p), maze.RIPUP_ROUNDS),
         ]
         session = Session(static, placement, obs, grid, raster, works, mult, off, idx, params, allow)
-    return _Prepared(plan, model, grid, classes, zones, pads, works, costs, iterations, session, notes)
+    return _Prepared(
+        plan,
+        model,
+        grid,
+        classes,
+        zones,
+        pads,
+        works,
+        costs,
+        iterations,
+        session,
+        notes,
+        fan,
+        {k: tuple(v) for k, v in late.items()},
+    )
 
 
 def count_unrouted(
@@ -267,8 +435,11 @@ def route_board(
     plan, model, grid, classes, zones = pre.plan, pre.model, pre.grid, pre.classes, pre.zones
     pads, works, costs, iterations = pre.pads, pre.works, pre.costs, pre.iterations
     session, notes = pre.session, pre.notes
-    tracks: list[Track] = []
-    vias: list[Via] = []
+    fan = pre.fan
+    tracks: list[Track] = list(fan.tracks) if fan else []
+    vias: list[Via] = list(fan.vias) if fan else []
+    fan_vias = Counter(v.net for v in fan.vias) if fan else Counter[str | None]()
+    fan_segments = Counter(t.net for t in fan.tracks) if fan else Counter[str | None]()
     results: list[NetResult] = []
     if session is not None:
         for work, done in zip(works, session.commit_all(), strict=True):
@@ -278,6 +449,8 @@ def route_board(
             vias += holes
             n = work.plan
             total = pads[n.name] - 1
+            late = pre.late.get(n.name, ())
+            done.unrouted.extend(late)
             routed = max(total - len(done.unrouted), 0)
             if done.unrouted:
                 status = "partial" if routed else "unrouted"
@@ -290,12 +463,13 @@ def route_board(
                     status,
                     total,
                     routed,
-                    len(made),
+                    len(made) + fan_segments[n.name],
                     sum(idist(t.start, t.end) for t in made),
-                    len(holes),
+                    len(holes) + fan_vias[n.name],
                     _used_layers(model.layers, made, n.pour_layers),
                     n.width,
                     tuple(sorted(done.unrouted, key=lambda u: (u.to_pin, u.from_pin, u.reason))),
+                    fan_vias[n.name],
                 )
             )
     return RouteResult(
@@ -312,6 +486,16 @@ def route_board(
         session.exact_rejects if session else 0,
         session.retries if session else 0,
         tuple(dict.fromkeys(notes)),
+        _live_rows(plan),
+        frozenset(i.uuid for i in (*fan.tracks, *fan.vias) if i.uuid) if fan else frozenset(),
+        fan.misses if fan else (),
+        frozenset(
+            (
+                f"{static.footprints[r.fp].ref}.{static.footprints[r.fp].pads[r.pad].number}",
+                static.footprints[r.fp].key,
+            )
+            for r in (fan.pads if fan else ())
+        ),
     )
 
 

@@ -1,9 +1,11 @@
 """Which boards the router bench runs, and the private working copy each run reads.
 
-Two sets:
+Three sets:
 
 - ``synthetic``: generated boards ``<corpus>/synthetic/<name>/`` (never committed), taken at the placement
   in ``<placed>/<name>/plan.kicad_pcb``, with the board's own project file and ``plan.yaml`` intent;
+- ``synthetic4``: the 4-layer copies ``<corpus>/synthetic/<name>-4l/`` that ``bench.route.four_layer`` writes
+  (generated boards only, never committed), at the placements in ``<placed>/synthetic4/<name>-4l/``;
 - ``public``: the committed fixtures and the fetched boards of the manifests that are not holdouts, with
   every track, via and zone fill removed. The placement stays the person's.
 
@@ -32,7 +34,7 @@ COMMITTED = (
 class BenchBoard:
     name: str
     set: str
-    """``synthetic`` or ``public``."""
+    """``synthetic``, ``synthetic4`` or ``public``."""
     board: Path
     project: Path | None
     intent: Path | None = None
@@ -43,10 +45,17 @@ def _project(board: Path) -> Path | None:
     return pro if pro.is_file() else None
 
 
-def synthetic(corpus: Path, placed: Path | None, placed_name: str = "plan") -> list[BenchBoard]:
-    """Each board at its placement ``<placed>/<name>/<placed_name>.kicad_pcb`` (``plan`` or ``noplan``)."""
+FOUR_LAYER_SUFFIX = "-4l"
+"""Folder name suffix of a 4-layer copy of a synthetic board."""
+
+
+def _synthetic(
+    corpus: Path, placed: Path | None, placed_name: str, set_name: str, four: bool
+) -> list[BenchBoard]:
     out: list[BenchBoard] = []
     for folder in sorted((corpus / "synthetic").glob("t*")):
+        if folder.name.endswith(FOUR_LAYER_SUFFIX) != four:
+            continue
         source = folder / f"{folder.name}.kicad_pcb"
         if not source.is_file():
             continue
@@ -55,11 +64,22 @@ def synthetic(corpus: Path, placed: Path | None, placed_name: str = "plan") -> l
             board = placed / folder.name / f"{placed_name}.kicad_pcb"
         intent = folder / "plan.yaml"
         out.append(
-            BenchBoard(
-                folder.name, "synthetic", board, _project(source), intent if intent.is_file() else None
-            )
+            BenchBoard(folder.name, set_name, board, _project(source), intent if intent.is_file() else None)
         )
     return out
+
+
+def synthetic(corpus: Path, placed: Path | None, placed_name: str = "plan") -> list[BenchBoard]:
+    """Each 2-layer board at its placement ``<placed>/<name>/<placed_name>.kicad_pcb``."""
+    return _synthetic(corpus, placed, placed_name, "synthetic", False)
+
+
+def synthetic4(corpus: Path, placed: Path | None, placed_name: str = "plan") -> list[BenchBoard]:
+    """The 4-layer copies, each at ``<placed>/synthetic4/<name>/<placed_name>.kicad_pcb`` when that exists
+    (``placed`` is the results folder ``bench.route.four_layer`` wrote to)."""
+    return _synthetic(
+        corpus, None if placed is None else placed / "synthetic4", placed_name, "synthetic4", True
+    )
 
 
 def public(manifests: Sequence[tuple[Path, Path]]) -> list[BenchBoard]:
