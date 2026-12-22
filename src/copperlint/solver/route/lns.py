@@ -27,6 +27,8 @@ from copperlint.solver.route.maze import ROUTED, Found
 __all__ = ["END_NAMES", "Lns", "LnsStats", "run_lns"]
 
 Ints = NDArray[np.int64]
+DEBUG_KEY_CHECK = False
+"""Tests set this: after every step the cached per-net keys are compared with a full recompute."""
 END_NAMES: Final = ("", "stall", "units", "empty", "max_steps")
 """Names of the ``lns_end`` codes 0..4 of the kernel output (0: not run)."""
 
@@ -74,7 +76,13 @@ def run_lns(
     rng = Rng(p.seed)
     pos = {net: at for at, net in enumerate(order)}
     forced = sorted(force, key=lambda net: pos[net])
-    keys = [net_key(c) for c in results]
+    # a forced net counts as open until it is rerouted: its connections (at least 1) go into ``open``
+    tainted = set(force)
+
+    def taint(net: int, conns: list[tuple[int, Found]]) -> int:
+        return max(len(conns), 1) if net in tainted else 0
+
+    keys = [(k[0] + taint(net, c), k[1]) for net, c in enumerate(results) for k in (net_key(c),)]
     cur = Key(sum(k[0] for k in keys), 0, 0, 0, sum(k[1] for k in keys))
     best_key = cur
     best = list(results)
@@ -96,7 +104,7 @@ def run_lns(
             stats.end = 2
             break
         blame = [net for net in order if is_open(net)]
-        blame += [net for net in forced if not is_open(net)]
+        blame += [net for net in forced if net in tainted and not is_open(net)]
         if not blame:
             stats.end = 3
             break
@@ -148,7 +156,7 @@ def run_lns(
         nxt = Key(cur.open + d_open, cur.hard_count, cur.hard_magnitude, cur.soft, cur.tie + d_tie)
         if nxt < cur:
             accepted = True
-        elif nxt.open == cur.open:
+        elif nxt[:3] == cur[:3]:
             accepted = (nxt.soft - cur.soft) * 1024 < temp * rng.below(1024)
         else:
             accepted = False
@@ -159,6 +167,7 @@ def run_lns(
                 stats.accepts += 1
             for net, k in zip(ripped, fresh_keys, strict=True):
                 keys[net] = k
+                tainted.discard(net)
             better = gain(nxt, best_key)
             if nxt < best_key:
                 best = list(results)
@@ -177,6 +186,9 @@ def run_lns(
                 results[net] = conns
                 prints[net] = print_
             stall += 1
+        if DEBUG_KEY_CHECK:
+            full = [(net_key(c)[0] + taint(net, c), net_key(c)[1]) for net, c in enumerate(results)]
+            assert (sum(k[0] for k in full), sum(k[1] for k in full)) == (cur.open, cur.tie)
         temp = temp * p.cool // 16
         if stall >= p.stall:
             stats.end = 1

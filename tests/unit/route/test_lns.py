@@ -3,7 +3,10 @@ best routes put back, warm start and forced nets."""
 
 from __future__ import annotations
 
+import pytest
 from lns_helpers import lns_args, run, v2_params, words
+
+from copperlint.solver.route import lns as lns_module
 
 # three nets that cross on one layer, then a free corner: the legal pass opens at least one of them
 CROSSING = [(6, 11), (1, 31), (24, 29)]
@@ -87,3 +90,25 @@ def test_warm_start_and_forced_nets() -> None:
     assert run(args, params, [2, 1, 0, 1, 0]) is None  # tags must ascend
     assert run(args, params, [3, 0]) is None
     assert run(args, params, [*warm[:-1]]) is None
+
+
+def test_forced_net_counts_as_open_until_rerouted(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A net the exact check refused arrives routed (warm) and forced: the key counts it open, the search
+    reroutes it, and the cached per-net keys equal a full recompute after every step."""
+    monkeypatch.setattr(lns_module, "DEBUG_KEY_CHECK", True)
+    args = lns_args(8, 6, 2, [(0, 7), (40, 47)])
+    params = v2_params(args[-1], seed=2)
+    first = words(run(args, params))
+    body: list[int] = []
+    at = 21
+    for net in range(first[4]):
+        n_conn = first[at + 1]
+        body += [net, n_conn]
+        at += 2
+        for _ in range(n_conn):
+            count = first[at + 2]
+            body += first[at : at + 3 + 2 * count]
+            at += 5 + 2 * count
+    second = words(run(args, params, [1, len(body), *body, 2, 1, 0]))
+    assert second[9] >= 1  # the forced net is blamed although nothing is open
+    assert second[16] == 0

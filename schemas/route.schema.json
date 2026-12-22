@@ -53,6 +53,7 @@
             "costs": {"type": "object", "additionalProperties": {"type": "integer"}},
             "iterations": {"type": "integer", "minimum": 0},
             "budget": {"type": "integer", "minimum": 0},
+            "lns": {"description": "Only when the large-neighbourhood search was on.", "type": "boolean"},
             "classes": {
               "type": "array",
               "items": {
