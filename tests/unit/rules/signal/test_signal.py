@@ -105,7 +105,7 @@ def test_a_victim_field_without_a_datasheet_basis_is_dropped() -> None:
 
 
 def test_unknown_victim_is_intolerant_and_a_datasheet_number_lifts_it() -> None:
-    assert sg.intolerant(None)
+    assert not sg.intolerant(None) and sg.intolerant(None, quiet_net=True)
     recs, _ = read(rec_entry("V", ["AIN"], role="victim"))
     assert sg.intolerant(recs["AIN"])
     recs, _ = read(
@@ -181,3 +181,55 @@ def test_speed_rank_clock_rise_time_steps() -> None:
     intent = {"clocks": [entry(id="K", source="U1.2", loads=["U2.1"])]}
     ranks = sg.speed_rank(static, intent, ctx_of(static))
     assert ranks["GPIO1"] == 3 and ranks["GPIO2"] == 3
+
+
+def test_analog_and_guard_nets_stay_quiet_unless_the_record_says_aggressor() -> None:
+    static, _, _ = board()
+    slow = {"edge_rise_ps": 20000, "basis": {"edge_rise_ps": "heuristic"}}
+    intent: dict[str, Any] = {
+        "net_classes": [entry(id="A", nets=["AIN"], kind="analog")],
+        "guards": [entry(id="G", guard="GPIO2", guarded=["SPI_Q"])],
+        "net_signals": [
+            rec_entry("S1", ["AIN"], role="both", **slow),
+            rec_entry("S2", ["GPIO1"], **slow),
+            rec_entry("S3", ["GPIO2"], role="aggressor", **slow),
+        ],
+    }
+    ranks = sg.speed_rank(static, intent, ctx_of(static))
+    assert ranks["AIN"] == 0  # both keeps the victim protection on an analog net
+    assert ranks["SPI_Q"] == 0 and ranks["GPIO1"] == 1
+    assert ranks["GPIO2"] == 1  # a guard whose record says aggressor ranks by its edge
+    intent["net_signals"] = [rec_entry("S1", ["AIN"], **slow)]  # no role
+    assert sg.speed_rank(static, intent, ctx_of(static))["AIN"] == 0
+
+
+def test_a_merged_victim_and_aggressor_record_keeps_a_quiet_net_at_zero() -> None:
+    static, _, _ = board()
+    intent: dict[str, Any] = {
+        "net_classes": [entry(id="A", nets=["AIN"], kind="analog")],
+        "net_signals": [
+            rec_entry("V", ["AIN"], role="victim"),
+            rec_entry("A", ["AIN"], role="aggressor", edge_rise_ps=500, basis={"edge_rise_ps": "heuristic"}),
+        ],
+    }
+    assert sg.speed_rank(static, intent, ctx_of(static))["AIN"] == 0
+
+
+def test_a_stated_clock_rise_time_beats_the_name_and_intent_beats_the_name() -> None:
+    static, _, _ = board()
+    # CLK_X has a fast name; the clocks entry states 50 ns, so it is slow, not 3
+    intent: dict[str, Any] = {"clocks": [entry(id="K", source="U1.1", loads=["U2.1"], rise_time_ns=50)]}
+    ranks = sg.speed_rank(static, intent, ctx_of(static))
+    assert ranks["CLK_X"] == 1 and ranks["GPIO2"] == 1
+    intent = {"clocks": [entry(id="K", source="U1.1", loads=["U2.1"], rise_time_ns=5)]}
+    assert sg.speed_rank(static, intent, ctx_of(static))["CLK_X"] == 2
+    # SPI_Q is not fast by name here; a name with SCK on an spi interface ranks as the interface row (2)
+    intent = {"interfaces": [entry(id="I", profile="builtin:spi@1", bind={"nets": ["SPI_SCK"]})]}
+    static2 = _spi_board()
+    assert sg.speed_rank(static2, intent, ctx_of(static2))["SPI_SCK"] == 2
+    assert sg.speed_rank(static2, {}, ctx_of(static2))["SPI_SCK"] == 3  # name only: still fast
+
+
+def _spi_board() -> Any:
+    parts = [PartSpec("U1", [PadSpec("1", (0, 0), "SPI_SCK"), PadSpec("2", (1, 0), "GND")], at=(0, 0))]
+    return finish(BoardSpec(parts=parts))[0]

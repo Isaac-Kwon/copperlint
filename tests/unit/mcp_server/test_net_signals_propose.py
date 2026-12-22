@@ -21,7 +21,8 @@ def ctx(tmp_path: Path) -> Iterator[Ctx]:
 
 
 def two_nets(x: Ctx) -> tuple[str, str]:
-    names = [n for n in re.findall(r'\(net \d+ "([^"]+)"\)', x.board.read_text(encoding="utf-8")) if n]
+    text = x.board.read_text(encoding="utf-8")
+    names = sorted({n for n in re.findall(r'\(net (?:\d+ )?"([^"]+)"\)', text) if n})
     return names[0], names[1]
 
 

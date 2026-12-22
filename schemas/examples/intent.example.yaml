@@ -403,8 +403,7 @@ net_signals:                     # per-net speed and noise facts; no rule reads 
     edge_rise_ps: 2000
     toggle_khz: 10000
     swing_mv: 3300
-    basis: {edge_rise_ps: heuristic, toggle_khz: intent, swing_mv: heuristic}
-    cite: {toggle_khz: "clocks/CLK_SAMPLE"}
+    basis: {edge_rise_ps: heuristic, toggle_khz: heuristic, swing_mv: heuristic}
     provenance: {by: ai, evidence: "category default for an SPI interface", source: planner}
     status: proposed
   - id: SIG_AIN

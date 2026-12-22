@@ -42,7 +42,7 @@ from copperlint.rules.builtin._mixed import (
     read_converters,
 )
 from copperlint.rules.builtin._prox import as_list
-from copperlint.rules.builtin._return_common import net_kinds, plane_nets, scope_nets
+from copperlint.rules.builtin._return_common import SCOPE_KINDS, net_kinds, plane_nets, scope_nets
 
 SECTION: Final = "net_signals"
 ROLES: Final = ("aggressor", "victim", "both")
@@ -166,11 +166,13 @@ class SignalRec:
         return tuple(f for f, b in self.basis if b == "heuristic")
 
 
-def intolerant(rec: SignalRec | None) -> bool:
-    """Whether a net must be treated as unable to tolerate coupled noise: it has no record, or it is a
-    victim (or both) whose ``noise_tolerance_uv`` is unknown. Only a datasheet number lifts it."""
+def intolerant(rec: SignalRec | None, *, quiet_net: bool = False) -> bool:
+    """Whether a net must be treated as unable to tolerate coupled noise. With no record the answer is
+    ``quiet_net``: True for an analog or guard net, False for a plain digital one. A record with
+    ``role: victim`` or ``both`` and no datasheet ``noise_tolerance_uv`` is intolerant; a datasheet number
+    lifts it; any other record is not."""
     if rec is None:
-        return True
+        return quiet_net
     return rec.role in ("victim", "both") and rec.noise_tolerance_uv is None
 
 
@@ -311,12 +313,13 @@ def speed_rank(
     recs: Mapping[str, SignalRec] | None = None,
 ) -> dict[str, int]:
     """Speed rank of every net on the board: 3 fast, 2 medium, 1 slow, 0 quiet (analog, reference, guard,
-    ground and power nets, and a net whose approved record says ``role: victim``). A record's
-    ``edge_rise_ps`` decides a digital net's rank first (<= 1000 ps fast, <= 10000 ps medium, else slow).
-    Without one the first matching row wins: fast for a high_speed / clock class, a fast name, a fast
-    interface profile, a differential pair, or a clock source or load with a rise time of at most 1 ns or
-    none; medium for a spi interface, a converter digital or clock pin, a clock of 1 to 10 ns; slow for
-    every other digital or classless signal net. A board with no speed information ranks its signal nets 1.
+    ground and power nets, a net whose approved record says ``role: victim`` and an analog or guard net
+    unless its record says ``role: aggressor``; a ``both`` merge on such a net stays 0).
+    Precedence, first match wins: the record's ``edge_rise_ps`` (<= 1000 ps fast, <= 10000 ps medium, else
+    slow); the stated ``rise_time_ns`` of a ``clocks`` entry (same steps); explicit intent (3 for a
+    high_speed / clock class, a fast interface profile, a differential pair, a clock with no rise time; 2 for
+    a spi interface or a converter digital or clock pin); a fast net name; slow for every other digital or
+    classless signal net. A board with no speed information ranks its signal nets 1.
     Speed is a search-order input, never a reported quantity."""
     q = quiet(ctx)
     if recs is None:
@@ -324,16 +327,22 @@ def speed_rank(
     kinds = net_kinds(q)
     plane = plane_nets(q, static)
     dom = net_domains(static, intent, q)
-    fast: set[str] = set(scope_nets(static, intent, q, plane, "classified"))
+    classed: set[str] = set()
+    for e in approved(intent, "net_classes"):
+        if e.get("kind") in SCOPE_KINDS:
+            classed.update(expand_nets(static, e.get("nets")))
+    named: set[str] = set(scope_nets(static, intent, q, plane, "classified")) - classed
+    fast: set[str] = set(classed)
     fast |= _profile_nets(static, intent, FAST_PROFILES)
     for e in approved(intent, "diff_pairs"):
         fast.update(expand_nets(static, [e.get("p"), e.get("n")]))
+    named -= fast
     medium: set[str] = _profile_nets(static, intent, MEDIUM_PROFILES)
     for c in read_converters(static, intent, q, "SIGNAL"):
         medium.update(
             n for r in (*c.digital, *c.clock) if (n := net_of(static, r)) is not None and n not in dom.ground
         )
-    slow: set[str] = set()
+    stated: dict[str, int] = {}
     for clk in read_clocks(static, intent, q, "SIGNAL"):
         nets = {n for r in (*clk.sources, *clk.loads) if (n := net_of(static, r)) is not None}
         nets -= dom.ground
@@ -341,7 +350,8 @@ def speed_rank(
             fast |= nets
             continue
         r = rank_of_edge(_ns_to_ps(clk.rise_time_ns))
-        {3: fast, 2: medium, 1: slow}[r].update(nets)
+        for n in nets:
+            stated[n] = max(stated.get(n, 0), r)
     guard: set[str] = set()
     for e in approved(intent, "guards"):
         guard.update(
@@ -356,14 +366,18 @@ def speed_rank(
             out[name] = 0
         elif rec is not None and rec.role == "victim":
             out[name] = 0
+        elif name in quiet_nets and not (rec is not None and rec.role == "aggressor"):
+            out[name] = 0
         elif rec is not None and rec.edge_rise_ps is not None:
             out[name] = rank_of_edge(rec.edge_rise_ps)
+        elif name in stated:
+            out[name] = stated[name]
         elif name in fast:
             out[name] = 3
         elif name in medium:
             out[name] = 2
-        elif name in slow:
-            out[name] = 1
+        elif name in named:
+            out[name] = 3
         elif name in quiet_nets:
             out[name] = 0
         else:

@@ -74,7 +74,8 @@ category defaults. All defaults are heuristic (from memory, unverified); the per
 | other digital nets | aggressor | 20000 | I/O rail |
 | analog, reference, `sensitive`, `guards` nets | victim | none | none |
 
-I/O rail: `voltage_v` of the net class of the driver's I/O supply net (basis `intent`, cite the class id),
+I/O rail: `voltage_v` of the net class of the driver's I/O supply net, or the output voltage of the regulator
+entry of that rail (basis `intent`, cite the class or regulator id),
 else 3300 (heuristic). Victim nets get `bandwidth_khz` and `noise_tolerance_uv` only from a datasheet; with
 none, propose the record with `role: victim` and no number. Record victim and aggressor nets in separate
 entries. You propose; a person approves (every entry you write is `status: proposed`).

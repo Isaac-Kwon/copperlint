@@ -57,7 +57,8 @@ its tools. Field lists and tables are in `references/`.
      use the category defaults of `references/intent-sections.md` with `basis: heuristic`; say so in the
      hand-over. A victim's `bandwidth_khz` and `noise_tolerance_uv` come from a datasheet only (converter
      input band or filter corner; half an LSB = Vref / 2^(N+1)). Never guess them: leave them out, the net then
-     counts as intolerant. A record that contradicts a net class is a warning; read it and fix or explain it.
+     counts as intolerant. Every number needs a basis and a `datasheet` or `intent` basis needs a cite, or the
+     proposal is refused; a `heuristic` number takes no cite. A record that contradicts a net class is a warning; read it and fix or explain it.
    - Names: reference designators (`U4`, pin `U4.2`) are accepted; copperlint resolves them to symbol paths.
 7. **Propose.** `propose_intent {session, entries, accept, withdraw, dry_run, expected_intent_hash}`, at
    most 20 items per call. Always `dry_run: true` first and read every `results[]` row: `proposed`,
