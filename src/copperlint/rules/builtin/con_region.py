@@ -24,8 +24,8 @@ from typing import Any, cast
 
 import numpy as np
 
-from copperlint.core.geometry import outside_distance, pad_box_on_board, penetration, to_board
-from copperlint.core.model import BoardStatic, Outline, Placement, Polygon, Routing
+from copperlint.core.geometry import outline_of, outside_distance, pad_box_on_board, penetration, to_board
+from copperlint.core.model import BoardStatic, Placement, Polygon, Routing
 from copperlint.core.units import mm_to_nm
 from copperlint.rules.base import FixAction, Param, RuleContext, Violation
 from copperlint.rules.builtin._con import (
@@ -95,7 +95,7 @@ def part_polygons(static: BoardStatic, it: RegionItem, pose: PoseOf) -> tuple[Po
 def depth_of(it: RegionItem, polys: Sequence[Polygon], region: Polygon) -> int:
     if it.mode == "keep_out":
         return max((penetration(p, region) for p in polys), default=0)
-    outline = Outline(region)
+    outline = outline_of(region)
     return max((outside_distance(p, outline) for p in polys), default=0)
 
 

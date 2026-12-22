@@ -20,7 +20,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from copperlint.core.geometry import outside_distance, point_in
+from copperlint.core.geometry import outline_of, outside_distance, point_in
 from copperlint.core.model import Outline, Polygon
 from copperlint.solver.place.geom import Box, Shapes
 
@@ -102,7 +102,7 @@ def box_in(
         return False
     if b[0] == b[2] and b[1] == b[3]:
         return point_in((b[0], b[1]), poly) >= 0
-    return outside_distance(_box_polygon(b), outline if outline is not None else Outline(poly)) == 0
+    return outside_distance(_box_polygon(b), outline if outline is not None else outline_of(poly)) == 0
 
 
 def box_outside(b: Box, rect: Box | None, poly: Polygon) -> int:
@@ -111,7 +111,7 @@ def box_outside(b: Box, rect: Box | None, poly: Polygon) -> int:
         dx = max(0, rect[0] - b[0], b[2] - rect[2])
         dy = max(0, rect[1] - b[1], b[3] - rect[3])
         return max(dx, dy)
-    return outside_distance(_box_polygon(b), Outline(poly))
+    return outside_distance(_box_polygon(b), outline_of(poly))
 
 
 def row_box(shapes: Shapes, row: int, x: int, y: int, rot: int, side: int) -> Box:
