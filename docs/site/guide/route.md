@@ -101,8 +101,15 @@ on a partition with a drawn `region_mm` outline or a split ground, and, on an an
 parts outside every partition, which get no window there. On a split-ground partition without `region_mm` the band
 follows the pour's outline, where the rule measures. Where two partitions share an outline, the band opens at the
 windows of either and a crossing there counts once. The search counts crossings as the rule does (a short excursion
-within `min_excursion_mm` does not count) and never more than the rule would report for the same track. Crossings
-inside the windows beyond `max_crossings` are not priced.
+within `min_excursion_mm` does not count), path by path, and leaves out a crossing next to a short end of a path (a
+branch point or a via close to the outline), so it never counts more than the rule would report for the same copper.
+The band itself stays closed where a short excursion would not count. Crossings inside the windows beyond
+`max_crossings` are not priced. `zone_wall_min_speed` does not touch these nets: crossing nets and a partition's own
+nets are walled whatever their speed, and only foreign nets and the nets of parts outside every partition are priced
+below it instead. A crossing net whose nearest window lies far off its way (the way through it more than three times
+the straight way between its pads inside and outside) is priced on the band instead, and the result lists it with the
+reason `far_window`. A connection that can cross only at a window is searched toward the windows, and with zones a
+negotiation iteration searches again only the nets that hold a conflict or whose search area another net has left.
 
 ### Who gives way
 

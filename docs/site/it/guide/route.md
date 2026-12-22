@@ -1,5 +1,5 @@
 ---
-translates: 9c64964b8f68
+translates: 5b9eff652d1e
 ---
 
 # Routing di una copia
@@ -109,8 +109,17 @@ alimentazione e di massa; i net colati ne restano fuori), i net che restano su u
 partizione, che lì non hanno finestra. Su una partizione con massa divisa senza `region_mm` la fascia segue il
 contorno della zona di rame, dove la regola misura. Dove due partizioni condividono un contorno, la fascia si apre alle
 finestre dell'una o dell'altra e un attraversamento lì conta una volta. La ricerca conta gli attraversamenti come la
-regola (una breve escursione entro `min_excursion_mm` non conta) e mai più di quanti la regola ne segnalerebbe per la
-stessa pista. Gli attraversamenti nelle finestre oltre `max_crossings` non hanno prezzo.
+regola (una breve escursione entro `min_excursion_mm` non conta), percorso per percorso, e tralascia un
+attraversamento accanto a una breve estremità di un percorso (un punto di diramazione o un via vicino al contorno),
+quindi non ne conta mai più di quanti la regola ne segnalerebbe per lo stesso rame. La fascia stessa resta chiusa
+anche dove una breve escursione non conterebbe. Gli attraversamenti nelle finestre oltre `max_crossings` non hanno
+prezzo. `zone_wall_min_speed` non tocca questi net: i net che attraversano e i net propri di una partizione hanno il
+muro qualunque sia la loro velocità, e solo i net estranei e i net di componenti fuori da ogni partizione ricevono un
+prezzo al suo posto sotto quella soglia. Un net che attraversa e la cui finestra più vicina è lontana dal suo
+percorso (il percorso attraverso di essa più di tre volte il percorso diritto tra i suoi pad dentro e fuori) riceve
+invece un prezzo sulla fascia, e il risultato lo indica con il motivo `far_window`. Una connessione che può attraversare solo in una finestra viene cercata verso
+le finestre, e con le zone un'iterazione di negoziazione cerca di nuovo solo i net che tengono un conflitto o dalla cui
+area di ricerca un altro net è uscito.
 
 ### Chi cede il passo
 

@@ -1,5 +1,5 @@
 ---
-translates: 9c64964b8f68
+translates: 5b9eff652d1e
 ---
 
 # Router une copie
@@ -113,8 +113,17 @@ d'alimentation et de masse ; les nets coulés en sont exclus), les nets qui rest
 toute partition, qui n'y ont aucune fenêtre. Sur une partition à masse séparée sans `region_mm`, la bande suit le
 contour de la zone de cuivre, là où la règle mesure. Là où deux partitions partagent un contour, la bande s'ouvre aux
 fenêtres de l'une ou de l'autre et une traversée y compte une fois. La recherche compte les traversées comme la règle
-(une courte excursion de moins de `min_excursion_mm` ne compte pas) et jamais plus que la règle n'en signalerait pour
-la même piste. Les traversées dans les fenêtres au-delà de `max_crossings` n'ont pas de prix.
+(une courte excursion de moins de `min_excursion_mm` ne compte pas), chemin par chemin, et laisse de côté une
+traversée voisine d'une courte extrémité de chemin (un point de branchement ou un via près du contour) : elle n'en
+compte donc jamais plus que la règle n'en signalerait pour le même cuivre. La bande elle-même reste fermée là où une
+courte excursion ne compterait pas. Les traversées dans les fenêtres au-delà de `max_crossings` n'ont pas de prix.
+`zone_wall_min_speed` ne touche pas ces nets : les nets qui traversent et les nets propres d'une partition sont murés
+quelle que soit leur vitesse, et seuls les nets étrangers et les nets des composants hors de toute partition reçoivent
+un prix à la place en dessous de ce seuil. Un net qui traverse et dont la fenêtre la plus proche est loin de son
+chemin (le chemin par elle plus de trois fois plus long que le chemin droit entre ses pastilles dedans et dehors)
+reçoit un prix sur la bande à la place, et le résultat l'indique avec la raison `far_window`. Une connexion qui ne peut traverser qu'à une fenêtre est cherchée vers les
+fenêtres, et avec des zones une itération de négociation ne cherche à nouveau que les nets qui tiennent un conflit ou
+dont un autre net a quitté la zone de recherche.
 
 ### Qui cède le passage
 

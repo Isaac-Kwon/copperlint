@@ -1,5 +1,5 @@
 ---
-translates: 9c64964b8f68
+translates: 5b9eff652d1e
 ---
 
 # Eine Kopie routen
@@ -112,8 +112,17 @@ Masseleiterbahnen; gegossene Netze bleiben außen vor), die Netze, die auf einer
 außerhalb jeder Partition, die dort kein Fenster bekommen. Auf einer Partition mit geteilter Masse ohne `region_mm`
 folgt das Band der Kontur der Fläche, an der die Regel misst. Wo zwei Partitionen eine Kontur teilen, öffnet sich das
 Band an den Fenstern beider, und eine Querung dort zählt einmal. Die Suche zählt Querungen wie die Regel (ein kurzer
-Ausflug innerhalb von `min_excursion_mm` zählt nicht) und nie mehr, als die Regel für dieselbe Leiterbahn melden
-würde. Querungen in den Fenstern über `max_crossings` hinaus werden nicht bepreist.
+Ausflug innerhalb von `min_excursion_mm` zählt nicht), Pfad für Pfad, und lässt eine Querung neben einem kurzen Ende
+eines Pfades aus (einem Abzweig oder einer Durchkontaktierung nahe der Kontur), sodass sie nie mehr zählt, als die
+Regel für dasselbe Kupfer melden würde. Das Band selbst bleibt auch dort geschlossen, wo ein kurzer Ausflug nicht
+zählen würde. Querungen in den Fenstern über `max_crossings` hinaus werden nicht bepreist. `zone_wall_min_speed`
+betrifft diese Netze nicht: Querende Netze und die eigenen Netze einer Partition werden unabhängig von ihrer
+Geschwindigkeit abgesperrt, und nur fremde Netze und die Netze von Bauteilen außerhalb jeder Partition werden darunter
+stattdessen bepreist. Ein querendes Netz, dessen nächstes Fenster weit abseits seines Weges liegt (der Weg hindurch
+mehr als dreimal so lang wie der gerade Weg zwischen seinen Pads innen und außen), wird stattdessen auf dem Band
+bepreist, und das Ergebnis listet es mit dem Grund `far_window`. Eine Verbindung, die nur an einem Fenster queren kann, wird zu den Fenstern hin gesucht, und mit
+Zonen sucht eine Verhandlungsiteration nur die Netze neu, die einen Konflikt halten oder deren Suchbereich ein anderes
+Netz verlassen hat.
 
 ### Wer ausweicht
 
