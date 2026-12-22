@@ -489,11 +489,12 @@ function slot(letter, id) {
 function picture(row) {
   const d = V.deps;
   if (!V.noSvg) {
-    // the daemon draws the picture; if that route is missing (404) the client-side drawing below takes over
-    const other = V.a === row.id ? V.b : V.a;
+    // the daemon draws the picture; if that route is missing (404) the client-side drawing below takes over.
+    // Open links (N): the links a full route left open, or before one the airwires; Differences (D): the parts
+    // moved from the board, whatever slot B holds
     // the version names the board and the route document, so a picture taken before a full route is not reused
     const routeTag = (V.routes[row.id]?.full?.route_hash ?? "").slice(7, 19);
-    const url = d.api().variantSvgUrl(d.sid(), row.id, { scope: V.scope, tracks: V.show.tracks, congestion: V.show.heat, ratsnest: V.show.ratsnest, diff: V.show.diff && other && other !== row.id, v: `${stateHash().slice(0, 12)}${routeTag}` });
+    const url = d.api().variantSvgUrl(d.sid(), row.id, { scope: V.scope, tracks: V.show.tracks, congestion: V.show.heat, ratsnest: V.show.ratsnest, diff: V.show.diff, v: `${stateHash().slice(0, 12)}${routeTag}` });
     const img = el("img", { class: "var-svg", src: url, alt: t("var.pic-aria", "Candidate {label}", { label: row.label }) });
     img.addEventListener("error", () => {
       V.noSvg = true;

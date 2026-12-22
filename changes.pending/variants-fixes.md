@@ -1,0 +1,4 @@
+- Picking a candidate of a group inside another group no longer holds the picked parts on the next Assemble step.
+- The full routing preview of a candidate uses the net classes and via rules of the board's KiCad project file.
+- After **Route fully (R)** the Variants tab shows the routed result, and the table's Routed, Vias and Open columns fill in.
+- **Open links (N)** draws the links a full route left open (before one, the airwires); **Differences (D)** marks the moved parts whatever slot B holds.

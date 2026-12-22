@@ -1,5 +1,5 @@
 ---
-translates: 57cdc7b808b2
+translates: 1ecc896ae7c4
 ---
 
 # Variantes de placement
@@ -52,11 +52,13 @@ Boutons d'affichage :
 
 - **Ghost tracks (T)** : les pistes d'une copie routée, en traits pâles.
 - **Heat tiles (C)** : où le câblage serait dense.
-- **Open links (N)** : les liaisons encore non routées.
+- **Open links (N)** : les liaisons encore non routées. Après un routage complet, ce sont celles que la copie routée a
+  laissées ouvertes ; avant, chaque liaison du candidat est dessinée en chevelu.
 - **Differences (D)** : les composants déplacés par rapport à la carte.
 
 **Route fully (R)** route le candidat choisi sur une copie pour que son image montre de vraies pistes. Le routage n'est
-qu'un aperçu : les pistes ne sont jamais appliquées à votre carte et la copie n'est pas gardée à côté d'elle. La copie est faite à partir de la carte telle qu'elle est maintenant dans votre session, donc les déplacements et pistes non enregistrés comptent.
+qu'un aperçu : les pistes ne sont jamais appliquées à votre carte et la copie n'est pas gardée à côté d'elle. La copie est faite à partir de la carte telle qu'elle est maintenant dans votre session, donc les déplacements et pistes non enregistrés comptent. Le routage utilise les classes de net et les règles de via
+du fichier de projet KiCad à côté de votre carte (`.kicad_pro`), comme `copperlint route`.
 
 Si le routeur a fermé une connexion alors qu'une règle HARD est enfreinte, un avertissement sous l'image l'indique et
 liste les cinq premières. Le document de routage d'un candidat énumère aussi, sous `needs_sim`, les tronçons couplés que `MS-DIG-AWAY`, `MS-CLK-ADC` et `NOISE-3W` laissent passer sans les juger (les mêmes entrées que le fichier de résultat de route ; les 50 premières, le reste est compté dans `needs_sim_more`). Vérifiez-les dans une simulation de circuit. La fenêtre affiche le nombre sous l'image, avec les premiers.

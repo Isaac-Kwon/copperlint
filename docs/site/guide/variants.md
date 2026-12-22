@@ -49,12 +49,14 @@ Toggles for the pictures:
 
 - **Ghost tracks (T)**: the tracks of a routed copy, drawn faintly.
 - **Heat tiles (C)**: where wiring would be crowded.
-- **Open links (N)**: the links that are still unrouted.
+- **Open links (N)**: the links that are still unrouted. After a full route these are the links the routed copy left
+  open; before one, every link of the candidate is drawn as an airwire.
 - **Differences (D)**: the parts that moved compared with the board.
 
 **Route fully (R)** routes the chosen candidate on a copy so that its picture shows real tracks. Routing is only a
 preview: the tracks are never applied to your board, and the copy is not kept beside it. The copy is made from the
-board as it is now in your session, so unsaved moves and tracks count.
+board as it is now in your session, so unsaved moves and tracks count. It routes with the net classes and via rules of
+the KiCad project file beside your board (`.kicad_pro`), as `copperlint route` does.
 
 If the router closed a connection although a HARD rule breaks, a warning under the picture says so and lists the
 first five of them. The route document of a candidate also lists, under `needs_sim`, the coupled runs that

@@ -539,6 +539,47 @@ def test_a_full_route_fills_the_table_row_and_the_variant(
     assert v["metrics"]["route"] == metrics
 
 
+def test_open_links_are_the_routed_copys_and_differences_need_no_slot_b(
+    svc: dv.VariantService, tmp_path: Path
+) -> None:
+    """Open links (N) draws the links a full route left open (before one, the airwires); Differences (D)
+    marks moved parts only, never the open links."""
+    from route_cli_support import board_text
+
+    from copperlint.io.kicad_file.reader import parse_board
+    from copperlint.variants_route import route_doc
+
+    read = parse_board(board_text())
+    svc.s.assembly_snapshot = lambda: SimpleNamespace(  # type: ignore[method-assign]
+        static=read.static, placement=read.placement, routing=read.routing
+    )
+    cp = SimpleNamespace(
+        rudy={"tile_mm": 1.0, "grid": [1, 1], "origin_mm": [0.0, 0.0], "peak_utilisation": 0.1,
+              "util_permille": [1]},
+        open=2, connections=3, expansions=1, pitch_nm=1_000_000, budget=10,
+    )  # fmt: skip
+    folder = tmp_path / "variants" / SET
+
+    def full(opens: list[list[Any]]) -> dict[str, Any]:
+        return {
+            "completion": 0.5, "vias": [], "open": opens, "length_mm": 1.0,
+            "route_hash": "sha256:" + "e" * 64, "layers": ["F.Cu", "B.Cu"], "tracks": [], "force_closed": [],
+            "needs_sim": [],
+        }  # fmt: skip
+
+    def pic(**opts: bool) -> str:
+        return svc.board_svg("board", OK, opts)
+
+    assert 'class="rat"' in pic(ratsnest=True)  # coarse only: the airwires
+    dv._write(folder / f"{OK}.route.json", route_doc(SET, OK, BASE, cp, full([["SIG", 5.0, 5.0, 12.0, 5.0]])))  # type: ignore[arg-type]  # pyright: ignore[reportPrivateUsage]
+    routed = pic(ratsnest=True)
+    assert routed.count('class="op"') == 1 and 'class="rat"' not in routed
+    assert 'class="op"' not in pic(diff=True) and 'class="op"' not in pic()
+    dv._write(folder / f"{OK}.route.json", route_doc(SET, OK, BASE, cp, full([])))  # type: ignore[arg-type]  # pyright: ignore[reportPrivateUsage]
+    done = pic(ratsnest=True)
+    assert 'class="op"' not in done and 'class="rat"' not in done  # routed with nothing left open
+
+
 def test_a_route_failure_keeps_the_reason_without_paths() -> None:
     from copperlint.pipeline import PipelineError
 

@@ -1085,7 +1085,9 @@ class VariantService:
 
     def board_svg(self, scope: str, vid: str, opts: Mapping[str, Any]) -> str:
         """The board with one variant's poses (``GET variants/<id>/board.svg``). ``tracks`` and ``congestion``
-        draw the routing preview, ``ratsnest`` the airwires, ``diff`` marks the moved parts."""
+        draw the routing preview, ``diff`` marks the moved parts. ``ratsnest`` draws the open links: after a
+        full route the links the routed copy left open, before one the airwires of every connection (nothing
+        of the candidate is routed yet)."""
         from copperlint.render.svg import GhostRoute, HeatGrid, RenderOptions, VariantMarks, render_svg
 
         idx = self._index(scope)
@@ -1119,21 +1121,28 @@ class VariantService:
             )
         if route is not None and opts.get("congestion"):
             heat = HeatGrid.from_rudy(route["rudy"])
-        if opts.get("diff"):
-            opens = ()
-            if route is not None and route["full"] is not None:
-                opens = tuple(
-                    (mm_to_nm(o[1]), mm_to_nm(o[2]), mm_to_nm(o[3]), mm_to_nm(o[4]))
-                    for o in route["full"]["open"]
-                )
-            marks = VariantMarks(opens=opens, moved=tuple(p[0] for p in poses))
+        routed = route is not None and route["full"] is not None
+        opens: tuple[tuple[int, int, int, int], ...] = ()
+        if opts.get("ratsnest") and routed:
+            assert route is not None
+            opens = tuple(
+                (mm_to_nm(o[1]), mm_to_nm(o[2]), mm_to_nm(o[3]), mm_to_nm(o[4]))
+                for o in route["full"]["open"]
+            )
+        moved = tuple(p[0] for p in poses) if opts.get("diff") else ()
+        if opens or opts.get("diff"):
+            marks = VariantMarks(opens=opens, moved=moved)
         return render_svg(
             snap.static,
             snap.placement,
             snap.routing,
             (),
             RenderOptions(
-                poses=poses, ghost_tracks=ghost, heat=heat, marks=marks, ratsnest=bool(opts.get("ratsnest"))
+                poses=poses,
+                ghost_tracks=ghost,
+                heat=heat,
+                marks=marks,
+                ratsnest=bool(opts.get("ratsnest")) and not routed,
             ),
         )
 
