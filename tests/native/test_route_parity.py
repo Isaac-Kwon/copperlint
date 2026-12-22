@@ -139,7 +139,7 @@ def test_v2_with_full_shares_is_v1(args: tuple[Any, ...]) -> None:
     call = (*args[:-1], v2_params, np.zeros(0, dtype=np.int64))
     two = route_grid2_py(*call)  # pyright: ignore[reportCallIssue]
     assert two is not None
-    assert two[8 * 23 :] == one[8 * 5 :]  # 23 header words: six key words and an empty term-state block
+    assert two[8 * 24 :] == one[8 * 5 :]  # 24 header words: six key words and an empty term-state block
     assert _native.NATIVE.route_grid(*args) == one
 
 
@@ -204,9 +204,21 @@ def test_v2_warm_and_force_native_equals_python(args: tuple[Any, ...]) -> None:
     """A warm start from the routes of a first run, with the first net forced, gives the same bytes."""
     first = route_grid2_py(*args)
     assert first is not None
+    warm: tuple[Any, ...] = (*args[:-1], np.array(warm_and_force(first), dtype=np.int64))
+    want = route_grid2_py(*warm)  # type: ignore[arg-type]
+    if want is None:
+        assert _native.NATIVE.route_grid2(*warm) is None
+        return
+    assert _native.NATIVE.route_grid2(*warm) == want
+
+
+def warm_and_force(first: bytes | bytearray, zones: list[int] | None = None) -> list[int]:
+    """The ``aux`` of a warm start from the routes of ``first`` (a format 2 stream), the first net forced,
+    then ``zones`` (a ``ZONES`` section) when given: the sections every exact-check round sends."""
     w = np.frombuffer(first, dtype=np.int64).tolist()
     body: list[int] = []
-    at = 23  # the per-net part, after the six key words and the empty term-state block
+    at = 6 + w[5] + 1 + w[6 + w[5]]  # past the unit block and the key block
+    at += 1 + w[at]  # past the term-state block
     for net in range(w[4]):
         n_conn = w[at + 1]
         body += [net, n_conn]
@@ -215,13 +227,7 @@ def test_v2_warm_and_force_native_equals_python(args: tuple[Any, ...]) -> None:
             count = w[at + 2]
             body += w[at : at + 3 + 2 * count]
             at += 5 + 2 * count
-    aux = [1, len(body), *body] + ([2, 1, 0] if w[4] else [])
-    warm: tuple[Any, ...] = (*args[:-1], np.array(aux, dtype=np.int64))
-    want = route_grid2_py(*warm)  # type: ignore[arg-type]
-    if want is None:
-        assert _native.NATIVE.route_grid2(*warm) is None
-        return
-    assert _native.NATIVE.route_grid2(*warm) == want
+    return [1, len(body), *body] + ([2, 1, 0] if w[4] else []) + (zones or [])
 
 
 @st.composite
@@ -283,6 +289,21 @@ def test_v2_zones_native_equals_python(args: tuple[Any, ...]) -> None:
     assert want is not None
     assert _native.NATIVE.route_grid2(*args) == want
     words = np.frombuffer(want, dtype=np.int64)
-    assert words[5] == 10, "the unit block gains the relaxed count"
+    assert words[5] == 10
     assert sum(words[6:9]) == words[2]
     assert words[15] >= 0
+
+
+@settings(deadline=None, max_examples=150, derandomize=True)
+@given(kernel_input_zones())
+def test_v2_zones_with_warm_and_force_native_equals_python(args: tuple[Any, ...]) -> None:
+    """Zones with a warm start and a forced net (every exact-check round sends the three): byte-equal; the
+    warm routes are counted relaxed as the kernel's own."""
+    first = route_grid2_py(*args)
+    assert first is not None
+    warm: tuple[Any, ...] = (*args[:-1], np.array(warm_and_force(first, args[-1].tolist()), dtype=np.int64))
+    want = route_grid2_py(*warm)  # type: ignore[arg-type]
+    if want is None:
+        assert _native.NATIVE.route_grid2(*warm) is None
+        return
+    assert _native.NATIVE.route_grid2(*warm) == want

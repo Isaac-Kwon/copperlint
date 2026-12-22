@@ -199,15 +199,44 @@ def test_a_body_zone_charges_past_its_allowance(kernel: Kernel) -> None:
 
 
 @pytest.mark.parametrize("kernel", KERNELS)
-def test_no_zone_section_keeps_the_bytes_and_one_without_pairs_only_the_unit_block(kernel: Kernel) -> None:
+def test_the_unit_block_has_ten_words_and_a_section_without_pairs_changes_nothing(kernel: Kernel) -> None:
     args = board(6, 5, 2, [(0, 16), (5, 23)])
     plain = call(kernel, args, [])
     zoned = call(kernel, args, zone_section(2, [(7, 3)], [], PART, [[0] * 5, [0] * 5]))
     assert plain is not None and zoned is not None
-    assert plain[5] == 9
-    assert zoned[:5] == plain[:5] and zoned[6:15] == plain[6:15]
-    assert (zoned[5], zoned[15]) == (10, 0)
-    assert zoned[16:] == plain[15:]
+    assert (plain[5], plain[15]) == (10, 0), "ten words with or without zones, nothing relaxed without"
+    assert zoned == plain
+
+
+def column_section(mode: int, nx: int, ny: int, nl: int, rows: range) -> list[int]:
+    """One zone, column ``nx // 2`` on every layer over ``rows``, walling (or pricing) the one net."""
+    body = [1, mode, 8000, 100_000, (1 << nl) - 1, len(rows)]
+    for y in rows:
+        body += [y * nx + nx // 2, 1]
+    body += [0, 0, *PART, 1, 0, 0, 0, 0]
+    return [4, len(body), *body]
+
+
+@pytest.mark.parametrize("kernel", KERNELS)
+def test_a_closed_wall_is_relaxed_at_once_and_a_capped_walled_search_is_relaxed(kernel: Kernel) -> None:
+    """No way round: the flood under the walls finds none, so the relaxed search runs alone (the units of
+    cost mode). A way round the walled search cannot find within its per-search cap: relaxed too, after the
+    cap. Either way the connection routes and is counted."""
+    nx, ny = 200, 200
+    net = [(ny // 2 * nx + 5, ny // 2 * nx + nx - 6)]
+    args = board(nx, ny, 2, net)
+    closed = call(kernel, args, column_section(2, nx, ny, 2, range(ny)))
+    cost = call(kernel, args, column_section(1, nx, ny, 2, range(ny)))
+    assert closed is not None and cost is not None
+    assert (key_of(closed)[1][0], closed[15], conns(closed)[0][0]) == (0, 1, ROUTED)
+    assert closed[2] == cost[2], "no walled search before the relaxed one"
+    cap = 20_000
+    capped = board(nx, ny, 1, net, [*PARAMS[:9], cap, *PARAMS[10:]])
+    gap = call(kernel, capped, column_section(2, nx, ny, 1, range(1, ny)))
+    priced = call(kernel, capped, column_section(1, nx, ny, 1, range(1, ny)))
+    assert gap is not None and priced is not None
+    assert (key_of(gap)[1][0], gap[15]) == (0, 1)
+    assert gap[2] == cap + priced[2], "the capped walled search, then the relaxed one"
 
 
 def test_python_and_native_agree_on_the_cases() -> None:
@@ -258,23 +287,63 @@ def _space(blk: list[int], nl: int = 1) -> Space:
     st.integers(0, N - 1),
     st.integers(1, 2),
 )
-def test_a_wall_is_entered_only_by_the_relaxed_search_after_no_path(
+def test_a_wall_is_entered_only_by_the_relaxed_search_after_the_walled_one_failed(
     walls: list[bool], zone: list[bool], start: int, goal: int, layers: int
 ) -> None:
     """A path that moves into a walled cell (not an access of its own) comes only from the relaxed retry,
-    and only after the walled search found no path on the whole board; otherwise the walled result stands."""
+    and only when the walled search cannot route: the flood under the walls reaches no target (then the
+    walled search finds no path either), or the walled search found none; otherwise the walled result
+    stands."""
     blk = [BLOCKED if w and c not in (start, goal) else 0 for c, w in enumerate(walls)] * layers
     cells = ZoneCells([int(z) for z in zone], [0] * N, [0] * N, [1] * layers, 8000, 100_000)
     q = ZoneQ(cells, 1, 0, 0, 0, frozenset({start, goal}))
     sp = _space(blk, layers)
-    found = maze.search(sp, 0, 1, {start: 0}, {goal: 0}, 0, set(), False, -1, q)
+    reach = maze.Reach(sp, 0, 1, False, q).reaches({start: 0}, {goal: 0})
+    found = maze.search(sp, 0, 1, {start: 0}, {goal: 0}, 0, set(), False, -1, q, reach)
     first = maze._windows(sp, 0, 1, {start: 0}, {goal: 0}, 0, set(), False, -1, q)  # pyright: ignore[reportPrivateUsage]
     entered = any(q.walled(s // N, s % N, s) for s in found.path[1:])
     assert not any(q.walled(s // N, s % N, s) for s in first.path[1:])
+    assert reach or first.status == NO_PATH, "the flood misses no target the walled search reaches"
     if first.status != NO_PATH:
         assert found == first
     else:
         assert entered == (found.status == ROUTED)
+
+
+@settings(deadline=None, max_examples=150, derandomize=True)
+@given(
+    st.lists(st.booleans(), min_size=N, max_size=N),
+    st.lists(st.booleans(), min_size=N, max_size=N),
+    st.lists(st.integers(0, N - 1), min_size=2, max_size=4, unique=True),
+    st.integers(1, 2),
+    st.sampled_from([1, 2]),
+)
+def test_a_wall_opens_no_connection_that_zones_off_routes(
+    walls: list[bool], zone: list[bool], pins: list[int], layers: int, mode: int
+) -> None:
+    """One net of 2-4 pins on a random grid, units to spare: wherever zones off connects a pin, wall and cost
+    mode connect it too (a wall turns into a price when it leaves no way round). Native gives the same
+    bytes."""
+    args = board(NX, NY, layers, [])
+    blk = np.array(
+        [BLOCKED if w and c not in pins else 0 for c, w in enumerate(walls)] * layers, dtype=np.uint32
+    )
+    args[4] = blk.reshape(1, layers, NY, NX)
+    args[9] = np.array([(0, c, 0) for c in pins], dtype=np.int64).reshape(-1, 3)
+    args[10] = np.arange(len(pins) + 1, dtype=np.int64)
+    args[11] = np.array([0, len(pins)], dtype=np.int64)
+    args[12] = np.array([(0, 1, 0, 0)], dtype=np.int64)
+    args[13] = np.arange(1, dtype=np.int64)
+    inside = [(c, 1) for c in range(N) if zone[c] and c not in pins]
+    section = zone_section(mode, inside, [], PART, [[1, 0, 0, 0, 0]])
+    section[6] = (1 << layers) - 1
+    off = call(route_grid2_py, args, [])
+    walled = call(route_grid2_py, args, section)
+    assert off is not None and walled is not None
+    for (s_off, _), (s_wall, _) in zip(conns(off), conns(walled), strict=True):
+        assert s_wall == ROUTED or s_off != ROUTED
+    if _native.NATIVE is not None:
+        assert call(_native_call, args, section) == walled
 
 
 def test_the_retry_takes_the_units_left() -> None:

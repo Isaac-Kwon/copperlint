@@ -9,16 +9,17 @@
 ``route_grid2_py`` takes 32 parameter words and the ``aux`` sections (WARM: the routes of an earlier round,
 FORCE: nets the exact check refused, ZONES: where each net may not go; see ``_parse_aux``) and returns format
 2: the header ``[2, iterations_run, expansions_used, overused_final, N, B, units_negotiate, units_legal,
-units_ripup, lns_steps, lns_accepts, lns_lateral, lns_refused, lns_end, best_step, (zone_relaxed), 6, open,
+units_ripup, lns_steps, lns_accepts, lns_lateral, lns_refused, lns_end, best_step, zone_relaxed, 6, open,
 hard_count, hard_magnitude, soft, shape, tie, L, (term, net, mult_q16) * (L / 3)]`` (the length words let
-later tasks append fields; ``B`` is 9, or 10 with ``zone_relaxed`` when the call has zones; no term is built
-yet, so ``L`` is 0), then the per-net part above unchanged.
+later tasks append fields; ``B`` is ``UNIT_WORDS``, the same for every call of a kernel version, and grows
+only by words every call writes; no term is built yet, so ``L`` is 0), then the per-net part above unchanged.
 
 With ZONES a net is kept off the cells walled for it and pays F12 on the cells priced for it (``maze``); a
-connection with no path is searched once more with its walls as prices. The key's ``soft`` then holds the
+connection that cannot reach its target with the walls closed (``maze.Reach``), finds no path, or ends on the
+per-search cap is searched once more with its walls as prices. The key's ``soft`` then holds the
 reported zone cost per (net, zone): F13 (a body zone F3) on the routed moves inside, the pad-tree cost while
 the net is open, F14 on crossings outside the windows. ``zone_relaxed`` counts the routed connections of the
-output whose path enters a cell walled for its net.
+output whose path enters a cell walled for its net (0 without zones).
 ``route_grid_py`` is the v1 entry: the same search with the budget as one pool.
 
 The units (expansions) of ``params[10]`` (0 is unlimited) are split into stages (``budget.py``): negotiate,
@@ -58,6 +59,7 @@ from copperlint.solver.route.maze import (
     ROUTED,
     WINDOW_MAX,
     Found,
+    Reach,
     Space,
     ZoneCells,
     ZoneQ,
@@ -83,8 +85,8 @@ class _Outcome:
     results: list[list[_Conn]]
     n: int
     lns: LnsStats
-    zone_relaxed: int | None = None
-    """Routed connections that enter a cell walled for their net; None when the call has no zones."""
+    zone_relaxed: int = 0
+    """Routed connections that enter a cell walled for their net; 0 when the call has no zones."""
 
 
 def _v2_ok(p: list[int]) -> bool:
@@ -170,6 +172,11 @@ _MAX_ZONES: Final = 16
 _MAX_FACTOR: Final = 1 << 24
 PAIR_CAP: Final = 1 << 48
 """Largest cost of one (net, zone) pair in the key."""
+NET_ZONE_CAP: Final = LIM
+"""Largest zone part of one net's ``soft``: the key's sum over the nets stays inside int64 for any net count a
+call can hold."""
+UNIT_WORDS: Final = 10
+"""Words of the unit / LNS block of format 2 at this kernel version."""
 _Warm = list[list[tuple[int, int, tuple[int, ...]]]]
 
 
@@ -364,7 +371,7 @@ def _encode(o: _Outcome, v2: bool) -> bytearray:
             o.used_total,
             o.overused,
             n_nets,
-            9 if o.zone_relaxed is None else 10,
+            UNIT_WORDS,
             *o.units,
             o.lns.steps,
             o.lns.accepts,
@@ -372,7 +379,7 @@ def _encode(o: _Outcome, v2: bool) -> bytearray:
             o.lns.refused,
             o.lns.end,
             o.lns.best_step,
-            *(() if o.zone_relaxed is None else (o.zone_relaxed,)),
+            o.zone_relaxed,
             6,
             *o.key,
             0,  # the term-state block: no term is built yet
@@ -526,12 +533,14 @@ def _route(
         out: list[_Conn] = []
         if not pour and len(pins):
             tree = pin_access(pins[0])
+        zq = queries[net]
+        # a trace net with walls: one flood under them tells each connection whether a target is reachable
+        flood = Reach(space, k, owner, legal, zq) if zq is not None and zq.has_walls() and not pour else None
         for p in pins if pour else pins[1:]:
             goal = pin_access(p)
             sources, targets = (goal, {}) if pour else (tree, goal)
-            found = search(
-                space, k, owner, sources, targets, pour, via_block, legal, stage.left(), queries[net]
-            )
+            reach = flood is None or not sources or not targets or flood.reaches(sources, targets)
+            found = search(space, k, owner, sources, targets, pour, via_block, legal, stage.left(), zq, reach)
             used_total += found.used
             stage.spend(found.used)  # a search never uses more than the stage has left
             out.append((p, found))
@@ -723,9 +732,8 @@ def _route(
             best = (open_count, list(results))
         results = best[1]
 
-    relaxed = None
+    relaxed = 0
     if zones is not None:
-        relaxed = 0
         for net, conns in enumerate(results):
             zq = queries[net]
             if zq is None or not zq.has_walls():
@@ -777,13 +785,13 @@ def _zone_soft(zones: _Zones, net: int, conns: list[_Conn], nx: int, n: int, ort
     """The zone part of a net's ``soft``: per zone the net is foreign to, F13 (a body zone F3) on its routed
     moves into the zone's interior, or its pad-tree cost while a connection is open; per zone it crosses, F14
     on its moves across the outline outside the windows (nothing while open). Each pair is capped at
-    ``PAIR_CAP``."""
+    ``PAIR_CAP``, the net's sum at ``NET_ZONE_CAP``."""
     m = zones.nets[net]
     foreign, crossing = m.wall_in | m.price_in, m.wall_gate | m.price_gate
     if not foreign | crossing:
         return 0
     if any(found.status != ROUTED for _pin, found in conns):
-        return sum(m.mst[zi] for zi in _bits(foreign))
+        return min(sum(m.mst[zi] for zi in _bits(foreign)), NET_ZONE_CAP)
     z = zones.cells
     inside = [0] * _MAX_ZONES
     cross = [0] * _MAX_ZONES
@@ -809,4 +817,4 @@ def _zone_soft(zones: _Zones, net: int, conns: list[_Conn], nx: int, n: int, ort
         c = zones.zone[zi]
         cost = f14(c.w_cross, cross[zi], c.limit)
         soft += min(PAIR_CAP if cost is None else cost, PAIR_CAP)
-    return soft
+    return min(soft, NET_ZONE_CAP)

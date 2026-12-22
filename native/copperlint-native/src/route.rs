@@ -194,6 +194,9 @@ const MAX_ZONES: usize = 16;
 const ZONE_LIM: i64 = crate::score::LIM;
 /// Largest cost of one (net, zone) pair in the key.
 const PAIR_CAP: i64 = 1 << 48;
+/// Largest zone part of one net's `soft`: the key's sum over the nets stays inside `i64` for any net count
+/// a call can hold.
+const NET_ZONE_CAP: i64 = crate::score::LIM;
 
 /// The cost words of one zone.
 #[derive(Clone, Copy)]
@@ -807,8 +810,10 @@ fn search_once(
 
 /// One connection of one class (`maze.search`): a trace connection first searches the box of its sources and
 /// targets grown by the window margin, and doubles the margin while that finds no path, up to the board.
-/// When that ends with no path and the net has walls, one more search on the whole board takes its walls as
-/// prices (the relaxed retry, spec: zone routing section 8), with the units left; expansions add up.
+/// A net with walls takes one more search on the whole board with its walls as prices (the relaxed retry,
+/// spec: zone routing section 8), with the units left, when `reach` is false (the flood under the walls
+/// reached no target: the walled search is skipped), or when the walled search ends with no path, or on the
+/// per-search cap while the stage has units left. Expansions add up.
 #[allow(clippy::too_many_arguments)]
 fn search(
     grid: &Grid<'_>,
@@ -819,19 +824,206 @@ fn search(
     q: &mut Query<'_>,
     memory: &mut Memory,
     queue: &mut Queue,
+    reach: bool,
 ) -> Result<Found, TooLarge> {
     let budget = q.budget;
-    let found = search_windows(grid, p, pres, occ, hist, q, memory, queue)?;
-    let Some(walled) = q.zone.filter(|z| z.has_walls() && found.status == NO_PATH) else {
-        return Ok(found);
+    let Some(walled) = q.zone.filter(|z| z.has_walls()) else {
+        return search_windows(grid, p, pres, occ, hist, q, memory, queue);
     };
+    let mut used = 0;
+    if reach {
+        let found = search_windows(grid, p, pres, occ, hist, q, memory, queue)?;
+        // the per-search cap, not the stage, ended it
+        let capped = found.status == BUDGET && (budget < 0 || found.used < budget);
+        if found.status != NO_PATH && !capped {
+            return Ok(found);
+        }
+        used = found.used;
+    }
     q.zone = Some(walled.relaxed());
     q.bounds = (0, grid.nx - 1, 0, grid.ny - 1);
-    q.budget = if budget < 0 { budget } else { (budget - found.used).max(0) };
+    q.budget = if budget < 0 { budget } else { (budget - used).max(0) };
     let mut again = search_once(grid, p, pres, occ, hist, q, memory, queue)?;
-    again.used += found.used;
+    again.used += used;
     (q.zone, q.budget) = (Some(walled), budget);
     Ok(again)
+}
+
+// ------------------------------------------------------------------ reachability under the walls
+
+/// The states one move from `s` leads to for a net with its walls closed: the search's own move tests without
+/// directions, costs, the window and the net's via block (so a flood over them reaches at least what the
+/// walled search can).
+#[allow(clippy::too_many_arguments)]
+fn moves(
+    grid: &Grid<'_>,
+    occ: &[u16],
+    k: usize,
+    owner: u32,
+    legal: bool,
+    zq: &ZoneQ<'_>,
+    s: u32,
+    mut f: impl FnMut(u32),
+) {
+    let (nx, ny, nl) = (grid.nx, grid.ny, grid.nl);
+    let n = nx * ny;
+    let free = |v: u32| v == 0 || v == owner;
+    let (blk_k, occ_k, via_k) = (k * nl * n, k * (nl + 1) * n, k * n);
+    let (layer, c) = (s as usize / n, s as usize % n);
+    let (y, x) = (c / nx, c % nx);
+    if free(grid.blk[blk_k + s as usize]) {
+        let base = blk_k + layer * n;
+        for (dx, dy) in DIRS {
+            let (ax, ay) = (x as i64 + dx, y as i64 + dy);
+            if ax < 0 || ay < 0 || ax >= nx as i64 || ay >= ny as i64 {
+                continue;
+            }
+            let (ax, ay) = (ax as usize, ay as usize);
+            let c2 = ay * nx + ax;
+            if !free(grid.blk[base + c2]) {
+                continue;
+            }
+            if dx != 0 && dy != 0 && (!free(grid.blk[base + y * nx + ax]) || !free(grid.blk[base + ay * nx + x])) {
+                continue;
+            }
+            let s2 = layer * n + c2;
+            if zq.walled(layer, c2, s2 as u32) || legal && occ[occ_k + s2] != 0 {
+                continue;
+            }
+            f(s2 as u32);
+        }
+    }
+    if nl > 1 && free(grid.via_ok[via_k + c]) && !(legal && occ[occ_k + nl * n + c] != 0) {
+        for l2 in (0..nl).filter(|&l2| l2 != layer) {
+            let s2 = l2 * n + c;
+            if !zq.walled(l2, c, s2 as u32) {
+                f(s2 as u32);
+            }
+        }
+    }
+}
+
+/// Which targets a walled net can reach with its walls closed (spec: zone routing section 8, check 4). Two
+/// ways, the same answer: a flood from the connection's sources (kept for the next connection of the same
+/// net, whose sources include these), and, for the searches of stage 1 (no occupancy test), labels of the
+/// components of the net's own access states, made once per net and call: there every move is reversible,
+/// so a target is reachable exactly when its component is one of the tree's.
+#[derive(Default)]
+struct Reach {
+    /// Per state: `epoch` when the current flood reached it.
+    seen: Vec<u32>,
+    epoch: u32,
+    queue: std::collections::VecDeque<u32>,
+    /// Per state: its component label (labels below `base` belong to earlier nets).
+    comp: Vec<u32>,
+    next: u32,
+    /// Per net: the component labels of its access states (aligned with `Router::exempt`).
+    labels: Vec<Option<Vec<u32>>>,
+}
+
+impl Reach {
+    /// A new flood (nothing reached yet).
+    fn begin(&mut self, states: usize) {
+        if self.seen.len() != states {
+            self.seen = vec![0; states];
+            self.epoch = 0;
+        }
+        if self.epoch == u32::MAX {
+            self.seen.fill(0);
+            self.epoch = 0;
+        }
+        self.epoch += 1;
+        self.queue.clear();
+    }
+
+    /// Adds `sources` to the flood, then floods until a state of `targets` is reached (true) or nothing is
+    /// left (false).
+    #[allow(clippy::too_many_arguments)]
+    fn flood(
+        &mut self,
+        grid: &Grid<'_>,
+        occ: &[u16],
+        k: usize,
+        owner: u32,
+        legal: bool,
+        zq: &ZoneQ<'_>,
+        sources: &BTreeMap<u32, i64>,
+        targets: &BTreeMap<u32, i64>,
+    ) -> bool {
+        let (seen, queue, epoch) = (&mut self.seen, &mut self.queue, self.epoch);
+        for &s in sources.keys() {
+            if seen[s as usize] != epoch {
+                seen[s as usize] = epoch;
+                queue.push_back(s);
+            }
+        }
+        if targets.keys().any(|&t| seen[t as usize] == epoch) {
+            return true;
+        }
+        while let Some(s) = queue.pop_front() {
+            let mut hit = false;
+            moves(grid, occ, k, owner, legal, zq, s, |s2| {
+                if seen[s2 as usize] != epoch {
+                    seen[s2 as usize] = epoch;
+                    queue.push_back(s2);
+                    hit |= targets.contains_key(&s2);
+                }
+            });
+            if hit {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// The component labels of the access states `own` of net `net` (stage 1: no occupancy test), made on
+    /// first use.
+    #[allow(clippy::too_many_arguments)]
+    fn labels_of(
+        &mut self,
+        grid: &Grid<'_>,
+        occ: &[u16],
+        net: usize,
+        n_nets: usize,
+        k: usize,
+        owner: u32,
+        zq: &ZoneQ<'_>,
+        own: &[u32],
+    ) -> &[u32] {
+        if self.labels.len() != n_nets {
+            self.labels = vec![None; n_nets];
+        }
+        if self.labels[net].is_none() {
+            let states = grid.nl * grid.nx * grid.ny;
+            if self.comp.len() != states || self.next > u32::MAX - states as u32 - 1 {
+                self.comp = vec![0; states];
+                self.next = 0;
+            }
+            let base = self.next + 1;
+            let comp = &mut self.comp;
+            let mut stack = Vec::new();
+            let mut out = Vec::with_capacity(own.len());
+            for &e in own {
+                if comp[e as usize] < base {
+                    self.next += 1;
+                    let label = self.next;
+                    comp[e as usize] = label;
+                    stack.push(e);
+                    while let Some(s) = stack.pop() {
+                        moves(grid, occ, k, owner, false, zq, s, |s2| {
+                            if comp[s2 as usize] < base {
+                                comp[s2 as usize] = label;
+                                stack.push(s2);
+                            }
+                        });
+                    }
+                }
+                out.push(comp[e as usize]);
+            }
+            self.labels[net] = Some(out);
+        }
+        self.labels[net].as_deref().unwrap_or_default()
+    }
 }
 
 /// `search` without the relaxed retry.
@@ -929,6 +1121,8 @@ struct Router<'a> {
     zones: Option<&'a Zones>,
     /// Per net with a wall: its access states (sorted), which its walls never close.
     exempt: Vec<Vec<u32>>,
+    /// Reachability under the walls (scratch, and per net the labels of its access states).
+    reach: Reach,
 }
 
 impl<'a> Router<'a> {
@@ -973,6 +1167,7 @@ impl<'a> Router<'a> {
             queue: BinaryHeap::new(),
             via_block: vec![false; n],
             seen: vec![false; cells],
+            reach: Reach::default(),
         }
     }
 
@@ -1021,10 +1216,35 @@ impl<'a> Router<'a> {
             tree = self.pin_access(pins.start);
             first += 1;
         }
+        // a trace net with walls: is a target reachable with them closed? Stage 1 reads the component labels
+        // while the tree holds no walled state (`tree_labels`), otherwise one flood serves the net's connections
+        let walled = zone.filter(|z| z.has_walls() && pour == 0);
+        let mut tree_labels: Option<std::collections::BTreeSet<u32>> = None;
+        if let Some(zq) = walled.filter(|_| !legal) {
+            let own = &self.exempt[net];
+            let labels =
+                self.reach.labels_of(&self.grid, &self.occ, net, self.exempt.len(), k, owner, &zq, own);
+            let label = |s: &u32| own.binary_search(s).ok().map(|i| labels[i]);
+            tree_labels = Some(tree.keys().filter_map(label).collect());
+        }
+        let mut flooding = false;
         for pin in first..pins.end {
             let goal = self.pin_access(pin);
             let budget = self.stage.left();
             let (sources, targets) = if pour != 0 { (&goal, &empty) } else { (&tree, &goal) };
+            let mut reach = true;
+            if let Some(zq) = walled.filter(|_| !sources.is_empty() && !targets.is_empty()) {
+                if let Some(have) = &tree_labels {
+                    let (own, labels) = (&self.exempt[net], self.reach.labels[net].as_deref().unwrap_or_default());
+                    reach = targets.keys().any(|t| own.binary_search(t).is_ok_and(|i| have.contains(&labels[i])));
+                } else {
+                    if !flooding {
+                        self.reach.begin(self.input.nl * n);
+                        flooding = true;
+                    }
+                    reach = self.reach.flood(&self.grid, &self.occ, k, owner, legal, &zq, sources, targets);
+                }
+            }
             let mut query = Query {
                 k,
                 owner,
@@ -1046,6 +1266,7 @@ impl<'a> Router<'a> {
                 &mut query,
                 &mut self.memory,
                 &mut self.queue,
+                reach,
             )?;
             self.used_total += found.used;
             // a search never uses more than the stage has left
@@ -1070,6 +1291,15 @@ impl<'a> Router<'a> {
                     for (&s, &g0) in &goal {
                         let at = tree.entry(s).or_insert(g0);
                         *at = g0.min(*at);
+                    }
+                }
+                if let (Some(have), Some(zq)) = (&mut tree_labels, walled) {
+                    if found.path.iter().any(|&s| zq.walled(s as usize / n, s as usize % n, s)) {
+                        // a relaxed path: its far side is in components no access state names
+                        tree_labels = None;
+                    } else {
+                        let (own, labels) = (&self.exempt[net], self.reach.labels[net].as_deref().unwrap_or_default());
+                        have.extend(goal.keys().filter_map(|s| own.binary_search(s).ok().map(|i| labels[i])));
                     }
                 }
             }
@@ -1220,7 +1450,7 @@ impl<'a> Router<'a> {
     /// The zone part of a net's `soft` (spec: zone routing F13, F14): per zone the net is foreign to, the
     /// inside cost of its routed moves into the zone's interior (F13; a body zone F3), or, while a connection
     /// is open, the cost of its pad tree; per zone it crosses, F14 on its moves across the outline outside the
-    /// windows (nothing while open). Each pair is capped at `PAIR_CAP`.
+    /// windows (nothing while open). Each pair is capped at `PAIR_CAP`, the net's sum at `NET_ZONE_CAP`.
     fn zone_soft(&self, net: usize, conns: &Conns) -> i64 {
         let Some(z) = self.zones else { return 0 };
         let m = &z.nets[net];
@@ -1229,7 +1459,7 @@ impl<'a> Router<'a> {
             return 0;
         }
         if conns.iter().any(|(_, f)| f.status != ROUTED) {
-            return bits(foreign).map(|zi| m.mst[zi]).sum();
+            return bits(foreign).map(|zi| m.mst[zi]).fold(0i64, i64::saturating_add).min(NET_ZONE_CAP);
         }
         let (nx, n) = (self.input.nx, self.input.nx * self.input.ny);
         let mut inside = [0i64; MAX_ZONES];
@@ -1251,18 +1481,18 @@ impl<'a> Router<'a> {
                 }
             }
         }
-        let mut soft = 0;
+        let mut soft = 0i64;
         for zi in bits(foreign) {
             let c = z.zone[zi];
             let x = f10([inside[zi]], z.pitch);
             let cost = x.and_then(|x| if c.body { f3(c.w, x, c.min, c.l0) } else { f13(c.w, x, c.min, c.l0) });
-            soft += cost.unwrap_or(PAIR_CAP).min(PAIR_CAP);
+            soft = soft.saturating_add(cost.unwrap_or(PAIR_CAP).min(PAIR_CAP));
         }
         for zi in bits(crossing) {
             let c = z.zone[zi];
-            soft += f14(c.w_cross, cross[zi], c.limit).unwrap_or(PAIR_CAP).min(PAIR_CAP);
+            soft = soft.saturating_add(f14(c.w_cross, cross[zi], c.limit).unwrap_or(PAIR_CAP).min(PAIR_CAP));
         }
-        soft
+        soft.min(NET_ZONE_CAP)
     }
 
     /// The routing key of the final routes (spec: router v2 sections 1 and 13.1): the sum of the per-net keys.
@@ -1638,7 +1868,7 @@ impl<'a> Router<'a> {
         }
         units[2] = self.stage.used();
         let key = self.key_of(&results);
-        let zone_relaxed = self.zones.map(|_| self.zone_relaxed(&results));
+        let zone_relaxed = self.zone_relaxed(&results);
         Ok(Outcome {
             iterations_run,
             used_total: self.used_total,
@@ -1653,6 +1883,9 @@ impl<'a> Router<'a> {
     }
 }
 
+/// Words of the unit / LNS block of format 2 at this kernel version: it grows only by words every call writes.
+const UNIT_WORDS: i64 = 10;
+
 /// What a run gives back; `encode` writes it as format 1 (the v1 entry) or format 2.
 struct Outcome {
     iterations_run: i64,
@@ -1661,9 +1894,8 @@ struct Outcome {
     /// Units spent by the negotiate, legal and rip-up stages; they add up to `used_total`.
     units: [i64; 3],
     lns: LnsStats,
-    /// Connections a relaxed search routed through a wall; `None` when the call has no zones (the unit block
-    /// then keeps its 9 words).
-    zone_relaxed: Option<i64>,
+    /// Connections a relaxed search routed through a wall; 0 when the call has no zones.
+    zone_relaxed: i64,
     key: Key,
     /// `(term, net, mult_q16)` per G2 multiplier, ascending; empty until terms exist.
     term_state: Vec<[i64; 3]>,
@@ -1675,14 +1907,13 @@ impl Outcome {
         let n_nets = self.results.len() as i64;
         let mut out;
         if v2 {
-            let block = if self.zone_relaxed.is_some() { 10 } else { 9 };
-            out = vec![2, self.iterations_run, self.used_total, self.overused, n_nets, block];
+            out = vec![2, self.iterations_run, self.used_total, self.overused, n_nets, UNIT_WORDS];
             // units per stage, then the LNS words (steps, accepts, lateral, refused, end, best step), then the
-            // relaxed zone connections when the call has zones
+            // relaxed zone connections (0 without zones)
             out.extend(self.units);
             let l = &self.lns;
             out.extend([l.steps, l.accepts, l.lateral, l.refused, l.end, l.best_step]);
-            out.extend(self.zone_relaxed);
+            out.push(self.zone_relaxed);
             out.push(6);
             out.extend(self.key.words());
             // the term-state block: `(term, net, mult_q16)` triples; no term is built yet
@@ -1923,11 +2154,11 @@ mod tests {
         let b = board(6, 5, 2, &[(0, 16), (5, 23)]);
         let one = run(&b).unwrap();
         let two = run2(&b, &v2_params(&b), &[]).unwrap();
-        assert_eq!((two[0], two[5], two[15]), (2, 9, 6));
+        assert_eq!((two[0], two[5], two[15], two[16]), (2, 10, 0, 6), "no zones: nothing relaxed");
         assert_eq!(two[6] + two[7] + two[8], two[2], "units add up to the expansions");
-        assert_eq!(&two[23..], &one[5..]);
-        assert_eq!(&two[16..23], [0, 0, 0, 0, 0, two[21], 0], "six key words, then an empty term-state block");
-        assert!(two[21] > 0, "the tie-break counts the routed steps");
+        assert_eq!(&two[24..], &one[5..]);
+        assert_eq!(&two[17..24], [0, 0, 0, 0, 0, two[22], 0], "six key words, then an empty term-state block");
+        assert!(two[22] > 0, "the tie-break counts the routed steps");
     }
 
     #[test]
@@ -2081,15 +2312,32 @@ mod tests {
     }
 
     #[test]
-    fn a_zone_section_without_pairs_changes_only_the_unit_block() {
+    fn a_zone_section_without_pairs_changes_nothing() {
         let b = board(6, 5, 2, &[(0, 16), (5, 23)]);
         let plain = run2(&b, &v2_params(&b), &[]).unwrap();
         let zoned = run2(&b, &v2_params(&b), &zone_section(2, &[(7, 3)], &[], PART, &[[0; 5], [0; 5]])).unwrap();
-        assert_eq!(plain[5], 9);
-        assert_eq!(&zoned[..5], &plain[..5]);
-        assert_eq!(&zoned[6..15], &plain[6..15]);
-        assert_eq!((zoned[5], zoned[15]), (10, 0));
-        assert_eq!(&zoned[16..], &plain[15..]);
+        assert_eq!((plain[5], plain[15]), (10, 0));
+        assert_eq!(zoned, plain);
+    }
+
+    #[test]
+    fn a_closed_wall_on_a_large_grid_is_relaxed_without_a_walled_flood() {
+        // a full column on both layers of 600 x 600 x 2: proving "no path" would take more than the
+        // per-search cap; the flood under the walls finds no way round, so the relaxed search runs at once
+        let (nx, ny) = (600usize, 600usize);
+        let row = ny / 2;
+        let b = board(nx, ny, 2, &[(row * nx + 5, row * nx + nx - 6)]);
+        let column: Vec<(i64, i64)> = (0..ny).map(|y| ((y * nx + nx / 2) as i64, 1)).collect();
+        let mut section = vec![TAG_ZONES, 0, 1, 2, 8000, 100_000, 3, column.len() as i64];
+        section.extend(column.iter().flat_map(|&(a, l)| [a, l]));
+        section.extend([0, 0]);
+        section.extend(PART);
+        section.extend([1, 0, 0, 0, 0]);
+        section[1] = section.len() as i64 - 2;
+        let out = run2(&b, &v2_params(&b), &section).unwrap();
+        let (_, key, _) = key_of(&out);
+        assert_eq!((key[0], out[15]), (0, 1), "routed through the wall, counted relaxed");
+        assert!(out[2] < 200_000, "no walled flood before the relaxed search: {} units", out[2]);
     }
 
     #[test]
