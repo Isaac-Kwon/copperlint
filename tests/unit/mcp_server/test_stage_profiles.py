@@ -163,6 +163,30 @@ def test_tools_list_size_of_each_profile() -> None:
         assert sizes[p] < 20_000 and sizes[p] < sizes["all"] * 3 // 4, (p, sizes[p])
 
 
+GUIDES = [ROOT / "docs" / "site" / "guide" / "daemon-mcp.md"] + sorted(
+    (ROOT / "docs" / "site").glob("*/guide/daemon-mcp.md")
+)
+
+
+@pytest.mark.parametrize("guide", GUIDES, ids=lambda p: p.parent.parent.name)
+def test_the_mcp_guide_lists_each_profile_as_the_code_has_it(guide: Path) -> None:
+    """The profile table of the MCP guide (English and each translation): the tools a profile adds, its tool
+    count, and its tools/list size within 0.5 kB; the guide names every tool of the catalogue."""
+    text = guide.read_text(encoding="utf-8")
+    assert set(schemas.TOOL_NAMES) <= set(re.findall(r"`([a-z_]+)`", text)), guide
+    for p in schemas.PROFILE_NAMES:
+        row = re.search(rf"^\| `{p}`[^|]*\| ([^|]+) \| ([^|]+) \|$", text, re.M)
+        assert row is not None, (guide, p)
+        if p != "all":
+            assert set(re.findall(r"`([a-z_]+)`", row[1])) == set(schemas.STAGE_PROFILES[p]), (guide, p)
+        names = schemas.profile_tools(p)
+        count, kb = re.findall(r"\d+(?:\.\d+)?", row[2])
+        assert int(count) == len(names), (guide, p, row[2])
+        assert abs(float(kb) * 1000 - size(schemas.tool_list(names=names))) <= 500, (guide, p, row[2])
+    if guide == GUIDES[0]:
+        assert f"The server offers {len(schemas.TOOL_NAMES)} tools:" in text
+
+
 # ---- MCP clients ------------------------------------------------------------------------------------------
 
 

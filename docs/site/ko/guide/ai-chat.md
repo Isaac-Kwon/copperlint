@@ -1,5 +1,5 @@
 ---
-translates: d59f5b4da344
+translates: b73bd58b32a7
 ---
 
 # copperlint 창 안의 AI 채팅
@@ -128,10 +128,10 @@ tailnet의 다른 컴퓨터에 있는 Ollama를 쓰려면 다음과 같이 합�
 
 | 역할 | 단계 도구 켬 | 단계 도구 끔 |
 | --- | --- | --- |
-| Placer | 도구 14개(`placer`) | 도구 14개 |
+| Placer | 도구 15개(`placer`) | 도구 15개 |
 | Planner | 도구 15개(`planner`: 미리보기 없음) | 도구 16개 |
 | Assembler | 도구 6개(`assembly`) | 도구 6개 |
-| Flow | 보드의 현재 흐름 단계의 도구: planner나 placer 단계에서는 17개, assemble에서는 20개 | 도구 25개 |
+| Flow | 보드의 현재 흐름 단계의 도구: planner 단계에서는 17개, placer 단계에서는 19개, assemble에서는 20개 | 도구 26개 |
 | Ask only | 도구 8개(단계 없음) | 도구 8개 |
 
 Flow 역할은 보드를 따라갑니다. 한 단계가 끝나면 모델의 다음 요청에는 다음 단계의 도구가 제공되고, 채팅이 그렇게 알려 줍니다.
