@@ -132,14 +132,26 @@ def test_v2_two_hundred_grids(args: tuple[Any, ...]) -> None:
 @settings(deadline=None, max_examples=100, derandomize=True)
 @given(kernel_input())
 def test_v2_with_full_shares_is_v1(args: tuple[Any, ...]) -> None:
-    """Shares of 1000 and no aux: the v2 per-net part is the v1 stream, bounded budgets included."""
+    """Shares of 1000 and no aux: the v2 per-net part is the v1 stream on an unlimited budget, and on a
+    bounded one while the negotiate stage has units left. Once that stage is spent the v2 entry stops
+    negotiating and the v1 entry runs on, as it always did, so the two may differ."""
     one = route_grid_py(*args)
     assert one is not None
     v2_params = np.array([*args[-1], *V2_DEFAULTS], dtype=np.int64)
     call = (*args[:-1], v2_params, np.zeros(0, dtype=np.int64))
     two = route_grid2_py(*call)  # pyright: ignore[reportCallIssue]
     assert two is not None
-    assert two[8 * 23 :] == one[8 * 5 :]  # 23 header words: six key words and an empty term-state block
+    budget = int(args[-1][10])
+    if budget == 0 or np.frombuffer(two, dtype=np.int64)[6] < budget:  # word 6: negotiate units
+        assert two[8 * 23 :] == one[8 * 5 :]  # 23 header words: six key words and an empty term-state block
+    unlimited = args[-1].copy()
+    unlimited[10] = 0
+    call_one = (*args[:-1], unlimited)
+    one_u = route_grid_py(*call_one)  # pyright: ignore[reportCallIssue]
+    call_u = (*args[:-1], np.array([*unlimited, *V2_DEFAULTS], dtype=np.int64), np.zeros(0, dtype=np.int64))
+    two_u = route_grid2_py(*call_u)  # pyright: ignore[reportCallIssue]
+    assert one_u is not None and two_u is not None
+    assert two_u[8 * 23 :] == one_u[8 * 5 :]
     assert _native.NATIVE.route_grid(*args) == one
 
 
