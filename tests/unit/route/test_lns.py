@@ -68,7 +68,7 @@ def test_warm_start_and_forced_nets() -> None:
     first = words(run(args, params))
     # the first round's routes, as a WARM section
     body: list[int] = []
-    at = 24  # the per-net part, after the unit block, the six key words and the empty term-state block
+    at = 25  # the per-net part, after the unit block, the six key words and the empty term and yield blocks
     n = 36
     for net in range(first[4]):
         n_conn = first[at + 1]
@@ -100,7 +100,7 @@ def test_forced_net_counts_as_open_until_rerouted(monkeypatch: pytest.MonkeyPatc
     params = v2_params(args[-1], seed=2)
     first = words(run(args, params))
     body: list[int] = []
-    at = 24  # the per-net part, after the unit block, the six key words and the empty term-state block
+    at = 25  # the per-net part, after the unit block, the six key words and the empty term and yield blocks
     for net in range(first[4]):
         n_conn = first[at + 1]
         body += [net, n_conn]

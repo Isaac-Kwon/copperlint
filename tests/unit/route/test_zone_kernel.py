@@ -16,7 +16,7 @@ from copperlint import _native
 from copperlint.solver.route import maze
 from copperlint.solver.route.grid import DIRS
 from copperlint.solver.route.maze import NO_PATH, ROUTED, Space, ZoneCells, ZoneQ
-from copperlint.solver.route.negotiate import route_grid2_py
+from copperlint.solver.route.negotiate import YIELD_STALL, route_grid2_py
 from copperlint.solver.route.obstacles import BLOCKED
 
 PARAMS = [1000, 1414, 200, 1000, 8000, 500, 1500, 200, 30, 2_000_000, 0, 0, 1_000_000, 1_000_000, 0, 0]
@@ -93,8 +93,19 @@ def call(kernel: Kernel, args: list[Any], aux: list[int]) -> list[int] | None:
 
 
 def key_of(w: list[int]) -> tuple[int, list[int], int]:
+    """The unit block length, the key and the start of the per-net part (past the term and yield blocks)."""
     at = 6 + w[5]
-    return w[5], w[at + 1 : at + 7], at + 8
+    end = at + 7
+    end += 1 + w[end]  # term states
+    end += 1 + w[end]  # nets that gave way
+    return w[5], w[at + 1 : at + 7], end
+
+
+def yielded(w: list[int]) -> list[int]:
+    """The nets that gave way (the yield block of the header)."""
+    at = 6 + w[5] + 7
+    at += 1 + w[at]
+    return w[at + 1 : at + 1 + w[at]]
 
 
 def conns(w: list[int]) -> list[tuple[int, list[int]]]:
@@ -357,3 +368,97 @@ def test_the_retry_takes_the_units_left() -> None:
     tight = maze.search(_space(blk), 0, 1, {start: 0}, {goal: 0}, 0, set(), False, free.used - 1, q)
     assert tight.status != ROUTED
     assert tight.used <= free.used - 1
+
+
+def yield_section(factors: list[int]) -> list[int]:
+    """``NET_YIELD`` for nets 0, 1, ... with these factors (1000 left out)."""
+    body = [v for net, f in enumerate(factors) if f != 1000 for v in (net, f)]
+    return [5, len(body), *body]
+
+
+@pytest.mark.parametrize("kernel", KERNELS)
+def test_a_yield_section_is_read_or_declined(kernel: Kernel) -> None:
+    args = board(7, 5, 1, [(14, 20), (0, 6)])
+    assert call(kernel, args, [5, 0]) is not None, "an empty section"
+    assert call(kernel, args, [5, 4, 0, 2000, 1, 500]) is not None
+    for bad in (
+        [5, 4, 1, 2000, 0, 500],
+        [5, 4, 0, 2000, 0, 500],
+        [5, 2, 2, 2000],
+        [5, 2, -1, 2000],
+        [5, 2, 0, 1000],
+        [5, 2, 0, 249],
+        [5, 2, 0, 4001],
+        [5, 1, 0],
+    ):
+        assert call(kernel, args, bad) is None, bad
+    zones = zone_section(2, [(3, 1)], [], PART, [[1, 0, 0, 0, 0], [0, 0, 0, 0, 0]])
+    assert call(kernel, args, [*zones, 5, 2, 0, 2000]) is not None
+    assert call(kernel, args, [5, 2, 0, 2000, *zones]) is None, "tags ascend"
+
+
+@pytest.mark.parametrize("kernel", KERNELS)
+def test_without_a_conflict_the_yield_section_changes_no_route(kernel: Kernel) -> None:
+    args = board(7, 5, 1, [(14, 20), (0, 6)])
+    plain = call(kernel, args, [])
+    out = call(kernel, args, yield_section([2000, 500]))
+    assert plain is not None and out is not None
+    assert conns(out) == conns(plain)
+    assert yielded(out) == [] and len(out) == len(plain)
+
+
+CONTESTED = [(9, 17), (27, 35)]
+"""Two nets on a 9 x 5 grid, along rows 1 and 3, pins on columns 0 and 8."""
+CONTESTED_ZONE = [(1, 7), (10, 7), (28, 7), (37, 7)]
+"""Rows 0, 1, 3 and 4 between columns 1 and 7: both nets walled there share row 2."""
+
+
+def contested(factors: list[int] | None) -> list[int]:
+    zone = zone_section(2, CONTESTED_ZONE, [], PART, [[1, 0, 0, 0, 0], [1, 0, 0, 0, 0]])
+    return zone if factors is None else [*zone, *yield_section(factors)]
+
+
+@pytest.mark.parametrize("kernel", KERNELS)
+def test_a_stalled_negotiation_lets_the_first_net_in_the_yield_order_give_way(kernel: Kernel) -> None:
+    args = board(9, 5, 1, CONTESTED)
+    plain = call(kernel, args, contested(None))
+    assert plain is not None
+    assert yielded(plain) == [], "without NET_YIELD nobody gives way"
+    assert plain[1] == 30 and plain[3] > 0, "the wall-made overuse runs to the iteration cap"
+    for factors, who in (([2000, 500], 0), ([500, 2000], 1), ([2000, 1500], 0), ([1000, 1000], 0)):
+        out = call(kernel, args, contested(factors))
+        assert out is not None
+        assert yielded(out) == [who], "the larger factor gives way, on a tie the first net"
+        assert out[1] < 30 and out[3] == 0, "negotiation ends before the cap with no cell overused"
+        assert out[15] >= 1, "its path enters its wall and is counted relaxed"
+        paths = [cells for _, cells in conns(out)]
+        assert all(9 < c < 17 for c in paths[0][1:-1]) == (who == 0), (
+            "net 0 runs along its walled row only when it gave way"
+        )
+
+
+@pytest.mark.parametrize("kernel", KERNELS)
+def test_a_net_last_in_the_yield_order_never_gives_way_and_negotiation_stops(kernel: Kernel) -> None:
+    args = board(9, 5, 1, CONTESTED)
+    out = call(kernel, args, contested([500, 500]))
+    plain = call(kernel, args, contested(None))
+    assert out is not None and plain is not None
+    assert yielded(out) == []
+    assert out[1] == 1 + YIELD_STALL, "stopped at the first stall"
+    assert out[3] > 0, "the overuse is left to the legal stage"
+    assert out[2] < plain[2], "fewer units than running to the cap"
+
+
+def test_python_and_native_agree_on_the_yield_cases() -> None:
+    if _native.NATIVE is None:
+        pytest.skip("native kernel not built")
+    for nets, aux in (
+        (CONTESTED, contested(None)),
+        (CONTESTED, contested([2000, 500])),
+        (CONTESTED, contested([500, 2000])),
+        (CONTESTED, contested([500, 500])),
+        (CONTESTED, contested([1000, 1000])),
+        (CONTESTED, contested([4000, 250])),
+    ):
+        args = board(9, 5, 1, nets)
+        assert call(route_grid2_py, args, aux) == call(_native_call, args, aux)

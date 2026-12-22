@@ -37,6 +37,14 @@ some of the nets. The kernel walls a net off its ``wall_*`` cells except its own
 ``price_*`` cells, retries a connection with no path once with its walls as prices, and reads gate masks
 only on zones whose crossing weight is not 0.
 
+Who gives way where the zones leave a conflict (``yield_by_speed``, spec zone routing section 9): each net
+gets a yield factor in thousandths from its speed rank (``_signal.speed_rank``) and the order, by its
+position in the order: 2000, 1500, 1000, 500 (heuristic). ``analog_first`` (default) puts slow, medium,
+fast digital nets, then quiet ones (analog, reference, guard, ground, power); ``faster`` fast, medium, slow,
+quiet; ``slower`` quiet, slow, medium, fast; ``off`` gives no factor. ``ZonePlan.yield_section`` is the
+``NET_YIELD`` payload (tag 5); only a call that carries zones carries it. The last in the order (500)
+never gives its wall away.
+
 Core purity: this module imports no KiCad, network or file-writing code. Unknowns of the rules it reads go
 to throw-away contexts and come back as notes, once, so they do not pile up in a caller's report.
 """
@@ -85,6 +93,12 @@ MODE_CODE: Final = {"cost": 1, "wall": 2}
 """Mode word of the ``ZONES`` section."""
 ZONES_TAG: Final = 4
 """Tag of the ``ZONES`` aux section (spec zone routing §8)."""
+YIELD_TAG: Final = 5
+"""Tag of the ``NET_YIELD`` aux section."""
+YIELD_RANKS: Final = {"analog_first": (1, 2, 3, 0), "faster": (3, 2, 1, 0), "slower": (0, 1, 2, 3)}
+"""Speed ranks (3 fast, 2 medium, 1 slow, 0 quiet) in yield order, most first."""
+YIELD_PERMILLE: Final = (2000, 1500, 1000, 500)
+"""HEURISTIC. The factor of each position in the yield order (the kernel's bounds are 250..4000)."""
 Q16: Final = 65536
 
 Relation = Literal["own", "crossing", "foreign", "none"]
@@ -160,6 +174,10 @@ class ZonePlan:
     """The grid pitch the cells are on: the kernel turns moves into nm with it."""
     partitions: int = 0
     """Approved analog / digital partitions the builder read (built into a zone or not)."""
+    yield_by_speed: str = "off"
+    """The yield order (``off``: no ``NET_YIELD`` section)."""
+    yields: tuple[int, ...] = ()
+    """Per net (in ``nets`` order) its yield factor in thousandths; empty when the order is ``off``."""
 
     def payload(self, indices: Sequence[int] | None = None) -> list[int]:
         """The words of the ``ZONES`` section: ``[n_zones, mode, zone_mult, pitch_nm, per zone ..., per net
@@ -192,6 +210,31 @@ class ZonePlan:
         if not body:
             return []
         return [ZONES_TAG, len(body), *body]
+
+    def yield_section(self, indices: Sequence[int] | None = None) -> list[int]:
+        """``[tag, length, (position, factor) ...]`` for a kernel call on the nets ``indices`` (positions in
+        ``nets``, in call order; default all): the positions in the call whose factor is not 1000, ascending.
+        Empty when the order is ``off`` or there is no zone, so such a call is as it was; an order whose nets
+        all have 1000 still sends the section (``[5, 0]``): the stop rule under walls needs it."""
+        if not self.zones or not self.yields:
+            return []
+        body: list[int] = []
+        for at, i in enumerate(range(len(self.nets)) if indices is None else indices):
+            if self.yields[i] != 1000:
+                body += [at, self.yields[i]]
+        return [YIELD_TAG, len(body), *body]
+
+    def reordered(self, names: Sequence[str]) -> ZonePlan:
+        """The plan with its nets (and their factors) in the order of ``names`` (the same set of nets)."""
+        at = {nz.net: i for i, nz in enumerate(self.nets)}
+        idx = [at[n] for n in names]
+        if sorted(idx) != list(range(len(self.nets))):
+            raise ValueError("reordered: not the nets of the plan")
+        return replace(
+            self,
+            nets=tuple(self.nets[i] for i in idx),
+            yields=tuple(self.yields[i] for i in idx) if self.yields else (),
+        )
 
     def without(self, names: Iterable[str], why: str) -> ZonePlan:
         """The plan with no wall, price or pad-tree cost for the nets ``names`` (each one that had a pair is
@@ -242,6 +285,7 @@ class ZonePlan:
         return {
             "mode": self.mode,
             "zone_mult": self.zone_mult,
+            "yield_by_speed": self.yield_by_speed,
             "zones": [
                 {
                     "id": z.id,
@@ -711,7 +755,7 @@ def build_zones(
     masks: dict[str, list[int]] = {n: [0, 0, 0, 0] for n in nets}
     mst_words: dict[str, list[int]] = {n: [0] * len(zones) for n in nets}
     ranks: dict[str, int] = {}
-    if zp.wall_min_speed > 0:
+    if zp.wall_min_speed > 0 or zp.yield_by_speed != "off":
         ranks = {**_signal.speed_rank(static, intent, speed_ctx), **(speed_rank or {})}
     for zone in zones:
         inside_f, gate_f, has_window = flat[zone.id]
@@ -766,6 +810,7 @@ def build_zones(
         NetZones(n, masks[n][0], masks[n][1], masks[n][2], masks[n][3], tuple(mst_words[n])) for n in nets
     )
     kept = {z.id for z in zones}
+    order = zp.yield_by_speed
     return ZonePlan(
         zp.mode,
         zp.zone_mult,
@@ -776,7 +821,17 @@ def build_zones(
         tuple(notes),
         grid.p,
         len(lay.specs),
+        order,
+        () if order == "off" else tuple(yield_permille(order, ranks.get(n, 0)) for n in nets),
     )
+
+
+def yield_permille(order: str, rank: int) -> int:
+    """The yield factor (thousandths) of a net of speed ``rank`` (0..3) under ``order``: by its position in
+    the order, ``YIELD_PERMILLE``; 1000 when the order is ``off``."""
+    if order == "off":
+        return 1000
+    return YIELD_PERMILLE[YIELD_RANKS[order].index(rank)]
 
 
 def insert_section(aux: Sequence[int], section: Sequence[int]) -> list[int]:
@@ -837,6 +892,9 @@ __all__ = [
     "MAX_ZONES",
     "MODES",
     "YIELD_ORDERS",
+    "YIELD_PERMILLE",
+    "YIELD_RANKS",
+    "YIELD_TAG",
     "ZONES_TAG",
     "CostOnly",
     "NetZones",
@@ -853,4 +911,5 @@ __all__ = [
     "ring_spans",
     "to_runs",
     "window_mask",
+    "yield_permille",
 ]

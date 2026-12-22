@@ -69,9 +69,11 @@ def run_lns(
     route_net: Callable[[int, bool], list[tuple[int, Found]]],
     footprint: Callable[[int, list[tuple[int, Found]]], tuple[Ints, Ints]],
     net_key: Callable[[int, list[tuple[int, Found]]], Key],
+    yields: Sequence[int] | None = None,
 ) -> LnsStats:
     """Runs the search; ``results`` ends as the best routes seen. ``occ`` holds the stamps of ``prints`` and
-    is kept so. ``net_key(net, conns)`` is the key of one net."""
+    is kept so. ``net_key(net, conns)`` is the key of one net. ``yields``: per net its yield factor (the
+    ``NET_YIELD`` section): the open net with the larger factor is blamed first, equal ones in plan order."""
     stats = LnsStats()
     rng = Rng(p.seed)
     pos = {net: at for at, net in enumerate(order)}
@@ -109,6 +111,8 @@ def run_lns(
             stats.end = 2
             break
         blame = [net for net in order if is_open(net)]
+        if yields is not None:
+            blame.sort(key=lambda net: -yields[net])  # stable: plan order among equal factors
         blame += [net for net in forced if net in tainted and not is_open(net)]
         if not blame:
             stats.end = 3

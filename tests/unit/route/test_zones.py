@@ -8,7 +8,7 @@ from typing import Any
 
 import numpy as np
 import pytest
-from part_ad_support import _complement_board, entry, mixed_board
+from part_ad_support import _complement_board, entry, mixed_board, ranked_board
 from soft_board_builder import MM, simple_facts
 
 import copperlint.rules.builtin  # noqa: F401
@@ -24,6 +24,7 @@ from copperlint.rules.registry import REGISTRY, RuleSet
 from copperlint.solver.route import zones as zmod
 from copperlint.solver.route.grid import Grid
 from copperlint.solver.route.zones import (
+    YIELD_TAG,
     ZONES_TAG,
     build_zones,
     gate_mask,
@@ -32,6 +33,7 @@ from copperlint.solver.route.zones import (
     ring_spans,
     to_runs,
     window_mask,
+    yield_permille,
 )
 
 GRID = Grid(-4 * MM, -8 * MM, 100_000, 260, 200)
@@ -602,3 +604,81 @@ def test_the_wall_test_matches_the_kernels_reading(monkeypatch: pytest.MonkeyPat
     quiet = build(mixed_board)[4]
     assert quiet is not None
     assert all(quiet.wall_masks(i)[1] == 0 for i in range(len(quiet.nets)))
+
+
+# --------------------------------------------------------------------------- yield by speed
+
+YIELD_TABLE = {
+    # rank:          quiet slow  medium fast
+    "analog_first": (500, 2000, 1500, 1000),
+    "faster": (500, 1000, 1500, 2000),
+    "slower": (2000, 1500, 1000, 500),
+    "off": (1000, 1000, 1000, 1000),
+}
+
+
+def test_the_yield_permille_table_of_the_four_orders() -> None:
+    for order, row in YIELD_TABLE.items():
+        assert tuple(yield_permille(order, rank) for rank in range(4)) == row, order
+    assert ZoneParams().yield_by_speed == "analog_first"
+    for order in ("analog_first", "faster"):
+        assert yield_permille(order, 0) == min(YIELD_TABLE[order]), "a quiet net is last: never the payer"
+
+
+def test_a_fixture_with_one_net_per_rank_gets_the_factor_of_its_rank() -> None:
+    static, pl, it = ranked_board()
+    nets = sorted(n.name for n in static.nets)
+    rank = {"N7": 3, "N4": 2, "N3": 1, "N1": 0, "GND": 0}
+    for order, row in YIELD_TABLE.items():
+        plan = build_zones(
+            static, pl, it, grid=GRID, layers=LAYERS, nets=nets, facts=simple_facts(static),
+            params=ZoneParams(mode="wall", yield_by_speed=order),
+        )  # fmt: skip
+        assert plan is not None and plan.yield_by_speed == order
+        assert plan.summary()["yield_by_speed"] == order
+        if order == "off":
+            assert plan.yields == () and plan.yield_section() == []
+            continue
+        factor = dict(zip(nets, plan.yields, strict=True))
+        for net, r in rank.items():
+            assert factor[net] == row[r], (order, net)
+        section = plan.yield_section()
+        assert section[0] == YIELD_TAG and section[1] == len(section) - 2
+        pairs = list(zip(section[2::2], section[3::2], strict=True))
+        assert pairs == [(i, f) for i, f in enumerate(plan.yields) if f != 1000]
+        # a call on some nets numbers them in call order
+        some = [nets.index("N7"), nets.index("N3")]
+        body = [v for i, net in enumerate(("N7", "N3")) if factor[net] != 1000 for v in (i, factor[net])]
+        assert plan.yield_section(some) == [YIELD_TAG, len(body), *body]
+
+
+def test_the_yield_section_needs_a_zone_and_reordering_keeps_each_nets_factor() -> None:
+    static, pl, it = ranked_board()
+    nets = sorted(n.name for n in static.nets)
+    plan = build_zones(
+        static, pl, it, grid=GRID, layers=LAYERS, nets=nets, facts=simple_facts(static),
+        params=ZoneParams(mode="wall"),
+    )  # fmt: skip
+    assert plan is not None
+    back = list(reversed(nets))
+    again = plan.reordered(back)
+    assert [n.net for n in again.nets] == back
+    assert dict(zip(back, again.yields, strict=True)) == dict(zip(nets, plan.yields, strict=True))
+    from dataclasses import replace
+
+    assert replace(plan, zones=()).yield_section() == [], "no zone: no section"
+    even = replace(plan, yields=tuple(1000 for _ in nets))
+    assert even.yield_section() == [YIELD_TAG, 0], "every factor 1000: an empty section"
+
+
+def test_without_speed_information_digital_nets_share_one_factor() -> None:
+    static, pl, it = mixed_board()
+    nets = sorted(n.name for n in static.nets)
+    plan = build_zones(
+        static, pl, it, grid=GRID, layers=LAYERS, nets=nets, facts=simple_facts(static),
+        params=ZoneParams(mode="wall"),
+    )  # fmt: skip
+    assert plan is not None
+    factor = dict(zip(nets, plan.yields, strict=True))
+    assert {factor[n] for n in ("N3", "N4", "N7", "N8")} == {2000}, "every digital net ranks slow"
+    assert {factor[n] for n in ("N1", "N2", "GND")} == {500}

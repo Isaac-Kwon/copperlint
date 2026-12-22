@@ -224,3 +224,40 @@ def test_zones_with_no_partition_change_nothing(src: Path, tmp_path: Path) -> No
     assert "partition_zones" not in doc_b["body"] and "zone_relaxed" not in doc_b["body"]["stats"]
     with pytest.raises(ValueError, match="one of off, cost, wall"):
         RouteOptions(zones="maybe")
+
+
+def test_the_yield_option_reaches_the_zones_and_the_result(src: Path, tmp_path: Path) -> None:
+    """``--yield`` with a built zone: the result records the order, lists the relaxed connections with their
+    cause and counts them per net, and validates; without the option the intent's value (else
+    ``analog_first``) is used; an unknown order is a usage error."""
+    by = {"by": "human"}
+    part = {"ground_policy": "solid_partitioned", "provenance": by, "status": "approved"}
+    intent = {
+        "schema": "copperlint/intent@0",
+        "project": {"name": "t"},
+        "partitions": [
+            {
+                "id": "ANA",
+                "kind": "analog",
+                "components": ["R1"],
+                "region_mm": [[2, 2], [10, 2], [10, 8], [2, 8]],
+            }
+            | part,
+            {"id": "DIG", "kind": "digital", "components": ["R2", "R3"]} | part,
+        ],
+    }
+    path = tmp_path / "intent.yaml"
+    path.write_text(yaml.safe_dump(intent), encoding="utf-8")
+    seen: dict[str | None, str] = {}
+    for order in ("off", "faster", None):
+        out = tmp_path / str(order) / "z.kicad_pcb"
+        out.parent.mkdir()
+        args = ["route", str(src), "-o", str(out), "--no-refill", "--zones", "wall", "--intent", str(path)]
+        assert main(args + ([] if order is None else ["--yield", order])) == 0
+        doc = json.loads(out.with_name(out.name + ".route.json").read_text("utf-8"))
+        _valid(doc)
+        pz = doc["body"]["partition_zones"]
+        seen[order] = pz["yield_by_speed"]
+        assert pz["per_net"] == [] and pz["relaxed"] == []
+    assert seen == {"off": "off", "faster": "faster", None: "analog_first"}
+    assert main(["route", str(src), "-o", str(tmp_path / "x.kicad_pcb"), "--yield", "sideways"]) == 2

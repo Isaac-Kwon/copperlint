@@ -1,6 +1,7 @@
 """Partition zones in a whole route: the mode comes from the option, else the intent; zones off is the route
 without zones; the zones lie on the track layers and list the routed nets; the key's zone cost agrees with the
-lint of the routed copper; partitions without a zone leave a note."""
+lint of the routed copper; partitions without a zone leave a note; in a gap both walled nets need, the yield
+order says which one gives way."""
 
 from __future__ import annotations
 
@@ -162,3 +163,54 @@ def test_partitions_without_a_zone_leave_a_note() -> None:
     assert any(
         n.startswith("zones (wall): none built for 2 partition(s)") and "PART-AD" in n for n in r.notes
     ), r.notes
+
+
+def _gap_board() -> tuple[Any, Any, dict[str, Any]]:
+    """Two analog partitions over the whole height of x 0..10 mm, a 0.3 mm gap between them at y 5 mm: the
+    digital nets S1 (no speed information: slow) and S2 (a clock class: fast) both cross it, and on one track
+    layer only one fits."""
+    half = MM // 4
+    parts = [
+        Part("A1", [("1", 0, 0, "A1")], at=(5 * MM, -6 * MM)),
+        Part("A2", [("1", 0, 0, "A2")], at=(5 * MM, 16 * MM)),
+        Part("D1", [("1", 0, 0, "S1"), ("2", 0, MM, "S2")], at=(-5 * MM, 4 * MM), half=(half, half)),
+        Part("D2", [("1", 0, 0, "S1"), ("2", 0, MM, "S2")], at=(15 * MM, 4 * MM), half=(half, half)),
+    ]
+    static, pl, _ = build(parts)
+    approved = {"provenance": {"by": "human"}, "status": "approved"}
+    intent = {
+        "partitions": [
+            {**entry("ANA1", "analog", ["A1"]), "region_mm": [[0, -40], [10, -40], [10, 4.85], [0, 4.85]]},
+            {**entry("ANA2", "analog", ["A2"]), "region_mm": [[0, 5.15], [10, 5.15], [10, 40], [0, 40]]},
+            entry("DIG", "digital", ["D1", "D2"]),
+        ],
+        "net_classes": [{**approved, "id": "C", "nets": ["S2"], "kind": "clock"}],
+    }
+    return static, pl, intent
+
+
+def _route_gap(order: str) -> RouteResult:
+    static, pl, intent = _gap_board()
+    static = replace(static, stackup=stackup(("F.Cu", "B.Cu")))
+    pl = replace(pl, outline=Outline(rect(20 * MM, 20 * MM)))
+    options = RouteOptions(zones="wall", yield_by_speed=order, layers=("F.Cu",))
+    return route_board(
+        static, pl, Routing((), (), (), ()), intent, {}, simple_facts(static), WireRules(), options
+    )
+
+
+def test_in_a_gap_both_walled_nets_need_the_yield_order_says_who_gives_way() -> None:
+    """``analog_first``: the slow net gives way; ``faster``: the fast one; ``off``: nobody, negotiation runs
+    on and the legal stage relaxes a wall (cause ``walled_out``). Every connection is routed in all three, and
+    the yield order spends fewer units."""
+    off = _route_gap("off")
+    assert off.partition_zones is not None and off.partition_zones.yields == ()
+    assert [(net, cause) for net, _, cause in off.relaxed] == [("S1", "walled_out")]
+    spent = sum(off.units.values())
+    for order, who in (("analog_first", "S1"), ("faster", "S2")):
+        r = _route_gap(order)
+        assert r.key.open == 0 and off.key.open == 0
+        assert [(net, cause) for net, _, cause in r.relaxed] == [(who, "yield")], order
+        assert r.partition_zones is not None and r.partition_zones.summary()["yield_by_speed"] == order
+        assert sum(r.units.values()) < spent
+    assert _route_gap("analog_first").relaxed == _route_gap("analog_first").relaxed

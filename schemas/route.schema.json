@@ -114,7 +114,7 @@
                 "end": {"enum": ["stall", "units", "empty", "max_steps"]}
               }
             },
-            "zone_relaxed": {"description": "Only with `partition_zones`: committed connections whose path enters a cell walled for their net (listed in `partition_zones.relaxed`). A connection that cannot reach its pin with its walls closed, finds no path with them, or runs out of its per-search cap is routed once more with the walls as a search price, so a walled connection with no way round is routed without its walls (a spent unit budget can still leave one open, as without zones, and rarely a via of an earlier path of the same net can block a later connection's via site, as any cost term can); the lint reports what it then costs (PART-AD, AN-DIG-UNDER).", "$ref": "#/$defs/count"}
+            "zone_relaxed": {"description": "Only with `partition_zones`: committed connections whose path enters a cell walled for their net (listed in `partition_zones.relaxed`). A connection that cannot reach its pin with its walls closed, finds no path with them, or runs out of its per-search cap is routed once more with the walls as a search price, so a walled connection with no way round is routed without its walls (a spent unit budget can still leave one open, as without zones, and rarely a via of an earlier path of the same net can block a later connection's via site, as any cost term can); the lint reports what it then costs (PART-AD, AN-DIG-UNDER). With a yield order (`partition_zones.yield_by_speed` not `off`) a negotiation whose overuse stops falling lets the walled net first in that order route through its walls, and a walled net left with an open connection is routed once more without its zones; such connections are counted here too, with their cause in `partition_zones.relaxed`.", "$ref": "#/$defs/count"}
           }
         },
         "counts": {
@@ -207,6 +207,7 @@
           "additionalProperties": false,
           "properties": {
             "mode": {"enum": ["cost", "wall"]},
+            "yield_by_speed": {"description": "The yield order the router used (`--yield`, else the intent's `routing[].params.yield_by_speed`, else `analog_first`): who gives way where the zones leave a conflict. `off` adds no yield factor. Absent in bodies written before the yield order existed.", "enum": ["analog_first", "faster", "slower", "off"]},
             "zone_mult": {"description": "Search price of a priced cell in thousandths of a step.", "type": "integer", "minimum": 0},
             "zones": {
               "type": "array",
@@ -252,7 +253,7 @@
               }
             },
             "relaxed": {
-              "description": "The connections counted in `stats.zone_relaxed`, in commit order: the net and the first zone whose wall its path enters.",
+              "description": "The connections counted in `stats.zone_relaxed`, in commit order: the net, the first zone whose wall its path enters, and why: `walled_out` (no path, or none within its search cap, with the walls closed), `yield` (the net gave way in a negotiation that stalled on overuse) or `unzoned` (routed once more without its zones after it kept an open connection). `cause` is absent in bodies written before it existed.",
               "type": "array",
               "items": {
                 "type": "object",
@@ -260,7 +261,23 @@
                 "additionalProperties": false,
                 "properties": {
                   "net": {"type": "string"},
-                  "zone": {"type": "string"}
+                  "zone": {"type": "string"},
+                  "cause": {"enum": ["walled_out", "yield", "unzoned"]}
+                }
+              }
+            },
+            "per_net": {
+              "description": "Per net with a connection in `relaxed`, by net name: how many it has, and of those how many gave way (`yield`) and how many were routed without zones (`unzoned`).",
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["net", "relaxed", "yielded", "unzoned"],
+                "additionalProperties": false,
+                "properties": {
+                  "net": {"type": "string"},
+                  "relaxed": {"$ref": "#/$defs/count"},
+                  "yielded": {"$ref": "#/$defs/count"},
+                  "unzoned": {"$ref": "#/$defs/count"}
                 }
               }
             },
