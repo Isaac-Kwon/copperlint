@@ -265,3 +265,18 @@ def test_committed_boards_run_and_are_deterministic(name: str) -> None:
     b = lint_board(pcb).report["body"]
     assert a == b
     assert a["ruleset"]["rules"]["ANTIPAD-WEB"]["status"] in ("ran", "not_applicable")
+
+
+def test_two_vias_on_one_spot_do_not_crash_and_leave_no_web() -> None:
+    spec = board([(4, 0, 1.0, 1.0)], [(4, 0), (4, 0)])
+    assert lint(spec)[0] == []  # one merged pair stays under the row limit
+    (v,) = lint(spec, params={"max_merged_holes": 1})[0]
+    assert v.extra["kind"] == "cluster" and v.extra["holes"] == 2 and v.measured == 0
+    assert v.at == (nm(4), 0)
+
+
+def test_partly_overlapping_holes_leave_no_web() -> None:
+    spec = board([(4.6, 0, 1.6, 1.0)], [(4, 0), (5.2, 0)])
+    assert lint(spec)[0] == []
+    (v,) = lint(spec, params={"max_merged_holes": 1})[0]
+    assert v.extra["kind"] == "cluster" and v.extra["holes"] == 2 and v.measured == 0

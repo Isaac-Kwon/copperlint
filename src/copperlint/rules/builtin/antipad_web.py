@@ -238,7 +238,9 @@ def _web(
     the hole on that outer side (a gap in the plane, RET-PATH's business, not an antipad; skipped with
     ``check_open=False``), ``uncleared`` when copper reaches a centre (not cleared), else ``ok``."""
     d = idist(a.at, b.at)
-    ux, uy = (b.at[0] - a.at[0]) / d, (b.at[1] - a.at[1]) / d
+    # holes on one spot have no direction between them; the line is then taken along +x, so the web is read
+    # through the shared centre and comes out as zero (or the pair is not cleared / not an antipad)
+    ux, uy = ((b.at[0] - a.at[0]) / d, (b.at[1] - a.at[1]) / d) if d > 0 else (1.0, 0.0)
     ea, eb = a.r + CONNECT_NM, b.r + CONNECT_NM
     p0 = (round(a.at[0] - ux * ea), round(a.at[1] - uy * ea))
     p1 = (round(b.at[0] + ux * eb), round(b.at[1] + uy * eb))
