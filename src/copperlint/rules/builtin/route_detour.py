@@ -4,39 +4,48 @@ A detour costs a fast edge more than a slow one (extra length, vias and corners,
 no other rule reports added length on a net that has no stated limit. This one does.
 
 Scope: fully routed signal nets of speed rank fast (3) or medium (2), as ``_signal.speed_rank`` defines it
-(approved ``net_signals`` records first, then stated clock rise times, intent, names). Slow and quiet nets
-are not judged. Nets that already have a length owner are left out so no defect is judged twice: a
-differential pair, a matched group with ``max_length_mm``, a ``clocks`` entry with ``max_length_mm`` and a
-CON-NET-LEN entry naming the net.
+(approved ``net_signals`` records first, then stated clock rise times, intent, names); a finding says which
+source gave the rank (``rank_source``: a record, a clock, a class, a profile, a differential pair, a
+converter pin, or a fast net name). Slow and quiet nets are not judged. A net whose length another entry
+already owns is left out so no defect is judged twice: the nets of a differential pair, a matched group with
+a length, skew or delay limit, a clock that is matched or limited, a net class with a length, delay or skew
+field, and a CON-NET-LEN entry (its ``net``, or the net of its ``from`` and ``to`` pins). MEANDER-UNMATCHED
+follows the same set. Nets with more than 64 pads are skipped and noted as unknown. Class overrides of the
+ratios are written per net.
 
-Measure: the pad centres of a net are joined by their rectilinear minimum spanning tree (the placement
-estimate of CON-NET-LEN). For every tree edge the shortest copper path between its two pads (``copper``) is
-compared with the Manhattan distance of the two pad centres (``direct``), the shortest feasible length.
-One finding per (net, pad pair) where ``copper * 1000 > ratio_permille * direct`` and
-``copper - direct > min_excess_mm``. The ratio is ``ratio_fast_permille`` (1300) for rank 3 and
-``ratio_medium_permille`` (1600) for rank 2; both are heuristic, as is the 1 mm minimum excess.
+Measure: planar copper only. Via and through-hole barrels are not counted (ROUTE-VIA judges vias); pad and
+zone traversals are. A net with two pads is judged for that one hop: the shortest copper path between the
+pads (``copper``, planar length) against the Manhattan distance of the pad centres (``direct``), the shortest
+feasible length. A net with three or more pads is judged as a whole: one finding per net compares the planar
+length of its routed copper tree (the union of the shortest copper paths from the first pad to every other
+pad, so dangling stubs, which STUB judges, stay out) with the length of the rectilinear minimum spanning tree
+of the pad centres (``direct``), which no routed tree beats by more than a Steiner saving. A finding needs
+``copper * 1000 > ratio_permille * direct`` and ``copper - direct > min_excess_mm``. The ratio is
+``ratio_fast_permille`` (1300) for rank 3 and ``ratio_medium_permille`` (1600) for rank 2; both are
+heuristic, as is the 1 mm minimum excess.
 
-Cost per finding is ``(copper - ratio * direct) / max(direct, 1 mm)``, floored at zero.
+Cost per finding is ``(1000 * copper - ratio * direct) / (1000 * max(direct, 1 mm))``.
 Routed-only: placement moves do not move copper, so ``delta_cost`` is zero.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from copperlint.copper import PadRef
+from copperlint.copper.graph import NetGraph
+from copperlint.copper.values import Step
 from copperlint.core.model import BoardStatic, Placement, Routing
 from copperlint.core.units import mm_to_nm
 from copperlint.rules.base import FixAction, Param, Priority, RuleContext, Tier, Violation
 from copperlint.rules.builtin import _paths as pp
-from copperlint.rules.builtin._clock import read_clocks
-from copperlint.rules.builtin._intent import approved
+from copperlint.rules.builtin._length_owner import length_owned_nets
 from copperlint.rules.builtin._mixed import pad_at, quiet
-from copperlint.rules.builtin._prox import as_list, fmt_mm
+from copperlint.rules.builtin._prox import fmt_mm
 from copperlint.rules.builtin._routing_only import RoutingOnly
-from copperlint.rules.builtin._signal import speed_rank
+from copperlint.rules.builtin._signal import speed_rank, speed_source
 from copperlint.rules.params import net_key, with_overrides
 from copperlint.rules.registry import REGISTRY
 
@@ -44,6 +53,7 @@ RULE_ID = "ROUTE-DETOUR"
 MAX_PADS = 64
 MM = 1_000_000
 FAST, MEDIUM = 3, 2
+_VERTICAL = ("via", "barrel")
 
 PARAMS: Mapping[str, Param] = {
     "ratio_fast_permille": Param(
@@ -73,43 +83,16 @@ PARAMS: Mapping[str, Param] = {
 
 @dataclass(frozen=True, slots=True)
 class _Hop:
+    """One judged unit: the single hop of a two-pad net, or the whole routed tree of a larger net."""
+
     net: str
     rank: int
-    a: PadRef
-    b: PadRef
+    source: str
+    pads: tuple[PadRef, ...]
     direct: int
     copper: int
-
-
-def _length_owned(
-    static: BoardStatic, intent: Mapping[str, Any], names: set[str], ctx: RuleContext
-) -> set[str]:
-    """Nets that a differential pair, a limited matched group, a limited clock or a CON-NET-LEN entry owns."""
-    out: set[str] = set()
-
-    def add(item: object) -> None:
-        text = str(item)
-        out.update(n for n in ([text] if text in names else text.split("+")) if n in names)
-
-    for e in approved(intent, "diff_pairs"):
-        add(e.get("p"))
-        add(e.get("n"))
-    for e in approved(intent, "matched_groups"):
-        if e.get("max_length_mm") is not None:
-            for item in as_list(e.get("nets")):
-                add(item)
-    for e in approved(intent, "constraints"):
-        if e.get("kind") == "CON-NET-LEN" and e.get("net") is not None:
-            add(e.get("net"))
-    limited = {str(e.get("id")) for e in approved(intent, "clocks") if e.get("max_length_mm") is not None}
-    if limited:
-        for clk in read_clocks(static, intent, quiet(ctx), RULE_ID):
-            if clk.id in limited:
-                for r in (*clk.sources, *clk.loads):
-                    n = static.footprints[r.fp].pads[r.pad].net
-                    if n is not None:
-                        out.add(n)
-    return out
+    worst: tuple[PadRef, PadRef]
+    """The pad pair with the largest planar excess (the only pair of a two-pad net)."""
 
 
 def _mst(pts: Sequence[tuple[int, int]]) -> list[tuple[int, int]]:
@@ -138,6 +121,48 @@ def _mst(pts: Sequence[tuple[int, int]]) -> list[tuple[int, int]]:
     return sorted(edges)
 
 
+def _planar(steps: Iterable[Step]) -> int:
+    """Planar length of path steps: vertical barrels (vias, through-hole pad barrels) are left out."""
+    return sum(st.length for st in steps if st.kind not in _VERTICAL)
+
+
+def _manhattan(a: tuple[int, int], b: tuple[int, int]) -> int:
+    return abs(a[0] - b[0]) + abs(a[1] - b[1])
+
+
+def _judge(
+    graph: NetGraph, pads: list[PadRef], pts: list[tuple[int, int]], net: str, rank: int, source: str
+) -> _Hop | None:
+    """The hop of a two-pad net, or the tree of a net with more pads; ``None`` when a pad is unreachable."""
+    if len(pads) == 2:
+        path = graph.shortest_path(pads[0], pads[1])
+        if path is None:
+            return None
+        return _Hop(
+            net,
+            rank,
+            source,
+            tuple(pads),
+            _manhattan(pts[0], pts[1]),
+            _planar(path.steps),
+            (pads[0], pads[1]),
+        )
+    union: dict[tuple[int, int, str], int] = {}
+    worst, worst_excess = (pads[0], pads[1]), -1
+    for j in range(1, len(pads)):
+        path = graph.shortest_path(pads[0], pads[j])
+        if path is None:
+            return None
+        for st in path.steps:
+            if st.kind not in _VERTICAL:
+                union[(min(st.a, st.b), max(st.a, st.b), st.kind)] = st.length
+        excess = _planar(path.steps) - _manhattan(pts[0], pts[j])
+        if excess > worst_excess:
+            worst, worst_excess = (pads[0], pads[j]), excess
+    direct = sum(_manhattan(pts[i], pts[j]) for i, j in _mst(pts))
+    return _Hop(net, rank, source, tuple(pads), direct, sum(union.values()), worst)
+
+
 def _evaluate(
     static: BoardStatic,
     placement: Placement,
@@ -147,31 +172,46 @@ def _evaluate(
     *,
     record: bool,
 ) -> tuple[list[_Hop], list[str]]:
-    """Every tree edge of every judged net, and the judged net names."""
+    """Every judged unit of every judged net, and the judged net names."""
     model = pp.copper_of(ctx, static, placement, routing)
     names = {n.name for n in static.nets}
-    rank = speed_rank(static, intent, ctx if record else quiet(ctx))
-    owned = _length_owned(static, intent, names, ctx)
+    q = ctx if record else quiet(ctx)
+    rank = speed_rank(static, intent, q)
+    source = speed_source(static, intent, quiet(ctx))
+    owned = length_owned_nets(static, intent, ctx, RULE_ID)
     hops: list[_Hop] = []
     judged: list[str] = []
     for net in sorted(names):
         if rank.get(net, 1) not in (FAST, MEDIUM) or net in owned:
             continue
         pads = sorted(model.net_pads(net), key=lambda r: (r.fp, r.pad))
-        if len({r.fp for r in pads}) < 2 or len(pads) > MAX_PADS:
+        if len({r.fp for r in pads}) < 2:
+            continue
+        if len(pads) > MAX_PADS:
+            q.unknown(
+                "ROUTE-DETOUR:net_too_large",
+                f"{net} has {len(pads)} pads, more than {MAX_PADS}: not judged",
+                refs=(net,),
+            )
             continue
         graph = model.net(net)
         if not graph.is_fully_routed():
             continue
         judged.append(net)
-        pts = [pad_at(static, placement, r) for r in pads]
-        for i, j in _mst(pts):
-            copper = graph.pad_distance(pads[i], pads[j])
-            if copper is None:
-                continue
-            direct = abs(pts[i][0] - pts[j][0]) + abs(pts[i][1] - pts[j][1])
-            hops.append(_Hop(net, rank[net], pads[i], pads[j], direct, copper))
+        hop = _judge(
+            graph, pads, [pad_at(static, placement, r) for r in pads], net, rank[net], source.get(net, "name")
+        )
+        if hop is not None:
+            hops.append(hop)
     return hops, judged
+
+
+def _label(static: BoardStatic, r: PadRef) -> str:
+    """``REF.number``; ``REF.number~index`` when the footprint has another pad of that number."""
+    fp = static.footprints[r.fp]
+    number = fp.pads[r.pad].number
+    twin = sum(1 for p in fp.pads if p.number == number) > 1
+    return f"{fp.ref}.{number}" + (f"~{r.pad}" if twin else "")
 
 
 class RouteDetour(RoutingOnly):
@@ -206,27 +246,36 @@ class RouteDetour(RoutingOnly):
             if h.copper * 1000 <= ratio * h.direct or h.copper - h.direct <= min_excess:
                 continue
             allowed = h.direct * ratio // 1000
-            fp_a, fp_b = static.footprints[h.a.fp], static.footprints[h.b.fp]
-            pa, pb = pad_at(static, placement, h.a), pad_at(static, placement, h.b)
-            ends = sorted([(fp_a.ref, fp_a.pads[h.a.pad].number), (fp_b.ref, fp_b.pads[h.b.pad].number)])
+            ends = sorted(_label(static, r) for r in h.pads)
+            pa, pb = pad_at(static, placement, h.worst[0]), pad_at(static, placement, h.worst[1])
+            pins = tuple(
+                sorted(
+                    f"{static.footprints[r.fp].ref}.{static.footprints[r.fp].pads[r.pad].number}"
+                    for r in h.pads
+                )
+            )
+            tree = len(h.pads) > 2
             out.append(
                 Violation(
                     RULE_ID,
                     (),
                     (),
-                    f"{h.net}|{ends[0][0]}.{ends[0][1]}|{ends[1][0]}.{ends[1][1]}",
+                    f"{h.net}|tree" if tree else f"{h.net}|{ends[0]}|{ends[1]}",
                     h.copper,
                     allowed,
                     "mm",
                     ((pa[0] + pb[0]) // 2, (pa[1] + pb[1]) // 2),
-                    cost=max(0.0, (h.copper - ratio * h.direct / 1000) / max(h.direct, MM)),
+                    cost=(1000 * h.copper - ratio * h.direct) / (1000 * max(h.direct, MM)),
                     nets=(h.net,),
-                    pins=tuple(f"{r}.{p}" for r, p in ends),
+                    pins=pins,
                     extra={
                         "net": h.net,
                         "tier": "fast" if h.rank == FAST else "medium",
+                        "rank_source": h.source,
+                        "scope": "tree" if tree else "hop",
                         "direct_nm": h.direct,
                         "ratio_permille": ratio,
+                        "worst_pair": " to ".join(_label(static, r) for r in h.worst),
                     },
                     limit_ref=limit_ref,
                 )
@@ -242,17 +291,22 @@ class RouteDetour(RoutingOnly):
         ctx: RuleContext,
         violations: Sequence[Violation],
     ) -> tuple[int, int]:
-        """Instances are the tree edges of the judged nets; a finding is one of them."""
+        """Instances are the judged units (a two-pad hop, the tree of a larger net); a finding is one."""
         hops, _ = _evaluate(static, placement, routing, intent, ctx, record=False)
         return len(hops), len(violations)
 
     def hint(self, v: Violation) -> str:
         e = v.extra
+        what = (
+            f"net {e.get('net')} ({len(v.pins)} pads)"
+            if e.get("scope") == "tree"
+            else f"{v.pins[0]} to {v.pins[1]} on net {e.get('net')}"
+        )
         return (
-            f"{v.pins[0]} to {v.pins[1]} on {e.get('tier')} net {e.get('net')} runs "
-            f"{fmt_mm(v.measured)} mm of "
-            f"copper for {fmt_mm(int(e.get('direct_nm', 0)))} mm of Manhattan distance (limit "
-            f"{fmt_mm(v.limit or 0)} mm); route it more directly."
+            f"{what}, {e.get('tier')} by {e.get('rank_source')}, runs {fmt_mm(v.measured)} mm of planar "
+            f"copper for {fmt_mm(int(e.get('direct_nm', 0)))} mm of "
+            f"{'spanning tree' if e.get('scope') == 'tree' else 'Manhattan distance'} (limit "
+            f"{fmt_mm(v.limit or 0)} mm); route it more directly (worst near {e.get('worst_pair')})."
         )
 
     def fix_actions(self, v: Violation) -> list[FixAction]:

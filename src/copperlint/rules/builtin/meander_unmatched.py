@@ -32,7 +32,8 @@ from copperlint.core.model import BoardStatic, Placement, Routing
 from copperlint.core.units import mm_to_nm
 from copperlint.rules.base import FixAction, Param, Priority, RuleContext, Tier, Violation
 from copperlint.rules.builtin import _paths as pp
-from copperlint.rules.builtin._intent import approved, as_map
+from copperlint.rules.builtin._intent import approved
+from copperlint.rules.builtin._length_owner import length_owned_nets
 from copperlint.rules.builtin._prox import as_list, fmt_mm
 from copperlint.rules.builtin._routing_only import RoutingOnly
 from copperlint.rules.builtin._soft_common import courtyard_l0
@@ -71,8 +72,6 @@ PARAMS: Mapping[str, Param] = {
         "comma-separated net names that are matched outside the intent; empty by default",
     ),
 }
-
-_LENGTH_FIELDS = ("length", "delay", "skew")
 
 
 @dataclass(frozen=True, slots=True)
@@ -152,33 +151,17 @@ def _regions(legs: Sequence[_Leg], max_amp: int, min_rev: int) -> list[tuple[int
     return out
 
 
-def _exempt(intent: Mapping[str, Any], names: set[str], ctx: RuleContext) -> set[str]:
-    """Nets named by a length or timing entry of the approved intent, or by the ``exempt_nets`` parameter."""
-
-    def add(item: object) -> None:
-        text = str(item)
-        names_here = [text] if text in names else text.split("+")
-        out.update(n for n in names_here if n in names)
-
-    out: set[str] = set()
-    for entry in approved(intent, "diff_pairs"):
-        add(entry.get("p"))
-        add(entry.get("n"))
-    for entry in approved(intent, "matched_groups"):
-        for item in as_list(entry.get("nets")):
-            add(item)
+def _exempt(static: BoardStatic, intent: Mapping[str, Any], names: set[str], ctx: RuleContext) -> set[str]:
+    """Nets a length or timing entry owns (the shared definition, every matched group counted), a sensor
+    chain pair, or the ``exempt_nets`` parameter."""
+    out = length_owned_nets(static, intent, ctx, RULE_ID, all_groups=True)
     for entry in approved(intent, "sensor_chains"):
-        add(entry.get("p"))
-        add(entry.get("n"))
-    for entry in approved(intent, "constraints"):
-        if entry.get("kind") == "CON-NET-LEN" and entry.get("net") is not None:
-            add(entry.get("net"))
-    for entry in approved(intent, "net_classes"):
-        if any(any(w in str(k) for w in _LENGTH_FIELDS) for k in as_map(entry)):
-            for item in as_list(entry.get("nets")):
-                add(item)
+        for item in (entry.get("p"), entry.get("n")):
+            text = str(item)
+            out.update(n for n in ([text] if text in names else text.split("+")) if n in names)
     for item in str(ctx.param("exempt_nets", PARAMS)).split(","):
-        add(item.strip())
+        text = item.strip()
+        out.update(n for n in ([text] if text in names else text.split("+")) if n in names)
     return out
 
 
@@ -188,7 +171,7 @@ def _evaluate(
     model = ctx.copper if isinstance(ctx.copper, CopperModel) else CopperModel(static, placement, routing)
     kinds = {str(n.get("name")): str(n.get("kind")) for n in as_list(ctx.facts.get("nets"))}
     names = {n.name for n in static.nets}
-    skip = _exempt(intent, names, ctx)
+    skip = _exempt(static, intent, names, ctx)
     classed = {
         str(x)
         for e in approved(intent, "net_classes")

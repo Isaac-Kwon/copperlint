@@ -289,21 +289,102 @@ def net_signals(static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext
 # --------------------------------------------------------------------------- speed rank
 
 
-def _profile_nets(static: BoardStatic, intent: Mapping[str, Any], names: frozenset[str]) -> set[str]:
-    found: set[str] = set()
+def _profile_nets(static: BoardStatic, intent: Mapping[str, Any], names: frozenset[str]) -> dict[str, str]:
+    """Net to profile name of every net an approved ``interfaces`` entry of one of the profiles binds."""
+    found: dict[str, str] = {}
     for e in approved(intent, "interfaces"):
         m = _PROFILE.match(str(e.get("profile", "")))
         if m is None or m.group(1) not in names:
             continue
         bind = as_map(e.get("bind"))
-        found.update(expand_nets(static, bind.get("nets")))
+        for n in expand_nets(static, bind.get("nets")):
+            found.setdefault(n, m.group(1))
         for pair in as_list(bind.get("pairs")):
-            found.update(expand_nets(static, [as_map(pair).get("p"), as_map(pair).get("n")]))
+            for n in expand_nets(static, [as_map(pair).get("p"), as_map(pair).get("n")]):
+                found.setdefault(n, m.group(1))
     return found
 
 
 def _ns_to_ps(rise_time_ns: float) -> int:
     return int((Decimal(str(rise_time_ns)) * 1000).to_integral_value())
+
+
+def _ranked(
+    static: BoardStatic,
+    intent: Mapping[str, Any],
+    ctx: RuleContext,
+    recs: Mapping[str, SignalRec] | None,
+) -> dict[str, tuple[int, str]]:
+    """``(rank, source)`` of every net: the one place the precedence of :func:`speed_rank` is written."""
+    q = quiet(ctx)
+    if recs is None:
+        recs = net_signals(static, intent, ctx)
+    kinds = net_kinds(q)
+    plane = plane_nets(q, static)
+    dom = net_domains(static, intent, q)
+    classed: dict[str, str] = {}
+    for k, e in enumerate(approved(intent, "net_classes")):
+        if e.get("kind") in SCOPE_KINDS:
+            for n in expand_nets(static, e.get("nets")):
+                classed.setdefault(n, f"class:{e.get('id', f'net_classes{k}')}")
+    named: set[str] = set(scope_nets(static, intent, q, plane, "classified")) - set(classed)
+    fast: dict[str, str] = dict(classed)
+    for n, prof in _profile_nets(static, intent, FAST_PROFILES).items():
+        fast.setdefault(n, f"profile:{prof}")
+    for k, e in enumerate(approved(intent, "diff_pairs")):
+        for n in expand_nets(static, [e.get("p"), e.get("n")]):
+            fast.setdefault(n, f"diff_pair:{e.get('id', f'diff_pairs{k}')}")
+    named -= set(fast)
+    medium: dict[str, str] = {
+        n: f"profile:{prof}" for n, prof in _profile_nets(static, intent, MEDIUM_PROFILES).items()
+    }
+    for c in read_converters(static, intent, q, "SIGNAL"):
+        for r in (*c.digital, *c.clock):
+            if (n := net_of(static, r)) is not None and n not in dom.ground:
+                medium.setdefault(n, f"converter:{c.id}")
+    stated: dict[str, tuple[int, str]] = {}
+    for clk in read_clocks(static, intent, q, "SIGNAL"):
+        nets = {n for r in (*clk.sources, *clk.loads) if (n := net_of(static, r)) is not None}
+        nets -= dom.ground
+        if clk.rise_time_ns is None:
+            for n in sorted(nets):
+                fast.setdefault(n, f"clock:{clk.id}")
+            continue
+        r = rank_of_edge(_ns_to_ps(clk.rise_time_ns))
+        for n in sorted(nets):
+            if n not in stated or r > stated[n][0]:
+                stated[n] = (r, f"clock:{clk.id}")
+    guard: set[str] = set()
+    for e in approved(intent, "guards"):
+        guard.update(
+            expand_nets(static, [*as_list(e.get("guarded")), *([e["guard"]] if e.get("guard") else [])])
+        )
+    quiet_nets = set(dom.analog) | guard
+    out: dict[str, tuple[int, str]] = {}
+    for n in static.nets:
+        name = n.name
+        rec = recs.get(name)
+        if kinds.get(name, "signal") in ("ground", "power") or name in plane or name in dom.ground:
+            out[name] = (0, "quiet")
+        elif rec is not None and rec.role == "victim":
+            out[name] = (0, "quiet")
+        elif name in quiet_nets and not (rec is not None and rec.role == "aggressor"):
+            out[name] = (0, "quiet")
+        elif rec is not None and rec.edge_rise_ps is not None:
+            out[name] = (rank_of_edge(rec.edge_rise_ps), "record:" + "+".join(rec.ids))
+        elif name in stated:
+            out[name] = stated[name]
+        elif name in fast:
+            out[name] = (3, fast[name])
+        elif name in medium:
+            out[name] = (2, medium[name])
+        elif name in named:
+            out[name] = (3, "name")
+        elif name in quiet_nets:
+            out[name] = (0, "quiet")
+        else:
+            out[name] = (1, "default")
+    return out
 
 
 def speed_rank(
@@ -321,65 +402,16 @@ def speed_rank(
     a spi interface or a converter digital or clock pin); a fast net name; slow for every other digital or
     classless signal net. A board with no speed information ranks its signal nets 1.
     Speed is a search-order input, never a reported quantity."""
-    q = quiet(ctx)
-    if recs is None:
-        recs = net_signals(static, intent, ctx)
-    kinds = net_kinds(q)
-    plane = plane_nets(q, static)
-    dom = net_domains(static, intent, q)
-    classed: set[str] = set()
-    for e in approved(intent, "net_classes"):
-        if e.get("kind") in SCOPE_KINDS:
-            classed.update(expand_nets(static, e.get("nets")))
-    named: set[str] = set(scope_nets(static, intent, q, plane, "classified")) - classed
-    fast: set[str] = set(classed)
-    fast |= _profile_nets(static, intent, FAST_PROFILES)
-    for e in approved(intent, "diff_pairs"):
-        fast.update(expand_nets(static, [e.get("p"), e.get("n")]))
-    named -= fast
-    medium: set[str] = _profile_nets(static, intent, MEDIUM_PROFILES)
-    for c in read_converters(static, intent, q, "SIGNAL"):
-        medium.update(
-            n for r in (*c.digital, *c.clock) if (n := net_of(static, r)) is not None and n not in dom.ground
-        )
-    stated: dict[str, int] = {}
-    for clk in read_clocks(static, intent, q, "SIGNAL"):
-        nets = {n for r in (*clk.sources, *clk.loads) if (n := net_of(static, r)) is not None}
-        nets -= dom.ground
-        if clk.rise_time_ns is None:
-            fast |= nets
-            continue
-        r = rank_of_edge(_ns_to_ps(clk.rise_time_ns))
-        for n in nets:
-            stated[n] = max(stated.get(n, 0), r)
-    guard: set[str] = set()
-    for e in approved(intent, "guards"):
-        guard.update(
-            expand_nets(static, [*as_list(e.get("guarded")), *([e["guard"]] if e.get("guard") else [])])
-        )
-    quiet_nets = set(dom.analog) | guard
-    out: dict[str, int] = {}
-    for n in static.nets:
-        name = n.name
-        rec = recs.get(name)
-        if kinds.get(name, "signal") in ("ground", "power") or name in plane or name in dom.ground:
-            out[name] = 0
-        elif rec is not None and rec.role == "victim":
-            out[name] = 0
-        elif name in quiet_nets and not (rec is not None and rec.role == "aggressor"):
-            out[name] = 0
-        elif rec is not None and rec.edge_rise_ps is not None:
-            out[name] = rank_of_edge(rec.edge_rise_ps)
-        elif name in stated:
-            out[name] = stated[name]
-        elif name in fast:
-            out[name] = 3
-        elif name in medium:
-            out[name] = 2
-        elif name in named:
-            out[name] = 3
-        elif name in quiet_nets:
-            out[name] = 0
-        else:
-            out[name] = 1
-    return out
+    return {n: r for n, (r, _) in _ranked(static, intent, ctx, recs).items()}
+
+
+def speed_source(
+    static: BoardStatic,
+    intent: Mapping[str, Any],
+    ctx: RuleContext,
+    recs: Mapping[str, SignalRec] | None = None,
+) -> dict[str, str]:
+    """Why each net has its :func:`speed_rank`, the same precedence: ``record:<id>``, ``clock:<id>``,
+    ``class:<id>``, ``profile:<name>``, ``diff_pair:<id>``, ``converter:<id>``, ``name`` (a fast net name),
+    ``default`` (slow, no speed information) or ``quiet`` (rank 0)."""
+    return {n: src for n, (_, src) in _ranked(static, intent, ctx, recs).items()}
