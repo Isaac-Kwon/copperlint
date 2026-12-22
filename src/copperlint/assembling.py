@@ -114,10 +114,13 @@ from copperlint.solver.assemble.routed import (
 )
 from copperlint.solver.assemble.stage import (
     NoStagingSpace,
+    StageMemo,
     StageRequest,
+    layout_lead_rot,
     layout_rel,
     lift_rows,
     stage_cluster,
+    stage_key,
 )
 from copperlint.solver.assemble.subboard import local_lint, strip_frozen_intent, sub_board
 from copperlint.solver.place.config import PlaceConfig
@@ -676,6 +679,23 @@ class _Ctx:
     leave them where they stand."""
 
 
+@dataclass(frozen=True)
+class StrategyHooks:
+    """Entry points a variant strategy sets to steer a run. Each one only changes the order or the set of
+    things the run tries (never a score term, never a pose directly): the lint still ranks every result."""
+
+    floor_order: Callable[[Plan, Snapshot, dict[str, tuple[int, int]]], dict[str, tuple[int, int]]] | None = (
+        None
+    )
+    """Root order key (the plan's ``_root_order`` result in, a new one out; smaller goes first)."""
+    rotations: Callable[[Cluster], tuple[int, ...]] | None = None
+    """Quarter turns from the lead's rotation a floor search tries, in this order (each of 0..3)."""
+    nearest_site: Callable[[str], bool] | None = None
+    """Per fill / refine / compact mode: place on the sites nearest the parts' ties."""
+    region: Callable[[Cluster], Region | None] | None = None
+    """A region the floor search holds a cluster's body in, besides the plan's own regions."""
+
+
 @dataclass
 class Assembler:
     backend: Backend
@@ -686,6 +706,10 @@ class Assembler:
     reproducible)."""
     clock: Callable[[], float] = field(default=time.monotonic, repr=False)
     """The clock of the safety stops (tests pass a fast one to stand for a slow or loaded machine)."""
+    stage_memo: StageMemo | None = field(default=None, repr=False)
+    """Memo of stage results (``stage_key``): a repeated stage of the same cluster, seed, plan and board
+    state returns the stored result; with it unset every stage is computed."""
+    hooks: StrategyHooks | None = field(default=None, repr=False)
     _prep: _Prepared | None = field(default=None, repr=False)
     deferred: Deferred | None = field(default=None, repr=False)
     """The plan changes of the last step while its commit waits for the person (the session takes them)."""
@@ -938,13 +962,18 @@ class Assembler:
         """``(phase, cluster)`` of the next step, ``None`` when the run is over."""
         if self._anchor_pending(doc, snap):
             return "an", None
-        roots = self._roots(plan, self._root_order(plan, snap, doc.get("progress")))
+        roots = self._roots(plan, self._root_order_hooked(plan, snap, doc.get("progress")))
         # a hand group the person has still to place, the clusters that belong to it and those above it are
         # passed over: the run goes on with everything that does not need it
         back = hand.held_back(plan)
         # a cluster that takes its layout from another waits until that one is staged (``layout_from``); when
         # nothing else is left it goes anyway and stages freely
         wait = {c.id for c in plan.clusters if _layout_waits(plan, c)}
+        for wid in sorted(wait):  # its ancestors wait with it: a parent is never staged without that child
+            up = plan.cluster(wid)
+            while up is not None and up.parent is not None:
+                wait.add(up.parent)
+                up = plan.cluster(up.parent)
         passed: Cluster | None = None
         if plan.params.interleave:
             for r in roots:
@@ -1037,6 +1066,13 @@ class Assembler:
             there = {p.net for r in on - own for p in fps[r].pads if p.net in nets}
             out[c.id] = (2, -sum(1 for r in own for p in fps[r].pads if p.net in there))
         return out
+
+    def _root_order_hooked(
+        self, plan: Plan, snap: Snapshot, prog: Mapping[str, Any] | None = None
+    ) -> dict[str, tuple[int, int]]:
+        out = self._root_order(plan, snap, prog)
+        hook = self.hooks.floor_order if self.hooks is not None else None
+        return out if hook is None else dict(hook(plan, snap, dict(out)))
 
     @staticmethod
     def _above_person(plan: Plan, prog: Mapping[str, Any] | None) -> frozenset[str]:
@@ -1373,10 +1409,11 @@ class Assembler:
             seed_row = kids[0].lead_row if kids else (rows[0] if rows else None)
         # layout_from: the members that have a counterpart in the source stand as a rigid body, as the
         # source is (a search restriction: it adds no score term); the others stage freely around it
-        layout, lay_note = self._layout(ctx, c, rows, n)
+        layout, lay_note, lay_rot = self._layout(ctx, c, rows, n)
         stage_pl = snap.placement
         if layout is not None:
-            lead_pose = _pose(snap.placement, layout.lead_row)
+            lead_x, lead_y, _ = _pose(snap.placement, layout.lead_row)
+            lead_pose = (lead_x, lead_y, lay_rot)  # the copy's turn is the lead's start rotation
             arranged = rigid_poses(lead_pose, layout.rel)  # type: ignore[arg-type]
             stage_pl = _applied(snap.placement, arranged)
             kids = [*kids, layout]
@@ -1423,20 +1460,25 @@ class Assembler:
             fresh=fresh,
             fences=fences,
         )
-        try:
-            res = stage_cluster(
-                snap.static,
-                stage_pl,
-                snap.routing,
-                snap.intent,
-                snap.fab,
-                snap.ruleset,
-                snap.facts,
-                req,
-                clock=self.clock,
-            )
-        except NoStagingSpace as exc:
-            raise AssemblyError("no_staging_space", str(exc)) from exc
+        memo_key = stage_key(c.id, seed, plan.plan_hash, snap.state_hash, req)
+        res = self.stage_memo.get(memo_key) if self.stage_memo is not None else None
+        if res is None:
+            try:
+                res = stage_cluster(
+                    snap.static,
+                    stage_pl,
+                    snap.routing,
+                    snap.intent,
+                    snap.fab,
+                    snap.ruleset,
+                    snap.facts,
+                    req,
+                    clock=self.clock,
+                )
+            except NoStagingSpace as exc:
+                raise AssemblyError("no_staging_space", str(exc)) from exc
+            if self.stage_memo is not None:
+                self.stage_memo.put(memo_key, res)
         lay_kept = False
         if layout is not None:
             lost = self._layout_kept(res.poses, layout, res.fixed_rows)
@@ -1491,21 +1533,21 @@ class Assembler:
 
     def _layout(
         self, ctx: _Ctx, c: Cluster, rows: Sequence[int], n: int
-    ) -> tuple[ChildBody | None, str | None]:
+    ) -> tuple[ChildBody | None, str | None, int]:
         """The rigid body ``layout_from`` asks for and a note, or ``(None, note)`` when the cluster stages
         freely: no source yet or skipped, a retry (attempt 2 and later), fewer than two members with a
         counterpart that the run may move."""
         lay = c.layout_from
         if lay is None:
-            return None, None
+            return None, None, 0
         plan, snap = ctx.plan, ctx.snap
         if n >= 1:
-            return None, "layout not kept"
+            return None, "layout not kept", 0
         src = plan.cluster(lay.cluster)
         if src is None or src.status == "skipped":
-            return None, "layout source skipped: staged freely"
+            return None, "layout source skipped: staged freely", 0
         if src.status == "todo":
-            return None, "layout source not staged yet: staged freely"
+            return None, "layout source not staged yet: staged freely", 0
         pairs = plancheck.layout_pairs(
             snap.static, sorted(_tree_rows(plan, src)), {"by": lay.by, "offset": lay.offset}
         )
@@ -1520,16 +1562,18 @@ class Assembler:
             if t in own and t not in pinned and int(pl.side[s_]) == int(pl.side[t])
         }
         if len(mapped) < 2:
-            return None, f"layout not kept: fewer than 2 parts match {lay.cluster}"
+            return None, f"layout not kept: fewer than 2 parts match {lay.cluster}", 0
         seed_row = snap.static.index.get(src.seed) if src.seed else None
         lead_s = seed_row if seed_row in mapped else min(mapped)
         poses = {s_: _pose(pl, s_) for s_ in mapped}
-        rel_s = layout_rel(lead_s, poses, lay.mirror, lay.rot_deg)
+        rel_s = layout_rel(lead_s, poses, lay.mirror)
         rel = {mapped[s_]: v for s_, v in rel_s.items()}
         lead_t = mapped[lead_s]
         body_rows = tuple(sorted(rel))
         note = f"layout from {src.label[:30] or src.id}: {len(body_rows)} of {len(rows)} parts"
-        return ChildBody(f"layout:{c.id}", lead_t, body_rows, rel, dict.fromkeys(body_rows, 0)), note
+        lead_rot = layout_lead_rot(poses[lead_s][2], lay.mirror, lay.rot_deg)
+        body = ChildBody(f"layout:{c.id}", lead_t, body_rows, rel, dict.fromkeys(body_rows, 0))
+        return body, note, lead_rot
 
     @staticmethod
     def _layout_kept(poses: Mapping[int, Pose], layout: ChildBody, fixed: Sequence[int]) -> str | None:
@@ -1705,6 +1749,11 @@ class Assembler:
         ]
         return (*own, *tied[:NEAR_KEEP])
 
+    def _quarters(self, c: Cluster) -> tuple[int, ...]:
+        hook = self.hooks.rotations if self.hooks is not None else None
+        q = tuple(x for x in (hook(c) if hook is not None else ()) if x in (0, 1, 2, 3))
+        return q if q and len(set(q)) == len(q) else (0, 1, 2, 3)
+
     def _prepare_floor(self, ctx: _Ctx, c: Cluster, step_id: str, n: int, seed: int) -> _Prepared:
         snap, plan = ctx.snap, ctx.plan
         p = plan.params
@@ -1749,7 +1798,8 @@ class Assembler:
         )
         req = BodyRequest(
             body=body,
-            region=None,
+            region=self.hooks.region(c) if self.hooks is not None and self.hooks.region is not None else None,
+            quarter_order=self._quarters(c),
             regions=regions,
             edge_rows=tuple(sorted(self._edge_rows(snap) & set(body.rows))),
             fences=self._fences(ctx),
@@ -2037,7 +2087,12 @@ class Assembler:
             scope=tuple(scope),
             tethers=tethers,
             max_candidates=budget,
-            nearest_site=nearest_site,
+            nearest_site=nearest_site
+            or bool(
+                self.hooks is not None
+                and self.hooks.nearest_site is not None
+                and self.hooks.nearest_site(mode)
+            ),
             drift_check="off",
             time_cap_s=cap_s,
             fences=self._fences(ctx),
@@ -2563,9 +2618,10 @@ class Assembler:
             prog["attempts"].pop(f"st:{x}", None)
             prog["local"].pop(x, None)
         prog["attempts"].pop(key, None)
-        redo = prog.setdefault("redo", {})
-        n = int((_redo(ctx.doc, c.id) or {}).get("n", 0)) + 1
-        redo[c.id] = {"how": "stage", "n": n}
+        before = _redo(ctx.doc, c.id)
+        if before is None:
+            return  # a first run: nothing was placed before, so no redo entry (it would freeze the floor)
+        prog.setdefault("redo", {})[c.id] = {"how": "stage", "n": int(before.get("n", 0)) + 1}
 
     @staticmethod
     def _drop_failures(prog: dict[str, Any], key: str) -> None:
@@ -2641,6 +2697,9 @@ class Assembler:
                         self._cdoc(ctx.doc, x)["status"] = "placed"
                 self._rebase(prog, snap, move)
                 self._end_redo(prog, c.id)
+            elif _redo_stage(plan, ctx.doc, c):
+                # a cluster under one that is staged again: its moves change rows of the root's placed body
+                self._rebase(prog, snap, move)
         elif prep.phase == "floor":
             assert prep.cid is not None
             cand = prep.candidates[index or 0]
