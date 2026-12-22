@@ -204,3 +204,67 @@ def test_route_doc_shape(board: Path, tmp_path: Path) -> None:
     placed["metrics"] = metrics(route=full.metrics)
     assert validate(placed) == "variant"
     assert not list(Draft202012Validator(schema).iter_errors(placed))
+
+
+_SIM_ROW = {
+    "id": "MS-DIG-AWAY:sim:0123456789ab",
+    "rule": "MS-DIG-AWAY",
+    "victim": "AIN",
+    "aggressor": "CLK",
+    "layers": ["F.Cu"],
+    "coupled_nm": 4_200_000,
+    "allow_nm": 5_000_000,
+    "gap_nm": 180_000,
+    "widths_nm": [200_000, 200_000],
+    "at_nm": [1_000_000, 2_000_000],
+    "reasons": ["near_allowance"],
+}
+
+
+def test_a_full_route_document_always_carries_the_needs_sim_list(board: Path, tmp_path: Path) -> None:
+    full = full_preview(board, {}, tmp_path / "s", VID, refill=False)
+    assert full.doc["needs_sim"] == [] and "needs_sim_more" not in full.doc
+
+
+def test_needs_sim_rows_have_the_route_result_shape_and_are_capped() -> None:
+    from copperlint.routing import sim_rows_nm
+
+    body = {
+        "needs_sim": [
+            {
+                "id": "MS-DIG-AWAY:sim:0123456789ab",
+                "rule": "MS-DIG-AWAY",
+                "victim": "AIN",
+                "aggressor": "CLK",
+                "layers": ["F.Cu"],
+                "coupled_mm": 4.2,
+                "allow_mm": 5.0,
+                "gap_mm": 0.18,
+                "widths_mm": [0.2, 0.2],
+                "at_mm": [1.0, 2.0],
+                "reasons": ["near_allowance"],
+                "records": ["ns-1"],
+            }
+        ]
+    }
+    rows = sim_rows_nm(body)
+    assert rows == [{**_SIM_ROW, "records": ["ns-1"]}]
+    assert sim_rows_nm({}) == []
+
+
+def test_the_variants_schema_checks_the_needs_sim_list(board: Path, tmp_path: Path) -> None:
+    read, facts = _model(board)
+    coarse = coarse_preview(
+        read.static, read.placement, read.routing, load_intent(None), load_fab(None), facts, {}
+    )
+    full = dict(full_preview(board, {}, tmp_path / "y", VID, refill=False).doc)
+    schema = json.loads(
+        (Path(__file__).resolve().parents[3] / "schemas" / "variants.schema.json").read_text("utf-8")
+    )
+    check = Draft202012Validator(schema)
+    ok = route_doc("vs-0123456789", VID, BASE, coarse, {**full, "needs_sim": [_SIM_ROW], "needs_sim_more": 3})
+    assert not list(check.iter_errors(ok))
+    bad = route_doc("vs-0123456789", VID, BASE, coarse, {**full, "needs_sim": [{**_SIM_ROW, "extra": 1}]})
+    assert list(check.iter_errors(bad))
+    many = route_doc("vs-0123456789", VID, BASE, coarse, {**full, "needs_sim": [_SIM_ROW] * 51})
+    assert list(check.iter_errors(many))

@@ -1,5 +1,5 @@
 ---
-translates: 9b653b77e1cc
+translates: c4c2b0e26593
 ---
 
 # Variantes de placement
@@ -60,7 +60,7 @@ Boutons d'affichage :
 qu'un aperçu : les pistes ne sont jamais appliquées à votre carte et la copie n'est pas gardée à côté d'elle. La copie est faite à partir de la carte telle qu'elle est maintenant dans votre session, donc les déplacements et pistes non enregistrés comptent.
 
 Si le routeur a fermé une connexion alors qu'une règle HARD est enfreinte, un avertissement sous l'image l'indique et
-liste les cinq premières.
+liste les cinq premières. Le document de routage d'un candidat énumère aussi, sous `needs_sim`, les tronçons couplés que `MS-DIG-AWAY`, `MS-CLK-ADC` et `NOISE-3W` laissent passer sans les juger (les mêmes entrées que le fichier de résultat de route ; les 50 premières, le reste est compté dans `needs_sim_more`). Vérifiez-les dans une simulation de circuit.
 
 ## Touches
 
