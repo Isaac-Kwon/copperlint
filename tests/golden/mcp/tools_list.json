@@ -335,6 +335,72 @@
       "openWorldHint": false,
       "readOnlyHint": true
     },
+    "description": "Read only: how the lint key changes if one part's origin moves to each grid point near it. rows: one char per cell. Pick a cell, then apply_actions (preview first). Locked parts: no map.",
+    "inputSchema": {
+      "$defs": {
+        "ref": {
+          "maxLength": 64,
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "properties": {
+        "best": {
+          "default": 5,
+          "maximum": 10,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "exact_cells": {
+          "default": 8,
+          "maximum": 16,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "pitch_mm": {
+          "default": 0.5,
+          "enum": [
+            0.25,
+            0.5,
+            1,
+            2
+          ]
+        },
+        "radius_mm": {
+          "default": 8,
+          "maximum": 25,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "ref": {
+          "$ref": "#/$defs/ref"
+        },
+        "rot_deg": {
+          "enum": [
+            0,
+            90,
+            180,
+            270
+          ]
+        },
+        "session": {
+          "pattern": "^s[1-9][0-9]{0,5}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "ref"
+      ],
+      "type": "object"
+    },
+    "name": "get_placement_map"
+  },
+  {
+    "annotations": {
+      "openWorldHint": false,
+      "readOnlyHint": true
+    },
     "description": "Derived facts, paged, compact rows (refs). kinds: components, nets, sheets (name, file, id), decap_candidates, decap_serves (by the current placement; on an unplaced board use get_assembly kind=ties), crystals, connectors, unknowns. full: raw rows with ids.",
     "inputSchema": {
       "$defs": {
