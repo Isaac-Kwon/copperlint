@@ -38,6 +38,7 @@ from copperlint.daemon.variants import (
     VariantService,
     compute_runs,
     prepare_scope,
+    terminate_workers,
     worker_count,
 )
 from copperlint.intent.assembly import model as asm_model
@@ -107,10 +108,10 @@ def evaluate(d: Mapping[str, Any]) -> list[Row]:
     add(
         "AC6",
         d["distinct"] >= 2
-        and bool(d.get("reference", True))
+        and bool(d.get("reference", False))
         and d["coarse_all"]
         and d["full_count"] >= min(2, d["route_top_k"]),
-        f"distinct {d['distinct']} (need >= 2); reference row: {d.get('reference', True)}; "
+        f"distinct {d['distinct']} (need >= 2); reference row: {d.get('reference', False)}; "
         f"best variant key {list(best)} <= default run {list(base)}: {best <= base} (reported only); "
         f"coarse on all: {d['coarse_all']}; full on top {d['full_count']} of K {d['route_top_k']}",
     )
@@ -392,6 +393,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     def kill() -> None:
         print(f"timed out after {a.timeout:.0f} s and the runs did not stop; exiting", file=sys.stderr)
+        terminate_workers()
         os._exit(4)
 
     hard = threading.Timer(a.timeout + KILL_GRACE_S, kill)

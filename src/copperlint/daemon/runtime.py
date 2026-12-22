@@ -385,9 +385,10 @@ def spawn_daemon(paths: Paths, extra_args: list[str] | None = None, *, hosted_by
     try:
         kwargs: dict[str, Any] = {}
         if os.name == "nt":
+            # a hidden console of its own, not DETACHED_PROCESS: with no console at all, every worker process
+            # (spawn) would open a visible one; with a hidden one they inherit it
             kwargs["creationflags"] = (
-                subprocess.DETACHED_PROCESS  # pyright: ignore[reportAttributeAccessIssue]
-                | subprocess.CREATE_NEW_PROCESS_GROUP  # pyright: ignore[reportAttributeAccessIssue]
+                subprocess.CREATE_NEW_PROCESS_GROUP  # pyright: ignore[reportAttributeAccessIssue]
                 | subprocess.CREATE_NO_WINDOW  # pyright: ignore[reportAttributeAccessIssue]
             )
         else:

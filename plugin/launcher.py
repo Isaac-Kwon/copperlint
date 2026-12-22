@@ -88,9 +88,8 @@ def run(action, here=HERE, popen=subprocess.Popen):
         args = [*command_of(doc), "plugin-action", action]
     flags = 0
     if os.name == "nt":
-        flags = (
-            subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
-        )
+        # hidden console, not DETACHED_PROCESS: processes the daemon spawns inherit it instead of opening one
+        flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW
     try:
         popen(
             args,

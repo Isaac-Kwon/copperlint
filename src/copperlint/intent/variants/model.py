@@ -190,6 +190,7 @@ def validate(doc: Any) -> str:
             p = _mapping(d["picked"], "$.picked")
             _keys(p, "$.picked", ("id", "by", "at", "txn", "state_hash_after"), ("login",))
             _need(p["id"] in {r["id"] for r in d["variants"]}, "$.picked.id", "not in variants")
+            _need(type(p["txn"]) is int and p["txn"] >= 0, "$.picked.txn", "integer")
     elif kind == "variant":
         _keys(
             d,

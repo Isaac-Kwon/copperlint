@@ -20,6 +20,7 @@ import copy
 import dataclasses
 import hashlib
 import json
+import logging
 import multiprocessing
 import os
 import pickle
@@ -27,6 +28,7 @@ import re
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor, wait
+from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
@@ -76,6 +78,7 @@ if TYPE_CHECKING:
 JsonDict = dict[str, Any]
 MAX_AUTO_STEPS: Final = 400
 """Most assembly steps one run of a variant takes (a count, never time)."""
+LOG: Final = logging.getLogger(__name__)
 MAX_WORKERS: Final = 4
 CANCEL_POLL_S: Final = 0.5
 """How often a set waiting on its worker processes looks at the job's cancel flag."""
@@ -418,7 +421,25 @@ _WORKER: dict[str, Any] = {}
 """A worker process's start, base and memo (set once by ``_worker_init``)."""
 
 
-def _worker_init(start: Start, base_ref: JsonDict, cancel: Any) -> None:
+def _watch_parent() -> None:
+    """End this worker when the daemon is gone, however it ended (a detached one leaves by ``os._exit``)."""
+    parent = multiprocessing.parent_process()
+    if parent is None:
+        return
+
+    def watch() -> None:
+        parent.join()  # returns when the parent's sentinel fires
+        os._exit(1)
+
+    threading.Thread(target=watch, name="copperlint-parent-watch", daemon=True).start()
+
+
+def _worker_init(payload: Any, cancel: Any) -> None:
+    _watch_parent()
+    try:
+        start, base_ref = pickle.loads(payload)
+    except Exception:  # noqa: BLE001 - the parent sees BrokenProcessPool and reruns the set in its thread
+        os._exit(3)
     _WORKER.update(start=start, base_ref=base_ref, cancel=cancel, memo=StageMemo())
 
 
@@ -427,12 +448,34 @@ def _worker_run(run: vplan.Run) -> RunResult:
     return run_one(w["start"], run, w["base_ref"], w["memo"], w["cancel"].is_set)
 
 
-def _pickles(*objs: Any) -> bool:
+def _pickled(*objs: Any) -> bytes | None:
     try:
-        pickle.dumps(objs)
+        return pickle.dumps(objs)
     except (pickle.PicklingError, TypeError, AttributeError):
-        return False
-    return True
+        return None
+
+
+_POOLS: list[ProcessPoolExecutor] = []
+"""Pools with live worker processes (``terminate_workers`` ends them before a hard exit)."""
+
+
+def _kill(pool: ProcessPoolExecutor) -> None:
+    """Stop a pool's processes now (their runs are discarded) and forget it."""
+    procs = list(getattr(pool, "_processes", {}).values())  # private, but the only handle on the processes
+    pool.shutdown(wait=False, cancel_futures=True)
+    for p in procs:
+        try:
+            p.terminate()
+        except (OSError, ValueError, AttributeError):
+            pass
+    if pool in _POOLS:
+        _POOLS.remove(pool)
+
+
+def terminate_workers() -> None:
+    """End every worker process still running; call it before ``os._exit``."""
+    for pool in list(_POOLS):
+        _kill(pool)
 
 
 def worker_count(runs: int) -> int:
@@ -447,37 +490,49 @@ def compute_runs(
     n: int,
     workers: int,
     cancelled: Callable[[], bool],
+    notes: list[str] | None = None,
 ) -> tuple[list[RunResult], int]:
     """The runs of a set, in run order, ``workers`` at a time (processes; 1: in this thread), until the
     ``n``-th distinct ``moves_hash`` appears (``plan.cut_index``). Returns the results up to that run and
     the number of runs computed. Runs of the last batch past the cut are discarded, so the set is the same
-    for any number of workers (I-7). Each process keeps its own memo; a memo hit is the recompute."""
+    for any number of workers (I-7). Each process keeps its own memo; a memo hit is the recompute.
+    When the processes cannot be used the runs go to this thread and the reason is appended to ``notes``."""
     out: list[RunResult] = []
     computed = 0
 
     def cut() -> int | None:
         return vplan.cut_index([r.moves_hash() for r in out], n)
 
-    if workers > 1 and not _pickles(start, base_ref):
-        workers = 1  # a board input a worker process cannot receive: the same runs, in this thread
-    if workers <= 1:
+    def in_thread() -> tuple[list[RunResult], int]:
         memo = StageMemo()
+        done: list[RunResult] = []
+        count = 0
         for run in runs:
             if cancelled():
                 break
-            out.append(run_one(start, run, base_ref, memo, cancelled))
-            computed += 1
-            end = cut()
+            done.append(run_one(start, run, base_ref, memo, cancelled))
+            count += 1
+            end = vplan.cut_index([r.moves_hash() for r in done], n)
             if end is not None:
-                return out[:end], computed
-        return out, computed
+                return done[:end], count
+        return done, count
+
+    payload = _pickled(start, base_ref) if workers > 1 else None
+    if workers > 1 and payload is None:
+        _fallback(notes, "the board input cannot be sent to a worker process")
+        workers = 1
+    if workers <= 1:
+        return in_thread()
     mp = multiprocessing.get_context("spawn")
     stop = mp.Event()
-    with ProcessPoolExecutor(
-        max_workers=workers, mp_context=mp, initializer=_worker_init, initargs=(start, base_ref, stop)
-    ) as pool:
+    pool = ProcessPoolExecutor(
+        max_workers=workers, mp_context=mp, initializer=_worker_init, initargs=(payload, stop)
+    )
+    _POOLS.append(pool)
+    try:
         for i in range(0, len(runs), workers):
             if cancelled():
+                stop.set()
                 break
             futs = [pool.submit(_worker_run, r) for r in runs[i : i + workers]]
             pending = set(futs)
@@ -490,7 +545,26 @@ def compute_runs(
             end = cut()
             if end is not None:
                 return out[:end], computed
-    return out, computed
+        return out, computed
+    except BrokenProcessPool:
+        _fallback(notes, "a worker process could not start or read the board")
+        _kill(pool)
+        return in_thread()
+    except BaseException:
+        _kill(pool)
+        raise
+    finally:
+        if cancelled():
+            _kill(pool)
+        elif pool in _POOLS:
+            pool.shutdown(wait=True)
+            _POOLS.remove(pool)
+
+
+def _fallback(notes: list[str] | None, why: str) -> None:
+    LOG.warning("variants: running the set in one thread (slower): %s", why)
+    if notes is not None:
+        notes.append(why)
 
 
 def subtree_ids(doc: Mapping[str, Any], cid: str) -> set[str]:
@@ -716,7 +790,9 @@ class VariantService:
         except Refusal as exc:
             raise exc.service_error() from exc
         runs = vplan.plan_runs(scope, True, req)
-        results, _computed = compute_runs(start, runs, base, req.n, worker_count(len(runs)), cancelled)
+        workers = worker_count(len(runs))
+        notes: list[str] = []
+        results, _computed = compute_runs(start, runs, base, req.n, workers, cancelled, notes)
         if cancelled():
             return "cancelled", {"set": None}
         request = {
@@ -738,6 +814,8 @@ class VariantService:
             "scope": scope,
             "variants": len(out["variants"]),
             "dropped": len(out["dropped"]),
+            "workers": 1 if notes else workers,
+            "fallback": notes[0] if notes else None,
         }
 
     def build_set(
@@ -1300,6 +1378,7 @@ __all__ = [
     "Start",
     "VariantService",
     "compute_runs",
+    "terminate_workers",
     "hooks_for",
     "prepare_scope",
     "run_one",

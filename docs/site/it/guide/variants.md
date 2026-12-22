@@ -1,5 +1,5 @@
 ---
-translates: 2119e52c070e
+translates: d55233c49bd3
 ---
 
 # Varianti di piazzamento
@@ -22,7 +22,7 @@ può chiedere lo stesso con `run_placer` e l'argomento `variants`, e leggere il 
 Gli stessi input danno gli stessi candidati, quindi un insieme si può rifare con lo stesso risultato.
 
 Per tutta la scheda, ogni candidato toglie tutti i gruppi dalla scheda e li ripiazza tutti, poi sistema le parti
-sciolte. Un gruppo con parti tenute da piste resta dov'è, e l'insieme lo elenca come mantenuto. L'insieme porta anche la
+sciolte. Un gruppo con parti tenute da piste non viene ripiazzato, e l'insieme lo elenca come mantenuto; le sue parti non tenute da piste possono ancora spostarsi un poco quando le parti sciolte vengono sistemate. L'insieme porta anche la
 scheda com'è ora, come riferimento per il confronto; non è un candidato e non si può scegliere.
 
 Un insieme che non si può creare lo dice subito, e non viene creato alcun candidato:

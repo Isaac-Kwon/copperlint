@@ -1,5 +1,5 @@
 ---
-translates: 2119e52c070e
+translates: d55233c49bd3
 ---
 
 # Platzierungsvarianten
@@ -21,8 +21,8 @@ lesen; der Satz erscheint dann auch in diesem Tab.
 Gleiche Eingaben ergeben gleiche Kandidaten, ein Satz lässt sich also mit demselben Ergebnis neu erzeugen.
 
 Für die ganze Platine nimmt jeder Kandidat alle Gruppen von der Platine und setzt sie alle neu, danach ordnet er
-die einzelnen Bauteile. Eine Gruppe, deren Bauteile von Leiterbahnen gehalten werden, bleibt, wo sie ist; der
-Satz führt sie als behalten. Der Satz enthält außerdem die Platine, wie sie jetzt ist, als Vergleichsreferenz; sie ist
+die einzelnen Bauteile. Eine Gruppe, deren Bauteile von Leiterbahnen gehalten werden, wird nicht neu gesetzt; der
+Satz führt sie als behalten. Ihre Bauteile ohne Leiterbahn können sich beim Ordnen der einzelnen Bauteile noch etwas bewegen. Der Satz enthält außerdem die Platine, wie sie jetzt ist, als Vergleichsreferenz; sie ist
 kein Kandidat und kann nicht gewählt werden.
 
 Ein Satz, der nicht erzeugt werden kann, sagt sofort warum, und es entsteht kein Kandidat:

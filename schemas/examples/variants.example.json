@@ -25,11 +25,11 @@
       "hpwl_mm": 120.5,
       "moved": 0,
       "route": null,
-      "rudy_overflow_tiles": null,
-      "rudy_peak": null,
+      "rudy_overflow_tiles": 0,
+      "rudy_peak": 0.4,
       "spread_ratio": 0.8
     },
-    "moves_hash": "sha256:c543e240c3b7b0a5473e99f681f1209b6e08211434476891cbbfe9f80ac9c11c",
+    "moves_hash": "sha256:4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
     "score": {
       "by_rule": {
         "PLACE-SPREAD": [

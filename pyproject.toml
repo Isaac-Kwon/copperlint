@@ -88,5 +88,6 @@ markers = [
     "bench: performance benchmarks",
     "live: needs a running KiCad with IPC enabled",
     "interop: needs the official MCP Python SDK installed (dev only, not a dependency)",
+    "slow: runs worker processes or a full assembly (tens of seconds)",
     "sidecar: needs the program built by scripts/build_sidecar.py",
 ]

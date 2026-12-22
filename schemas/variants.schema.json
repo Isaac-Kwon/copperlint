@@ -160,7 +160,7 @@
           "additionalProperties": false
         },
         "kept": {
-          "description": "Clusters of the scope the runs left where they are, with the reason (copper: tracks hold one of its parts).",
+          "description": "Clusters of the scope the runs did not place again, with the reason (copper: tracks hold one of its parts; hand_group, invalid_plan: the plan does not let it be placed again). Parts of such a cluster that no track holds can still move a little when the loose parts are tidied.",
           "type": "array",
           "items": {
             "type": "object",
@@ -180,7 +180,7 @@
                 "by": {"type": "string"},
                 "login": {"type": "string"},
                 "at": {"type": "string"},
-                "txn": {"type": "string"},
+                "txn": {"type": "integer", "minimum": 0},
                 "state_hash_after": {"$ref": "#/$defs/hash"}
               },
               "additionalProperties": false

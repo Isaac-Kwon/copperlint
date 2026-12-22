@@ -50,7 +50,7 @@ def test_rejects() -> None:
     broken(lambda d: d["variants"][0]["strategy"].__class__ and d["variants"][0].update(strategy="side"))
     broken(
         lambda d: d.update(
-            picked={"id": "va-0000000000", "by": "u", "at": "t", "txn": "x", "state_hash_after": "h"}
+            picked={"id": "va-0000000000", "by": "u", "at": "t", "txn": 7, "state_hash_after": "h"}
         )
     )
     with pytest.raises(VariantsError):
@@ -113,3 +113,23 @@ def test_index_reference_row_and_kept_clusters() -> None:
         bad(broken)
         with pytest.raises(VariantsError):
             validate(broken)
+
+
+def test_a_picked_index_follows_the_schema_and_the_validator() -> None:
+    v = Draft202012Validator(json.loads(SCHEMA.read_text(encoding="utf-8")))
+    doc = index()
+    pick = {
+        "id": doc["variants"][0]["id"],
+        "by": "u",
+        "at": "t",
+        "txn": 7,
+        "state_hash_after": BASE["state_hash"],
+    }
+    doc["picked"] = pick
+    assert validate(doc) == "index"
+    assert not list(v.iter_errors(doc))
+    for bad in ("7", -1, 1.5, True):
+        doc["picked"] = {**pick, "txn": bad}
+        assert list(v.iter_errors(doc))
+        with pytest.raises(VariantsError):
+            validate(doc)

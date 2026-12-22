@@ -1,5 +1,5 @@
 ---
-translates: 2119e52c070e
+translates: d55233c49bd3
 ---
 
 # Variantes de placement
@@ -22,8 +22,8 @@ demander la même chose avec `run_placer` et son argument `variants`, et lire le
 Les mêmes entrées donnent les mêmes candidats : un ensemble peut être refait avec le même résultat.
 
 Pour toute la carte, chaque candidat retire tous les groupes de la carte et les replace tous, puis range les
-composants isolés. Un groupe dont des composants sont tenus par des pistes reste où il est, et l'ensemble le signale
-comme conservé. L'ensemble porte aussi la carte telle qu'elle est, comme référence de comparaison ; ce n'est pas un
+composants isolés. Un groupe dont des composants sont tenus par des pistes n'est pas replacé, et l'ensemble le signale
+comme conservé ; ses composants qu'aucune piste ne tient peuvent encore bouger un peu quand les composants isolés sont rangés. L'ensemble porte aussi la carte telle qu'elle est, comme référence de comparaison ; ce n'est pas un
 candidat et on ne peut pas la choisir.
 
 Un ensemble qui ne peut pas être créé le dit tout de suite, et aucun candidat n'est produit :
