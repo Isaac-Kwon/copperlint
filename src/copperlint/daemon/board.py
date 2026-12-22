@@ -3906,6 +3906,12 @@ class BoardSession:
                 if len(pts)
                 else None
             )
+            session_held = self._session.held() if self._session is not None else frozenset()
+            held = fp.fp_uuid in session_held and fp.key not in scope
+            # only a window login may ask for more than the default share of the grid
+            predict = int(args.get("predict_cells", _MAP_PREDICT_CELLS))
+            if is_agent(actor):
+                predict = min(predict, _MAP_PREDICT_CELLS)
             try:
                 req = MapRequest(
                     row=row,
@@ -3914,10 +3920,10 @@ class BoardSession:
                     radius_nm=int(args.get("radius_nm", 8_000_000)),
                     centre_nm=None if centre is None else (int(centre[0]), int(centre[1])),
                     exact_cells=int(args.get("exact_cells", 8)),
-                    predict_cells=int(args.get("predict_cells", _MAP_PREDICT_CELLS)),
+                    predict_cells=predict,
                     max_cells=int(args.get("max_cells", 4_225)),
                 )
-                key = self._state_hash(placement) + repr(req)
+                key = f"{self._state_hash(placement)}|{draft_hash}|{held}|{req!r}"
                 if self._map_cache is not None and self._map_cache[0] == key:
                     return {**self._map_cache[1], "session": self.sid}
                 ev = self._map_evaluator_for(placement)
@@ -3927,12 +3933,9 @@ class BoardSession:
             out: JsonDict = {"session": self.sid, **pm.body()}
             if draft_hash is not None:
                 out["draft_hash"] = draft_hash
-            session_held = self._session.held() if self._session is not None else frozenset()
-            self._map_cache = (key, out)
-            if fp.fp_uuid in session_held and fp.key not in {
-                f.key for f in static.footprints if f.fp_uuid in scope
-            }:
+            if held:
                 out["held"] = True
+            self._map_cache = (key, out)
             return out
 
         return self._call(run, AGENT_PRIORITY if is_agent(actor) else HUMAN_PRIORITY)

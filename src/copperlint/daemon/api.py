@@ -1081,7 +1081,7 @@ def _placement_map(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
         if not req.login_id:  # a draft is a person's: the bearer token may only map the board as it is
             raise ServiceError("person_only", "a hand draft needs a window login", http_status=403)
         args["actions"] = _hand_actions(doc)
-    return Response.json(_sess(s, m).placement_map(args, ACTOR))
+    return Response.json(_sess(s, m).placement_map(args, ACTOR if req.login_id else "agent:api"))
 
 
 # ---- placement variants (a person picks; reads and runs are open to the bearer) ------------------------

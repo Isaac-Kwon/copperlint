@@ -1359,7 +1359,9 @@ def t_get_placement_map(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDic
 
     s = _session(env, ms, args)
     req: JsonDict = {
-        "ref": args["ref"],
+        "ref" if args.get("ref") is not None else "id": args["ref"]
+        if args.get("ref") is not None
+        else args["id"],
         "pitch_nm": round(float(args.get("pitch_mm", 0.5)) * 1_000_000),
         "radius_nm": int(args.get("radius_mm", 8)) * 1_000_000,
         "exact_cells": int(args.get("exact_cells", 8)),
