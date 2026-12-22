@@ -16,7 +16,7 @@ from hypothesis import strategies as st  # noqa: E402
 from copperlint import _native  # noqa: E402
 from copperlint.solver.route import maze  # noqa: E402
 from copperlint.solver.route.grid import Grid  # noqa: E402
-from copperlint.solver.route.negotiate import route_grid_py  # noqa: E402
+from copperlint.solver.route.negotiate import V2_DEFAULTS, route_grid2_py, route_grid_py  # noqa: E402
 from copperlint.solver.route.obstacles import BLOCKED, RuleClass, stencils  # noqa: E402
 
 pytestmark = pytest.mark.native
@@ -106,6 +106,41 @@ def test_native_bytes_equal_the_reference(args: tuple[Any, ...]) -> None:
     got = _native.NATIVE.route_grid(*args)
     assert got == want
     assert maze.route_grid(*args) == want
+
+
+@st.composite
+def kernel_input2(draw: st.DrawFn) -> tuple[Any, ...]:
+    """A v1 input with the 32 words of a v2 call: random shares and a bounded or unlimited budget, LNS off."""
+    args = draw(kernel_input())
+    shares = [draw(st.sampled_from([0, 1, 300, 500, 600, 800, 1000])) for _ in range(3)]
+    params = np.array([*args[-1], 2, *shares, *V2_DEFAULTS[4:]], dtype=np.int64)
+    return (*args[:-1], params, np.zeros(0, dtype=np.int64))
+
+
+@settings(deadline=None, max_examples=200, derandomize=True)
+@given(kernel_input2())
+def test_v2_two_hundred_grids(args: tuple[Any, ...]) -> None:
+    """Format 2 bytes: native == Python reference (shares, units per stage, key, per-net part)."""
+    want = route_grid2_py(*args)
+    assert want is not None
+    assert _native.NATIVE.route_grid2(*args) == want
+    assert maze.route_grid2(*args) == want
+    words = np.frombuffer(want, dtype=np.int64)
+    assert sum(words[6:9]) == words[2]
+
+
+@settings(deadline=None, max_examples=100, derandomize=True)
+@given(kernel_input())
+def test_v2_with_full_shares_is_v1(args: tuple[Any, ...]) -> None:
+    """Shares of 1000 and no aux: the v2 per-net part is the v1 stream, bounded budgets included."""
+    one = route_grid_py(*args)
+    assert one is not None
+    v2_params = np.array([*args[-1], *V2_DEFAULTS], dtype=np.int64)
+    call = (*args[:-1], v2_params, np.zeros(0, dtype=np.int64))
+    two = route_grid2_py(*call)  # pyright: ignore[reportCallIssue]
+    assert two is not None
+    assert two[8 * 21 :] == one[8 * 5 :]
+    assert _native.NATIVE.route_grid(*args) == one
 
 
 @settings(deadline=None, max_examples=200, derandomize=True)

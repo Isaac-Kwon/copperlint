@@ -42,6 +42,11 @@ class RouteOptions:
     """Recorded only; it has no effect on the result."""
     budget: int = 0
     """Expansions for the whole run; 0 is no cap."""
+    units: int = 0
+    """The same budget under its v2 name (work units, staged); ``budget`` wins when both are set."""
+    shares: Mapping[str, int] = field(default_factory=lambda: {})
+    """Stage -> share of the units left, in thousandths, over ``budget.SHARES`` (keys: negotiate, legal,
+    ripup, retry, joins)."""
     pitch: int = 0
     iterations: int = 0
     via_cost: int = 0
@@ -289,7 +294,7 @@ def make_plan(
         pitch,
         options.iterations or int(params.get("iterations", 0)),
         options.via_cost or int(params.get("via_cost", 0)),
-        options.budget or int(params.get("budget", 0)),
+        options.budget or options.units or int(params.get("budget", 0)),
         tuple(notes),
         planes,
         mm_to_nm(fan_mm) if isinstance(fan_mm := params.get("fanout_max_mm"), int | float) else 0,
