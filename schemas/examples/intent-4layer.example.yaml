@@ -1,0 +1,16 @@
+schema: copperlint/intent@0
+project:
+  name: sensor_node_4l
+  layers: {preferred: 4, allow_upgrade: false}
+approval_policy: {ref: "builtin:none"}
+
+routing:                         # 4-layer board: inner planes and fanout vias
+  - id: planes4l
+    scope: {nets: all, exclude_nets: [NC_TEST]}
+    layers: [F.Cu, B.Cu]
+    planes:                      # approved planes bind; one layer, one net
+      - {layer: In1.Cu, net: GND, role: ground, reason: "solid ground reference under the top layer"}
+      - {layer: In2.Cu, net: +3V3, role: power, reason: "one rail on the power plane"}
+    params: {fanout_max_mm: 1.5, iterations: 30}
+    provenance: {by: human}
+    status: approved
