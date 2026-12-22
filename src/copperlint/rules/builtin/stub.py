@@ -33,6 +33,7 @@ from copperlint.rules.base import (
 from copperlint.rules.builtin import _paths as pp
 from copperlint.rules.builtin._hs_scope import hs_scope
 from copperlint.rules.builtin._prox import fmt_mm
+from copperlint.rules.builtin._signal import SCOPE_MAX_RISE_PARAM
 from copperlint.rules.params import net_key, with_overrides
 from copperlint.rules.registry import REGISTRY
 
@@ -68,6 +69,7 @@ PARAMS: Mapping[str, Param] = {
     "pad_exempt_mm": Param(
         0.5, "mm", "provisional default: a pad this close to the trunk is in line, not a stub", minimum=0.0
     ),
+    "scope_max_rise_ps": SCOPE_MAX_RISE_PARAM,
 }
 
 
@@ -89,8 +91,8 @@ def _evaluate(
     static: BoardStatic, placement: Placement, routing: Routing, intent: Mapping[str, Any], ctx: RuleContext
 ) -> tuple[list[Violation], list[_Checked], int]:
     model = pp.copper_of(ctx, static, placement, routing)
-    scope = hs_scope(static, intent, ctx)
     ctx = with_overrides(ctx, static, intent, PARAMS)
+    scope = hs_scope(static, intent, ctx, float(ctx.param("scope_max_rise_ps", PARAMS)))
     exempt = mm_to_nm(float(ctx.param("pad_exempt_mm", PARAMS)))
     loops = int(ctx.param("report_loops", PARAMS)) != 0
     found: list[Violation] = []
@@ -202,7 +204,7 @@ class Stub:
     id = RULE_ID
     holds_routing = True  # delta_cost holds copper-dependent findings at their start value
     tier: Tier = "SOFT"
-    version = 1
+    version = 2
     default_priority: Priority | None = Priority.P2
     params: Mapping[str, Param] = PARAMS
     needs: frozenset[str] = frozenset({"tracks"})

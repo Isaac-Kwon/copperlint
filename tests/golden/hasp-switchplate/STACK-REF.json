@@ -26,13 +26,17 @@
       "scope": {
         "source": "provisional default: controlled = nets of an approved net class with an impedance target or the kind high_speed; classified = also the fast-signal, pair and clock nets RET-VIA judges",
         "value": "controlled"
+      },
+      "scope_max_rise_ps": {
+        "source": "heuristic: a net whose approved net_signals record gives an edge of at most this many ps is judged as a fast net, besides the nets the classes, pairs and names already pick (the medium bound of the speed rank); nets with no record keep their scope",
+        "value": 10000
       }
     },
     "priority": "P2",
     "reason": "no approved net class sets an impedance target or kind high_speed",
     "status": "not_applicable",
     "tier": "SOFT",
-    "version": 1,
+    "version": 2,
     "weight": 3.0
   },
   "violations": []
