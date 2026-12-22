@@ -1,5 +1,5 @@
 ---
-translates: ced4f74ffe3e
+translates: 5ac2390f5937
 ---
 
 # Design intent
@@ -93,7 +93,7 @@ sono mai stimati; una vittima che non li ha è considerata intollerante. Il cont
 predefiniti approssimativi per categoria, marcati `heuristic`; una persona li approva come ogni altra voce, e solo i
 record approvati vengono letti. Un record che contraddice una classe di net è un avviso del controllo dell'intento (`signal-class-conflict`): una vittima su un net `clock` o `high_speed`, oppure un aggressore con un fronte di 10 ns (10000 ps) o più veloce su un net `analog` o `sensitive`.
 
-I record approvati sono letti dalle regole di lint. Un record con un fronte pari o inferiore al limite di ambito (`scope_max_rise_ps`, 10 ns di default) porta il suo net nell'ambito delle regole ad alta velocità e di percorso di ritorno (`HS-BEND`, `RET-PATH`, `RET-VIA`, `STACK-REF`). Un record di vittima intollerante, o sensibile, decide quali esecuzioni di `MS-CLK-ADC`, `MS-DIG-AWAY` e `NOISE-3W` sono elencate come bisognose di simulazione. I record fissano anche l'ordine di velocità dei net usato da `ROUTE-DETOUR`. Approvare un record può quindi cambiare il rapporto di lint, non solo l'hash dell'intento.
+I record approvati sono letti dalle regole di lint. Un record con un fronte pari o inferiore al limite di ambito (`scope_max_rise_ps`, 10 ns di default) porta il suo net nell'ambito delle regole ad alta velocità e di percorso di ritorno (`HS-BEND`, `RET-PATH`, `RET-VIA`, `STACK-REF`, `STUB`). Un record di vittima intollerante (ruolo `victim` o `both` senza `noise_tolerance_uv` da datasheet) fa elencare come bisognosi di simulazione anche i tratti di `MS-CLK-ADC`, `MS-DIG-AWAY` e `NOISE-3W` sul suo net che raggiungono `sim_margin_ratio` del limite, oltre ai tratti vicini al limite. I record fissano anche l'ordine di velocità dei net usato da `ROUTE-DETOUR`. Approvare un record può quindi cambiare il rapporto di lint, non solo l'hash dell'intento.
 
 ## Altre sezioni
 

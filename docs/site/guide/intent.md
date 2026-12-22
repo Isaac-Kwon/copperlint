@@ -98,8 +98,10 @@ or `high_speed` net, or an aggressor with an edge of 10 ns (10000 ps) or faster 
 
 Approved records are read by the lint rules. A record with an edge at or below the scope limit (`scope_max_rise_ps`,
 default 10 ns) brings its net into the scope of the high-speed and return-path rules (`HS-BEND`, `RET-PATH`, `RET-VIA`,
-`STACK-REF`). A victim record that is intolerant, or a sensitive one, decides which `MS-CLK-ADC`, `MS-DIG-AWAY` and
-`NOISE-3W` runs are listed as needing simulation. The records also set the net speed order that `ROUTE-DETOUR` uses.
+`STACK-REF`, `STUB`). A victim record that is intolerant (role `victim` or `both` with no datasheet
+`noise_tolerance_uv`) also has the `MS-CLK-ADC`, `MS-DIG-AWAY` and `NOISE-3W` runs on its net that reach
+`sim_margin_ratio` of the allowance listed as needing simulation, besides the runs close to the allowance. The
+records also set the net speed order that `ROUTE-DETOUR` uses.
 Approving a record can therefore change the lint report as well as the intent hash.
 
 ## Other sections

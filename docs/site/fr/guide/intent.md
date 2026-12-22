@@ -1,5 +1,5 @@
 ---
-translates: ced4f74ffe3e
+translates: 5ac2390f5937
 ---
 
 # Intention de conception
@@ -94,7 +94,7 @@ intolérante. Le contrôle d'intention signale comme erreurs une `basis` manquan
 marquées `heuristic` ; une personne les approuve comme toute autre entrée, et seuls les enregistrements approuvés sont
 lus. Un enregistrement qui contredit une classe de net est un avertissement du contrôle d'intention (`signal-class-conflict`) : une victime sur un net `clock` ou `high_speed`, ou un agresseur dont le front est de 10 ns (10000 ps) ou plus rapide sur un net `analog` ou `sensitive`.
 
-Les enregistrements approuvés sont lus par les règles de lint. Un enregistrement dont le front est inférieur ou égal à la limite de périmètre (`scope_max_rise_ps`, 10 ns par défaut) fait entrer son net dans le périmètre des règles haute vitesse et de chemin de retour (`HS-BEND`, `RET-PATH`, `RET-VIA`, `STACK-REF`). Un enregistrement de victime intolérante, ou sensible, décide quelles exécutions de `MS-CLK-ADC`, `MS-DIG-AWAY` et `NOISE-3W` sont listées comme nécessitant une simulation. Les enregistrements fixent aussi l'ordre de vitesse des nets que `ROUTE-DETOUR` utilise. Approuver un enregistrement peut donc modifier le rapport de lint, et pas seulement le hachage de l'intention.
+Les enregistrements approuvés sont lus par les règles de lint. Un enregistrement dont le front est inférieur ou égal à la limite de périmètre (`scope_max_rise_ps`, 10 ns par défaut) fait entrer son net dans le périmètre des règles haute vitesse et de chemin de retour (`HS-BEND`, `RET-PATH`, `RET-VIA`, `STACK-REF`, `STUB`). Un enregistrement de victime intolérante (rôle `victim` ou `both` sans `noise_tolerance_uv` de fiche technique) fait aussi lister comme nécessitant une simulation les tronçons de `MS-CLK-ADC`, `MS-DIG-AWAY` et `NOISE-3W` sur son net qui atteignent `sim_margin_ratio` de la tolérance, en plus des tronçons proches de la tolérance. Les enregistrements fixent aussi l'ordre de vitesse des nets que `ROUTE-DETOUR` utilise. Approuver un enregistrement peut donc modifier le rapport de lint, et pas seulement le hachage de l'intention.
 
 ## Autres sections
 

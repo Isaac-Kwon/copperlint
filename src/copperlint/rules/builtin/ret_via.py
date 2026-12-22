@@ -74,9 +74,8 @@ PARAMS: Mapping[str, Param] = {
         "classified",
         "text",
         "provisional default: classified = nets of an approved class of kind high_speed or clock, nets with "
-        "a "
-        "fast-signal name (clock, SPI, converter, USB, Ethernet, MIPI, SD/QSPI, LVDS, HDMI, PCIe, SATA), and "
-        "differential pair candidates where one net has a fast name or class; nets the intent marks "
+        "a fast-signal name (clock, SPI, converter, USB, Ethernet, MIPI, SD/QSPI, LVDS, HDMI, PCIe, SATA), "
+        "and differential pair candidates where one net has a fast name or class; nets the intent marks "
         "as slow analog are skipped unless a class opts them in; all_signals adds every signal net",
         choices=("classified", "all_signals"),
     ),

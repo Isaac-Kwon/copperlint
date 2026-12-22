@@ -1,8 +1,10 @@
 """RET-PATH: a fast signal runs over a hole, split or slot in its reference plane.
 
-Scope nets are the ones classed high-speed, clock or sensitive (intent net classes) plus differential pair
-candidates and crystal nets from the facts, plus nets an approved ``net_signals`` record gives an edge of at
-most ``scope_max_rise_ps``; plane nets are never in scope. A track piece on layer L is judged
+Scope nets are the nets of an approved intent net class of kind ``high_speed``, ``clock`` or ``sensitive``,
+every differential pair candidate and the crystal nets from the facts (the nets of a crystal's pads that
+reach another pad, ground excluded, and its clock pins), plus nets an approved ``net_signals`` record gives
+an edge of at most ``scope_max_rise_ps``; plane nets are never in scope. Unlike RET-VIA, no net is picked by
+its name and analog nets are not left out. A track piece on layer L is judged
 against the adjacent copper layers that qualify as a reference (plane copper over at least a share of the
 board, a known fill). A point counts as referenced when any qualifying adjacent layer has plane copper under
 it. Uncovered stretches ("void runs") are joined along a track path, classified by the plane copper at their
@@ -78,8 +80,9 @@ PARAMS: Mapping[str, Param] = {
     "scope": Param(
         "classified",
         "text",
-        "provisional default: classified = nets of kind high-speed, clock or sensitive, differential pair "
-        "candidates and crystal nets; all_signals adds every signal net",
+        "provisional default: classified = nets of an approved class of kind high_speed, clock or "
+        "sensitive, every differential pair candidate and the crystal nets (crystal pads and clock pins); "
+        "no net is picked by its name (unlike RET-VIA); all_signals adds every signal net",
         choices=("classified", "all_signals"),
     ),
     "scope_max_rise_ps": SCOPE_MAX_RISE_PARAM,

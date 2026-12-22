@@ -1,5 +1,5 @@
 ---
-translates: ced4f74ffe3e
+translates: 5ac2390f5937
 ---
 
 # Design Intent
@@ -96,7 +96,7 @@ Datenblatt und werden nie geschätzt; ein Victim ohne sie gilt als nicht toleran
 groben Standardwerten je Kategorie vor, die als `heuristic` markiert sind; eine Person genehmigt sie wie jeden anderen
 Eintrag, und nur genehmigte Einträge werden gelesen. Ein Eintrag, der einer Netzklasse widerspricht, ist in der Intent-Prüfung eine Warnung (`signal-class-conflict`): ein Victim an einem `clock`- oder `high_speed`-Netz oder ein Aggressor mit einer Flanke von 10 ns (10000 ps) oder schneller an einem `analog`- oder `sensitive`-Netz.
 
-Genehmigte Einträge werden von den Lint-Regeln gelesen. Ein Eintrag mit einer Flanke bis zur Bereichsgrenze (`scope_max_rise_ps`, Standard 10 ns) nimmt sein Netz in den Geltungsbereich der Hochgeschwindigkeits- und Rückweg-Regeln auf (`HS-BEND`, `RET-PATH`, `RET-VIA`, `STACK-REF`). Ein Victim-Eintrag, der nicht tolerant oder empfindlich ist, entscheidet, welche Läufe von `MS-CLK-ADC`, `MS-DIG-AWAY` und `NOISE-3W` als simulationsbedürftig aufgelistet werden. Die Einträge legen außerdem die Geschwindigkeitsreihenfolge der Netze fest, die `ROUTE-DETOUR` verwendet. Das Genehmigen eines Eintrags kann also den Lint-Bericht ändern, nicht nur den Intent-Hash.
+Genehmigte Einträge werden von den Lint-Regeln gelesen. Ein Eintrag mit einer Flanke bis zur Bereichsgrenze (`scope_max_rise_ps`, Standard 10 ns) nimmt sein Netz in den Geltungsbereich der Hochgeschwindigkeits- und Rückweg-Regeln auf (`HS-BEND`, `RET-PATH`, `RET-VIA`, `STACK-REF`, `STUB`). Ein nicht toleranter Victim-Eintrag (Rolle `victim` oder `both` ohne `noise_tolerance_uv` aus dem Datenblatt) lässt außerdem die Abschnitte von `MS-CLK-ADC`, `MS-DIG-AWAY` und `NOISE-3W` an seinem Netz, die `sim_margin_ratio` des Grenzwerts erreichen, als simulationsbedürftig auflisten, neben den Abschnitten nahe am Grenzwert. Die Einträge legen außerdem die Geschwindigkeitsreihenfolge der Netze fest, die `ROUTE-DETOUR` verwendet. Das Genehmigen eines Eintrags kann also den Lint-Bericht ändern, nicht nur den Intent-Hash.
 
 ## Weitere Abschnitte
 
