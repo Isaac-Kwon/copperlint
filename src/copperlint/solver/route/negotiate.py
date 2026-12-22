@@ -23,12 +23,11 @@ factor pay ``pres`` as without the section, the others less), and a net whose fa
 
 * negotiation under walls has a stop rule. The plateau is the set of cells overused in every iteration since
   the overused count last fell. After ``YIELD_STALL`` iterations without a smaller count, of the walled nets
-  that have not given way and whose centre line holds a plateau cell on or next to (4-neighbour, same layer;
-  every track layer for a via cell) a cell walled for the net, the one with the largest factor gives way (on
-  a tie the last in the order: the plan puts critical tiers and short nets first), its walls becoming prices
-  for the rest of the call, and the count starts again. With no such net: when every overused cell lies on
-  the centre line of a walled net that never gives way and no net that gave way holds one, negotiation
-  stops (the legal pass settles the rest); otherwise it runs on;
+  that have not given way and whose own route holds a plateau cell, the one with the largest factor gives
+  way (on a tie the last in the order: the plan puts critical tiers and short nets first), its walls
+  becoming prices for the rest of the call, and the count starts again. With no such net: when every
+  overused cell lies on the centre line of a walled net that never gives way and no net that gave way
+  holds one, negotiation stops (the legal pass settles the rest); otherwise it runs on;
 * the rip-up rounds route the nets that never give way before the failed nets that may;
 * the large-neighbourhood search serves the open net with the smaller factor first (plan order among equal
   factors), and among nets with equal shared cells rips the one with the larger factor first.
@@ -198,7 +197,6 @@ YIELD_KEEPS: Final = 1000
 """A net whose factor is below this is last in the yield order: it never gives its wall away."""
 YIELD_STALL: Final = 3
 """Heuristic: negotiation iterations without a smaller overused set before a walled net on it gives way."""
-_NEIGHBOURS: Final = ((1, 0), (-1, 0), (0, 1), (0, -1))
 _MAX_ZONES: Final = 16
 _MAX_FACTOR: Final = 1 << 24
 PAIR_CAP: Final = 1 << 48
@@ -671,20 +669,6 @@ def _route(
     results: list[list[_Conn]] = [[] for _ in range(n_nets)]
     prints: list[tuple[Ints, Ints] | None] = [None] * n_nets
 
-    def touches(net: int, c: int) -> bool:
-        """The cell ``c`` (layer * n + cell, the via plane for a via) or a 4-neighbour on its layer (every
-        track layer for a via) is walled for ``net``."""
-        zq = queries[net]
-        assert zq is not None
-        layer, cell = divmod(c, n)
-        y0, x0 = divmod(cell, nx)
-        near = [cell] + [
-            (y0 + dy) * nx + x0 + dx for dx, dy in _NEIGHBOURS if 0 <= x0 + dx < nx and 0 <= y0 + dy < ny
-        ]
-        return any(
-            zq.walled(li, c2, li * n + c2) for li in (range(nl) if layer == nl else (layer,)) for c2 in near
-        )
-
     def give_way(over: set[int], plateau: set[int], y: list[int]) -> bool | None:
         """See the module docstring (the stop rule): True, a net gave way; False, negotiation stops; None,
         it runs on."""
@@ -707,7 +691,7 @@ def _route(
             if y[net] < YIELD_KEEPS:
                 covered.update(held)
                 continue
-            if (pick < 0 or y[net] >= y[pick]) and any(c in plateau and touches(net, c) for c in held):
+            if (pick < 0 or y[net] >= y[pick]) and any(c in plateau for c in held):
                 pick = net
         if pick >= 0:
             lifted.add(pick)

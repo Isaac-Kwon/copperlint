@@ -17,6 +17,8 @@ MAX_FACTOR: Final = 1 << 24
 """The kernel's bound for a cost factor (``route.rs``)."""
 YIELD_ORDERS: Final = ("analog_first", "faster", "slower", "off")
 DEFAULT_YIELD: Final = "analog_first"
+COMMIT_ORDERS: Final = ("plan", "quiet_first")
+DEFAULT_COMMIT_ORDER: Final = "plan"
 MAX_SPEED_RANK: Final = 3
 
 
@@ -28,6 +30,7 @@ class ZoneParams:
     wall_min_speed: int = 0
     yield_by_speed: str = DEFAULT_YIELD
     zone_mult: int = DEFAULT_ZONE_MULT
+    commit_order: str = DEFAULT_COMMIT_ORDER
 
 
 def _is_int(v: object) -> bool:
@@ -39,7 +42,9 @@ def read_zone_params(params: Mapping[str, Any]) -> tuple[ZoneParams, tuple[str, 
 
     ``zone_mode`` is ``off`` / ``cost`` / ``wall``; ``zone_wall_min_speed`` an int 0..3 (foreign nets of a
     lower speed rank get a price, not a wall; 0 walls every foreign net); ``yield_by_speed`` one of
-    ``analog_first`` / ``faster`` / ``slower`` / ``off``; ``zone_mult`` an int 0..2^24.
+    ``analog_first`` / ``faster`` / ``slower`` / ``off``; ``zone_mult`` an int 0..2^24;
+    ``yield_commit_order`` ``plan`` (default: the plan order inside each tier) or ``quiet_first`` (the nets
+    that never give way first inside each tier).
     """
     fields: dict[str, object] = {}
     errors: list[str] = []
@@ -67,6 +72,12 @@ def read_zone_params(params: Mapping[str, Any]) -> tuple[ZoneParams, tuple[str, 
             fields["zone_mult"] = int(mult)
         else:
             errors.append(f"zone_mult must be an integer 0..{MAX_FACTOR}, got {mult!r}")
+    commit = params.get("yield_commit_order")
+    if commit is not None:
+        if commit in COMMIT_ORDERS:
+            fields["commit_order"] = commit
+        else:
+            errors.append(f"yield_commit_order must be one of {', '.join(COMMIT_ORDERS)}, got {commit!r}")
     return ZoneParams(**fields), tuple(errors)  # type: ignore[arg-type]
 
 

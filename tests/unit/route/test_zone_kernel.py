@@ -508,13 +508,27 @@ def test_a_net_that_never_gives_way_does_not_stop_negotiation_while_other_overus
 
 
 @pytest.mark.parametrize("kernel", KERNELS)
-def test_a_walled_net_whose_overuse_is_away_from_its_wall_does_not_give_way(kernel: Kernel) -> None:
+def test_a_walled_net_whose_route_holds_a_stalled_cell_gives_way_wherever_its_wall_is(kernel: Kernel) -> None:
     """Net 2 (factor 2000) is walled from a zone in a corner far from the one cell it must share with net 3:
-    giving its wall away would not help, so it keeps it and negotiation runs on to the cap."""
+    its own route holds that cell, so it gives way; nothing improves, and with a net that gave way still on
+    the overuse negotiation runs on to the cap."""
     args = _crossing_below(3)
     masks = [[0, 0, 0, 0, 0], [0, 0, 0, 0, 0], [1, 0, 0, 0, 0], [0, 0, 0, 0, 0]]
     zone = zone_section(2, [(0, 1)], [], PART, masks)
     out = call(kernel, args, [*zone, *yield_section([1000, 1000, 2000, 1000])])
     assert out is not None
-    assert yielded(out) == [], "the shared cell does not touch its wall"
+    assert yielded(out) == [2], "its route holds the stalled cell"
+    assert out[1] == 30
+
+
+@pytest.mark.parametrize("kernel", KERNELS)
+def test_a_walled_net_whose_route_holds_no_overused_cell_does_not_give_way(kernel: Kernel) -> None:
+    """Net 0 (the largest factor) is walled off its row and routes clear of the cell nets 2 and 3 must share:
+    it keeps its wall, the unwalled pair is not the walls' overuse, and negotiation runs on to the cap."""
+    args = _crossing_below(3)
+    masks = [[1, 0, 0, 0, 0], [0, 0, 0, 0, 0], [0, 0, 0, 0, 0], [0, 0, 0, 0, 0]]
+    zone = zone_section(2, CONTESTED_ZONE, [], PART, masks)
+    out = call(kernel, args, [*zone, *yield_section([2000, 1000, 1000, 1000])])
+    assert out is not None
+    assert yielded(out) == []
     assert out[1] == 30

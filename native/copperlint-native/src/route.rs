@@ -1216,25 +1216,6 @@ impl<'a> Router<'a> {
         self.yields.map_or(self.pres, |y| self.pres * y[net] / self.top)
     }
 
-    /// The cell `c` (`layer * n + cell`, the via plane for a via) or a 4-neighbour on its layer (every track
-    /// layer for a via) is walled for `net`.
-    fn touches(&self, z: &Zones, net: usize, c: usize) -> bool {
-        let (nx, ny, nl) = (self.input.nx, self.input.ny, self.input.nl);
-        let n = nx * ny;
-        let (layer, cell) = (c / n, c % n);
-        let (x0, y0) = ((cell % nx) as i64, (cell / nx) as i64);
-        let q = ZoneQ::of(z, net, &self.exempt[net]);
-        let mut near = vec![cell];
-        for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
-            let (x, y) = (x0 + dx, y0 + dy);
-            if x >= 0 && x < nx as i64 && y >= 0 && y < ny as i64 {
-                near.push(y as usize * nx + x as usize);
-            }
-        }
-        let mut layers = if layer == nl { 0..nl } else { layer..layer + 1 };
-        layers.any(|l| near.iter().any(|&c2| q.walled(l, c2, (l * n + c2) as u32)))
-    }
-
     fn offsets(&self, family: usize, a: usize, b: usize, d: u8) -> &'a [i32] {
         let nk = self.input.nk;
         let at = (((family * nk + a) * nk + b) * 9 + usize::from(d)) * 2;
@@ -1470,8 +1451,8 @@ impl<'a> Router<'a> {
     }
 
     /// When negotiation has stalled (see the Python reference's module text): among the walled nets that have
-    /// not given way and hold a cell of the `plateau` (sorted; the cells overused in every iteration since the
-    /// count last fell) that is on or next to a cell walled for them, the one with the largest factor gives way
+    /// not given way and whose own route holds a cell of the `plateau` (sorted; the cells overused in every
+    /// iteration since the count last fell), the one with the largest factor gives way
     /// (on a tie the last in the input order): its walls become prices for the rest of the call
     /// (`Some(true)`). With none: `Some(false)` when every overused cell lies on the centre line of a walled net
     /// that never gives way and no net that gave way holds one, so negotiation stops; `None` otherwise, it runs
@@ -1504,7 +1485,7 @@ impl<'a> Router<'a> {
                 continue;
             }
             if pick.is_none_or(|p| y[net] >= y[p])
-                && held.iter().any(|&c| plateau.binary_search(&c).is_ok() && self.touches(z, net, c))
+                && held.iter().any(|&c| plateau.binary_search(&c).is_ok())
             {
                 pick = Some(net);
             }

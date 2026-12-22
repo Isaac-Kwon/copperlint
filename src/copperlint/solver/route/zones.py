@@ -44,8 +44,8 @@ order: 2000, 1500, 1000, 500 (heuristic). ``analog_first`` (default) puts slow, 
 then quiet ones (analog, reference, guard, crystal, ground, power); ``faster`` fast, medium, slow, quiet;
 ``slower`` quiet, slow, medium, fast; ``off`` gives no factor. ``ZonePlan.yield_section`` is the
 ``NET_YIELD`` payload (tag 5); only a call that carries zones carries it. A factor below ``YIELD_KEEPS``
-(the last in the order, 500) never gives its wall away, and :func:`quiet_first` puts such nets first in
-their plan tier.
+(the last in the order, 500) never gives its wall away. Inside a plan tier the commit order stays the
+plan's unless ``yield_commit_order`` is ``quiet_first`` (:func:`quiet_first` then puts such nets first).
 
 Core purity: this module imports no KiCad, network or file-writing code. Unknowns of the rules it reads go
 to throw-away contexts and come back as notes, once, so they do not pile up in a caller's report.
@@ -191,6 +191,9 @@ class ZonePlan:
     sources: tuple[str, ...] = ()
     """Per net (in ``nets`` order) why it has that rank (``_signal.speed_source``'s words, ``crystal:<ref>``,
     or ``given`` for a rank the caller passed); empty when the order is ``off``."""
+    commit_order: str = "plan"
+    """``plan`` (the plan order inside each tier) or ``quiet_first`` (with factors, the nets that never give
+    way first inside each tier)."""
 
     def payload(self, indices: Sequence[int] | None = None) -> list[int]:
         """The words of the ``ZONES`` section: ``[n_zones, mode, zone_mult, pitch_nm, per zone ..., per net
@@ -310,6 +313,7 @@ class ZonePlan:
             "mode": self.mode,
             "zone_mult": self.zone_mult,
             "yield_by_speed": self.yield_by_speed,
+            "yield_commit_order": self.commit_order,
             "zones": [
                 {
                     "id": z.id,
@@ -863,6 +867,7 @@ def build_zones(
         tuple(yield_permille(order, r) for r, _ in yrank),
         tuple(r for r, _ in yrank),
         tuple(src for _, src in yrank),
+        zp.commit_order,
     )
 
 

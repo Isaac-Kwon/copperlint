@@ -14,6 +14,7 @@ from part_ad_support import entry, mixed_board
 from routed_board_builder import stackup
 from soft_board_builder import MM, Part, build, rect, simple_facts
 
+import copperlint.solver.route as route_module
 from copperlint.core.model import Outline, Routing
 from copperlint.routing import partition_zones_json
 from copperlint.solver.route import RouteOptions, RouteResult, maze, route_board
@@ -217,6 +218,40 @@ def test_in_a_gap_both_walled_nets_need_the_yield_order_says_who_gives_way() -> 
         assert r.partition_zones is not None and r.partition_zones.summary()["yield_by_speed"] == order
         assert sum(r.units.values()) < spent
     assert _route_gap("analog_first").relaxed == _route_gap("analog_first").relaxed
+
+
+def test_the_commit_order_stays_the_plans_unless_quiet_first_is_asked_for(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """By default the nets keep their plan order inside each tier; the intent's ``yield_commit_order:
+    quiet_first`` reorders them (and the summary names the order used)."""
+    asked: list[int] = []
+    original = route_module.quiet_first
+
+    def spy(tiers: Any, factors: Any) -> list[int]:
+        asked.append(len(tiers))
+        return original(tiers, factors)
+
+    monkeypatch.setattr(route_module, "quiet_first", spy)
+    static, pl, intent = _gap_board()
+    static = replace(static, stackup=stackup(("F.Cu", "B.Cu")))
+    pl = replace(pl, outline=Outline(rect(20 * MM, 20 * MM)))
+    options = RouteOptions(zones="wall", yield_by_speed="analog_first", layers=("F.Cu",))
+    for commit, calls in (("plan", 0), ("quiet_first", 1)):
+        asked.clear()
+        entry = {"id": "R", "status": "approved", "scope": {"nets": "all"}}
+        doc = {**intent, "routing": [{**entry, "params": {"yield_commit_order": commit}}]}
+        r = route_board(
+            static, pl, Routing((), (), (), ()), doc, {}, simple_facts(static), WireRules(), options
+        )
+        assert len(asked) == calls, commit
+        assert r.partition_zones is not None and r.partition_zones.summary()["yield_commit_order"] == commit
+    asked.clear()
+    r = route_board(
+        static, pl, Routing((), (), (), ()), intent, {}, simple_facts(static), WireRules(), options
+    )
+    assert asked == [] and r.partition_zones is not None
+    assert r.partition_zones.summary()["yield_commit_order"] == "plan"
 
 
 def test_the_result_names_the_rank_factor_and_source_of_each_relaxed_net() -> None:

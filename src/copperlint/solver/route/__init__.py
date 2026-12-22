@@ -8,10 +8,10 @@ Partition zones (``RouteOptions.zones`` or the intent's ``zone_mode``; off by de
 of the analog / digital partitions and the converter bodies the lint judges (``zones.build_zones``, with the
 lint engine's rules, weights and overrides). Off, or with no zone to build, the kernel calls and the result
 are as before. With a zone built, the yield order (``RouteOptions.yield_by_speed`` or the intent's
-``yield_by_speed``, default ``analog_first``) gives every net a factor: inside a plan tier the nets that never
-give way are routed and committed first (the others keep their plan order), the kernel calls carry the
-factors (``NET_YIELD``), and a walled net that keeps an open connection is routed once more without its
-zones.
+``yield_by_speed``, default ``analog_first``) gives every net a factor: the kernel calls carry the factors
+(``NET_YIELD``), and a walled net that keeps an open connection is routed once more without its zones. The
+commit order stays the plan's; with the intent's ``yield_commit_order: quiet_first`` the nets that never give
+way are routed and committed first inside their plan tier.
 """
 
 from __future__ import annotations
@@ -463,9 +463,9 @@ def _prepare(
             ruleset,
             zone_notes,
         )
-    if zone_plan is not None and zone_plan.yields:
-        # inside a plan tier the nets that never give way go first, the rest keep their plan order (routing
-        # order, kernel order, commit order)
+    if zone_plan is not None and zone_plan.yields and zone_plan.commit_order == "quiet_first":
+        # asked for: inside a plan tier the nets that never give way go first, the rest keep their plan order
+        # (routing order, kernel order, commit order)
         factor = dict(zip((nz.net for nz in zone_plan.nets), zone_plan.yields, strict=True))
         at = quiet_first([n.tier for n in plan.nets], [factor[n.name] for n in plan.nets])
         ordered = [plan.nets[i] for i in at]

@@ -156,14 +156,22 @@ def test_the_gate_band_cannot_be_jumped_by_a_king_move() -> None:
 def test_zone_params_defaults_and_values() -> None:
     assert read_zone_params({}) == (ZoneParams(), ())
     assert ZoneParams().mode == "off" and ZoneParams().zone_mult == DEFAULT_ZONE_MULT
+    assert ZoneParams().commit_order == "plan"
     zp, errors = read_zone_params(
-        {"zone_mode": "wall", "zone_wall_min_speed": 2, "yield_by_speed": "slower", "zone_mult": 4000}
+        {
+            "zone_mode": "wall",
+            "zone_wall_min_speed": 2,
+            "yield_by_speed": "slower",
+            "zone_mult": 4000,
+            "yield_commit_order": "quiet_first",
+        }
     )
-    assert (zp.mode, zp.wall_min_speed, zp.yield_by_speed, zp.zone_mult) == (
+    assert (zp.mode, zp.wall_min_speed, zp.yield_by_speed, zp.zone_mult, zp.commit_order) == (
         "wall",
         2,
         "slower",
         4000,
+        "quiet_first",
     ) and not errors
 
 
@@ -177,6 +185,7 @@ def test_zone_params_defaults_and_values() -> None:
         {"zone_mult": -1},
         {"zone_mult": 1 << 25},
         {"zone_mult": 1.5},
+        {"yield_commit_order": "factor"},
     ],
 )
 def test_bad_zone_params_are_reported_and_keep_their_default(bad: dict[str, Any]) -> None:
