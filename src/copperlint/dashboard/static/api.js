@@ -87,6 +87,7 @@ export function createApi({ fetchImpl = (...a) => fetch(...a), getCsrf = () => n
     handDone: (sid, body) => call("POST", `${S(sid)}/hand/done`, body),
     handState: (sid, body) => call("POST", `${S(sid)}/hand/state`, body),
     handSuggest: (sid, body) => call("POST", `${S(sid)}/hand/suggest`, body),
+    placementMap: (sid, body) => call("POST", `${S(sid)}/placement-map`, body),
     drc: (sid) => call("POST", `${S(sid)}/drc`),
     flow: (sid) => call("GET", `${S(sid)}/flow`),
     flowSkip: (sid, stage, skip, by, note) => call("POST", `${S(sid)}/flow/skip`, skip ? { stage, skip, by, note: note || "" } : { stage, skip }),

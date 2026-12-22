@@ -343,3 +343,18 @@ table.why-table td { vertical-align: top; overflow-wrap: anywhere; }
 .capture-rows { list-style: none; margin: 4px 0; padding: 0; }
 .capture-row { padding: 3px 0; border-bottom: 1px solid var(--border); }
 .capture-name { margin: 4px 0; display: flex; gap: 6px; align-items: baseline; }
+
+/* placement colour map: read only layer under the hit boxes, legend bar at the bottom of the picture */
+#pic-map { position: absolute; left: 0; top: 0; pointer-events: none; }
+#pic-map .pm-hatch-line { stroke: var(--muted); }
+#pic-map .pm-cell.here { stroke: var(--text); stroke-width: 1; stroke-dasharray: 2 2; }
+#pic-map .pm-check { stroke: var(--text); stroke-width: 1.5; }
+#pic-mapbar { position: absolute; left: 8px; top: 8px; z-index: 3; max-width: 70%; display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding: 4px 6px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); font-size: 11px; }
+#pic-mapbar[hidden] { display: none; }
+.pm-legend { display: flex; flex-direction: column; gap: 2px; }
+.pm-swatches { display: inline-flex; align-items: center; gap: 2px; }
+.pm-sw { display: inline-block; width: 14px; height: 10px; border: 1px solid var(--border); }
+.pm-sw.none { background: none; }
+.pm-sw.c0 { background: #2166ac; } .pm-sw.c1 { background: #4393c3; } .pm-sw.c2 { background: #92c5de; } .pm-sw.c3 { background: #d1e5f0; }
+.pm-sw.c5 { background: #fee0b6; } .pm-sw.c6 { background: #fdb863; } .pm-sw.c7 { background: #e08214; } .pm-sw.c8 { background: #b35806; }
+.pm-stale-note { color: var(--soft); font-weight: 700; }
