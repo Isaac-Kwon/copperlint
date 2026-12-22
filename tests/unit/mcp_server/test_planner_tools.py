@@ -171,7 +171,7 @@ def adc_board() -> str:
 
 def test_two_tools_added_and_no_approval_tool() -> None:
     names = [t["name"] for t in schemas.tool_list()]
-    assert len(names) == 27
+    assert len(names) == 28
     assert names[-5:-3] == ["get_planner_context", "propose_intent"]
     assert not any("approve" in n or "fetch" in n for n in names)
     by = {t["name"]: t for t in schemas.tool_list()}

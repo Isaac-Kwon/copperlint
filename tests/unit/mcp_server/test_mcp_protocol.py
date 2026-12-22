@@ -83,7 +83,7 @@ def test_tools_list_matches_catalogue(env: Env) -> None:
     # 27 since similar tools were merged (begin/commit/rollback/revert_to -> transaction, render/clear
     # overlays -> overlays, preview_actions -> apply_actions dry_run, get_violation -> get_lint_report
     # violation); the old names are hidden aliases
-    assert [t["name"] for t in tools] == list(schemas.TOOL_NAMES) and len(tools) == 27
+    assert [t["name"] for t in tools] == list(schemas.TOOL_NAMES) and len(tools) == 28
     assert tools == json.loads(json.dumps(schemas.tool_list()))
     for t in tools:
         assert t["inputSchema"]["type"] == "object" and "outputSchema" not in t

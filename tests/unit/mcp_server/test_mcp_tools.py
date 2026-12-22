@@ -126,7 +126,7 @@ def test_every_operation_valid_and_invalid_under_its_tool_and_its_old_name(
     assert set(calls) == set(schemas.OP_NAMES) == set(INVALID) and len(calls) == 33
     assert set(schemas.ALIASES) <= set(schemas.OP_NAMES)
     assert set(schemas.TOOL_NAMES) - set(schemas.OP_NAMES) == {"transaction", "overlays"}
-    assert len(schemas.TOOL_NAMES) == 27 and not set(schemas.TOOL_NAMES) & set(schemas.ALIASES)
+    assert len(schemas.TOOL_NAMES) == 28 and not set(schemas.TOOL_NAMES) & set(schemas.ALIASES)
     # export_copy is offline-only, so exercise it first in offline mode
     env.board.mode = "offline"
     c.ok("export_copy")
