@@ -130,6 +130,7 @@
         <button role="tab" id="tab-asm" aria-controls="p-asm" aria-selected="false" tabindex="-1" type="button" data-i18n="tabs.asm">Assembly</button>
         <button role="tab" id="tab-plan" aria-controls="p-plan" aria-selected="false" tabindex="-1" type="button" data-i18n="tabs.plan">Plan</button>
         <button role="tab" id="tab-hand" aria-controls="p-hand" aria-selected="false" tabindex="-1" type="button" data-i18n="tabs.hand">Hand placement</button>
+        <button role="tab" id="tab-var" aria-controls="p-var" aria-selected="false" tabindex="-1" type="button" data-i18n="tabs.var">Variants</button>
         <button role="tab" id="tab-detail" aria-controls="p-detail" aria-selected="true" type="button" data-i18n="tabs.detail">Detail</button>
         <button role="tab" id="tab-log" aria-controls="p-log" aria-selected="false" tabindex="-1" type="button" data-i18n="tabs.log">Action log</button>
         <button role="tab" id="tab-history" aria-controls="p-history" aria-selected="false" tabindex="-1" type="button" data-i18n="tabs.history">History</button>
@@ -151,6 +152,7 @@
         </section>
         <section id="asm-overlays" aria-label="Overlays" data-i18n-aria-label="ctl.group.overlays"></section>
       </div>
+      <div id="p-var" role="tabpanel" aria-labelledby="tab-var" tabindex="0" hidden></div>
       <div id="p-hand" role="tabpanel" aria-labelledby="tab-hand" tabindex="0" hidden>
         <p id="hand-nosession" class="muted" data-i18n="hand.msg.needs-session" hidden>Hand placement needs a board session: open a board live from KiCad or offline.</p>
         <p id="hand-loading" class="muted" data-i18n="hand.msg.loading" hidden>Reading the placement plan...</p>

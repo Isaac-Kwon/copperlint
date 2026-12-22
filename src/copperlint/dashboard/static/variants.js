@@ -1,0 +1,491 @@
+// The Variants tab: run a set of placement candidates for the board or one cluster, compare two of them side by side
+// (parts, ghost tracks and heat tiles from the routing preview) and let a person pick one. Nothing here moves a part:
+// a pick is one daemon request (preview, then Apply) that goes through the HARD gate; a refusal shows its reason and
+// there is no way around it. The numbers come from the daemon; the numbers-to-picture rules are in pure.js.
+//
+// Daemon routes: GET variants (table; ?variant=<id> one variant's moves), GET variants/<id>/route, POST variants/run,
+// POST variants/route, POST variants/preview, POST variants/pick (window only).
+import { $, clear, el } from "./dom.js";
+import { t } from "./i18n.js";
+import { errorText, varBoxes, varGhostTracks, varHeatTiles, varKeyAction, varNextPage, varOpenLines, varPercent, varRefusal, varRouteLine, varRows, varSort, varStale, varStep, varViewBox, varCell } from "./pure.js";
+
+const NS = "http://www.w3.org/2000/svg";
+const POLL_MS = 1500;
+const MAX_PAGES = 30;
+
+const V = {
+  deps: null,
+  scope: "board",
+  doc: null, // last table answer
+  sel: -1, // index into the sorted rows
+  a: "", // variant ids in the two slots
+  b: "",
+  sortKey: "rank",
+  sortDir: 1,
+  moves: {}, // id -> [{id, pose}]
+  routes: {}, // id -> route document | null (none yet)
+  show: { tracks: true, heat: false, ratsnest: false, diff: true },
+  runN: 4,
+  busy: false,
+  noSvg: false, // the daemon has no picture route: draw in the browser
+  preview: null, // {id, label, view, hash}
+  note: "", // a status or refusal line
+  refusal: null,
+  timer: null,
+  loading: false,
+  inited: false,
+};
+
+const svgEl = (tag, attrs = {}) => {
+  const n = document.createElementNS(NS, tag);
+  for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, String(v));
+  return n;
+};
+
+const rowsSorted = () => varSort(varRows(V.doc), V.sortKey, V.sortDir);
+const rowById = (id) => varRows(V.doc).find((r) => r.id === id) ?? null;
+const stateHash = () => V.deps?.info()?.state_hash || "";
+const isStale = () => varStale(V.doc, stateHash());
+const running = () => V.doc?.status === "running";
+
+/** `deps`: {api(), sid(), info(), toast(text, bad), meta()} (functions, so the live session can change). */
+export function initVariants(deps) {
+  V.deps = deps;
+  if (V.inited) return;
+  V.inited = true;
+  const root = $("p-var");
+  root?.addEventListener("keydown", onKey);
+}
+
+/** Forget everything (session change). */
+export function clearVariants() {
+  stopPoll();
+  Object.assign(V, { doc: null, sel: -1, a: "", b: "", moves: {}, routes: {}, preview: null, note: "", refusal: null, busy: false, loading: false });
+}
+
+function stopPoll() {
+  if (V.timer !== null) clearInterval(V.timer);
+  V.timer = null;
+}
+
+function startPoll() {
+  if (V.timer !== null) return;
+  V.timer = setInterval(() => loadVariants(true), POLL_MS);
+}
+
+/** Read the table (and, while a run is going, keep reading it). */
+export async function loadVariants(quiet = false) {
+  const d = V.deps;
+  const sid = d?.sid();
+  if (!d || !sid || V.loading) return;
+  V.loading = true;
+  try {
+    const doc = await d.api().variants(sid, { scope: V.scope });
+    const before = V.doc?.body?.set;
+    V.doc = doc;
+    if (before !== doc?.body?.set) {
+      V.moves = {};
+      V.routes = {};
+      V.preview = null;
+    }
+    const rows = rowsSorted();
+    if (!rows.some((r) => r.id === V.a)) V.a = rows[0]?.id ?? "";
+    if (!rows.some((r) => r.id === V.b)) V.b = rows[1]?.id ?? "";
+    if (V.sel < 0 || V.sel >= rows.length) V.sel = rows.length ? 0 : -1;
+    if (doc?.status === "running") startPoll();
+    else stopPoll();
+    await Promise.all([V.a, V.b].filter(Boolean).map((id) => ensureDetail(id)));
+  } catch (e) {
+    if (!quiet) d.toast?.(errorText(e), true);
+    stopPoll();
+  } finally {
+    V.loading = false;
+  }
+  renderVariants();
+}
+
+/** The moves and the routing preview of one variant, fetched once. */
+async function ensureDetail(id) {
+  const d = V.deps;
+  const sid = d.sid();
+  if (!(id in V.moves)) {
+    const all = [];
+    let cursor = id;
+    for (let i = 0; i < MAX_PAGES && cursor; i += 1) {
+      const page = await d.api().variants(sid, { scope: V.scope, variant: cursor });
+      all.push(...(Array.isArray(page?.rows) ? page.rows : []));
+      cursor = varNextPage(page);
+    }
+    V.moves[id] = all;
+  }
+  const row = rowById(id);
+  const wantsRoute = row && (row.route || Number.isFinite(row.coarse_open));
+  if (wantsRoute && !(id in V.routes)) {
+    try {
+      V.routes[id] = await d.api().variantRoute(sid, id, V.scope);
+    } catch {
+      V.routes[id] = null; // no routing preview for this one (404)
+    }
+  }
+}
+
+// ---- actions -------------------------------------------------------------------------------------------------
+
+async function run() {
+  const d = V.deps;
+  const sid = d?.sid();
+  if (!sid || V.busy) return;
+  V.busy = true;
+  V.note = "";
+  V.refusal = null;
+  renderVariants();
+  try {
+    await d.api().variantsRun(sid, { scope: V.scope, n: V.runN });
+    V.note = t("var.msg.started", "Making {n} candidates. Nothing on the board changes.", { n: V.runN });
+    V.busy = false;
+    await loadVariants(true);
+    startPoll();
+  } catch (e) {
+    V.busy = false;
+    V.note = e?.code === "board_unsaved" ? t("var.msg.unsaved", "The board file differs from the board as it is now. Save it in KiCad, then route again.") : e?.code === "assembly_busy" ? t("var.msg.busy", "Another assembly job is running on this scope. Wait for it, then run again.") : errorText(e);
+    renderVariants();
+  }
+}
+
+async function routeFully(id) {
+  const d = V.deps;
+  const sid = d?.sid();
+  const row = rowById(id);
+  if (!sid || !row || V.busy) return;
+  V.busy = true;
+  renderVariants();
+  try {
+    await d.api().variantsRoute(sid, { scope: V.scope, id });
+    delete V.routes[id];
+    V.note = t("var.msg.routing", "Routing {label} on a copy. The board is not touched.", { label: row.label });
+    V.busy = false;
+    await loadVariants(true);
+    startPoll();
+  } catch (e) {
+    V.busy = false;
+    V.note = e?.code === "board_unsaved" ? t("var.msg.unsaved", "The board file differs from the board as it is now. Save it in KiCad, then route again.") : errorText(e);
+    renderVariants();
+  }
+}
+
+async function preview() {
+  const d = V.deps;
+  const sid = d?.sid();
+  const row = V.sel >= 0 ? rowsSorted()[V.sel] : null;
+  if (!sid || !row || V.busy) return;
+  if (V.preview?.id === row.id) {
+    $("var-apply")?.focus(); // Enter again goes to Apply; it is never applied by a key alone
+    return;
+  }
+  V.busy = true;
+  V.refusal = null;
+  renderVariants();
+  try {
+    const r = await d.api().variantsPreview(sid, { scope: V.scope, id: row.id, set: V.doc?.body?.set, expected_state_hash: stateHash() });
+    V.preview = { id: row.id, label: row.label, view: r.preview ?? {}, hash: r.start_state_hash ?? stateHash() };
+    V.note = "";
+  } catch (e) {
+    V.preview = null;
+    V.refusal = varRefusal(e);
+  }
+  V.busy = false;
+  renderVariants();
+  $(V.preview ? "var-apply" : "var-run")?.focus();
+}
+
+function discard() {
+  V.preview = null;
+  V.refusal = null;
+  V.note = "";
+  renderVariants();
+}
+
+async function apply() {
+  const d = V.deps;
+  const sid = d?.sid();
+  const p = V.preview;
+  if (!sid || !p || V.busy) return;
+  V.busy = true;
+  renderVariants();
+  try {
+    const r = await d.api().variantsPick(sid, { scope: V.scope, id: p.id, set: V.doc?.body?.set, expected_state_hash: p.hash });
+    V.preview = null;
+    V.refusal = null;
+    if (r.applied === false && r.pending) V.note = t("var.msg.pending", "{label} is waiting for KiCad. Nothing is final until it answers.", { label: p.label });
+    else if (r.applied === false) V.note = t("var.msg.rolled-back", "{label} was rolled back by the check. Nothing changed.", { label: p.label });
+    else V.note = t("var.msg.picked", "{label} applied: {n} parts moved, one undo in KiCad.", { label: p.label, n: r.moved ?? "?" });
+    d.toast?.(V.note, r.applied === false);
+  } catch (e) {
+    V.preview = null;
+    V.refusal = varRefusal(e);
+  }
+  V.busy = false;
+  await loadVariants(true);
+}
+
+function toggle(name) {
+  V.show[name] = !V.show[name];
+  renderVariants();
+}
+
+function sortBy(col) {
+  if (V.sortKey === col) V.sortDir = -V.sortDir;
+  else {
+    V.sortKey = col;
+    V.sortDir = 1;
+  }
+  const rows = rowsSorted();
+  V.sel = rows.length ? Math.min(Math.max(V.sel, 0), rows.length - 1) : -1;
+  renderVariants();
+}
+
+async function select(i) {
+  const rows = rowsSorted();
+  if (!rows.length) return;
+  V.sel = Math.min(rows.length - 1, Math.max(0, i));
+  V.a = rows[V.sel].id;
+  V.preview = V.preview?.id === V.a ? V.preview : null;
+  renderVariants();
+  try {
+    await ensureDetail(V.a);
+  } catch {
+    /* the picture stays empty; the table is still right */
+  }
+  renderVariants();
+}
+
+async function toB() {
+  const rows = rowsSorted();
+  if (V.sel < 0 || !rows[V.sel]) return;
+  V.b = rows[V.sel].id;
+  renderVariants();
+  try {
+    await ensureDetail(V.b);
+  } catch {
+    /* as above */
+  }
+  renderVariants();
+}
+
+function onKey(e) {
+  const tag = e.target?.tagName;
+  const typing = tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA";
+  const a = varKeyAction(e, typing);
+  if (!a) return;
+  // Enter and Space on a button belong to the button
+  if ((a.act === "preview" || a.act === "toB") && tag === "BUTTON") return;
+  e.preventDefault();
+  e.stopPropagation();
+  if (a.act === "step") select(varStep(V.sel, rowsSorted().length, a.by));
+  else if (a.act === "jump") select(a.at);
+  else if (a.act === "toB") toB();
+  else if (a.act === "swap") {
+    [V.a, V.b] = [V.b, V.a];
+    renderVariants();
+  } else if (a.act === "preview") preview();
+  else if (a.act === "discard") discard();
+  else if (a.act === "route") {
+    const row = rowsSorted()[V.sel];
+    if (row) routeFully(row.id);
+  } else toggle(a.act);
+}
+
+// ---- drawing -------------------------------------------------------------------------------------------------
+
+const btn = (id, text, on, { disabled = false, title = "", pressed = null } = {}) => {
+  const b = el("button", { type: "button", id, text, disabled, title: title || null, "aria-pressed": pressed === null ? null : String(pressed) });
+  b.addEventListener("click", on);
+  return b;
+};
+
+export function renderVariants() {
+  const root = $("p-var");
+  if (!root || root.hidden) return;
+  const d = V.deps;
+  const keepFocus = document.activeElement?.id || "";
+  clear(root);
+  if (!d?.sid()) {
+    root.append(el("p", { class: "muted", text: t("var.needs-session", "Variants need a board session: open a board live from KiCad or offline.") }));
+    return;
+  }
+  root.append(controls());
+  if (V.note) root.append(el("p", { id: "var-note", role: "status", text: V.note }));
+  if (V.refusal) root.append(refusalView(V.refusal));
+  const rows = rowsSorted();
+  if (running()) root.append(el("p", { id: "var-progress", role: "status", text: t("var.running", "Making candidates...") }));
+  if (V.doc && isStale()) root.append(el("p", { id: "var-stale", class: "plan-warn", text: t("var.stale", "The board or the plan changed since these were made. Run them again; a pick would be refused.") }));
+  if (!rows.length) {
+    if (!running()) root.append(el("p", { class: "muted", id: "var-none", text: t("var.none", "There are no candidates for this scope yet. Run a set to compare them here.") }));
+  } else {
+    root.append(table(rows));
+    root.append(pictures());
+    root.append(pickBar(rows));
+  }
+  root.append(el("p", { class: "muted var-keys", text: t("var.keys", "Keys: Up/Down or J/K select, 1-9 jump, Space sets B, X swaps, T tracks, C heat, N open links, D differences, R route fully, Enter preview, Esc discard.") }));
+  if (keepFocus) $(keepFocus)?.focus();
+}
+
+function controls() {
+  const bar = el("div", { class: "row-actions var-controls" });
+  const scope = el("input", { id: "var-scope", type: "text", value: V.scope, spellcheck: "false", "aria-label": t("var.scope-aria", "Scope: board, or a cluster id") });
+  scope.addEventListener("change", () => {
+    V.scope = scope.value.trim() || "board";
+    V.moves = {};
+    V.routes = {};
+    V.doc = null;
+    V.preview = null;
+    loadVariants();
+  });
+  const n = el("input", { id: "var-n", type: "number", min: 2, max: 8, value: V.runN, "aria-label": t("var.n-aria", "How many candidates (2 to 8)") });
+  n.addEventListener("change", () => {
+    V.runN = Math.min(8, Math.max(2, Math.round(Number(n.value)) || 4));
+    n.value = String(V.runN);
+  });
+  bar.append(el("label", { for: "var-scope", text: t("var.scope", "Scope") }), scope, el("label", { for: "var-n", text: t("var.n", "Candidates") }), n);
+  bar.append(btn("var-run", t("var.run", "Run candidates"), run, { disabled: V.busy || running() }));
+  bar.append(btn("var-refresh", t("var.refresh", "Refresh"), () => loadVariants(), { disabled: V.loading }));
+  return bar;
+}
+
+function table(rows) {
+  const cols = [
+    ["rank", t("var.col.rank", "Rank")], ["label", t("var.col.label", "Name")], ["strategy", t("var.col.strategy", "Strategy")],
+    ["hard", "HARD"], ["soft", "SOFT"], ["moved", t("var.col.moved", "Moved")], ["coarse_open", t("var.col.coarse-open", "Open (coarse)")],
+    ["completion", t("var.col.completion", "Routed")], ["vias", t("var.col.vias", "Vias")], ["open", t("var.col.open", "Open")],
+  ];
+  const tb = el("table", { id: "var-table", class: "var-table" });
+  const head = el("tr");
+  for (const [key, label] of cols) {
+    const th = el("th", { scope: "col", "aria-sort": V.sortKey === key ? (V.sortDir > 0 ? "ascending" : "descending") : "none" });
+    const b = el("button", { type: "button", class: "linklike", text: label });
+    b.addEventListener("click", () => sortBy(key));
+    th.append(b);
+    head.append(th);
+  }
+  head.append(el("th", { scope: "col", text: "A|B" }));
+  tb.append(el("thead", {}, head));
+  const body = el("tbody");
+  const stale = isStale();
+  rows.forEach((r, i) => {
+    const tr = el("tr", { class: `var-row${i === V.sel ? " sel" : ""}${stale ? " stale" : ""}${r.status === "failed" ? " failed" : ""}`, "data-var": r.id, "aria-selected": String(i === V.sel) });
+    for (const [key] of cols) {
+      let text = varCell(r, key);
+      if (key === "completion") text = text === null ? "" : varPercent(text);
+      if (key === "rank" && r.status === "failed") text = t("var.failed", "failed");
+      tr.append(el("td", { text: text === null ? "" : String(text) }));
+    }
+    const ab = el("td");
+    ab.append(el("span", { class: "var-slot", text: `${r.id === V.a ? "A" : ""}${r.id === V.b ? "B" : ""}` }));
+    tr.append(ab);
+    tr.addEventListener("click", () => select(i));
+    body.append(tr);
+  });
+  tb.append(body);
+  return el("div", { class: "var-table-wrap" }, tb);
+}
+
+function pictures() {
+  const wrap = el("div", { id: "var-pics", class: "var-pics" });
+  const tools = el("div", { class: "row-actions var-toggles" });
+  for (const [k, text, id] of [["tracks", t("var.show.tracks", "Ghost tracks (T)"), "var-t-tracks"], ["heat", t("var.show.heat", "Heat tiles (C)"), "var-t-heat"], ["ratsnest", t("var.show.ratsnest", "Open links (N)"), "var-t-ratsnest"], ["diff", t("var.show.diff", "Differences (D)"), "var-t-diff"]]) {
+    tools.append(btn(id, text, () => toggle(k), { pressed: V.show[k] }));
+  }
+  tools.append(btn("var-swap", t("var.swap", "Swap A and B (X)"), () => {
+    [V.a, V.b] = [V.b, V.a];
+    renderVariants();
+  }, { disabled: !V.a || !V.b }));
+  wrap.append(tools);
+  const pair = el("div", { class: "var-pair" });
+  pair.append(slot("A", V.a), slot("B", V.b));
+  wrap.append(pair);
+  return wrap;
+}
+
+function slot(letter, id) {
+  const box = el("figure", { class: "var-slot-fig", id: `var-fig-${letter}` });
+  const row = id ? rowById(id) : null;
+  box.append(el("figcaption", { text: row ? `${letter}: ${row.label} (${row.strategy})` : `${letter}: ${t("var.empty-slot", "none chosen")}` }));
+  if (!row) return box;
+  box.append(picture(row));
+  const route = V.routes[id] ?? null;
+  const line = varRouteLine(row, route);
+  const text = line.kind === "full"
+    ? t("var.route.full", "Routed {pct}, {vias} vias, {open} open", { pct: varPercent(line.completion) || "?", vias: line.vias ?? "?", open: line.open ?? "?" })
+    : t("var.route.coarse", "Coarse only: {open} open links", { open: line.open ?? "?" });
+  box.append(el("p", { class: "muted var-routeline", text: line.stale ? `${text} ${t("var.route.stale", "(out of date)")}` : text }));
+  if (line.kind !== "full") box.append(btn(`var-route-${letter}`, t("var.route.go", "Route fully (R)"), () => routeFully(id), { disabled: V.busy || isStale() || row.status === "failed" }));
+  return box;
+}
+
+/** One variant as an inline SVG in board millimetres: parts, differences, heat, ghost tracks, open links. */
+function picture(row) {
+  const d = V.deps;
+  if (!V.noSvg) {
+    // the daemon draws the picture; if that route is missing (404) the client-side drawing below takes over
+    const other = V.a === row.id ? V.b : V.a;
+    const url = d.api().variantSvgUrl(d.sid(), row.id, { scope: V.scope, tracks: V.show.tracks, congestion: V.show.heat, ratsnest: V.show.ratsnest, diff: V.show.diff && other && other !== row.id, v: stateHash().slice(0, 12) });
+    const img = el("img", { class: "var-svg", src: url, alt: t("var.pic-aria", "Candidate {label}", { label: row.label }) });
+    img.addEventListener("error", () => {
+      V.noSvg = true;
+      renderVariants();
+    });
+    return img;
+  }
+  const meta = d.meta?.();
+  const boxes = varBoxes(meta?.footprints ?? [], V.moves[row.id] ?? []);
+  const other = V.a === row.id ? V.b : V.a;
+  const ob = V.show.diff && other && other !== row.id ? varBoxes(meta?.footprints ?? [], V.moves[other] ?? []) : [];
+  const vb = varViewBox(boxes, d.info()?.board?.outline_bbox_mm);
+  const svg = svgEl("svg", { class: "var-svg", viewBox: vb.join(" "), role: "img", "aria-label": t("var.pic-aria", "Candidate {label}", { label: row.label }), preserveAspectRatio: "xMidYMid meet" });
+  const route = V.routes[row.id] ?? null;
+  const g = svgEl("g");
+  if (V.show.heat) for (const h of varHeatTiles(route)) g.append(svgEl("rect", { x: h.x, y: h.y, width: h.w, height: h.w, class: `var-heat h${h.level}` }));
+  const oMoved = new Map(ob.filter((b) => b.moved).map((b) => [b.id, b]));
+  for (const b of boxes) {
+    const differs = V.show.diff && (b.moved !== !!oMoved.get(b.id) || (b.moved && oMoved.get(b.id) && b.box.some((v, i) => Math.abs(v - oMoved.get(b.id).box[i]) > 1e-6)));
+    g.append(svgEl("rect", { x: b.box[0], y: b.box[1], width: b.box[2] - b.box[0], height: b.box[3] - b.box[1], class: `var-part${b.moved ? " moved" : ""}${b.locked ? " locked" : ""}${differs ? " differs" : ""}` }));
+  }
+  if (V.show.tracks) for (const s of varGhostTracks(route)) g.append(svgEl("line", { x1: s.x0, y1: s.y0, x2: s.x1, y2: s.y1, class: "var-track", "stroke-width": Math.max(0.05, s.w) }));
+  if (V.show.ratsnest) for (const l of varOpenLines(route)) g.append(svgEl("line", { x1: l.x0, y1: l.y0, x2: l.x1, y2: l.y1, class: "var-open" }));
+  svg.append(g);
+  return svg;
+}
+
+function pickBar(rows) {
+  const bar = el("div", { id: "var-pickbar", class: "var-pickbar" });
+  const row = rows[V.sel];
+  if (!row) return bar;
+  const p = V.preview;
+  if (!p) {
+    bar.append(btn("var-preview", t("var.preview", "Preview {label} (Enter)", { label: row.label }), preview, { disabled: V.busy || isStale() || row.status === "failed" }));
+    return bar;
+  }
+  const v = p.view ?? {};
+  bar.append(el("p", { id: "var-pv", role: "status", text: t("var.pv.line", "{label}: HARD {before} to {after}{raises}", { label: p.label, before: v.score_before?.hard ?? "?", after: v.score_after_est?.hard ?? "?", raises: v.would_raise_hard ? t("var.pv.raises", ", it would raise HARD; Apply will refuse it") : "" }) }));
+  bar.append(btn("var-apply", t("var.apply", "Apply {label}", { label: p.label }), apply, { disabled: V.busy, title: t("var.apply-title", "One undo step in KiCad; the HARD check can still refuse it") }));
+  bar.append(btn("var-discard", t("var.discard", "Discard"), discard));
+  return bar;
+}
+
+function refusalView(r) {
+  const box = el("div", { id: "var-refusal", class: "alert bad", role: "alert" });
+  const head = {
+    would_raise_hard: t("var.err.raise", "Refused: it would raise HARD from {before} to {after}. Nothing was applied.", { before: r.hardBefore ?? "?", after: r.hardAfter ?? "?" }),
+    locked: t("var.err.locked", "Refused: a part is locked, so the whole pick is refused."),
+    held: t("var.err.held", "Refused: a part is held, so the whole pick is refused."),
+    hand_group: t("var.err.hand", "Refused: a part is in a hand group, so the whole pick is refused."),
+    stale_state: t("var.err.stale", "Refused: the board or the plan changed since these candidates were made ({reason}). Run them again.", { reason: r.reason || "state" }),
+    person_only: t("var.err.person", "Only a person can pick a candidate, in this window."),
+    variant_failed: t("var.err.failed", "This candidate did not finish, so it cannot be picked."),
+    unknown_variant: t("var.err.unknown", "This candidate is no longer in the set."),
+  }[r.code] ?? t("var.err.other", "Refused: {message}", { message: r.message || r.code });
+  box.append(el("span", { text: head }));
+  if (r.parts.length) box.append(el("span", { class: "muted", text: ` ${r.parts.join(", ")}` }));
+  if (r.found.length) box.append(el("span", { class: "muted", text: ` ${r.found.join("; ")}` }));
+  return box;
+}

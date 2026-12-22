@@ -1,0 +1,1 @@
+Window: a Variants tab (Korean: 배치 후보) runs a set of placement candidates for the board or one cluster, lists them in a sortable table, shows two of them side by side with ghost tracks, heat tiles, open links and differences, and lets a person preview and pick one. A refused pick shows its reason (would raise HARD, locked, held, stale); there is no apply-anyway.
