@@ -505,7 +505,16 @@ class FieldSpec:
     """G1 router term: a cost field over copper cells, paid by some nets, sourced from other copper.
 
     ``rule`` is the catalogue id of the lint rule whose reported measure the term lowers (checked against the
-    I-9 table). All numbers are ints: nm, parts per 65536 (Q16).
+    I-9 table). All numbers are ints: nm, parts per 65536 (Q16). The field keeps the distance the lint judges
+    (``band_nm``) apart from the length the lint allows inside it (``allow_nm``):
+
+    - ``band_nm``: centreline distance below which (strict) the lint counts a pair, for one payer width and
+      one source width; the field's distance measure. From the rule module's own ``band_nm`` function;
+    - ``margin_nm``: how far beyond the band the pull starts;
+    - ``allow_nm``: the length allowance inside the band (the rule's limit parameter, resolved per keys);
+    - ``den_nm``: the denominator of the rule's own cost (the F3 denominator);
+    - ``w_payer_nm`` / ``w_source_nm``: the widths the band was computed with, so a check can recompute it;
+    - ``axis_only``: a move counts only along the axis of the nearest source move (parallel runs only).
     """
 
     rule: str
@@ -515,9 +524,14 @@ class FieldSpec:
     source: Literal["cells", "nets"]
     source_nets: tuple[str, ...]
     nets: tuple[str, ...]
-    limit_nm: int
+    band_nm: int
     margin_nm: int
+    allow_nm: int
+    den_nm: int
     scale_q16: int
+    w_payer_nm: int
+    w_source_nm: int
+    axis_only: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -568,8 +582,9 @@ class CopperShapingRule(Protocol):
     """Optional: a rule that tells the router which of its reported quantities to steer by.
 
     The terms steer only the rule's own reported measure (I-9) and never reach the report. A rule that does
-    not implement this adds nothing to the router. ``copper_terms`` returns nothing when the rule does not
-    apply or reports nothing and its margin is clear.
+    not implement this adds nothing to the router. ``copper_terms`` builds a term when the rule has nets in
+    scope in the intent (at least one paying net and one source net resolve), never from the report status of
+    the input board (an unrouted board reports every routed-only rule as not applicable).
     """
 
     def copper_terms(
