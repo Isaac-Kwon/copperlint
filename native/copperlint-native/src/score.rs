@@ -139,9 +139,57 @@ pub fn f10(steps: impl IntoIterator<Item = i64>, p: i64) -> Option<i64> {
     i64::try_from(acc.checked_mul(i128::from(p))? / 1000).ok()
 }
 
+/// F12, zone search price of one move into a cell priced for the net, per zone: `step * mult / 1000`. Not a
+/// key field; `step` is the move's ORTH or DIAG (a via landing: ORTH), `mult` at most 2^24.
+pub fn f12(step: i64, mult: i64) -> i64 {
+    (i128::from(step) * i128::from(mult) / 1000) as i64
+}
+
+/// F13, inside cost of one (net, partition zone) in Q16: `w + w * x / l0` when the length inside `x` (nm)
+/// is over `min`, else 0; `l0 == 0` drops the length part. One floor. A body zone uses F3 instead.
+pub fn f13(w: i64, x: i64, min: i64, l0: i64) -> Option<i64> {
+    if !(0..=LIM).contains(&w) || x < 0 || !(0..=LIM).contains(&min) || !(0..=LIM).contains(&l0) {
+        return None;
+    }
+    if x <= min {
+        return Some(0);
+    }
+    let part = if l0 > 0 { i128::from(w) * i128::from(x) / i128::from(l0) } else { 0 };
+    i64::try_from(i128::from(w) + part).ok()
+}
+
+/// F14, cross cost of one (crossing net, zone) in Q16: `w * max(0, k - limit)` for `k` crossings outside the
+/// windows.
+pub fn f14(w: i64, k: i64, limit: i64) -> Option<i64> {
+    if !(0..=LIM).contains(&w) || k < 0 || !(0..=LIM).contains(&limit) {
+        return None;
+    }
+    i64::try_from(i128::from(w) * (i128::from(k) - i128::from(limit)).max(0)).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zone_formulas_floor_once() {
+        assert_eq!(f12(1000, 8000), 8000);
+        assert_eq!(f12(1414, 8000), 11312);
+        assert_eq!(f12(1414, 7), 9);
+        assert_eq!(f12(1000, 0), 0);
+        // F13: nothing at or under the allowance, then the weight plus the length part
+        assert_eq!(f13(65536, 500_000, 500_000, 35_000_000), Some(0));
+        assert_eq!(f13(65536, 500_001, 500_000, 35_000_000), Some(65536 + 65536 * 500_001 / 35_000_000));
+        assert_eq!(f13(589_824, 8_684_352, 500_000, 35_456_103), Some(589_824 + 589_824 * 8_684_352 / 35_456_103));
+        assert_eq!(f13(3, 10, 0, 0), Some(3));
+        assert_eq!(f13(-1, 10, 0, 1), None);
+        assert_eq!(f13(1, -1, 0, 1), None);
+        assert_eq!(f13(LIM, i64::MAX, 0, 1), None);
+        assert_eq!(f14(65536, 3, 1), Some(131_072));
+        assert_eq!(f14(65536, 1, 1), Some(0));
+        assert_eq!(f14(65536, 0, 2), Some(0));
+        assert_eq!(f14(-1, 0, 0), None);
+    }
 
     #[test]
     fn key_order_is_lexicographic_and_tie_is_no_gain() {

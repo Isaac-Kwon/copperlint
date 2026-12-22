@@ -4,6 +4,10 @@ State ``(layer, cell, direction)``; costs are integers. The queue key is ``(f, h
 target state also queues a virtual sink (``state + number of states``, cost plus the target's ``g0``); the
 search ends when the first sink pops, or, for a pour drop, when a state reached through a via on a pour
 layer pops. A state relaxes only on a strictly smaller cost.
+
+With zones (``ZoneQ``) a move into a cell walled for the net is not taken (its own access states excepted),
+and a move into a cell priced for it costs F12 more per zone; a connection that finds no path with walls is
+searched once more on the whole board with its walls as prices (the relaxed retry).
 """
 
 from __future__ import annotations
@@ -15,6 +19,7 @@ from typing import Any, Final
 
 from copperlint import _native
 from copperlint.solver.route.grid import DIRS, NO_DIR
+from copperlint.solver.route.key import f12
 
 ORTH: Final = 1000
 DIAG: Final = 1414
@@ -77,6 +82,56 @@ class Space:
 
 
 @dataclass(frozen=True, slots=True)
+class ZoneCells:
+    """The cells of the kernel's ``ZONES`` section: per cell the zone bits of the interiors, gate bands and
+    windows, per layer the zones on it, the F12 multiplier and the grid pitch (nm)."""
+
+    zin: list[int]
+    zgate: list[int]
+    zwin: list[int]
+    lmask: list[int]
+    mult: int
+    pitch: int
+
+
+@dataclass(frozen=True, slots=True)
+class ZoneQ:
+    """One net's zones for a search: its masks (bit ``z`` = zone ``z``) and its own access states, which are
+    never walled for it."""
+
+    cells: ZoneCells
+    wall_in: int
+    wall_gate: int
+    price_in: int
+    price_gate: int
+    exempt: frozenset[int]
+
+    def walled(self, layer: int, c: int, s: int) -> bool:
+        z = self.cells
+        hit = ((z.zin[c] & self.wall_in) | (z.zgate[c] & self.wall_gate)) & z.lmask[layer]
+        return bool(hit) and s not in self.exempt
+
+    def price(self, layer: int, c: int, step: int) -> int:
+        """F12 summed over the zones that price the cell for the net."""
+        z = self.cells
+        hit = ((z.zin[c] & self.price_in) | (z.zgate[c] & self.price_gate)) & z.lmask[layer]
+        return hit.bit_count() * f12(step, z.mult) if hit else 0
+
+    def has_walls(self) -> bool:
+        return bool(self.wall_in | self.wall_gate)
+
+    def relaxed(self) -> ZoneQ:
+        """The walls turned into prices."""
+        return replace(
+            self,
+            price_in=self.price_in | self.wall_in,
+            price_gate=self.price_gate | self.wall_gate,
+            wall_in=0,
+            wall_gate=0,
+        )
+
+
+@dataclass(frozen=True, slots=True)
 class Found:
     status: int
     path: tuple[int, ...]
@@ -98,17 +153,42 @@ def search(
     via_block: set[int],
     legal: bool,
     budget: int,
+    zone: ZoneQ | None = None,
 ) -> Found:
     """One connection of class ``k``. ``sources`` and ``targets``: state -> ``g0``. ``pour_mask`` != 0: a
     drop to a pour layer (``targets`` is ignored). ``via_block``: cells this net may not put a via on.
     ``budget``: expansions left, or a negative number for no limit beyond ``exp_search``. A trace
     connection first searches the box of its sources and targets grown by ``sp.window`` cells; when that finds
-    no path the margin doubles, up to the board. Expansions add up over the tries."""
+    no path the margin doubles, up to the board. Expansions add up over the tries. ``zone``: the net's zones;
+    when the search ends with no path and the net has walls, one more search on the whole board takes them as
+    prices, with the units left."""
+    found = _windows(sp, k, owner, sources, targets, pour_mask, via_block, legal, budget, zone)
+    if zone is None or not zone.has_walls() or found.status != NO_PATH:
+        return found
+    left = budget if budget < 0 else max(budget - found.used, 0)
+    full = (0, sp.nx - 1, 0, sp.ny - 1)
+    again = _search(sp, k, owner, sources, targets, pour_mask, via_block, legal, left, full, zone.relaxed())
+    return replace(again, used=again.used + found.used)
+
+
+def _windows(
+    sp: Space,
+    k: int,
+    owner: int,
+    sources: Mapping[int, int],
+    targets: Mapping[int, int],
+    pour_mask: int,
+    via_block: set[int],
+    legal: bool,
+    budget: int,
+    zone: ZoneQ | None,
+) -> Found:
+    """``search`` without the relaxed retry."""
     nx, ny = sp.nx, sp.ny
     n = nx * ny
     full = (0, nx - 1, 0, ny - 1)
     if sp.window <= 0 or pour_mask != 0 or not targets or not sources:
-        return _search(sp, k, owner, sources, targets, pour_mask, via_block, legal, budget, full)
+        return _search(sp, k, owner, sources, targets, pour_mask, via_block, legal, budget, full, zone)
     cells = [s % n for s in (*sources, *targets)]
     bx0, bx1 = min(c % nx for c in cells), max(c % nx for c in cells)
     by0, by1 = min(c // nx for c in cells), max(c // nx for c in cells)
@@ -122,7 +202,7 @@ def search(
             min(by1 + margin, ny - 1),
         )
         left = budget if budget < 0 else max(budget - used, 0)
-        found = _search(sp, k, owner, sources, targets, pour_mask, via_block, legal, left, bounds)
+        found = _search(sp, k, owner, sources, targets, pour_mask, via_block, legal, left, bounds, zone)
         used += found.used
         if found.status != NO_PATH or bounds == full:
             return replace(found, used=used)
@@ -140,6 +220,7 @@ def _search(
     legal: bool,
     budget: int,
     bounds: tuple[int, int, int, int],
+    zone: ZoneQ | None = None,
 ) -> Found:
     """``search`` inside the cells ``bounds = (x0, x1, y0, y1)``, ends included."""
     wx0, wx1, wy0, wy1 = bounds
@@ -241,10 +322,15 @@ def _search(
                     if v != 0 and v != owner:
                         continue
                     step = diag
+                s2 = layer * n + c2
+                price = 0
+                if zone is not None:
+                    if zone.walled(layer, c2, s2):
+                        continue
+                    price = zone.price(layer, c2, step)
                 crowd = occ[occ_k + layer * n + c2]
                 if legal and crowd:
                     continue
-                s2 = layer * n + c2
                 key2 = s2 * 9 + nd
                 run = 0
                 if drop:
@@ -252,6 +338,7 @@ def _search(
                     if run > sp.drop_limit:
                         continue
                 g2 = g + (step + bend) * mult[layer] * (1000 + hist[s2]) * (1000 + pres * crowd) // 10**9
+                g2 += price
                 old = best.get(key2)
                 if old is None or g2 < old:
                     best[key2] = g2
@@ -268,14 +355,19 @@ def _search(
                     if l2 == layer:
                         continue
                     s2 = l2 * n + c
+                    g3 = g2
+                    if zone is not None:
+                        if zone.walled(l2, c, s2):
+                            continue
+                        g3 = g2 + zone.price(l2, c, orth)
                     key2 = s2 * 9 + NO_DIR
                     old = best.get(key2)
-                    if old is None or g2 < old:
-                        best[key2] = g2
+                    if old is None or g3 < old:
+                        best[key2] = g3
                         parent[key2] = key
                         length[key2] = length.get(key, 0)
                         h2 = h_of(s2)
-                        heapq.heappush(queue, (g2 + h2, h2, s2, NO_DIR, g2))
+                        heapq.heappush(queue, (g3 + h2, h2, s2, NO_DIR, g3))
     return Found(NO_PATH, (), near, used, near_path(near_key))
 
 

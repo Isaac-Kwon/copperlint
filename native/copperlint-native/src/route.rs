@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BinaryHeap};
 
 use crate::opt::{Budget, Stage};
 use crate::rng::Rng;
-use crate::score::{gain, Key};
+use crate::score::{f10, f12, f13, f14, f3, gain, Key};
 
 const DIRS: [(i64, i64); 8] = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)];
 const NO_DIR: u8 = 8;
@@ -181,10 +181,207 @@ struct Aux {
     warm: Option<Vec<Vec<WarmConn>>>,
     /// Nets the exact check refused (ascending).
     force: Vec<usize>,
+    /// Where each net may not go, and what a priced cell costs it.
+    zones: Option<Zones>,
 }
 
 const TAG_WARM: i64 = 1;
 const TAG_FORCE: i64 = 2;
+const TAG_ZONES: i64 = 4;
+/// Zone masks are 16 bits.
+const MAX_ZONES: usize = 16;
+/// Bound of a zone weight, length or limit word (as the score formulas take).
+const ZONE_LIM: i64 = crate::score::LIM;
+/// Largest cost of one (net, zone) pair in the key.
+const PAIR_CAP: i64 = 1 << 48;
+
+/// The cost words of one zone.
+#[derive(Clone, Copy)]
+struct ZoneCost {
+    /// Weight of the rule that judges the inside length (Q16).
+    w: i64,
+    /// Weight of the crossing rule (Q16); 0 leaves the zone's gate band and windows unused.
+    w_cross: i64,
+    /// Partition: the length inside that is not judged (nm). Body: the allowance (nm).
+    min: i64,
+    /// Partition: the length scale (nm). Body: the cost denominator (nm).
+    l0: i64,
+    /// Crossings the crossing rule allows.
+    limit: i64,
+    body: bool,
+}
+
+/// The masks of one net (bit `z` = zone `z`), the crossing masks already cleared on zones whose crossing
+/// weight is 0, and per zone the cost of its pad tree inside (Q16, for an open net).
+#[derive(Clone)]
+struct NetZones {
+    wall_in: u16,
+    wall_gate: u16,
+    price_in: u16,
+    price_gate: u16,
+    mst: Vec<i64>,
+}
+
+/// The `ZONES` section (spec: zone routing section 8): per cell the zones whose interior, gate band or
+/// crossing window holds it, per layer the zones on that layer, per zone its costs, per net its masks.
+struct Zones {
+    mult: i64,
+    pitch: i64,
+    zin: Vec<u16>,
+    zgate: Vec<u16>,
+    zwin: Vec<u16>,
+    lmask: Vec<u16>,
+    zone: Vec<ZoneCost>,
+    nets: Vec<NetZones>,
+}
+
+/// The bits of a zone mask, lowest first.
+fn bits(mut m: u16) -> impl Iterator<Item = usize> {
+    std::iter::from_fn(move || {
+        if m == 0 {
+            return None;
+        }
+        let b = m.trailing_zeros() as usize;
+        m &= m - 1;
+        Some(b)
+    })
+}
+
+/// `[n_zones, mode, zone_mult, pitch_nm, per zone (layer_mask, n_in, (start, len) * n_in, n_gate, ...,
+/// n_win, ..., w, w_cross, min, l0, limit, kind), per net (wall_in, wall_gate, price_in, price_gate,
+/// mst * n_zones)]`. Mode 1 (cost) reads every wall as a price. `None`: malformed.
+fn parse_zones(i: &Input<'_>, body: &[i64]) -> Option<Zones> {
+    let (n, nl, n_nets) = (i.nx * i.ny, i.nl, i.net_meta.len() / 4);
+    let mut at = 0;
+    let mut next = || -> Option<i64> {
+        let v = *body.get(at)?;
+        at += 1;
+        Some(v)
+    };
+    let nz = usize::try_from(next()?).ok().filter(|v| (1..=MAX_ZONES).contains(v))?;
+    let mode = next()?;
+    let mult = next()?;
+    let pitch = next()?;
+    if !(1..=2).contains(&mode) || !(0..=MAX_FACTOR).contains(&mult) || !(1..=1 << 30).contains(&pitch) {
+        return None;
+    }
+    let mut z = Zones {
+        mult,
+        pitch,
+        zin: vec![0; n],
+        zgate: vec![0; n],
+        zwin: vec![0; n],
+        lmask: vec![0; nl],
+        zone: Vec::with_capacity(nz),
+        nets: Vec::with_capacity(n_nets),
+    };
+    for zi in 0..nz {
+        let bit = 1u16 << zi;
+        let layers = next()?;
+        if layers < 0 || layers >> nl != 0 {
+            return None;
+        }
+        for (l, m) in z.lmask.iter_mut().enumerate() {
+            if layers >> l & 1 != 0 {
+                *m |= bit;
+            }
+        }
+        for set in 0..3 {
+            let count = usize::try_from(next()?).ok()?;
+            let mut end = 0usize;
+            for _ in 0..count {
+                let (start, len) = (usize::try_from(next()?).ok()?, usize::try_from(next()?).ok()?);
+                let stop = start.checked_add(len)?;
+                if start < end || len == 0 || stop > n {
+                    return None;
+                }
+                let cells = match set {
+                    0 => &mut z.zin,
+                    1 => &mut z.zgate,
+                    _ => &mut z.zwin,
+                };
+                cells[start..stop].iter_mut().for_each(|c| *c |= bit);
+                end = stop;
+            }
+        }
+        let w = [next()?, next()?, next()?, next()?, next()?, next()?];
+        if w[..5].iter().any(|v| !(0..=ZONE_LIM).contains(v)) || !(0..=1).contains(&w[5]) || (w[5] == 1 && w[3] < 1) {
+            return None;
+        }
+        z.zone.push(ZoneCost { w: w[0], w_cross: w[1], min: w[2], l0: w[3], limit: w[4], body: w[5] == 1 });
+    }
+    let full = (1i64 << nz) - 1;
+    let gate_on = z.zone.iter().enumerate().filter(|(_, c)| c.w_cross != 0).fold(0u16, |m, (zi, _)| m | 1 << zi);
+    for _ in 0..n_nets {
+        let m = [next()?, next()?, next()?, next()?];
+        if m.iter().any(|v| !(0..=full).contains(v)) || m[0] & m[2] != 0 || m[1] & m[3] != 0 {
+            return None;
+        }
+        let [mut wall_in, mut wall_gate, mut price_in, mut price_gate] = m.map(|v| v as u16);
+        (wall_gate, price_gate) = (wall_gate & gate_on, price_gate & gate_on);
+        if mode == 1 {
+            (price_in, price_gate) = (price_in | wall_in, price_gate | wall_gate);
+            (wall_in, wall_gate) = (0, 0);
+        }
+        let mut mst = Vec::with_capacity(nz);
+        for _ in 0..nz {
+            let v = next()?;
+            if !(0..=ZONE_LIM).contains(&v) {
+                return None;
+            }
+            mst.push(v);
+        }
+        z.nets.push(NetZones { wall_in, wall_gate, price_in, price_gate, mst });
+    }
+    (at == body.len()).then_some(z)
+}
+
+/// What one search needs of the zones: the net's masks and its own access states, which are never walled
+/// for it.
+#[derive(Clone, Copy)]
+struct ZoneQ<'q> {
+    z: &'q Zones,
+    wall_in: u16,
+    wall_gate: u16,
+    price_in: u16,
+    price_gate: u16,
+    /// Sorted.
+    exempt: &'q [u32],
+}
+
+impl<'q> ZoneQ<'q> {
+    fn of(z: &'q Zones, net: usize, exempt: &'q [u32]) -> Self {
+        let m = &z.nets[net];
+        ZoneQ { z, wall_in: m.wall_in, wall_gate: m.wall_gate, price_in: m.price_in, price_gate: m.price_gate, exempt }
+    }
+
+    /// The state `s` (cell `c` on `layer`) is closed to the net.
+    fn walled(&self, layer: usize, c: usize, s: u32) -> bool {
+        let hit = (self.z.zin[c] & self.wall_in | self.z.zgate[c] & self.wall_gate) & self.z.lmask[layer];
+        hit != 0 && self.exempt.binary_search(&s).is_err()
+    }
+
+    /// F12 summed over the zones that price the cell for the net.
+    fn price(&self, layer: usize, c: usize, step: i64) -> i64 {
+        let hit = (self.z.zin[c] & self.price_in | self.z.zgate[c] & self.price_gate) & self.z.lmask[layer];
+        if hit == 0 { 0 } else { i64::from(hit.count_ones()) * f12(step, self.z.mult) }
+    }
+
+    fn has_walls(&self) -> bool {
+        self.wall_in | self.wall_gate != 0
+    }
+
+    /// The walls turned into prices (the relaxed retry).
+    fn relaxed(self) -> Self {
+        ZoneQ {
+            price_in: self.price_in | self.wall_in,
+            price_gate: self.price_gate | self.wall_gate,
+            wall_in: 0,
+            wall_gate: 0,
+            ..self
+        }
+    }
+}
 
 /// The pins a net connects, in connection order: a trace net all but its first, a pour net every one.
 fn conn_pins(i: &Input<'_>, net: usize) -> std::ops::Range<usize> {
@@ -261,6 +458,7 @@ fn parse_aux(i: &Input<'_>, aux: &[i64]) -> Option<Aux> {
                 }
                 out.force = body.iter().map(|&v| v as usize).collect();
             }
+            TAG_ZONES => out.zones = Some(parse_zones(i, body)?),
             _ => return None,
         }
         at = end;
@@ -385,6 +583,8 @@ struct Query<'q> {
     budget: i64,
     /// `(x0, x1, y0, y1)`, ends included.
     bounds: (usize, usize, usize, usize),
+    /// The net's zones; `None` when the call has none.
+    zone: Option<ZoneQ<'q>>,
 }
 
 struct Grid<'a> {
@@ -538,11 +738,18 @@ fn search_once(
                     }
                     step = p.diag;
                 }
+                let s2 = layer * n + c2;
+                let mut price = 0;
+                if let Some(zq) = &q.zone {
+                    if zq.walled(layer, c2, s2 as u32) {
+                        continue;
+                    }
+                    price = zq.price(layer, c2, step);
+                }
                 let crowd = i64::from(occ[occ_k + layer * n + c2]);
                 if q.legal && crowd != 0 {
                     continue;
                 }
-                let s2 = layer * n + c2;
                 let key2 = s2 as u64 * 9 + u64::from(nd);
                 let mut run = 0;
                 if drop {
@@ -556,7 +763,7 @@ fn search_once(
                     * i128::from(1000 + hist[s2])
                     * i128::from(1000 + pres * crowd)
                     / 1_000_000_000;
-                let g2 = add(g, cost)?;
+                let g2 = add(g, cost + i128::from(price))?;
                 if memory.get(key2).is_none_or(|old| g2 < old.g) {
                     memory.put(key2, g2, run, key);
                     let h2 = h_of(s2 as u32);
@@ -572,11 +779,18 @@ fn search_once(
                 let g2 = add(g, cost)?;
                 for l2 in (0..nl).filter(|&l2| l2 != layer) {
                     let s2 = l2 * n + c;
+                    let mut g3 = g2;
+                    if let Some(zq) = &q.zone {
+                        if zq.walled(l2, c, s2 as u32) {
+                            continue;
+                        }
+                        g3 = add(g2, i128::from(zq.price(l2, c, p.orth)))?;
+                    }
                     let key2 = s2 as u64 * 9 + u64::from(NO_DIR);
-                    if memory.get(key2).is_none_or(|old| g2 < old.g) {
-                        memory.put(key2, g2, slot.length, key);
+                    if memory.get(key2).is_none_or(|old| g3 < old.g) {
+                        memory.put(key2, g3, slot.length, key);
                         let h2 = h_of(s2 as u32);
-                        queue.push(Reverse((g2 + h2, h2, s2 as u32, NO_DIR)));
+                        queue.push(Reverse((g3 + h2, h2, s2 as u32, NO_DIR)));
                     }
                 }
             }
@@ -593,8 +807,36 @@ fn search_once(
 
 /// One connection of one class (`maze.search`): a trace connection first searches the box of its sources and
 /// targets grown by the window margin, and doubles the margin while that finds no path, up to the board.
+/// When that ends with no path and the net has walls, one more search on the whole board takes its walls as
+/// prices (the relaxed retry, spec: zone routing section 8), with the units left; expansions add up.
 #[allow(clippy::too_many_arguments)]
 fn search(
+    grid: &Grid<'_>,
+    p: &Params,
+    pres: i64,
+    occ: &[u16],
+    hist: &[i64],
+    q: &mut Query<'_>,
+    memory: &mut Memory,
+    queue: &mut Queue,
+) -> Result<Found, TooLarge> {
+    let budget = q.budget;
+    let found = search_windows(grid, p, pres, occ, hist, q, memory, queue)?;
+    let Some(walled) = q.zone.filter(|z| z.has_walls() && found.status == NO_PATH) else {
+        return Ok(found);
+    };
+    q.zone = Some(walled.relaxed());
+    q.bounds = (0, grid.nx - 1, 0, grid.ny - 1);
+    q.budget = if budget < 0 { budget } else { (budget - found.used).max(0) };
+    let mut again = search_once(grid, p, pres, occ, hist, q, memory, queue)?;
+    again.used += found.used;
+    (q.zone, q.budget) = (Some(walled), budget);
+    Ok(again)
+}
+
+/// `search` without the relaxed retry.
+#[allow(clippy::too_many_arguments)]
+fn search_windows(
     grid: &Grid<'_>,
     p: &Params,
     pres: i64,
@@ -684,14 +926,34 @@ struct Router<'a> {
     via_block: Vec<bool>,
     /// Scratch bitmap over the occupancy, all false between uses.
     seen: Vec<bool>,
+    zones: Option<&'a Zones>,
+    /// Per net with a wall: its access states (sorted), which its walls never close.
+    exempt: Vec<Vec<u32>>,
 }
 
 impl<'a> Router<'a> {
-    fn new(input: &'a Input<'a>, p: Params) -> Self {
+    fn new(input: &'a Input<'a>, p: Params, zones: Option<&'a Zones>) -> Self {
         let n = input.nx * input.ny;
         let per_class = (input.nl + 1) * n;
         let cells = input.nk * per_class;
+        let n_nets = input.net_meta.len() / 4;
+        let mut exempt = vec![Vec::new(); n_nets];
+        if let Some(z) = zones {
+            for (net, own) in exempt.iter_mut().enumerate() {
+                if z.nets[net].wall_in | z.nets[net].wall_gate == 0 {
+                    continue;
+                }
+                let (a, b) = (input.net_ptr[net] as usize, input.net_ptr[net + 1] as usize);
+                let (r0, r1) = (input.pin_ptr[a] as usize, input.pin_ptr[b] as usize);
+                let rows = input.access[3 * r0..3 * r1].chunks_exact(3);
+                own.extend(rows.map(|r| (r[0] as usize * n + r[1] as usize) as u32));
+                own.sort_unstable();
+                own.dedup();
+            }
+        }
         Router {
+            zones,
+            exempt,
             input,
             grid: Grid {
                 nx: input.nx,
@@ -753,6 +1015,7 @@ impl<'a> Router<'a> {
         let mut tree = BTreeMap::new();
         let empty = BTreeMap::new();
         let mut out = Vec::new();
+        let zone = self.zones.map(|z| ZoneQ::of(z, net, &self.exempt[net]));
         let mut first = pins.start;
         if pour == 0 && !pins.is_empty() {
             tree = self.pin_access(pins.start);
@@ -772,6 +1035,7 @@ impl<'a> Router<'a> {
                 legal,
                 budget,
                 bounds: (0, 0, 0, 0),
+                zone,
             };
             let found = search(
                 &self.grid,
@@ -930,9 +1194,9 @@ impl<'a> Router<'a> {
         Ok(())
     }
 
-    /// The key of one net: its open connections and the tie-break (the base step costs along its routed
-    /// paths); no HARD, soft or shape terms yet.
-    fn net_key(&self, conns: &Conns) -> Key {
+    /// The key of one net: its open connections, the reported zone cost in `soft` (`zone_soft`) and the
+    /// tie-break (the base step costs along its routed paths); no HARD or shape terms yet.
+    fn net_key(&self, net: usize, conns: &Conns) -> Key {
         let (nx, n) = (self.input.nx, self.input.nx * self.input.ny);
         let (mut open, mut tie) = (0, 0);
         for (_, found) in conns {
@@ -950,12 +1214,80 @@ impl<'a> Router<'a> {
                 };
             }
         }
-        Key { open, tie, ..Key::default() }
+        Key { open, soft: self.zone_soft(net, conns), tie, ..Key::default() }
+    }
+
+    /// The zone part of a net's `soft` (spec: zone routing F13, F14): per zone the net is foreign to, the
+    /// inside cost of its routed moves into the zone's interior (F13; a body zone F3), or, while a connection
+    /// is open, the cost of its pad tree; per zone it crosses, F14 on its moves across the outline outside the
+    /// windows (nothing while open). Each pair is capped at `PAIR_CAP`.
+    fn zone_soft(&self, net: usize, conns: &Conns) -> i64 {
+        let Some(z) = self.zones else { return 0 };
+        let m = &z.nets[net];
+        let (foreign, crossing) = (m.wall_in | m.price_in, m.wall_gate | m.price_gate);
+        if foreign | crossing == 0 {
+            return 0;
+        }
+        if conns.iter().any(|(_, f)| f.status != ROUTED) {
+            return bits(foreign).map(|zi| m.mst[zi]).sum();
+        }
+        let (nx, n) = (self.input.nx, self.input.nx * self.input.ny);
+        let mut inside = [0i64; MAX_ZONES];
+        let mut cross = [0i64; MAX_ZONES];
+        for (_, found) in conns {
+            for w in found.path.windows(2) {
+                let (a, b) = (w[0] as usize, w[1] as usize);
+                if a / n != b / n {
+                    continue;
+                }
+                let (lm, ca, cb) = (z.lmask[a / n], a % n, b % n);
+                let diagonal = ca % nx != cb % nx && ca / nx != cb / nx;
+                let step = if diagonal { self.p.diag } else { self.p.orth };
+                for zi in bits(z.zin[cb] & foreign & lm) {
+                    inside[zi] += step;
+                }
+                for zi in bits((z.zin[ca] ^ z.zin[cb]) & crossing & lm & !(z.zwin[ca] | z.zwin[cb])) {
+                    cross[zi] += 1;
+                }
+            }
+        }
+        let mut soft = 0;
+        for zi in bits(foreign) {
+            let c = z.zone[zi];
+            let x = f10([inside[zi]], z.pitch);
+            let cost = x.and_then(|x| if c.body { f3(c.w, x, c.min, c.l0) } else { f13(c.w, x, c.min, c.l0) });
+            soft += cost.unwrap_or(PAIR_CAP).min(PAIR_CAP);
+        }
+        for zi in bits(crossing) {
+            let c = z.zone[zi];
+            soft += f14(c.w_cross, cross[zi], c.limit).unwrap_or(PAIR_CAP).min(PAIR_CAP);
+        }
+        soft
     }
 
     /// The routing key of the final routes (spec: router v2 sections 1 and 13.1): the sum of the per-net keys.
     fn key_of(&self, results: &[Conns]) -> Key {
-        results.iter().fold(Key::default(), |key, conns| key + self.net_key(conns))
+        results.iter().enumerate().fold(Key::default(), |key, (net, conns)| key + self.net_key(net, conns))
+    }
+
+    /// Routed connections whose path moves into a cell walled for its net (only a relaxed search makes one).
+    fn zone_relaxed(&self, results: &[Conns]) -> i64 {
+        let Some(z) = self.zones else { return 0 };
+        let n = self.input.nx * self.input.ny;
+        let mut count = 0;
+        for (net, conns) in results.iter().enumerate() {
+            let zq = ZoneQ::of(z, net, &self.exempt[net]);
+            if !zq.has_walls() {
+                continue;
+            }
+            for (_, found) in conns {
+                let entered = found.path.iter().skip(1).any(|&s| zq.walled(s as usize / n, s as usize % n, s));
+                if found.status == ROUTED && entered {
+                    count += 1;
+                }
+            }
+        }
+        count
     }
 
     /// Stamps every net's print into a fresh occupancy, in `order` (the start of a warm run).
@@ -1014,7 +1346,7 @@ impl<'a> Router<'a> {
             .iter()
             .enumerate()
             .map(|(net, c)| {
-                let k = self.net_key(c);
+                let k = self.net_key(net, c);
                 Key { open: k.open + taint(net, c, &tainted), ..k }
             })
             .collect();
@@ -1106,7 +1438,7 @@ impl<'a> Router<'a> {
             let mut next = cur;
             let mut fresh_keys = Vec::with_capacity(ripped.len());
             for &net in &ripped {
-                let k = self.net_key(&results[net]);
+                let k = self.net_key(net, &results[net]);
                 next = next + k - keys[net];
                 fresh_keys.push(k);
             }
@@ -1158,7 +1490,7 @@ impl<'a> Router<'a> {
             if cfg!(debug_assertions) {
                 // the cached keys equal a full recompute
                 let full = results.iter().enumerate().fold(Key::default(), |a, (net, c)| {
-                    let k = self.net_key(c);
+                    let k = self.net_key(net, c);
                     a + Key { open: k.open + taint(net, c, &tainted), ..k }
                 });
                 debug_assert_eq!(full, cur);
@@ -1306,12 +1638,14 @@ impl<'a> Router<'a> {
         }
         units[2] = self.stage.used();
         let key = self.key_of(&results);
+        let zone_relaxed = self.zones.map(|_| self.zone_relaxed(&results));
         Ok(Outcome {
             iterations_run,
             used_total: self.used_total,
             overused: overused as i64,
             units,
             lns,
+            zone_relaxed,
             key,
             term_state: Vec::new(),
             results,
@@ -1327,6 +1661,9 @@ struct Outcome {
     /// Units spent by the negotiate, legal and rip-up stages; they add up to `used_total`.
     units: [i64; 3],
     lns: LnsStats,
+    /// Connections a relaxed search routed through a wall; `None` when the call has no zones (the unit block
+    /// then keeps its 9 words).
+    zone_relaxed: Option<i64>,
     key: Key,
     /// `(term, net, mult_q16)` per G2 multiplier, ascending; empty until terms exist.
     term_state: Vec<[i64; 3]>,
@@ -1338,11 +1675,14 @@ impl Outcome {
         let n_nets = self.results.len() as i64;
         let mut out;
         if v2 {
-            out = vec![2, self.iterations_run, self.used_total, self.overused, n_nets, 9];
-            // units per stage, then the LNS words (steps, accepts, lateral, refused, end, best step): LNS is off
+            let block = if self.zone_relaxed.is_some() { 10 } else { 9 };
+            out = vec![2, self.iterations_run, self.used_total, self.overused, n_nets, block];
+            // units per stage, then the LNS words (steps, accepts, lateral, refused, end, best step), then the
+            // relaxed zone connections when the call has zones
             out.extend(self.units);
             let l = &self.lns;
             out.extend([l.steps, l.accepts, l.lateral, l.refused, l.end, l.best_step]);
+            out.extend(self.zone_relaxed);
             out.push(6);
             out.extend(self.key.words());
             // the term-state block: `(term, net, mult_q16)` triples; no term is built yet
@@ -1375,19 +1715,19 @@ pub fn route_grid(input: &Input<'_>) -> Option<Vec<i64>> {
     if !valid(input) {
         return None;
     }
-    let out = Router::new(input, p).run(&Aux::default()).ok()?;
+    let out = Router::new(input, p, None).run(&Aux::default()).ok()?;
     Some(out.encode(input.nx * input.ny, false))
 }
 
-/// The output stream of `route_grid2_py` (format 2). `aux` carries the optional sections (warm start and forced
-/// nets; anything else is declined).
+/// The output stream of `route_grid2_py` (format 2). `aux` carries the optional sections (warm start, forced
+/// nets, zones; anything else is declined).
 pub fn route_grid2(input: &Input<'_>, aux: &[i64]) -> Option<Vec<i64>> {
     let p = params(input.params, true)?;
     if !valid(input) {
         return None;
     }
     let aux = parse_aux(input, aux)?;
-    let out = Router::new(input, p).run(&aux).ok()?;
+    let out = Router::new(input, p, aux.zones.as_ref()).run(&aux).ok()?;
     Some(out.encode(input.nx * input.ny, true))
 }
 
@@ -1521,7 +1861,7 @@ mod tests {
             occ_init: &[0; 16],
             params: &b.params,
         };
-        let mut router = Router::new(&input, params(&b.params, false).unwrap());
+        let mut router = Router::new(&input, params(&b.params, false).unwrap(), None);
         let conns = router.route_net(0, false).ok().unwrap();
         let mut print = router.footprint(0, &conns);
         print.stamp.sort_unstable();
@@ -1602,6 +1942,154 @@ mod tests {
             assert!(run2(&b, &p, &[]).is_none(), "word {at}");
         }
         assert!(run2(&b, &ok[..16], &[]).is_none());
+    }
+
+    /// A `ZONES` section of one zone on layer 0 (mode, interior runs, gate runs, cost words) and per net its
+    /// masks and pad-tree cost.
+    fn zone_section(
+        mode: i64,
+        inside: &[(i64, i64)],
+        gate: &[(i64, i64)],
+        cost: [i64; 6],
+        nets: &[[i64; 5]],
+    ) -> Vec<i64> {
+        let mut body = vec![1, mode, 8000, 100_000, 1];
+        for runs in [inside, gate, &[]] {
+            body.push(runs.len() as i64);
+            body.extend(runs.iter().flat_map(|&(a, l)| [a, l]));
+        }
+        body.extend(cost);
+        body.extend(nets.iter().flatten());
+        let mut out = vec![TAG_ZONES, body.len() as i64];
+        out.extend(body);
+        out
+    }
+
+    /// Partition cost words: weight 1.0, nothing allowed inside, length scale 1 mm, no crossing rule.
+    const PART: [i64; 6] = [65536, 0, 0, 1_000_000, 0, 0];
+
+    /// Header words of format 2: the unit block length, the key block, and where the nets start.
+    fn key_of(out: &[i64]) -> (i64, [i64; 6], usize) {
+        let block = out[5] as usize;
+        let at = 6 + block;
+        let key: [i64; 6] = out[at + 1..at + 7].try_into().unwrap();
+        (out[5], key, at + 8)
+    }
+
+    fn cells(out: &[i64]) -> Vec<(i64, Vec<i64>)> {
+        let (_, _, mut at) = key_of(out);
+        let mut got = Vec::new();
+        for _ in 0..out[4] {
+            let conns = out[at + 1];
+            at += 2;
+            for _ in 0..conns {
+                let (status, len) = (out[at + 1], out[at + 2] as usize);
+                got.push((status, out[at + 3..at + 3 + 2 * len].chunks_exact(2).map(|c| c[1]).collect()));
+                at += 3 + 2 * len + 2;
+            }
+        }
+        got
+    }
+
+    #[test]
+    fn zones_section_is_read_or_declined() {
+        let b = board(7, 5, 1, &[(14, 20)]);
+        let p = v2_params(&b);
+        let ok = zone_section(2, &[(3, 1), (10, 1)], &[], PART, &[[1, 0, 0, 0, 0]]);
+        assert!(run2(&b, &p, &ok).is_some());
+        let bad = |f: &dyn Fn(&mut Vec<i64>)| {
+            let mut aux = ok.clone();
+            f(&mut aux);
+            run2(&b, &p, &aux).is_none()
+        };
+        assert!(bad(&|a| a[2] = 0), "no zone");
+        assert!(bad(&|a| a[2] = 17), "more than 16 zones");
+        assert!(bad(&|a| a[3] = 3), "mode");
+        assert!(bad(&|a| a[5] = 0), "pitch");
+        assert!(bad(&|a| a[6] = 2), "a layer the grid does not have");
+        assert!(bad(&|a| a[10] = 3), "runs overlap");
+        assert!(bad(&|a| a[11] = 0), "empty run");
+        assert!(bad(&|a| a[10] = 35), "run past the grid");
+        let net = ok.len() - 5;
+        assert!(bad(&|a| a[net] = 2), "mask bit past the zones");
+        assert!(bad(&|a| a[net + 2] = 1), "walled and priced");
+        assert!(bad(&|a| a[net + 4] = -1), "pad tree cost");
+        assert!(bad(&|a| a.push(0)), "a word too many");
+        assert!(bad(&|a| a.pop().map_or((), |_| ())), "a word short");
+        assert!(bad(&|a| a[net - 1] = 2), "kind");
+        // tags ascend: zones after the forced nets, not before
+        let mut late = vec![TAG_FORCE, 1, 0];
+        late.extend(&ok);
+        assert!(run2(&b, &p, &late).is_some());
+        let mut early = ok.clone();
+        early.extend([TAG_FORCE, 1, 0]);
+        assert!(run2(&b, &p, &early).is_none(), "zones before the forced nets");
+        let mut wrong = vec![TAG_ZONES + 12, 0];
+        wrong.extend(&ok);
+        assert!(run2(&b, &p, &wrong).is_none());
+    }
+
+    #[test]
+    fn a_wall_keeps_a_foreign_net_out_and_costs_nothing() {
+        // the net runs along row 2 of 7 x 5; the zone is column 3, rows 0..3: the way round is row 4
+        let b = board(7, 5, 1, &[(14, 20)]);
+        let column: Vec<(i64, i64)> = (0..4).map(|y| (y * 7 + 3, 1)).collect();
+        let out = run2(&b, &v2_params(&b), &zone_section(2, &column, &[], PART, &[[1, 0, 0, 0, 0]])).unwrap();
+        let (block, key, _) = key_of(&out);
+        assert_eq!(block, 10);
+        assert_eq!(out[15], 0, "nothing relaxed");
+        assert_eq!(key[3], 0, "no reported cost");
+        let (status, path) = &cells(&out)[0];
+        assert_eq!(*status, ROUTED);
+        assert!(path.iter().all(|c| c % 7 != 3 || c / 7 == 4), "{path:?}");
+    }
+
+    #[test]
+    fn a_closed_zone_is_crossed_by_the_relaxed_search_and_reported() {
+        // the zone is the whole column 3: no way round on one layer
+        let b = board(7, 5, 1, &[(14, 20)]);
+        let column: Vec<(i64, i64)> = (0..5).map(|y| (y * 7 + 3, 1)).collect();
+        let out = run2(&b, &v2_params(&b), &zone_section(2, &column, &[], PART, &[[1, 0, 0, 0, 0]])).unwrap();
+        let (_, key, _) = key_of(&out);
+        assert_eq!(out[15], 1, "one relaxed connection");
+        assert_eq!(key[0], 0, "no open connection");
+        // one orthogonal move into the zone: x = 1 pitch = 0.1 mm
+        assert_eq!(key[3], 65536 + 65536 * 100_000 / 1_000_000);
+        assert_eq!(cells(&out)[0].0, ROUTED);
+        // the same zone priced (cost mode reads the wall as a price): routed through, nothing relaxed
+        let cost = run2(&b, &v2_params(&b), &zone_section(1, &column, &[], PART, &[[1, 0, 0, 0, 0]])).unwrap();
+        assert_eq!((cost[15], key_of(&cost).1[3]), (0, key[3]));
+        // an open net pays its pad-tree cost instead: a budget of one unit leaves it open
+        let mut p = v2_params(&b);
+        p[10] = 1;
+        let open = run2(&b, &p, &zone_section(2, &column, &[], PART, &[[1, 0, 0, 0, 777]])).unwrap();
+        assert_eq!(key_of(&open).1[..4], [1, 0, 0, 777]);
+    }
+
+    #[test]
+    fn a_gate_wall_waits_for_a_crossing_weight() {
+        // a crossing net walled on the gate of column 3 (the whole column is gate, no window): with no
+        // crossing weight the gate is not read, with one the relaxed search crosses and F14 counts 2 moves
+        let b = board(7, 5, 1, &[(14, 20)]);
+        let column: Vec<(i64, i64)> = (0..5).map(|y| (y * 7 + 3, 1)).collect();
+        let off = run2(&b, &v2_params(&b), &zone_section(2, &column, &column, PART, &[[0, 1, 0, 0, 0]])).unwrap();
+        assert_eq!((off[15], key_of(&off).1[3]), (0, 0));
+        let mut on = PART;
+        on[1] = 65536;
+        let out = run2(&b, &v2_params(&b), &zone_section(2, &column, &column, on, &[[0, 1, 0, 0, 0]])).unwrap();
+        assert_eq!((out[15], key_of(&out).1[3]), (1, 2 * 65536));
+    }
+
+    #[test]
+    fn a_zone_section_without_pairs_changes_only_the_unit_block() {
+        let b = board(6, 5, 2, &[(0, 16), (5, 23)]);
+        let plain = run2(&b, &v2_params(&b), &[]).unwrap();
+        let zoned = run2(&b, &v2_params(&b), &zone_section(2, &[(7, 3)], &[], PART, &[[0; 5], [0; 5]])).unwrap();
+        assert_eq!(plain[5], 9);
+        assert_eq!(&zoned[..5], &plain[..5]);
+        assert_eq!(&zoned[6..15], &plain[6..15]);
+        assert_eq!((zoned[5], zoned[15]), (10, 0));
+        assert_eq!(&zoned[16..], &plain[15..]);
     }
 
     #[test]

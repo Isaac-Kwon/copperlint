@@ -7,11 +7,18 @@
 * per connection ``[to_pin, status, n, (layer, cell) * n, nearest_layer, nearest_cell]``.
 
 ``route_grid2_py`` takes 32 parameter words and the ``aux`` sections (WARM: the routes of an earlier round,
-FORCE: nets the exact check refused; see ``_parse_aux``) and returns format 2: the header ``[2,
-iterations_run, expansions_used, overused_final, N, 9, units_negotiate, units_legal, units_ripup, lns_steps,
-lns_accepts, lns_lateral, lns_refused, lns_end, best_step, 6, open, hard_count, hard_magnitude, soft, shape,
-tie, L, (term, net, mult_q16) * (L / 3)]`` (the length words let later tasks append fields; no term is built
+FORCE: nets the exact check refused, ZONES: where each net may not go; see ``_parse_aux``) and returns format
+2: the header ``[2, iterations_run, expansions_used, overused_final, N, B, units_negotiate, units_legal,
+units_ripup, lns_steps, lns_accepts, lns_lateral, lns_refused, lns_end, best_step, (zone_relaxed), 6, open,
+hard_count, hard_magnitude, soft, shape, tie, L, (term, net, mult_q16) * (L / 3)]`` (the length words let
+later tasks append fields; ``B`` is 9, or 10 with ``zone_relaxed`` when the call has zones; no term is built
 yet, so ``L`` is 0), then the per-net part above unchanged.
+
+With ZONES a net is kept off the cells walled for it and pays F12 on the cells priced for it (``maze``); a
+connection with no path is searched once more with its walls as prices. The key's ``soft`` then holds the
+reported zone cost per (net, zone): F13 (a body zone F3) on the routed moves inside, the pad-tree cost while
+the net is open, F14 on crossings outside the windows. ``zone_relaxed`` counts the routed connections of the
+output whose path enters a cell walled for its net.
 ``route_grid_py`` is the v1 entry: the same search with the budget as one pool.
 
 The units (expansions) of ``params[10]`` (0 is unlimited) are split into stages (``budget.py``): negotiate,
@@ -43,9 +50,19 @@ from numpy.typing import NDArray
 
 from copperlint.solver.route.budget import I64_MAX, Budget
 from copperlint.solver.route.grid import DIRS, NO_DIR
-from copperlint.solver.route.key import Key, key_sum
+from copperlint.solver.route.key import LIM, Key, f3, f10, f13, f14, key_sum
 from copperlint.solver.route.lns import Lns, LnsStats, run_lns
-from copperlint.solver.route.maze import BUDGET, ROUNDS_MAX, ROUTED, WINDOW_MAX, Found, Space, search
+from copperlint.solver.route.maze import (
+    BUDGET,
+    ROUNDS_MAX,
+    ROUTED,
+    WINDOW_MAX,
+    Found,
+    Space,
+    ZoneCells,
+    ZoneQ,
+    search,
+)
 from copperlint.solver.route.obstacles import TT, TV, VT, VV
 
 _MAX_CLASSES: Final = 16
@@ -66,6 +83,8 @@ class _Outcome:
     results: list[list[_Conn]]
     n: int
     lns: LnsStats
+    zone_relaxed: int | None = None
+    """Routed connections that enter a cell walled for their net; None when the call has no zones."""
 
 
 def _v2_ok(p: list[int]) -> bool:
@@ -146,21 +165,130 @@ def route_grid2_py(
 
 _TAG_WARM: Final = 1
 _TAG_FORCE: Final = 2
+_TAG_ZONES: Final = 4
+_MAX_ZONES: Final = 16
+_MAX_FACTOR: Final = 1 << 24
+PAIR_CAP: Final = 1 << 48
+"""Largest cost of one (net, zone) pair in the key."""
 _Warm = list[list[tuple[int, int, tuple[int, ...]]]]
+
+
+@dataclass(frozen=True, slots=True)
+class _ZoneCost:
+    w: int
+    w_cross: int
+    minimum: int
+    l0: int
+    limit: int
+    body: bool
+
+
+@dataclass(frozen=True, slots=True)
+class _NetZones:
+    wall_in: int
+    wall_gate: int
+    price_in: int
+    price_gate: int
+    mst: tuple[int, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class _Zones:
+    cells: ZoneCells
+    zone: tuple[_ZoneCost, ...]
+    nets: tuple[_NetZones, ...]
+
+
+def _parse_zones(body: list[int], n: int, nl: int, n_nets: int) -> _Zones | None:
+    """``[n_zones, mode, zone_mult, pitch_nm, per zone (layer_mask, n_in, (start, len) * n_in, n_gate, ...,
+    n_win, ..., w, w_cross, min, l0, limit, kind), per net (wall_in, wall_gate, price_in, price_gate,
+    mst * n_zones)]``. The crossing masks of a zone whose crossing weight is 0 are cleared; mode 1 (cost)
+    reads every wall as a price. None: malformed."""
+    at = 0
+
+    def take(count: int) -> list[int] | None:
+        nonlocal at
+        if at + count > len(body):
+            return None
+        out = body[at : at + count]
+        at += count
+        return out
+
+    head = take(4)
+    if head is None:
+        return None
+    nz, mode, mult, pitch = head
+    if not 1 <= nz <= _MAX_ZONES or mode not in (1, 2) or not 0 <= mult <= _MAX_FACTOR:
+        return None
+    if not 1 <= pitch <= 1 << 30:
+        return None
+    zin, zgate, zwin = [0] * n, [0] * n, [0] * n
+    lmask = [0] * nl
+    zone: list[_ZoneCost] = []
+    for zi in range(nz):
+        bit = 1 << zi
+        got = take(1)
+        if got is None or got[0] < 0 or got[0] >> nl:
+            return None
+        for li in range(nl):
+            if got[0] >> li & 1:
+                lmask[li] |= bit
+        for cells in (zin, zgate, zwin):
+            got = take(1)
+            if got is None or got[0] < 0:
+                return None
+            end = 0
+            for _ in range(got[0]):
+                run = take(2)
+                if run is None:
+                    return None
+                start, length = run
+                if start < end or length < 1 or start + length > n:
+                    return None
+                for c in range(start, start + length):
+                    cells[c] |= bit
+                end = start + length
+        w = take(6)
+        if w is None or any(not 0 <= v <= LIM for v in w[:5]) or w[5] not in (0, 1):
+            return None
+        if w[5] == 1 and w[3] < 1:
+            return None
+        zone.append(_ZoneCost(w[0], w[1], w[2], w[3], w[4], w[5] == 1))
+    full = (1 << nz) - 1
+    gate_on = sum(1 << zi for zi, c in enumerate(zone) if c.w_cross)
+    nets: list[_NetZones] = []
+    for _ in range(n_nets):
+        m = take(4 + nz)
+        if m is None or any(not 0 <= v <= full for v in m[:4]) or m[0] & m[2] or m[1] & m[3]:
+            return None
+        if any(not 0 <= v <= LIM for v in m[4:]):
+            return None
+        wall_in, wall_gate, price_in, price_gate = m[0], m[1] & gate_on, m[2], m[3] & gate_on
+        if mode == 1:
+            wall_in, wall_gate, price_in, price_gate = 0, 0, price_in | wall_in, price_gate | wall_gate
+        nets.append(_NetZones(wall_in, wall_gate, price_in, price_gate, tuple(m[4:])))
+    if at != len(body):
+        return None
+    return _Zones(ZoneCells(zin, zgate, zwin, lmask, mult, pitch), tuple(zone), tuple(nets))
+
+
+def _bits(m: int) -> list[int]:
+    return [zi for zi in range(_MAX_ZONES) if m >> zi & 1]
 
 
 def _parse_aux(
     aux: Ints, nx: int, n: int, nl: int, net_ptr: list[int], net_meta: list[list[int]]
-) -> tuple[_Warm | None, list[int]] | None:
+) -> tuple[_Warm | None, list[int], _Zones | None] | None:
     """The sections ``[tag, len, payload]`` of ``aux`` (tags strictly ascending, none unknown).
 
     WARM: per net ``[net, n_conn, per conn: pin, status, n, (layer, cell) * n]``, the routes of an earlier
-    round (every step a unit move on one layer or a via on one cell). FORCE: ascending net indices.
-    None: malformed."""
+    round (every step a unit move on one layer or a via on one cell). FORCE: ascending net indices. ZONES:
+    see ``_parse_zones``. None: malformed."""
     data: list[int] = aux.tolist()
     n_nets = len(net_meta)
     warm: _Warm | None = None
     force: list[int] = []
+    zones: _Zones | None = None
     at, last = 0, 0
     while at < len(data):
         if at + 2 > len(data):
@@ -217,10 +345,14 @@ def _parse_aux(
             ):
                 return None
             force = body
+        elif tag == _TAG_ZONES:
+            zones = _parse_zones(body, n, nl, n_nets)
+            if zones is None:
+                return None
         else:
             return None
         at = end
-    return warm, force
+    return warm, force, zones
 
 
 def _encode(o: _Outcome, v2: bool) -> bytearray:
@@ -232,7 +364,7 @@ def _encode(o: _Outcome, v2: bool) -> bytearray:
             o.used_total,
             o.overused,
             n_nets,
-            9,
+            9 if o.zone_relaxed is None else 10,
             *o.units,
             o.lns.steps,
             o.lns.accepts,
@@ -240,6 +372,7 @@ def _encode(o: _Outcome, v2: bool) -> bytearray:
             o.lns.refused,
             o.lns.end,
             o.lns.best_step,
+            *(() if o.zone_relaxed is None else (o.zone_relaxed,)),
             6,
             *o.key,
             0,  # the term-state block: no term is built yet
@@ -313,10 +446,10 @@ def _route(
     ):
         return None
 
-    warm_force = _parse_aux(aux, nx, n, nl, net_ptr.tolist(), net_meta.tolist())
-    if warm_force is None:
+    parsed = _parse_aux(aux, nx, n, nl, net_ptr.tolist(), net_meta.tolist())
+    if parsed is None:
         return None
-    warm, force = warm_force
+    warm, force, zones = parsed
 
     orth, diag, bend45, bend90, via, pres0, growth, hist_add = (int(v) for v in params[:8])
     iterations, exp_search, exp_total, mode, hist_cap, pres_cap, drop_limit = (int(v) for v in params[8:15])
@@ -364,6 +497,16 @@ def _route(
             out[s] = min(g0, out.get(s, g0))
         return out
 
+    # per net with a wall: its own access states, which its walls never close
+    queries: list[ZoneQ | None] = [None] * n_nets
+    if zones is not None:
+        for net, nzs in enumerate(zones.nets):
+            own: frozenset[int] = frozenset()
+            if nzs.wall_in | nzs.wall_gate:
+                lo, hi = ptr[nptr[net]], ptr[nptr[net + 1]]
+                own = frozenset(layer * n + cell for layer, cell, _g0 in rows[lo:hi])
+            queries[net] = ZoneQ(zones.cells, nzs.wall_in, nzs.wall_gate, nzs.price_in, nzs.price_gate, own)
+
     def offsets(family: int, a: int, b: int, d: int) -> Ints:
         start, count = sidx[family][a][b][d]
         return off[start : start + count]
@@ -386,7 +529,9 @@ def _route(
         for p in pins if pour else pins[1:]:
             goal = pin_access(p)
             sources, targets = (goal, {}) if pour else (tree, goal)
-            found = search(space, k, owner, sources, targets, pour, via_block, legal, stage.left())
+            found = search(
+                space, k, owner, sources, targets, pour, via_block, legal, stage.left(), queries[net]
+            )
             used_total += found.used
             stage.spend(found.used)  # a search never uses more than the stage has left
             out.append((p, found))
@@ -518,8 +663,8 @@ def _route(
                 prints[net] = mine
             kept[mine[1]] += 1
 
-    def net_key(conns: list[_Conn]) -> Key:
-        return _net_key(conns, nx, n, orth, diag, via)
+    def net_key(net: int, conns: list[_Conn]) -> Key:
+        return _net_key(conns, nx, n, orth, diag, via, zones, net)
 
     def open_of(net: int) -> bool:
         return any(found.status != ROUTED for _pin, found in results[net])
@@ -578,21 +723,41 @@ def _route(
             best = (open_count, list(results))
         results = best[1]
 
+    relaxed = None
+    if zones is not None:
+        relaxed = 0
+        for net, conns in enumerate(results):
+            zq = queries[net]
+            if zq is None or not zq.has_walls():
+                continue
+            for _pin, found in conns:
+                if found.status == ROUTED and any(zq.walled(s // n, s % n, s) for s in found.path[1:]):
+                    relaxed += 1
     return _Outcome(
         iterations_run,
         used_total,
         overused,
         (units_negotiate, units_legal, stage.used),
-        _key_of(results, nx, n, orth, diag, via),
+        key_sum(net_key(net, conns) for net, conns in enumerate(results)),
         results,
         n,
         lns,
+        relaxed,
     )
 
 
-def _net_key(conns: list[_Conn], nx: int, n: int, orth: int, diag: int, via: int) -> Key:
-    """The key of one net: its open connections and the tie-break (its base step costs); no HARD, soft or
-    shape terms yet."""
+def _net_key(
+    conns: list[_Conn],
+    nx: int,
+    n: int,
+    orth: int,
+    diag: int,
+    via: int,
+    zones: _Zones | None = None,
+    net: int = 0,
+) -> Key:
+    """The key of one net: its open connections, the reported zone cost in ``soft`` (``_zone_soft``) and the
+    tie-break (its base step costs); no HARD or shape terms yet."""
     opened = tie = 0
     for _pin, found in conns:
         if found.status != ROUTED:
@@ -604,9 +769,44 @@ def _net_key(conns: list[_Conn], nx: int, n: int, orth: int, diag: int, via: int
             else:
                 dx, dy = (b % n) % nx - (a % n) % nx, (b % n) // nx - (a % n) // nx
                 tie += orth if dx == 0 or dy == 0 else diag
-    return Key(open=opened, tie=tie)
+    soft = 0 if zones is None else _zone_soft(zones, net, conns, nx, n, orth, diag)
+    return Key(open=opened, soft=soft, tie=tie)
 
 
-def _key_of(results: list[list[_Conn]], nx: int, n: int, orth: int, diag: int, via: int) -> Key:
-    """The routing key of the final routes: the sum of the per-net keys."""
-    return key_sum(_net_key(conns, nx, n, orth, diag, via) for conns in results)
+def _zone_soft(zones: _Zones, net: int, conns: list[_Conn], nx: int, n: int, orth: int, diag: int) -> int:
+    """The zone part of a net's ``soft``: per zone the net is foreign to, F13 (a body zone F3) on its routed
+    moves into the zone's interior, or its pad-tree cost while a connection is open; per zone it crosses, F14
+    on its moves across the outline outside the windows (nothing while open). Each pair is capped at
+    ``PAIR_CAP``."""
+    m = zones.nets[net]
+    foreign, crossing = m.wall_in | m.price_in, m.wall_gate | m.price_gate
+    if not foreign | crossing:
+        return 0
+    if any(found.status != ROUTED for _pin, found in conns):
+        return sum(m.mst[zi] for zi in _bits(foreign))
+    z = zones.cells
+    inside = [0] * _MAX_ZONES
+    cross = [0] * _MAX_ZONES
+    for _pin, found in conns:
+        for a, b in zip(found.path, found.path[1:], strict=False):
+            if a // n != b // n:
+                continue
+            lm, ca, cb = z.lmask[a // n], a % n, b % n
+            step = diag if ca % nx != cb % nx and ca // nx != cb // nx else orth
+            for zi in _bits(z.zin[cb] & foreign & lm):
+                inside[zi] += step
+            for zi in _bits((z.zin[ca] ^ z.zin[cb]) & crossing & lm & ~(z.zwin[ca] | z.zwin[cb])):
+                cross[zi] += 1
+    soft = 0
+    for zi in _bits(foreign):
+        c = zones.zone[zi]
+        x = f10([inside[zi]], z.pitch)
+        cost = None
+        if x is not None:
+            cost = f3(c.w, x, c.minimum, c.l0) if c.body else f13(c.w, x, c.minimum, c.l0)
+        soft += min(PAIR_CAP if cost is None else cost, PAIR_CAP)
+    for zi in _bits(crossing):
+        c = zones.zone[zi]
+        cost = f14(c.w_cross, cross[zi], c.limit)
+        soft += min(PAIR_CAP if cost is None else cost, PAIR_CAP)
+    return soft
