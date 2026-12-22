@@ -1068,7 +1068,10 @@ def _variants_get(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
 
 
 def _variants_route_get(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
-    return Response.json(_sess(s, m).variants_route_doc(req.q1("scope") or "board", m["vid"]))
+    scope = req.q1("scope") or "board"
+    if len(scope) > 200:
+        raise ServiceError("invalid_arguments", "scope is too long")
+    return Response.json(_sess(s, m).variants_route_doc(scope, m["vid"]))
 
 
 def _variants_run(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
@@ -1085,7 +1088,10 @@ def _variants_run(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
 
 def _variants_svg(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
     opts = {k: req.q1(k) in ("1", "true") for k in ("tracks", "congestion", "ratsnest", "diff")}
-    svg = _sess(s, m).variants_svg(req.q1("scope") or "board", m["vid"], opts)
+    scope = req.q1("scope") or "board"
+    if len(scope) > 200:
+        raise ServiceError("invalid_arguments", "scope is too long")
+    svg = _sess(s, m).variants_svg(scope, m["vid"], opts)
     return Response(200, svg.encode("utf-8"), "image/svg+xml; charset=utf-8", csp=SVG_CSP)
 
 

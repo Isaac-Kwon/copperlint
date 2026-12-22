@@ -2099,6 +2099,7 @@ def _run_variants(s: BoardSessionService, ms: McpSession, info: JsonDict, args: 
     return {
         "session": s.sid,
         "job": job,
+        "variants": int(args["variants"]),
         "movable": int(b.get("movable", 0)),
         "held": int(b.get("held", 0)),
     }

@@ -918,21 +918,29 @@ TOOLS: tuple[ToolDef, ...] = (
                 **_NOTE,
             }
         ),
-        _out(
-            {
-                "job": {"type": "string", "pattern": "^job-[1-9][0-9]*$"},
-                "mode": {"enum": ["scratch", "improve", "readjust"]},
-                "mode_reason": _S,
-                "time_cap_s": _I,
-                "movable": _I,
-                "held": _I,
-                "pending_bulk_change": nullable(_BULK_OUT),
-                "warning": _S,
-                "patterns_held": _STRS,
-                "pattern_notes": _STRS,
-            },
-            ["job", "movable", "held"],
-        ),
+        {
+            **_out(
+                {
+                    "job": {"type": "string", "pattern": "^job-[1-9][0-9]*$"},
+                    "mode": {"enum": ["scratch", "improve", "readjust"]},
+                    "mode_reason": _S,
+                    "time_cap_s": _I,
+                    "movable": _I,
+                    "held": _I,
+                    "variants": _I,
+                    "pending_bulk_change": nullable(_BULK_OUT),
+                    "warning": _S,
+                    "patterns_held": _STRS,
+                    "pattern_notes": _STRS,
+                },
+                ["job", "movable", "held"],
+            ),
+            # a normal run reports its mode and time cap; a variants run (it carries ``variants``) does not
+            "oneOf": [
+                {"required": ["mode", "mode_reason", "time_cap_s"], "not": {"required": ["variants"]}},
+                {"required": ["variants"]},
+            ],
+        },
         writes=True,
     ),
     ToolDef(
