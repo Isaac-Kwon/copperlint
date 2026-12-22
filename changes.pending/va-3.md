@@ -1,0 +1,1 @@
+- Routing preview for placement variants: a coarse route score, a congestion tile grid and an optional full route of a scratch copy, shown only and never applied to the board.
