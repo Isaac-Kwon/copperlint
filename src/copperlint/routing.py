@@ -104,18 +104,8 @@ class _Timed:
 
 
 def _stage_units(result: RouteResult) -> dict[str, int]:
-    """Units per stage of the kernel call and the retries (stages 1..4) as ``route_board`` reports them.
-
-    TODO(integrator): ``RouteResult.units`` comes from the kernel branch (a mapping or a tuple of the first
-    four stages). Until it exists every unit is booked on ``negotiate`` so the sum stays ``expansions_used``.
-    """
-    got: Any = getattr(result, "units", None)
-    names = STAGES[:4]
-    if isinstance(got, Mapping):
-        return {n: int(got.get(n, 0)) for n in names}  # pyright: ignore[reportUnknownArgumentType]
-    if got is not None:
-        return {n: int(v) for n, v in zip(names, got, strict=True)}  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]
-    return {n: (result.expansions_used if n == "negotiate" else 0) for n in names}
+    """Units per stage of the kernel call and the retries (stages 1..4), as the kernel reports them."""
+    return {n: int(result.units.get(n, 0)) for n in STAGES[:4]}
 
 
 __all__ = ["ROUTE_SCHEMA", "RouteOutcome", "route_file", "summary_text"]
@@ -688,6 +678,7 @@ def route_file(
             "exact_rejects": result.exact_rejects,
             "retries": result.retries,
             "units": {**stage_units, "joins": joins_units},
+            "key": list(result.key),
         },
         "counts": {
             "nets": len(nets),
