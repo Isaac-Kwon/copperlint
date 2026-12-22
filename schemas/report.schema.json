@@ -80,6 +80,12 @@
           "items": {"$ref": "#/$defs/override"}
         },
         "manual": {"type": "array", "items": {"$ref": "#/$defs/manualItem"}},
+        "needs_sim": {
+          "description": "Coupled runs of MS-DIG-AWAY, MS-CLK-ADC (analog_near) and NOISE-3W that have no finding because they lie within the allowance, but are close to it or on a net a `net_signals` record marks sensitive. They need a circuit simulation: the lint does not judge them. Information only: no cost, no count in `summary`. Sorted by (rule, victim, aggressor, layers, id). Omitted when there is none.",
+          "type": "array",
+          "minItems": 1,
+          "items": {"$ref": "#/$defs/needsSim"}
+        },
         "allowed": {
           "description": "HARD instances a person allowed, sorted by id; they are not violations. Omitted when there is none.",
           "type": "array",
@@ -379,6 +385,26 @@
             "seed": {"description": "run_placer: placer seed.", "type": "integer"}
           }
         }
+      }
+    },
+    "needsSim": {
+      "type": "object",
+      "required": ["id", "rule", "victim", "aggressor", "layers", "coupled_mm", "allow_mm", "gap_mm", "widths_mm", "at_mm", "reasons"],
+      "additionalProperties": false,
+      "properties": {
+        "id": {"type": "string", "pattern": "^[A-Z][A-Z0-9]*(-[A-Za-z0-9_]+)*:sim:[0-9a-f]{12}$"},
+        "rule": {"enum": ["MS-DIG-AWAY", "MS-CLK-ADC", "NOISE-3W"]},
+        "victim": {"type": "string", "description": "The analog or sensitive net."},
+        "aggressor": {"type": "string", "description": "The digital net; for MS-CLK-ADC the load net of the clock link."},
+        "link": {"type": "string", "description": "MS-CLK-ADC only: `clocks/<id>|<load pin>`."},
+        "layers": {"type": "array", "items": {"type": "string"}, "description": "Layers with coupled length, in stack order."},
+        "coupled_mm": {"type": "number", "exclusiveMinimum": 0},
+        "allow_mm": {"type": "number", "minimum": 0},
+        "gap_mm": {"type": "number", "minimum": 0, "description": "Smallest edge-to-edge gap of the coupled pieces."},
+        "widths_mm": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "number", "minimum": 0}, "description": "Victim and aggressor track width at the closest piece."},
+        "at_mm": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "number"}, "description": "Start of the longest coupled stretch, KiCad board coordinates."},
+        "reasons": {"type": "array", "minItems": 1, "items": {"enum": ["near_allowance", "sensitive_victim"]}},
+        "records": {"type": "array", "items": {"type": "string"}, "description": "`net_signals` ids behind `sensitive_victim`."}
       }
     },
     "manualItem": {

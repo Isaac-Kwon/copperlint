@@ -960,6 +960,17 @@ def _stale_routing(
     return frozenset(v["id"] for v in hits), note
 
 
+SIM_ROWS = 10
+"""Needs-simulation items on the first page of ``get_lint_report``; the count says how many there are."""
+
+
+def _needs_sim(body: Mapping[str, Any]) -> tuple[list[JsonDict], int]:
+    """The first ``SIM_ROWS`` coupled runs the band rules pass but do not judge, and how many there are."""
+    items = list(body.get("needs_sim", []))
+    keys = ("rule", "victim", "aggressor", "layers", "coupled_mm", "allow_mm", "gap_mm", "reasons")
+    return [{k: n[k] for k in keys} for n in items[:SIM_ROWS]], len(items)
+
+
 def t_get_lint_report(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
     s = _session(env, ms, args)
     sid = s.sid
@@ -1025,6 +1036,8 @@ def t_get_lint_report(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
             since = _since(args["since_hash"], report, base)
 
     ctx: JsonDict = {"hint": HINT_LIMIT, "fixes": None, "summary": summary, "since": since}
+    sim_rows, sim_total = _needs_sim(body) if first else ([], 0)
+    ctx["needs_sim"] = sim_rows
     ctx["group_fixes"] = group_fixes(rows) if first else []
     groups = _crystal_groups(s)
     stale_ids, stale_note = _stale_routing(s.info(), body["violations"])
@@ -1058,6 +1071,9 @@ def t_get_lint_report(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
             out["since"] = ctx["since"]
         if ctx["group_fixes"]:
             out["group_fixes"] = ctx["group_fixes"]
+        if ctx["needs_sim"]:
+            out["needs_sim"] = ctx["needs_sim"]
+            out["needs_sim_total"] = sim_total
         if first and stale_note is not None:
             out["stale_routing"] = stale_note
         return out
@@ -1106,6 +1122,7 @@ def t_get_lint_report(env: ToolEnv, ms: McpSession, args: JsonDict) -> JsonDict:
         trim_notes,
         lambda: ctx.update(group_fixes=[]),
         names_only,
+        lambda: ctx.update(needs_sim=[]),
     ]
     limit = int(filters["top"])
     out: JsonDict = {}

@@ -1,5 +1,5 @@
 {
-  "body_hash": "sha256:7f3337f905cd2f70360d63ac93ea86a070f475929db052ae130e092cbfc1c22a",
+  "body_hash": "sha256:590b1471773fd9ec595920034e11dd3e42cf7a79e0cdc8d71f747540c50966fd",
   "counts": {
     "connections": 48,
     "fanout_vias": 14,
@@ -9,6 +9,7 @@
       "thermal": 0,
       "trace": 14
     },
+    "needs_sim": 0,
     "nets": 16,
     "partial_nets": 7,
     "routed": 33,

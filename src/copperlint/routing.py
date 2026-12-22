@@ -240,6 +240,8 @@ def _tombstone_after(
 
 
 MAX_REFS: Final = 16
+SIM_RULES: Final = ("MS-DIG-AWAY", "MS-CLK-ADC", "NOISE-3W")
+"""The rules that list coupled runs they pass as needing a simulation."""
 
 
 def _hard_rows(
@@ -255,6 +257,46 @@ def _hard_rows(
     hard = replace(full, rules=tuple(r for r in full.rules if r.tier == "HARD"))
     body = lint(static, placement, routing, intent, fab, hard, facts=facts)["body"]
     return [v for v in body["violations"] if v.get("tier") == "HARD"]
+
+
+def _needs_sim(
+    static: BoardStatic,
+    placement: Placement,
+    routing: Routing,
+    intent: Mapping[str, Any],
+    fab: Mapping[str, Any],
+    facts: Mapping[str, Any],
+) -> list[dict[str, Any]]:
+    """The coupled runs of the routed copy that the three band rules pass but do not judge (the lint's
+    ``needs_sim`` rows from a lint of those rules alone), lengths in nm. Reporting only."""
+    full = default_ruleset()
+    only = replace(full, rules=tuple(r for r in full.rules if r.id in SIM_RULES))
+    body = lint(static, placement, routing, intent, fab, only, facts=facts)["body"]
+    out: list[dict[str, Any]] = []
+    for row in body.get("needs_sim", []):
+        item: dict[str, Any] = {
+            "id": row["id"],
+            "rule": row["rule"],
+            "victim": row["victim"],
+            "aggressor": row["aggressor"],
+        }
+        if "link" in row:
+            item["link"] = row["link"]
+        item.update(
+            {
+                "layers": list(row["layers"]),
+                "coupled_nm": mm_to_nm(row["coupled_mm"]),
+                "allow_nm": mm_to_nm(row["allow_mm"]),
+                "gap_nm": mm_to_nm(row["gap_mm"]),
+                "widths_nm": [mm_to_nm(w) for w in row["widths_mm"]],
+                "at_nm": [mm_to_nm(c) for c in row["at_mm"]],
+                "reasons": list(row["reasons"]),
+            }
+        )
+        if "records" in row:
+            item["records"] = list(row["records"])
+        out.append(item)
+    return out
 
 
 def _hard_rises(
@@ -664,6 +706,10 @@ def route_file(
         [n.name for n in static.nets],
     )
 
+    needs_sim = _needs_sim(
+        read_after.static, read_after.placement, read_after.routing, intent_doc, fab_doc, facts_after
+    )
+
     out.write_bytes(text.encode("utf-8"))
     if dru is not None:
         dru_path.write_bytes(dru.encode("utf-8"))
@@ -721,9 +767,11 @@ def route_file(
             "zones": len(zones),
             "joins": {k: kinds[k] for k in ("thermal", "solid", "trace")},
             "force_closed": len(hard_rises),
+            "needs_sim": len(needs_sim),
         },
         "nets": nets,
         "force_closed": hard_rises,
+        "needs_sim": needs_sim,
         "joins": [_join_json(j) for j in joined.joins],
         "tombstone": {"guarded": [_guard_json(g) for g in joined.guards]},
         "pours": [{"name": z.name, "net": z.net, "layer": z.layer} for z in joined.zones],
@@ -800,6 +848,20 @@ def forced_count(entries: Sequence[Mapping[str, Any]]) -> int:
     return sum(per_net.values()) or len(entries)
 
 
+SIM_SUMMARY_ROWS: Final = 10
+_SIM_REASON: Final = {"near_allowance": "near allowance", "sensitive_victim": "sensitive net"}
+
+
+def sim_line(e: Mapping[str, Any]) -> str:
+    """One needs-simulation item of route@0 as a summary line (English, like the rest of the summary)."""
+    why = ", ".join(_SIM_REASON.get(str(r), str(r)) for r in e["reasons"])
+    return (
+        f"{e['victim']} / {e['aggressor']} on {', '.join(e['layers']) or '-'}: "
+        f"{nm_to_mm(e['coupled_nm']):.3f} mm coupled, gap {nm_to_mm(e['gap_nm']):.3f} mm, "
+        f"allowance {nm_to_mm(e['allow_nm']):.3f} mm ({e['rule']}, {why})"
+    )
+
+
 def summary_text(doc: Mapping[str, Any]) -> str:
     b = doc["body"]
     c = b["counts"]
@@ -810,6 +872,7 @@ def summary_text(doc: Mapping[str, Any]) -> str:
         f"pad joins: {j['thermal']} thermal, {j['solid']} solid, {j['trace']} by track",
     ]
     forced = b.get("force_closed", [])
+    forced_rows = 0
     if forced:
         block = [
             f"FORCE-CLOSED: {forced_count(forced)} connection(s) closed although they break a HARD rule:"
@@ -823,6 +886,15 @@ def summary_text(doc: Mapping[str, Any]) -> str:
             name = e["net"] or "<no routed net>"
             block.append(f"  {name}: {what} ({e['finding']}); closed anyway, see the lint report")
         lines[1:1] = block
+        forced_rows = len(block)
+    sims = b.get("needs_sim", [])
+    if sims:
+        at = 1 + forced_rows
+        sim_block = [f"NEEDS SIMULATION: {len(sims)} coupled run(s) the lint passes:"]
+        sim_block += [f"  {sim_line(e)}" for e in sims[:SIM_SUMMARY_ROWS]]
+        if len(sims) > SIM_SUMMARY_ROWS:
+            sim_block.append(f"  ... and {len(sims) - SIM_SUMMARY_ROWS} more (body.needs_sim)")
+        lines[at:at] = sim_block
     for n in b["nets"]:
         if n["status"] not in ("routed", "poured"):
             lines.append(

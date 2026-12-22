@@ -1,5 +1,5 @@
 ---
-translates: a948513454c1
+translates: d4f08217961a
 ---
 
 # Routing di una copia
@@ -100,6 +100,8 @@ Il codice di uscita è 2 per un errore di uso o di input, 1 quando `--verify-drc
 **Un codice di uscita 0 non significa che ogni net sia instradato**: controlla il riepilogo o il file dei risultati.
 
 Il router può chiudere una connessione anche se ciò viola una regola HARD, per esempio un percorso più lungo del limite di lunghezza. Ogni connessione di questo tipo compare sotto `force_closed` nel file dei risultati e viene stampata come `FORCE-CLOSED` nel riepilogo; il rapporto di lint della copia contiene il rilievo.
+
+Il file dei risultati elenca anche, sotto `needs_sim`, i tratti accoppiati che `MS-DIG-AWAY`, `MS-CLK-ADC` e `NOISE-3W` lasciano passare perché restano entro il loro limite, ma vicini ad esso, oppure su una rete che il suo record `net_signals` approvato segna come sensibile. Il lint non li giudica: verificateli in una simulazione del circuito. Il riepilogo li stampa come `NEEDS SIMULATION`. Questo elenco è solo informativo e non cambia mai un costo né un conteggio.
 
 ## Opzioni
 

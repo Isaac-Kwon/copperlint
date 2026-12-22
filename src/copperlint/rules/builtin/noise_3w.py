@@ -18,6 +18,13 @@ spacing. Cost is ``(length - limit) / limit`` of the finding; the sum over findi
 * Never judged: a net against itself and the two nets of one differential pair (intent ``diff_pairs`` or
   the facts' pair candidates), which run together by design. Ground and plane nets are not victims.
 
+Below the allowance the rule does not judge a run: a (aggressor, victim, layer) with parallel length above 0
+and at most ``max_parallel_mm`` is listed as needs simulation (report ``needs_sim``) when it is within
+``sim_margin_ratio`` of the allowance, or when the victim net has an approved ``net_signals`` record that
+marks it sensitive and the run is at least ``sim_margin_ratio`` of the allowance. The list is information
+only: no cost, nothing the solver optimises. Whether such a run is good enough is a circuit-simulation
+question.
+
 Routed-only. Placement moves do not move copper, so ``delta_cost`` is zero.
 
 Not judged yet: tracks on different layers (broadside coupling over a thin dielectric), pours, pads, and
@@ -35,13 +42,24 @@ from typing import Any
 from copperlint.copper import CopperModel
 from copperlint.core.model import BoardStatic, Placement, Routing
 from copperlint.core.units import mm_to_nm
-from copperlint.rules.base import FixAction, InstanceKey, KeyKind, Limit, Param, RuleContext, Violation
+from copperlint.rules.base import (
+    FixAction,
+    InstanceKey,
+    KeyKind,
+    Limit,
+    Param,
+    RuleContext,
+    SimItem,
+    Violation,
+)
+from copperlint.rules.builtin import _needs_sim as ns
 from copperlint.rules.builtin import _paths as pp
 from copperlint.rules.builtin import _switcher as sw
 from copperlint.rules.builtin._intent import approved, as_map
 from copperlint.rules.builtin._mixed import quiet
 from copperlint.rules.builtin._prox import as_list, fmt_mm
 from copperlint.rules.builtin._return_common import net_kinds, plane_nets, scope_nets
+from copperlint.rules.builtin._signal import SignalRec, net_signals
 from copperlint.rules.params import net_key, with_overrides
 from copperlint.rules.registry import REGISTRY
 
@@ -57,7 +75,7 @@ PARAMS: Mapping[str, Param] = {
         "(heuristic) the 3W rule of thumb: centre-to-centre spacing of at least three widths of the wider "
         "track keeps most of the coupling away; the catalogue notes list 3W / 3H / 5W by class as partly "
         "verified, so no single source fixes the factor; raise it for a fast edge or a very small victim "
-        "signal",
+        "signal" + ns.HEURISTIC_TAIL,
         minimum=0.5,
         keys=_KEYS,
         stricter="higher",
@@ -67,10 +85,18 @@ PARAMS: Mapping[str, Param] = {
         "mm",
         "(heuristic) parallel run below the spacing that is still tolerated; coupled noise scales with the "
         "coupled length, and a short run past a pin or a via fan-out is not a crosstalk path; no standard "
-        "gives a length, set it from the edge rate and the victim's tolerance",
+        "gives a length, set it from the edge rate and the victim's tolerance" + ns.HEURISTIC_TAIL,
         minimum=0.0,
         keys=_KEYS,
         stricter="lower",
+    ),
+    "sim_margin_ratio": Param(
+        0.2,
+        "ratio",
+        ns.RATIO_SOURCE,
+        minimum=0.0,
+        keys=_KEYS,
+        stricter="higher",
     ),
     "victims": Param(
         "sensitive",
@@ -90,6 +116,8 @@ class _Hit:
     spacing: int
     at: tuple[int, int]
     pieces: int
+    widths: tuple[int, int] = (0, 0)
+    """Widths of the aggressor piece and the victim piece at the smallest spacing."""
 
 
 def _cost(length: int, limit: int) -> float:
@@ -192,6 +220,7 @@ def _measure(
     victim pieces are merged, so no length counts twice."""
     total = Fraction(0)
     best: int | None = None
+    best_widths = (0, 0)
     where: tuple[int, int] | None = None
     longest = Fraction(0)
     count = 0
@@ -210,6 +239,7 @@ def _measure(
                 d = _offset(p, q, t)
                 if best is None or d < best:
                     best = d
+                    best_widths = (p.width, q.width)
         if not spans:
             continue
         count += 1
@@ -234,13 +264,26 @@ def _measure(
                 )
     if where is None or best is None:
         return None
-    return _Hit(round(total), best, where, count)
+    return _Hit(round(total), best, where, count, best_widths)
 
 
 class Noise3W(sw.RoutedRule):
     id = RULE_ID
+    version = 2
     params: Mapping[str, Param] = PARAMS
     not_applicable_reason = "no aggressor net (a high_speed or clock net class, a clock or fast-signal name, a regulator switch node) or no victim net (analog nets, a sensitive net class, regulator feedback nets)"
+
+    def needs_simulation(
+        self,
+        static: BoardStatic,
+        placement: Placement,
+        routing: Routing,
+        intent: Mapping[str, Any],
+        ctx: RuleContext,
+    ) -> list[SimItem]:
+        out: list[SimItem] = []
+        self.evaluate(static, placement, routing, intent, ctx, out)
+        return out
 
     def evaluate(
         self,
@@ -249,6 +292,7 @@ class Noise3W(sw.RoutedRule):
         routing: Routing,
         intent: Mapping[str, Any],
         ctx: RuleContext,
+        sim: list[SimItem] | None = None,
     ) -> tuple[list[Violation], int, int]:
         model = pp.copper_of(ctx, static, placement, routing)
         ctx = with_overrides(ctx, static, intent, PARAMS)
@@ -258,6 +302,7 @@ class Noise3W(sw.RoutedRule):
         if not aggs or not vics:
             return [], 0, 0
         mates = _pairs_of(intent, ctx)
+        recs: dict[str, SignalRec] = net_signals(static, intent, quiet(ctx)) if sim is not None else {}
         sin = pp.sin_q30(ANGLE_MDEG)
         pieces: dict[str, dict[int, list[pp.Piece]]] = {}
 
@@ -293,7 +338,32 @@ class Noise3W(sw.RoutedRule):
                 for layer in sorted(set(a_layers) & set(v_layers)):
                     checked += 1
                     hit = _measure(a_layers[layer], v_layers[layer], pair_band, sin)
-                    if hit is None or hit.length <= limit:
+                    if hit is not None and hit.length <= limit:
+                        if sim is not None:
+                            ratio = ctx.limit_for("sim_margin_ratio", PARAMS, keys)
+                            rec = recs.get(vic)
+                            why = ns.reasons_of(hit.length, limit, ns.ratio_pq(ratio.value), rec)
+                            if why:
+                                gap = max(0, hit.spacing - (hit.widths[0] + hit.widths[1]) // 2)
+                                lname = model.layers[layer]
+                                sim.append(
+                                    ns.item(
+                                        RULE_ID,
+                                        f"{agg}|{vic}|{lname}",
+                                        vic,
+                                        agg,
+                                        [lname],
+                                        hit.length,
+                                        limit,
+                                        gap,
+                                        (hit.widths[1], hit.widths[0]),
+                                        hit.at,
+                                        why,
+                                        rec,
+                                    )
+                                )
+                        continue
+                    if hit is None:
                         continue
                     found.append(_violation(model, agg, vic, layer, hit, limit, factor, l_ref, w_ref))
         found.sort(key=lambda v: v.discriminator)

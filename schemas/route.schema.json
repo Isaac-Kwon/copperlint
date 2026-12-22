@@ -96,6 +96,7 @@
             "fanout_vias": {"description": "Of `vias`: the dog-bone vias of plane nets.", "$ref": "#/$defs/count"},
             "zones": {"$ref": "#/$defs/count"},
             "force_closed": {"description": "Length of `body.force_closed`.", "$ref": "#/$defs/count"},
+            "needs_sim": {"description": "Length of `body.needs_sim`.", "$ref": "#/$defs/count"},
             "joins": {
               "type": "object",
               "required": ["thermal", "solid", "trace"],
@@ -160,6 +161,30 @@
               "rise_nm": {"type": "integer", "minimum": 0},
               "connections": {"$ref": "#/$defs/count"},
               "refs": {"type": "array", "maxItems": 16, "items": {"type": "string"}}
+            }
+          }
+        },
+        "needs_sim": {
+          "description": "Coupled runs the lint passes on the routed copy (MS-DIG-AWAY, MS-CLK-ADC analog_near, NOISE-3W) that are close to their allowance or on a net a `net_signals` record marks sensitive: they need a circuit simulation. Information only; the router does not read it. Lengths in nm. Sorted by (rule, victim, aggressor, layers, id).",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "rule", "victim", "aggressor", "layers", "coupled_nm", "allow_nm", "gap_nm", "widths_nm", "at_nm", "reasons"],
+            "additionalProperties": false,
+            "properties": {
+              "id": {"type": "string", "description": "The item id in the lint report."},
+              "rule": {"enum": ["MS-DIG-AWAY", "MS-CLK-ADC", "NOISE-3W"]},
+              "victim": {"type": "string"},
+              "aggressor": {"type": "string"},
+              "link": {"type": "string"},
+              "layers": {"type": "array", "items": {"type": "string"}},
+              "coupled_nm": {"type": "integer", "minimum": 1},
+              "allow_nm": {"type": "integer", "minimum": 0},
+              "gap_nm": {"type": "integer", "minimum": 0},
+              "widths_nm": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "integer", "minimum": 0}},
+              "at_nm": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "integer"}},
+              "reasons": {"type": "array", "minItems": 1, "items": {"enum": ["near_allowance", "sensitive_victim"]}},
+              "records": {"type": "array", "items": {"type": "string"}}
             }
           }
         },

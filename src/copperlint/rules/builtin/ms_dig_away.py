@@ -9,6 +9,12 @@ track centreline that lies closer than ``spacing_w`` track widths (centre to cen
 tracks, the wider one counts) to the aggressor's copper. The pair is one finding when that length is more
 than ``max_coupled_mm``. A short crossing at a right angle stays below the limit; parallel runs do not.
 
+Below the allowance the rule does not judge a run: a pair with coupled length above 0 and at most the
+allowance is listed as needs simulation (report ``needs_sim``) when it is within ``sim_margin_ratio`` of the
+allowance, or when the victim net has an approved ``net_signals`` record that marks it sensitive and the run
+is at least ``sim_margin_ratio`` of the allowance. The list is information only: no cost, nothing the solver
+optimises. Whether such a run is good enough is a circuit-simulation question.
+
 Routed-only. Placement moves do not move copper, so ``delta_cost`` is zero and the placer holds the rule.
 """
 
@@ -26,14 +32,17 @@ from copperlint.rules.base import (
     Param,
     Priority,
     RuleContext,
+    SimItem,
     Tier,
     Violation,
 )
 from copperlint.rules.builtin import _mixed as mx
+from copperlint.rules.builtin import _needs_sim as ns
 from copperlint.rules.builtin import _paths as pp
-from copperlint.rules.builtin._mixed_copper import Seg, coupled_length, net_segments
+from copperlint.rules.builtin._mixed_copper import Seg, coupled_detail, coupled_length, net_segments
 from copperlint.rules.builtin._prox import as_map, fmt_mm
 from copperlint.rules.builtin._routing_only import RoutingOnly
+from copperlint.rules.builtin._signal import SignalRec, net_signals
 from copperlint.rules.params import net_key, with_overrides
 from copperlint.rules.registry import REGISTRY
 
@@ -48,7 +57,7 @@ PARAMS: Mapping[str, Param] = {
         "source: Altium "
         "crosstalk article, 'The goal is to minimize magnetic flux between traces'); ADI MT-031 and "
         "TI ADS131E0x "
-        "(SBAS561C 12.1) say only 'route digital lines away from analog lines'",
+        "(SBAS561C 12.1) say only 'route digital lines away from analog lines'" + ns.HEURISTIC_TAIL,
         minimum=1.0,
         keys=_KEYS,
         stricter="higher",
@@ -56,10 +65,19 @@ PARAMS: Mapping[str, Param] = {
     "max_coupled_mm": Param(
         5.0,
         "mm",
-        "(heuristic) analog track length allowed inside the spacing before the pair is reported",
+        "(heuristic) analog track length allowed inside the spacing before the pair is reported"
+        + ns.HEURISTIC_TAIL,
         minimum=0.0,
         keys=_KEYS,
         stricter="lower",
+    ),
+    "sim_margin_ratio": Param(
+        0.2,
+        "ratio",
+        ns.RATIO_SOURCE,
+        minimum=0.0,
+        keys=_KEYS,
+        stricter="higher",
     ),
 }
 
@@ -75,8 +93,14 @@ def band_nm(ctx: RuleContext, keys: Sequence[InstanceKey], w_a: int, w_b: int) -
 
 
 def _evaluate(
-    static: BoardStatic, placement: Placement, routing: Routing, intent: Mapping[str, Any], ctx: RuleContext
+    static: BoardStatic,
+    placement: Placement,
+    routing: Routing,
+    intent: Mapping[str, Any],
+    ctx: RuleContext,
+    sim: list[SimItem] | None = None,
 ) -> tuple[list[Violation], int, int]:
+    """Findings, pairs checked, aggressor nets; ``sim`` (when given) collects the needs-simulation items."""
     model = pp.copper_of(ctx, static, placement, routing)
     ctx = with_overrides(ctx, static, intent, PARAMS)
     victims = mx.victim_nets(static, intent, ctx)
@@ -85,6 +109,7 @@ def _evaluate(
     found: list[Violation] = []
     if not victims or not aggressors:
         return found, len(victims), len(aggressors)
+    recs: dict[str, SignalRec] = net_signals(static, intent, mx.quiet(ctx)) if sim is not None else {}
     vsegs: dict[str, list[Seg]] = {n: net_segments(model, n) for n in victims}
     asegs: dict[str, list[Seg]] = {n: net_segments(model, n) for n in aggressors}
     for vn in victims:
@@ -104,6 +129,28 @@ def _evaluate(
 
             total, first = coupled_length(vsegs[vn], asegs[an], (0,), diameter)
             if total <= limit or first is None:
+                if sim is not None and 0 < total <= limit:
+                    ratio = ctx.limit_for("sim_margin_ratio", PARAMS, keys)
+                    rec = recs.get(vn)
+                    why = ns.reasons_of(total, limit, ns.ratio_pq(ratio.value), rec)
+                    if why:
+                        c = coupled_detail(vsegs[vn], asegs[an], (0,), diameter)
+                        sim.append(
+                            ns.item(
+                                RULE_ID,
+                                f"{vn}|{an}",
+                                vn,
+                                an,
+                                [model.layers[i] for i in c.layers],
+                                total,
+                                limit,
+                                c.gap,
+                                c.widths,
+                                c.at or (0, 0),
+                                why,
+                                rec,
+                            )
+                        )
                 continue
             found.append(
                 Violation(
@@ -127,7 +174,7 @@ def _evaluate(
 class MsDigAway(RoutingOnly):
     id = RULE_ID
     tier: Tier = "SOFT"
-    version = 1
+    version = 2
     default_priority: Priority | None = Priority.P2
     params: Mapping[str, Param] = PARAMS
     needs: frozenset[str] = frozenset({"tracks"})
@@ -147,6 +194,18 @@ class MsDigAway(RoutingOnly):
                 "in the intent"
             )
         return found
+
+    def needs_simulation(
+        self,
+        static: BoardStatic,
+        placement: Placement,
+        routing: Routing,
+        intent: Mapping[str, Any],
+        ctx: RuleContext,
+    ) -> list[SimItem]:
+        out: list[SimItem] = []
+        _evaluate(static, placement, routing, intent, ctx, out)
+        return out
 
     def instance_counts(
         self,
