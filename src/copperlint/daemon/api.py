@@ -372,10 +372,23 @@ def _history(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
     return Response.json({"points": _sess(s, m).history()[-500:]})
 
 
+_WINDOW_ONLY_EVENTS = frozenset({"person_move", "correction_answer", "correction_undo"})
+
+
 def _log(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
     after = _int_param(req, "after_seq", 0, 0, 10**9)
     limit = _int_param(req, "limit", 200, 1, 200)
-    return Response.json({"events": _sess(s, m).log(after, limit)})
+    sess = _sess(s, m)
+    if req.auth == "cookie":
+        return Response.json({"events": sess.log(after, limit)})
+    events: list[dict[str, Any]] = []
+    while len(events) < limit:  # a person's moves and answers are for the window only: hidden before counting
+        raw = sess.log(after, limit - len(events))
+        events += [e for e in raw if e.get("event") not in _WINDOW_ONLY_EVENTS]
+        if not raw:
+            break
+        after = int(raw[-1].get("seq", after))
+    return Response.json({"events": events})
 
 
 def _job(s: DaemonServer, req: Request, m: re.Match[str]) -> Response:
