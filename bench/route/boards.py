@@ -105,8 +105,8 @@ def public(manifests: Sequence[tuple[Path, Path]]) -> list[BenchBoard]:
     return out
 
 
-# Public boards that R2-P2 (router baseline on f54fc17, 2026-12-22) routes at >= 90 % completion:
-# the no-regression set for router changes. Source: bench/results/local/route/public.txt of that run.
+# Guard set: public boards that routed at 90 % or more on the baseline of 2026-12-22 (commit f54fc17).
+# It is the no-regression set for router changes. Source: bench/results/local/route/public.txt of that run.
 PUBLIC_GUARD: tuple[str, ...] = (
     "arxwtf-piezopreamp3",
     "battery-can-monitor",
