@@ -1,0 +1,1 @@
+- MCP and chat: the `placer` stage tool set (and the chat's Placer role) now includes `get_assembly`, so a placer can read the variant sets `run_placer` makes (`get_assembly` with `kind: variants`) as its prompt and skill say; before, the call was refused as outside the profile. `get_placement_map` now declares every key it returns in its output schema.
