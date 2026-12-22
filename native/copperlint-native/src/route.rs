@@ -9,7 +9,8 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap};
 
 use crate::opt::{Budget, Stage};
-use crate::score::Key;
+use crate::rng::Rng;
+use crate::score::{gain, Key};
 
 const DIRS: [(i64, i64); 8] = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1)];
 const NO_DIR: u8 = 8;
@@ -85,6 +86,14 @@ struct Params {
     share_negotiate: i64,
     share_legal: i64,
     share_ripup: i64,
+    /// Large-neighbourhood search instead of the rip-up rounds (mode 0 only).
+    lns: bool,
+    seed: i64,
+    lns_k: i64,
+    lns_stall: i64,
+    lns_t0: i64,
+    lns_cool: i64,
+    lns_max_steps: i64,
 }
 
 /// Largest window margin and round count taken.
@@ -101,9 +110,9 @@ fn params(p: &[i64], v2: bool) -> Option<Params> {
     }
     let extra = if v2 { &p[16..] } else { &V1_EXTRA[..] };
     let shares_ok = extra[1..4].iter().all(|v| (0..=1000).contains(v));
-    // LNS (word 4) and terms (word 11) are not built yet: only 0 is taken
+    // terms (word 11) are not built yet: only 0 is taken
     let rest_ok = extra[0] == 2
-        && extra[4] == 0
+        && (0..=1).contains(&extra[4])
         && (1..=64).contains(&extra[6])
         && (1..=1_000_000).contains(&extra[7])
         && (0..=1 << 40).contains(&extra[8])
@@ -144,7 +153,111 @@ fn params(p: &[i64], v2: bool) -> Option<Params> {
         share_negotiate: extra[1],
         share_legal: extra[2],
         share_ripup: extra[3],
+        lns: extra[4] == 1,
+        seed: extra[5],
+        lns_k: extra[6],
+        lns_stall: extra[7],
+        lns_t0: extra[8],
+        lns_cool: extra[9],
+        lns_max_steps: extra[10],
     })
+}
+
+/// `(pin, status, path)` of a connection of an earlier round.
+type WarmConn = (usize, i64, Vec<u32>);
+
+/// The `aux` sections of a v2 call that the search reads.
+#[derive(Default)]
+struct Aux {
+    /// Per net in input order, per connection `(pin, status, path)`: the routes of an earlier round.
+    warm: Option<Vec<Vec<WarmConn>>>,
+    /// Nets the exact check refused (ascending).
+    force: Vec<usize>,
+}
+
+const TAG_WARM: i64 = 1;
+const TAG_FORCE: i64 = 2;
+
+/// The pins a net connects, in connection order: a trace net all but its first, a pour net every one.
+fn conn_pins(i: &Input<'_>, net: usize) -> std::ops::Range<usize> {
+    let (a, b) = (i.net_ptr[net] as usize, i.net_ptr[net + 1] as usize);
+    if i.net_meta[4 * net + 2] == 0 && a < b { a + 1..b } else { a..b }
+}
+
+/// Reads the sections `[tag, len, payload]` (tags strictly ascending, none unknown). `None`: malformed.
+fn parse_aux(i: &Input<'_>, aux: &[i64]) -> Option<Aux> {
+    let (n, n_nets) = (i.nx * i.ny, i.net_meta.len() / 4);
+    let mut out = Aux::default();
+    let (mut at, mut last) = (0, 0);
+    while at < aux.len() {
+        let (tag, len) = (aux[at], *aux.get(at + 1)?);
+        let end = at.checked_add(2)?.checked_add(usize::try_from(len).ok()?)?;
+        let body = aux.get(at + 2..end)?;
+        if tag <= last {
+            return None;
+        }
+        last = tag;
+        match tag {
+            TAG_WARM => {
+                let mut nets = Vec::with_capacity(n_nets);
+                let mut w = 0;
+                for net in 0..n_nets {
+                    if *body.get(w)? != net as i64 {
+                        return None;
+                    }
+                    let pins = conn_pins(i, net);
+                    if *body.get(w + 1)? != pins.len() as i64 {
+                        return None;
+                    }
+                    w += 2;
+                    let mut conns = Vec::with_capacity(pins.len());
+                    for pin in pins {
+                        let (p, status, count) = (*body.get(w)?, *body.get(w + 1)?, *body.get(w + 2)?);
+                        let count = usize::try_from(count).ok()?;
+                        let cells = body.get(w + 3..w + 3 + 2 * count)?;
+                        w += 3 + 2 * count;
+                        if p != pin as i64 || !(0..=2).contains(&status) || (status == ROUTED) != (count > 0) {
+                            return None;
+                        }
+                        let mut path = Vec::with_capacity(count);
+                        for c in cells.chunks_exact(2) {
+                            if !(0..i.nl as i64).contains(&c[0]) || !(0..n as i64).contains(&c[1]) {
+                                return None;
+                            }
+                            path.push((c[0] as usize * n + c[1] as usize) as u32);
+                        }
+                        for s in path.windows(2) {
+                            let (a, b) = (s[0] as usize, s[1] as usize);
+                            let unit = if a / n != b / n {
+                                a % n == b % n
+                            } else {
+                                let step = ((b % n % i.nx) as i64 - (a % n % i.nx) as i64, (b % n / i.nx) as i64 - (a % n / i.nx) as i64);
+                                DIRS.contains(&step)
+                            };
+                            if !unit {
+                                return None;
+                            }
+                        }
+                        conns.push((pin, status, path));
+                    }
+                    nets.push(conns);
+                }
+                if w != body.len() {
+                    return None;
+                }
+                out.warm = Some(nets);
+            }
+            TAG_FORCE => {
+                if body.iter().any(|&v| v < 0 || v >= n_nets as i64) || body.windows(2).any(|w| w[0] >= w[1]) {
+                    return None;
+                }
+                out.force = body.iter().map(|&v| v as usize).collect();
+            }
+            _ => return None,
+        }
+        at = end;
+    }
+    Some(out)
 }
 
 fn valid(i: &Input<'_>) -> bool {
@@ -537,6 +650,17 @@ struct Print {
     stamp: Vec<usize>,
 }
 
+/// What the large-neighbourhood search did (`end`: 0 not run, 1 stall, 2 units, 3 empty, 4 max steps).
+#[derive(Default)]
+struct LnsStats {
+    steps: i64,
+    accepts: i64,
+    lateral: i64,
+    refused: i64,
+    end: i64,
+    best_step: i64,
+}
+
 struct Router<'a> {
     input: &'a Input<'a>,
     grid: Grid<'a>,
@@ -798,19 +922,18 @@ impl<'a> Router<'a> {
         Ok(())
     }
 
-    /// The routing key of the final routes (spec: router v2 section 1): open connections, no HARD terms yet,
-    /// no soft terms yet, and the tie-break of the base step costs along every routed path.
-    fn key_of(&self, results: &[Conns]) -> Key {
+    /// `(open connections, tie-break)` of one net: the tie-break is the base step costs along its routed paths.
+    fn net_key(&self, conns: &Conns) -> (i64, i64) {
         let (nx, n) = (self.input.nx, self.input.nx * self.input.ny);
-        let mut key = Key::default();
-        for (_, found) in results.iter().flatten() {
+        let (mut open, mut tie) = (0, 0);
+        for (_, found) in conns {
             if found.status != ROUTED {
-                key.open += 1;
+                open += 1;
                 continue;
             }
             for w in found.path.windows(2) {
                 let (a, b) = (w[0] as usize, w[1] as usize);
-                key.tie += if a / n != b / n {
+                tie += if a / n != b / n {
                     self.p.via
                 } else {
                     let (dx, dy) = ((b % n % nx) as i64 - (a % n % nx) as i64, (b % n / nx) as i64 - (a % n / nx) as i64);
@@ -818,7 +941,207 @@ impl<'a> Router<'a> {
                 };
             }
         }
+        (open, tie)
+    }
+
+    /// The routing key of the final routes (spec: router v2 section 1): open connections, no HARD terms yet,
+    /// no soft terms yet, and the tie-break of the base step costs along every routed path.
+    fn key_of(&self, results: &[Conns]) -> Key {
+        let mut key = Key::default();
+        for conns in results {
+            let (open, tie) = self.net_key(conns);
+            key.open += open;
+            key.tie += tie;
+        }
         key
+    }
+
+    /// Stamps every net's print into a fresh occupancy, in `order` (the start of a warm run).
+    fn stamp_all(&mut self, order: &[usize], prints: &[Option<Print>]) {
+        let cells = self.seen.len();
+        self.occ.copy_from_slice(&self.input.occ_init[..cells]);
+        for &net in order {
+            for &i in &prints[net].as_ref().expect("every net has a print here").stamp {
+                self.occ[i] = self.occ[i].wrapping_add(1);
+            }
+        }
+    }
+
+    fn unstamp(&mut self, print: &Print) {
+        for &i in &print.stamp {
+            self.occ[i] = self.occ[i].wrapping_sub(1);
+        }
+    }
+
+    fn restamp(&mut self, print: &Print) {
+        for &i in &print.stamp {
+            self.occ[i] = self.occ[i].wrapping_add(1);
+        }
+    }
+
+    /// The large-neighbourhood search (spec: router v2 section 6.2): blames an open (or exact-check refused)
+    /// net, rips it with the nets in its way and one random net, reroutes them legally and keeps the result
+    /// when the key does not get worse. The best routes seen are put back at the end. The Python twin is
+    /// `solver/route/lns.py`; the random draws (the extra net, the accept test) happen in the same order.
+    fn lns(
+        &mut self,
+        order: &[usize],
+        force: &[usize],
+        results: &mut [Conns],
+        prints: &mut [Option<Print>],
+    ) -> Result<LnsStats, TooLarge> {
+        let mut stats = LnsStats::default();
+        let mut rng = Rng::new(i128::from(self.p.seed));
+        let pos: Vec<usize> = {
+            let mut v = vec![0; order.len()];
+            for (at, &net) in order.iter().enumerate() {
+                v[net] = at;
+            }
+            v
+        };
+        let mut force: Vec<usize> = force.to_vec();
+        force.sort_by_key(|&net| pos[net]);
+        let mut keys: Vec<(i64, i64)> = results.iter().map(|c| self.net_key(c)).collect();
+        let mut cur = Key { open: keys.iter().map(|k| k.0).sum(), tie: keys.iter().map(|k| k.1).sum(), ..Key::default() };
+        let mut best_key = cur;
+        let mut best: Vec<Conns> = results.to_vec();
+        let (mut temp, mut cursor, mut stall) = (self.p.lns_t0, 0usize, 0i64);
+        let is_open = |c: &Conns| c.iter().any(|(_, f)| f.status != ROUTED);
+        loop {
+            if stats.steps >= self.p.lns_max_steps {
+                stats.end = 4;
+                break;
+            }
+            if self.stage.exhausted() {
+                stats.end = 2;
+                break;
+            }
+            let mut blame: Vec<usize> = order.iter().copied().filter(|&net| is_open(&results[net])).collect();
+            blame.extend(force.iter().copied().filter(|&net| !is_open(&results[net])));
+            if blame.is_empty() {
+                stats.end = 3;
+                break;
+            }
+            let target = blame[cursor % blame.len()];
+            cursor += 1;
+            stats.steps += 1;
+
+            // the conflict set: the nets whose halo covers a cell the open connections of the target wish to use
+            let open_at: Vec<usize> =
+                results[target].iter().enumerate().filter(|(_, (_, f))| f.status != ROUTED).map(|(at, _)| at).collect();
+            let mut conflicts: Vec<(usize, usize, usize)> = Vec::new();
+            if !open_at.is_empty() {
+                let mine = prints[target].take().expect("every net has a print here");
+                self.unstamp(&mine);
+                let wished = self.route_net(target, false);
+                self.restamp(&mine);
+                prints[target] = Some(mine);
+                let wished = wished?;
+                let wished: Conns = open_at.iter().map(|&at| wished[at].clone()).collect();
+                let used = self.footprint(target, &wished).used;
+                for &i in &used {
+                    self.seen[i] = true;
+                }
+                for &net in order.iter().filter(|&&net| net != target) {
+                    let shared = prints[net].as_ref().map_or(0, |m| m.stamp.iter().filter(|&&i| self.seen[i]).count());
+                    if shared > 0 {
+                        conflicts.push((shared, pos[net], net));
+                    }
+                }
+                for &i in &used {
+                    self.seen[i] = false;
+                }
+                conflicts.sort_by_key(|&(shared, at, _)| (Reverse(shared), at));
+            }
+            let mut ripped = vec![target];
+            ripped.extend(conflicts.iter().take(self.p.lns_k as usize - 1).map(|c| c.2));
+            let rest: Vec<usize> = order.iter().copied().filter(|net| !ripped.contains(net)).collect();
+            if !rest.is_empty() {
+                let at = rng.below(rest.len() as u64).map_err(|_| TooLarge)?;
+                ripped.push(rest[at as usize]);
+            }
+            // history on the nearest paths of the target's open connections
+            let mut cells: Vec<u32> = results[target]
+                .iter()
+                .filter(|(_, f)| f.status != ROUTED)
+                .flat_map(|(_, f)| f.near_path.iter().copied())
+                .collect();
+            cells.sort_unstable();
+            cells.dedup();
+            for s in cells {
+                let at = &mut self.hist[s as usize];
+                *at = (*at + self.p.hist_add).min(self.p.hist_cap);
+            }
+
+            // rip, reroute the target first and the rest in plan order
+            ripped[1..].sort_by_key(|&net| pos[net]);
+            let mut old: Vec<(usize, Conns, Print)> = Vec::new();
+            for &net in &ripped {
+                let print = prints[net].take().expect("every net has a print here");
+                self.unstamp(&print);
+                old.push((net, std::mem::take(&mut results[net]), print));
+            }
+            for &net in &ripped {
+                results[net] = self.route_net(net, true)?;
+                let fresh = self.footprint(net, &results[net]);
+                self.restamp(&fresh);
+                prints[net] = Some(fresh);
+            }
+            let mut next = cur;
+            let mut fresh_keys = Vec::with_capacity(ripped.len());
+            for &net in &ripped {
+                let k = self.net_key(&results[net]);
+                next.open += k.0 - keys[net].0;
+                next.tie += k.1 - keys[net].1;
+                fresh_keys.push(k);
+            }
+            let accepted = if next < cur {
+                true
+            } else if next.open == cur.open {
+                let r = rng.below(1024).map_err(|_| TooLarge)?;
+                i128::from(next.soft - cur.soft) * 1024 < i128::from(temp) * i128::from(r)
+            } else {
+                false
+            };
+            if accepted {
+                if next.open == cur.open && next.soft == cur.soft && next.hard_count == cur.hard_count && next.hard_magnitude == cur.hard_magnitude {
+                    stats.lateral += 1;
+                } else {
+                    stats.accepts += 1;
+                }
+                for (&net, k) in ripped.iter().zip(&fresh_keys) {
+                    keys[net] = *k;
+                }
+                let better = gain(&next, &best_key);
+                if next < best_key {
+                    best = results.to_vec();
+                    best_key = next;
+                    stats.best_step = stats.steps;
+                }
+                stall = if better { 0 } else { stall + 1 };
+                cur = next;
+            } else {
+                stats.refused += 1;
+                for &net in &ripped {
+                    if let Some(print) = prints[net].take() {
+                        self.unstamp(&print);
+                    }
+                }
+                for (net, conns, print) in old {
+                    self.restamp(&print);
+                    results[net] = conns;
+                    prints[net] = Some(print);
+                }
+                stall += 1;
+            }
+            temp = temp * self.p.lns_cool / 16;
+            if stall >= self.p.lns_stall {
+                stats.end = 1;
+                break;
+            }
+        }
+        results.clone_from_slice(&best);
+        Ok(stats)
     }
 
     /// Opens the next stage: a share of what is left; the previous one gives back what it did not spend.
@@ -827,7 +1150,7 @@ impl<'a> Router<'a> {
         self.stage = budget.split(permille);
     }
 
-    fn run(mut self) -> Result<Outcome, TooLarge> {
+    fn run(mut self, aux: &Aux) -> Result<Outcome, TooLarge> {
         let input = self.input;
         let n_nets = input.order.len();
         let mut results: Vec<Conns> = (0..n_nets).map(|_| Vec::new()).collect();
@@ -837,7 +1160,20 @@ impl<'a> Router<'a> {
         let mut units = [0i64; 3];
         let mut budget = Budget::new(if self.p.exp_total == 0 { -1 } else { self.p.exp_total.max(0) });
         self.stage = budget.split(self.p.share_negotiate);
-        if self.p.mode == 0 {
+        let order: Vec<usize> = input.order.iter().map(|&v| v as usize).collect();
+        if let Some(warm) = &aux.warm {
+            // the routes of an earlier round: stamped in order, stages 1 and 2 skipped
+            for (net, conns) in warm.iter().enumerate() {
+                results[net] = conns
+                    .iter()
+                    .map(|(pin, status, path)| {
+                        (*pin, Found { status: *status, path: path.clone(), nearest: None, used: 0, near_path: Vec::new() })
+                    })
+                    .collect();
+                prints[net] = Some(self.footprint(net, &results[net]));
+            }
+            self.stamp_all(&order, &prints);
+        } else if self.p.mode == 0 {
             for it in 1..=self.p.iterations {
                 iterations_run = it;
                 for &net in input.order {
@@ -868,15 +1204,20 @@ impl<'a> Router<'a> {
         units[0] = self.stage.used();
 
         self.next_stage(&mut budget, self.p.share_legal);
-        let mut order: Vec<usize> = input.order.iter().map(|&v| v as usize).collect();
-        self.legal_pass(&order, &[], &mut results, &mut prints)?;
+        let mut order = order;
+        if aux.warm.is_none() {
+            self.legal_pass(&order, &[], &mut results, &mut prints)?;
+        }
         units[1] = self.stage.used();
 
         self.next_stage(&mut budget, self.p.share_ripup);
         let open = |r: &[Conns]| r.iter().flatten().filter(|(_, f)| f.status != ROUTED).count();
         let mut best_open = open(&results);
         let mut best = results.clone();
-        if self.p.mode == 0 {
+        let mut lns = LnsStats::default();
+        if self.p.mode == 0 && self.p.lns {
+            lns = self.lns(&order, &aux.force, &mut results, &mut prints)?;
+        } else if self.p.mode == 0 {
             for _ in 0..self.p.rounds {
                 if best_open == 0 || self.stage.exhausted() {
                     break;
@@ -910,7 +1251,7 @@ impl<'a> Router<'a> {
         }
         units[2] = self.stage.used();
         let key = self.key_of(&results);
-        Ok(Outcome { iterations_run, used_total: self.used_total, overused: overused as i64, units, key, results })
+        Ok(Outcome { iterations_run, used_total: self.used_total, overused: overused as i64, units, lns, key, results })
     }
 }
 
@@ -921,6 +1262,7 @@ struct Outcome {
     overused: i64,
     /// Units spent by the negotiate, legal and rip-up stages; they add up to `used_total`.
     units: [i64; 3],
+    lns: LnsStats,
     key: Key,
     results: Vec<Conns>,
 }
@@ -933,7 +1275,8 @@ impl Outcome {
             out = vec![2, self.iterations_run, self.used_total, self.overused, n_nets, 9];
             // units per stage, then the LNS words (steps, accepts, lateral, refused, end, best step): LNS is off
             out.extend(self.units);
-            out.extend([0, 0, 0, 0, 0, 0]);
+            let l = &self.lns;
+            out.extend([l.steps, l.accepts, l.lateral, l.refused, l.end, l.best_step]);
             out.push(5);
             out.extend(self.key.words());
         } else {
@@ -963,18 +1306,19 @@ pub fn route_grid(input: &Input<'_>) -> Option<Vec<i64>> {
     if !valid(input) {
         return None;
     }
-    let out = Router::new(input, p).run().ok()?;
+    let out = Router::new(input, p).run(&Aux::default()).ok()?;
     Some(out.encode(input.nx * input.ny, false))
 }
 
-/// The output stream of `route_grid2_py` (format 2). `aux` carries the optional sections (none are built yet:
-/// anything but an empty `aux` is declined).
+/// The output stream of `route_grid2_py` (format 2). `aux` carries the optional sections (warm start and forced
+/// nets; anything else is declined).
 pub fn route_grid2(input: &Input<'_>, aux: &[i64]) -> Option<Vec<i64>> {
     let p = params(input.params, true)?;
-    if !valid(input) || !aux.is_empty() {
+    if !valid(input) {
         return None;
     }
-    let out = Router::new(input, p).run().ok()?;
+    let aux = parse_aux(input, aux)?;
+    let out = Router::new(input, p).run(&aux).ok()?;
     Some(out.encode(input.nx * input.ny, true))
 }
 
@@ -1183,7 +1527,7 @@ mod tests {
         let ok = v2_params(&b);
         assert!(run2(&b, &ok, &[]).is_some());
         assert!(run2(&b, &ok, &[1, 0]).is_none());
-        for (at, v) in [(16, 1), (17, 1001), (20, 1), (22, 0), (27, 1), (31, 1)] {
+        for (at, v) in [(16, 1), (17, 1001), (20, 2), (22, 0), (27, 1), (31, 1)] {
             let mut p = ok.clone();
             p[at] = v;
             assert!(run2(&b, &p, &[]).is_none(), "word {at}");

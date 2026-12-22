@@ -39,7 +39,9 @@ class RouteOptions:
     """Track layers. Default: the routing entries' layers, else every copper layer."""
     include_proposed: bool = False
     seed: int = 0
-    """Recorded only; it has no effect on the result."""
+    """Seeds the large-neighbourhood search; without ``lns`` it has no effect on the result."""
+    lns: bool = False
+    """Large-neighbourhood search on the open nets, with the exact check between rounds."""
     budget: int = 0
     """Expansions for the whole run; 0 is no cap."""
     units: int = 0

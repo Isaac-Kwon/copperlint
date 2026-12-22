@@ -46,3 +46,24 @@ def test_every_new_item_passes_the_exact_check(spots: list[tuple[int, int]], net
         others = Routing(res.tracks, (), res.vias[:i] + res.vias[i + 1 :], ())
         obs = Obstacles(static, pl, others, CopperModel(static, pl, others), rules)
         assert obs.via_blocker(v.at, v.size, v.drill, (0, 1), v.net) is None
+
+
+def test_obstacles_rollback_takes_the_added_items_away() -> None:
+    """The scratch round of the exact check adds copper and takes it away again: the items and their index
+    entries are back as they were."""
+    from routed_board_builder import BoardSpec, PadSpec, PartSpec, rect
+
+    from copperlint.copper import CopperModel
+    from copperlint.core.model import Track
+    from copperlint.solver.wire import Obstacles, WireRules
+
+    static, pl, rt = BoardSpec(
+        parts=[PartSpec("R1", [PadSpec("1", (0, 0), "A")], at=(2, 5))], outline=rect(0, 0, 10, 10)
+    ).build()
+    obs = Obstacles(static, pl, rt, CopperModel(static, pl, rt), WireRules())
+    before = (len(obs.items), {k: list(v) for k, v in obs.grids[0].cells.items()})
+    mark = obs.mark()
+    obs.add_track(Track((0, 0), (5_000_000, 0), 200_000, obs.model.layers[0], "A", "u"))
+    assert len(obs.items) == before[0] + 1
+    obs.rollback(mark)
+    assert (len(obs.items), {k: list(v) for k, v in obs.grids[0].cells.items()}) == before

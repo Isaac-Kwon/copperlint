@@ -29,6 +29,8 @@ from copperlint.solver.wire import Obstacles
 NS_ROUTE: Final = uuid.UUID("8d1b6c3e-2f4a-4e7b-b1c9-5a0e7d3f9c26")
 MAX_RETRIES: Final = 4
 """Heuristic: reroutes of one net after an exact-check rejection."""
+G4_ROUNDS: Final = 3
+"""Spec: extra kernel rounds after the exact check refused copper (large-neighbourhood search on)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,6 +110,14 @@ class Session:
     key: Key = Key(0)
     """The routing key of the last ``commit_all``: the kernel's, plus the connections the exact check
     refused."""
+    lns: bool = False
+    """Large-neighbourhood search in the kernel, and the exact-check rounds around it."""
+    seed: int = 0
+    """Seeds the search."""
+    lns_stats: dict[str, int] = field(default_factory=lambda: {})
+    """Steps, accepts, lateral, refused and the last end code of the kernel's search, summed over rounds."""
+    _marks: list[tuple[bool, int, int, int, int]] | None = None
+    """While a scratch round runs: the cells ``_check`` blocked (``via``, class, layer, row, column)."""
 
     def __post_init__(self) -> None:
         self.budget = Budget(self.costs[10] if self.costs[10] else -1)
@@ -147,11 +157,21 @@ class Session:
         return out
 
     def run(
-        self, indices: Sequence[int], mode: int, stage: Stage | None = None, *, staged: bool = True
+        self,
+        indices: Sequence[int],
+        mode: int,
+        stage: Stage | None = None,
+        *,
+        staged: bool = True,
+        warm: Sequence[tuple[_Pins, list[_Conn]]] | None = None,
+        force: Sequence[int] = (),
     ) -> list[tuple[_Pins, list[_Conn]]]:
         """One kernel call for the nets ``indices`` (in routing order). ``staged``: the v2 kernel, the units
         coming out of ``stage`` (default: the whole budget; the kernel splits them over its stages in mode 0).
-        Not staged: the v1 kernel with the one pool of ``costs[10]`` (``count_unrouted``)."""
+        Not staged: the v1 kernel with the one pool of ``costs[10]`` (``count_unrouted``).
+        ``warm``: the result of an earlier call for the same nets, whose routes are the start of this one
+        (stages 1 and 2 are skipped, its units are the retry stage's); ``force``: positions in ``indices`` of
+        nets the exact check refused."""
         pins = [self._pins(self.nets[i]) for i in indices]
         rows: list[tuple[int, int, int]] = []
         pin_ptr, net_ptr = [0], [0]
@@ -175,7 +195,10 @@ class Session:
             cuts = (
                 (1000, 1000, 1000) if mode else tuple(self.shares[k] for k in ("negotiate", "legal", "ripup"))
             )
-            params += [2, *cuts, 0, 0, 4, 64, 65536, 15, 10_000, 0, 0, 0, 0, 0]
+            on = int(self.lns and not mode)
+            seed = self.seed % (1 << 64)
+            seed = seed - (1 << 64) if seed >= 1 << 63 else seed
+            params += [2, *cuts, on, seed, 4, 64, 65536, 15, 10_000, 0, 0, 0, 0, 0]
         args = (
             self.grid.nx,
             self.grid.ny,
@@ -194,7 +217,12 @@ class Session:
             np.zeros((2, nk, nl + 1, self.grid.ny, self.grid.nx), dtype=np.uint16),
             np.array(params, dtype=np.int64),
         )
-        stream = maze.route_grid2(*args, np.zeros(0, dtype=np.int64)) if staged else maze.route_grid(*args)
+        aux: list[int] = []
+        if warm is not None:
+            aux += self._warm_section(indices, pins, warm)
+        if force:
+            aux += [2, len(force), *force]
+        stream = maze.route_grid2(*args, np.array(aux, dtype=np.int64)) if staged else maze.route_grid(*args)
         if stream is None:
             if own:
                 self.budget.give_back(share)
@@ -206,8 +234,21 @@ class Session:
         if fmt == 2:  # [.., len, per-stage units and LNS words.., len, key words..]
             end = 6 + data[5]
             if not mode:
-                spent = dict(zip(("negotiate", "legal", "ripup"), data[6:9], strict=True))
+                if warm is None:
+                    spent = dict(zip(("negotiate", "legal", "ripup"), data[6:9], strict=True))
+                else:
+                    spent = {"retry": used}
                 self.key = Key(*data[end + 1 : end + 6])
+                steps, accepts, lateral, refused, end_code = data[9:14]
+                for name, v in (
+                    ("steps", steps),
+                    ("accepts", accepts),
+                    ("lateral", lateral),
+                    ("refused", refused),
+                ):
+                    self.lns_stats[name] = self.lns_stats.get(name, 0) + v
+                if steps:
+                    self.lns_stats["end"] = end_code
             at = end + 1 + data[end]
         if staged:
             share.spend(min(used, share.cap) if share.cap >= 0 else used)  # the kernel may add one unit to 0
@@ -234,6 +275,42 @@ class Session:
             base += len(pins[k].groups)
             out.append((pins[k], conns))
         return out
+
+    def _warm_section(
+        self, indices: Sequence[int], pins: Sequence[_Pins], warm: Sequence[tuple[_Pins, list[_Conn]]]
+    ) -> list[int]:
+        """The WARM section: the routes of the earlier call renumbered to this call's pins. A route whose end
+        is no longer an access, or whose start is no longer on the tree, becomes a connection without path."""
+        body: list[int] = []
+        base = 0
+        for i, index in enumerate(indices):
+            new = pins[i]
+            old_pins, old_conns = warm[i]
+            pour = self.nets[index].pour_mask != 0
+            where = {g.pins[0].ref: j for j, g in enumerate(new.groups)}
+            by_new: dict[int, _Conn] = {}
+            for c in old_conns:
+                j = where.get(old_pins.groups[c.pin].pins[0].ref)
+                if j is not None:
+                    by_new[j] = c
+            acc = [{(a.layer, a.cell) for a in lst} for lst in new.access]
+            tree: set[tuple[int, int]] = set() if pour or not acc else set(acc[0])
+            wanted = range(len(new.groups)) if pour else range(1, len(new.groups))
+            body += [i, len(wanted)]
+            for j in wanted:
+                c = by_new.get(j)
+                path: tuple[tuple[int, int], ...] = ()
+                if c is not None and c.status == maze.ROUTED and c.path:
+                    start_ok = c.path[0] in (acc[j] if pour else tree)
+                    if start_ok and (pour or c.path[-1] in acc[j]):
+                        path = c.path
+                if path and not pour:
+                    tree |= set(path) | acc[j]
+                body += [base + j, maze.ROUTED if path else maze.NO_PATH, len(path)]
+                for layer, cell in path:
+                    body += [layer, cell]
+            base += len(new.groups)
+        return [1, len(body), *body]
 
     # ------------------------------------------------------------------ commit
 
@@ -286,7 +363,10 @@ class Session:
 
     def commit_all(self) -> list[NetDone]:
         self.reserve()
-        first = self.run(range(len(self.nets)), 0) if self.nets else []
+        if self.nets and self.lns:
+            first = self._rounds()
+        else:
+            first = self.run(range(len(self.nets)), 0) if self.nets else []
         kernel_open = self.key.open
         refused_first = 0
         retry = self.budget.split(self.shares["retry"])
@@ -308,6 +388,58 @@ class Session:
         # a connection the exact check refused is an open one
         self.key = self.key._replace(open=kernel_open + refused_first)
         return out
+
+    def _rounds(self) -> list[tuple[_Pins, list[_Conn]]]:
+        """Kernel rounds with the large-neighbourhood search, each exact-checked in scratch: the next round
+        starts from the routes of the last and forces the nets the check refused. Returns the best round
+        (lowest key, each refused connection counted open) and leaves its kernel key in ``self.key``."""
+        every = range(len(self.nets))
+        retry = self.budget.split(self.shares["retry"])
+        state = self.run(every, 0)
+        best: tuple[Key, Key, list[tuple[_Pins, list[_Conn]]]] | None = None
+        for count in range(G4_ROUNDS + 1):
+            kernel = self.key
+            refused_nets, refused = self._scratch_check(state)
+            exact = kernel._replace(open=kernel.open + refused)
+            if best is None or exact < best[0]:
+                best = (exact, kernel, state)
+            if not refused_nets or count == G4_ROUNDS or retry.exhausted():
+                break
+            state = self.run(every, 0, retry, warm=state, force=refused_nets)
+        self.budget.give_back(retry)
+        assert best is not None
+        self.key = best[1]
+        return best[2]
+
+    def _scratch_check(self, state: Sequence[tuple[_Pins, list[_Conn]]]) -> tuple[list[int], int]:
+        """Exact-check every net in order against the board and the earlier nets of the round, then take the
+        round's copper away again. What ``_check`` learns stays (blocked cells, banned accesses).
+        Returns the nets with a refused connection and the number of refused connections."""
+        blk, via_ok = self.raster.blk.copy(), self.raster.via_ok.copy()
+        mark = self.obs.mark()
+        counters = (self.exact_rejects, self.refused)
+        self._marks = []
+        refused_nets: list[int] = []
+        total = 0
+        for index, work in enumerate(self.nets):
+            pins, conns = state[index]
+            before = self.refused
+            done, _rejected = self._check(work, pins, conns)
+            if self.refused > before:
+                refused_nets.append(index)
+                total += self.refused - before
+            self._add(work, done)
+        self.obs.rollback(mark)
+        self.raster.blk[...] = blk
+        self.raster.via_ok[...] = via_ok
+        for is_via, k, layer, j, i in self._marks:
+            if is_via:
+                self.raster.via_ok[k, j, i] = BLOCKED
+            else:
+                self.raster.blk[k, layer, j, i] = BLOCKED
+        self._marks = None
+        self.exact_rejects, self.refused = counters
+        return refused_nets, total
 
     def _name(self, ref: PadRef) -> str:
         fp = self.static.footprints[ref.fp]
@@ -413,6 +545,8 @@ class Session:
                         for c in (c0, c1):
                             i, j = g.ij(c)
                             blk[j, i] = BLOCKED
+                            if self._marks is not None:
+                                self._marks.append((False, k, layer, j, i))  # noqa: B023
 
             for s, t in zip(path, path[1:], strict=False):
                 if s[0] != t[0]:
@@ -443,6 +577,8 @@ class Session:
                     j = (at[1] - g.y0) // g.p
                     i = (at[0] - g.x0) // g.p
                     self.raster.via_ok[k, j, i] = BLOCKED
+                    if self._marks is not None:
+                        self._marks.append((True, k, 0, j, i))
 
             for acc in ends:
                 for a, b in zip(acc.points, acc.points[1:], strict=False):

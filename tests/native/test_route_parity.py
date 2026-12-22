@@ -164,3 +164,60 @@ def test_window_and_ripup_change_something() -> None:
 
     probe()
     assert differs > 0
+
+
+@st.composite
+def kernel_input_lns(draw: st.DrawFn) -> tuple[Any, ...]:
+    """A v2 input with the large-neighbourhood search on: random seed (negative too), set size, stall, start
+    temperature, cooling and step cap, mode 0, the full shares."""
+    args = draw(kernel_input())
+    base = np.array(args[-1], dtype=np.int64)
+    base[11] = 0
+    seed = draw(st.integers(-(2**63), 2**63 - 1))
+    extra = [
+        draw(st.integers(1, 6)),
+        draw(st.sampled_from([1, 3, 64])),
+        draw(st.sampled_from([0, 1000, 65536])),
+        draw(st.sampled_from([0, 8, 15, 16])),
+        draw(st.sampled_from([1, 7, 10_000])),
+    ]
+    params = np.array([*base, 2, 600, 500, 800, 1, seed, *extra, 0, 0, 0, 0, 0], dtype=np.int64)
+    return (*args[:-1], params, np.zeros(0, dtype=np.int64))
+
+
+@settings(deadline=None, max_examples=200, derandomize=True)
+@given(kernel_input_lns())
+def test_v2_with_lns_native_equals_python(args: tuple[Any, ...]) -> None:
+    """Same routes, counters and draws: the header words, key and per-net part are byte-equal."""
+    want = route_grid2_py(*args)
+    assert want is not None
+    assert _native.NATIVE.route_grid2(*args) == want
+    words = np.frombuffer(want, dtype=np.int64)
+    assert sum(words[6:9]) == words[2]
+    assert words[9] == words[10] + words[11] + words[12]
+
+
+@settings(deadline=None, max_examples=100, derandomize=True)
+@given(kernel_input_lns())
+def test_v2_warm_and_force_native_equals_python(args: tuple[Any, ...]) -> None:
+    """A warm start from the routes of a first run, with the first net forced, gives the same bytes."""
+    first = route_grid2_py(*args)
+    assert first is not None
+    w = np.frombuffer(first, dtype=np.int64).tolist()
+    body: list[int] = []
+    at = 21
+    for net in range(w[4]):
+        n_conn = w[at + 1]
+        body += [net, n_conn]
+        at += 2
+        for _ in range(n_conn):
+            count = w[at + 2]
+            body += w[at : at + 3 + 2 * count]
+            at += 5 + 2 * count
+    aux = [1, len(body), *body] + ([2, 1, 0] if w[4] else [])
+    warm: tuple[Any, ...] = (*args[:-1], np.array(aux, dtype=np.int64))
+    want = route_grid2_py(*warm)  # type: ignore[arg-type]
+    if want is None:
+        assert _native.NATIVE.route_grid2(*warm) is None
+        return
+    assert _native.NATIVE.route_grid2(*warm) == want

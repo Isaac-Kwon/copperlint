@@ -78,7 +78,20 @@
             "expansions_used": {"$ref": "#/$defs/count"},
             "overused_final": {"$ref": "#/$defs/count"},
             "exact_rejects": {"$ref": "#/$defs/count"},
-            "retries": {"$ref": "#/$defs/count"}
+            "retries": {"$ref": "#/$defs/count"},
+            "lns": {
+              "description": "Only when the large-neighbourhood search ran.",
+              "type": "object",
+              "required": ["steps", "accepts", "lateral", "refused", "end"],
+              "additionalProperties": false,
+              "properties": {
+                "steps": {"$ref": "#/$defs/count"},
+                "accepts": {"$ref": "#/$defs/count"},
+                "lateral": {"$ref": "#/$defs/count"},
+                "refused": {"$ref": "#/$defs/count"},
+                "end": {"enum": ["stall", "units", "empty", "max_steps"]}
+              }
+            }
           }
         },
         "counts": {

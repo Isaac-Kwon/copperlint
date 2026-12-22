@@ -636,6 +636,7 @@ def route_file(
             "overused_final": result.overused_final,
             "exact_rejects": result.exact_rejects,
             "retries": result.retries,
+            **({"lns": dict(result.lns)} if result.lns else {}),
         },
         "counts": {
             "nets": len(nets),

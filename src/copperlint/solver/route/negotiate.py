@@ -6,13 +6,12 @@
 * per net in input order ``[net, n_conn]``;
 * per connection ``[to_pin, status, n, (layer, cell) * n, nearest_layer, nearest_cell]``.
 
-``route_grid2_py`` takes 32 parameter words and the ``aux`` sections (none are built yet: it must be empty)
-and
-returns format 2: the header ``[2, iterations_run, expansions_used, overused_final, N, 9, units_negotiate,
-units_legal, units_ripup, lns_steps, lns_accepts, lns_lateral, lns_refused, lns_end, best_step, 5, open,
-hard_count, hard_magnitude, soft, tie]`` (the two length words let later tasks append fields),
-then the per-net
-part above unchanged. ``route_grid_py`` is the v1 entry: the same search with the budget as one pool.
+``route_grid2_py`` takes 32 parameter words and the ``aux`` sections (WARM: the routes of an earlier round,
+FORCE: nets the exact check refused; see ``_parse_aux``) and returns format 2: the header ``[2,
+iterations_run, expansions_used, overused_final, N, 9, units_negotiate, units_legal, units_ripup, lns_steps,
+lns_accepts, lns_lateral, lns_refused, lns_end, best_step, 5, open, hard_count, hard_magnitude, soft, tie]``
+(the two length words let later tasks append fields), then the per-net part above unchanged.
+``route_grid_py`` is the v1 entry: the same search with the budget as one pool.
 
 The units (expansions) of ``params[10]`` (0 is unlimited) are split into stages (``budget.py``): negotiate,
 legal,
@@ -27,7 +26,8 @@ bits, see ``maze.search``) and the number of rip-up rounds (bits 32 and up): aft
 each round raises ``hist`` along the ``nearest`` path of every open connection, puts the nets that have one
 first in the order and redoes the legal pass (a net keeps its route when nothing earlier is on it); the
 result with the fewest open connections is the output; the rounds end at the first one that does not
-reduce them.
+reduce them. With ``params[20] == 1`` the rounds are replaced by the large-neighbourhood search of ``lns.py``
+(seeded by ``params[21]``). With WARM stages 1 and 2 are skipped: the given routes are stamped in order.
 """
 
 from __future__ import annotations
@@ -41,6 +41,7 @@ from numpy.typing import NDArray
 from copperlint.solver.route.budget import Budget
 from copperlint.solver.route.grid import DIRS, NO_DIR
 from copperlint.solver.route.key import Key
+from copperlint.solver.route.lns import Lns, LnsStats, run_lns
 from copperlint.solver.route.maze import ROUNDS_MAX, ROUTED, WINDOW_MAX, Found, Space, search
 from copperlint.solver.route.obstacles import TT, TV, VT, VV
 
@@ -62,14 +63,15 @@ class _Outcome:
     key: Key
     results: list[list[_Conn]]
     n: int
+    lns: LnsStats
 
 
 def _v2_ok(p: list[int]) -> bool:
-    """The extra words of a v2 call (16..31). LNS and terms are not built: only 0 is taken."""
+    """The extra words of a v2 call (16..31). Terms are not built: only 0 is taken."""
     return (
         p[0] == 2
         and all(0 <= v <= 1000 for v in p[1:4])
-        and p[4] == 0
+        and p[4] in (0, 1)
         and 1 <= p[6] <= 64
         and 1 <= p[7] <= 1_000_000
         and 0 <= p[8] <= 1 << 40
@@ -105,7 +107,7 @@ def route_grid_py(
     full = np.concatenate([params, np.array(V2_DEFAULTS, dtype=np.int64)])  # pyright: ignore[reportUnknownMemberType]
     out = _route(
         nx, ny, nl, nk, blk, via_ok, layer_mult, stencil_off, stencil_idx, access, pin_ptr, net_ptr, net_meta,
-        order, occ_init, full,
+        order, occ_init, full, np.zeros(0, dtype=np.int64),
     )  # fmt: skip
     return None if out is None else _encode(out, False)
 
@@ -130,13 +132,92 @@ def route_grid2_py(
     aux: Ints,
 ) -> bytearray | None:
     """See the module docstring (format 2). None when the shapes, indices or numbers are not supported."""
-    if params.shape != (32,) or aux.shape != (0,) or not _v2_ok([int(v) for v in params[16:]]):
+    if params.shape != (32,) or aux.ndim != 1 or not _v2_ok([int(v) for v in params[16:]]):
         return None
     out = _route(
         nx, ny, nl, nk, blk, via_ok, layer_mult, stencil_off, stencil_idx, access, pin_ptr, net_ptr, net_meta,
-        order, occ_init, params,
+        order, occ_init, params, aux,
     )  # fmt: skip
     return None if out is None else _encode(out, True)
+
+
+_TAG_WARM: Final = 1
+_TAG_FORCE: Final = 2
+_Warm = list[list[tuple[int, int, tuple[int, ...]]]]
+
+
+def _parse_aux(
+    aux: Ints, nx: int, n: int, nl: int, net_ptr: list[int], net_meta: list[list[int]]
+) -> tuple[_Warm | None, list[int]] | None:
+    """The sections ``[tag, len, payload]`` of ``aux`` (tags strictly ascending, none unknown).
+
+    WARM: per net ``[net, n_conn, per conn: pin, status, n, (layer, cell) * n]``, the routes of an earlier
+    round (every step a unit move on one layer or a via on one cell). FORCE: ascending net indices.
+    None: malformed."""
+    data: list[int] = aux.tolist()
+    n_nets = len(net_meta)
+    warm: _Warm | None = None
+    force: list[int] = []
+    at, last = 0, 0
+    while at < len(data):
+        if at + 2 > len(data):
+            return None
+        tag, length = data[at], data[at + 1]
+        end = at + 2 + length
+        if length < 0 or end > len(data) or tag <= last:
+            return None
+        last = tag
+        body = data[at + 2 : end]
+        if tag == _TAG_WARM:
+            warm = []
+            w = 0
+            for net in range(n_nets):
+                pins = range(net_ptr[net], net_ptr[net + 1])
+                if net_meta[net][2] == 0 and len(pins):
+                    pins = pins[1:]
+                if w + 2 > len(body) or body[w] != net or body[w + 1] != len(pins):
+                    return None
+                w += 2
+                conns: list[tuple[int, int, tuple[int, ...]]] = []
+                for pin in pins:
+                    if w + 3 > len(body):
+                        return None
+                    p, status, count = body[w : w + 3]
+                    cells = body[w + 3 : w + 3 + 2 * count]
+                    w += 3 + 2 * count
+                    if count < 0 or len(cells) != 2 * count or p != pin or not 0 <= status <= 2:
+                        return None
+                    if (status == ROUTED) != (count > 0):
+                        return None
+                    path = tuple(
+                        layer * n + cell for layer, cell in zip(cells[::2], cells[1::2], strict=True)
+                    )
+                    if any(
+                        not 0 <= layer < nl or not 0 <= cell < n
+                        for layer, cell in zip(cells[::2], cells[1::2], strict=True)
+                    ):
+                        return None
+                    for a, b in zip(path, path[1:], strict=False):
+                        if a // n != b // n:
+                            ok = a % n == b % n
+                        else:
+                            ok = (b % n % nx - a % n % nx, b % n // nx - a % n // nx) in DIRS
+                        if not ok:
+                            return None
+                    conns.append((pin, status, path))
+                warm.append(conns)
+            if w != len(body):
+                return None
+        elif tag == _TAG_FORCE:
+            if any(not 0 <= v < n_nets for v in body) or any(
+                a >= b for a, b in zip(body, body[1:], strict=False)
+            ):
+                return None
+            force = body
+        else:
+            return None
+        at = end
+    return warm, force
 
 
 def _encode(o: _Outcome, v2: bool) -> bytearray:
@@ -150,12 +231,12 @@ def _encode(o: _Outcome, v2: bool) -> bytearray:
             n_nets,
             9,
             *o.units,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0,
+            o.lns.steps,
+            o.lns.accepts,
+            o.lns.lateral,
+            o.lns.refused,
+            o.lns.end,
+            o.lns.best_step,
             5,
             *o.key,
         ]
@@ -188,6 +269,7 @@ def _route(
     order: Ints,
     occ_init: NDArray[np.uint16],
     params: Ints,
+    aux: Ints,
 ) -> _Outcome | None:
     """The search; ``params`` has the 32 words (the extra ones already checked)."""
     n = nx * ny
@@ -226,9 +308,15 @@ def _route(
     ):
         return None
 
+    warm_force = _parse_aux(aux, nx, n, nl, net_ptr.tolist(), net_meta.tolist())
+    if warm_force is None:
+        return None
+    warm, force = warm_force
+
     orth, diag, bend45, bend90, via, pres0, growth, hist_add = (int(v) for v in params[:8])
     iterations, exp_search, exp_total, mode, hist_cap, pres_cap, drop_limit = (int(v) for v in params[8:15])
     window, rounds = int(params[15]) & 0xFFFFFFFF, int(params[15]) >> 32
+    lns_on = int(params[20]) == 1
     share_negotiate, share_legal, share_ripup = (int(v) for v in params[17:20])
     per_class = (nl + 1) * n
     # occ_init[0] holds the pre-stamped cells of the layers and the vias
@@ -357,7 +445,18 @@ def _route(
     prints: list[tuple[Ints, Ints] | None] = [None] * n_nets
     iterations_run = 0
     overused = 0
-    if mode == 0:
+    if warm is not None:
+        # the routes of an earlier round: stamped in order, stages 1 and 2 skipped
+        for net, wconns in enumerate(warm):
+            results[net] = [(pin, Found(status, path, -1, 0)) for pin, status, path in wconns]
+            prints[net] = footprint(net, results[net])
+        kept = occ_init[0].copy().reshape(-1)
+        for net in ordered:
+            mine = prints[net]
+            assert mine is not None
+            kept[mine[1]] += 1
+        space.occ = memoryview(kept)
+    elif mode == 0:
         for it in range(1, iterations + 1):
             iterations_run = it
             for net in ordered:
@@ -395,17 +494,45 @@ def _route(
                 prints[net] = mine
             kept[mine[1]] += 1
 
+    def net_key(conns: list[_Conn]) -> tuple[int, int]:
+        return _net_key(conns, nx, n, orth, diag, via)
+
     def open_of(net: int) -> bool:
         return any(found.status != ROUTED for _pin, found in results[net])
 
     order_now = ordered
     next_stage(share_legal)
-    legal_pass(order_now, set())
+    if warm is None:
+        legal_pass(order_now, set())
     units_legal = stage.used
     next_stage(share_ripup)
     open_count = sum(found.status != ROUTED for net in range(n_nets) for _pin, found in results[net])
     best = (open_count, list(results))
-    if mode == 0:
+    lns = LnsStats()
+    if mode == 0 and lns_on:
+        lns = run_lns(
+            Lns(
+                seed=int(params[21]),
+                k=int(params[22]),
+                stall=int(params[23]),
+                t0=int(params[24]),
+                cool=int(params[25]),
+                max_steps=int(params[26]),
+                hist_add=hist_add,
+                hist_cap=hist_cap,
+            ),
+            stage,
+            ordered,
+            force,
+            results,
+            prints,
+            np.frombuffer(space.occ, dtype=np.uint16),  # pyright: ignore[reportUnknownMemberType]
+            hist,
+            route_net,
+            footprint,
+            net_key,
+        )
+    elif mode == 0:
         for _round in range(rounds):
             if not best[0] or stage.exhausted():
                 break
@@ -431,22 +558,28 @@ def _route(
         _key_of(results, nx, n, orth, diag, via),
         results,
         n,
+        lns,
     )
+
+
+def _net_key(conns: list[_Conn], nx: int, n: int, orth: int, diag: int, via: int) -> tuple[int, int]:
+    """``(open connections, tie-break)`` of one net; the tie-break sums its base step costs."""
+    opened = tie = 0
+    for _pin, found in conns:
+        if found.status != ROUTED:
+            opened += 1
+            continue
+        for a, b in zip(found.path, found.path[1:], strict=False):
+            if a // n != b // n:
+                tie += via
+            else:
+                dx, dy = (b % n) % nx - (a % n) % nx, (b % n) // nx - (a % n) // nx
+                tie += orth if dx == 0 or dy == 0 else diag
+    return opened, tie
 
 
 def _key_of(results: list[list[_Conn]], nx: int, n: int, orth: int, diag: int, via: int) -> Key:
     """The routing key of the final routes: open connections, no HARD or soft terms yet, and the tie-break of
     the base step costs along every routed path."""
-    opened = tie = 0
-    for conns in results:
-        for _pin, found in conns:
-            if found.status != ROUTED:
-                opened += 1
-                continue
-            for a, b in zip(found.path, found.path[1:], strict=False):
-                if a // n != b // n:
-                    tie += via
-                else:
-                    dx, dy = (b % n) % nx - (a % n) % nx, (b % n) // nx - (a % n) // nx
-                    tie += orth if dx == 0 or dy == 0 else diag
-    return Key(opened, 0, 0, 0, tie)
+    keys = [_net_key(conns, nx, n, orth, diag, via) for conns in results]
+    return Key(sum(k[0] for k in keys), 0, 0, 0, sum(k[1] for k in keys))
