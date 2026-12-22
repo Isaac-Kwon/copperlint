@@ -1,5 +1,5 @@
 ---
-translates: d1e4a2b2d844
+translates: 69c4e13cae2b
 ---
 
 # Démon et MCP pour les agents de codage
@@ -174,6 +174,19 @@ refuse un ensemble d'actions qui ferait augmenter le nombre de violations HARD, 
 déplacées, et une session hors ligne n'écrit que dans un nouveau dossier via `export_copy`.
 
 Les outils de planification appartiennent à l'[agent planificateur](planner.md) : `get_planner_context` renvoie les composants, les fiches techniques et les questions ouvertes, et `propose_intent` écrit des entrées sourcées avec `status: proposed`, qui ne changent aucun résultat du lint tant qu'une personne ne les a pas approuvées. `get_project_docs`, `get_netgraph` et `propose_assembly` servent à établir le plan d'assemblage d'une grande carte ; voir [planifier une grande carte](planning.md).
+
+## Variantes et carte de couleurs
+
+`run_placer` avec `variants` (2 à 8) crée autant de candidats de placement pour la carte, ou pour un groupe avec la
+portée `cluster`. Rien n'est appliqué. On les lit avec `get_assembly` et `kind: variants` : d'abord le tableau de
+classement, puis les déplacements de chaque candidat par pages. La personne compare et choisit dans la fenêtre (voir les
+[variantes de placement](variants.md)). Un agent ne peut pas choisir. Il peut envoyer les déplacements d'un candidat par
+`apply_actions`, qui les contrôle comme toute autre modification et ne compte pas comme un choix. Les aperçus de routage
+tournent sur une copie et ne sont jamais appliqués.
+
+La carte de couleurs **Where can it go?** est une fonction de la fenêtre, une question en lecture seule posée au daemon
+pour un composant. Elle ne déplace rien et un agent n'a pas d'outil pour elle. Voir
+[placer un groupe à la main](hand.md#where-can-it-go).
 
 ## Prompts et skills
 
