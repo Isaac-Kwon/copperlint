@@ -1,5 +1,5 @@
 {
-  "body_hash": "sha256:f0110fe051cb76c1231e3e4dcac3ae12bba75e5d6026f3a7c661832a7704d92e",
+  "body_hash": "sha256:b19e79f52fb669ebd8500520b471fdfd5e57c0252ea6333afda33254ae7f7a20",
   "counts": {
     "connections": 48,
     "fanout_vias": 14,
@@ -21,7 +21,7 @@
   "fab_hash": "sha256:eddabb73e74a4815baa951177d914fc26ea551c4b577a54f69bd3f504da157fd",
   "input_hash": "sha256:7f3856b716110768c5437a307185a67145d666e101fbe430d96d87a8fef0f335",
   "intent_hash": "sha256:3c5e0c471c7fc6a365572700e87eea09b8b733687a613e49085a987d4cb9f843",
-  "kernel_version": 7,
+  "kernel_version": 8,
   "project_hash": "sha256:6cf3c2ab38543acd6c0e9a982200e6f0b1f22f4d526f0dbd55e6a4f7b016287e",
   "stats": {
     "exact_rejects": 0,
