@@ -82,11 +82,15 @@ export async function loadVariants(quiet = false) {
   try {
     const doc = await d.api().variants(sid, { scope: V.scope });
     const before = V.doc?.body?.set;
+    const wasRunning = V.doc?.status === "running";
     V.doc = doc;
     if (before !== doc?.body?.set) {
       V.moves = {};
       V.routes = {};
       V.preview = null;
+    } else if (wasRunning && doc?.status !== "running") {
+      // a job just ended (a full route among them): a route document read while it ran is the one before it
+      V.routes = {};
     }
     const rows = rowsSorted();
     if (!rows.some((r) => r.id === V.a)) V.a = rows[0]?.id ?? "";
@@ -487,7 +491,9 @@ function picture(row) {
   if (!V.noSvg) {
     // the daemon draws the picture; if that route is missing (404) the client-side drawing below takes over
     const other = V.a === row.id ? V.b : V.a;
-    const url = d.api().variantSvgUrl(d.sid(), row.id, { scope: V.scope, tracks: V.show.tracks, congestion: V.show.heat, ratsnest: V.show.ratsnest, diff: V.show.diff && other && other !== row.id, v: stateHash().slice(0, 12) });
+    // the version names the board and the route document, so a picture taken before a full route is not reused
+    const routeTag = (V.routes[row.id]?.full?.route_hash ?? "").slice(7, 19);
+    const url = d.api().variantSvgUrl(d.sid(), row.id, { scope: V.scope, tracks: V.show.tracks, congestion: V.show.heat, ratsnest: V.show.ratsnest, diff: V.show.diff && other && other !== row.id, v: `${stateHash().slice(0, 12)}${routeTag}` });
     const img = el("img", { class: "var-svg", src: url, alt: t("var.pic-aria", "Candidate {label}", { label: row.label }) });
     img.addEventListener("error", () => {
       V.noSvg = true;

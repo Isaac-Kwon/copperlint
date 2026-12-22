@@ -1021,7 +1021,7 @@ class VariantService:
             out["status"] = "ready"
         if variant is not None:
             return self._show(idx, variant, out, cur)
-        rows = [_table_row(r, self._route_of(idx["set"], r["id"])) for r in idx["variants"]]
+        rows = [_table_row(r) for r in idx["variants"]]
         out["rows"] = rows[:ROWS_PER_PAGE]
         out["page"] = {"total": len(rows), "returned": len(out["rows"]), "next_cursor": None}
         return out
@@ -1045,7 +1045,7 @@ class VariantService:
             **out["body"],
             "variant": row["id"],
             "label": row["label"],
-            "row": _table_row(row, route),
+            "row": _table_row(row),
         }
         if v is not None:
             body["strategy"] = v["strategy"]["kind"]
@@ -1184,10 +1184,28 @@ class VariantService:
                 self._folder(idx["set"]) / f"{vid}.route.json",
                 route_doc(idx["set"], vid, idx["base"], cp, full.doc),
             )
+            self._record_route(idx["set"], vid, full.metrics)
             return "done", {"id": vid, "completion": full.metrics["completion"], "open": full.metrics["open"]}
 
         job = self.asm._launch(actor, 0.0, body, variants=True)  # pyright: ignore[reportPrivateUsage]
         return {"kind": "variants_route", "id": vid, "job": job.id, "applied": False}
+
+    def _record_route(self, set_id: str, vid: str, metrics: Mapping[str, Any]) -> None:
+        """A full route's numbers go into the variant's row of the set and its own file, so the table, its
+        sort and a reader show them (the rank stays the one the set was made with). With the assembly lock
+        held, as a pick writes the index."""
+        folder = self._folder(set_id)
+        idx = _read(folder / "index.json")
+        if idx is not None:
+            for row in idx["variants"]:
+                if row["id"] == vid:
+                    row["metrics"]["route"] = dict(metrics)
+                    _write(folder / "index.json", idx)
+                    break
+        v = _read(folder / f"{vid}.json")
+        if v is not None:
+            v["metrics"]["route"] = dict(metrics)
+            _write(folder / f"{vid}.json", v)
 
     # -- preview and pick (a person's)
 
@@ -1390,8 +1408,9 @@ def _failed_info(r: RunResult) -> JsonDict:
     }  # fmt: skip
 
 
-def _table_row(row: Mapping[str, Any], route: Mapping[str, Any] | None) -> JsonDict:
-    """A rank-table row for a reader: rank quantities, no detail."""
+def _table_row(row: Mapping[str, Any]) -> JsonDict:
+    """A rank-table row for a reader: rank quantities, no detail (a full route made after the set is in the
+    row's ``metrics.route``, written by the route job)."""
     sc, m = row["score"], row["metrics"]
     out: JsonDict = {
         "id": row["id"], "rank": row["rank"], "label": row["label"], "strategy": row["strategy"],

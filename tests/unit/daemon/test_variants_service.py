@@ -488,6 +488,57 @@ def test_route_with_a_running_job_takes_no_copy(svc: dv.VariantService) -> None:
     assert err.code == "assembly_busy" and not calls
 
 
+def test_a_full_route_fills_the_table_row_and_the_variant(
+    svc: dv.VariantService, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """After "Route fully" the row of the table (and so its sort and an MCP read) and the variant's own file
+    carry the routed numbers; the rank stays the set's."""
+    from copperlint.variants_route import FullRoute
+
+    svc.s.scratch_copy_text = lambda: "(kicad_pcb)"  # type: ignore[attr-defined]
+    svc.s._board_path = tmp_path / "b.kicad_pcb"  # type: ignore[attr-defined]
+    svc.asm._running = lambda: False  # type: ignore[attr-defined]
+    plain = svc.s.assembly_snapshot
+    svc.s.assembly_snapshot = lambda: SimpleNamespace(**vars(plain()), routing=None, facts=None)  # type: ignore[method-assign]
+    ran: list[Any] = []
+
+    def launch(actor: str, wait_s: float, body: Any, **meta: Any) -> Any:
+        ran.append(body(None))
+        return SimpleNamespace(id="j1")
+
+    svc.asm._launch = launch  # type: ignore[attr-defined]
+    full = {
+        "completion": 0.75, "vias": [[1.0, 1.0, 0.6]], "open": [["N1", 0.0, 0.0, 1.0, 1.0]], "length_mm": 3.0,
+        "route_hash": "sha256:" + "d" * 64, "layers": ["F.Cu", "B.Cu"], "tracks": [], "force_closed": [],
+        "needs_sim": [],
+    }  # fmt: skip
+    metrics = {
+        "force_closed": 0, "completion": 0.75, "vias": 1, "open": 1, "length_mm": 3.0, "route_open": 1,
+        "routed_key": [0, 0.0, 1.5],
+    }  # fmt: skip
+    monkeypatch.setattr(dv, "full_preview", lambda *a, **k: FullRoute(full, metrics))
+    cp = SimpleNamespace(
+        rudy={"tile_mm": 1.0, "grid": [1, 1], "origin_mm": [0.0, 0.0], "peak_utilisation": 0.1,
+              "util_permille": [1]},
+        open=2, connections=4, expansions=1, pitch_nm=1_000_000, budget=10,
+    )  # fmt: skip
+    monkeypatch.setattr(dv, "coarse_preview", lambda *a, **k: cp)
+    before = svc.read("board", None, None, compact=True)
+    assert "route" not in before["rows"][0]
+    out = svc.route({"scope": "board", "id": OK}, "human:ui")
+    assert out["job"] == "j1" and ran and ran[0][0] == "done"
+    table = svc.read("board", None, None, compact=True)
+    row = next(r for r in table["rows"] if r["id"] == OK)
+    assert row["route"] == {"completion": 0.75, "vias": 1, "open": 1, "force_closed": 0}
+    assert row["rank"] == 1 and row["basis"] == "coarse"
+    one = svc.read("board", OK, None, compact=True)
+    assert one["body"]["row"]["route"] == row["route"]
+    assert one["body"]["route"]["full"]["completion"] == 0.75
+    folder = tmp_path / "variants" / SET
+    v = vm.loads((folder / f"{OK}.json").read_text(encoding="utf-8"))
+    assert v["metrics"]["route"] == metrics
+
+
 def test_a_route_failure_keeps_the_reason_without_paths() -> None:
     from copperlint.pipeline import PipelineError
 
