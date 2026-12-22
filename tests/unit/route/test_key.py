@@ -114,3 +114,27 @@ def test_f1_f2_are_nonnegative_and_flat_inside_the_margin(w: int, x: int, limit:
         assert h1 == 0
     if x >= limit + m:
         assert h2 == 0
+
+
+def test_vectors_of_the_kernel_score_tests() -> None:
+    """The same cases as the ``formulas_floor_once`` and ``f9_f10_floor_once_at_the_end`` tests in the
+    kernel's score.rs: the formulas are not exposed to Python, so both sides pin one table of values."""
+    lim = 1 << 40
+    assert f1(65536, 99, 10, 4) == 65536
+    assert f1(65536, 8, 10, 4) == 65536 * 4 // 16
+    assert f1(7, 9, 10, 3) == 7 * 4 // 9
+    assert f2(3, 9, 10, 2) == 3 * 4 // 4
+    assert f2(3, 11, 10, 2) == 0
+    assert f1(1, 0, 0, 0) is None
+    assert f1(1, (1 << 63) - 1, 0, 1) is None
+    assert f1(lim, lim, -lim, lim) == lim
+    assert f9([(1, 1)], 0) is None
+    assert f9([(-1, 1)], 1) is None
+    assert f9([(1, lim + 1)], 1) is None
+    assert f9([(lim, lim)], lim) is None
+    assert f10([1000, 1414, 1000], 250_000) == 3414 * 250
+    assert f10([1], 999) == 0
+    assert f10([1], lim + 1) is None
+    assert f10([-1], 1) is None
+    assert f10([lim] * 8, lim) is None
+    assert f10([lim], 1000) == lim
