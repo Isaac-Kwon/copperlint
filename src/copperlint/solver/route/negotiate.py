@@ -41,7 +41,7 @@ from numpy.typing import NDArray
 from copperlint.solver.route.budget import Budget
 from copperlint.solver.route.grid import DIRS, NO_DIR
 from copperlint.solver.route.key import Key
-from copperlint.solver.route.maze import ROUNDS_MAX, ROUTED, WINDOW_MAX, Found, Space, search
+from copperlint.solver.route.maze import BUDGET, ROUNDS_MAX, ROUTED, WINDOW_MAX, Found, Space, search
 from copperlint.solver.route.obstacles import TT, TV, VT, VV
 
 _MAX_CLASSES: Final = 16
@@ -134,7 +134,7 @@ def route_grid2_py(
         return None
     out = _route(
         nx, ny, nl, nk, blk, via_ok, layer_mult, stencil_off, stencil_idx, access, pin_ptr, net_ptr, net_meta,
-        order, occ_init, params,
+        order, occ_init, params, True,
     )  # fmt: skip
     return None if out is None else _encode(out, True)
 
@@ -188,6 +188,7 @@ def _route(
     order: Ints,
     occ_init: NDArray[np.uint16],
     params: Ints,
+    stop_negotiate: bool = False,
 ) -> _Outcome | None:
     """The search; ``params`` has the 32 words (the extra ones already checked)."""
     n = nx * ny
@@ -360,22 +361,41 @@ def _route(
     if mode == 0:
         for it in range(1, iterations + 1):
             iterations_run = it
+            stopped = False
             for net in ordered:
+                if stop_negotiate and stage.exhausted():
+                    stopped = True
+                    break
                 old = prints[net]
                 if old is not None:
                     occ[old[1]] -= 1
+                before = results[net]
                 results[net] = route_net(net, False)
+                if (
+                    stop_negotiate
+                    and stage.exhausted()
+                    and any(found.status == BUDGET for _pin, found in results[net])
+                ):
+                    # the share ran out inside this net: it keeps its last complete route, or none
+                    results[net] = before
+                    if old is not None:
+                        occ[old[1]] += 1
+                    stopped = True
+                    break
                 fresh = footprint(net, results[net])
                 prints[net] = fresh
                 occ[fresh[1]] += 1
             over: set[int] = set()
             for net in ordered:
                 mine = prints[net]
-                assert mine is not None
+                if mine is None:
+                    continue
                 cells, stamp = mine
                 others = occ[cells].astype(np.int64) - np.isin(cells, stamp, assume_unique=True)  # pyright: ignore[reportUnknownMemberType]
                 over.update((cells[others > 0] % per_class).tolist())
             overused = len(over)
+            if stopped:
+                break
             if not over:
                 break
             for c in over:

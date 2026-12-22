@@ -17,6 +17,7 @@ from copperlint.intent.dru import DEFAULT_COPPER_NM, DEFAULT_DELTA_T_C, K_EXTERN
 from copperlint.rules.builtin._ipc_width import dec, ipc2221_width_nm
 from copperlint.rules.builtin._mixed import expand_nets
 from copperlint.solver.pour import blocked_layers
+from copperlint.solver.route.budget import SHARES
 from copperlint.solver.route.planes import PlaneMap, build_plane_map
 from copperlint.solver.wire import WireRules, derive_wire_groups
 
@@ -55,6 +56,13 @@ class RouteOptions:
     default_via: tuple[int, int] = DEFAULT_VIA
     trace_only: bool = False
     """Route every net with tracks: the repair of a poured net the refilled zone does not close."""
+
+    def __post_init__(self) -> None:
+        for stage, share in self.shares.items():
+            if stage not in SHARES or not 0 <= share <= 1000:
+                raise ValueError(
+                    f"route share {stage}={share}: the stages are {', '.join(SHARES)} and a share is 0..1000"
+                )
 
 
 @dataclass(frozen=True, slots=True)
