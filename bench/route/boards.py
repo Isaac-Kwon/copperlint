@@ -1,6 +1,6 @@
 """Which boards the router bench runs, and the private working copy each run reads.
 
-Three sets:
+Four sets:
 
 - ``synthetic``: generated boards ``<corpus>/synthetic/<name>/`` (never committed), taken at the placement
   in ``<placed>/<name>/plan.kicad_pcb``, with the board's own project file and ``plan.yaml`` intent;
@@ -8,6 +8,8 @@ Three sets:
   (generated boards only, never committed), at the placements in ``<placed>/synthetic4/<name>-4l/``;
 - ``public``: the committed fixtures and the fetched boards of the manifests that are not holdouts, with
   every track, via and zone fill removed. The placement stays the person's.
+- ``public-guard``: the ``public`` boards named in ``PUBLIC_GUARD`` (the 40-board no-regression list), with
+  the same stripping. Its results keep their own folder and are not added to the bench history.
 
 Sources are only read. Every run works on a copy under the output folder.
 """
@@ -101,6 +103,7 @@ def public(manifests: Sequence[tuple[Path, Path]]) -> list[BenchBoard]:
             seen.add(name)
             out.append(BenchBoard(name, "public", board, _project(board)))
     return out
+
 
 # Public boards that R2-P2 (router baseline on f54fc17, 2026-12-22) routes at >= 90 % completion:
 # the no-regression set for router changes. Source: bench/results/local/route/public.txt of that run.
