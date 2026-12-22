@@ -345,6 +345,18 @@
         }
       },
       "additionalProperties": false,
+      "anyOf": [
+        {
+          "required": [
+            "ref"
+          ]
+        },
+        {
+          "required": [
+            "id"
+          ]
+        }
+      ],
       "properties": {
         "best": {
           "default": 5,
@@ -357,6 +369,11 @@
           "maximum": 16,
           "minimum": 0,
           "type": "integer"
+        },
+        "id": {
+          "maxLength": 512,
+          "minLength": 1,
+          "type": "string"
         },
         "pitch_mm": {
           "default": 0.5,
@@ -389,9 +406,6 @@
           "type": "string"
         }
       },
-      "required": [
-        "ref"
-      ],
       "type": "object"
     },
     "name": "get_placement_map"
