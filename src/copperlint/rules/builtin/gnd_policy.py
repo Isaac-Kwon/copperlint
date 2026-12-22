@@ -41,7 +41,7 @@ import numpy as np
 
 from copperlint.copper import CopperModel
 from copperlint.copper.kernels import Pt, Ring, isqrt_round, point_segment_dist2, segment_polygon_intervals
-from copperlint.core.model import BoardStatic, Placement, Polygon, Routing
+from copperlint.core.model import BoardStatic, Footprint, Placement, Polygon, Routing
 from copperlint.core.units import div_round, mm_to_nm, nm_to_mm
 from copperlint.rules.base import (
     FixAction,
@@ -56,7 +56,7 @@ from copperlint.rules.builtin._intent import approved
 from copperlint.rules.builtin._mixed import read_ground_domains
 from copperlint.rules.builtin._prox import facts_nets, fmt_mm
 from copperlint.rules.builtin._routing_only import RoutingOnly
-from copperlint.rules.builtin._soft_common import convex_hull, courtyard_l0, poses
+from copperlint.rules.builtin._soft_common import Pose, convex_hull, courtyard_l0, poses
 from copperlint.rules.builtin.part_ad import Region, cy_polys, make_region
 from copperlint.rules.params import with_overrides
 from copperlint.rules.registry import REGISTRY
@@ -180,7 +180,7 @@ def _read_parts(
                     (fps[r].ref,),
                     (fps[r].key,),
                 )
-        windows = tuple(p for r in bound_rows for p in cy_polys(fps[r], pose[r]))
+        windows = courtyard_windows(fps, pose, bound_rows)
         raw: Any = e.get("region_mm")
         region: Region | None = None
         if isinstance(raw, list) and len(cast("list[object]", raw)) >= 3:
@@ -211,6 +211,14 @@ def _read_parts(
 
 Window = tuple[tuple[int, int, int, int], Ring]
 """A bridge window: its courtyard polygon's box grown by the margin, and the polygon."""
+
+
+def courtyard_windows(
+    fps: Sequence[Footprint], pose: Sequence[Pose], rows: Sequence[int]
+) -> tuple[Polygon, ...]:
+    """The courtyards (both sides, projected) of the parts ``rows``: grown by ``bridge_margin`` they are the
+    windows where the planes may meet."""
+    return tuple(p for r in rows for p in cy_polys(fps[r], pose[r]))
 
 
 def window_rings(polys: Sequence[Polygon], margin: int) -> list[Window]:
@@ -250,6 +258,14 @@ def bridge_windows(
     grown by ``bridge_margin`` they are the windows where the planes may meet."""
     ctx = with_overrides(ctx, static, intent, PARAMS)
     return {p.pid: p.windows for p in _read_parts(static, placement, intent, ctx)}
+
+
+def policy_regions(
+    static: BoardStatic, placement: Placement, intent: Mapping[str, Any], ctx: RuleContext
+) -> dict[str, tuple[str, Region]]:
+    """Per partition id (those with a ground policy and a region), its policy and the region this rule walks:
+    ``region_mm``, else the convex hull of its components' courtyards (the outline the pour splits along)."""
+    return {p.pid: (p.policy, p.region) for p in _read_parts(static, placement, intent, ctx)}
 
 
 # --------------------------------------------------------------------------- boundary walk

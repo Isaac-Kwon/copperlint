@@ -1,7 +1,8 @@
 # Ground planes: lint, pour and refill
 
-Five routing-stage lint rules judge the ground copper of a routed board, and two commands, `copperlint pour` and
-`copperlint refill`, write ground pours into a separate copy of the board. The rules are listed with every parameter in
+Five routing-stage lint rules judge the ground copper of a routed board, a sixth judges the tracks that cross a
+partition's outline, and two commands, `copperlint pour` and `copperlint refill`, write ground pours into a separate
+copy of the board. The rules are listed with every parameter in
 the [rule reference](../rules/index.md).
 
 ## What the rules check
@@ -17,6 +18,7 @@ KiCad"), never as clean: the rules do not refill anything themselves.
 | `STITCH` | Ground pours on two copper layers that overlap but are not joined by enough vias. It reports the farthest point from a joining via or through-hole pin, and the area beyond the limit. |
 | `EMC-EDGE-STITCH` | A missing via fence along the board edge where ground pours on two layers reach it. |
 | `GND-POLICY` | A ground plane that does not follow the `ground_policy` of an approved partition (see below). |
+| `PART-CROSS` | A track that crosses the outline of an approved analog or digital partition outside its crossing windows (see below). Signal, supply and ground tracks are judged; the pour itself is left to `GND-POLICY`. |
 
 `EMC-EDGE-STITCH` only runs when the board gives `max_freq_mhz` (the pitch is then one twentieth of the wavelength on
 FR-4, with `er` 4.2) or `pitch_mm`; without either it reports "not applicable". `GND-POLICY` needs an approved
@@ -103,6 +105,28 @@ named `copperlint:split:*`, `--split-gap-mm` wide (default 1), left open `--brid
 courtyard of each boundary part. With two ground nets in an approved `ground_domains` entry, name both with `--net`;
 the partition's own ground net then gets its own zone over the partition.
 
+## Crossing a partition outline: `PART-CROSS`
+
+Tracks get the same windows as the ground. A net with a pin inside an analog or digital partition and a pin outside it
+may cross the partition's outline only within `bridge_margin_mm` (1 mm) of the courtyard of a `boundary_components`
+part, or, on a `solid_partitioned` partition, of a bridge part of an approved `ground_domains` entry. On a
+`split_at_boundary` partition the pour opens only at the boundary parts, so only they open a window, and the outline is
+the one the pour splits along. `PART-CROSS` reports:
+
+- every crossing outside the windows (cost: the count);
+- more than `max_crossings` (2) crossings of one net inside the windows, a limit you can set per net or per partition;
+- on an analog partition, a signal net of parts outside every partition whose copper enters it;
+- on a drawn `region_mm` outline or a split partition, a net that stays on the partition's parts but leaves the outline
+  and comes back.
+
+A track that crosses and returns within `min_excursion_mm` (0.5) of copper, such as a clipped corner, does not count.
+Where two partitions share an outline, a crossing there is judged once, against the windows of both, and reported once
+under both ids. Nets that PART-AD reports (a digital net running through the analog region) are left to it.
+
+List the converter, the isolators and the supply filter parts as `boundary_components` of both partitions they join:
+every line that has to cross then has a window on each side, and a split pour opens there too. A partition that has no
+window at all but is crossed is listed once as an unknown.
+
 ## The results file
 
 Next to the copy, `COPY.pour.json` (or `--result FILE`) has `schema: copperlint/pour@0` and lists every zone,
@@ -117,6 +141,9 @@ stay as lint findings for you to fix. See the [schemas](../schemas/index.md).
 - Pours are written only to a separate copy. There is no live KiCad commit of pours; the person's open board is not
   touched.
 - Existing zones are left as they are. A layer with your zone at priority 0 is not poured.
+- `PART-CROSS` measures a partition without `region_mm` (and without a split ground) against PART-AD's region: the
+  hulls of its parts' clusters. A track that passes between two clusters crosses that outline too. Draw `region_mm` for
+  a partition whose crossings matter.
 - The thresholds and the grid and fence pitches are heuristic defaults. They are a starting point to override per
   board or per net, not a sign-off.
 - The refill and the stitching need `kicad-cli`: set `COPPERLINT_KICAD_CLI`, put it on `PATH`, or keep KiCad in its

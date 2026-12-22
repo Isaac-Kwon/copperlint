@@ -536,7 +536,7 @@ def _frozen_copper(routing: Routing) -> dict[str, list[Seg]]:
 
 
 @dataclass(frozen=True, slots=True)
-class _Layout:
+class ZoneLayout:
     """What the partitions of an intent look like on one placement: the part of ``build_state`` that does
     not read copper, shared by the rule and the exports below."""
 
@@ -578,7 +578,7 @@ def is_foreign(
 
 def _layout(
     static: BoardStatic, placement: Placement, intent: Mapping[str, Any], ctx: RuleContext
-) -> _Layout:
+) -> ZoneLayout:
     ctx = with_overrides(ctx, static, intent, PARAMS)
     pose = poses(placement)
     fps = static.footprints
@@ -725,7 +725,7 @@ def _layout(
             continue
         regions.append(derive_region(placed, polys, link_gap))
 
-    return _Layout(
+    return ZoneLayout(
         ctx,
         pose,
         polys,
@@ -863,11 +863,28 @@ def foreign_nets(
     return {sp.pid: sp.foreign for sp in lay.specs}
 
 
+def zone_layout(
+    static: BoardStatic, placement: Placement, intent: Mapping[str, Any], ctx: RuleContext
+) -> ZoneLayout:
+    """The partitions, regions and routable nets as the rule reads them (``ctx`` should be PART-AD's: its
+    parameters and per-instance values are read from it, and its unknowns are the rule's)."""
+    return _layout(static, placement, intent, ctx)
+
+
+def copper_segments(routing: Routing) -> dict[str, list[Seg]]:
+    """Per net, the centreline segments of its tracks and arcs (arcs flattened) the ``net:`` finding reads."""
+    return _frozen_copper(routing)
+
+
 def net_relations(
     static: BoardStatic, placement: Placement, intent: Mapping[str, Any], ctx: RuleContext
 ) -> dict[str, dict[str, Relation]]:
     """Per partition id, the relation of every routable net to it (nets in sorted order)."""
-    lay = _layout(static, placement, intent, ctx)
+    return relations_of(_layout(static, placement, intent, ctx))
+
+
+def relations_of(lay: ZoneLayout) -> dict[str, dict[str, Relation]]:
+    """``net_relations`` of a layout already built."""
     out: dict[str, dict[str, Relation]] = {}
     for sp in lay.specs:
         rel: dict[str, Relation] = {}

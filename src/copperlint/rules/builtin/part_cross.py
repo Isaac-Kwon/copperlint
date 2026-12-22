@@ -1,0 +1,616 @@
+"""PART-CROSS: routed copper crosses the outline of an analog or digital partition only in a crossing window.
+
+Input: the approved ``partitions`` of kind ``analog`` or ``digital`` and the routed tracks and arcs. Without
+such a partition, or without copper, the rule is not applicable. A partition's *region* is the one PART-AD
+judges it by (``region_mm``, else the hulls of the members' courtyard clusters; read through PART-AD), except
+on a partition whose ``ground_policy`` is ``split_at_boundary``: there it is the outline the ground pour
+splits along (``region_mm``, else the convex hull of the members' courtyards; read through GND-POLICY).
+
+A *crossing* is a place where a net's track or arc centreline passes from inside the region to outside it
+(every layer projected, as PART-AD measures). Copper that only touches the outline, or runs along it and
+returns to the same side, does not cross. A stretch along the outline that joins an inside and an outside run
+is one crossing. A run of copper on one side that touches the outline at both ends and is shorter than
+``min_excursion_mm`` (0.5 mm, heuristic) is treated as lying on the outline: a track that clips a corner of
+the region or wanders a few micrometres across a drawn edge makes no crossing. A short stub that ends on one
+side (a pad just across the outline) still crosses. Pads and pours are not followed, and two unconnected
+pieces of one net that meet the outline at the same point (on different layers) count as one place. Lengths
+and points are exact integers (nm).
+
+*Windows* are where a crossing is allowed: the courtyard of each ``boundary_components`` part grown by
+GND-POLICY's ``bridge_margin_mm`` (the same windows GND-POLICY gives the ground planes), and, on a partition
+whose ``ground_policy`` is ``solid_partitioned``, also the bridge parts of an approved ``ground_domains``
+entry that has a domain of the partition's kind. On a ``split_at_boundary`` partition the ground pour opens
+only at the boundary parts, so a bridge part there opens no window; nor does it on a partition with no ground
+policy. A crossing is in a window when a point where its outside copper meets the outline lies in one. The
+policy is read from the approved entries only.
+
+Judged nets, per partition, among PART-AD's routable nets (signal, power and ground nets that are not plane
+nets) that have copper; a partly routed net is judged by the copper it has:
+
+* nets with a pin on a member or a boundary part of the partition and a pin elsewhere (the nets that must
+  cross), supply and ground lines included: every crossing goes through a window;
+* nets whose pins are all on the partition's members and boundary parts, where the outline is drawn
+  (``region_mm``) or the ground is split along it: copper that leaves and returns crosses through a window
+  too. On an outline derived from clusters of parts they are not judged (the copper hops between the
+  clusters);
+* on an analog partition, signal nets from parts outside every partition (no pin on any partition's member)
+  that the intent does not mark analog: they may not enter the analog region at all. Supply nets of such parts
+  are not judged.
+
+PART-AD's foreign nets are left out (PART-AD reports their length inside the region), so no defect is reported
+twice. Where two partitions share an outline (they meet within 0.01 mm), a crossing there is one crossing of a
+net both judge: it is in a window when it is in a window of either, and it is reported once under both ids
+(``ANA+DIG``). Findings, one per (outline, net, check), the outline being a partition's own or one it shares:
+
+* ``outside``: crossings outside every window; any is a finding, cost = the count;
+* ``window``: crossings in the windows above ``max_crossings``; cost = count - limit;
+* ``unzoned``: every crossing of a net from parts outside every partition; cost = the count.
+
+``max_crossings`` (2, heuristic: in and out once) can be set per net and per partition (key ``group``
+``partitions/<id>``); the strictest value that applies wins. The points of a finding are listed in its hint. A
+partition without any window that is crossed outside the windows is also listed once as an unknown
+(``PART-CROSS:no_window``). PART-AD's and GND-POLICY's parameters are those of the run (ruleset, intent and
+per instance), so their overrides reach this rule. Routed-only: placement moves do not move copper.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from fractions import Fraction
+from typing import Any, Final, Literal
+
+from copperlint.copper.kernels import Ring, isqrt_round
+from copperlint.core.model import BoardStatic, Placement, Routing
+from copperlint.core.units import div_round, mm_to_nm, nm_to_mm
+from copperlint.rules.base import FixAction, Limit, Param, Priority, RuleContext, Tier, Violation
+from copperlint.rules.builtin import gnd_policy as gp
+from copperlint.rules.builtin import part_ad as pa
+from copperlint.rules.builtin._intent import approved
+from copperlint.rules.builtin._mixed import net_domains, quiet, read_ground_domains
+from copperlint.rules.builtin._prox import facts_nets
+from copperlint.rules.builtin._routing_only import RoutingOnly
+from copperlint.rules.params import group_key, net_key, resolve_params, with_overrides
+from copperlint.rules.registry import REGISTRY
+
+RULE_ID: Final = "PART-CROSS"
+SHOWN_POINTS: Final = 8
+"""Crossing points named in a hint; the rest are counted."""
+SHARED_TOL: Final = 10_000
+"""(heuristic) Crossings of one net on two partitions' outlines closer than this (nm; 0.01 mm, the step of an
+outline drawn in mm with two decimals) are one crossing of a shared outline."""
+
+Check = Literal["outside", "window", "unzoned"]
+Judge = Literal["window", "unzoned"]
+Pt = tuple[int, int]
+
+PARAMS: Mapping[str, Param] = {
+    "max_crossings": Param(
+        2,
+        "count",
+        "(heuristic) crossings in the windows one net may make per partition: in and out once; more "
+        "crossings mean more return-current loops across the boundary",
+        minimum=0.0,
+        keys=frozenset({"net", "group"}),
+        stricter="lower",
+    ),
+    "min_excursion_mm": Param(
+        0.5,
+        "mm",
+        "(heuristic) copper that crosses the outline and comes back within less than this length of track "
+        "is no crossing (a clipped corner, a track along a drawn edge); the value of PART-AD's "
+        "min_net_inside_mm",
+        minimum=0.0,
+    ),
+}
+
+_IN, _OUT = 1, 2
+
+
+# --------------------------------------------------------------------------- crossing points
+
+
+@dataclass(frozen=True, slots=True)
+class Crossing:
+    """One place where copper crosses an outline."""
+
+    points: tuple[Pt, ...]
+    """Its points on the outline (one, or the ends and corners of a stretch along it), sorted."""
+    exits: tuple[Pt, ...]
+    """The points of ``points`` where copper outside the region meets the outline, sorted."""
+
+
+def _point(a: Pt, b: Pt, t: Fraction) -> tuple[Fraction, Fraction]:
+    return (a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1]))
+
+
+def _state(rings: Sequence[Ring], x: Fraction, y: Fraction) -> int:
+    """1 strictly inside the union of the rings, 0 on its outline, -1 outside."""
+    den = x.denominator * y.denominator
+    px, py = x.numerator * y.denominator, y.numerator * x.denominator
+    on = False
+    for ring in rings:
+        c = ring.contains_scaled(px, py, den)
+        if c > 0:
+            return 1
+        on = on or c == 0
+    return 0 if on else -1
+
+
+def _breaks(a: Pt, b: Pt, rings: Sequence[Ring]) -> list[Fraction]:
+    """Parameters in [0, 1] where segment ``a b`` meets an outline edge (ends included), ascending."""
+    xlo, xhi = min(a[0], b[0]), max(a[0], b[0])
+    ylo, yhi = min(a[1], b[1]), max(a[1], b[1])
+    rx, ry = b[0] - a[0], b[1] - a[1]
+    rr = rx * rx + ry * ry
+    ts: set[Fraction] = {Fraction(0), Fraction(1)}
+    if rr == 0:
+        return [Fraction(0)]
+    for ring in rings:
+        if not ring.box_hits(xlo, ylo, xhi, yhi):
+            continue
+        for cx, cy, dx, dy in ring.edges_in_box(xlo, ylo, xhi, yhi):
+            sx, sy = dx - cx, dy - cy
+            den = rx * sy - ry * sx
+            qx, qy = cx - a[0], cy - a[1]
+            if den != 0:
+                t = Fraction(qx * sy - qy * sx, den)
+                u = Fraction(qx * ry - qy * rx, den)
+                if 0 <= t <= 1 and 0 <= u <= 1:
+                    ts.add(t)
+            elif qx * ry - qy * rx == 0:
+                for ex, ey in ((cx, cy), (dx, dy)):
+                    t = Fraction((ex - a[0]) * rx + (ey - a[1]) * ry, rr)
+                    if 0 <= t <= 1:
+                        ts.add(t)
+    return sorted(ts)
+
+
+def _rounded(p: tuple[Fraction, Fraction]) -> Pt:
+    return (div_round(p[0].numerator, p[0].denominator), div_round(p[1].numerator, p[1].denominator))
+
+
+def crossings(segs: Sequence[pa.Seg], rings: Sequence[Ring], min_excursion: int = 0) -> list[Crossing]:
+    """The crossings of the copper ``segs`` with the outline of the union of ``rings``, sorted by points.
+
+    The segments are cut where they meet an outline edge; a piece is inside, outside or on the outline by its
+    midpoint. Points joined by pieces on the outline form one place. Pieces on one side joined at points off
+    the outline form a run; a run shorter than ``min_excursion`` nm that touches the outline at least twice
+    (it leaves and returns) joins the places it touches, as if it lay on the outline. A place touched by an
+    inside and an outside piece of the other runs is a crossing. Points are rounded half to even to nm.
+    """
+    if not rings or not segs:
+        return []
+    x0 = min(r.bbox[0] for r in rings)
+    y0 = min(r.bbox[1] for r in rings)
+    x1 = max(r.bbox[2] for r in rings)
+    y1 = max(r.bbox[3] for r in rings)
+    index: dict[tuple[Fraction, Fraction], int] = {}
+    keys: list[tuple[Fraction, Fraction]] = []
+    state: list[int] = []
+    parent: list[int] = []
+
+    def node(p: tuple[Fraction, Fraction], st: int | None = None) -> int:
+        k = index.get(p)
+        if k is None:
+            k = index[p] = len(keys)
+            keys.append(p)
+            state.append(_state(rings, p[0], p[1]) if st is None else st)
+            parent.append(k)
+        return k
+
+    def find(k: int) -> int:
+        while parent[k] != k:
+            parent[k] = parent[parent[k]]
+            k = parent[k]
+        return k
+
+    def join(a: int, b: int) -> None:
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[max(ra, rb)] = min(ra, rb)
+
+    pieces: list[tuple[int, int, int, Fraction]] = []
+    """(node, node, side, length): side 1 inside, -1 outside, 0 on the outline."""
+    for s in sorted(set(s[:4] for s in segs)):
+        a, b = (s[0], s[1]), (s[2], s[3])
+        full = isqrt_round((b[0] - a[0]) ** 2 + (b[1] - a[1]) ** 2)
+        if max(a[0], b[0]) < x0 or min(a[0], b[0]) > x1 or max(a[1], b[1]) < y0 or min(a[1], b[1]) > y1:
+            fa, fb = (Fraction(a[0]), Fraction(a[1])), (Fraction(b[0]), Fraction(b[1]))
+            # wholly outside the outline's box
+            pieces.append((node(fa, -1), node(fb, -1), -1, Fraction(full)))
+            continue
+        ts = _breaks(a, b, rings)
+        prev = node(_point(a, b, ts[0]))
+        for t0, t1 in zip(ts, ts[1:], strict=False):
+            mx, my = _point(a, b, (t0 + t1) / 2)
+            nxt = node(_point(a, b, t1))
+            pieces.append((prev, nxt, _state(rings, mx, my), (t1 - t0) * full))
+            prev = nxt
+    for u, v, side, _ in pieces:
+        if side == 0:
+            join(u, v)
+    # runs: pieces on one side joined at nodes off the outline
+    run = list(range(len(pieces)))
+
+    def rfind(k: int) -> int:
+        while run[k] != k:
+            run[k] = run[run[k]]
+            k = run[k]
+        return k
+
+    first: dict[int, int] = {}
+    for i, (u, v, side, _) in enumerate(pieces):
+        if side == 0:
+            continue
+        for w in (u, v):
+            if state[w] != 0:
+                j = first.setdefault(w, i)
+                ri, rj = rfind(i), rfind(j)
+                if ri != rj:
+                    run[max(ri, rj)] = min(ri, rj)
+    length: dict[int, Fraction] = {}
+    touches: dict[int, list[int]] = {}
+    for i, (u, v, side, ln) in enumerate(pieces):
+        if side == 0:
+            continue
+        r = rfind(i)
+        length[r] = length.get(r, Fraction(0)) + ln
+        for w in (u, v):
+            if state[w] == 0:
+                touches.setdefault(r, []).append(w)
+    short = {r for r, ln in length.items() if ln < min_excursion and len(touches.get(r, ())) >= 2}
+    for r in sorted(short):
+        ws = touches[r]
+        for w in ws[1:]:
+            join(ws[0], w)
+    marks = [0] * len(keys)
+    for i, (u, v, side, _) in enumerate(pieces):
+        if side == 0 or rfind(i) in short:
+            continue
+        bit = _IN if side > 0 else _OUT
+        for w in (u, v):
+            if state[w] == 0:
+                marks[w] |= bit
+    groups: dict[int, list[int]] = {}
+    for k in range(len(keys)):
+        if state[k] == 0:
+            groups.setdefault(find(k), []).append(k)
+    out: list[Crossing] = []
+    for members in groups.values():
+        m = 0
+        for k in members:
+            m |= marks[k]
+        if m != _IN | _OUT:
+            continue
+        pts = sorted({_rounded(keys[k]) for k in members})
+        exits = sorted({_rounded(keys[k]) for k in members if marks[k] & _OUT})
+        out.append(Crossing(tuple(pts), tuple(exits)))
+    return sorted(out, key=lambda c: (c.points, c.exits))
+
+
+def _near(a: Crossing, b: Crossing) -> bool:
+    tol2 = SHARED_TOL * SHARED_TOL
+    return any((p[0] - q[0]) ** 2 + (p[1] - q[1]) ** 2 <= tol2 for p in a.points for q in b.points)
+
+
+# --------------------------------------------------------------------------- partitions and nets
+
+
+def _sibling(ctx: RuleContext, rule_id: str, intent: Mapping[str, Any]) -> RuleContext:
+    """A context of ``rule_id`` with that rule's parameters as the run resolved them (ruleset and intent; from
+    the intent alone when the caller gave none) and the run's per-instance values; its unknowns are that
+    rule's and are dropped here."""
+    values = ctx.run_params.get(rule_id)
+    if values is None:
+        params, _ = resolve_params(REGISTRY.get(rule_id), intent, {})
+        values = {n: p.value for n, p in params.items()}
+    return RuleContext(
+        rule_id,
+        0.0,
+        ctx.fab,
+        facts=ctx.facts,
+        params=dict(values),
+        copper=ctx.copper,
+        overrides=ctx.overrides,
+    )
+
+
+def _policies(intent: Mapping[str, Any]) -> dict[str, str]:
+    """The ``ground_policy`` of each approved partition, by id (the first approved entry of an id)."""
+    out: dict[str, str] = {}
+    for e in approved(intent, "partitions"):
+        out.setdefault(str(e.get("id")), str(e.get("ground_policy")))
+    return out
+
+
+@dataclass(frozen=True, slots=True)
+class _Zone:
+    pid: str
+    kind: str
+    rings: tuple[Ring, ...]
+    windows: tuple[gp.Window, ...]
+    names: tuple[str, ...]
+    """References of the parts that open the partition's windows, sorted."""
+
+
+@dataclass(frozen=True, slots=True)
+class _Group:
+    """The crossings of one net on one outline (a partition's own, or one shared by several) for one
+    check."""
+
+    pids: tuple[str, ...]
+    kinds: tuple[str, ...]
+    net: str
+    judge: Judge
+    outside: tuple[tuple[Pt, ...], ...]
+    inside: tuple[tuple[Pt, ...], ...]
+    windows: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class _Result:
+    pairs: tuple[tuple[str, str], ...]
+    """The judged (partition, net) pairs."""
+    groups: tuple[_Group, ...]
+    no_window: tuple[str, ...]
+    """Partitions without a window that are crossed outside the windows."""
+
+
+def _evaluate(
+    static: BoardStatic,
+    placement: Placement,
+    routing: Routing,
+    intent: Mapping[str, Any],
+    ctx: RuleContext,
+) -> _Result | None:
+    """Every judged pair and its crossings; None without an approved analog / digital partition."""
+    q = quiet(ctx)
+    lay = pa.zone_layout(static, placement, intent, _sibling(ctx, "PART-AD", intent))
+    if not lay.specs:
+        return None
+    gctx = _sibling(ctx, "GND-POLICY", intent)
+    margin = gp.bridge_margin(static, intent, gctx)
+    split = gp.policy_regions(static, placement, intent, gctx)
+    min_excursion = mm_to_nm(float(ctx.param("min_excursion_mm", PARAMS)))
+    rel = pa.relations_of(lay)
+    policies = _policies(intent)
+    domains = read_ground_domains(static, intent, q, RULE_ID)
+    kinds = facts_nets(ctx.facts)
+    analog = net_domains(static, intent, q).analog
+    members_all = frozenset(r for sp in lay.specs for r in sp.members)
+    copper = pa.copper_segments(routing)
+    fps = static.footprints
+    zones: list[_Zone] = []
+    pairs: list[tuple[str, str]] = []
+    found: dict[tuple[str, Judge], list[tuple[int, Crossing]]] = {}
+    for sp, region in zip(lay.specs, lay.regions, strict=True):
+        policy = policies.get(sp.pid)
+        if policy == "split_at_boundary" and sp.pid in split and split[sp.pid][0] == policy:
+            region = split[sp.pid][1]
+        if region is None:
+            ctx.unknown("PART-CROSS:no_region", f"partition {sp.pid} has no region; crossings not judged")
+            continue
+        rows = set(sp.boundary)
+        if policy == "solid_partitioned":
+            for gd in domains:
+                if any(role == sp.kind for _, role in gd.roles):
+                    rows.update(gd.bridge_rows)
+        order = sorted(rows)
+        wins = tuple(gp.window_rings(gp.courtyard_windows(fps, lay.pose, order), margin))
+        zi = len(zones)
+        zones.append(_Zone(sp.pid, sp.kind, region.rings, wins, tuple(sorted(fps[r].ref for r in order))))
+        drawn = sp.fixed is not None or policy == "split_at_boundary"
+        for net, r in rel[sp.pid].items():
+            judge: Judge
+            if r == "crossing" or (r == "own" and drawn):
+                judge = "window"
+            elif (
+                r == "none"
+                and sp.kind == "analog"
+                and kinds.get(net, "signal") == "signal"
+                and net not in analog
+                and not any(row in members_all for row in lay.net_rows[net])
+            ):
+                judge = "unzoned"
+            else:
+                continue
+            segs = copper.get(net)
+            if not segs:
+                continue
+            pairs.append((sp.pid, net))
+            found.setdefault((net, judge), []).extend(
+                (zi, c) for c in crossings(segs, region.rings, min_excursion)
+            )
+    groups: list[_Group] = []
+    crossed_outside: set[int] = set()
+    for (net, judge), items in sorted(found.items()):
+        # one crossing of an outline two partitions share: join the partitions' crossings that meet there
+        parent = list(range(len(items)))
+
+        def find(k: int, parent: list[int] = parent) -> int:
+            while parent[k] != k:
+                parent[k] = parent[parent[k]]
+                k = parent[k]
+            return k
+
+        for i in range(len(items)):
+            for j in range(i + 1, len(items)):
+                if items[i][0] != items[j][0] and _near(items[i][1], items[j][1]):
+                    ri, rj = find(i), find(j)
+                    if ri != rj:
+                        parent[max(ri, rj)] = min(ri, rj)
+        sets: dict[int, list[int]] = {}
+        for i in range(len(items)):
+            sets.setdefault(find(i), []).append(i)
+        by_outline: dict[tuple[int, ...], tuple[list[tuple[Pt, ...]], list[tuple[Pt, ...]]]] = {}
+        for idx in sets.values():
+            zs = tuple(sorted({items[i][0] for i in idx}))
+            pts = tuple(sorted({p for i in idx for p in items[i][1].points}))
+            exits = {p for i in idx for p in items[i][1].exits}
+            inside = any(gp.in_windows(zones[z].windows, margin, p) for z in zs for p in sorted(exits))
+            out_l, in_l = by_outline.setdefault(zs, ([], []))
+            (in_l if inside and judge == "window" else out_l).append(pts)
+        for zs, (out_l, in_l) in sorted(by_outline.items()):
+            if out_l and judge == "window":
+                crossed_outside.update(zs)
+            groups.append(
+                _Group(
+                    tuple(zones[z].pid for z in zs),
+                    tuple(zones[z].kind for z in zs),
+                    net,
+                    judge,
+                    tuple(sorted(out_l)),
+                    tuple(sorted(in_l)),
+                    tuple(sorted({n for z in zs for n in zones[z].names})),
+                )
+            )
+    no_window = tuple(zones[z].pid for z in sorted(crossed_outside) if not zones[z].windows)
+    return _Result(tuple(pairs), tuple(groups), no_window)
+
+
+def _names(pids: Sequence[str]) -> str:
+    if len(pids) == 1:
+        return f"partition {pids[0]}"
+    return f"partitions {', '.join(pids[:-1])} and {pids[-1]} (a shared outline)"
+
+
+# --------------------------------------------------------------------------- rule
+
+
+class PartCross(RoutingOnly):
+    id = RULE_ID
+    tier: Tier = "SOFT"
+    version = 1
+    default_priority: Priority | None = Priority.P1
+    params: Mapping[str, Param] = PARAMS
+    needs: frozenset[str] = frozenset({"tracks"})
+
+    def violations(
+        self,
+        static: BoardStatic,
+        placement: Placement,
+        routing: Routing,
+        intent: Mapping[str, Any],
+        ctx: RuleContext,
+    ) -> list[Violation]:
+        if not (routing.tracks or routing.arcs):
+            ctx.not_applicable("unrouted board: no tracks")
+            return []
+        res = _evaluate(static, placement, routing, intent, ctx)
+        if res is None:
+            ctx.not_applicable("no approved analog or digital partition in the intent")
+            return []
+        for pid in res.no_window:
+            ctx.unknown(
+                "PART-CROSS:no_window",
+                f"partition {pid} has no crossing window, but nets cross its outline: list the converter, "
+                "the isolators and the supply filter parts they cross at as its boundary components",
+            )
+        ctx = with_overrides(ctx, static, intent, PARAMS)
+        origin = static.origin
+        out: list[Violation] = []
+        for g in res.groups:
+            if g.judge == "unzoned":
+                out.append(self._finding(g, "unzoned", g.outside, 0, None, origin))
+                continue
+            if g.outside:
+                out.append(self._finding(g, "outside", g.outside, 0, None, origin))
+            keys = (net_key(g.net), *(group_key(f"partitions/{pid}") for pid in g.pids))
+            ref = ctx.limit_for("max_crossings", PARAMS, keys)
+            limit = int(float(ref.value))
+            if len(g.inside) > limit:
+                out.append(self._finding(g, "window", g.inside, limit, ref, origin))
+        out.sort(key=lambda v: v.discriminator)
+        return out
+
+    def _finding(
+        self,
+        g: _Group,
+        check: Check,
+        found: Sequence[tuple[Pt, ...]],
+        limit: int,
+        ref: Limit | None,
+        origin: Pt,
+    ) -> Violation:
+        points = [[c[0][0] + origin[0], c[0][1] + origin[1]] for c in found]
+        return Violation(
+            RULE_ID,
+            (),
+            (),
+            f"{'+'.join(g.pids)}|{g.net}|{check}",
+            len(found),
+            limit,
+            "count",
+            found[0][0],
+            cost=float(len(found) - limit),
+            nets=(g.net,),
+            limit_ref=ref,
+            extra={
+                "partition": "+".join(g.pids),
+                "partitions": list(g.pids),
+                "kind": g.kinds[0] if len(set(g.kinds)) == 1 else "+".join(g.kinds),
+                "net": g.net,
+                "check": check,
+                "points": points,
+                "windows": list(g.windows),
+            },
+        )
+
+    def instance_counts(
+        self,
+        static: BoardStatic,
+        placement: Placement,
+        routing: Routing,
+        intent: Mapping[str, Any],
+        ctx: RuleContext,
+        violations: Sequence[Violation],
+    ) -> tuple[int, int]:
+        """Instances: the judged (partition, net) pairs; fired: those with a finding."""
+        if not (routing.tracks or routing.arcs):
+            return 0, 0
+        res = _evaluate(static, placement, routing, intent, quiet(ctx))
+        if res is None:
+            return 0, 0
+        fired = {(str(pid), str(v.extra["net"])) for v in violations for pid in v.extra["partitions"]}
+        return len(res.pairs), len(fired & set(res.pairs))
+
+    # -- text ---------------------------------------------------------------------------------
+
+    def hint(self, v: Violation) -> str:
+        e = v.extra
+        pts = [(int(x), int(y)) for x, y in e["points"]]
+        shown = ", ".join(f"({nm_to_mm(x):.2f}, {nm_to_mm(y):.2f})" for x, y in pts[:SHOWN_POINTS])
+        more = f" and {len(pts) - SHOWN_POINTS} more" if len(pts) > SHOWN_POINTS else ""
+        where = f"at {shown}{more}"
+        pids = [str(p) for p in e["partitions"]]
+        net = e["net"]
+        wins = [str(w) for w in e["windows"]]
+        if e["check"] == "outside":
+            fix = (
+                f"route it through a window at {', '.join(wins)}"
+                if wins
+                else f"{'the partition has no' if len(pids) == 1 else 'neither partition has a'} window: "
+                "list the converter or the part the line must pass as a boundary component"
+            )
+            return (
+                f"Net {net} crosses the outline of {_names(pids)} {v.measured} time(s) outside the crossing "
+                f"windows, {where}; {fix}."
+            )
+        if e["check"] == "window":
+            return (
+                f"Net {net} crosses the outline of {_names(pids)} {v.measured} times in its windows (limit "
+                f"{v.limit}), {where}; route it so that it crosses fewer times."
+            )
+        return (
+            f"Net {net} comes from parts outside every partition, but its copper enters the {e['kind']} "
+            f"{_names(pids)}, crossing the outline {v.measured} time(s) {where}; route it around the region, "
+            "or assign its parts to a partition."
+        )
+
+    def fix_actions(self, v: Violation) -> list[FixAction]:
+        change = "avoid_region" if v.extra.get("check") == "unzoned" else "cross_in_window"
+        return [FixAction("reroute_hint", {"net": str(v.extra.get("net", "")), "change": change})]
+
+
+REGISTRY.register(PartCross())

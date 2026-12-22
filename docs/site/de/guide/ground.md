@@ -1,10 +1,11 @@
 ---
-translates: e5f5cca0fbe7
+translates: 3c33b1de39f2
 ---
 
 # Ground-Planes: Lint, Pour und Refill
 
-Fünf Lint-Regeln der Routing-Stufe beurteilen das Massekupfer eines gerouteten Boards, und zwei Befehle, `copperlint pour`
+Fünf Lint-Regeln der Routing-Stufe beurteilen das Massekupfer eines gerouteten Boards, eine sechste die Leiterbahnen,
+die die Grenze einer Partition kreuzen, und zwei Befehle, `copperlint pour`
 und `copperlint refill`, schreiben Ground-Pours in eine separate Kopie des Boards. Die Regeln stehen mit allen Parametern in
 der [Regelreferenz](../rules/index.md).
 
@@ -21,6 +22,7 @@ unbekannt gemeldet („Zonen in KiCad neu füllen“), nie als sauber: Die Regel
 | `STITCH` | Ground-Pours auf zwei Kupferlagen, die sich überlappen, aber nicht durch genug Vias verbunden sind. Gemeldet werden der von einem verbindenden Via oder Through-Hole-Pin am weitesten entfernte Punkt und die Fläche jenseits des Limits. |
 | `EMC-EDGE-STITCH` | Ein fehlender Via-Zaun am Boardrand, wo Ground-Pours auf zwei Lagen den Rand erreichen. |
 | `GND-POLICY` | Eine Ground-Plane, die der `ground_policy` einer freigegebenen Partition nicht folgt (siehe unten). |
+| `PART-CROSS` | Eine Leiterbahn, die die Grenze einer freigegebenen analogen oder digitalen Partition außerhalb ihrer Kreuzungsfenster kreuzt (siehe unten). Signal-, Versorgungs- und Masseleiterbahnen werden beurteilt; den Pour selbst prüft `GND-POLICY`. |
 
 `EMC-EDGE-STITCH` läuft nur, wenn das Board `max_freq_mhz` (der Abstand ist dann ein Zwanzigstel der Wellenlänge auf FR-4,
 `er` 4,2) oder `pitch_mm` angibt; ohne beides meldet die Regel „nicht anwendbar“. `GND-POLICY` braucht eine freigegebene
@@ -109,6 +111,30 @@ namens `copperlint:split:*`, `--split-gap-mm` breit (Standard 1), und bleibt `--
 jedes Grenzbauteils offen. Hat ein freigegebener `ground_domains`-Eintrag zwei Massenetze, werden beide mit `--net` genannt;
 das eigene Massenetz der Partition erhält dann eine eigene Zone über der Partition.
 
+## Eine Partitionsgrenze kreuzen: `PART-CROSS`
+
+Für Leiterbahnen gelten dieselben Fenster wie für die Masse. Ein Netz mit einem Pin in einer analogen oder digitalen
+Partition und einem Pin außerhalb darf die Grenze der Partition nur innerhalb von `bridge_margin_mm` (1 mm) um den Courtyard
+eines `boundary_components`-Bauteils kreuzen oder, bei einer `solid_partitioned`-Partition, um ein Brückenbauteil eines
+freigegebenen `ground_domains`-Eintrags. Bei einer `split_at_boundary`-Partition öffnet sich der Pour nur an den
+Grenzbauteilen: Nur sie öffnen ein Fenster, und die Grenze ist die, entlang der der Pour geteilt wird. `PART-CROSS` meldet:
+
+- jede Kreuzung außerhalb der Fenster (Kosten: die Anzahl);
+- mehr als `max_crossings` (2) Kreuzungen eines Netzes in den Fenstern, eine Grenze, die sich pro Netz oder pro Partition
+  setzen lässt;
+- in einer analogen Partition ein Signalnetz von Bauteilen außerhalb jeder Partition, dessen Kupfer in sie hineinführt;
+- bei einer gezeichneten `region_mm`-Grenze oder einer geteilten Partition ein Netz, das bei den Bauteilen der Partition
+  bleibt, aber die Grenze verlässt und zurückkehrt.
+
+Eine Leiterbahn, die kreuzt und innerhalb von `min_excursion_mm` (0,5) Kupfer zurückkehrt, etwa an einer angeschnittenen
+Ecke, zählt nicht. Teilen sich zwei Partitionen eine Grenze, wird eine Kreuzung dort einmal beurteilt, gegen die Fenster
+beider, und einmal unter beiden IDs gemeldet. Netze, die PART-AD meldet (ein digitales Netz quer durch die analoge Region),
+bleiben PART-AD überlassen.
+
+Tragen Sie den Wandler, die Isolatoren und die Bauteile des Versorgungsfilters als `boundary_components` beider Partitionen
+ein, die sie verbinden: Jede Leitung, die kreuzen muss, hat dann auf jeder Seite ein Fenster, und ein geteilter Pour öffnet
+sich dort ebenfalls. Eine Partition ganz ohne Fenster, die gekreuzt wird, wird einmal als unbekannt gemeldet.
+
 ## Die Ergebnisdatei
 
 Neben der Kopie liegt `COPY.pour.json` (oder `--result FILE`) mit `schema: copperlint/pour@0`. Sie listet jede Zone, jeden
@@ -123,6 +149,9 @@ Stitching-Vias, bleiben als Lint-Befunde zum Beheben stehen. Siehe die [Schemas]
 - Pours werden nur in eine separate Kopie geschrieben. Es gibt keinen Live-Commit von Pours in KiCad; das offene Board
   bleibt unberührt.
 - Vorhandene Zonen bleiben, wie sie sind. Eine Lage mit eigener Zone der Priorität 0 wird nicht gegossen.
+- `PART-CROSS` misst eine Partition ohne `region_mm` (und ohne geteilte Masse) an der Region von PART-AD: den Hüllen der
+  Cluster ihrer Bauteile. Eine Leiterbahn, die zwischen zwei Clustern verläuft, kreuzt diese Grenze ebenfalls. Zeichnen Sie
+  `region_mm` für eine Partition, deren Kreuzungen zählen.
 - Schwellen sowie Raster- und Zaunabstände sind heuristische Vorgaben. Sie sind ein Ausgangspunkt, den man pro Board oder
   pro Netz überschreibt, keine Freigabe.
 - Refill und Stitching brauchen `kicad-cli`: `COPPERLINT_KICAD_CLI` setzen, es in den `PATH` legen oder KiCad im
