@@ -61,6 +61,7 @@
             "iterations": {"type": "integer", "minimum": 0},
             "budget": {"type": "integer", "minimum": 0},
             "units": {"description": "Work-unit budget asked for (0 = none); the same number as `budget`.", "type": "integer", "minimum": 0},
+            "lns": {"description": "Only when the large-neighbourhood search was on.", "type": "boolean"},
             "classes": {
               "type": "array",
               "items": {

@@ -575,15 +575,15 @@ def route_board(
 
 
 def _lns_stats(session: Session | None) -> dict[str, int | str] | None:
-    if session is None or not session.lns_stats.get("steps"):
+    if session is None or not session.lns:
         return None
     s = session.lns_stats
     return {
-        "steps": s["steps"],
-        "accepts": s["accepts"],
-        "lateral": s["lateral"],
-        "refused": s["refused"],
-        "end": END_NAMES[s.get("end", 0)],
+        "steps": s.get("steps", 0),
+        "accepts": s.get("accepts", 0),
+        "lateral": s.get("lateral", 0),
+        "refused": s.get("refused", 0),
+        "end": END_NAMES[s.get("end", 0)] or "empty",
     }
 
 

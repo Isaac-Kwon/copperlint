@@ -251,7 +251,7 @@ class Session:
                     ("refused", refused),
                 ):
                     self.lns_stats[name] = self.lns_stats.get(name, 0) + v
-                if steps:
+                if end_code:
                     self.lns_stats["end"] = end_code
             at = end + 1 + data[end]
         if staged:
@@ -382,11 +382,13 @@ class Session:
 
     def commit_all(self) -> list[NetDone]:
         self.reserve()
+        retry: Stage | None = None
         if self.nets and self.lns:
-            first = self._rounds()
+            first, retry = self._rounds()
         else:
             first = self.run(range(len(self.nets)), 0) if self.nets else []
-        retry = self.budget.split(self.shares["retry"])
+        if retry is None:
+            retry = self.budget.split(self.shares["retry"])
         out: list[NetDone] = []
         for index, work in enumerate(self.nets):
             pins, conns = first[index]
@@ -406,13 +408,15 @@ class Session:
         self.key = self.key._replace(open=opened)
         return out
 
-    def _rounds(self) -> list[tuple[_Pins, list[_Conn]]]:
+    def _rounds(self) -> tuple[list[tuple[_Pins, list[_Conn]]], Stage]:
         """Kernel rounds with the large-neighbourhood search, each exact-checked in scratch: the next round
         starts from the routes of the last and forces the nets the check refused. Returns the best round
-        (lowest key, each refused connection counted open) and leaves its kernel key in ``self.key``."""
+        (lowest key, each refused connection counted open) and leaves its kernel key in ``self.key``.
+        The retry stage is cut once, after the first kernel call; the extra rounds and the mode-1 retries of
+        ``commit_all`` share it (the caller gives it back)."""
         every = range(len(self.nets))
-        retry = self.budget.split(self.shares["retry"])
         state = self.run(every, 0)
+        retry = self.budget.split(self.shares["retry"])
         best: tuple[Key, Key, list[tuple[_Pins, list[_Conn]]]] | None = None
         for count in range(G4_ROUNDS + 1):
             kernel = self.key
@@ -423,10 +427,9 @@ class Session:
             if not refused_nets or count == G4_ROUNDS or retry.exhausted():
                 break
             state = self.run(every, 0, retry, warm=state, force=refused_nets)
-        self.budget.give_back(retry)
         assert best is not None
         self.key = best[1]
-        return best[2]
+        return best[2], retry
 
     def _scratch_check(self, state: Sequence[tuple[_Pins, list[_Conn]]]) -> tuple[list[int], int]:
         """Exact-check every net in order against the board and the earlier nets of the round, then take the

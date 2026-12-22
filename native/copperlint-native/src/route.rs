@@ -1004,7 +1004,20 @@ impl<'a> Router<'a> {
         };
         let mut force: Vec<usize> = force.to_vec();
         force.sort_by_key(|&net| pos[net]);
-        let mut keys: Vec<(i64, i64)> = results.iter().map(|c| self.net_key(c)).collect();
+        // a forced net counts as open until it is rerouted: its connections (at least 1) go into `open`
+        let mut tainted = vec![false; results.len()];
+        for &net in &force {
+            tainted[net] = true;
+        }
+        let taint = |net: usize, conns: &Conns, t: &[bool]| if t[net] { conns.len().max(1) as i64 } else { 0 };
+        let mut keys: Vec<(i64, i64)> = results
+            .iter()
+            .enumerate()
+            .map(|(net, c)| {
+                let k = self.net_key(c);
+                (k.0 + taint(net, c, &tainted), k.1)
+            })
+            .collect();
         let mut cur = Key { open: keys.iter().map(|k| k.0).sum(), tie: keys.iter().map(|k| k.1).sum(), ..Key::default() };
         let mut best_key = cur;
         let mut best: Vec<Conns> = results.to_vec();
@@ -1020,7 +1033,7 @@ impl<'a> Router<'a> {
                 break;
             }
             let mut blame: Vec<usize> = order.iter().copied().filter(|&net| is_open(&results[net])).collect();
-            blame.extend(force.iter().copied().filter(|&net| !is_open(&results[net])));
+            blame.extend(force.iter().copied().filter(|&net| tainted[net] && !is_open(&results[net])));
             if blame.is_empty() {
                 stats.end = 3;
                 break;
@@ -1100,7 +1113,9 @@ impl<'a> Router<'a> {
             }
             let accepted = if next < cur {
                 true
-            } else if next.open == cur.open {
+            } else if (next.open, next.hard_count, next.hard_magnitude)
+                == (cur.open, cur.hard_count, cur.hard_magnitude)
+            {
                 let r = rng.below(1024).map_err(|_| TooLarge)?;
                 i128::from(next.soft - cur.soft) * 1024 < i128::from(temp) * i128::from(r)
             } else {
@@ -1114,6 +1129,7 @@ impl<'a> Router<'a> {
                 }
                 for (&net, k) in ripped.iter().zip(&fresh_keys) {
                     keys[net] = *k;
+                    tainted[net] = false;
                 }
                 let better = gain(&next, &best_key);
                 if next < best_key {
@@ -1136,6 +1152,14 @@ impl<'a> Router<'a> {
                     prints[net] = Some(print);
                 }
                 stall += 1;
+            }
+            if cfg!(debug_assertions) {
+                // the cached keys equal a full recompute
+                let full = results.iter().enumerate().fold((0, 0), |a, (net, c)| {
+                    let k = self.net_key(c);
+                    (a.0 + k.0 + taint(net, c, &tainted), a.1 + k.1)
+                });
+                debug_assert_eq!(full, (cur.open, cur.tie));
             }
             temp = temp * self.p.lns_cool / 16;
             if stall >= self.p.lns_stall {

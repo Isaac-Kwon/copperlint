@@ -663,6 +663,7 @@ def route_file(
             "iterations": result.costs["iterations"],
             "budget": result.costs["budget"],
             "units": result.costs["budget"],
+            **({"lns": True} if options.lns else {}),
             "classes": [
                 {
                     "width_mm": nm_to_mm(c.width),
