@@ -1631,6 +1631,7 @@ STAGE_PROFILES: Final[dict[str, tuple[str, ...]]] = {
         "get_pins",
         "get_facts",
         "get_placement_map",
+        "get_assembly",
         "apply_actions",
         "apply_fix",
         "transaction",

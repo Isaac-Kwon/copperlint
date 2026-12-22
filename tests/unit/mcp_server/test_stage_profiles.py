@@ -70,8 +70,9 @@ def test_profile_membership_by_stage() -> None:
         "propose_assembly",
     } <= planner
     assert not {"apply_actions", "apply_fix", "transaction", "run_placer", "assembly_step"} & planner
-    # the placer moves parts and runs the placer and DRC; it never writes intent
+    # the placer moves parts and runs the placer and DRC; it never writes intent; it reads variant sets
     assert {
+        "get_assembly",
         "apply_actions",
         "apply_fix",
         "transaction",
@@ -158,7 +159,7 @@ def test_tools_list_size_of_each_profile() -> None:
     sizes = {p: size(schemas.tool_list(names=schemas.profile_tools(p))) for p in schemas.PROFILE_NAMES}
     assert sizes["all"] == size(schemas.tool_list()) < 31_000
     for p in schemas.STAGE_PROFILES:
-        # about 19.0 kB planner, 15.2 kB placer, 14.9 kB assembly against 27.0 kB for all
+        # about 19.7 kB planner, 18.3 kB placer, 15.7 kB assembly against 29.3 kB for all
         assert sizes[p] < 20_000 and sizes[p] < sizes["all"] * 3 // 4, (p, sizes[p])
 
 
@@ -470,8 +471,8 @@ def test_only_the_window_changes_the_settings(env: Env) -> None:
 # ---- the chat ---------------------------------------------------------------------------------------------
 
 # Tool counts (and bytes of the tool list sent to the model) per role, setting off -> on:
-# placer 14 (9.5 kB) -> 14, planner 16 (15.2 kB) -> 15 (14.1 kB, no preview), ask 8 -> 8, assembler 6 -> 6,
-# flow 25 (20.9 kB) -> 17 at a planner or placer stage (14.8 / 10.5 kB), 20 at assemble (16.8 kB).
+# placer 15 (11.4 kB) -> 15, planner 16 (16.0 kB) -> 15 (14.8 kB, no preview), ask 8 -> 8, assembler 6 -> 6,
+# flow 26 (23.0 kB) -> 17 at a planner stage (15.5 kB), 19 at a placer stage (13.2 kB), 20 at assemble (17.5 kB).
 
 
 def test_chat_roles_with_and_without_stage_tools() -> None:
@@ -484,9 +485,9 @@ def test_chat_roles_with_and_without_stage_tools() -> None:
             assert on <= schemas.profile_ops(profile), role
     counts = {r: (len(role_tools(r)), len(role_tools(r, role_ops(r, True, "plan")))) for r in ROLES}
     assert counts == {
-        "placer": (14, 14),
+        "placer": (15, 15),
         "planner": (16, 15),
-        "flow": (25, 17),
+        "flow": (26, 17),
         "ask": (8, 8),
         "assembler": (6, 6),
     }
@@ -494,12 +495,12 @@ def test_chat_roles_with_and_without_stage_tools() -> None:
         "preview_actions"
     }
     flow_place = role_tools("flow", role_ops("flow", True, "place"))
-    assert "run_placer" in flow_place and "propose_intent" not in flow_place
+    assert "run_placer" in flow_place and "get_assembly" in flow_place and "propose_intent" not in flow_place
     flow_plan = role_tools("flow", role_ops("flow", True, "plan"))
     assert "propose_intent" in flow_plan and "apply_actions" not in flow_plan
     flow_asm = role_tools("flow", role_ops("flow", True, "assemble"))
     assert {"assembly_step", "propose_assembly", "get_netgraph"} <= set(flow_asm) and len(flow_asm) == 20
-    assert size(tool_specs("flow", role_ops("flow", True, "place"))) < size(tool_specs("flow")) // 2 + 1000
+    assert size(tool_specs("flow", role_ops("flow", True, "place"))) < size(tool_specs("flow")) * 3 // 5
 
 
 def test_a_chat_offers_its_stage_tools_and_says_why_others_are_refused(make_env: MakeEnv) -> None:
@@ -540,4 +541,4 @@ def test_the_flow_chat_follows_the_board_stage(make_env: MakeEnv) -> None:
     assert "run_placer" in [t["name"] for t in s.provider.seen[-1][2]]
     assert s.chats.view(cid)["stage"] == "place"
     said = [m["text"] for m in items if m["role"] == "notice" and "flow moved" in m.get("text", "")]
-    assert said == ["The flow moved to the stage place; the model is now offered 17 tools for it."]
+    assert said == ["The flow moved to the stage place; the model is now offered 19 tools for it."]
