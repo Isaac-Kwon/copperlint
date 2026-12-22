@@ -1,0 +1,75 @@
+{
+  "by_rule": {
+    "cost": 1.400131,
+    "count": 1,
+    "instances_checked": 9,
+    "instances_fired": 1
+  },
+  "rule": "ROUTE-DETOUR",
+  "ruleset_entry": {
+    "needs": [
+      "tracks"
+    ],
+    "params": {
+      "min_excess_mm": {
+        "source": "(heuristic) a few tenths of a millimetre of excess are pad escapes and jogs, not a detour",
+        "value": 1.0
+      },
+      "ratio_fast_permille": {
+        "source": "(heuristic) a fast edge tolerates about a third more copper than the Manhattan distance",
+        "value": 1300
+      },
+      "ratio_medium_permille": {
+        "source": "(heuristic) a medium edge tolerates a little more than half again",
+        "value": 1600
+      }
+    },
+    "priority": "P2",
+    "status": "ran",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": [
+    {
+      "at_mm": [
+        100.02,
+        45.94
+      ],
+      "cost": 1.400131,
+      "fix": [
+        {
+          "args": {
+            "change": "shorten",
+            "net": "/MISO/SENSE_HIGH"
+          },
+          "tool": "reroute_hint"
+        }
+      ],
+      "hint": "IC1.8 to P1.1 on fast net /MISO/SENSE_HIGH runs 7.738 mm of copper for 4.380 mm of Manhattan distance (limit 5.694 mm); route it more directly.",
+      "id": "ROUTE-DETOUR:be33bf9f7c08",
+      "ids": [],
+      "limit": 5.694,
+      "limit_source": {
+        "keys": [
+          "net:/MISO/SENSE_HIGH"
+        ],
+        "layer": "default",
+        "param": "ratio_fast_permille"
+      },
+      "measured": 7.738191,
+      "nets": [
+        "/MISO/SENSE_HIGH"
+      ],
+      "pins": [
+        "IC1.8",
+        "P1.1"
+      ],
+      "priority": "P2",
+      "refs": [],
+      "rule": "ROUTE-DETOUR",
+      "tier": "SOFT",
+      "unit": "mm"
+    }
+  ]
+}

@@ -336,6 +336,9 @@ rules:
   RET-VIA:
     src: 3f31c98f4b2a
     text: 고속 신호가 옆에 귀환(그라운드) 비아 없이 층을 바꾼다.
+  ROUTE-DETOUR:
+    src: d25f2c2dca8e
+    text: 빠르거나 중간 속도인 네트의 배선 구리가 꼭 필요한 길이보다 훨씬 길다.
   ROUTE-OPEN:
     src: a9a97221f7ad
     text: 네트의 패드 중 아직 구리로 연결되지 않은 것이 있다.

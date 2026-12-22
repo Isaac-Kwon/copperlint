@@ -1,0 +1,30 @@
+{
+  "by_rule": null,
+  "rule": "ROUTE-DETOUR",
+  "ruleset_entry": {
+    "needs": [
+      "tracks"
+    ],
+    "params": {
+      "min_excess_mm": {
+        "source": "(heuristic) a few tenths of a millimetre of excess are pad escapes and jogs, not a detour",
+        "value": 1.0
+      },
+      "ratio_fast_permille": {
+        "source": "(heuristic) a fast edge tolerates about a third more copper than the Manhattan distance",
+        "value": 1300
+      },
+      "ratio_medium_permille": {
+        "source": "(heuristic) a medium edge tolerates a little more than half again",
+        "value": 1600
+      }
+    },
+    "priority": "P2",
+    "reason": "no fully routed fast or medium net outside the length intent",
+    "status": "not_applicable",
+    "tier": "SOFT",
+    "version": 1,
+    "weight": 3.0
+  },
+  "violations": []
+}
