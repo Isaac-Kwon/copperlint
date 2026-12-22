@@ -86,6 +86,10 @@ stage changes and shows `progress`; never poll in a loop. `cancel_job` stops it 
 HARD count and was undone; `stale_state` means the board changed while the placer ran: read the flow and run
 it once more. A board whose parts all carry copper has nothing to move: say so instead of retrying.
 
+Variants (`run_placer {variants: n}`, from 2 to 8 candidates) are for the person to compare: read them with
+`get_assembly {kind: "variants"}`, show the choices, and never apply or pick one. Only the person picks, in the
+window; the flow stage does not wait on it. See the `copperlint-placer` skill, "Placement variants".
+
 ## Report
 
 After each stage, one line: what is done, what comes next. At the end (current is null): which stages you did,
