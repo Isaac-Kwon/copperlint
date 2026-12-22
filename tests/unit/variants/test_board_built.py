@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import sys
+from pathlib import Path
 from typing import Any
 
-from bench.assembly.variants import evaluate, folder_bytes, table
+ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT))  # bench/ is not a package of the install: this file alone must import it
+
+from bench.assembly.variants import evaluate, folder_bytes, table  # noqa: E402
 
 GOOD: dict[str, Any] = {
     "det_identical": True,

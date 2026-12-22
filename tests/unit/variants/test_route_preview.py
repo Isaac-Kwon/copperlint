@@ -123,7 +123,8 @@ def test_full_preview_writes_only_in_the_scratch_folder(board: Path, tmp_path: P
     moved = parse_board((folder / f"{VID}.kicad_pcb").read_text(encoding="utf-8"))
     assert int(moved.placement.x[2]) == 9 * MM
     m = full.metrics
-    assert set(m) == {"completion", "vias", "open", "length_mm", "route_open", "routed_key"}
+    assert set(m) == {"completion", "vias", "open", "length_mm", "route_open", "routed_key", "force_closed"}
+    assert m["force_closed"] == 0  # nothing on this board is closed by breaking a HARD rule
     assert len(m["routed_key"]) == 3 and m["completion"] <= 1
     assert full.doc["tracks"] and all(len(t) == 6 for t in full.doc["tracks"])
     assert full.doc["route_hash"].startswith("sha256:")

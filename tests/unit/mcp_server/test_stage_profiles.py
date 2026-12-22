@@ -472,7 +472,8 @@ def test_only_the_window_changes_the_settings(env: Env) -> None:
 
 # Tool counts (and bytes of the tool list sent to the model) per role, setting off -> on:
 # placer 15 (11.4 kB) -> 15, planner 16 (16.0 kB) -> 15 (14.8 kB, no preview), ask 8 -> 8, assembler 6 -> 6,
-# flow 26 (23.0 kB) -> 17 at a planner stage (15.5 kB), 19 at a placer stage (13.2 kB), 20 at assemble (17.5 kB).
+# flow 26 (23.0 kB) -> 17 at a planner stage (15.5 kB), 19 at a placer stage (13.2 kB),
+# 20 at assemble (17.5 kB).
 
 
 def test_chat_roles_with_and_without_stage_tools() -> None:
