@@ -81,8 +81,9 @@ to, read the way the lint reads them: the region `PART-AD` measures, and the bod
 and analog boundary parts that `AN-DIG-UNDER` protects.
 
 - `--zones wall` closes those cells to the foreign nets. When a connection has no other path, or the search for one
-  runs out of its per-search limit, it is routed through the wall once more, so the wall does not leave it open (a
-  spent unit budget still can, as without zones). The result counts it in `stats.zone_relaxed` and lists it with
+  runs out of its per-search limit, it is routed through the wall once more, so a walled connection with no way round is routed without its walls. A
+  spent unit budget can still leave one open, as without zones, and rarely a via of an earlier path of the same net
+  can block a later connection's via site, as any cost term can. The result counts it in `stats.zone_relaxed` and lists it with
   its net under `partition_zones.relaxed`.
 - `--zones cost` adds a price for each step into such a cell instead (`zone_mult` in the routing `params`, in
   thousandths of a base step).

@@ -322,8 +322,9 @@ def test_a_wall_opens_no_connection_that_zones_off_routes(
     walls: list[bool], zone: list[bool], pins: list[int], layers: int, mode: int
 ) -> None:
     """One net of 2-4 pins on a random grid, units to spare: wherever zones off connects a pin, wall and cost
-    mode connect it too (a wall turns into a price when it leaves no way round). Native gives the same
-    bytes."""
+    mode connect it too (a wall turns into a price when it leaves no way round). This holds on this board
+    because it has no via halo: with one, a via of an earlier path of the net can block a later via site, as
+    with any cost term. Native gives the same bytes."""
     args = board(NX, NY, layers, [])
     blk = np.array(
         [BLOCKED if w and c not in pins else 0 for c, w in enumerate(walls)] * layers, dtype=np.uint32

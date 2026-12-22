@@ -1,5 +1,5 @@
 ---
-translates: 8cdb0d9e0cb4
+translates: b71be740c795
 ---
 
 # Routing di una copia
@@ -85,8 +85,10 @@ estranee, lette come le legge il lint: la regione che misura `PART-AD`, e i corp
 dei componenti analogici di confine che `AN-DIG-UNDER` protegge.
 
 - `--zones wall` chiude queste celle ai net estranei. Quando una connessione non ha altro percorso, o la sua ricerca
-  esaurisce il limite per ricerca, viene instradata ancora una volta attraverso il muro: il muro quindi non la lascia
-  aperta (un budget di unità esaurito può ancora farlo, come senza zone). Il risultato la conta in
+  esaurisce il limite per ricerca, viene instradata ancora una volta attraverso il muro: una connessione murata senza via
+  d'uscita viene quindi instradata senza i suoi muri. Un budget di unità esaurito può ancora lasciarne una aperta,
+  come senza zone, e raramente un via di un percorso precedente dello stesso net può bloccare il posto del via di una
+  connessione successiva, come ogni termine di costo. Il risultato la conta in
   `stats.zone_relaxed` e la elenca con il suo net sotto `partition_zones.relaxed`.
 - `--zones cost` aggiunge invece un prezzo a ogni passo verso una tale cella (`zone_mult` nei `params` di routing, in
   millesimi di un passo base).

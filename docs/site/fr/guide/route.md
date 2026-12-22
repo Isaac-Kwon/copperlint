@@ -1,5 +1,5 @@
 ---
-translates: 8cdb0d9e0cb4
+translates: b71be740c795
 ---
 
 # Router une copie
@@ -89,8 +89,10 @@ qui lui sont étrangères, lues comme le lint les lit : la région que mesure `P
 des références et des composants analogiques de frontière que protège `AN-DIG-UNDER`.
 
 - `--zones wall` ferme ces cellules aux nets étrangers. Quand une connexion n'a pas d'autre chemin, ou que sa recherche
-  épuise sa limite par recherche, elle est routée une fois de plus à travers le mur : le mur ne la laisse donc pas
-  ouverte (un budget d'unités épuisé le peut encore, comme sans zones). Le résultat la compte dans
+  épuise sa limite par recherche, elle est routée une fois de plus à travers le mur : une connexion murée sans chemin
+  de contournement est donc routée sans ses murs. Un budget d'unités épuisé peut encore en laisser une ouverte,
+  comme sans zones, et rarement un via d'un chemin antérieur du même net peut bloquer l'emplacement de via d'une
+  connexion ultérieure, comme tout terme de coût. Le résultat la compte dans
   `stats.zone_relaxed` et la liste avec son net sous `partition_zones.relaxed`.
 - `--zones cost` ajoute plutôt un prix à chaque pas vers une telle cellule (`zone_mult` dans les `params` de routage, en
   millièmes d'un pas de base).

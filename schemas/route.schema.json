@@ -114,7 +114,7 @@
                 "end": {"enum": ["stall", "units", "empty", "max_steps"]}
               }
             },
-            "zone_relaxed": {"description": "Only with `partition_zones`: committed connections whose path enters a cell walled for their net (listed in `partition_zones.relaxed`). A connection that cannot reach its pin with its walls closed, finds no path with them, or runs out of its per-search cap is routed once more with the walls as a search price, so a wall does not leave it open (a spent unit budget still can, as without zones); the lint reports what it then costs (PART-AD, AN-DIG-UNDER).", "$ref": "#/$defs/count"}
+            "zone_relaxed": {"description": "Only with `partition_zones`: committed connections whose path enters a cell walled for their net (listed in `partition_zones.relaxed`). A connection that cannot reach its pin with its walls closed, finds no path with them, or runs out of its per-search cap is routed once more with the walls as a search price, so a walled connection with no way round is routed without its walls (a spent unit budget can still leave one open, as without zones, and rarely a via of an earlier path of the same net can block a later connection's via site, as any cost term can); the lint reports what it then costs (PART-AD, AN-DIG-UNDER).", "$ref": "#/$defs/count"}
           }
         },
         "counts": {

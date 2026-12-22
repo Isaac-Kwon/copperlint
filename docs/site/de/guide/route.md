@@ -1,5 +1,5 @@
 ---
-translates: 8cdb0d9e0cb4
+translates: b71be740c795
 ---
 
 # Eine Kopie routen
@@ -89,8 +89,10 @@ fremd sind, so gelesen, wie der Lint sie liest: die Region, die `PART-AD` misst,
 und analogen Grenzbauteile, die `AN-DIG-UNDER` schützt.
 
 - `--zones wall` sperrt diese Zellen für die fremden Netze. Hat eine Verbindung keinen anderen Weg, oder erschöpft die
-  Suche danach ihre Grenze pro Suche, wird sie noch einmal durch die Wand geroutet; die Wand lässt sie also nicht offen
-  (ein aufgebrauchtes Einheitenbudget kann es weiterhin, wie ohne Zonen). Das Ergebnis zählt sie in
+  Suche danach ihre Grenze pro Suche, wird sie noch einmal durch die Wand geroutet; eine ummauerte Verbindung ohne Weg
+  drumherum wird also ohne ihre Wände geroutet. Ein aufgebrauchtes Einheitenbudget kann weiterhin eine offen lassen,
+  wie ohne Zonen, und selten kann ein Via eines früheren Pfads desselben Netzes den Via-Platz einer späteren
+  Verbindung sperren, wie jeder Kostenterm. Das Ergebnis zählt sie in
   `stats.zone_relaxed` und listet sie mit ihrem Netz unter `partition_zones.relaxed`.
 - `--zones cost` berechnet stattdessen für jeden Schritt in eine solche Zelle einen Preis (`zone_mult` in den Routing-`params`,
   in Tausendsteln eines Grundschritts).
