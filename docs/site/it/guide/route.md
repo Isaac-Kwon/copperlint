@@ -1,5 +1,5 @@
 ---
-translates: 4296d1bd284b
+translates: c74da2f3f62f
 ---
 
 # Routing di una copia
@@ -134,6 +134,30 @@ risultato elenca tali connessioni sotto `partition_zones.relaxed` con la causa `
 `partition_zones.per_net` le conta per net con il rango del net, il suo fattore e il motivo di quel rango;
 `params.costs` contiene il fattore di ogni rango. L'ordine agisce solo quando viene costruita una zona.
 
+### Deviazioni che mantengono il piano di riferimento
+
+Un net mandato intorno a una zona può perdere ciò che rendeva buono il suo vecchio percorso: il piano sotto di
+esso, un via di ritorno vicino al suo cambio di layer. Con una zona costruita, `--detour-reference on`
+(predefinito; anche il parametro di routing `detour_reference`) fa pagare ai net veloci e medi questo prezzo nella
+ricerca, pari a ciò che il lint segnalerebbe:
+
+- una pista sopra un vuoto o una separazione nel piano di un layer adiacente, per i net che `RET-PATH` giudica.
+  Il piano è il contorno delle zone dei net di piano sul layer accanto alla pista (quelle della scheda e quelle del
+  router), contato quando copre almeno `min_ref_coverage` della scheda; il confine tra due net di piano conta come
+  vuoto.
+- un via tra due layer che hanno entrambi un riferimento e non ne condividono nessuno, lontano da un via di ritorno
+  di un net di massa o di piano (`max_return_via_mm`, `min_return_vias`), per i net che `RET-VIA` giudica. I via
+  passanti e i pad passanti di quei net contano come ritorni, e così i via di piano del router.
+- un via verso un layer di piste senza piano di riferimento, per i net che `STACK-REF` giudica. È solo un prezzo:
+  la regola segnala un costo per layer, non per net. Quando nessun layer di piste ha un piano, non viene costruito.
+
+Peso e parametri di ogni regola si applicano come nel lint, e una regola spenta non aggiunge nulla. Nulla viene
+murato: un net prende ancora il vuoto quando ogni altra strada costa di più. I net lenti e quieti, i net colati e
+un net con un proprio limite per una di queste regole non ricevono quel prezzo. Il risultato elenca i net prezzati
+per termine sotto `partition_zones.detour_reference`. Il contorno non è il riempimento: antipad e spazio intorno ai
+pad non sono contati, quindi controllate il lint della copia riempita. `--detour-reference off` instrada come
+prima.
+
 ## Zone e `kicad-cli`
 
 Il router pianifica le zone di pour ma non le riempie. Quando trova `kicad-cli`, le zone della copia vengono riempite di nuovo (su una
@@ -171,6 +195,7 @@ Il file dei risultati elenca anche, sotto `needs_sim`, i tratti accoppiati che `
 | `--include-proposed` | usa anche le voci di routing proposte |
 | `--zones off\|cost\|wall` | zone di partizione (predefinito: lo `zone_mode` dell'intent, altrimenti `off`) |
 | `--yield analog_first\|faster\|slower\|off` | chi cede dove le zone lasciano un conflitto (predefinito: lo `yield_by_speed` dell'intent, altrimenti `analog_first`) |
+| `--detour-reference on\|off` | con le zone, i net veloci e medi pagano i costi del piano di riferimento del loro percorso (predefinito: il `detour_reference` dell'intent, altrimenti `on`) |
 | `--refill`, `--no-refill` | riempi di nuovo le zone della copia con `kicad-cli` (predefinito: attivo quando viene trovato) |
 | `--verify-drc` | confronta il DRC di input e copia |
 | `--lint` | analizza prima e dopo il routing |

@@ -19,6 +19,8 @@ YIELD_ORDERS: Final = ("analog_first", "faster", "slower", "off")
 DEFAULT_YIELD: Final = "analog_first"
 COMMIT_ORDERS: Final = ("plan", "quiet_first")
 DEFAULT_COMMIT_ORDER: Final = "plan"
+SWITCHES: Final = ("on", "off")
+DEFAULT_DETOUR_REFERENCE: Final = "on"
 MAX_SPEED_RANK: Final = 3
 
 
@@ -31,6 +33,7 @@ class ZoneParams:
     yield_by_speed: str = DEFAULT_YIELD
     zone_mult: int = DEFAULT_ZONE_MULT
     commit_order: str = DEFAULT_COMMIT_ORDER
+    detour_reference: str = DEFAULT_DETOUR_REFERENCE
 
 
 def _is_int(v: object) -> bool:
@@ -44,7 +47,9 @@ def read_zone_params(params: Mapping[str, Any]) -> tuple[ZoneParams, tuple[str, 
     lower speed rank get a price, not a wall; 0 walls every foreign net); ``yield_by_speed`` one of
     ``analog_first`` / ``faster`` / ``slower`` / ``off``; ``zone_mult`` an int 0..2^24;
     ``yield_commit_order`` ``plan`` (default: the plan order inside each tier) or ``quiet_first`` (the nets
-    that never give way first inside each tier).
+    that never give way first inside each tier); ``detour_reference`` ``on`` (default) or ``off`` (with a zone
+    built, a fast or medium net pays what RET-PATH, RET-VIA and STACK-REF would report where its route leaves
+    its reference plane).
     """
     fields: dict[str, object] = {}
     errors: list[str] = []
@@ -78,6 +83,12 @@ def read_zone_params(params: Mapping[str, Any]) -> tuple[ZoneParams, tuple[str, 
             fields["commit_order"] = commit
         else:
             errors.append(f"yield_commit_order must be one of {', '.join(COMMIT_ORDERS)}, got {commit!r}")
+    ref = params.get("detour_reference")
+    if ref is not None:
+        if ref in SWITCHES:
+            fields["detour_reference"] = ref
+        else:
+            errors.append(f"detour_reference must be one of {', '.join(SWITCHES)}, got {ref!r}")
     return ZoneParams(**fields), tuple(errors)  # type: ignore[arg-type]
 
 

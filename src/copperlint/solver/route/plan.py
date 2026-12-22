@@ -63,12 +63,18 @@ class RouteOptions:
     yield_by_speed: str | None = None
     """Who gives way where the zones leave a conflict: ``analog_first``, ``faster``, ``slower`` or ``off``;
     None takes the intent's ``yield_by_speed`` (default ``analog_first``). Read only when a zone is built."""
+    detour_reference: str | None = None
+    """``on`` or ``off``: with a zone built, fast and medium nets pay the reference-plane costs the lint
+    reports (RET-PATH gaps, RET-VIA layer changes, STACK-REF layers); None takes the intent's
+    ``detour_reference`` (default ``on``)."""
 
     def __post_init__(self) -> None:
         if self.zones not in (None, "off", "cost", "wall"):
             raise ValueError(f"route zones {self.zones!r}: one of off, cost, wall")
         if self.yield_by_speed not in (None, "analog_first", "faster", "slower", "off"):
             raise ValueError(f"route yield {self.yield_by_speed!r}: one of analog_first, faster, slower, off")
+        if self.detour_reference not in (None, "on", "off"):
+            raise ValueError(f"route detour reference {self.detour_reference!r}: one of on, off")
         for stage, share in self.shares.items():
             if stage not in SHARES or not 0 <= share <= 1000:
                 raise ValueError(

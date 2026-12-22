@@ -39,9 +39,11 @@ from copperlint.rules.base import (
 
 TermKind = str
 """One of ``field:at_most``, ``field:at_least``, ``path:length``, ``path:vias``, ``net:skew``,
-``net:length``, ``zone:inside``. A ``zone`` row is no term a rule declares: the router builds the zone itself
-(``solver.route.zones``) from the rule's own measure, walls the net there or prices it, and puts the rule's
-reported cost into ``soft``."""
+``net:length``, ``zone:inside``, ``ref:gap``, ``ref:via``, ``ref:layer``. A ``zone`` row is no term a rule
+declares: the router builds the zone itself (``solver.route.zones``) from the rule's own measure, walls the
+net there or prices it, and puts the rule's reported cost into ``soft``. A ``ref`` row is the same for the
+reference-plane prices (``solver.route.refs``): built from the rule's own scope and parameters, prices only,
+for the fast and medium nets the rule judges while a zone is built."""
 
 BandForm = Literal["", "diameter", "radius"]
 Role = Literal["aggressor", "victim"]
@@ -219,6 +221,38 @@ I9_TERMS: Final[tuple[TermRow, ...]] = (
         ("max_under_mm",),
         "zone wall or price on the body; soft gets F3 past max_under_mm over max(max_under_mm, 1 mm)",
         measure_fn="_evaluate",
+    ),
+    TermRow(
+        "RET-PATH",
+        "ref:gap",
+        "length of a run over a gap in the reference plane (nm)",
+        "SOFT",
+        ("min_void_run_mm", "min_ref_coverage"),
+        "price on track cells over no plane-zone outline of a qualifying adjacent layer, or on a border "
+        "between two plane nets; soft gets per run the weight plus F3 of its length over min_void_run_mm "
+        "(every run counted as a split)",
+        measure_fn="judged_nets",
+    ),
+    TermRow(
+        "RET-VIA",
+        "ref:via",
+        "distance to the needed return via (nm)",
+        "SOFT",
+        ("max_return_via_mm", "min_return_vias"),
+        "price on a via between two referenced layers that share no reference; soft gets the weighted "
+        "distance over the radius where fewer than min_return_vias lie within it (twice when too few exist)",
+        measure_fn="judged_nets",
+    ),
+    TermRow(
+        "STACK-REF",
+        "ref:layer",
+        "judged length on a layer with no reference plane (nm)",
+        "SOFT",
+        ("min_run_mm", "min_ref_coverage"),
+        "price on a via landing on a track layer with no qualifying adjacent plane; not in soft (the rule "
+        "reports one cost per layer over all its nets)",
+        limit_check=False,
+        measure_fn="judged_nets",
     ),
 )
 """Every term a rule may declare, and the zones the router builds from a rule's measure. Adding a row needs

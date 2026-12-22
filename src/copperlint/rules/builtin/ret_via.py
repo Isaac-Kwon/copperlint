@@ -114,6 +114,13 @@ class _Analysis:
     cases: tuple[Case, ...] = ()
 
 
+def judged_nets(static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext) -> list[str]:
+    """Sorted names of the nets this rule judges, as its own run picks them (``ctx`` with the overrides
+    applied): the router prices only these."""
+    plane = rc.plane_nets(ctx, static)
+    return rc.scope_nets(static, intent, ctx, plane, str(ctx.param("scope", PARAMS)))
+
+
 def _analyse(
     static: BoardStatic,
     placement: Placement,

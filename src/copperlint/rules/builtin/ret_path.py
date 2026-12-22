@@ -138,6 +138,13 @@ def _scope_nets(
     return sorted(n for n in found if n not in plane)
 
 
+def judged_nets(static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext) -> list[str]:
+    """Sorted names of the nets this rule judges, as its own run picks them (``ctx`` with the overrides
+    applied): the router prices only these."""
+    plane = _plane_nets(ctx, static)
+    return _scope_nets(static, intent, ctx, plane, str(ctx.param("scope", PARAMS)))
+
+
 # --------------------------------------------------------------------------- chains
 
 

@@ -532,6 +532,7 @@ def route_file(
         default_via=_via_rule(project, "", fab_doc)[:2],
         zones=options.zones,
         yield_by_speed=options.yield_by_speed,
+        detour_reference=options.detour_reference,
     )
     ruleset = default_ruleset()
 

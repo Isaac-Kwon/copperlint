@@ -124,6 +124,27 @@ connections under `partition_zones.relaxed` with the cause `yield` or `unzoned`,
 counts them per net with the net's rank, its factor and why it has that rank; `params.costs` holds the factor of
 each rank. The order acts only when a zone is built.
 
+### Detours that keep their reference plane
+
+A net sent round a zone can lose what made its old path good: the plane under it, a return via near its layer
+change. With a zone built, `--detour-reference on` (the default; also the `detour_reference` routing parameter)
+makes the fast and medium nets pay for that in the search, by what the lint would report for it:
+
+- a track over a gap or a split in the plane of an adjacent layer, for the nets `RET-PATH` judges. The plane is
+  the outline of the plane-net zones on the layer next to the track (the board's and the router's own), counted
+  when it covers at least `min_ref_coverage` of the board; the border between two plane nets counts as a gap.
+- a via between two layers that both have a reference and share none, far from a ground or plane-net return via
+  (`max_return_via_mm`, `min_return_vias`), for the nets `RET-VIA` judges. Through vias and through-hole pads of
+  those nets count as returns, and so do the router's own plane vias.
+- a via onto a track layer with no reference plane, for the nets `STACK-REF` judges. This one is a price only: the
+  rule reports one cost per layer, not per net. When no track layer has a plane, it is not built.
+
+Each rule's weight and parameters apply as in the lint run, and a rule that is off adds nothing. Nothing is
+walled: a net still takes the gap when every other way costs more. Slow and quiet nets, poured nets and a net
+with a limit of its own for one of these rules are not priced for it. The result lists the priced nets per term
+under `partition_zones.detour_reference`. The outline is not the fill: antipads and the space around pads are
+not counted, so check the lint of the refilled copy. `--detour-reference off` routes as before.
+
 ## Zones and `kicad-cli`
 
 The router plans pour zones but does not fill them. When `kicad-cli` is found, the zones of the copy are refilled (on
@@ -162,6 +183,7 @@ exit code of 0 does not mean that every net is routed**: check the summary or th
 | `--include-proposed` | use proposed routing entries too |
 | `--zones off\|cost\|wall` | partition zones (default: the intent's `zone_mode`, else `off`) |
 | `--yield analog_first\|faster\|slower\|off` | who gives way where the zones leave a conflict (default: the intent's `yield_by_speed`, else `analog_first`) |
+| `--detour-reference on\|off` | with zones, fast and medium nets pay the reference-plane costs of their route (default: the intent's `detour_reference`, else `on`) |
 | `--refill`, `--no-refill` | refill the copy's zones with `kicad-cli` (default: on when it is found) |
 | `--verify-drc` | compare the DRC of input and copy |
 | `--lint` | lint before and after |

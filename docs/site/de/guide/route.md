@@ -1,5 +1,5 @@
 ---
-translates: 4296d1bd284b
+translates: c74da2f3f62f
 ---
 
 # Eine Kopie routen
@@ -136,6 +136,31 @@ Zonen geroutet. Das Ergebnis listet solche Verbindungen unter `partition_zones.r
 `unzoned`, und `partition_zones.per_net` zählt sie pro Netz mit dem Rang des Netzes, seinem Faktor und dem Grund für
 den Rang; `params.costs` enthält den Faktor jedes Rangs. Die Reihenfolge wirkt nur, wenn eine Zone gebaut wird.
 
+### Umwege, die ihre Referenzebene behalten
+
+Ein Netz, das um eine Zone geschickt wird, kann verlieren, was seinen alten Weg gut machte: die Ebene darunter,
+eine Rückführungsvia nahe seinem Lagenwechsel. Ist eine Zone gebaut, lässt `--detour-reference on` (Standard;
+auch der Routing-Parameter `detour_reference`) die schnellen und mittleren Netze in der Suche dafür zahlen, mit
+dem, was der Lint dafür melden würde:
+
+- eine Leiterbahn über einer Lücke oder Trennung in der Ebene einer Nachbarlage, für die Netze, die `RET-PATH`
+  beurteilt. Die Ebene ist der Umriss der Zonen der Ebenennetze auf der Lage neben der Leiterbahn (die der Platine
+  und die eigenen des Routers), gezählt, wenn er mindestens `min_ref_coverage` der Platine bedeckt; die Grenze
+  zwischen zwei Ebenennetzen zählt als Lücke.
+- eine Via zwischen zwei Lagen, die beide eine Referenz haben und keine teilen, weit von einer Rückführungsvia
+  eines Masse- oder Ebenennetzes (`max_return_via_mm`, `min_return_vias`), für die Netze, die `RET-VIA` beurteilt.
+  Durchgehende Vias und Durchsteck-Pads dieser Netze zählen als Rückführung, ebenso die Ebenenvias des Routers.
+- eine Via auf eine Leiterbahnlage ohne Referenzebene, für die Netze, die `STACK-REF` beurteilt. Dies ist nur ein
+  Preis: Die Regel meldet eine Kosten pro Lage, nicht pro Netz. Hat keine Leiterbahnlage eine Ebene, wird er nicht
+  gebaut.
+
+Gewicht und Parameter jeder Regel gelten wie im Lint-Lauf, und eine abgeschaltete Regel trägt nichts bei. Nichts
+wird gesperrt: Ein Netz nimmt die Lücke weiterhin, wenn jeder andere Weg mehr kostet. Langsame und ruhige Netze,
+gegossene Netze und ein Netz mit einem eigenen Grenzwert für eine dieser Regeln erhalten dafür keinen Preis. Das
+Ergebnis listet die bepreisten Netze je Term unter `partition_zones.detour_reference`. Der Umriss ist nicht die
+Füllung: Antipads und der Raum um Pads werden nicht gezählt, prüfen Sie daher den Lint der neu gefüllten Kopie.
+`--detour-reference off` routet wie zuvor.
+
 ## Zonen und `kicad-cli`
 
 Der Router plant die Pour-Zonen, füllt sie aber nicht. Wenn `kicad-cli` gefunden wird, werden die Zonen der Kopie neu
@@ -176,6 +201,7 @@ Die Ergebnisdatei listet außerdem unter `needs_sim` die gekoppelten Abschnitte,
 | `--include-proposed` | auch vorgeschlagene Routing-Einträge verwenden |
 | `--zones off\|cost\|wall` | Partitionszonen (Standard: `zone_mode` des Intents, sonst `off`) |
 | `--yield analog_first\|faster\|slower\|off` | wer ausweicht, wo die Zonen einen Konflikt lassen (Standard: `yield_by_speed` des Intents, sonst `analog_first`) |
+| `--detour-reference on\|off` | mit Zonen zahlen schnelle und mittlere Netze die Referenzebenen-Kosten ihres Wegs (Standard: `detour_reference` des Intents, sonst `on`) |
 | `--refill`, `--no-refill` | Zonen der Kopie mit `kicad-cli` neu füllen (Standard: an, wenn es gefunden wird) |
 | `--verify-drc` | DRC von Eingabe und Kopie vergleichen |
 | `--lint` | vor und nach dem Routing prüfen |

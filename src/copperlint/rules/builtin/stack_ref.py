@@ -108,6 +108,12 @@ def _controlled(
     return frozenset(out - plane)
 
 
+def judged_nets(static: BoardStatic, intent: Mapping[str, Any], ctx: RuleContext) -> list[str]:
+    """Sorted names of the nets this rule judges, as its own run picks them: the router prices only these."""
+    plane = rc.plane_nets(ctx, static)
+    return sorted(_controlled(static, intent, ctx, plane, str(ctx.param("scope", PARAMS))))
+
+
 def _length(a: tuple[int, int], b: tuple[int, int]) -> int:
     return isqrt((b[0] - a[0]) ** 2 + (b[1] - a[1]) ** 2)
 
