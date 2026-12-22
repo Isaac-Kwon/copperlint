@@ -3,9 +3,12 @@
 Fast nets get length-matched, slow nets should not wiggle: a serpentine on a net that no length or timing
 entry asks for is wasted board area and extra loop and crosstalk for nothing.
 
-Scope: fully routed signal nets (not power, ground or plane nets) that are in no length or timing entry of
-the approved intent (differential pairs, matched groups, length constraints, sensor chain pairs, a net
-class with a length or delay field) and not in the ``exempt_nets`` parameter (comma-separated names).
+Scope: fully routed signal nets (not power, ground or plane nets) that no length or timing entry owns
+(the set ROUTE-DETOUR leaves out as well): a differential pair, a matched group (whether or not it states a
+limit), a net class with a length, delay or skew field, a clock that is matched or limited, a CON-NET-LEN
+entry (its ``net``, or the net of its ``from`` and ``to`` pins when both are pins on one net), and a sensor
+chain pair. Entries may name nets with glob patterns. A net class whose length field is null owns nothing. The
+``exempt_nets`` parameter (comma-separated names) adds nets.
 
 Along the net's trunk (the shortest copper path between the two pads that are furthest apart) the copper is
 cut into legs: runs of pieces that stay within 20 degrees of the first piece of the leg, on one layer.

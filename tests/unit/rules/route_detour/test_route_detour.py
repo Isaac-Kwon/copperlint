@@ -6,11 +6,12 @@ from collections.abc import Mapping
 from typing import Any
 
 from mixed_support import entry
-from routed_board_builder import BoardSpec, PadSpec, PartSpec, nm, trk, via
+from routed_board_builder import BoardSpec, PadKind, PadSpec, PartSpec, nm, rect, trk, via, zone
 from soft_board_builder import run
 
 import copperlint.rules.builtin  # noqa: F401
 from copperlint.rules.base import Delta, RuleContext, Violation
+from copperlint.rules.builtin import route_detour as rd
 from copperlint.rules.builtin.route_detour import RouteDetour
 from copperlint.rules.registry import REGISTRY, load_catalog
 
@@ -34,9 +35,9 @@ def straight() -> list[Any]:
     return [trk(0, 0, 20, 0)]
 
 
-def long_detour() -> list[Any]:
+def long_detour(net: str = "N") -> list[Any]:
     """Out 10 mm up, across, and back down: 40 mm of copper for 20 mm of Manhattan distance."""
-    return [trk(0, 0, 0, 10), trk(0, 10, 20, 10), trk(20, 10, 20, 0)]
+    return [trk(0, 0, 0, 10, net=net), trk(0, 10, 20, 10, net=net), trk(20, 10, 20, 0, net=net)]
 
 
 def lint(
@@ -195,3 +196,117 @@ def test_per_net_override_and_medium_ratio_param() -> None:
     }
     assert lint(board(long_detour()), {**fast_intent(), "limits": [limit]})[0] == []
     assert lint(board(long_detour()), fast_intent(edge_ps=2000), {"ratio_medium_permille": 2500})[0] == []
+
+
+# ---- order independence, pours, stubs, pads, owners, hints ------------------------------------------
+
+
+def named(
+    pts: dict[str, tuple[float, float]], order: str | list[str], tracks: list[Any], **kw: Any
+) -> BoardSpec:
+    """One pad per part on net N, the parts named after their points and listed in ``order``."""
+    parts = [PartSpec(f"P{k}", [PadSpec("1", (0.0, 0.0), "N")], at=pts[k]) for k in order]
+    return BoardSpec(parts=parts, tracks=tracks, **kw)
+
+
+def hops_of(spec: BoardSpec) -> list[tuple[int, int]]:
+    static, pl, routing = spec.build()
+    ctx = RuleContext(RULE.id, 1.0, {}, facts={}, params={})
+    hops, _ = rd._evaluate(static, pl, routing, fast_intent(), ctx, record=False)
+    return [(h.copper, h.direct) for h in hops]
+
+
+def test_ring_gives_the_same_value_for_every_part_order() -> None:
+    ring = [trk(0, 0, 30, 0), trk(30, 0, 30, 10), trk(30, 10, 3, 10), trk(3, 10, 0, 10), trk(0, 10, 0, 0)]
+    pts = {"A": (0.0, 0.0), "B": (30.0, 0.0), "C": (3.0, 10.0)}
+    for order in ("ABC", "ACB", "BAC", "BCA", "CAB", "CBA"):
+        spec = named(pts, order, ring)
+        assert hops_of(spec) == [(nm(43), nm(43))], order
+        assert lint(spec, fast_intent())[0] == [], order
+
+
+def test_pads_in_a_line_on_a_pour_give_none_in_any_order() -> None:
+    pts = {"A": (0.0, 0.0), "B": (10.0, 0.0), "C": (20.0, 0.0)}
+    other = trk(0, 50, 5, 50, net="OTHER")
+    pour = zone("F.Cu", "N", rect(-1, -1, 21, 1))
+    for order in ("ABC", "BAC", "CBA"):
+        spec = named(pts, order, [other], zones=[pour])
+        assert hops_of(spec) == [(0, nm(20))], order
+        assert lint(spec, fast_intent())[0] == [], order
+
+
+def test_four_by_four_grid_on_a_pour_gives_none() -> None:
+    grid = {f"{j}{i}": (5.0 * i, 5.0 * j) for j in range(4) for i in range(4)}
+    other = trk(0, 50, 5, 50, net="OTHER")
+    spec = named(grid, list(grid), [other], zones=[zone("F.Cu", "N", rect(-1, -1, 16, 16))])
+    assert hops_of(spec) == [(0, nm(75))]
+    assert lint(spec, fast_intent())[0] == []
+
+
+def test_dangling_stub_on_a_three_pad_tree_is_not_counted() -> None:
+    pts = {"A": (0.0, 0.0), "B": (10.0, 0.0), "C": (20.0, 0.0)}
+    spec = named(pts, "ABC", [trk(0, 0, 20, 0), trk(10, 0, 10, 15)])
+    assert hops_of(spec) == [(nm(20), nm(20))]
+    assert lint(spec, fast_intent())[0] == []
+
+
+def test_through_hole_pad_entered_on_the_bottom_layer_counts_no_barrel() -> None:
+    parts = [
+        PartSpec("R0", [PadSpec("1", (0.0, 0.0), "N", kind=PadKind.THT, drill=0.8, size=(1.6, 1.6))]),
+        PartSpec("R1", [PadSpec("1", (0.0, 0.0), "N")], at=(3.0, 0.0)),
+    ]
+    spec = BoardSpec(
+        parts=parts, tracks=[trk(0, 0, 1.5, 0, layer="B.Cu"), trk(1.5, 0, 3, 0)], vias=[via(1.5, 0)]
+    )
+    assert hops_of(spec) == [(nm(3), nm(3))]
+
+
+def test_more_than_sixty_four_pads_are_noted_as_unknown() -> None:
+    pts = {f"{i:02d}": (float(i), 0.0) for i in range(65)}
+    spec = named(pts, list(pts), [trk(0, 0, 64, 0)])
+    vs, ctx = lint(spec, fast_intent())
+    assert vs == [] and any(u.kind == "ROUTE-DETOUR:net_too_large" for u in ctx.unknowns)
+
+
+def test_twin_pad_numbers_get_an_index_in_the_key() -> None:
+    parts = [
+        PartSpec("R0", [PadSpec("1", (0.0, 0.0), "N"), PadSpec("1", (0.0, 5.0), "M")]),
+        PartSpec("R1", [PadSpec("1", (0.0, 0.0), "N")], at=(20.0, 0.0)),
+    ]
+    spec = BoardSpec(parts=parts, tracks=[trk(0, 0, 0, 10), trk(0, 10, 20, 10), trk(20, 10, 20, 0)])
+    (v,) = lint(spec, fast_intent())[0]
+    assert v.discriminator == "N|R0.1~0|R1.1"
+
+
+def test_rank_source_is_named_for_a_class_and_a_net_name() -> None:
+    cls = {"net_classes": [entry(id="HS", kind="high_speed", nets=["N"])]}
+    (v,) = lint(board(long_detour()), cls)[0]
+    assert v.extra["rank_source"] == "class:HS"
+    (w,) = lint(board(long_detour("SPI_CLK"), net="SPI_CLK"), {})[0]
+    assert w.extra["rank_source"] == "name"
+
+
+def test_hint_shows_the_worst_pair_only_for_a_tree_and_sorted() -> None:
+    (hop,) = lint(board(long_detour()), fast_intent())[0]
+    assert "worst near" not in RULE.hint(hop)
+    pts = {"A": (0.0, 0.0), "B": (10.0, 0.0), "C": (20.0, 0.0)}
+    tree = named(pts, "CBA", [trk(0, 0, 10, 0), trk(10, 0, 10, 10), trk(10, 10, 20, 10), trk(20, 10, 20, 0)])
+    (t,) = lint(tree, fast_intent())[0]
+    pair = t.extra["worst_pair"].split(" to ")
+    assert pair == sorted(pair) and f"worst near {t.extra['worst_pair']}" in RULE.hint(t)
+
+
+def test_unusable_con_net_len_entries_own_nothing() -> None:
+    bad: list[dict[str, Any]] = [
+        {"from": "R0", "to": "R1", "max_length_mm": 50},  # part tokens, not pins
+        {"from": "R0.1", "max_length_mm": 50},  # no far end
+        {"from": "R0.1", "to": "R1.1", "net": "M", "max_length_mm": 50},  # pins are on N, not M
+    ]
+    for e in bad:
+        intent = {**fast_intent(), "constraints": [entry(id="C", kind="CON-NET-LEN", **e)]}
+        assert len(lint(board(long_detour()), intent)[0]) == 1, e
+
+
+def test_proposed_matched_group_with_a_limit_does_not_own() -> None:
+    group = entry(id="G", nets=["N", "M"], max_length_mm=50, status="proposed")
+    assert len(lint(board(long_detour()), {**fast_intent(), "matched_groups": [group]})[0]) == 1

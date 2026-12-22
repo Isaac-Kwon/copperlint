@@ -3,7 +3,7 @@
 One definition for the rules that must not judge a net's length a second time (ROUTE-DETOUR,
 MEANDER-UNMATCHED): a net is owned when a differential pair, a matched group with a length, skew or delay
 limit, a clock that is matched or limited, a net class with a length, delay or skew field, or a CON-NET-LEN
-entry (the ``net`` form, or the pin form through the net of its pins) names it.
+entry (the ``net`` form, or a pin form that CON-NET-LEN accepts: both ends pins on exactly one net) names it.
 """
 
 from __future__ import annotations
@@ -62,17 +62,11 @@ def length_owned_nets(
             continue
         if e.get("net") is not None:
             out.update(_names(static, e.get("net")))
-        for key in ("from", "to"):
-            if e.get(key) is None:
-                continue
-            try:
-                row, pads, _ = _con.endpoint(static, intent, e.get(key), key)
-            except _con.FieldError:  # an unresolved pin is CON-NET-LEN's to report
-                continue
-            fp = static.footprints[row]
-            for i in pads if pads is not None else range(len(fp.pads)):
-                if (net := fp.pads[i].net) is not None:
-                    out.add(net)
+        if e.get("from") is not None or e.get("to") is not None:
+            try:  # an entry CON-NET-LEN rejects owns nothing; it reports the entry as unknown
+                out.add(_con.pin_pair(static, intent, e)[-1])
+            except _con.FieldError:
+                pass
     owning = {str(e.get("id")) for e in approved(intent, "clocks") if e.get("matched") or has_limit(e)}
     if owning:
         for clk in read_clocks(static, intent, quiet(ctx), rule_id):

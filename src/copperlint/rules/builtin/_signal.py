@@ -387,6 +387,16 @@ def _ranked(
     return out
 
 
+def speed_ranked(
+    static: BoardStatic,
+    intent: Mapping[str, Any],
+    ctx: RuleContext,
+    recs: Mapping[str, SignalRec] | None = None,
+) -> dict[str, tuple[int, str]]:
+    """``(rank, source)`` of every net from one evaluation: :func:`speed_rank` with :func:`speed_source`."""
+    return _ranked(static, intent, ctx, recs)
+
+
 def speed_rank(
     static: BoardStatic,
     intent: Mapping[str, Any],
