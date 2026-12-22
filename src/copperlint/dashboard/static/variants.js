@@ -420,9 +420,16 @@ function slot(letter, id) {
   box.append(el("p", { class: "muted var-routeline", text: line.stale ? `${text} ${t("var.route.stale", "(out of date)")}` : text }));
   if (line.forced > 0) {
     box.append(el("p", { class: "plan-warn var-forced", role: "status", text: t("var.route.forced", "{n} force-closed: the router closed them although a HARD rule breaks", { n: line.forced }) }));
-    for (const it of line.forcedItems.slice(0, 5)) {
-      box.append(el("p", { class: "muted var-forced-item", text: t("var.route.forced.item", "{net}: {rule} over by {mm} mm, closed anyway", { net: it.net ?? t("var.route.forced.nonet", "no routed net"), rule: it.rule, mm: (it.magnitude_nm / 1e6).toFixed(3) }) }));
+    const shown = line.forcedItems.slice(0, 5);
+    for (const it of shown) {
+      const net = it.net ?? t("var.route.forced.nonet", "no routed net");
+      const msg = it.magnitude_nm === 0
+        ? t("var.route.forced.item0", "{net}: breaks {rule}, closed anyway", { net, rule: it.rule })
+        : t("var.route.forced.item", "{net}: {rule} over by {mm} mm, closed anyway", { net, rule: it.rule, mm: (it.magnitude_nm / 1e6).toFixed(3) });
+      box.append(el("p", { class: "muted var-forced-item", text: msg }));
     }
+    const rest = line.forcedItems.length - shown.length + line.forcedMore;
+    if (rest > 0) box.append(el("p", { class: "muted var-forced-item", text: t("var.route.forced.more", "and {n} more", { n: rest }) }));
   }
   if (line.kind !== "full") box.append(btn(`var-route-${letter}`, t("var.route.go", "Route fully (R)"), () => routeFully(id), { disabled: V.busy || isStale() || row.status === "failed" }));
   return box;

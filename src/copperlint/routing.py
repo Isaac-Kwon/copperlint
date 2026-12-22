@@ -270,10 +270,15 @@ def _hard_rises(
     for row in after_rows:
         now = mm_to_nm(row["magnitude_mm"])
         before = was.get(str(row["id"]), 0)
-        if now <= before or now < 1:
+        if str(row["id"]) in was and now <= before:
             continue
-        names = [n for n in row.get("nets", []) if n in routed] or [None]
-        for name in names:
+        names: list[str | None] = []
+        for label in row.get("nets", []):
+            # a series chain is labelled ``A+B``: take each routed part, as the length rule reads it
+            for part in (label,) if label in routed else str(label).split("+"):
+                if part in routed and part not in names:
+                    names.append(part)
+        for name in names or [None]:
             out.append(
                 {
                     "net": name,
@@ -778,6 +783,12 @@ def pitch_from_mm(mm: float | None) -> int:
     return mm_to_nm(mm)
 
 
+def forced_count(entries: Sequence[Mapping[str, Any]]) -> int:
+    """Connections named by force-closed entries, each net counted once (the entry count when that is 0)."""
+    per_net = {str(e["net"]): int(e["connections"]) for e in entries if e["net"] is not None}
+    return sum(per_net.values()) or len(entries)
+
+
 def summary_text(doc: Mapping[str, Any]) -> str:
     b = doc["body"]
     c = b["counts"]
@@ -787,6 +798,20 @@ def summary_text(doc: Mapping[str, Any]) -> str:
         f"({c['tracks']} tracks, {c['vias']} vias, {c['zones']} zones)",
         f"pad joins: {j['thermal']} thermal, {j['solid']} solid, {j['trace']} by track",
     ]
+    forced = b.get("force_closed", [])
+    if forced:
+        block = [
+            f"FORCE-CLOSED: {forced_count(forced)} connection(s) closed although they break a HARD rule:"
+        ]
+        for e in forced:
+            what = (
+                f"breaks {e['rule']}"
+                if e["magnitude_nm"] == 0
+                else f"{e['rule']} over by {nm_to_mm(e['magnitude_nm']):.3f} mm"
+            )
+            name = e["net"] or "<no routed net>"
+            block.append(f"  {name}: {what} ({e['finding']}); closed anyway, see the lint report")
+        lines[1:1] = block
     for n in b["nets"]:
         if n["status"] not in ("routed", "poured"):
             lines.append(
@@ -794,16 +819,6 @@ def summary_text(doc: Mapping[str, Any]) -> str:
             )
         for u in n["unrouted"]:
             lines.append(f"    {u['from'] or n['net']} -> {u['to']}: {u['reason']}")
-    forced = b.get("force_closed", [])
-    if forced:
-        n = sum(int(e["connections"]) for e in forced) or len(forced)
-        lines.append(f"FORCE-CLOSED: {n} connection(s) closed although they break a HARD rule:")
-        for e in forced:
-            over = nm_to_mm(e["magnitude_nm"])
-            lines.append(
-                f"  {e['net'] or '<no routed net>'}: {e['rule']} over by {over:.3f} mm "
-                f"({e['finding']}); closed anyway, see the lint report"
-            )
     for g in b["tombstone"]["guarded"]:
         if g["action"] != "none":
             lines.append(

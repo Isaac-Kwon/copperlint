@@ -3046,16 +3046,26 @@ export function varHeatTiles(route) {
   return out;
 }
 
+/** Connections named by force-closed entries, each net counted once (the entry count when that is 0): the CLI's rule. */
+export function varForcedCount(items) {
+  const perNet = new Map();
+  for (const it of items) if (it.net != null) perNet.set(it.net, Number(it.connections) || 0);
+  let sum = 0;
+  for (const n of perNet.values()) sum += n;
+  return sum || items.length;
+}
+
 /** Under a picture: what the routing preview knows ("coarse" without a full route). */
 export function varRouteLine(row, route) {
   const f = route?.full;
   if (f) {
     const items = Array.isArray(f.force_closed) ? f.force_closed : [];
-    const forced = items.length + (Number(f.force_closed_more) || 0) || Number(row?.route?.force_closed) || 0;
-    return { kind: "full", completion: f.completion, vias: Array.isArray(f.vias) ? f.vias.length : f.vias, open: Array.isArray(f.open) ? f.open.length : f.open, stale: !!route.stale, forced, forcedItems: items };
+    const more = Number(f.force_closed_more) || 0;
+    const forced = (varForcedCount(items) + more) || Number(row?.route?.force_closed) || 0;
+    return { kind: "full", completion: f.completion, vias: Array.isArray(f.vias) ? f.vias.length : f.vias, open: Array.isArray(f.open) ? f.open.length : f.open, stale: !!route.stale, forced, forcedItems: items, forcedMore: more };
   }
-  if (row?.route) return { kind: "full", completion: row.route.completion, vias: row.route.vias, open: row.route.open, stale: false, forced: Number(row.route.force_closed) || 0, forcedItems: [] };
-  return { kind: "coarse", open: route?.coarse?.open ?? row?.coarse_open ?? null, stale: !!route?.stale, forced: 0, forcedItems: [] };
+  if (row?.route) return { kind: "full", completion: row.route.completion, vias: row.route.vias, open: row.route.open, stale: false, forced: Number(row.route.force_closed) || 0, forcedItems: [], forcedMore: 0 };
+  return { kind: "coarse", open: route?.coarse?.open ?? row?.coarse_open ?? null, stale: !!route?.stale, forced: 0, forcedItems: [], forcedMore: 0 };
 }
 
 /** Why a pick or a preview was refused: {code, reason, parts, hardBefore, hardAfter}; every field optional text. No override exists. */

@@ -3,9 +3,11 @@ touches the board."""
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
+from jsonschema import Draft202012Validator
 from route_cli_support import board_text
 
 from copperlint.io.kicad_file.kicad_cli import ENV_VAR
@@ -19,6 +21,8 @@ from copperlint.variants_route import (
     full_preview,
     route_doc,
 )
+
+from .helpers import metrics, variant
 
 MM = 1_000_000
 VID = "va-0123456789"
@@ -191,3 +195,12 @@ def test_route_doc_shape(board: Path, tmp_path: Path) -> None:
     doc = route_doc("vs-0123456789", VID, BASE, coarse, full.doc)
     assert validate(doc) == "route"
     assert set(doc["full"]) >= {"completion", "vias", "open", "length_mm", "route_hash", "layers", "tracks"}
+    schema = json.loads(
+        (Path(__file__).resolve().parents[3] / "schemas" / "variants.schema.json").read_text("utf-8")
+    )
+    assert not list(Draft202012Validator(schema).iter_errors(doc))
+    assert full.metrics["force_closed"] >= len(full.doc["force_closed"])
+    placed = variant()
+    placed["metrics"] = metrics(route=full.metrics)
+    assert validate(placed) == "variant"
+    assert not list(Draft202012Validator(schema).iter_errors(placed))

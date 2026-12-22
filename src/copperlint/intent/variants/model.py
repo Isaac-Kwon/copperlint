@@ -96,7 +96,18 @@ def _metrics(v: Any, path: str) -> None:
     route = d["route"]
     if route is not None:
         r = _mapping(route, f"{path}.route")
-        _keys(r, f"{path}.route", ("completion", "vias", "open", "length_mm", "route_open", "routed_key"))
+        _keys(
+            r,
+            f"{path}.route",
+            ("completion", "vias", "open", "length_mm", "route_open", "routed_key"),
+            ("force_closed",),
+        )
+        if "force_closed" in r:
+            _need(
+                _is_int(r["force_closed"]) and r["force_closed"] >= 0,
+                f"{path}.route.force_closed",
+                "non-negative integer",
+            )
         key: Any = r["routed_key"]
         _need(
             isinstance(key, list) and len(cast("list[Any]", key)) == 3, f"{path}.route.routed_key", "3 items"

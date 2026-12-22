@@ -1,5 +1,5 @@
 ---
-translates: e013ba4166d2
+translates: 35f829060910
 ---
 
 # Varianti di piazzamento
@@ -46,6 +46,9 @@ Interruttori per le immagini:
 
 **Route fully (R)** instrada il candidato scelto su una copia, così la sua immagine mostra piste vere. L'instradamento è
 solo un'anteprima: le piste non vengono mai applicate alla tua scheda e la copia non resta accanto ad essa. La copia è fatta dalla scheda così com'è ora nella tua sessione, quindi contano gli spostamenti e le piste non salvati.
+
+Se il router ha chiuso una connessione benché una regola HARD sia violata, un avviso sotto l'immagine lo segnala ed
+elenca le prime cinque.
 
 ## Tasti
 

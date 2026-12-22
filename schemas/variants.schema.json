@@ -259,19 +259,17 @@
             {"type": "null"},
             {
               "type": "object",
-              "required": ["completion", "vias", "open", "length_mm", "route_hash", "layers", "tracks", "vias_list", "open_list"],
+              "required": ["completion", "vias", "open", "length_mm", "route_hash", "layers", "tracks"],
               "properties": {
                 "completion": {"type": "number", "minimum": 0, "maximum": 1},
-                "vias": {"type": "integer", "minimum": 0},
-                "open": {"type": "integer", "minimum": 0},
+                "vias": {"type": "array", "items": {"type": "array", "prefixItems": [{"type": "number"}, {"type": "number"}, {"type": "number"}], "items": false, "minItems": 3}},
+                "open": {"type": "array", "maxItems": 2000, "items": {"type": "array", "prefixItems": [{"type": "string"}, {"type": "number"}, {"type": "number"}, {"type": "number"}, {"type": "number"}], "items": false, "minItems": 5}},
                 "length_mm": {"type": "number", "minimum": 0},
                 "route_hash": {"$ref": "#/$defs/hash"},
                 "layers": {"type": "array", "items": {"type": "string"}},
                 "tracks": {"type": "array", "maxItems": 20000, "items": {"type": "array", "prefixItems": [{"type": "integer", "minimum": 0}, {"type": "number"}, {"type": "number"}, {"type": "number"}, {"type": "number"}, {"type": "number"}], "items": false, "minItems": 6}},
-                "vias_list": {"type": "array", "items": {"type": "array", "prefixItems": [{"type": "number"}, {"type": "number"}, {"type": "number"}], "items": false, "minItems": 3}},
-                "open_list": {"type": "array", "items": {"type": "array", "prefixItems": [{"type": "string"}, {"type": "number"}, {"type": "number"}, {"type": "number"}, {"type": "number"}], "items": false, "minItems": 5}},
                 "more": {"type": "integer", "minimum": 1},
-                "force_closed": {"type": "array", "maxItems": 50, "items": {"type": "object", "required": ["net", "rule", "finding", "magnitude_nm", "rise_nm", "connections", "refs"], "properties": {"net": {"type": ["string", "null"]}, "rule": {"type": "string"}, "finding": {"type": "string"}, "magnitude_nm": {"type": "integer", "minimum": 1}, "rise_nm": {"type": "integer", "minimum": 1}, "connections": {"type": "integer", "minimum": 0}, "refs": {"type": "array", "items": {"type": "string"}}}, "additionalProperties": false}},
+                "force_closed": {"type": "array", "maxItems": 50, "items": {"type": "object", "required": ["net", "rule", "finding", "magnitude_nm", "rise_nm", "connections", "refs"], "properties": {"net": {"type": ["string", "null"]}, "rule": {"type": "string"}, "finding": {"type": "string"}, "magnitude_nm": {"type": "integer", "minimum": 0}, "rise_nm": {"type": "integer", "minimum": 0}, "connections": {"type": "integer", "minimum": 0}, "refs": {"type": "array", "maxItems": 16, "items": {"type": "string"}}}, "additionalProperties": false}},
                 "force_closed_more": {"type": "integer", "minimum": 1}
               },
               "additionalProperties": false

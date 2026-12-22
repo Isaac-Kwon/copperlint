@@ -1709,6 +1709,8 @@ export default {
   "var.route.stale": "(오래됨)",
   "var.route.forced": "{n}개 억지로 연결함: HARD 규칙을 어기지만 라우터가 연결했습니다",
   "var.route.forced.item": "{net}: {rule} {mm} mm 초과, 그래도 연결함",
+  "var.route.forced.item0": "{net}: {rule} 위반, 그래도 연결함",
+  "var.route.forced.more": "외 {n}개",
   "var.route.forced.nonet": "배선한 넷 없음",
   "var.route.go": "전체 배선 (R)",
   "var.pic-aria": "후보 {label}",

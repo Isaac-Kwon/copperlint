@@ -156,8 +156,8 @@
               "net": {"type": ["string", "null"], "description": "The routed net the finding names; null when it names no net this run routed."},
               "rule": {"type": "string"},
               "finding": {"type": "string", "description": "The violation id in the lint report."},
-              "magnitude_nm": {"type": "integer", "minimum": 1},
-              "rise_nm": {"type": "integer", "minimum": 1},
+              "magnitude_nm": {"type": "integer", "minimum": 0},
+              "rise_nm": {"type": "integer", "minimum": 0},
               "connections": {"$ref": "#/$defs/count"},
               "refs": {"type": "array", "maxItems": 16, "items": {"type": "string"}}
             }

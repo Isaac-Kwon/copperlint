@@ -43,6 +43,9 @@ Toggles for the pictures:
 preview: the tracks are never applied to your board, and the copy is not kept beside it. The copy is made from the
 board as it is now in your session, so unsaved moves and tracks count.
 
+If the router closed a connection although a HARD rule breaks, a warning under the picture says so and lists the
+first five of them.
+
 ## Keys
 
 Up and Down, or J and K, select a row. 1 to 9 jump to a row. Space sets B, X swaps, T, C, N and D are the toggles above,
